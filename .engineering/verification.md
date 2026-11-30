@@ -1,5 +1,7 @@
 # Verification and review
 
+For how to introduce or change an enforcement rule, see [engineering enforcement](enforcement.md).
+
 ## Choose evidence that matches the change
 
 | Change | Evidence |

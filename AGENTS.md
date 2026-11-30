@@ -13,6 +13,7 @@ Load only the standards that match the change. The trigger is what the change af
 | Desktop layout, visuals, copy, or interaction | [Desktop UI design](.engineering/ui-design.md) |
 | Desktop primitives, shared composites or domain components, or a page introducing new component behavior or variants | [Desktop UI design](.engineering/ui-design.md) and [component implementation](.engineering/ui-components.md) |
 | Release and updater behavior, tags, packaging, signing, or publication gates | [Release and updates](.engineering/release.md) |
+| Adding a repository rule or changing its enforcement, review gate, or CI scope | [Engineering enforcement and change control](.engineering/enforcement.md) |
 | Runtime behavior, public contracts, tests, CI, or acceptance criteria | [Verification and review](.engineering/verification.md) |
 
 Use the applicable existing checks. Keep tool-specific instructions as pointers to these standards, not copies. A text-only edit that does not affect any of the areas above does not require loading the linked standards.
