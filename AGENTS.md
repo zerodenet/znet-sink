@@ -6,6 +6,8 @@ Load only the standards that match the change. The trigger is what the change af
 | --- | --- |
 | Dependency direction, ownership, plugins, or capabilities | [Dependency boundaries](.engineering/architecture.md#dependency-boundaries) |
 | Subscription or file import, persisted formats, defaults, config composition, or migration | [Configuration, import, and migration](.engineering/architecture.md#configuration-import-and-migration) |
+| Application settings, active configuration references, subscription/static entry ownership, merge-plugin output, or selection retention | [Application configuration](.engineering/application-configuration.md) |
+| Configurable desktop pages, widget registration, or plugin UI placement | [Desktop UI composition](.engineering/application-configuration.md#desktop-ui-composition) |
 | Frontend-to-host or host-to-kernel requests, responses, events, or error semantics | [Application and kernel contracts](.engineering/architecture.md#application-and-kernel-contracts) |
 | TUN, system proxy, OS permissions, start/stop, or recovery after partial failure | [Dependency boundaries](.engineering/architecture.md#dependency-boundaries) and [native verification](.engineering/verification.md#native-network-and-permission-changes) |
 | Desktop layout, visuals, copy, or interaction | [Desktop UI design](.engineering/ui-design.md) |

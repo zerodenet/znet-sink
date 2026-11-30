@@ -10,6 +10,8 @@ Read the sections that match the boundaries affected by the change.
 
 ## Configuration and runtime
 
+For desktop application settings, configurable pages, independent proxy configurations, and selection retention, follow the [application configuration standard](application-configuration.md).
+
 | State | Authority | Rule |
 | --- | --- | --- |
 | Local UI preferences | The user on this client | Subscription and imported network data cannot set layout, mode, navigation or tool visibility. |
