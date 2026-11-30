@@ -85,7 +85,7 @@ Review at 1200 × 800 and at 900 × 650 for a narrow window. These are review vi
 
 ## 5. Component system
 
-Use shadcn as the foundation through the shared project component layer. Keep theme adjustments and common variants there. Do not copy primitive implementations into pages or add a visual variant for one page alone. This standard does not choose a framework or a shadcn port.
+Use shadcn as the foundation through the shared project component layer. Keep theme adjustments and common variants there. Do not copy primitive implementations into pages or add a visual variant for one page alone. This standard does not choose a framework or a shadcn port. When adding or changing a primitive, shared component, or component behavior or variant, also follow the [component implementation standard](ui-components.md).
 
 | Layer | Responsibility | Examples |
 | --- | --- | --- |

@@ -17,6 +17,12 @@
 - For shared contracts, keep the existing desktop and mobile regression checks. Mobile build, device or VPN qualification is a separate claim.
 - Reserve host installation and privileged network checks for the intended platform. Do not run them against a live user setup by default.
 
+## Native network and permission changes
+
+- Name the OS service or resource affected, the side-effect owner, any permission required, and who restores the prior state. Check both refused and granted permissions where relevant.
+- In an isolated environment on each affected platform, exercise normal activation and cleanup, and at least one failure after a partial side effect. Verify the app does not report success prematurely and restores resources it owns without overwriting unrelated state. For startup or exit changes, also check restart after interruption.
+- Use focused existing suites where they match the change, such as `pnpm test:tun-recovery` and `pnpm test:runtime-lifecycle`. Mocks, UI fixtures, and package builds are not proof of OS behavior. Report platforms and failure cases not exercised.
+
 ## Review and delivery
 
 The PR must state the behavioral change, where the constraint is enforced, the checks that passed or failed, and any checks not run. Report simulator, mock, real-kernel and installed-device evidence separately. A green build alone does not establish that the feature works.

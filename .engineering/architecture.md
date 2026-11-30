@@ -1,6 +1,6 @@
 # Architecture and ownership
 
-These rules apply to all changes, regardless of the editor or coding tool.
+Read the sections that match the boundaries affected by the change.
 
 ## Dependency boundaries
 
@@ -18,6 +18,18 @@ These rules apply to all changes, regardless of the editor or coding tool.
 | Effective runtime state | The host and the relevant Zero instance | Saving or dispatching a candidate does not prove application. Only report confirmed effects after authoritative acknowledgment. Distinguish failure from an unknown outcome. |
 
 Lite and Pro use the same application commands and runtime state. Changing their presentation must not restart the proxy or modify network configuration. Preserve already working settings after a rejected candidate; for an uncertain result, reconcile instead of declaring success or retrying a side effect blindly.
+
+## Configuration, import, and migration
+
+- Validate and normalize subscriptions and imported files at the import boundary. Keep original input, local edits, candidate configuration, and effective runtime state distinguishable. Imported data must not alter local UI preferences or acquire capabilities.
+- Define defaults and precedence at the configuration owner. For each changed setting, name its scope, what happens when it is missing, and what happens when two sources disagree. Do not reinterpret defaults in the UI or silently widen a profile-scoped change.
+- Verify an older persisted example and rejected or partially invalid input. A failed migration must leave the previous readable state intact. Make a migration safe to retry, or make it explicit how to detect that it already completed.
+
+## Application and kernel contracts
+
+- Keep typed request and response shapes, errors, and event semantics at the service boundary. Adapter details do not leak into page components. UI visibility or an advertised capability is not runtime authorization.
+- Distinguish dispatch, persisted success, confirmed application, failure, and unknown outcome. Define reconciliation for unknown results and stale or out-of-order events where applicable. Do not silently change an existing field's meaning or success conditions.
+- Test at the changed boundary and cover at least the accepted case and the rejected, incompatible, or unknown case. Check affected callers and any shared desktop/mobile contract, without treating that check as mobile platform qualification.
 
 ## Changing a boundary
 
