@@ -39,17 +39,21 @@ test('mobile checks preserve their events and identities, with explicit manual-o
 test('routine host policies and real desktop/browser gates remain executable and strict',()=>{
   for(const [name,id] of [['mobile-host.yml','embedded-runtime'],['native-documents.yml','jvm-policy'],['native-documents.yml','swift-policy']]) {
     const body=job(read(name),id);
-    assert.doesNotMatch(body,/^    if:/m);
+    assert.match(body,/^    needs: change-scope$/m);
+    assert.match(body,/^    if: needs\.change-scope\.outputs\.scope != 'docs'$/m);
     assert.doesNotMatch(body,/continue-on-error:\s*true/);
     assert.doesNotMatch(body,/sdkmanager|android-emulator-runner|xcodebuild|tauri (?:ios|android) build/);
   }
   const gate=job(read('ci.yml'),'ui-controls');
-  assert.match(gate,/needs: ui-browser/);
-  assert.match(gate,/needs\.ui-browser\.result.* = success/);
+  assert.match(gate,/needs: \[change-scope, ui-browser\]/);
+  assert.match(gate,/^    if: always\(\)$/m);
+  assert.match(gate,/test "\$SCOPE_RESULT" = success/);
+  assert.match(gate,/docs:skipped\|full:success\) exit 0/);
   assert.doesNotMatch(gate,/needs:.*(?:android|ios|mobile|native)/);
   const ci=read('ci.yml');
   for(const id of ['shared-client-core','product-composition','frontend','ui-browser','windows-client-core','windows-zero-dns-contract','download-contracts']) {
     const body=job(ci,id);
-    assert.doesNotMatch(body,/^    if:.*workflow_dispatch/m);
+    assert.match(body,/^    needs: change-scope$/m);
+    assert.match(body,/^    if: needs\.change-scope\.outputs\.scope != 'docs'$/m);
   }
 });

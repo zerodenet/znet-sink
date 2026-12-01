@@ -1,0 +1,42 @@
+name: Determine CI scope
+
+on:
+  workflow_call:
+    inputs:
+      validate_docs:
+        type: boolean
+        default: false
+    outputs:
+      scope:
+        value: ${{ jobs.classify.outputs.scope }}
+
+permissions:
+  contents: read
+
+jobs:
+  classify:
+    name: Determine CI scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      scope: ${{ steps.scope.outputs.scope }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify the complete change and validate docs when requested
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          AFTER: ${{ github.sha }}
+          VALIDATE_DOCS: ${{ inputs.validate_docs }}
+        shell: bash
+        run: |
+          flags=()
+          if [[ "$VALIDATE_DOCS" == true ]]; then
+            flags+=(--validate-docs)
+          fi
+          python3 scripts/ci-change-scope.py --event "$EVENT" \
+            --before "$BEFORE" --after "$AFTER" --output "$GITHUB_OUTPUT" "${flags[@]}"
