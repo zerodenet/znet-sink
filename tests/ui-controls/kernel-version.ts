@@ -1,7 +1,10 @@
 import type { KernelDownloadProgress, KernelInstallStage, KernelInstallProgress } from '../../src/lib/types/kernel-version';
 const downloads = new Set<(progress: KernelDownloadProgress) => void>();
 const stages = new Set<(progress: KernelInstallProgress) => void>();
-export const detectKernelVersion = async () => ({ version:'0.0.17-rc.1', executableExists:true });
+let guideKernelExists = false;
+const guideFixture = () => new URLSearchParams(location.search).get('panel') === 'desktop-guide';
+export const detectKernelVersion = async () => ({ version:'0.0.17-rc.1', executableExists:!guideFixture() || guideKernelExists });
+window.addEventListener('fixture-guide-kernel-ready', () => { guideKernelExists = true; });
 export const listKernelVersions = async () => {
   if (new URLSearchParams(location.search).get('scenario') === 'list-error') throw { message:'发布服务器暂不可用' };
   return { versions:[{ version:'0.0.16', channel:'stable', assetDownloadUrl:'https://example.test/zero.tar.gz', prerelease:false }] };

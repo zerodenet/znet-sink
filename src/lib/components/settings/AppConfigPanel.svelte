@@ -416,9 +416,9 @@
     <div class="config-row">
       <div class="config-row-label">
         <span class="label-text">重新显示新手引导</span>
-        <span class="label-desc">下次进入应用时重新显示当前版本的引导，不会重置其他设置。</span>
+        <span class="label-desc">{store.mobilePresentation ? '下次进入应用时重新显示当前版本的引导，不会重置其他设置。' : '在简约模式重新打开操作引导，不会重置设置或连接。'}</span>
       </div>
-      <Button variant="outline" size="sm"  onclick={() => store.resetOnboarding()}>
+      <Button variant="outline" size="sm" disabled={!store.mobilePresentation && store.uiMode !== 'lite'} onclick={() => store.resetOnboarding()}>
         重新显示
       </Button>
     </div>

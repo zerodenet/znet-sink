@@ -26,3 +26,22 @@ export function completeOnboarding(storage: OnboardingStorage): void {
 export function resetOnboarding(storage: OnboardingStorage): void {
   storage.removeItem(ONBOARDING_STORAGE_KEY);
 }
+
+/** Missing WebView state alone must not replay onboarding during an upgrade. */
+export function shouldStartDesktopGuide(
+  required: boolean, mode: 'lite' | 'pro', knownEntryCount: number | null,
+): boolean {
+  return required && mode === 'lite' && knownEntryCount === 0;
+}
+
+export type DesktopGuideStep = 'read' | 'add' | 'activate' | 'kernel' | 'connect' | 'done';
+
+export function desktopGuideStep(input: {
+  entryCount: number | null; active: boolean; kernel: boolean | null; connected: boolean;
+}): DesktopGuideStep {
+  if (input.entryCount === null) return 'read';
+  if (!input.active) return input.entryCount === 0 ? 'add' : 'activate';
+  if (input.connected) return 'done';
+  if (input.kernel === null) return 'read';
+  return input.kernel ? 'connect' : 'kernel';
+}

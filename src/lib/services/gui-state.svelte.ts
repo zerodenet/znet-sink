@@ -91,6 +91,7 @@ class GuiStateStore {
   isInitializing = $state(true);
   isLoading = $state(false);
   isConnecting = $state(false);
+  liteConnectError = $state<string | null>(null);
   isDisconnecting = $state(false);
   isStartingCore = $state(false);
   isStoppingCore = $state(false);
@@ -115,7 +116,7 @@ class GuiStateStore {
     ]);
   });
 
-  async initialize() {
+  async initialize({ deferAutoConnect = false } = {}) {
     if (this.isInitialized) return;
     this.isInitialized = true;
     this.isInitializing = true;
@@ -132,7 +133,7 @@ class GuiStateStore {
     this.isInitializing = false;
 
     await initialRefresh;
-    if (!this.isInitialized) return;
+    if (!this.isInitialized || deferAutoConnect) return;
 
     try {
       const appConfig = await getAppConfig();
@@ -366,6 +367,7 @@ class GuiStateStore {
   /** Compact-mode power lifecycle: system proxy + Zero TUN; Zero process stays alive. */
   async connect() {
     if (!this.canConnect) return;
+    this.liteConnectError = null;
     this.isConnecting = true;
     this.isSwitchingTun = true;
     let systemProxyStarted = false;
@@ -406,7 +408,8 @@ class GuiStateStore {
           // Preserve the primary connection failure.
         }
       }
-      toastError(`连接失败: ${this.errorMessage(e)}`);
+      this.liteConnectError = this.errorMessage(e);
+      toastError(`连接失败: ${this.liteConnectError}`);
       await Promise.allSettled([this.refreshTunStatus(), this.refreshConnectionStatus()]);
     } finally {
       this.isSwitchingTun = false;

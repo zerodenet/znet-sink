@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { ChevronRight } from '@lucide/svelte';
+  import { Button } from '$lib/components/ui/button';
   import { overviewData } from '$lib/services/overview-data.svelte';
   import { overviewTrafficTotals, formatOverviewBytes, formatOverviewSpeed as formatSpeed } from '$lib/services/overview-traffic';
 
@@ -128,10 +130,11 @@
     return `${path} L ${lastX.toFixed(2)} ${PLOT_BOTTOM} L ${firstX.toFixed(2)} ${PLOT_BOTTOM} Z`;
   }
 
-  const { history, unsupported = false, unavailableReason = null }: {
+  const { history, unsupported = false, unavailableReason = null, onOpenConnections }: {
     history: TrafficPoint[];
     unsupported?: boolean;
     unavailableReason?: string | null;
+    onOpenConnections?: () => void;
   } = $props();
 
   const unavailable = $derived(unsupported || !!unavailableReason);
@@ -185,7 +188,13 @@
     </div>
     <div class="stat-divider"></div>
     <div class="stat-item">
-      <span class="stat-label">并发连接</span>
+      {#if onOpenConnections}
+        <Button variant="link" size="xs" onclick={onOpenConnections} aria-label="打开实时连接">
+          并发连接 <ChevronRight class="size-3" />
+        </Button>
+      {:else}
+        <span class="stat-label">并发连接</span>
+      {/if}
       <span class="stat-val">{unavailable ? '—' : overviewData.activeConnections}</span>
     </div>
   </div>

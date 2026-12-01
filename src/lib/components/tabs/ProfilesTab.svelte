@@ -93,7 +93,7 @@
           else toast.success(`已更新 ${result.succeeded} 个来源`);
         })}>更新订阅</Button>
         <Button size="icon" variant="ghost" disabled={busy} onclick={() => refresh()} aria-label="刷新配置列表"><RefreshCw class="size-4" /></Button>
-        {#if canEdit}<Button size="sm" disabled={busy} onclick={() => showCreate = true}><Plus class="size-4" />添加配置</Button>{/if}
+        {#if canEdit}<Button size="sm" disabled={busy} data-desktop-guide-target="add" onclick={() => showCreate = true}><Plus class="size-4" />添加配置</Button>{/if}
       </div>
     </div>
     <div class="filters">
@@ -118,7 +118,7 @@
           {#if entry.sources.length > 1}<p class="metadata">保留了 {entry.sources.length} 个历史更新来源；它们更新同一份配置。</p>{/if}
           <div class="card-actions">
             {#if entry.profileId && entry.hasContent}
-              <Button size="sm" variant={entry.active ? 'secondary' : 'default'} disabled={busy || entry.active || !canEdit} onclick={() => activate(entry)}>{entry.active ? '当前使用' : '启用配置'}</Button>
+              <Button size="sm" variant={entry.active ? 'secondary' : 'default'} disabled={busy || entry.active || !canEdit} data-desktop-guide-target={entry.active ? undefined : 'activate'} onclick={() => activate(entry)}>{entry.active ? '当前使用' : '启用配置'}</Button>
               <Button size="sm" variant="outline" disabled={busy} onclick={() => showContent(entry)}>查看内容</Button>
             {/if}
             {#if configurationKind(entry) === 'local'}

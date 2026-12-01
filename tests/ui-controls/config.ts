@@ -120,10 +120,12 @@ if (new URLSearchParams(location.search).get('mode') === 'managed-config') {
   profiles[0].format = 'json';
   profiles[0].managedSource = {pluginId:'connect',providerId:'provider',remoteSubscriptionId:'company',sourceName:'狗梯'};
 }
+const isDesktopGuideFixture = () => new URLSearchParams(location.search).get('panel') === 'desktop-guide';
+if (isDesktopGuideFixture()) profiles.splice(0);
 export const listProxyConfigs = async () => { void proxyConfigSignal.revision; if(new URLSearchParams(location.search).get('fixture')==='mobile-location')return mobileLocationProfiles();return new URLSearchParams(location.search).get('fixture')==='rule-migration'
   ? (await import('./rule-migration')).ruleMigrationProfiles() : structuredClone(profileEditorListing(profiles)); };
 export const getProxyConfig = async (id: string) => structuredClone(profiles.find(profile => profile.id === id)!);
-let catalogSources: SubscriptionProfile[] | null = null;
+let catalogSources: SubscriptionProfile[] | null = isDesktopGuideFixture() ? [] : null;
 if (new URLSearchParams(location.search).get('mode')?.startsWith('unified')) {
   const base = {name:'远端来源',url:'https://example.test/sub',enabled:true,kernel:'zero',format:'zero',targetProxyConfigId:'work',policySelections:{Proxy:'selected'},updatedAtUnixMs:1};
   catalogSources=[{...base,id:'source-one',name:'来源一',updateIntervalSecs:3600,userAgent:'Custom-UA'},
@@ -184,6 +186,15 @@ export const syncSubscription = async (id: string): Promise<SubscriptionProfile>
     window.dispatchEvent(new CustomEvent('fixture-subscription-manual-sync',{detail:id}));
     return {...(await listSubscriptions()).find(sub=>sub.id===id)!,lastSyncAtUnixMs:2};
   }
+  if (isDesktopGuideFixture() && catalogSources) {
+    const source = catalogSources.find(item => item.id === id)!;
+    if (new URLSearchParams(location.search).has('sync-error')) throw new Error('来源暂时不可达');
+    profiles.push({id:'guide-profile',name:source.name,active:false,kernel:'zero',format:'zero',
+      updatedAtUnixMs:3,content:{},capabilities:{} as ProxyConfigProfile['capabilities']});
+    source.targetProxyConfigId = 'guide-profile';
+    proxyConfigSignal.markChanged(true);
+    return structuredClone(source);
+  }
   if(catalogSources) throw new Error('来源暂时不可达');
   if (new URLSearchParams(location.search).get('mode') !== 'unsynced-source' || id !== 'new-sub') throw new Error('No subscription network calls in this fixture');
   profiles.push({...structuredClone(profiles[0]),id:'synced',name:'新订阅配置',active:false});
@@ -212,7 +223,9 @@ export const upsertSubscription = async (input: import('../../src/lib/types/doma
   window.dispatchEvent(new CustomEvent('fixture-save',{detail:input}));
   const existing=catalogSources.find(source=>source.id===input.id);
   const updated={...existing,...input,id:input.id??'created',policySelections:existing?.policySelections??{},updatedAtUnixMs:2} as SubscriptionProfile;
-  catalogSources=catalogSources.filter(source=>source.id!==updated.id).concat(updated);return structuredClone(updated);
+  catalogSources=catalogSources.filter(source=>source.id!==updated.id).concat(updated);
+  if (isDesktopGuideFixture()) proxyConfigSignal.markChanged();
+  return structuredClone(updated);
 };
 export const removeSubscription = async (id: string, removeConfig: boolean) => {
   if(catalogSources) {

@@ -4,7 +4,12 @@ import { test } from 'node:test';
 import ts from 'typescript';
 
 // Execute the production presentation store with controlled persistence.
-function harness(surfaceQuery) {
+function harness(surfaceQuery, listConfigurations = async () => []) {
+  const compile = relative => ts.transpileModule(readFileSync(new URL(relative, import.meta.url), 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const onboarding = {};
+  new Function('exports', compile('../src/lib/services/onboarding.ts'))(onboarding);
   const requests = [], errors = [];
   const backend = { mode: 'pro' };
   const networkCalls = [];
@@ -12,6 +17,7 @@ function harness(surfaceQuery) {
   const dependencies = {
     '$app/environment': { browser: false },
     './core': {
+      getAppConfig: async () => ({ui:{uiMode:backend.mode}}),
       updateAppConfig: patch => new Promise((resolve, reject) => {
         requests.push({ mode: patch.ui.uiMode, reject, finish() { backend.mode = patch.ui.uiMode; resolve(); } });
       }),
@@ -19,10 +25,10 @@ function harness(surfaceQuery) {
     },
     './gui-state.svelte': { guiState: gui },
     './toast.svelte': { error: message => errors.push(message) },
-    './onboarding': {},
+    './onboarding': onboarding,
+    './configuration-catalog': { listConfigurations },
   };
-  const source = readFileSync(new URL('../src/lib/services/store.svelte.ts', import.meta.url), 'utf8');
-  const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
+  const outputText = compile('../src/lib/services/store.svelte.ts');
   const exports = {};
   new Function('require', 'exports', '$state', 'console', outputText)(name => {
     assert.ok(name in dependencies, `unexpected dependency: ${name}`); return dependencies[name];
@@ -155,4 +161,27 @@ test('both layouts use one configuration navigation entry and old subscription s
     store.openTab('subscriptions');
     assert.equal(store.activeTab,'profiles');
   }
+});
+
+test('desktop shell starts independently of onboarding and existing configurations never replay it', async () => {
+  for (const [list, expected] of [
+    [async () => [], true],
+    [async () => [{id:'v002-profile'}], false],
+    [async () => { throw new Error('catalog unavailable'); }, false],
+  ]) {
+    const {store,backend,requests} = harness(undefined,list);
+    backend.mode = 'lite';
+    await store.loadFromBackend(true);
+    assert.equal(store.isInitialized, true);
+    assert.equal(store.desktopGuideOpen, expected);
+    assert.equal(store.deferDesktopAutoConnect, expected);
+    store.closeDesktopGuide();
+    assert.equal(store.isInitialized, true, 'dismissal must not destroy the shared runtime');
+    assert.equal(requests.length, 0, 'guidance must not persist or change interface mode');
+  }
+  const mobile = harness();
+  mobile.store.mobilePresentation = true;
+  await mobile.store.loadFromBackend(false);
+  assert.equal(mobile.store.isInitialized,false);
+  assert.equal(mobile.store.desktopGuideOpen,false);
 });

@@ -287,3 +287,14 @@ for (const scenario of ['proxy-stopped','proxy-unknown','proxy-reset-failure']) 
     }
   });
 }
+
+test('professional live connection summary opens the existing connections page', async ({page}) => {
+  await page.goto('/?panel=mode-overview');
+  await expect(page.getByRole('button', {name:'打开实时连接'})).toHaveCount(0);
+  await page.getByRole('button', {name:'专业视图',exact:true}).click();
+  const link = page.getByRole('button', {name:'打开实时连接'});
+  await expect(link.locator('..')).toContainText('4');
+  await link.click();
+  await expect(page.getByLabel('当前页面')).toHaveText('connections');
+  await expect(page.getByLabel('模式操作')).toHaveText('');
+});

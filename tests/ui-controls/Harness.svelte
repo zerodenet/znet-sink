@@ -1,4 +1,5 @@
 <script lang="ts">
+  import DesktopGuideFixture from './DesktopGuideFixture.svelte';
   import LocalDataFixture from './LocalDataFixture.svelte';
   import FlowCloseFixture from './FlowCloseFixture.svelte';
   import PacketPaginationFixture from './PacketPaginationFixture.svelte';
@@ -63,7 +64,9 @@
 </script>
 
 <div style="position:fixed;top:8px;left:0;right:0;z-index:9999"><Toast /></div>
-{#if selectedPanel === 'flow-close'}
+{#if selectedPanel === 'desktop-guide'}
+  <DesktopGuideFixture />
+{:else if selectedPanel === 'flow-close'}
   <FlowCloseFixture/>
 {:else if selectedPanel === 'packet-pagination'}
   <PacketPaginationFixture />

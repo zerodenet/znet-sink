@@ -5,8 +5,10 @@ import { error as toastError } from './toast.svelte';
 import {
   completeOnboarding,
   isOnboardingRequired,
+  shouldStartDesktopGuide,
   resetOnboarding as resetOnboardingStorage,
 } from './onboarding';
+import { listConfigurations } from './configuration-catalog';
 import type { InteractionSurfaceItem } from '$lib/types/capability';
 
 export type UIMode = 'lite' | 'pro';
@@ -16,6 +18,9 @@ const LITE_MODE_NAV = new Set(['overview', 'nodes', 'profiles', 'logs', 'plugins
 
 class AppStateStore {
   isInitialized = $state(false);
+  desktopGuideOpen = $state(false);
+  private desktopRuntime = false;
+  deferDesktopAutoConnect = false;
   appLoading = $state(true);
   loadError = $state<string | null>(null);
   uiMode = $state<UIMode>('lite');
@@ -57,7 +62,7 @@ class AppStateStore {
     if (savedTheme) this.selectedTheme = savedTheme;
   }
 
-  async loadFromBackend() {
+  async loadFromBackend(desktop = false) {
     const surfaceGeneration = ++this.interactionSurfaceGeneration;
     try {
       const [config, surface] = await Promise.all([
@@ -84,7 +89,15 @@ class AppStateStore {
         this.activeTab = config.ui.defaultRoute === 'subscriptions' ? 'profiles' : config.ui.defaultRoute;
       }
 
-      this.isInitialized = !this.onboardingRequired;
+      this.desktopRuntime = desktop;
+      if (desktop && this.onboardingRequired && !this.isInitialized && this.uiMode === 'lite') {
+        // A failed catalog read is unknown, not an empty upgrade.
+        const count = await listConfigurations().then(entries => entries.length, () => null);
+        this.desktopGuideOpen = shouldStartDesktopGuide(this.onboardingRequired, this.uiMode, count);
+        this.deferDesktopAutoConnect = this.desktopGuideOpen;
+      }
+      // Desktop UI and observation do not depend on tour visibility.
+      this.isInitialized = desktop || !this.onboardingRequired;
     } catch (e) {
       this.loadError = `后端加载失败: ${e instanceof Error ? e.message : String(e)}`;
     } finally {
@@ -245,7 +258,19 @@ class AppStateStore {
     return pending;
   }
 
+  closeDesktopGuide() {
+    this.desktopGuideOpen = false;
+    if (browser) completeOnboarding(localStorage);
+    this.onboardingRequired = false;
+  }
+
   resetOnboarding() {
+    if (this.desktopRuntime) {
+      if (this.mobilePresentation || this.uiMode !== 'lite') return;
+      this.openTab('overview');
+      this.desktopGuideOpen = true;
+      return;
+    }
     this.onboardingRequired = true;
     this.isInitialized = false;
     this.activeTab = 'overview';

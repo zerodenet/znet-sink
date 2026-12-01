@@ -335,7 +335,7 @@
     </div>
 
     <div class="actions">
-      <Button variant={hasExecutable ? 'outline' : 'default'} size="sm" onclick={openVersionManager} disabled={loading || saving || installBusy}>
+      <Button variant={hasExecutable ? 'outline' : 'default'} size="sm" data-desktop-guide-target="kernel" onclick={openVersionManager} disabled={loading || saving || installBusy}>
         <Download class="h-3.5 w-3.5" />
         <span>版本管理</span>
       </Button>
