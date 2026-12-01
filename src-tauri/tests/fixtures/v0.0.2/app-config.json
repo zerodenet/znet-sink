@@ -1,0 +1,216 @@
+{
+  "userEndpoints": [],
+  "clientEdits": {},
+  "profileEdits": {},
+  "overrides": {
+    "listener": false,
+    "dns": false,
+    "tun": false,
+    "urlTest": false,
+    "bypass": false,
+    "rules": false
+  },
+  "schemaVersion": "gui.app.v1",
+  "core": {
+    "kernel": "zero",
+    "autoConnect": false,
+    "autoStart": false,
+    "cleanupProxyOnExit": true,
+    "executablePath": null,
+    "downloadUrl": null,
+    "configPath": null,
+    "workingDir": null,
+    "socket": null,
+    "networkProbeUrls": [
+      "http://ip-api.com/json/?fields=query,country,regionName,city,org,isp",
+      "https://ipinfo.io/json",
+      "https://httpbin.org/ip"
+    ]
+  },
+  "logs": {
+    "level": "info",
+    "maxEntries": 500
+  },
+  "ui": {
+    "theme": "dark",
+    "uiMode": "pro",
+    "sidebarCollapsed": false,
+    "hiddenMenuKeys": [
+      "debug"
+    ],
+    "endpointsMenuVisible": null,
+    "trafficBallEnabled": false,
+    "defaultRoute": null
+  },
+  "localProxy": {
+    "host": "127.0.0.1",
+    "port": 18493,
+    "sourceProxyConfigId": null,
+    "bypass": [
+      "127.*",
+      "[::]",
+      "[::1]",
+      "10.*",
+      "172.16.*",
+      "172.17.*",
+      "172.18.*",
+      "172.19.*",
+      "172.20.*",
+      "172.21.*",
+      "172.22.*",
+      "172.23.*",
+      "172.24.*",
+      "172.25.*",
+      "172.26.*",
+      "172.27.*",
+      "172.28.*",
+      "172.29.*",
+      "172.30.*",
+      "172.31.*",
+      "192.168.*",
+      "169.254.*",
+      "localhost",
+      "*.local",
+      "<local>"
+    ]
+  },
+  "tun": {
+    "enabled": false,
+    "name": null,
+    "addr": "10.66.0.1/30",
+    "mask": "255.255.255.252",
+    "secondaryAddr": null,
+    "tag": "znet-sink-tun",
+    "mtu": 1500,
+    "includeCidrs": [],
+    "excludeCidrs": [
+      "127.0.0.0/8",
+      "::/128",
+      "::1/128",
+      "10.0.0.0/8",
+      "172.16.0.0/12",
+      "192.168.0.0/16",
+      "169.254.0.0/16",
+      "fe80::/10",
+      "fc00::/7"
+    ],
+    "dualStack": true,
+    "dnsHijack": true
+  },
+  "dns": {
+    "enabled": true,
+    "config": {
+      "servers": {
+        "114dns": {
+          "type": "udp",
+          "host": "114.114.114.114",
+          "port": 53
+        },
+        "alidns": {
+          "type": "doh",
+          "host": "dns.alidns.com",
+          "port": 443,
+          "path": "/dns-query",
+          "bootstrap": [
+            "223.5.5.5",
+            "223.6.6.6"
+          ]
+        },
+        "cloudflare": {
+          "type": "doh",
+          "host": "cloudflare-dns.com",
+          "port": 443,
+          "path": "/dns-query",
+          "bootstrap": [
+            "1.1.1.1",
+            "1.0.0.1"
+          ],
+          "detour": "$route_final"
+        },
+        "cloudflare-bootstrap": {
+          "type": "doh",
+          "host": "cloudflare-dns.com",
+          "port": 443,
+          "path": "/dns-query",
+          "bootstrap": [
+            "1.1.1.1",
+            "1.0.0.1"
+          ],
+          "detour": "$route_final"
+        },
+        "google": {
+          "type": "doh",
+          "host": "dns.google",
+          "port": 443,
+          "path": "/dns-query",
+          "bootstrap": [
+            "8.8.8.8",
+            "8.8.4.4"
+          ],
+          "detour": "$route_final"
+        },
+        "google-bootstrap": {
+          "type": "doh",
+          "host": "dns.google",
+          "port": 443,
+          "path": "/dns-query",
+          "bootstrap": [
+            "8.8.8.8",
+            "8.8.4.4"
+          ],
+          "detour": "$route_final"
+        }
+      },
+      "default_server": "cloudflare",
+      "dispatch": [],
+      "cache": {
+        "max_entries": 1024
+      },
+      "answer": {
+        "type": "fake_ip",
+        "cidr": "198.18.0.0/15",
+        "ipv6_cidr": "fd00::/96",
+        "ttl_seconds": 86400
+      },
+      "policy": {
+        "fallback_servers": [
+          "google",
+          "alidns"
+        ],
+        "node_server": "alidns",
+        "node_fallback_servers": [
+          "114dns"
+        ],
+        "address_family": "prefer_ipv4"
+      }
+    },
+    "dnsHijack": true
+  },
+  "routing": {
+    "injectCommonRules": true
+  },
+  "urlTest": {
+    "url": "http://www.gstatic.com/generate_204",
+    "toleranceMs": 50
+  },
+  "runtime": {
+    "udpUpstreamIdleTimeoutSeconds": 30
+  },
+  "bypass": {
+    "localNetworks": false,
+    "rules": [
+      "127.0.0.0/8",
+      "::/128",
+      "::1/128",
+      "10.0.0.0/8",
+      "172.16.0.0/12",
+      "192.168.0.0/16",
+      "169.254.0.0/16",
+      "fe80::/10",
+      "fc00::/7",
+      "localhost",
+      "*.local",
+      "<local>"
+    ]
+  }
+}
