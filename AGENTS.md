@@ -1,45 +1,19 @@
 # AGENTS.md
 
-## Project Overview
-- Tauri 2 desktop app with SvelteKit 2 frontend
-- TypeScript 6 + Tailwind CSS 4 + shadcn-svelte components
-- Uses pnpm as package manager
+Load only the standards that match the change. The trigger is what the change affects, not the tool or the initial file list. If the scope expands, load any newly applicable standard before continuing.
 
-## Commands
-```bash
-pnpm dev          # Start Vite dev server (http://localhost:1420)
-pnpm build        # Build frontend for production
-pnpm check        # Typecheck with svelte-check
-pnpm tauri dev    # Start full Tauri dev environment (Rust + frontend)
-pnpm tauri build  # Build full Tauri app bundle
-```
+| When the task changes | Read before making the change |
+| --- | --- |
+| Dependency direction, ownership, plugins, or capabilities | [Dependency boundaries](.engineering/architecture.md#dependency-boundaries) |
+| Subscription or file import, persisted formats, defaults, config composition, or migration | [Configuration, import, and migration](.engineering/architecture.md#configuration-import-and-migration) |
+| Application settings, active configuration references, subscription/static entry ownership, merge-plugin output, or selection retention | [Application configuration](.engineering/application-configuration.md) |
+| Configurable desktop pages, widget registration, or plugin UI placement | [Desktop UI composition](.engineering/application-configuration.md#desktop-ui-composition) |
+| Frontend-to-host or host-to-kernel requests, responses, events, or error semantics | [Application and kernel contracts](.engineering/architecture.md#application-and-kernel-contracts) |
+| TUN, system proxy, OS permissions, start/stop, or recovery after partial failure | [Dependency boundaries](.engineering/architecture.md#dependency-boundaries) and [native verification](.engineering/verification.md#native-network-and-permission-changes) |
+| Desktop layout, visuals, copy, or interaction | [Desktop UI design](.engineering/ui-design.md) |
+| Desktop primitives, shared composites or domain components, or a page introducing new component behavior or variants | [Desktop UI design](.engineering/ui-design.md) and [component implementation](.engineering/ui-components.md) |
+| Release and updater behavior, tags, packaging, signing, or publication gates | [Release and updates](.engineering/release.md) |
+| Adding a repository rule or changing its enforcement, review gate, or CI scope | [Engineering enforcement and change control](.engineering/enforcement.md) |
+| Runtime behavior, public contracts, tests, CI, or acceptance criteria | [Verification and review](.engineering/verification.md) |
 
-## Architecture
-- **Frontend**: `src/` - SvelteKit SPA (adapter-static with fallback index.html)
-  - `src/routes/` - SvelteKit routes
-  - `src/lib/` - Shared code
-    - `components/ui/` - shadcn-svelte components
-    - `components/` - Custom components
-    - `hooks/` - React-style hooks
-    - `services/` - Business logic
-    - `types/` - TypeScript types
-    - `utils.ts` - Utility functions (cn, etc.)
-- **Backend**: `src-tauri/` - Rust Tauri backend
-  - `src/main.rs` - Tauri app entry
-  - `src/lib.rs` - Rust library code
-  - `Cargo.toml` - Rust dependencies
-  - `tauri.conf.json` - Tauri app config
-
-## Important Notes
-- Tauri requires SPA mode: uses `adapter-static` with fallback `index.html`
-- Vite dev server runs on fixed port 1420 (strictPort: true)
-- Vite ignores watching `src-tauri/**` to avoid Rust compile issues
-- Window title: "ZNet Sink" (900x650 default size)
-- shadcn-svelte aliases configured in `components.json`
-- Package name: `org.zerodenet.znetsink`
-
-## Code Style
-- Svelte 5 Runes syntax
-- TypeScript strict mode enabled
-- Tailwind CSS v4 with @tailwindcss/vite plugin
-- Use `$lib/` imports for shared code (configured by SvelteKit)
+Use the applicable existing checks. Keep tool-specific instructions as pointers to these standards, not copies. A text-only edit that does not affect any of the areas above does not require loading the linked standards.
