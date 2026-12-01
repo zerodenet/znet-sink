@@ -141,6 +141,97 @@ fn headless_material_metadata_and_sync_survive_state_recreation() {
 }
 
 #[test]
+fn subscription_managed_material_cannot_change_local_ui_preferences() {
+    const NAME: &str = "subscription_managed_material_cannot_change_local_ui_preferences";
+    if isolated(NAME) {
+        return;
+    }
+    let runtime = runtime();
+    tauri::async_runtime::set(runtime.handle().clone());
+    runtime.block_on(async {
+        let state = load_state();
+        let current = lock(state.app_config(), "app_config").unwrap().clone();
+        let local = crate::services::app_config::prepare_update(
+            &current,
+            serde_json::from_value(json!({"ui": {"theme": "dark", "uiMode": "pro"}})).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(local.ui.theme, "dark");
+        assert_eq!(local.ui.ui_mode, "pro");
+        crate::services::app_config::replace(&state, local.clone()).unwrap();
+
+        let mut candidate = input("ui-boundary");
+        candidate.format = "clash".into();
+        candidate.content = r#"
+proxies:
+  - name: fixture-node
+    type: socks5
+    server: fixture.example.test
+    port: 1080
+rules:
+  - MATCH,fixture-node
+ui:
+  theme: light
+  uiMode: lite
+  ui_mode: lite
+  pages:
+    overview:
+      widgets:
+        - widget_id: fixture-widget
+"#
+        .into();
+        let subscription = apply_managed_authorized_state(&state, None, candidate, || Ok(()))
+            .await
+            .expect("valid proxy material must still be accepted");
+        let target = subscription.target_proxy_config_id.unwrap();
+        let reopened = load_state();
+        for view in [&state, &reopened] {
+            let profiles = lock(view.proxy_configs(), "proxy_configs").unwrap();
+            let profile = profiles
+                .iter()
+                .find(|profile| profile.id == target)
+                .unwrap();
+            let content = profile.content.as_ref().unwrap();
+            assert!(
+                content["outbounds"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|outbound| outbound["tag"] == "fixture-node"),
+                "the proxy node must be published and survive reopening"
+            );
+            assert!(
+                content.get("ui").is_none(),
+                "UI keys are not proxy material"
+            );
+            assert_eq!(*lock(view.app_config(), "app_config").unwrap(), local);
+        }
+
+        let saved_proxy_graph = graph(&reopened);
+        let changed = crate::services::app_config::prepare_update(
+            &local,
+            serde_json::from_value(json!({"ui": {"theme": "light", "uiMode": "lite"}})).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(changed.ui.theme, "light");
+        assert_eq!(changed.ui.ui_mode, "lite");
+        crate::services::app_config::replace(&reopened, changed.clone()).unwrap();
+        let after_local_edit = load_state();
+        assert_eq!(
+            *lock(after_local_edit.app_config(), "app_config").unwrap(),
+            changed
+        );
+        assert_eq!(graph(&after_local_edit), saved_proxy_graph);
+        assert_eq!(
+            crate::services::core_process::refresh_status(&reopened)
+                .unwrap()
+                .state,
+            crate::models::core_process::CoreProcessState::NotStarted
+        );
+    });
+}
+
+#[test]
 fn headless_revocation_and_owner_rejection_preserve_confirmed_material() {
     if isolated("headless_revocation_and_owner_rejection_preserve_confirmed_material") {
         return;
