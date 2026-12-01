@@ -38,12 +38,11 @@ fn assert_domain(dir: &Path) {
                 .iter()
                 .any(|tag| tag == "fixture-b")
     }));
-    assert!(
-        domain
-            .proxy_configs
-            .iter()
-            .any(|item| { item.id == "fixture-static" && !item.active && item.content.is_some() })
-    );
+    let has_static_profile = domain
+        .proxy_configs
+        .iter()
+        .any(|item| item.id == "fixture-static" && !item.active && item.content.is_some());
+    assert!(has_static_profile);
     let subscription = &domain.subscriptions[0];
     assert_eq!(subscription.id, "fixture-sub");
     assert_eq!(subscription.url, "https://sub.example.test/list");
