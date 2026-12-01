@@ -20,7 +20,14 @@ permissions:
   contents: read
 
 jobs:
+  change-scope:
+    uses: ./.github/workflows/change-scope.yml
+    with:
+      validate_docs: true
+
   shared-client-core:
+    needs: change-scope
+    if: needs.change-scope.outputs.scope != 'docs'
     name: Shared client modules without desktop dependencies
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -34,6 +41,8 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml --locked -p znet-client-core -p znet-engine-client
 
   product-composition:
+    needs: change-scope
+    if: needs.change-scope.outputs.scope != 'docs'
     name: Product composition (${{ matrix.product }})
     runs-on: macos-latest
     timeout-minutes: 30
@@ -65,6 +74,8 @@ jobs:
       - run: pnpm exec playwright test product-composition.spec.ts --project=chromium
 
   frontend:
+    needs: change-scope
+    if: needs.change-scope.outputs.scope != 'docs'
     name: Frontend product regression
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -84,7 +95,9 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Check explicit mobile build policy and retained routine gates
-        run: node --test scripts/test-workflow-policy.mjs
+        run: |
+          node --test scripts/test-workflow-policy.mjs
+          python3 -B scripts/test-ci-change-scope.py
 
       - name: Run feature ownership and diagnostics regression
         run: pnpm test:feature-owners
@@ -138,6 +151,8 @@ jobs:
         run: pnpm build
 
   ui-browser:
+    needs: change-scope
+    if: needs.change-scope.outputs.scope != 'docs'
     name: UI controls (${{ matrix.browser }})
     runs-on: ubuntu-latest
     # Keep the complete suite for both engines within independent job budgets.
@@ -170,14 +185,25 @@ jobs:
   ui-controls:
     name: UI controls (Chromium and WebKit)
     runs-on: ubuntu-latest
-    needs: ui-browser
+    needs: [change-scope, ui-browser]
     if: always()
     timeout-minutes: 5
     steps:
-      - name: Require both complete browser suites
-        run: test "${{ needs.ui-browser.result }}" = success
+      - name: Require successful docs validation or both complete browser suites
+        env:
+          SCOPE_RESULT: ${{ needs.change-scope.result }}
+          SCOPE: ${{ needs.change-scope.outputs.scope }}
+          BROWSERS: ${{ needs.ui-browser.result }}
+        run: |
+          test "$SCOPE_RESULT" = success
+          case "$SCOPE:$BROWSERS" in
+            docs:skipped|full:success) exit 0 ;;
+            *) echo "Unexpected CI result: $SCOPE:$BROWSERS"; exit 1 ;;
+          esac
 
   windows-client-core:
+    needs: change-scope
+    if: needs.change-scope.outputs.scope != 'docs'
     name: ${{ matrix.runner == 'windows-2025' && 'Windows DNS and client core' || 'Windows DNS and client core (windows-2022)' }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
@@ -295,6 +321,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   windows-zero-dns-contract:
+    needs: change-scope
+    if: needs.change-scope.outputs.scope != 'docs'
     name: Windows Zero DNS contract (${{ matrix.core_ref }})
     strategy:
       fail-fast: false
@@ -494,6 +522,8 @@ jobs:
           }
 
   download-contracts:
+    needs: change-scope
+    if: needs.change-scope.outputs.scope != 'docs'
     name: Resumable downloads (${{ matrix.os }})
     strategy:
       fail-fast: false

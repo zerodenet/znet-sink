@@ -15,6 +15,9 @@ permissions:
   contents: read
 
 jobs:
+  change-scope:
+    uses: ./.github/workflows/change-scope.yml
+
   shared-android-target:
     # Explicit manual validation; routine CI does not build mobile artifacts.
     if: github.event_name == 'workflow_dispatch'
@@ -54,6 +57,8 @@ jobs:
         run: cargo check --manifest-path src-tauri/Cargo.toml --locked -p znet-client-core -p znet-engine-client --target "aarch64-apple-ios"
 
   embedded-runtime:
+    needs: change-scope
+    if: needs.change-scope.outputs.scope != 'docs'
     name: Embedded Proxy ownership and real forwarding
     runs-on: ubuntu-latest
     timeout-minutes: 30
