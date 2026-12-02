@@ -12,17 +12,17 @@ fn real_manual_subscription_latency() {
     let listener=TcpListener::bind("127.0.0.1:0").unwrap();
     let origin=format!("http://{}",listener.local_addr().unwrap()); let url=format!("{origin}/source");
     let variant=Arc::new(AtomicUsize::new(0));
-    let tag=variant.clone();
+    let peak=Arc::new(AtomicUsize::new(0));let seen_peak=peak.clone();let live=Arc::new(AtomicUsize::new(0));let tag=variant.clone();
     let delay=std::env::var("QA_RULE_DELAY").unwrap().parse::<u64>().unwrap();
     let count=std::env::var("QA_RULE_COUNT").unwrap().parse::<usize>().unwrap();
     let requests=Arc::new(AtomicUsize::new(0));let rule_requests=requests.clone();
     let schema=|v:usize| json!({"inbounds":[],"outbounds":(0..100).map(|i|json!({"tag":format!("out-{i}"),"protocol":{"type":"direct"}})).collect::<Vec<_>>(),"route":{"rules":[{"condition":{"type":"sni","values":[format!("qa-{v}.invalid")]},"action":{"type":"reject"}}],"final":{"type":"direct"},"rule_sets":[]}});
     std::thread::spawn(move || { for stream in listener.incoming() {
-      let tag=tag.clone();let origin=origin.clone();let rule_requests=rule_requests.clone();std::thread::spawn(move || {let mut stream=stream.unwrap(); let mut reader=BufReader::new(stream.try_clone().unwrap());
+      let peak=peak.clone();let live=live.clone();let tag=tag.clone();let origin=origin.clone();let rule_requests=rule_requests.clone();std::thread::spawn(move || {let mut stream=stream.unwrap(); let mut reader=BufReader::new(stream.try_clone().unwrap());
       let mut conditional=false; let mut rule=false;
       loop {let mut line=String::new(); if reader.read_line(&mut line).unwrap()==0 || line=="\r\n"{break;}rule |= line.starts_with("GET /rule/"); conditional |= line.to_ascii_lowercase().starts_with("if-none-match:"); }
-      if rule { rule_requests.fetch_add(1,Ordering::SeqCst);std::thread::sleep(Duration::from_millis(delay));
-        if conditional {write!(stream,"HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n").unwrap();}
+      if rule { let concurrent=live.fetch_add(1,Ordering::SeqCst)+1;peak.fetch_max(concurrent,Ordering::SeqCst);rule_requests.fetch_add(1,Ordering::SeqCst);std::thread::sleep(Duration::from_millis(delay));
+        live.fetch_sub(1,Ordering::SeqCst);if conditional {write!(stream,"HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n").unwrap();}
         else {let source=zero_rule::protocol::decode_json(br#"{"version":1,"name":"fixture","rules":[{"type":"domain_suffix","value":"qa.invalid"}]}"#).unwrap();let (ir,_)=zero_rule::RuleSetCompiler.compile(source).unwrap();let bytes=zero_rule::zrs::encode(&ir).unwrap();write!(stream,"HTTP/1.1 200 OK\r\nETag: \"zrs\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",bytes.len()).unwrap();stream.write_all(&bytes).unwrap();} return;
       }
       let n=tag.load(Ordering::SeqCst);
@@ -52,6 +52,9 @@ fn real_manual_subscription_latency() {
         }
       }
     }
+    let measured=seen_peak.load(Ordering::SeqCst);let expected=std::env::var("QA_LIMIT").unwrap().parse::<usize>().unwrap();
+    assert_eq!(measured,expected);eprintln!("PEAK {measured}");
+    for id in ["active","other"] {let rules=state.rule_sets().lock().unwrap();let names=rules.iter().filter(|r|r.managed_by_subscription_id.as_deref()==Some(id)).map(|r|r.name.clone()).collect::<Vec<_>>();if !names.is_empty(){assert_eq!(names,(0..count).map(|i|format!("{id} / rs-{i}")).collect::<Vec<_>>());}}
     assert!(core.0.try_wait().unwrap().is_none());
     fn tag_value(v:&AtomicUsize,n:usize){v.store(n,Ordering::SeqCst);}
 }

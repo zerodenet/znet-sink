@@ -44,16 +44,29 @@ jobs:
         with:
           path: qa-overlay
           persist-credentials: false
-      - name: Time conditional responses, dependency fan-out and durable publication
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: fc89d1a296ae4244e335ed3703ad836e7f124564
+          path: qa-candidate
+          persist-credentials: false
+      - name: Compare real update commands and assert ordered results and concurrency
         run: |
           set -euo pipefail
           cat qa-overlay/.qa53/latency.rs >> src-tauri/src/runtime_host/readiness_real_tests.rs
           git apply qa-overlay/.qa53/timing.patch
-          python3 qa-overlay/.qa53/pubtime.py
           export ZNET_SINK_DATA_DIR=$(mktemp -d)
-          for spec in '0 0 active' '31 0 other' '31 50 other' '31 50 active' '31 50 all'; do
-            read QA_RULE_COUNT QA_RULE_DELAY QA_SCOPE <<< "$spec"
-            export QA_RULE_COUNT QA_RULE_DELAY QA_SCOPE
-            echo "CASE $spec"
-            xvfb-run -a cargo test --manifest-path src-tauri/Cargo.toml --locked --lib real_manual_subscription_latency -- --ignored --nocapture
+          for version in before after; do
+            export QA_LIMIT=1
+            if [ "$version" = after ]; then
+              cp qa-candidate/src-tauri/src/services/rule_set.rs src-tauri/src/services/rule_set.rs
+              export QA_LIMIT=4
+              cargo test --manifest-path src-tauri/Cargo.toml --locked --lib subscription_
+              cargo test --manifest-path src-tauri/Cargo.toml --locked -p znet-client-capabilities --test network --test network_diagnostics --test request
+              cargo test --manifest-path src-tauri/Cargo.toml --locked --lib real_active_subscription_editor_hot_applies_without_restart -- --ignored --nocapture
+            fi
+            for scope in other active all; do
+              export QA_SCOPE=$scope QA_RULE_COUNT=31 QA_RULE_DELAY=50
+              echo "CASE $version $scope"
+              xvfb-run -a cargo test --manifest-path src-tauri/Cargo.toml --locked --lib real_manual_subscription_latency -- --ignored --nocapture
+            done
           done
