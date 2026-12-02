@@ -45,6 +45,8 @@
   import { Choice } from '$lib/components/ui/choice';
   import FieldSelect from '$lib/components/ui/select/field-select.svelte';
   import * as Dialog from '$lib/components/ui/dialog';
+  import { sampleConnections } from './sample-connections';
+  import { connectionObservations } from '$lib/features/observations/connections.svelte';
   import { Switch } from '$lib/components/ui/switch';
   import { onMount } from 'svelte';
   import { listenConfigurationSources } from '$lib/services/configuration-catalog-events';
@@ -55,6 +57,10 @@
   let radio = $state('keep');
   let checked = $state(false);
   const selectedPanel = new URLSearchParams(window.location.search).get('panel');
+  if (selectedPanel === 'connections-shell') {
+    store.activeTab = 'connections';
+    connectionObservations.apply({ type: 'snapshot', connections: sampleConnections });
+  }
   if (selectedPanel === 'profiles-shell') store.activeTab = 'profiles';
   const tunPanel = new URLSearchParams(window.location.search).get('panel') === 'tun';
   const options = Array.from({ length: 80 }, (_, index) => ({ value: String(index), label: `选项 ${index}` }));
@@ -69,7 +75,7 @@
 </script>
 
 <div style="position:fixed;top:8px;left:0;right:0;z-index:9999"><Toast /></div>
-{#if selectedPanel === 'profiles-shell'}
+{#if selectedPanel === 'profiles-shell' || selectedPanel === 'connections-shell'}
   <div class="flex h-dvh flex-col overflow-hidden bg-background">
     <TitleBar />
     <div class="shrink-0 px-5 pt-2.5"><AppHeader /></div>

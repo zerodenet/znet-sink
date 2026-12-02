@@ -877,6 +877,48 @@
       <strong class="text-xs font-semibold text-foreground">无匹配结果</strong>
       <span class="text-[11px] text-muted-foreground">调整搜索关键词或筛选条件</span>
     </div>
+  {:else if activeTab === 'live' && !nativeExport}
+    <div class="min-h-0 flex-1 overflow-auto">
+      <table class="w-full table-fixed text-left text-xs">
+        <caption class="sr-only">实时连接</caption>
+        <thead class="sticky top-0 z-10 border-b bg-muted text-[11px] text-muted-foreground">
+          <tr>
+            <th scope="col" class="px-3 py-2 font-medium">目标</th>
+            <th scope="col" class="w-14 font-medium">协议</th>
+            <th scope="col" class="w-[17%] px-2 font-medium">出口</th>
+            <th scope="col" class="w-[14%] pr-2 text-right font-medium">上传速率</th>
+            <th scope="col" class="w-[14%] pr-2 text-right font-medium">下载速率</th>
+            <th scope="col" class="w-12"><span class="sr-only">连接操作</span></th>
+          </tr>
+        </thead>
+        <tbody>
+          {#each visibleConnections as connection (connectionKey(connection))}
+            <tr class="border-b border-border/60 hover:bg-muted/40 focus-within:bg-muted/40">
+              <td class="px-3 py-1">
+                <button type="button" class="block max-w-full truncate rounded py-2 text-left font-medium hover:underline focus-visible:outline-ring"
+                  title={connection.destination} aria-label={`查看连接 ${connection.destination}`} onclick={() => openDetails(connection)}>
+                  {connection.destination}
+                </button>
+              </td>
+              <td class="font-mono text-[11px] text-muted-foreground">{connection.protocol.toUpperCase()}</td>
+              <td class="truncate px-2" title={connection.outboundTag}>{connection.outboundTag ?? '—'}</td>
+              <td class="pr-2 text-right tabular-nums">{isNumber(connection.throughputUpBps) ? formatBytes(connection.throughputUpBps) + '/s' : '—'}</td>
+              <td class="pr-2 text-right tabular-nums">{isNumber(connection.throughputDownBps) ? formatBytes(connection.throughputDownBps) + '/s' : '—'}</td>
+              <td class="text-center">
+                <Button variant="ghost" size="icon" class="size-7 text-muted-foreground hover:text-destructive"
+                  disabled={!canCloseConnections} title={canCloseConnections ? '终止连接' : closeUnavailableReason}
+                  aria-label={`终止连接 ${connection.destination}`} onclick={() => requestSingleTerminate(connection)}>
+                  <CircleX class="size-3.5" />
+                </Button>
+              </td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+      {#if filteredConnections.length > visibleConnections.length}
+        <p class="py-2 text-center text-xs text-muted-foreground">仅渲染前 {visibleConnections.length} / {filteredConnections.length} 条，请使用筛选缩小范围</p>
+      {/if}
+    </div>
   {:else}
     <div bind:this={historyScrollElement} class="min-h-0 flex-1 space-y-1 overflow-y-auto p-1.5">
       {#each visibleConnections as connection (connectionKey(connection))}
@@ -963,6 +1005,7 @@
   {/if}
 
   <ConnectionDetailsDrawer
+    desktopLive={!nativeExport && selectedConnection?.origin === 'active'}
     connection={selectedConnection}
     canTerminate={selectedConnection?.origin === 'active' && canCloseConnections}
     terminateUnavailableReason={closeUnavailableReason}
