@@ -14,12 +14,12 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 6ee98e6817e6650c3155d08b3102e16ce6f55a48
+          ref: a179ca495f8cc13c93c87cac4e2c66876a263bbc
           persist-credentials: false
       - name: Verify source and official Zero release
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 6ee98e6817e6650c3155d08b3102e16ce6f55a48
+          test "$(git rev-parse HEAD)" = a179ca495f8cc13c93c87cac4e2c66876a263bbc
           git rev-parse HEAD
           cd "$RUNNER_TEMP"
           archive=zero-linux-x86_64.tar.gz
