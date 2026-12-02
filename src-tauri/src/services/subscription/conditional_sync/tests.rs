@@ -547,3 +547,150 @@ fn reset_cas_cannot_remove_row_replaced_after_observation() {
     );
     assert!(read(root.path(), &manager, &source.id).unwrap().0.is_some());
 }
+
+#[test]
+fn subscription_edit_survives_failure_then_same_upstream_body_replaces_it() {
+    // The ordinary sync service owns its data directory for its process lifetime.
+    const CHILD: &str = "ZNET_TEST_EDITED_SUBSCRIPTION";
+    if std::env::var_os(CHILD).is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = std::thread::current().name().unwrap().to_owned();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--nocapture"])
+            .env(CHILD, "1")
+            .env("ZNET_SINK_DATA_DIR", dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        return;
+    }
+    use crate::{
+        configuration::profile_editor,
+        models::profile_editor::SaveInput,
+        services::{app_config_store, app_database},
+    };
+    let dir = crate::services::data_dir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let (mut sub, mut original) = fixture();
+    original.active = true;
+    original
+        .policy_selections
+        .clone_from(&sub.policy_selections);
+    sub.url = format!("http://{}/source", listener.local_addr().unwrap());
+    sub.format = "zero".into();
+    original.content.as_mut().unwrap()["route"]["rule_sets"] = json!([]);
+    let raw = original.content.as_ref().unwrap().to_string();
+    let payload = general_purpose::STANDARD.encode(&raw);
+    original.content = Some(
+        parse_subscription_content(&payload, "zero")
+            .unwrap()
+            .content,
+    );
+    let worker = std::thread::spawn(move || {
+        for attempt in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            loop {
+                line.clear();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                let header = line.to_ascii_lowercase();
+                assert!(
+                    !header.starts_with("if-none-match:")
+                        && !header.starts_with("if-modified-since:")
+                );
+            }
+            if attempt == 0 {
+                stream.write_all(b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            } else {
+                write!(stream,"HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",payload.len(),payload).unwrap();
+            }
+        }
+    });
+    let mut app = crate::models::app_config::AppConfig::default();
+    crate::services::bypass::normalize(&mut app).unwrap();
+    app_config_store::save(&dir.join("app-config.json"), &app).unwrap();
+    domain_store::save_rule_sets_to_dir(&dir, &[]).unwrap();
+    app_database::save_domain_data(
+        &dir,
+        std::slice::from_ref(&original),
+        std::slice::from_ref(&sub),
+    )
+    .unwrap();
+    let mut loaded = app_database::load_domain_data(&dir).unwrap();
+    let original = loaded.proxy_configs.remove(0);
+    let sub = loaded.subscriptions.remove(0);
+    let state = AppState::with_domain_data(
+        app,
+        vec![original.clone()],
+        vec![sub.clone()],
+        vec![],
+        vec![],
+    );
+    let cache = Cache::confirmed(
+        &sub,
+        sub.user_agent.as_deref().unwrap(),
+        &original,
+        &validators(),
+    )
+    .unwrap();
+    write(&dir, state.capabilities(), &sub.id, &cache, None).unwrap();
+    tauri::async_runtime::block_on(async {
+        let view = profile_editor::snapshot(&state, Some(&original.id)).unwrap();
+        let mut body = original.content.clone().unwrap();
+        body["route"]["final"] = json!({"type":"reject"});
+        let saved = profile_editor::save_locked(
+            &state,
+            SaveInput {
+                id: Some(original.id.clone()),
+                binding: view.binding.unwrap(),
+                name: original.name.clone(),
+                source_json: body.to_string(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.state, "saved_pending_apply");
+        for attempt in 0..2 {
+            let source = state.subscriptions().lock().unwrap()[0].clone();
+            let _claim =
+                begin_in_flight(state.subscription_syncs(), "subscription", &source.id).unwrap();
+            let (state, original, dir) = (&state, &original, &dir);
+            let result = sync_with_publish(state, source, |input| async move {
+                assert_eq!(attempt, 1);
+                assert_eq!(input.id.as_ref(), Some(&original.id));
+                let mut next = original.clone();
+                next.content = input.content;
+                next.updated_at_unix_ms = now_unix_ms();
+                domain_store::save_proxy_configs_to_dir(&dir, std::slice::from_ref(&next))?;
+                *state.proxy_configs().lock().unwrap() = vec![next.clone()];
+                Ok(next)
+            })
+            .await;
+            let data = app_database::load_domain_data(&dir).unwrap();
+            assert_eq!(data.subscriptions[0].id, sub.id);
+            assert_eq!(
+                data.subscriptions[0].target_proxy_config_id.as_ref(),
+                Some(&original.id)
+            );
+            assert_eq!(data.proxy_configs[0].id, original.id);
+            if attempt == 0 {
+                assert!(result.is_err());
+                assert_eq!(data.proxy_configs[0].content.as_ref(), Some(&body));
+            } else {
+                result.unwrap();
+                assert_eq!(data.proxy_configs[0].content, original.content);
+            }
+        }
+    });
+    worker.join().unwrap();
+}
