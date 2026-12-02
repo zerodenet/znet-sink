@@ -470,7 +470,7 @@ pub(crate) fn save_with_real_core(socket: &str, mark_running: impl FnOnce(&AppSt
         let _guard = f.state.proxy_config_operation().lock().await;
         let view = snapshot(&f.state, Some("manual")).unwrap();
         let mut body: Value = serde_json::from_str(view.source_json.as_ref().unwrap()).unwrap();
-        body["route"]["final"] = json!({"type":"reject"});
+        body["route"]["rules"] = json!([{"condition":{"type":"domain_suffix","value":"qa.invalid"},"action":{"type":"reject"}}]);
         let saved = save_locked(&f.state, input(&view, "edited", &body.to_string()))
             .await
             .unwrap();
@@ -479,7 +479,7 @@ pub(crate) fn save_with_real_core(socket: &str, mark_running: impl FnOnce(&AppSt
             .await
             .unwrap();
         assert_eq!(before.core_instance_id, after.core_instance_id);
-        assert_ne!(before.config_revision, after.config_revision);
+        assert!(after.config_revision > before.config_revision);
         assert_eq!(current(&f)[0].content.as_ref(), Some(&body));
     });
 }
