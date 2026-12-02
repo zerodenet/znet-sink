@@ -16,15 +16,44 @@ jobs:
         with:
           ref: 6ee98e6817e6650c3155d08b3102e16ce6f55a48
           persist-credentials: false
+      - name: Verify source and official Zero release
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 6ee98e6817e6650c3155d08b3102e16ce6f55a48
+          git rev-parse HEAD
+          cd "$RUNNER_TEMP"
+          archive=zero-linux-x86_64.tar.gz
+          base=https://github.com/zerodenet/core/releases/download/v0.0.1
+          curl -fsSLO "$base/$archive"
+          curl -fsSLO "$base/$archive.sha256"
+          sha256sum -c "$archive.sha256"
+          echo "1ab96e271219b7c5f03310260c6b823c78ee20e776e33af79d5fe0a6253fce82  $archive" | sha256sum -c -
+          mkdir zero-release
+          tar -xf "$archive" -C zero-release
+          binary=$(find "$RUNNER_TEMP/zero-release" -type f -name zero)
+          test -x "$binary"
+          sha256sum "$archive" "$binary"
+          "$binary" --version
+          echo "ZNET_TEST_ZERO_BINARY=$binary" >> "$GITHUB_ENV"
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb xauth libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev
+          corepack pnpm install --frozen-lockfile
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           path: qa-overlay
           persist-credentials: false
-      - name: Measure configuration click and first ready frame
+      - name: Time conditional responses, dependency fan-out and durable publication
         run: |
-          mkdir -p "$RUNNER_TEMP/pnpm-shim"
-          corepack enable --install-directory "$RUNNER_TEMP/pnpm-shim" pnpm
-          export PATH="$RUNNER_TEMP/pnpm-shim:$PATH"
-          corepack pnpm install --frozen-lockfile
-          cp qa-overlay/.qa53/latency-ui.spec.ts tests/ui-controls/qa53-latency-temp.spec.ts
-          PLAYWRIGHT_CHROMIUM_EXECUTABLE=$(command -v google-chrome) corepack pnpm exec playwright test qa53-latency-temp --project=chromium --reporter=list
+          set -euo pipefail
+          cat qa-overlay/.qa53/latency.rs >> src-tauri/src/runtime_host/readiness_real_tests.rs
+          git apply qa-overlay/.qa53/timing.patch
+          python3 qa-overlay/.qa53/pubtime.py
+          export ZNET_SINK_DATA_DIR=$(mktemp -d)
+          for spec in '0 0 active' '31 0 other' '31 50 other' '31 50 active' '31 50 all'; do
+            read QA_RULE_COUNT QA_RULE_DELAY QA_SCOPE <<< "$spec"
+            export QA_RULE_COUNT QA_RULE_DELAY QA_SCOPE
+            echo "CASE $spec"
+            xvfb-run -a cargo test --manifest-path src-tauri/Cargo.toml --locked --lib real_manual_subscription_latency -- --ignored --nocapture
+          done
