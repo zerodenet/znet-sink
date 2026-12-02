@@ -879,38 +879,34 @@
     </div>
   {:else if activeTab === 'live' && !nativeExport}
     <div class="min-h-0 flex-1 overflow-auto">
-      <table class="w-full table-fixed text-left text-xs">
+      <table class="activity-table">
         <caption class="sr-only">实时连接</caption>
-        <thead class="sticky top-0 z-10 border-b bg-muted text-[11px] text-muted-foreground">
-          <tr>
-            <th scope="col" class="px-3 py-2 font-medium">目标</th>
-            <th scope="col" class="w-14 font-medium">协议</th>
-            <th scope="col" class="w-[17%] px-2 font-medium">出口</th>
-            <th scope="col" class="w-[14%] pr-2 text-right font-medium">上传速率</th>
-            <th scope="col" class="w-[14%] pr-2 text-right font-medium">下载速率</th>
-            <th scope="col" class="w-12"><span class="sr-only">连接操作</span></th>
-          </tr>
-        </thead>
+        <thead><tr>
+          <th scope="col">目标 / 来源</th>
+          <th scope="col" class="transport">协议 / ID</th>
+          <th scope="col" class="route">出口 / 策略</th>
+          <th scope="col" class="traffic">上传<small>速率 / 累计</small></th>
+          <th scope="col" class="traffic">下载<small>速率 / 累计</small></th>
+          <th scope="col" class="timing">持续 / 开始</th>
+          <th scope="col" class="action"><span class="sr-only">连接操作</span></th>
+        </tr></thead>
         <tbody>
           {#each visibleConnections as connection (connectionKey(connection))}
-            <tr class="border-b border-border/60 hover:bg-muted/40 focus-within:bg-muted/40">
-              <td class="px-3 py-1">
-                <button type="button" class="block max-w-full truncate rounded py-2 text-left font-medium hover:underline focus-visible:outline-ring"
-                  title={connection.destination} aria-label={`查看连接 ${connection.destination}`} onclick={() => openDetails(connection)}>
-                  {connection.destination}
-                </button>
-              </td>
-              <td class="font-mono text-[11px] text-muted-foreground">{connection.protocol.toUpperCase()}</td>
-              <td class="truncate px-2" title={connection.outboundTag}>{connection.outboundTag ?? '—'}</td>
-              <td class="pr-2 text-right tabular-nums">{isNumber(connection.throughputUpBps) ? formatBytes(connection.throughputUpBps) + '/s' : '—'}</td>
-              <td class="pr-2 text-right tabular-nums">{isNumber(connection.throughputDownBps) ? formatBytes(connection.throughputDownBps) + '/s' : '—'}</td>
-              <td class="text-center">
-                <Button variant="ghost" size="icon" class="size-7 text-muted-foreground hover:text-destructive"
-                  disabled={!canCloseConnections} title={canCloseConnections ? '终止连接' : closeUnavailableReason}
-                  aria-label={`终止连接 ${connection.destination}`} onclick={() => requestSingleTerminate(connection)}>
+            <tr>
+              <td><button class="target" aria-label={`查看连接 ${connection.destination}`} title={connection.destination}
+                onclick={() => openDetails(connection)}>{connection.destination}</button>
+                <small title={sourceLabel(connection)}>{sourceLabel(connection)}</small></td>
+              <td>{connection.protocol.toUpperCase()}<small>#{connection.flowId}</small></td>
+              <td><span class="block truncate" title={connection.outboundTag}>{connection.outboundTag ?? '—'}{connection.outcome ? ' · ' + connection.outcome : ''}</span>
+                <small title={[connection.policyTag,connection.matchedRule].filter(Boolean).join(' · ')}>{[connection.policyTag,connection.matchedRule].filter(Boolean).join(' · ')}</small></td>
+              <td class="traffic">{isNumber(connection.throughputUpBps) ? formatBytes(connection.throughputUpBps) + '/s' : '—'}<small>{formatBytes(connection.bytesUp)}</small></td>
+              <td class="traffic">{isNumber(connection.throughputDownBps) ? formatBytes(connection.throughputDownBps) + '/s' : '—'}<small>{formatBytes(connection.bytesDown)}</small></td>
+              <td>{formatDuration(connection)}<small>{formatTimestamp(connection)}</small></td>
+              <td><Button variant="ghost" size="icon" class="size-7 text-muted-foreground hover:text-destructive"
+                  disabled={!canCloseConnections} title={canCloseConnections ? '打开连接核对选择器，原行不会自动选中' : closeUnavailableReason}
+                  aria-label={`核对终止连接 ${connection.destination}`} onclick={() => requestSingleTerminate(connection)}>
                   <CircleX class="size-3.5" />
-                </Button>
-              </td>
+                </Button></td>
             </tr>
           {/each}
         </tbody>
@@ -1034,4 +1030,21 @@
   :global(.connections-shell) {
     position: relative;
   }
+  .activity-table {width:100%; table-layout:fixed; border-collapse:separate; border-spacing:0; font-size:12px; line-height:16px; text-align:left; font-variant-numeric:tabular-nums;}
+  .activity-table thead {position:sticky; top:0; z-index:1; background:var(--muted); color:var(--muted-foreground);}
+  .activity-table th {font-size:11px; font-weight:500;}
+  .activity-table th, .activity-table td {padding:3px 8px;}
+  .activity-table th:first-child,.activity-table td:first-child {padding-left:14px;}
+  .activity-table tbody tr {height:39px;}
+  .activity-table td {border-bottom:1px solid color-mix(in srgb,var(--border) 46%,transparent);}
+  .activity-table tbody tr:is(:hover,:focus-within) {background:var(--muted);}
+  .activity-table small {display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--muted-foreground); font-size:10px; line-height:13px;}
+  .activity-table .transport {width:8%;}
+  .activity-table .route {width:19%;}
+  .activity-table .traffic {width:11%; text-align:right;}
+  .activity-table .timing {width:15%;}
+  .activity-table .action {width:40px;}
+  .activity-table .target {display:block; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:600; text-align:left;}
+  :global(.connections-shell) .activity-table :global(button) {min-height:0;}
+  .activity-table .target:focus-visible {outline:2px solid var(--ring); outline-offset:1px;}
 </style>
