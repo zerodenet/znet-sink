@@ -206,6 +206,22 @@ fn domain_store_migrates_legacy_rule_profiles_to_semantic_assets() {
     assert!(migrated.artifact.is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
+#[test]
+fn domain_store_preserves_managed_rule_fetch_preferences_on_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile: RuleSetProfile = serde_json::from_value(serde_json::json!({
+        "id":"synthetic-rule","name":"Synthetic","enabled":true,"managedBySubscriptionId":"synthetic",
+        "semanticIr":{"version":1,"name":"Synthetic","rules":[]},"updatedAtUnixMs":1,
+        "source":{"url":"https://example.invalid/rules","format":"zrs","updateIntervalSecs":3600,"userAgent":"fixture"},
+        "sourceState":{"etag":"fixture"}
+    })).unwrap();
+    domain_store::save_rule_sets_to_dir(dir.path(), std::slice::from_ref(&profile)).unwrap();
+    let stored = domain_store::load_all_from_dir(dir.path()).unwrap();
+    assert_eq!(
+        serde_json::to_vec(&stored.rule_sets[0]).unwrap(),
+        serde_json::to_vec(&profile).unwrap()
+    );
+}
 fn isolated_data_dir(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

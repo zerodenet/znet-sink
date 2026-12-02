@@ -90,15 +90,14 @@ fn load_rule_sets_body(path: &Path) -> AppResult<Vec<RuleSetProfile>> {
         }
         .to_string();
         if let Some(source) = object.get_mut("source") {
-            let remote_url = source
-                .get("url")
-                .and_then(|value| value.as_str())
-                .map(str::to_string);
-            match remote_url {
-                Some(url) => *source = serde_json::json!({ "url": url, "format": legacy_format }),
-                None => {
-                    object.remove("source");
+            if source.get("url").is_some_and(serde_json::Value::is_string) {
+                // Current records carry the adapter and fetch preferences on the source.
+                // Only legacy sources need their format filled from the profile.
+                if source.get("format").is_none() {
+                    source["format"] = serde_json::Value::String(legacy_format);
                 }
+            } else {
+                object.remove("source");
             }
         }
         object.remove("format");
