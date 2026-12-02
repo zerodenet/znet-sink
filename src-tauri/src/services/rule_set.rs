@@ -381,6 +381,8 @@ pub(crate) async fn sync_managed_subscription_sources_authorized(
     let mut artifacts = Vec::with_capacity(sources.len());
     let mut failures = Vec::new();
 
+    let batch =
+        std::sync::Arc::new(znet_client_capabilities::network::ConditionalGetBatch::default());
     for managed in sources {
         check()?;
         let id = managed_rule_set_id(&id_prefix, &managed.tag);
@@ -418,8 +420,13 @@ pub(crate) async fn sync_managed_subscription_sources_authorized(
             .flatten();
 
         let result = async {
-            let values = match fetch_source(state.capabilities().clone(), &source, previous_state)
-                .await?
+            let values = match fetch_source_in_batch(
+                state.capabilities().clone(),
+                &source,
+                previous_state,
+                Some(batch.clone()),
+            )
+            .await?
             {
                 FetchOutcome::Modified(resource) => {
                     check()?;
@@ -919,6 +926,15 @@ async fn fetch_source(
     source: &RuleSetSource,
     previous: Option<&RuleSetSourceState>,
 ) -> AppResult<FetchOutcome> {
+    fetch_source_in_batch(manager, source, previous, None).await
+}
+
+async fn fetch_source_in_batch(
+    manager: znet_client_core::capability::Manager,
+    source: &RuleSetSource,
+    previous: Option<&RuleSetSourceState>,
+    batch: Option<std::sync::Arc<znet_client_capabilities::network::ConditionalGetBatch>>,
+) -> AppResult<FetchOutcome> {
     let url = source.url.clone();
     let user_agent = source
         .user_agent
@@ -933,13 +949,14 @@ async fn fetch_source(
             etag: previous.etag.clone(),
             last_modified: previous.last_modified.clone(),
         };
-        let response = network::get_conditional(
+        let response = network::get_conditional_in_batch(
             &lease,
             &url,
             &user_agent,
             MAX_INPUT_BYTES,
             &["etag", "last-modified"],
             &validators,
+            batch.as_deref(),
         )
         .and_then(|resource| resource.take(&lease))
         .map_err(failure)?;
