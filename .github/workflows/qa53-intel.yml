@@ -1,0 +1,67 @@
+name: QA 53 Intel macOS
+on:
+  push:
+    branches: [qa/53-intel-e229e4fa-20261202]
+permissions:
+  contents: read
+jobs:
+  app:
+    runs-on: macos-15-intel
+    timeout-minutes: 70
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+      TARGET: x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: e229e4fa3576d62f1570d381093b48b6f4f6ddf0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.22.0'
+      - name: Build isolated QA application
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = e229e4fa3576d62f1570d381093b48b6f4f6ddf0
+          npm install --global pnpm@9.15.9
+          pnpm install --frozen-lockfile
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path('src/lib/services/updater.svelte.ts')
+          s = p.read_text()
+          for method in ['checkForUpdate()', 'selectRelease(release: AppRelease)']:
+              signature = 'async ' + method + ': Promise<boolean> {'
+              assert s.count(signature) == 1
+              s = s.replace(signature, signature + '\n    return false;')
+          p.write_text(s)
+          PY
+          export CFG='{"identifier":"org.zerodenet.znetsink.qa53","productName":"ZNet Sink QA 53","bundle":{"createUpdaterArtifacts":false,"macOS":{"minimumSystemVersion":"13.0"}},"plugins":{"updater":{"endpoints":[]}}}'
+          rustup target add "$TARGET"
+          pnpm tauri build --ci --target "$TARGET" --bundles app --no-sign --config "$CFG" -- --locked
+      - name: Verify and archive
+        run: |
+          set -euo pipefail
+          cd "src-tauri/target/$TARGET/release/bundle/macos"
+          app="ZNet Sink QA 53.app"
+          plist="$app/Contents/Info.plist"
+          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = org.zerodenet.znetsink.qa53
+          test "$(plutil -extract CFBundleName raw "$plist")" = "ZNet Sink QA 53"
+          test "$(plutil -extract LSMinimumSystemVersion raw "$plist")" = 13.0
+          exe="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw "$plist")"
+          test "$(lipo -archs "$exe")" = x86_64
+          mkdir "$RUNNER_TEMP/qa53"
+          out="$RUNNER_TEMP/qa53"
+          git rev-parse HEAD > "$out/source-sha.txt"
+          cp "$plist" "$out/Info.plist"
+          file "$exe" | tee "$out/architecture.txt"
+          vtool -show-build "$exe" | tee "$out/deployment.txt"
+          python3 -c 'import re,sys; v=re.findall(r"\bminos\s+([\d.]+)",open(sys.argv[1]).read()); assert v and all(tuple(map(int,x.split("."))) <= (13,7,8) for x in v),v' "$out/deployment.txt"
+          tar -czf "$out/QA53-intel.app.tar.gz" "$app"
+          cd "$out"
+          shasum -a 256 QA53-intel.app.tar.gz | tee SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: qa53-intel-e229e4fa
+          path: ${{ runner.temp }}/qa53/
+          retention-days: 3
+          if-no-files-found: error
