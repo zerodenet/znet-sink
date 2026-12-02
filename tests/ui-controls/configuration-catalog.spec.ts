@@ -134,13 +134,22 @@ for (const [width,height,theme] of [[1200,800,'light'],[900,650,'light'],[900,65
     const path = testInfo.outputPath(`profiles-${width}-${theme}.png`);
     await page.screenshot({path});
     await testInfo.attach('配置列表',{path,contentType:'image/png'});
-    const edit = remote.getByRole('button',{name:'编辑更新来源'});
+    const edit = remote.getByRole('button',{name:'编辑配置'});
     await edit.focus();
     await edit.press('Enter');
-    const dialog = page.getByRole('dialog');
-    await expect(dialog.getByLabel('订阅地址')).toHaveValue('https://example.test/sub');
-    if (width === 1200) await page.screenshot({path:testInfo.outputPath('profiles-edit.png')});
-    await dialog.getByRole('button',{name:'取消'}).click();
+    const body = page.getByLabel('配置 JSON 原文');
+    await expect(body).toHaveValue(/18446744073709551615/);
+    await expect(page.locator('.profile-editor-footer')).toContainText('已开启自动更新');
+    await body.fill('{"route":{"final":{"type":"direct"}}}');
+    if (width === 1200) {
+      await expect(page.getByRole('dialog')).toHaveCSS('opacity', '1');
+      await page.screenshot({animations:'disabled',path:testInfo.outputPath('subscription-edit-warning.png')});
+    }
+    await page.getByRole('button',{name:'保存配置',exact:true}).click();
+    await expect(page.getByText('已保存，当前运行配置未变更。').first()).toBeVisible();
+    const writes = await page.evaluate(() => (window as any).profileEditorFixture.calls.filter((call:any) => ['save','activate'].includes(call.kind)));
+    expect(writes.map((call:any) => [call.kind,call.input.id])).toEqual([['save','remote-office']]);
+    await page.locator('.profile-editor-footer').getByRole('button',{name:'关闭'}).click();
     await expect(edit).toBeFocused();
   });
 }
@@ -151,4 +160,16 @@ test('explicit zero usage and an expired source remain distinguishable', async (
   await expect(remote).toContainText('0 B / 80 GiB');
   await expect(remote.getByRole('progressbar')).toHaveAttribute('value','0');
   await expect(remote).toContainText('已到期');
+});
+
+test('manual update sources keep source settings and omit the automatic overwrite notice', async ({page}) => {
+  await page.goto('/?panel=profiles-shell&mode=unified-preview&manual-update');
+  const remote = page.getByRole('article',{name:'配置 办公专线'});
+  await remote.getByRole('button',{name:'编辑配置'}).click();
+  await expect(page.getByRole('button',{name:'保存配置',exact:true})).toBeEnabled();
+  await expect(page.getByText('已开启自动更新',{exact:false})).toHaveCount(0);
+  await page.locator('.profile-editor-footer').getByRole('button',{name:'关闭'}).click();
+  await remote.getByRole('button',{name:'更多配置操作'}).click();
+  await page.getByRole('button',{name:'编辑来源设置'}).click();
+  await expect(page.getByLabel('订阅地址')).toHaveValue('https://example.test/sub');
 });

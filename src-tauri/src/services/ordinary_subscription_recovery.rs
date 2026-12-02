@@ -235,8 +235,7 @@ impl Locked<'_> {
 /// Independent of the legacy error marker: a crash or partial local phase must
 /// not make an original dispatch eligible for another download/apply.
 pub(crate) fn has_pending(state: &AppState, id: &str) -> AppResult<bool> {
-    let _ = state;
-    ledger::has_pending(&super::data_dir()?, id)
+    ledger::has_pending(&crate::configuration::workspace::recovery::directory(state)?, id)
 }
 pub(crate) fn require_sync_allowed(state: &AppState, id: &str) -> AppResult<()> {
     if has_pending(state, id)? {

@@ -554,6 +554,14 @@ fn validate_http_url(url: &str) -> AppResult<()> {
     ))
 }
 
+pub(crate) fn scheduled(profile: &SubscriptionProfile) -> bool {
+    profile.enabled
+        && profile.managed_source.is_none()
+        && profile
+            .update_interval_secs
+            .is_some_and(|s| s >= MIN_AUTO_SYNC_INTERVAL_SECS)
+}
+
 fn validate_update_interval(value: Option<u64>) -> AppResult<Option<u64>> {
     match value {
         None | Some(0) => Ok(None),
@@ -3437,7 +3445,7 @@ fn collect_due_subscription_attempts(
     let mut due = Vec::new();
 
     for profile in subscriptions.iter() {
-        if !profile.enabled || profile.managed_source.is_some() {
+        if !scheduled(profile) {
             continue;
         }
         if is_in_flight(state.subscription_syncs(), &profile.id)? {

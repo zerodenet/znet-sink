@@ -211,27 +211,52 @@ fn protected_managed_path_only_and_managed_relation_are_denied_before_body_or_fi
     }
 }
 #[test]
-fn ordinary_subscription_body_is_visible_but_cannot_be_rewritten_or_detached() {
-    let f = fixture(vec![profile(false)], vec![subscription(false)]);
-    let view = snapshot(&f.state, Some("manual")).unwrap();
-    assert!(view.source_json.unwrap().contains("18446744073709551615"));
-    assert!(view.binding.is_none());
-    let d = SaveInput {
-        id: Some("manual".into()),
-        binding: "forged".into(),
-        name: "x".into(),
-        source_json: source().to_string(),
-    };
-    assert_eq!(
-        save(&f.state, d).unwrap_err().code,
-        "profile_editor_read_only"
-    );
-    let data = app_database::load_domain_data(f.dir.path()).unwrap();
-    assert_eq!(
-        data.subscriptions[0].target_proxy_config_id.as_deref(),
-        Some("manual")
-    );
-    assert_eq!(data.proxy_configs[0].name, "original");
+fn ordinary_subscription_save_preserves_identity_selection_and_schedule() {
+    for (enabled, interval, expected) in [
+        (true, Some(60), true),
+        (true, Some(0), false),
+        (true, None, false),
+        (false, Some(60), false),
+    ] {
+        let mut sub = subscription(false);
+        sub.enabled = enabled;
+        sub.update_interval_secs = interval;
+        let mut manual = subscription(false);
+        manual.id = "second".into();
+        let subs = vec![manual, sub];
+        let mut target = profile(true);
+        target
+            .policy_selections
+            .insert("Proxy".into(), "selected".into());
+        let f = fixture(vec![target.clone()], subs.clone());
+        let view = snapshot(&f.state, Some("manual")).unwrap();
+        assert_eq!(view.subscription_auto_update, Some(expected));
+        let mut changed = source();
+        changed["runtime"]["udp_upstream_idle_timeout_seconds"] = json!(120);
+        let saved = tauri::async_runtime::block_on(save_locked(
+            &f.state,
+            input(&view, "edited", &changed.to_string()),
+        ))
+        .unwrap();
+        assert_eq!(saved.state, "saved_pending_apply");
+        let data = app_database::load_domain_data(f.dir.path()).unwrap();
+        assert_eq!(
+            serde_json::to_value(data.subscriptions).unwrap(),
+            serde_json::to_value(subs).unwrap()
+        );
+        assert_eq!(data.proxy_configs.len(), 1);
+        let stored = &data.proxy_configs[0];
+        assert!(stored.active);
+        assert_eq!(stored.id, target.id);
+        assert_eq!(stored.content, Some(changed));
+        assert_eq!(stored.policy_selections, target.policy_selections);
+        assert_eq!(
+            save(&f.state, input(&view, "stale", "{}"))
+                .unwrap_err()
+                .code,
+            "profile_editor_conflict"
+        );
+    }
 }
 #[test]
 fn readonly_transition_after_snapshot_blocks_original_validate_and_save() {
@@ -420,4 +445,41 @@ fn lost_create_delivery_can_only_read_the_original_fixed_target_and_never_repeat
         Some(target)
     );
     assert!(f.state.configuration().transaction().is_none());
+}
+
+/// Drive the same guarded save as the desktop command against an owned test core.
+pub(crate) fn save_with_real_core(socket: &str, mark_running: impl FnOnce(&AppState)) {
+    let mut target = profile(true);
+    target.content =
+        Some(json!({"inbounds":[],"outbounds":[],"route":{"rules":[],"final":{"type":"direct"}}}));
+    let f = fixture(vec![target], vec![subscription(false)]);
+    {
+        let mut app = f.state.app_config().lock().unwrap();
+        app.core.socket = Some(socket.to_owned());
+        app_config_store::save(&f.dir.path().join("app-config.json"), &app).unwrap();
+    }
+    mark_running(&f.state);
+    let options = crate::models::core::CoreIpcOptions {
+        socket: Some(socket.to_owned()),
+        timeout_ms: Some(5000),
+    };
+    tauri::async_runtime::block_on(async {
+        let before = crate::kernel::zero::queries::runtime_identity(Some(options.clone()))
+            .await
+            .unwrap();
+        let _guard = f.state.proxy_config_operation().lock().await;
+        let view = snapshot(&f.state, Some("manual")).unwrap();
+        let mut body: Value = serde_json::from_str(view.source_json.as_ref().unwrap()).unwrap();
+        body["route"]["final"] = json!({"type":"reject"});
+        let saved = save_locked(&f.state, input(&view, "edited", &body.to_string()))
+            .await
+            .unwrap();
+        assert_eq!(saved.state, "saved_applied");
+        let after = crate::kernel::zero::queries::runtime_identity(Some(options))
+            .await
+            .unwrap();
+        assert_eq!(before.core_instance_id, after.core_instance_id);
+        assert_ne!(before.config_revision, after.config_revision);
+        assert_eq!(current(&f)[0].content.as_ref(), Some(&body));
+    });
 }

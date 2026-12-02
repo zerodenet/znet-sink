@@ -160,11 +160,12 @@
           {/if}
           <div class="card-actions">
             <div class="tools">
-              {#if kind !== 'managed' && canEdit}
-                <Button size="sm" variant="ghost" disabled={busy} aria-label={kind === 'local' ? '编辑配置' : '编辑更新来源'} onclick={(event) => {
-                  if (entry.sources.length > 1) { detailId = entry.id; return; }
+              {#if kind !== 'managed' && canEdit && (!entry.hasContent || kind === 'local' || store.uiMode === 'pro')}
+                <Button size="sm" variant="ghost" disabled={busy} aria-label={entry.hasContent ? '编辑配置' : '编辑更新来源'} onclick={(event) => {
+                  if (!entry.hasContent && entry.sources.length > 1) { detailId = entry.id; return; }
                   editTrigger = event.currentTarget;
-                  if (single) { editingSource = single; showSource = true; } else editLocal(entry);
+                  if (entry.hasContent) editLocal(entry);
+                  else if (single) { editingSource = single; showSource = true; }
                 }}><Pencil class="size-4" />编辑</Button>
               {:else if kind === 'managed'}
                 <Button size="sm" variant="ghost" disabled={!canOpenPlugin} onclick={() => store.openTab('plugins')}><Puzzle class="size-4" />前往来源插件</Button>
@@ -223,7 +224,7 @@
     {/if}
   </Dialog.Content>
 </Dialog.Root>
-{#if showLocal}<ConfigurationEditor profileId={editingProfileId} onsaved={saved} onclose={closeEditor} />{/if}
+{#if showLocal}<ConfigurationEditor profileId={editingProfileId} onsaved={refresh} onclose={closeEditor} />{/if}
 {#if showSource}<SubscriptionEditor source={editingSource} onsaved={saved} onclose={closeEditor} />{/if}
 <Dialog.Root bind:open={showCreate}><Dialog.Content>
   <Dialog.Header><Dialog.Title>添加配置</Dialog.Title><Dialog.Description>选择配置来源，所有配置在同一个列表中管理。</Dialog.Description></Dialog.Header>

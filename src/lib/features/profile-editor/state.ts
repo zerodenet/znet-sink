@@ -1,5 +1,5 @@
 import type { ProfileEditorPorts, ProfileEditorSnapshot, ProfileEditorView, FieldIssue } from '$lib/features/profile-editor/types';
-const initial = (): ProfileEditorView => ({phase:'idle',id:null,createTargetId:null,binding:null,name:'',sourceJson:'',originalName:'',originalJson:'',readOnlyReason:null,validationScope:'',message:null,issues:[],readingFile:false,checkingLocal:false,localFacts:null});
+const initial = (): ProfileEditorView => ({phase:'idle',id:null,createTargetId:null,binding:null,name:'',sourceJson:'',subscriptionAutoUpdate:null,applied:false,originalName:'',originalJson:'',readOnlyReason:null,validationScope:'',message:null,issues:[],readingFile:false,checkingLocal:false,localFacts:null});
 const nonempty=(value:unknown):value is string=>typeof value==='string' && value.length>0;
 const u64=(value:unknown):value is string=>typeof value==='string' && /^(0|[1-9]\d{0,19})$/.test(value) && BigInt(value)<=18446744073709551615n;
 function snapshot(value:ProfileEditorSnapshot, expected:string|null):ProfileEditorSnapshot {
@@ -31,6 +31,7 @@ export class ProfileEditor {
     this.view.id=value.targetId;this.view.createTargetId=value.createTargetId;this.view.binding=value.binding;this.view.name=value.name;this.view.sourceJson=value.sourceJson??(value.targetId===null && value.binding && !value.readOnlyReason ? '{}' : '');
     this.view.originalName=this.view.name;this.view.originalJson=this.view.sourceJson;
     this.view.readOnlyReason=value.readOnlyReason??(!value.binding || (value.sourceJson===null && value.targetId!==null) ? '编辑绑定或正文未提供，不能保存；请重新读取来源' : null);
+    this.view.subscriptionAutoUpdate=value.subscriptionAutoUpdate??null;
     this.view.validationScope=value.validationScope;
   }
   async open(id?:string){
@@ -68,9 +69,9 @@ export class ProfileEditor {
     const epoch=this.epoch,edit=this.edit;const expectedTarget=this.view.id??this.view.createTargetId;const name=this.view.name.trim();this.view.phase='saving';this.view.message=null;this.view.issues=[];this.emit();
     try{const result=await this.ports.save({...input,name});
       if(!this.current(epoch,edit)){if(this.alive){if(this.epoch===epoch && this.view.phase==='saving'){this.view.phase='unknown';this.view.message='原保存结果已返回，但当前草稿已变化；请核对本地版本，不能重复提交。';}this.lateSave();}return false;}
-      if(result.state!=='saved_pending_apply' || !expectedTarget)throw Error('invalid-save');const saved=snapshot(result.snapshot,expectedTarget);if(!nonempty(saved.binding) || typeof saved.sourceJson!=='string' || saved.readOnlyReason!==null || !u64(saved.sourceUpdatedAtUnixMs))throw Error('invalid-save');this.accept(saved);this.view.phase='saved';this.view.message='已保存，待应用；本地保存不代表内核或 VPN 生效。';return true;
+      if(!['saved_pending_apply','saved_applied'].includes(result.state) || !expectedTarget)throw Error('invalid-save');const saved=snapshot(result.snapshot,expectedTarget);if(!nonempty(saved.binding) || typeof saved.sourceJson!=='string' || saved.readOnlyReason!==null || !u64(saved.sourceUpdatedAtUnixMs))throw Error('invalid-save');this.accept(saved);this.view.phase='saved';this.view.applied=result.state==='saved_applied';this.view.message=this.view.applied?'已保存，当前内核已应用。':saved.subscriptionAutoUpdate!=null?'已保存，当前运行配置未变更。':'已保存，待应用；本地保存不代表内核或 VPN 生效。';return true;
     }catch(error){if(!this.current(epoch,edit)){if(this.alive){if(this.epoch===epoch && this.view.phase==='saving'){this.view.phase='unknown';this.view.message='原保存结果已返回，但当前草稿已变化；请核对本地版本，不能重复提交。';}this.lateSave();}return false;}
-      const rejected=['invalid_argument','native_validation_failed','profile_editor_conflict','profile_editor_read_only','mode_restricted','permission_denied'].includes(code(error)??'');
+      const rejected=['invalid_argument','native_validation_failed','profile_editor_conflict','profile_editor_read_only','mode_restricted','permission_denied','workspace_preflight_rejected'].includes(code(error)??'');
       this.view.phase=rejected?'ready':'unknown';this.view.issues=fieldIssues(error);this.view.message=code(error)==='profile_editor_conflict'?'来源已变化；草稿保留，请明确重新读取后编辑。':rejected?'保存被拒绝，原文和草稿保留；请修正后重试。':'本地保存结果未确认；草稿保留，不会重复提交。请只读核对本地版本。';return false;
     }finally{this.emit();}
   }

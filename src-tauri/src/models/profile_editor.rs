@@ -8,6 +8,7 @@ pub struct Snapshot {
     pub binding: Option<String>,
     pub name: String,
     pub source_json: Option<String>,
+    pub subscription_auto_update: Option<bool>,
     pub read_only_reason: Option<String>,
     pub source_updated_at_unix_ms: Option<String>,
     pub validation_scope: String,

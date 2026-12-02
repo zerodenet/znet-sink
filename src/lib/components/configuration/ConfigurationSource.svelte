@@ -35,7 +35,7 @@
     {#if source.managedSource}<Button size="sm" variant="outline" disabled={!canOpenPlugin} onclick={onplugin}>前往来源插件</Button>
     {:else}
       <Button size="sm" variant="outline" disabled={busy || failure?.unknown} onclick={onupdate}>更新来源</Button>
-      <Button size="sm" variant="ghost" disabled={busy} onclick={onedit}>编辑来源</Button>
+      <Button size="sm" variant="ghost" disabled={busy} onclick={onedit}>编辑来源设置</Button>
       <Button size="sm" variant="ghost" disabled={busy || !canRemove} onclick={onremove}>移除来源</Button>
       <Button size="sm" variant="outline" disabled={busy} onclick={onmanage}>来源状态与结果核对</Button>
     {/if}

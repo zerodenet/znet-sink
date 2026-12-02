@@ -143,6 +143,7 @@ if (new URLSearchParams(location.search).get('mode') === 'unified-preview' && ca
   catalogSources[2].name = '旅行备用';
   profiles.push({...profiles[1], id:'remote-office', name:'办公专线'});
   catalogSources.push({...catalogSources[0], id:'office-url', name:'办公专线', targetProxyConfigId:'remote-office',
+    updateIntervalSecs:new URLSearchParams(location.search).has('manual-update') ? 0 : 3600,
     usedBytes:18.5 * 2 ** 30, totalBytes:80 * 2 ** 30, lastSyncAtUnixMs:Date.UTC(2026,11,1), expireAtUnixMs:Date.UTC(2026,11,31)});
   catalogSources[0].usedBytes = 32;
   catalogSources[1].usedBytes = 120;
