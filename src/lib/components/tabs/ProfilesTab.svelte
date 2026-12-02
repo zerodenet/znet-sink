@@ -5,7 +5,7 @@
   import ProfileRemovalDialog from '$lib/components/mobile/ProfileRemovalDialog.svelte';
   import DraggableModal from '$lib/components/DraggableModal.svelte';
   import { untrack } from 'svelte';
-  import { Search, RefreshCw, Plus, Ellipsis, Check } from '@lucide/svelte';
+  import { Search, RefreshCw, Plus, Ellipsis, Check, Pencil, FileJson, CloudDownload, Puzzle, CalendarDays, Clock3 } from '@lucide/svelte';
   import { store } from '$lib/services/store.svelte';
   import { guiState } from '$lib/services/gui-state.svelte';
   import { proxyConfigSignal } from '$lib/services/proxy-config-signal.svelte';
@@ -19,7 +19,7 @@
   import type { SubscriptionProfile, SubscriptionRemovalPreview } from '$lib/types/domain';
   import ConfigurationEditor from '$lib/components/configuration/ConfigurationEditor.svelte';
   import SubscriptionEditor from '$lib/components/configuration/SubscriptionEditor.svelte';
-  import { subscriptionFailureSummary } from '$lib/features/mobile/subscription-usage';
+  import { subscriptionFailureSummary, subscriptionUsage } from '$lib/features/mobile/subscription-usage';
   import ConfigurationSource from '$lib/components/configuration/ConfigurationSource.svelte';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
@@ -71,6 +71,20 @@
     try { await guiState.refreshNodeStateAfterConfigChange(); }
     catch { toast.warning('配置已保存，但节点状态刷新失败，请稍后刷新查看'); }
   }
+  let editTrigger: HTMLElement | null = null;
+  function closeEditor() {
+    showLocal = false;
+    showSource = false;
+    const trigger = editTrigger;
+    editTrigger = null;
+    if (trigger) requestAnimationFrame(() => trigger.focus());
+  }
+  const shortDate = new Intl.DateTimeFormat('zh-CN', {year:'numeric', month:'2-digit', day:'2-digit'});
+  function bytes(value: number) {
+    const units = ['B','KiB','MiB','GiB','TiB','PiB'];
+    const index = Math.min(units.length - 1, Math.floor(Math.log2(Math.max(1,value)) / 10));
+    return `${Number((value / 1024 ** index).toFixed(1))} ${units[index]}`;
+  }
   function editLocal(entry?: ConfigurationEntry) { editingProfileId = entry?.profileId ?? null; showLocal = true; }
   function update(source: SubscriptionProfile) {
     if (!canEdit || source.managedSource || subscriptionFailureSummary(source.lastError)?.unknown) return;
@@ -117,26 +131,56 @@
       {#each filtered as entry (entry.id)}
         {@const kind = configurationKind(entry)}
         {@const source = entry.sources.find(item => !item.managedSource)}
-        <article class="config-row" aria-label={`配置 ${entry.name}`}>
+        {@const single = entry.sources.length === 1 ? entry.sources[0] : null}
+        {@const usage = single && subscriptionUsage(single)}
+        {@const Icon = kind === 'local' ? FileJson : kind === 'managed' ? Puzzle : CloudDownload}
+        <article class="config-card" class:active={entry.active} aria-label={`配置 ${entry.name}`}>
           <div class="identity">
-            <h3>{entry.name}</h3>
+            <span class="source-icon"><Icon class="size-5" /></span>
+            <div class="heading"><h3>{entry.name}</h3>
+              <p class="metadata">{kind === 'local' ? entry.path ? '本地文件' : '本地 JSON' : kind === 'managed' ? '插件托管' : '远端 URL'}{entry.sources.length > 1 ? ` · ${entry.sources.length} 个更新来源` : ''}{!entry.hasContent ? ' · 待更新' : ''}</p>
+            </div>
             {#if entry.active}<span class="in-use"><Check class="size-3.5" />使用中</span>{/if}
           </div>
-          <p class="metadata origin">{kind === 'local' ? entry.path ? '本地文件' : '本地 JSON' : kind === 'managed' ? '插件托管' : '远端 URL'}{entry.sources.length > 1 ? ` · ${entry.sources.length} 个更新来源` : ''}{!entry.hasContent ? ' · 待更新' : ''}</p>
-          <div class="row-actions">
-            {#if entry.hasContent && source && kind !== 'managed'}
-              <Button size="icon-sm" variant="ghost" aria-label={entry.sources.length > 1 ? '选择更新来源' : '更新配置'} title={entry.sources.length > 1 ? '选择更新来源' : '更新配置'} disabled={busy || !canEdit || (entry.sources.length === 1 && !!subscriptionFailureSummary(source.lastError)?.unknown)} onclick={() => { if (entry.sources.length === 1) update(source); else detailId = entry.id; }}><RefreshCw class="size-4" /></Button>
-            {/if}
+          {#if usage && (usage.used !== null || usage.total !== null)}
+            <div class="quota"><div class="quota-values">
+              <span>{usage.used !== null ? '已用流量' : '总额度'}</span>
+              <strong>{bytes(usage.used ?? usage.total!)}{#if usage.used !== null && usage.total !== null}<small>{' / '}{bytes(usage.total)}</small>{/if}</strong>
+            </div>
+            {#if usage.percent !== null}<progress aria-label="已用额度" value={usage.percent} max="100"></progress>{/if}</div>
+          {/if}
+          {#if kind === 'local' && entry.updatedAtUnixMs > 0}
+            <div class="dates"><span><Clock3 class="size-3.5" />保存 {shortDate.format(entry.updatedAtUnixMs)}</span>{#if entry.format}<span>{entry.format.toUpperCase()}</span>{/if}</div>
+          {/if}
+          {#if single && (single.lastSyncAtUnixMs != null || single.expireAtUnixMs != null)}
+            <div class="dates">
+              {#if single.lastSyncAtUnixMs != null}<span><Clock3 class="size-3.5" />同步 {shortDate.format(single.lastSyncAtUnixMs)}</span>{/if}
+              {#if single.expireAtUnixMs != null}<span><CalendarDays class="size-3.5" />{single.expireAtUnixMs < Date.now() ? '已到期' : '到期'} {shortDate.format(single.expireAtUnixMs)}</span>{/if}
+            </div>
+          {/if}
+          <div class="card-actions">
+            <div class="tools">
+              {#if kind !== 'managed' && canEdit}
+                <Button size="sm" variant="ghost" disabled={busy} aria-label={kind === 'local' ? '编辑配置' : '编辑更新来源'} onclick={(event) => {
+                  if (entry.sources.length > 1) { detailId = entry.id; return; }
+                  editTrigger = event.currentTarget;
+                  if (single) { editingSource = single; showSource = true; } else editLocal(entry);
+                }}><Pencil class="size-4" />编辑</Button>
+              {:else if kind === 'managed'}
+                <Button size="sm" variant="ghost" disabled={!canOpenPlugin} onclick={() => store.openTab('plugins')}><Puzzle class="size-4" />前往来源插件</Button>
+              {/if}
+              {#if entry.hasContent && source && kind !== 'managed'}
+                <Button size="icon-sm" variant="ghost" aria-label={entry.sources.length > 1 ? '选择更新来源' : '更新配置'} title={entry.sources.length > 1 ? '选择更新来源' : '更新配置'} disabled={busy || !canEdit || (entry.sources.length === 1 && !!subscriptionFailureSummary(source.lastError)?.unknown)} onclick={() => { if (entry.sources.length === 1) update(source); else detailId = entry.id; }}><RefreshCw class="size-4" /></Button>
+              {/if}
+              <Button size="icon-sm" variant="ghost" aria-label="更多配置操作" title="配置详情" onclick={() => detailId = entry.id}><Ellipsis class="size-4" /></Button>
+            </div>
             {#if !entry.active}
               {#if entry.hasContent && entry.profileId}
-                <Button size="sm" variant="ghost" disabled={busy || !canEdit} data-desktop-guide-target="activate" onclick={() => activate(entry)}>启用配置</Button>
-              {:else if kind === 'managed'}
-                <Button size="sm" variant="ghost" disabled={!canOpenPlugin} onclick={() => store.openTab('plugins')}>前往来源插件</Button>
-              {:else if source}
+                <Button size="sm" variant="outline" disabled={busy || !canEdit} data-desktop-guide-target="activate" onclick={() => activate(entry)}>启用配置</Button>
+              {:else if kind !== 'managed' && source}
                 <Button size="sm" variant="outline" disabled={busy || !canEdit || !!subscriptionFailureSummary(source.lastError)?.unknown} onclick={() => update(source)}>更新配置</Button>
               {/if}
             {/if}
-            <Button size="icon-sm" variant="ghost" aria-label="更多配置操作" title="配置详情" onclick={() => detailId = entry.id}><Ellipsis class="size-4" /></Button>
           </div>
           {#if entry.missingProfile}<p class="error row-notice">原关联配置已缺失；更新来源仍保留。</p>{/if}
           {#each entry.sources as source (source.id)}
@@ -179,8 +223,8 @@
     {/if}
   </Dialog.Content>
 </Dialog.Root>
-{#if showLocal}<ConfigurationEditor profileId={editingProfileId} onsaved={saved} onclose={() => showLocal = false} />{/if}
-{#if showSource}<SubscriptionEditor source={editingSource} onsaved={saved} onclose={() => showSource = false} />{/if}
+{#if showLocal}<ConfigurationEditor profileId={editingProfileId} onsaved={saved} onclose={closeEditor} />{/if}
+{#if showSource}<SubscriptionEditor source={editingSource} onsaved={saved} onclose={closeEditor} />{/if}
 <Dialog.Root bind:open={showCreate}><Dialog.Content>
   <Dialog.Header><Dialog.Title>添加配置</Dialog.Title><Dialog.Description>选择配置来源，所有配置在同一个列表中管理。</Dialog.Description></Dialog.Header>
   <Dialog.Body class="grid gap-3">
@@ -213,29 +257,37 @@
   .toolbar { padding:8px 4px 16px; display:grid; gap:16px; }
   .toolbar-top,.filters { display:flex; gap:12px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
   .title-block h2 { font-size:24px; line-height:32px; font-weight:600; }
-  .current-block,.row-actions,.identity,.in-use { display:flex; align-items:center; }
+  .current-block,.identity,.in-use { display:flex; align-items:center; }
   .current-block { gap:8px; flex-wrap:wrap; }
   .toolbar-search { position:relative; width:260px; max-width:100%; flex:0 1 260px; }
   .search-icon { position:absolute; left:12px; top:50%; transform:translateY(-50%); color:var(--muted-foreground); pointer-events:none; }
   .list-shell { min-height:0; overflow:auto; padding:0 4px; }
-  .config-list { border-block:1px solid var(--border); }
-  .config-row { min-height:44px; padding:4px 8px; display:grid; grid-template-columns:minmax(0,1fr) minmax(120px,24%) minmax(150px,auto); align-items:center; column-gap:12px; }
-  .config-row + .config-row { border-top:1px solid var(--border); }
-  .config-row:hover,.config-row:focus-within { background:var(--muted); }
-  .identity { flex-wrap:wrap; gap:4px 12px; min-width:0; }
-  .identity h3 { font-size:14px; line-height:20px; font-weight:600; overflow-wrap:anywhere; }
-  .in-use { gap:4px; color:var(--primary); font-size:12px; white-space:nowrap; }
-  .metadata,footer { font-size:12px; color:var(--muted-foreground); overflow-wrap:anywhere; }
-  .path { font-family:monospace; }
-  .row-actions { justify-content:flex-end; gap:4px; }
-  .row-notice { grid-column:1/-1; padding:4px 0; }
+  .config-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr)); gap:12px; align-items:stretch; }
+  .config-card { display:flex; flex-direction:column; min-width:0; gap:12px; padding:16px 16px 8px; border:1px solid var(--border); border-radius:12px; background:var(--card); }
+  .config-card.active { border-color:var(--accent-foreground); }
+  .identity,.tools,.dates,.dates span,.in-use { display:flex; align-items:center; }
+  .identity { gap:12px; }
+  .heading { flex:1; min-width:0; }
+  .heading h3 { font-size:16px; line-height:24px; font-weight:600; overflow-wrap:anywhere; }
+  .source-icon { flex:none; width:36px; height:36px; border-radius:8px; display:grid; place-items:center; background:var(--muted); color:var(--muted-foreground); }
+  .active .source-icon { background:var(--accent); color:var(--accent-foreground); }
+  .in-use { gap:4px; color:var(--accent-foreground); font-size:12px; }
+  .metadata,footer,.dates,.quota-values span,.quota-values small { font-size:12px; color:var(--muted-foreground); }
+  .path { font-family:monospace; overflow-wrap:anywhere; }
+  .quota-values,.card-actions { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .quota-values strong { font-variant-numeric:tabular-nums; font-size:14px; }
+  .quota-values small { font-weight:400; }
+  progress { width:100%; height:6px; display:block; margin-top:6px; border:0; border-radius:8px; overflow:hidden; appearance:none; background:var(--muted); }
+  progress::-webkit-progress-bar { background:var(--muted); }
+  progress::-webkit-progress-value { background:var(--accent-foreground); border-radius:8px; }
+  .dates { gap:4px 16px; flex-wrap:wrap; } .dates span { gap:4px; }
+  .card-actions { margin-top:auto; border-top:1px solid var(--border); padding-top:6px; flex-wrap:wrap; }
+  .tools { gap:2px; }
+  .row-notice { padding-bottom:8px; }
   .error { color:var(--destructive); font-size:12px; overflow-wrap:anywhere; }
   .empty { padding:40px 10px; color:var(--muted-foreground); text-align:center; }
   footer { padding:12px 8px; }
   @container(max-width:560px) {
-    .config-row { grid-template-columns:minmax(0,1fr) auto; }
-    .origin { grid-column:1; }
-    .row-actions { grid-column:2; grid-row:1 / 3; }
     .toolbar-search { flex-basis:100%; }
   }
 </style>

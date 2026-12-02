@@ -1,8 +1,12 @@
 import { expect, test } from '@playwright/test';
 test('unified catalog local editor preserves host text and saves without activation', async ({ page }) => {
   await page.goto('/?panel=profiles&mode=unified&fixture=profile-editor');
-  await page.getByRole('article', { name: '配置 日常网络配置', exact: true }).getByRole('button', { name: '更多配置操作' }).click();
-  await page.getByRole('button', {name:'编辑配置', exact:true}).click();
+  const edit = page.getByRole('article', {name:'配置 日常网络配置'}).getByRole('button',{name:'编辑配置'});
+  await edit.click();
+  await expect(page.getByLabel('配置 JSON 原文')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(edit).toBeFocused();
+  await edit.click();
   const body = page.getByLabel('配置 JSON 原文');
   await expect(body).toHaveValue(/18446744073709551615/);
   const original = await body.inputValue();
@@ -91,17 +95,6 @@ for (const [width, height, theme] of [[1200, 800, 'light'], [900, 650, 'dark']] 
     await expect(card('托管配置').getByRole('button',{name:'前往来源插件'})).toBeEnabled();
     await expect(card('托管配置').getByRole('button',{name:'更新配置'})).toHaveCount(0);
     await expect(card('日常网络配置').getByRole('button',{name:'启用配置'})).toHaveCount(0);
-    const rows = await list.locator('article').evaluateAll(elements => elements.map(row => {
-      const box = row.getBoundingClientRect();
-      const more = row.querySelector('[aria-label="更多配置操作"]')!.getBoundingClientRect();
-      return {left:box.left, right:more.right, top:box.top, height:box.height};
-    }));
-    for (const [index,row] of rows.entries()) {
-      expect(row.left).toBe(rows[0].left);
-      expect(row.right).toBe(rows[0].right);
-      if (index) expect(row.top).toBeGreaterThanOrEqual(rows[index-1].top + rows[index-1].height - 1);
-    }
-    expect(rows[0].height).toBeLessThanOrEqual(48);
     const pending = card('待同步来源');
     await pending.getByRole('button',{name:'更新配置'}).click();
     await expect(pending.getByRole('button',{name:'启用配置'})).toHaveAttribute('data-desktop-guide-target','activate');
@@ -129,12 +122,33 @@ for (const [width,height,theme] of [[1200,800,'light'],[900,650,'light'],[900,65
     await page.setViewportSize({width,height});
     await page.goto(`/?panel=profiles-shell&mode=unified-preview&theme=${theme}`);
     const rows = page.getByRole('article');
-    await expect(rows).toHaveCount(5);
+    await expect(rows).toHaveCount(6);
     await expect(page.getByRole('heading',{name:'配置管理'})).toBeVisible();
     await expect(page.locator('.config-list')).not.toContainText('https://');
     await page.evaluate(async () => { await document.fonts.ready; await Promise.all(Array.from(document.images, image => image.decode())); });
+    const remote = page.getByRole('article',{name:'配置 办公专线'});
+    await expect(remote).toContainText('18.5 GiB / 80 GiB');
+    await expect(remote.getByRole('progressbar')).toHaveAttribute('value','23.125');
+    await expect(page.getByRole('article',{name:'配置 工作配置'}).locator('.quota')).toHaveCount(0);
+    await expect(page.getByRole('article',{name:'配置 旅行备用'}).locator('.quota')).toHaveCount(0);
     const path = testInfo.outputPath(`profiles-${width}-${theme}.png`);
     await page.screenshot({path});
     await testInfo.attach('配置列表',{path,contentType:'image/png'});
+    const edit = remote.getByRole('button',{name:'编辑更新来源'});
+    await edit.focus();
+    await edit.press('Enter');
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByLabel('订阅地址')).toHaveValue('https://example.test/sub');
+    if (width === 1200) await page.screenshot({path:testInfo.outputPath('profiles-edit.png')});
+    await dialog.getByRole('button',{name:'取消'}).click();
+    await expect(edit).toBeFocused();
   });
 }
+
+test('explicit zero usage and an expired source remain distinguishable', async ({page}) => {
+  await page.goto('/?panel=profiles-shell&mode=unified-preview&zero');
+  const remote = page.getByRole('article',{name:'配置 办公专线'});
+  await expect(remote).toContainText('0 B / 80 GiB');
+  await expect(remote.getByRole('progressbar')).toHaveAttribute('value','0');
+  await expect(remote).toContainText('已到期');
+});
