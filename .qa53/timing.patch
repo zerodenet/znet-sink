@@ -1,0 +1,60 @@
+--- a/src-tauri/src/services/subscription.rs
++++ b/src-tauri/src/services/subscription.rs
+@@ -894,6 +894,7 @@
+             .map(conditional_sync::Cache::validators)
+             .unwrap_or_default()
+     };
++    let perf = std::time::Instant::now();
+     let response = fetch_subscription_content(
+         state.capabilities().clone(),
+         subscription.url.clone(),
+@@ -901,6 +902,7 @@
+         validators,
+     )
+     .await?;
++    eprintln!("PERF download {}",perf.elapsed().as_micros());
+     if response.not_modified {
+         // Serialize against local material edits, then recheck both identities.
+         let _operation = state.proxy_config_operation().lock().await;
+@@ -925,6 +927,7 @@
+         .await?;
+         return Ok(updated);
+     }
++    let perf = std::time::Instant::now();
+     let parsed =
+         parse_subscription_content(&response.content, &subscription.format).map_err(|_| {
+             AppError {
+@@ -933,6 +936,7 @@
+                 details: None,
+             }
+         })?;
++    eprintln!("PERF parse {}",perf.elapsed().as_micros());
+     let now = now_unix_ms();
+     let target_proxy_config_id = subscription
+         .target_proxy_config_id
+@@ -1026,6 +1030,7 @@
+     P: FnOnce(ProxyConfigUpsert, SubscriptionProfile, SubscriptionProfile) -> F,
+     F: std::future::Future<Output = AppResult<(ProxyConfigProfile, Option<SubscriptionProfile>)>>,
+ {
++    let perf = std::time::Instant::now();
+     let parsed = Box::pin(prepare_parsed_subscription(
+         state,
+         &subscription,
+@@ -1034,6 +1039,7 @@
+         None,
+     ))
+     .await?;
++    eprintln!("PERF rules {}",perf.elapsed().as_micros());
+     ensure_subscription_unchanged(state, &subscription)?;
+     let input =
+         prepare_synced_proxy_config_upsert(state, &subscription, &target_proxy_config_id, parsed)?;
+@@ -1045,7 +1051,9 @@
+         now,
+     );
+     phase.set(SyncPublicationPhase::Publishing);
++    let perf = std::time::Instant::now();
+     let result = Box::pin(publish(input, subscription.clone(), next_source)).await;
++    eprintln!("PERF publish {}",perf.elapsed().as_micros());
+     if rejection_has_no_effect && result.is_err() {
+         phase.set(SyncPublicationPhase::Preparing);
+     }
