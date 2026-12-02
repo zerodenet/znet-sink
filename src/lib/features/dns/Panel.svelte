@@ -275,13 +275,13 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    padding: 0 0 16px;
+    gap: var(--diagnostic-block-gap, 10px);
+    padding: 0 0 var(--diagnostic-section-gap, 16px);
     flex-shrink: 0;
   }
 
   .diag-tool + .diag-tool {
-    padding-top: 16px;
+    padding-top: var(--diagnostic-section-gap, 16px);
     border-top: 1px solid var(--border);
   }
 
@@ -318,9 +318,9 @@
   .diag-form {
     min-width: 0;
     display: flex;
-    align-items: center;
+    align-items: var(--diagnostic-align, center);
     flex-wrap: wrap;
-    gap: 7px;
+    gap: var(--diagnostic-form-gap, 7px);
   }
 
   :global(.diag-select) {
@@ -488,10 +488,10 @@
     user-select: text;
     -webkit-user-select: text;
   }
-  .cache-tool label { display:flex;flex-direction:column;gap:6px;min-width:0;flex:1 1 150px;font-size:12px; }
+  .cache-tool label { display:flex;flex-direction:column;gap:var(--diagnostic-label-gap, 6px);min-width:0;flex:1 1 150px;font-size:12px; }
   .cache-facts { font-size:12px;overflow-wrap:anywhere; }
   .cache-facts dl { display:grid;grid-template-columns:75px minmax(0,1fr);gap:7px;border-top:1px solid var(--border);padding:10px 0; }
   .cache-facts dd { min-width:0;overflow-wrap:anywhere; }
-  .diag-tool :global(button), .diag-tool :global(input), .job-strip :global(button) { min-height:44px; }
+  .diag-tool :global(button), .diag-tool :global(input), .job-strip :global(button) { min-height:var(--diagnostic-field-height, 44px); }
   @media(max-width:360px) { .fake-summary { grid-template-columns:minmax(0,1fr); } .dns-name { max-width:100%; } }
 </style>

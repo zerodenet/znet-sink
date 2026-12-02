@@ -1,7 +1,12 @@
 <script lang="ts">
+  import { isOnboardingRequired, completeOnboarding, shouldStartDesktopGuide } from '$lib/services/onboarding';
+  import { listConfigurations } from '$lib/services/configuration-catalog';
   import { onMount } from 'svelte';
-  import { Button } from '$lib/components/ui/button';
+  import AppConfigPanel from '$lib/components/settings/AppConfigPanel.svelte';
   import DesktopFirstUseGuide from '$lib/components/WelcomeGuide/DesktopFirstUseGuide.svelte';
+  import TitleBar from '$lib/components/TitleBar.svelte';
+  import AppHeader from '$lib/components/AppHeader.svelte';
+  import CoreConfigPanel from '$lib/components/settings/CoreConfigPanel.svelte';
   import OverviewTab from '$lib/components/tabs/OverviewTab.svelte';
   import ProfilesTab from '$lib/components/tabs/ProfilesTab.svelte';
   import { guiState, store } from './tun-state.svelte';
@@ -9,11 +14,12 @@
   let ready = $state(false);
   let open = $state(false);
   let attempts = $state(0);
-  onMount(() => {
+  onMount(async () => {
     Object.assign(store, {
-      uiMode:'lite', activeTab:'overview',
+      uiMode:'lite', activeTab:'overview', settingsSection:'general',
+      resetOnboarding() { store.openTab('overview'); open = true; },
       openSettings(section:string) { store.settingsSection = section; store.openTab('settings'); },
-      closeDesktopGuide() { localStorage.setItem('fixture-guide-closed','yes'); open = false; },
+      closeDesktopGuide() { completeOnboarding(localStorage); open = false; },
     });
     const connection = { state:'disconnected', processState:'stopped', coreAvailable:false, systemProxyEnabled:false };
     Object.assign(guiState, {
@@ -21,7 +27,7 @@
       coreOverview:{coreState:'running'}, configNodes:[], policyGroups:[], canConnect:true,
       isSystemProxyEnabled:false, isTunEnabled:false, isTunDesiredEnabled:false, isConnected:false,
       tunStatus:{enabled:false,supported:true,healthy:true,autoRoute:true},
-      refreshAll:async () => {},
+      refreshAll:async () => { Object.assign(guiState, {connectionUpdatedAt:Date.now()}); },
       connect:async () => {
         attempts++;
         guiState.isSwitchingTun = true;
@@ -36,23 +42,27 @@
         Object.assign(guiState, {isConnecting:false,liteConnectError:attempts === 1 ? 'TUN 未能开启，请重试' : null});
       },
     });
-    open = localStorage.getItem('fixture-guide-closed') !== 'yes';
+    const count = await listConfigurations().then(entries => entries.length, () => null);
+    open = shouldStartDesktopGuide(isOnboardingRequired(localStorage), store.uiMode, count);
     ready = true;
   });
 </script>
 
 {#if ready}
-  <div class="flex h-screen flex-col p-4">
-    <div>
-      <Button variant="outline" onclick={() => { store.openTab('overview'); open = true; }}>重新显示引导</Button>
-      <output aria-label="连接尝试">{attempts}</output>
-    </div>
+  <div class="flex h-screen flex-col bg-background">
+    <TitleBar />
+    <div class="px-5 pt-2.5"><AppHeader /></div>
+    <div class="mx-5 h-px shrink-0 bg-border"></div>
+    <div class="min-h-0 flex-1 overflow-auto px-5 py-3">
+    <output class="sr-only" aria-label="连接尝试">{attempts}</output>
     {#if store.activeTab === 'overview'}<OverviewTab />
     {:else if store.activeTab === 'profiles'}<ProfilesTab />
+    {:else if store.settingsSection === 'core'}
+      <CoreConfigPanel />
     {:else}
-      <!-- Mock only the host installation outcome; this fixture never starts Zero. -->
-      <Button data-desktop-guide-target="kernel" onclick={() => window.dispatchEvent(new Event('fixture-guide-kernel-ready'))}>版本管理</Button>
+      <AppConfigPanel />
     {/if}
+    </div>
     {#if open}<DesktopFirstUseGuide />{/if}
   </div>
 {/if}

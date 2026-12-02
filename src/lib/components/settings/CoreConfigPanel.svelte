@@ -324,7 +324,7 @@
         {#if currentVersion}
           <Badge variant="secondary">v{currentVersion}</Badge>
         {:else if hasExecutable}
-          <Badge variant="outline">已安装</Badge>
+          <Badge variant="outline">版本未确认</Badge>
         {:else}
           <Badge variant="outline">未安装</Badge>
         {/if}

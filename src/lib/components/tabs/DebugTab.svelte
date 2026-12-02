@@ -400,7 +400,7 @@
   {#if subTab === 'modules'}
     <ModuleDiagnosticsPanel />
   {:else if subTab === 'diagnostics'}
-    <DiagnosticsPanel />
+    <DiagnosticsPanel desktop />
   {:else if subTab === 'versions'}
     <VersionManagementPanel />
   {:else}

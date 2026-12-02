@@ -69,11 +69,12 @@ export const getAppConfig = async () => {
   if (panel === 'url-test') return {urlTest: {url: 'http://www.gstatic.com/generate_204', toleranceMs: 50}};
   if (panel === 'runtime-network') return {runtime: {udpUpstreamIdleTimeoutSeconds: 30}};
   if (panel === 'endpoint') return endpointConfig();
+  if (panel === 'desktop-guide') return { ...(await getTunConfig()), core:{kernel:'zero',executablePath:'/fixture/zero',networkProbeUrls:[],autoConnect:false}, ui:{uiMode:'lite',hiddenMenuKeys:[]},localProxy:{host:'127.0.0.1',port:7890,bypass:[]} };
   if (panel === 'kernel') return { core: { kernel: 'zero', executablePath: '/fixture/zero', networkProbeUrls: ['https://example.test'] } };
   return getTunConfig();
 };
 export const getCoreConfigSnapshot = async (): Promise<CoreKernelInfo> => ({ kernel:'zero', executableExists:true, executablePath:'/fixture/zero', recommendedInstallDir:'/fixture', hasActiveConfig:true, warnings:[] });
-export const getCoreProcessStatus = async () => ({ state:'running' });
+export const getCoreProcessStatus = async () => ({ state:isDesktopGuideFixture() ? 'stopped' : 'running' });
 import { capabilityFixture, healthFixture } from './kernel-capabilities';
 const isCapabilitiesPanel = () => new URLSearchParams(location.search).get('panel') === 'capabilities';
 export const getGuiCoreHealth = async () => isCapabilitiesPanel() ? healthFixture() : ({ engineVersion:'0.0.17-rc.1' });
@@ -121,7 +122,7 @@ if (new URLSearchParams(location.search).get('mode') === 'managed-config') {
   profiles[0].managedSource = {pluginId:'connect',providerId:'provider',remoteSubscriptionId:'company',sourceName:'狗梯'};
 }
 const isDesktopGuideFixture = () => new URLSearchParams(location.search).get('panel') === 'desktop-guide';
-if (isDesktopGuideFixture()) profiles.splice(0);
+if (isDesktopGuideFixture() && !new URLSearchParams(location.search).has('existing-profile')) profiles.splice(0);
 export const listProxyConfigs = async () => { void proxyConfigSignal.revision; if(new URLSearchParams(location.search).get('fixture')==='mobile-location')return mobileLocationProfiles();return new URLSearchParams(location.search).get('fixture')==='rule-migration'
   ? (await import('./rule-migration')).ruleMigrationProfiles() : structuredClone(profileEditorListing(profiles)); };
 export const getProxyConfig = async (id: string) => structuredClone(profiles.find(profile => profile.id === id)!);
@@ -197,6 +198,10 @@ export const listSubscriptions = async (): Promise<SubscriptionProfile[]> => {
 export const setActiveProxyConfig = async (id: string) => {
   if (new URLSearchParams(location.search).get('mode') === 'source-failure' && id === 'work') throw new Error('配置未通过校验');
   if (mixedCards) window.dispatchEvent(new CustomEvent('fixture-card-command', {detail:['activate',id]}));
+  if (isDesktopGuideFixture() && !profiles.some(profile => profile.id === id)) {
+    const imported = profileEditorListing(profiles).find(profile => profile.id === id);
+    if (imported) profiles.push(imported);
+  }
   for (const profile of profiles) profile.active = profile.id === id;
   proxyConfigSignal.markChanged(true);
   return structuredClone(profiles.find(profile => profile.id === id)!);

@@ -21,7 +21,7 @@
   import { Switch } from '$lib/components/ui/switch';
   import * as SegmentedControl from '$lib/components/AppSegmentedControl';
   import { NAV_TABS, TAB_LABELS } from '$lib/constants/navigation';
-  import { onDestroy } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import { openPath, revealItemInDir } from '$lib/services/platform';
   import { warning } from '$lib/services/toast.svelte';
 
@@ -41,6 +41,13 @@
   let proxyBypassDraft = $state('');
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
   let configRequestGeneration = 0;
+
+  async function reopenGuide() {
+    store.resetOnboarding();
+    if (store.mobilePresentation) return;
+    await tick();
+    document.querySelector<HTMLButtonElement>('[data-desktop-guide-close]')?.focus();
+  }
 
   const menuTabs = NAV_TABS.filter((tab) => tab.id !== 'settings');
 
@@ -418,7 +425,7 @@
         <span class="label-text">重新显示新手引导</span>
         <span class="label-desc">{store.mobilePresentation ? '下次进入应用时重新显示当前版本的引导，不会重置其他设置。' : '在简约模式重新打开操作引导，不会重置设置或连接。'}</span>
       </div>
-      <Button variant="outline" size="sm" disabled={!store.mobilePresentation && store.uiMode !== 'lite'} onclick={() => store.resetOnboarding()}>
+      <Button variant="outline" size="sm" disabled={!store.mobilePresentation && store.uiMode !== 'lite'} onclick={reopenGuide}>
         重新显示
       </Button>
     </div>

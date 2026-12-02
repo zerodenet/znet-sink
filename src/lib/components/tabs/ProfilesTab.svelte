@@ -224,7 +224,7 @@
     {/if}
   </Dialog.Content>
 </Dialog.Root>
-{#if showLocal}<ConfigurationEditor profileId={editingProfileId} onsaved={refresh} onclose={closeEditor} />{/if}
+{#if showLocal}<ConfigurationEditor profileId={editingProfileId} onsaved={async () => { proxyConfigSignal.markChanged(); }} onclose={closeEditor} />{/if}
 {#if showSource}<SubscriptionEditor source={editingSource} onsaved={saved} onclose={closeEditor} />{/if}
 <Dialog.Root bind:open={showCreate}><Dialog.Content>
   <Dialog.Header><Dialog.Title>添加配置</Dialog.Title><Dialog.Description>选择配置来源，所有配置在同一个列表中管理。</Dialog.Description></Dialog.Header>

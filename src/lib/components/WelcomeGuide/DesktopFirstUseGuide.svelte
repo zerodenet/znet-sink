@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { X } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import { listConfigurations } from '$lib/services/configuration-catalog';
@@ -39,6 +39,7 @@
     const token = ++request;
     checking = true;
     readError = false;
+    kernel = null;
     if (refreshRuntime) void guiState.refreshAll();
     try {
       const list = await listConfigurations();
@@ -46,7 +47,7 @@
       entries = list;
       if (list.some(entry => entry.active && entry.hasContent && !!entry.profileId)) {
         const detected = await detectKernelVersion();
-        if (token === request) kernel = detected.executableExists;
+        if (token === request) kernel = detected.executableExists && Boolean(detected.version);
       } else kernel = null;
     } catch {
       if (token !== request) return;
@@ -98,6 +99,13 @@
     return () => node.removeAttribute('data-desktop-guide-highlight');
   });
 
+  async function closeGuide() {
+    const next = target ?? document.querySelector<HTMLElement>('nav [role="tab"][aria-selected="true"]');
+    store.closeDesktopGuide();
+    await tick();
+    next?.focus({ preventScroll: true });
+  }
+
   function backToOverview() {
     store.openTab('overview');
     void guiState.refreshAll();
@@ -117,7 +125,7 @@
   <aside class="desktop-guide" class:near-top={nearTop} aria-label="新手操作引导">
     <header>
       <span>新手引导 · {number}/3</span>
-      <Button variant="ghost" size="icon-sm" aria-label="关闭新手引导" onclick={() => store.closeDesktopGuide()}>
+      <Button variant="ghost" size="icon-sm" data-desktop-guide-close aria-label="关闭新手引导" onclick={closeGuide}>
         <X class="size-4" />
       </Button>
     </header>
@@ -128,7 +136,7 @@
       {:else if step === 'activate'}
         <p>{inOverview ? '打开配置管理，启用一份已更新的配置。' : '选择「启用配置」。如果订阅还没有内容，先更新。'}</p>
       {:else if step === 'kernel'}
-        <p>{inKernel ? '在「版本管理」安装适用的稳定版，或选择已有内核文件。安装完成后返回概览。' : '还没有检测到可执行内核。先准备内核，再开启代理。'}</p>
+        <p>{inKernel ? '在「版本管理」安装适用的稳定版，或选择已有内核文件。安装完成后返回概览。' : '尚未确认可用的内核版本。请检查所选文件，或安装稳定版。'}</p>
       {:else if step === 'connect'}
         <p>{guiState.isConnecting ? '正在开启代理，等待两项接管状态确认。'
           : inOverview && !target ? '等待可连接状态。若仍不可用，可检查状态或查看内核设置。'
@@ -150,7 +158,7 @@
     {:else if (step === 'connect' && !target && !guiState.isConnecting) || (readError && step === 'read')}
       <Button size="sm" variant="outline" disabled={checking} onclick={() => read(true)}>重新检查</Button>
     {:else if step === 'done'}
-      <Button size="sm" onclick={() => store.closeDesktopGuide()}>完成</Button>
+      <Button size="sm" onclick={closeGuide}>完成</Button>
     {/if}
   </aside>
 {/if}

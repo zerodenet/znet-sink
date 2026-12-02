@@ -61,6 +61,7 @@
     store.activeTab = 'connections';
     connectionObservations.apply({ type: 'snapshot', connections: sampleConnections });
   }
+  if (selectedPanel === 'diagnostics-shell') store.activeTab = 'debug';
   if (selectedPanel === 'profiles-shell') store.activeTab = 'profiles';
   const tunPanel = new URLSearchParams(window.location.search).get('panel') === 'tun';
   const options = Array.from({ length: 80 }, (_, index) => ({ value: String(index), label: `选项 ${index}` }));
@@ -75,7 +76,7 @@
 </script>
 
 <div style="position:fixed;top:8px;left:0;right:0;z-index:9999"><Toast /></div>
-{#if selectedPanel === 'profiles-shell' || selectedPanel === 'connections-shell'}
+{#if selectedPanel === 'diagnostics-shell' || selectedPanel === 'profiles-shell' || selectedPanel === 'connections-shell'}
   <div class="flex h-dvh flex-col overflow-hidden bg-background">
     <TitleBar />
     <div class="shrink-0 px-5 pt-2.5"><AppHeader /></div>
