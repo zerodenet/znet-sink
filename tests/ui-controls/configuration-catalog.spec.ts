@@ -75,8 +75,8 @@ test('failed initial update leaves one saved source and cannot create duplicates
   await expect(page.getByRole('article',{name:'配置 新增来源',exact:true})).toHaveCount(1);
 });
 
-for (const [width, height, theme] of [[1200, 800, 'light'], [625, 650, 'dark']] as const) {
-  test(`mixed configuration actions at ${width}px in ${theme} mode`, async ({page}, testInfo) => {
+for (const [width, height, theme] of [[1200, 800, 'light'], [900, 650, 'dark']] as const) {
+  test(`mixed configuration actions at ${width}px in ${theme} mode`, async ({page}) => {
     const commands: string[][] = [];
     await page.exposeFunction('recordCardCommand', (command: string[]) => commands.push(command));
     await page.addInitScript(() => window.addEventListener('fixture-card-command', event =>
@@ -87,33 +87,54 @@ for (const [width, height, theme] of [[1200, 800, 'light'], [625, 650, 'dark']] 
     const list = page.locator('.config-list');
     await expect(list.getByRole('article')).toHaveCount(5);
     await expect(list).not.toContainText('https://');
-    await expect(card('日常网络配置').getByRole('button',{name:'当前使用'})).toBeDisabled();
+    await expect(card('日常网络配置').getByText('使用中',{exact:true})).toBeVisible();
     await expect(card('托管配置').getByRole('button',{name:'前往来源插件'})).toBeEnabled();
     await expect(card('托管配置').getByRole('button',{name:'更新配置'})).toHaveCount(0);
-    const boxes = await list.locator('article').evaluateAll(cards => cards.map(card => {
-      const box = card.getBoundingClientRect();
-      const [primary, more] = Array.from(card.querySelectorAll('.card-actions button'), b => b.getBoundingClientRect());
-      return {top:primary.top-box.top,left:primary.left-box.left,right:box.right-more.right,end:box.right};
+    await expect(card('日常网络配置').getByRole('button',{name:'启用配置'})).toHaveCount(0);
+    const rows = await list.locator('article').evaluateAll(elements => elements.map(row => {
+      const box = row.getBoundingClientRect();
+      const more = row.querySelector('[aria-label="更多配置操作"]')!.getBoundingClientRect();
+      return {left:box.left, right:more.right, top:box.top, height:box.height};
     }));
-    for (const box of boxes) {
-      expect(Math.abs(box.top-boxes[0].top)).toBeLessThan(2);
-      expect(box.left).toBe(boxes[0].left);
-      expect(box.right).toBe(boxes[0].right);
-      expect(box.end).toBeLessThanOrEqual(width);
+    for (const [index,row] of rows.entries()) {
+      expect(row.left).toBe(rows[0].left);
+      expect(row.right).toBe(rows[0].right);
+      if (index) expect(row.top).toBeGreaterThanOrEqual(rows[index-1].top + rows[index-1].height - 1);
     }
-    await testInfo.attach('configuration-list', {body:await list.screenshot(), contentType:'image/png'});
+    expect(rows[0].height).toBeLessThanOrEqual(48);
     const pending = card('待同步来源');
     await pending.getByRole('button',{name:'更新配置'}).click();
     await expect(pending.getByRole('button',{name:'启用配置'})).toHaveAttribute('data-desktop-guide-target','activate');
     expect(commands).toEqual([['sync','pending']]);
+    const refresh = pending.getByRole('button',{name:'更新配置'});
+    await refresh.focus();
+    await expect(refresh).toBeFocused();
+    await refresh.press('Enter');
+    await expect.poll(() => commands).toEqual([['sync','pending'],['sync','pending']]);
+    await expect(pending.getByRole('button',{name:'启用配置'})).toBeEnabled();
     await card('工作配置').getByRole('button',{name:'启用配置'}).click();
-    await expect(card('工作配置').getByRole('button',{name:'当前使用'})).toBeDisabled();
+    await expect(card('工作配置').getByText('使用中',{exact:true})).toBeVisible();
     const unknown = card('未知结果配置');
     await expect(unknown.getByRole('button',{name:'更新配置'})).toBeDisabled();
     await expect(page.getByRole('button',{name:'更新全部来源'})).toBeDisabled();
     await unknown.getByRole('button',{name:'结果待核对'}).click();
     await expect(page.getByRole('button',{name:'同步订阅',exact:true})).toBeDisabled();
     await expect(page.getByRole('button',{name:'核对未知结果'})).toBeVisible();
-    expect(commands).toEqual([['sync','pending'],['activate','work']]);
+    expect(commands).toEqual([['sync','pending'],['sync','pending'],['activate','work']]);
+  });
+}
+
+for (const [width,height,theme] of [[1200,800,'light'],[900,650,'light'],[900,650,'dark']] as const) {
+  test(`configuration workspace at ${width}px in ${theme}`, async ({page}, testInfo) => {
+    await page.setViewportSize({width,height});
+    await page.goto(`/?panel=profiles-shell&mode=unified-preview&theme=${theme}`);
+    const rows = page.getByRole('article');
+    await expect(rows).toHaveCount(5);
+    await expect(page.getByRole('heading',{name:'配置管理'})).toBeVisible();
+    await expect(page.locator('.config-list')).not.toContainText('https://');
+    await page.evaluate(async () => { await document.fonts.ready; await Promise.all(Array.from(document.images, image => image.decode())); });
+    const path = testInfo.outputPath(`profiles-${width}-${theme}.png`);
+    await page.screenshot({path});
+    await testInfo.attach('配置列表',{path,contentType:'image/png'});
   });
 }

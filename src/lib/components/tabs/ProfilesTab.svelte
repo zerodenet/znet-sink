@@ -5,7 +5,7 @@
   import ProfileRemovalDialog from '$lib/components/mobile/ProfileRemovalDialog.svelte';
   import DraggableModal from '$lib/components/DraggableModal.svelte';
   import { untrack } from 'svelte';
-  import { Search, RefreshCw, Plus, Ellipsis } from '@lucide/svelte';
+  import { Search, RefreshCw, Plus, Ellipsis, Check } from '@lucide/svelte';
   import { store } from '$lib/services/store.svelte';
   import { guiState } from '$lib/services/gui-state.svelte';
   import { proxyConfigSignal } from '$lib/services/proxy-config-signal.svelte';
@@ -46,7 +46,6 @@
   const canOpenPlugin = $derived(store.isNavOperable('plugins'));
   const canEdit = $derived(store.isActionOperable('proxyConfig.upsert'));
   const canRemove = $derived(store.isActionOperable('proxyConfig.remove'));
-  const current = $derived(entries.find(entry => entry.active)?.name ?? '未选择');
 
   async function refresh() {
     const request = gate.begin();
@@ -91,7 +90,7 @@
 <div class="profiles-root">
   <header class="toolbar">
     <div class="toolbar-top">
-      <div class="title-block"><h2>配置管理</h2><p>当前配置：{current}</p></div>
+      <div class="title-block"><h2>配置管理</h2></div>
       <div class="current-block">
         <Button size="sm" variant="outline" disabled={busy || !canEdit || unresolved || !entries.some(entry => entry.sources.some(source => source.enabled && !source.managedSource))} onclick={() => run('all', async () => {
           const result = await syncAllSubscriptions();
@@ -116,27 +115,33 @@
     {:else if !filtered.length}<p class="empty">{entries.length ? '没有匹配的配置' : '还没有配置，可添加本地文件、JSON 或订阅。'}</p>
     {:else}<div class="config-list">
       {#each filtered as entry (entry.id)}
-          {@const kind = configurationKind(entry)}
-          {@const pending = entry.sources.find(source => !source.managedSource)}
-        <article class="config-card" class:active={entry.active} aria-label={`配置 ${entry.name}`}>
-          <div class="card-heading"><h3>{entry.name}</h3><span class="badge">{entry.active ? '当前配置' : entry.hasContent ? '已保存' : '待更新'}</span></div>
-          <p class="metadata">{kind === 'local' ? entry.path ? '本地文件' : '本地 JSON' : kind === 'managed' ? '插件托管' : '远端 URL'} · {entry.format}{entry.sources.length > 1 ? ` · ${entry.sources.length} 个更新来源` : ''}</p>
-          <div class="card-actions">
-            {#if entry.active}
-              <Button size="sm" variant="secondary" disabled>当前使用</Button>
-            {:else if entry.hasContent && entry.profileId}
-              <Button size="sm" disabled={busy || !canEdit} data-desktop-guide-target="activate" onclick={() => activate(entry)}>启用配置</Button>
-            {:else if kind === 'managed'}
-              <Button size="sm" variant="outline" disabled={!canOpenPlugin} onclick={() => store.openTab('plugins')}>前往来源插件</Button>
-            {:else if pending}
-              <Button size="sm" disabled={busy || !canEdit || !!subscriptionFailureSummary(pending.lastError)?.unknown} onclick={() => update(pending)}>更新配置</Button>
-            {/if}
-            <Button size="icon" variant="ghost" aria-label="更多配置操作" onclick={() => detailId = entry.id}><Ellipsis class="size-4" /></Button>
+        {@const kind = configurationKind(entry)}
+        {@const source = entry.sources.find(item => !item.managedSource)}
+        <article class="config-row" aria-label={`配置 ${entry.name}`}>
+          <div class="identity">
+            <h3>{entry.name}</h3>
+            {#if entry.active}<span class="in-use"><Check class="size-3.5" />使用中</span>{/if}
           </div>
-          {#if entry.missingProfile}<p class="error">原关联配置已缺失；更新来源仍保留。</p>{/if}
+          <p class="metadata origin">{kind === 'local' ? entry.path ? '本地文件' : '本地 JSON' : kind === 'managed' ? '插件托管' : '远端 URL'}{entry.sources.length > 1 ? ` · ${entry.sources.length} 个更新来源` : ''}{!entry.hasContent ? ' · 待更新' : ''}</p>
+          <div class="row-actions">
+            {#if entry.hasContent && source && kind !== 'managed'}
+              <Button size="icon-sm" variant="ghost" aria-label={entry.sources.length > 1 ? '选择更新来源' : '更新配置'} title={entry.sources.length > 1 ? '选择更新来源' : '更新配置'} disabled={busy || !canEdit || (entry.sources.length === 1 && !!subscriptionFailureSummary(source.lastError)?.unknown)} onclick={() => { if (entry.sources.length === 1) update(source); else detailId = entry.id; }}><RefreshCw class="size-4" /></Button>
+            {/if}
+            {#if !entry.active}
+              {#if entry.hasContent && entry.profileId}
+                <Button size="sm" variant="ghost" disabled={busy || !canEdit} data-desktop-guide-target="activate" onclick={() => activate(entry)}>启用配置</Button>
+              {:else if kind === 'managed'}
+                <Button size="sm" variant="ghost" disabled={!canOpenPlugin} onclick={() => store.openTab('plugins')}>前往来源插件</Button>
+              {:else if source}
+                <Button size="sm" variant="outline" disabled={busy || !canEdit || !!subscriptionFailureSummary(source.lastError)?.unknown} onclick={() => update(source)}>更新配置</Button>
+              {/if}
+            {/if}
+            <Button size="icon-sm" variant="ghost" aria-label="更多配置操作" title="配置详情" onclick={() => detailId = entry.id}><Ellipsis class="size-4" /></Button>
+          </div>
+          {#if entry.missingProfile}<p class="error row-notice">原关联配置已缺失；更新来源仍保留。</p>{/if}
           {#each entry.sources as source (source.id)}
             {@const failure = subscriptionFailureSummary(source.lastError)}
-            {#if failure}<div class="error" role="alert">{entry.sources.length > 1 ? source.name + '：' : ''}{failure.message}
+            {#if failure}<div class="error row-notice" role="alert">{entry.sources.length > 1 ? source.name + '：' : ''}{failure.message}
               <Button size="sm" variant="outline" onclick={() => managingSource = source.id}>{failure.unknown ? '结果待核对' : '查看来源状态'}</Button>
             </div>{/if}
           {/each}
@@ -204,22 +209,33 @@
 {/if}
 
 <style>
-  .profiles-root { flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; border:1px solid var(--border); border-radius:14px; background:var(--card); overflow:hidden; }
-  .toolbar { padding:20px; display:grid; gap:16px; border-bottom:1px solid var(--border); }
+  .profiles-root { flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; container-type:inline-size; }
+  .toolbar { padding:8px 4px 16px; display:grid; gap:16px; }
   .toolbar-top,.filters { display:flex; gap:12px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
-  .title-block h2 { font-size:16px; font-weight:600; } .title-block p { color:var(--muted-foreground); font-size:12px; margin-top:5px; overflow-wrap:anywhere; }
-  .current-block { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
-  .toolbar-search { position:relative; width:260px; max-width:100%; flex:0 1 260px; } .search-icon { position:absolute; left:12px; top:50%; transform:translateY(-50%); color:var(--muted-foreground); pointer-events:none; }
-  .list-shell { min-height:0; flex:1; overflow:auto; padding:18px 20px; scrollbar-gutter:stable; }
-  .config-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr)); gap:16px; align-items:start; }
-  .config-card { min-width:0; display:grid; gap:12px; padding:16px; border:1px solid var(--border); border-radius:12px; }
-  .config-card.active { border-color:var(--primary); }
-  .card-heading { display:flex; align-items:baseline; flex-wrap:wrap; gap:8px; } .card-heading h3 { font-weight:600; overflow-wrap:anywhere; }
-  .badge { font-size:11px; padding:3px 7px; border-radius:5px; background:var(--secondary); color:var(--secondary-foreground); }
-  .metadata { font-size:12px; color:var(--muted-foreground); overflow-wrap:anywhere; } .path { font-family:monospace; }
-  .card-actions { display:flex; align-items:center; justify-content:space-between; gap:8px; }
-  .error { color:var(--destructive); font-size:12px; overflow-wrap:anywhere; margin-bottom:8px; }
+  .title-block h2 { font-size:24px; line-height:32px; font-weight:600; }
+  .current-block,.row-actions,.identity,.in-use { display:flex; align-items:center; }
+  .current-block { gap:8px; flex-wrap:wrap; }
+  .toolbar-search { position:relative; width:260px; max-width:100%; flex:0 1 260px; }
+  .search-icon { position:absolute; left:12px; top:50%; transform:translateY(-50%); color:var(--muted-foreground); pointer-events:none; }
+  .list-shell { min-height:0; overflow:auto; padding:0 4px; }
+  .config-list { border-block:1px solid var(--border); }
+  .config-row { min-height:44px; padding:4px 8px; display:grid; grid-template-columns:minmax(0,1fr) minmax(120px,24%) minmax(150px,auto); align-items:center; column-gap:12px; }
+  .config-row + .config-row { border-top:1px solid var(--border); }
+  .config-row:hover,.config-row:focus-within { background:var(--muted); }
+  .identity { flex-wrap:wrap; gap:4px 12px; min-width:0; }
+  .identity h3 { font-size:14px; line-height:20px; font-weight:600; overflow-wrap:anywhere; }
+  .in-use { gap:4px; color:var(--primary); font-size:12px; white-space:nowrap; }
+  .metadata,footer { font-size:12px; color:var(--muted-foreground); overflow-wrap:anywhere; }
+  .path { font-family:monospace; }
+  .row-actions { justify-content:flex-end; gap:4px; }
+  .row-notice { grid-column:1/-1; padding:4px 0; }
+  .error { color:var(--destructive); font-size:12px; overflow-wrap:anywhere; }
   .empty { padding:40px 10px; color:var(--muted-foreground); text-align:center; }
-  footer { padding-top:16px; color:var(--muted-foreground); font-size:12px; }
-  @media(max-width:500px) { .toolbar,.list-shell { padding:14px; } .toolbar-search { width:100%; flex-basis:100%; } }
+  footer { padding:12px 8px; }
+  @container(max-width:560px) {
+    .config-row { grid-template-columns:minmax(0,1fr) auto; }
+    .origin { grid-column:1; }
+    .row-actions { grid-column:2; grid-row:1 / 3; }
+    .toolbar-search { flex-basis:100%; }
+  }
 </style>

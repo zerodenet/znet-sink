@@ -139,6 +139,11 @@ if (mixedCards && catalogSources) {
     {...catalogSources[2], id:'plugin-card', name:'托管配置', managedSource:{pluginId:'connect',providerId:'provider',remoteSubscriptionId:'remote'}},
   );
 }
+if (new URLSearchParams(location.search).get('mode') === 'unified-preview' && catalogSources) {
+  catalogSources[2].name = '旅行备用';
+  profiles.push({...profiles[1], id:'lab', name:'实验室 · IPv6 测试环境', managedSource:{pluginId:'connect',providerId:'provider',remoteSubscriptionId:'lab'}});
+  profiles.push({...profiles[1], id:'home', name:'家庭网络'});
+}
 let managedLastSync = 1;
 let syncedSourceTarget: string | undefined;
 let recoveredOrdinarySource = false;
@@ -198,6 +203,7 @@ export const syncSubscription = async (id: string): Promise<SubscriptionProfile>
   if ((isDesktopGuideFixture() || mixedCards) && catalogSources) {
     const source = catalogSources.find(item => item.id === id)!;
     if (new URLSearchParams(location.search).has('sync-error')) throw new Error('来源暂时不可达');
+    if (mixedCards && source.targetProxyConfigId) return structuredClone(source);
     profiles.push({id:'guide-profile',name:source.name,active:false,kernel:'zero',format:'zero',
       updatedAtUnixMs:3,content:{},capabilities:{} as ProxyConfigProfile['capabilities']});
     source.targetProxyConfigId = 'guide-profile';
