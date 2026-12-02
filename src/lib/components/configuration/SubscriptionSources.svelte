@@ -658,7 +658,7 @@
             <Button variant="ghost" size="icon-sm"
 
               onclick={(e: MouseEvent) => { e.stopPropagation(); if(sub.managedSource)store.openTab('plugins');else handleSync(sub.id); }}
-              disabled={busy}
+              disabled={busy || (!!sourceId && (sub.managedSource ? !store.isNavOperable('plugins') : !store.isActionOperable('proxyConfig.upsert') || !!failure?.unknown))}
               title={sub.managedSource ? '前往来源插件' : '同步订阅'}
               aria-label={sub.managedSource ? '前往来源插件' : '同步订阅'}
             >

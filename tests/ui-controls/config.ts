@@ -132,6 +132,13 @@ if (new URLSearchParams(location.search).get('mode')?.startsWith('unified')) {
     {...base,id:'source-two',name:'来源二'},
     {...base,id:'pending',name:'待同步来源',targetProxyConfigId:undefined}];
 }
+const mixedCards = new URLSearchParams(location.search).get('mode') === 'unified-mixed';
+if (mixedCards && catalogSources) {
+  catalogSources.push(
+    {...catalogSources[2], id:'uncertain-card', name:'未知结果配置', lastError:'结果未确认'},
+    {...catalogSources[2], id:'plugin-card', name:'托管配置', managedSource:{pluginId:'connect',providerId:'provider',remoteSubscriptionId:'remote'}},
+  );
+}
 let managedLastSync = 1;
 let syncedSourceTarget: string | undefined;
 let recoveredOrdinarySource = false;
@@ -174,6 +181,7 @@ export const listSubscriptions = async (): Promise<SubscriptionProfile[]> => {
 };
 export const setActiveProxyConfig = async (id: string) => {
   if (new URLSearchParams(location.search).get('mode') === 'source-failure' && id === 'work') throw new Error('配置未通过校验');
+  if (mixedCards) window.dispatchEvent(new CustomEvent('fixture-card-command', {detail:['activate',id]}));
   for (const profile of profiles) profile.active = profile.id === id;
   proxyConfigSignal.markChanged(true);
   return structuredClone(profiles.find(profile => profile.id === id)!);
@@ -186,7 +194,8 @@ export const syncSubscription = async (id: string): Promise<SubscriptionProfile>
     window.dispatchEvent(new CustomEvent('fixture-subscription-manual-sync',{detail:id}));
     return {...(await listSubscriptions()).find(sub=>sub.id===id)!,lastSyncAtUnixMs:2};
   }
-  if (isDesktopGuideFixture() && catalogSources) {
+  if (mixedCards) window.dispatchEvent(new CustomEvent('fixture-card-command', {detail:['sync',id]}));
+  if ((isDesktopGuideFixture() || mixedCards) && catalogSources) {
     const source = catalogSources.find(item => item.id === id)!;
     if (new URLSearchParams(location.search).has('sync-error')) throw new Error('来源暂时不可达');
     profiles.push({id:'guide-profile',name:source.name,active:false,kernel:'zero',format:'zero',

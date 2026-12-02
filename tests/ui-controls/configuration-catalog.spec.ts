@@ -1,7 +1,8 @@
 import { expect, test } from '@playwright/test';
 test('unified catalog local editor preserves host text and saves without activation', async ({ page }) => {
   await page.goto('/?panel=profiles&mode=unified&fixture=profile-editor');
-  await page.getByRole('article', { name: '配置 日常网络配置', exact: true }).getByRole('button', { name: '编辑配置', exact: true }).click();
+  await page.getByRole('article', { name: '配置 日常网络配置', exact: true }).getByRole('button', { name: '更多配置操作' }).click();
+  await page.getByRole('button', {name:'编辑配置', exact:true}).click();
   const body = page.getByLabel('配置 JSON 原文');
   await expect(body).toHaveValue(/18446744073709551615/);
   const original = await body.inputValue();
@@ -19,8 +20,12 @@ for (const mode of ['unified-lite','unified-pro']) {
     await expect(page.getByRole('heading',{name:'配置管理'})).toBeVisible();
     await expect(page.getByRole('article',{name:'配置 工作配置',exact:true})).toHaveCount(1);
     const shared=page.getByRole('article',{name:'配置 工作配置',exact:true});
-    await expect(shared.getByText('来源一',{exact:true})).toBeVisible();
-    await expect(shared.getByText('来源二',{exact:true})).toBeVisible();
+    await expect(shared).toContainText('2 个更新来源');
+    await shared.getByRole('button',{name:'更多配置操作'}).click();
+    const details = page.getByRole('dialog');
+    await expect(details.getByText('来源一',{exact:true})).toBeVisible();
+    await expect(details.getByText('来源二',{exact:true})).toBeVisible();
+    await page.keyboard.press('Escape');
     await expect(page.getByRole('article',{name:'配置 待同步来源',exact:true})).toContainText('待更新');
     await page.getByRole('radio',{name:'订阅',exact:true}).click();
     await expect(page.getByRole('article')).toHaveCount(2);
@@ -30,6 +35,7 @@ for (const mode of ['unified-lite','unified-pro']) {
 }
 test('editing a source preserves its target and preferences, without association controls',async({page})=>{
   await page.goto('/?panel=profiles&mode=unified');
+  await page.getByRole('article',{name:'配置 工作配置',exact:true}).getByRole('button',{name:'更多配置操作'}).click();
   await page.getByRole('region',{name:'更新来源 来源一',exact:true}).getByRole('button',{name:'编辑来源'}).click();
   const dialog=page.getByRole('dialog');
   await expect(dialog.getByLabel('名称',{exact:true})).toHaveValue('来源一');
@@ -40,15 +46,18 @@ test('editing a source preserves its target and preferences, without association
   const saved=page.getByLabel('保存结果');
   await expect(saved).toContainText('"targetProxyConfigId":"work"');
   await expect(saved).toContainText('"updateIntervalSecs":3600');
-  await expect(page.getByRole('article',{name:'配置 工作配置',exact:true})).toContainText('新来源名称');
+  await page.getByRole('article',{name:'配置 工作配置',exact:true}).getByRole('button',{name:'更多配置操作'}).click();
+  await expect(page.getByRole('dialog')).toContainText('新来源名称');
 });
 test('shared configuration cannot be deleted along with one of its sources',async({page})=>{
   await page.goto('/?panel=profiles&mode=unified');
+  await page.getByRole('article',{name:'配置 工作配置',exact:true}).getByRole('button',{name:'更多配置操作'}).click();
   await page.getByRole('region',{name:'更新来源 来源一',exact:true}).getByRole('button',{name:'移除来源'}).click();
   const dialog=page.getByRole('dialog');
   await expect(dialog.getByRole('checkbox')).toBeDisabled();
   await dialog.getByRole('button',{name:'确认移除'}).click();
-  await expect(page.getByRole('article',{name:'配置 工作配置',exact:true})).toContainText('来源二');
+  await page.getByRole('article',{name:'配置 工作配置',exact:true}).getByRole('button',{name:'更多配置操作'}).click();
+  await expect(page.getByRole('dialog')).toContainText('来源二');
   await expect(page.getByRole('region',{name:'更新来源 来源一',exact:true})).toHaveCount(0);
   await expect(page.getByLabel('保存结果')).toContainText('"removeConfig":false');
 });
@@ -65,3 +74,46 @@ test('failed initial update leaves one saved source and cannot create duplicates
   await dialog.getByRole('button',{name:'关闭',exact:true}).first().click();
   await expect(page.getByRole('article',{name:'配置 新增来源',exact:true})).toHaveCount(1);
 });
+
+for (const [width, height, theme] of [[1200, 800, 'light'], [625, 650, 'dark']] as const) {
+  test(`mixed configuration actions at ${width}px in ${theme} mode`, async ({page}, testInfo) => {
+    const commands: string[][] = [];
+    await page.exposeFunction('recordCardCommand', (command: string[]) => commands.push(command));
+    await page.addInitScript(() => window.addEventListener('fixture-card-command', event =>
+      (window as any).recordCardCommand((event as CustomEvent).detail)));
+    await page.setViewportSize({width, height});
+    await page.goto(`/?panel=profiles&mode=unified-mixed&theme=${theme}`);
+    const card = (name: string) => page.getByRole('article', {name:'配置 ' + name, exact:true});
+    const list = page.locator('.config-list');
+    await expect(list.getByRole('article')).toHaveCount(5);
+    await expect(list).not.toContainText('https://');
+    await expect(card('日常网络配置').getByRole('button',{name:'当前使用'})).toBeDisabled();
+    await expect(card('托管配置').getByRole('button',{name:'前往来源插件'})).toBeEnabled();
+    await expect(card('托管配置').getByRole('button',{name:'更新配置'})).toHaveCount(0);
+    const boxes = await list.locator('article').evaluateAll(cards => cards.map(card => {
+      const box = card.getBoundingClientRect();
+      const [primary, more] = Array.from(card.querySelectorAll('.card-actions button'), b => b.getBoundingClientRect());
+      return {top:primary.top-box.top,left:primary.left-box.left,right:box.right-more.right,end:box.right};
+    }));
+    for (const box of boxes) {
+      expect(Math.abs(box.top-boxes[0].top)).toBeLessThan(2);
+      expect(box.left).toBe(boxes[0].left);
+      expect(box.right).toBe(boxes[0].right);
+      expect(box.end).toBeLessThanOrEqual(width);
+    }
+    await testInfo.attach('configuration-list', {body:await list.screenshot(), contentType:'image/png'});
+    const pending = card('待同步来源');
+    await pending.getByRole('button',{name:'更新配置'}).click();
+    await expect(pending.getByRole('button',{name:'启用配置'})).toHaveAttribute('data-desktop-guide-target','activate');
+    expect(commands).toEqual([['sync','pending']]);
+    await card('工作配置').getByRole('button',{name:'启用配置'}).click();
+    await expect(card('工作配置').getByRole('button',{name:'当前使用'})).toBeDisabled();
+    const unknown = card('未知结果配置');
+    await expect(unknown.getByRole('button',{name:'更新配置'})).toBeDisabled();
+    await expect(page.getByRole('button',{name:'更新全部来源'})).toBeDisabled();
+    await unknown.getByRole('button',{name:'结果待核对'}).click();
+    await expect(page.getByRole('button',{name:'同步订阅',exact:true})).toBeDisabled();
+    await expect(page.getByRole('button',{name:'核对未知结果'})).toBeVisible();
+    expect(commands).toEqual([['sync','pending'],['activate','work']]);
+  });
+}

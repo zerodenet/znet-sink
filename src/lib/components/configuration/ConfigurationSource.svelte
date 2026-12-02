@@ -3,8 +3,8 @@
   import { pluginLabel } from '$lib/features/configuration/catalog';
   import { subscriptionUsage, subscriptionFailureSummary } from '$lib/features/mobile/subscription-usage';
   import { Button } from '$lib/components/ui/button';
-  let { source, busy, canRemove, onupdate, onedit, onremove, onplugin, onmanage }: {
-    source: SubscriptionProfile; busy: boolean; canRemove: boolean;
+  let { source, busy, canRemove, canOpenPlugin, onupdate, onedit, onremove, onplugin, onmanage }: {
+    source: SubscriptionProfile; busy: boolean; canRemove: boolean; canOpenPlugin: boolean;
     onupdate: () => void; onedit: () => void; onremove: () => void; onplugin: () => void; onmanage: () => void;
   } = $props();
   const usage = $derived(subscriptionUsage(source));
@@ -21,6 +21,7 @@
 </script>
 <section class="source" aria-label={`更新来源 ${source.name}`}>
   <div class="source-heading"><strong>{source.name}</strong><span class="source-badge">{source.managedSource ? `由 ${pluginLabel(source.managedSource.pluginId)} 托管` : 'URL 订阅'}</span></div>
+  {#if !source.managedSource}<p class="metadata">更新地址：{source.url}</p>{/if}
   {#if source.managedSource}<div>来源: {source.managedSource.sourceName ?? source.managedSource.providerId}</div>{/if}
   <div class="metadata">{source.nodeCount == null ? '节点数未知' : `${source.nodeCount} 个节点`} · {source.managedSource ? '由插件更新' : !source.enabled ? '来源已停用' : source.updateIntervalSecs ? `每 ${source.updateIntervalSecs} 秒更新` : '手动更新'}</div>
   <div class="metadata" aria-label="来源同步时间">同步: {source.lastSyncAtUnixMs ? date(source.lastSyncAtUnixMs) : '尚未成功更新'}</div>
@@ -31,7 +32,7 @@
   {/if}
   {#if failure}<p role="alert" class="source-error">{failure.message}</p>{/if}
   <div class="source-actions">
-    {#if source.managedSource}<Button size="sm" variant="outline" onclick={onplugin}>前往来源插件</Button>
+    {#if source.managedSource}<Button size="sm" variant="outline" disabled={!canOpenPlugin} onclick={onplugin}>前往来源插件</Button>
     {:else}
       <Button size="sm" variant="outline" disabled={busy || failure?.unknown} onclick={onupdate}>更新来源</Button>
       <Button size="sm" variant="ghost" disabled={busy} onclick={onedit}>编辑来源</Button>
@@ -41,7 +42,7 @@
   </div>
 </section>
 <style>
-  .source { display:grid; gap:8px; padding:14px; border:1px solid var(--border); border-radius:10px; min-width:0; }
+  .source { display:grid; gap:8px; padding-top:12px; border-top:1px solid var(--border); min-width:0; }
   .source-heading { display:flex; gap:8px; flex-wrap:wrap; align-items:baseline; overflow-wrap:anywhere; }
   .source-badge { color:var(--muted-foreground); font-size:11px; }
   .metadata { color:var(--muted-foreground); font-size:12px; overflow-wrap:anywhere; }
