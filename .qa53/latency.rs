@@ -10,21 +10,17 @@ fn real_manual_subscription_latency() {
     std::env::set_var("ZNET_SINK_DATA_DIR",dir.path());
     let (mut core,ep)=spawn(dir.path());wait_for_ready(&mut core.0,&ep).unwrap();
     let listener=TcpListener::bind("127.0.0.1:0").unwrap();
-    let origin=format!("http://{}",listener.local_addr().unwrap()); let url=format!("{origin}/source");
+    let url=format!("http://{}/source",listener.local_addr().unwrap());
     let variant=Arc::new(AtomicUsize::new(0));
     let tag=variant.clone();
     let schema=|v:usize| json!({"inbounds":[],"outbounds":(0..100).map(|i|json!({"tag":format!("out-{i}"),"protocol":{"type":"direct"}})).collect::<Vec<_>>(),"route":{"rules":[{"condition":{"type":"sni","values":[format!("qa-{v}.invalid")]},"action":{"type":"reject"}}],"final":{"type":"direct"},"rule_sets":[]}});
     std::thread::spawn(move || { for stream in listener.incoming() {
       let mut stream=stream.unwrap(); let mut reader=BufReader::new(stream.try_clone().unwrap());
-      let mut conditional=false; let mut rule=false;
-      loop {let mut line=String::new(); if reader.read_line(&mut line).unwrap()==0 || line=="\r\n"{break;}rule |= line.starts_with("GET /rule/"); conditional |= line.to_ascii_lowercase().starts_with("if-none-match:"); }
-      if rule {
-        if conditional {write!(stream,"HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n").unwrap();}
-        else {let source=zero_rule::protocol::decode_json(br#"{"version":1,"name":"fixture","rules":[{"type":"domain_suffix","value":"qa.invalid"}]}"#).unwrap();let (ir,_)=zero_rule::RuleSetCompiler.compile(source).unwrap();let bytes=zero_rule::zrs::encode(&ir).unwrap();write!(stream,"HTTP/1.1 200 OK\r\nETag: \"zrs\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",bytes.len()).unwrap();stream.write_all(&bytes).unwrap();} continue;
-      }
+      let mut conditional=false;
+      loop {let mut line=String::new(); if reader.read_line(&mut line).unwrap()==0 || line=="\r\n"{break;}conditional |= line.to_ascii_lowercase().starts_with("if-none-match:"); }
       let n=tag.load(Ordering::SeqCst);
       if n==usize::MAX {assert!(conditional);write!(stream,"HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n").unwrap();}
-      else { let mut body=schema(n);body["route"]["rule_sets"]=json!((0..31).map(|i|json!({"tag":format!("rs-{i}"),"type":"url","format":"zrs","url":format!("{origin}/rule/{i}")})).collect::<Vec<_>>());let bytes=base64::engine::general_purpose::STANDARD.encode(body.to_string());write!(stream,"HTTP/1.1 200 OK\r\nETag: \"bench\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",bytes.len(),bytes).unwrap(); }
+      else { let bytes=base64::engine::general_purpose::STANDARD.encode(schema(n).to_string());write!(stream,"HTTP/1.1 200 OK\r\nETag: \"bench\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",bytes.len(),bytes).unwrap(); }
     }});
     let mut settings=AppConfig::default();crate::services::bypass::normalize(&mut settings).unwrap();settings.core.socket=Some(ep.path);
     let mut profiles=Vec::new();let mut subs=Vec::new();
@@ -35,7 +31,7 @@ fn real_manual_subscription_latency() {
     {let mut p=state.runtime_host().process().lock().unwrap();p.status.state=crate::models::core_process::CoreProcessState::Running;p.status.pid=Some(core.0.id());}
     let mut context=tauri::generate_context!();context.config_mut().app.windows.clear();
     let app=tauri::Builder::default().any_thread().manage(state.clone()).build(context).unwrap();
-    for id in ["other"] {
+    for id in ["other","active"] {
       let mut current=0;
       for round in 0..6 {
         for case in ["change","same","304"] {
