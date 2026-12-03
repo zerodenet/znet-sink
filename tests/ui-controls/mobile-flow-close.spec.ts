@@ -9,7 +9,8 @@ const closeModal=(page:Page)=>page.locator('.flow-close-footer').getByRole('butt
 
 test('old paused row opens canonical inventory with no inherited selection and current results do not suppress event rows',async({page})=>{
  await page.goto('/?panel=flow-close');await page.getByRole('button',{name:'暂停查看',exact:true}).click();
- await page.getByRole('button',{name:'终止连接 old-display-1.test:443',exact:true}).click();
+ const desktopTable=page.getByRole('table',{name:'实时连接',exact:true});
+ await desktopTable.getByRole('button',{name:'核对终止连接 old-display-1.test:443',exact:true}).click();
  await expect(page.getByText('原活动行或暂停内容可能过期，不能据其同名 ID 关闭新连接。请在以下真实核对列表重新明确选择。',{exact:true})).toBeVisible();
  await expect(page.getByRole('checkbox',{checked:true})).toHaveCount(0);
  await expect(page.getByRole('button',{name:'预览所选关闭',exact:true})).toBeDisabled();

@@ -65,9 +65,9 @@ namespace ZnetSinkTestManifest {
 
 $manifest = [ZnetSinkTestManifest.Reader]::Read($exe)
 if ($null -eq $manifest) {
-    if ([IO.Path]::GetFileName([IO.Path]::GetDirectoryName($exe)) -ine 'deps' -or
-        [IO.Path]::GetFileName($exe) -notmatch '.+-[0-9a-f]{16}\.exe$') {
-        throw 'Refusing to add a manifest outside a Cargo hashed test EXE in deps/.'
+    $artifacts = Get-Content -Raw -LiteralPath $env:ZNET_CARGO_TEST_ARTIFACTS | ConvertFrom-Json
+    if ($artifacts -notcontains $exe) {
+        throw "Refusing to modify a file outside Cargo's reported test executables: $exe"
     }
     $mt = Get-Command -Name mt.exe -CommandType Application -ErrorAction SilentlyContinue |
         Select-Object -First 1 -ExpandProperty Source

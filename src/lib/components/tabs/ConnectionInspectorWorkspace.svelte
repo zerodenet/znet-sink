@@ -911,8 +911,8 @@
         <tbody>
           {#each visibleConnections as connection (connectionKey(connection))}
             <tr>
-              <td><button class="target" aria-label={`查看连接 ${connection.destination}`} title={connection.destination}
-                onclick={() => openDetails(connection)}>{connection.destination}</button></td>
+              <td><Button variant="ghost" class="block h-auto max-w-full truncate rounded-sm border-0 px-0 py-0 text-left text-sm leading-5 font-semibold text-foreground hover:bg-transparent" aria-label={`查看连接 ${connection.destination}`} title={connection.destination}
+                onclick={() => openDetails(connection)}>{connection.destination}</Button></td>
               <td class="subtle">{connection.protocol.toUpperCase()}</td>
               <td class="truncate" title={connection.outboundTag}>{connection.outboundTag ?? '—'}</td>
               <td class="traffic">{metricMode === 'total' ? formatBytes(connection.bytesUp) : isNumber(connection.throughputUpBps) ? formatBytes(connection.throughputUpBps) + '/s' : '—'}</td>
@@ -1070,7 +1070,4 @@
   .activity-table .timing {width:9%;}
   .activity-table .action {width:36px;}
   .activity-table .subtle {font-size:12px;}
-  .activity-table .target {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-  .activity-table .target {display:block;max-width:100%;font-weight:600;text-align:left;}
-  .activity-table .target:focus-visible {outline:2px solid var(--ring);}
 </style>

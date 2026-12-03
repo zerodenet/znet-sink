@@ -269,7 +269,7 @@ jobs:
           "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER=$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER" |
             Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           $log = Join-Path $env:RUNNER_TEMP 'client-core-tests.log'
-          cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked --no-fail-fast -j 1 2>&1 | Tee-Object -FilePath $log
+          python scripts/windows-cargo-test.py --manifest-path src-tauri/Cargo.toml --workspace --locked --no-fail-fast -j 1 2>&1 | Tee-Object -FilePath $log
           $status = $LASTEXITCODE
           if ($status -ne 0) {
             $diagnostic = ((Get-Content -LiteralPath $log -Tail 40) -join "`n").Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
@@ -281,8 +281,13 @@ jobs:
         if: failure() && steps.client-tests.outcome == 'failure'
         shell: pwsh
         run: |
-          python scripts/diagnose-windows-loader.py src-tauri/target/debug/deps 2>&1 |
-            Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'windows-loader-diagnostic.log')
+          $manifest = Join-Path $env:RUNNER_TEMP 'cargo-test-executables.json'
+          if (Test-Path -LiteralPath $manifest) {
+            Get-Content -Raw -LiteralPath $manifest | ConvertFrom-Json |
+              Where-Object { [IO.Path]::GetFileName($_) -like 'gui_lib*.exe' } |
+              ForEach-Object { python scripts/diagnose-windows-loader.py $_ 2>&1 } |
+              Tee-Object -FilePath (Join-Path $env:RUNNER_TEMP 'windows-loader-diagnostic.log')
+          }
 
       - name: Preserve Windows test failure evidence
         if: failure() && steps.client-tests.outcome == 'failure'
@@ -300,7 +305,7 @@ jobs:
         run: pnpm build
 
       - name: Verify Release subscription refresh on a bounded stack
-        run: cargo test --release --manifest-path src-tauri/Cargo.toml --locked --lib subscription_ -j 1 -- --test-threads=1
+        run: python scripts/windows-cargo-test.py --release --manifest-path src-tauri/Cargo.toml --locked --lib subscription_ -j 1 -- --test-threads=1
 
       - name: Verify readiness against released Windows kernel
         shell: pwsh
@@ -317,7 +322,7 @@ jobs:
           $binaries = @(Get-ChildItem -LiteralPath $destination -Recurse -File -Filter 'zero.exe')
           if ($binaries.Count -ne 1) { throw 'Expected one released zero.exe' }
           $env:ZNET_TEST_ZERO_BINARY = $binaries[0].FullName
-          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib runtime_host::readiness::tests::real -- --ignored --nocapture
+          python scripts/windows-cargo-test.py --manifest-path src-tauri/Cargo.toml --locked --lib runtime_host::readiness::tests::real -- --ignored --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   windows-zero-dns-contract:

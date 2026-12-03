@@ -1,37 +1,37 @@
 // Exercise the real Rust build hook without rebuilding the GUI or invoking Node from it.
-import {readFileSync,writeFileSync,mkdirSync,mkdtempSync,readdirSync,rmSync,existsSync} from 'node:fs';
-import {join,resolve} from 'node:path';
+import {readFileSync,writeFileSync,mkdirSync,mkdtempSync,copyFileSync,rmSync,existsSync} from 'node:fs';
+import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {tmpdir} from 'node:os';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {sha256} from './license-common.mjs';
 const root=fileURLToPath(new URL('../',import.meta.url)),work=mkdtempSync(join(tmpdir(),'znet-license-rust-hook-'));
 try{
- const deps=join(root,'src-tauri/target/debug/deps');
- // The workspace also contains sha2 0.11 through other dependencies. Select the
- // build hook's actual Cargo-resolved build dependency, not the first filename.
- // These rlibs belong to the compiler host, even when the inventory fixture
- // below exercises Android. Do not require unrelated target crates to be cached.
+ // Resolve the same host build-dependency versions as the GUI. Cargo handles
+ // transitive libraries and reports the executable independent of target layout.
  const host=/^host: ([A-Za-z0-9_.-]+)\r?$/m.exec(execFileSync('rustc',['-vV'],{encoding:'utf8'}))?.[1];
  if(!host)throw new Error('Rust compiler host identity missing');
  const metadata=JSON.parse(execFileSync('cargo',['metadata','--manifest-path',join(root,'src-tauri/Cargo.toml'),'--format-version','1','--locked','--offline','--filter-platform',host],{encoding:'utf8',maxBuffer:32*1024*1024}));
  const gui=metadata.packages.find(p=>p.name==='gui');
  const guiNode=metadata.resolve.nodes.find(n=>n.id===gui.id);
- const library=name=>{
+ const dependencies=['sha2','serde_json'].map(name=>{
   const dep=guiNode.deps.find(d=>d.name===name&&d.dep_kinds.some(k=>k.kind==='build'));
   const version=metadata.packages.find(p=>p.id===dep?.pkg)?.version;
   if(!version)throw new Error(`Build dependency identity missing: ${name}`);
-  const candidates=readdirSync(deps).filter(n=>{
-   if(!n.startsWith(`lib${name}-`)||!n.endsWith('.rlib'))return false;
-   const source=join(deps,n.slice(3,-5)+'.d');
-   return existsSync(source)&&readFileSync(source,'utf8').includes(`/${name}-${version}/`);
-  }).sort();
-  if(!candidates.length)throw new Error(`Build workspace first: ${name}@${version} rlib missing`);
-  return join(deps,candidates[0]);
- };
- const harness=join(work,'hook.rs'),binary=join(work,process.platform==='win32'?'hook.exe':'hook');
- writeFileSync(harness,`#[path=${JSON.stringify(join(root,'src-tauri/build_license_inventory.rs'))}] mod hook;fn main(){hook::emit(&["tool-dns"]);}`);
- execFileSync('rustc',[harness,'--edition=2021','-L',`dependency=${deps}`,'--extern',`sha2=${library('sha2')}`,'--extern',`serde_json=${library('serde_json')}`,'-o',binary]);
+  return `${name} = "=${version}"`;
+ });
+ const target='license-hook-probe';
+ writeFileSync(join(work,'Cargo.toml'), `[package]\nname = "${target}"\nversion = "0.0.0"\nedition = "2021"\n[dependencies]\n${dependencies.join('\n')}\n`);
+ mkdirSync(join(work,'src'));
+ writeFileSync(join(work,'src/main.rs'),`#[path=${JSON.stringify(join(root,'src-tauri/build_license_inventory.rs'))}] mod hook;fn main(){hook::emit(&["tool-dns"]);}`);
+ copyFileSync(join(root,'src-tauri/Cargo.lock'),join(work,'Cargo.lock'));
+ // Prune the copied lockfile to this standalone probe before the locked build.
+ execFileSync('cargo',['metadata','--offline','--format-version','1','--filter-platform',host],{cwd:work,stdio:['ignore','ignore','inherit']});
+ const output=execFileSync('cargo',['build','--offline','--locked','--message-format=json-render-diagnostics'],{cwd:work,encoding:'utf8'});
+ const probes=output.trim().split('\n').map(line=>JSON.parse(line)).filter(m=>
+  m.reason==='compiler-artifact'&&m.target.name===target&&m.target.kind.includes('bin')&&m.executable);
+ if(probes.length!==1)throw new Error('Expected exactly one Cargo license probe executable');
+ const binary=probes[0].executable;
  const out=join(work,'out');mkdirSync(out);
  const text='Actual license terms',hash=sha256(text),prepared={schemaVersion:1,target:{triple:'aarch64-linux-android',profile:'release',features:['tool-dns']},provenance:{inputs:['Cargo.toml','Cargo.lock'].map(name=>({label:`src-tauri/${name}`,sha256:sha256(readFileSync(join(root,'src-tauri',name)))}))},entries:[],texts:[{id:`sha256-${hash}`,sha256:hash,text}],gaps:[]};
  for(const label of ['LICENSE','src-tauri/crates/client-capabilities/Cargo.toml'])prepared.provenance.inputs.push({label,sha256:sha256(readFileSync(join(root,label)))});
