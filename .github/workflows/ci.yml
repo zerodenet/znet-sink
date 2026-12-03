@@ -206,7 +206,8 @@ jobs:
     if: needs.change-scope.outputs.scope != 'docs'
     name: ${{ matrix.runner == 'windows-2025' && 'Windows DNS and client core' || 'Windows DNS and client core (windows-2022)' }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    # VS2022 cold Release builds can exceed 45 minutes after the debug suite.
+    timeout-minutes: ${{ matrix.runner == 'windows-2022' && 75 || 45 }}
     strategy:
       fail-fast: false
       matrix:
