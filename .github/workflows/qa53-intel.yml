@@ -14,7 +14,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: e229e4fa3576d62f1570d381093b48b6f4f6ddf0
+          ref: 5e3baa754ea3c2add42690cc048ece70b557ca4e
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -22,7 +22,7 @@ jobs:
       - name: Build isolated QA application
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = e229e4fa3576d62f1570d381093b48b6f4f6ddf0
+          test "$(git rev-parse HEAD)" = 5e3baa754ea3c2add42690cc048ece70b557ca4e
           npm install --global pnpm@9.15.9
           pnpm install --frozen-lockfile
           python3 - <<'PY'
@@ -33,6 +33,18 @@ jobs:
               signature = 'async ' + method + ': Promise<boolean> {'
               assert s.count(signature) == 1
               s = s.replace(signature, signature + '\n    return false;')
+          p.write_text(s)
+          p = pathlib.Path('src-tauri/src/application/mod.rs')
+          s = p.read_text()
+          plugin = '.plugin(tauri_plugin_updater::Builder::new().build())'
+          assert s.count(plugin) == 1
+          p.write_text(s.replace(plugin, ''))
+          p = pathlib.Path('src-tauri/src/application/commands.rs')
+          s = p.read_text()
+          for name in ['app_check_release', 'download::app_download_update', 'download::app_install_update']:
+              entry = '        #[cfg(not(any(target_os = "android", target_os = "ios")))]\n        app_update_commands::' + name + ',\n'
+              assert s.count(entry) == 1
+              s = s.replace(entry, '')
           p.write_text(s)
           PY
           export CFG='{"identifier":"org.zerodenet.znetsink.qa53","productName":"ZNet Sink QA 53","bundle":{"createUpdaterArtifacts":false,"macOS":{"minimumSystemVersion":"13.0"}},"plugins":{"updater":{"endpoints":[]}}}'
@@ -57,11 +69,24 @@ jobs:
           vtool -show-build "$exe" | tee "$out/deployment.txt"
           python3 -c 'import re,sys; v=re.findall(r"\bminos\s+([\d.]+)",open(sys.argv[1]).read()); assert v and all(tuple(map(int,x.split("."))) <= (13,7,8) for x in v),v' "$out/deployment.txt"
           tar -czf "$out/QA53-intel.app.tar.gz" "$app"
+          sw_vers | tee "$out/runner-os.txt"
+          root="$(mktemp -d)"
+          mkdir -p "$root"/{home,config,data,cache,tmp,qa}
+          HOME="$root/home" XDG_CONFIG_HOME="$root/config" XDG_DATA_HOME="$root/data" XDG_CACHE_HOME="$root/cache" TMPDIR="$root/tmp" ZNET_SINK_DATA_DIR="$root/qa" "$exe" >"$root/run.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          sleep 8
+          kill -0 "$pid"
+          ps -p "$pid" -o pid=,comm= | tee "$out/process.txt"
+          test -n "$(find "$root/qa" -type f -print -quit)"
+          kill "$pid"
+          wait "$pid" || true
+          trap - EXIT
           cd "$out"
           shasum -a 256 QA53-intel.app.tar.gz | tee SHA256SUMS
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: qa53-intel-e229e4fa
+          name: qa53-intel-5e3baa75
           path: ${{ runner.temp }}/qa53/
           retention-days: 3
           if-no-files-found: error
