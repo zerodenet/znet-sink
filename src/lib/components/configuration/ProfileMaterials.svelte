@@ -113,7 +113,7 @@
     if(nativeHost){const receipt=await pickNativeDocument('configuration');if(receipt.status==='cancelled')return null;if(receipt.status!=='read' || receipt.content===null)throw {code:receipt.status==='failed'?'document_rejected':'document_unconfirmed'};return receipt.content;}
     const selected=await openFile({title:'选择代理配置文件',multiple:false,directory:false});if(typeof selected!=='string')return null;return readProfileEditorFile(selected);
   });}
-  async function handleSave(){if(!canSave)return;if(await editor.save()){localNotice='已保存，待应用；当前选择和内核运行确认分别核对。';await refresh();await onsaved?.();}}
+  async function handleSave(){if(!canSave)return;if(await editor.save()){localNotice=null;await refresh();await onsaved?.();}}
   function openWorkspace(){if(saving)return;if(showEditor && dirty){pendingNavigation=openWorkspace;discardEditor=true;return;}showEditor=false;editor.close();if(mobileNavigation)mobileNavigation.open('workspace');else{store.settingsSection='config';store.activeTab='settings';}}
   function openSource(){if(saving)return;showEditor=false;editor.close();const page=selectedProfile?.managedSource?'plugins':'subscriptions';if(mobileNavigation)mobileNavigation.open(page);else store.activeTab=page;}
   async function requestRemove(profile:ProxyConfigProfile){if(!canRemove || busy || !await ensureLocated())return;deleteTarget=profile;deleteOpen=true;}
@@ -255,7 +255,7 @@
 </div>
 {/if}
 
-<DraggableModal title={editorTitle} description="正文按原文传输；校验与格式化由宿主执行。本地保存后仍需独立预检、应用。" open={showEditor} onClose={closeEditor} closeDisabled={saving} width="min(680px, 94vw)">
+<DraggableModal title={editorTitle} description={editorView.subscriptionAutoUpdate!=null ? undefined : "正文按原文传输；校验与格式化由宿主执行。本地保存后仍需独立预检、应用。"} open={showEditor} onClose={closeEditor} closeDisabled={saving} width="min(680px, 94vw)">
   <div class="profile-editor-form">
     {#if editorView.phase === 'loading'}<p role="status">正在读取配置原文…</p>{/if}
     {#if editorView.readOnlyReason}<p role="status" class="validation-row">{editorView.readOnlyReason}</p><Button variant="outline" onclick={openSource}>查看来源管理</Button>{/if}
@@ -263,7 +263,7 @@
       <div class="form-item"><label class="form-label" for="profile-editor-name">名称 <span class="required">*</span></label><div class="form-input-wrap"><Input id="profile-editor-name" aria-label="配置名称" value={editorView.name} oninput={event=>editor.update('name',event.currentTarget.value)} placeholder="例如：香港节点、办公配置" disabled={saving || !!editorView.readOnlyReason}/></div></div>
       {#if !editorView.readOnlyReason}<div class="form-item"><span class="form-label">读取文件</span><div class="form-input-wrap"><div class="file-picker-row"><Button variant="outline" onclick={chooseSourceFile} disabled={saving || editorView.readingFile || ['unknown','validating'].includes(editorView.phase) || (nativeHost && !nativeFilesAvailable)}><FolderOpen class="h-3.5 w-3.5"/>{editorView.readingFile ? '读取中…' : '选择配置文件'}</Button></div><p class="form-hint">{nativeHost ? nativeFilesReason : '选择文件后仅读取原文；不保存文件路径，也不启用配置。'}</p></div></div>{/if}
       {#if !editorView.readOnlyReason || editorView.sourceJson}
-        <div class="form-item"><label class="form-label" for="profile-editor-json">JSON 内容</label><div class="form-input-wrap"><Textarea id="profile-editor-json" aria-label="配置 JSON 原文" value={editorView.sourceJson} oninput={event=>editor.update('sourceJson',event.currentTarget.value)} class="font-mono min-h-80" placeholder="粘贴代理配置 JSON..." rows={16} readonly={!!editorView.readOnlyReason} disabled={saving}/><p class="form-hint">保留大整数原文；保存仅写本地材料，不能据此确认运行兼容性或接管。</p></div></div>
+        <div class="form-item"><label class="form-label" for="profile-editor-json">JSON 内容</label><div class="form-input-wrap"><Textarea id="profile-editor-json" aria-label="配置 JSON 原文" value={editorView.sourceJson} oninput={event=>editor.update('sourceJson',event.currentTarget.value)} class="font-mono min-h-80" placeholder="粘贴代理配置 JSON..." rows={16} readonly={!!editorView.readOnlyReason} disabled={saving}/>{#if editorView.subscriptionAutoUpdate==null}<p class="form-hint">保留大整数原文；保存仅写本地材料，不能据此确认运行兼容性或接管。</p>{/if}</div></div>
       {/if}
     {/if}
     {#if editorView.message}<p role={editorView.issues.length || editorView.phase==='unknown' || editorView.phase==='error' ? 'alert' : 'status'} class="validation-row">{editorView.message}</p>{/if}
@@ -272,12 +272,13 @@
     {#if editorView.phase==='error'}<Button variant="outline" onclick={()=>editor.open(editingId??undefined)}>重新读取原文</Button>{/if}
     {#if editorView.phase==='unknown'}<Button variant="outline" disabled={editorView.checkingLocal} onclick={()=>editor.checkLocal()}>{editorView.checkingLocal ? '核对中…' : '只读核对本地版本'}</Button>{/if}
     {#if editorView.localFacts}<dl class="profile-editor-facts" aria-label="本地版本核对资料"><dt>原目标</dt><dd>{editorView.localFacts.targetId}</dd><dt>名称</dt><dd>{editorView.localFacts.name || '未提供'}</dd><dt>本地版本时间</dt><dd>{editorDate(editorView.localFacts.updatedAtUnixMs)}</dd><dt>身份核对</dt><dd>{editorView.localFacts.matchesTarget ? '与原保存目标一致；不代表原操作成功或运行生效' : '与原目标不符'}</dd></dl>{/if}
-    {#if editorView.phase==='saved'}{#if editorView.id && activeProfile?.id!==editorView.id}<Button variant="outline" onclick={()=>{const id=editorView.id;closeEditor();if(id)void handleSetActive(id);}}>启用此配置</Button>{:else}<Button variant="outline" onclick={openWorkspace}>前往工作区预检/应用</Button>{/if}{/if}
+    {#if editorView.phase==='saved' && !editorView.applied}{#if editorView.id && activeProfile?.id!==editorView.id}<Button variant="outline" onclick={()=>{const id=editorView.id;closeEditor();if(id)void handleSetActive(id);}}>启用此配置</Button>{:else}<Button variant="outline" onclick={openWorkspace}>前往工作区预检/应用</Button>{/if}{/if}
   </div>
   {#snippet footer()}
     <div class="profile-editor-footer">
+      {#if editorView.subscriptionAutoUpdate}<p class="overwrite-note">已开启自动更新，下次拉取到新内容时会覆盖本地修改。</p>{/if}
       <Button variant="outline" onclick={closeEditor} disabled={saving}>关闭</Button>
-      {#if !editorView.readOnlyReason && editorView.phase!=='error'}<Button variant="outline" disabled={!canValidate} onclick={()=>editor.validate()}>校验原文</Button><Button variant="outline" disabled={!canValidate} onclick={()=>editor.validate(true)}>校验并格式化</Button><Button onclick={handleSave} disabled={!canSave}>{saving ? '保存中…' : '仅保存本地配置'}</Button>{/if}
+      {#if !editorView.readOnlyReason && editorView.phase!=='error'}<Button variant="outline" disabled={!canValidate} onclick={()=>editor.validate()}>校验原文</Button><Button variant="outline" disabled={!canValidate} onclick={()=>editor.validate(true)}>校验并格式化</Button><Button onclick={handleSave} disabled={!canSave}>{saving ? '保存中…' : editorView.subscriptionAutoUpdate!=null ? '保存配置' : '仅保存本地配置'}</Button>{/if}
     </div>
   {/snippet}
 </DraggableModal>
@@ -289,6 +290,7 @@
   .location-notice p { font-size:.875rem; color:var(--muted-foreground); }
   .config-row.location-target { outline:2px solid var(--ring); outline-offset:-2px; }
   .profile-editor-form {display:grid;gap:16px;min-width:0;}
+  .overwrite-note { flex-basis:100%; color:var(--muted-foreground); font-size:12px; }
   .profile-editor-footer {display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;min-width:0;}
   .profile-editor-facts {font-size:12px;overflow-wrap:anywhere;display:grid;gap:4px;}
   .profile-editor-facts dd {margin:0 0 8px;}

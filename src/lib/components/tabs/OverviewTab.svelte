@@ -311,6 +311,7 @@
 
         <button data-slot="surface-button"
           class="lite-power"
+          data-desktop-guide-target="connect"
           class:on={liteConnected}
           class:partial={capture.warning && powerOn}
           class:failed={capture.failed}
@@ -376,6 +377,8 @@
           {#if recoveryFeedback.ok}<Check class="h-3 w-3" />{:else}<CircleAlert class="h-3 w-3" />{/if}
           <span>{recoveryFeedback.message}</span>
         </small>
+      {:else if guiState.liteConnectError && !isPowerBusy && !capture.healthy}
+        <small class="lite-recovery-feedback error" role="alert">{guiState.liteConnectError}</small>
       {:else if capture.warning}<small class="lite-capture-detail">{guiState.connectionError || guiState.tunStatusError || guiState.tunStatus?.lastError || model.egress.issue?.detail || `系统代理：${model.proxy} · TUN：${model.tunLabel}`}</small>{/if}
     </div>
 
@@ -442,6 +445,7 @@
           <button data-slot="surface-button"
             type="button"
             class="lite-manage-source"
+            data-desktop-guide-target="source"
             onclick={() => store.openTab('profiles')}
           >
             {sourceOptions.length > 0 ? '管理' : '添加'}

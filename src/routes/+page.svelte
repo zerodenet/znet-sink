@@ -20,6 +20,7 @@
   import SystemProxyRecoveryDialog from '$lib/components/core/SystemProxyRecoveryDialog.svelte';
   import { handleTrayAction } from '$lib/services/tray-actions';
   import TabContent from '$lib/components/TabContent.svelte';
+  import DesktopFirstUseGuide from '$lib/components/WelcomeGuide/DesktopFirstUseGuide.svelte';
   import { WelcomeGuide } from '$lib/components/WelcomeGuide';
   import { installGlobalErrorTelemetry, recordTelemetry } from '$lib/services/telemetry';
   import { installDesktopWebviewGuards } from '$lib/services/desktop-webview';
@@ -55,7 +56,7 @@
   }
 
   async function initializeRuntime(signal: AbortSignal) {
-    await guiState.initialize();
+    await guiState.initialize({ deferAutoConnect: store.deferDesktopAutoConnect });
     if (signal.aborted) return;
 
     let retryDelayMs = EVENT_STREAM_RETRY_MIN_MS;
@@ -105,7 +106,7 @@
     const uninstallDesktopWebviewGuards = mobilePlatform.runtimePlatform === 'desktop'
       ? installDesktopWebviewGuards() : () => {};
     initTheme();
-    void store.loadFromBackend();
+    void store.loadFromBackend(mobilePlatform.runtimePlatform === 'desktop');
     const unsubscribeConfigNavigation = proxyConfigSignal.onActiveChanged(() => {
       void store.refreshInteractionSurface();
     });
@@ -235,7 +236,7 @@
     {#if store.appLoading}
       <div class="mobile-startup" role="status"><Spinner size="sm" color="default" /><span>正在加载配置…</span></div>
     {:else if store.loadError}
-      <div class="mobile-startup" role="alert"><span>启动失败</span><p>{store.loadError}</p><Button onclick={() => { store.loadError = null; store.appLoading = true; void store.loadFromBackend(); }}>重试</Button></div>
+      <div class="mobile-startup" role="alert"><span>启动失败</span><p>{store.loadError}</p><Button onclick={() => { store.loadError = null; store.appLoading = true; void store.loadFromBackend(mobilePlatform.runtimePlatform === 'desktop'); }}>重试</Button></div>
     {:else if !store.isInitialized}
       <div class="mobile-onboarding"><WelcomeGuide /></div>
     {:else}
@@ -298,11 +299,9 @@
           onclick={() => {
             store.loadError = null;
             store.appLoading = true;
-            store.loadFromBackend();
+            store.loadFromBackend(mobilePlatform.runtimePlatform === 'desktop');
           }}>{'重试'}</Button>
       </div>
-    {:else if !store.isInitialized}
-      <WelcomeGuide />
     {:else}
       <div class="tab-transition-viewport">
         {#key renderedTab}
@@ -313,6 +312,10 @@
       </div>
     {/if}
   </div>
+
+  {#if !mobilePlatform.isMobileLayout && store.desktopGuideOpen && store.uiMode === 'lite'}
+    <DesktopFirstUseGuide />
+  {/if}
 
   {#if updater.prominentUpdateAvailable && store.isInitialized}
     <div class="global-update-shell">

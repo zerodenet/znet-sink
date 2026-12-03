@@ -69,11 +69,12 @@ export const getAppConfig = async () => {
   if (panel === 'url-test') return {urlTest: {url: 'http://www.gstatic.com/generate_204', toleranceMs: 50}};
   if (panel === 'runtime-network') return {runtime: {udpUpstreamIdleTimeoutSeconds: 30}};
   if (panel === 'endpoint') return endpointConfig();
+  if (panel === 'desktop-guide') return { ...(await getTunConfig()), core:{kernel:'zero',executablePath:'/fixture/zero',networkProbeUrls:[],autoConnect:false}, ui:{uiMode:'lite',hiddenMenuKeys:[]},localProxy:{host:'127.0.0.1',port:7890,bypass:[]} };
   if (panel === 'kernel') return { core: { kernel: 'zero', executablePath: '/fixture/zero', networkProbeUrls: ['https://example.test'] } };
   return getTunConfig();
 };
 export const getCoreConfigSnapshot = async (): Promise<CoreKernelInfo> => ({ kernel:'zero', executableExists:true, executablePath:'/fixture/zero', recommendedInstallDir:'/fixture', hasActiveConfig:true, warnings:[] });
-export const getCoreProcessStatus = async () => ({ state:'running' });
+export const getCoreProcessStatus = async () => ({ state:isDesktopGuideFixture() ? 'stopped' : 'running' });
 import { capabilityFixture, healthFixture } from './kernel-capabilities';
 const isCapabilitiesPanel = () => new URLSearchParams(location.search).get('panel') === 'capabilities';
 export const getGuiCoreHealth = async () => isCapabilitiesPanel() ? healthFixture() : ({ engineVersion:'0.0.17-rc.1' });
@@ -120,15 +121,39 @@ if (new URLSearchParams(location.search).get('mode') === 'managed-config') {
   profiles[0].format = 'json';
   profiles[0].managedSource = {pluginId:'connect',providerId:'provider',remoteSubscriptionId:'company',sourceName:'狗梯'};
 }
+const isDesktopGuideFixture = () => new URLSearchParams(location.search).get('panel') === 'desktop-guide';
+if (isDesktopGuideFixture() && !new URLSearchParams(location.search).has('existing-profile')) profiles.splice(0);
 export const listProxyConfigs = async () => { void proxyConfigSignal.revision; if(new URLSearchParams(location.search).get('fixture')==='mobile-location')return mobileLocationProfiles();return new URLSearchParams(location.search).get('fixture')==='rule-migration'
   ? (await import('./rule-migration')).ruleMigrationProfiles() : structuredClone(profileEditorListing(profiles)); };
 export const getProxyConfig = async (id: string) => structuredClone(profiles.find(profile => profile.id === id)!);
-let catalogSources: SubscriptionProfile[] | null = null;
+let catalogSources: SubscriptionProfile[] | null = isDesktopGuideFixture() ? [] : null;
 if (new URLSearchParams(location.search).get('mode')?.startsWith('unified')) {
   const base = {name:'远端来源',url:'https://example.test/sub',enabled:true,kernel:'zero',format:'zero',targetProxyConfigId:'work',policySelections:{Proxy:'selected'},updatedAtUnixMs:1};
   catalogSources=[{...base,id:'source-one',name:'来源一',updateIntervalSecs:3600,userAgent:'Custom-UA'},
     {...base,id:'source-two',name:'来源二'},
     {...base,id:'pending',name:'待同步来源',targetProxyConfigId:undefined}];
+}
+const mixedCards = new URLSearchParams(location.search).get('mode') === 'unified-mixed';
+if (mixedCards && catalogSources) {
+  catalogSources.push(
+    {...catalogSources[2], id:'uncertain-card', name:'未知结果配置', lastError:'结果未确认'},
+    {...catalogSources[2], id:'plugin-card', name:'托管配置', managedSource:{pluginId:'connect',providerId:'provider',remoteSubscriptionId:'remote'}},
+  );
+}
+if (new URLSearchParams(location.search).get('mode') === 'unified-preview' && catalogSources) {
+  catalogSources[2].name = '旅行备用';
+  profiles.push({...profiles[1], id:'remote-office', name:'办公专线'});
+  catalogSources.push({...catalogSources[0], id:'office-url', name:'办公专线', targetProxyConfigId:'remote-office',
+    updateIntervalSecs:new URLSearchParams(location.search).has('manual-update') ? 0 : 3600,
+    usedBytes:18.5 * 2 ** 30, totalBytes:80 * 2 ** 30, lastSyncAtUnixMs:Date.UTC(2026,11,1), expireAtUnixMs:Date.UTC(2026,11,31)});
+  catalogSources[0].usedBytes = 32;
+  catalogSources[1].usedBytes = 120;
+  if (new URLSearchParams(location.search).has('zero')) {
+    Object.assign(catalogSources.at(-1)!, {usedBytes:0, expireAtUnixMs:1});
+  }
+  profiles.push({...profiles[1], id:'lab', name:'实验室 · IPv6 测试环境', managedSource:{pluginId:'connect',providerId:'provider',remoteSubscriptionId:'lab'}});
+  profiles.push({...profiles[1], id:'home', name:'家庭网络'});
+  profiles.forEach(profile => { profile.updatedAtUnixMs = Date.UTC(2026,10,28); });
 }
 let managedLastSync = 1;
 let syncedSourceTarget: string | undefined;
@@ -172,6 +197,11 @@ export const listSubscriptions = async (): Promise<SubscriptionProfile[]> => {
 };
 export const setActiveProxyConfig = async (id: string) => {
   if (new URLSearchParams(location.search).get('mode') === 'source-failure' && id === 'work') throw new Error('配置未通过校验');
+  if (mixedCards) window.dispatchEvent(new CustomEvent('fixture-card-command', {detail:['activate',id]}));
+  if (isDesktopGuideFixture() && !profiles.some(profile => profile.id === id)) {
+    const imported = profileEditorListing(profiles).find(profile => profile.id === id);
+    if (imported) profiles.push(imported);
+  }
   for (const profile of profiles) profile.active = profile.id === id;
   proxyConfigSignal.markChanged(true);
   return structuredClone(profiles.find(profile => profile.id === id)!);
@@ -183,6 +213,17 @@ export const syncSubscription = async (id: string): Promise<SubscriptionProfile>
   if(new URLSearchParams(location.search).get('mode')==='quota-facts'){
     window.dispatchEvent(new CustomEvent('fixture-subscription-manual-sync',{detail:id}));
     return {...(await listSubscriptions()).find(sub=>sub.id===id)!,lastSyncAtUnixMs:2};
+  }
+  if (mixedCards) window.dispatchEvent(new CustomEvent('fixture-card-command', {detail:['sync',id]}));
+  if ((isDesktopGuideFixture() || mixedCards) && catalogSources) {
+    const source = catalogSources.find(item => item.id === id)!;
+    if (new URLSearchParams(location.search).has('sync-error')) throw new Error('来源暂时不可达');
+    if (mixedCards && source.targetProxyConfigId) return structuredClone(source);
+    profiles.push({id:'guide-profile',name:source.name,active:false,kernel:'zero',format:'zero',
+      updatedAtUnixMs:3,content:{},capabilities:{} as ProxyConfigProfile['capabilities']});
+    source.targetProxyConfigId = 'guide-profile';
+    proxyConfigSignal.markChanged(true);
+    return structuredClone(source);
   }
   if(catalogSources) throw new Error('来源暂时不可达');
   if (new URLSearchParams(location.search).get('mode') !== 'unsynced-source' || id !== 'new-sub') throw new Error('No subscription network calls in this fixture');
@@ -212,7 +253,9 @@ export const upsertSubscription = async (input: import('../../src/lib/types/doma
   window.dispatchEvent(new CustomEvent('fixture-save',{detail:input}));
   const existing=catalogSources.find(source=>source.id===input.id);
   const updated={...existing,...input,id:input.id??'created',policySelections:existing?.policySelections??{},updatedAtUnixMs:2} as SubscriptionProfile;
-  catalogSources=catalogSources.filter(source=>source.id!==updated.id).concat(updated);return structuredClone(updated);
+  catalogSources=catalogSources.filter(source=>source.id!==updated.id).concat(updated);
+  if (isDesktopGuideFixture()) proxyConfigSignal.markChanged();
+  return structuredClone(updated);
 };
 export const removeSubscription = async (id: string, removeConfig: boolean) => {
   if(catalogSources) {

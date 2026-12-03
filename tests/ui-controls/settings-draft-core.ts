@@ -53,3 +53,5 @@ export async function applyProfileSettings(profileId: string, changes: Record<st
   settings = structuredClone(snapshot);
   return snapshot;
 }
+
+export { clearDebugFrames, setDebugCapture } from '../../src/lib/services/core';

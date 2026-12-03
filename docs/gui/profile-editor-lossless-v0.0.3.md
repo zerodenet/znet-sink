@@ -11,7 +11,7 @@
 来源按读取与修改分别准入：
 
 - 普通手工 Zero 配置可读取 Rust 文本并编辑。已有 `path` 不构成重新读取文件或获取同目录权限的授权；本地保存更新客户端材料，不回写来源路径。
-- 普通订阅关联正文只读，不能在普通编辑器改写订阅来源；应回到订阅同步或受支持的客户端覆盖入口。
+- 普通 URL 订阅已拉取的可读 Zero 正文可原地编辑。保存保留来源关联、选择与更新策略；启用自动更新时显示下次取得新内容会覆盖本地修改的提示。当前运行中的这份配置通过热应用事务确认后发布，其他配置仅保存。
 - 插件托管、受保护、缺少普通正文或不支持的来源不得降级为普通材料。托管和受保护正文不进入 snapshot、临时编辑 DTO、错误或日志。
 - 文件读取是用户另行发起的动作。桌面使用受能力与预算约束的所选文件读取；移动端使用系统文档适配器返回内容，不把桌面绝对路径或 content URI 当作普通文件路径。选择取消、失败、结果未知或晚到内容不能覆盖后来编辑的草稿。
 
@@ -23,7 +23,7 @@
 | --- | --- | --- |
 | `proxy_config_editor_snapshot` | 可选 `id`；返回目标、名称、`sourceJson`、只读原因、十进制来源版本、opaque `binding`，新建另返回固定 `createTargetId` | 新建不借用现有配置正文；只读来源不获得可保存 binding |
 | `proxy_config_editor_validate` | `{ id?, binding, sourceJson }`；返回校验状态和 Rust 格式化文本 | 不保存、不启用，不读取未经授权的依赖 |
-| `proxy_config_editor_save` | `{ id?, binding, name, sourceJson }`；返回 `saved_pending_apply` 与新 snapshot | 没有 `active` 输入；只发布本地材料 |
+| `proxy_config_editor_save` | `{ id?, binding, name, sourceJson }`；返回 `saved_pending_apply` 或 `saved_applied` 与新 snapshot | 前者仅保存本地，后者需热应用与本地发布均已确认 |
 | `proxy_config_editor_read_file` | 桌面所选路径；返回受限 UTF-8 文本 | 不解析配置、不解析相邻路径；移动拒绝此路径接口并使用系统文档读取 |
 
 `binding` 绑定具体目标，包括新建与编辑的区别，不能跨目标复用。新建 snapshot 的 `targetId` 为 null，`createTargetId` 在提交前固定为该 binding 对应的手工配置 ID；保存仍以 `id: null` 提交，宿主只创建这个原目标，关系或会话变化后旧 binding 不再可用。已有目标的 `createTargetId` 为 null。前端核对新建与编辑的目标形态，保存回执必须指向原有 ID 或原 `createTargetId`；不自行拼接、刷新或猜测 binding。只读状态没有有效可写 binding 时不得退回旧 upsert/import API。

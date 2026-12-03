@@ -343,6 +343,30 @@ pub fn get_conditional(
     response_headers: &[&str],
     validators: &Validators,
 ) -> Result<Resource<Response>, Error> {
+    get_conditional_in_batch(
+        lease,
+        url,
+        user_agent,
+        max_bytes,
+        response_headers,
+        validators,
+        None,
+    )
+}
+
+/// One sync pass can share the transport while every resource retains its own lease.
+#[derive(Default)]
+pub struct ConditionalGetBatch(std::sync::OnceLock<(String, Client)>);
+
+pub fn get_conditional_in_batch(
+    lease: &Lease,
+    url: &str,
+    user_agent: &str,
+    max_bytes: usize,
+    response_headers: &[&str],
+    validators: &Validators,
+    batch: Option<&ConditionalGetBatch>,
+) -> Result<Resource<Response>, Error> {
     let mut headers = BTreeMap::new();
     if let Some(value) = &validators.etag {
         headers.insert("if-none-match".into(), value.clone());
@@ -359,6 +383,7 @@ pub fn get_conditional(
             body: Vec::new(),
         },
         Options {
+            batch,
             capability: "network.get",
             permission_scope: None,
             user_agent,
@@ -387,6 +412,7 @@ pub fn request(
         lease,
         request,
         Options {
+            batch: None,
             capability: "network.request",
             permission_scope: None,
             user_agent: "ZNet-Sink-Plugin/1",
@@ -423,6 +449,7 @@ pub fn configured_request(
         lease,
         request,
         Options {
+            batch: None,
             capability: "network.configured.request",
             permission_scope: Some(configuration_scope),
             user_agent: "ZNet-Sink-Plugin/1",
@@ -434,6 +461,7 @@ pub fn configured_request(
     )
 }
 struct Options<'a> {
+    batch: Option<&'a ConditionalGetBatch>,
     capability: &'a str,
     permission_scope: Option<&'a str>,
     user_agent: &'a str,
@@ -461,6 +489,7 @@ fn exchange_diagnosed(
     transport_failure: &mut Option<TransportFailure>,
 ) -> Result<Resource<Response>, Error> {
     let Options {
+        batch,
         capability,
         permission_scope,
         user_agent,
@@ -532,17 +561,33 @@ fn exchange_diagnosed(
         {
             return Err(Error::InvalidRequest);
         }
-        let mut builder = add_acceptance_root(Client::builder())?
-            .redirect(Policy::none())
-            .user_agent(user_agent);
-        builder = match &route {
-            Route::System => builder,
-            Route::Direct => builder.no_proxy(),
-            Route::Proxy(proxy) => {
-                builder.proxy(reqwest::Proxy::all(proxy).map_err(|_| Error::InvalidRequest)?)
-            }
+        let make_client = || {
+            let mut builder = add_acceptance_root(Client::builder())?
+                .redirect(Policy::none())
+                .user_agent(user_agent);
+            builder = match &route {
+                Route::System => builder,
+                Route::Direct => builder.no_proxy(),
+                Route::Proxy(proxy) => {
+                    builder.proxy(reqwest::Proxy::all(proxy).map_err(|_| Error::InvalidRequest)?)
+                }
+            };
+            builder.build().map_err(|_| Error::InvalidRequest)
         };
-        let client = builder.build().map_err(|_| Error::InvalidRequest)?;
+        let cached = batch
+            .and_then(|batch| batch.0.get())
+            .filter(|(ua, _)| ua == user_agent);
+        let client = if let Some((_, client)) = cached {
+            client.clone()
+        } else {
+            let client = make_client()?;
+            if let Some(batch) = batch {
+                if batch.0.get().is_none() {
+                    let _ = batch.0.set((user_agent.to_owned(), client.clone()));
+                }
+            }
+            client
+        };
         for hop in 0..=10 {
             let mut request_timeout = lease.remaining()?;
             if let Some(deadline) = request_deadline {

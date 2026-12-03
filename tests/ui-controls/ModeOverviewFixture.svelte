@@ -114,6 +114,7 @@
 </div>
 {#if ready}<OverviewTab />{/if}
 <output aria-label="模式操作">{action}</output>
+<output aria-label="当前页面">{store.activeTab}</output>
 <output aria-label="会话累计">{overviewData.captureSessionTotalBytes}</output>
 
 <SystemProxyRecoveryDialog />

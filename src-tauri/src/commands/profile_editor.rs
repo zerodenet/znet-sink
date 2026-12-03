@@ -60,10 +60,8 @@ pub async fn proxy_config_editor_save(
     // Only the shared operation coordinator is held across the blocking task;
     // no typed-data/file/core mutex is held over await.
     let _operation = state.proxy_config_operation().lock().await;
-    blocking(app_handle.clone(), window.label().into(), move |state| {
-        profile_editor::save(state, input)
-    })
-    .await
+    host(state.inner(), window.label())?;
+    Box::pin(profile_editor::save_locked(state.inner(), input)).await
 }
 #[tauri::command]
 pub async fn proxy_config_editor_read_file(

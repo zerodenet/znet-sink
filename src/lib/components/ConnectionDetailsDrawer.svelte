@@ -10,6 +10,7 @@
 
   let {
     connection,
+    desktopLive = false,
     canTerminate = false,
     terminateUnavailableReason,
     terminating = false,
@@ -17,6 +18,7 @@
     onrequestterminate,
   } = $props<{
     connection: DisplayConnection | null;
+    desktopLive?: boolean;
     canTerminate?: boolean;
     terminateUnavailableReason?: string;
     terminating?: boolean;
@@ -312,14 +314,14 @@
           <div id="connection-details-panel" role="region" aria-labelledby="connection-details-tab">
             <section class="summary-grid">
               <article class="summary-card">
-                <span class="summary-label">上传</span>
+                <span class="summary-label">{desktopLive ? '累计上传' : '上传'}</span>
                 <strong>{formatBytes(connection.bytesUp)}</strong>
-                {#if connection.origin === 'active'}<small>{formatRate(connection.throughputUpBps)}</small>{/if}
+                {#if connection.origin === 'active'}<small>{desktopLive ? '实时速率 · ' : ''}{formatRate(connection.throughputUpBps)}</small>{/if}
               </article>
               <article class="summary-card">
-                <span class="summary-label">下载</span>
+                <span class="summary-label">{desktopLive ? '累计下载' : '下载'}</span>
                 <strong>{formatBytes(connection.bytesDown)}</strong>
-                {#if connection.origin === 'active'}<small>{formatRate(connection.throughputDownBps)}</small>{/if}
+                {#if connection.origin === 'active'}<small>{desktopLive ? '实时速率 · ' : ''}{formatRate(connection.throughputDownBps)}</small>{/if}
               </article>
               <article class="summary-card">
                 <span class="summary-label">持续时间</span>

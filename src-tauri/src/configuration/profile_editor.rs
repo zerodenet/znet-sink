@@ -1,5 +1,5 @@
-//! Ordinary manual profile text editing. This owner never calls IPC, retarget,
-//! TUN or a runtime transaction. Native validation returns the original Value.
+//! Lossless source editing. Local publication and active subscription hot apply
+//! use the same editor binding and native validation.
 use super::{
     native_validation, persistence,
     workspace::{self, Binding},
@@ -69,16 +69,21 @@ fn admission(
         (false, Some("此普通编辑器只支持 Zero 原生配置"))
     } else if subscriptions
         .iter()
-        .any(|s| s.target_proxy_config_id.as_deref() == Some(&profile.id))
-        || profile
+        .filter(|s| s.target_proxy_config_id.as_deref() == Some(&profile.id))
+        .any(|s| {
+            s.kernel != "zero"
+                || !reqwest::Url::parse(&s.url)
+                    .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host())
+        })
+        || (profile
             .path
             .as_deref()
             .is_some_and(|p| p.starts_with("https://") || p.starts_with("http://"))
+            && !subscriptions
+                .iter()
+                .any(|s| s.target_proxy_config_id.as_deref() == Some(&profile.id)))
     {
-        (
-            true,
-            Some("此正文来自订阅，普通编辑器只读；请同步原订阅或通过受支持的客户端覆盖管理"),
-        )
+        (true, Some("更新来源不能通过普通配置编辑器修改"))
     } else {
         (true, None)
     }
@@ -98,6 +103,17 @@ struct Context {
     binding: Binding,
 }
 impl Context {
+    fn subscription_auto_update(&self) -> Option<bool> {
+        let id = self.id.as_deref()?;
+        let mut linked = self
+            .subscriptions
+            .iter()
+            .filter(|s| s.target_proxy_config_id.as_deref() == Some(id))
+            .peekable();
+        linked.peek()?;
+        Some(linked.any(crate::services::subscription::scheduled))
+    }
+
     fn token(&self) -> AppResult<String> {
         workspace::digest(&EditorBinding {
             target: self.id.as_deref(),
@@ -192,6 +208,7 @@ pub(crate) fn snapshot(state: &AppState, id: Option<&str>) -> AppResult<Snapshot
                 },
                 read_only_reason: Some(reason.into()),
                 source_updated_at_unix_ms: Some(target.updated_at_unix_ms.to_string()),
+                subscription_auto_update: None,
                 validation_scope: VALIDATION_SCOPE.into(),
             });
         }
@@ -215,6 +232,7 @@ fn snapshot_from(context: &Context) -> AppResult<Snapshot> {
             .and_then(|p| p.content.as_ref())
             .map(workspace::pretty)
             .transpose()?,
+        subscription_auto_update: context.subscription_auto_update(),
         read_only_reason: None,
         source_updated_at_unix_ms: context
             .target
@@ -241,15 +259,69 @@ pub(crate) fn validate(state: &AppState, input: DraftInput) -> AppResult<Validat
     })
 }
 
-/// Caller holds proxy_config_operation. No runtime status refresh or command.
-pub(crate) fn save(state: &AppState, input: SaveInput) -> AppResult<Saved> {
-    let context = checked(state, input.id.as_deref(), &input.binding)?;
-    let name = input.name.trim();
+fn checked_name(value: &str) -> AppResult<&str> {
+    let name = value.trim();
     if name.is_empty() || name.len() > 512 || name.chars().any(char::is_control) {
         return Err(AppError::invalid_argument(
             "配置名称应为1至512字节且不含控制字符",
         ));
     }
+    Ok(name)
+}
+
+/// Keep selection and the draft bound to the same graph through preflight.
+/// Caller owns proxy_config_operation for both the decision and publication.
+pub(crate) async fn save_locked(state: &AppState, input: SaveInput) -> AppResult<Saved> {
+    use crate::models::core_process::CoreProcessState;
+    let context = checked(state, input.id.as_deref(), &input.binding)?;
+    if context.subscription_auto_update().is_some() {
+        for source in context
+            .subscriptions
+            .iter()
+            .filter(|s| s.target_proxy_config_id == context.id)
+        {
+            crate::services::ordinary_subscription_recovery::require_sync_allowed(
+                state, &source.id,
+            )?;
+        }
+        if context.target.as_ref().is_some_and(|p| p.active) {
+            match crate::services::core_process::refresh_status(state)?.state {
+                CoreProcessState::Running => {
+                    let name = checked_name(&input.name)?.to_owned();
+                    let source = native_validation::validate_text(&input.source_json)?;
+                    let draft = crate::models::config_workspace::ConfigWorkspaceDraftInput {
+                        binding: workspace::digest(&context.binding)?,
+                        source_json: input.source_json,
+                    };
+                    crate::commands::config_workspace::apply_editor_locked(
+                        state,
+                        draft,
+                        name.clone(),
+                    )
+                    .await?;
+                    let after =
+                        snapshot(state, input.id.as_deref()).map_err(|_| saved_unknown())?;
+                    if after.name != name || after.source_json != Some(workspace::pretty(&source)?)
+                    {
+                        return Err(saved_unknown());
+                    }
+                    return Ok(Saved {
+                        state: "saved_applied",
+                        snapshot: after,
+                    });
+                }
+                CoreProcessState::Starting => return Err(conflict()),
+                _ => {}
+            }
+        }
+    }
+    save(state, input)
+}
+
+/// Caller holds proxy_config_operation. No runtime status refresh or command.
+pub(crate) fn save(state: &AppState, input: SaveInput) -> AppResult<Saved> {
+    let context = checked(state, input.id.as_deref(), &input.binding)?;
+    let name = checked_name(&input.name)?;
     let source = native_validation::validate_text(&input.source_json)?;
     let mut target = match &context.target {
         Some(target) => target.clone(),
@@ -382,4 +454,4 @@ pub(crate) fn read_file(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

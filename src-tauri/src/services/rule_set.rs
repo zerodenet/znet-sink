@@ -364,6 +364,26 @@ pub(crate) async fn sync_managed_subscription_sources(
     .await
 }
 
+// Bound both in-flight requests and completed response bodies across subscription passes.
+const RULE_FETCH_WIDTH: usize = 4;
+static RULE_FETCH_SLOTS: tokio::sync::Semaphore =
+    tokio::sync::Semaphore::const_new(RULE_FETCH_WIDTH);
+
+fn independent_prefix(sources: &[ManagedRuleSetSource]) -> usize {
+    let mut tags = std::collections::HashSet::new();
+    let mut urls = std::collections::HashSet::new();
+    for (index, source) in sources.iter().take(RULE_FETCH_WIDTH).enumerate() {
+        let Ok(mut url) = reqwest::Url::parse(source.url.trim()) else {
+            return index.max(1);
+        };
+        url.set_fragment(None);
+        if !tags.insert(&source.tag) || !urls.insert(url) {
+            return index;
+        }
+    }
+    sources.len().min(RULE_FETCH_WIDTH)
+}
+
 pub(crate) async fn sync_managed_subscription_sources_authorized(
     state: &AppState,
     subscription_id: &str,
@@ -381,135 +401,168 @@ pub(crate) async fn sync_managed_subscription_sources_authorized(
     let mut artifacts = Vec::with_capacity(sources.len());
     let mut failures = Vec::new();
 
-    for managed in sources {
-        check()?;
-        let id = managed_rule_set_id(&id_prefix, &managed.tag);
-        let raw_source = RuleSetSource {
-            url: managed.url,
-            format: managed.format,
-            update_interval_secs: managed.update_interval_secs,
-            user_agent: managed.user_agent,
+    let batch =
+        std::sync::Arc::new(znet_client_capabilities::network::ConditionalGetBatch::default());
+    let mut remaining = sources.as_slice();
+    while !remaining.is_empty() {
+        // External authorizers retain their original per-item dispatch boundary.
+        let width = if authorize.is_some() {
+            1
+        } else {
+            independent_prefix(remaining)
         };
-        let previous = current.iter().find(|item| item.id == id);
-        let source = match normalize_managed_source(raw_source.clone()) {
-            Ok(source) => source,
-            Err(error) => {
-                push_managed_source_failure(
-                    &mut prepared,
-                    &mut artifacts,
-                    &mut failures,
-                    previous,
-                    id,
-                    subscription_id,
-                    subscription_name,
-                    &managed.tag,
-                    raw_source,
-                    error,
-                    now,
-                );
-                continue;
-            }
-        };
-        let same_source = previous
-            .and_then(|item| item.source.as_ref())
-            .is_some_and(|old| old.url == source.url && old.format == source.format);
-        let previous_state = same_source
-            .then(|| previous.map(|item| &item.source_state))
-            .flatten();
-
-        let result = async {
-            let values = match fetch_source(state.capabilities().clone(), &source, previous_state)
-                .await?
-            {
-                FetchOutcome::Modified(resource) => {
-                    check()?;
-                    let display_name = format!("{subscription_name} / {}", managed.tag);
-                    let artifact = if source.format == "zrs" {
-                        let metadata =
-                            verify(&resource.bytes, VerifyMode::FullChecksum).map_err(|error| {
-                                AppError::invalid_argument(format!(
-                                    "downloaded ZRS for '{}' is invalid: {error}",
-                                    managed.tag
-                                ))
-                            })?;
-                        publish_zrs_in(
-                            state.capabilities(),
-                            &data_dir()?,
-                            &id,
-                            &resource.bytes,
-                            metadata,
-                        )?
-                    } else {
-                        let semantic_ir =
-                            convert_managed_clash_source(resource_text(&resource)?, &display_name)?;
-                        build_zrs_artifact(state.capabilities(), &id, &semantic_ir)?
-                    };
-                    (artifact, resource.state, Some(now), now)
-                }
-                FetchOutcome::NotModified(source_state) => {
-                    let previous = previous.ok_or_else(|| {
-                        AppError::internal(
-                            "managed rule source returned not-modified without a stored profile",
-                        )
-                    })?;
-                    let artifact = previous.artifact.clone().ok_or_else(|| {
-                        AppError::invalid_argument(format!(
-                            "managed rule source '{}' has no verified ZRS artifact",
-                            managed.tag
-                        ))
-                    })?;
-                    (
-                        artifact,
-                        source_state,
-                        previous.last_sync_at_unix_ms,
-                        previous.updated_at_unix_ms,
-                    )
+        let (group, tail) = remaining.split_at(width);
+        remaining = tail;
+        let mut slots = RULE_FETCH_SLOTS
+            .acquire_many(width as u32)
+            .await
+            .map_err(|_| AppError::internal("rule download slots closed"))?;
+        // A dropped collector closes the sender side before queued workers start.
+        let (window, _) = tokio::sync::watch::channel(());
+        let mut downloads = Vec::with_capacity(width);
+        for managed in group {
+            check()?;
+            let id = managed_rule_set_id(&id_prefix, &managed.tag);
+            let previous = current.iter().find(|item| item.id == id);
+            let raw = RuleSetSource {
+                url: managed.url.clone(),
+                format: managed.format.clone(),
+                update_interval_secs: managed.update_interval_secs,
+                user_agent: managed.user_agent.clone(),
+            };
+            let (source, job) = match normalize_managed_source(raw.clone()) {
+                Err(error) => (raw, Err(error)),
+                Ok(source) => {
+                    let prior = previous
+                        .filter(|item| {
+                            item.source.as_ref().is_some_and(|old| {
+                                old.url == source.url && old.format == source.format
+                            })
+                        })
+                        .map(|item| item.source_state.clone());
+                    let slot = slots.split(1).expect("one reserved slot per source");
+                    let manager = state.capabilities().clone();
+                    let batch = batch.clone();
+                    let request = source.clone();
+                    let cancelled = window.subscribe();
+                    let job = tauri::async_runtime::spawn_blocking(move || {
+                        let result = if cancelled.has_changed().is_err() {
+                            Err(AppError::internal("rule fetch cancelled"))
+                        } else {
+                            fetch_source_blocking(manager, &request, prior.as_ref(), Some(&batch))
+                        };
+                        (result, slot)
+                    });
+                    (source, Ok(job))
                 }
             };
-            Ok::<_, AppError>(values)
+            downloads.push((managed, id, previous, source, job));
         }
-        .await;
+        // Only the collector stages artifacts or changes state, always in input order.
+        for (managed, id, previous, source, job) in downloads {
+            let fetched = match job {
+                Ok(job) => job.await.map_err(|error| {
+                    AppError::internal(format!("rule download worker failed: {error}"))
+                }),
+                Err(error) => Err(error),
+            };
+            let (response, _slot) = match fetched {
+                Ok((result, slot)) => (result, Some(slot)),
+                Err(error) => (Err(error), None),
+            };
+            let result = (|| {
+                let values = match response? {
+                    FetchOutcome::Modified(resource) => {
+                        check()?;
+                        let display_name = format!("{subscription_name} / {}", managed.tag);
+                        let artifact = if source.format == "zrs" {
+                            let metadata = verify(&resource.bytes, VerifyMode::FullChecksum)
+                                .map_err(|error| {
+                                    AppError::invalid_argument(format!(
+                                        "downloaded ZRS for '{}' is invalid: {error}",
+                                        managed.tag
+                                    ))
+                                })?;
+                            publish_zrs_in(
+                                state.capabilities(),
+                                &data_dir()?,
+                                &id,
+                                &resource.bytes,
+                                metadata,
+                            )?
+                        } else {
+                            let semantic_ir = convert_managed_clash_source(
+                                resource_text(&resource)?,
+                                &display_name,
+                            )?;
+                            build_zrs_artifact(state.capabilities(), &id, &semantic_ir)?
+                        };
+                        (artifact, resource.state, Some(now), now)
+                    }
+                    FetchOutcome::NotModified(source_state) => {
+                        let previous = previous.ok_or_else(|| {
+                            AppError::internal(
+                            "managed rule source returned not-modified without a stored profile",
+                        )
+                        })?;
+                        let artifact = previous.artifact.clone().ok_or_else(|| {
+                            AppError::invalid_argument(format!(
+                                "managed rule source '{}' has no verified ZRS artifact",
+                                managed.tag
+                            ))
+                        })?;
+                        (
+                            artifact,
+                            source_state,
+                            previous.last_sync_at_unix_ms,
+                            previous.updated_at_unix_ms,
+                        )
+                    }
+                };
+                Ok::<_, AppError>(values)
+            })();
 
-        let (artifact, source_state, last_sync_at_unix_ms, updated_at_unix_ms) = match result {
-            Ok(values) => values,
-            Err(error) => {
-                push_managed_source_failure(
-                    &mut prepared,
-                    &mut artifacts,
-                    &mut failures,
-                    previous,
-                    id,
-                    subscription_id,
-                    subscription_name,
-                    &managed.tag,
-                    source,
-                    error,
-                    now,
-                );
-                continue;
-            }
-        };
+            let (artifact, source_state, last_sync_at_unix_ms, updated_at_unix_ms) = match result {
+                Ok(values) => values,
+                Err(error) => {
+                    push_managed_source_failure(
+                        &mut prepared,
+                        &mut artifacts,
+                        &mut failures,
+                        previous,
+                        id,
+                        subscription_id,
+                        subscription_name,
+                        &managed.tag,
+                        source,
+                        error,
+                        now,
+                    );
+                    continue;
+                }
+            };
 
-        artifacts.push(ManagedRuleSetArtifact {
-            tag: managed.tag.clone(),
-            path: artifact.path.clone(),
-        });
-        prepared.push(RuleSetProfile {
-            id,
-            name: format!("{subscription_name} / {}", managed.tag),
-            enabled: true,
-            built_in: false,
-            provenance: None,
-            managed_by_subscription_id: Some(subscription_id.to_string()),
-            common_binding: None,
-            semantic_ir: empty_managed_semantic_ir(subscription_name, &managed.tag),
-            source: Some(source),
-            source_state,
-            artifact: Some(artifact),
-            updated_at_unix_ms,
-            last_sync_at_unix_ms,
-            last_error: None,
-        });
+            artifacts.push(ManagedRuleSetArtifact {
+                tag: managed.tag.clone(),
+                path: artifact.path.clone(),
+            });
+            prepared.push(RuleSetProfile {
+                id,
+                name: format!("{subscription_name} / {}", managed.tag),
+                enabled: true,
+                built_in: false,
+                provenance: None,
+                managed_by_subscription_id: Some(subscription_id.to_string()),
+                common_binding: None,
+                semantic_ir: empty_managed_semantic_ir(subscription_name, &managed.tag),
+                source: Some(source),
+                source_state,
+                artifact: Some(artifact),
+                updated_at_unix_ms,
+                last_sync_at_unix_ms,
+                last_error: None,
+            });
+        }
     }
 
     // Another subscription or manual rule may have completed while downloads
@@ -919,61 +972,73 @@ async fn fetch_source(
     source: &RuleSetSource,
     previous: Option<&RuleSetSourceState>,
 ) -> AppResult<FetchOutcome> {
+    let source = source.clone();
+    let previous = previous.cloned();
+    tauri::async_runtime::spawn_blocking(move || {
+        fetch_source_blocking(manager, &source, previous.as_ref(), None)
+    })
+    .await
+    .map_err(|error| AppError::internal(format!("rule download worker failed: {error}")))?
+}
+
+fn fetch_source_blocking(
+    manager: znet_client_core::capability::Manager,
+    source: &RuleSetSource,
+    previous: Option<&RuleSetSourceState>,
+    batch: Option<&znet_client_capabilities::network::ConditionalGetBatch>,
+) -> AppResult<FetchOutcome> {
     let url = source.url.clone();
     let user_agent = source
         .user_agent
         .clone()
         .unwrap_or_else(|| DEFAULT_USER_AGENT.to_string());
     let previous = previous.cloned().unwrap_or_default();
-    tauri::async_runtime::spawn_blocking(move || {
-        use znet_client_capabilities::{network, subscription::web_read};
-        let failure = |error| AppError::internal(format!("规则来源读取失败：{error}"));
-        let lease = web_read(&manager, "builtin.rules", MAX_INPUT_BYTES).map_err(failure)?;
-        let validators = network::Validators {
-            etag: previous.etag.clone(),
-            last_modified: previous.last_modified.clone(),
-        };
-        let response = network::get_conditional(
-            &lease,
-            &url,
-            &user_agent,
-            MAX_INPUT_BYTES,
-            &["etag", "last-modified"],
-            &validators,
-        )
-        .and_then(|resource| resource.take(&lease))
-        .map_err(failure)?;
-        let checked_at = now_unix_ms();
-        if response.status == 304 {
-            let mut state = previous;
-            state.last_checked_at_unix_ms = Some(checked_at);
-            return Ok(FetchOutcome::NotModified(state));
-        }
-        if !(200..300).contains(&response.status) {
-            return Err(AppError::invalid_argument(format!(
-                "规则来源返回 HTTP {}",
-                response.status
-            )));
-        }
-        let etag = response.headers.get("etag").cloned();
-        let last_modified = response.headers.get("last-modified").cloned();
-        let bytes = response.body;
-        let content_bytes = bytes.len() as u64;
-        let content_sha256 = format!("{:x}", Sha256::digest(&bytes));
-        let state = RuleSetSourceState {
-            etag,
-            last_modified,
-            content_sha256: Some(content_sha256.clone()),
-            content_bytes: Some(content_bytes),
-            last_checked_at_unix_ms: Some(checked_at),
-        };
-        if previous.content_sha256.as_deref() == Some(content_sha256.as_str()) {
-            return Ok(FetchOutcome::NotModified(state));
-        }
-        Ok(FetchOutcome::Modified(FetchedResource { bytes, state }))
-    })
-    .await
-    .map_err(|error| AppError::internal(format!("rule download worker failed: {error}")))?
+    use znet_client_capabilities::{network, subscription::web_read};
+    let failure = |error| AppError::internal(format!("规则来源读取失败：{error}"));
+    let lease = web_read(&manager, "builtin.rules", MAX_INPUT_BYTES).map_err(failure)?;
+    let validators = network::Validators {
+        etag: previous.etag.clone(),
+        last_modified: previous.last_modified.clone(),
+    };
+    let response = network::get_conditional_in_batch(
+        &lease,
+        &url,
+        &user_agent,
+        MAX_INPUT_BYTES,
+        &["etag", "last-modified"],
+        &validators,
+        batch,
+    )
+    .and_then(|resource| resource.take(&lease))
+    .map_err(failure)?;
+    let checked_at = now_unix_ms();
+    if response.status == 304 {
+        let mut state = previous;
+        state.last_checked_at_unix_ms = Some(checked_at);
+        return Ok(FetchOutcome::NotModified(state));
+    }
+    if !(200..300).contains(&response.status) {
+        return Err(AppError::invalid_argument(format!(
+            "规则来源返回 HTTP {}",
+            response.status
+        )));
+    }
+    let etag = response.headers.get("etag").cloned();
+    let last_modified = response.headers.get("last-modified").cloned();
+    let bytes = response.body;
+    let content_bytes = bytes.len() as u64;
+    let content_sha256 = format!("{:x}", Sha256::digest(&bytes));
+    let state = RuleSetSourceState {
+        etag,
+        last_modified,
+        content_sha256: Some(content_sha256.clone()),
+        content_bytes: Some(content_bytes),
+        last_checked_at_unix_ms: Some(checked_at),
+    };
+    if previous.content_sha256.as_deref() == Some(content_sha256.as_str()) {
+        return Ok(FetchOutcome::NotModified(state));
+    }
+    Ok(FetchOutcome::Modified(FetchedResource { bytes, state }))
 }
 
 pub fn spawn_auto_update_scheduler(app: AppHandle) {
@@ -1502,6 +1567,26 @@ fn io_error(action: &str, path: &Path, error: std::io::Error) -> AppError {
 mod tests {
     use super::*;
     use crate::models::app_config::AppConfig;
+
+    #[test]
+    fn subscription_fetch_window_stops_at_shared_tags_and_normalized_urls() {
+        let mut sources: Vec<_> = (0..7)
+            .map(|n| ManagedRuleSetSource {
+                tag: format!("tag-{n}"),
+                url: format!("https://example.invalid/{n}"),
+                format: "zrs".into(),
+                update_interval_secs: None,
+                user_agent: None,
+            })
+            .collect();
+        assert_eq!(independent_prefix(&sources), 4);
+        sources[3].tag = sources[0].tag.clone();
+        assert_eq!(independent_prefix(&sources), 3);
+        sources[2].url = "https://EXAMPLE.invalid:443/0#reference".into();
+        assert_eq!(independent_prefix(&sources), 2);
+        sources[0].url = "invalid".into();
+        assert_eq!(independent_prefix(&sources), 1);
+    }
 
     fn scheduled_profile() -> RuleSetProfile {
         RuleSetProfile {

@@ -48,6 +48,9 @@ pub(crate) fn prepare_submitted(
 ) -> AppResult<()> {
     let expected = p.identity.as_ref().ok_or_else(conflict)?;
     let mut candidate = context.profile.clone();
+    if let Some(name) = &p.name {
+        candidate.name.clone_from(name);
+    }
     candidate.content = Some(p.source.clone());
     candidate.updated_at_unix_ms =
         now_unix_ms().max(candidate.updated_at_unix_ms.saturating_add(1));

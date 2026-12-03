@@ -232,6 +232,7 @@ pub(crate) fn prepared(state: &AppState) -> Prepared {
     )
     .unwrap();
     Prepared {
+        name: None,
         binding: context.binding.clone(),
         source: source.clone(),
         effective: effective.clone(),

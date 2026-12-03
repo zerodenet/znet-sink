@@ -251,6 +251,37 @@ async fn plan(
     state: &AppState,
     input: ConfigWorkspaceDraftInput,
 ) -> AppResult<ConfigWorkspacePlan> {
+    plan_named(state, input, None).await
+}
+
+pub(crate) async fn apply_editor_locked(
+    state: &AppState,
+    draft: ConfigWorkspaceDraftInput,
+    name: String,
+) -> AppResult<()> {
+    let plan = plan_named(state, draft, Some(name)).await?;
+    if let Some(reason) = plan.apply_unavailable_reason {
+        return Err(AppError::invalid_argument(reason));
+    }
+    let operation = apply_locked(
+        state,
+        ConfigWorkspaceApplyInput {
+            plan_id: plan.plan_id,
+            strategy: ConfigApplyStrategy::HotReload,
+        },
+    )
+    .await?;
+    if operation.state != "confirmed" || operation.receipt.is_none() {
+        return Err(AppError::internal("运行回执与本地保存未完整确认"));
+    }
+    Ok(())
+}
+
+async fn plan_named(
+    state: &AppState,
+    input: ConfigWorkspaceDraftInput,
+    name: Option<String>,
+) -> AppResult<ConfigWorkspacePlan> {
     let (context, source, effective) = workspace::from_input(state, &input)?;
     let previous = crate::services::rule_overlay::compose_effective_candidate_with_app(
         state,
@@ -279,7 +310,7 @@ async fn plan(
     )?;
     let running = core_process::refresh_status(state)?.state == CoreProcessState::Running;
     let mut identity = None;
-    let mut reason = if running {
+    let mut reason: Option<String> = if running {
         None
     } else {
         Some("内核未运行；本地原生schema/引用校验已通过，可保存本地待应用".into())
@@ -312,6 +343,11 @@ async fn plan(
         }
     }
     workspace::verify(state, &context.binding)?;
+    if name.is_some() {
+        if let Some(message) = &reason {
+            return Err(AppError::invalid_argument(message.clone()));
+        }
+    }
     let plan = ConfigWorkspacePlan {
         impact,
         plan_id: String::new(),
@@ -326,6 +362,7 @@ async fn plan(
     workspace::store(
         state,
         Prepared {
+            name,
             binding: context.binding,
             source,
             effective,

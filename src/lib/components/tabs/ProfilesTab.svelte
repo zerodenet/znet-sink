@@ -5,7 +5,7 @@
   import ProfileRemovalDialog from '$lib/components/mobile/ProfileRemovalDialog.svelte';
   import DraggableModal from '$lib/components/DraggableModal.svelte';
   import { untrack } from 'svelte';
-  import { Search, RefreshCw, Plus } from '@lucide/svelte';
+  import { Search, RefreshCw, Plus, Ellipsis, Check, Pencil, FileJson, CloudDownload, Puzzle, CalendarDays, Clock3 } from '@lucide/svelte';
   import { store } from '$lib/services/store.svelte';
   import { guiState } from '$lib/services/gui-state.svelte';
   import { proxyConfigSignal } from '$lib/services/proxy-config-signal.svelte';
@@ -19,6 +19,7 @@
   import type { SubscriptionProfile, SubscriptionRemovalPreview } from '$lib/types/domain';
   import ConfigurationEditor from '$lib/components/configuration/ConfigurationEditor.svelte';
   import SubscriptionEditor from '$lib/components/configuration/SubscriptionEditor.svelte';
+  import { subscriptionFailureSummary, subscriptionUsage } from '$lib/features/mobile/subscription-usage';
   import ConfigurationSource from '$lib/components/configuration/ConfigurationSource.svelte';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
@@ -36,12 +37,15 @@
   let localDelete = $state<ConfigurationEntry | null>(null);
   let sourceDelete = $state<SubscriptionProfile | null>(null);
   let preview = $state<SubscriptionRemovalPreview | null>(null); let removeConfig = $state(false);
+  let detailId = $state<string | null>(null);
+  const detail = $derived(entries.find(entry => entry.id === detailId));
+  const unresolved = $derived(entries.some(entry => entry.sources.some(source => subscriptionFailureSummary(source.lastError)?.unknown)));
   const gate = createLatestRequestGate();
   const filtered = $derived(filterConfigurations(entries, kind, query));
   const busy = $derived(busyId !== null);
+  const canOpenPlugin = $derived(store.isNavOperable('plugins'));
   const canEdit = $derived(store.isActionOperable('proxyConfig.upsert'));
   const canRemove = $derived(store.isActionOperable('proxyConfig.remove'));
-  const current = $derived(entries.find(entry => entry.active)?.name ?? '未选择');
 
   async function refresh() {
     const request = gate.begin();
@@ -67,8 +71,23 @@
     try { await guiState.refreshNodeStateAfterConfigChange(); }
     catch { toast.warning('配置已保存，但节点状态刷新失败，请稍后刷新查看'); }
   }
+  let editTrigger: HTMLElement | null = null;
+  function closeEditor() {
+    showLocal = false;
+    showSource = false;
+    const trigger = editTrigger;
+    editTrigger = null;
+    if (trigger) requestAnimationFrame(() => trigger.focus());
+  }
+  const shortDate = new Intl.DateTimeFormat('zh-CN', {year:'numeric', month:'2-digit', day:'2-digit'});
+  function bytes(value: number) {
+    const units = ['B','KiB','MiB','GiB','TiB','PiB'];
+    const index = Math.min(units.length - 1, Math.floor(Math.log2(Math.max(1,value)) / 10));
+    return `${Number((value / 1024 ** index).toFixed(1))} ${units[index]}`;
+  }
   function editLocal(entry?: ConfigurationEntry) { editingProfileId = entry?.profileId ?? null; showLocal = true; }
   function update(source: SubscriptionProfile) {
+    if (!canEdit || source.managedSource || subscriptionFailureSummary(source.lastError)?.unknown) return;
     void run(source.id, async () => { await syncSubscription(source.id); toast.success('配置来源已更新'); });
   }
   function activate(entry: ConfigurationEntry) {
@@ -85,15 +104,15 @@
 <div class="profiles-root">
   <header class="toolbar">
     <div class="toolbar-top">
-      <div class="title-block"><h2>配置管理</h2><p>当前配置：{current}</p></div>
+      <div class="title-block"><h2>配置管理</h2></div>
       <div class="current-block">
-        <Button size="sm" variant="outline" disabled={busy || !entries.some(entry => entry.sources.some(source => source.enabled && !source.managedSource))} onclick={() => run('all', async () => {
+        <Button size="sm" variant="outline" disabled={busy || !canEdit || unresolved || !entries.some(entry => entry.sources.some(source => source.enabled && !source.managedSource))} onclick={() => run('all', async () => {
           const result = await syncAllSubscriptions();
           if (result.failed) toast.warning(`更新完成：成功 ${result.succeeded}/${result.total}，失败 ${result.failed}`);
           else toast.success(`已更新 ${result.succeeded} 个来源`);
-        })}>更新订阅</Button>
+        })}>更新全部来源</Button>
         <Button size="icon" variant="ghost" disabled={busy} onclick={() => refresh()} aria-label="刷新配置列表"><RefreshCw class="size-4" /></Button>
-        {#if canEdit}<Button size="sm" disabled={busy} onclick={() => showCreate = true}><Plus class="size-4" />添加配置</Button>{/if}
+        {#if canEdit}<Button size="sm" disabled={busy} data-desktop-guide-target="add" onclick={() => showCreate = true}><Plus class="size-4" />添加配置</Button>{/if}
       </div>
     </div>
     <div class="filters">
@@ -110,26 +129,66 @@
     {:else if !filtered.length}<p class="empty">{entries.length ? '没有匹配的配置' : '还没有配置，可添加本地文件、JSON 或订阅。'}</p>
     {:else}<div class="config-list">
       {#each filtered as entry (entry.id)}
+        {@const kind = configurationKind(entry)}
+        {@const source = entry.sources.find(item => !item.managedSource)}
+        {@const single = entry.sources.length === 1 ? entry.sources[0] : null}
+        {@const usage = single && subscriptionUsage(single)}
+        {@const Icon = kind === 'local' ? FileJson : kind === 'managed' ? Puzzle : CloudDownload}
         <article class="config-card" class:active={entry.active} aria-label={`配置 ${entry.name}`}>
-          <div class="card-heading"><h3>{entry.name}</h3><span class="badge">{entry.active ? '当前配置' : entry.hasContent ? '已保存' : '待更新'}</span></div>
-          <p class="metadata">{configurationKind(entry) === 'local' ? entry.path ? '本地文件' : '本地 JSON' : configurationKind(entry) === 'managed' ? '插件托管配置' : '订阅配置'} · {entry.format}</p>
-          {#if entry.path}<p class="metadata path">{entry.path}</p>{/if}
-          {#if entry.missingProfile}<p class="error">原关联配置已缺失；来源和策略选择仍保留，可重新更新。</p>{/if}
-          {#if entry.sources.length > 1}<p class="metadata">保留了 {entry.sources.length} 个历史更新来源；它们更新同一份配置。</p>{/if}
+          <div class="identity">
+            <span class="source-icon"><Icon class="size-5" /></span>
+            <div class="heading"><h3>{entry.name}</h3>
+              <p class="metadata">{kind === 'local' ? entry.path ? '本地文件' : '本地 JSON' : kind === 'managed' ? '插件托管' : '远端 URL'}{entry.sources.length > 1 ? ` · ${entry.sources.length} 个更新来源` : ''}{!entry.hasContent ? ' · 待更新' : ''}</p>
+            </div>
+            {#if entry.active}<span class="in-use"><Check class="size-3.5" />使用中</span>{/if}
+          </div>
+          {#if usage && (usage.used !== null || usage.total !== null)}
+            <div class="quota"><div class="quota-values">
+              <span>{usage.used !== null ? '已用流量' : '总额度'}</span>
+              <strong>{bytes(usage.used ?? usage.total!)}{#if usage.used !== null && usage.total !== null}<small>{' / '}{bytes(usage.total)}</small>{/if}</strong>
+            </div>
+            {#if usage.percent !== null}<progress aria-label="已用额度" value={usage.percent} max="100"></progress>{/if}</div>
+          {/if}
+          {#if kind === 'local' && entry.updatedAtUnixMs > 0}
+            <div class="dates"><span><Clock3 class="size-3.5" />保存 {shortDate.format(entry.updatedAtUnixMs)}</span>{#if entry.format}<span>{entry.format.toUpperCase()}</span>{/if}</div>
+          {/if}
+          {#if single && (single.lastSyncAtUnixMs != null || single.expireAtUnixMs != null)}
+            <div class="dates">
+              {#if single.lastSyncAtUnixMs != null}<span><Clock3 class="size-3.5" />同步 {shortDate.format(single.lastSyncAtUnixMs)}</span>{/if}
+              {#if single.expireAtUnixMs != null}<span><CalendarDays class="size-3.5" />{single.expireAtUnixMs < Date.now() ? '已到期' : '到期'} {shortDate.format(single.expireAtUnixMs)}</span>{/if}
+            </div>
+          {/if}
           <div class="card-actions">
-            {#if entry.profileId && entry.hasContent}
-              <Button size="sm" variant={entry.active ? 'secondary' : 'default'} disabled={busy || entry.active || !canEdit} onclick={() => activate(entry)}>{entry.active ? '当前使用' : '启用配置'}</Button>
-              <Button size="sm" variant="outline" disabled={busy} onclick={() => showContent(entry)}>查看内容</Button>
-            {/if}
-            {#if configurationKind(entry) === 'local'}
-              {#if canEdit}<Button size="sm" variant="ghost" disabled={busy} onclick={() => editLocal(entry)}>编辑配置</Button>{/if}
-              {#if canRemove}<Button size="sm" variant="ghost" disabled={busy} onclick={() => { localDelete = entry; removalOpen = true; }}>删除配置</Button>{/if}
-            {:else if !entry.sources.length && entry.managedSource}
-              <span class="metadata">由 {pluginLabel(entry.managedSource.pluginId)} 托管</span><Button size="sm" variant="outline" onclick={() => store.openTab('plugins')}>前往来源插件</Button>
+            <div class="tools">
+              {#if kind !== 'managed' && canEdit && (!entry.hasContent || kind === 'local' || store.uiMode === 'pro')}
+                <Button size="sm" variant="ghost" disabled={busy} aria-label={entry.hasContent ? '编辑配置' : '编辑更新来源'} onclick={(event) => {
+                  if (!entry.hasContent && entry.sources.length > 1) { detailId = entry.id; return; }
+                  editTrigger = event.currentTarget;
+                  if (entry.hasContent) editLocal(entry);
+                  else if (single) { editingSource = single; showSource = true; }
+                }}><Pencil class="size-4" />编辑</Button>
+              {:else if kind === 'managed'}
+                <Button size="sm" variant="ghost" disabled={!canOpenPlugin} onclick={() => store.openTab('plugins')}><Puzzle class="size-4" />前往来源插件</Button>
+              {/if}
+              {#if entry.hasContent && source && kind !== 'managed'}
+                <Button size="icon-sm" variant="ghost" aria-label={entry.sources.length > 1 ? '选择更新来源' : '更新配置'} title={entry.sources.length > 1 ? '选择更新来源' : '更新配置'} disabled={busy || !canEdit || (entry.sources.length === 1 && !!subscriptionFailureSummary(source.lastError)?.unknown)} onclick={() => { if (entry.sources.length === 1) update(source); else detailId = entry.id; }}><RefreshCw class="size-4" /></Button>
+              {/if}
+              <Button size="icon-sm" variant="ghost" aria-label="更多配置操作" title="配置详情" onclick={() => detailId = entry.id}><Ellipsis class="size-4" /></Button>
+            </div>
+            {#if !entry.active}
+              {#if entry.hasContent && entry.profileId}
+                <Button size="sm" variant="outline" disabled={busy || !canEdit} data-desktop-guide-target="activate" onclick={() => activate(entry)}>启用配置</Button>
+              {:else if kind !== 'managed' && source}
+                <Button size="sm" variant="outline" disabled={busy || !canEdit || !!subscriptionFailureSummary(source.lastError)?.unknown} onclick={() => update(source)}>更新配置</Button>
+              {/if}
             {/if}
           </div>
+          {#if entry.missingProfile}<p class="error row-notice">原关联配置已缺失；更新来源仍保留。</p>{/if}
           {#each entry.sources as source (source.id)}
-            <ConfigurationSource {source} {canRemove} busy={busy || !canEdit} onupdate={() => update(source)} onedit={() => { editingSource = source; showSource = true; }} onremove={() => requestSourceRemoval(source)} onplugin={() => store.openTab('plugins')} onmanage={() => managingSource = source.id} />
+            {@const failure = subscriptionFailureSummary(source.lastError)}
+            {#if failure}<div class="error row-notice" role="alert">{entry.sources.length > 1 ? source.name + '：' : ''}{failure.message}
+              <Button size="sm" variant="outline" onclick={() => managingSource = source.id}>{failure.unknown ? '结果待核对' : '查看来源状态'}</Button>
+            </div>{/if}
           {/each}
         </article>
       {/each}
@@ -138,8 +197,35 @@
   </div>
 </div>
 
-{#if showLocal}<ConfigurationEditor profileId={editingProfileId} onsaved={saved} onclose={() => showLocal = false} />{/if}
-{#if showSource}<SubscriptionEditor source={editingSource} onsaved={saved} onclose={() => showSource = false} />{/if}
+<Dialog.Root open={!!detail} onOpenChange={(open) => { if (!open) detailId = null; }}>
+  <Dialog.Content>
+    {#if detail}
+      <Dialog.Header><Dialog.Title>{detail.name}</Dialog.Title><Dialog.Description>配置详情</Dialog.Description></Dialog.Header>
+      <Dialog.Body class="grid gap-4">
+        {#if detail.path}<p class="metadata path">{detail.path}</p>{/if}
+        {#if detail.hasContent && detail.profileId}
+          <Button variant="outline" onclick={() => { showContent(detail!); detailId = null; }}>查看内容</Button>
+        {/if}
+        {#if configurationKind(detail) === 'local'}
+          {#if canEdit}<Button variant="outline" onclick={() => { editLocal(detail); detailId = null; }}>编辑配置</Button>{/if}
+          {#if canRemove}<Button variant="ghost" onclick={() => { localDelete = detail!; detailId = null; removalOpen = true; }}>删除配置</Button>{/if}
+        {:else if !detail.sources.length && detail.managedSource}
+          <Button variant="outline" disabled={!canOpenPlugin} onclick={() => { detailId = null; store.openTab('plugins'); }}>前往来源插件 · {pluginLabel(detail.managedSource.pluginId)}</Button>
+        {/if}
+        {#each detail.sources as source (source.id)}
+          <ConfigurationSource {source} {canRemove} {canOpenPlugin} busy={busy || !canEdit} onupdate={() => update(source)}
+            onedit={() => { detailId = null; editingSource = source; showSource = true; }}
+            onremove={() => { detailId = null; requestSourceRemoval(source); }}
+            onplugin={() => { detailId = null; store.openTab('plugins'); }}
+            onmanage={() => { detailId = null; managingSource = source.id; }} />
+        {/each}
+        {#if operationError}<p role="alert" class="error">{operationError}</p>{/if}
+      </Dialog.Body>
+    {/if}
+  </Dialog.Content>
+</Dialog.Root>
+{#if showLocal}<ConfigurationEditor profileId={editingProfileId} onsaved={async () => { proxyConfigSignal.markChanged(); }} onclose={closeEditor} />{/if}
+{#if showSource}<SubscriptionEditor source={editingSource} onsaved={saved} onclose={closeEditor} />{/if}
 <Dialog.Root bind:open={showCreate}><Dialog.Content>
   <Dialog.Header><Dialog.Title>添加配置</Dialog.Title><Dialog.Description>选择配置来源，所有配置在同一个列表中管理。</Dialog.Description></Dialog.Header>
   <Dialog.Body class="grid gap-3">
@@ -168,22 +254,41 @@
 {/if}
 
 <style>
-  .profiles-root { flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; border:1px solid var(--border); border-radius:14px; background:var(--card); overflow:hidden; }
-  .toolbar { padding:20px; display:grid; gap:16px; border-bottom:1px solid var(--border); }
+  .profiles-root { flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; container-type:inline-size; }
+  .toolbar { padding:8px 4px 16px; display:grid; gap:16px; }
   .toolbar-top,.filters { display:flex; gap:12px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
-  .title-block h2 { font-size:16px; font-weight:600; } .title-block p { color:var(--muted-foreground); font-size:12px; margin-top:5px; overflow-wrap:anywhere; }
-  .current-block { display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
-  .toolbar-search { position:relative; width:260px; max-width:100%; flex:0 1 260px; } .search-icon { position:absolute; left:12px; top:50%; transform:translateY(-50%); color:var(--muted-foreground); pointer-events:none; }
-  .list-shell { min-height:0; flex:1; overflow:auto; padding:18px 20px; scrollbar-gutter:stable; }
-  .config-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr)); gap:16px; align-items:start; }
-  .config-card { min-width:0; display:grid; gap:12px; padding:16px; border:1px solid var(--border); border-radius:12px; }
-  .config-card.active { border-color:var(--primary); }
-  .card-heading { display:flex; align-items:baseline; flex-wrap:wrap; gap:8px; } .card-heading h3 { font-weight:600; overflow-wrap:anywhere; }
-  .badge { font-size:11px; padding:3px 7px; border-radius:5px; background:var(--secondary); color:var(--secondary-foreground); }
-  .metadata { font-size:12px; color:var(--muted-foreground); overflow-wrap:anywhere; } .path { font-family:monospace; }
-  .card-actions { display:flex; flex-wrap:wrap; gap:5px; }
-  .error { color:var(--destructive); font-size:12px; overflow-wrap:anywhere; margin-bottom:8px; }
+  .title-block h2 { font-size:24px; line-height:32px; font-weight:600; }
+  .current-block,.identity,.in-use { display:flex; align-items:center; }
+  .current-block { gap:8px; flex-wrap:wrap; }
+  .toolbar-search { position:relative; width:260px; max-width:100%; flex:0 1 260px; }
+  .search-icon { position:absolute; left:12px; top:50%; transform:translateY(-50%); color:var(--muted-foreground); pointer-events:none; }
+  .list-shell { min-height:0; overflow:auto; padding:0 4px; }
+  .config-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr)); gap:12px; align-items:stretch; }
+  .config-card { display:flex; flex-direction:column; min-width:0; gap:12px; padding:16px 16px 8px; border:1px solid var(--border); border-radius:12px; background:var(--card); }
+  .config-card.active { border-color:var(--accent-foreground); }
+  .identity,.tools,.dates,.dates span,.in-use { display:flex; align-items:center; }
+  .identity { gap:12px; }
+  .heading { flex:1; min-width:0; }
+  .heading h3 { font-size:16px; line-height:24px; font-weight:600; overflow-wrap:anywhere; }
+  .source-icon { flex:none; width:36px; height:36px; border-radius:8px; display:grid; place-items:center; background:var(--muted); color:var(--muted-foreground); }
+  .active .source-icon { background:var(--accent); color:var(--accent-foreground); }
+  .in-use { gap:4px; color:var(--accent-foreground); font-size:12px; }
+  .metadata,footer,.dates,.quota-values span,.quota-values small { font-size:12px; color:var(--muted-foreground); }
+  .path { font-family:monospace; overflow-wrap:anywhere; }
+  .quota-values,.card-actions { display:flex; justify-content:space-between; align-items:center; gap:8px; }
+  .quota-values strong { font-variant-numeric:tabular-nums; font-size:14px; }
+  .quota-values small { font-weight:400; }
+  progress { width:100%; height:6px; display:block; margin-top:6px; border:0; border-radius:8px; overflow:hidden; appearance:none; background:var(--muted); }
+  progress::-webkit-progress-bar { background:var(--muted); }
+  progress::-webkit-progress-value { background:var(--accent-foreground); border-radius:8px; }
+  .dates { gap:4px 16px; flex-wrap:wrap; } .dates span { gap:4px; }
+  .card-actions { margin-top:auto; border-top:1px solid var(--border); padding-top:6px; flex-wrap:wrap; }
+  .tools { gap:2px; }
+  .row-notice { padding-bottom:8px; }
+  .error { color:var(--destructive); font-size:12px; overflow-wrap:anywhere; }
   .empty { padding:40px 10px; color:var(--muted-foreground); text-align:center; }
-  footer { padding-top:16px; color:var(--muted-foreground); font-size:12px; }
-  @media(max-width:500px) { .toolbar,.list-shell { padding:14px; } .toolbar-search { width:100%; flex-basis:100%; } }
+  footer { padding:12px 8px; }
+  @container(max-width:560px) {
+    .toolbar-search { flex-basis:100%; }
+  }
 </style>

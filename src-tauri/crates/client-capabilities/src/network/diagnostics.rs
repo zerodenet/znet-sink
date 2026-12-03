@@ -77,6 +77,7 @@ pub fn get_with_diagnostics(
             body: Vec::new(),
         },
         Options {
+            batch: None,
             capability: "network.get",
             permission_scope: None,
             user_agent,

@@ -16,6 +16,7 @@ export function showToast(type:ToastType, message:string, duration = 4000) {
 }
 export const error = (message:string) => showToast('error', message);
 export const success = (message:string) => showToast('success', message);
+export const info = (message:string) => showToast('info', message);
 export const warning = (message:string) => showToast('warning', message);
 export const getToasts = () => toasts;
 export const dismissToast = (id:number) => { toasts.delete(id); };

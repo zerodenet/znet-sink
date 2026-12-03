@@ -24,6 +24,7 @@
   import { success as showSuccessToast } from '$lib/services/toast.svelte';
   import ActionConfirmDialog from '$lib/components/ActionConfirmDialog.svelte';
   import ConnectionDetailsDrawer from '$lib/components/ConnectionDetailsDrawer.svelte';
+  import * as Segmented from '$lib/components/AppSegmentedControl';
   import * as Tabs from '$lib/components/AppTabs';
   import { Badge } from '$lib/components/ui/badge';
   import { Button } from '$lib/components/ui/button';
@@ -46,6 +47,7 @@
   const HISTORY_LIMIT = 10_000;
   const LIVE_RENDER_LIMIT = 200;
 
+  let metricMode = $state('rate');
   let activeTab = $state<'live' | 'history'>('live');
   let searchQuery = $state('');
   let protocolFilter = $state('all');
@@ -624,7 +626,8 @@
 
 <svelte:window onclick={() => actionsOpen = false} onkeydown={handleWindowKeydown} />
 
-<Tabs.Root bind:value={activeTab} class="connections-shell desk-card flex min-h-0 flex-1 flex-col gap-0 overflow-hidden animate-fade-in">
+<Tabs.Root bind:value={activeTab} class={`connections-shell ${nativeExport ? 'mobile-connections desk-card' : ''} flex min-h-0 flex-1 flex-col gap-0 overflow-hidden animate-fade-in`}>
+  {#if nativeExport}
   <header class="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 border-b border-border px-3.5 py-2.5">
     <div class="flex min-w-0 items-center gap-2">
       <span class="text-[13px] font-semibold text-foreground">连接</span>
@@ -651,15 +654,22 @@
       <span class="hidden sm:inline">{eventStatusLabel()}</span>
     </div>
   </header>
+  {/if}
+  <div class={nativeExport ? 'flex flex-wrap items-center gap-2 border-b border-border px-3 py-2' : 'flex flex-wrap items-center gap-2 pb-3'}>
+    {#if !nativeExport}
+    <Tabs.List class="h-8 justify-self-center" aria-label="连接数据范围">
+      <Tabs.Trigger class="min-w-[76px] text-xs" value="live">实时连接</Tabs.Trigger>
+      <Tabs.Trigger class="min-w-[76px] text-xs" value="history">连接记录</Tabs.Trigger>
+    </Tabs.List>
+    {/if}
 
-  <div class="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
-    <div class="relative min-w-[220px] max-w-md flex-1">
+    <div class={nativeExport ? 'relative min-w-[220px] max-w-md flex-1' : 'relative min-w-[160px] max-w-sm flex-1'}>
       <Search class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
       <Input
         type="search"
         class="h-[30px] pl-8 text-xs"
         aria-label="搜索连接"
-        placeholder="搜索目标、进程、出口、规则或 ID"
+        placeholder={nativeExport ? '搜索目标、进程、出口、规则或 ID' : '搜索目标、进程或规则'}
         bind:value={searchQuery}
       />
     </div>
@@ -680,6 +690,12 @@
     </Button>
 
     <div class="ml-auto flex items-center gap-2">
+      {#if activeTab === 'live' && !nativeExport}
+        <Segmented.Root aria-label="流量显示方式" bind:value={metricMode}>
+          <Segmented.Item value="rate">速率</Segmented.Item>
+          <Segmented.Item value="total">累计</Segmented.Item>
+        </Segmented.Root>
+      {/if}
       <Button
         variant={(activeTab === 'live' ? livePaused : historyPaused) ? 'secondary' : 'outline'}
         size="sm"
@@ -778,8 +794,10 @@
   <FlowCloseWorkspace bind:this={closeWorkspace}/>
 
   {#if activeTab === 'live'}
+
+    {#if nativeExport}
     <p class="border-b border-border px-3 py-1 text-[10px] text-muted-foreground">实时视图最多保留 500 条、每次展示前 200 条；不是所有连接的完整存档。</p>
-    {#if nativeExport}<div class="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2"><Button variant="outline" size="sm" onclick={exportActive}>导出筛选活动连接</Button><span class="text-[10px] text-muted-foreground">按当前搜索、协议与出口读取真实内核快照；暂停展示不代替内核查询。固定后最多2000条、2MiB。</span></div>{/if}
+    <div class="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2"><Button variant="outline" size="sm" onclick={exportActive}>导出筛选活动连接</Button><span class="text-[10px] text-muted-foreground">按当前搜索、协议与出口读取真实内核快照；暂停展示不代替内核查询。固定后最多2000条、2MiB。</span></div>{/if}
   {/if}
 
   {#if activeTab === 'live' && !canCloseConnections}
@@ -877,6 +895,42 @@
       <strong class="text-xs font-semibold text-foreground">无匹配结果</strong>
       <span class="text-[11px] text-muted-foreground">调整搜索关键词或筛选条件</span>
     </div>
+  {:else if activeTab === 'live' && !nativeExport}
+    <div class="min-h-0 flex-1 overflow-auto">
+      <table class="activity-table">
+        <caption class="sr-only">实时连接</caption>
+        <thead><tr>
+          <th scope="col">目标地址</th>
+          <th class="transport" scope="col">协议</th>
+          <th class="route" scope="col">出口</th>
+          <th class="traffic" scope="col">↑ 上传</th>
+          <th class="traffic" scope="col">↓ 下载</th>
+          <th class="timing" scope="col">时长</th>
+          <th class="action" scope="col"><span class="sr-only">连接操作</span></th>
+        </tr></thead>
+        <tbody>
+          {#each visibleConnections as connection (connectionKey(connection))}
+            <tr>
+              <td><Button variant="ghost" class="block h-auto max-w-full truncate rounded-sm border-0 px-0 py-0 text-left text-sm leading-5 font-semibold text-foreground hover:bg-transparent" aria-label={`查看连接 ${connection.destination}`} title={connection.destination}
+                onclick={() => openDetails(connection)}>{connection.destination}</Button></td>
+              <td class="subtle">{connection.protocol.toUpperCase()}</td>
+              <td class="truncate" title={connection.outboundTag}>{connection.outboundTag ?? '—'}</td>
+              <td class="traffic">{metricMode === 'total' ? formatBytes(connection.bytesUp) : isNumber(connection.throughputUpBps) ? formatBytes(connection.throughputUpBps) + '/s' : '—'}</td>
+              <td class="traffic">{metricMode === 'total' ? formatBytes(connection.bytesDown) : isNumber(connection.throughputDownBps) ? formatBytes(connection.throughputDownBps) + '/s' : '—'}</td>
+              <td class="subtle" title={formatTimestamp(connection) + ' · #' + connection.flowId}>{formatDuration(connection)}</td>
+              <td><Button variant="ghost" size="icon" class="size-7 text-muted-foreground hover:text-destructive"
+                  disabled={!canCloseConnections} title={canCloseConnections ? '打开连接核对选择器，原行不会自动选中' : closeUnavailableReason}
+                  aria-label={`核对终止连接 ${connection.destination}`} onclick={() => requestSingleTerminate(connection)}>
+                  <CircleX class="size-3.5" />
+                </Button></td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+      {#if filteredConnections.length > visibleConnections.length}
+        <p class="py-2 text-center text-xs text-muted-foreground">仅渲染前 {visibleConnections.length} / {filteredConnections.length} 条，请使用筛选缩小范围</p>
+      {/if}
+    </div>
   {:else}
     <div bind:this={historyScrollElement} class="min-h-0 flex-1 space-y-1 overflow-y-auto p-1.5">
       {#each visibleConnections as connection (connectionKey(connection))}
@@ -962,7 +1016,18 @@
     </div>
   {/if}
 
+  {#if !nativeExport}
+  <footer class="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-border py-2 text-xs text-muted-foreground">
+    <span class={eventStatusClass()}>{eventStatusLabel()}</span>
+    {#if activeTab === 'live'}
+      <span>已采样 {liveSource.length} 条 · 最多保留 500 条</span>
+      <span class="ml-auto">显示 {visibleConnections.length} 条 · 上限 200 条</span>
+    {:else}<span>已加载 {historyView.length} 条记录</span>{/if}
+  </footer>
+  {/if}
+
   <ConnectionDetailsDrawer
+    desktopLive={!nativeExport && selectedConnection?.origin === 'active'}
     connection={selectedConnection}
     canTerminate={selectedConnection?.origin === 'active' && canCloseConnections}
     terminateUnavailableReason={closeUnavailableReason}
@@ -987,8 +1052,22 @@
 <ConnectionExportDialog bind:open={nativeExportOpen} query={nativeExportQuery} source={nativeExportSource}/>
 
 <style>
-  :global(.connections-shell) :global(button) {min-height:44px;}
+  :global(.mobile-connections) :global(button) {min-height:44px;}
+
   :global(.connections-shell) {
     position: relative;
   }
+  .activity-table {width:100%;table-layout:fixed;border-spacing:0;text-align:left;font-size:14px;line-height:20px;font-variant-numeric:tabular-nums;}
+  .activity-table thead {position:sticky;top:0;z-index:1;background:var(--background);color:var(--muted-foreground);}
+  .activity-table th {font-size:12px;font-weight:500;padding:7px 8px;border-block:1px solid var(--border);}
+  .activity-table td {padding:2px 8px;border-bottom:1px solid color-mix(in srgb,var(--border) 48%,transparent);}
+  .activity-table th:first-child,.activity-table td:first-child {padding-left:0;}
+  .activity-table tbody tr {height:36px;}
+  .activity-table tr:is(:hover,:focus-within) td {background:var(--muted);}
+  .activity-table .transport {width:6%;}
+  .activity-table .route {width:17%;}
+  .activity-table .traffic {width:12%;text-align:right;}
+  .activity-table .timing {width:9%;}
+  .activity-table .action {width:36px;}
+  .activity-table .subtle {font-size:12px;}
 </style>

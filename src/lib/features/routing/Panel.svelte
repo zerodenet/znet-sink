@@ -44,10 +44,10 @@
     <label>端口<Input aria-label="评估端口" type="number" min="1" max="65535" step="1" bind:value={route.tracePort} disabled={route.traceLoading} /></label>
     <label>传输协议<FieldSelect aria-label="评估协议" bind:value={route.traceProtocol} options={[{value:'tcp',label:'TCP'},{value:'udp',label:'UDP'}]} disabled={route.traceLoading} /></label>
     <label>入站标签（可选）<Input aria-label="评估入站标签" placeholder="当前配置的入站标签" bind:value={route.traceInboundTag} disabled={route.traceLoading} /></label>
-  </div>
-  <Button onclick={() => route.runTrace()} disabled={!route.jobs.ready || route.traceLoading || !route.traceTarget.trim()}>
+    <Button onclick={() => route.runTrace()} disabled={!route.jobs.ready || route.traceLoading || !route.traceTarget.trim()}>
     {#if route.traceLoading}<LoaderCircle class="animate-spin" />{:else}<Network />{/if}{route.traceLoading ? '评估中…' : '评估'}
-  </Button>
+    </Button>
+  </div>
   {#if route.traceError}<p class="error" role="status">{route.traceError}</p>{/if}
   {#if route.traceResult}
     {@const result = route.traceResult}
@@ -65,12 +65,12 @@
   {/if}
 </section>
 <style>
-  .diag-tool { display:flex;flex-direction:column;gap:12px;min-width:0; }
+  .diag-tool { display:flex;flex-direction:column;gap:var(--diagnostic-block-gap, 12px);min-width:0; }
   h2 { font-size:16px;font-weight:500; } .hint { font-size:12px;color:var(--muted-foreground);overflow-wrap:anywhere; }
-  .diag-form { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px; }
-  label { display:flex;flex-direction:column;gap:6px;min-width:0;font-size:12px; }
-  label:first-child,label:last-child { grid-column:1/-1; }
-  .diag-tool :global(input),.diag-tool :global(button),.job-strip :global(button) { min-height:44px; }
+  .diag-form { display:grid;grid-template-columns:var(--diagnostic-route-columns, repeat(2,minmax(0,1fr)));align-items:end;gap:var(--diagnostic-form-gap, 12px); }
+  label { display:flex;flex-direction:column;gap:var(--diagnostic-label-gap, 6px);min-width:0;font-size:12px; }
+  label:first-child,label:nth-child(4),.diag-form > :global(button) { grid-column:var(--diagnostic-route-span, 1/-1); }
+  .diag-tool :global(input),.diag-tool :global(button),.job-strip :global(button) { min-height:var(--diagnostic-field-height, 44px); }
   .route-facts { display:grid;grid-template-columns:88px minmax(0,1fr);gap:10px;font-size:13px; }
   dt { color:var(--muted-foreground); } dd { overflow-wrap:anywhere;min-width:0; }
   .error { font-size:12px;color:var(--destructive);overflow-wrap:anywhere; }

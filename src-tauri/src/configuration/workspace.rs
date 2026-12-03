@@ -40,6 +40,7 @@ pub(crate) struct Context {
 }
 #[derive(Clone)]
 pub(crate) struct Prepared {
+    pub name: Option<String>,
     pub binding: Binding,
     pub source: Value,
     pub effective: Value,

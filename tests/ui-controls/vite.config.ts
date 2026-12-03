@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 const absolute = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 export default defineConfig({
   root: absolute('./'),
+  publicDir: absolute('../../static'),
   plugins: [productComposition(), tailwindcss(), svelte({ configFile: false })],
   resolve: { alias: [
     { find: '$lib/features/runtime-network/client', replacement: absolute('./runtime-network.ts') },

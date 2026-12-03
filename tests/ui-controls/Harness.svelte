@@ -1,4 +1,9 @@
 <script lang="ts">
+  import TitleBar from '$lib/components/TitleBar.svelte';
+  import AppHeader from '$lib/components/AppHeader.svelte';
+  import TabContent from '$lib/components/TabContent.svelte';
+  import { store } from './tun-state.svelte';
+  import DesktopGuideFixture from './DesktopGuideFixture.svelte';
   import LocalDataFixture from './LocalDataFixture.svelte';
   import FlowCloseFixture from './FlowCloseFixture.svelte';
   import PacketPaginationFixture from './PacketPaginationFixture.svelte';
@@ -40,6 +45,8 @@
   import { Choice } from '$lib/components/ui/choice';
   import FieldSelect from '$lib/components/ui/select/field-select.svelte';
   import * as Dialog from '$lib/components/ui/dialog';
+  import { sampleConnections } from './sample-connections';
+  import { connectionObservations } from '$lib/features/observations/connections.svelte';
   import { Switch } from '$lib/components/ui/switch';
   import { onMount } from 'svelte';
   import { listenConfigurationSources } from '$lib/services/configuration-catalog-events';
@@ -50,6 +57,12 @@
   let radio = $state('keep');
   let checked = $state(false);
   const selectedPanel = new URLSearchParams(window.location.search).get('panel');
+  if (selectedPanel === 'connections-shell') {
+    store.activeTab = 'connections';
+    connectionObservations.apply({ type: 'snapshot', connections: sampleConnections });
+  }
+  if (selectedPanel === 'diagnostics-shell') store.activeTab = 'debug';
+  if (selectedPanel === 'profiles-shell') store.activeTab = 'profiles';
   const tunPanel = new URLSearchParams(window.location.search).get('panel') === 'tun';
   const options = Array.from({ length: 80 }, (_, index) => ({ value: String(index), label: `选项 ${index}` }));
   $effect(() => { document.documentElement.classList.toggle('dark', dark); });
@@ -63,7 +76,16 @@
 </script>
 
 <div style="position:fixed;top:8px;left:0;right:0;z-index:9999"><Toast /></div>
-{#if selectedPanel === 'flow-close'}
+{#if selectedPanel === 'diagnostics-shell' || selectedPanel === 'profiles-shell' || selectedPanel === 'connections-shell'}
+  <div class="flex h-dvh flex-col overflow-hidden bg-background">
+    <TitleBar />
+    <div class="shrink-0 px-5 pt-2.5"><AppHeader /></div>
+    <div class="mx-5 h-px shrink-0 bg-border opacity-50"></div>
+    <div class="flex min-h-0 flex-1 flex-col overflow-hidden px-3 py-2 sm:px-5 sm:py-3.5"><TabContent tab={store.activeTab} /></div>
+  </div>
+{:else if selectedPanel === 'desktop-guide'}
+  <DesktopGuideFixture />
+{:else if selectedPanel === 'flow-close'}
   <FlowCloseFixture/>
 {:else if selectedPanel === 'packet-pagination'}
   <PacketPaginationFixture />
