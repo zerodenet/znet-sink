@@ -207,34 +207,32 @@
   <TitleBar />
 
   <!-- Nav header: 38px -->
-  <div class="flex-shrink-0 px-5 pt-2.5">
+  <div class="flex-shrink-0 px-5 pt-2 pb-1.5">
     <AppHeader />
   </div>
 
   <!-- Separator -->
   <div
     class="flex-shrink-0 mx-5"
-    style="height: 1px; background: var(--border); opacity: 0.5;"
+    style="height: 1px; background: var(--border);"
   ></div>
 
   <!-- Main content area -->
-  <div class="flex-1 min-h-0 px-3 sm:px-5 py-2 sm:py-3.5 flex flex-col overflow-hidden">
+  <div class="flex-1 min-h-0 px-3 sm:px-5 py-2.5 sm:py-3.5 flex flex-col overflow-hidden">
     {#if store.appLoading}
       <!-- Loading screen -->
       <div
-        class="flex-1 flex flex-col items-center justify-center gap-5"
-        transition:fade={{ duration: 200 }}
+        class="flex-1 flex flex-col items-center justify-center gap-4"
+        transition:fade={{ duration: 180 }}
       >
-        <div class="loading-logo-ring">
-          <div class="loading-logo-inner">
-            <AppLogo size={36} class="loading-logo" />
-          </div>
+        <div class="loading-emblem">
+          <AppLogo size={34} class="loading-logo" />
         </div>
-        <div class="flex flex-col items-center gap-2">
+        <div class="flex flex-col items-center gap-1.5">
           <span class="loading-title">ZNet Sink</span>
           <div class="flex items-center gap-2">
             <Spinner size="sm" color="default" />
-            <span class="loading-hint">{'正在加载配置...'}</span>
+            <span class="loading-hint">{'正在加载配置…'}</span>
           </div>
         </div>
       </div>
@@ -281,59 +279,30 @@
 <SystemProxyRecoveryDialog />
 
 <style>
-  /* Loading screen */
-  .loading-logo-ring {
-    width: 72px;
-    height: 72px;
-    border-radius: 50%;
-    background: conic-gradient(
-      from 0deg,
-      var(--primary) 0deg,
-      var(--accent) 120deg,
-      var(--muted) 240deg,
-      var(--primary) 360deg
-    );
-    animation: loading-ring-spin 1.8s linear infinite;
+  /* Loading screen — calm native emblem, no decorative spinning ring */
+  .loading-emblem {
+    width: 60px;
+    height: 60px;
+    border-radius: 14px;
+    background: var(--card);
+    border: 1px solid var(--border);
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 2.5px;
-  }
-
-  .loading-logo-inner {
-    width: 100%;
-    height: 100%;
-    border-radius: 50%;
-    background: var(--background);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .loading-logo-ring {
     --logo-radius: 8px;
   }
 
   .loading-title {
-    font-size: 15px;
-    font-weight: 700;
+    font-size: 14.5px;
+    font-weight: 600;
     color: var(--foreground);
-    letter-spacing: 0.01em;
+    letter-spacing: -0.01em;
   }
 
   .loading-hint {
-    font-size: 12.5px;
+    font-size: 12px;
     color: var(--muted-foreground);
     font-weight: 450;
-  }
-
-  @keyframes loading-ring-spin {
-    from {
-      transform: rotate(0deg);
-    }
-    to {
-      transform: rotate(360deg);
-    }
   }
 
   .global-update-shell {

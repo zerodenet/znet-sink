@@ -85,8 +85,6 @@
   style="
     background: var(--titlebar);
     border-bottom: 1px solid var(--titlebar-border);
-    backdrop-filter: blur(12px) saturate(1.5);
-    -webkit-backdrop-filter: blur(12px) saturate(1.5);
   "
 >
   <!-- Left: App identity + mode switch inline -->
@@ -115,7 +113,7 @@
         {#if updater.prominentUpdateAvailable}
           <span class="titlebar-update-dot" aria-hidden="true"></span>
         {/if}
-        <span class="text-muted-foreground" style="font-size: 11px; line-height: 1;">
+        <span class="text-muted-foreground" style="font-size: 11px; line-height: 1; font-variant-numeric: tabular-nums;">
           v{appVersion}
         </span>
       </button>

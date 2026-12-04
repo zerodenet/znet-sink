@@ -1,5 +1,6 @@
 <script lang="ts">
   import { isNestedOverlayEvent } from '$lib/services/overlay-keyboard';
+  import { Maximize2, Minimize2, X } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import { tick } from 'svelte';
 
@@ -249,33 +250,23 @@
             {@render headerActions()}
           {/if}
           <Button variant="ghost" size="icon-sm"
-
             onclick={toggleFullscreen}
             title={fullscreen ? '还原' : '全屏'}
             aria-label={fullscreen ? '还原' : '全屏'}
           >
             {#if fullscreen}
-              <!-- minimize icon -->
-              <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M9 1h4v4M5 13H1V9M13 1L9 5M1 13l4-4"/>
-              </svg>
+              <Minimize2 size={14} />
             {:else}
-              <!-- maximize icon -->
-              <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M1 5V1h4M9 13h4V9M1 1l4 4M13 13l-4-4"/>
-              </svg>
+              <Maximize2 size={14} />
             {/if}
           </Button>
           <Button variant="ghost" size="icon-sm"
-
             onclick={onClose}
             disabled={closeDisabled}
             title="关闭"
             aria-label="关闭"
           >
-            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
-              <line x1="3" y1="3" x2="11" y2="11"/><line x1="11" y1="3" x2="3" y2="11"/>
-            </svg>
+            <X size={15} />
           </Button>
         </div>
       </div>
@@ -309,7 +300,9 @@
     overflow: hidden;
     overscroll-behavior: none;
     background: var(--dialog-overlay-bg);
-    animation: dm-fade-in 0.15s ease;
+    backdrop-filter: blur(2px);
+    -webkit-backdrop-filter: blur(2px);
+    animation: dm-fade-in 0.16s ease;
   }
 
   .dm-overlay-fullscreen {
@@ -325,11 +318,11 @@
     min-width: 0;
     max-width: calc(100vw - 32px);
     border: 1px solid var(--border);
-    border-radius: 10px;
+    border-radius: 12px;
     background: var(--dialog-bg);
     box-shadow: var(--dialog-shadow);
     max-height: min(calc(100dvh - 48px), 840px);
-    animation: dm-scale-in 0.15s ease;
+    animation: dm-scale-in 0.2s cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   .dm-fullscreen {
@@ -346,7 +339,7 @@
     align-items: flex-start;
     justify-content: space-between;
     gap: 12px;
-    padding: 12px 14px 10px;
+    padding: 14px 18px 12px;
     cursor: grab;
     user-select: none;
     border-bottom: 1px solid var(--border);
@@ -376,10 +369,11 @@
   }
 
   .dm-title {
-    font-size: 13px;
-    font-weight: 700;
+    font-size: 13.5px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
     color: var(--foreground);
-    line-height: 1.3;
+    line-height: 1.35;
   }
 
   .dm-desc {
@@ -404,10 +398,10 @@
     min-width: 0;
     max-width: 100%;
     overflow-y: auto;
-    padding: 12px 14px;
+    padding: 14px 18px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 12px;
   }
 
   .dm-body-fixed {
@@ -420,7 +414,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 10px 14px 12px;
+    padding: 12px 18px 14px;
     border-top: 1px solid var(--border);
     flex-shrink: 0;
   }
@@ -432,7 +426,7 @@
   }
 
   @keyframes dm-scale-in {
-    from { opacity: 0; transform: scale(0.96); }
-    to { opacity: 1; transform: scale(1); }
+    from { opacity: 0; transform: translateY(6px) scale(0.985); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
   }
 </style>

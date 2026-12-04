@@ -4,7 +4,6 @@
   import type { ProxyNode } from '$lib/types/protocol';
   import WireGuardEndpointSummary from './WireGuardEndpointSummary.svelte';
   import {
-    delayBarWidth,
     formatDelay,
     getNodeChips,
     getProtocolStyle,
@@ -84,44 +83,42 @@
       </span>
     </div>
 
-    <div class="grid-badges">
-      <span class="proto-label" style="background: {protocolStyle.bg}; color: {protocolStyle.color};">{getGroupKindStyle(node.protocol)?.label ?? protocolStyle.label}</span>
-      {#each chips as chip (chip.key)}
-        <span class="attr-chip tone-{chip.tone}" title={chip.title}>{chip.label}</span>
-      {/each}
-    </div>
-    <WireGuardEndpointSummary {node} />
-
-    <div
-      class="grid-history-trigger"
-      role="presentation"
-      onmouseenter={(event) => onShowPopover(event, node)}
-      onmouseleave={() => onHidePopover()}
-    >
-      <div class="grid-card-footer">
-        {#if isSwitching}
-          <span class="grid-spin">⟳</span>
-        {:else}
-          <span class="grid-delay" style="color: {delayState.color};">
-            {formatDelay(node.delay)}{#if node.delay > 0 && node.delay < 1000}<span class="grid-delay-unit">ms</span>{/if}
-            {#if delayState.grade && delayState.grade !== '—'}<span class="grid-delay-grade">{delayState.grade}</span>{/if}
-          </span>
-        {/if}
+    <div class="grid-bottom">
+      <div class="grid-badges">
+        <span class="proto-label">{getGroupKindStyle(node.protocol)?.label ?? protocolStyle.label}</span>
+        {#each chips as chip (chip.key)}
+          <span class="attr-chip tone-{chip.tone}" title={chip.title}>{chip.label}</span>
+        {/each}
       </div>
 
-      <span
-        class="grid-probe-time"
-        class:layout-placeholder={!node.lastProbeAt}
-        style="color: {probeTimeState.color};"
-        aria-hidden={!node.lastProbeAt}
+      <div
+        class="grid-history-trigger"
+        role="presentation"
+        onmouseenter={(event) => onShowPopover(event, node)}
+        onmouseleave={() => onHidePopover()}
       >
-        {#if node.lastProbeAt}{probeTimeState.label}{:else}&nbsp;{/if}
-      </span>
-    </div>
+        <div class="grid-card-footer">
+          {#if isSwitching}
+            <span class="grid-spin">⟳</span>
+          {:else}
+            <span class="grid-delay" style="color: {delayState.color};">
+              {formatDelay(node.delay)}{#if node.delay > 0 && node.delay < 1000}<span class="grid-delay-unit">ms</span>{/if}
+              {#if delayState.grade && delayState.grade !== '—'}<span class="grid-delay-grade">{delayState.grade}</span>{/if}
+            </span>
+          {/if}
+        </div>
 
-    <div class="grid-bar-track">
-      <div class="grid-bar-fill" style="width: {delayBarWidth(node.delay)}; background: {delayState.bar};"></div>
+        <span
+          class="grid-probe-time"
+          class:layout-placeholder={!node.lastProbeAt}
+          style="color: {probeTimeState.color};"
+          aria-hidden={!node.lastProbeAt}
+        >
+          {#if node.lastProbeAt}{probeTimeState.label}{:else}&nbsp;{/if}
+        </span>
+      </div>
     </div>
+    <WireGuardEndpointSummary {node} />
   </button>
 
   {#if onProbeNode}
@@ -153,35 +150,28 @@
   .grid-card {
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 8px;
     width: 100%;
     height: 100%;
-    padding: 12px 13px 14px;
+    padding: 10px 12px;
     background: var(--card);
-    border: 1.5px solid var(--border);
-    border-radius: 8px;
+    border: 1px solid var(--border);
+    border-radius: 9px;
     cursor: pointer;
     text-align: left;
-    transition: background 0.12s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    transition: background 0.12s ease, border-color 0.14s ease;
     position: relative;
     overflow: hidden;
   }
 
   .grid-card:hover {
     background: var(--surface);
-    border-color: rgba(128, 128, 160, 0.18);
+    border-color: color-mix(in srgb, var(--foreground) 16%, var(--border));
   }
 
   .grid-card.active {
-    background: rgba(99, 102, 241, 0.06);
-    border-color: rgba(99, 102, 241, 0.3);
-    box-shadow: 0 0 0 1px rgba(99, 102, 241, 0.08);
-  }
-
-  :global(.dark) .grid-card.active {
-    background: rgba(99, 102, 241, 0.08);
-    border-color: rgba(165, 180, 252, 0.25);
-    box-shadow: 0 0 0 1px rgba(165, 180, 252, 0.08);
+    background: color-mix(in srgb, var(--accent) 55%, var(--card));
+    border-color: color-mix(in srgb, var(--ring) 44%, var(--border));
   }
 
   .grid-card.switching {
@@ -201,9 +191,9 @@
 
   .grid-card-header {
     display: flex;
-    align-items: flex-start;
-    gap: 5px;
-    min-height: 31px;
+    align-items: center;
+    gap: 6px;
+    min-height: 22px;
     padding-right: 20px;
   }
 
@@ -224,10 +214,6 @@
 
   .grid-card-name-active {
     color: var(--accent-foreground);
-  }
-
-  :global(.dark) .grid-card-name-active {
-    color: #a5b4fc;
   }
 
   .node-country-flag {
@@ -251,14 +237,12 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 14px;
-    height: 14px;
+    width: 15px;
+    height: 15px;
     border-radius: 50%;
-    background: var(--primary);
-    color: var(--primary-foreground);
+    background: var(--ring);
+    color: #ffffff;
     flex-shrink: 0;
-    margin-top: 0.5px;
-    box-shadow: 0 1px 2px color-mix(in srgb, var(--primary) 25%, transparent);
   }
 
   .grid-check :global(svg) {
@@ -267,27 +251,35 @@
     stroke-width: 2.5;
   }
 
-  :global(.dark) .grid-check {
-    background: color-mix(in srgb, var(--primary) 82%, white);
-    color: var(--primary-foreground);
+  .grid-bottom {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: auto;
+    min-width: 0;
   }
 
   .grid-badges {
     display: flex;
     align-items: center;
-    gap: 3px;
+    gap: 4px;
     flex-wrap: wrap;
-    min-height: 15px;
+    min-height: 18px;
+    min-width: 0;
   }
 
   .proto-label {
     display: inline-flex;
     align-items: center;
-    height: 16px;
-    padding: 0 5px;
-    border-radius: 3px;
-    font-size: 9px;
-    font-weight: 700;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: 4px;
+    background: var(--muted);
+    border: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+    color: var(--muted-foreground);
+    font-size: 10px;
+    font-weight: 600;
     letter-spacing: 0.03em;
     text-transform: uppercase;
     flex-shrink: 0;
@@ -296,10 +288,10 @@
   .attr-chip {
     display: inline-flex;
     align-items: center;
-    height: 16px;
-    padding: 0 5px;
+    height: 18px;
+    padding: 0 6px;
     border-radius: 999px;
-    font-size: 9px;
+    font-size: 10px;
     font-weight: 600;
     letter-spacing: 0.01em;
     flex-shrink: 0;
@@ -311,8 +303,8 @@
   }
 
   .attr-chip.tone-accent {
-    background: rgba(99, 102, 241, 0.1);
-    color: #6366f1;
+    background: var(--accent);
+    color: var(--accent-foreground);
   }
 
   .attr-chip.tone-warning {
@@ -336,22 +328,22 @@
   .grid-history-trigger {
     display: flex;
     flex-direction: column;
-    gap: 5px;
-    width: 100%;
-    margin-top: auto;
+    align-items: flex-end;
+    gap: 3px;
+    flex-shrink: 0;
   }
 
   .grid-card-footer {
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    min-height: 18px;
+    min-height: 16px;
   }
 
   .grid-delay {
     display: inline-flex;
     align-items: baseline;
-    font-size: 13px;
+    font-size: 12.5px;
     font-weight: 700;
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
@@ -359,16 +351,16 @@
   }
 
   .grid-delay-unit {
-    font-size: 9px;
+    font-size: 10px;
     font-weight: 600;
-    opacity: 0.5;
-    margin-left: 1px;
+    opacity: 0.8;
+    margin-left: 2px;
   }
 
   .grid-delay-grade {
-    font-size: 8.5px;
-    font-weight: 700;
-    opacity: 0.6;
+    font-size: 10px;
+    font-weight: 600;
+    opacity: 0.84;
     margin-left: 3px;
   }
 
@@ -387,9 +379,9 @@
   }
 
   .grid-probe-time {
-    font-size: 9px;
+    font-size: 10px;
     font-weight: 500;
-    opacity: 0.7;
+    opacity: 0.78;
     line-height: 1;
     text-align: right;
   }
@@ -405,29 +397,6 @@
     top: 6px;
     right: 6px;
     z-index: 3;
-  }
-
-  .grid-bar-track {
-    position: absolute;
-    bottom: 0;
-    left: 0;
-    right: 0;
-    height: 2.5px;
-    background: var(--muted);
-    opacity: 0.25;
-    border-radius: 0 0 8px 8px;
-    overflow: hidden;
-  }
-
-  .grid-bar-fill {
-    height: 100%;
-    border-radius: 0 0 8px 8px;
-    transition: width 0.3s ease;
-  }
-
-  .grid-card:hover .grid-bar-track,
-  .grid-card.active .grid-bar-track {
-    opacity: 0.5;
   }
 
   @keyframes spin {

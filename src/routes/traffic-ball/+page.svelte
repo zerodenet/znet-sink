@@ -294,12 +294,12 @@
       </linearGradient>
       <linearGradient id="traffic-ball-liquid-back" x1="22" y1="0" x2="77" y2="86" gradientUnits="userSpaceOnUse">
         <stop offset="0" stop-color="#7dd3fc" stop-opacity="0.72" />
-        <stop offset="1" stop-color="#818cf8" stop-opacity="0.68" />
+        <stop offset="1" stop-color="#60a5fa" stop-opacity="0.68" />
       </linearGradient>
       <linearGradient id="traffic-ball-liquid-front" x1="19" y1="2" x2="79" y2="89" gradientUnits="userSpaceOnUse">
         <stop offset="0" stop-color="#38bdf8" stop-opacity="0.82" />
         <stop offset="0.52" stop-color="#3b82f6" stop-opacity="0.86" />
-        <stop offset="1" stop-color="#6366f1" stop-opacity="0.88" />
+        <stop offset="1" stop-color="#2563eb" stop-opacity="0.88" />
       </linearGradient>
     </defs>
 

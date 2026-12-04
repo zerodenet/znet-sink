@@ -598,7 +598,7 @@
         <CircleAlert class="h-3.5 w-3.5" />
       </Button>
 
-      <Button variant="default" size="sm"
+      <Button variant="outline" size="sm"
         type="button"
         class="max-[900px]:px-2"
         onclick={copyVisibleLogs}
@@ -993,19 +993,19 @@
   .log-row {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 28px;
-    border-left: 2px solid transparent;
     border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
     border-radius: 5px;
-    transition: background 0.1s ease, border-color 0.1s ease;
+    transition: background 0.1s ease;
   }
 
   .log-row:last-of-type { border-bottom-color: transparent; }
   .log-row:hover, .log-row.expanded { background: var(--muted); }
   .log-row.level-error {
-    border-left-color: #ef4444;
-    background: color-mix(in srgb, #ef4444 3.5%, transparent);
+    background: color-mix(in srgb, var(--destructive) 6%, transparent);
   }
-  .log-row.level-warn { border-left-color: #f59e0b; }
+  .log-row.level-warn {
+    background: color-mix(in srgb, var(--warning) 6%, transparent);
+  }
 
   .log-summary {
     min-width: 0;
