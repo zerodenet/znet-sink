@@ -239,5 +239,6 @@ pub(super) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         gui_core_commands::gui_clear_debug_storage,
         gui_core_commands::gui_export_diagnostics,
         crate::desktop::tray::tray_update_status,
+        crate::desktop::tray::tray_set_theme_icon,
     ])
 }

@@ -1,13 +1,20 @@
 //! Tray presentation and user-intent dispatch for the desktop shell.
 
+pub(crate) mod badge_icon;
 mod environment;
 mod menu;
 mod presentation;
+pub(crate) mod rate;
 
 use crate::state::app_state::AppState;
 pub(crate) use menu::install;
-use presentation::tray_presentation;
-use std::sync::atomic::{AtomicBool, Ordering};
+use presentation::{format_tray_status_summary, tray_presentation};
+use rate::{apply_live_diff, update_style, TrayLiveState};
+pub(crate) use rate::{clear_rate, set_rate_display_enabled, update_rate};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
+};
 use tauri::{Emitter, Manager};
 
 fn toggle_main_window(app: &tauri::AppHandle) {
@@ -57,7 +64,11 @@ fn dispatch_proxy_action(app: &tauri::AppHandle, action: &str) {
 /// checked state, and availability can track the live runtime state.
 pub(crate) struct TrayMenuItems {
     proxy_recovery_required: AtomicBool,
+    live: Mutex<TrayLiveState>,
+    #[cfg(not(target_os = "macos"))]
+    icon_badge: Mutex<badge_icon::TrayBadgeIconState>,
     status: tauri::menu::MenuItem<tauri::Wry>,
+    rate: tauri::menu::MenuItem<tauri::Wry>,
     profile: tauri::menu::MenuItem<tauri::Wry>,
     toggle_proxy: tauri::menu::MenuItem<tauri::Wry>,
     system_proxy: tauri::menu::CheckMenuItem<tauri::Wry>,
@@ -81,6 +92,7 @@ pub(crate) fn tray_update_status(
     tun_enabled: bool,
     system_proxy_owned: bool,
     proxy_status_known: bool,
+    proxy_mode: Option<String>,
 ) {
     let ui_mode = domain
         .app_config()
@@ -100,17 +112,21 @@ pub(crate) fn tray_update_status(
         tun_enabled,
         system_proxy_owned,
         proxy_status_known,
+        proxy_mode.as_deref(),
     );
     menu.proxy_recovery_required
         .store(presentation.proxy_recovery_required, Ordering::Relaxed);
 
-    if let Some(tray) = app.tray_by_id("main-tray") {
-        let _ = tray.set_tooltip(Some(format!("ZNet Sink · {}", presentation.status_label)));
-    }
+    let status_summary = format_tray_status_summary(&presentation);
+    let diff = menu
+        .live
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .set_status(&status_summary);
+    apply_live_diff(&app, &menu, diff);
+    update_style(&app, presentation.rate_style);
 
-    let _ = menu
-        .status
-        .set_text(format!("状态：{}", presentation.status_label));
+    let _ = menu.status.set_text(format!("状态：{status_summary}"));
     let _ = menu.profile.set_text(format!(
         "当前配置：{}",
         profile_name.as_deref().unwrap_or("未选择")
@@ -135,6 +151,29 @@ pub(crate) fn tray_update_status(
         .tun
         .set_enabled(presentation.individual_controls_enabled);
     let _ = menu.restart_core.set_enabled(running);
+}
+
+/// Update the base tray icon when the frontend switches between light and dark
+/// themes while preserving any active routing/capture status badge on Windows
+/// and Linux.
+#[tauri::command]
+pub(crate) fn tray_set_theme_icon(
+    app: tauri::AppHandle,
+    icon_bytes: Vec<u8>,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let image = tauri::image::Image::from_bytes(&icon_bytes).map_err(|e| e.to_string())?;
+        if let Some(tray) = app.tray_by_id("main-tray") {
+            tray.set_icon(Some(image)).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        badge_icon::apply_theme_icon(&app, &icon_bytes)
+    }
 }
 
 #[cfg(test)]

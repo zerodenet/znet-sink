@@ -1,4 +1,5 @@
 import { browser } from '$app/environment';
+import { invoke } from '@tauri-apps/api/core';
 import { TrayIcon } from '@tauri-apps/api/tray';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { store } from './store.svelte';
@@ -49,11 +50,19 @@ async function updateNativeIcon(isDark: boolean) {
     }
     if (requestId !== nativeIconRequestId) return;
 
-    const tray = await TrayIcon.getById(MAIN_TRAY_ID);
-    if (requestId !== nativeIconRequestId) return;
+    const updateTrayIcon = async () => {
+      try {
+        await invoke('tray_set_theme_icon', { iconBytes: Array.from(iconBytes) });
+      } catch {
+        const tray = await TrayIcon.getById(MAIN_TRAY_ID);
+        if (requestId !== nativeIconRequestId) return;
+        await tray?.setIcon(iconBytes);
+      }
+    };
+
     await Promise.allSettled([
       getCurrentWindow().setIcon(iconBytes),
-      tray?.setIcon(iconBytes) ?? Promise.resolve(),
+      updateTrayIcon(),
     ]);
   } catch (error) {
     console.warn('[ZNet] failed to update native theme icon', error);

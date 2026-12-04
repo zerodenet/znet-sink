@@ -267,7 +267,10 @@ class GuiStateStore {
     }
   }
 
-  refreshProxyMode() { return this.policyState.refreshProxyMode(); }
+  async refreshProxyMode() {
+    await this.policyState.refreshProxyMode();
+    this.syncTrayStatus();
+  }
   refreshConfigNodes() { return this.policyState.refreshConfigNodes(); }
   refreshConfigPolicyGroups() { return this.policyState.refreshConfigPolicyGroups(); }
   refreshPolicyGroups() { return this.policyState.refreshPolicyGroups(); }
@@ -351,6 +354,7 @@ class GuiStateStore {
       this.isTunEnabled,
       this.connection?.systemProxyEnabled === true,
       this.connection !== null && !this.connectionError,
+      this.proxyMode?.currentMode ?? null,
     ).catch(() => {});
   }
 
@@ -633,6 +637,7 @@ class GuiStateStore {
       const confirmed = await guiSetProxyMode(mode, false, globalOutbound);
       this.proxyModeRefreshGate.reset();
       this.proxyMode = confirmed;
+      this.syncTrayStatus();
       await this.refreshModeState();
       return this.proxyMode?.currentMode === mode && (!globalOutbound || this.proxyMode.globalOutbound === globalOutbound)
         ? { ok: true }
