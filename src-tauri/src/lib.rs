@@ -13,6 +13,16 @@ pub mod state;
 mod application;
 mod desktop;
 
+#[cfg(all(target_os = "macos", feature = "acceptance-test-utils"))]
+#[doc(hidden)]
+pub mod macos_tray_acceptance {
+    pub use crate::desktop::tray::badge_icon::{render_badged_rgba, TrayIconBase};
+    pub use crate::desktop::tray::rate::macos_acceptance::{
+        apply_stacked_rate, apply_stacked_rate_with_bps, clear_stacked_rate, is_tray_target_view,
+        set_stacked_rate_style, TrayCaptureMode, TrayRateStyle, TrayRoutingMode,
+    };
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     application::run();

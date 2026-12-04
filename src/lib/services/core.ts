@@ -528,8 +528,16 @@ export async function trayUpdateStatus(
   tunEnabled: boolean,
   systemProxyOwned: boolean,
   proxyStatusKnown: boolean,
+  proxyMode?: string | null,
 ): Promise<void> {
-  return invoke('tray_update_status', { running, systemProxyEnabled, tunEnabled, systemProxyOwned, proxyStatusKnown });
+  return invoke('tray_update_status', {
+    running,
+    systemProxyEnabled,
+    tunEnabled,
+    systemProxyOwned,
+    proxyStatusKnown,
+    proxyMode: proxyMode ?? null,
+  });
 }
 
 // Network probe

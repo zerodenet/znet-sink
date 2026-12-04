@@ -1,5 +1,13 @@
+use super::badge_icon::{
+    render_badged_rgba, resolve_badge_visual, TrayBadgeIconState, TrayIconBase,
+};
 use super::environment::{proxy_environment_command, proxy_environment_no_proxy};
-use super::presentation::tray_presentation;
+use super::presentation::{format_tray_status_summary, tray_presentation};
+use super::rate::{
+    compute_stacked_layout, format_single_line_rate_title, format_tray_menu_rate, format_tray_rate,
+    format_tray_tooltip, TrayCaptureMode, TrayLiveDiff, TrayLiveState, TrayRateStyle,
+    TrayRoutingMode,
+};
 use crate::models::app_config::default_proxy_bypass;
 
 #[test]
@@ -34,61 +42,345 @@ fn terminal_no_proxy_converts_windows_lan_wildcards_to_cidr() {
 
 #[test]
 fn lite_tray_treats_partial_capture_as_an_active_session() {
-    let presentation = tray_presentation("lite", true, false, true, false, true);
+    let presentation = tray_presentation("lite", true, false, true, false, true, Some("rule"));
 
     assert_eq!(presentation.status_label, "TUN 运行中");
+    assert_eq!(
+        format_tray_status_summary(&presentation),
+        "规则模式 · TUN 运行中"
+    );
     assert_eq!(presentation.action_label, "关闭代理");
     assert!(!presentation.individual_controls_enabled);
+    assert_eq!(
+        presentation.rate_style,
+        TrayRateStyle {
+            routing: Some(TrayRoutingMode::Rule),
+            capture: TrayCaptureMode::Tun,
+        }
+    );
 }
 
 #[test]
 fn pro_tray_keeps_tun_and_system_proxy_independent() {
-    let presentation = tray_presentation("pro", true, false, true, false, true);
+    let presentation = tray_presentation("pro", true, false, true, false, true, Some("global"));
 
     assert_eq!(presentation.status_label, "TUN 运行中");
+    assert_eq!(
+        format_tray_status_summary(&presentation),
+        "全局模式 · TUN 运行中"
+    );
     assert_eq!(presentation.action_label, "开启代理");
     assert!(presentation.individual_controls_enabled);
+    assert_eq!(
+        presentation.rate_style,
+        TrayRateStyle {
+            routing: Some(TrayRoutingMode::Global),
+            capture: TrayCaptureMode::Tun,
+        }
+    );
 }
 
 #[test]
 fn tray_reports_combined_capture_and_stopped_states() {
-    let combined = tray_presentation("pro", true, true, true, true, true);
-    let stopped = tray_presentation("lite", false, false, false, false, true);
+    let combined = tray_presentation("pro", true, true, true, true, true, Some("direct"));
+    let stopped = tray_presentation("lite", false, false, false, false, true, Some("rule"));
+    let standby = tray_presentation("pro", true, false, false, false, true, Some("rule"));
 
     assert_eq!(combined.status_label, "系统代理 + TUN");
+    assert_eq!(
+        format_tray_status_summary(&combined),
+        "直连模式 · 系统代理 + TUN"
+    );
     assert_eq!(combined.action_label, "关闭代理");
+    assert_eq!(
+        combined.rate_style,
+        TrayRateStyle {
+            routing: Some(TrayRoutingMode::Direct),
+            capture: TrayCaptureMode::Combined,
+        }
+    );
+
     assert_eq!(stopped.status_label, "已停止");
+    assert_eq!(format_tray_status_summary(&stopped), "已停止");
     assert_eq!(stopped.action_label, "开启代理");
+    assert_eq!(stopped.rate_style.capture, TrayCaptureMode::Standby);
+
+    assert_eq!(standby.status_label, "待机");
+    assert_eq!(format_tray_status_summary(&standby), "待机");
+    assert_eq!(standby.rate_style.capture, TrayCaptureMode::Standby);
 }
 
 #[test]
 fn unmanaged_proxy_is_visible_but_requires_explicit_recovery_in_both_modes() {
     for mode in ["lite", "pro"] {
         for running in [false, true] {
-            let view = tray_presentation(mode, running, true, false, false, true);
+            let view = tray_presentation(mode, running, true, false, false, true, Some("rule"));
             assert_eq!(view.status_label, "系统代理未接管");
             assert_eq!(view.system_proxy_label, "系统代理（未接管）");
             assert_eq!(view.action_label, "处理系统代理…");
             assert!(view.proxy_recovery_required);
+            assert_eq!(view.rate_style.capture, TrayCaptureMode::Standby);
         }
     }
 }
 
 #[test]
 fn unmanaged_proxy_does_not_hide_a_running_tun() {
-    let view = tray_presentation("pro", true, true, true, false, true);
+    let view = tray_presentation("pro", true, true, true, false, true, Some("rule"));
     assert_eq!(view.status_label, "TUN · 系统代理未接管");
+    assert_eq!(
+        format_tray_status_summary(&view),
+        "规则模式 · TUN · 系统代理未接管"
+    );
     assert!(view.proxy_recovery_required);
     assert!(view.individual_controls_enabled);
+    assert_eq!(view.rate_style.capture, TrayCaptureMode::Tun);
 }
 
 #[test]
 fn unavailable_proxy_observation_is_not_reported_as_managed_or_off() {
     for enabled in [false, true] {
-        let view = tray_presentation("pro", true, enabled, false, true, false);
+        let view = tray_presentation("pro", true, enabled, false, true, false, Some("rule"));
         assert_eq!(view.status_label, "系统代理待确认");
         assert_eq!(view.system_proxy_label, "系统代理（待确认）");
         assert!(view.proxy_recovery_required);
         assert!(!view.individual_controls_enabled);
+        assert_eq!(view.rate_style.capture, TrayCaptureMode::Standby);
     }
+}
+
+#[test]
+fn tray_rate_format_uses_compact_unified_precision_without_trailing_zeros() {
+    assert_eq!(format_tray_rate(0), "0 B/s");
+    assert_eq!(format_tray_rate(143), "143 B/s");
+    assert_eq!(format_tray_rate(512), "512 B/s");
+    assert_eq!(format_tray_rate(999), "999 B/s");
+    assert_eq!(format_tray_rate(1_000), "1 KB/s");
+    assert_eq!(format_tray_rate(1_200), "1.2 KB/s");
+    assert_eq!(format_tray_rate(3_680), "3.7 KB/s");
+    assert_eq!(format_tray_rate(13_000), "13 KB/s");
+    assert_eq!(format_tray_rate(32_000), "32 KB/s");
+    assert_eq!(format_tray_rate(84_200), "84.2 KB/s");
+    assert_eq!(format_tray_rate(99_949), "99.9 KB/s");
+    assert_eq!(format_tray_rate(99_950), "100 KB/s");
+    assert_eq!(format_tray_rate(999_499), "999 KB/s");
+    assert_eq!(format_tray_rate(999_500), "1 MB/s");
+    assert_eq!(format_tray_rate(2_300_000), "2.3 MB/s");
+    assert_eq!(format_tray_rate(12_600_000), "12.6 MB/s");
+    assert_eq!(format_tray_rate(84_000_000), "84 MB/s");
+    assert_eq!(format_tray_rate(99_950_000), "100 MB/s");
+    assert_eq!(format_tray_rate(999_499_999), "999 MB/s");
+    assert_eq!(format_tray_rate(999_500_000), "1 GB/s");
+    assert_eq!(format_tray_rate(1_250_000_000), "1.3 GB/s");
+    assert_eq!(format_tray_rate(12_500_000_000), "12.5 GB/s");
+}
+
+#[test]
+fn single_line_tray_title_orders_upload_before_download() {
+    assert_eq!(
+        format_single_line_rate_title(3_680, 13_000),
+        "↑ 3.7 KB/s  ↓ 13 KB/s"
+    );
+}
+
+#[test]
+fn stacked_rate_layout_keeps_arrow_closer_to_value_than_to_icon() {
+    let flipped = compute_stacked_layout(92.0, 22.0, Some(28.0), 5.5, 44.0, true);
+    // arrow_glyph = ceil(5.5) = 6.0, arrow_width = 10.0
+    // visual arrow left = arrow_x + 2 = 28.0 + 4.0 = 32.0 -> arrow_x = 30.0
+    // visual value left = value_x + 2 = 32.0 + 6.0 + 0.5 = 38.5 -> value_x = 36.5
+    assert_eq!(flipped.arrow_x, 30.0);
+    assert_eq!(flipped.arrow_width, 10.0);
+    assert_eq!(flipped.value_x, 36.5);
+    assert_eq!(flipped.value_width, 48.0);
+    let icon_to_arrow = (flipped.arrow_x + 2.0) - 28.0;
+    let arrow_to_value = (flipped.value_x + 2.0) - (flipped.arrow_x + 2.0 + 6.0);
+    assert!(
+        arrow_to_value < icon_to_arrow,
+        "arrow-to-value gap ({arrow_to_value}) must be noticeably tighter than icon-to-arrow ({icon_to_arrow})"
+    );
+    assert_eq!(flipped.up_y, 1.0);
+    assert_eq!(flipped.down_y, 10.0);
+    assert_eq!(flipped.field_height, 10.0);
+
+    let tall = compute_stacked_layout(92.0, 37.0, Some(28.0), 5.5, 44.0, true);
+    assert_eq!(tall.up_y, 9.0);
+    assert_eq!(tall.down_y, 18.0);
+
+    let unflipped = compute_stacked_layout(92.0, 22.0, None, 4.0, 38.0, false);
+    assert_eq!(unflipped.arrow_x, 30.0);
+    assert_eq!(unflipped.arrow_width, 9.0);
+    assert_eq!(unflipped.value_width, 46.0);
+    assert_eq!(unflipped.up_y, 11.0);
+    assert_eq!(unflipped.down_y, 2.0);
+}
+
+#[test]
+fn tray_tooltip_and_menu_keep_status_and_rates_synchronized_across_platforms() {
+    assert_eq!(format_tray_menu_rate(None), "速率：—");
+    assert_eq!(
+        format_tray_menu_rate(Some((3_680, 13_000))),
+        "速率：↑ 3.7 KB/s  ↓ 13 KB/s"
+    );
+    assert_eq!(format_tray_tooltip("已停止", None), "ZNet Sink · 已停止");
+    assert_eq!(
+        format_tray_tooltip("规则模式 · 系统代理运行中", Some((3_680, 13_000))),
+        "ZNet Sink · 规则模式 · 系统代理运行中\n↑ 3.7 KB/s\n↓ 13 KB/s"
+    );
+
+    // Windows NOTIFYICONDATAW.szTip holds 127 UTF-16 code units plus NUL.
+    let longest_tooltip = format_tray_tooltip(
+        "规则模式 · TUN · 系统代理未接管",
+        Some((999_499_999, 999_499_999)),
+    );
+    assert!(
+        longest_tooltip.encode_utf16().count() < 128,
+        "tooltip must stay well within the Win32 szTip limit: {longest_tooltip}"
+    );
+
+    let mut live = TrayLiveState::new("已停止");
+    assert_eq!(live.set_status("已停止"), TrayLiveDiff::default());
+
+    let rate_diff = live.set_rates(3_680, 13_000);
+    assert_eq!(
+        rate_diff,
+        TrayLiveDiff {
+            tooltip: Some("ZNet Sink · 已停止\n↑ 3.7 KB/s\n↓ 13 KB/s".to_string()),
+            menu_rate_text: Some("速率：↑ 3.7 KB/s  ↓ 13 KB/s".to_string()),
+            panel_title: Some("↑ 3.7 KB/s  ↓ 13 KB/s".to_string()),
+        }
+    );
+
+    // Repeating the same rate tick must emit no redundant native updates.
+    assert_eq!(live.set_rates(3_680, 13_000), TrayLiveDiff::default());
+
+    // Updating proxy status must preserve active speed lines in the tooltip.
+    let status_diff = live.set_status("规则模式 · 系统代理 + TUN");
+    assert_eq!(
+        status_diff,
+        TrayLiveDiff {
+            tooltip: Some(
+                "ZNet Sink · 规则模式 · 系统代理 + TUN\n↑ 3.7 KB/s\n↓ 13 KB/s".to_string()
+            ),
+            menu_rate_text: None,
+            panel_title: None,
+        }
+    );
+
+    // Clearing rates restores status-only tooltip, idle menu text, and empty panel label.
+    let clear_diff = live.clear_rates();
+    assert_eq!(
+        clear_diff,
+        TrayLiveDiff {
+            tooltip: Some("ZNet Sink · 规则模式 · 系统代理 + TUN".to_string()),
+            menu_rate_text: Some("速率：—".to_string()),
+            panel_title: Some(String::new()),
+        }
+    );
+    assert_eq!(live.clear_rates(), TrayLiveDiff::default());
+}
+
+#[test]
+fn tray_rate_display_toggle_hides_and_restores_rates_immediately() {
+    let mut live = TrayLiveState::with_rate_display("规则模式 · 系统代理运行中", true);
+    let _ = live.set_rates(3_680, 13_000);
+
+    // Turning off rate display immediately reverts tooltip/menu/panel to icon-only status.
+    let (hide_diff, hidden_rates) = live.set_rate_display_enabled(false);
+    assert_eq!(hidden_rates, None);
+    assert_eq!(
+        hide_diff,
+        TrayLiveDiff {
+            tooltip: Some("ZNet Sink · 规则模式 · 系统代理运行中".to_string()),
+            menu_rate_text: Some("速率：—".to_string()),
+            panel_title: Some(String::new()),
+        }
+    );
+
+    // Incoming samples while hidden stay cached internally without emitting UI updates.
+    assert_eq!(live.set_rates(12_300, 45_600), TrayLiveDiff::default());
+
+    // Re-enabling immediately restores the latest cached rate without waiting for another tick.
+    let (show_diff, restored_rates) = live.set_rate_display_enabled(true);
+    assert_eq!(restored_rates, Some((12_300, 45_600)));
+    assert_eq!(
+        show_diff,
+        TrayLiveDiff {
+            tooltip: Some(
+                "ZNet Sink · 规则模式 · 系统代理运行中\n↑ 12.3 KB/s\n↓ 45.6 KB/s".to_string()
+            ),
+            menu_rate_text: Some("速率：↑ 12.3 KB/s  ↓ 45.6 KB/s".to_string()),
+            panel_title: Some("↑ 12.3 KB/s  ↓ 45.6 KB/s".to_string()),
+        }
+    );
+}
+
+#[test]
+fn cross_platform_badge_icon_composites_scheme_b_v2_and_preserves_theme_swaps() {
+    let dark_base = TrayIconBase::from_rgba(vec![0; 64 * 64 * 4], 64, 64).unwrap();
+    let oversized = TrayIconBase::from_rgba(vec![200; 256 * 256 * 4], 256, 256).unwrap();
+    assert_eq!((oversized.width, oversized.height), (64, 64));
+
+    let standby = TrayRateStyle {
+        routing: Some(TrayRoutingMode::Rule),
+        capture: TrayCaptureMode::Standby,
+    };
+    let rule_single = TrayRateStyle {
+        routing: Some(TrayRoutingMode::Rule),
+        capture: TrayCaptureMode::SystemProxy,
+    };
+    let rule_combined = TrayRateStyle {
+        routing: Some(TrayRoutingMode::Rule),
+        capture: TrayCaptureMode::Combined,
+    };
+    let global_single = TrayRateStyle {
+        routing: Some(TrayRoutingMode::Global),
+        capture: TrayCaptureMode::SystemProxy,
+    };
+    let direct_single = TrayRateStyle {
+        routing: Some(TrayRoutingMode::Direct),
+        capture: TrayCaptureMode::Tun,
+    };
+
+    assert!(!resolve_badge_visual(standby).visible);
+    assert_eq!(resolve_badge_visual(rule_single).color_hex, 0x00_7A_FF);
+    assert!(!resolve_badge_visual(rule_single).combined);
+    assert_eq!(resolve_badge_visual(rule_combined).color_hex, 0x06_B6_D4);
+    assert!(resolve_badge_visual(rule_combined).combined);
+    assert_eq!(resolve_badge_visual(global_single).color_hex, 0xA8_55_F7);
+    assert_eq!(resolve_badge_visual(direct_single).color_hex, 0x22_C5_5E);
+
+    // Standby leaves base RGBA untouched.
+    let (standby_rgba, _, _) = render_badged_rgba(&dark_base, standby);
+    assert_eq!(standby_rgba, dark_base.rgba);
+
+    // Rule single draws a vivid blue center in the bottom-right corner.
+    let (rule_rgba, w, h) = render_badged_rgba(&dark_base, rule_single);
+    assert_eq!((w, h), (64, 64));
+    let scale = 64.0_f64 / 18.0_f64;
+    let cx = ((64.0_f64 - 3.3 * scale).min(64.0_f64 - 3.3 * scale - 0.5) as usize).min(63);
+    let cy = ((64.0_f64 - 3.1 * scale).min(64.0_f64 - 3.3 * scale - 0.5) as usize).min(63);
+    let center_idx = (cy * 64 + cx) * 4;
+    assert_eq!(rule_rgba[center_idx], 0x00);
+    assert_eq!(rule_rgba[center_idx + 1], 0x7A);
+    assert_eq!(rule_rgba[center_idx + 2], 0xFF);
+    assert_eq!(rule_rgba[center_idx + 3], 0xFF);
+
+    // Combined mode draws a crisp white bullseye core at the exact badge center.
+    let (comb_rgba, _, _) = render_badged_rgba(&dark_base, rule_combined);
+    let comb_cx = ((64.0_f64 - (2.85 + 0.85) * scale - 0.5).floor() as usize).min(63);
+    let comb_cy = comb_cx;
+    let comb_idx = (comb_cy * 64 + comb_cx) * 4;
+    assert!(comb_rgba[comb_idx] > 240);
+    assert!(comb_rgba[comb_idx + 1] > 240);
+    assert!(comb_rgba[comb_idx + 2] > 240);
+
+    // State deduplicates repeated styles and re-composites after a theme icon swap.
+    let mut state = TrayBadgeIconState::new(Some(dark_base));
+    assert!(state.set_style(rule_single).is_some());
+    assert!(state.set_style(rule_single).is_none());
+    let after_theme_swap = state
+        .set_base(oversized)
+        .expect("re-renders active badge on theme swap");
+    assert_ne!(after_theme_swap.0, vec![200; 64 * 64 * 4]);
 }
