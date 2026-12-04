@@ -127,16 +127,17 @@
     height: 28px;
     padding: 0 11px;
     font-size: 12.5px;
+    font-weight: 500;
     letter-spacing: -0.005em;
   }
 
   :global(.coming-soon-badge) {
     margin-left: 4px;
-    padding: 1px 4px;
+    padding: 1px 5px;
     border-radius: 4px;
     background: var(--muted);
     color: var(--muted-foreground);
-    font-size: 8px;
+    font-size: 9.5px;
     font-weight: 600;
     line-height: 1.2;
   }

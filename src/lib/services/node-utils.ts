@@ -198,10 +198,10 @@ export function gradeDelay(delay: number, alive?: boolean): DelayStyle {
     return { level: 'idle', color: 'var(--muted-foreground)', bg: 'transparent', bar: 'transparent', grade: '—' };
   }
   if (delay < 100) {
-    return { level: 'excellent', color: '#16A34A', bg: 'rgba(34,197,94,0.10)', bar: '#22C55E', grade: '优' };
+    return { level: 'excellent', color: 'var(--success)', bg: 'rgba(34,197,94,0.10)', bar: '#22C55E', grade: '优' };
   }
   if (delay < 200) {
-    return { level: 'good', color: '#22C55E', bg: 'rgba(34,197,94,0.10)', bar: '#22C55E', grade: '良' };
+    return { level: 'good', color: 'var(--success)', bg: 'rgba(34,197,94,0.10)', bar: '#22C55E', grade: '良' };
   }
   if (delay < 500) {
     return { level: 'medium', color: '#D97706', bg: 'rgba(245,158,11,0.10)', bar: '#F59E0B', grade: '中' };
@@ -298,7 +298,7 @@ export interface GroupKindStyle {
 }
 
 const GROUP_KINDS: Array<{ match: string[]; label: string; color: string }> = [
-  { match: ['selector'], label: 'Selector', color: '#6366F1' },
+  { match: ['selector'], label: 'Selector', color: '#3B82F6' },
   { match: ['urltest', 'url_test'], label: 'URLTest', color: '#F59E0B' },
   { match: ['fallback'], label: 'Fallback', color: '#10B981' },
   { match: ['loadbalance', 'load_balance'], label: 'LB', color: '#EC4899' },

@@ -156,8 +156,8 @@
       {#if onProbeAll || onStopProbes}
         <div class="probe-controls">
           <Button
-            class="probe-action"
-            variant={probing ? 'outline' : 'default'}
+            class="probe-action {probing ? '' : 'probe-action-idle'}"
+            variant="outline"
             size="icon-sm"
             onclick={probing ? onStopProbes : onProbeAll}
             disabled={probing ? stoppingProbes || !onStopProbes : !canProbeAll}
@@ -327,6 +327,17 @@
   :global(.probe-action svg) {
     width: 15px;
     height: 15px;
+  }
+
+  :global(.probe-action-idle) {
+    color: var(--accent-foreground);
+    border-color: color-mix(in srgb, var(--ring) 36%, var(--border));
+    background: color-mix(in srgb, var(--accent) 55%, var(--card));
+  }
+
+  :global(.probe-action-idle:hover:not(:disabled)) {
+    border-color: color-mix(in srgb, var(--ring) 55%, var(--border));
+    background: color-mix(in srgb, var(--accent) 85%, var(--card));
   }
 
   .probe-progress {

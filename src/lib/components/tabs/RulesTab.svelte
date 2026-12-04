@@ -544,7 +544,7 @@
           >
             <div class="row-top">
               <span class="row-name">{item.name}</span>
-              <Badge variant={item.artifact ? 'secondary' : 'outline'}>
+              <Badge variant={item.artifact ? 'secondary' : 'outline'} class={item.artifact ? 'rule-status-ready' : ''}>
                 {item.artifact ? '可用' : '待构建'}
               </Badge>
               <Badge variant="outline">{item.builtIn ? '内置' : item.source ? '外部来源' : '本地'}</Badge>
@@ -1135,10 +1135,10 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: 5px;
+    padding: 0;
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 0;
   }
 
   .list-scroll.card-view {
@@ -1153,23 +1153,28 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    padding: 10px 11px;
-    border: 1px solid transparent;
-    border-radius: 8px;
+    padding: 11px 14px;
+    border-bottom: 1px solid var(--border);
     transition: background 0.12s ease, border-color 0.12s ease;
   }
 
   .list-row:hover,
   .list-row:focus-within {
-    background: var(--muted);
-    border-color: var(--border);
+    background: color-mix(in srgb, var(--foreground) 3%, var(--card));
+  }
+
+  :global(.rule-status-ready) {
+    background: color-mix(in srgb, var(--success) 12%, var(--card));
+    color: var(--success);
+    border-color: color-mix(in srgb, var(--success) 24%, transparent);
   }
 
   .card-view .list-row {
     align-items: flex-start;
     min-height: 158px;
     padding: 13px;
-    border-color: var(--border);
+    border: 1px solid var(--border);
+    border-radius: 8px;
     background: color-mix(in srgb, var(--card) 94%, var(--muted));
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
   }
@@ -1218,9 +1223,14 @@
   .common-binding {
     display: flex;
     align-items: center;
-    gap: 5px;
-    padding-right: 5px;
+    gap: 6px;
+    padding-right: 8px;
     border-right: 1px solid var(--border);
+  }
+
+  .common-binding:last-child {
+    padding-right: 0;
+    border-right: 0;
   }
 
   .card-view .common-binding {

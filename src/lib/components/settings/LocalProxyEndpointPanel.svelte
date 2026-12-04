@@ -233,7 +233,7 @@
     font-size: 11.5px;
   }
 
-  @media (max-width: 900px) {
+  @media (max-width: 720px) {
     .config-row,
     .endpoint-editor {
       align-items: stretch;

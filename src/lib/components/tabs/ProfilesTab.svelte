@@ -279,6 +279,7 @@
   }
 
   function formatDate(value: number): string {
+    if (!Number.isFinite(value) || value <= 0) return '';
     return new Intl.DateTimeFormat('zh-CN', {
       dateStyle: 'medium',
       timeStyle: 'short',
@@ -305,7 +306,7 @@
   });
 </script>
 
-<div class="profiles-root animate-fade-in">
+<div class="profiles-root desk-card animate-fade-in">
   <div class="toolbar">
     <div class="toolbar-top">
       <div class="title-block">
@@ -324,7 +325,9 @@
         {/if}
       </div>
     </div>
+  </div>
 
+  <div class="toolbar-search-bar">
     <div class="toolbar-search">
       <span class="search-icon">
         <Search class="h-3.5 w-3.5" />
@@ -363,17 +366,20 @@
               <div class="row-top">
                 <div class="row-title">{config.name}</div>
                 {#if config.active}
-                  <Badge variant="secondary">当前生效</Badge>
-                {:else}
-                  <Badge variant="outline">未启用</Badge>
+                  <Badge variant="secondary" class="active-profile-badge">
+                    <span class="active-profile-dot" aria-hidden="true"></span>
+                    <span>当前生效</span>
+                  </Badge>
                 {/if}
                 <Badge variant="outline">{getSourceLabel(config)}</Badge>
               </div>
 
               <div class="row-meta">
                 <span class="mono">{config.id}</span>
-                <span>·</span>
-                <span>{formatDate(config.updatedAtUnixMs)}</span>
+                {#if formatDate(config.updatedAtUnixMs)}
+                  <span>·</span>
+                  <span>{formatDate(config.updatedAtUnixMs)}</span>
+                {/if}
                 <span>·</span>
                 <span class="row-path">{config.path ?? '内嵌 JSON'}</span>
                 {#if config.managedSource}
@@ -395,19 +401,15 @@
             </button>{/if}
 
             <div class="row-actions">
-              {#if canEdit}
-                {#if config.active}
-                  <Badge variant="secondary">已启用</Badge>
-                {:else}
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onclick={() => handleSetActive(config.id)}
-                    disabled={busy}
-                  >
-                    <span>{activatingId === config.id ? '切换中...' : '设为当前'}</span>
-                  </Button>
-                {/if}
+              {#if canEdit && !config.active}
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onclick={() => handleSetActive(config.id)}
+                  disabled={busy}
+                >
+                  <span>{activatingId === config.id ? '切换中...' : '设为当前'}</span>
+                </Button>
               {/if}
 
               {#if canRemove && !config.managedSource}
@@ -505,7 +507,7 @@
 
     <div class="form-item">
       <span class="form-label">设为当前</span>
-      <div class="form-input-wrap flex items-center">
+      <div class="form-input-wrap flex items-center gap-3">
         <span class="switch-copy">{draft.active ? '保存后立即切换到这份配置' : '仅保存，不切换当前配置'}</span>
         <Switch bind:checked={draft.active} disabled={saving} />
       </div>
@@ -555,21 +557,20 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
-    gap: 12px;
-  }
-
-  .toolbar,
-  .list-shell {
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    background: var(--card);
+    overflow: hidden;
   }
 
   .toolbar {
-    padding: 14px;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+
+  .toolbar-search-bar {
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    flex-shrink: 0;
   }
 
   .toolbar-top {
@@ -660,12 +661,10 @@
   .config-row:has(.row-open:not(.read-only):hover), .config-row:focus-within {
     background: color-mix(in srgb, var(--foreground) 3%, var(--card));
   }
-  .config-row[data-active='true'] {box-shadow:inset 2px 0 0 var(--foreground);}
-  .row-open.read-only {cursor:default;}
-
-  .config-row:last-child {
-    border-bottom: 0;
+  .config-row[data-active='true'] {
+    background: color-mix(in srgb, var(--accent) 42%, var(--card));
   }
+  .row-open.read-only {cursor:default;}
 
   .row-open {
     all: unset;
@@ -677,7 +676,7 @@
   }
 
   .row-open:focus-visible {
-    box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.3);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 35%, transparent);
   }
 
   .row-open:disabled {
@@ -704,6 +703,21 @@
     font-size: 12.5px;
     font-weight: 700;
     color: var(--foreground);
+  }
+
+  :global(.active-profile-badge) {
+    gap: 5px;
+    background: color-mix(in srgb, var(--success) 12%, var(--card));
+    color: var(--success);
+    border-color: color-mix(in srgb, var(--success) 24%, transparent);
+  }
+
+  .active-profile-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--success);
+    flex-shrink: 0;
   }
 
   .row-meta {
