@@ -53,6 +53,29 @@ ZNet Sink 是 [ZeroDenet](https://github.com/zerodenet) 零域网络的官方桌
 
 从 [Releases](https://github.com/zerodenet/znet-sink/releases) 页面下载对应平台的安装包。
 
+### macOS 安装说明
+
+由于开源社区版本暂未购买 Apple 付费开发者公证证书，通过浏览器直接下载的 `.dmg` 会被 macOS 自动添加隔离标记（`com.apple.quarantine`）。
+
+- **推荐：终端一行免隔离安装**（自动识别 Apple Silicon / Intel，不经过浏览器下载，装完可直接双击打开）：
+
+```bash
+# 安装最新版本（优先稳定版，暂无稳定版时自动回退至最新预览版）
+curl -fsSL https://raw.githubusercontent.com/zerodenet/znet-sink/main/scripts/install-macos.sh | bash
+
+# 安装最新预览版（RC）
+curl -fsSL https://raw.githubusercontent.com/zerodenet/znet-sink/main/scripts/install-macos.sh | bash -s -- --prerelease
+```
+
+- **手动下载 `.dmg` 安装**：将 `ZNet Sink.app` 拖入右侧 `Applications` 后，如首次打开提示「已损坏，无法打开」或「无法验证开发者」，可任选以下方式处理（完整文档可双击镜像内的「使用帮助」或访问 [docs.zerodenet.org](https://docs.zerodenet.org)）：
+  1. 运行 DMG 镜像内左下角的 **「已损坏修复」**（`已损坏修复.command`，支持双击或直接拖入终端回车执行）；
+  2. 在「系统设置 → 隐私与安全性」中找到被拦截的 ZNet Sink，点击「仍要打开」；
+  3. 或在终端直接执行（无需 `sudo`）：
+
+```bash
+xattr -cr "/Applications/ZNet Sink.app"
+```
+
 > **注意**：Zero 内核二进制文件需要放置在 `build/core/` 目录下（或通过应用配置指定自定义路径）。Windows 下内核名为 `zero.exe`，其他平台为 `zero`。
 
 ## 🏗️ 技术架构
