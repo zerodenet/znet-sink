@@ -709,6 +709,7 @@ function mapTrafficStats(raw: Record<string, unknown>): TrafficStats {
     totalUploadBytes: numberFrom(totals, ['bytes_up', 'bytesUp']) ?? 0,
     totalDownloadBytes: numberFrom(totals, ['bytes_down', 'bytesDown']) ?? 0,
     connectionCount: numberFrom(totals, ['active_sessions', 'activeSessions']) ?? 0,
+    stable: boolFrom(raw, ['stable']),
   };
 }
 
