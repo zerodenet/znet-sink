@@ -254,6 +254,7 @@ export interface TrafficStats {
   totalUploadBytes: number;
   totalDownloadBytes: number;
   connectionCount: number;
+  stable?: boolean;
 }
 
 export interface TrafficRateSample extends TrafficStats {

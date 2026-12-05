@@ -34,6 +34,7 @@ const TRAFFIC_RATE_SAMPLE_EVENT: &str = "traffic:rate-sampled";
 const TRAFFIC_BALL_LABEL: &str = "traffic-ball";
 const TRAFFIC_BALL_CREATE_REQUEST_EVENT: &str = "traffic-ball:create-request";
 const TRAFFIC_BALL_READY_EVENT: &str = "traffic-ball:ready";
+pub const TRAFFIC_BALL_RUNTIME_CHANGED_EVENT: &str = "traffic-ball:runtime-changed";
 
 static TRAY_BASELINE: OnceLock<Mutex<RateBaseline>> = OnceLock::new();
 static TRAFFIC_BALL_CREATING: AtomicBool = AtomicBool::new(false);
@@ -127,6 +128,17 @@ pub(crate) fn handle_stats_sample(
     let _ = app.emit_to("main", TRAFFIC_RATE_SAMPLE_EVENT, &payload);
     if app.get_webview_window(TRAFFIC_BALL_LABEL).is_some() {
         let _ = app.emit_to(TRAFFIC_BALL_LABEL, TRAFFIC_RATE_SAMPLE_EVENT, payload);
+    }
+}
+
+/// Notify the floating traffic ball when proxy mode, TUN, or runtime config
+/// changes, without subscribing that lightweight WebView to high-frequency
+/// global connection/flow events.
+pub fn notify_traffic_ball_runtime_changed(app: &AppHandle) {
+    if let Some(ball) = app.get_webview_window(TRAFFIC_BALL_LABEL) {
+        if ball.is_visible().unwrap_or(false) {
+            let _ = app.emit_to(TRAFFIC_BALL_LABEL, TRAFFIC_BALL_RUNTIME_CHANGED_EVENT, ());
+        }
     }
 }
 
