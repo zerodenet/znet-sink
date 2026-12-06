@@ -22,17 +22,23 @@ pub struct DomainStoreData {
     pub rule_sets: Vec<RuleSetProfile>,
 }
 
-pub(crate) fn load_all() -> AppResult<DomainStoreData> {
-    load_all_from_dir(&data_dir()?)
+pub fn load_all_from_dir(dir: &Path) -> AppResult<DomainStoreData> {
+    let mut data = load_relational_data_from_dir(dir)?;
+    data.rule_sets = load_rule_sets_from_dir(dir)?;
+    Ok(data)
 }
 
-pub fn load_all_from_dir(dir: &Path) -> AppResult<DomainStoreData> {
+pub(crate) fn load_relational_data_from_dir(dir: &Path) -> AppResult<DomainStoreData> {
     let relational = app_database::load_domain_data(dir)?;
     Ok(DomainStoreData {
         proxy_configs: relational.proxy_configs,
         subscriptions: relational.subscriptions,
-        rule_sets: load_rule_sets(&dir.join(RULE_SETS_FILE))?,
+        rule_sets: Vec::new(),
     })
+}
+
+pub(crate) fn load_rule_sets_from_dir(dir: &Path) -> AppResult<Vec<RuleSetProfile>> {
+    load_rule_sets(&dir.join(RULE_SETS_FILE))
 }
 
 fn load_rule_sets(path: &Path) -> AppResult<Vec<RuleSetProfile>> {
@@ -139,6 +145,7 @@ pub fn save_rule_sets_to_dir(dir: &Path, items: &[RuleSetProfile]) -> AppResult<
     let content = serde_json::to_vec_pretty(items)
         .map_err(|_| AppError::internal("rule sets encoding failed"))?;
     let mut history = file_history::acquire(&path, Domain::RuleSets)?;
+    read_rule_sets_locked(&history)?;
     history.mutate(&content, None, None, || {
         super::atomic_file::write(&path, &content)
             .map_err(|_| AppError::internal("rule sets file could not be published"))
@@ -154,6 +161,7 @@ pub(crate) fn save_rule_sets_authorized(
     let content = serde_json::to_vec_pretty(items)
         .map_err(|_| AppError::internal("rule sets encoding failed"))?;
     let mut history = file_history::acquire(&path, Domain::RuleSets)?;
+    read_rule_sets_locked(&history)?;
     authorize()?;
     history.mutate(&content, None, None, || {
         super::atomic_file::write_authorized(&path, &content, authorize)
@@ -222,9 +230,7 @@ pub(crate) fn save_rule_sets_owned_locked(
     items: &[RuleSetProfile],
     owner: &str,
 ) -> AppResult<file_history::WriteReceipt> {
-    if guard.domain() != Domain::RuleSets {
-        return Err(AppError::invalid_argument("incorrect file history domain"));
-    }
+    read_rule_sets_locked(guard)?;
     let content = serde_json::to_vec_pretty(items)
         .map_err(|_| AppError::internal("rule sets encoding failed"))?;
     let path = guard.path().to_path_buf();

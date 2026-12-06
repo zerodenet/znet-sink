@@ -38,6 +38,9 @@ pub fn run() {
         data.domain_data.rule_sets,
         data.logs,
     );
+    if let Some(error) = data.rule_store_error {
+        app_state.record_rule_store_error(error);
+    }
     if let Ok(observations) = crate::services::probe_history::load() {
         app_state.restore_client_probe_observations(observations);
     }

@@ -3,12 +3,12 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use crate::errors::AppResult;
+use crate::errors::{AppError, AppResult};
 use crate::models::app_config::AppConfig;
 use crate::services::domain_store::DomainStoreData;
 use crate::services::{
-    app_config, app_config_store, builtin_rules, debug_store, domain_store, log_store, rule_set,
-    system_proxy_guard,
+    app_config, app_config_store, builtin_rules, data_dir, debug_store, domain_store, file_logger,
+    log_store, rule_set, system_proxy_guard,
 };
 
 use super::{Lifecycle, OnPhase, Phase};
@@ -20,6 +20,7 @@ pub struct StartupData {
     pub config_path: PathBuf,
     pub app_config: AppConfig,
     pub domain_data: DomainStoreData,
+    pub rule_store_error: Option<AppError>,
     pub logs: Vec<crate::models::logs::LogEntry>,
 }
 
@@ -74,28 +75,23 @@ impl OnPhase for ConfigPhase {
             );
             AppConfig::default()
         });
-        let mut domain_data = domain_store::load_all().unwrap_or_else(|e| {
-            crate::services::logs::znet_log(
-                None,
-                crate::models::logs::LogLevel::Warn,
-                format!("failed to load domain data: {e:?}, using empty data"),
-            );
-            DomainStoreData::default()
-        });
-        if let Err(error) = builtin_rules::install_defaults(&mut domain_data.rule_sets) {
-            crate::services::logs::znet_log(
-                None,
-                crate::models::logs::LogLevel::Warn,
-                format!("failed to install built-in rules: {error:?}"),
-            );
-        }
-        if rule_set::compact_source_managed_semantics(&mut domain_data.rule_sets) {
-            if let Err(error) = domain_store::save_rule_sets(&domain_data.rule_sets) {
+        let (mut domain_data, rule_store_error) = load_startup_domain(&data_dir()?)?;
+        if rule_store_error.is_none() {
+            if let Err(error) = builtin_rules::install_defaults(&mut domain_data.rule_sets) {
                 crate::services::logs::znet_log(
                     None,
                     crate::models::logs::LogLevel::Warn,
-                    format!("failed to compact managed rule metadata: {error:?}"),
+                    format!("failed to install built-in rules: {error:?}"),
                 );
+            }
+            if rule_set::compact_source_managed_semantics(&mut domain_data.rule_sets) {
+                if let Err(error) = domain_store::save_rule_sets(&domain_data.rule_sets) {
+                    crate::services::logs::znet_log(
+                        None,
+                        crate::models::logs::LogLevel::Warn,
+                        format!("failed to compact managed rule metadata: {error:?}"),
+                    );
+                }
             }
         }
         let migrated_node_dns = app_config::migrate_legacy_recommended_node_dns(&mut app_config);
@@ -161,9 +157,32 @@ impl OnPhase for ConfigPhase {
             config_path,
             app_config,
             domain_data,
+            rule_store_error,
             logs,
         });
         Ok(())
+    }
+}
+
+fn load_startup_domain(dir: &std::path::Path) -> AppResult<(DomainStoreData, Option<AppError>)> {
+    let mut data = domain_store::load_relational_data_from_dir(dir).inspect_err(|error| {
+        file_logger::line(&format!(
+            "startup: configuration database unavailable ({})",
+            error.code
+        ));
+    })?;
+    match domain_store::load_rule_sets_from_dir(dir) {
+        Ok(rule_sets) => {
+            data.rule_sets = rule_sets;
+            Ok((data, None))
+        }
+        Err(error) => {
+            file_logger::line(&format!("startup: rule sets unavailable ({})", error.code));
+            let message = AppError::invalid_argument(
+                "规则文件读取失败，原文件已保留。恢复可读的规则文件后重启应用。",
+            );
+            Ok((data, Some(message)))
+        }
     }
 }
 
@@ -189,3 +208,6 @@ pub fn build_builtin() -> (Lifecycle, Arc<Mutex<Option<StartupData>>>) {
 
     (lc, startup_data)
 }
+
+#[cfg(test)]
+mod tests;

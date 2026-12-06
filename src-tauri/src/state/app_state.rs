@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc, Mutex,
+    Arc, Mutex, OnceLock,
 };
 
 use crate::client_core::{
@@ -49,6 +49,7 @@ pub struct AppStateInner {
     proxy_configs: Mutex<Vec<ProxyConfigProfile>>,
     subscriptions: Mutex<Vec<SubscriptionProfile>>,
     rule_sets: Mutex<Vec<RuleSetProfile>>,
+    rule_store_error: OnceLock<crate::errors::AppError>,
     configuration: crate::configuration::Workspace,
     endpoint_restoration: crate::services::endpoint_restoration::EndpointRestoration,
     diagnostic_exports: crate::services::diagnostics::DiagnosticExports,
@@ -142,6 +143,7 @@ impl AppState {
             proxy_configs: Mutex::new(proxy_configs),
             subscriptions: Mutex::new(subscriptions),
             rule_sets: Mutex::new(rule_sets),
+            rule_store_error: OnceLock::new(),
             configuration: crate::configuration::Workspace::default(),
             endpoint_restoration:
                 crate::services::endpoint_restoration::EndpointRestoration::default(),
@@ -744,6 +746,14 @@ impl AppState {
 
     pub(crate) fn rule_sets(&self) -> &Mutex<Vec<RuleSetProfile>> {
         &self.rule_sets
+    }
+
+    pub(crate) fn record_rule_store_error(&self, error: crate::errors::AppError) {
+        let _ = self.rule_store_error.set(error);
+    }
+
+    pub(crate) fn check_rule_store(&self) -> crate::errors::AppResult<()> {
+        self.rule_store_error.get().cloned().map_or(Ok(()), Err)
     }
 
     pub(crate) fn configuration(&self) -> &crate::configuration::Workspace {

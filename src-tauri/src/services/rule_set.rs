@@ -97,6 +97,7 @@ enum AutoUpdateFailureDisposition {
 }
 
 pub fn list(state: State<'_, AppState>) -> AppResult<Vec<RuleSetSummary>> {
+    state.check_rule_store()?;
     // Subscription-owned providers are implementation details of subscription
     // conversion. They share persistence with rule assets, but are not GUI
     // resources and must not cross the rule-set command boundary.
