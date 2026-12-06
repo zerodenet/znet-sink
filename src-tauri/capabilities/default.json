@@ -36,6 +36,7 @@
     "core:window:allow-toggle-maximize",
     "core:window:allow-close",
     "core:window:allow-get-all-windows",
+    "core:window:allow-available-monitors",
     "core:window:allow-current-monitor",
     "core:window:allow-monitor-from-point",
     "core:window:allow-outer-position",

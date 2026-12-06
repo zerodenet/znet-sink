@@ -205,6 +205,16 @@ fn subscribe_and_forward_events(
                         }
                         _ => {}
                     }
+                    if matches!(
+                        event.event_type.as_str(),
+                        "tun.statusChanged"
+                            | "tun.error"
+                            | "core.configChanged"
+                            | "core.statusChanged"
+                            | "stack.statusChanged"
+                    ) {
+                        crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app);
+                    }
                     if filter.matches(&source_event, Some(&event.event_type)) {
                         emit_gui_event(
                             &app,

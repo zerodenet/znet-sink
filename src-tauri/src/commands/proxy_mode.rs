@@ -20,12 +20,16 @@ pub async fn gui_set_proxy_mode(
     let scope = format!("{:?}", input.mode);
     // Tauri moves command futures through the shared invoke handler in release
     // builds. Keep the capture transaction out of that handler's stack frame.
-    Box::pin(crate::services::native_operation::execute_async(
+    let result = Box::pin(crate::services::native_operation::execute_async(
         state.inner(),
         "runtime.proxy-mode",
         &scope,
         Duration::from_secs(120),
-        Box::pin(proxy_mode::set(app_handle, state.clone(), input)),
+        Box::pin(proxy_mode::set(app_handle.clone(), state.clone(), input)),
     ))
-    .await
+    .await;
+    if result.is_ok() {
+        crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
+    }
+    result
 }

@@ -323,13 +323,13 @@ pub async fn gui_tun_enable(
     state: State<'_, AppState>,
 ) -> AppResult<GuiTunStatus> {
     let _operation = state.proxy_config_operation().lock().await;
-    crate::services::native_operation::execute_async(
+    let result = crate::services::native_operation::execute_async(
         state.inner(),
         "system.tun",
         "enable",
         Duration::from_secs(60),
         async {
-            ensure_core_ready(app_handle, state.clone()).await?;
+            ensure_core_ready(app_handle.clone(), state.clone()).await?;
             let tun = { common::lock(state.app_config(), "app_config")?.tun.clone() };
             let opts = default_opts(state.inner());
             zero::runtime::enable_tun_params(
@@ -339,34 +339,52 @@ pub async fn gui_tun_enable(
             .await
         },
     )
-    .await
+    .await;
+    if result.is_ok() {
+        crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
+    }
+    result
 }
 
 #[tauri::command]
-pub async fn gui_tun_recover(state: State<'_, AppState>) -> AppResult<GuiTunStatus> {
+pub async fn gui_tun_recover(
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<GuiTunStatus> {
     let _operation = state.proxy_config_operation().lock().await;
-    crate::services::native_operation::execute_async(
+    let result = crate::services::native_operation::execute_async(
         state.inner(),
         "system.tun",
         "recover",
         Duration::from_secs(60),
         zero::runtime::recover_tun(Some(default_opts(state.inner()))),
     )
-    .await
+    .await;
+    if result.is_ok() {
+        crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
+    }
+    result
 }
 
 #[tauri::command]
-pub async fn gui_tun_disable(state: State<'_, AppState>) -> AppResult<GuiTunStatus> {
+pub async fn gui_tun_disable(
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<GuiTunStatus> {
     let _operation = state.proxy_config_operation().lock().await;
     let opts = default_opts(state.inner());
-    crate::services::native_operation::execute_async(
+    let result = crate::services::native_operation::execute_async(
         state.inner(),
         "system.tun",
         "disable",
         Duration::from_secs(60),
         zero::runtime::disable_tun(Some(opts)),
     )
-    .await
+    .await;
+    if result.is_ok() {
+        crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
+    }
+    result
 }
 
 #[tauri::command]
@@ -565,19 +583,24 @@ pub fn gui_inspect_dns_effective_config(
 /// Set the global routing mode at runtime (hot-switch, no kernel restart).
 #[tauri::command]
 pub async fn gui_set_mode(
+    app_handle: AppHandle,
     state: State<'_, AppState>,
     mode: String,
     outbound: Option<String>,
 ) -> AppResult<serde_json::Value> {
     let opts = default_opts(state.inner());
-    crate::services::native_operation::execute_async(
+    let result = crate::services::native_operation::execute_async(
         state.inner(),
         "runtime.mode",
         &mode,
         Duration::from_secs(30),
         ZeroAdapter::new().set_mode(mode.clone(), outbound, opts),
     )
-    .await
+    .await;
+    if result.is_ok() {
+        crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
+    }
+    result
 }
 
 /// DNS lookup diagnostic.
