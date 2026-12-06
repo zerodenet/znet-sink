@@ -179,6 +179,16 @@ fn subscribe_and_forward_events(app: AppHandle, subscription: &Subscription) -> 
                         }
                         _ => {}
                     }
+                    if matches!(
+                        event.event_type.as_str(),
+                        "tun.statusChanged"
+                            | "tun.error"
+                            | "core.configChanged"
+                            | "core.statusChanged"
+                            | "stack.statusChanged"
+                    ) {
+                        crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app);
+                    }
                     emit_gui_event(&app, GuiEventPayload { generation, event });
                     false
                 }

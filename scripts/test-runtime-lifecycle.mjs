@@ -20,7 +20,7 @@ assert.deepEqual(
     maxWidth: trafficBallWindow?.maxWidth,
     maxHeight: trafficBallWindow?.maxHeight,
   },
-  { resizable: false, minWidth: 64, minHeight: 64, maxWidth: 256, maxHeight: 256 },
+  { resizable: false, minWidth: 48, minHeight: 48, maxWidth: 256, maxHeight: 256 },
   'the floating traffic ball should use bounded in-surface size controls instead of native edge resizing',
 );
 assert.ok(
@@ -29,7 +29,7 @@ assert.ok(
     && !trafficBallPage.includes('startResizeDragging(')
     && !trafficBallPage.includes('ballWindow.onResized(')
     && trafficBallPage.includes('surfaceVisible = true;')
-    && trafficBallService.includes('TRAFFIC_BALL_MIN_SIZE_LOGICAL = 64')
+    && trafficBallService.includes('TRAFFIC_BALL_MIN_SIZE_LOGICAL = 48')
     && trafficBallService.includes('TRAFFIC_BALL_MAX_SIZE_LOGICAL = 256')
     && trafficBallService.includes('TRAFFIC_BALL_SIZE_STORAGE_KEY'),
   'traffic-ball resizing should stay square, persist the selected size, and avoid the first-show listener race',
