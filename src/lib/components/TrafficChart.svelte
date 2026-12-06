@@ -220,24 +220,32 @@
           class="traffic-line up"
           vector-effect="non-scaling-stroke"
         />
-
-        {#if hasTraffic}
-          <circle cx={lastPointX} cy={lastDownY} r="2" class="traffic-point down" vector-effect="non-scaling-stroke" />
-          <circle cx={lastPointX} cy={lastUpY} r="2.2" class="traffic-point up" vector-effect="non-scaling-stroke" />
-        {/if}
       {/if}
 
       <defs>
         <linearGradient id="downGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-          <stop offset="0%" stop-color="var(--traffic-down)" stop-opacity="0.24"/>
-          <stop offset="100%" stop-color="var(--traffic-down)" stop-opacity="0.01"/>
+          <stop offset="0%" stop-color="var(--traffic-down)" stop-opacity="0.16"/>
+          <stop offset="100%" stop-color="var(--traffic-down)" stop-opacity="0"/>
         </linearGradient>
         <linearGradient id="upGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-          <stop offset="0%" stop-color="var(--traffic-up)" stop-opacity="0.24"/>
-          <stop offset="100%" stop-color="var(--traffic-up)" stop-opacity="0.01"/>
+          <stop offset="0%" stop-color="var(--traffic-up)" stop-opacity="0.16"/>
+          <stop offset="100%" stop-color="var(--traffic-up)" stop-opacity="0"/>
         </linearGradient>
       </defs>
     </svg>
+
+    {#if displayHistory.length > 1 && hasTraffic}
+      <span
+        class="traffic-dot down"
+        style={`left: ${(lastPointX / CHART_WIDTH) * 100}%; top: ${(lastDownY / CHART_HEIGHT) * 100}%;`}
+        aria-hidden="true"
+      ></span>
+      <span
+        class="traffic-dot up"
+        style={`left: ${(lastPointX / CHART_WIDTH) * 100}%; top: ${(lastUpY / CHART_HEIGHT) * 100}%;`}
+        aria-hidden="true"
+      ></span>
+    {/if}
 
     {#if unavailable}
       <div class="chart-empty">{unavailableReason ?? '内核不支持流量查询'}</div>
@@ -251,8 +259,8 @@
 
 <style>
   .chart-card {
-    --traffic-down: #3b82f6;
-    --traffic-up: #22c55e;
+    --traffic-down: #2563eb;
+    --traffic-up: #16a34a;
     width: 100%;
     min-width: 0;
     height: 100%;
@@ -261,10 +269,9 @@
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 10px;
-    padding: 10px 12px;
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+    padding: 12px 14px;
     overflow: hidden;
-    gap: 6px;
+    gap: 8px;
   }
 
   :global(.dark) .chart-card {
@@ -289,7 +296,7 @@
 
   .chart-title-text,
   .chart-subtitle {
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 500;
     color: var(--muted-foreground);
   }
@@ -302,8 +309,9 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-weight: 400;
-    font-size: 10px;
-    opacity: 0.58;
+    font-size: 11px;
+    opacity: 0.78;
+    font-variant-numeric: tabular-nums;
   }
 
   .chart-speeds {
@@ -341,6 +349,10 @@
     font-family: var(--font-mono, monospace);
     font-variant-numeric: tabular-nums;
     color: var(--foreground);
+  }
+
+  .speed-item.down .speed-val {
+    color: color-mix(in srgb, var(--traffic-down) 86%, var(--foreground));
   }
 
   .speed-item.up .speed-val {
@@ -395,8 +407,8 @@
     position: relative;
     overflow: hidden;
     min-height: 0;
-    border-radius: 7px;
-    background: color-mix(in srgb, var(--muted) 38%, transparent);
+    border-top: 1px solid var(--border);
+    margin-top: 2px;
     color: var(--foreground);
   }
 
@@ -413,8 +425,7 @@
   }
 
   .traffic-area,
-  .traffic-line,
-  .traffic-point {
+  .traffic-line {
     pointer-events: none;
   }
 
@@ -432,13 +443,18 @@
     opacity: 1;
   }
 
-  .traffic-point {
-    stroke: var(--card);
-    stroke-width: 1.2;
+  .traffic-dot {
+    position: absolute;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    border: 1.5px solid var(--card);
+    transform: translate(-50%, -50%);
+    pointer-events: none;
   }
 
-  .traffic-point.down { fill: var(--traffic-down); }
-  .traffic-point.up { fill: var(--traffic-up); }
+  .traffic-dot.down { background: var(--traffic-down); }
+  .traffic-dot.up { background: var(--traffic-up); }
 
   .chart-empty {
     position: absolute;

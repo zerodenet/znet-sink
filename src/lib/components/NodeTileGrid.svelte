@@ -156,15 +156,8 @@
   }
 
   .tile.active {
-    background: rgba(99, 102, 241, 0.06);
-    border-color: rgba(99, 102, 241, 0.3);
-    box-shadow: 0 0 0 1px rgba(99, 102, 241, 0.08);
-  }
-
-  :global(.dark) .tile.active {
-    background: rgba(99, 102, 241, 0.1);
-    border-color: rgba(165, 180, 252, 0.25);
-    box-shadow: 0 0 0 1px rgba(165, 180, 252, 0.08);
+    background: color-mix(in srgb, var(--accent) 55%, var(--card));
+    border-color: color-mix(in srgb, var(--ring) 42%, var(--border));
   }
 
   .tile.switching {
@@ -189,10 +182,6 @@
 
   .tile.active .tile-name {
     color: var(--accent-foreground);
-  }
-
-  :global(.dark) .tile.active .tile-name {
-    color: #a5b4fc;
   }
 
   .tile-proto {
@@ -247,15 +236,10 @@
     width: 16px;
     height: 16px;
     border-radius: 50%;
-    background: rgba(99, 102, 241, 0.18);
+    background: var(--accent);
     color: var(--accent-foreground);
     flex-shrink: 0;
     margin-top: 1px;
-  }
-
-  :global(.dark) .tile-check {
-    background: rgba(165, 180, 252, 0.18);
-    color: #a5b4fc;
   }
 
   .tile-bar {

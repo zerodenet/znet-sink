@@ -3,7 +3,7 @@
   import { onMount } from 'svelte';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
   import { createLatestRequestGate } from '$lib/services/latest-request-gate.js';
-  import { LayoutGrid, List } from '@lucide/svelte';
+  import { LayoutGrid, List, Plus, Rss } from '@lucide/svelte';
   import { getAppErrorMessage, handleAppError } from '$lib/services/core';
   import {
     listSubscriptions,
@@ -453,11 +453,9 @@
           {/if}
         </Button>
       {/if}
-      <Button variant="default" size="sm"  onclick={openCreate} disabled={loading || busy}>
-        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
-          <line x1="6" y1="1" x2="6" y2="11"/><line x1="1" y1="6" x2="11" y2="6"/>
-        </svg>
-        新增
+      <Button variant="default" size="sm" onclick={openCreate} disabled={loading || busy}>
+        <Plus class="h-3.5 w-3.5" />
+        <span>新增</span>
       </Button>
     </div>
   </div>
@@ -475,12 +473,15 @@
   {:else if subscriptions.length === 0 && !showForm}
     <div class="panel-empty">
       <div class="empty-stack">
-        <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="empty-icon">
-          <path d="M21 12a9 9 0 1 1-6.219-8.56"/>
-          <path d="M12 7v5l3 3"/>
-        </svg>
-        <span>暂无订阅</span>
+        <span class="empty-icon-wrap" aria-hidden="true">
+          <Rss size={20} strokeWidth={1.75} />
+        </span>
+        <span class="empty-title">暂无订阅</span>
         <span class="empty-hint">添加订阅链接以自动获取节点配置</span>
+        <Button variant="outline" size="sm" class="mt-2" onclick={openCreate} disabled={loading || busy}>
+          <Plus class="h-3.5 w-3.5" />
+          <span>新增订阅</span>
+        </Button>
       </div>
     </div>
   {:else}
@@ -833,10 +834,11 @@
   .panel-subtitle { font-size: 10.5px; color: var(--muted-foreground); opacity: 0.8; }
   .header-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 
-  .panel-empty { flex: 1; display: flex; align-items: center; justify-content: center; font-size: 12px; color: var(--muted-foreground); }
+  .panel-empty { flex: 1; display: flex; align-items: center; justify-content: center; padding: 24px; text-align: center; }
   .empty-stack { display: flex; flex-direction: column; align-items: center; gap: 6px; }
-  .empty-icon { opacity: 0.3; }
-  .empty-hint { font-size: 11px; opacity: 0.7; }
+  .empty-icon-wrap { width: 42px; height: 42px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; background: var(--muted); color: var(--muted-foreground); margin-bottom: 4px; }
+  .empty-title { font-size: 13px; font-weight: 600; color: var(--foreground); }
+  .empty-hint { font-size: 11.5px; color: var(--muted-foreground); }
   .error-stack { color: var(--destructive); max-width: 440px; text-align: center; }
 
   .list-scroll { flex: 1; overflow-y: auto; padding: 5px; display: flex; flex-direction: column; gap: 1px; min-height: 0; }
@@ -860,7 +862,7 @@
   .row-tag.ok-tag { background: rgba(34, 197, 94, 0.12); color: var(--success); }
   .row-tag.error-tag { background: rgba(239, 68, 68, 0.12); color: var(--destructive); }
   .row-tag.muted-tag { background: var(--muted); color: var(--muted-foreground); opacity: 0.7; }
-  .row-tag.info-tag { background: rgba(99, 102, 241, 0.12); color: var(--primary); }
+  .row-tag.info-tag { background: var(--accent); color: var(--accent-foreground); }
   .row-tag.outline-tag { background: transparent; border: 1px solid var(--border); color: var(--muted-foreground); }
   .row-meta, .row-meta-line { display: flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--muted-foreground); flex-wrap: wrap; }
   .row-meta { opacity: 0.65; }

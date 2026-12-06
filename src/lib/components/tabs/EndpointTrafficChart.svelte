@@ -39,6 +39,6 @@
   .traffic-heading { justify-content:space-between; color:var(--muted-foreground); font-size:11px; } small { font-size:10px; opacity:.7; }
   svg { width:100%; height:64px; display:block; margin:8px 0; } path { fill:none; vector-effect:non-scaling-stroke; } .grid { stroke:var(--border); stroke-width:.6; }
   .rx { stroke:var(--info,#3b82f6); stroke-width:1.7; } .tx { stroke:var(--success,#16a34a); stroke-width:1.7; } text { font-size:11px; fill:var(--muted-foreground); }
-  .rates { justify-content:space-between; font-size:12px; font-variant-numeric:tabular-nums; } .download { color:var(--info,#3b82f6); } .upload { color:var(--success,#16a34a); } .stale path:not(.grid) { opacity:.35; }
-  .rate-value { display:inline-block; min-width:9ch; text-align:right; }
+  .rates { justify-content:space-between; font-size:12px; font-variant-numeric:tabular-nums; } .rates>span { gap:4px; } .download { color:var(--info,#3b82f6); } .upload { color:var(--success,#16a34a); } .stale path:not(.grid) { opacity:.35; }
+  .rate-value { display:inline-block; font-family:var(--font-mono); font-size:11.5px; }
 </style>

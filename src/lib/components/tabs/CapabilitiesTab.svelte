@@ -79,6 +79,7 @@
   <div class="flex items-center justify-between flex-shrink-0">
     <h3 class="text-sm font-bold text-foreground">能力快照</h3>
     <Button
+      variant="outline"
       onclick={refresh}
       disabled={loading}
       size="sm"
@@ -195,7 +196,7 @@
             {#each contractRows as contract (contract.label)}
               <div class="bg-muted/30 border border-card-border rounded-lg p-2">
                 <div class="text-[10px] text-muted-foreground">{contract.label}</div>
-                <div class="text-xs font-mono text-foreground">v{contract.range.current} <span class="text-[9px] text-muted-foreground">最低 v{contract.range.minimumSupported}</span></div>
+                <div class="text-xs font-mono text-foreground">v{contract.range.current} <span class="text-[10.5px] text-muted-foreground">最低 v{contract.range.minimumSupported}</span></div>
               </div>
             {/each}
           </div>
@@ -240,37 +241,41 @@
 
       {#if snapshot}
         <!-- 管理能力 -->
-        <div>
-          <h4 class="text-xs font-medium text-foreground mb-2">管理能力</h4>
-          <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
-            {#each snapshot.management as item (item.key)}
-              <div class="bg-muted/30 border border-card-border rounded-lg p-2 flex flex-col gap-1">
-                <div class="flex items-center justify-between">
-                  <span class="text-[10px] font-medium text-foreground">{item.key}</span>
-                  <div class="w-1.5 h-1.5 rounded-full {item.enabled ? 'bg-green-500' : 'bg-muted'}"></div>
+        {#if snapshot.management.length > 0}
+          <div>
+            <h4 class="text-xs font-medium text-foreground mb-2">管理能力</h4>
+            <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+              {#each snapshot.management as item (item.key)}
+                <div class="bg-muted/30 border border-card-border rounded-lg p-2 flex flex-col gap-1">
+                  <div class="flex items-center justify-between">
+                    <span class="text-[11px] font-medium text-foreground">{item.key}</span>
+                    <div class="w-1.5 h-1.5 rounded-full {item.enabled ? 'bg-green-500' : 'bg-muted'}"></div>
+                  </div>
                 </div>
-              </div>
-            {/each}
+              {/each}
+            </div>
           </div>
-        </div>
+        {/if}
 
         <!-- 代理特性 -->
-        <div>
-          <h4 class="text-xs font-medium text-foreground mb-2">代理特性</h4>
-          <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
-            {#each snapshot.proxyFeatures as item (item.key)}
-              <div class="bg-muted/30 border border-card-border rounded-lg p-2 flex flex-col gap-1">
-                <div class="flex items-center justify-between">
-                  <span class="text-[10px] font-medium text-foreground">{item.key}</span>
-                  <div class="w-1.5 h-1.5 rounded-full {item.enabled ? 'bg-green-500' : 'bg-yellow-500'}"></div>
+        {#if snapshot.proxyFeatures.length > 0}
+          <div>
+            <h4 class="text-xs font-medium text-foreground mb-2">代理特性</h4>
+            <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+              {#each snapshot.proxyFeatures as item (item.key)}
+                <div class="bg-muted/30 border border-card-border rounded-lg p-2 flex flex-col gap-1">
+                  <div class="flex items-center justify-between">
+                    <span class="text-[11px] font-medium text-foreground">{item.key}</span>
+                    <div class="w-1.5 h-1.5 rounded-full {item.enabled ? 'bg-green-500' : 'bg-yellow-500'}"></div>
+                  </div>
+                  {#if item.reason}
+                    <span class="text-[10.5px] text-muted-foreground">{item.reason}</span>
+                  {/if}
                 </div>
-                {#if item.reason}
-                  <span class="text-[9px] text-muted-foreground">{item.reason}</span>
-                {/if}
-              </div>
-            {/each}
+              {/each}
+            </div>
           </div>
-        </div>
+        {/if}
 
         {#if snapshot.activeProxyConfigId}
           <div class="text-[10px] text-muted-foreground">
