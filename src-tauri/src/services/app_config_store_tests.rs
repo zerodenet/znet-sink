@@ -138,8 +138,12 @@ fn startup_resolves_a_saved_dns_detour_after_endpoint_recovery() {
     saved["clientEdits"]["dns"] = json!({
         "enabled": true,
         "config": {
-            "servers": {"company": {"type": "udp", "host": "10.66.0.53", "port": 53, "detour": "saved-wg"}},
-            "default_server": "company"
+            "servers": {
+                "company": {"type": "udp", "host": "10.66.0.53", "port": 53, "detour": "saved-wg"},
+                "bootstrap": {"type": "udp", "host": "192.0.2.53", "port": 53}
+            },
+            "default_server": "company",
+            "policy": {"node_server": "bootstrap"}
         }
     });
     let profile = json!({"route": {"rules": [], "final": {"type": "direct"}}});
