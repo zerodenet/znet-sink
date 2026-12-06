@@ -99,6 +99,20 @@
     }
   }
 
+  async function toggleTrayRateEnabled(enabled: boolean) {
+    if (!config) return;
+    loading = true;
+    updateError = null;
+    try {
+      const updated = await updateAppConfig({ ui: { trayRateEnabled: enabled } });
+      config = updated;
+    } catch (error) {
+      updateError = getAppErrorMessage(error, '更新状态栏速率显示设置失败');
+    } finally {
+      loading = false;
+    }
+  }
+
   function visibleBypassRules(value: AppConfig): string[] {
     return [...new Set([
       ...(value.bypass?.localNetworks ? bypassDefaults : []),
@@ -325,6 +339,21 @@
         aria-label="流量悬浮球"
       />
     </div>
+
+    {#if config}
+      <div class="config-row">
+        <div class="config-row-label">
+          <span class="label-text">状态栏显示实时速率</span>
+          <span class="label-desc">在系统状态栏与托盘中展示实时上下行速率；关闭后仅保留图标。</span>
+        </div>
+        <Switch
+          checked={config.ui.trayRateEnabled ?? true}
+          onCheckedChange={(checked) => void toggleTrayRateEnabled(checked)}
+          disabled={loading}
+          aria-label="状态栏显示实时速率"
+        />
+      </div>
+    {/if}
   </div>
 
   {#if configError || updateError || trafficBallPreference.error}

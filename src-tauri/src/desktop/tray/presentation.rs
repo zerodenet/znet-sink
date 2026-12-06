@@ -1,3 +1,5 @@
+use super::rate::{TrayCaptureMode, TrayRateStyle, TrayRoutingMode};
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct TrayPresentation {
     pub(super) proxy_recovery_required: bool,
@@ -6,6 +8,7 @@ pub(super) struct TrayPresentation {
     pub(super) action_label: &'static str,
     pub(super) capture_enabled: bool,
     pub(super) individual_controls_enabled: bool,
+    pub(super) rate_style: TrayRateStyle,
 }
 
 pub(super) fn tray_presentation(
@@ -15,6 +18,7 @@ pub(super) fn tray_presentation(
     tun_enabled: bool,
     system_proxy_owned: bool,
     proxy_status_known: bool,
+    proxy_mode: Option<&str>,
 ) -> TrayPresentation {
     let lite_mode = ui_mode.eq_ignore_ascii_case("lite");
     let capture_enabled = if lite_mode {
@@ -42,6 +46,15 @@ pub(super) fn tray_presentation(
         "已停止"
     };
 
+    let owned_proxy = running && system_proxy_enabled && system_proxy_owned && proxy_status_known;
+    let active_tun = running && tun_enabled;
+    let capture = match (owned_proxy, active_tun) {
+        (true, true) => TrayCaptureMode::Combined,
+        (false, true) => TrayCaptureMode::Tun,
+        (true, false) => TrayCaptureMode::SystemProxy,
+        (false, false) => TrayCaptureMode::Standby,
+    };
+
     TrayPresentation {
         proxy_recovery_required,
         system_proxy_label: if !proxy_status_known {
@@ -61,5 +74,25 @@ pub(super) fn tray_presentation(
         },
         capture_enabled,
         individual_controls_enabled: running && !lite_mode && proxy_status_known,
+        rate_style: TrayRateStyle {
+            routing: TrayRoutingMode::parse(proxy_mode),
+            capture,
+        },
     }
+}
+
+/// Compose the user-facing status summary shared by the tray menu and
+/// Windows/macOS hover tooltips, prefixing the active routing mode when
+/// traffic capture is running.
+pub(super) fn format_tray_status_summary(presentation: &TrayPresentation) -> String {
+    if presentation.rate_style.capture != TrayCaptureMode::Standby {
+        if let Some(routing) = presentation.rate_style.routing {
+            return format!(
+                "{} · {}",
+                routing.display_label(),
+                presentation.status_label
+            );
+        }
+    }
+    presentation.status_label.to_string()
 }
