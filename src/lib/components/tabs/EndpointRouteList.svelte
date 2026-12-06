@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Pencil, Trash2 } from '@lucide/svelte';
+  import { Pencil, Route, Trash2 } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import { Switch } from '$lib/components/ui/switch';
   import type { RuleSetSummary } from '$lib/types/domain';
@@ -10,7 +10,11 @@
 </script>
 <div class="routes-list" role="region" aria-label={endpoint ? `${endpoint} 路由规则列表` : '路由规则列表'}>
   {#if !rows.length}
-    <div class="empty">{endpoint ? '还没有使用此端点的路由规则' : '还没有客户端端点路由规则'}</div>
+    <div class="empty">
+      <span class="empty-icon-wrap" aria-hidden="true"><Route size={20} strokeWidth={1.75} /></span>
+      <span class="empty-title">{endpoint ? '还没有使用此端点的路由规则' : '还没有客户端端点路由规则'}</span>
+      <span class="empty-hint">点击右上角“添加路由”按域名或 IP 指定出站端点</span>
+    </div>
   {:else}
     <div class="columns column-head" aria-hidden="true"><span>匹配条件</span><span>出站端点</span><span>顺序</span><span>启用</span><span></span></div>
     {#each rows as item (item.id)}
@@ -25,7 +29,7 @@
   {/if}
 </div>
 <style>
-  .routes-list {min-height:0;overflow:auto;flex:1;}
+  .routes-list {min-height:0;overflow:auto;flex:1;display:flex;flex-direction:column;}
   .columns {display:grid;grid-template-columns:minmax(130px,1fr) minmax(80px,120px) 56px 40px 64px;gap:8px;align-items:center;padding:8px 14px;}
   .column-head {font-size:11px;color:var(--muted-foreground);border-bottom:1px solid var(--border);}
   .route-row {border-bottom:1px solid var(--border);font-size:12px;}
@@ -34,6 +38,9 @@
   .order {font-variant-numeric:tabular-nums;}
   .actions {display:flex;}
   .scope {grid-column:1/-1;font-size:11px;color:var(--muted-foreground);}
-  .empty {padding:40px 16px;text-align:center;font-size:12px;color:var(--muted-foreground);}
+  .empty {flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:32px 16px;text-align:center;}
+  .empty-icon-wrap {width:42px;height:42px;border-radius:10px;display:inline-flex;align-items:center;justify-content:center;background:var(--muted);color:var(--muted-foreground);margin-bottom:4px;}
+  .empty-title {font-size:13px;font-weight:600;color:var(--foreground);}
+  .empty-hint {font-size:11.5px;color:var(--muted-foreground);}
   @media(max-width:560px){.columns {grid-template-columns:minmax(110px,1fr) 80px 40px 32px 56px;gap:4px;padding:8px;}}
 </style>

@@ -174,13 +174,8 @@
   }
 
   .ns-row.active {
-    background: rgba(99, 102, 241, 0.06);
-    border-color: rgba(99, 102, 241, 0.15);
-  }
-
-  :global(.dark) .ns-row.active {
-    background: rgba(99, 102, 241, 0.08);
-    border-color: rgba(165, 180, 252, 0.15);
+    background: color-mix(in srgb, var(--accent) 55%, var(--card));
+    border-color: color-mix(in srgb, var(--ring) 28%, var(--border));
   }
 
   .ns-row.switching {
@@ -205,11 +200,6 @@
     border-color: var(--accent-foreground);
     opacity: 1;
     background: var(--accent-foreground);
-  }
-
-  :global(.dark) .ns-radio.on {
-    border-color: #a5b4fc;
-    background: #a5b4fc;
   }
 
   .ns-spin-dot {

@@ -60,59 +60,50 @@
     border: 1px solid var(--border);
     border-radius: 10px;
     background: var(--card);
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
   }
 
   .section-nav {
     display: flex;
-    width: min(130px, 30vw);
-    min-width: 80px;
+    width: min(136px, 30vw);
+    min-width: 88px;
     flex-shrink: 0;
     flex-direction: column;
-    gap: 1px;
+    gap: 2px;
     padding: 14px 8px;
     border-right: 1px solid var(--border);
-    background: var(--surface, rgba(0, 0, 0, 0.018));
-  }
-
-  :global(.dark) .section-nav {
-    background: rgba(255, 255, 255, 0.015);
+    background: var(--surface);
   }
 
   .section-nav-header {
-    padding: 4px 8px 10px;
-    color: var(--muted-foreground);
-    font-size: 10.5px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    opacity: 0.65;
+    padding: 2px 8px 10px;
+    color: var(--foreground);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
   }
 
   .section-nav-group {
-    margin: 8px 8px 3px;
+    margin: 12px 8px 4px;
     color: var(--muted-foreground);
-    font-size: 9.5px;
-    font-weight: 700;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
-    opacity: 0.58;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
   }
 
   .section-nav-group:first-of-type {
-    margin-top: 0;
+    margin-top: 2px;
   }
 
   .section-nav-item {
     display: flex;
     align-items: center;
     width: 100%;
-    padding: 7px 10px;
+    padding: 6.5px 10px;
     border: none;
-    border-radius: 6px;
+    border-radius: 7px;
     background: transparent;
     color: var(--muted-foreground);
-    font-size: 12px;
+    font-size: 12.5px;
     font-weight: 500;
     text-align: left;
     cursor: pointer;
@@ -125,17 +116,19 @@
   }
 
   .section-nav-item.active {
-    background: var(--primary);
-    color: var(--primary-foreground);
+    background: var(--accent);
+    color: var(--accent-foreground);
     font-weight: 600;
   }
 
   .section-content {
+    --section-pad-y: 16px;
+    --section-pad-x: 20px;
     flex: 1;
     min-width: 0;
     min-height: 0;
     overflow-y: auto;
-    padding: 14px 16px;
+    padding: var(--section-pad-y) var(--section-pad-x);
   }
 
   .section-content.contained {
@@ -145,7 +138,8 @@
 
   @media (max-width: 500px) {
     .section-content {
-      padding: 10px 12px;
+      --section-pad-y: 10px;
+      --section-pad-x: 12px;
     }
 
     .section-nav-item {

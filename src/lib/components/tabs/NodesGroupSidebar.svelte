@@ -117,35 +117,34 @@
   }
 
   .group-header-label {
-    font-size: 10.5px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
     color: var(--muted-foreground);
-    opacity: 0.55;
   }
 
   .group-header-count {
-    font-size: 10px;
+    font-size: 10.5px;
     font-weight: 600;
     font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
     color: var(--muted-foreground);
-    opacity: 0.45;
+    opacity: 0.72;
   }
 
   .group-item {
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
-    gap: 4px;
+    gap: 6px;
     width: 100%;
-    padding: 7px 8px;
-    border-radius: 6px;
-    border: none;
+    padding: 7px 9px;
+    border-radius: 7px;
+    border: 1px solid transparent;
     background: transparent;
     cursor: pointer;
     text-align: left;
-    transition: background 0.12s ease, box-shadow 0.12s ease;
+    transition: background 0.12s ease, border-color 0.12s ease;
   }
 
   .group-item:hover {
@@ -153,13 +152,8 @@
   }
 
   .group-item.active {
-    background: rgba(99, 102, 241, 0.08);
-    box-shadow: inset 2px 0 0 rgba(99, 102, 241, 0.5);
-  }
-
-  :global(.dark) .group-item.active {
-    background: rgba(99, 102, 241, 0.1);
-    box-shadow: inset 2px 0 0 rgba(165, 180, 252, 0.5);
+    background: var(--accent);
+    border-color: color-mix(in srgb, var(--ring) 22%, transparent);
   }
 
   .group-info {
@@ -188,22 +182,23 @@
 
   .group-item.active .group-name {
     font-weight: 600;
+    color: var(--accent-foreground);
   }
 
   .group-kind {
     display: inline-flex;
     align-items: center;
     align-self: flex-start;
-    min-height: 16px;
+    min-height: 17px;
     padding: 0 5px;
-    border-radius: 3px;
+    border-radius: 4px;
     background: color-mix(in srgb, currentColor 9%, transparent);
-    font-size: 9px;
-    font-weight: 700;
+    font-size: 10px;
+    font-weight: 600;
     line-height: 1;
     letter-spacing: 0.03em;
     text-transform: uppercase;
-    opacity: 0.8;
+    opacity: 0.86;
   }
 
   .group-selected {
@@ -242,6 +237,7 @@
     font-size: 10.5px;
     font-weight: 600;
     font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
     padding: 1px 6px;
     border-radius: 4px;
     background: var(--muted);
@@ -251,7 +247,7 @@
   }
 
   .group-item.active .group-count {
-    background: rgba(99, 102, 241, 0.12);
+    background: color-mix(in srgb, var(--ring) 14%, transparent);
     color: var(--accent-foreground);
   }
 
