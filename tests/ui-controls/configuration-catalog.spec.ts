@@ -44,6 +44,8 @@ test('editing a source preserves its target and preferences, without association
   const dialog=page.getByRole('dialog');
   await expect(dialog.getByLabel('名称',{exact:true})).toHaveValue('来源一');
   await expect(dialog.getByLabel('User-Agent',{exact:true})).toHaveValue('Custom-UA');
+  await expect(dialog.getByRole('spinbutton', {name:'更新间隔',exact:true})).toHaveValue('1');
+  await expect(dialog.getByRole('button', {name:'更新间隔单位',exact:true})).toContainText('小时');
   await expect(dialog.getByText('关联配置',{exact:true})).toHaveCount(0);
   await dialog.getByLabel('名称',{exact:true}).fill('新来源名称');
   await dialog.getByRole('button',{name:'保存来源',exact:true}).click();
@@ -132,10 +134,13 @@ test('failed initial update leaves one saved source and cannot create duplicates
   await page.getByRole('button',{name:'添加配置',exact:true}).click();
   await page.getByRole('button',{name:'URL 订阅',exact:true}).click();
   const dialog=page.getByRole('dialog');
+  await expect(dialog.getByRole('spinbutton', {name:'更新间隔',exact:true})).toHaveValue('24');
+  await expect(dialog.getByRole('button', {name:'更新间隔单位',exact:true})).toContainText('小时');
   await dialog.getByLabel('名称',{exact:true}).fill('新增来源');
   await dialog.getByLabel('订阅地址',{exact:true}).fill('https://new.test/sub');
   await dialog.getByRole('button',{name:'保存并更新'}).click();
   await expect(dialog.getByRole('alert')).toContainText('来源已保存');
+  await expect(page.getByLabel('保存结果')).toContainText('"updateIntervalSecs":86400');
   await expect(dialog.getByRole('button',{name:'保存并更新'})).toBeDisabled();
   await dialog.getByRole('button',{name:'关闭',exact:true}).first().click();
   await expect(page.getByRole('article',{name:'配置 新增来源',exact:true})).toHaveCount(1);

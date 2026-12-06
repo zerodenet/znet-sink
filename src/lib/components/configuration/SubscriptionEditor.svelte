@@ -1,6 +1,7 @@
 <script lang="ts">
   import { upsertSubscription, syncSubscription } from '$lib/services/config';
   import { canonicalSubscriptionFormat } from '$lib/features/configuration/catalog';
+  import { DEFAULT_SUBSCRIPTION_INTERVAL_SECS, subscriptionIntervalFields, subscriptionIntervalUnits } from '$lib/features/configuration/subscription-interval';
   import { getAppErrorMessage } from '$lib/services/core';
   import type { SubscriptionProfile } from '$lib/types/domain';
   import * as Dialog from '$lib/components/ui/dialog';
@@ -13,18 +14,24 @@
   } = $props();
   const formats = [{ value: 'auto', label: '自动检测' }, { value: 'zero', label: 'Zero' }, { value: 'clash', label: 'Clash' }];
   let name = $state(''); let url = $state(''); let format = $state('auto');
-  let interval = $state<number | undefined>(undefined); let userAgent = $state(''); let enabled = $state(true);
+  let intervalAmount = $state<number | undefined>(undefined);
+  let intervalUnit = $state('3600');
+  let userAgent = $state(''); let enabled = $state(true);
+  const interval = $derived(intervalUnit === '0' ? 0 : (intervalAmount ?? NaN) * Number(intervalUnit));
   let saving = $state(false); let error = $state(''); let savedId = $state<string | null>(null);
   $effect(() => {
     name = source?.name ?? ''; url = source?.url ?? ''; format = canonicalSubscriptionFormat(source?.format ?? 'auto');
-    interval = source?.updateIntervalSecs ?? 0; userAgent = source?.userAgent ?? ''; enabled = source?.enabled ?? true;
+    const fields = subscriptionIntervalFields(source ? (source.updateIntervalSecs ?? 0) : DEFAULT_SUBSCRIPTION_INTERVAL_SECS);
+    intervalAmount = fields.amount;
+    intervalUnit = fields.unit;
+    userAgent = source?.userAgent ?? ''; enabled = source?.enabled ?? true;
   });
   async function save() {
     if (saving || source?.managedSource || savedId) return;
     saving = true; error = '';
     try {
       if (!name.trim() || !url.trim()) throw new Error('请输入名称和订阅地址');
-      if (interval != null && (!Number.isInteger(interval) || (interval !== 0 && interval < 60))) throw new Error('更新间隔为 0（手动）或至少 60 秒');
+      if (intervalUnit !== '0' && (!Number.isSafeInteger(interval) || interval < 60)) throw new Error('更新间隔至少为 1 分钟');
       const saved = await upsertSubscription({ id: source?.id, name: name.trim(), url: url.trim(), format,
         enabled, kernel: source?.kernel ?? 'zero', updateIntervalSecs: interval || undefined,
         userAgent: userAgent.trim() || undefined,
@@ -51,7 +58,14 @@
       <label class="grid gap-2">名称<Input bind:value={name} disabled={saving || !!savedId} /></label>
       <label class="grid gap-2">订阅地址<Input bind:value={url} type="url" disabled={saving || !!savedId} /></label>
       <FieldSelect bind:value={format} options={formats} disabled={saving || !!savedId} aria-label="订阅格式" />
-      <label class="grid gap-2">自动更新间隔（秒，0 为手动）<Input type="number" min={0} step={1} bind:value={interval} disabled={saving || !!savedId} /></label>
+      <div class="grid gap-2">
+        <span>更新间隔</span>
+        <div class="grid grid-cols-[minmax(0,1fr)_7rem] gap-2">
+          <Input aria-label="更新间隔" type="number" min={intervalUnit === '1' ? 60 : 1} step={1}
+            bind:value={intervalAmount} disabled={saving || !!savedId || intervalUnit === '0'} />
+          <FieldSelect aria-label="更新间隔单位" bind:value={intervalUnit} options={subscriptionIntervalUnits} disabled={saving || !!savedId} />
+        </div>
+      </div>
       <label class="flex gap-2"><Choice bind:checked={enabled} disabled={saving || !!savedId} />参与自动更新（关闭后仍可手动更新）</label>
       <label class="grid gap-2">User-Agent<Input bind:value={userAgent} disabled={saving || !!savedId} aria-describedby="source-user-agent-help" /></label><p id="source-user-agent-help" class="text-muted-foreground text-xs">填写后完全覆盖默认 User-Agent</p>
       {#if source}<p class="text-muted-foreground text-xs">保存后，在配置列表点击更新以获取新内容。</p>{/if}

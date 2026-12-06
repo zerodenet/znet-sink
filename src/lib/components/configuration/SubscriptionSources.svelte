@@ -6,6 +6,7 @@
   import { getMobilePlatformSnapshot, getMobileSubscriptionScheduleSnapshot } from '$lib/features/mobile/runtime';
   import { subscriptionScheduling, type SchedulePlatform } from '$lib/features/mobile/subscription-scheduling';
   import { subscriptionUsage, subscriptionFailureSummary } from '$lib/features/mobile/subscription-usage';
+  import { DEFAULT_SUBSCRIPTION_INTERVAL_SECS } from '$lib/features/configuration/subscription-interval';
   import SubscriptionReconciliationDialog from '$lib/components/mobile/SubscriptionReconciliationDialog.svelte';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
   import { createLatestRequestGate } from '$lib/services/latest-request-gate.js';
@@ -158,7 +159,7 @@
       url: '',
       format: 'auto',
       kernel: 'zero',
-      updateIntervalSecs: '0',
+      updateIntervalSecs: String(DEFAULT_SUBSCRIPTION_INTERVAL_SECS),
       userAgent: '',
       targetProxyConfigId: AUTO_CONFIG_VALUE,
       enabled: true,
