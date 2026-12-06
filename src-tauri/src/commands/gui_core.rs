@@ -323,7 +323,7 @@ pub async fn gui_tun_enable(
     state: State<'_, AppState>,
 ) -> AppResult<GuiTunStatus> {
     let _operation = state.proxy_config_operation().lock().await;
-    let result = crate::services::native_operation::execute_async(
+    let status = crate::services::native_operation::execute_async(
         state.inner(),
         "system.tun",
         "enable",
@@ -339,11 +339,12 @@ pub async fn gui_tun_enable(
             .await
         },
     )
-    .await;
-    if result.is_ok() {
-        crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
-    }
-    result
+    .await?;
+    state
+        .runtime_host()
+        .remember_tun_state(status.enabled && !status.managed_by_config);
+    crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
+    Ok(status)
 }
 
 #[tauri::command]
@@ -372,6 +373,7 @@ pub async fn gui_tun_disable(
     state: State<'_, AppState>,
 ) -> AppResult<GuiTunStatus> {
     let _operation = state.proxy_config_operation().lock().await;
+    state.runtime_host().cancel_tun_restore();
     let opts = default_opts(state.inner());
     let result = crate::services::native_operation::execute_async(
         state.inner(),

@@ -5,12 +5,18 @@ import { guiState } from '$lib/services/gui-state.svelte';
 import { EventLifecycleQueue } from '$lib/services/event-lifecycle';
 import { parseConnectionNetworkContext } from '$lib/services/connection-network';
 import { warning as showWarningToast } from '$lib/services/toast.svelte';
-import type { CoreEventStatus, GuiEventPayload, TunStatusEvent, StackStatusEvent } from '$lib/types/core';
+import type { AppError, CoreEventStatus, GuiEventPayload, TunStatusEvent, StackStatusEvent } from '$lib/types/core';
 import type { GuiConnectionItem, PolicyProbeCompletedEvent, TrafficRateSample } from '$lib/types/gui-api';
 
 import { connectionObservations, type ConnectionDelta } from '$lib/features/observations/connections.svelte';
 
 type Incoming = { kind: 'event'; payload: GuiEventPayload } | { kind: 'status'; payload: CoreEventStatus };
+type ProcessRestarted = {
+  capture?: {
+    tunRestoreError?: AppError | null;
+    systemProxyRestoreError?: AppError | null;
+  };
+};
 
 const EVENT_NAME = 'gui:event';
 const STATUS_NAME = 'gui:event-status';
@@ -62,6 +68,7 @@ class CoreEventsService {
   private _unlistenEvent: UnlistenFn | null = null;
   private _unlistenStatus: UnlistenFn | null = null;
   private _unlistenProcess: UnlistenFn | null = null;
+  private _unlistenRestart: UnlistenFn | null = null;
   private _unlistenHostNetwork: UnlistenFn | null = null;
   private _unlistenTrafficRate: UnlistenFn | null = null;
   private _activeGeneration: number | null = null;
@@ -82,6 +89,7 @@ class CoreEventsService {
       && this._unlistenEvent
       && this._unlistenStatus
       && this._unlistenProcess
+      && this._unlistenRestart
       && this._unlistenHostNetwork
       && this._unlistenTrafficRate
     ) {
@@ -111,6 +119,19 @@ class CoreEventsService {
       if (!this._unlistenProcess) {
         this._unlistenProcess = await listen<{ reason: string; code: number | null; message: string }>('core:process-exited', (event) => {
           this._handleProcessExited(event.payload);
+        });
+      }
+      if (!this._unlistenRestart) {
+        this._unlistenRestart = await listen<ProcessRestarted>('core:process-restarted', (event) => {
+          if (this._stopped) return;
+          this.statusTick++;
+          const capture = event.payload.capture;
+          if (capture?.tunRestoreError) {
+            showWarningToast(`内核重启后 TUN 恢复失败：${capture.tunRestoreError.message}`, 8000);
+          }
+          if (capture?.systemProxyRestoreError) {
+            showWarningToast(`内核重启后系统代理恢复失败：${capture.systemProxyRestoreError.message}`, 8000);
+          }
         });
       }
       if (!this._unlistenHostNetwork) {
@@ -184,11 +205,13 @@ class CoreEventsService {
     this._unlistenEvent?.();
     this._unlistenStatus?.();
     this._unlistenProcess?.();
+    this._unlistenRestart?.();
     this._unlistenHostNetwork?.();
     this._unlistenTrafficRate?.();
     this._unlistenEvent = null;
     this._unlistenStatus = null;
     this._unlistenProcess = null;
+    this._unlistenRestart = null;
     this._unlistenHostNetwork = null;
     this._unlistenTrafficRate = null;
   }

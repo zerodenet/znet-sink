@@ -62,7 +62,7 @@ pub(crate) fn response_timeout_from_options(
 
 /// Send a bare `ping` frame.
 pub async fn ping(options: Option<CoreIpcOptions>) -> AppResult<CoreCallResult> {
-    request(json!({ "type": "ping" }), options).await
+    request_single_shot(json!({ "type": "ping" }), options).await
 }
 
 /// Send a `query` frame with the given request payload.
@@ -132,6 +132,14 @@ pub(crate) async fn request_single_shot(
 ) -> AppResult<CoreCallResult> {
     let endpoint = endpoint_from_options(options.as_ref())?;
     let timeout = timeout_from_options(options.as_ref())?;
+    request_single_shot_bound(frame, endpoint, timeout).await
+}
+
+pub(crate) async fn request_single_shot_bound(
+    frame: Value,
+    endpoint: CoreEndpoint,
+    timeout: Duration,
+) -> AppResult<CoreCallResult> {
     let (frame, id) = ensure_request_id(frame)?;
     let bytes = transport::serialize_frame(&frame)?;
     let target = endpoint.clone();

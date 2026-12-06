@@ -5,6 +5,7 @@ pub(super) struct ManagedCoreProcess {
     pub stderr_handle: Option<JoinHandle<()>>,
     pub status: CoreProcessStatus,
     pub endpoint: Option<crate::models::core::CoreEndpoint>,
+    pub legacy_tun_enabled: bool,
 }
 
 impl Drop for ManagedCoreProcess {
@@ -41,6 +42,7 @@ impl Default for ManagedCoreProcess {
         Self {
             child: None,
             endpoint: None,
+            legacy_tun_enabled: false,
             stderr_handle: None,
             status: CoreProcessStatus {
                 state: CoreProcessState::NotStarted,
@@ -81,6 +83,8 @@ pub(crate) struct Host {
     transition: Mutex<()>,
     generation: AtomicU64,
     diagnostics: Mutex<HostSnapshot>,
+    proxy_intent_revision: AtomicU64,
+    tun_disable_revision: AtomicU64,
 }
 impl Host {
     pub(super) fn process(&self) -> &Mutex<ManagedCoreProcess> {
@@ -108,6 +112,29 @@ impl Host {
             .ok()
             .map(|process| process.status.clone())
     }
+    pub(crate) fn proxy_intent_revision(&self) -> u64 {
+        self.proxy_intent_revision.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn revise_proxy_intent(&self) {
+        self.proxy_intent_revision.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(crate) fn tun_disable_revision(&self) -> u64 {
+        self.tun_disable_revision.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn cancel_tun_restore(&self) {
+        self.tun_disable_revision.fetch_add(1, Ordering::SeqCst);
+        self.remember_tun_state(false);
+    }
+
+    pub(crate) fn remember_tun_state(&self, enabled: bool) {
+        if let Ok(mut process) = self.process.lock() {
+            process.legacy_tun_enabled = enabled;
+        }
+    }
+
     pub(crate) fn generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
     }

@@ -284,6 +284,16 @@ pub async fn query_value(
     unwrap_query_variant_wrapped(response, variant)
 }
 
+pub(crate) async fn query_value_once(variant: &str, options: CoreIpcOptions) -> AppResult<Value> {
+    let call = protocol::request_single_shot(
+        json!({"type": "query", "request": {variant: {}}}),
+        Some(options),
+    )
+    .await?;
+    let response = unwrap_call_result(call.response, call.error)?;
+    unwrap_query_variant_wrapped(response, variant)
+}
+
 async fn query_variant(
     request: Value,
     variant: &str,
@@ -309,7 +319,7 @@ async fn query_variant_with_timeout(
 /// IPC Query responses wrap data as `result.{variant_key}`, e.g.
 /// `result.health`, `result.active_flows`, etc.
 /// Falls back to the raw value if the variant key is not present.
-fn unwrap_query_variant_wrapped(result: Value, variant: &str) -> AppResult<Value> {
+pub(super) fn unwrap_query_variant_wrapped(result: Value, variant: &str) -> AppResult<Value> {
     if let Some(obj) = result.as_object() {
         if let Some(variant_data) = obj.get(variant) {
             return Ok(variant_data.clone());

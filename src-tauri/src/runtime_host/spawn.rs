@@ -203,6 +203,7 @@ pub(super) fn spawn_core_child(
             last_error: None,
         };
         process.endpoint = Some(snapshot.endpoint.clone());
+        process.legacy_tun_enabled = false;
         process.child = Some(child);
         process.stderr_handle = Some(stderr_handle);
         (

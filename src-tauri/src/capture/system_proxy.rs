@@ -45,6 +45,7 @@ fn marker_path() -> AppResult<PathBuf> {
 // ── Public API ──
 
 mod cleanup;
+pub(crate) mod restart;
 
 /// Clear a stale client proxy on startup; preserve externally changed settings.
 pub fn cleanup_on_startup() {
@@ -79,6 +80,10 @@ pub fn enable_with_guard(host: &str, port: u16) -> AppResult<()> {
 
 pub fn enable_with_guard_and_bypass(host: &str, port: u16, bypass: &[String]) -> AppResult<()> {
     let _operation = OPERATION.lock().unwrap_or_else(|error| error.into_inner());
+    enable_locked(host, port, bypass)
+}
+
+fn enable_locked(host: &str, port: u16, bypass: &[String]) -> AppResult<()> {
     let path = marker_path()?;
 
     // A repeated enable while we still own the current system proxy must be
@@ -149,7 +154,16 @@ pub fn enable_with_guard_and_bypass(host: &str, port: u16, bypass: &[String]) ->
         }
     }
 
-    let backup = system_proxy::capture_backup()?;
+    enable_with_backup(host, port, bypass, system_proxy::capture_backup()?, &path)
+}
+
+fn enable_with_backup(
+    host: &str,
+    port: u16,
+    bypass: &[String],
+    backup: system_proxy::ProxyBackup,
+    path: &PathBuf,
+) -> AppResult<()> {
     // Persist the backup BEFORE touching the system. If the app dies right
     // after this line, cleanup_on_startup still knows which endpoint to clear.
     write_marker(host, port, backup.clone(), bypass)?;
@@ -158,7 +172,7 @@ pub fn enable_with_guard_and_bypass(host: &str, port: u16, bypass: &[String]) ->
             // A single privileged transaction is not started when the user
             // cancels its authorization dialog, so there is nothing to roll
             // back. Retrying here would immediately show a second dialog.
-            remove_marker_file(&path);
+            remove_marker_file(path);
             return Err(error);
         }
         eprintln!(
@@ -166,7 +180,7 @@ pub fn enable_with_guard_and_bypass(host: &str, port: u16, bypass: &[String]) ->
             error
         );
         match system_proxy::restore(&backup) {
-            Ok(_) => remove_marker_file(&path),
+            Ok(_) => remove_marker_file(path),
             Err(restore_error) => {
                 // Keep the marker so a later disable/startup cleanup can retry
                 // cleanup instead of losing ownership evidence.

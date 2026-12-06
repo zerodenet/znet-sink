@@ -4,13 +4,21 @@ use crate::models::{
     core_process::{CoreProcessExitReason, CoreProcessState},
     logs::LogLevel,
 };
-use crate::services::{common::lock, logs, system_proxy_guard};
+use crate::services::{common::lock, logs};
 use crate::state::app_state::AppState;
 use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::spawn::spawn_core_child;
+
+mod health;
+mod recovery;
+use recovery::CaptureIntent;
 use std::time::{Duration, Instant};
+
+/// How often to ping the kernel to detect a hung-but-alive process.
+const PING_INTERVAL: Duration = Duration::from_secs(10);
+const PING_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Background watchdog for the kernel child process.
 ///
@@ -38,18 +46,8 @@ pub(super) fn spawn_monitor(
     /// A run lasting at least this long counts as "stable" — the next crash
     /// resets the restart budget instead of accumulating toward the cap.
     const STABLE_RUN: Duration = Duration::from_secs(60);
-    /// How often to ping the kernel to detect a hung-but-alive process.
-    const PING_INTERVAL: Duration = Duration::from_secs(10);
-    /// Per-ping timeout. Short, so a hung kernel is detected without long
-    /// stalls in the poll loop.
-    const PING_TIMEOUT: Duration = Duration::from_secs(2);
-    /// Consecutive ping failures before the kernel is considered hung and
-    /// killed (so the exit path restarts it).
-    const MAX_PING_FAILURES: u32 = 3;
-
     std::thread::spawn(move || {
         let state = app_handle.state::<AppState>();
-        let endpoint = snapshot.endpoint.clone();
         let mut restart_budget: u32 = 0;
         let mut last_started_at = Instant::now();
         let mut last_ping_at = Instant::now();
@@ -57,7 +55,7 @@ pub(super) fn spawn_monitor(
 
         'outer: loop {
             // ── Phase 1: monitor the current child until it exits ──
-            let was_stable = loop {
+            let (was_stable, capture_intent) = loop {
                 std::thread::sleep(POLL_INTERVAL);
                 if state.is_shutting_down() {
                     return;
@@ -78,63 +76,28 @@ pub(super) fn spawn_monitor(
                     continue;
                 };
 
-                // Periodic health ping: catch a kernel that is alive as a
-                // process but hung on IPC (invisible to try_wait). A run of
-                // failures ⇒ kill so the exit path below restarts it.
                 if last_ping_at.elapsed() >= PING_INTERVAL {
                     last_ping_at = Instant::now();
-                    if state.is_shutting_down() {
-                        return;
-                    }
-                    match tauri::async_runtime::block_on(crate::kernel::connection::ensure_healthy(
-                        endpoint.clone(),
-                        PING_TIMEOUT,
-                        PING_INTERVAL,
-                    )) {
-                        Ok(reconnected) => {
-                            if reconnected {
-                                let _ = logs::append_host_entry(
-                                    &state,
-                                    HostEvent::Process(ProcessEvent::SharedConnectionRecovered),
-                                    LogLevel::Warn,
-                                    "kernel IPC shared connection recovered".to_string(),
-                                    None,
-                                );
-                            }
-                            ping_failures = 0;
-                        }
-                        Err(error) => {
-                            ping_failures += 1;
-                            eprintln!(
-                                "[ZNet] watchdog: shared kernel IPC health check failed ({}/{}): {}",
-                                ping_failures, MAX_PING_FAILURES, error.message
+                    if let Some((pid, endpoint)) = managed_ipc(state.inner()) {
+                        if health::check(
+                            state.inner(),
+                            pid,
+                            &endpoint,
+                            PING_TIMEOUT,
+                            &mut ping_failures,
+                        ) {
+                            let _ = logs::append_host_entry(
+                                &state,
+                                HostEvent::Process(ProcessEvent::Unresponsive),
+                                LogLevel::Error,
+                                format!(
+                                    "kernel unresponsive for {ping_failures} consecutive IPC pings"
+                                ),
+                                Some(json!({ "pid": pid })),
                             );
-                            if ping_failures >= MAX_PING_FAILURES {
-                                let _ = logs::append_host_entry(
-                                            &state,
-                                            HostEvent::Process(ProcessEvent::Unresponsive),
-                                            LogLevel::Error,
-                                            format!(
-                                        "kernel unresponsive for {} consecutive shared IPC checks; killing to force restart",
-                                        ping_failures
-                                    ),
-                                            None,
-                                        );
-                                ping_failures = 0;
-                                if let Ok(mut process) =
-                                    lock(state.runtime_host().process(), "core_process")
-                                {
-                                    if state.is_shutting_down()
-                                        || state.core_process_monitor_generation()
-                                            != monitor_generation
-                                    {
-                                        return;
-                                    }
-                                    if let Some(child) = process.child.as_mut() {
-                                        let _ = child.kill();
-                                    }
-                                }
-                            }
+                            kill_unresponsive_child(state.inner(), pid);
+                        } else if ping_failures == 0 {
+                            remember_legacy_tun(state.inner(), &endpoint, PING_TIMEOUT);
                         }
                     }
                 }
@@ -186,7 +149,9 @@ pub(super) fn spawn_monitor(
                     crate::kernel::connection::reset_endpoint(&endpoint);
                 }
                 let stderr_handle = process.stderr_handle.take();
+                let legacy_tun_enabled = process.legacy_tun_enabled;
                 drop(process);
+                let capture_intent = CaptureIntent::suspend(state.inner(), legacy_tun_enabled);
                 if let Some(handle) = stderr_handle {
                     let _ = handle.join();
                 }
@@ -197,11 +162,6 @@ pub(super) fn spawn_monitor(
                     state.client_core_snapshot(),
                 );
 
-                if let Err(error) = system_proxy_guard::disable_with_guard() {
-                    state
-                        .runtime_host()
-                        .record_error(format!("proxy cleanup after core exit: {}", error.message));
-                }
                 let msg = format!("core process {} (code={})", reason_str, code.unwrap_or(-1));
                 let _ = logs::append_host_entry(
                     &state,
@@ -222,7 +182,7 @@ pub(super) fn spawn_monitor(
                         "message": msg,
                     }),
                 );
-                break was_stable;
+                break (was_stable, capture_intent);
             };
 
             // ── Phase 2: restart with backoff (handles spawn retries too) ──
@@ -291,12 +251,26 @@ pub(super) fn spawn_monitor(
                 };
                 let result = spawn_core_child(state.inner(), &snapshot, &app_handle);
                 operation.finish(&result);
+                drop(operation);
+                drop(_configuration_operation);
                 match result {
-                    Ok(_) => {
+                    Ok(instance) => {
                         last_started_at = Instant::now();
+                        last_ping_at = last_started_at;
+                        ping_failures = 0;
+                        let capture =
+                            capture_intent.restore(state.inner(), monitor_generation, &instance);
+                        if state.core_process_monitor_generation() != monitor_generation
+                            || state.is_shutting_down()
+                        {
+                            return;
+                        }
+                        if !recovery::is_current(state.inner(), &instance) {
+                            continue 'outer;
+                        }
                         let _ = app_handle.emit(
                             "core:process-restarted",
-                            json!({ "attempt": restart_budget }),
+                            json!({ "attempt": restart_budget, "pid": instance.pid, "capture": capture }),
                         );
                         crate::services::network_probe::emit_host_network_changed(
                             &app_handle,
@@ -316,4 +290,40 @@ pub(super) fn spawn_monitor(
             }
         }
     });
+}
+
+fn kill_unresponsive_child(state: &AppState, pid: u32) {
+    if let Ok(mut process) = lock(state.runtime_host().process(), "core_process") {
+        if !state.is_shutting_down() {
+            if let Some(child) = process.child.as_mut().filter(|child| child.id() == pid) {
+                let _ = child.kill();
+            }
+        }
+    }
+}
+
+fn managed_ipc(state: &AppState) -> Option<(u32, crate::models::core::CoreEndpoint)> {
+    let mut process = state.runtime_host().process().lock().ok()?;
+    let child = process.child.as_mut()?;
+    if child.try_wait().ok()?.is_some() {
+        return None;
+    }
+    Some((child.id(), process.endpoint.clone()?))
+}
+
+fn remember_legacy_tun(
+    state: &AppState,
+    endpoint: &crate::models::core::CoreEndpoint,
+    timeout: Duration,
+) {
+    if !lock(state.app_config(), "app_config").is_ok_and(|config| config.tun.enabled.is_none()) {
+        return;
+    }
+    if let Ok(status) = tauri::async_runtime::block_on(
+        crate::kernel::zero::runtime::observe_tun_once(health::options(endpoint, timeout)),
+    ) {
+        state
+            .runtime_host()
+            .remember_tun_state(status.enabled && !status.managed_by_config);
+    }
 }

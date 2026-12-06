@@ -29,13 +29,14 @@ pub async fn system_proxy_enable(
     state: State<'_, AppState>,
 ) -> AppResult<SystemProxyStatus> {
     let _operation = state.proxy_config_operation().lock().await;
+    state.runtime_host().revise_proxy_intent();
     let status = crate::services::native_operation::execute_async(
         state.inner(),
         "system.proxy",
         "enable",
         Duration::from_secs(30),
         async {
-            ensure_active_proxy_config(state.inner())?;
+            crate::capture::connection::ensure_active_proxy_config(state.inner())?;
             ensure_core_ready(app_handle.clone(), state.clone()).await?;
             let (host, port, bypass) =
                 crate::configuration::preferences::proxy_settings(state.inner())?;
@@ -56,32 +57,13 @@ pub async fn system_proxy_enable(
     Ok(status)
 }
 
-fn ensure_active_proxy_config(state: &AppState) -> AppResult<()> {
-    let has_active_proxy_config =
-        lock(state.proxy_configs(), "proxy_config")?
-            .iter()
-            .any(|profile| {
-                profile.active
-                    && profile
-                        .content
-                        .as_ref()
-                        .is_some_and(|content| content.is_object())
-            });
-    if has_active_proxy_config {
-        Ok(())
-    } else {
-        Err(AppError::invalid_argument(
-            "no active proxy config; import or sync a config before enabling system proxy",
-        ))
-    }
-}
-
 #[tauri::command]
 pub async fn system_proxy_disable(
     app_handle: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<SystemProxyStatus> {
     let _operation = state.proxy_config_operation().lock().await;
+    state.runtime_host().revise_proxy_intent();
     let status = crate::services::native_operation::execute_async(
         state.inner(),
         "system.proxy",
@@ -119,6 +101,7 @@ pub async fn system_proxy_reset(
     state: State<'_, AppState>,
 ) -> AppResult<SystemProxyStatus> {
     let _operation = state.proxy_config_operation().lock().await;
+    state.runtime_host().revise_proxy_intent();
     let status = crate::services::native_operation::execute_async(
         state.inner(),
         "system.proxy",
@@ -188,7 +171,7 @@ async fn wait_for_core_ready(state: &AppState) -> AppResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::ensure_active_proxy_config;
+    use crate::capture::connection::ensure_active_proxy_config;
     use crate::models::{
         app_config::AppConfig,
         proxy_config::{ProxyConfigCapabilities, ProxyConfigProfile},

@@ -1,8 +1,8 @@
 use serde_json::{json, Map, Value};
 use std::future::Future;
 
-/// The adapter must stay bound to one connection. If that connection dies,
-/// return an error; acquiring a replacement belongs to the subscription owner.
+/// The adapter queries a fixed endpoint. For event baselines it must use the
+/// same connection as the subscription and report its loss to the owner.
 pub trait QueryTransport: Send + Sync {
     type Error: Send;
     fn query(&self, request: Value) -> impl Future<Output = Result<Value, Self::Error>> + Send;
@@ -115,8 +115,8 @@ impl<T: QueryTransport> ObservationClient<T> {
         })
     }
 
-    /// Recover traffic without fetching policy or flow lists. Keep all reads
-    /// on the pinned peer and reject a runtime/configuration change mid-read.
+    /// Recover traffic without fetching policy or flow lists. Reject a
+    /// runtime/configuration change between the reads.
     pub async fn traffic(&self) -> Result<(Value, Value), ObservationError<T::Error>> {
         let before = self.query("runtime", json!({})).await?;
         let stats = self.query("stats", json!({})).await?;

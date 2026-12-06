@@ -27,6 +27,7 @@ pub async fn connect(
     state: State<'_, AppState>,
 ) -> AppResult<GuiConnectionStatus> {
     let _operation = state.proxy_config_operation().lock().await;
+    state.runtime_host().revise_proxy_intent();
     let active_proxy_config_id = active_proxy_config_id(state.inner())?;
 
     let managed_running =
@@ -111,6 +112,7 @@ pub async fn disconnect(
     state: State<'_, AppState>,
 ) -> AppResult<GuiConnectionStatus> {
     let _operation = state.proxy_config_operation().lock().await;
+    state.runtime_host().revise_proxy_intent();
     // Disconnect is intentionally proxy-only. The managed kernel remains
     // available so Lite can reconnect quickly; kernel lifecycle is not tied
     // to the big proxy switch.
@@ -262,6 +264,26 @@ async fn wait_for_health(state: &AppState) -> AppResult<GuiCoreHealth> {
     }
 
     Err(last_error.unwrap_or_else(|| AppError::internal("core health check timed out")))
+}
+
+pub(crate) fn ensure_active_proxy_config(state: &AppState) -> AppResult<()> {
+    let has_active_proxy_config =
+        lock(state.proxy_configs(), "proxy_config")?
+            .iter()
+            .any(|profile| {
+                profile.active
+                    && profile
+                        .content
+                        .as_ref()
+                        .is_some_and(|content| content.is_object())
+            });
+    if has_active_proxy_config {
+        Ok(())
+    } else {
+        Err(AppError::invalid_argument(
+            "no active proxy config; import or sync a config before enabling system proxy",
+        ))
+    }
 }
 
 fn active_proxy_config_id(state: &AppState) -> AppResult<Option<String>> {

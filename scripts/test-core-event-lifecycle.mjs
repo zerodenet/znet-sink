@@ -117,7 +117,22 @@ async function testRetiredIpcConnectionsRotateEventSubscriptions() {
   assert.ok(guiEvents.includes('conn.received_within('));
   assert.ok(coreEvents.includes('if !conn.is_alive()'));
   assert.equal(coreEvents.includes('receiver.blocking_recv()'), false);
-  assert.ok(connection.includes('conn.received_within(activity_window) || conn.has_pending_requests()'));
+  assert.ok(guiEvents.includes('next_reconnect_backoff(backoff)'));
+  assert.ok(coreEvents.includes('next_reconnect_backoff(backoff)'));
+}
+
+async function testWatchdogUsesIndependentIpc() {
+  const [monitor, health, protocol] = await Promise.all([
+    readFile(new URL('../src-tauri/src/runtime_host/monitor.rs', import.meta.url), 'utf8'),
+    readFile(new URL('../src-tauri/src/runtime_host/monitor/health.rs', import.meta.url), 'utf8'),
+    readFile(new URL('../src-tauri/src/kernel/protocol.rs', import.meta.url), 'utf8'),
+  ]);
+  assert.ok(monitor.includes('managed_ipc(state.inner())'));
+  assert.ok(health.includes('protocol::ping(Some(options(endpoint, timeout)))'));
+  assert.ok(protocol.includes('request_single_shot(json!({ "type": "ping" }), options)'));
+  for (const shared of ['get_or_connect', 'ensure_healthy', 'subscribe_events', 'has_pending_requests']) {
+    assert.equal((monitor + health).includes(shared), false);
+  }
 }
 
 await testLifecycleOperationsStayOrdered();
@@ -126,5 +141,6 @@ await testRootPageExclusivelyOwnsTheEventStream();
 await testProfileSwitchRotatesTheRuntimeEventGeneration();
 await testCoreWarningsStayOutOfTransientNotifications();
 await testRetiredIpcConnectionsRotateEventSubscriptions();
+await testWatchdogUsesIndependentIpc();
 
 console.log('core event lifecycle tests passed');

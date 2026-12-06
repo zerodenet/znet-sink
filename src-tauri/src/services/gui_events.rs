@@ -8,7 +8,7 @@ use crate::events::emitter::{
     emit_gui_event, emit_gui_event_status, GUI_EVENT_NAME, GUI_EVENT_STATUS_NAME,
 };
 use crate::kernel::connection;
-use crate::kernel::observation::FlowObservation;
+use crate::kernel::observation::{traffic_once, FlowObservation};
 use crate::kernel::zero::events;
 use crate::models::gui_core::{
     GuiConnection, GuiConnectionListOptions, GuiEvent, GuiEventData, GuiEventPayload,
@@ -101,9 +101,6 @@ fn subscribe_and_forward_events(
         // remain buffered for this consumer instead of being dropped.
         let mut receiver = conn.subscribe_events();
         let observer = FlowObservation::from_connection(subscription.binding.clone(), conn.clone());
-        let mut traffic_binding = subscription.binding.clone();
-        traffic_binding.timeout = traffic_binding.timeout.min(Duration::from_millis(500));
-        let traffic_observer = FlowObservation::from_connection(traffic_binding, conn.clone());
         let snapshot = match resync_snapshot(&app, subscription, &observer) {
             Ok(snapshot) => snapshot,
             Err(error) => {
@@ -263,11 +260,11 @@ fn subscribe_and_forward_events(
                 Err(tokio::sync::broadcast::error::TryRecvError::Empty) => true,
             };
 
-            if !conn.has_pending_requests() && traffic_recovery.due(Instant::now()) {
+            if traffic_recovery.due(Instant::now()) {
                 // A live transport and successful flow queries do not prove
                 // that traffic pushes are still arriving. Recover only this
                 // missing observation, without restarting the shared stream.
-                let result = tauri::async_runtime::block_on(traffic_observer.traffic());
+                let result = tauri::async_runtime::block_on(traffic_once(&subscription.binding));
                 if !subscription.is_current() {
                     return Ok(());
                 }

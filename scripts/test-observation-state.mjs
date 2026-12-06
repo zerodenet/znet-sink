@@ -12,7 +12,7 @@ const snapshot = (id='engine-a',flows=[flow()]) => ({runtime:{core_instance_id:i
 // Execute actual stores and lifecycle code. Only the Tauri and sibling-feature
 // adapters are substituted; no DOM, host network, or installed kernel is used.
 async function harness() {
-  const state={generation:1,callbacks:new Map(),startGate:null,policyGate:null,readGate:null,reads:0,stats:[],rates:[],runtimes:[],stopCalls:0,startCalls:0,endpoint:'desktop/zero-control.sock',bindings:[],startEntered:deferred()};
+  const state={generation:1,callbacks:new Map(),warnings:[],startGate:null,policyGate:null,readGate:null,reads:0,stats:[],rates:[],runtimes:[],stopCalls:0,startCalls:0,endpoint:'desktop/zero-control.sock',bindings:[],startEntered:deferred()};
   const context=createContext({$state:value=>value,console,Date,Map,Set,setTimeout,clearTimeout});
   const noOp=async()=>{};
   const core={
@@ -25,7 +25,7 @@ async function harness() {
     '$lib/services/core':core,
     '$lib/services/overview-data.svelte':{overviewData:{applyStatsEvent:value=>state.stats.push(copy(value)),applyRuntimeEvent:value=>state.runtimes.push(copy(value)),applyPolicyEvent(){},applyTrafficRateSample:value=>state.rates.push(copy(value)),refreshPolicyNodes:noOp}},
     '$lib/services/gui-state.svelte':{guiState:{refreshPolicyGroups:async()=>{if(state.policyGate)await state.policyGate;},refreshNodeStateAfterConfigChange:noOp,applyPolicyProbeCompleted(){},probeNetwork:noOp,refreshSelfTest:noOp}},
-    '$lib/services/toast.svelte':{warning(){}},
+    '$lib/services/toast.svelte':{warning(message){state.warnings.push(message);}},
   };
   const modules=new Map();
   async function load(url) {
@@ -162,7 +162,7 @@ test('kernel installation, rollback and endpoint edits rebind the stream and res
     assert.equal(h.state.rates.length,0);
     rate({payload:{generation:h.state.generation,stable:true,sampledAtUnixMs:Date.now(),downloadBytesPerSec:12000}});
     assert.equal(h.service.status,'subscribed');assert.equal(h.state.rates.at(-1).downloadBytesPerSec,12000);
-    assert.equal(h.state.callbacks.size,5);
+    assert.equal(h.state.callbacks.size,6);
   }
 });
 
@@ -174,4 +174,24 @@ test('ordinary host network changes preserve the stream and late notifications c
   const stopping=h.service.stop();callback({payload:{reason:'core.version_restarted'}});
   await stopping;await new Promise(resolve=>setTimeout(resolve,0));
   assert.equal(h.state.startCalls,1);assert.equal(h.state.callbacks.size,0);
+});
+
+test('automatic restart reports each capture failure and ignores a late notification after stop', async () => {
+  const h=await harness();await h.service.start();
+  const callback=h.state.callbacks.get('core:process-restarted');
+  callback({payload:{capture:{tunRestoreError:null,systemProxyRestoreError:null}}});
+  assert.deepEqual(h.state.warnings,[]);
+  const capture={
+    tunRestoreError:{code:'tun_restore_unconfirmed',message:'TUN 尚未就绪'},
+    systemProxyRestoreError:{code:'system_proxy_ownership_changed',message:'系统代理已由外部更改'},
+  };
+  callback({payload:{capture}});
+  assert.deepEqual(h.state.warnings,[
+    '内核重启后 TUN 恢复失败：TUN 尚未就绪',
+    '内核重启后系统代理恢复失败：系统代理已由外部更改',
+  ]);
+  await h.service.stop();
+  callback({payload:{capture}});
+  assert.equal(h.state.warnings.length,2);
+  assert.equal(h.state.callbacks.size,0);
 });

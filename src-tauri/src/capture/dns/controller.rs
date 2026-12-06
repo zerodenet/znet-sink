@@ -1,11 +1,24 @@
 use super::preflight::{effective_dns, explicit_upstreams, probe};
 use super::*;
+use crate::kernel::zero::{queries, runtime::observe_tun_once};
+use crate::models::core::CoreIpcOptions;
+
+async fn owned_runtime(
+    pid: u32,
+    options: CoreIpcOptions,
+) -> AppResult<queries::KernelRuntimeIdentity> {
+    let runtime = queries::query_value_once("runtime", options).await?;
+    if runtime.get("pid").and_then(serde_json::Value::as_u64) != Some(u64::from(pid)) {
+        return Err(AppError::internal("DNS 接管拒绝操作非当前客户端管理的内核"));
+    }
+    queries::parse_runtime_identity(&runtime)
+}
 
 async fn reconcile(
     state: &crate::state::app_state::AppState,
     tun: GuiTunStatus,
     pid: u32,
-    options: crate::models::core::CoreIpcOptions,
+    options: CoreIpcOptions,
 ) -> AppResult<()> {
     let candidate = target(&tun, pid);
     let Some(next) = (match candidate {
@@ -43,20 +56,17 @@ async fn reconcile(
         == Some(&next);
     if !existing {
         let result = async {
-            let control =
-                crate::kernel::configuration::BoundControl::connect(options.clone()).await?;
-            let identity = control
-                .call(serde_json::json!({"type":"query","request":{"runtime":{}}}))
-                .await?;
-            let identity = identity.get("runtime").unwrap_or(&identity);
-            if identity.get("pid").and_then(serde_json::Value::as_u64) != Some(u64::from(pid)) {
-                return Err(AppError::internal("DNS 接管拒绝操作非当前客户端管理的内核"));
-            }
+            let before = owned_runtime(pid, options.clone()).await?;
             let peer = next.server.clone();
             tokio::task::spawn_blocking(move || probe(&peer))
                 .await
                 .map_err(|e| AppError::internal(e.to_string()))??;
-            let after = control.tun_status().await?;
+            let after = observe_tun_once(options.clone()).await?;
+            if owned_runtime(pid, options).await? != before {
+                return Err(AppError::internal(
+                    "DNS 探测期间内核运行配置已变化，未修改系统 DNS",
+                ));
+            }
             if after.name != tun.name
                 || !after.enabled
                 || !after.healthy
@@ -108,26 +118,12 @@ pub(crate) fn spawn(app: tauri::AppHandle) {
             let owned = state.runtime_host().owned_endpoint();
             OWNED.store(owned.is_some(), std::sync::atomic::Ordering::Relaxed);
             let result = if let Some((pid, socket)) = owned {
-                match crate::kernel::zero::runtime::tun_status(Some(
-                    crate::models::core::CoreIpcOptions {
-                        socket: Some(socket.clone()),
-                        timeout_ms: Some(2000),
-                    },
-                ))
-                .await
-                {
-                    Ok(tun) => {
-                        reconcile(
-                            state.inner(),
-                            tun,
-                            pid,
-                            crate::models::core::CoreIpcOptions {
-                                socket: Some(socket),
-                                timeout_ms: Some(2000),
-                            },
-                        )
-                        .await
-                    }
+                let options = CoreIpcOptions {
+                    socket: Some(socket),
+                    timeout_ms: Some(2000),
+                };
+                match observe_tun_once(options.clone()).await {
+                    Ok(tun) => reconcile(state.inner(), tun, pid, options).await,
                     // An IPC timeout is unknown, not permission to rewrite DNS.
                     Err(error) => Err(error),
                 }

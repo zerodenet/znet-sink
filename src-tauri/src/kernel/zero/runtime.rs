@@ -19,6 +19,10 @@ pub async fn tun_status(options: Option<CoreIpcOptions>) -> AppResult<GuiTunStat
     decode_tun_status(queries::query_value(json!({"tun_status": {}}), "tun_status", options).await)
 }
 
+pub(crate) async fn observe_tun_once(options: CoreIpcOptions) -> AppResult<GuiTunStatus> {
+    decode_tun_status(queries::query_value_once("tun_status", options).await)
+}
+
 fn decode_tun_status(result: AppResult<Value>) -> AppResult<GuiTunStatus> {
     parse_tun_status(&result?)
 }

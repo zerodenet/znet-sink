@@ -45,7 +45,7 @@ pub struct SystemProxyStatus {
 /// contain a protocol map with different endpoints. The other optional
 /// Windows fields use `None` to mean the registry value was absent before the
 /// GUI touched the system and therefore must be absent again after restore.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyBackup {
     /// Whether the OS proxy was enabled before the GUI touched it.

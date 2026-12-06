@@ -35,21 +35,32 @@ pub(crate) async fn restore_app_tun_after_core_transition_with_desired(
     desired_enabled: Option<bool>,
 ) -> AppResult<()> {
     let app_config = common::lock(state.app_config(), "app_config")?.clone();
-    let should_enable = desired_enabled.unwrap_or(app_config.tun.enabled == Some(true));
-    if !should_enable {
+    let desired = desired_enabled.unwrap_or(app_config.tun.enabled == Some(true));
+    let options = core_config::ipc_options_from_app_config(&app_config.core);
+    restore_app_tun(state, app_config.tun, desired, options).await
+}
+
+pub(crate) async fn restore_app_tun(
+    state: &AppState,
+    tun: crate::models::app_config::AppTunConfig,
+    desired: bool,
+    options: CoreIpcOptions,
+) -> AppResult<()> {
+    if !desired {
         return Ok(());
     }
 
-    let options = core_config::ipc_options_from_app_config(&app_config.core);
     let timeout = restoration_timeout(&options)?;
-    let params = crate::configuration::preferences::tun_params(state, app_config.tun.clone())?;
+    let params = crate::configuration::preferences::tun_params(state, tun)?;
     tun_restore::restore(
         || zero::runtime::tun_status(Some(options.clone())),
         || zero::runtime::enable_tun_params(params.clone(), Some(options.clone())),
         timeout,
         TUN_RESTORE_INTERVAL,
     )
-    .await
+    .await?;
+    state.runtime_host().remember_tun_state(true);
+    Ok(())
 }
 
 pub(crate) async fn restore_app_tun_after_core_transition(state: &AppState) -> AppResult<()> {
