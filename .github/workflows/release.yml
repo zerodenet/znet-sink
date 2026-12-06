@@ -145,6 +145,27 @@ jobs:
 
           if [ "$GITHUB_REF_NAME" = v0.0.1 ]; then
             cp docs/releases/v0.0.1.md /tmp/release-notes.md
+          else
+            INSTALL_CMD="curl -fsSL https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/scripts/install-macos.sh | bash"
+            if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+              INSTALL_CMD="${INSTALL_CMD} -s -- --version ${GITHUB_REF_NAME}"
+            fi
+            {
+              echo ""
+              echo "### 🍎 macOS 安装说明"
+              echo ""
+              echo "推荐使用终端一行命令安装（自动匹配 Apple Silicon / Intel，跳过浏览器隔离标记，装完可直接打开）："
+              echo ""
+              echo '```bash'
+              echo "${INSTALL_CMD}"
+              echo '```'
+              echo ""
+              echo '若通过浏览器手动下载 `.dmg`，请先将 `ZNet Sink.app` 拖入右侧 `Applications`；如首次打开提示「已损坏」，可运行镜像内左下角的「已损坏修复」（或在终端执行下方命令），完整指南可双击镜像内「使用帮助」访问 https://docs.zerodenet.org ：'
+              echo ""
+              echo '```bash'
+              echo 'xattr -cr "/Applications/ZNet Sink.app"'
+              echo '```'
+            } >> /tmp/release-notes.md
           fi
           cat /tmp/release-notes.md
           {
@@ -251,6 +272,47 @@ jobs:
       - name: Install frontend deps
         run: pnpm install --frozen-lockfile
 
+      - name: Configure macOS signing mode
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          CFG_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          CFG_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          CFG_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          CFG_APPLE_ID: ${{ secrets.APPLE_ID }}
+          CFG_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          CFG_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          CFG_APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          CFG_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          CFG_APPLE_API_KEY_PATH: ${{ secrets.APPLE_API_KEY_PATH }}
+        run: |
+          set -euo pipefail
+          export_env() {
+            local key="$1"
+            local val="$2"
+            [ -n "$val" ] || return 0
+            {
+              printf '%s<<EOF_ZNET_MACOS_SIGN_ENV\n' "$key"
+              printf '%s\n' "$val"
+              printf 'EOF_ZNET_MACOS_SIGN_ENV\n'
+            } >> "$GITHUB_ENV"
+          }
+          if [ -n "$CFG_APPLE_CERTIFICATE" ] && [ -n "$CFG_APPLE_SIGNING_IDENTITY" ]; then
+            echo "macOS signing mode: Developer ID certificate"
+            export_env APPLE_CERTIFICATE "$CFG_APPLE_CERTIFICATE"
+            export_env APPLE_SIGNING_IDENTITY "$CFG_APPLE_SIGNING_IDENTITY"
+            export_env APPLE_CERTIFICATE_PASSWORD "$CFG_APPLE_CERTIFICATE_PASSWORD"
+            export_env APPLE_ID "$CFG_APPLE_ID"
+            export_env APPLE_PASSWORD "$CFG_APPLE_PASSWORD"
+            export_env APPLE_TEAM_ID "$CFG_APPLE_TEAM_ID"
+            export_env APPLE_API_KEY "$CFG_APPLE_API_KEY"
+            export_env APPLE_API_ISSUER "$CFG_APPLE_API_ISSUER"
+            export_env APPLE_API_KEY_PATH "$CFG_APPLE_API_KEY_PATH"
+          else
+            echo "macOS signing mode: ad-hoc (-)"
+            echo "APPLE_SIGNING_IDENTITY=-" >> "$GITHUB_ENV"
+          fi
+
       - name: Build and release
         uses: tauri-apps/tauri-action@v0
         env:
@@ -264,6 +326,36 @@ jobs:
           releaseDraft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           args: --target ${{ matrix.target }}
+
+      - name: Verify macOS signature and enrich DMG
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          APP_PATH="src-tauri/target/${{ matrix.target }}/release/bundle/macos/ZNet Sink.app"
+          bash scripts/macos-package-helper.sh verify-sign "$APP_PATH"
+
+          shopt -s nullglob
+          DMGS=("src-tauri/target/${{ matrix.target }}/release/bundle/dmg/"*.dmg)
+          if [ "${#DMGS[@]}" -ne 1 ]; then
+            echo "::error::expected 1 macOS DMG for ${{ matrix.target }}, found ${#DMGS[@]}"
+            exit 1
+          fi
+          DMG_PATH="${DMGS[0]}"
+          bash scripts/macos-package-helper.sh enrich-dmg "$DMG_PATH"
+
+          ARCH_SUFFIX="aarch64"
+          if [ "${{ matrix.target }}" = "x86_64-apple-darwin" ]; then
+            ARCH_SUFFIX="x64"
+          fi
+          EXISTING_ASSET="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --json assets --jq ".assets[] | select(.name | endswith(\"_${ARCH_SUFFIX}.dmg\")) | .name" | head -n 1)"
+          UPLOAD_NAME="${EXISTING_ASSET:-$(basename "$DMG_PATH" | tr ' ' '.')}"
+          UPLOAD_PATH="${RUNNER_TEMP}/${UPLOAD_NAME}"
+          cp -f "$DMG_PATH" "$UPLOAD_PATH"
+          gh release upload "$GITHUB_REF_NAME" "$UPLOAD_PATH" --repo "$GITHUB_REPOSITORY" --clobber
 
   publish:
     name: Validate and publish release
