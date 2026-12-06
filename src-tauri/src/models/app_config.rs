@@ -141,6 +141,8 @@ pub struct AppUiConfig {
     pub endpoints_menu_visible: Option<bool>,
     #[serde(default = "default_true")]
     pub traffic_ball_enabled: bool,
+    #[serde(default = "default_true")]
+    pub tray_rate_enabled: bool,
     #[serde(default)]
     pub default_route: Option<String>,
 }
@@ -154,6 +156,7 @@ impl Default for AppUiConfig {
             hidden_menu_keys: vec!["debug".to_string()],
             endpoints_menu_visible: None,
             traffic_ball_enabled: true,
+            tray_rate_enabled: true,
             default_route: None,
         }
     }
@@ -447,6 +450,7 @@ pub struct AppUiConfigPatch {
     pub hidden_menu_keys: Option<Vec<String>>,
     pub endpoints_menu_visible: Option<bool>,
     pub traffic_ball_enabled: Option<bool>,
+    pub tray_rate_enabled: Option<bool>,
     pub default_route: Option<Option<String>>,
 }
 
@@ -680,6 +684,22 @@ mod tests {
         }))
         .unwrap();
         assert!(!disabled.ui.traffic_ball_enabled);
+        assert!(disabled.ui.tray_rate_enabled);
+    }
+
+    #[test]
+    fn tray_rate_display_defaults_to_enabled_and_stays_independent_from_traffic_ball() {
+        assert!(AppConfig::default().ui.tray_rate_enabled);
+
+        let legacy: AppConfig = serde_json::from_value(json!({ "ui": {} })).unwrap();
+        assert!(legacy.ui.tray_rate_enabled);
+
+        let disabled: AppConfig = serde_json::from_value(json!({
+            "ui": { "trayRateEnabled": false }
+        }))
+        .unwrap();
+        assert!(!disabled.ui.tray_rate_enabled);
+        assert!(disabled.ui.traffic_ball_enabled);
     }
 
     #[test]

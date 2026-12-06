@@ -367,15 +367,19 @@ test('global target selection confirms the exact outbound without changing polic
   assert.equal(gui.proxyMode.globalOutbound,'a');
 });
 
-test('tray carries actual proxy state, ownership and observation validity separately', async t => {
+test('tray carries actual proxy state, ownership, observation validity and routing mode separately', async t => {
   const {gui,state}=await harness();t.after(()=>gui.destroy());
   state.connection.systemProxyEnabled=false;
   state.connection.systemProxyActualEnabled=true;
   await gui.refreshConnectionStatus();
-  assert.deepEqual(Array.from(state.tray), [true,true,true,false,true]);
+  assert.deepEqual(Array.from(state.tray), [true,true,true,false,true,'rule']);
   state.connectionReadFailure=true;
   await gui.refreshConnectionStatus();
-  assert.deepEqual(Array.from(state.tray), [true,true,true,false,false]);
+  assert.deepEqual(Array.from(state.tray), [true,true,true,false,false,'rule']);
+  state.connectionReadFailure=false;
+  await gui.refreshConnectionStatus();
+  assert.equal((await gui.setProxyMode('global',{notify:false})).ok,true);
+  assert.equal(state.tray[5],'global');
 });
 
 test('unmanaged proxy tray intents open recovery without disabling TUN or starting a kernel', async t => {
@@ -406,7 +410,7 @@ test('tray does not mutate capture after failed observation and respects ongoing
   const reads=state.connectionReads;state.tray=null;
   await handleTrayAction(gui,'pro','toggle_system_proxy');
   assert.equal(state.connectionReads,reads);
-  assert.deepEqual(Array.from(state.tray),[true,true,true,true,false]);
+  assert.deepEqual(Array.from(state.tray),[true,true,true,true,false,'rule']);
   assert.equal(gui.systemProxyRecoveryOpen,false);
 });
 

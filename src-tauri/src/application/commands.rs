@@ -330,6 +330,8 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         gui_core_commands::gui_discard_diagnostics,
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         crate::desktop::tray::tray_update_status,
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        crate::desktop::tray::tray_set_theme_icon,
     ];
     builder.invoke_handler(move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
         if cfg!(any(target_os = "android", target_os = "ios"))

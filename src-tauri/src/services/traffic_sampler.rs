@@ -5,9 +5,12 @@
 //! passes the typed `GuiTrafficStats` into this module, so there is no second
 //! kernel poll and no second JSON parse on the high-volume event path.
 //!
-//! The same sample drives the macOS / best-effort Linux tray rate and is
-//! forwarded to the overview and an active traffic-ball window. Missing pushes
-//! trigger bounded recovery reads owned by the existing GUI event stream.
+//! The same sample drives the system tray rate presentation across macOS
+//! (stacked menu-bar readout), Linux (AppIndicator label), and Windows
+//! (multiline hover tooltip, plus the shared tray menu item) when enabled, and
+//! is independently forwarded to the overview and any active traffic-ball
+//! window. Missing pushes trigger bounded recovery reads owned by the existing
+//! GUI event stream.
 //!
 //! The traffic-ball WebView is created lazily from the static Tauri window
 //! config, then hidden and reused. Reusing the surface avoids racing a later
@@ -95,13 +98,13 @@ pub(crate) fn handle_stats_sample(
     };
 
     if rate_snapshot.stable {
-        update_tray_rate_title(
+        crate::desktop::tray::update_rate(
             app,
             rate_snapshot.rates.upload_bps,
             rate_snapshot.rates.download_bps,
         );
     } else {
-        clear_tray_rate_title(app);
+        crate::desktop::tray::clear_rate(app);
     }
 
     // Keep the existing one-off `gui_traffic_snapshot` seed path warm without
@@ -178,7 +181,7 @@ pub(crate) fn clear_runtime_traffic_state(app: &AppHandle) {
     if let Ok(mut sample) = state.traffic_sample().lock() {
         *sample = None;
     }
-    clear_tray_rate_title(app);
+    crate::desktop::tray::clear_rate(app);
 }
 
 fn create_traffic_ball_window(app: &AppHandle) -> Result<(), String> {
@@ -260,56 +263,9 @@ pub fn spawn(app_handle: AppHandle) {
     });
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
-fn compact_rate(bytes_per_second: u64) -> String {
-    fn scaled(value: u64, unit: u64, suffix: char) -> String {
-        let amount = value as f64 / unit as f64;
-        if amount < 10.0 {
-            format!("{amount:.1}{suffix}")
-        } else {
-            format!("{amount:.0}{suffix}")
-        }
-    }
-
-    match bytes_per_second {
-        0 => "0K/s".to_string(),
-        1..=999 => "<1K/s".to_string(),
-        value if value < 1_000_000 => format!("{}/s", scaled(value, 1_000, 'K')),
-        value if value < 1_000_000_000 => format!("{}/s", scaled(value, 1_000_000, 'M')),
-        value => format!("{}/s", scaled(value, 1_000_000_000, 'G')),
-    }
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn update_tray_rate_title(app_handle: &AppHandle, upload_bps: u64, download_bps: u64) {
-    if let Some(tray) = app_handle.tray_by_id("main-tray") {
-        let title = format!(
-            "↓ {}  ↑ {}",
-            compact_rate(download_bps),
-            compact_rate(upload_bps)
-        );
-        let _ = tray.set_title(Some(title));
-    }
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn update_tray_rate_title(_app_handle: &AppHandle, _upload_bps: u64, _download_bps: u64) {}
-
-#[cfg(any(target_os = "macos", target_os = "linux"))]
-fn clear_tray_rate_title(app_handle: &AppHandle) {
-    if let Some(tray) = app_handle.tray_by_id("main-tray") {
-        // tray-icon's macOS backend does not clear the native button title
-        // when passed None, so use an explicit empty title instead.
-        let _ = tray.set_title(Some(""));
-    }
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn clear_tray_rate_title(_app_handle: &AppHandle) {}
-
 #[cfg(test)]
 mod tests {
-    use super::{compact_rate, rate_sample, RateBaseline};
+    use super::{rate_sample, RateBaseline};
 
     #[test]
     fn new_subscription_rebuilds_rates_from_its_own_counters() {
@@ -371,16 +327,5 @@ mod tests {
                 .download_bps,
             1000
         );
-    }
-
-    #[test]
-    fn tray_rate_format_stays_compact_across_units() {
-        assert_eq!(compact_rate(0), "0K/s");
-        assert_eq!(compact_rate(512), "<1K/s");
-        assert_eq!(compact_rate(1_000), "1.0K/s");
-        assert_eq!(compact_rate(84_200), "84K/s");
-        assert_eq!(compact_rate(1_250_000), "1.2M/s");
-        assert_eq!(compact_rate(84_000_000), "84M/s");
-        assert_eq!(compact_rate(1_250_000_000), "1.2G/s");
     }
 }

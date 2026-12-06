@@ -2,9 +2,11 @@ use super::environment::tray_copy_proxy_environment;
 #[cfg(target_os = "windows")]
 use super::environment::tray_open_proxy_terminal;
 use super::{
-    dispatch_proxy_action, emit_tray_action, open_main_window_route, toggle_main_window,
-    TrayMenuItems,
+    dispatch_proxy_action, emit_tray_action, open_main_window_route,
+    rate::{TrayLiveState, IDLE_RATE_MENU_TEXT},
+    toggle_main_window, TrayMenuItems,
 };
+use std::sync::Mutex;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::Manager;
 
@@ -15,6 +17,10 @@ pub(crate) fn install(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Er
         .build(app)?;
     let status_item = tauri::menu::MenuItemBuilder::new("状态：正在初始化")
         .id("status")
+        .enabled(false)
+        .build(app)?;
+    let rate_item = tauri::menu::MenuItemBuilder::new(IDLE_RATE_MENU_TEXT)
+        .id("rate")
         .enabled(false)
         .build(app)?;
     let profile_item = tauri::menu::MenuItemBuilder::new("当前配置：读取中")
@@ -92,6 +98,7 @@ pub(crate) fn install(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Er
             &show_item,
             &tauri::menu::PredefinedMenuItem::separator(app)?,
             &status_item,
+            &rate_item,
             &profile_item,
             &tauri::menu::PredefinedMenuItem::separator(app)?,
             &toggle_proxy_item,
@@ -107,9 +114,36 @@ pub(crate) fn install(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Er
 
     // Hold references to the status-dependent items so
     // `tray_update_status` can toggle their enabled state.
+    let tray_rate_enabled = app
+        .try_state::<crate::state::app_state::AppState>()
+        .and_then(|state| {
+            state
+                .app_config()
+                .lock()
+                .ok()
+                .map(|cfg| cfg.ui.tray_rate_enabled)
+        })
+        .unwrap_or(true);
+    #[cfg(not(target_os = "macos"))]
+    let initial_icon_base = app.default_window_icon().and_then(|icon| {
+        super::badge_icon::TrayIconBase::from_rgba(
+            icon.rgba().to_vec(),
+            icon.width(),
+            icon.height(),
+        )
+    });
     app.manage(TrayMenuItems {
         proxy_recovery_required: std::sync::atomic::AtomicBool::new(false),
+        live: Mutex::new(TrayLiveState::with_rate_display(
+            "已停止",
+            tray_rate_enabled,
+        )),
+        #[cfg(not(target_os = "macos"))]
+        icon_badge: Mutex::new(super::badge_icon::TrayBadgeIconState::new(
+            initial_icon_base,
+        )),
         status: status_item,
+        rate: rate_item,
         profile: profile_item,
         toggle_proxy: toggle_proxy_item,
         system_proxy: system_proxy_item,

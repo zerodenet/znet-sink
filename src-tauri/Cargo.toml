@@ -15,6 +15,12 @@ edition = "2021"
 name = "gui_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[[test]]
+name = "macos_tray_rate"
+path = "tests/macos_tray_rate.rs"
+harness = false
+required-features = ["acceptance-test-utils"]
+
 [build-dependencies]
 serde_json = "1"
 sha2 = "0.10"
@@ -93,8 +99,65 @@ tauri-plugin-updater = "2"
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "=0.6.2"
 objc2 = "=0.6.4"
-objc2-foundation = { version = "=0.3.2", features = ["NSString", "NSError"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
+  "alloc",
+  "std",
+  "NSAccessibility",
+  "NSAppearance",
+  "NSAttributedString",
+  "NSBezierPath",
+  "NSButton",
+  "NSButtonCell",
+  "NSCell",
+  "NSColor",
+  "NSControl",
+  "NSFont",
+  "NSFontDescriptor",
+  "NSGraphics",
+  "NSImage",
+  "NSParagraphStyle",
+  "NSResponder",
+  "NSShadow",
+  "NSStatusBarButton",
+  "NSStatusItem",
+  "NSStringDrawing",
+  "NSText",
+  "NSTextField",
+  "NSView",
+  "NSWorkspace",
+  "objc2-quartz-core",
+] }
+objc2-core-foundation = { version = "=0.3.2", default-features = false, features = ["CFCGTypes"] }
+objc2-foundation = { version = "=0.3.2", features = [
+  "NSArray",
+  "NSAttributedString",
+  "NSDictionary",
+  "NSError",
+  "NSGeometry",
+  "NSString",
+  "NSValue",
+] }
+objc2-quartz-core = { version = "=0.3.2", default-features = false, features = [
+  "alloc",
+  "std",
+  "CAAnimation",
+  "CABase",
+  "CALayer",
+  "CAMediaTiming",
+  "CAMediaTimingFunction",
+  "objc2-core-foundation",
+] }
 objc2-user-notifications = { version = "=0.3.2", features = ["block2", "UNNotification", "UNNotificationContent", "UNNotificationRequest", "UNNotificationTrigger", "UNUserNotificationCenter"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
+  "NSAppearance",
+  "NSApplication",
+  "NSBitmapImageRep",
+  "NSImageRep",
+  "NSStatusBar",
+] }
+objc2-foundation = { version = "=0.3.2", features = ["NSData", "NSDate", "NSRunLoop"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))'.dependencies]
 notify-rust = "=4.18.0"

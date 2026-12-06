@@ -176,6 +176,9 @@ pub(crate) fn prepare_update(current: &AppConfig, patch: AppConfigPatch) -> AppR
         if let Some(traffic_ball_enabled) = ui.traffic_ball_enabled {
             config.ui.traffic_ball_enabled = traffic_ball_enabled;
         }
+        if let Some(tray_rate_enabled) = ui.tray_rate_enabled {
+            config.ui.tray_rate_enabled = tray_rate_enabled;
+        }
         if let Some(default_route) = ui.default_route {
             config.ui.default_route = normalize_optional(default_route);
         }
@@ -572,6 +575,34 @@ mod tests {
             let updated = super::prepare_update(&updated, unrelated).unwrap();
             assert_eq!(updated.ui.endpoints_menu_visible, Some(visible));
         }
+    }
+
+    #[test]
+    fn tray_rate_and_traffic_ball_toggles_are_mutually_independent() {
+        use crate::models::app_config::{AppConfig, AppConfigPatch};
+        use serde_json::json;
+
+        let current = AppConfig::default();
+        assert!(current.ui.traffic_ball_enabled);
+        assert!(current.ui.tray_rate_enabled);
+
+        let hide_tray: AppConfigPatch =
+            serde_json::from_value(json!({"ui":{"trayRateEnabled":false}})).unwrap();
+        let tray_hidden = super::prepare_update(&current, hide_tray).unwrap();
+        assert!(!tray_hidden.ui.tray_rate_enabled);
+        assert!(tray_hidden.ui.traffic_ball_enabled);
+
+        let hide_ball: AppConfigPatch =
+            serde_json::from_value(json!({"ui":{"trafficBallEnabled":false}})).unwrap();
+        let both_hidden = super::prepare_update(&tray_hidden, hide_ball).unwrap();
+        assert!(!both_hidden.ui.tray_rate_enabled);
+        assert!(!both_hidden.ui.traffic_ball_enabled);
+
+        let show_tray: AppConfigPatch =
+            serde_json::from_value(json!({"ui":{"trayRateEnabled":true}})).unwrap();
+        let tray_only = super::prepare_update(&both_hidden, show_tray).unwrap();
+        assert!(tray_only.ui.tray_rate_enabled);
+        assert!(!tray_only.ui.traffic_ball_enabled);
     }
     use super::{
         migrate_builtin_domestic_resolvers, migrate_legacy_recommended_node_dns,

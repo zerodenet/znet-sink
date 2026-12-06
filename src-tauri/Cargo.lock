@@ -1857,7 +1857,10 @@ dependencies = [
  "minisign-verify",
  "notify-rust",
  "objc2",
+ "objc2-app-kit",
+ "objc2-core-foundation",
  "objc2-foundation",
+ "objc2-quartz-core",
  "objc2-user-notifications",
  "reqwest 0.12.28",
  "ring",
@@ -2903,6 +2906,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation",
+ "objc2-quartz-core",
 ]
 
 [[package]]

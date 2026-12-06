@@ -330,6 +330,13 @@ pub(crate) async fn apply_candidate(
         }
     }
 
+    if old_config.ui.tray_rate_enabled != new_config.ui.tray_rate_enabled {
+        crate::desktop::tray::set_rate_display_enabled(
+            &app_handle,
+            new_config.ui.tray_rate_enabled,
+        );
+    }
+
     emit_endpoint_change(&app_handle, &old_config, &new_config);
     Ok(new_config)
 }

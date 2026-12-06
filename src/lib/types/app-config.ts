@@ -48,6 +48,7 @@ export interface AppUiConfig {
   /** Unset follows endpoint declarations in the active profile. */
   endpointsMenuVisible?: boolean | null;
   trafficBallEnabled: boolean;
+  trayRateEnabled?: boolean;
   defaultRoute?: string;
 }
 
@@ -140,6 +141,7 @@ export interface AppUiConfigPatch {
   hiddenMenuKeys?: string[];
   endpointsMenuVisible?: boolean;
   trafficBallEnabled?: boolean;
+  trayRateEnabled?: boolean;
   defaultRoute?: string | null;
 }
 
