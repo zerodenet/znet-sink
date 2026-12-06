@@ -21,9 +21,9 @@ export class RemovalSession {
     } catch (error) { if (epoch === this.epoch) this.publish({ error }); }
     finally { if (epoch === this.epoch) this.publish({ loading: false }); }
   }
-  async commit(action: RemovalAction) {
+  async commit(action: RemovalAction, removeSubscriptions = false) {
     if (!this.view.preview || this.view.busy || this.view.loading || this.view.unconfirmed) return;
-    const input = removalInput(this.view.preview, action);
+    const input = removalInput(this.view.preview, action, removeSubscriptions);
     if (!input) { this.publish({ error: { message: '请确认删除范围并选择有效替代或停止；来源或状态不允许删除' } }); return; }
     const epoch = ++this.epoch;
     this.publish({ busy: true, error: null, result: null });

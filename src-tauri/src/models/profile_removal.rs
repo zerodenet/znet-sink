@@ -54,6 +54,10 @@ pub struct RemovalInput {
     pub target_id: String,
     pub guard: String,
     pub action: RemovalAction,
+    /// The configuration card owns its ordinary sources. Other callers can
+    /// still request unlinking by omitting this field.
+    #[serde(default)]
+    pub remove_subscriptions: bool,
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]

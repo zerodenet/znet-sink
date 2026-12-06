@@ -11,6 +11,8 @@ struct Entry {
     guard: String,
     action: RemovalAction,
     runtime: RemovalRuntime,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    subscription_ids: Vec<String>,
 }
 fn path() -> AppResult<std::path::PathBuf> {
     Ok(crate::services::data_dir()?.join("profile-removal-pending-v1.json"))
@@ -27,6 +29,7 @@ fn validate(entries: &BTreeMap<String, Entry>) -> AppResult<()> {
         || !["offline", "running", "external", "unknown", "platform_unknown"].contains(&e.runtime.state.as_str())
         || e.runtime.core_instance_id.as_ref().is_some_and(|id| id.is_empty() || id.len() > 512)
         || e.runtime.config_revision.as_ref().is_some_and(|v| v.parse::<u64>().ok().map(|n| n.to_string()).as_ref() != Some(v))
+        || e.subscription_ids.iter().any(|id| id.is_empty() || id.len() > 512)
     }) { return Err(invalid()); }
     Ok(())
 }
@@ -76,7 +79,11 @@ fn save(entries: &BTreeMap<String, Entry>) -> AppResult<()> {
 pub(super) fn pending(id: &str) -> AppResult<bool> {
     Ok(load()?.contains_key(id))
 }
-pub(super) fn begin(input: &RemovalInput, runtime: &RemovalRuntime) -> AppResult<()> {
+pub(super) fn begin(
+    input: &RemovalInput,
+    runtime: &RemovalRuntime,
+    subscription_ids: &[String],
+) -> AppResult<()> {
     let mut entries = load()?;
     if entries.contains_key(&input.target_id) {
         return Err(AppError::conflict(
@@ -94,9 +101,20 @@ pub(super) fn begin(input: &RemovalInput, runtime: &RemovalRuntime) -> AppResult
             guard: input.guard.clone(),
             action: input.action.clone(),
             runtime: runtime.clone(),
+            subscription_ids: subscription_ids.to_vec(),
         },
     );
     save(&entries)
+}
+pub(super) fn has_remaining_sources(
+    id: &str,
+    subscriptions: &[SubscriptionProfile],
+) -> AppResult<bool> {
+    Ok(load()?.get(id).is_some_and(|entry| {
+        subscriptions
+            .iter()
+            .any(|source| entry.subscription_ids.contains(&source.id))
+    }))
 }
 pub(super) fn clear(id: &str) -> AppResult<()> {
     let mut entries = load()?;
@@ -121,6 +139,7 @@ mod tests {
                 config_revision: None,
                 managed_pid: None,
             },
+            subscription_ids: Vec::new(),
         }
     }
     #[test]

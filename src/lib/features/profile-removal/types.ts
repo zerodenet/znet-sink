@@ -6,14 +6,15 @@ export interface RemovalPreview {
   replacements: { id: string; name: string; reason: string | null }[];
   runtime: RemovalRuntime; blockedReason: string | null; pending: boolean; overrideCount: number;
 }
-export interface RemovalInput { targetId: string; guard: string; action: RemovalAction }
+export interface RemovalInput { targetId: string; guard: string; action: RemovalAction; removeSubscriptions?: boolean }
 export interface RemovalResult { status: 'confirmed' | 'unconfirmed' | 'not_deleted'; message: string; removedId: string | null; replacementId: string | null; runtimeStopped: boolean }
 export interface RemovalGateway { preview(id: string): Promise<RemovalPreview>; commit(input: RemovalInput): Promise<RemovalResult>; reconcile(id: string): Promise<RemovalResult> }
-export function removalInput(preview: RemovalPreview, action: RemovalAction): RemovalInput | null {
+export function removalInput(preview: RemovalPreview, action: RemovalAction, removeSubscriptions = false): RemovalInput | null {
   if (preview.blockedReason || preview.pending) return null;
   if (!preview.active && action.kind !== 'inactive' || preview.active && action.kind === 'inactive') return null;
   if (action.kind === 'replace' && !preview.replacements.some(r => r.id === action.replacementId && !r.reason)) return null;
-  return { targetId: preview.targetId, guard: preview.guard, action: structuredClone(action) };
+  return { targetId: preview.targetId, guard: preview.guard, action: structuredClone(action),
+    ...(removeSubscriptions ? { removeSubscriptions: true } : {}) };
 }
 export function removalConfirmed(input: RemovalInput, result: RemovalResult): boolean {
   return result.status === 'confirmed' && result.removedId === input.targetId

@@ -10,7 +10,10 @@ use crate::{
         app_config::AppConfig, core::CoreIpcOptions, core_process::CoreProcessState,
         profile_removal::*, proxy_config::ProxyConfigProfile, subscription::SubscriptionProfile,
     },
-    services::{common::lock, core_config, core_process, system_proxy_guard},
+    services::{
+        common::{begin_in_flight, lock},
+        core_config, core_process, ordinary_subscription_recovery, system_proxy_guard,
+    },
     state::app_state::AppState,
 };
 use serde_json::{json, Value};
@@ -258,9 +261,13 @@ fn candidate(
         })
         .collect();
     let mut subscriptions = local.subscriptions.clone();
-    for s in &mut subscriptions {
-        if s.target_proxy_config_id.as_deref() == Some(&removed.id) {
-            s.target_proxy_config_id = None;
+    if input.remove_subscriptions {
+        subscriptions.retain(|s| s.target_proxy_config_id.as_deref() != Some(&removed.id));
+    } else {
+        for s in &mut subscriptions {
+            if s.target_proxy_config_id.as_deref() == Some(&removed.id) {
+                s.target_proxy_config_id = None;
+            }
         }
     }
     Ok((profiles, subscriptions))
@@ -343,6 +350,34 @@ pub async fn commit(app: AppHandle, input: RemovalInput) -> AppResult<RemovalRes
         return Err(AppError::invalid_argument(reason));
     }
     let (next_profiles, next_subscriptions) = candidate(&before, &input)?;
+    // Use the same claims as edit, update and source removal. Acquire them
+    // before coordinating the runtime so a refresh cannot republish this card.
+    let related: Vec<_> = before
+        .subscriptions
+        .iter()
+        .filter(|source| source.target_proxy_config_id.as_deref() == Some(&input.target_id))
+        .collect();
+    let deleting_sources: Vec<_> = related
+        .iter()
+        .filter(|_| input.remove_subscriptions)
+        .map(|source| source.id.clone())
+        .collect();
+    let _source_claims = deleting_sources
+        .iter()
+        .map(|id| begin_in_flight(state.subscription_syncs(), "subscription", id))
+        .collect::<AppResult<Vec<_>>>()?;
+    for id in &deleting_sources {
+        if ordinary_subscription_recovery::has_pending(state.inner(), id)? {
+            return Err(AppError::conflict(
+                "subscription",
+                id,
+                "订阅更新结果待确认，请在配置卡片上核对后再删除",
+            ));
+        }
+    }
+    if !same_local(&before, &local(state.inner())?)? {
+        return Err(changed(&input.target_id));
+    }
     let mut receipt = None;
     let mut stopped = false;
     if let RemovalAction::Replace { replacement_id } = &input.action {
@@ -393,7 +428,7 @@ pub async fn commit(app: AppHandle, input: RemovalInput) -> AppResult<RemovalRes
             {
                 return Err(changed(&input.target_id));
             }
-            journal::begin(&input, &observed)?;
+            journal::begin(&input, &observed, &deleting_sources)?;
             match crate::configuration::capture_apply::apply_profile(
                 state.inner(),
                 source,
@@ -415,7 +450,7 @@ pub async fn commit(app: AppHandle, input: RemovalInput) -> AppResult<RemovalRes
             }
         }
     } else if matches!(input.action, RemovalAction::Stop {}) {
-        journal::begin(&input, &observed)?;
+        journal::begin(&input, &observed, &deleting_sources)?;
         let owned = app.clone();
         let stop = tauri::async_runtime::spawn_blocking(move || {
             let state = owned.state::<AppState>();
@@ -459,7 +494,7 @@ pub async fn commit(app: AppHandle, input: RemovalInput) -> AppResult<RemovalRes
         ));
     }
     if !journal::pending(&input.target_id)? {
-        journal::begin(&input, &observed)?;
+        journal::begin(&input, &observed, &deleting_sources)?;
     }
     if let Err(error) = crate::configuration::persistence::commit_relational_if_current(
         state.inner(),
@@ -499,13 +534,20 @@ pub async fn commit(app: AppHandle, input: RemovalInput) -> AppResult<RemovalRes
     Ok(RemovalResult {
         status: "confirmed".into(),
         message: if stopped {
-            "已确认停止运行并删除配置；关联订阅保留且解除原关联"
+            "已停止运行并删除配置"
         } else if removed.active && !runtime_applied {
-            "已删除本地配置并选定替代；内核离线，替代配置已保存待应用。关联订阅保留且解除原关联"
+            "已删除配置。替代配置将在内核启动后应用"
         } else {
-            "配置已删除；关联订阅保留且解除原关联"
+            "已删除配置"
         }
         .to_string()
+            + if related.is_empty() {
+                ""
+            } else if input.remove_subscriptions {
+                "，关联订阅已一并删除"
+            } else {
+                "，关联订阅已保留"
+            }
             + if journal_clean {
                 ""
             } else {
@@ -535,6 +577,12 @@ pub async fn reconcile(state: &AppState, id: String) -> AppResult<RemovalResult>
         ));
     }
     if !current.profiles.iter().any(|p| p.id == id) {
+        if journal::has_remaining_sources(&id, &current.subscriptions)? {
+            return Ok(result(
+                "unconfirmed",
+                "配置已不在本地库，但仍存在待删除的关联订阅；请核对配置列表",
+            ));
+        }
         if had_pending {
             journal::clear(&id)?;
         }

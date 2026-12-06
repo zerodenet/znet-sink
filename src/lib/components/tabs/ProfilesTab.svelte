@@ -5,7 +5,7 @@
   import ProfileRemovalDialog from '$lib/components/mobile/ProfileRemovalDialog.svelte';
   import DraggableModal from '$lib/components/DraggableModal.svelte';
   import { untrack } from 'svelte';
-  import { Search, RefreshCw, Plus, Ellipsis, Check, Pencil, FileJson, CloudDownload, Puzzle, CalendarDays, Clock3 } from '@lucide/svelte';
+  import { Search, RefreshCw, Plus, Ellipsis, Check, Pencil, FileJson, CloudDownload, Puzzle, CalendarDays, Clock3, Trash2 } from '@lucide/svelte';
   import { store } from '$lib/services/store.svelte';
   import { guiState } from '$lib/services/gui-state.svelte';
   import { proxyConfigSignal } from '$lib/services/proxy-config-signal.svelte';
@@ -34,7 +34,8 @@
   let showCreate = $state(false); let showLocal = $state(false); let showSource = $state(false);
   let editingProfileId = $state<string | null>(null); let editingSource = $state<SubscriptionProfile | null>(null);
   let managingSource = $state<string | null>(null); let removalOpen = $state(false);
-  let localDelete = $state<ConfigurationEntry | null>(null);
+  let removalTarget = $state<ConfigurationEntry | null>(null);
+  let removalTrigger = $state.raw<HTMLElement | null>(null);
   let sourceDelete = $state<SubscriptionProfile | null>(null);
   let preview = $state<SubscriptionRemovalPreview | null>(null); let removeConfig = $state(false);
   let detailId = $state<string | null>(null);
@@ -96,6 +97,12 @@
   }
   function requestSourceRemoval(source: SubscriptionProfile) {
     void run(source.id, async () => { preview = await getSubscriptionRemovalPreview(source.id); sourceDelete = source; removeConfig = false; });
+  }
+  function requestConfigurationRemoval(entry: ConfigurationEntry, trigger?: HTMLElement) {
+    removalTarget = entry;
+    removalTrigger = trigger ?? null;
+    detailId = null;
+    removalOpen = true;
   }
   function showContent(entry: ConfigurationEntry) { editLocal(entry); }
 </script>
@@ -174,6 +181,9 @@
                 <Button size="icon-sm" variant="ghost" aria-label={entry.sources.length > 1 ? '选择更新来源' : '更新配置'} title={entry.sources.length > 1 ? '选择更新来源' : '更新配置'} disabled={busy || !canEdit || (entry.sources.length === 1 && !!subscriptionFailureSummary(source.lastError)?.unknown)} onclick={() => { if (entry.sources.length === 1) update(source); else detailId = entry.id; }}><RefreshCw class="size-4" /></Button>
               {/if}
               <Button size="icon-sm" variant="ghost" aria-label="更多配置操作" title="配置详情" onclick={() => detailId = entry.id}><Ellipsis class="size-4" /></Button>
+              {#if kind === 'subscription' && entry.profileId && canRemove}
+                <Button size="icon-sm" variant="ghost" aria-label="删除配置和订阅" title="删除配置和订阅" disabled={busy} onclick={(event) => requestConfigurationRemoval(entry, event.currentTarget)}><Trash2 class="size-4" /></Button>
+              {/if}
             </div>
             {#if !entry.active}
               {#if entry.hasContent && entry.profileId}
@@ -208,7 +218,9 @@
         {/if}
         {#if configurationKind(detail) === 'local'}
           {#if canEdit}<Button variant="outline" onclick={() => { editLocal(detail); detailId = null; }}>编辑配置</Button>{/if}
-          {#if canRemove}<Button variant="ghost" onclick={() => { localDelete = detail!; detailId = null; removalOpen = true; }}>删除配置</Button>{/if}
+          {#if canRemove}<Button variant="ghost" onclick={() => requestConfigurationRemoval(detail!)}>删除配置</Button>{/if}
+        {:else if configurationKind(detail) === 'subscription' && detail.profileId && canRemove}
+          <Button variant="ghost" onclick={() => requestConfigurationRemoval(detail!)}>删除配置和订阅</Button>
         {:else if !detail.sources.length && detail.managedSource}
           <Button variant="outline" disabled={!canOpenPlugin} onclick={() => { detailId = null; store.openTab('plugins'); }}>前往来源插件 · {pluginLabel(detail.managedSource.pluginId)}</Button>
         {/if}
@@ -234,12 +246,19 @@
     <Button variant="outline" onclick={() => { showCreate = false; store.openTab('plugins'); }}>插件托管</Button>
   </Dialog.Body>
 </Dialog.Content></Dialog.Root>
-<ProfileRemovalDialog targetId={localDelete?.profileId ?? null} bind:open={removalOpen} onremoved={async () => { localDelete = null; removalOpen = false; await saved(); }} />
+<ProfileRemovalDialog targetId={removalTarget?.profileId ?? null}
+  removeSubscriptions={!!removalTarget?.sources.length} trigger={removalTrigger}
+  bind:open={removalOpen} onremoved={async (result) => {
+    removalTarget = null;
+    removalOpen = false;
+    await saved();
+    toast.success(result.message);
+  }} />
 <Dialog.Root open={!!sourceDelete} onOpenChange={(value) => { if (!value && !busy) sourceDelete = null; }}><Dialog.Content>
   <Dialog.Header><Dialog.Title>移除订阅来源</Dialog.Title><Dialog.Description>默认保留已生成的配置、策略内容和客户端全局设置，仅停止此来源的后续更新。</Dialog.Description></Dialog.Header>
   <Dialog.Body>
     {#if preview?.targetProxyConfig}<label class="flex gap-2"><Choice bind:checked={removeConfig} disabled={busy || preview.targetProxyConfig.active || preview.targetProxyConfig.sharedBySubscriptionCount > 0} />同时删除配置及此来源的托管规则集</label>
-      {#if preview.targetProxyConfig.active}<p>配置正在使用，请先在配置删除预览中明确替代或停止；此处保留配置。</p>{/if}
+      {#if preview.targetProxyConfig.active}<p>配置正在使用。要一并删除，请使用配置卡片上的「删除配置和订阅」。</p>{/if}
       {#if preview.targetProxyConfig.sharedBySubscriptionCount > 0}<p>另有 {preview.targetProxyConfig.sharedBySubscriptionCount} 个来源使用此配置，配置将保留。</p>{/if}
     {/if}
     {#if operationError}<p role="alert" class="error">{operationError}</p>{/if}

@@ -25,6 +25,7 @@ fn input(action: RemovalAction) -> RemovalInput {
         target_id: "current".into(),
         guard: "unused".into(),
         action,
+        remove_subscriptions: false,
     }
 }
 #[test]
@@ -48,6 +49,33 @@ fn replacement_is_fixed_not_first_and_only_target_links_are_detached() {
         Some("current")
     );
 }
+#[test]
+fn deleting_subscription_card_removes_only_its_sources_and_configuration() {
+    let mut before = fixture();
+    before
+        .subscriptions
+        .push(subscription("related-two", "current"));
+    let mut pending = subscription("pending", "current");
+    pending.target_proxy_config_id = None;
+    before.subscriptions.push(pending);
+    let mut request = input(RemovalAction::Stop {});
+    request.remove_subscriptions = true;
+    let (profiles, subscriptions) = candidate(&before, &request).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    crate::services::app_database::save_domain_data(dir.path(), &profiles, &subscriptions).unwrap();
+    let data = crate::services::domain_store::load_all_from_dir(dir.path()).unwrap();
+    assert!(data
+        .proxy_configs
+        .iter()
+        .all(|p| p.id != "current" && !p.active));
+    let ids: Vec<_> = data.subscriptions.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["other", "pending"]);
+    assert_eq!(
+        data.subscriptions[0].target_proxy_config_id.as_deref(),
+        Some("first")
+    );
+}
+
 #[test]
 fn stop_then_database_reload_then_inactive_edit_does_not_resurrect_first() {
     let before = fixture();
