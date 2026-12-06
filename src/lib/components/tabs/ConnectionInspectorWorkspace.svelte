@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import { Popover } from 'bits-ui';
+  import * as Dialog from '$lib/components/ui/dialog';
   import { revealItemInDir } from '$lib/services/platform';
   import { mobilePlatform } from '$lib/features/mobile/platform.svelte';
   import FlowCloseWorkspace from './FlowCloseWorkspace.svelte';
@@ -33,6 +35,9 @@
   import { Spinner } from '$lib/components/ui/Spinner';
   import {
     CircleX,
+    Download,
+    FolderOpen,
+    Info,
     MoreHorizontal,
     Pause,
     Play,
@@ -48,6 +53,7 @@
   const LIVE_RENDER_LIMIT = 200;
 
   let metricMode = $state('rate');
+  const instanceId = $props.id();
   let activeTab = $state<'live' | 'history'>('live');
   let searchQuery = $state('');
   let protocolFilter = $state('all');
@@ -76,6 +82,7 @@
   let historyLoadingMore = $state(false);
   let historyError = $state<string | null>(null);
   let historyPaused = $state(false);
+  const paused = $derived(activeTab === 'live' ? livePaused : historyPaused);
   let historyPendingEvents = $state(0);
   let latestObservedHistoryKey = '';
   let historyFilterSignature = '';
@@ -154,7 +161,8 @@
   const structuredFilterCount = $derived(
     Number(protocolFilter !== 'all')
       + Number(outboundFilter !== 'all')
-      + Number(activeTab === 'history' && resultFilter !== 'all'),
+      + Number(activeTab === 'history' && resultFilter !== 'all')
+      + Number(!nativeExport && activeTab === 'history' && Boolean(capturedAfter || capturedBefore)),
   );
 
   function hasText(value: unknown): value is string {
@@ -207,6 +215,10 @@
     protocolFilter = 'all';
     outboundFilter = 'all';
     resultFilter = 'all';
+    if (!nativeExport) {
+      capturedAfter = '';
+      capturedBefore = '';
+    }
   }
 
   function historySignature(): string {
@@ -521,8 +533,11 @@
   }
 
   function formatDuration(connection: DisplayConnection): string {
-    const elapsed = connection.durationMs
-      ?? (connection.startedAtUnixMs ? Math.max(0, now - connection.startedAtUnixMs) : undefined);
+    const end = connection.origin === 'active' ? now : connection.endedAtUnixMs;
+    const elapsed = connection.durationMs ?? (
+      end !== undefined && connection.startedAtUnixMs !== undefined
+        ? Math.max(0, end - connection.startedAtUnixMs) : undefined
+    );
     if (elapsed === undefined) return '时长未提供';
     const seconds = Math.floor(elapsed / 1_000);
     if (seconds < 60) return `${seconds}s`;
@@ -531,10 +546,9 @@
     return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
   }
 
-  function formatTimestamp(connection: DisplayConnection): string {
-    const timestamp = connection.origin === 'active'
-      ? connection.startedAtUnixMs
-      : connection.endedAtUnixMs ?? connection.eventOccurredAtUnixMs;
+  function formatTimestamp(connection: DisplayConnection, timestamp = connection.origin === 'active'
+    ? connection.startedAtUnixMs
+    : connection.endedAtUnixMs ?? connection.eventOccurredAtUnixMs): string {
     if (!timestamp) return '时间未提供';
     return new Date(timestamp).toLocaleString('zh-CN', {
       month: '2-digit',
@@ -559,12 +573,13 @@
   function handleWindowKeydown(event: KeyboardEvent) {
     if (event.key !== 'Escape') return;
     actionsOpen = false;
-    filtersOpen = false;
+    if (nativeExport) filtersOpen = false;
   }
 
   $effect(() => {
     const currentTab = activeTab;
     actionsOpen = false;
+    filtersOpen = false;
     if (currentTab === 'history' && !historyPaused && historyPendingEvents > 0) {
       scheduleHistoryHeadSync(0);
     }
@@ -624,9 +639,88 @@
   });
 </script>
 
+{#snippet filterFields()}
+      <ClearableSelect
+        bind:value={protocolFilter}
+        class="w-full sm:w-[142px]"
+        ariaLabel="按协议过滤"
+        clearLabel="清除协议筛选"
+        options={[
+          { value: 'all', label: '全部协议' },
+          ...protocolOptions.map((protocol) => ({ value: protocol, label: protocol.toUpperCase() })),
+        ]}
+      />
+
+      <ClearableSelect
+        bind:value={outboundFilter}
+        class="w-full sm:w-[160px]"
+        ariaLabel="按出口过滤"
+        clearLabel="清除出口筛选"
+        options={[
+          { value: 'all', label: '全部出口' },
+          ...outboundOptions.map((outbound) => ({ value: outbound, label: outbound })),
+        ]}
+      />
+
+      {#if activeTab === 'history'}
+        <ClearableSelect
+          bind:value={resultFilter}
+          class="w-full sm:w-[150px]"
+          ariaLabel="按结果过滤"
+          clearLabel="清除结果筛选"
+          options={[
+            { value: 'all', label: '全部结果' },
+            ...resultOptions.map((result) => ({ value: result, label: result })),
+          ]}
+        />
+      {/if}
+
+  {#if structuredFilterCount > 0}
+    <Button variant="ghost" size="icon-sm" title="重置筛选" aria-label="重置筛选" onclick={resetStructuredFilters}>
+      <RotateCcw />
+    </Button>
+  {/if}
+{/snippet}
+
+{#snippet timeFields()}
+      <label class="min-w-0 text-[10.5px] text-muted-foreground">记录时间从
+        <Input type="datetime-local" class="mt-1 w-full" aria-label="记录开始时间" bind:value={capturedAfter} />
+      </label>
+      <label class="min-w-0 text-[10.5px] text-muted-foreground">至
+        <Input type="datetime-local" class="mt-1 w-full" aria-label="记录结束时间" bind:value={capturedBefore} />
+      </label>
+{/snippet}
+
+{#snippet historyTail()}
+        <div use:infiniteHistory class="flex min-h-12 items-center justify-center gap-2 rounded-lg px-3 py-3 text-[10.5px] text-muted-foreground">
+          {#if historyLoadingMore}
+            <Spinner size="sm" color="default" />
+            加载更多记录…
+          {:else if historyHasMore}
+            继续滚动加载更多
+          {:else if nativeExport}
+            已加载当前筛选下保留的 {historyView.length} 条记录
+          {/if}
+        </div>
+{/snippet}
+
+{#snippet emptyConnections()}
+  <div class="flex flex-1 flex-col items-center justify-center gap-1.5 px-6 py-8 text-center">
+    {#if currentSource.length === 0 && (activeTab === 'live' || !historySummary?.retainedRecords)}
+      <strong class="text-xs font-semibold text-foreground">{activeTab === 'live' ? '暂无活动连接' : '暂无连接记录'}</strong>
+      {#if nativeExport}
+        <span class="text-[11px] text-muted-foreground">{activeTab === 'live' ? '活动连接建立后会自动显示' : '完成的连接会自动显示并保存在本地'}</span>
+      {/if}
+    {:else}
+      <strong class="text-xs font-semibold text-foreground">无匹配结果</strong>
+      <span class="text-[11px] text-muted-foreground">调整搜索关键词或筛选条件</span>
+    {/if}
+  </div>
+{/snippet}
+
 <svelte:window onclick={() => actionsOpen = false} onkeydown={handleWindowKeydown} />
 
-<Tabs.Root bind:value={activeTab} class={`connections-shell ${nativeExport ? 'mobile-connections desk-card' : ''} flex min-h-0 flex-1 flex-col gap-0 overflow-hidden animate-fade-in`}>
+<Tabs.Root bind:value={activeTab} class={`connections-shell desk-card ${nativeExport ? 'mobile-connections' : ''} flex min-h-0 flex-1 flex-col gap-0 overflow-hidden animate-fade-in`}>
   {#if nativeExport}
   <header class="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 border-b border-border px-3.5 py-2.5">
     <div class="flex min-w-0 items-center gap-2">
@@ -655,7 +749,7 @@
     </div>
   </header>
   {/if}
-  <div class={nativeExport ? 'flex flex-wrap items-center gap-2 border-b border-border px-3 py-2' : 'flex flex-wrap items-center gap-2 pb-3'}>
+  <div class={nativeExport ? 'flex flex-wrap items-center gap-2 border-b border-border px-3 py-2' : 'connection-toolbar'}>
     {#if !nativeExport}
     <Tabs.List class="h-8 justify-self-center" aria-label="连接数据范围">
       <Tabs.Trigger class="min-w-[76px] text-xs" value="live">实时连接</Tabs.Trigger>
@@ -663,7 +757,7 @@
     </Tabs.List>
     {/if}
 
-    <div class={nativeExport ? 'relative min-w-[220px] max-w-md flex-1' : 'relative min-w-[160px] max-w-sm flex-1'}>
+    <div class={nativeExport ? 'relative min-w-[220px] max-w-md flex-1' : 'connection-search relative'}>
       <Search class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
       <Input
         type="search"
@@ -674,6 +768,7 @@
       />
     </div>
 
+    {#if nativeExport}
     <Button
       variant="outline"
       size="sm"
@@ -689,13 +784,37 @@
       {/if}
     </Button>
 
-    <div class="ml-auto flex items-center gap-2">
+    {:else}
+      <Popover.Root bind:open={filtersOpen}>
+        <Popover.Trigger>
+          {#snippet child({props})}
+            <Button {...props} size="icon" variant={structuredFilterCount ? 'secondary' : 'ghost'}
+              aria-label="筛选" title={structuredFilterCount ? `筛选（${structuredFilterCount} 项）` : '筛选'}
+              aria-describedby={structuredFilterCount ? `${instanceId}-filter-count` : undefined}>
+              <SlidersHorizontal />
+              {#if structuredFilterCount}<span class="sr-only" id={`${instanceId}-filter-count`}>已应用 {structuredFilterCount} 项</span>{/if}
+            </Button>
+          {/snippet}
+        </Popover.Trigger>
+        <Popover.Portal>
+          <Popover.Content class="z-[var(--layer-menu)] w-[min(430px,calc(100vw_-_24px))] rounded-lg border border-border bg-popover p-3 text-popover-foreground shadow-lg" align="start" sideOffset={6} aria-label="连接筛选">
+            <div class="filter-options">{@render filterFields()}</div>
+            {#if activeTab === 'history'}
+              <div class="filter-times">{@render timeFields()}</div>
+            {/if}
+          </Popover.Content>
+        </Popover.Portal>
+      </Popover.Root>
+    {/if}
+
+    <div class="ml-auto flex shrink-0 items-center gap-1">
       {#if activeTab === 'live' && !nativeExport}
         <Segmented.Root aria-label="流量显示方式" bind:value={metricMode}>
           <Segmented.Item value="rate">速率</Segmented.Item>
           <Segmented.Item value="total">累计</Segmented.Item>
         </Segmented.Root>
       {/if}
+      {#if nativeExport}
       <Button
         variant={(activeTab === 'live' ? livePaused : historyPaused) ? 'secondary' : 'outline'}
         size="sm"
@@ -708,6 +827,34 @@
           <Pause data-icon="inline-start" class="size-3.5" />暂停查看
         {/if}
       </Button>
+
+      {:else}
+        <Button size="icon" variant={paused ? 'secondary' : 'ghost'} title={paused ? '继续查看' : '暂停查看'}
+          aria-label={paused ? '继续查看' : '暂停查看'} aria-pressed={paused}
+          onclick={activeTab === 'live' ? toggleLivePause : toggleHistoryPause}>
+          {#if paused}<Play />{:else}<Pause />{/if}
+        </Button>
+        {#if activeTab === 'history'}
+          <Dialog.Root>
+            <Dialog.Trigger>
+              {#snippet child({ props })}
+                <Button {...props} variant="ghost" size="icon" title="记录范围与保留限制" aria-label="记录范围与保留限制"
+                  class={historySummary?.writeFailuresSinceClientStart ? 'text-destructive' : ''}><Info /></Button>
+              {/snippet}
+            </Dialog.Trigger>
+            <Dialog.Content>
+              <Dialog.Header><Dialog.Title>记录范围与保留限制</Dialog.Title></Dialog.Header>
+              <Dialog.Body><ConnectionHistoryCoverage summary={historySummary} expanded /></Dialog.Body>
+            </Dialog.Content>
+          </Dialog.Root>
+          <Button variant="ghost" size="icon" title="导出筛选记录" aria-label="导出筛选记录" aria-busy={exporting}
+            aria-describedby={`${instanceId}-export-summary`}
+            disabled={exporting || historyLoading || Boolean(historyError)} onclick={exportHistory}>
+            {#if exporting}<Spinner size="sm" />{:else}<Download />{/if}
+            <span class="sr-only" id={`${instanceId}-export-summary`}>导出全部符合筛选的本地记录，包含地址、进程和路由信息。</span>
+          </Button>
+        {/if}
+      {/if}
 
       <div class="relative">
         <Button
@@ -748,6 +895,11 @@
                 选择连接关闭
               </Button>
             {:else}
+              {#if !nativeExport && exportPath}
+                <Button variant="ghost" size="sm" role="menuitem" class="w-full justify-start" onclick={revealExport}>
+                  <FolderOpen data-icon="inline-start" class="size-3.5" />打开导出位置
+                </Button>
+              {/if}
               <Button
                 variant="ghost"
                 size="sm"
@@ -769,25 +921,17 @@
     </div>
   </div>
 
-  {#if activeTab === 'history'}
+  {#if activeTab === 'history' && nativeExport}
     <ConnectionHistoryCoverage summary={historySummary} />
     <div class="flex flex-wrap items-end gap-2 border-b border-border px-3 py-2">
-      <label class="min-w-0 text-[10.5px] text-muted-foreground">记录时间从
-        <Input type="datetime-local" class="mt-1 h-8 w-full text-xs" aria-label="记录开始时间" bind:value={capturedAfter} />
-      </label>
-      <label class="min-w-0 text-[10.5px] text-muted-foreground">至
-        <Input type="datetime-local" class="mt-1 h-8 w-full text-xs" aria-label="记录结束时间" bind:value={capturedBefore} />
-      </label>
+      {@render timeFields()}
       {#if capturedAfter || capturedBefore}
         <Button variant="ghost" size="sm" onclick={() => { capturedAfter = ''; capturedBefore = ''; }}>清除时间</Button>
       {/if}
       <Button variant="outline" size="sm" disabled={exporting || historyLoading || Boolean(historyError)} onclick={exportHistory}>
         {exporting ? '导出中…' : '导出筛选记录'}
       </Button>
-      {#if exportPath && !nativeExport}
-        <Button variant="ghost" size="sm" onclick={revealExport}>打开导出位置</Button>
-      {/if}
-      <span class="basis-full break-all text-[10px] text-muted-foreground">{nativeExport ? '预览固定筛选的本地完成连接；最多2000条、2MiB。地址及域名会明确提醒，自由文本与凭据排除。' : exportPath || '导出全部符合筛选的本地记录，包含地址、进程和路由信息。'}</span>
+      <span class="basis-full text-[10px] text-muted-foreground">预览固定筛选的本地完成连接；最多2000条、2MiB。地址及域名会明确提醒，自由文本与凭据排除。</span>
     </div>
   {/if}
 
@@ -806,50 +950,9 @@
     </div>
   {/if}
 
-  {#if filtersOpen}
+  {#if nativeExport && filtersOpen}
     <div class="flex flex-wrap items-center gap-2 border-b border-border bg-muted/20 px-3 py-2">
-      <span class="mr-1 text-[10.5px] font-medium text-muted-foreground">筛选条件</span>
-
-      <ClearableSelect
-        bind:value={protocolFilter}
-        class="w-full sm:w-[142px]"
-        ariaLabel="按协议过滤"
-        clearLabel="清除协议筛选"
-        options={[
-          { value: 'all', label: '全部协议' },
-          ...protocolOptions.map((protocol) => ({ value: protocol, label: protocol.toUpperCase() })),
-        ]}
-      />
-
-      <ClearableSelect
-        bind:value={outboundFilter}
-        class="w-full sm:w-[160px]"
-        ariaLabel="按出口过滤"
-        clearLabel="清除出口筛选"
-        options={[
-          { value: 'all', label: '全部出口' },
-          ...outboundOptions.map((outbound) => ({ value: outbound, label: outbound })),
-        ]}
-      />
-
-      {#if activeTab === 'history'}
-        <ClearableSelect
-          bind:value={resultFilter}
-          class="w-full sm:w-[150px]"
-          ariaLabel="按结果过滤"
-          clearLabel="清除结果筛选"
-          options={[
-            { value: 'all', label: '全部结果' },
-            ...resultOptions.map((result) => ({ value: result, label: result })),
-          ]}
-        />
-      {/if}
-
-      {#if structuredFilterCount > 0}
-        <Button variant="ghost" size="xs" class="text-muted-foreground" onclick={resetStructuredFilters}>
-          <RotateCcw data-icon="inline-start" class="size-3.5" />重置
-        </Button>
-      {/if}
+      {@render filterFields()}
     </div>
   {/if}
 
@@ -885,20 +988,11 @@
       <Spinner size="sm" color="default" />
       加载连接记录…
     </div>
-  {:else if currentSource.length === 0}
-    <div class="flex flex-1 flex-col items-center justify-center gap-1.5 px-6 text-center">
-      <strong class="text-xs font-semibold text-foreground">{activeTab === 'live' ? '暂无活动连接' : '暂无连接记录'}</strong>
-      <span class="text-[11px] text-muted-foreground">{activeTab === 'live' ? '活动连接建立后会自动显示' : '完成的连接会自动显示并保存在本地'}</span>
-    </div>
-  {:else if filteredConnections.length === 0}
-    <div class="flex flex-1 flex-col items-center justify-center gap-1.5 px-6 text-center">
-      <strong class="text-xs font-semibold text-foreground">无匹配结果</strong>
-      <span class="text-[11px] text-muted-foreground">调整搜索关键词或筛选条件</span>
-    </div>
-  {:else if activeTab === 'live' && !nativeExport}
-    <div class="min-h-0 flex-1 overflow-auto">
+  {:else if !nativeExport}
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex (The labeled scrolling region must accept keyboard scrolling.) -->
+    <div bind:this={historyScrollElement} class="connection-scroll" role="region" aria-label="连接列表" tabindex="0">
       <table class="activity-table">
-        <caption class="sr-only">实时连接</caption>
+        <caption class="sr-only">{activeTab === 'live' ? '实时连接' : '连接记录'}</caption>
         <thead><tr>
           <th scope="col">目标地址</th>
           <th class="transport" scope="col">协议</th>
@@ -906,31 +1000,47 @@
           <th class="traffic" scope="col">↑ 上传</th>
           <th class="traffic" scope="col">↓ 下载</th>
           <th class="timing" scope="col">时长</th>
-          <th class="action" scope="col"><span class="sr-only">连接操作</span></th>
+          <th class="rule" scope="col">规则</th>
+          {#if activeTab === 'live'}
+            <th class="action" scope="col"><span class="sr-only">连接操作</span></th>
+          {:else}
+            <th class="capture-time" scope="col">记录时间</th>
+          {/if}
         </tr></thead>
         <tbody>
           {#each visibleConnections as connection (connectionKey(connection))}
             <tr>
-              <td><Button variant="ghost" class="block h-auto max-w-full truncate rounded-sm border-0 px-0 py-0 text-left text-sm leading-5 font-semibold text-foreground hover:bg-transparent" aria-label={`查看连接 ${connection.destination}`} title={connection.destination}
+              <td><Button variant="ghost" class="connection-target" aria-label={`查看连接 ${connection.destination}`} title={connection.destination}
                 onclick={() => openDetails(connection)}>{connection.destination}</Button></td>
               <td class="subtle">{connection.protocol.toUpperCase()}</td>
-              <td class="truncate" title={connection.outboundTag}>{connection.outboundTag ?? '—'}</td>
-              <td class="traffic">{metricMode === 'total' ? formatBytes(connection.bytesUp) : isNumber(connection.throughputUpBps) ? formatBytes(connection.throughputUpBps) + '/s' : '—'}</td>
-              <td class="traffic">{metricMode === 'total' ? formatBytes(connection.bytesDown) : isNumber(connection.throughputDownBps) ? formatBytes(connection.throughputDownBps) + '/s' : '—'}</td>
-              <td class="subtle" title={formatTimestamp(connection) + ' · #' + connection.flowId}>{formatDuration(connection)}</td>
-              <td><Button variant="ghost" size="icon" class="size-7 text-muted-foreground hover:text-destructive"
+              <td title={connection.outboundTag}>{connection.outboundTag ?? '—'}</td>
+              <td class="traffic">{(activeTab === 'history' || metricMode === 'total') ? formatBytes(connection.bytesUp) : isNumber(connection.throughputUpBps) ? formatBytes(connection.throughputUpBps) + '/s' : '—'}</td>
+              <td class="traffic">{(activeTab === 'history' || metricMode === 'total') ? formatBytes(connection.bytesDown) : isNumber(connection.throughputDownBps) ? formatBytes(connection.throughputDownBps) + '/s' : '—'}</td>
+              <td class="subtle duration" title={formatTimestamp(connection) + ' · #' + connection.flowId}>{formatDuration(connection)}</td>
+              <td class="rule subtle" title={connection.matchedRule}>{connection.matchedRule ?? '—'}</td>
+              {#if activeTab === 'live'}
+              <td class="connection-action"><Button variant="ghost" size="icon-sm" class="hover:text-destructive"
                   disabled={!canCloseConnections} title={canCloseConnections ? '打开连接核对选择器，原行不会自动选中' : closeUnavailableReason}
                   aria-label={`核对终止连接 ${connection.destination}`} onclick={() => requestSingleTerminate(connection)}>
                   <CircleX class="size-3.5" />
                 </Button></td>
+              {:else}
+                <td class="subtle captured" title={connection.outcome ?? connection.closeReason}>{formatTimestamp(connection, connection.capturedAtUnixMs)}</td>
+              {/if}
             </tr>
           {/each}
         </tbody>
       </table>
-      {#if filteredConnections.length > visibleConnections.length}
+      {#if !visibleConnections.length}
+        {@render emptyConnections()}
+      {:else if activeTab === 'history' && (historyHasMore || historyLoadingMore)}
+        {@render historyTail()}
+      {:else if filteredConnections.length > visibleConnections.length}
         <p class="py-2 text-center text-xs text-muted-foreground">仅渲染前 {visibleConnections.length} / {filteredConnections.length} 条，请使用筛选缩小范围</p>
       {/if}
     </div>
+  {:else if !visibleConnections.length}
+    {@render emptyConnections()}
   {:else}
     <div bind:this={historyScrollElement} class="min-h-0 flex-1 space-y-1 overflow-y-auto p-1.5">
       {#each visibleConnections as connection (connectionKey(connection))}
@@ -1002,27 +1112,21 @@
           仅渲染前 {visibleConnections.length} / {filteredConnections.length} 条，请使用筛选缩小范围
         </div>
       {:else if activeTab === 'history'}
-        <div use:infiniteHistory class="flex min-h-12 items-center justify-center gap-2 rounded-lg px-3 py-3 text-[10.5px] text-muted-foreground">
-          {#if historyLoadingMore}
-            <Spinner size="sm" color="default" />
-            加载更多记录…
-          {:else if historyHasMore}
-            继续滚动加载更多
-          {:else}
-            已加载当前筛选下保留的 {historyView.length} 条记录
-          {/if}
-        </div>
+        {@render historyTail()}
       {/if}
     </div>
   {/if}
 
   {#if !nativeExport}
-  <footer class="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-border py-2 text-xs text-muted-foreground">
+  <footer class="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-border px-3.5 py-2 text-xs text-muted-foreground">
     <span class={eventStatusClass()}>{eventStatusLabel()}</span>
     {#if activeTab === 'live'}
       <span>已采样 {liveSource.length} 条 · 最多保留 500 条</span>
       <span class="ml-auto">显示 {visibleConnections.length} 条 · 上限 200 条</span>
-    {:else}<span>已加载 {historyView.length} 条记录</span>{/if}
+    {:else}
+      <span>已加载 {historyView.length} 条记录</span>
+      {#if historySummary}<span class="ml-auto">本地 {historySummary.retainedRecords} 条 · 匹配 {historySummary.matchedRecords} 条</span>{/if}
+    {/if}
   </footer>
   {/if}
 
@@ -1057,17 +1161,36 @@
   :global(.connections-shell) {
     position: relative;
   }
-  .activity-table {width:100%;table-layout:fixed;border-spacing:0;text-align:left;font-size:14px;line-height:20px;font-variant-numeric:tabular-nums;}
-  .activity-table thead {position:sticky;top:0;z-index:1;background:var(--background);color:var(--muted-foreground);}
-  .activity-table th {font-size:12px;font-weight:500;padding:7px 8px;border-block:1px solid var(--border);}
-  .activity-table td {padding:2px 8px;border-bottom:1px solid color-mix(in srgb,var(--border) 48%,transparent);}
-  .activity-table th:first-child,.activity-table td:first-child {padding-left:0;}
-  .activity-table tbody tr {height:36px;}
-  .activity-table tr:is(:hover,:focus-within) td {background:var(--muted);}
-  .activity-table .transport {width:6%;}
-  .activity-table .route {width:17%;}
-  .activity-table .traffic {width:12%;text-align:right;}
-  .activity-table .timing {width:9%;}
-  .activity-table .action {width:36px;}
-  .activity-table .subtle {font-size:12px;}
+
+  .connection-toolbar { display:flex; flex:none; flex-wrap:wrap; align-items:center; gap:6px; padding:10px 14px; border-bottom:1px solid var(--border); }
+  .connection-search { min-width:110px; flex:1 1 180px; }
+  .filter-options,.filter-times { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+  .filter-times { margin-top:10px; }
+  .filter-times label { flex:1 1 160px; }
+  .connection-scroll { display:flex; flex:1; flex-direction:column; min-height:0; overflow:auto; overscroll-behavior:contain; container-type:inline-size; }
+  .activity-table { width:100%; table-layout:fixed; border-spacing:0; text-align:left; font-size:12px; line-height:18px; font-variant-numeric:tabular-nums; }
+  .activity-table thead { position:sticky; top:0; z-index:1; background:var(--card); color:var(--muted-foreground); }
+  .activity-table th { font-size:11px; font-weight:500; padding:7px 8px; border-bottom:1px solid var(--border); white-space:nowrap; }
+  .activity-table td { padding:1px 8px; border-bottom:1px solid color-mix(in srgb,var(--border) 48%,transparent); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .activity-table th:first-child,.activity-table td:first-child { padding-left:14px; }
+  .activity-table tbody tr { height:32px; }
+  .activity-table tr:is(:hover,:focus-within) td { background:var(--muted); }
+  .activity-table .transport { width:58px; }
+  .activity-table .rule { width:15%; }
+  .activity-table .route { width:19%; }
+  .activity-table th.traffic { width:79px; }
+  .activity-table .traffic { text-align:right; }
+  .activity-table .timing { width:70px; }
+  .activity-table .action { width:44px; }
+  .activity-table .connection-action { padding-inline:4px 8px; text-align:center; text-overflow:clip; }
+  .activity-table .capture-time { width:108px; }
+  .activity-table .subtle { font-size:11px; color:var(--muted-foreground); }
+  :global(.activity-table .connection-target) { display:block; width:100%; height:auto; padding:2px 0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:left; color:var(--foreground); font:inherit; font-weight:550; }
+  @container (max-width:700px) {
+    .activity-table .rule { display:none; }
+  }
+  @container (max-width:500px) {
+    .activity-table .timing,.activity-table .duration,.activity-table .capture-time,.activity-table .captured { display:none; }
+    .activity-table th.traffic { width:55px; }
+  }
 </style>

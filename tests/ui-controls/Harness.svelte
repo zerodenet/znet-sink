@@ -59,7 +59,8 @@
   const selectedPanel = new URLSearchParams(window.location.search).get('panel');
   if (selectedPanel === 'connections-shell') {
     store.activeTab = 'connections';
-    connectionObservations.apply({ type: 'snapshot', connections: sampleConnections });
+    const empty = new URLSearchParams(window.location.search).has('empty');
+    connectionObservations.apply({ type: 'snapshot', connections: empty ? [] : sampleConnections });
   }
   if (selectedPanel === 'diagnostics-shell') store.activeTab = 'debug';
   if (selectedPanel === 'profiles-shell') store.activeTab = 'profiles';
