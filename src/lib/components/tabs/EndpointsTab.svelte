@@ -23,12 +23,35 @@
   let tab = $state(workspace.tab);
   onMount(()=> workspace.connect(next => { view = next; }));
 </script>
-<div class="endpoints-workspace animate-fade-in">
+{#snippet sections()}
   <nav aria-label="端点工作区"><SegmentedControl.Root value={tab} onValueChange={value=>{if(value==='endpoints' && endpointVisit) returnToEndpoint(); else {tab=value as typeof tab;workspace.tab=tab;}}} aria-label="端点工作区视图"><SegmentedControl.Item value="endpoints">端点</SegmentedControl.Item><SegmentedControl.Item value="traffic">流量统计</SegmentedControl.Item></SegmentedControl.Root></nav>
-  <div class="workspace-pane" hidden={tab!=='endpoints'} inert={tab!=='endpoints'}><NetworkEndpointsPanel trafficView={view} trafficSession={session} onTraffic={showTraffic} sourceIsVisible={()=>tab==='endpoints' && (!navigation || (navigation.activeTab===sourceRoute?.tab && navigation.current?.key===sourceRoute?.key))}/></div>
-  {#if tab==='traffic'}{#if endpointVisit}<Button variant="ghost" onclick={returnToEndpoint}>返回原端点详情</Button>{/if}<TrafficStatisticsPanel {session} {view} {endpointVisit}/>{/if}
+{/snippet}
+
+<div class="endpoints-workspace animate-fade-in" class:mobile={!!navigation}>
+  {#if navigation}{@render sections()}{/if}
+  <div class="workspace-pane" hidden={tab !== 'endpoints'} inert={tab !== 'endpoints'}>
+    <NetworkEndpointsPanel trafficView={view} trafficSession={session} onTraffic={showTraffic} sourceIsVisible={() => tab === 'endpoints' && (!navigation || (navigation.activeTab === sourceRoute?.tab && navigation.current?.key === sourceRoute?.key))} />
+  </div>
+  {#if tab === 'traffic'}
+    <div class="traffic-pane desk-card">
+      {#if endpointVisit}<Button variant="ghost" onclick={returnToEndpoint}>返回原端点详情</Button>{/if}
+      <TrafficStatisticsPanel {session} {view} {endpointVisit} />
+    </div>
+  {/if}
+  {#if !navigation}{@render sections()}{/if}
 </div>
+
 <style>
-  .workspace-pane { display:flex; flex:1; min-height:0; min-width:0; } .workspace-pane[hidden] { display:none; }
-  .endpoints-workspace { flex:1; display:flex; flex-direction:column; min-width:0; min-height:0; overflow:hidden; background:var(--card); border:1px solid var(--border); border-radius:10px; } nav { display:flex; gap:4px; padding:10px 20px; border-bottom:1px solid var(--border); }
+  .endpoints-workspace, .traffic-pane {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .workspace-pane { display: flex; flex: 1; min-height: 0; min-width: 0; }
+  .workspace-pane[hidden] { display: none; }
+  nav { display: flex; justify-content: center; flex: none; padding-top: 8px; }
+  .mobile nav { justify-content: flex-start; padding: 8px 12px; }
 </style>

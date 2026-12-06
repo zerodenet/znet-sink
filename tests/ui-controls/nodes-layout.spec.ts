@@ -75,3 +75,20 @@ test('compact card density is not widened to solve toolbar pressure', async ({ p
   expect(layout.columns).toBeGreaterThanOrEqual(3);
   expect(layout.sidebarWidth).toBe(168);
 });
+
+test('node cards have uniform height across protocol badges, long names, and tunnel addresses', async ({ page }, testInfo) => {
+  await page.goto('/?panel=profiles-shell&layout=compact&endpoints=wireguard&mode=wg-in-group&theme=dark');
+  await page.getByRole('navigation', { name: '主导航' }).getByRole('tab', { name: '节点', exact: true }).click();
+  const cards = page.locator('.grid-card');
+  await expect(cards.first()).toBeVisible();
+  await expect(page.getByText(/本机 IP 10\.0\.0\.2/)).toBeVisible();
+  await expect(cards.getByText('UDP', { exact: true })).toBeVisible();
+  const boxes = await cards.evaluateAll(items => items.map(card => ({
+    height: card.getBoundingClientRect().height,
+    overflow: card.scrollHeight - card.clientHeight,
+  })));
+  expect(boxes.length).toBeGreaterThan(3);
+  expect(new Set(boxes.map(box => box.height)).size).toBe(1);
+  expect(boxes.every(box => box.overflow === 0)).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath('nodes-dark.png'), animations: 'disabled' });
+});

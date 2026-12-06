@@ -75,7 +75,7 @@
   });
 </script>
 
-  <ToolJobHistory jobs={dns.jobs} />
+  <ToolJobHistory jobs={dns.jobs} notices />
 
   {#if dns.jobs.active().length > 0}
     <div class="job-strip" aria-label="DNS 与 Fake-IP 活动任务">
@@ -92,9 +92,9 @@
 
   <!-- DNS lookup -->
   <section class="diag-tool">
-    <div class="diag-head">
-      <span class="diag-title">域名查询</span>
-      <span class="diag-hint">解析域名记录（A / AAAA / CNAME / MX …）</span>
+    <div class="lookup-head">
+      <h2 class="diag-title">域名查询</h2>
+      <ToolJobHistory jobs={dns.jobs} />
     </div>
     <div class="diag-form">
       <Input
@@ -290,6 +290,8 @@
     flex-direction: column;
     gap: 2px;
   }
+
+  .lookup-head { display: flex; align-items: center; justify-content: space-between; min-height: var(--control-height); }
 
   .diag-head-row {
     flex-wrap: wrap;
@@ -492,6 +494,6 @@
   .cache-facts { font-size:12px;overflow-wrap:anywhere; }
   .cache-facts dl { display:grid;grid-template-columns:75px minmax(0,1fr);gap:7px;border-top:1px solid var(--border);padding:10px 0; }
   .cache-facts dd { min-width:0;overflow-wrap:anywhere; }
-  .diag-tool :global(button), .diag-tool :global(input), .job-strip :global(button) { min-height:var(--diagnostic-field-height, 44px); }
+  .diag-tool :global(button:not(.lookup-head button)), .diag-tool :global(input), .job-strip :global(button) { min-height:var(--diagnostic-field-height, 44px); }
   @media(max-width:360px) { .fake-summary { grid-template-columns:minmax(0,1fr); } .dns-name { max-width:100%; } }
 </style>

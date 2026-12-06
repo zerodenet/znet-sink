@@ -613,15 +613,15 @@
         <CircleAlert class="h-3.5 w-3.5" />
       </Button>
 
-      <Button variant="outline" size="sm"
-        type="button"
-        class="max-[900px]:px-2"
+      <Button
+        variant="outline"
+        size="icon-sm"
         onclick={copyVisibleLogs}
         disabled={visibleLogs.length === 0}
-        title="预览当前已加载筛选结果的脱敏日志；原文与任意字段省略"
+        aria-label="脱敏复制 / 导出"
+        title="脱敏复制 / 导出当前筛选日志"
       >
         <Copy class="h-3.5 w-3.5" />
-        <span>脱敏复制 / 导出</span>
       </Button>
 
       <Button variant="destructive" size="sm"

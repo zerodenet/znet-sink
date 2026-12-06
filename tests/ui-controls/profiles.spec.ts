@@ -3,15 +3,22 @@ import { test, expect } from '@playwright/test';
 test('profile toolbar keeps desktop actions on one row at the normal compact window width', async ({ page }) => {
   await page.setViewportSize({ width: 625, height: 650 });
   await page.goto('/?panel=profiles');
-  await expect(page.getByText('配置管理', { exact: true })).toBeVisible();
+  const toolbar = page.getByRole('group', { name: '配置管理' });
+  await expect(toolbar).toBeVisible();
+  await expect(toolbar.getByRole('heading')).toHaveCount(0);
 
-  const title = page.locator('.toolbar-top .title-block');
-  const actions = page.locator('.toolbar-top .current-block');
-  const [titleBox, actionsBox] = await Promise.all([title.boundingBox(), actions.boundingBox()]);
-  expect(titleBox).not.toBeNull();
-  expect(actionsBox).not.toBeNull();
-  expect(Math.abs(actionsBox!.y - titleBox!.y)).toBeLessThan(10);
-  expect(actionsBox!.x).toBeGreaterThan(titleBox!.x + titleBox!.width);
+  const search = toolbar.getByRole('textbox', { name: '搜索配置' });
+  const actions = toolbar.getByRole('button');
+  await expect(actions).toHaveCount(3);
+  const searchBox = await search.boundingBox();
+  expect(searchBox).not.toBeNull();
+  for (const action of await actions.all()) {
+    await expect(action).toHaveText('');
+    const box = await action.boundingBox();
+    expect(box!.y).toBe(searchBox!.y);
+    expect(box!.x).toBeGreaterThanOrEqual(searchBox!.x + searchBox!.width);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(625);
+  }
   await expect(page.locator('.profiles-root')).not.toHaveCSS('overflow-x', 'scroll');
 });
 

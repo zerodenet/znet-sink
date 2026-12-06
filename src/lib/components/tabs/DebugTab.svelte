@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
-  import { ChevronsUpDown, Clipboard, Pause, Radio, RefreshCcw, Trash2 } from '@lucide/svelte';
+  import { ChevronsUpDown, Clipboard, Pause, Play, Radio, RefreshCcw, Trash2 } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import * as Select from '$lib/components/ui/select';
   import * as Tabs from '$lib/components/AppTabs';
@@ -405,54 +405,51 @@
     <VersionManagementPanel />
   {:else}
     <div class="debug-content">
-      <div class="debug-toolbar">
-        <div class="debug-toolbar-copy">
-          <span class="debug-toolbar-title">IPC 帧</span><span class="debug-toolbar-meta">复制仅含脱敏元数据；payload与错误正文省略。安全计量请使用诊断预览。</span>
-          <span class="debug-toolbar-meta">
-            {hasMore ? `${frames.length}+` : frames.length} · TX {frames.filter(f => f.direction === 'tx').length} / RX {frames.filter(f => f.direction === 'rx').length}
-          </span>
-        </div>
+      <header class="debug-toolbar" aria-label="IPC 帧操作">
+        <span class="debug-toolbar-meta">
+          {hasMore ? `${frames.length}+` : frames.length} 帧 · TX {frames.filter(f => f.direction === 'tx').length} / RX {frames.filter(f => f.direction === 'rx').length}
+        </span>
         <div class="debug-actions">
-        <Button variant={detailedCapture ? 'secondary' : 'outline'} size="sm" disabled={captureBusy} onclick={toggleCapture} aria-pressed={detailedCapture} title="默认记录摘要；详细采集最多5分钟或10MiB，任一预算达到后自动停止">
-          <Radio />{detailedCapture ? '停止详细采集' : '详细采集 · 5 分钟 / 10MiB'}
-        </Button>
-        <Button variant="outline" size="sm" onclick={toggleExpandAll} title="展开或折叠全部 IPC 帧">
-          <ChevronsUpDown />
-          {expandAll ? '折叠' : '展开'}
-        </Button>
-        <Select.Root type="single" bind:value={filterType}>
-          <Select.Trigger size="sm" class="debug-filter" aria-label="筛选 IPC 帧类型">
-            {filterType === 'all' ? '全部类型' : filterType}
-          </Select.Trigger>
-          <Select.Content>
-            {#each FRAME_TYPES as t}
-              <Select.Item value={t} label={t === 'all' ? '全部类型' : t} />
-            {/each}
-          </Select.Content>
-        </Select.Root>
-        <Button onclick={() => autoRefresh = !autoRefresh} variant={autoRefresh ? 'secondary' : 'outline'} size="sm" class="debug-live" aria-pressed={autoRefresh} title={autoRefresh ? '自动刷新已开启' : '自动刷新已暂停'}>
-          {#if autoRefresh}<Radio />{:else}<Pause />{/if}
-          {autoRefresh ? 'LIVE' : 'PAUSE'}
-        </Button>
-        <Button
-          onclick={copyVisibleFrames}
-          disabled={visibleFrames.length === 0}
-          variant="outline"
-          size="sm"
-          title="复制当前筛选的脱敏元数据；payload与错误正文不交付"
-        ><Clipboard />复制</Button>
-        <Button onclick={() => refresh({ replace: true })} size="sm" disabled={refreshing || clearing}>
-          <RefreshCcw class={refreshing ? 'animate-spin' : undefined} />
-          {refreshing ? '刷新中...' : '刷新'}
-        </Button>
-        <Button
-          onclick={requestClearAll}
-          variant="destructive"
-          size="sm"
-          disabled={clearing}
-        ><Trash2 />{clearing ? '清空中...' : clearArmed ? '确认清空' : '清空'}</Button>
-      </div>
-    </div>
+          <Select.Root type="single" bind:value={filterType}>
+            <Select.Trigger size="sm" class="debug-filter" aria-label="筛选 IPC 帧类型">
+              {filterType === 'all' ? '全部类型' : filterType}
+            </Select.Trigger>
+            <Select.Content>
+              {#each FRAME_TYPES as t}
+                <Select.Item value={t} label={t === 'all' ? '全部类型' : t} />
+              {/each}
+            </Select.Content>
+          </Select.Root>
+          <Button variant="outline" size="sm" disabled={captureBusy} onclick={toggleCapture} aria-pressed={detailedCapture} title="默认记录摘要；详细采集在 5 分钟或 10 MiB 后自动停止">
+            <Radio />{#if detailedCapture}停止采集{:else}详细采集{/if}
+          </Button>
+          <Button variant="ghost" size="icon-sm" onclick={toggleExpandAll} aria-pressed={expandAll} aria-label={expandAll ? '折叠全部 IPC 帧' : '展开全部 IPC 帧'} title={expandAll ? '折叠全部 IPC 帧' : '展开全部 IPC 帧'}>
+            <ChevronsUpDown />
+          </Button>
+          <Button onclick={() => autoRefresh = !autoRefresh} variant="ghost" size="icon-sm" aria-label={autoRefresh ? '暂停自动刷新' : '继续自动刷新'} title={autoRefresh ? '暂停自动刷新' : '继续自动刷新'}>
+            {#if autoRefresh}<Pause />{:else}<Play />{/if}
+          </Button>
+          <Button
+            onclick={copyVisibleFrames}
+            disabled={visibleFrames.length === 0}
+            variant="ghost"
+            size="icon-sm"
+            aria-label="复制当前筛选的脱敏 IPC 帧"
+            title="复制当前筛选的脱敏 IPC 帧，省略 payload 与错误正文"
+          ><Clipboard /></Button>
+          <Button onclick={() => refresh({ replace: true })} variant="ghost" size="icon-sm" disabled={refreshing || clearing} aria-label="刷新 IPC 帧" title="刷新 IPC 帧">
+            <RefreshCcw class={refreshing ? 'animate-spin' : undefined} />
+          </Button>
+          <Button
+            onclick={requestClearAll}
+            variant="destructive"
+            size={clearArmed ? 'sm' : 'icon-sm'}
+            disabled={clearing}
+            aria-label={clearArmed ? '确认清空' : '清空 IPC 帧'}
+            title={clearArmed ? '确认清空' : '清空 IPC 帧'}
+          ><Trash2 />{#if clearArmed}确认清空{/if}</Button>
+        </div>
+      </header>
 
     {#if feedback}
       <div class="debug-feedback" class:error={feedback.kind === 'error'} class:info={feedback.kind === 'info'} role="status" aria-live="polite">
@@ -502,11 +499,11 @@
               <Button
                 class="debug-frame-copy"
                 variant="ghost"
-                size="xs"
+                size="icon-xs"
                 title={`复制 IPC 帧 #${frame.id} 的脱敏元数据（省略payload与错误正文）`}
                 aria-label={`复制 IPC 帧 #${frame.id}`}
                 onclick={() => void copyFrame(frame)}
-              ><Clipboard />复制</Button>
+              ><Clipboard /></Button>
             </div>
             {#if expandedIds.has(frame.id)}
               <div class="debug-body">
@@ -561,30 +558,9 @@
     overflow: hidden;
   }
 
-  .debug-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-shrink: 0; }
-  .debug-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; min-width: 0; }
-
-  .debug-toolbar-copy {
-    display: flex;
-    min-width: 0;
-    align-items: baseline;
-    gap: 8px;
-  }
-
-  .debug-toolbar-title {
-    color: var(--muted-foreground);
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.07em;
-    text-transform: uppercase;
-    opacity: 0.7;
-  }
-
-  .debug-toolbar-meta {
-    color: var(--muted-foreground);
-    font-family: var(--font-mono);
-    font-size: 10.5px;
-  }
+  .debug-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; flex-shrink: 0; }
+  .debug-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; margin-left: auto; }
+  .debug-toolbar-meta { color: var(--muted-foreground); font-family: var(--font-mono); font-size: 11px; white-space: nowrap; }
 
   :global(.debug-filter) {
     width: 112px;
@@ -592,7 +568,6 @@
     font-size: 10.5px;
   }
 
-  :global(.debug-live) { min-width: 66px; font-family: var(--font-mono); font-size: 9px; letter-spacing: 0.04em; }
   :global(.debug-load-more) { min-width: 112px; }
 
   .debug-frame-list {
@@ -833,8 +808,5 @@
 
   @media (max-width: 720px) {
     :global(.debug-subtabs) { max-width: 100%; overflow-x: auto; }
-    .debug-toolbar { align-items: stretch; flex-direction: column; }
-    .debug-actions { justify-content: flex-start; }
-    .debug-actions { overflow-x: auto; padding-bottom: 2px; }
   }
 </style>

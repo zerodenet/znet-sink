@@ -68,7 +68,7 @@
           <Check />
         </span>
       {/if}
-      <span class="grid-card-name {isActive ? 'grid-card-name-active' : ''}">
+      <span title={node.cleanName || node.name} class="grid-card-name {isActive ? 'grid-card-name-active' : ''}">
         {#if node.flagCode}
           <span
             class="node-country-flag fi fi-{node.flagCode.toLowerCase()}"
@@ -83,9 +83,11 @@
       </span>
     </div>
 
+    <WireGuardEndpointSummary {node} />
+
     <div class="grid-bottom">
       <div class="grid-badges">
-        <span class="proto-label">{getGroupKindStyle(node.protocol)?.label ?? protocolStyle.label}</span>
+        <span class="proto-label" title={protocolStyle.label}>{getGroupKindStyle(node.protocol)?.label ?? protocolStyle.label}</span>
         {#each chips as chip (chip.key)}
           <span class="attr-chip tone-{chip.tone}" title={chip.title}>{chip.label}</span>
         {/each}
@@ -118,7 +120,7 @@
         </span>
       </div>
     </div>
-    <WireGuardEndpointSummary {node} />
+
   </button>
 
   {#if onProbeNode}
@@ -144,16 +146,17 @@
 <style>
   .grid-card-wrap {
     position: relative;
-    height: 100%;
+    height: 104px;
+    min-width: 0;
   }
 
   .grid-card {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 3px;
     width: 100%;
     height: 100%;
-    padding: 10px 12px;
+    padding: 8px 12px;
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 9px;
@@ -204,10 +207,7 @@
     line-height: 1.25;
     overflow: hidden;
     text-overflow: ellipsis;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    -webkit-box-orient: vertical;
+    white-space: nowrap;
     flex: 1;
     min-width: 0;
   }
@@ -263,15 +263,15 @@
   .grid-badges {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 2px 4px;
     flex-wrap: wrap;
     min-height: 18px;
     min-width: 0;
   }
 
   .proto-label {
-    display: inline-flex;
-    align-items: center;
+    display: block;
+    white-space: nowrap;
     height: 18px;
     padding: 0 6px;
     border-radius: 4px;
@@ -282,19 +282,25 @@
     font-weight: 600;
     letter-spacing: 0.03em;
     text-transform: uppercase;
-    flex-shrink: 0;
+    line-height: 16px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .attr-chip {
-    display: inline-flex;
-    align-items: center;
+    display: block;
+    white-space: nowrap;
     height: 18px;
     padding: 0 6px;
     border-radius: 999px;
     font-size: 10px;
     font-weight: 600;
     letter-spacing: 0.01em;
-    flex-shrink: 0;
+    line-height: 18px;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .attr-chip.tone-success {

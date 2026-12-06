@@ -41,12 +41,14 @@ test('endpoint refresh failures and card facts keep the entire directory layout 
   expect(await boxes()).toEqual(before);
   await expect(row.getByRole('switch')).toBeEnabled();
   await page.evaluate(()=>{
+    window.dispatchEvent(new Event('fixture-endpoint-hold-read'));
     window.dispatchEvent(new Event('fixture-reload-config'));
     window.dispatchEvent(new CustomEvent('client-core:updated',{detail:{revision:3,scope:{profileId:'fixture',configRevision:2,coreInstanceId:1}}}));
   });
   await expect(row.getByRole('switch')).toBeDisabled();
   expect(await card!.evaluate(el=>el.isConnected)).toBe(true);
   expect(await boxes()).toEqual(before);
+  await page.evaluate(()=>window.dispatchEvent(new Event('fixture-endpoint-release-read')));
   await page.clock.runFor(1000);
   await expect(row.getByRole('switch')).toBeEnabled();
   expect(await boxes()).toEqual(before);

@@ -1,6 +1,8 @@
 <script lang="ts">
+  import { optionalMobileRoute } from '$lib/features/mobile/context';
   import RouteRulesWorkspace from './RouteRulesWorkspace.svelte';
   import RuleSetMigrationDialog from './RuleSetMigrationDialog.svelte';
+  const mobileRoute = optionalMobileRoute();
   let routeSection=$state(false),routeMounted=$state(false);
   let routeWorkspace:{requestLeave(next:()=>void):void}|undefined=$state();
   function selectSection(next:boolean){if(next===routeSection)return;if(busy||showEditor){pageError='请先完成或关闭当前规则集编辑操作。';return;}const change=()=>{routeSection=next;if(next)routeMounted=true;};if(routeSection)routeWorkspace?.requestLeave(change);else change();}
@@ -20,7 +22,7 @@
   import { store } from '$lib/services/store.svelte';
   import { onMount } from 'svelte';
   import { openExternalUrl as openLink } from '$lib/services/platform';
-  import { AlertTriangle, Database, ExternalLink, LayoutGrid, List, Plus, RefreshCw, ShieldCheck, Trash2 } from '@lucide/svelte';
+  import { AlertTriangle, Database, ExternalLink, LayoutGrid, List, Plus, RefreshCw, RotateCcw, Trash2 } from '@lucide/svelte';
   import DraggableModal from '$lib/components/DraggableModal.svelte';
   import * as SegmentedControl from '$lib/components/AppSegmentedControl';
   import { Badge } from '$lib/components/ui/badge';
@@ -400,15 +402,29 @@
   }
 </script>
 
-<div class="rule-sections" aria-label="路由与规则集页面"><Button variant={!routeSection?'secondary':'outline'} onclick={()=>selectSection(false)}>规则集</Button><Button variant={routeSection?'secondary':'outline'} onclick={()=>selectSection(true)}>路由规则</Button></div>
+{#snippet sections()}
+  <div class="rule-sections" role="group" aria-label="路由与规则集页面">
+    <Button variant={routeSection ? 'ghost' : 'outline'} size="xs" aria-pressed={!routeSection} onclick={() => selectSection(false)}>规则集</Button>
+    <Button variant={routeSection ? 'outline' : 'ghost'} size="xs" aria-pressed={routeSection} onclick={() => selectSection(true)}>路由规则</Button>
+  </div>
+{/snippet}
+
+{#if mobileRoute}{@render sections()}{/if}
 {#if routeMounted}<div class:hidden={!routeSection} class="route-section"><RouteRulesWorkspace bind:this={routeWorkspace} active={routeSection}/></div>{/if}
 <div class:hidden={routeSection} class="desk-card rules-root animate-fade-in">
   <div class="panel-header">
-    <div class="panel-title-group">
-      <span class="panel-title">规则集</span>
-      <span class="panel-subtitle">统一管理路由与 DNS 分流使用的规则集</span>
+    <span class="summary-counts" title={`${readyCount} 个产物就绪 · ${sourceCount} 个外部来源`}>{items.length} 个规则集</span>
+    <div class="common-injection">
+      <span title={`客户端设置，仅在规则模式下生效。订阅规则优先。
+${commonStatusCopy()}`}>公共规则</span>
+      {#if commonStatus?.enabled && !commonStatus.effective}
+        <span class="summary-counts" title={commonStatusCopy()}>未生效</span>
+      {/if}
+      <Switch size="sm" checked={commonStatus?.enabled ?? false} onCheckedChange={toggleCommonInjection} disabled={loading || commonSaving} aria-label="在规则模式下注入公共规则" />
+      {#if isLocallyEdited(profileSnapshot, 'routing.injectCommonRules')}
+        <Button variant="ghost" size="icon-xs" aria-label="恢复配置值" title="恢复配置值" onclick={restoreRuleSource} disabled={commonSaving}><RotateCcw /></Button>
+      {/if}
     </div>
-
     <div class="header-actions">
       <Button variant="outline" size="sm" onclick={() => store.openSettings('dns')}>DNS 分流</Button>
       <SegmentedControl.Root
@@ -450,38 +466,6 @@
         <span>新建</span>
       </Button>
     </div>
-  </div>
-
-  <div class="summary-strip">
-    <div class="summary-copy">
-      <ShieldCheck class="summary-icon h-4 w-4" />
-      <span>保存后生成并校验 ZRS 产物。</span>
-    </div>
-    {#if items.length > 0}
-      <div class="summary-counts">
-        <span>{items.length} 个规则集</span>
-        <span>·</span>
-        <span>{readyCount} 个产物就绪</span>
-        {#if sourceCount > 0}
-          <span>·</span>
-          <span>{sourceCount} 个外部来源</span>
-        {/if}
-      </div>
-    {/if}
-  </div>
-
-  <div class="common-injection-row">
-    <div class="common-injection-copy">
-      <span class="common-injection-title">在规则模式下注入公共规则</span>
-      <span class="common-injection-hint">客户端全局设置。{commonStatusCopy()}。机场订阅规则优先，公共规则作为补充，且不会写回订阅原配置。</span>
-    </div>
-    <Button variant="outline" size="sm" onclick={restoreRuleSource} disabled={commonSaving || !isLocallyEdited(profileSnapshot, 'routing.injectCommonRules')}>恢复配置值</Button>
-    <Switch
-      checked={commonStatus?.enabled ?? false}
-      onCheckedChange={toggleCommonInjection}
-      disabled={loading || commonSaving}
-      aria-label="在规则模式下注入公共规则"
-    />
   </div>
 
   {#if pageError}
@@ -641,6 +625,8 @@
     </div>
   {/if}
 </div>
+
+{#if !mobileRoute}{@render sections()}{/if}
 
 <DraggableModal
   title={editingId ? '编辑规则集' : '新建规则集'}
@@ -879,10 +865,9 @@
 <RuleSetMigrationDialog bind:this={migrationDialog} onSaved={()=>load(false)}/>
 
 <style>
-  .rule-sections{display:flex;gap:8px;flex-wrap:wrap;padding:8px 12px;}
-  .rule-sections :global(button){min-height:44px;}
-  .route-section{flex:1;min-height:0;min-width:0;}
-  .route-section.hidden,.rules-root.hidden{display:none;}
+  .rule-sections { display: flex; justify-content: center; flex: none; gap: 4px; padding-top: 8px; }
+  .route-section { flex: 1; min-height: 0; min-width: 0; }
+  .route-section.hidden, .rules-root.hidden { display: none; }
 
   .rules-root {
     flex: 1;
@@ -895,100 +880,23 @@
   .panel-header {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 11px 14px 10px;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    padding: 8px 12px;
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
   }
 
-  .panel-title-group {
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .panel-title {
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--foreground);
-    letter-spacing: -0.01em;
-  }
-
-  .panel-subtitle {
-    font-size: 10.5px;
-    color: var(--muted-foreground);
-    opacity: 0.8;
-  }
-
-  .header-actions,
-  .row-actions,
-  .summary-counts {
+  .header-actions, .row-actions, .common-injection {
     display: flex;
     align-items: center;
     gap: 6px;
-    flex-shrink: 0;
   }
 
-  .summary-strip {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 8px 14px;
-    border-bottom: 1px solid var(--border);
-    background: color-mix(in srgb, var(--accent) 45%, transparent);
-    color: var(--muted-foreground);
-    font-size: 10.5px;
-    flex-shrink: 0;
-  }
-
-  .common-injection-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    padding: 10px 14px;
-    border-bottom: 1px solid var(--border);
-    background: color-mix(in srgb, var(--card) 94%, var(--accent));
-    flex-shrink: 0;
-  }
-
-  .common-injection-copy {
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .common-injection-title {
-    color: var(--foreground);
-    font-size: 12px;
-    font-weight: 600;
-  }
-
-  .common-injection-hint {
-    color: var(--muted-foreground);
-    font-size: 10.5px;
-  }
-
-  .summary-copy {
-    min-width: 0;
-    display: flex;
-    align-items: center;
-    gap: 7px;
-  }
-
-  :global(.summary-icon) {
-    color: var(--accent-foreground);
-    flex-shrink: 0;
-  }
-
-  .summary-counts {
-    font-family: var(--font-mono);
-    white-space: nowrap;
-  }
+  .header-actions { flex-wrap: wrap; margin-left: auto; }
+  .row-actions { flex-shrink: 0; }
+  .common-injection { flex: none; font-size: 12px; }
+  .summary-counts { font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 
   .error-banner {
     display: flex;
@@ -1170,8 +1078,7 @@
 
   .card-view .list-row {
     align-items: flex-start;
-    min-height: 158px;
-    padding: 13px;
+    padding: 10px;
     border: 1px solid var(--border);
     border-radius: 8px;
     background: color-mix(in srgb, var(--card) 94%, var(--muted));
@@ -1187,7 +1094,6 @@
 
   .card-view .row-main {
     align-self: stretch;
-    min-height: 130px;
   }
 
   .card-view .row-top {
@@ -1199,9 +1105,7 @@
   }
 
   .card-view .row-meta {
-    padding: 7px 8px;
-    border-radius: 6px;
-    background: var(--muted);
+    padding: 3px 0;
   }
 
   .card-view .source-line {
@@ -1240,7 +1144,7 @@
     border: 0;
   }
 
-  .card-view .list-row { position: relative; padding-bottom: 48px; }
+  .card-view .list-row { position: relative; padding-bottom: 46px; }
 
   .row-main {
     flex: 1;
@@ -1399,19 +1303,6 @@
   }
 
   @media (max-width: 700px) {
-    .panel-header,
-    .summary-strip {
-      align-items: flex-start;
-      flex-direction: column;
-    }
-
-    .summary-counts { display: none; }
-
-    .header-actions {
-      width: 100%;
-      flex-wrap: wrap;
-    }
-
     .list-scroll.card-view {
       grid-template-columns: 1fr;
     }

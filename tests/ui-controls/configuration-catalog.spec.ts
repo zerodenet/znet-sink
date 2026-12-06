@@ -21,7 +21,7 @@ test('unified catalog local editor preserves host text and saves without activat
 for (const mode of ['unified-lite','unified-pro']) {
   test(`${mode}: shared sources have one configuration, unsynced sources remain actionable`, async ({page}) => {
     await page.goto(`/?panel=profiles&mode=${mode}`);
-    await expect(page.getByRole('heading',{name:'配置管理'})).toBeVisible();
+    await expect(page.getByRole('group',{name:'配置管理'})).toBeVisible();
     await expect(page.getByRole('article',{name:'配置 工作配置',exact:true})).toHaveCount(1);
     const shared=page.getByRole('article',{name:'配置 工作配置',exact:true});
     await expect(shared).toContainText('2 个更新来源');
@@ -185,7 +185,7 @@ for (const [width,height,theme] of [[1200,800,'light'],[900,650,'light'],[900,65
     await page.goto(`/?panel=profiles-shell&mode=unified-preview&theme=${theme}`);
     const rows = page.getByRole('article');
     await expect(rows).toHaveCount(6);
-    await expect(page.getByRole('heading',{name:'配置管理'})).toBeVisible();
+    await expect(page.getByRole('group',{name:'配置管理'})).toBeVisible();
     await expect(page.locator('.config-list')).not.toContainText('https://');
     await page.evaluate(async () => { await document.fonts.ready; await Promise.all(Array.from(document.images, image => image.decode())); });
     const remote = page.getByRole('article',{name:'配置 办公专线'});

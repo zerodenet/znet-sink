@@ -2,15 +2,19 @@ import {test,expect} from '@playwright/test';
 test('restored tool history stays historical and does not start a fresh cache read',async({page})=>{
  await page.goto('/tool-job-scope.html');
  const dns=page.getByRole('region',{name:'DNS 页面'});
- await expect(dns.getByText('任务历史（2）')).toBeVisible();
+ await expect(dns.getByRole('button',{name:'任务历史（2）'})).toBeVisible();
  await expect(page.getByLabel('任务请求')).toHaveText('[]');
  await expect(dns.getByText(/已删除 4 个映射/)).toHaveCount(0);
  await page.getByRole('button',{name:'旧清理事件'}).click();
  await expect(page.getByLabel('任务请求')).toHaveText('[]');
- await dns.getByText('任务历史（2）').click();
- await dns.getByText('#1 · DNS 查询 · 完成',{exact:true}).click();
- await expect(dns.getByText('192.0.2.99',{exact:false})).toBeVisible();
- await expect(dns.getByText('历史只用于追溯，不代表当前网络状态，不会自动重试或触发后续请求。')).toBeVisible();
+ await dns.getByRole('button',{name:'任务历史（2）'}).click();
+ const history=page.getByRole('dialog',{name:'任务历史'});
+ await expect(history).toBeVisible();
+ await history.getByRole('button',{name:'#1 · DNS 查询 · 完成',exact:true}).click();
+ await expect(history.getByText('192.0.2.99',{exact:false})).toBeVisible();
+ await expect(history.getByText('历史记录仅供追溯，不代表当前网络状态。')).toBeVisible();
+ await page.keyboard.press('Escape');
+ await expect(dns.getByRole('button',{name:'任务历史（2）'})).toBeFocused();
 });
 test('current DNS result is cleared on profile or instance change, including late completion',async({page})=>{
  await page.goto('/tool-job-scope.html');
@@ -52,5 +56,5 @@ test('an imprecise task ID is explained and never offered as a current result or
  await expect(dns.getByText(/部分任务身份无法无损表示/)).toBeVisible();
  await expect(dns.getByText(/#9007199254740992/)).toHaveCount(0);
  await expect(page.getByLabel('任务请求')).toHaveText('[]');
- await expect(dns.getByText('任务历史（2）')).toBeVisible();
+ await expect(dns.getByRole('button',{name:'任务历史（2）'})).toBeVisible();
 });
