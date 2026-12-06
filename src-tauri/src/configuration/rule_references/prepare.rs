@@ -15,7 +15,8 @@ pub(crate) struct Prepared {
 }
 fn blocker(profile: Option<&ProxyConfigProfile>, code: &'static str) -> Blocker {
     let reason = match code {
-        "managed_source" => "来源由插件或订阅托管；此入口不能检查或迁移受保护材料",
+        "managed_source" => "托管配置仍引用此规则集；请从其来源调整引用",
+        "orphan_profile_reference" => "已失去所属配置的旧设置仍引用此规则集",
         "source_uninspectable" => "来源没有普通可读正文；无法证明删除不会留下引用",
         "unsupported_source" => "此来源或规则资源不支持普通规则集迁移",
         "source_schema_invalid" => "来源的原生条件结构无法安全检查；原材料保留",
@@ -88,6 +89,39 @@ fn rewrite_wrapper(value: &Value, changes: &[Replacement]) -> AppResult<Value> {
     Ok(result)
 }
 
+/// Inspect retained client settings without applying them to protected or
+/// missing source material. A saved replacement's target is a dependency.
+fn retained_references(edits: &super::super::local_edits::Edits) -> AppResult<Vec<Reference>> {
+    let mut references = Vec::new();
+    if let Some(rows) = edits.get("routeRules") {
+        references.extend(scoped(
+            scan_route_rows(rows)?,
+            None,
+            "profileEdits.routeRules.",
+            None,
+        ));
+    }
+    if let Some(value) = edits.get("ruleSetReferences") {
+        for (index, mapping) in parse_metadata(value)?.replacements.into_iter().enumerate() {
+            references.push(Reference {
+                profile_id: None,
+                field_path: format!("profileEdits.ruleSetReferences.replacements[{index}].toTag"),
+                tag: mapping.to_tag,
+                kind: "route_overlay",
+            });
+        }
+    }
+    if let Some(dns) = edits.get("dns") {
+        references.extend(scoped(
+            wrapper_dns(dns)?,
+            None,
+            "profileEdits.dns.config.",
+            Some("legacy_dns"),
+        ));
+    }
+    Ok(references)
+}
+
 /// Pure fixed graph preparation. No ownership claim is inferred from file paths,
 /// source names or matching arbitrary native tags. Any blocker yields the exact
 /// original AppConfig, never a partly rewritten candidate.
@@ -153,18 +187,11 @@ pub(crate) fn prepare(
     let mut existing = BTreeMap::new();
     let mut source_bytes = 0usize;
     for profile in profiles {
-        // These checks precede any source-body access, including serialization.
-        if profile.managed_source.is_some()
+        let is_managed = profile.managed_source.is_some()
             || subscriptions.iter().any(|s| {
                 s.target_proxy_config_id.as_deref() == Some(&profile.id)
                     && s.managed_source.is_some()
-            })
-        {
-            result
-                .blockers
-                .push(blocker(Some(profile), "managed_source"));
-            continue;
-        }
+            });
         if profile.content.is_none() {
             result
                 .blockers
@@ -205,9 +232,9 @@ pub(crate) fn prepare(
             .and_then(Value::as_array)
             .is_some_and(|rows| {
                 rows.iter().any(|r| {
-                    r.get("tag")
-                        .and_then(Value::as_str)
-                        .is_some_and(|v| v.starts_with("gui-common-"))
+                    r.get("tag").and_then(Value::as_str).is_some_and(|tag| {
+                        tag == result.from_tag || Some(tag) == result.to_tag.as_deref()
+                    })
                 })
             })
         {
@@ -216,6 +243,34 @@ pub(crate) fn prepare(
                 .push(blocker(Some(profile), "generated_tag_collision"));
         }
         let edits = app.profile_edits.get(&profile.id);
+        if is_managed {
+            // The host already has this confirmed source for composition.
+            // Inventory the exact tag without projecting or rewriting it,
+            // opening dependencies, or exposing any protected body.
+            let retained = match edits.map(retained_references).transpose() {
+                Ok(refs) => refs.unwrap_or_default(),
+                Err(_) => {
+                    result
+                        .blockers
+                        .push(blocker(Some(profile), "metadata_invalid"));
+                    Vec::new()
+                }
+            };
+            let selected: Vec<_> = source_refs
+                .into_iter()
+                .chain(retained)
+                .filter(|reference| reference.tag == result.from_tag)
+                .collect();
+            if !selected.is_empty() {
+                result
+                    .blockers
+                    .push(blocker(Some(profile), "managed_source"));
+                if !extend_refs(&mut result, scoped(selected, Some(profile), "", None)) {
+                    return Ok(result);
+                }
+            }
+            continue;
+        }
         let prior = match edits.and_then(|e| e.get("ruleSetReferences")) {
             None => Vec::new(),
             Some(value) => match parse_metadata(value) {
@@ -316,13 +371,35 @@ pub(crate) fn prepare(
             }
         }
     }
-    // Orphan profile overrides must not disappear from the inventory.
-    if app
-        .profile_edits
-        .keys()
-        .any(|id| !profiles.iter().any(|p| &p.id == id))
-    {
-        result.blockers.push(blocker(None, "source_uninspectable"));
+    // A stale profile ID alone is not a dependency. Keep those settings and
+    // block retirement only on a matching retained reference or invalid data.
+    for (id, edits) in &app.profile_edits {
+        if profiles.iter().any(|profile| &profile.id == id) {
+            continue;
+        }
+        let (reason, selected) = match retained_references(edits) {
+            Ok(refs) => {
+                let selected: Vec<_> = refs
+                    .into_iter()
+                    .filter(|reference| reference.tag == result.from_tag)
+                    .map(|mut reference| {
+                        reference.profile_id = Some(id.clone());
+                        reference
+                    })
+                    .collect();
+                if selected.is_empty() {
+                    continue;
+                }
+                ("orphan_profile_reference", selected)
+            }
+            Err(_) => ("metadata_invalid", Vec::new()),
+        };
+        let mut scope = blocker(None, reason);
+        scope.profile_id = Some(id.clone());
+        result.blockers.push(scope);
+        if !extend_refs(&mut result, selected) {
+            return Ok(result);
+        }
     }
     if app
         .client_edits
@@ -366,7 +443,7 @@ pub(crate) fn prepare(
             .blockers
             .push(blocker(None, "reference_budget_exceeded"));
     }
-    if !result.references.is_empty() {
+    if result.blockers.is_empty() && !result.references.is_empty() {
         // The common target is only defined when actual common composition is
         // enabled in rule mode. Do not silently toggle this user's preference.
         let mut effective_settings = app.clone();

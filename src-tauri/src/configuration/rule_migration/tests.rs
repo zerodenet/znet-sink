@@ -169,6 +169,55 @@ fn unused_resource_removal_does_not_rewrite_app_config() {
     );
 }
 #[test]
+fn local_retirement_with_unrelated_managed_and_orphan_settings_leaves_their_data_intact() {
+    let f = fixture(false);
+    let mut managed = lock(f.state.proxy_configs(), "test").unwrap()[0].clone();
+    managed.id = "managed".into();
+    managed.active = false;
+    managed.managed_source = Some(
+        serde_json::from_value(json!({
+            "pluginId":"p","providerId":"c","remoteSubscriptionId":"s"
+        }))
+        .unwrap(),
+    );
+    {
+        let mut profiles = lock(f.state.proxy_configs(), "test").unwrap();
+        profiles.push(managed);
+        app_database::save_domain_data(f.dir.path(), &profiles, &[]).unwrap();
+    }
+    {
+        let mut app = lock(f.state.app_config(), "test").unwrap();
+        app.profile_edits.insert(
+            "retired".into(),
+            BTreeMap::from([("dns".into(), json!({"enabled": false, "config": null}))]),
+        );
+        app_config_store::save(&f.dir.path().join("app-config.json"), &app).unwrap();
+    }
+    let before_app = std::fs::read(f.dir.path().join("app-config.json")).unwrap();
+    let before_profiles = app_database::load_domain_data(f.dir.path())
+        .unwrap()
+        .proxy_configs;
+    let s = snapshot(&f.state, "profile", "old").unwrap();
+    assert!(s.blockers.is_empty() && s.references.is_empty());
+    let plan = preview(&f.state, input(&f, None)).unwrap();
+    let saved = save(&f.state, &plan.plan_id).unwrap();
+    assert_eq!(saved.state, "saved_pending_apply");
+    assert!(!saved.app_config_published && saved.rule_set_removed);
+    assert_eq!(rules_on_disk(&f)[0].id, "target");
+    assert_eq!(
+        std::fs::read(f.dir.path().join("app-config.json")).unwrap(),
+        before_app
+    );
+    let after_profiles = app_database::load_domain_data(f.dir.path())
+        .unwrap()
+        .proxy_configs;
+    assert_eq!(
+        workspace::digest(&before_profiles).unwrap(),
+        workspace::digest(&after_profiles).unwrap()
+    );
+}
+
+#[test]
 fn references_require_explicit_target_and_fixed_plan_never_adopts_later_selection() {
     let f = fixture(true);
     assert_eq!(

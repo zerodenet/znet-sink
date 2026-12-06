@@ -4,6 +4,7 @@ use crate::models::{
     proxy_config::{ProxyConfigCapabilities, ProxyConfigProfile},
     rule_set::{CommonRuleAction, CommonRuleBinding, RuleSetProfile, ZrsArtifact},
 };
+use std::collections::BTreeMap;
 
 const SECRET: &str = "secret-canary-never-echo";
 fn source() -> Value {
@@ -333,42 +334,94 @@ fn prepare_keeps_existing_mapping_history_and_refuses_source_drift() {
     assert_eq!(result.app, app);
 }
 #[test]
-fn managed_admission_precedes_body_and_subscription_owner_cannot_be_bypassed() {
+fn a_managed_owner_blocks_only_real_references_or_uninspectable_material() {
     let rules = vec![resource("old"), resource("new")];
     let app = AppConfig::default();
-    let mut p = profile("p", Value::String(SECRET.into()));
-    p.managed_source = Some(
-        serde_json::from_value(json!({"pluginId":"p","providerId":"c","remoteSubscriptionId":"s"}))
-            .unwrap(),
-    );
-    let result = prepare(
-        &app,
-        std::slice::from_ref(&p),
-        &[],
-        &rules,
-        Some("p"),
-        "old",
-        Some("new"),
-    )
+    let old = super::super::rules::common_tag("old");
+    let owner = json!({"pluginId":"p","providerId":"c","remoteSubscriptionId":"s"});
+    let subscription = serde_json::from_value(json!({
+        "id":"s","name":"s","url":"https://invalid.example/private","enabled":false,
+        "kernel":"zero","format":"json","targetProxyConfigId":"p","updatedAtUnixMs":1,
+        "lastSyncAtUnixMs":null,"lastError":null,"managedSource":owner
+    }))
     .unwrap();
-    assert_eq!(result.blockers[0].reason_code, "managed_source");
-    assert!(!serde_json::to_string(&result.blockers)
-        .unwrap()
-        .contains(SECRET));
-    p.managed_source = None;
-    let subscription=serde_json::from_value(json!({"id":"s","name":"s","url":"https://invalid.example/private","enabled":false,"kernel":"zero","format":"json","targetProxyConfigId":"p","updatedAtUnixMs":1,"lastSyncAtUnixMs":null,"lastError":null,"managedSource":{"pluginId":"p","providerId":"c","remoteSubscriptionId":"s"}})).unwrap();
-    let result = prepare(
-        &app,
-        &[p],
-        &[subscription],
-        &rules,
-        Some("p"),
-        "old",
-        Some("new"),
-    )
-    .unwrap();
-    assert_eq!(result.blockers[0].reason_code, "managed_source");
+    for subscription_owned in [false, true] {
+        let subscriptions = if subscription_owned {
+            std::slice::from_ref(&subscription)
+        } else {
+            &[]
+        };
+        let mut p = profile("p", source());
+        if !subscription_owned {
+            p.managed_source = Some(serde_json::from_value(owner.clone()).unwrap());
+        }
+        let inspect = |p: &ProxyConfigProfile| {
+            prepare(
+                &app,
+                std::slice::from_ref(p),
+                subscriptions,
+                &rules,
+                Some("p"),
+                "old",
+                None,
+            )
+            .unwrap()
+        };
+        let unrelated = inspect(&p);
+        assert!(unrelated.blockers.is_empty() && unrelated.references.is_empty());
+
+        p.content.as_mut().unwrap()["route"]["bypass"] = json!([condition(&old)]);
+        let related = inspect(&p);
+        assert_eq!(related.blockers[0].reason_code, "managed_source");
+        assert_eq!(related.references.len(), 1);
+        assert_eq!(related.references[0].kind, "bypass");
+        assert_eq!(related.app, app);
+
+        p.content = Some(Value::String(SECRET.into()));
+        let invalid = inspect(&p);
+        assert_eq!(invalid.blockers[0].reason_code, "source_schema_invalid");
+        assert!(!serde_json::to_string(&invalid.blockers)
+            .unwrap()
+            .contains(SECRET));
+
+        p.content = None;
+        assert_eq!(inspect(&p).blockers[0].reason_code, "source_uninspectable");
+    }
 }
+
+#[test]
+fn retained_orphan_settings_block_on_a_matching_dependency_only() {
+    let old = super::super::rules::common_tag("old");
+    let another = super::super::rules::common_tag("another");
+    let profiles = [profile("active", source())];
+    let rules = [resource("old")];
+    let mut app = AppConfig::default();
+    let dns = |tag: &str| json!({"enabled":false,"config":{"dispatch":[{"condition":condition(tag),"server":"dns"}]}});
+    app.profile_edits.insert(
+        "retired".into(),
+        BTreeMap::from([
+            ("dns".into(), dns(&another)),
+            ("runtime.udpUpstreamIdleTimeoutSeconds".into(), json!(120)),
+        ]),
+    );
+    let inspect = |app: &AppConfig| {
+        prepare(app, &profiles, &[], &rules, Some("active"), "old", None).unwrap()
+    };
+    let unrelated = inspect(&app);
+    assert!(unrelated.blockers.is_empty() && unrelated.references.is_empty());
+    assert_eq!(unrelated.app, app);
+
+    app.profile_edits
+        .get_mut("retired")
+        .unwrap()
+        .insert("dns".into(), dns(&old));
+    let related = inspect(&app);
+    assert_eq!(related.blockers[0].reason_code, "orphan_profile_reference");
+    assert_eq!(related.references.len(), 1);
+    assert_eq!(related.references[0].profile_id.as_deref(), Some("retired"));
+    assert_eq!(related.app, app);
+}
+
 #[test]
 fn global_and_dormant_dns_scope_and_actual_common_availability_are_explicit() {
     let old = super::super::rules::common_tag("old");
