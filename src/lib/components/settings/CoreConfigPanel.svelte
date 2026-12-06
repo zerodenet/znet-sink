@@ -432,7 +432,7 @@
           <div class="probe-urls-text">
             <span class="probe-urls-title">网络检测地址</span>
             <span class="probe-urls-desc">
-              每行一个 `http` 或 `https` 地址。GUI 不会指定内核代理，而是按应用进程继承的网络环境依次请求；存在代理环境变量时走代理，否则直连。
+              每行一个 http 或 https 地址。GUI 不会指定内核代理，而是按应用进程继承的网络环境依次请求；存在代理环境变量时走代理，否则直连。
             </span>
           </div>
           <Button
@@ -765,10 +765,9 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
-    padding: 12px;
-    border-radius: 8px;
-    border: 1px solid var(--border);
-    background: var(--card);
+    padding-top: 14px;
+    margin-top: 2px;
+    border-top: 1px solid var(--border);
   }
 
   .probe-urls-header {

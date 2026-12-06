@@ -184,18 +184,13 @@
     background: var(--card);
     border: 1px solid var(--border);
     border-radius: 10px;
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
     overflow: hidden;
-    transition: box-shadow 0.15s ease, transform 0.15s ease;
+    transition: border-color 0.15s ease;
   }
 
   .feature-card:hover {
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.07);
-    transform: translateY(-0.5px);
+    border-color: color-mix(in srgb, var(--foreground) 14%, var(--border));
   }
-
-  :global(.dark) .feature-card { box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22); }
-  :global(.dark) .feature-card:hover { box-shadow: 0 2px 8px rgba(0, 0, 0, 0.32); }
 
   .feature-header { display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; }
   .feature-label { font-size: 12px; font-weight: 500; color: var(--muted-foreground); }

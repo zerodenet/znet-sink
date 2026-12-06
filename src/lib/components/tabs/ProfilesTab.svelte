@@ -149,7 +149,7 @@
             </div>
             {#if usage.percent !== null}<progress aria-label="已用额度" value={usage.percent} max="100"></progress>{/if}</div>
           {/if}
-          {#if kind === 'local' && entry.updatedAtUnixMs > 0}
+          {#if kind === 'local' && Number.isFinite(entry.updatedAtUnixMs) && entry.updatedAtUnixMs > 0}
             <div class="dates"><span><Clock3 class="size-3.5" />保存 {shortDate.format(entry.updatedAtUnixMs)}</span>{#if entry.format}<span>{entry.format.toUpperCase()}</span>{/if}</div>
           {/if}
           {#if single && (single.lastSyncAtUnixMs != null || single.expireAtUnixMs != null)}
@@ -265,7 +265,7 @@
   .list-shell { min-height:0; overflow:auto; padding:0 4px; }
   .config-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr)); gap:12px; align-items:stretch; }
   .config-card { display:flex; flex-direction:column; min-width:0; gap:12px; padding:16px 16px 8px; border:1px solid var(--border); border-radius:12px; background:var(--card); }
-  .config-card.active { border-color:var(--accent-foreground); }
+  .config-card.active { border-color:var(--accent-foreground); background:color-mix(in srgb, var(--accent) 42%, var(--card)); }
   .identity,.tools,.dates,.dates span,.in-use { display:flex; align-items:center; }
   .identity { gap:12px; }
   .heading { flex:1; min-width:0; }

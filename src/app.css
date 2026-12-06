@@ -44,60 +44,60 @@
 }
 
 /* ============================================
-   LIGHT MODE — Warm layered whites, Apple-like
+   LIGHT MODE — Crisp neutral desktop utility
    ============================================ */
 :root {
   color-scheme: light;
 
-  /* Core surfaces */
-  --background:        #F2F2F5;
-  --foreground:        #1A1A1E;
+  /* Core surfaces: distinct opaque ground & elevated panels */
+  --background:        #F4F5F7;
+  --foreground:        #14171F;
 
-  /* Card = frosted glass feel */
-  --card:              rgba(255, 255, 255, 0.88);
-  --border:            rgba(0, 0, 0, 0.055);
+  /* Card: clean opaque panel with single hairline elevation */
+  --card:              #FFFFFF;
+  --border:            rgba(15, 23, 42, 0.085);
   --popover:           #FFFFFF;
-  --popover-foreground: #1A1A1E;
+  --popover-foreground: #14171F;
 
-  /* Surface = slightly elevated from background */
-  --surface:           rgba(255, 255, 255, 0.65);
-  --surface-border:    rgba(0, 0, 0, 0.042);
+  /* Surface: subtle recessed sidebar / well */
+  --surface:           #F8F9FB;
+  --surface-border:    rgba(15, 23, 42, 0.065);
 
-  /* Primary = near-black for desktop utility feel */
-  --primary:           #18181B;
-  --primary-foreground: #FAFAFA;
-  --secondary:         #E7E7EC;
-  --secondary-foreground: #27272A;
-  --input:             rgba(24, 24, 27, 0.14);
+  /* Primary: crisp ink for utility actions */
+  --primary:           #181B20;
+  --primary-foreground: #FAFAFC;
+  --secondary:         #E9ECF1;
+  --secondary-foreground: #232732;
+  --input:             rgba(15, 23, 42, 0.14);
   --ring:              #2563EB;
 
-  /* Muted */
-  --muted:             rgba(0, 0, 0, 0.04);
-  --muted-foreground:  #78788C;
+  /* Muted: calibrated neutral-slate (WCAG AA >= 4.8:1 on card/ground) */
+  --muted:             rgba(15, 23, 42, 0.045);
+  --muted-foreground:  #5C6372;
 
-  /* Accent = subtle blue tint */
-  --accent:            rgba(59, 130, 246, 0.08);
+  /* Accent: unified precision steel-blue across light & dark */
+  --accent:            rgba(37, 99, 235, 0.08);
   --accent-foreground: #1D4ED8;
 
   /* Semantic */
-  --destructive:       #EF4444;
-  --destructive-foreground: #FFF;
-  --success:           #22C55E;
-  --warning:           #F59E0B;
+  --destructive:       #DC2626;
+  --destructive-foreground: #FFFFFF;
+  --success:           #16A34A;
+  --warning:           #D97706;
 
-  /* Title bar = translucent toolbar */
-  --titlebar:          rgba(242, 242, 245, 0.82);
-  --titlebar-border:   rgba(0, 0, 0, 0.065);
+  /* Title bar: calm opaque desktop chrome */
+  --titlebar:          #ECEEF2;
+  --titlebar-border:   rgba(15, 23, 42, 0.085);
 
-  /* Dialog = opaque elevated surface */
+  /* Dialog: elevated opaque surface */
   --dialog-bg:         #FFFFFF;
-  --dialog-overlay-bg: rgba(0, 0, 0, 0.35);
-  --dialog-shadow:     0 24px 60px rgba(0, 0, 0, 0.15), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  --dialog-overlay-bg: rgba(15, 23, 42, 0.34);
+  --dialog-shadow:     0 20px 52px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(15, 23, 42, 0.06);
 
   /* Segmented control */
-  --segment-bg:        rgba(0, 0, 0, 0.055);
+  --segment-bg:        rgba(15, 23, 42, 0.055);
   --segment-active-bg: #FFFFFF;
-  --segment-active-shadow: 0 1px 3px rgba(0,0,0,0.12), 0 0 0 0.5px rgba(0,0,0,0.06);
+  --segment-active-shadow: 0 1px 2px rgba(15, 23, 42, 0.10), 0 0 0 0.5px rgba(15, 23, 42, 0.06);
 
   /* Control sizing — follows Settings > General */
   --control-height-compact: 26px;
@@ -110,54 +110,54 @@
 }
 
 /* ============================================
-   DARK MODE — Deep graphite, blue-gray tint
+   DARK MODE — Precision graphite, unified blue
    ============================================ */
 .dark {
   color-scheme: dark;
 
-  --background:        #0F1014;
-  --foreground:        #E8E8F0;
+  --background:        #0D0F12;
+  --foreground:        #ECEEF2;
 
-  --card:              rgba(255, 255, 255, 0.042);
-  --border:            rgba(255, 255, 255, 0.064);
-  --popover:           #1C1E26;
-  --popover-foreground: #E8E8F0;
+  --card:              #15181E;
+  --border:            rgba(255, 255, 255, 0.085);
+  --popover:           #1B1F27;
+  --popover-foreground: #ECEEF2;
 
-  --surface:           rgba(255, 255, 255, 0.028);
-  --surface-border:    rgba(255, 255, 255, 0.052);
+  --surface:           #111419;
+  --surface-border:    rgba(255, 255, 255, 0.065);
 
-  --primary:           #E8E8F0;
-  --primary-foreground: #0F1014;
-  --secondary:         rgba(255, 255, 255, 0.10);
-  --secondary-foreground: #F4F4F5;
+  --primary:           #ECEEF2;
+  --primary-foreground: #0D0F12;
+  --secondary:         rgba(255, 255, 255, 0.09);
+  --secondary-foreground: #F1F3F6;
   --input:             rgba(255, 255, 255, 0.14);
-  --ring:              #818CF8;
+  --ring:              #3B82F6;
 
-  --muted:             rgba(255, 255, 255, 0.06);
-  --muted-foreground:  #8E8EA8;
+  --muted:             rgba(255, 255, 255, 0.055);
+  --muted-foreground:  #949BA8;
 
-  --accent:            rgba(99, 102, 241, 0.14);
-  --accent-foreground: #A5B4FC;
+  --accent:            rgba(59, 130, 246, 0.13);
+  --accent-foreground: #60A5FA;
 
   --destructive:       #F87171;
   --destructive-foreground: #1A0A0A;
   --success:           #4ADE80;
   --warning:           #FBBF24;
 
-  --titlebar:          rgba(15, 16, 20, 0.88);
-  --titlebar-border:   rgba(255, 255, 255, 0.07);
+  --titlebar:          #12151A;
+  --titlebar-border:   rgba(255, 255, 255, 0.08);
 
-  --dialog-bg:         #1C1E26;
-  --dialog-overlay-bg: rgba(0, 0, 0, 0.55);
-  --dialog-shadow:     0 24px 80px rgba(0, 0, 0, 0.5), 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+  --dialog-bg:         #181C23;
+  --dialog-overlay-bg: rgba(0, 0, 0, 0.56);
+  --dialog-shadow:     0 24px 64px rgba(0, 0, 0, 0.52), 0 0 0 1px rgba(255, 255, 255, 0.07);
 
-  --segment-bg:        rgba(255, 255, 255, 0.06);
-  --segment-active-bg: rgba(255, 255, 255, 0.12);
-  --segment-active-shadow: 0 1px 3px rgba(0,0,0,0.4), 0 0 0 0.5px rgba(255,255,255,0.08);
+  --segment-bg:        rgba(255, 255, 255, 0.065);
+  --segment-active-bg: #232833;
+  --segment-active-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 0 0 0.5px rgba(255, 255, 255, 0.08);
 }
 
 /* ============================================
-   GLOBAL BASE
+   GLOBAL BASE & BROWSER SURFACES
    ============================================ */
 html {
   width: 100%;
@@ -176,9 +176,28 @@ body {
   overscroll-behavior: none;
   background: var(--background);
   color: var(--foreground);
+  caret-color: var(--ring);
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 1.55;
+}
+
+.dark body {
+  letter-spacing: 0.004em;
+  line-height: 1.58;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--ring) 22%, transparent);
+  color: var(--foreground);
+}
+
+h1, h2, h3, h4 {
+  text-wrap: balance;
+}
+
+p {
+  text-wrap: pretty;
 }
 
 /* ============================================
@@ -274,16 +293,24 @@ body {
    UTILITY TOKENS
    ============================================ */
 
-/* Desktop card — integrates into workspace */
+/* Desktop card — single hairline elevation without blurry shadow stacking */
 .desk-card {
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: 10px;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 0 0 0.5px rgba(0, 0, 0, 0.02);
 }
 
-.dark .desk-card {
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25), 0 0 0 0.5px rgba(255, 255, 255, 0.04);
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* Lite hero: keep cumulative upload/download values outside the 164px ring. */

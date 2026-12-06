@@ -2249,12 +2249,13 @@
 
   .actions {
     position: sticky;
-    bottom: 0;
+    bottom: calc(var(--section-pad-y, 0px) * -1);
     z-index: 2;
     justify-content: flex-end;
-    margin-top: 14px;
-    padding: 10px 0 2px;
-    background: linear-gradient(to bottom, transparent 0, var(--card) 10px, var(--card) 100%);
+    margin: 14px calc(var(--section-pad-x, 0px) * -1) calc(var(--section-pad-y, 0px) * -1);
+    padding: 12px var(--section-pad-x, 0px) max(12px, var(--section-pad-y, 0px));
+    border-top: 1px solid var(--border);
+    background: var(--card);
   }
 
   @media (max-width: 900px) {

@@ -110,7 +110,7 @@
 
     <div
       bind:this={dialogElement}
-      class="relative z-10 w-full max-w-[390px] rounded-xl border border-border bg-background p-5 shadow-2xl outline-none"
+      class="relative z-10 w-full max-w-[390px] rounded-xl border border-border bg-popover p-5 text-popover-foreground shadow-2xl outline-none"
       role="alertdialog"
       aria-modal="true"
       aria-labelledby="action-confirm-title"
@@ -118,7 +118,7 @@
       tabindex="-1"
     >
       <div class="flex items-start gap-3">
-        <span class="mt-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-lg bg-destructive/10 text-destructive">
+        <span class={`mt-0.5 inline-flex size-8 shrink-0 items-center justify-center rounded-full ${destructive ? 'bg-destructive/10 text-destructive' : 'bg-accent text-accent-foreground'}`}>
           <AlertTriangle class="size-4" />
         </span>
         <div class="min-w-0 flex-1">

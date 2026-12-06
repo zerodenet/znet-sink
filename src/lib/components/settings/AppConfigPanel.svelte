@@ -10,6 +10,7 @@
   }
 
   import bypassDefaults from '$lib/constants/bypass-defaults.json';
+  import { Check } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import { Textarea } from '$lib/components/ui/textarea';
   import { appendLog, getAppErrorMessage, getAppConfig, getProfileSettings, updateAppConfig, guiLogPaths, type GuiLogPaths } from '$lib/services/core';
@@ -361,13 +362,19 @@
         {:else}
           <div class="menu-button-row">
             {#each menuTabs as tab}
+              {@const visible = isMenuVisible(tab.id)}
               <Button variant="outline" size="sm"
                 type="button"
-
+                class="menu-toggle-chip"
                 onclick={() => toggleMenuVisibility(tab.id)}
                 disabled={updatingMenuKey !== null || loading}
-                aria-pressed={isMenuVisible(tab.id)}
+                aria-pressed={visible}
               >
+                {#if visible}
+                  <Check class="h-3 w-3 shrink-0" aria-hidden="true" />
+                {:else}
+                  <span class="menu-chip-dot" aria-hidden="true"></span>
+                {/if}
                 <span>{TAB_LABELS[tab.id] ?? tab.label}{tab.comingSoon ? '（敬请期待）' : ''}</span>
               </Button>
             {/each}
@@ -517,7 +524,7 @@
           <Button variant="outline" size="sm"  onclick={() => copyToClipboard(logPaths!.logFile, 'logFile')}>
             {copiedField === 'logFile' ? '已复制' : '复制'}
           </Button>
-          <Button variant="default" size="sm"  onclick={() => revealLogFile(logPaths!.logFile)}>打开目录</Button>
+          <Button variant="outline" size="sm"  onclick={() => revealLogFile(logPaths!.logFile)}>打开目录</Button>
         </div>
       </div>
 
@@ -530,7 +537,7 @@
           <Button variant="outline" size="sm"  onclick={() => copyToClipboard(logPaths!.coreLogFile, 'coreLogFile')}>
             {copiedField === 'coreLogFile' ? '已复制' : '复制'}
           </Button>
-          <Button variant="default" size="sm"  onclick={() => revealLogFile(logPaths!.coreLogFile)}>打开目录</Button>
+          <Button variant="outline" size="sm"  onclick={() => revealLogFile(logPaths!.coreLogFile)}>打开目录</Button>
         </div>
       </div>
 
@@ -543,7 +550,7 @@
           <Button variant="outline" size="sm"  onclick={() => copyToClipboard(logPaths!.logsDir, 'logsDir')}>
             {copiedField === 'logsDir' ? '已复制' : '复制'}
           </Button>
-          <Button variant="default" size="sm"  onclick={() => openDirectory(logPaths!.logsDir)}>打开</Button>
+          <Button variant="outline" size="sm"  onclick={() => openDirectory(logPaths!.logsDir)}>打开</Button>
         </div>
       </div>
 
@@ -556,7 +563,7 @@
           <Button variant="outline" size="sm"  onclick={() => copyToClipboard(logPaths!.dataDir, 'dataDir')}>
             {copiedField === 'dataDir' ? '已复制' : '复制'}
           </Button>
-          <Button variant="default" size="sm"  onclick={() => openDirectory(logPaths!.dataDir)}>打开</Button>
+          <Button variant="outline" size="sm"  onclick={() => openDirectory(logPaths!.dataDir)}>打开</Button>
         </div>
       </div>
     {:else}
@@ -577,19 +584,17 @@
   }
 
   .config-section-title {
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.07em;
-    text-transform: uppercase;
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
     color: var(--muted-foreground);
     padding: 0 0 8px;
-    opacity: 0.7;
   }
 
   .config-separator {
     height: 1px;
     background: var(--border);
-    margin: 16px 0;
+    margin: 20px 0 18px;
   }
 
   .settings-error {
@@ -640,7 +645,6 @@
   .label-desc {
     font-size: 11.5px;
     color: var(--muted-foreground);
-    opacity: 0.8;
     line-height: 1.5;
   }
 
@@ -649,26 +653,57 @@
   }
 
   .menu-panel {
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    background: var(--card);
-    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 4px 0 2px;
   }
 
   .menu-panel-head {
-    padding: 12px 14px;
-    border-bottom: 1px solid var(--border);
     display: flex;
     flex-direction: column;
-    gap: 3px;
-    background: var(--muted);
+    gap: 2px;
   }
 
   .menu-button-row {
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     gap: 8px;
-    padding: 14px;
+  }
+
+  .menu-button-row :global(.menu-toggle-chip) {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .menu-chip-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    border: 1.25px solid currentColor;
+    opacity: 0.6;
+    flex-shrink: 0;
+  }
+
+  .menu-button-row :global(.menu-toggle-chip[aria-pressed='false']) {
+    color: var(--muted-foreground);
+    border-style: dashed;
+    border-color: color-mix(in srgb, var(--foreground) 20%, var(--border));
+    background: transparent;
+    opacity: 0.92;
+  }
+
+  .menu-button-row :global(.menu-toggle-chip[aria-pressed='false']:hover:not(:disabled)) {
+    color: var(--foreground);
+    border-color: color-mix(in srgb, var(--foreground) 34%, var(--border));
+    background: var(--muted);
+    opacity: 1;
+  }
+
+  @media (max-width: 640px) {
+    .menu-button-row {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
   }
 
   .config-loading {

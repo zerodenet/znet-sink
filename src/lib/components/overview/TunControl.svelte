@@ -10,7 +10,13 @@
 </script>
 
 <section class="feature-card" aria-label="TUN 与网络栈">
-  <header><span class="feature-label">高级功能</span><button data-slot="surface-button" onclick={onRecover} disabled={!tun?.enabled || switching} aria-label="立即重试 TUN 网络恢复">{switching ? '处理中…' : '立即重试'}</button><button data-slot="surface-button" onclick={onInspect} aria-label="查看 TUN 接管详情">详情<ChevronRight size={11}/></button></header>
+  <header>
+    <span class="feature-label">高级功能</span>
+    <div class="feature-header-actions">
+      <button data-slot="surface-button" onclick={onRecover} disabled={!tun?.enabled || switching} aria-label="立即重试 TUN 网络恢复">{switching ? '处理中…' : '立即重试'}</button>
+      <button data-slot="surface-button" onclick={onInspect} aria-label="查看 TUN 接管详情">详情<ChevronRight size={11}/></button>
+    </div>
+  </header>
   <div class="feature-row">
     <span class="feature-dot" class:healthy class:failed></span>
     <div class="feature-copy"><div class="feature-main"><span class="feature-name">TUN 网卡</span><strong class:danger={failed}>{switching ? '切换中…' : model.tunLabel}</strong></div><span class="feature-meta">{model.tunConfirmed && tun?.enabled ? `${tun.name} · ${tun.autoRoute ? '自动路由' : '手动路由'}` : '接管系统网络流量'}</span></div>
@@ -21,12 +27,14 @@
 </section>
 
 <style>
-  .feature-card { display:flex; flex-direction:column; gap:9px; min-width:0; min-height:96px; padding:11px 13px; background:var(--card); border:1px solid var(--border); border-radius:10px; box-shadow:0 1px 2px rgba(0,0,0,.04); transition:box-shadow .15s,transform .15s; }
-  .feature-card:hover { box-shadow:0 2px 6px rgba(0,0,0,.07); transform:translateY(-.5px); }
+  .feature-card { display:flex; flex-direction:column; gap:9px; min-width:0; min-height:96px; padding:12px 14px; background:var(--card); border:1px solid var(--border); border-radius:10px; transition:border-color .15s ease; }
+  .feature-card:hover { border-color:color-mix(in srgb,var(--foreground) 14%,var(--border)); }
   header { display:flex; align-items:center; justify-content:space-between; gap:8px; }.feature-label { font-size:12px; font-weight:500; color:var(--muted-foreground); }
-  header button { display:flex; align-items:center; gap:2px; font-size:11px; color:var(--muted-foreground); cursor:pointer; }
+  .feature-header-actions { display:flex; align-items:center; gap:6px; }
+  header button { display:inline-flex; align-items:center; gap:2px; padding:2px 5px; border-radius:4px; font-size:11px; color:var(--muted-foreground); cursor:pointer; transition:background .12s ease, color .12s ease; }
+  header button:hover:not(:disabled) { background:var(--muted); color:var(--foreground); }
   .feature-row { display:flex; align-items:center; gap:7px; min-width:0; }.feature-dot { width:7px; height:7px; flex-shrink:0; border-radius:50%; background:var(--muted-foreground); }.feature-dot.healthy { background:var(--success); }.feature-dot.failed { background:var(--destructive); }
-  .feature-copy { min-width:0; flex:1; display:flex; flex-direction:column; gap:2px; }.feature-main { display:flex; align-items:center; flex-wrap:wrap; gap:4px 8px; }.feature-name { min-width:68px; color:var(--muted-foreground); font-size:11.5px; font-weight:500; }strong { font-size:11.5px; font-weight:600; }
-  .feature-meta { color:var(--muted-foreground); font-size:10px; font-family:var(--font-mono); }.egress-summary { margin-top:auto; padding-top:8px; border-top:1px solid var(--border); color:var(--muted-foreground); font-size:11px; }.danger { color:var(--destructive); }
+  .feature-copy { min-width:0; flex:1; display:flex; flex-direction:column; gap:2px; }.feature-main { display:flex; align-items:center; flex-wrap:wrap; gap:4px 7px; }.feature-name { width:66px; flex-shrink:0; color:var(--muted-foreground); font-size:11.5px; font-weight:500; }strong { font-size:11.5px; font-weight:600; }
+  .feature-meta { color:var(--muted-foreground); font-size:10.5px; font-family:var(--font-mono); }.egress-summary { margin-top:auto; padding-top:8px; border-top:1px solid var(--border); color:var(--muted-foreground); font-size:11.5px; }.danger { color:var(--destructive); }
   button:focus-visible { outline:2px solid var(--ring); outline-offset:3px; }
 </style>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Download, X } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import { updater, formatBytes } from '$lib/services/updater.svelte';
   import { warning } from '$lib/services/toast.svelte';
@@ -19,21 +20,9 @@
 
 {#if visible}
   <div class="update-banner" role="status" aria-live="polite">
-    <span class="update-dot pulse" aria-hidden="true"></span>
-    <svg
-      class="update-icon"
-      width="15"
-      height="15"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      stroke-width="1.6"
-      stroke-linecap="round"
-      stroke-linejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M8 2v8M4.5 6.5L8 10l3.5-3.5M2.5 12.5h11" />
-    </svg>
+    <span class="update-icon" aria-hidden="true">
+      <Download size={14} strokeWidth={2} />
+    </span>
     <div class="update-content">
       {#if updater.downloading}
         <span class="update-label">下载更新中</span>
@@ -54,15 +43,11 @@
     </Button>
     {#if !updater.downloading}
       <Button variant="ghost" size="icon-sm"
-
         onclick={() => (dismissed = true)}
         title="本次启动不再提示"
         aria-label="关闭更新提示"
       >
-        <svg width="10" height="10" viewBox="0 0 10 10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
-          <line x1="2" y1="2" x2="8" y2="8" />
-          <line x1="8" y1="2" x2="2" y2="8" />
-        </svg>
+        <X size={13} />
       </Button>
     {/if}
     {#if updater.downloading}
@@ -83,40 +68,25 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 9px;
+    gap: 10px;
     padding: 9px 12px;
     border-radius: 10px;
-    border: 1px solid rgba(245, 158, 11, 0.28);
-    background: rgba(245, 158, 11, 0.08);
+    border: 1px solid color-mix(in srgb, var(--ring) 26%, var(--border));
+    background: color-mix(in srgb, var(--accent) 55%, var(--card));
     flex-shrink: 0;
     overflow: hidden;
     width: 100%;
   }
 
-  .update-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: #f59e0b;
-    flex-shrink: 0;
-  }
-
-  .update-dot.pulse {
-    animation: update-pulse 1.4s ease-in-out infinite;
-  }
-
-  @keyframes update-pulse {
-    0%,
-    100% {
-      opacity: 1;
-    }
-    50% {
-      opacity: 0.35;
-    }
-  }
-
   .update-icon {
-    color: #d97706;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--ring) 14%, transparent);
+    color: var(--accent-foreground);
     flex-shrink: 0;
   }
 
@@ -138,7 +108,7 @@
   .update-version {
     font-family: var(--font-mono);
     font-weight: 600;
-    color: #d97706;
+    color: var(--accent-foreground);
     font-variant-numeric: tabular-nums;
   }
 
@@ -166,13 +136,13 @@
     right: 0;
     bottom: 0;
     height: 2px;
-    background: rgba(245, 158, 11, 0.18);
+    background: color-mix(in srgb, var(--ring) 18%, transparent);
     overflow: hidden;
   }
 
   .update-progress-fill {
     height: 100%;
-    background: #f59e0b;
+    background: var(--ring);
     transition: width 0.2s ease;
   }
 
@@ -184,11 +154,6 @@
   @keyframes update-indeterminate {
     0% { transform: translateX(-100%); }
     100% { transform: translateX(400%); }
-  }
-
-  :global(.dark) .update-banner {
-    border-color: rgba(245, 158, 11, 0.32);
-    background: rgba(245, 158, 11, 0.1);
   }
 
   @media (max-width: 640px) {

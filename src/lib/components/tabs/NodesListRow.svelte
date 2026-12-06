@@ -79,7 +79,7 @@
         {node.cleanName || node.name}
       </span>
       <div class="node-meta">
-        <span class="proto-label" style="background: {protocolStyle.bg}; color: {protocolStyle.color};">{getGroupKindStyle(node.protocol)?.label ?? protocolStyle.label}</span>
+        <span class="proto-label">{getGroupKindStyle(node.protocol)?.label ?? protocolStyle.label}</span>
         {#each chips as chip (chip.key)}
           <span class="attr-chip tone-{chip.tone}" title={chip.title}>{chip.label}</span>
         {/each}
@@ -156,13 +156,8 @@
   .node-row:hover { background: var(--muted); }
 
   .node-row.active {
-    background: rgba(99, 102, 241, 0.05);
-    border-color: rgba(99, 102, 241, 0.12);
-  }
-
-  :global(.dark) .node-row.active {
-    background: rgba(99, 102, 241, 0.08);
-    border-color: rgba(165, 180, 252, 0.12);
+    background: color-mix(in srgb, var(--accent) 55%, var(--card));
+    border-color: color-mix(in srgb, var(--ring) 28%, var(--border));
   }
 
   .node-main {
@@ -205,13 +200,7 @@
     border-color: var(--accent-foreground);
     opacity: 1;
     background: var(--accent-foreground);
-    box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.15);
-  }
-
-  :global(.dark) .node-radio.on {
-    border-color: #a5b4fc;
-    background: #a5b4fc;
-    box-shadow: 0 0 0 2px rgba(165, 180, 252, 0.15);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 18%, transparent);
   }
 
   .node-spin-inline {
@@ -277,11 +266,14 @@
   .proto-label {
     display: inline-flex;
     align-items: center;
-    height: 15px;
+    height: 17px;
     padding: 0 5px;
-    border-radius: 3px;
-    font-size: 9px;
-    font-weight: 700;
+    border-radius: 4px;
+    background: var(--muted);
+    border: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+    color: var(--muted-foreground);
+    font-size: 10px;
+    font-weight: 600;
     letter-spacing: 0.03em;
     text-transform: uppercase;
     white-space: nowrap;
@@ -309,9 +301,9 @@
   }
 
   .attr-chip.tone-accent {
-    background: rgba(99, 102, 241, 0.10);
+    background: var(--accent);
     color: var(--accent-foreground);
-    border-color: rgba(99, 102, 241, 0.18);
+    border-color: color-mix(in srgb, var(--ring) 22%, transparent);
   }
 
   .attr-chip.tone-warning {
