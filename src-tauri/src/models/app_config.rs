@@ -5,6 +5,9 @@ use super::dns_config::ClientDnsConfig;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
+    /// Client-owned endpoint definitions shared by proxy configurations.
+    #[serde(default)]
+    pub user_endpoints: Vec<serde_json::Value>,
     /// Optional mobile system notifications. This is intent, never system permission.
     #[serde(default)]
     pub mobile_notifications_enabled: bool,
@@ -45,6 +48,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            user_endpoints: Vec::new(),
             mobile_notifications_enabled: false,
             release_preferences: Default::default(),
             client_edits: Some(Default::default()),

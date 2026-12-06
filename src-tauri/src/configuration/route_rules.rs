@@ -77,6 +77,10 @@ fn replace_rules(config: &mut Value, rules: Vec<Value>) -> AppResult<()> {
     Ok(())
 }
 pub(crate) fn apply(base: &Value, metadata: &Value) -> AppResult<Value> {
+    apply_to(base, base, metadata)
+}
+
+pub(super) fn apply_to(base: &Value, config: &Value, metadata: &Value) -> AppResult<Value> {
     let overlay = parse(metadata)?;
     if overlay.source_digest != source_digest(base)? {
         return Err(AppError::conflict(
@@ -88,7 +92,7 @@ pub(crate) fn apply(base: &Value, metadata: &Value) -> AppResult<Value> {
     // Check every rule, including disabled rows, against real source targets.
     // native_validation inspects the typed schema and blocks rule_sets/GeoIP
     // before the native parser can reach any filesystem-dependent compilation.
-    let mut all = base.clone();
+    let mut all = config.clone();
     replace_rules(
         &mut all,
         overlay.rows.iter().map(|row| row.rule.clone()).collect(),

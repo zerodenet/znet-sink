@@ -39,7 +39,9 @@ pub(crate) fn finalize_with_assets(
         .and_then(|id| inputs.app.profile_edits.get(id))
         .and_then(|edits| edits.get("routeRules"))
     {
-        let projected = super::route_rules::apply(base, metadata)?;
+        let mut source = base.clone();
+        super::user_endpoints::merge(&mut source, &inputs.app.user_endpoints)?;
+        let projected = super::route_rules::apply_to(base, &source, metadata)?;
         report.compare("profile_route_rules", &["/route/rules"], base, &projected);
         Some(projected)
     } else {
@@ -125,6 +127,9 @@ pub(crate) fn finalize_with_assets(
         &mut config,
         |config| preferences::apply_bypass(config, base, &inputs.app),
     )?;
+    report.apply("endpoint_dns", &["/runtime/dns"], &mut config, |config| {
+        super::endpoint_dns::apply(config, &inputs.app.user_endpoints)
+    })?;
     let mut candidate = Candidate { config, report };
     materialize(&mut candidate)?;
     super::route_integrity::validate(&candidate.config)?;

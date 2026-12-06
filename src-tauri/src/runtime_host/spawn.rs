@@ -125,24 +125,33 @@ pub(super) fn spawn_core_child(
 
     // Running means the IPC endpoint is healthy and belongs to this exact
     // child, including when starting after an upgrade or watchdog recovery.
-    let ready = readiness::wait_for_ready(&mut child, &snapshot.endpoint).and_then(|()| {
-        crate::kernel::connection::reset_endpoint(&snapshot.endpoint);
-        tauri::async_runtime::block_on(crate::services::core_config::apply_active_runtime(
-            state,
-            crate::models::core::CoreIpcOptions {
-                socket: Some(snapshot.endpoint.path.clone()),
-                timeout_ms: Some(5000),
-            },
-        ))
-    });
-    if let Err(readiness_error) = ready {
+    let ready = readiness::wait_for_ready(&mut child, &snapshot.endpoint)
+        .map_err(|error| (ProcessEvent::ReadinessFailed, "startup readiness", error))
+        .and_then(|()| {
+            crate::kernel::connection::reset_endpoint(&snapshot.endpoint);
+            tauri::async_runtime::block_on(crate::services::core_config::apply_active_runtime(
+                state,
+                crate::models::core::CoreIpcOptions {
+                    socket: Some(snapshot.endpoint.path.clone()),
+                    timeout_ms: Some(5000),
+                },
+            ))
+            .map_err(|error| {
+                (
+                    ProcessEvent::ConfigurationRejected,
+                    "active configuration apply",
+                    error,
+                )
+            })
+        });
+    if let Err((event, phase, error)) = ready {
         let _ = child.kill();
         let exit_status = child.wait().ok();
         let _ = stderr_handle.join();
         let exit_code = exit_status.and_then(|status| status.code());
         let message = format!(
-            "core process failed startup readiness: {} (code={})",
-            readiness_error.message,
+            "core process failed {phase}: {} (code={})",
+            error.message,
             exit_code
                 .map(|code| code.to_string())
                 .unwrap_or_else(|| "unknown".to_string())
@@ -162,7 +171,7 @@ pub(super) fn spawn_core_child(
         }
         let _ = logs::append_host_entry(
             state,
-            HostEvent::Process(ProcessEvent::ReadinessFailed),
+            HostEvent::Process(event),
             LogLevel::Error,
             message.clone(),
             Some(json!({
@@ -170,7 +179,8 @@ pub(super) fn spawn_core_child(
                 "exitCode": exit_code,
                 "configPath": snapshot.config_path,
                 "endpoint": snapshot.endpoint,
-                "readinessError": readiness_error,
+                "phase": phase,
+                "startupError": error,
             })),
         );
         return Err(AppError::internal(message));

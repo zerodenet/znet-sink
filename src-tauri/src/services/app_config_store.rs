@@ -9,6 +9,8 @@ use super::{
 use crate::errors::{AppError, AppResult};
 use crate::models::app_config::AppConfig;
 
+mod user_endpoints_recovery;
+
 const CONFIG_FILE_NAME: &str = "app-config.json";
 static STORE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -23,6 +25,10 @@ fn backup_path(path: &Path) -> PathBuf {
 }
 
 fn read(path: &Path) -> AppResult<AppConfig> {
+    read_document(path).map(|(_, config)| config)
+}
+
+fn read_document(path: &Path) -> AppResult<(Vec<u8>, AppConfig)> {
     let content = fs::read(path).map_err(|error| io_error(path, "read", error))?;
     let mut config: AppConfig = serde_json::from_slice(&content).map_err(|error| AppError {
         code: "invalid_argument",
@@ -30,7 +36,7 @@ fn read(path: &Path) -> AppResult<AppConfig> {
         details: Some(serde_json::json!({ "path": path })),
     })?;
     super::bypass::normalize(&mut config)?;
-    Ok(config)
+    Ok((content, config))
 }
 
 pub fn load_or_default(path: &Path) -> AppResult<AppConfig> {
@@ -44,43 +50,74 @@ pub fn load_or_default(path: &Path) -> AppResult<AppConfig> {
         super::bypass::normalize(&mut config)?;
         return Ok(config);
     }
-    match read(path) {
-        // An unresolved write may still expose its actual valid local value for
-        // display. It never provides a clean history token or write permission.
-        Ok(config) => Ok(config),
+    let (raw, mut config, recover_primary) = match read_document(path) {
+        Ok((raw, config)) => (raw, config, false),
         Err(original) => {
             history.token()?;
-            let config = read(&backup).map_err(|_| original)?;
-            let content = serde_json::to_vec_pretty(&config)
-                .map_err(|_| AppError::internal("app config encoding failed"))?;
-            history.mutate(&content, None, None, || {
-                if path.exists() {
-                    let bytes =
-                        fs::read(path).map_err(|error| io_error(path, "preserve", error))?;
-                    let mut preserved = tempfile::Builder::new()
-                        .prefix("app-config-corrupt-")
-                        .suffix(".json")
-                        .tempfile_in(
-                            path.parent()
-                                .filter(|p| !p.as_os_str().is_empty())
-                                .unwrap_or(Path::new(".")),
-                        )
-                        .map_err(|error| io_error(path, "preserve", error))?;
-                    use std::io::Write;
-                    preserved
-                        .write_all(&bytes)
-                        .and_then(|_| preserved.as_file().sync_all())
-                        .map_err(|error| io_error(path, "preserve", error))?;
-                    preserved
-                        .keep()
-                        .map_err(|error| io_error(path, "preserve", error.error))?;
-                }
-                atomic_file::write(path, &content).map_err(|error| io_error(path, "write", error))
-            })?;
-            super::file_logger::line("app config: recovered last valid backup");
-            Ok(config)
+            let (raw, config) = read_document(&backup).map_err(|_| original)?;
+            (raw, config, true)
         }
+    };
+    let endpoints = match user_endpoints_recovery::project(path, &raw) {
+        Ok(endpoints) => endpoints,
+        Err(_) => {
+            super::file_logger::line("app config: could not use the saved user endpoint library");
+            None
+        }
+    };
+    let content = match (&endpoints, recover_primary) {
+        (Some(endpoints), _) => &endpoints.content,
+        (None, false) => return Ok(config),
+        (None, true) => &raw,
+    };
+    let result = history.mutate(content, None, None, || {
+        if recover_primary && path.exists() {
+            preserve_corrupt(path)?;
+        }
+        atomic_file::write(path, content).map_err(|error| io_error(path, "write", error))
+    });
+    if let Err(error) = result {
+        if recover_primary {
+            return Err(error);
+        }
+        super::file_logger::line(
+            "app config: user endpoint recovery could not finish; saved snapshots preserved",
+        );
+        return Ok(config);
     }
+    if recover_primary {
+        super::file_logger::line("app config: recovered last valid backup");
+    }
+    if let Some(endpoints) = endpoints {
+        super::file_logger::line(&format!(
+            "app config: recovered {} user endpoints from saved settings",
+            endpoints.rows.len()
+        ));
+        config.user_endpoints = endpoints.rows;
+    }
+    Ok(config)
+}
+
+fn preserve_corrupt(path: &Path) -> AppResult<()> {
+    use std::io::Write;
+    let bytes = fs::read(path).map_err(|error| io_error(path, "preserve", error))?;
+    let mut preserved = tempfile::Builder::new()
+        .prefix("app-config-corrupt-")
+        .suffix(".json")
+        .tempfile_in(
+            path.parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new(".")),
+        )
+        .map_err(|error| io_error(path, "preserve", error))?;
+    preserved
+        .write_all(&bytes)
+        .and_then(|_| preserved.as_file().sync_all())
+        .map_err(|error| io_error(path, "preserve", error))?;
+    preserved
+        .keep()
+        .map_err(|error| io_error(path, "preserve", error.error))?;
+    Ok(())
 }
 pub fn save(path: &Path, config: &AppConfig) -> AppResult<()> {
     save_impl(path, config, None).map(|_| ())
