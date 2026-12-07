@@ -104,7 +104,6 @@ pub struct TrayRateStyle {
 #[cfg(any(target_os = "macos", test))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct StackedRateLayout {
-    pub(super) fits: bool,
     pub(super) arrow_x: f64,
     pub(super) arrow_width: f64,
     pub(super) value_x: f64,
@@ -116,10 +115,9 @@ pub(super) struct StackedRateLayout {
 
 /// Compute vertically centered, tightly icon-anchored coordinates for the
 /// four stacked speed fields (`↑`/`↓` arrow fields + left-aligned value fields)
-/// inside a status bar button of size `(bounds_width, bounds_height)`.
+/// inside a status bar button of height `bounds_height`.
 #[cfg(any(target_os = "macos", test))]
 pub(super) fn compute_stacked_layout(
-    bounds_width: f64,
     bounds_height: f64,
     image_right: Option<f64>,
     arrow_glyph_width: f64,
@@ -156,7 +154,6 @@ pub(super) fn compute_stacked_layout(
     };
 
     StackedRateLayout {
-        fits: value_x + value_width <= bounds_width,
         arrow_x,
         arrow_width,
         value_x,

@@ -3,9 +3,8 @@
 //! Layout & visual grammar (Scheme B + directional arrow motion):
 //! - Keep `button.image` owned by `tray-icon` (`ImageLeft`) so theme-driven
 //!   `tray.setIcon(...)` updates continue working without synchronization.
-//! - Hold a compact, stable width slot on `NSVariableStatusItemLength` using an
-//!   invisible right-aligned `NSTextTab` spacer in `button.attributedTitle`,
-//!   preserving native macOS menu bar pill margins and zero horizontal jitter.
+//! - Reserve a fixed `NSStatusItem` length while rates are visible. An invisible
+//!   title spacer anchors the native icon beside the rate fields.
 //! - Render upload (`↑` + `<up>`, top) and download (`↓` + `<down>`, bottom) as
 //!   tightly paired left-aligned `NSTextField` rows beside the logo with crisp
 //!   monochrome legibility (Pure Near-Black on light/colorful bars, Pure White
@@ -31,8 +30,8 @@ use objc2_app_kit::{
     NSBezierPath, NSCellImagePosition, NSColor, NSFont, NSFontAttributeName, NSFontWeightBold,
     NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold, NSForegroundColorAttributeName,
     NSLineBreakMode, NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSShadow,
-    NSShadowAttributeName, NSStatusBarButton, NSTextAlignment, NSTextField, NSTextTab, NSView,
-    NSWindowOrderingMode, NSWorkspace,
+    NSShadowAttributeName, NSStatusBarButton, NSStatusItem, NSTextAlignment, NSTextField,
+    NSTextTab, NSVariableStatusItemLength, NSView, NSWindowOrderingMode, NSWorkspace,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
@@ -57,6 +56,8 @@ use super::{
 
 const TRAY_ID: &str = "main-tray";
 const RATE_FONT_SIZE: f64 = 8.5;
+// Margin outside AppKit's measured icon and title content.
+const STATUS_ITEM_HORIZONTAL_PADDING: f64 = 16.0;
 const ARROW_STANDBY_FONT_SIZE: f64 = 8.5;
 const ARROW_SINGLE_FONT_SIZE: f64 = 8.6;
 const ARROW_COMBINED_FONT_SIZE: f64 = 8.8;
@@ -205,10 +206,14 @@ pub(super) fn update_rate(
         let Some(status_item) = inner.ns_status_item() else {
             return;
         };
-        let Some(button) = status_item.button(mtm) else {
-            return;
-        };
-        apply_stacked_rate_with_bps(&button, mtm, &up_text, &down_text, upload_bps, download_bps);
+        apply_stacked_rate_with_bps(
+            &status_item,
+            mtm,
+            &up_text,
+            &down_text,
+            upload_bps,
+            download_bps,
+        );
     });
 }
 
@@ -243,10 +248,7 @@ pub(super) fn clear_rate(app: &AppHandle) {
         let Some(status_item) = inner.ns_status_item() else {
             return;
         };
-        let Some(button) = status_item.button(mtm) else {
-            return;
-        };
-        clear_stacked_rate(&button);
+        clear_stacked_rate(&status_item, mtm);
     });
 }
 
@@ -269,22 +271,26 @@ pub fn set_stacked_rate_style(
 
 #[cfg(feature = "acceptance-test-utils")]
 pub fn apply_stacked_rate(
-    button: &NSStatusBarButton,
+    status_item: &NSStatusItem,
     mtm: MainThreadMarker,
     up_text: &str,
     down_text: &str,
 ) {
-    apply_stacked_rate_with_bps(button, mtm, up_text, down_text, 0, 0);
+    apply_stacked_rate_with_bps(status_item, mtm, up_text, down_text, 0, 0);
 }
 
 pub fn apply_stacked_rate_with_bps(
-    button: &NSStatusBarButton,
+    status_item: &NSStatusItem,
     mtm: MainThreadMarker,
     up_text: &str,
     down_text: &str,
     upload_bps: u64,
     download_bps: u64,
 ) {
+    let Some(button) = status_item.button(mtm) else {
+        return;
+    };
+    let button = &*button;
     let button_ptr = std::ptr::from_ref(button) as usize;
     let style = CURRENT_STYLE.with(Cell::get);
     let is_dark = is_dark_appearance(button);
@@ -316,10 +322,28 @@ pub fn apply_stacked_rate_with_bps(
         if becoming_visible {
             button.setImagePosition(NSCellImagePosition::ImageLeft);
             button.setAttributedTitle(&overlay.spacer_title);
-            button.layoutSubtreeIfNeeded();
+            overlay.up_arrow.setHidden(false);
+            overlay.down_arrow.setHidden(false);
+            overlay.up_value.setHidden(false);
+            overlay.down_value.setHidden(false);
             overlay.visible = true;
             overlay.last_layout = None;
             overlay.last_badge_frame = None;
+        }
+
+        let content_width = button.cell().map_or_else(
+            || {
+                let layout =
+                    resolve_layout(button, overlay.arrow_glyph_width, overlay.value_glyph_width);
+                layout.value_x + layout.value_width
+            },
+            |cell| cell.cellSize().width,
+        );
+        let width = (content_width + STATUS_ITEM_HORIZONTAL_PADDING).ceil();
+        if status_item.length() != width {
+            status_item.setLength(width);
+            button.layoutSubtreeIfNeeded();
+            sync_tray_target_frame(button);
         }
 
         let layout = resolve_layout(button, overlay.arrow_glyph_width, overlay.value_glyph_width);
@@ -340,10 +364,6 @@ pub fn apply_stacked_rate_with_bps(
                 CGPoint::new(layout.value_x, layout.down_y),
                 CGSize::new(layout.value_width, layout.field_height),
             ));
-            overlay.up_arrow.setHidden(!layout.fits);
-            overlay.down_arrow.setHidden(!layout.fits);
-            overlay.up_value.setHidden(!layout.fits);
-            overlay.down_value.setHidden(!layout.fits);
             overlay.last_layout = Some(layout);
             sync_tray_target_frame(button);
         }
@@ -376,16 +396,15 @@ pub fn apply_stacked_rate_with_bps(
             );
         }
 
-        let (upload_bps, download_bps) = if layout.fits {
-            (upload_bps, download_bps)
-        } else {
-            (0, 0)
-        };
         update_arrow_motion(overlay, button.isFlipped(), upload_bps, download_bps);
     });
 }
 
-pub fn clear_stacked_rate(button: &NSStatusBarButton) {
+pub fn clear_stacked_rate(status_item: &NSStatusItem, mtm: MainThreadMarker) {
+    let Some(button) = status_item.button(mtm) else {
+        return;
+    };
+    let button = &*button;
     let button_ptr = std::ptr::from_ref(button) as usize;
     let mut cleared_overlay = false;
     SPEED_OVERLAY.with(|slot| {
@@ -415,6 +434,7 @@ pub fn clear_stacked_rate(button: &NSStatusBarButton) {
         let empty = NSAttributedString::new();
         button.setAttributedTitle(&empty);
         button.setTitle(&NSString::from_str(""));
+        status_item.setLength(NSVariableStatusItemLength);
         button.layoutSubtreeIfNeeded();
         sync_tray_target_frame(button);
     }
@@ -933,7 +953,6 @@ fn resolve_layout(
         .map(|rect| rect.origin.x + rect.size.width);
 
     compute_stacked_layout(
-        bounds.size.width,
         bounds.size.height,
         image_right,
         arrow_glyph_width,

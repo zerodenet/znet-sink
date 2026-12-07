@@ -152,9 +152,10 @@ fn main() {
         capture: TrayCaptureMode::SystemProxy,
     };
     set_stacked_rate_style(&button, mtm, rule_proxy);
-    apply_stacked_rate(&button, mtm, "143 B/s", "125 B/s");
+    apply_stacked_rate(&status_item, mtm, "143 B/s", "125 B/s");
     spin_runloop(0.15);
     let stacked_bounds = button.bounds();
+    assert_eq!(status_item.length(), stacked_bounds.size.width);
     assert!(
         stacked_bounds.size.width < old_width,
         "stacked rate width ({}) should save horizontal menu bar space over single-line ({})",
@@ -203,7 +204,7 @@ fn main() {
         capture: TrayCaptureMode::Tun,
     };
     set_stacked_rate_style(&button, mtm, rule_tun);
-    apply_stacked_rate(&button, mtm, "3.7 KB/s", "13 KB/s");
+    apply_stacked_rate(&status_item, mtm, "3.7 KB/s", "13 KB/s");
     assert_eq!(button.bounds().size.width, stacked_bounds.size.width);
     assert_eq!(visible_rate_labels(&button), 4);
     if let Some(dir) = &shot_dir {
@@ -229,7 +230,7 @@ fn main() {
         capture: TrayCaptureMode::Combined,
     };
     set_stacked_rate_style(&button, mtm, rule_combined);
-    apply_stacked_rate(&button, mtm, "12.6 MB/s", "18.9 MB/s");
+    apply_stacked_rate(&status_item, mtm, "12.6 MB/s", "18.9 MB/s");
     assert_eq!(button.bounds().size.width, stacked_bounds.size.width);
     if let Some(dir) = &shot_dir {
         capture_button_png(
@@ -254,7 +255,7 @@ fn main() {
         capture: TrayCaptureMode::Combined,
     };
     set_stacked_rate_style(&button, mtm, global_combined);
-    apply_stacked_rate(&button, mtm, "2.3 MB/s", "5.7 MB/s");
+    apply_stacked_rate(&status_item, mtm, "2.3 MB/s", "5.7 MB/s");
     assert_eq!(button.bounds().size.width, stacked_bounds.size.width);
     if let Some(dir) = &shot_dir {
         capture_button_png(
@@ -279,7 +280,7 @@ fn main() {
         capture: TrayCaptureMode::SystemProxy,
     };
     set_stacked_rate_style(&button, mtm, direct_proxy);
-    apply_stacked_rate(&button, mtm, "512 B/s", "740 B/s");
+    apply_stacked_rate(&status_item, mtm, "512 B/s", "740 B/s");
     assert_eq!(button.bounds().size.width, stacked_bounds.size.width);
     if let Some(dir) = &shot_dir {
         capture_button_png(
@@ -304,7 +305,7 @@ fn main() {
         capture: TrayCaptureMode::Standby,
     };
     set_stacked_rate_style(&button, mtm, standby);
-    apply_stacked_rate(&button, mtm, "0 B/s", "0 B/s");
+    apply_stacked_rate(&status_item, mtm, "0 B/s", "0 B/s");
     assert_eq!(button.bounds().size.width, stacked_bounds.size.width);
     if let Some(dir) = &shot_dir {
         capture_button_png(
@@ -327,7 +328,7 @@ fn main() {
     // with zero jitter, zero clipping, and TaoTrayTarget still topmost.
     set_stacked_rate_style(&button, mtm, rule_combined);
     apply_stacked_rate_with_bps(
-        &button,
+        &status_item,
         mtm,
         "99.9 MB/s",
         "12.5 GB/s",
@@ -361,18 +362,16 @@ fn main() {
     button.setImage(Some(&light_theme_icon));
     button.setImagePosition(NSCellImagePosition::ImageLeft);
     target.setFrame(button.frame());
-    apply_stacked_rate(&button, mtm, "3.68 KB/s", "13.00 KB/s");
+    apply_stacked_rate(&status_item, mtm, "3.68 KB/s", "13.00 KB/s");
     assert_eq!(button.bounds().size.width, stacked_bounds.size.width);
     assert_eq!(visible_rate_labels(&button), 4);
 
-    // A constrained status item must keep the rate labels out of the icon area.
+    // A rate update restores the reserved slot even if its length was changed.
     status_item.setLength(icon_only_width + 20.0);
     spin_runloop(0.15);
-    apply_stacked_rate(&button, mtm, "0 B/s", "1.1 KB/s");
-    assert_eq!(visible_rate_labels(&button), 0);
-    status_item.setLength(NSVariableStatusItemLength);
-    spin_runloop(0.15);
-    apply_stacked_rate(&button, mtm, "0 B/s", "1.1 KB/s");
+    apply_stacked_rate(&status_item, mtm, "0 B/s", "1.1 KB/s");
+    assert_eq!(status_item.length(), stacked_bounds.size.width);
+    assert_eq!(button.bounds().size.width, stacked_bounds.size.width);
     assert_eq!(visible_rate_labels(&button), 4);
     if let Some(dir) = &shot_dir {
         capture_button_png(
@@ -387,9 +386,10 @@ fn main() {
     // 9. Clear rates -> must collapse cleanly back to icon-only width.
     button.setImage(Some(&dark_icon));
     button.setImagePosition(NSCellImagePosition::ImageLeft);
-    clear_stacked_rate(&button);
+    clear_stacked_rate(&status_item, mtm);
     spin_runloop(0.15);
     let cleared_bounds = button.bounds();
+    assert_eq!(status_item.length(), NSVariableStatusItemLength);
     assert_eq!(cleared_bounds.size.width, icon_only_width);
     assert_eq!(target.frame().size.width, icon_only_width);
     if let Some(dir) = &shot_dir {
