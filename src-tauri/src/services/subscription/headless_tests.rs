@@ -342,6 +342,71 @@ fn headless_removal_checks_active_target_and_deletes_only_owned_inactive_graph()
 }
 
 #[test]
+fn pending_subscription_removal_refuses_sync_and_a_generated_profile() {
+    if isolated("pending_subscription_removal_refuses_sync_and_a_generated_profile") {
+        return;
+    }
+    let runtime = runtime();
+    tauri::async_runtime::set(runtime.handle().clone());
+    runtime.block_on(async {
+        let state = load_state();
+        let other = apply_managed_authorized_state(&state, None, input("r1"), || Ok(()))
+            .await
+            .unwrap();
+        let other_graph = graph(&state);
+        let mut source = other.clone();
+        source.id = "pending".into();
+        source.managed_source = None;
+        source.target_proxy_config_id = None;
+        {
+            let mut subscriptions = lock(state.subscriptions(), "subscriptions").unwrap();
+            subscriptions.push(source.clone());
+            domain_store::save_subscriptions(&subscriptions).unwrap();
+        }
+        let pending_graph = graph(&state);
+        let sync_claim =
+            begin_in_flight(state.subscription_syncs(), "subscription", &source.id).unwrap();
+        assert!(remove_pending_source(&state, source.id.clone())
+            .await
+            .is_err());
+        assert_eq!(graph(&load_state()), pending_graph);
+        drop(sync_claim);
+
+        {
+            let mut subscriptions = lock(state.subscriptions(), "subscriptions").unwrap();
+            subscriptions
+                .iter_mut()
+                .find(|item| item.id == source.id)
+                .unwrap()
+                .target_proxy_config_id = other.target_proxy_config_id.clone();
+            domain_store::save_subscriptions(&subscriptions).unwrap();
+        }
+        let linked_graph = graph(&state);
+        let rejected = remove_pending_source(&state, source.id.clone())
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(rejected.code, "conflict");
+        assert!(rejected.message.contains("已生成配置"));
+        assert_eq!(graph(&load_state()), linked_graph);
+
+        {
+            let mut subscriptions = lock(state.subscriptions(), "subscriptions").unwrap();
+            *subscriptions
+                .iter_mut()
+                .find(|item| item.id == source.id)
+                .unwrap() = source.clone();
+            domain_store::save_subscriptions(&subscriptions).unwrap();
+        }
+        let outcome = remove_pending_source(&state, source.id).await.unwrap();
+        assert!(!outcome.removed_proxy_config);
+        assert_eq!(outcome.removed_managed_rule_set_count, 0);
+        assert_eq!(graph(&state), other_graph);
+        assert_eq!(graph(&load_state()), other_graph);
+    });
+}
+
+#[test]
 fn headless_sqlite_wait_rechecks_stop_for_each_managed_write() {
     if isolated("headless_sqlite_wait_rechecks_stop_for_each_managed_write") {
         return;

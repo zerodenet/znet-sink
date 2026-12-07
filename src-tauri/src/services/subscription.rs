@@ -238,6 +238,51 @@ pub async fn remove(
     remove_authorized(app_handle, id, remove_associated_config, None, || Ok(())).await
 }
 
+pub(crate) async fn remove_pending_source(
+    state: &AppState,
+    id: String,
+) -> AppResult<SubscriptionRemovalOutcome> {
+    let id = normalize_required(id, "id")?;
+    let _in_flight = begin_in_flight(state.subscription_syncs(), "subscription", &id)?;
+    let _operation = state.proxy_config_operation().lock().await;
+    let subscription = lock(state.subscriptions(), "subscription")?
+        .iter()
+        .find(|source| source.id == id)
+        .cloned()
+        .ok_or_else(|| AppError::not_found("subscription", id.clone()))?;
+    if subscription.managed_source.is_some() {
+        return Err(AppError::conflict(
+            "subscription",
+            &id,
+            "托管订阅需从所属插件删除",
+        ));
+    }
+    if crate::services::ordinary_subscription_recovery::has_pending(state, &id)? {
+        return Err(AppError::conflict(
+            "subscription",
+            &id,
+            "订阅更新结果未确认，请先检查更新状态",
+        ));
+    }
+    if let Some(target_id) = subscription.target_proxy_config_id.as_deref() {
+        if lock(state.proxy_configs(), "proxy_config")?
+            .iter()
+            .any(|profile| profile.id == target_id)
+        {
+            return Err(AppError::conflict(
+                "subscription",
+                &id,
+                "订阅已生成配置，请从配置卡片重新打开删除",
+            ));
+        }
+    }
+    remove_record(state, &id)?;
+    Ok(SubscriptionRemovalOutcome {
+        removed_proxy_config: false,
+        removed_managed_rule_set_count: 0,
+    })
+}
+
 pub async fn remove_managed_authorized<F>(
     app_handle: AppHandle,
     id: String,

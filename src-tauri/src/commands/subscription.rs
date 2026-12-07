@@ -80,8 +80,19 @@ pub async fn subscription_remove(
     app_handle: AppHandle,
     id: String,
     remove_associated_config: Option<bool>,
+    only_without_profile: Option<bool>,
 ) -> AppResult<SubscriptionRemovalOutcome> {
-    subscription::remove(app_handle, id, remove_associated_config.unwrap_or(false)).await
+    let remove_associated_config = remove_associated_config.unwrap_or(false);
+    if only_without_profile == Some(true) {
+        if remove_associated_config {
+            return Err(crate::errors::AppError::invalid_argument(
+                "待更新订阅删除不能同时指定删除配置",
+            ));
+        }
+        return subscription::remove_pending_source(app_handle.state::<AppState>().inner(), id)
+            .await;
+    }
+    subscription::remove(app_handle, id, remove_associated_config).await
 }
 
 /// Inspection never writes. A recovery offer requires a durable confirmed

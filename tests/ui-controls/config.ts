@@ -257,12 +257,12 @@ export const upsertSubscription = async (input: import('../../src/lib/types/doma
   if (isDesktopGuideFixture()) proxyConfigSignal.markChanged();
   return structuredClone(updated);
 };
-export const removeSubscription = async (id: string, removeConfig: boolean) => {
+export const removeSubscription = async (id: string, removeConfig: boolean, onlyWithoutProfile = false) => {
   if(catalogSources) {
     const source=catalogSources.find(source=>source.id===id);
     if(removeConfig&&source?.targetProxyConfigId) profiles.splice(profiles.findIndex(profile=>profile.id===source.targetProxyConfigId),1);
     catalogSources=catalogSources.filter(source=>source.id!==id);
-    window.dispatchEvent(new CustomEvent('fixture-save',{detail:{id,removeConfig}}));
+    window.dispatchEvent(new CustomEvent('fixture-save',{detail:{id,removeConfig,...(onlyWithoutProfile ? {onlyWithoutProfile} : {})}}));
   }
   return {removedProxyConfig:removeConfig,removedManagedRuleSetCount:0};
 };

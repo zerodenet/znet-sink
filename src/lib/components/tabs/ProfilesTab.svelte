@@ -36,7 +36,7 @@
   let managingSource = $state<string | null>(null); let removalOpen = $state(false);
   let removalTarget = $state<ConfigurationEntry | null>(null);
   let removalTrigger = $state.raw<HTMLElement | null>(null);
-  let sourceDelete = $state<SubscriptionProfile | null>(null);
+  let sourceDelete = $state<{ source: SubscriptionProfile; pendingOnly: boolean } | null>(null);
   let preview = $state<SubscriptionRemovalPreview | null>(null); let removeConfig = $state(false);
   let detailId = $state<string | null>(null);
   const detail = $derived(entries.find(entry => entry.id === detailId));
@@ -95,8 +95,16 @@
     if (!entry.profileId || !entry.hasContent || !canEdit) return;
     void run(entry.id, async () => { await setActiveProxyConfig(entry.profileId!); await saved(); toast.success(`已启用 ${entry.name}`); });
   }
-  function requestSourceRemoval(source: SubscriptionProfile) {
-    void run(source.id, async () => { preview = await getSubscriptionRemovalPreview(source.id); sourceDelete = source; removeConfig = false; });
+  function requestSourceRemoval(source: SubscriptionProfile, pendingOnly = false) {
+    void run(source.id, async () => {
+      const nextPreview = await getSubscriptionRemovalPreview(source.id);
+      if (pendingOnly && nextPreview.targetProxyConfig) {
+        throw new Error('订阅已生成配置，请从配置卡片重新打开删除');
+      }
+      preview = nextPreview;
+      sourceDelete = { source, pendingOnly };
+      removeConfig = false;
+    });
   }
   function requestConfigurationRemoval(entry: ConfigurationEntry, trigger?: HTMLElement) {
     removalTarget = entry;
@@ -181,6 +189,8 @@
               <Button size="icon-sm" variant="ghost" aria-label="更多配置操作" title="配置详情" onclick={() => detailId = entry.id}><Ellipsis class="size-4" /></Button>
               {#if kind === 'subscription' && entry.profileId && canRemove}
                 <Button size="icon-sm" variant="ghost" aria-label="删除配置和订阅" title="删除配置和订阅" disabled={busy} onclick={(event) => requestConfigurationRemoval(entry, event.currentTarget)}><Trash2 class="size-4" /></Button>
+              {:else if kind === 'subscription' && single && !single.managedSource && canRemove}
+                <Button size="icon-sm" variant="ghost" aria-label="删除订阅" title="删除订阅" disabled={busy || !!subscriptionFailureSummary(single.lastError)?.unknown} onclick={() => requestSourceRemoval(single, true)}><Trash2 class="size-4" /></Button>
               {/if}
             </div>
             {#if !entry.active}
@@ -253,7 +263,12 @@
     toast.success(result.message);
   }} />
 <Dialog.Root open={!!sourceDelete} onOpenChange={(value) => { if (!value && !busy) sourceDelete = null; }}><Dialog.Content>
-  <Dialog.Header><Dialog.Title>移除订阅来源</Dialog.Title><Dialog.Description>默认保留已生成的配置、策略内容和客户端全局设置，仅停止此来源的后续更新。</Dialog.Description></Dialog.Header>
+  <Dialog.Header>
+    <Dialog.Title>{sourceDelete?.pendingOnly ? '删除订阅' : '移除订阅来源'}</Dialog.Title>
+    <Dialog.Description>{sourceDelete?.pendingOnly
+      ? `删除订阅「${sourceDelete.source.name}」，并取消此来源的后续更新。`
+      : '默认保留已生成的配置、策略内容和客户端全局设置，仅停止此来源的后续更新。'}</Dialog.Description>
+  </Dialog.Header>
   <Dialog.Body>
     {#if preview?.targetProxyConfig}<label class="flex gap-2"><Choice bind:checked={removeConfig} disabled={busy || preview.targetProxyConfig.active || preview.targetProxyConfig.sharedBySubscriptionCount > 0} />同时删除配置及此来源的托管规则集</label>
       {#if preview.targetProxyConfig.active}<p>配置正在使用。要一并删除，请使用配置卡片上的「删除配置和订阅」。</p>{/if}
@@ -262,8 +277,14 @@
     {#if operationError}<p role="alert" class="error">{operationError}</p>{/if}
   </Dialog.Body>
   <Dialog.Footer><Button variant="outline" disabled={busy} onclick={() => sourceDelete = null}>取消</Button><Button variant="destructive" disabled={busy} onclick={() => {
-    if (sourceDelete) void run(sourceDelete.id, async () => { await removeSubscription(sourceDelete!.id, removeConfig); sourceDelete = null; await saved(); });
-  }}>确认移除</Button></Dialog.Footer>
+    const deletion = sourceDelete;
+    if (deletion) void run(deletion.source.id, async () => {
+      await removeSubscription(deletion.source.id, removeConfig, deletion.pendingOnly);
+      sourceDelete = null;
+      await saved();
+      if (deletion.pendingOnly) toast.success('订阅已删除');
+    });
+  }}>{sourceDelete?.pendingOnly ? '确认删除' : '确认移除'}</Button></Dialog.Footer>
 </Dialog.Content></Dialog.Root>
 <DraggableModal title="来源管理与结果核对" open={managingSource !== null} onClose={() => managingSource = null} width="min(780px, 94vw)">
   {#if managingSource}<SubscriptionSources sourceId={managingSource} />{/if}

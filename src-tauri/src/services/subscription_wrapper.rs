@@ -1,13 +1,13 @@
 #[path = "subscription.rs"]
 mod original;
 
-pub(crate) use original::scheduled;
 #[cfg(test)]
 pub(crate) use original::{
     apply_managed_to_acceptance_store, complete_managed_sync_in_acceptance_store,
     remove_managed_from_acceptance_store, should_publish_sync_error,
     update_managed_metadata_in_acceptance_store,
 };
+pub(crate) use original::{remove_pending_source, scheduled};
 pub use original::{
     reset_conditional_cache, ConditionalCacheReset, ParsedSubscriptionConfig, SyncAllOutcome,
 };

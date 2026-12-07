@@ -130,6 +130,25 @@ for (const action of ['replace', 'stop'] as const) {
   });
 }
 
+test('pending subscription can be deleted from its card without removing another configuration', async ({ page }, testInfo) => {
+  await page.goto('/?panel=profiles&mode=unified');
+  const card = page.getByRole('article', {name: '配置 待同步来源', exact: true});
+  const remove = card.getByRole('button', {name: '删除订阅', exact: true});
+  await remove.click();
+  const dialog = page.getByRole('dialog', {name: '删除订阅', exact: true});
+  await expect(dialog).toContainText('待同步来源');
+  await dialog.screenshot({animations: 'disabled', path: testInfo.outputPath('pending-subscription-deletion.png')});
+  await dialog.getByRole('button', {name: '取消', exact: true}).click();
+  await expect(card).toBeVisible();
+  await remove.click();
+  await dialog.getByRole('button', {name: '确认删除', exact: true}).click();
+  await expect(card).toHaveCount(0);
+  await expect(page.getByRole('article', {name: '配置 工作配置', exact: true})).toBeVisible();
+  await expect(page.getByLabel('保存结果')).toContainText(
+    '{"id":"pending","removeConfig":false,"onlyWithoutProfile":true}'
+  );
+});
+
 test('failed initial update leaves one saved source and cannot create duplicates by resubmission',async({page})=>{
   await page.goto('/?panel=profiles&mode=unified');
   await page.getByRole('button',{name:'添加配置',exact:true}).click();

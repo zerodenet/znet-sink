@@ -251,11 +251,13 @@ export async function getSubscriptionRemovalPreview(id: string): Promise<Subscri
 export async function removeSubscription(
   id: string,
   removeAssociatedConfig = false,
+  onlyWithoutProfile = false,
 ): Promise<SubscriptionRemovalOutcome> {
   const preview = removeAssociatedConfig ? await getSubscriptionRemovalPreview(id) : null;
   const outcome = await invoke<SubscriptionRemovalOutcome>('subscription_remove', {
     id,
     removeAssociatedConfig,
+    ...(onlyWithoutProfile ? { onlyWithoutProfile: true } : {}),
   });
   if (outcome.removedProxyConfig) proxyConfigSignal.markChanged(true);
   ruleSetSignal.markChanged();
