@@ -29,6 +29,7 @@ for (const mode of ['unified-lite','unified-pro']) {
     const details = page.getByRole('dialog');
     await expect(details.getByText('来源一',{exact:true})).toBeVisible();
     await expect(details.getByText('来源二',{exact:true})).toBeVisible();
+    await expect(details.getByRole('region',{name:'更新来源 来源一',exact:true})).toContainText('每 1 小时更新');
     await page.keyboard.press('Escape');
     await expect(page.getByRole('article',{name:'配置 待同步来源',exact:true})).toContainText('待更新');
     await page.getByRole('radio',{name:'订阅',exact:true}).click();

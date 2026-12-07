@@ -12,3 +12,9 @@ export function subscriptionIntervalFields(seconds: number) {
   const unit = subscriptionIntervalUnits.find(option => option.value !== '0' && seconds % Number(option.value) === 0)?.value ?? '1';
   return { amount: seconds / Number(unit), unit };
 }
+
+export function describeSubscriptionInterval(seconds: number) {
+  const { amount, unit } = subscriptionIntervalFields(seconds);
+  const label = subscriptionIntervalUnits.find(option => option.value === unit)?.label;
+  return amount === undefined ? '手动更新' : `每 ${amount} ${label}更新`;
+}
