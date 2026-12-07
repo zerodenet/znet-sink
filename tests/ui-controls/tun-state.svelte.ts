@@ -23,6 +23,18 @@ export const guiState = $state({
   tunStatus: { configSource: mode === 'profile' ? 'profile' : 'app', configSourceName: '测试配置' },
   refreshTunStatus: async () => {},
   refreshNodeStateAfterConfigChange: async () => {},
+  moduleDiagnostics: () => [
+    {
+      id: 'runtime-observation',
+      title: '运行状态观测',
+      state: 'ready' as const,
+      summary: '规则模式 · 测试配置',
+      facts: [
+        { label: '代理模式', value: 'rule' },
+        { label: '配置来源', value: '测试配置' },
+      ],
+    },
+  ],
 });
 window.addEventListener('fixture-mode-changed', event => {
   guiState.proxyMode = {...guiState.proxyMode,currentMode:(event as CustomEvent<string>).detail};

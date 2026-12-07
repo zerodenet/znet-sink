@@ -53,20 +53,21 @@ for (const [width, height, theme] of [[900, 650, 'dark'], [1200, 800, 'light']] 
   test(`IPC controls share one row at ${width}px in ${theme}`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height });
     await page.goto(`/?panel=diagnostics-shell&theme=${theme}`);
-    await page.getByRole('tab', { name: 'IPC 调试' }).click();
+    await page.getByRole('tab', { name: /IPC 监视器/ }).click();
     const toolbar = page.locator('.debug-toolbar');
     const metadata = toolbar.getByText(/120 帧 · TX 0 \/ RX 120/);
     await expect(metadata).toBeVisible();
     const counter = await metadata.boundingBox();
     expect(counter!.height).toBeLessThan(24);
     const actions = toolbar.getByRole('button');
-    await expect(actions).toHaveCount(7);
+    await expect(actions).toHaveCount(8);
     for (const button of await actions.all()) {
       const bounds = (await button.boundingBox())!;
       expect(bounds.y).toBeLessThanOrEqual(counter!.y);
       expect(bounds.y + bounds.height).toBeGreaterThanOrEqual(counter!.y + counter!.height);
       expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
     }
+    await expect(page.getByRole('complementary', { name: 'IPC 帧检查器' })).toBeVisible();
     await page.screenshot({ path: testInfo.outputPath(`ipc-${theme}.png`), animations: 'disabled' });
 
     await toolbar.getByRole('button', { name: '暂停自动刷新' }).click();
@@ -78,6 +79,9 @@ for (const [width, height, theme] of [[900, 650, 'dark'], [1200, 800, 'light']] 
     await expect(page.locator('.debug-row.expanded').first()).toBeVisible();
     await toolbar.getByRole('button', { name: '折叠全部 IPC 帧' }).click();
     await expect(page.locator('.debug-row.expanded')).toHaveCount(0);
+    await toolbar.getByRole('button', { name: '仅看错误帧' }).click();
+    await expect(toolbar.getByRole('button', { name: '仅看错误帧' })).toHaveAttribute('aria-pressed', 'true');
+    await toolbar.getByRole('button', { name: '仅看错误帧' }).click();
     await toolbar.getByRole('button', { name: '清空 IPC 帧' }).click();
     await expect(toolbar.getByRole('button', { name: '确认清空' })).toBeVisible();
   });

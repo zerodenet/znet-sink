@@ -496,3 +496,13 @@ export const getClientCoreSnapshot = async () => {
 };
 // Explicit metadata reads only; never invoke the operation/Packet fixture gateway.
 export { inspectWorkspaceStorage, inspectPacketLedger } from './storage-inspection';
+export const startGuiEvents = async () => {};
+export const stopGuiEvents = async () => {};
+export const getGuiObservationSnapshot = async () => ({
+  revision: 1,
+  scope: { profileId: 'fixture', configRevision: '1', coreInstanceId: 1 },
+  sourceStatus: 'ready',
+  activeProbeJobs: [],
+  activeToolJobs: [],
+  toolRuntime: [],
+});
