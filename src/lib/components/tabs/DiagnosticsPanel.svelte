@@ -11,12 +11,13 @@
 
 <style>
   .desktop {
-    --control-height: 36px;
+    padding: 0 14px 12px;
+    overscroll-behavior: contain;
     --diagnostic-field-height: var(--control-height);
-    --diagnostic-section-gap: 12px;
+    --diagnostic-section-gap: 10px;
     --diagnostic-block-gap: 8px;
     --diagnostic-label-gap: 4px;
-    --diagnostic-form-gap: 8px;
+    --diagnostic-form-gap: 6px;
     --diagnostic-align: end;
     --diagnostic-route-columns: minmax(160px, 2fr) minmax(70px, .7fr) minmax(90px, 1fr) minmax(120px, 1.4fr) auto;
     --diagnostic-route-span: auto;
