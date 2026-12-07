@@ -15,10 +15,12 @@ fn patch(value: Value) -> AppConfigPatch {
 
 #[test]
 fn all_network_command_fields_apply_across_sources_without_freezing_unmodified_fields() {
+    let state = AppState::default();
     let original = AppConfig::default();
     let a = source(7891, 1500, "source-a");
     let b = source(7892, 1400, "source-b");
     let next = prepare_patch(
+        &state,
         &original,
         Some("a"),
         &a,
@@ -34,7 +36,7 @@ fn all_network_command_fields_apply_across_sources_without_freezing_unmodified_f
     )
     .unwrap();
     for (id, base) in [("a", &a), ("b", &b)] {
-        let view = settings(&next, Some(id), base).unwrap();
+        let view = settings(&state, &next, Some(id), base).unwrap();
         assert_eq!(view["localProxy"]["port"], 7877);
         assert_eq!(view["localProxy"]["host"], "127.0.0.2");
         assert_eq!(view["tun"]["name"], format!("source-{id}"));
@@ -62,9 +64,11 @@ fn all_network_command_fields_apply_across_sources_without_freezing_unmodified_f
 
 #[test]
 fn restore_removes_global_dns_and_tun_instead_of_changing_the_fallback_defaults() {
+    let state = AppState::default();
     let original = AppConfig::default();
     let a = source(7891, 1500, "source-a");
     let next = prepare_patch(
+        &state,
         &original,
         Some("a"),
         &a,
@@ -82,11 +86,11 @@ fn restore_removes_global_dns_and_tun_instead_of_changing_the_fallback_defaults(
     )
     .unwrap();
     let b = source(7892, 1400, "source-b");
-    let values = settings(&restored, Some("b"), &b).unwrap();
+    let values = settings(&state, &restored, Some("b"), &b).unwrap();
     assert_eq!(values["tun"]["mtu"], 1400);
     assert_eq!(values["dns"]["config"]["default_server"], "source-b");
     assert_eq!(values["localProxy"]["port"], 7892);
-    let defaults = settings(&restored, None, &json!({})).unwrap();
+    let defaults = settings(&state, &restored, None, &json!({})).unwrap();
     assert_eq!(defaults["tun"]["mtu"], original.tun.mtu);
     assert_eq!(defaults["localProxy"]["port"], original.local_proxy.port);
     assert_eq!(defaults["dns"], json!(original.dns));
@@ -94,9 +98,11 @@ fn restore_removes_global_dns_and_tun_instead_of_changing_the_fallback_defaults(
 
 #[test]
 fn partial_dns_patches_follow_saved_global_dns_and_null_explicitly_clears_it() {
+    let state = AppState::default();
     let original = AppConfig::default();
     let a = source(7891, 1500, "source-a");
     let next = prepare_patch(
+        &state,
         &original,
         Some("a"),
         &a,
@@ -107,23 +113,25 @@ fn partial_dns_patches_follow_saved_global_dns_and_null_explicitly_clears_it() {
     .unwrap();
     let b = source(7892, 1400, "source-b");
     let next = prepare_patch(
+        &state,
         &next,
         Some("b"),
         &b,
         patch(json!({"dns":{"dnsHijack":true}})),
     )
     .unwrap();
-    let values = settings(&next, Some("b"), &b).unwrap();
+    let values = settings(&state, &next, Some("b"), &b).unwrap();
     assert_eq!(values["dns"]["config"]["default_server"], "global");
     assert_eq!(values["tun"]["dnsHijack"], true);
     let next = prepare_patch(
+        &state,
         &next,
         Some("b"),
         &b,
         patch(json!({"dns":{"enabled":false,"config":null}})),
     )
     .unwrap();
-    let values = settings(&next, Some("a"), &a).unwrap();
+    let values = settings(&state, &next, Some("a"), &a).unwrap();
     assert_eq!(values["dns"]["enabled"], false);
     assert_eq!(values["dns"]["config"], Value::Null);
     assert_eq!(values["tun"]["dnsHijack"], false);
@@ -131,9 +139,11 @@ fn partial_dns_patches_follow_saved_global_dns_and_null_explicitly_clears_it() {
 
 #[test]
 fn capture_intent_and_unrelated_ui_updates_do_not_copy_source_network_fields() {
+    let state = AppState::default();
     let original = AppConfig::default();
     let a = source(7891, 1500, "source-a");
     let enabled = prepare_patch(
+        &state,
         &original,
         Some("a"),
         &a,
@@ -143,6 +153,7 @@ fn capture_intent_and_unrelated_ui_updates_do_not_copy_source_network_fields() {
     assert_eq!(enabled.client_edits, original.client_edits);
     assert_eq!(enabled.tun.enabled, Some(true));
     let ui = prepare_patch(
+        &state,
         &enabled,
         Some("a"),
         &a,
@@ -154,6 +165,7 @@ fn capture_intent_and_unrelated_ui_updates_do_not_copy_source_network_fields() {
     assert_eq!(ui.tun.enabled, Some(true));
     // Cancelling capture must remain possible even if source composition fails.
     let disabled = prepare_patch(
+        &state,
         &enabled,
         Some("a"),
         &json!({"runtime":{"dns":{}}}),

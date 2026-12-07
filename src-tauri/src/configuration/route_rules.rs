@@ -102,10 +102,7 @@ pub(crate) fn apply_with_authorized_rule_sets(
         &mut all,
         overlay.rows.iter().map(|row| row.rule.clone()).collect(),
     )?;
-    super::native_validation::validate_text_with_authorized_rule_sets(
-        &all.to_string(),
-        authorized_paths,
-    )?;
+    super::native_validation::validate_existing_profile(&all.to_string(), base, authorized_paths)?;
     replace_rules(
         &mut all,
         overlay

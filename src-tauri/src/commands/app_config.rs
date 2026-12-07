@@ -164,6 +164,7 @@ pub async fn app_config_update(
 
     let (id, source) = crate::configuration::local_edits::context(state.inner())?;
     let new_config = crate::configuration::local_edits::prepare_patch(
+        state.inner(),
         &old_config,
         id.as_deref(),
         &source,

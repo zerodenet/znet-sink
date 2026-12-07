@@ -128,11 +128,17 @@ pub(crate) fn effective_tun_mtu(app: &AppConfig, source: &Value) -> AppResult<u1
 pub(crate) fn tun_params_for(
     app: &AppConfig,
     source: &Value,
-    defaults: AppTunConfig,
+    mut defaults: AppTunConfig,
 ) -> AppResult<Value> {
+    if app.overrides.dns {
+        defaults.dns_hijack = app.tun.dns_hijack;
+    }
     let mut params = crate::kernel::zero::runtime::build_tun_start_params(defaults);
     if !app.overrides.tun {
-        if let Some(value) = source.pointer("/runtime/tun") {
+        if let Some(value) = source
+            .pointer("/runtime/tun")
+            .filter(|value| !value.is_null())
+        {
             let values = value
                 .as_object()
                 .ok_or_else(|| AppError::invalid_argument("runtime.tun must be an object"))?;

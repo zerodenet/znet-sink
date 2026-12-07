@@ -35,6 +35,7 @@ pub(crate) fn context(state: &AppState) -> AppResult<(Option<String>, Value)> {
         .unwrap_or_else(|| (None, json!({}))))
 }
 
+#[cfg(test)]
 pub(crate) fn resolve(
     app: &AppConfig,
     id: Option<&str>,
@@ -162,13 +163,17 @@ pub(crate) fn resolve_with_rule_sets(
                 app.dns = serde_json::from_value(value.clone()).map_err(invalid)?;
                 app.overrides.dns = true;
                 app.tun.dns_hijack = app.dns.dns_hijack;
-                let runtime = object(&mut source, "runtime")?;
-                let tun = runtime
-                    .entry("tun")
-                    .or_insert_with(|| json!({}))
-                    .as_object_mut()
-                    .ok_or_else(|| AppError::invalid_argument("runtime.tun must be an object"))?;
-                tun.insert("dns_hijack".into(), json!(app.dns.dns_hijack));
+                // Command-owned TUN uses the client preference without adding
+                // an incomplete native TUN block to the source projection.
+                if let Some(tun) = source
+                    .pointer_mut("/runtime/tun")
+                    .filter(|tun| !tun.is_null())
+                {
+                    let tun = tun.as_object_mut().ok_or_else(|| {
+                        AppError::invalid_argument("runtime.tun must be an object")
+                    })?;
+                    tun.insert("dns_hijack".into(), json!(app.dns.dns_hijack));
+                }
             }
             "bypass" => {
                 app.bypass = Some(serde_json::from_value(value.clone()).map_err(invalid)?);
@@ -323,9 +328,18 @@ pub(crate) fn validate_client_edits(app: &AppConfig, edits: &Edits) -> AppResult
     Ok(())
 }
 
-pub(crate) fn settings(saved: &AppConfig, id: Option<&str>, base: &Value) -> AppResult<Value> {
-    let (app, source) = resolve(saved, id, base)?;
-    let mut settings = serde_json::to_value(&app).map_err(invalid)?;
+pub(crate) fn settings(
+    state: &AppState,
+    saved: &AppConfig,
+    id: Option<&str>,
+    base: &Value,
+) -> AppResult<Value> {
+    let (app, source) = resolve_for_state(state, saved, id, base)?;
+    project_settings(&app, &source)
+}
+
+fn project_settings(app: &AppConfig, source: &Value) -> AppResult<Value> {
+    let mut settings = serde_json::to_value(app).map_err(invalid)?;
     let mut listener_view = source.clone();
     proxy_config::project_endpoint(&mut listener_view, &app.local_proxy, false)?;
     let listen = listener_view
@@ -375,7 +389,7 @@ pub(crate) fn settings(saved: &AppConfig, id: Option<&str>, base: &Value) -> App
     {
         settings["urlTest"]["toleranceMs"] = first.clone();
     }
-    let params = super::preferences::tun_params_for(&app, &source, app.tun.clone())?;
+    let params = super::preferences::tun_params_for(app, source, app.tun.clone())?;
     if let Some(tun) = settings["tun"].as_object_mut() {
         for (key, value) in tun {
             if let Some(selected) = params.get(snake(key)) {
@@ -394,8 +408,8 @@ pub(crate) fn settings(saved: &AppConfig, id: Option<&str>, base: &Value) -> App
 pub(crate) fn view(state: &AppState) -> AppResult<Value> {
     let (id, base) = active(state)?;
     let saved = lock(state.app_config(), "app_config")?.clone();
-    let settings = settings(&saved, Some(&id), &base)?;
-    let (app, source) = resolve(&saved, Some(&id), &base)?;
+    let (app, source) = resolve_for_state(state, &saved, Some(&id), &base)?;
+    let settings = project_settings(&app, &source)?;
     let tolerances: Vec<Value> = source
         .get("outbound_groups")
         .and_then(Value::as_array)

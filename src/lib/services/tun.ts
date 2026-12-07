@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import {
+  getAppConfig,
   getClientSettings,
   getGuiConnectionStatus,
   getGuiCoreHealth,
@@ -20,11 +21,6 @@ const CORE_READY_INTERVAL_MS = 100;
 const TUN_STATE_RECONCILE_TIMEOUT_MS = 15_000;
 const TUN_STATE_RECONCILE_INTERVAL_MS = 250;
 
-interface TunPolicy {
-  appConfig: AppConfig;
-
-}
-
 export interface TunDnsHijackReadiness {
   state: 'ready' | 'blocked' | 'unknown';
   code?: string;
@@ -36,15 +32,11 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-async function resolveTunPolicy(): Promise<TunPolicy> {
-  return {appConfig: await getClientSettings()};
-}
-
-function enrichTunStatus(status: GuiTunStatus, policy: TunPolicy): GuiManagedTunStatus {
+function enrichTunStatus(status: GuiTunStatus, savedIntent: boolean | undefined): GuiManagedTunStatus {
   let configSource: TunConfigSource | undefined;
   let configSourceName: string | undefined;
 
-  if (policy.appConfig.tun.enabled === true) {
+  if (savedIntent === true) {
     configSource = 'app';
     configSourceName = 'ZNet-Sink';
   } else if (status.enabled) {
@@ -53,8 +45,7 @@ function enrichTunStatus(status: GuiTunStatus, policy: TunPolicy): GuiManagedTun
     configSource = 'runtime';
   }
 
-  const desiredEnabled = policy.appConfig.tun.enabled === true
-    || (policy.appConfig.tun.enabled === undefined && status.enabled);
+  const desiredEnabled = savedIntent ?? status.enabled;
 
   return {
     ...status,
@@ -193,9 +184,9 @@ export async function inspectTunDnsHijackReadiness(
   );
 }
 
-async function validateAppDnsHijackPrecondition(policy: TunPolicy): Promise<void> {
-  if (!policy.appConfig.tun.dnsHijack) return;
-  const readiness = await inspectTunDnsHijackReadiness(policy.appConfig.dns);
+async function validateAppDnsHijackPrecondition(settings: AppConfig): Promise<void> {
+  if (!settings.tun.dnsHijack) return;
+  const readiness = await inspectTunDnsHijackReadiness(settings.dns);
   if (readiness.state === 'blocked') {
     throw {
       code: readiness.code,
@@ -206,7 +197,8 @@ async function validateAppDnsHijackPrecondition(policy: TunPolicy): Promise<void
 
 export async function getGuiTunStatus(): Promise<GuiManagedTunStatus> {
   const status = await rawTunStatus();
-  return enrichTunStatus(status, await resolveTunPolicy());
+  const { tun } = await getAppConfig();
+  return enrichTunStatus(status, tun.enabled);
 }
 
 /**
@@ -219,40 +211,39 @@ export async function getGuiTunStatus(): Promise<GuiManagedTunStatus> {
  * already observed instead of mutating it during an unrelated config refresh.
  */
 export async function reconcileGuiTunRuntime(): Promise<GuiManagedTunStatus> {
-  const policy = await resolveTunPolicy();
+  const { tun: { enabled: desired } } = await getAppConfig();
   let current = await rawTunStatus();
 
   if (current.enabled && current.managedByConfig) {
     throw runtimeOwnershipError();
   }
 
-  const desired = policy.appConfig.tun.enabled;
   if (desired === undefined) {
-    return enrichTunStatus(current, policy);
+    return enrichTunStatus(current, desired);
   }
 
   if (desired && !current.enabled) {
-    await validateAppDnsHijackPrecondition(policy);
+    await validateAppDnsHijackPrecondition(await getClientSettings());
     await ensureCoreReady();
     current = await invoke('gui_tun_enable');
   } else if (!desired && current.enabled) {
     current = await invoke('gui_tun_disable');
   }
 
-  return enrichTunStatus(current, policy);
+  return enrichTunStatus(current, desired);
 }
 
 export async function enableGuiTun(): Promise<GuiManagedTunStatus> {
   await ensureCoreReady();
-  const policy = await resolveTunPolicy();
+  const settings = await getClientSettings();
   const current = await rawTunStatus();
 
-  await validateAppDnsHijackPrecondition(policy);
+  await validateAppDnsHijackPrecondition(settings);
   if (current.enabled && current.managedByConfig) {
     throw runtimeOwnershipError();
   }
 
-  const previousDesired = policy.appConfig.tun.enabled === true;
+  const previousDesired = settings.tun.enabled === true;
   await updateAppConfig({ tun: { enabled: true } });
 
   try {
@@ -288,8 +279,6 @@ export async function recoverGuiTun(): Promise<GuiManagedTunStatus> {
 }
 
 export async function disableGuiTun(): Promise<GuiManagedTunStatus> {
-  const policy = await resolveTunPolicy();
-
   // Cancelling a saved ON intent must work even while the runtime is
   // unreachable. Failure to confirm the stop remains an error, not an OFF
   // snapshot, but the next Core generation must not replay the old intent.

@@ -3,8 +3,8 @@
 //! This is schema/reference validation, not runtime compatibility or permission
 //! to read credentials, contact servers, create listeners, or apply a profile.
 //! The pinned native validator compiles routing/DNS and can read rule/GeoIP
-//! files. Inspect its public typed schema first and deny those dependencies
-//! before calling it. Keep the original JSON value, including omitted defaults
+//! files. Inspect the typed schema first and isolate existing file references
+//! from compilation during editing. Keep the original JSON value, including omitted defaults
 //! and lossless u64 values; never export the normalized/materialized schema.
 use crate::{
     errors::{AppError, AppResult},
@@ -39,21 +39,34 @@ pub(crate) fn authorized_rule_set_paths(rule_sets: &[RuleSetProfile]) -> BTreeSe
 }
 
 pub(crate) fn validate_text(text: &str) -> AppResult<Value> {
-    validate_text_inner(text, &BTreeSet::new(), false).map(|(value, _)| value)
+    validate_text_inner(text, &BTreeSet::new(), None, false).map(|(value, _)| value)
 }
 
-pub(crate) fn validate_text_with_authorized_rule_sets(
+pub(crate) fn validate_existing_profile(
     text: &str,
+    source: &Value,
     authorized_paths: &BTreeSet<String>,
 ) -> AppResult<Value> {
-    validate_text_inner(text, authorized_paths, true).map(|(value, _)| value)
+    validate_existing_profile_inner(text, source, authorized_paths).map(|(value, _)| value)
 }
 
-pub(crate) fn parse_authorized_runtime(
+pub(crate) fn parse_existing_profile(
     text: &str,
+    source: &Value,
     authorized_paths: &BTreeSet<String>,
 ) -> AppResult<zero_config::RuntimeConfig> {
-    validate_text_inner(text, authorized_paths, true).map(|(_, runtime)| runtime)
+    validate_existing_profile_inner(text, source, authorized_paths).map(|(_, runtime)| runtime)
+}
+
+fn validate_existing_profile_inner(
+    text: &str,
+    source: &Value,
+    authorized_paths: &BTreeSet<String>,
+) -> AppResult<(Value, zero_config::RuntimeConfig)> {
+    let geoip = source
+        .pointer("/route/geoip_database")
+        .and_then(Value::as_str);
+    validate_text_inner(text, authorized_paths, geoip, true)
 }
 
 fn check_rule_set_condition_refs(
@@ -129,6 +142,7 @@ fn normalize_https_probe_url_for_shadow(value: &mut Value) {
 fn validate_text_inner(
     text: &str,
     authorized_paths: &BTreeSet<String>,
+    source_geoip: Option<&str>,
     allow_https_probe_urls: bool,
 ) -> AppResult<(Value, zero_config::RuntimeConfig)> {
     if text.len() > MAX_TEXT_BYTES {
@@ -140,12 +154,18 @@ fn validate_text_inner(
     // Deserialize the original text, not Value: native duplicate-field errors
     // must not be erased by Value's last-key-wins object construction.
     let typed: zero_config::RuntimeConfig = serde_json::from_str(text).map_err(json_error)?;
-    if typed.route.geoip_database.is_some() {
-        return Err(failure(
-            "route.geoip_database",
-            "dependency_authorization_required",
-            None,
-        ));
+    let has_geoip = typed.route.geoip_database.is_some();
+    if let Some(path) = typed.route.geoip_database.as_deref() {
+        if source_geoip != Some(path) {
+            return Err(failure(
+                "route.geoip_database",
+                "dependency_authorization_required",
+                None,
+            ));
+        }
+        if path.trim().is_empty() {
+            return Err(failure("route.geoip_database", "invalid_rule_set", None));
+        }
     }
     let has_rule_sets = !typed.route.rule_sets.is_empty();
     if has_rule_sets {
@@ -178,7 +198,8 @@ fn validate_text_inner(
             }
         }
     }
-    let needs_shadow = has_rule_sets || (allow_https_probe_urls && has_https_probe_url(&typed));
+    let needs_shadow =
+        has_geoip || has_rule_sets || (allow_https_probe_urls && has_https_probe_url(&typed));
     if !needs_shadow {
         // At pinned zero-config e74561f, these are the complete filesystem-read
         // sources reachable from RuntimeConfig::parse. TLS, env credentials,
@@ -187,9 +208,15 @@ fn validate_text_inner(
         let runtime = zero_config::RuntimeConfig::parse(text).map_err(native_error)?;
         return Ok((value, runtime));
     }
-    // Build a validation-only shadow copy so authorized ZRS rule sets never
-    // trigger filesystem IO during route schema/reference validation.
+    // Preserve the source path in the candidate. Only runtime preflight opens
+    // the GeoIP database; the native parser can still validate GeoIP conditions.
     let mut shadow = value.clone();
+    if has_geoip {
+        if let Some(route) = shadow.get_mut("route").and_then(Value::as_object_mut) {
+            route.remove("geoip_database");
+        }
+    }
+    // Authorized ZRS dependencies are also checked without reading their files.
     if has_rule_sets {
         if let Some(route) = shadow.get_mut("route").and_then(Value::as_object_mut) {
             route.insert("rule_sets".into(), json!([]));
@@ -241,7 +268,11 @@ fn validate_text_inner(
 fn failure(path: &'static str, reason: &'static str, position: Option<(usize, usize)>) -> AppError {
     let (line, column) = position.map_or((None, None), |(l, c)| (Some(l), Some(c)));
     let message = if reason == "dependency_authorization_required" {
-        "此配置的规则集或 GeoIP 需要文件授权；当前文本编辑入口不能读取这些材料，草稿保留"
+        match path {
+            "route.geoip_database" => "GeoIP 数据库路径未由原配置提供，草稿已保留",
+            "route.rule_sets" => "配置引用了未登记的规则集，草稿已保留",
+            _ => "配置包含此入口无法读取的文件依赖，草稿已保留",
+        }
     } else if reason == "text_budget_exceeded" {
         "配置文本超过16MiB预算，草稿保留"
     } else {

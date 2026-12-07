@@ -24,6 +24,7 @@ pub(super) async fn apply(
     let previous = common::lock(state.app_config(), "app_config")?.clone();
     let (id, source) = crate::configuration::local_edits::context(state.inner())?;
     let candidate = crate::configuration::local_edits::prepare_patch(
+        state.inner(),
         &previous,
         id.as_deref(),
         &source,
@@ -32,8 +33,12 @@ pub(super) async fn apply(
             ..Default::default()
         },
     )?;
-    let effective =
-        crate::configuration::local_edits::settings(&candidate, id.as_deref(), &source)?;
+    let effective = crate::configuration::local_edits::settings(
+        state.inner(),
+        &candidate,
+        id.as_deref(),
+        &source,
+    )?;
     let mut checked: AppConfig =
         serde_json::from_value(effective).map_err(|e| AppError::invalid_argument(e.to_string()))?;
     validation::validate(&mut checked)?;

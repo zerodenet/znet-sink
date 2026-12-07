@@ -292,7 +292,7 @@ fn ordinary_local_recovery_has_no_proxy_retarget(
     }
     let current = crate::configuration::preferences::proxy_settings(state)?;
     let (resolved_app, resolved_source) =
-        crate::configuration::local_edits::resolve(app, Some(profile), source)?;
+        crate::configuration::local_edits::resolve_for_state(state, app, Some(profile), source)?;
     let (host, port) =
         crate::configuration::preferences::endpoint_for(&resolved_app, &resolved_source)?;
     let bypass =

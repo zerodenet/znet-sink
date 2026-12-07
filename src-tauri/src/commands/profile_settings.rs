@@ -32,7 +32,7 @@ pub fn profile_settings_get(state: State<'_, AppState>) -> AppResult<Value> {
 pub fn client_settings_get(state: State<'_, AppState>) -> AppResult<Value> {
     let saved = lock(state.app_config(), "app_config")?.clone();
     let (id, source) = local_edits::context(state.inner())?;
-    local_edits::settings(&saved, id.as_deref(), &source)
+    local_edits::settings(state.inner(), &saved, id.as_deref(), &source)
 }
 
 #[tauri::command]

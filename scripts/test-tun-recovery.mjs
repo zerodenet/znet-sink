@@ -20,7 +20,10 @@ function loadService(file, dependencies) {
   return exports;
 }
 
-function tunService({ status, stop, start = () => {}, recover = () => {}, profile = {}, settings = { tun: { enabled: true } } }) {
+function tunService({
+  status, stop, start = () => {}, recover = () => {}, profile = {},
+  settings = { tun: { enabled: true } }, readEffective = () => settings,
+}) {
   const config = settings;
   const calls = [];
   const service = loadService('tun.ts', {
@@ -35,7 +38,8 @@ function tunService({ status, stop, start = () => {}, recover = () => {}, profil
       },
     },
     './core': {
-      async getClientSettings() { return config; },
+      async getAppConfig() { return config; },
+      async getClientSettings() { return readEffective(); },
       async getGuiZeroCapabilities() { return null; },
       async getGuiConnectionStatus() { return { coreAvailable: true }; },
       async getGuiCoreHealth() { return { healthy: true }; },
@@ -60,6 +64,25 @@ test('TUN readiness and enable use effective DNS settings instead of raw fallbac
   assert.equal((await service.inspectTunDnsHijackReadiness()).state, 'ready');
   assert.equal((await service.enableGuiTun()).healthy, true);
   assert.deepEqual(calls, ['save:true']);
+});
+
+test('effective settings failure does not mask TUN state or block stopping it', async () => {
+  const failure = { code: 'native_validation_failed', message: 'invalid configuration references' };
+  let enabled = true;
+  const { service, calls } = tunService({
+    status: () => ({ ...snapshot(enabled), healthy: enabled }),
+    stop: () => { enabled = false; },
+    readEffective: () => { throw failure; },
+  });
+
+  assert.equal((await service.getGuiTunStatus()).enabled, true);
+  assert.equal((await service.reconcileGuiTunRuntime()).enabled, true);
+  const stopped = await service.disableGuiTun();
+  assert.equal(stopped.enabled, false);
+  assert.equal(stopped.desiredEnabled, false);
+  assert.deepEqual(calls, ['save:false', 'stop']);
+  await assert.rejects(service.enableGuiTun(), (error) => error === failure);
+  assert.deepEqual(calls, ['save:false', 'stop']);
 });
 
 test('unreachable runtime: explicit OFF persists before stop and survives failure', async () => {

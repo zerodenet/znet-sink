@@ -38,6 +38,7 @@ fn unknown_envelope_and_forbidden_fields_are_rejected_before_candidate() {
         "plugins",
     ] {
         assert!(candidate(
+            &AppState::default(),
             &AppConfig::default(),
             &doc(json!({key:true})),
             None,
@@ -83,6 +84,7 @@ fn all_dns_reference_categories_and_native_unknown_fields_are_rejected() {
         value["config"]["policy"][field] = json!(["missing"]);
         assert!(
             candidate(
+                &AppState::default(),
                 &AppConfig::default(),
                 &doc(json!({"dns":value})),
                 None,
@@ -97,6 +99,7 @@ fn all_dns_reference_categories_and_native_unknown_fields_are_rejected() {
         value["config"]["policy"][field] = json!("missing");
         assert!(
             candidate(
+                &AppState::default(),
                 &AppConfig::default(),
                 &doc(json!({"dns":value})),
                 None,
@@ -110,6 +113,7 @@ fn all_dns_reference_categories_and_native_unknown_fields_are_rejected() {
     value["config"]["dispatch"] =
         json!([{"condition":{"type":"domain","values":["example.com"]},"server":"missing"}]);
     assert!(candidate(
+        &AppState::default(),
         &AppConfig::default(),
         &doc(json!({"dns":value})),
         None,
@@ -119,6 +123,7 @@ fn all_dns_reference_categories_and_native_unknown_fields_are_rejected() {
     let mut value = dns();
     value["config"]["servers"]["primary"]["token"] = json!("secret");
     assert!(candidate(
+        &AppState::default(),
         &AppConfig::default(),
         &doc(json!({"dns":value})),
         None,
@@ -126,6 +131,7 @@ fn all_dns_reference_categories_and_native_unknown_fields_are_rejected() {
     )
     .is_err());
     assert!(candidate(
+        &AppState::default(),
         &AppConfig::default(),
         &doc(json!({"dns":dns()})),
         None,
@@ -144,7 +150,14 @@ fn numeric_types_cidr_families_and_ranges_are_validated_together() {
         json!({"tun.addr":"10.0.0.1/99"}),
         json!({"tun.dualStack":false,"tun.secondaryAddr":"fd00::1/64"}),
     ] {
-        assert!(candidate(&AppConfig::default(), &doc(edits), None, &json!({})).is_err());
+        assert!(candidate(
+            &AppState::default(),
+            &AppConfig::default(),
+            &doc(edits),
+            None,
+            &json!({})
+        )
+        .is_err());
     }
 }
 #[test]
@@ -157,6 +170,7 @@ fn omitted_preferences_and_excluded_ownership_survive_offline_save_candidate() {
         BTreeMap::from([("endpoints".into(), json!({"device":"private-preference"}))]),
     );
     let next = candidate(
+        &AppState::default(),
         &current,
         &doc(json!({"tun.mtu":1400,"localProxy.port":9876})),
         None,
@@ -290,7 +304,7 @@ fn preference_only_import_does_not_migrate_legacy_network_choices() {
     current.overrides.dns = true;
     let mut document = doc(json!({}));
     document.preferences.theme = Some("dark".into());
-    let next = candidate(&current, &document, None, &json!({})).unwrap();
+    let next = candidate(&AppState::default(), &current, &document, None, &json!({})).unwrap();
     assert_eq!(next.client_edits, current.client_edits);
     assert_eq!(next.overrides, current.overrides);
     assert_eq!(next.dns, current.dns);
@@ -319,6 +333,7 @@ fn dns_fake_ip_cannot_overlap_the_combined_tun_owned_addresses() {
     let mut value = dns();
     value["config"]["answer"] = json!({"type":"fake_ip","cidr":"10.66.0.0/24"});
     assert!(candidate(
+        &AppState::default(),
         &AppConfig::default(),
         &doc(json!({"dns":value})),
         None,
@@ -329,6 +344,7 @@ fn dns_fake_ip_cannot_overlap_the_combined_tun_owned_addresses() {
 #[test]
 fn shared_normalization_is_stored_in_the_sparse_candidate() {
     let next = candidate(
+        &AppState::default(),
         &AppConfig::default(),
         &doc(json!({"tun.addr":" 10.0.0.1/24 ","tun.includeCidrs":[" 0.0.0.0/0 ","0.0.0.0/0"]})),
         None,
@@ -383,7 +399,14 @@ fn private_dns_hostnames_and_sni_are_not_guessed_safe_or_exported() {
     ] {
         let mut value = dns();
         value["config"]["servers"]["primary"] = server;
-        assert!(candidate(&current, &doc(json!({"dns":value})), None, &json!({})).is_err());
+        assert!(candidate(
+            &AppState::default(),
+            &current,
+            &doc(json!({"dns":value})),
+            None,
+            &json!({})
+        )
+        .is_err());
         current.client_edits = Some(BTreeMap::from([("dns".into(), value.clone())]));
         let before = current.clone();
         let exported = export(&current).unwrap();
@@ -409,6 +432,7 @@ fn disabled_dns_and_unit_variants_reject_ignored_native_fields() {
         }
         assert!(
             candidate(
+                &AppState::default(),
                 &AppConfig::default(),
                 &doc(json!({"dns":value})),
                 None,
@@ -428,7 +452,14 @@ fn urltest_opaque_paths_are_rejected_and_omitted_without_changing_current_settin
         "https://example.com/favicon.ico",
         "https://example.com/generate_204?token=secret",
     ] {
-        assert!(candidate(&current, &doc(json!({"urlTest.url":url})), None, &json!({})).is_err());
+        assert!(candidate(
+            &AppState::default(),
+            &current,
+            &doc(json!({"urlTest.url":url})),
+            None,
+            &json!({})
+        )
+        .is_err());
         current.client_edits = Some(BTreeMap::from([("urlTest.url".into(), json!(url))]));
         let before = current.clone();
         let exported = export(&current).unwrap();

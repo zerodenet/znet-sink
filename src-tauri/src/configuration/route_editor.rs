@@ -99,12 +99,8 @@ fn admission<'a>(
     }
 }
 fn source_guard(source: &Value, authorized_rule_sets: &BTreeSet<String>) -> AppResult<()> {
-    // The typed native gate rejects unauthorized dependency paths before RuntimeConfig::parse.
-    native_validation::validate_text_with_authorized_rule_sets(
-        &source.to_string(),
-        authorized_rule_sets,
-    )
-    .map(|_| ())
+    native_validation::validate_existing_profile(&source.to_string(), source, authorized_rule_sets)
+        .map(|_| ())
 }
 fn source_guard_reason(error: &AppError) -> &'static str {
     let entry = error
@@ -308,9 +304,9 @@ fn snapshot_from(
     // The native parser materializes canonical endpoints (including client-owned
     // user_endpoints) into the actual outbound namespace; raw outbounds alone
     // would omit these valid targets.
-    // parse_authorized_runtime denies unauthorized paths and avoids all disk IO.
-    let native = native_validation::parse_authorized_runtime(
+    let native = native_validation::parse_existing_profile(
         &merged_source.to_string(),
+        source,
         &current.authorized_rule_sets,
     )
     .map_err(|_| failure("route_editor_validation", "原生路由目标校验失败；来源保留"))?;
@@ -462,10 +458,11 @@ pub(crate) fn preview(state: &AppState, input: PreviewInput) -> AppResult<Plan> 
     }
     // Validate the same explicit source/global/profile edits consumed on apply,
     // without loading public rule-set artifacts or any source dependency path.
+    let source = current.profile.content.as_ref().ok_or_else(readonly)?;
     let (_, edited) = super::local_edits::resolve_with_rule_sets(
         &next,
         Some(&input.profile_id),
-        current.profile.content.as_ref().ok_or_else(readonly)?,
+        source,
         &current.authorized_rule_sets,
     )
     .map_err(|_| {
@@ -474,7 +471,11 @@ pub(crate) fn preview(state: &AppState, input: PreviewInput) -> AppResult<Plan> 
             "客户端配置覆盖校验失败；请检查覆盖和引用，草稿保留",
         )
     })?;
-    source_guard(&edited, &current.authorized_rule_sets)?;
+    native_validation::validate_existing_profile(
+        &edited.to_string(),
+        source,
+        &current.authorized_rule_sets,
+    )?;
     if token(&context(state, &input.profile_id)?)? != input.binding {
         return Err(conflict());
     }

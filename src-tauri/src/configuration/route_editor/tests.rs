@@ -198,23 +198,18 @@ fn ordinary_subscription_accepts_overlay_without_writing_subscription_or_source(
     );
 }
 #[test]
-fn file_and_geoip_dependency_guard_never_reads_fifo_or_returns_material() {
-    for geoip in [false, true] {
-        let mut p = profile();
-        let mut raw = source();
-        if geoip {
-            raw["route"]["geoip_database"] = json!("/untrusted/secret-canary.fifo");
-        } else {
-            raw["route"]["rule_sets"] = json!([{"tag":"x","type":"file","path":"/untrusted/secret-canary.fifo","format":"zrs"}]);
-        }
-        p.content = Some(raw);
-        let f = fixture(p, vec![]);
-        let s = snapshot(&f.state, "manual", true).unwrap();
-        assert!(s.read_only_reason.is_some());
-        assert!(s.rows.is_empty());
-        assert!(!serde_json::to_string(&s).unwrap().contains("secret-canary"));
-    }
+fn unregistered_rule_set_keeps_route_editor_read_only_without_exposing_path() {
+    let mut p = profile();
+    p.content.as_mut().unwrap()["route"]["rule_sets"] = json!([{
+        "tag":"x", "type":"file", "path":"/untrusted/secret-canary.fifo", "format":"zrs"
+    }]);
+    let f = fixture(p, vec![]);
+    let s = snapshot(&f.state, "manual", true).unwrap();
+    assert!(s.read_only_reason.is_some());
+    assert!(s.rows.is_empty());
+    assert!(!serde_json::to_string(&s).unwrap().contains("secret-canary"));
 }
+
 #[test]
 fn source_same_timestamp_changes_and_persistent_relationship_aba_reject_original_plan() {
     let f = fixture(profile(), vec![]);
@@ -513,9 +508,10 @@ fn subsequent_actual_file_writer_is_not_returned_as_original_save_receipt() {
 }
 
 #[test]
-fn authorized_managed_rule_sets_and_https_urltest_are_editable_without_reading_disk() {
+fn saved_routes_with_registered_zrs_and_existing_geoip_keep_settings_and_preflight_working() {
     use crate::models::rule_set::{RuleSetProfile, RuleSetSourceState, ZrsArtifact};
     let artifact_path = "/virtual/managed/subscription-ads.zrs";
+    let geoip_path = "/virtual/geoip/profile-country.mmdb";
     let rule_set = RuleSetProfile {
         id: "sub-managed-ads".into(),
         name: "Ads".into(),
@@ -550,11 +546,13 @@ fn authorized_managed_rule_sets_and_https_urltest_are_editable_without_reading_d
             {"tag": "Auto", "type": "url_test", "outbounds": ["hk"], "url": "https://www.gstatic.com/generate_204", "interval_seconds": 300}
         ],
         "route": {
+            "geoip_database": geoip_path,
             "rule_sets": [
                 {"tag": "Ads", "type": "file", "path": artifact_path, "format": "zrs"}
             ],
             "rules": [
-                {"condition": {"type": "rule_set", "tag": "Ads"}, "action": {"type": "reject"}}
+                {"condition": {"type": "rule_set", "tag": "Ads"}, "action": {"type": "reject"}},
+                {"condition": {"type": "geoip", "values": ["CN"]}, "action": {"type": "direct"}}
             ],
             "final": {"type": "route", "outbound": "Auto"}
         }
@@ -562,6 +560,14 @@ fn authorized_managed_rule_sets_and_https_urltest_are_editable_without_reading_d
     let dir = tempfile::tempdir().unwrap();
     let mut app = AppConfig::default();
     crate::services::bypass::normalize(&mut app).unwrap();
+    app.client_edits.as_mut().unwrap().insert(
+        "dns".into(),
+        json!({"enabled":true,"dnsHijack":true,"config":{
+            "servers":{"isolated":{"type":"udp","host":"127.0.0.1","port":53}},
+            "default_server":"isolated",
+            "answer":{"type":"real"}
+        }}),
+    );
     p.capabilities = crate::services::proxy_config::analyze_capabilities(p.content.as_ref());
     let subs = vec![subscription(false)];
     app_database::save_domain_data(dir.path(), std::slice::from_ref(&p), &subs).unwrap();
@@ -574,7 +580,7 @@ fn authorized_managed_rule_sets_and_https_urltest_are_editable_without_reading_d
     assert!(s.read_only_reason.is_none());
     assert!(s.binding.is_some());
     assert!(!s.pending_apply);
-    assert_eq!(s.rows.len(), 1);
+    assert_eq!(s.rows.len(), 2);
     assert_eq!(s.available_rule_sets, vec!["Ads".to_string()]);
     assert!(s.targets.iter().any(|t| t.tag.as_deref() == Some("Auto")));
 
@@ -598,6 +604,7 @@ fn authorized_managed_rule_sets_and_https_urltest_are_editable_without_reading_d
         mode: Mode::Replace,
         rows: vec![
             s.rows[0].clone(),
+            s.rows[1].clone(),
             Row {
                 id: "new-domain".into(),
                 enabled: true,
@@ -609,13 +616,26 @@ fn authorized_managed_rule_sets_and_https_urltest_are_editable_without_reading_d
     let saved = save(&state, &plan.plan_id).unwrap();
     assert_eq!(saved.state, "saved_pending_apply");
     assert!(saved.snapshot.as_ref().unwrap().pending_apply);
-    assert_eq!(saved.snapshot.as_ref().unwrap().rows.len(), 2);
+    assert_eq!(saved.snapshot.as_ref().unwrap().rows.len(), 3);
 
     let disk_app = app_config_store::load_or_default(&dir.path().join("app-config.json")).unwrap();
     let source = lock(state.proxy_configs(), "p").unwrap()[0]
         .content
         .clone()
         .unwrap();
+    let settings =
+        super::super::local_edits::settings(&state, &disk_app, Some("manual"), &source).unwrap();
+    assert_eq!(
+        settings,
+        super::super::local_edits::view(&state).unwrap()["settings"]
+    );
+    assert_eq!(settings["tun"]["dnsHijack"], true);
+    assert_eq!(settings["dns"]["config"]["default_server"], "isolated");
+    let patch = serde_json::from_value(json!({"tun":{"mtu":1420}})).unwrap();
+    let next =
+        super::super::local_edits::prepare_patch(&state, &disk_app, Some("manual"), &source, patch)
+            .unwrap();
+    crate::services::rule_overlay::validate_app_config_candidate(&state, &next).unwrap();
     let composed = crate::services::rule_overlay::compose_effective_candidate_with_app(
         &state,
         &source,
@@ -625,7 +645,12 @@ fn authorized_managed_rule_sets_and_https_urltest_are_editable_without_reading_d
     .unwrap();
     assert_eq!(
         composed.config["route"]["rules"].as_array().unwrap().len(),
-        2
+        3
+    );
+    assert_eq!(composed.config["route"]["geoip_database"], geoip_path);
+    assert_eq!(
+        composed.config["route"]["rules"][1]["condition"]["type"],
+        "geoip"
     );
 }
 
@@ -636,7 +661,7 @@ fn read_only_and_untouched_snapshots_do_not_claim_pending_apply() {
     assert!(!untouched.pending_apply);
 
     let mut p = profile();
-    p.content.as_mut().unwrap()["route"]["geoip_database"] = json!("/untrusted/geoip.mmdb");
+    p.content.as_mut().unwrap()["route"]["geoip_database"] = json!("");
     let ro = fixture(p, vec![]);
     let ro_snap = snapshot(&ro.state, "manual", false).unwrap();
     assert!(ro_snap.read_only_reason.is_some());

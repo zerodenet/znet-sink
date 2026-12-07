@@ -136,7 +136,8 @@ pub(crate) fn parse(content: &str) -> AppResult<SettingsDocument> {
 }
 
 /// Portable changes merge into the existing sparse store; excluded fields survive.
-pub(crate) fn candidate(
+fn candidate(
+    state: &AppState,
     current: &AppConfig,
     document: &SettingsDocument,
     profile: Option<&str>,
@@ -193,7 +194,7 @@ pub(crate) fn candidate(
         .map_err(|_| validation::invalid("clientEdits"))?;
     let effective: AppConfig = if profile.is_some() {
         serde_json::from_value(crate::configuration::local_edits::settings(
-            &next, profile, source,
+            state, &next, profile, source,
         )?)
         .map_err(|_| validation::invalid("clientEdits"))?
     } else {
@@ -215,16 +216,8 @@ pub(crate) fn candidate(
     };
     validate_combined(&effective)?;
     if !document.client_edits.is_empty() && profile.is_some() {
-        let (scoped, edited) = crate::configuration::local_edits::resolve(&next, profile, source)?;
-        let composed = crate::configuration::composition::finalize(
-            source,
-            edited,
-            &crate::configuration::composition::Inputs {
-                source_profile_id: profile.map(str::to_owned),
-                app: scoped,
-                supports_tolerance: true,
-                selections: BTreeMap::new(),
-            },
+        let composed = super::rule_overlay::compose_effective_candidate_with_app(
+            state, source, profile, &next,
         )?;
         // The actual Zero parser retains protocol ownership and validates the native schema.
         zero_config::RuntimeConfig::parse(&composed.config.to_string())
@@ -276,7 +269,7 @@ pub(crate) fn preview(state: &AppState, owner: &str, content: &str) -> AppResult
     let scope = state.client_core_snapshot().scope;
     let source_version = source_version(state)?;
     let (profile, source) = crate::configuration::local_edits::context(state)?;
-    let candidate = candidate(&current, &document, profile.as_deref(), &source)?;
+    let candidate = candidate(state, &current, &document, profile.as_deref(), &source)?;
     let mut changed = Vec::new();
     let mut unchanged = Vec::new();
     for key in document.client_edits.keys() {

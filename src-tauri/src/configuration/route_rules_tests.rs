@@ -157,25 +157,74 @@ fn empty_and_all_disabled_overrides_mean_explicit_empty_native_rules() {
 }
 
 #[test]
-fn rules_and_geoip_dependencies_are_denied_before_native_file_compilation() {
-    for dependency in ["rule_sets", "geoip_database"] {
-        let mut source = base();
-        source["route"][dependency] = if dependency == "rule_sets" {
-            json!([{"tag":"shared","type":"file","path":format!("/unapproved/{CANARY}"),"format":"zrs"}])
-        } else {
-            json!(format!("/unapproved/{CANARY}"))
-        };
-        let error = apply(
-            &source,
-            &overlay(&source, vec![row("a", false, rule("a.example"))]),
-        )
-        .unwrap_err();
+fn unregistered_rule_set_and_new_geoip_dependencies_are_rejected() {
+    let original = base();
+    let metadata = overlay(&original, vec![row("a", false, rule("a.example"))]);
+    let mut source = original.clone();
+    source["route"]["rule_sets"] = json!([{
+        "tag":"shared", "type":"file", "path":format!("/unapproved/{CANARY}"), "format":"zrs"
+    }]);
+    let missing_registration = apply(
+        &source,
+        &overlay(&source, vec![row("a", false, rule("a.example"))]),
+    )
+    .unwrap_err();
+    source["route"].as_object_mut().unwrap().remove("rule_sets");
+    source["route"]["geoip_database"] = json!(format!("/unapproved/{CANARY}"));
+    let new_geoip =
+        apply_with_authorized_rule_sets(&original, &source, &metadata, &BTreeSet::new())
+            .unwrap_err();
+    for error in [missing_registration, new_geoip] {
         assert_eq!(
             error.details.as_ref().unwrap()["errors"][0]["reasonCode"],
             "dependency_authorization_required"
         );
         assert!(!serde_json::to_string(&error).unwrap().contains(CANARY));
     }
+}
+
+#[test]
+fn geoip_dependency_is_checked_when_preflighting_projected_rules() {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+    // Minimal MaxMind DB with one IPv4 node and a single country record.
+    let database = STANDARD
+        .decode(concat!(
+            "AAARAAARAAAAAAAAAAAAAAAAAAAAAOFHY291bnRyeeFIaXNvX2NvZGVCQ06rze9NYXhNaW5k",
+            "LmNvbelKbm9kZV9jb3VudMEBS3JlY29yZF9zaXploRhKaXBfdmVyc2lvbqEETWRhdGFiYXNl",
+            "X3R5cGVOR2VvSVAyLUNvdW50cnlJbGFuZ3VhZ2VzAARbYmluYXJ5X2Zvcm1hdF9tYWpvcl92",
+            "ZXJzaW9uoQJbYmluYXJ5X2Zvcm1hdF9taW5vcl92ZXJzaW9uoEtidWlsZF9lcG9jaAECAUtk",
+            "ZXNjcmlwdGlvbuA=",
+        ))
+        .unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("country.mmdb");
+    let mut original = base();
+    original["route"]["geoip_database"] = json!(path);
+    let geoip_rule = json!({
+        "condition":{"type":"geoip", "values":["CN"]}, "action":{"type":"direct"}
+    });
+    let metadata = overlay(&original, vec![row("country", true, geoip_rule.clone())]);
+    let projected = apply(&original, &metadata).unwrap();
+    assert_eq!(
+        projected["route"]["geoip_database"],
+        original["route"]["geoip_database"]
+    );
+    assert_eq!(projected["route"]["rules"], json!([geoip_rule]));
+
+    let check_geoip_error = |message: &str| {
+        let error = super::super::workspace::validate(&projected).unwrap_err();
+        assert!(error.message.contains(message));
+        assert_eq!(
+            error.details.unwrap()["errors"][0]["field_path"],
+            "route.geoip_database"
+        );
+    };
+    check_geoip_error("无法读取");
+    std::fs::write(&path, b"corrupt test data").unwrap();
+    check_geoip_error("文件已损坏");
+    std::fs::write(&path, database).unwrap();
+    super::super::workspace::validate(&projected).unwrap();
 }
 
 #[test]
@@ -364,13 +413,18 @@ fn native_dependency_gate_returns_before_opening_a_fifo_from_source() {
                 let _ = writer.write_all(b"example.invalid\n");
             }
         }
-        let error = result
-            .expect("route projection attempted FIFO IO")
-            .unwrap_err();
-        assert_eq!(
-            error.details.as_ref().unwrap()["errors"][0]["reasonCode"],
-            "dependency_authorization_required"
-        );
+        let result = result.expect("route projection attempted FIFO IO");
+        if geoip {
+            assert_eq!(
+                result.unwrap()["route"]["geoip_database"],
+                fifo.to_str().unwrap()
+            );
+        } else {
+            assert_eq!(
+                result.unwrap_err().details.unwrap()["errors"][0]["reasonCode"],
+                "dependency_authorization_required"
+            );
+        }
         worker.join().unwrap();
     }
 }

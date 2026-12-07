@@ -20,6 +20,7 @@ pub(super) async fn apply(
     let previous = common::lock(state.app_config(), "app_config")?.clone();
     let (id, source) = crate::configuration::local_edits::context(state.inner())?;
     let candidate = crate::configuration::local_edits::prepare_patch(
+        state.inner(),
         &previous,
         id.as_deref(),
         &source,

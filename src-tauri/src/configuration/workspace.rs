@@ -216,6 +216,24 @@ pub(crate) fn validate(value: &Value) -> AppResult<()> {
 }
 fn native_error(error: zero_config::ConfigError) -> AppError {
     use zero_config::ConfigError::*;
+    if let InvalidRuleSet(reason) = &error {
+        let message = if reason.starts_with("failed to read geoip database") {
+            Some("无法读取 GeoIP 数据库，请检查文件是否存在以及内核是否有读取权限")
+        } else if reason.starts_with("invalid geoip database") {
+            Some("GeoIP 数据库格式无效或文件已损坏")
+        } else {
+            None
+        };
+        if let Some(message) = message {
+            return AppError {
+                code: "workspace_validation_failed",
+                message: message.into(),
+                details: Some(json!({"errors":[{
+                    "field_path":"route.geoip_database", "message":message
+                }]})),
+            };
+        }
+    }
     let (path, line, column) = match error {
         ParseConfig(error) => ("", Some(error.line()), Some(error.column())),
         InvalidDns(_) => ("runtime.dns", None, None),

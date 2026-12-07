@@ -392,7 +392,8 @@ pub async fn commit(app: AppHandle, input: RemovalInput) -> AppResult<RemovalRes
         // proxy retarget. Different proxy plans require explicit disconnect.
         if system_proxy_guard::is_enabled_by_guard()? {
             let old = crate::configuration::preferences::proxy_settings(state.inner())?;
-            let (resolved, source) = crate::configuration::local_edits::resolve(
+            let (resolved, source) = crate::configuration::local_edits::resolve_for_state(
+                state.inner(),
                 &before.app,
                 Some(replacement_id),
                 source,

@@ -2,12 +2,14 @@ use super::{migrate_legacy, settings, validate_client_edits};
 use crate::errors::{AppError, AppResult};
 use crate::models::app_config::{AppConfig, AppConfigPatch};
 use crate::services::app_config;
+use crate::state::app_state::AppState;
 use serde_json::{json, Value};
 
 /// Compatibility commands share the same explicit global fields as the editors.
 /// Read partial patches against the effective settings, but keep fallback defaults
 /// separate so removing an override can restore the source/default value.
 pub(crate) fn prepare_patch(
+    state: &AppState,
     previous: &AppConfig,
     id: Option<&str>,
     source: &Value,
@@ -37,7 +39,7 @@ pub(crate) fn prepare_patch(
     if !network {
         return app_config::prepare_update(&saved, patch);
     }
-    let effective: AppConfig = serde_json::from_value(settings(&saved, id, source)?)
+    let effective: AppConfig = serde_json::from_value(settings(state, &saved, id, source)?)
         .map_err(|error| AppError::invalid_argument(error.to_string()))?;
     let normalized = app_config::prepare_update(&effective, patch.clone())?;
     let values = json!(normalized);

@@ -162,8 +162,13 @@ pub(crate) fn validate_app_config_candidate(
     let profiles = common::lock(state.rule_sets(), "rule_set")?.clone();
     let (id, _) = policy_selection::saved_selections(state, &base)?;
     require_route_rules_source(state, app_config, id.as_deref())?;
-    let (scoped, edited) =
-        crate::configuration::local_edits::resolve(app_config, id.as_deref(), &base)?;
+    let authorized = crate::configuration::native_validation::authorized_rule_set_paths(&profiles);
+    let (scoped, edited) = crate::configuration::local_edits::resolve_with_rule_sets(
+        app_config,
+        id.as_deref(),
+        &base,
+        &authorized,
+    )?;
     let enabled = scoped.routing.inject_common_rules
         && (scoped.overrides.rules || edited.pointer("/route/rules").is_none());
     let config = compose_rules_for(&edited, enabled, &profiles, scoped.overrides.rules)?;
