@@ -90,7 +90,9 @@ pub(crate) fn compose_effective_candidate_with_app(
 ) -> AppResult<crate::configuration::composition::Candidate> {
     require_route_rules_source(state, app, id)?;
     let profiles = common::lock(state.rule_sets(), "rule_set")?.clone();
-    let (app, edited) = crate::configuration::local_edits::resolve(app, id, base)?;
+    let authorized = crate::configuration::native_validation::authorized_rule_set_paths(&profiles);
+    let (app, edited) =
+        crate::configuration::local_edits::resolve_with_rule_sets(app, id, base, &authorized)?;
     let config = compose_rules_for(
         &edited,
         app.routing.inject_common_rules,
@@ -107,10 +109,11 @@ pub(crate) fn compose_effective_candidate_with_app(
         supports_tolerance: url_test::supports_tolerance(state),
         selections,
     };
-    let mut candidate = crate::configuration::composition::finalize_with_assets(
+    let mut candidate = crate::configuration::composition::finalize_with_assets_and_rule_sets(
         base,
         config,
         &inputs,
+        &authorized,
         |candidate| materialize_dns_rule_sets(candidate, &profiles),
     )?;
     if !inputs
@@ -187,7 +190,13 @@ fn compose_effective_with(
     let app = common::lock(state.app_config(), "app_config")?.clone();
     let (id, _) = policy_selection::saved_selections(state, base)?;
     require_route_rules_source(state, &app, id.as_deref())?;
-    let (scoped, edited) = crate::configuration::local_edits::resolve(&app, id.as_deref(), base)?;
+    let authorized = crate::configuration::native_validation::authorized_rule_set_paths(profiles);
+    let (scoped, edited) = crate::configuration::local_edits::resolve_with_rule_sets(
+        &app,
+        id.as_deref(),
+        base,
+        &authorized,
+    )?;
     let enabled = if scoped.overrides.rules {
         scoped.routing.inject_common_rules
     } else {
@@ -244,8 +253,13 @@ fn finalize_effective_config(
         .as_ref()
         .and_then(|id| app.profile_edits.get_mut(id))
         .and_then(|edits| edits.remove("ruleSetReferences"));
-    let (mut app, config) =
-        crate::configuration::local_edits::resolve(&app, source_profile_id.as_deref(), &config)?;
+    let authorized = crate::configuration::native_validation::authorized_rule_set_paths(profiles);
+    let (mut app, config) = crate::configuration::local_edits::resolve_with_rule_sets(
+        &app,
+        source_profile_id.as_deref(),
+        &config,
+        &authorized,
+    )?;
     if let (Some(id), Some(metadata)) = (&source_profile_id, route_rules) {
         app.profile_edits
             .entry(id.clone())
@@ -264,10 +278,11 @@ fn finalize_effective_config(
         supports_tolerance: url_test::supports_tolerance(state),
         selections,
     };
-    let candidate = crate::configuration::composition::finalize_with_assets(
+    let candidate = crate::configuration::composition::finalize_with_assets_and_rule_sets(
         base,
         config,
         &inputs,
+        &authorized,
         |candidate| materialize_dns_rule_sets(candidate, profiles),
     )?;
     state.configuration().record(candidate.report.clone());

@@ -212,7 +212,8 @@ pub(crate) fn candidate_capture_parameters(
     profile: Option<&str>,
 ) -> AppResult<Value> {
     let app = crate::services::common::lock(state.app_config(), "app_config")?.clone();
-    let (next_app, next_source) = super::local_edits::resolve(&app, profile, source)?;
+    let (next_app, next_source) =
+        super::local_edits::resolve_for_state(state, &app, profile, source)?;
     super::preferences::tun_params_for(&next_app, &next_source, next_app.tun.clone())
 }
 
@@ -268,7 +269,8 @@ async fn apply_profile_inner(
         &previous_source,
         previous_app.tun.clone(),
     )?;
-    let (next_app, next_source) = super::local_edits::resolve(&app, profile, source)?;
+    let (next_app, next_source) =
+        super::local_edits::resolve_for_state(state, &app, profile, source)?;
     let next_params =
         super::preferences::tun_params_for(&next_app, &next_source, next_app.tun.clone())?;
     ensure_capture_plan(pinned.as_ref().map(|p| &p.capture), &next_params)?;

@@ -25,6 +25,8 @@ pub struct Snapshot {
     pub has_local_overlay: bool,
     pub rows: Vec<Row>,
     pub targets: Vec<Target>,
+    #[serde(default)]
+    pub available_rule_sets: Vec<String>,
     pub source_updated_at_unix_ms: String,
     pub validation_scope: String,
     pub pending_apply: bool,

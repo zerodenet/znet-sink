@@ -19,7 +19,12 @@ pub(crate) fn current(state: &AppState) -> AppResult<(AppConfig, Value)> {
         .as_ref()
         .and_then(|p| p.content.clone())
         .unwrap_or_else(|| json!({}));
-    super::local_edits::resolve(&app, profile.as_ref().map(|p| p.id.as_str()), &base)
+    super::local_edits::resolve_for_state(
+        state,
+        &app,
+        profile.as_ref().map(|p| p.id.as_str()),
+        &base,
+    )
 }
 
 /// A hot config apply cannot silently retain an old command-owned TUN plan.
@@ -32,7 +37,7 @@ pub(crate) async fn require_capture_compatible(
     let app = lock(state.app_config(), "app_config")?.clone();
     let (current_app, current_source) = current(state)?;
     let previous = tun_params_for(&current_app, &current_source, current_app.tun.clone())?;
-    let (next_app, next) = super::local_edits::resolve(&app, id, next)?;
+    let (next_app, next) = super::local_edits::resolve_for_state(state, &app, id, next)?;
     let candidate = tun_params_for(&next_app, &next, next_app.tun.clone())?;
     if previous == candidate {
         return Ok(());
@@ -81,8 +86,12 @@ pub(crate) fn proxy_settings_for(
         .as_ref()
         .and_then(|p| p.content.clone())
         .unwrap_or_else(|| json!({}));
-    let (app, source) =
-        super::local_edits::resolve(app, profile.as_ref().map(|p| p.id.as_str()), &base)?;
+    let (app, source) = super::local_edits::resolve_for_state(
+        state,
+        app,
+        profile.as_ref().map(|p| p.id.as_str()),
+        &base,
+    )?;
     let (host, port) = endpoint_for(&app, &source)?;
     // Arbitrary source bypass expressions remain enforced by Zero. Native
     // exceptions must never bypass a source policy using unrelated app defaults.

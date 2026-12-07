@@ -77,10 +77,15 @@ fn replace_rules(config: &mut Value, rules: Vec<Value>) -> AppResult<()> {
     Ok(())
 }
 pub(crate) fn apply(base: &Value, metadata: &Value) -> AppResult<Value> {
-    apply_to(base, base, metadata)
+    apply_with_authorized_rule_sets(base, base, metadata, &BTreeSet::new())
 }
 
-pub(super) fn apply_to(base: &Value, config: &Value, metadata: &Value) -> AppResult<Value> {
+pub(crate) fn apply_with_authorized_rule_sets(
+    base: &Value,
+    config: &Value,
+    metadata: &Value,
+    authorized_paths: &BTreeSet<String>,
+) -> AppResult<Value> {
     let overlay = parse(metadata)?;
     if overlay.source_digest != source_digest(base)? {
         return Err(AppError::conflict(
@@ -90,14 +95,17 @@ pub(super) fn apply_to(base: &Value, config: &Value, metadata: &Value) -> AppRes
         ));
     }
     // Check every rule, including disabled rows, against real source targets.
-    // native_validation inspects the typed schema and blocks rule_sets/GeoIP
-    // before the native parser can reach any filesystem-dependent compilation.
+    // native_validation inspects the typed schema and blocks unauthorized
+    // rule_sets/GeoIP before the native parser can reach any filesystem IO.
     let mut all = config.clone();
     replace_rules(
         &mut all,
         overlay.rows.iter().map(|row| row.rule.clone()).collect(),
     )?;
-    super::native_validation::validate_text(&all.to_string())?;
+    super::native_validation::validate_text_with_authorized_rule_sets(
+        &all.to_string(),
+        authorized_paths,
+    )?;
     replace_rules(
         &mut all,
         overlay

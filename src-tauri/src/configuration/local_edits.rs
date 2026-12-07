@@ -4,7 +4,7 @@ use crate::models::app_config::{AppConfig, AppConfigPatch};
 use crate::services::{app_config, common::lock, proxy_config};
 use crate::state::app_state::AppState;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) type Edits = BTreeMap<String, Value>;
 mod migration;
@@ -40,6 +40,26 @@ pub(crate) fn resolve(
     id: Option<&str>,
     base: &Value,
 ) -> AppResult<(AppConfig, Value)> {
+    resolve_with_rule_sets(app, id, base, &BTreeSet::new())
+}
+
+pub(crate) fn resolve_for_state(
+    state: &AppState,
+    app: &AppConfig,
+    id: Option<&str>,
+    base: &Value,
+) -> AppResult<(AppConfig, Value)> {
+    let authorized =
+        super::native_validation::authorized_rule_set_paths(&*lock(state.rule_sets(), "rule_set")?);
+    resolve_with_rule_sets(app, id, base, &authorized)
+}
+
+pub(crate) fn resolve_with_rule_sets(
+    app: &AppConfig,
+    id: Option<&str>,
+    base: &Value,
+    authorized_paths: &BTreeSet<String>,
+) -> AppResult<(AppConfig, Value)> {
     let mut app = app.clone();
     migrate_legacy(&mut app, id);
     // Legacy choices are migrated at load/import; defaults cannot override profiles.
@@ -62,7 +82,12 @@ pub(crate) fn resolve(
     }
     if let Some(metadata) = edits.remove("routeRules") {
         // The digest is of the complete original source, before global edits.
-        source = super::route_rules::apply_to(base, &source, &metadata)?;
+        source = super::route_rules::apply_with_authorized_rule_sets(
+            base,
+            &source,
+            &metadata,
+            authorized_paths,
+        )?;
     }
     if let Some(metadata) = edits.remove("ruleSetReferences") {
         source = super::rule_references::apply(base, &source, &metadata)?;

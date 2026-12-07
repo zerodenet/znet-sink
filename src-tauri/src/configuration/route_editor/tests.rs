@@ -463,3 +463,134 @@ fn subsequent_actual_file_writer_is_not_returned_as_original_save_receipt() {
         app_config_store::current_history(&f.dir.path().join("app-config.json")).unwrap()
     );
 }
+
+#[test]
+fn authorized_managed_rule_sets_and_https_urltest_are_editable_without_reading_disk() {
+    use crate::models::rule_set::{RuleSetProfile, RuleSetSourceState, ZrsArtifact};
+    let artifact_path = "/virtual/managed/subscription-ads.zrs";
+    let rule_set = RuleSetProfile {
+        id: "sub-managed-ads".into(),
+        name: "Ads".into(),
+        enabled: true,
+        built_in: false,
+        managed_by_subscription_id: Some("sub".into()),
+        provenance: None,
+        source: None,
+        semantic_ir: json!({"version": 1, "name": "Ads", "rules": []}),
+        common_binding: None,
+        artifact: Some(ZrsArtifact {
+            path: artifact_path.into(),
+            file_size: 64,
+            checksum: 0x12345678,
+            major_version: 1,
+            minor_version: 0,
+            entry_count: 10,
+            built_at_unix_ms: 1,
+        }),
+        source_state: RuleSetSourceState::default(),
+        updated_at_unix_ms: 1,
+        last_sync_at_unix_ms: Some(1),
+        last_error: None,
+    };
+    let mut p = profile();
+    p.content = Some(json!({
+        "outbounds": [
+            {"tag": "direct", "protocol": {"type": "direct"}},
+            {"tag": "hk", "protocol": {"type": "socks5", "server": "127.0.0.1", "port": 1080}}
+        ],
+        "outbound_groups": [
+            {"tag": "Auto", "type": "url_test", "outbounds": ["hk"], "url": "https://www.gstatic.com/generate_204", "interval_seconds": 300}
+        ],
+        "route": {
+            "rule_sets": [
+                {"tag": "Ads", "type": "file", "path": artifact_path, "format": "zrs"}
+            ],
+            "rules": [
+                {"condition": {"type": "rule_set", "tag": "Ads"}, "action": {"type": "reject"}}
+            ],
+            "final": {"type": "route", "outbound": "Auto"}
+        }
+    }));
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = AppConfig::default();
+    crate::services::bypass::normalize(&mut app).unwrap();
+    p.capabilities = crate::services::proxy_config::analyze_capabilities(p.content.as_ref());
+    let subs = vec![subscription(false)];
+    app_database::save_domain_data(dir.path(), std::slice::from_ref(&p), &subs).unwrap();
+    app_config_store::save(&dir.path().join("app-config.json"), &app).unwrap();
+    domain_store::save_rule_sets_to_dir(dir.path(), std::slice::from_ref(&rule_set)).unwrap();
+    let state = AppState::with_domain_data(app, vec![p], subs, vec![rule_set], vec![]);
+    workspace::recovery::set_test_directory(&state, dir.path().to_path_buf());
+
+    let s = snapshot(&state, "manual", false).unwrap();
+    assert!(s.read_only_reason.is_none());
+    assert!(s.binding.is_some());
+    assert!(!s.pending_apply);
+    assert_eq!(s.rows.len(), 1);
+    assert_eq!(s.available_rule_sets, vec!["Ads".to_string()]);
+    assert!(s.targets.iter().any(|t| t.tag.as_deref() == Some("Auto")));
+
+    let bad_input = PreviewInput {
+        profile_id: s.profile_id.clone(),
+        binding: s.binding.clone().unwrap(),
+        mode: Mode::Replace,
+        rows: vec![Row {
+            id: "bad-ref".into(),
+            enabled: true,
+            rule_json:
+                json!({"condition":{"type":"rule_set","tag":"Missing"},"action":{"type":"reject"}})
+                    .to_string(),
+        }],
+    };
+    assert!(preview(&state, bad_input).is_err());
+
+    let good_input = PreviewInput {
+        profile_id: s.profile_id.clone(),
+        binding: s.binding.clone().unwrap(),
+        mode: Mode::Replace,
+        rows: vec![
+            s.rows[0].clone(),
+            Row {
+                id: "new-domain".into(),
+                enabled: true,
+                rule_json: json!({"condition":{"type":"domain","values":["example.com"]},"action":{"type":"route","outbound":"Auto"}}).to_string(),
+            },
+        ],
+    };
+    let plan = preview(&state, good_input).unwrap();
+    let saved = save(&state, &plan.plan_id).unwrap();
+    assert_eq!(saved.state, "saved_pending_apply");
+    assert!(saved.snapshot.as_ref().unwrap().pending_apply);
+    assert_eq!(saved.snapshot.as_ref().unwrap().rows.len(), 2);
+
+    let disk_app = app_config_store::load_or_default(&dir.path().join("app-config.json")).unwrap();
+    let source = lock(state.proxy_configs(), "p").unwrap()[0]
+        .content
+        .clone()
+        .unwrap();
+    let composed = crate::services::rule_overlay::compose_effective_candidate_with_app(
+        &state,
+        &source,
+        Some("manual"),
+        &disk_app,
+    )
+    .unwrap();
+    assert_eq!(
+        composed.config["route"]["rules"].as_array().unwrap().len(),
+        2
+    );
+}
+
+#[test]
+fn read_only_and_untouched_snapshots_do_not_claim_pending_apply() {
+    let f = fixture(profile(), vec![]);
+    let untouched = snapshot(&f.state, "manual", false).unwrap();
+    assert!(!untouched.pending_apply);
+
+    let mut p = profile();
+    p.content.as_mut().unwrap()["route"]["geoip_database"] = json!("/untrusted/geoip.mmdb");
+    let ro = fixture(p, vec![]);
+    let ro_snap = snapshot(&ro.state, "manual", false).unwrap();
+    assert!(ro_snap.read_only_reason.is_some());
+    assert!(!ro_snap.pending_apply);
+}

@@ -17,7 +17,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -47,6 +47,7 @@ struct Context {
     profile: ProxyConfigProfile,
     app: AppConfig,
     binding: workspace::Binding,
+    authorized_rule_sets: BTreeSet<String>,
 }
 fn failure(code: &'static str, message: &str) -> AppError {
     AppError {
@@ -97,9 +98,36 @@ fn admission<'a>(
         None
     }
 }
-fn source_guard(source: &Value) -> AppResult<()> {
-    // The typed native gate rejects dependency paths before RuntimeConfig::parse.
-    native_validation::validate_text(&source.to_string()).map(|_| ())
+fn source_guard(source: &Value, authorized_rule_sets: &BTreeSet<String>) -> AppResult<()> {
+    // The typed native gate rejects unauthorized dependency paths before RuntimeConfig::parse.
+    native_validation::validate_text_with_authorized_rule_sets(
+        &source.to_string(),
+        authorized_rule_sets,
+    )
+    .map(|_| ())
+}
+fn source_guard_reason(error: &AppError) -> &'static str {
+    let entry = error
+        .details
+        .as_ref()
+        .and_then(|d| d.get("errors"))
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first());
+    let path = entry
+        .and_then(|e| e.get("field_path"))
+        .and_then(Value::as_str);
+    let reason = entry
+        .and_then(|e| e.get("reasonCode"))
+        .and_then(Value::as_str);
+    match (path, reason) {
+        (Some("route.geoip_database"), Some("dependency_authorization_required")) => {
+            "来源包含未授权的 GeoIP 文件依赖，规则编辑器不会读取外部文件"
+        }
+        (Some("route.rule_sets"), Some("dependency_authorization_required")) => {
+            "来源包含未由客户端托管的规则集依赖，规则编辑器不会读取外部文件"
+        }
+        _ => "来源的 schema、引用或文件依赖不适合此入口；规则集与 GeoIP 依赖不会在此读取",
+    }
 }
 fn token(context: &Context) -> AppResult<String> {
     workspace::digest(&(&context.profile.id, &context.binding))
@@ -114,8 +142,12 @@ fn context(state: &AppState, id: &str) -> AppResult<Context> {
         return Err(readonly());
     }
     workspace::ensure_unblocked(state, id)?;
-    source_guard(profile.content.as_ref().ok_or_else(readonly)?)?;
     let rules = lock(state.rule_sets(), "rule_set")?;
+    let authorized_rule_sets = native_validation::authorized_rule_set_paths(&rules);
+    source_guard(
+        profile.content.as_ref().ok_or_else(readonly)?,
+        &authorized_rule_sets,
+    )?;
     let app = lock(state.app_config(), "app_config")?;
     let snapshot = state.client_core_snapshot();
     if snapshot.scope_generation.0 == 0 || snapshot.scope_generation.0 > 9_007_199_254_740_991 {
@@ -149,6 +181,7 @@ fn context(state: &AppState, id: &str) -> AppResult<Context> {
         profile: profile.clone(),
         app: app.clone(),
         binding,
+        authorized_rule_sets,
     })
 }
 fn overlay<'a>(app: &'a AppConfig, id: &str) -> Option<&'a Value> {
@@ -194,14 +227,16 @@ pub(crate) fn snapshot(
     {
         let profiles = lock(state.proxy_configs(), "proxy_config")?;
         let subs = lock(state.subscriptions(), "subscription")?;
+        let rules = lock(state.rule_sets(), "rule_set")?;
+        let authorized_rule_sets = native_validation::authorized_rule_set_paths(&rules);
         let profile = profiles
             .iter()
             .find(|p| p.id == profile_id)
             .ok_or_else(conflict)?;
         let reason = admission(profile, &subs).or_else(|| {
-            source_guard(profile.content.as_ref()?).err().map(|_| {
-                "来源的 schema、引用或文件依赖不适合此入口；规则集与 GeoIP 依赖不会在此读取"
-            })
+            source_guard(profile.content.as_ref()?, &authorized_rule_sets)
+                .err()
+                .map(|error| source_guard_reason(&error))
         });
         if let Some(reason) = reason {
             return Ok(Snapshot {
@@ -213,15 +248,20 @@ pub(crate) fn snapshot(
                 has_local_overlay: false,
                 rows: vec![],
                 targets: vec![],
+                available_rule_sets: vec![],
                 source_updated_at_unix_ms: profile.updated_at_unix_ms.to_string(),
                 validation_scope: SCOPE.into(),
-                pending_apply: true,
+                pending_apply: false,
             });
         }
     }
-    snapshot_from(context(state, profile_id)?, from_source)
+    snapshot_from(context(state, profile_id)?, from_source, false)
 }
-fn snapshot_from(current: Context, from_source: bool) -> AppResult<Snapshot> {
+fn snapshot_from(
+    current: Context,
+    from_source: bool,
+    force_pending_apply: bool,
+) -> AppResult<Snapshot> {
     let profile_id = current.profile.id.as_str();
     let source = current.profile.content.as_ref().ok_or_else(readonly)?;
     let saved = overlay(&current.app, profile_id);
@@ -257,9 +297,12 @@ fn snapshot_from(current: Context, from_source: bool) -> AppResult<Snapshot> {
     ];
     // The native parser materializes canonical endpoints into the actual
     // outbound namespace; raw outbounds alone would omit these valid targets.
-    // source_guard above has already denied all filesystem dependencies.
-    let native = zero_config::RuntimeConfig::parse(&source.to_string())
-        .map_err(|_| failure("route_editor_validation", "原生路由目标校验失败；来源保留"))?;
+    // parse_authorized_runtime denies unauthorized paths and avoids all disk IO.
+    let native = native_validation::parse_authorized_runtime(
+        &source.to_string(),
+        &current.authorized_rule_sets,
+    )
+    .map_err(|_| failure("route_editor_validation", "原生路由目标校验失败；来源保留"))?;
     for tag in native
         .outbounds
         .iter()
@@ -272,6 +315,14 @@ fn snapshot_from(current: Context, from_source: bool) -> AppResult<Snapshot> {
             label: tag.clone(),
         });
     }
+    let available_rule_sets = source
+        .pointer("/route/rule_sets")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item.get("tag").and_then(Value::as_str))
+        .map(ToString::to_string)
+        .collect();
     Ok(Snapshot {
         profile_id: current.profile.id.clone(),
         profile_name: current.profile.name.clone(),
@@ -284,9 +335,10 @@ fn snapshot_from(current: Context, from_source: bool) -> AppResult<Snapshot> {
         has_local_overlay: saved.is_some(),
         rows,
         targets,
+        available_rule_sets,
         source_updated_at_unix_ms: current.profile.updated_at_unix_ms.to_string(),
         validation_scope: SCOPE.into(),
-        pending_apply: true,
+        pending_apply: force_pending_apply || saved.is_some(),
     })
 }
 fn ensure_unblocked(owner: &Owner, id: &str) -> AppResult<()> {
@@ -353,7 +405,12 @@ pub(crate) fn preview(state: &AppState, input: PreviewInput) -> AppResult<Plan> 
         let source = current.profile.content.as_ref().ok_or_else(readonly)?;
         let metadata =
             json!({"version":1,"sourceDigest":route_rules::source_digest(source)?,"rows":rows});
-        route_rules::apply(source, &metadata)?;
+        route_rules::apply_with_authorized_rule_sets(
+            source,
+            source,
+            &metadata,
+            &current.authorized_rule_sets,
+        )?;
         // The preview confirms the exact submitted text; canonical Value is
         // persisted separately and the later snapshot may pretty-print it.
         canonical = input.rows.clone();
@@ -368,10 +425,11 @@ pub(crate) fn preview(state: &AppState, input: PreviewInput) -> AppResult<Plan> 
     }
     // Validate the same explicit source/global/profile edits consumed on apply,
     // without loading public rule-set artifacts or any source dependency path.
-    let (_, edited) = super::local_edits::resolve(
+    let (_, edited) = super::local_edits::resolve_with_rule_sets(
         &next,
         Some(&input.profile_id),
         current.profile.content.as_ref().ok_or_else(readonly)?,
+        &current.authorized_rule_sets,
     )
     .map_err(|_| {
         failure(
@@ -379,7 +437,7 @@ pub(crate) fn preview(state: &AppState, input: PreviewInput) -> AppResult<Plan> 
             "客户端配置覆盖校验失败；请检查覆盖和引用，草稿保留",
         )
     })?;
-    source_guard(&edited)?;
+    source_guard(&edited, &current.authorized_rule_sets)?;
     if token(&context(state, &input.profile_id)?)? != input.binding {
         return Err(conflict());
     }
@@ -610,7 +668,7 @@ fn publish(
     {
         return Err(conflict());
     }
-    snapshot_from(after, false)
+    snapshot_from(after, false, true)
 }
 
 #[cfg(test)]

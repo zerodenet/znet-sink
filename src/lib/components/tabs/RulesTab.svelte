@@ -866,7 +866,7 @@ ${commonStatusCopy()}`}>公共规则</span>
 
 <style>
   .rule-sections { display: flex; justify-content: center; flex: none; gap: 4px; padding-top: 8px; }
-  .route-section { flex: 1; min-height: 0; min-width: 0; }
+  .route-section { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
   .route-section.hidden, .rules-root.hidden { display: none; }
 
   .rules-root {

@@ -4,7 +4,7 @@ use crate::errors::AppResult;
 use crate::models::app_config::AppConfig;
 use crate::services::{policy_selection, proxy_config, url_test};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) struct Inputs {
     pub source_profile_id: Option<String>,
@@ -25,8 +25,18 @@ pub(crate) fn finalize(base: &Value, config: Value, inputs: &Inputs) -> AppResul
 /// final reference check. Every caller still receives a validated candidate.
 pub(crate) fn finalize_with_assets(
     base: &Value,
+    config: Value,
+    inputs: &Inputs,
+    materialize: impl FnOnce(&mut Candidate) -> AppResult<()>,
+) -> AppResult<Candidate> {
+    finalize_with_assets_and_rule_sets(base, config, inputs, &BTreeSet::new(), materialize)
+}
+
+pub(crate) fn finalize_with_assets_and_rule_sets(
+    base: &Value,
     mut config: Value,
     inputs: &Inputs,
+    authorized_paths: &BTreeSet<String>,
     materialize: impl FnOnce(&mut Candidate) -> AppResult<()>,
 ) -> AppResult<Candidate> {
     let mut report = CompositionReport {
@@ -41,7 +51,12 @@ pub(crate) fn finalize_with_assets(
     {
         let mut source = base.clone();
         super::user_endpoints::merge(&mut source, &inputs.app.user_endpoints)?;
-        let projected = super::route_rules::apply_to(base, &source, metadata)?;
+        let projected = super::route_rules::apply_with_authorized_rule_sets(
+            base,
+            &source,
+            metadata,
+            authorized_paths,
+        )?;
         report.compare("profile_route_rules", &["/route/rules"], base, &projected);
         Some(projected)
     } else {
