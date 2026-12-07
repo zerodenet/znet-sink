@@ -40,6 +40,17 @@ test('node toolbar keeps its controls inside the panel at compact desktop widths
   }
 });
 
+test('single outbound probe stays on its own node card', async ({ page }) => {
+  await page.goto('/?panel=nodes&probe=single');
+  const target = page.getByRole('button', {name: '测试 node-a 延迟'});
+  await expect(target).toBeDisabled();
+  await expect(target.locator('.animate-spin')).toBeVisible();
+  await expect(page.getByRole('button', {name: '测试 node-b 延迟'})).toBeEnabled();
+  await expect(page.getByRole('button', {name: '测试全部节点延迟'})).toBeVisible();
+  await expect(page.getByRole('button', {name: '停止全部节点测速'})).toHaveCount(0);
+  await expect(page.getByRole('status', {name: /节点测速进度/})).toHaveCount(0);
+});
+
 test('large probe progress has a fixed slot and does not squeeze the toolbar', async ({ page }) => {
   for (const width of [902, 760, 620]) {
     await page.setViewportSize({width, height: 750});

@@ -155,6 +155,26 @@
 
       {#if onProbeAll || onStopProbes}
         <div class="probe-controls">
+          <div class="probe-progress-slot">
+            {#if probing}
+              <span
+                class="probe-progress"
+                role="status"
+                aria-live="polite"
+                aria-label={probeProgress.total > 0
+                  ? `节点测速进度 ${probeProgress.done}/${probeProgress.total}`
+                  : '节点测速进行中'}
+                title={probeProgress.total > 0
+                  ? `节点测速进度：${probeProgress.done}/${probeProgress.total}`
+                  : '节点测速进行中'}
+              >
+                <LoaderCircle class="probe-spinner animate-spin" />
+                <span class="probe-progress-text">
+                  {probeProgress.total > 0 ? `${probeProgress.done}/${probeProgress.total}` : '进行中'}
+                </span>
+              </span>
+            {/if}
+          </div>
           <Button
             class="probe-action {probing ? '' : 'probe-action-idle'}"
             variant="outline"
@@ -163,7 +183,7 @@
             disabled={probing ? stoppingProbes || !onStopProbes : !canProbeAll}
             aria-label={stoppingProbes ? '正在停止节点测速' : probing ? '停止全部节点测速' : '测试全部节点延迟'}
             title={probing
-              ? '停止当前配置的手动测速：清除排队目标，已发送请求等待内核返回或超时'
+              ? '停止批量测速：清除排队目标，已发送请求等待内核返回或超时'
               : probeDisabledReason ?? '测试当前列表全部节点的延迟'}
           >
             {#if stoppingProbes}
@@ -175,24 +195,6 @@
             {/if}
           </Button>
 
-          {#if probing}
-            <span
-              class="probe-progress"
-              role="status"
-              aria-live="polite"
-              aria-label={probeProgress.total > 0
-                ? `节点测速进度 ${probeProgress.done}/${probeProgress.total}`
-                : '节点测速进行中'}
-              title={probeProgress.total > 0
-                ? `节点测速进度：${probeProgress.done}/${probeProgress.total}`
-                : '节点测速进行中'}
-            >
-              <LoaderCircle class="probe-spinner animate-spin" />
-              <span class="probe-progress-text">
-                {probeProgress.total > 0 ? `${probeProgress.done}/${probeProgress.total}` : '进行中'}
-              </span>
-            </span>
-          {/if}
         </div>
       {/if}
     </div>
@@ -324,6 +326,12 @@
     flex: 0 0 auto;
   }
 
+  .probe-progress-slot {
+    width: 96px;
+    height: var(--control-height);
+    flex: none;
+  }
+
   :global(.probe-action svg) {
     width: 15px;
     height: 15px;
@@ -345,14 +353,13 @@
     align-items: center;
     justify-content: center;
     gap: 5px;
-    width: 96px;
-    height: 30px;
+    width: 100%;
+    height: 100%;
     padding: 0 7px;
     border-radius: 7px;
     background: var(--muted);
     color: var(--muted-foreground);
     overflow: hidden;
-    flex: 0 0 96px;
     box-sizing: border-box;
   }
 

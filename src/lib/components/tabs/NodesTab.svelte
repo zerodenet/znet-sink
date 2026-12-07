@@ -287,15 +287,14 @@
   const probingNodeIds = $derived.by(() => new Set(
     inventory.filter((node) => probingNodeTags.has(node.tag)).map((node) => node.id),
   ));
-  // Only an actual multi-target outbound job is a page-wide batch probe.
-  // A single outbound or policy probe must not disable unrelated node actions.
-  const probingAll = $derived(activeProbeJobs.some(
-    (job) => job.kind === 'outbound' && job.targetTags.length > 1,
+  let toolbarProbe = $state<Pick<ProbeJobSnapshot, 'id' | 'scope'> | null>(null);
+  const batchProbeJobs = $derived(activeProbeJobs.filter(job =>
+    job.kind === 'outbound' && (job.targetTags.length > 1
+      || (toolbarProbe?.id === job.id && sameProbeScope(toolbarProbe.scope, job.scope))),
   ));
+  const probingAll = $derived(batchProbeJobs.length > 0);
   const probingRequested = $derived(activeProbeJobs.length > 0);
-  const probeProgress = $derived.by(() =>
-    summarizeProbeProgress(groups, activeProbeJobs),
-  );
+  const probeProgress = $derived(summarizeProbeProgress(groups, batchProbeJobs));
 
   const inventory = $derived(nodeInventory(allNodes, groups));
   const isGlobalMode = $derived(guiState.proxyMode?.currentMode === 'global');
@@ -431,12 +430,12 @@
     await probeJobs?.refreshRuntime();
     if (probeJobs?.runtime?.draining===0) drainRecheck=false;
   }
-  async function handleStopProbes() {
+  async function handleStopProbes(jobs: ProbeJobSnapshot[]) {
     if (!probeJobs || stoppingProbes) return;
     stoppingProbes = true;
     if (mobile) { probeStopPending=true; drainRecheck=true; }
     try {
-      const results = await Promise.allSettled(activeProbeJobs.map(async job => {
+      const results = await Promise.allSettled(jobs.map(async job => {
         handleProbeJobUpdate(await probeJobs.cancel(job.id));
       }));
       const failed = results.find(result => result.status === 'rejected');
@@ -464,6 +463,7 @@
         targetTags: targets.nodes.map((node) => node.tag),
         timeoutMs: Math.min(300_000, Math.max(30_000, 15_000 + waves * 15_000)),
       });
+      toolbarProbe = { id: job.id, scope: job.scope };
       applyProbeJob(job);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -671,7 +671,7 @@
 
 {#if mobile}
   {#if nodeLocation}<section class="location-notice" aria-label="概览出口定位"><strong>{nodeLocation.selection.kind==='global' ? `定位出口 ${nodeLocation.selection.rootTag}` : nodeLocation.selection.kind==='direct' ? '直连模式' : nodeLocation.selection.kind==='rule' ? '按规则选择出口' : '出口未确认'}</strong><p role="status">{locationError ?? (locationChecking ? '正在核对原出口身份…' : nodeLocation.selection.kind==='unconfirmed' ? '运行态未确认，显示当前配置目录，不指定唯一出口。' : nodeLocation.selection.kind==='rule' ? '不同连接按规则选择；没有唯一全局最终节点。' : nodeLocation.selection.kind==='direct' ? '直连是模式，不会创建或选择一个虚构的 direct 节点。' : locationChain?.reason ?? `已定位实际选择链：${locationChain?.tags.join(' → ')??'未提供'}`)}</p><Button variant="outline" onclick={()=>{locationReleased=true;locationConfirmed=false;locationError=null;void refreshNodeScreen('location_release');}}>浏览当前配置节点</Button></section>{/if}
-  <MobileNodesList {groups} nodes={inventory} bind:query={searchQuery} scopeKey={mobileScopeKey} locationTags={locationConfirmed ? locationChain?.tags??[] : []} ready={isCoreAvailable} busy={switching!==null || locationChecking} probingTags={new Set([...probingNodeTags,...probingPolicyTags])} jobs={activeProbeJobs} error={lastError ?? screen.error} loading={!screen.nodeScreen} onSelect={handleMobileSelect} onProbe={probeJobs ? handleProbe : undefined} onProbeGroup={probeJobs ? handleMobileGroupProbe : undefined} onStop={probeJobs && activeProbeJobs.length ? handleStopProbes : undefined} onRetry={probeJobs && retryTargets.length ? handleRetryFailed : undefined} stopping={stoppingProbes} stopRequested={probeStopPending} draining={probeJobs?.runtime?.draining ?? null} drainingError={probeJobs?.runtimeError ?? null} lastJob={lastProbeJob && screen.nodeScreen && sameProbeScope(lastProbeJob.scope,screen.nodeScreen.scope) ? lastProbeJob : null} historyForTag={tag=>screen.nodeScreen?.nodes.find(node=>node.tag===tag)?.history ?? []}/>
+  <MobileNodesList {groups} nodes={inventory} bind:query={searchQuery} scopeKey={mobileScopeKey} locationTags={locationConfirmed ? locationChain?.tags??[] : []} ready={isCoreAvailable} busy={switching!==null || locationChecking} probingTags={new Set([...probingNodeTags,...probingPolicyTags])} jobs={activeProbeJobs} error={lastError ?? screen.error} loading={!screen.nodeScreen} onSelect={handleMobileSelect} onProbe={probeJobs ? handleProbe : undefined} onProbeGroup={probeJobs ? handleMobileGroupProbe : undefined} onStop={probeJobs && activeProbeJobs.length ? () => handleStopProbes(activeProbeJobs) : undefined} onRetry={probeJobs && retryTargets.length ? handleRetryFailed : undefined} stopping={stoppingProbes} stopRequested={probeStopPending} draining={probeJobs?.runtime?.draining ?? null} drainingError={probeJobs?.runtimeError ?? null} lastJob={lastProbeJob && screen.nodeScreen && sameProbeScope(lastProbeJob.scope,screen.nodeScreen.scope) ? lastProbeJob : null} historyForTag={tag=>screen.nodeScreen?.nodes.find(node=>node.tag===tag)?.history ?? []}/>
 {:else}
 <div class="nodes-root animate-fade-in">
   <NodesGroupSidebar
@@ -693,7 +693,7 @@
       isCoreAvailable={isCoreAvailable}
       {searchQuery}
       {viewMode}
-      probing={probingRequested}
+      probing={probingAll}
       {probeProgress}
       {canSortByDelay}
       canProbeAll={isCoreAvailable && !probingRequested && !probingAll && probingNodeIds.size === 0 && probingPolicyTags.size === 0 && plannedProbeTargets.nodes.length > 0}
@@ -701,7 +701,7 @@
       onSearchQueryChange={(value) => (searchQuery = value)}
       onViewModeChange={setViewMode}
       onProbeAll={probeJobs ? handleProbeAll : undefined}
-      onStopProbes={probeJobs && activeProbeJobs.length ? handleStopProbes : undefined}
+      onStopProbes={probeJobs && probingAll ? () => handleStopProbes(batchProbeJobs) : undefined}
       {stoppingProbes}
     />
     {#if lastError}<p role="alert" class="node-action-error">{lastError}</p>{/if}

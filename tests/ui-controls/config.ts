@@ -382,7 +382,8 @@ export const getNodeScreenSnapshot = async (): Promise<import('../../src/lib/typ
   const groupedWireguard = params.get('mode') === 'wg-in-group';
   const memberTags = groupedWireguard ? [...tags, 'wg-a'] : tags;
   const selected = compactLayout && selectedNode === 'node-a' ? tags[1] : selectedNode;
-  const largeProbeTargets = params.get('probe') === 'large'
+  const probeFixture = params.get('probe');
+  const largeProbeTargets = probeFixture === 'large' || probeFixture === 'mixed'
     ? Array.from({length: 1234}, (_, index) => `probe-node-${index + 1}`)
     : [];
   const activeProbeJobs = largeProbeTargets.length > 0 ? [{
@@ -395,6 +396,11 @@ export const getNodeScreenSnapshot = async (): Promise<import('../../src/lib/typ
     completed: 987, succeeded: 987, failed: 0,
     startedAtUnixMs: 1, updatedAtUnixMs: 2, deadlineAtUnixMs: 60_000,
   }] : [];
+  if (probeFixture === 'single' || probeFixture === 'mixed') activeProbeJobs.push({
+    id: 100, scope, kind: 'outbound', state: 'running',
+    targetTags: [tags[0]], results: [], completed: 0, succeeded: 0, failed: 0,
+    startedAtUnixMs: 1, updatedAtUnixMs: 2, deadlineAtUnixMs: 60_000,
+  });
   return {revision: 1, scope, sourceStatus: 'ready', activeProbeJobs,
     groups: [{id: {profileId:'fixture', configRevision:1, tag:policyTag}, tag:policyTag, kind:compactLayout && !cardContents.length ? 'urltest' : 'selector', selected, memberTags, runtimeAvailable:true, available:true}],
     nodes: [...tags.map((tag,index) => {
