@@ -367,6 +367,13 @@ export const getNodeScreenSnapshot = async (): Promise<import('../../src/lib/typ
         selectedIn:groups.filter(group=>group.selected===tag).map(group=>group.tag),runtimeAvailable:true,actionValid:true,activeProbeJobIds:[],history:[]}))};
   }
   const compactLayout = params.get('layout') === 'compact';
+  const cardContents = params.has('card-contents') ? [
+    { protocol: 'shadowsocks', udp: true, alive: true, latencyMs: 483 },
+    { protocol: 'shadowsocks', udp: true, alive: false, latencyMs: 0 },
+    { protocol: 'mieru', alive: true, latencyMs: 2700 },
+    { protocol: 'hysteria2', udp: true, tls: true, network: 'quic', alive: true, latencyMs: 13240 },
+    { protocol: 'trojan', alive: false, latencyMs: 0 },
+  ] : [];
   const tags = compactLayout
     ? ['日本 SS [01] [Lite]', '日本 IX [0x01] [Lite]', '日本 ME [01] [Lite]', '日本 HY [01] [Lite]', '日本 TR [01] [Lite]', '日本 VM [01] [Lite]']
     : ['node-a', 'node-b'];
@@ -389,9 +396,15 @@ export const getNodeScreenSnapshot = async (): Promise<import('../../src/lib/typ
     startedAtUnixMs: 1, updatedAtUnixMs: 2, deadlineAtUnixMs: 60_000,
   }] : [];
   return {revision: 1, scope, sourceStatus: 'ready', activeProbeJobs,
-    groups: [{id: {profileId:'fixture', configRevision:1, tag:policyTag}, tag:policyTag, kind:compactLayout ? 'urltest' : 'selector', selected, memberTags, runtimeAvailable:true, available:true}],
-    nodes: [...tags.map((tag,index) => ({id: {profileId:'fixture',configRevision:1,tag},tag, protocol:'vless', groupTags:[policyTag], selectedIn:tag === selected ? [policyTag] : [], runtimeAvailable:true,alive:true,latencyMs:42+index,lastObservedAtUnixMs:Date.now(),lastObservationSource:'scheduled_policy' as const,activeProbeJobIds:[],actionValid:true,
-      history:[{scope,jobKind:'scheduled_policy_observation' as const,targetTag:tag,reachable:true,latencyMs:42+index,source:'scheduled_policy' as const,observedAtUnixMs:Date.now()}]})),
+    groups: [{id: {profileId:'fixture', configRevision:1, tag:policyTag}, tag:policyTag, kind:compactLayout && !cardContents.length ? 'urltest' : 'selector', selected, memberTags, runtimeAvailable:true, available:true}],
+    nodes: [...tags.map((tag,index) => {
+      const observation = cardContents[index] ?? { protocol: 'vless', alive: true, latencyMs: 42 + index };
+      const observedAtUnixMs = Date.now() - (cardContents[index] ? 60_000 : 0);
+      return { id: {profileId:'fixture',configRevision:1,tag}, tag, ...observation,
+        groupTags:[policyTag], selectedIn:tag === selected ? [policyTag] : [], runtimeAvailable:true,
+        lastObservedAtUnixMs:observedAtUnixMs,lastObservationSource:'scheduled_policy' as const,activeProbeJobIds:[],actionValid:true,
+        history:[{scope,jobKind:'scheduled_policy_observation' as const,targetTag:tag,reachable:observation.alive,latencyMs:observation.latencyMs,source:'scheduled_policy' as const,observedAtUnixMs}] };
+    }),
       ...(wireguard ? ['wg-a', 'wg-multi'].map((tag, index) => ({
         id: {profileId:'fixture',configRevision:1,tag},tag,protocol:'wireguard',
         server: index === 0 ? '2001:db8::1' : undefined, port: index === 0 ? 51820 : undefined,

@@ -58,6 +58,7 @@
     class="grid-card {isActive ? 'active' : ''} {isSwitching ? 'switching' : ''}"
     class:device-card={node.protocol.toLowerCase() === 'wireguard'}
     class:read-only={readOnly}
+    class:has-probe={Boolean(onProbeNode)}
     title={selectionHint}
     onclick={() => onSelectNode(node)}
     disabled={selectDisabled}
@@ -83,48 +84,40 @@
       </span>
     </div>
 
-    <WireGuardEndpointSummary {node} />
-
-    <div class="grid-bottom">
+    <div class="grid-card-meta">
+      <WireGuardEndpointSummary {node} />
       <div class="grid-badges">
         <span class="proto-label" title={protocolStyle.label}>{getGroupKindStyle(node.protocol)?.label ?? protocolStyle.label}</span>
         {#each chips as chip (chip.key)}
           <span class="attr-chip tone-{chip.tone}" title={chip.title}>{chip.label}</span>
         {/each}
       </div>
-
-      <div
-        class="grid-history-trigger"
-        role="presentation"
-        onmouseenter={(event) => onShowPopover(event, node)}
-        onmouseleave={() => onHidePopover()}
-      >
-        <div class="grid-card-footer">
-          {#if isSwitching}
-            <span class="grid-spin">⟳</span>
-          {:else}
-            <span class="grid-delay" style="color: {delayState.color};">
-              {formatDelay(node.delay)}{#if node.delay > 0 && node.delay < 1000}<span class="grid-delay-unit">ms</span>{/if}
-              {#if delayState.grade && delayState.grade !== '—'}<span class="grid-delay-grade">{delayState.grade}</span>{/if}
-            </span>
-          {/if}
-        </div>
-
-        <span
-          class="grid-probe-time"
-          class:layout-placeholder={!node.lastProbeAt}
-          style="color: {probeTimeState.color};"
-          aria-hidden={!node.lastProbeAt}
-        >
-          {#if node.lastProbeAt}{probeTimeState.label}{:else}&nbsp;{/if}
-        </span>
-      </div>
     </div>
 
+    <div
+      class="grid-card-footer"
+      role="presentation"
+      onmouseenter={(event) => onShowPopover(event, node)}
+      onmouseleave={() => onHidePopover()}
+    >
+      {#if node.lastProbeAt}
+        <span class="grid-probe-time" style="color: {probeTimeState.color};">{probeTimeState.label}</span>
+      {/if}
+      <div class="grid-card-result">
+        {#if isSwitching}
+          <span class="grid-spin">⟳</span>
+        {:else}
+          <span class="grid-delay" style="color: {delayState.color};">
+            {formatDelay(node.delay)}{#if node.delay > 0 && node.delay < 1000}<span class="grid-delay-unit">ms</span>{/if}
+            {#if delayState.grade && delayState.grade !== '—'}<span class="grid-delay-grade">{delayState.grade}</span>{/if}
+          </span>
+        {/if}
+      </div>
+    </div>
   </button>
 
   {#if onProbeNode}
-<Button
+    <Button
       variant="ghost"
       size="icon-xs"
       class="grid-probe-btn"
@@ -140,7 +133,7 @@
         <RefreshCw />
       {/if}
     </Button>
-    {/if}
+  {/if}
 </div>
 
 <style>
@@ -151,8 +144,9 @@
   }
 
   .grid-card {
-    display: flex;
-    flex-direction: column;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 22px minmax(0, 1fr) 16px;
     gap: 3px;
     width: 100%;
     height: 100%;
@@ -197,7 +191,11 @@
     align-items: center;
     gap: 6px;
     min-height: 22px;
-    padding-right: 20px;
+    min-width: 0;
+  }
+
+  .has-probe .grid-card-header {
+    padding-right: 22px;
   }
 
   .grid-card-name {
@@ -251,12 +249,10 @@
     stroke-width: 2.5;
   }
 
-  .grid-bottom {
-    display: flex;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: 8px;
-    margin-top: auto;
+  .grid-card-meta {
+    display: grid;
+    align-content: center;
+    gap: 3px;
     min-width: 0;
   }
 
@@ -331,19 +327,19 @@
     color: #fbbf24;
   }
 
-  .grid-history-trigger {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-    gap: 3px;
-    flex-shrink: 0;
-  }
-
   .grid-card-footer {
     display: flex;
     align-items: center;
-    justify-content: flex-end;
-    min-height: 16px;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .grid-card-result {
+    display: flex;
+    align-items: center;
+    margin-left: auto;
+    flex-shrink: 0;
+    white-space: nowrap;
   }
 
   .grid-delay {
@@ -370,26 +366,14 @@
     margin-left: 3px;
   }
 
-  .grid-special-copy {
-    color: var(--muted-foreground);
-    font-size: 10px;
-    line-height: 1.35;
-    text-align: right;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .layout-placeholder {
-    visibility: hidden;
-  }
-
   .grid-probe-time {
     font-size: 10px;
     font-weight: 500;
     opacity: 0.78;
     line-height: 1;
-    text-align: right;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .grid-spin {
