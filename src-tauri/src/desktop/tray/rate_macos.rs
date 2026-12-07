@@ -950,7 +950,9 @@ fn resolve_layout(
         .and_then(|_| button.cell())
         .map(|cell| cell.imageRectForBounds(bounds))
         .filter(|rect| rect.size.width > 0.0)
-        .map(|rect| rect.origin.x + rect.size.width);
+        // AppKit draws the image inside the padded button while the rate
+        // views start at the button's outer edge.
+        .map(|rect| rect.origin.x + rect.size.width + STATUS_ITEM_HORIZONTAL_PADDING * 0.5);
 
     compute_stacked_layout(
         bounds.size.height,

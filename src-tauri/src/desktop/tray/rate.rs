@@ -1,8 +1,8 @@
 //! System tray real-time upload/download speed presentation across all three
 //! desktop clients (macOS, Windows, Linux).
 //!
-//! - **macOS**: renders upload (`↑`, top) and download (`↓`, bottom) tightly
-//!   beside the tray icon with crisp monochrome typography (Pure Black on
+//! - **macOS**: renders upload (`↑`, top) and download (`↓`, bottom) as a
+//!   separate group beside the tray icon with crisp monochrome typography (Pure Black on
 //!   light/colorful bars, Pure White on dark bars, Pure White on Standby),
 //!   a vivid white-halo routing-mode status badge on the bottom-right corner
 //!   of the icon (double-ring for Combined Proxy + TUN), directional Core
@@ -44,11 +44,9 @@ pub(super) const RATE_CELL_HORIZONTAL_INSET: f64 = 2.0;
 pub(super) const RATE_FALLBACK_MARGIN_X: f64 = 10.0;
 #[cfg(any(target_os = "macos", test))]
 pub(super) const RATE_ICON_WIDTH: f64 = 18.0;
-/// Breathing room between the 18pt icon bounds and the `↑`/`↓` arrows so the
-/// bottom-right white-halo status dot never crowds the arrows while keeping
-/// the readout tightly paired with the icon.
+/// Space between the drawn logo and the start of the stacked rate readout.
 #[cfg(any(target_os = "macos", test))]
-pub(super) const RATE_ICON_TO_ARROW_GAP: f64 = 4.0;
+pub(super) const RATE_ICON_TO_ARROW_GAP: f64 = 12.0;
 /// Tight optical spacing between the `↑`/`↓` arrow glyph and the first digit
 /// so each row reads as one cohesive unit rather than two disconnected columns.
 #[cfg(any(target_os = "macos", test))]
