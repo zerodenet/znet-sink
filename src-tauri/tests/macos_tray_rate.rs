@@ -18,7 +18,7 @@ fn main() {
         NSAppearance, NSAppearanceCustomization, NSAppearanceNameVibrantDark,
         NSAppearanceNameVibrantLight, NSApplication, NSApplicationActivationPolicy,
         NSBitmapImageFileType, NSCellImagePosition, NSImage, NSStatusBar, NSStatusBarButton,
-        NSVariableStatusItemLength, NSView,
+        NSTextField, NSVariableStatusItemLength, NSView,
     };
     use objc2_core_foundation::{CGPoint, CGRect};
     use objc2_foundation::{
@@ -85,6 +85,29 @@ fn main() {
         NSRunLoop::mainRunLoop().runUntilDate(&until);
     }
 
+    fn visible_rate_labels(button: &NSStatusBarButton) -> usize {
+        let bounds = button.bounds();
+        let image = button.cell().unwrap().imageRectForBounds(bounds);
+        let icon_right = image.origin.x + image.size.width;
+        button
+            .subviews()
+            .iter()
+            .filter_map(|view| view.downcast::<NSTextField>().ok())
+            .filter(|label| !label.isHidden())
+            .inspect(|label| {
+                let frame = label.frame();
+                assert!(
+                    frame.origin.x >= icon_right + 1.0,
+                    "label overlaps logo: {frame:?}, image: {image:?}"
+                );
+                assert!(
+                    frame.origin.x + frame.size.width <= bounds.size.width,
+                    "label exceeds button: {frame:?}, bounds: {bounds:?}"
+                );
+            })
+            .count()
+    }
+
     let mtm = MainThreadMarker::new().expect("harness=false runs on macOS main thread");
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
@@ -139,6 +162,7 @@ fn main() {
         old_width
     );
     assert!(stacked_bounds.size.width > icon_only_width + 48.0);
+    assert_eq!(visible_rate_labels(&button), 4);
 
     // TaoTrayTarget must remain topmost and cover the entire expanded button.
     let subviews = button.subviews();
@@ -181,6 +205,7 @@ fn main() {
     set_stacked_rate_style(&button, mtm, rule_tun);
     apply_stacked_rate(&button, mtm, "3.7 KB/s", "13 KB/s");
     assert_eq!(button.bounds().size.width, stacked_bounds.size.width);
+    assert_eq!(visible_rate_labels(&button), 4);
     if let Some(dir) = &shot_dir {
         capture_button_png(
             &button,
@@ -338,6 +363,26 @@ fn main() {
     target.setFrame(button.frame());
     apply_stacked_rate(&button, mtm, "3.68 KB/s", "13.00 KB/s");
     assert_eq!(button.bounds().size.width, stacked_bounds.size.width);
+    assert_eq!(visible_rate_labels(&button), 4);
+
+    // A constrained status item must keep the rate labels out of the icon area.
+    status_item.setLength(icon_only_width + 20.0);
+    spin_runloop(0.15);
+    apply_stacked_rate(&button, mtm, "0 B/s", "1.1 KB/s");
+    assert_eq!(visible_rate_labels(&button), 0);
+    status_item.setLength(NSVariableStatusItemLength);
+    spin_runloop(0.15);
+    apply_stacked_rate(&button, mtm, "0 B/s", "1.1 KB/s");
+    assert_eq!(visible_rate_labels(&button), 4);
+    if let Some(dir) = &shot_dir {
+        capture_button_png(
+            &button,
+            mtm,
+            None,
+            false,
+            &dir.join("raw_zero_upload_light.png"),
+        );
+    }
 
     // 9. Clear rates -> must collapse cleanly back to icon-only width.
     button.setImage(Some(&dark_icon));

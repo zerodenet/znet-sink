@@ -104,6 +104,7 @@ pub struct TrayRateStyle {
 #[cfg(any(target_os = "macos", test))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct StackedRateLayout {
+    pub(super) fits: bool,
     pub(super) arrow_x: f64,
     pub(super) arrow_width: f64,
     pub(super) value_x: f64,
@@ -137,11 +138,7 @@ pub(super) fn compute_stacked_layout(
     // Position the arrow's visual left edge at `icon_right + RATE_ICON_TO_ARROW_GAP`,
     // and the value's visual left edge `RATE_ARROW_TO_VALUE_GAP` after the arrow's
     // visual right edge (overlapping the invisible 2pt NSTextField cell insets).
-    let total_visual_width = arrow_glyph + RATE_ARROW_TO_VALUE_GAP + value_glyph;
-    let total_frame_width = total_visual_width + RATE_CELL_HORIZONTAL_INSET * 2.0;
-    let desired_arrow_x = icon_right + RATE_ICON_TO_ARROW_GAP - RATE_CELL_HORIZONTAL_INSET;
-    let max_arrow_x = (bounds_width - total_frame_width).max(0.0);
-    let arrow_x = desired_arrow_x.min(max_arrow_x).max(0.0);
+    let arrow_x = icon_right + RATE_ICON_TO_ARROW_GAP - RATE_CELL_HORIZONTAL_INSET;
     let value_x = arrow_x + arrow_glyph + RATE_ARROW_TO_VALUE_GAP;
 
     let total_block_height = RATE_LINE_STEP + RATE_FIELD_HEIGHT;
@@ -159,6 +156,7 @@ pub(super) fn compute_stacked_layout(
     };
 
     StackedRateLayout {
+        fits: value_x + value_width <= bounds_width,
         arrow_x,
         arrow_width,
         value_x,

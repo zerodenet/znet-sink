@@ -190,6 +190,7 @@ fn stacked_rate_layout_keeps_arrow_closer_to_value_than_to_icon() {
     // visual arrow left = arrow_x + 2 = 28.0 + 4.0 = 32.0 -> arrow_x = 30.0
     // visual value left = value_x + 2 = 32.0 + 6.0 + 0.5 = 38.5 -> value_x = 36.5
     assert_eq!(flipped.arrow_x, 30.0);
+    assert!(flipped.fits);
     assert_eq!(flipped.arrow_width, 10.0);
     assert_eq!(flipped.value_x, 36.5);
     assert_eq!(flipped.value_width, 48.0);
@@ -213,6 +214,10 @@ fn stacked_rate_layout_keeps_arrow_closer_to_value_than_to_icon() {
     assert_eq!(unflipped.value_width, 46.0);
     assert_eq!(unflipped.up_y, 11.0);
     assert_eq!(unflipped.down_y, 2.0);
+
+    let squeezed = compute_stacked_layout(68.0, 22.0, Some(28.0), 5.5, 44.0, true);
+    assert_eq!(squeezed.arrow_x, flipped.arrow_x);
+    assert!(!squeezed.fits);
 }
 
 #[test]

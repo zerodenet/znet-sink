@@ -51,8 +51,8 @@ use super::super::badge_icon::{
 };
 use super::{
     compute_stacked_layout, StackedRateLayout, TrayCaptureMode, TrayRateStyle,
-    RATE_ARROW_TO_VALUE_GAP, RATE_FALLBACK_MARGIN_X, RATE_ICON_TO_ARROW_GAP, RATE_ICON_WIDTH,
-    RATE_MIN_ARROW_WIDTH, RATE_MIN_VALUE_WIDTH,
+    RATE_ARROW_TO_VALUE_GAP, RATE_CELL_HORIZONTAL_INSET, RATE_FALLBACK_MARGIN_X,
+    RATE_ICON_TO_ARROW_GAP, RATE_ICON_WIDTH, RATE_MIN_ARROW_WIDTH, RATE_MIN_VALUE_WIDTH,
 };
 
 const TRAY_ID: &str = "main-tray";
@@ -340,6 +340,10 @@ pub fn apply_stacked_rate_with_bps(
                 CGPoint::new(layout.value_x, layout.down_y),
                 CGSize::new(layout.value_width, layout.field_height),
             ));
+            overlay.up_arrow.setHidden(!layout.fits);
+            overlay.down_arrow.setHidden(!layout.fits);
+            overlay.up_value.setHidden(!layout.fits);
+            overlay.down_value.setHidden(!layout.fits);
             overlay.last_layout = Some(layout);
             sync_tray_target_frame(button);
         }
@@ -348,14 +352,6 @@ pub fn apply_stacked_rate_with_bps(
         if overlay.last_badge_frame != Some(badge_frame) {
             overlay.badge_view.setFrame(badge_frame);
             overlay.last_badge_frame = Some(badge_frame);
-        }
-
-        if becoming_visible {
-            overlay.up_arrow.setHidden(false);
-            overlay.down_arrow.setHidden(false);
-            overlay.up_value.setHidden(false);
-            overlay.down_value.setHidden(false);
-            sync_tray_target_frame(button);
         }
 
         let up_changed = overlay.last_up != up_text;
@@ -380,6 +376,11 @@ pub fn apply_stacked_rate_with_bps(
             );
         }
 
+        let (upload_bps, download_bps) = if layout.fits {
+            (upload_bps, download_bps)
+        } else {
+            (0, 0)
+        };
         update_arrow_motion(overlay, button.isFlipped(), upload_bps, download_bps);
     });
 }
@@ -509,9 +510,9 @@ fn create_overlay(
         measure_string_width(VALUE_SLOT_SAMPLE, &value_bold_font, RATE_MIN_VALUE_WIDTH);
     let total_visual_width =
         arrow_glyph_width.ceil() + RATE_ARROW_TO_VALUE_GAP + value_glyph_width.ceil();
-    // Subtract AppKit's image-to-title + trailing title padding so peak Bold
-    // strings (`99.9 MB/s`) finish with a right margin symmetrical to the left.
-    let spacer_width = (RATE_ICON_TO_ARROW_GAP + total_visual_width - 6.5).ceil();
+    // Reserve the full row independently of AppKit's image-to-title padding.
+    let spacer_width =
+        (RATE_ICON_TO_ARROW_GAP + total_visual_width + RATE_CELL_HORIZONTAL_INSET * 2.0).ceil();
     let spacer_title = build_spacer_title(spacer_width);
 
     let badge_view = StatusBadgeView::new(resolve_badge_frame(button), mtm);
