@@ -419,6 +419,54 @@ fn preview_preserves_exact_original_text_and_native_endpoint_targets() {
 }
 
 #[test]
+fn user_endpoints_appear_in_targets_and_pass_preview_and_save() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let f = fixture(profile(), vec![]);
+    let endpoint = json!({
+        "tag": "wg-home",
+        "enabled": true,
+        "directions": { "inbound": false, "outbound": true },
+        "protocol": {
+            "type": "wireguard",
+            "private_key": STANDARD.encode([3; 32]),
+            "addresses": ["10.77.0.2/32"],
+            "peers": [{
+                "public_key": STANDARD.encode([4; 32]),
+                "endpoint": "127.0.0.1:51822",
+                "allowed_ips": ["10.77.0.0/24"]
+            }]
+        }
+    });
+    {
+        let mut app = lock(f.state.app_config(), "app").unwrap();
+        app.user_endpoints = vec![endpoint];
+        app_config_store::save(&f.dir.path().join("app-config.json"), &app).unwrap();
+    }
+    let s = snapshot(&f.state, "manual", false).unwrap();
+    let target = s
+        .targets
+        .iter()
+        .find(|t| t.tag.as_deref() == Some("wg-home"))
+        .expect("client-owned user endpoint must appear in route targets");
+    assert_eq!(target.label, "端点 · wg-home");
+
+    let mut input = draft(&f);
+    input.rows.push(Row {
+        id: "new-endpoint-rule".into(),
+        enabled: true,
+        rule_json: json!({
+            "condition": { "type": "ip", "values": ["10.77.0.0/24"] },
+            "action": { "type": "route", "outbound": "wg-home" }
+        })
+        .to_string(),
+    });
+    let plan = preview(&f.state, input).expect("preview must accept client-owned endpoint target");
+    let saved = save(&f.state, &plan.plan_id)
+        .expect("save must persist route rule targeting user endpoint");
+    assert_eq!(saved.state, "saved_pending_apply");
+}
+
+#[test]
 fn unknown_existing_client_edits_do_not_escape_safe_preview_error() {
     let f = fixture(profile(), vec![]);
     let mut app = lock(f.state.app_config(), "a").unwrap();

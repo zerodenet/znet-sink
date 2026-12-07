@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import {
     AlertTriangle,
     ArrowDown,
@@ -7,10 +7,12 @@
     ArrowUp,
     CheckCircle2,
     Info,
+    Pencil,
     Plus,
     RefreshCw,
     RotateCcw,
     Route,
+    Save,
     Search,
     ShieldAlert,
     Trash2,
@@ -57,17 +59,35 @@
   let selectedRowId = $state<string | null>(null);
   let detailMode = $state<'visual' | 'json'>('visual');
 
+  // Dynamic narrow-window support (below ~800px container width, edit rule in Dialog)
+  let workspaceEl = $state<HTMLElement | null>(null);
+  let narrowDesktop = $state(false);
+  let narrowEditOpen = $state(false);
+
+  // Focused Add Rule dialog state
+  let addDialogOpen = $state(false);
+  let addInsertPosition = $state<'top' | 'above' | 'bottom'>('top');
+  let addDraft = $state<SimpleRuleDraft>({
+    conditionKind: 'domain',
+    valuesText: '',
+    ruleSetTag: '',
+    actionKind: 'direct',
+    outbound: '',
+    mode: 'auto',
+  });
+  let addError = $state<string | null>(null);
+
   let alive = true;
   let loadVersion = 0;
 
   const busy = $derived(
     ['loading', 'previewing', 'saving'].includes(view.phase) || view.checking || checkingCurrent,
   );
+  const hasConflict = $derived(!!view.snapshot?.staleReason || view.conflict);
   const writable = $derived(
     !!view.snapshot?.binding &&
       !view.snapshot.readOnlyReason &&
-      !view.snapshot.staleReason &&
-      !view.conflict &&
+      !hasConflict &&
       !busy &&
       view.phase !== 'unknown',
   );
@@ -108,7 +128,7 @@
       seen.add(value);
       options.push({
         value,
-        label: target.kind === 'route' ? `路由 → ${target.label}` : target.label,
+        label: target.kind === 'route' ? target.label : target.label,
       });
     }
     if (options.length === 0) {
@@ -143,6 +163,26 @@
     }
   }
 
+  $effect(() => {
+    const el = workspaceEl;
+    if (!el || mobile || typeof ResizeObserver === 'undefined') {
+      narrowDesktop = false;
+      return;
+    }
+    const update = (width: number) => {
+      const nextNarrow = width > 0 && width < 760;
+      narrowDesktop = nextNarrow;
+      if (!nextNarrow) narrowEditOpen = false;
+    };
+    update(el.clientWidth);
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? el.clientWidth;
+      update(width);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  });
+
   onMount(() => {
     alive = true;
     const off = editor.subscribe((value) => {
@@ -150,7 +190,13 @@
     });
     if (view.phase === 'idle') void loadCurrent();
     else void reconcileCurrent();
-    const offSource = proxyConfigSignal.onActiveChanged(() => editor.sourceChanged());
+    const offSource = proxyConfigSignal.onActiveChanged(() => {
+      if (!view.dirty && !view.plan && view.phase === 'editing') {
+        void loadCurrent();
+      } else {
+        editor.sourceChanged();
+      }
+    });
     const offNav = navigation?.guardBeforeLeave((next) => {
       if (!routeActive() || view.phase !== 'unknown' || permitUnknown) return true;
       pendingLeave = next;
@@ -228,13 +274,79 @@
     });
   }
 
-  function handleAddRule() {
-    const id = editor.add();
-    if (id) {
-      selectedRowId = id;
-      searchQuery = '';
-      detailMode = 'visual';
+  function openAddDialog() {
+    if (!writable || view.rows.length >= 1000) return;
+    const defaultRoute = view.snapshot?.targets.find((t) => t.kind === 'route' && t.tag);
+    addInsertPosition = view.rows.length > 0 ? 'top' : 'bottom';
+    addDraft = {
+      conditionKind: 'domain',
+      valuesText: '',
+      ruleSetTag: availableRuleSets[0] ?? '',
+      actionKind: defaultRoute ? 'route' : 'direct',
+      outbound: defaultRoute?.tag ?? '',
+      mode: 'auto',
+    };
+    addError = null;
+    addDialogOpen = true;
+  }
+
+  function updateAddDraft(patch: Partial<SimpleRuleDraft>) {
+    const next = { ...addDraft, ...patch };
+    if (next.conditionKind === 'rule_set' && !next.ruleSetTag && availableRuleSets.length > 0) {
+      next.ruleSetTag = availableRuleSets[0];
     }
+    if (next.actionKind === 'route' && !next.outbound) {
+      const firstRoute = view.snapshot?.targets.find((t) => t.kind === 'route' && t.tag);
+      next.outbound = firstRoute?.tag ?? 'direct';
+    }
+    addDraft = next;
+    addError = null;
+  }
+
+  function setAddTargetValue(value: string) {
+    if (value === 'direct') updateAddDraft({ actionKind: 'direct', outbound: '' });
+    else if (value === 'reject') updateAddDraft({ actionKind: 'reject', outbound: '' });
+    else if (value.startsWith('route:')) {
+      updateAddDraft({ actionKind: 'route', outbound: value.slice('route:'.length) });
+    }
+  }
+
+  async function confirmAddRule() {
+    if (!writable) return;
+    if (addDraft.conditionKind === 'rule_set') {
+      if (!addDraft.ruleSetTag.trim()) {
+        addError = '请选择或输入规则集标签。';
+        return;
+      }
+    } else {
+      const items = addDraft.valuesText
+        .split(/[,\n]/)
+        .map((v) => v.trim())
+        .filter((v) => v.length > 0);
+      if (items.length === 0) {
+        addError = '请输入至少一个匹配值（多个值可用英文逗号分隔）。';
+        return;
+      }
+    }
+    if (addDraft.actionKind === 'route' && !addDraft.outbound.trim()) {
+      addError = '请选择路由目标。';
+      return;
+    }
+
+    let insertAt: number | undefined;
+    if (addInsertPosition === 'top') insertAt = 0;
+    else if (addInsertPosition === 'above' && selectedEntry) insertAt = selectedEntry.index;
+
+    const id = editor.add(formatSimpleRuleJson(addDraft), insertAt);
+    if (!id) return;
+
+    addDialogOpen = false;
+    searchQuery = '';
+    selectedRowId = id;
+    detailMode = 'visual';
+    await tick();
+    const rowEl = workspaceEl?.querySelector(`[data-rule-row-id="${id}"]`);
+    rowEl?.scrollIntoView({ block: 'nearest' });
   }
 
   function handleRemoveRow(id: string) {
@@ -243,14 +355,18 @@
     if (selectedRowId === id) {
       const next = view.rows[Math.min(index, view.rows.length - 1)];
       selectedRowId = next?.id ?? null;
+      if (!next) narrowEditOpen = false;
     }
   }
 
-  function selectRow(id: string) {
+  function selectRow(id: string, openEditorOnNarrow = true) {
     selectedRowId = id;
     const entry = rowEntries.find((item) => item.row.id === id);
     if (entry && !entry.summary.simple) {
       detailMode = 'json';
+    }
+    if (narrowDesktop && openEditorOnNarrow) {
+      narrowEditOpen = true;
     }
   }
 
@@ -304,6 +420,172 @@
   onDiscard={() => editor.resetDraft()}
 />
 
+{#snippet ruleEditorForm()}
+  {#if selectedEntry}
+    <div class="detail-header">
+      <div class="detail-title">
+        <strong>规则 #{selectedEntry.index + 1}</strong>
+        <Switch
+          size="sm"
+          checked={selectedEntry.row.enabled}
+          onCheckedChange={() => editor.toggle(selectedEntry.row.id)}
+          disabled={!writable}
+          aria-label={`${selectedEntry.row.enabled ? '停用' : '启用'}当前规则`}
+        />
+      </div>
+      <SegmentedControl.Root
+        value={effectiveDetailMode}
+        onValueChange={(value) => {
+          detailMode = value as 'visual' | 'json';
+        }}
+        aria-label="规则编辑方式"
+      >
+        <SegmentedControl.Item value="visual" disabled={!selectedEntry.summary.simple}>
+          可视化
+        </SegmentedControl.Item>
+        <SegmentedControl.Item value="json">原生 JSON</SegmentedControl.Item>
+      </SegmentedControl.Root>
+    </div>
+
+    <div class="detail-body">
+      {#if effectiveDetailMode === 'visual' && selectedEntry.summary.simple}
+        {@const draft = selectedEntry.summary.simple}
+        <div class="detail-form">
+          <div class="field-group">
+            <label class="field-label" for="route-detail-cond">匹配条件</label>
+            <FieldSelect
+              id="route-detail-cond"
+              value={draft.conditionKind}
+              onValueChange={(value) =>
+                applySimplePatch({ conditionKind: value as SimpleConditionKind })}
+              disabled={!writable}
+              aria-label="匹配条件类型"
+              options={CONDITION_OPTIONS.map((item) => ({
+                value: item.value,
+                label: item.label,
+              }))}
+            />
+          </div>
+
+          {#if draft.conditionKind === 'rule_set'}
+            <div class="field-group">
+              <label class="field-label" for="route-detail-ruleset">规则集标签</label>
+              {#if availableRuleSets.length > 0 && availableRuleSets.includes(draft.ruleSetTag)}
+                <FieldSelect
+                  id="route-detail-ruleset"
+                  value={draft.ruleSetTag}
+                  onValueChange={(value) => applySimplePatch({ ruleSetTag: value })}
+                  disabled={!writable}
+                  aria-label="规则集标签"
+                  options={availableRuleSets.map((tag) => ({ value: tag, label: tag }))}
+                />
+              {:else}
+                <Input
+                  id="route-detail-ruleset"
+                  value={draft.ruleSetTag}
+                  oninput={(event) =>
+                    applySimplePatch({ ruleSetTag: event.currentTarget.value })}
+                  placeholder="输入规则集标签"
+                  disabled={!writable}
+                  aria-label="规则集标签"
+                />
+              {/if}
+            </div>
+          {:else}
+            <div class="field-group">
+              <label class="field-label" for="route-detail-values">匹配值</label>
+              <Input
+                id="route-detail-values"
+                value={draft.valuesText}
+                oninput={(event) =>
+                  applySimplePatch({ valuesText: event.currentTarget.value })}
+                placeholder={conditionPlaceholder(draft.conditionKind)}
+                disabled={!writable}
+                aria-label="匹配值"
+              />
+              <span class="field-hint">多个值用英文逗号分隔。</span>
+            </div>
+          {/if}
+
+          <div class="field-group">
+            <label class="field-label" for="route-detail-target">路由目标（策略组 / 端点 / 动作）</label>
+            <FieldSelect
+              id="route-detail-target"
+              value={selectedTargetValue(draft)}
+              onValueChange={setTargetFromValue}
+              disabled={!writable}
+              aria-label="路由目标"
+              options={targetOptions}
+            />
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="route-detail-mode">转发模式</label>
+            <FieldSelect
+              id="route-detail-mode"
+              value={draft.mode}
+              onValueChange={(value) => applySimplePatch({ mode: value as RouteModeKind })}
+              disabled={!writable}
+              aria-label="转发模式"
+              options={MODE_OPTIONS}
+            />
+          </div>
+        </div>
+      {:else}
+        <div class="json-block">
+          {#if !selectedEntry.summary.simple}
+            <span class="field-hint">
+              复合条件或高级字段规则请直接编辑原生 JSON，保存时保留未触碰字段。
+            </span>
+          {/if}
+          <Textarea
+            class="json-textarea font-mono"
+            aria-label={`规则 ${selectedEntry.index + 1} 原生 JSON`}
+            value={selectedEntry.row.ruleJson}
+            disabled={!writable}
+            oninput={(event) => editor.update(selectedEntry.row.id, event.currentTarget.value)}
+          />
+        </div>
+      {/if}
+
+      <div class="detail-row-ops">
+        <div class="detail-order-actions">
+          <Button
+            variant="outline"
+            size="xs"
+            disabled={!writable || selectedEntry.index === 0}
+            onclick={() => editor.move(selectedEntry.row.id, -1)}
+            aria-label={`上移规则 ${selectedEntry.index + 1}`}
+            title="上移（提高匹配优先级）"
+          >
+            <ArrowUp />上移
+          </Button>
+          <Button
+            variant="outline"
+            size="xs"
+            disabled={!writable || selectedEntry.index === view.rows.length - 1}
+            onclick={() => editor.move(selectedEntry.row.id, 1)}
+            aria-label={`下移规则 ${selectedEntry.index + 1}`}
+            title="下移"
+          >
+            <ArrowDown />下移
+          </Button>
+        </div>
+        <Button
+          variant="ghost"
+          size="xs"
+          class="delete-button"
+          disabled={!writable}
+          onclick={() => handleRemoveRow(selectedEntry.row.id)}
+          aria-label={`删除规则 ${selectedEntry.index + 1}`}
+        >
+          <Trash2 />删除
+        </Button>
+      </div>
+    </div>
+  {/if}
+{/snippet}
+
 {#if mobile}
   <section class="route-workspace mobile" aria-label="原生路由规则编辑器">
     <header>
@@ -327,12 +609,12 @@
       {#if view.snapshot.readOnlyReason}
         <p role="status">{view.snapshot.readOnlyReason}；本入口未提供可编辑正文。</p>
       {/if}
-      {#if view.snapshot.staleReason || view.conflict}
+      {#if hasConflict}
         <p role="alert">
           {view.snapshot.staleReason ?? '来源或当前配置已变化，旧草稿仅供核对。'} 旧规则不会自动套用到新来源。
         </p>
       {/if}
-      {#if view.message}
+      {#if view.message && !hasConflict}
         <p role="status">{view.message}</p>
       {/if}
       {#if view.phase === 'unknown'}
@@ -440,7 +722,11 @@
     {/if}
   </section>
 {:else}
-  <section class="route-workspace desk-card desktop animate-fade-in" aria-label="原生路由规则编辑器">
+  <section
+    bind:this={workspaceEl}
+    class="route-workspace desk-card desktop animate-fade-in"
+    aria-label="原生路由规则编辑器"
+  >
     <div class="panel-header">
       <div class="header-meta">
         <span class="profile-name">
@@ -451,13 +737,13 @@
             class="summary-counts"
             title={`来源更新时间：${localTime(view.snapshot.sourceUpdatedAtUnixMs)}`}
           >
-            {view.rows.length} 条规则
+            {view.rows.length} 条
           </span>
           {#if view.snapshot.readOnlyReason}
             <Badge variant="outline">只读</Badge>
           {:else if view.phase === 'unknown'}
             <Badge variant="outline" class="badge-warn">结果待核对</Badge>
-          {:else if view.snapshot.staleReason || view.conflict}
+          {:else if hasConflict}
             <Badge variant="outline" class="badge-warn">来源已更新</Badge>
           {:else if view.dirty}
             <Badge variant="secondary">未保存</Badge>
@@ -474,48 +760,22 @@
             bind:value={searchQuery}
             class="pl-8"
             aria-label="搜索路由规则"
-            placeholder="搜索条件、目标或模式"
+            placeholder="搜索条件、目标或序号"
           />
         </div>
       {/if}
 
       <div class="header-actions">
-        {#if view.phase === 'unknown'}
-          <Button variant="outline" size="sm" disabled={busy} onclick={() => void checkOriginal()}>
-            核对原保存操作
+        {#if view.snapshot && !view.snapshot.readOnlyReason && !hasConflict && view.phase !== 'unknown'}
+          <Button
+            variant={view.dirty ? 'outline' : 'default'}
+            size="sm"
+            disabled={!writable || view.rows.length >= 1000}
+            onclick={openAddDialog}
+          >
+            <Plus class="h-3.5 w-3.5" />
+            <span>添加规则</span>
           </Button>
-        {:else if view.snapshot && !view.snapshot.readOnlyReason}
-          {#if view.snapshot.staleReason || view.conflict}
-            <Button size="sm" disabled={busy} onclick={() => (sourceConfirm = true)}>
-              <RotateCcw class="h-3.5 w-3.5" />
-              <span>使用当前来源重建草稿</span>
-            </Button>
-          {:else}
-            {#if view.snapshot.hasLocalOverlay}
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={!writable}
-                onclick={() => void editor.preview('restore_source')}
-                title="移除本地规则覆盖并恢复来源规则"
-              >
-                <RotateCcw class="h-3.5 w-3.5" />
-                <span>恢复来源</span>
-              </Button>
-            {/if}
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={!writable || view.rows.length >= 1000}
-              onclick={handleAddRule}
-            >
-              <Plus class="h-3.5 w-3.5" />
-              <span>添加路由规则</span>
-            </Button>
-            <Button size="sm" disabled={!writable} onclick={() => void editor.preview()}>
-              预览全部规则
-            </Button>
-          {/if}
         {/if}
         <Button
           variant="ghost"
@@ -542,21 +802,19 @@
       </div>
     {/if}
 
-    {#if view.snapshot && (view.snapshot.staleReason || view.conflict)}
+    {#if view.snapshot && hasConflict}
       <div class="notice-bar warning" role="alert">
         <div class="notice-copy">
           <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
-          <span>{view.snapshot.staleReason ?? '配置或来源已变化，旧草稿仅供核对，不会自动套用。'}</span>
+          <span>{view.snapshot.staleReason ?? '配置或来源已变化，旧草稿仅供核对；重建草稿后可继续编辑。'}</span>
         </div>
         {#if !view.snapshot.readOnlyReason && view.phase !== 'unknown'}
-          <Button variant="outline" size="xs" disabled={busy} onclick={() => (sourceConfirm = true)}>
-            重建草稿
+          <Button size="xs" disabled={busy} onclick={() => (sourceConfirm = true)}>
+            <RotateCcw class="h-3 w-3" />重建草稿
           </Button>
         {/if}
       </div>
-    {/if}
-
-    {#if view.phase === 'unknown'}
+    {:else if view.phase === 'unknown'}
       <div class="notice-bar warning" role="status">
         <div class="notice-copy">
           <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
@@ -581,27 +839,6 @@
           {/if}
           <span>{view.message}</span>
         </div>
-      </div>
-    {/if}
-
-    {#if showPendingApply}
-      <div class="notice-bar success" role="status">
-        <div class="notice-copy">
-          <CheckCircle2 class="h-3.5 w-3.5 shrink-0" />
-          <span>
-            {view.phase === 'saved'
-              ? '已保存本地规则覆盖，运行生效需在配置工作区预检并应用。'
-              : '当前存在本地规则覆盖，运行状态请以配置工作区核对为准。'}
-          </span>
-        </div>
-        <Button
-          variant="outline"
-          size="xs"
-          disabled={busy || view.phase === 'unknown' || view.conflict}
-          onclick={openWorkspace}
-        >
-          前往工作区预检/应用
-        </Button>
       </div>
     {/if}
 
@@ -650,9 +887,9 @@
               : '添加规则后将按列表顺序自上而下匹配，保存仅写入当前配置的客户端覆盖。'}
           </span>
           <div class="empty-actions">
-            <Button size="sm" disabled={!writable} onclick={handleAddRule}>
+            <Button size="sm" disabled={!writable} onclick={openAddDialog}>
               <Plus class="h-3.5 w-3.5" />
-              <span>添加路由规则</span>
+              <span>添加规则</span>
             </Button>
             {#if view.snapshot.hasLocalOverlay}
               <Button
@@ -661,14 +898,14 @@
                 disabled={!writable}
                 onclick={() => void editor.preview('restore_source')}
               >
-                预览恢复来源规则
+                恢复来源规则
               </Button>
             {/if}
           </div>
         </div>
       </div>
     {:else}
-      <div class="split-body">
+      <div class="split-body" class:narrow={narrowDesktop}>
         <div class="rule-list-pane" role="list" aria-label="路由规则列表">
           {#if filteredEntries.length === 0}
             <div class="list-empty">
@@ -682,6 +919,7 @@
                 class="rule-item"
                 class:selected
                 class:disabled-item={!entry.row.enabled}
+                data-rule-row-id={entry.row.id}
                 role="listitem"
               >
                 <button
@@ -711,9 +949,6 @@
                   {#if entry.summary.mode}
                     <Badge variant="outline" class="mode-pill">{entry.summary.mode}</Badge>
                   {/if}
-                  {#if !entry.row.enabled}
-                    <Badge variant="outline" class="off-pill">停用</Badge>
-                  {/if}
                 </button>
                 <div class="rule-item-actions">
                   <Switch
@@ -723,219 +958,235 @@
                     disabled={!writable}
                     aria-label={`${entry.row.enabled ? '停用' : '启用'}规则 ${entry.index + 1}`}
                   />
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    disabled={!writable || !!searchQuery.trim() || entry.index === 0}
-                    onclick={() => editor.move(entry.row.id, -1)}
-                    aria-label={`上移规则 ${entry.index + 1}`}
-                    title={searchQuery.trim() ? '清除搜索后可调整顺序' : '上移'}
-                  >
-                    <ArrowUp />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    disabled={!writable || !!searchQuery.trim() || entry.index === view.rows.length - 1}
-                    onclick={() => editor.move(entry.row.id, 1)}
-                    aria-label={`下移规则 ${entry.index + 1}`}
-                    title={searchQuery.trim() ? '清除搜索后可调整顺序' : '下移'}
-                  >
-                    <ArrowDown />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    class="delete-button"
-                    disabled={!writable}
-                    onclick={() => handleRemoveRow(entry.row.id)}
-                    aria-label={`删除规则 ${entry.index + 1}`}
-                    title="删除"
-                  >
-                    <Trash2 />
-                  </Button>
+                  {#if narrowDesktop}
+                    <Button
+                      variant="ghost"
+                      size="icon-xs"
+                      onclick={() => selectRow(entry.row.id, true)}
+                      aria-label={`编辑规则 ${entry.index + 1}`}
+                      title="编辑规则"
+                    >
+                      <Pencil />
+                    </Button>
+                  {/if}
                 </div>
               </div>
             {/each}
           {/if}
         </div>
 
-        {#if selectedEntry}
+        {#if !narrowDesktop && selectedEntry}
           <aside class="rule-detail-pane" aria-label="规则详情编辑">
-            <div class="detail-header">
-              <div class="detail-title">
-                <strong>规则 #{selectedEntry.index + 1}</strong>
-                <Badge variant={selectedEntry.row.enabled ? 'secondary' : 'outline'}>
-                  {selectedEntry.row.enabled ? '启用' : '停用'}
-                </Badge>
-              </div>
-              <SegmentedControl.Root
-                value={effectiveDetailMode}
-                onValueChange={(value) => {
-                  detailMode = value as 'visual' | 'json';
-                }}
-                aria-label="规则编辑方式"
-              >
-                <SegmentedControl.Item value="visual" disabled={!selectedEntry.summary.simple}>
-                  可视化
-                </SegmentedControl.Item>
-                <SegmentedControl.Item value="json">原生 JSON</SegmentedControl.Item>
-              </SegmentedControl.Root>
-            </div>
-
-            <div class="detail-body">
-              {#if effectiveDetailMode === 'visual' && selectedEntry.summary.simple}
-                {@const draft = selectedEntry.summary.simple}
-                <div class="detail-form">
-                  <div class="field-group">
-                    <span class="field-label">匹配条件</span>
-                    <FieldSelect
-                      value={draft.conditionKind}
-                      onValueChange={(value) =>
-                        applySimplePatch({ conditionKind: value as SimpleConditionKind })}
-                      disabled={!writable}
-                      aria-label="匹配条件类型"
-                      options={CONDITION_OPTIONS.map((item) => ({
-                        value: item.value,
-                        label: item.label,
-                      }))}
-                    />
-                  </div>
-
-                  {#if draft.conditionKind === 'rule_set'}
-                    <div class="field-group">
-                      <span class="field-label">规则集标签</span>
-                      {#if availableRuleSets.length > 0 && availableRuleSets.includes(draft.ruleSetTag)}
-                        <FieldSelect
-                          value={draft.ruleSetTag}
-                          onValueChange={(value) => applySimplePatch({ ruleSetTag: value })}
-                          disabled={!writable}
-                          aria-label="规则集标签"
-                          options={availableRuleSets.map((tag) => ({ value: tag, label: tag }))}
-                        />
-                      {:else}
-                        <Input
-                          value={draft.ruleSetTag}
-                          oninput={(event) =>
-                            applySimplePatch({ ruleSetTag: event.currentTarget.value })}
-                          placeholder="输入规则集标签"
-                          disabled={!writable}
-                          aria-label="规则集标签"
-                        />
-                      {/if}
-                    </div>
-                  {:else}
-                    <div class="field-group">
-                      <span class="field-label">匹配值</span>
-                      <Input
-                        value={draft.valuesText}
-                        oninput={(event) =>
-                          applySimplePatch({ valuesText: event.currentTarget.value })}
-                        placeholder={conditionPlaceholder(draft.conditionKind)}
-                        disabled={!writable}
-                        aria-label="匹配值"
-                      />
-                      <span class="field-hint">多个值使用英文逗号分隔。</span>
-                    </div>
-                  {/if}
-
-                  <div class="field-row">
-                    <div class="field-group">
-                      <span class="field-label">路由目标</span>
-                      <FieldSelect
-                        value={selectedTargetValue(draft)}
-                        onValueChange={setTargetFromValue}
-                        disabled={!writable}
-                        aria-label="路由目标"
-                        options={targetOptions}
-                      />
-                    </div>
-                    <div class="field-group mode-group">
-                      <span class="field-label">转发模式</span>
-                      <FieldSelect
-                        value={draft.mode}
-                        onValueChange={(value) =>
-                          applySimplePatch({ mode: value as RouteModeKind })}
-                        disabled={!writable}
-                        aria-label="转发模式"
-                        options={MODE_OPTIONS}
-                      />
-                    </div>
-                  </div>
-                </div>
-              {:else}
-                <div class="json-block">
-                  {#if !selectedEntry.summary.simple}
-                    <span class="field-hint">
-                      复合条件或包含高级字段的规则请直接编辑原生 JSON，保存时不会改写未触碰字段。
-                    </span>
-                  {/if}
-                  <Textarea
-                    class="json-textarea font-mono"
-                    aria-label={`规则 ${selectedEntry.index + 1} 原生 JSON`}
-                    value={selectedEntry.row.ruleJson}
-                    disabled={!writable}
-                    oninput={(event) =>
-                      editor.update(selectedEntry.row.id, event.currentTarget.value)}
-                  />
-                </div>
-              {/if}
-
-              {#if view.snapshot.targets.length > 0}
-                <div class="reference-block">
-                  <span class="reference-label">当前配置可用目标</span>
-                  <div class="chip-list">
-                    {#each view.snapshot.targets as target}
-                      {@const value =
-                        target.kind === 'route' ? `route:${target.tag ?? ''}` : target.kind}
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        disabled={!writable || !selectedEntry.summary.simple}
-                        title={
-                          selectedEntry.summary.simple
-                            ? `将当前规则目标设为 ${target.label}`
-                            : target.label
-                        }
-                        onclick={() => setTargetFromValue(value)}
-                      >
-                        {target.label}
-                      </Button>
-                    {/each}
-                  </div>
-                </div>
-              {/if}
-
-              {#if availableRuleSets.length > 0}
-                <div class="reference-block">
-                  <span class="reference-label">来源已声明规则集</span>
-                  <div class="chip-list">
-                    {#each availableRuleSets as tag}
-                      <Button
-                        variant="outline"
-                        size="xs"
-                        disabled={!writable || !selectedEntry.summary.simple}
-                        title={
-                          selectedEntry.summary.simple
-                            ? `将当前规则切换为匹配规则集 ${tag}`
-                            : tag
-                        }
-                        onclick={() =>
-                          applySimplePatch({ conditionKind: 'rule_set', ruleSetTag: tag })}
-                      >
-                        {tag}
-                      </Button>
-                    {/each}
-                  </div>
-                </div>
-              {/if}
-            </div>
+            {@render ruleEditorForm()}
           </aside>
         {/if}
       </div>
     {/if}
+
+    {#if view.snapshot && !view.snapshot.readOnlyReason}
+      <footer class="workspace-footer" aria-label="路由规则保存栏">
+        <div class="footer-status">
+          {#if hasConflict}
+            <AlertTriangle class="h-3.5 w-3.5 shrink-0 text-warning" />
+            <span>来源或配置已变化，请先重建草稿后再编辑与保存。</span>
+          {:else if view.phase === 'unknown'}
+            <AlertTriangle class="h-3.5 w-3.5 shrink-0 text-warning" />
+            <span>上次保存结果待核对，不会自动重复提交。</span>
+          {:else if view.dirty}
+            <Badge variant="secondary">未保存</Badge>
+            <span>有未保存修改；保存仅写入本地覆盖，需在工作区应用生效。</span>
+          {:else if showPendingApply}
+            <CheckCircle2 class="h-3.5 w-3.5 shrink-0 footer-ok-icon" />
+            <span>本地规则覆盖已保存，运行生效请前往工作区预检并应用。</span>
+          {:else}
+            <span>按列表自上而下匹配；点击任意规则即可编辑。</span>
+          {/if}
+        </div>
+
+        <div class="footer-actions">
+          {#if hasConflict}
+            <Button size="sm" disabled={busy || view.phase === 'unknown'} onclick={() => (sourceConfirm = true)}>
+              <RotateCcw class="h-3.5 w-3.5" />使用当前来源重建草稿
+            </Button>
+          {:else if view.phase === 'unknown'}
+            <Button variant="outline" size="sm" disabled={busy} onclick={() => void checkOriginal()}>
+              核对原保存操作
+            </Button>
+          {:else if view.dirty}
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onclick={() => editor.resetDraft()}
+            >
+              放弃修改
+            </Button>
+            <Button size="sm" disabled={!writable} onclick={() => void editor.preview()}>
+              <Save class="h-3.5 w-3.5" />保存更改
+            </Button>
+          {:else}
+            {#if view.snapshot.hasLocalOverlay}
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!writable}
+                onclick={() => void editor.preview('restore_source')}
+                title="移除本地规则覆盖并恢复来源规则"
+              >
+                <RotateCcw class="h-3.5 w-3.5" />恢复来源
+              </Button>
+            {/if}
+            {#if showPendingApply}
+              <Button
+                size="sm"
+                disabled={busy || view.conflict}
+                onclick={openWorkspace}
+              >
+                前往工作区应用
+              </Button>
+            {:else if view.rows.length > 0}
+              <Button variant="outline" size="sm" disabled={!writable} onclick={() => void editor.preview()}>
+                预览全部规则
+              </Button>
+            {/if}
+          {/if}
+        </div>
+      </footer>
+    {/if}
   </section>
 {/if}
+
+<Dialog.Root bind:open={addDialogOpen}>
+  <Dialog.Content class="add-rule-dialog">
+    <Dialog.Header>
+      <Dialog.Title>添加路由规则</Dialog.Title>
+      <Dialog.Description>
+        新规则将按所选位置加入当前草稿，添加后请点击底部「保存更改」写入本地覆盖。
+      </Dialog.Description>
+    </Dialog.Header>
+    <Dialog.Body>
+      <div class="detail-form">
+        {#if view.rows.length > 0}
+          <div class="field-group">
+            <span class="field-label">插入位置</span>
+            <SegmentedControl.Root
+              value={addInsertPosition}
+              onValueChange={(value) => {
+                addInsertPosition = value as 'top' | 'above' | 'bottom';
+              }}
+              aria-label="新规则插入位置"
+            >
+              <SegmentedControl.Item value="top">列表顶部（优先）</SegmentedControl.Item>
+              {#if selectedEntry}
+                <SegmentedControl.Item value="above">规则 #{selectedEntry.index + 1} 上方</SegmentedControl.Item>
+              {/if}
+              <SegmentedControl.Item value="bottom">列表末尾</SegmentedControl.Item>
+            </SegmentedControl.Root>
+          </div>
+        {/if}
+
+        <div class="field-group">
+          <label class="field-label" for="add-rule-cond">匹配条件</label>
+          <FieldSelect
+            id="add-rule-cond"
+            value={addDraft.conditionKind}
+            onValueChange={(value) => updateAddDraft({ conditionKind: value as SimpleConditionKind })}
+            aria-label="新建规则匹配条件类型"
+            options={CONDITION_OPTIONS.map((item) => ({ value: item.value, label: item.label }))}
+          />
+        </div>
+
+        {#if addDraft.conditionKind === 'rule_set'}
+          <div class="field-group">
+            <label class="field-label" for="add-rule-ruleset">规则集标签</label>
+            {#if availableRuleSets.length > 0}
+              <FieldSelect
+                id="add-rule-ruleset"
+                value={addDraft.ruleSetTag}
+                onValueChange={(value) => updateAddDraft({ ruleSetTag: value })}
+                aria-label="新建规则规则集标签"
+                options={availableRuleSets.map((tag) => ({ value: tag, label: tag }))}
+              />
+            {:else}
+              <Input
+                id="add-rule-ruleset"
+                value={addDraft.ruleSetTag}
+                oninput={(event) => updateAddDraft({ ruleSetTag: event.currentTarget.value })}
+                placeholder="输入规则集标签"
+                aria-label="新建规则规则集标签"
+                aria-invalid={Boolean(addError)}
+              />
+            {/if}
+          </div>
+        {:else}
+          <div class="field-group">
+            <label class="field-label" for="add-rule-values">匹配值</label>
+            <Input
+              id="add-rule-values"
+              value={addDraft.valuesText}
+              oninput={(event) => updateAddDraft({ valuesText: event.currentTarget.value })}
+              placeholder={conditionPlaceholder(addDraft.conditionKind)}
+              aria-label="新建规则匹配值"
+              aria-invalid={Boolean(addError)}
+              onkeydown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  void confirmAddRule();
+                }
+              }}
+            />
+            <span class="field-hint">多个值使用英文逗号分隔。</span>
+          </div>
+        {/if}
+
+        <div class="field-row">
+          <div class="field-group">
+            <label class="field-label" for="add-rule-target">路由目标（策略组 / 端点 / 动作）</label>
+            <FieldSelect
+              id="add-rule-target"
+              value={selectedTargetValue(addDraft)}
+              onValueChange={setAddTargetValue}
+              aria-label="新建规则路由目标"
+              options={targetOptions}
+            />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="add-rule-mode">转发模式</label>
+            <FieldSelect
+              id="add-rule-mode"
+              value={addDraft.mode}
+              onValueChange={(value) => updateAddDraft({ mode: value as RouteModeKind })}
+              aria-label="新建规则转发模式"
+              options={MODE_OPTIONS}
+            />
+          </div>
+        </div>
+
+        {#if addError}
+          <p class="add-error" role="alert">{addError}</p>
+        {/if}
+      </div>
+    </Dialog.Body>
+    <Dialog.Footer>
+      <Button variant="outline" onclick={() => (addDialogOpen = false)}>取消</Button>
+      <Button onclick={() => void confirmAddRule()}>添加到列表</Button>
+    </Dialog.Footer>
+  </Dialog.Content>
+</Dialog.Root>
+
+<Dialog.Root bind:open={narrowEditOpen}>
+  <Dialog.Content class="narrow-editor-dialog">
+    <Dialog.Header>
+      <Dialog.Title>编辑规则 #{selectedEntry ? selectedEntry.index + 1 : ''}</Dialog.Title>
+    </Dialog.Header>
+    <Dialog.Body class="narrow-editor-body">
+      {@render ruleEditorForm()}
+    </Dialog.Body>
+    <Dialog.Footer>
+      <Button onclick={() => (narrowEditOpen = false)}>完成</Button>
+    </Dialog.Footer>
+  </Dialog.Content>
+</Dialog.Root>
 
 <Dialog.Root
   open={view.phase === 'confirming'}
@@ -986,7 +1237,7 @@
     <Dialog.Header>
       <Dialog.Title>从当前来源重建规则草稿？</Dialog.Title>
       <Dialog.Description>
-        明确放弃当前未保存草稿，并读取当前来源规则。已有客户端覆盖不会立即改变；须重新预览和保存。旧操作结果未确认时不能重建。
+        明确放弃当前未保存草稿，并读取当前来源规则。已有客户端覆盖不会立即改变；须重新保存。旧操作结果未确认时不能重建。
       </Dialog.Description>
     </Dialog.Header>
     <Dialog.Footer>
@@ -1042,7 +1293,6 @@
 </Dialog.Root>
 
 <style>
-  /* Desktop layout aligned with RulesTab / ProfilesTab / ConnectionsTab */
   .route-workspace.desktop {
     flex: 1;
     min-height: 0;
@@ -1055,8 +1305,7 @@
   .panel-header {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 8px 12px;
+    gap: 8px 10px;
     padding: 8px 12px;
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
@@ -1067,13 +1316,14 @@
     align-items: center;
     gap: 8px;
     min-width: 0;
+    flex-shrink: 0;
   }
 
   .profile-name {
     font-size: 13px;
     font-weight: 600;
     color: var(--foreground);
-    max-width: 220px;
+    max-width: 180px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1089,7 +1339,7 @@
   .toolbar-search {
     position: relative;
     flex: 1;
-    min-width: 160px;
+    min-width: 140px;
     max-width: 280px;
   }
 
@@ -1106,9 +1356,9 @@
   .header-actions {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
     gap: 6px;
     margin-left: auto;
+    flex-shrink: 0;
   }
 
   .notice-bar {
@@ -1116,7 +1366,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 7px 14px;
+    padding: 7px 12px;
     border-bottom: 1px solid var(--border);
     font-size: 12px;
     line-height: 1.45;
@@ -1145,12 +1395,6 @@
   .notice-bar.info {
     background: var(--accent);
     color: var(--accent-foreground);
-  }
-
-  .notice-bar.success {
-    background: color-mix(in srgb, var(--success) 10%, transparent);
-    border-bottom-color: color-mix(in srgb, var(--success) 22%, var(--border));
-    color: var(--success);
   }
 
   .panel-empty {
@@ -1204,13 +1448,24 @@
     min-height: 0;
     min-width: 0;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(300px, 390px);
+    grid-template-columns: minmax(0, 1fr) minmax(276px, 316px);
+  }
+
+  @media (min-width: 1100px) {
+    .split-body {
+      grid-template-columns: minmax(0, 1fr) 360px;
+    }
+  }
+
+  .split-body.narrow {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .rule-list-pane {
     min-height: 0;
     min-width: 0;
     overflow-y: auto;
+    overscroll-behavior: contain;
     display: flex;
     flex-direction: column;
   }
@@ -1244,7 +1499,7 @@
   }
 
   .rule-item.disabled-item .rule-item-main {
-    opacity: 0.58;
+    opacity: 0.55;
   }
 
   .rule-item-main {
@@ -1264,7 +1519,7 @@
   }
 
   .rule-order {
-    width: 28px;
+    width: 26px;
     flex-shrink: 0;
     font-size: 11px;
     font-variant-numeric: tabular-nums;
@@ -1296,7 +1551,7 @@
 
   :global(.action-pill) {
     flex-shrink: 0;
-    max-width: 140px;
+    max-width: 132px;
     overflow: hidden;
     text-overflow: ellipsis;
   }
@@ -1316,8 +1571,7 @@
     color: var(--accent-foreground);
   }
 
-  :global(.mode-pill),
-  :global(.off-pill) {
+  :global(.mode-pill) {
     flex-shrink: 0;
   }
 
@@ -1329,7 +1583,7 @@
   .rule-item-actions {
     display: flex;
     align-items: center;
-    gap: 2px;
+    gap: 4px;
     flex-shrink: 0;
   }
 
@@ -1361,19 +1615,36 @@
   .detail-title {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     font-size: 12.5px;
     color: var(--foreground);
+    white-space: nowrap;
+  }
+
+  .detail-row-ops {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+  }
+
+  .detail-order-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
   }
 
   .detail-body {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    overscroll-behavior: contain;
     padding: 12px;
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 12px;
   }
 
   .detail-form,
@@ -1396,8 +1667,7 @@
     min-width: 0;
   }
 
-  .field-label,
-  .reference-label {
+  .field-label {
     font-size: 11.5px;
     font-weight: 500;
     color: var(--foreground);
@@ -1409,6 +1679,12 @@
     color: var(--muted-foreground);
   }
 
+  .add-error {
+    margin: 0;
+    font-size: 12px;
+    color: var(--destructive);
+  }
+
   :global(.json-textarea) {
     min-height: 180px;
     font-size: 12px;
@@ -1416,18 +1692,46 @@
     resize: vertical;
   }
 
-  .reference-block {
+  .workspace-footer {
     display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding-top: 10px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 44px;
+    padding: 7px 12px;
     border-top: 1px solid var(--border);
+    background: var(--card);
+    flex-shrink: 0;
   }
 
-  .chip-list {
+  .footer-status {
     display: flex;
-    flex-wrap: wrap;
-    gap: 5px;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+    font-size: 11.5px;
+    color: var(--muted-foreground);
+  }
+
+  .footer-status span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  :global(.footer-ok-icon) {
+    color: var(--success);
+  }
+
+  .footer-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  :global(.narrow-editor-body) {
+    padding: 0 !important;
   }
 
   .preview-expiry {
@@ -1478,18 +1782,6 @@
   @keyframes spin {
     to {
       transform: rotate(360deg);
-    }
-  }
-
-  @media (max-width: 820px) {
-    .split-body {
-      grid-template-columns: 1fr;
-      grid-template-rows: minmax(180px, 1fr) minmax(220px, auto);
-    }
-
-    .rule-detail-pane {
-      border-left: 0;
-      border-top: 1px solid var(--border);
     }
   }
 

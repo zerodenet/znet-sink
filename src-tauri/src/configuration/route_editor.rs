@@ -295,20 +295,55 @@ fn snapshot_from(
             label: "拒绝".into(),
         },
     ];
-    // The native parser materializes canonical endpoints into the actual
-    // outbound namespace; raw outbounds alone would omit these valid targets.
+    let mut merged_source = source.clone();
+    super::user_endpoints::merge(&mut merged_source, &current.app.user_endpoints)?;
+    let endpoint_tags: BTreeSet<String> = merged_source
+        .get("endpoints")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item.get("tag").and_then(Value::as_str))
+        .map(ToString::to_string)
+        .collect();
+    // The native parser materializes canonical endpoints (including client-owned
+    // user_endpoints) into the actual outbound namespace; raw outbounds alone
+    // would omit these valid targets.
     // parse_authorized_runtime denies unauthorized paths and avoids all disk IO.
     let native = native_validation::parse_authorized_runtime(
-        &source.to_string(),
+        &merged_source.to_string(),
         &current.authorized_rule_sets,
     )
     .map_err(|_| failure("route_editor_validation", "原生路由目标校验失败；来源保留"))?;
+    let mut seen_tags = BTreeSet::new();
     for tag in native
         .outbounds
         .iter()
         .map(|v| &v.tag)
-        .chain(native.outbound_groups.iter().map(|v| &v.tag))
+        .filter(|tag| endpoint_tags.contains(tag.as_str()))
     {
+        if !seen_tags.insert(tag.as_str()) {
+            continue;
+        }
+        targets.push(Target {
+            kind: "route",
+            tag: Some(tag.clone()),
+            label: format!("端点 · {tag}"),
+        });
+    }
+    for tag in native.outbound_groups.iter().map(|v| &v.tag) {
+        if !seen_tags.insert(tag.as_str()) {
+            continue;
+        }
+        targets.push(Target {
+            kind: "route",
+            tag: Some(tag.clone()),
+            label: format!("策略组 · {tag}"),
+        });
+    }
+    for tag in native.outbounds.iter().map(|v| &v.tag) {
+        if !seen_tags.insert(tag.as_str()) {
+            continue;
+        }
         targets.push(Target {
             kind: "route",
             tag: Some(tag.clone()),
@@ -403,11 +438,13 @@ pub(crate) fn preview(state: &AppState, input: PreviewInput) -> AppResult<Plan> 
             })
             .collect::<AppResult<Vec<_>>>()?;
         let source = current.profile.content.as_ref().ok_or_else(readonly)?;
+        let mut merged_source = source.clone();
+        super::user_endpoints::merge(&mut merged_source, &current.app.user_endpoints)?;
         let metadata =
             json!({"version":1,"sourceDigest":route_rules::source_digest(source)?,"rows":rows});
         route_rules::apply_with_authorized_rule_sets(
             source,
-            source,
+            &merged_source,
             &metadata,
             &current.authorized_rule_sets,
         )?;

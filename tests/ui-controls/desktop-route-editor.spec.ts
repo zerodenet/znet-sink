@@ -15,10 +15,11 @@ async function openDesktopRouteRules(page: Page, theme: 'light' | 'dark') {
 }
 
 for (const [width, height, theme] of [
-  [1200, 800, 'light'],
+  [900, 650, 'light'],
   [900, 650, 'dark'],
+  [1200, 800, 'light'],
 ] as const) {
-  test(`desktop route rules workspace follows shared card surface and compact sizing at ${width}px (${theme})`, async ({
+  test(`desktop route rules workspace add/edit/save flow at ${width}x${height} (${theme})`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height });
@@ -28,40 +29,88 @@ for (const [width, height, theme] of [
     await expect(workspace.getByRole('list', { name: '路由规则列表' })).toBeVisible();
     await expect(workspace.getByRole('listitem')).toHaveCount(2);
 
-    const addBtn = workspace.getByRole('button', { name: '添加路由规则', exact: true });
-    const previewBtn = workspace.getByRole('button', { name: '预览全部规则', exact: true });
+    const addBtn = workspace.getByRole('button', { name: '添加规则', exact: true });
     await expect(addBtn).toBeVisible();
-    await expect(previewBtn).toBeVisible();
     expect((await addBtn.boundingBox())!.height).toBeCloseTo(30, 1);
-    expect((await previewBtn.boundingBox())!.height).toBeCloseTo(30, 1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
 
-    // Select rule 2 (simple IP rule) -> visual form is active; verify visual edit updates list summary.
-    await workspace.getByRole('listitem').nth(1).getByRole('button').first().click();
+    // 1. Focused Add Rule dialog -> validates empty value -> inserts at top (#1) -> sticky Save bar appears.
+    await addBtn.click();
+    const addDialog = page.getByRole('dialog', { name: '添加路由规则' });
+    await expect(addDialog).toBeVisible();
+    await addDialog.getByRole('button', { name: '添加到列表', exact: true }).click();
+    await expect(addDialog.getByRole('alert')).toContainText('请输入至少一个匹配值');
+    await addDialog.getByLabel('新建规则匹配值').fill('openai.com');
+    await addDialog.getByRole('button', { name: '添加到列表', exact: true }).click();
+    await expect(addDialog).toHaveCount(0);
+
+    await expect(workspace.getByRole('listitem')).toHaveCount(3);
+    await expect(workspace.getByRole('listitem').first()).toContainText('openai.com');
+
+    // Sticky bottom save bar is unmistakable and visible without scrolling.
+    const footer = workspace.locator('.workspace-footer');
+    const saveBtn = footer.getByRole('button', { name: '保存更改', exact: true });
+    const discardBtn = footer.getByRole('button', { name: '放弃修改', exact: true });
+    await expect(saveBtn).toBeVisible();
+    await expect(discardBtn).toBeVisible();
+    const footerBox = (await footer.boundingBox())!;
+    expect(footerBox.y + footerBox.height).toBeLessThanOrEqual(height);
+
+    await page.screenshot({
+      path: testInfo.outputPath(`desktop-route-rules-dirty-${width}-${theme}.png`),
+      animations: 'disabled',
+    });
+
+    // 2. Edit target/values in right detail pane & inspect native JSON.
     const valuesInput = workspace.getByRole('textbox', { name: '匹配值' });
-    await expect(valuesInput).toHaveValue('192.0.2.0/24');
-    await valuesInput.fill('10.0.0.0/8');
-    await expect(workspace.getByRole('listitem').nth(1)).toContainText('10.0.0.0/8');
-    await page.screenshot({
-      path: testInfo.outputPath(`desktop-route-rules-visual-${width}-${theme}.png`),
-      animations: 'disabled',
-    });
+    await expect(valuesInput).toHaveValue('openai.com');
+    await valuesInput.fill('api.openai.com');
+    await expect(workspace.getByRole('listitem').first()).toContainText('api.openai.com');
 
-    // Switch to native JSON view and verify exact text is accessible.
     await workspace.getByRole('radio', { name: '原生 JSON', exact: true }).click();
-    await expect(workspace.getByLabel('规则 2 原生 JSON')).toHaveValue(/10\.0\.0\.0\/8/);
+    await expect(workspace.getByLabel('规则 1 原生 JSON')).toHaveValue(/api\.openai\.com/);
 
-    await page.screenshot({
-      path: testInfo.outputPath(`desktop-route-rules-json-${width}-${theme}.png`),
-      animations: 'disabled',
-    });
+    // 3. Save via bottom Save button -> preview confirmation dialog -> save local overlay.
+    await saveBtn.click();
+    const confirmDialog = page.getByRole('dialog', { name: '保存本次完整路由规则覆盖？' });
+    await expect(confirmDialog).toBeVisible();
+    await confirmDialog.getByRole('button', { name: '确认仅保存本地', exact: true }).click();
+    await expect(confirmDialog).toHaveCount(0);
+    await expect(footer.getByRole('button', { name: '前往工作区应用', exact: true })).toBeVisible();
   });
 }
 
-test('desktop route rules read-only state hides disabled editing controls and bogus pending-apply banner', async ({
+test('narrow window (<800px) collapses split pane cleanly and edits rules in a dialog', async ({
   page,
 }, testInfo) => {
-  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.setViewportSize({ width: 760, height: 580 });
+  const workspace = await openDesktopRouteRules(page, 'light');
+
+  await expect(workspace.getByRole('list', { name: '路由规则列表' })).toBeVisible();
+  await expect(workspace.getByRole('complementary', { name: '规则详情编辑' })).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(760);
+
+  await page.screenshot({
+    path: testInfo.outputPath('desktop-route-rules-narrow-760-light.png'),
+    animations: 'disabled',
+  });
+
+  // Clicking a rule in narrow mode opens the focused edit dialog.
+  await workspace.getByRole('listitem').nth(1).getByRole('button').first().click();
+  const editDialog = page.getByRole('dialog', { name: '编辑规则 #2' });
+  await expect(editDialog).toBeVisible();
+  await editDialog.getByRole('textbox', { name: '匹配值' }).fill('10.0.0.0/8');
+  await editDialog.getByRole('button', { name: '完成', exact: true }).click();
+  await expect(editDialog).toHaveCount(0);
+
+  await expect(workspace.getByRole('listitem').nth(1)).toContainText('10.0.0.0/8');
+  await expect(workspace.getByRole('button', { name: '保存更改', exact: true })).toBeVisible();
+});
+
+test('desktop route rules read-only state hides editing controls and sticky save bar', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 900, height: 650 });
   const workspace = await openDesktopRouteRules(page, 'light');
   await control(page, (c) => {
     c.readOnly = true;
@@ -70,12 +119,12 @@ test('desktop route rules read-only state hides disabled editing controls and bo
 
   await expect(workspace.getByText('当前配置暂不支持在此编辑路由规则')).toBeVisible();
   await expect(workspace.getByText(/此来源由插件托管或含未授权规则依赖/)).toBeVisible();
-  await expect(workspace.getByRole('button', { name: '添加路由规则' })).toHaveCount(0);
-  await expect(workspace.getByRole('button', { name: '预览全部规则' })).toHaveCount(0);
-  await expect(workspace.getByRole('button', { name: '前往工作区预检/应用' })).toHaveCount(0);
+  await expect(workspace.getByRole('button', { name: '添加规则' })).toHaveCount(0);
+  await expect(workspace.getByRole('button', { name: '保存更改' })).toHaveCount(0);
+  await expect(workspace.getByRole('button', { name: '前往工作区应用' })).toHaveCount(0);
 
   await page.screenshot({
-    path: testInfo.outputPath('desktop-route-rules-readonly-light.png'),
+    path: testInfo.outputPath('desktop-route-rules-readonly-900-light.png'),
     animations: 'disabled',
   });
 });
