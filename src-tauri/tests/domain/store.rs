@@ -12,6 +12,8 @@ fn domain_store_roundtrips_profiles() {
     domain_store::save_proxy_configs_to_dir(
         &dir,
         &[ProxyConfigProfile {
+            preserve_rules: None,
+            prefer_profile_dns: None,
             policy_selections: Default::default(),
             id: "proxy-config-1".to_string(),
             name: "Local".to_string(),
@@ -29,6 +31,18 @@ fn domain_store_roundtrips_profiles() {
     domain_store::save_subscriptions_to_dir(
         &dir,
         &[SubscriptionProfile {
+            node_filter: None,
+            website_url: None,
+            decrypt_password: None,
+            has_decrypt_password: false,
+            reload_after_update: None,
+            probe_after_update: None,
+            remove_failed_nodes_after_probe: None,
+            send_device_id: None,
+            preserve_rules: None,
+            prefer_profile_dns: None,
+            fetch_site_icon: None,
+            site_icon_data_url: None,
             id: "subscription-1".to_string(),
             name: "Remote".to_string(),
             url: "https://example.com/sub".to_string(),
@@ -40,6 +54,7 @@ fn domain_store_roundtrips_profiles() {
             policy_selections: Default::default(),
             update_interval_secs: None,
             user_agent: None,
+            use_proxy: None,
             node_count: None,
             upload_bytes: None,
             download_bytes: None,
@@ -230,6 +245,8 @@ fn isolated_data_dir(name: &str) -> std::path::PathBuf {
 
 fn proxy_profile(id: &str) -> ProxyConfigProfile {
     ProxyConfigProfile {
+        preserve_rules: None,
+        prefer_profile_dns: None,
         policy_selections: Default::default(),
         id: id.to_string(),
         name: "Local".to_string(),
@@ -250,6 +267,18 @@ fn subscription_profile(
     target_proxy_config_id: Option<String>,
 ) -> SubscriptionProfile {
     SubscriptionProfile {
+        node_filter: None,
+        website_url: None,
+        decrypt_password: None,
+        has_decrypt_password: false,
+        reload_after_update: None,
+        probe_after_update: None,
+        remove_failed_nodes_after_probe: None,
+        send_device_id: None,
+        preserve_rules: None,
+        prefer_profile_dns: None,
+        fetch_site_icon: None,
+        site_icon_data_url: None,
         id: id.to_string(),
         name: "Remote".to_string(),
         url: url.to_string(),
@@ -261,6 +290,7 @@ fn subscription_profile(
         policy_selections: Default::default(),
         update_interval_secs: None,
         user_agent: None,
+        use_proxy: None,
         node_count: None,
         upload_bytes: None,
         download_bytes: None,

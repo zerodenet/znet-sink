@@ -21,13 +21,9 @@
   import { handleTrayAction } from '$lib/services/tray-actions';
   import TabContent from '$lib/components/TabContent.svelte';
   import DesktopFirstUseGuide from '$lib/components/WelcomeGuide/DesktopFirstUseGuide.svelte';
-  import { WelcomeGuide } from '$lib/components/WelcomeGuide';
   import { installGlobalErrorTelemetry, recordTelemetry } from '$lib/services/telemetry';
   import { installDesktopWebviewGuards } from '$lib/services/desktop-webview';
-  import MobileShell from '$lib/components/mobile/MobileShell.svelte';
-  import MobileOverview from '$lib/components/mobile/MobileOverview.svelte';
-  import MobileConfiguration from '$lib/components/mobile/MobileConfiguration.svelte';
-  import NodesTab from '$lib/components/tabs/NodesTab.svelte';
+  import MobileAppShell from '$lib/components/mobile-v2/MobileAppShell.svelte';
   import { mobilePlatform, observeMobilePresentation } from '$lib/features/mobile/platform.svelte';
   import { provideTrafficWorkspace } from '$lib/features/traffic/context';
 
@@ -38,6 +34,9 @@
   const SETTINGS_SECTIONS = new Set<SettingsSection>([
     'general', 'network', 'core', 'tun', 'dns', 'config', 'logs', 'about',
   ]);
+  const hasTauriRuntime =
+    typeof window !== 'undefined' &&
+    Boolean((window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
   let renderedTab = $state(store.activeTab);
 
   function waitForRetry(delayMs: number, signal: AbortSignal): Promise<boolean> {
@@ -157,6 +156,10 @@
 
   $effect(() => {
     const mobile = mobilePlatform.isMobileLayout;
+    if (!mobile && typeof document !== 'undefined') {
+      delete document.documentElement.dataset.mobileTheme;
+      delete document.documentElement.dataset.mobileThemeSwitching;
+    }
     if (mobile === untrack(() => store.mobilePresentation)) return;
     untrack(() => {
       store.mobilePresentation = mobile;
@@ -187,18 +190,22 @@
     }
 
     const abortController = new AbortController();
+    const isDesktopRuntime = mobilePlatform.runtimePlatform === 'desktop';
     untrack(() => {
-      // Runtime state initialization can reconcile or reconnect the existing
-      // kernel. Start the event stream only after that first snapshot settles,
-      // otherwise a transient startup race becomes a terminal error state.
-      void initializeRuntime(abortController.signal);
-      if (mobilePlatform.runtimePlatform === 'desktop') updater.startPeriodicChecks();
+      // Desktop runtime owns guiState + coreEvents stream and desktop updater.
+      // Mobile runtimes do not expose desktop gui_events IPC and must not spin in a retry loop.
+      if (isDesktopRuntime) {
+        void initializeRuntime(abortController.signal);
+        updater.startPeriodicChecks();
+      }
     });
     return () => {
       abortController.abort();
       untrack(() => {
-        guiState.destroy();
-        void coreEvents.stop();
+        if (isDesktopRuntime) {
+          guiState.destroy();
+          void coreEvents.stop();
+        }
         updater.stopPeriodicChecks();
       });
     };
@@ -233,18 +240,29 @@
   style="background: var(--background); color: var(--foreground); font-family: var(--font-sans, system-ui);"
 >
   {#if mobilePlatform.isMobileLayout}
-    {#if store.appLoading}
-      <div class="mobile-startup" role="status"><Spinner size="sm" color="default" /><span>正在加载配置…</span></div>
-    {:else if store.loadError}
-      <div class="mobile-startup" role="alert"><span>启动失败</span><p>{store.loadError}</p><Button onclick={() => { store.loadError = null; store.appLoading = true; void store.loadFromBackend(mobilePlatform.runtimePlatform === 'desktop'); }}>重试</Button></div>
-    {:else if !store.isInitialized}
-      <div class="mobile-onboarding"><WelcomeGuide /></div>
+    {#if store.loadError && hasTauriRuntime}
+      <div
+        class="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center"
+        transition:fade={{ duration: 200 }}
+      >
+        <span style="font-size: 14px; color: var(--destructive); font-weight: 600;">
+          {'启动失败'}
+        </span>
+        <span
+          style="font-size: 12px; color: var(--muted-foreground); max-width: 320px; text-align: center;"
+        >
+          {store.loadError}
+        </span>
+        <Button
+          size="sm"
+          onclick={() => {
+            store.loadError = null;
+            store.appLoading = true;
+            void store.loadFromBackend(mobilePlatform.runtimePlatform === 'desktop');
+          }}>{'重试'}</Button>
+      </div>
     {:else}
-      <MobileShell>
-        {#snippet overview()}<MobileOverview />{/snippet}
-        {#snippet nodes()}<NodesTab mobile />{/snippet}
-        {#snippet configuration()}<MobileConfiguration />{/snippet}
-      </MobileShell>
+      <MobileAppShell />
     {/if}
   {:else}
   <!-- Title bar: 44px, drag region -->
@@ -326,9 +344,6 @@
 {#if !mobilePlatform.isMobileLayout}<SystemProxyRecoveryDialog />{/if}
 
 <style>
-  .mobile-startup { flex:1; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:24px; overflow-wrap:anywhere; }
-  .mobile-startup :global(button) { min-height:44px; }
-  .mobile-onboarding { flex:1; min-height:0; overflow:auto; padding:env(safe-area-inset-top,0px) 14px env(safe-area-inset-bottom,0px); }
   .loading-emblem {
     width: 60px;
     height: 60px;

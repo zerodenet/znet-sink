@@ -43,6 +43,8 @@ fn source(references: bool) -> Value {
 fn fixture(references: bool) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let p = ProxyConfigProfile {
+        preserve_rules: None,
+        prefer_profile_dns: None,
         policy_selections: Default::default(),
         id: "profile".into(),
         name: "Ordinary".into(),

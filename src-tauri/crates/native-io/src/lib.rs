@@ -5,6 +5,11 @@ pub use app_update::{AppUpdateRequest, AppUpdateSnapshot};
 mod plugin_jobs;
 pub use plugin_jobs::PluginJobsSnapshot;
 mod policy;
+mod system_integration;
+pub use system_integration::{
+    is_valid_hex_bar_color, MobileSystemIntegrationStatus, OpenBatterySettingsResult,
+    OpenSettingsResult, SetAutoStartResult, SettingsOpenTarget,
+};
 mod vault;
 #[cfg(any(test, all(target_os = "ios", debug_assertions)))]
 mod vault_diagnostics;
@@ -106,6 +111,135 @@ impl<R: Runtime> NativeIo<R> {
         }
         #[cfg(not(target_os = "android"))]
         Err(Error::Unavailable)
+    }
+    pub fn mobile_system_integration_status(&self) -> Result<MobileSystemIntegrationStatus> {
+        #[cfg(target_os = "android")]
+        {
+            let status: MobileSystemIntegrationStatus = self
+                .handle
+                .run_mobile_plugin(
+                    "getMobileSystemIntegrationStatus",
+                    std::collections::BTreeMap::<String, String>::new(),
+                )
+                .map_err(|_| Error::BridgeResultUnknown)?;
+            if !status.valid() {
+                return Err(Error::InvalidReceipt("invalid_system_integration_status"));
+            }
+            Ok(status)
+        }
+        #[cfg(not(target_os = "android"))]
+        Ok(MobileSystemIntegrationStatus::unsupported())
+    }
+    pub fn set_auto_start_enabled(&self, enabled: bool) -> Result<SetAutoStartResult> {
+        #[cfg(target_os = "android")]
+        {
+            let response: SetAutoStartResult = self
+                .handle
+                .run_mobile_plugin(
+                    "setAutoStartEnabled",
+                    &system_integration::SetAutoStartRequest { enabled },
+                )
+                .map_err(|_| Error::BridgeResultUnknown)?;
+            if response.enabled != enabled {
+                return Err(Error::InvalidReceipt("auto_start_state_mismatch"));
+            }
+            Ok(response)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = enabled;
+            Err(Error::Unavailable)
+        }
+    }
+    pub fn open_battery_optimization_settings(&self) -> Result<OpenBatterySettingsResult> {
+        #[cfg(target_os = "android")]
+        {
+            let response: OpenBatterySettingsResult = self
+                .handle
+                .run_mobile_plugin(
+                    "openBatteryOptimizationSettings",
+                    std::collections::BTreeMap::<String, String>::new(),
+                )
+                .map_err(|_| Error::BridgeResultUnknown)?;
+            if !response.opened {
+                return Err(Error::InvalidReceipt("battery_settings_not_opened"));
+            }
+            Ok(response)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn open_oem_battery_settings(&self) -> Result<OpenBatterySettingsResult> {
+        #[cfg(target_os = "android")]
+        {
+            let response: OpenBatterySettingsResult = self
+                .handle
+                .run_mobile_plugin(
+                    "openOemBatterySettings",
+                    std::collections::BTreeMap::<String, String>::new(),
+                )
+                .map_err(|_| Error::BridgeResultUnknown)?;
+            if !response.opened {
+                return Err(Error::InvalidReceipt("oem_battery_settings_not_opened"));
+            }
+            Ok(response)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn open_auto_start_settings(&self) -> Result<OpenSettingsResult> {
+        #[cfg(target_os = "android")]
+        {
+            let response: OpenSettingsResult = self
+                .handle
+                .run_mobile_plugin(
+                    "openAutoStartSettings",
+                    std::collections::BTreeMap::<String, String>::new(),
+                )
+                .map_err(|_| Error::BridgeResultUnknown)?;
+            if !response.opened {
+                return Err(Error::InvalidReceipt("auto_start_settings_not_opened"));
+            }
+            Ok(response)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn set_system_bar_style(
+        &self,
+        dark: bool,
+        bar_color: &str,
+        nav_bar_color: Option<&str>,
+    ) -> Result<()> {
+        let effective_nav_bar_color = nav_bar_color.unwrap_or(bar_color);
+        if !system_integration::is_valid_hex_bar_color(bar_color)
+            || !system_integration::is_valid_hex_bar_color(effective_nav_bar_color)
+        {
+            return Err(Error::InvalidRequest("invalid_bar_color"));
+        }
+        #[cfg(target_os = "android")]
+        {
+            let response: system_integration::SetSystemBarStyleResponse = self
+                .handle
+                .run_mobile_plugin(
+                    "setSystemBarStyle",
+                    &system_integration::SetSystemBarStyleRequest {
+                        dark,
+                        bar_color,
+                        nav_bar_color: effective_nav_bar_color,
+                    },
+                )
+                .map_err(|_| Error::BridgeResultUnknown)?;
+            if !response.applied {
+                return Err(Error::InvalidReceipt("system_bar_style_not_applied"));
+            }
+            Ok(())
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = dark;
+            Ok(())
+        }
     }
     pub fn app_update(&self, request: &AppUpdateRequest) -> Result<AppUpdateSnapshot> {
         if !request.valid() {

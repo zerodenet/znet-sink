@@ -519,9 +519,7 @@ mod host {
         let log_plugin_id = plugin_id.clone();
         let log_component_id = component_id.clone();
         let result = blocking(app.clone(), move |state| {
-            let network_proxy = crate::configuration::preferences::endpoint(state)
-                .ok()
-                .map(|(host, port)| format!("http://{host}:{port}"));
+            let network_proxy = crate::configuration::preferences::plugin_network_proxy_url(state);
             state.plugins().sdk_call_with_network_proxy(
                 state.capabilities(),
                 &plugin_id,
@@ -623,16 +621,39 @@ mod host {
             crate::kernel::zero::ZeroAdapter::new()
                 .validate_config(content.clone(), options.clone())
                 .await?;
-            let identity = crate::configuration::apply::apply_authorized_for(
+            let endpoint = crate::kernel::protocol::endpoint_from_options(Some(&options))?;
+            let _config_apply_guard = state.runtime_host().lock_config_apply().await;
+            let suspended = state
+                .runtime_host()
+                .suspend_managed_http_proxy_if_changing(
+                    Some(endpoint.path.as_str()),
+                    &content,
+                );
+            let identity = match crate::configuration::apply::apply_authorized_for(
                 lease.host_lease(),
                 znet_client_core::capability::Permission::new(
                     "runtime.protected.load",
                     "active-runtime",
                 ),
-                content,
+                content.clone(),
                 options,
             )
-            .await?;
+            .await
+            {
+                Ok(identity) => identity,
+                Err(error) => {
+                    state
+                        .runtime_host()
+                        .restore_suspended_managed_http_proxy(suspended, &error);
+                    return Err(error);
+                }
+            };
+            state.runtime_host().update_managed_http_proxy_for_endpoint(
+                &endpoint.path,
+                Some(identity.core_instance_id.as_str()),
+                None,
+                &content,
+            );
             lease.check(None).map_err(|error| {
                 crate::errors::AppError::invalid_argument(format!("受保护配置授权已失效：{error}"))
             })?;

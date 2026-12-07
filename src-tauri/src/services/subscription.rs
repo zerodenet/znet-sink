@@ -21,6 +21,8 @@ use crate::services::{domain_store, logs, proxy_config, rule_set};
 use crate::state::app_state::AppState;
 use sha2::{Digest, Sha256};
 
+#[path = "subscription/advanced.rs"]
+pub(crate) mod advanced;
 #[path = "subscription/conditional_sync.rs"]
 mod conditional_sync;
 pub use conditional_sync::{reset_conditional_cache, ConditionalCacheReset};
@@ -28,8 +30,14 @@ pub use conditional_sync::{reset_conditional_cache, ConditionalCacheReset};
 #[cfg(test)]
 mod plugin_cleanup;
 
+#[path = "subscription/singbox.rs"]
+mod singbox;
+#[path = "subscription/surge.rs"]
+mod surge;
 #[path = "subscription/sync_complete.rs"]
 mod sync_complete;
+#[path = "subscription/uri_list.rs"]
+mod uri_list;
 pub use sync_complete::complete_managed_sync_authorized;
 pub(crate) use sync_complete::complete_managed_sync_authorized_state;
 #[cfg(test)]
@@ -48,6 +56,33 @@ const AUTO_SYNC_RETRY_MAX_SECONDS: u64 = 15 * 60;
 
 const DEFAULT_USER_AGENT: &str = concat!("ZNet-Sink/", env!("CARGO_PKG_VERSION"));
 const DEFAULT_CLASH_USER_AGENT: &str = "Clash.Meta";
+const MIHOMO_USER_AGENT: &str = "mihomo/1.19.28";
+const CLASH_VERGE_USER_AGENT: &str = "clash-verge/v2.2.3";
+const SINGBOX_USER_AGENT: &str = "sing-box/1.11.0";
+const V2RAYN_USER_AGENT: &str = "v2rayN/7.0";
+const SHADOWROCKET_USER_AGENT: &str = "Shadowrocket/2099";
+const SURGE_USER_AGENT: &str = "Surge/5";
+
+const AUTO_USER_AGENT_FALLBACK_CHAIN: &[&str] = &[
+    DEFAULT_CLASH_USER_AGENT,
+    MIHOMO_USER_AGENT,
+    CLASH_VERGE_USER_AGENT,
+    SINGBOX_USER_AGENT,
+    V2RAYN_USER_AGENT,
+    SHADOWROCKET_USER_AGENT,
+    DEFAULT_USER_AGENT,
+];
+
+const ALL_KNOWN_AUTO_USER_AGENTS: &[&str] = &[
+    DEFAULT_CLASH_USER_AGENT,
+    MIHOMO_USER_AGENT,
+    CLASH_VERGE_USER_AGENT,
+    SINGBOX_USER_AGENT,
+    V2RAYN_USER_AGENT,
+    SHADOWROCKET_USER_AGENT,
+    SURGE_USER_AGENT,
+    DEFAULT_USER_AGENT,
+];
 
 /// How often (in seconds) an auto-sync interval may be configured at
 /// minimum. Prevents accidentally hammering a provider.
@@ -92,7 +127,10 @@ enum AutoSyncFailureDisposition {
 }
 
 pub fn list(state: State<'_, AppState>) -> AppResult<Vec<SubscriptionProfile>> {
-    Ok(lock(state.subscriptions(), "subscription")?.clone())
+    Ok(lock(state.subscriptions(), "subscription")?
+        .iter()
+        .map(SubscriptionProfile::redacted_for_ui)
+        .collect())
 }
 
 pub fn get(state: State<'_, AppState>, id: String) -> AppResult<SubscriptionProfile> {
@@ -100,13 +138,53 @@ pub fn get(state: State<'_, AppState>, id: String) -> AppResult<SubscriptionProf
     lock(state.subscriptions(), "subscription")?
         .iter()
         .find(|profile| profile.id == id)
-        .cloned()
+        .map(SubscriptionProfile::redacted_for_ui)
         .ok_or_else(|| AppError::not_found("subscription", id))
 }
 
 pub fn upsert(
     state: State<'_, AppState>,
     input: SubscriptionUpsert,
+) -> AppResult<SubscriptionProfile> {
+    upsert_with_relational_persist(state.inner(), input, |profiles, subscriptions| {
+        if let Some((previous_profiles, next_profiles, previous_subscriptions)) = profiles {
+            crate::configuration::persistence::commit_relational(
+                state.inner(),
+                previous_profiles,
+                previous_subscriptions,
+                next_profiles,
+                subscriptions.to_vec(),
+            )?;
+            Ok(true)
+        } else {
+            domain_store::save_subscriptions(subscriptions)?;
+            Ok(false)
+        }
+    })
+}
+
+fn upsert_with_persist(
+    state: &AppState,
+    input: SubscriptionUpsert,
+    persist: impl FnOnce(&[SubscriptionProfile]) -> AppResult<()>,
+) -> AppResult<SubscriptionProfile> {
+    upsert_with_relational_persist(state, input, |profiles, subscriptions| {
+        persist(subscriptions)?;
+        if let Some((_, next_profiles, _)) = profiles {
+            let mut guard = lock(state.proxy_configs(), "proxy_config")?;
+            *guard = next_profiles;
+        }
+        Ok(false)
+    })
+}
+
+fn upsert_with_relational_persist(
+    state: &AppState,
+    input: SubscriptionUpsert,
+    persist: impl FnOnce(
+        Option<(&[ProxyConfigProfile], Vec<ProxyConfigProfile>, &[SubscriptionProfile])>,
+        &[SubscriptionProfile],
+    ) -> AppResult<bool>,
 ) -> AppResult<SubscriptionProfile> {
     let name = normalize_required(input.name, "name")?;
     let url = normalize_required(input.url, "url")?;
@@ -119,9 +197,20 @@ pub fn upsert(
     let update_interval_secs = validate_update_interval(input.update_interval_secs)?;
     let user_agent = normalize_optional(input.user_agent);
     let target_proxy_config_id = normalize_optional(input.target_proxy_config_id);
+    let incoming_node_filter = match input.node_filter.as_deref() {
+        Some(raw) => Some(advanced::validate_node_filter(raw)?),
+        None => None,
+    };
+    let incoming_website_url = match input.website_url.as_deref() {
+        Some(raw) => Some(advanced::validate_website_url(raw)?),
+        None => None,
+    };
+    let incoming_password = input.decrypt_password.filter(|value| !value.is_empty());
+    let clear_password = input.clear_decrypt_password == Some(true);
 
-    let mut subscriptions = lock(state.subscriptions(), "subscription")?;
-    let mut next = subscriptions.clone();
+    let previous_subscriptions = lock(state.subscriptions(), "subscription")?.clone();
+    let mut next = previous_subscriptions.clone();
+    let mut linked_profile_sync: Option<(String, Option<bool>)> = None;
     let profile = match next.iter_mut().find(|item| item.id == id) {
         Some(existing) => {
             if existing.managed_source.is_some() {
@@ -133,18 +222,82 @@ pub fn upsert(
             }
             // Preserve sync-derived state across edits; only the
             // user-editable fields are overwritten.
+            let decrypt_password = if clear_password {
+                None
+            } else if incoming_password.is_some() {
+                incoming_password
+            } else {
+                existing.decrypt_password.clone()
+            };
+            let has_decrypt_password = decrypt_password
+                .as_deref()
+                .is_some_and(|value| !value.is_empty());
+            let probe_after_update = input.probe_after_update.or(existing.probe_after_update);
+            let remove_failed_nodes_after_probe = if probe_after_update == Some(true) {
+                input
+                    .remove_failed_nodes_after_probe
+                    .or(existing.remove_failed_nodes_after_probe)
+            } else {
+                Some(false)
+            };
+            let next_prefer_profile_dns = input.prefer_profile_dns.or(existing.prefer_profile_dns);
+            let prefer_dns_changed = existing.prefer_profile_dns != next_prefer_profile_dns;
+            let next_fetch_site_icon = input.fetch_site_icon.or(existing.fetch_site_icon);
+            let next_target_id = target_proxy_config_id.or_else(|| existing.target_proxy_config_id.clone());
+
             existing.name = name;
             existing.url = url;
             existing.kernel = kernel;
             existing.format = format;
             existing.update_interval_secs = update_interval_secs;
             existing.user_agent = user_agent;
-            existing.target_proxy_config_id = target_proxy_config_id;
+            existing.use_proxy = input.use_proxy.or(existing.use_proxy);
+            existing.node_filter = match incoming_node_filter {
+                Some(value) => value,
+                None => existing.node_filter.clone(),
+            };
+            existing.website_url = match incoming_website_url {
+                Some(value) => value,
+                None => existing.website_url.clone(),
+            };
+            existing.decrypt_password = decrypt_password;
+            existing.has_decrypt_password = has_decrypt_password;
+            existing.reload_after_update =
+                input.reload_after_update.or(existing.reload_after_update);
+            existing.probe_after_update = probe_after_update;
+            existing.remove_failed_nodes_after_probe = remove_failed_nodes_after_probe;
+            existing.send_device_id = input.send_device_id.or(existing.send_device_id);
+            existing.preserve_rules = input.preserve_rules.or(existing.preserve_rules);
+            existing.prefer_profile_dns = next_prefer_profile_dns;
+            existing.fetch_site_icon = next_fetch_site_icon;
+            if next_fetch_site_icon == Some(false) {
+                existing.site_icon_data_url = None;
+            }
+            existing.target_proxy_config_id = next_target_id.clone();
             existing.enabled = input.enabled.unwrap_or(existing.enabled);
             existing.updated_at_unix_ms = now_unix_ms();
+            if prefer_dns_changed {
+                if let Some(target_id) = next_target_id {
+                    linked_profile_sync = Some((target_id, next_prefer_profile_dns));
+                }
+            }
             existing.clone()
         }
         None => {
+            let decrypt_password = if clear_password {
+                None
+            } else {
+                incoming_password
+            };
+            let has_decrypt_password = decrypt_password
+                .as_deref()
+                .is_some_and(|value| !value.is_empty());
+            let probe_after_update = input.probe_after_update;
+            let remove_failed_nodes_after_probe = if probe_after_update == Some(true) {
+                input.remove_failed_nodes_after_probe
+            } else {
+                Some(false)
+            };
             let profile = SubscriptionProfile {
                 id: id.clone(),
                 name,
@@ -157,6 +310,19 @@ pub fn upsert(
                 policy_selections: Default::default(),
                 update_interval_secs,
                 user_agent,
+                use_proxy: input.use_proxy,
+                node_filter: incoming_node_filter.flatten(),
+                website_url: incoming_website_url.flatten(),
+                decrypt_password,
+                has_decrypt_password,
+                reload_after_update: input.reload_after_update,
+                probe_after_update,
+                remove_failed_nodes_after_probe,
+                send_device_id: input.send_device_id,
+                preserve_rules: input.preserve_rules,
+                prefer_profile_dns: input.prefer_profile_dns,
+                fetch_site_icon: input.fetch_site_icon,
+                site_icon_data_url: None,
                 node_count: None,
                 upload_bytes: None,
                 download_bytes: None,
@@ -171,16 +337,53 @@ pub fn upsert(
             profile
         }
     };
-    domain_store::save_subscriptions(&next)?;
-    *subscriptions = next;
 
-    Ok(profile)
+    let relational_update = if let Some((target_id, next_prefer_dns)) = linked_profile_sync {
+        let previous_profiles = lock(state.proxy_configs(), "proxy_config")?.clone();
+        if let Some(index) = previous_profiles.iter().position(|p| p.id == target_id) {
+            if previous_profiles[index].prefer_profile_dns != next_prefer_dns {
+                let mut next_profiles = previous_profiles.clone();
+                next_profiles[index].prefer_profile_dns = next_prefer_dns;
+                next_profiles[index].updated_at_unix_ms = now_unix_ms();
+                Some((previous_profiles, next_profiles))
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let next_profiles_for_memory = relational_update
+        .as_ref()
+        .map(|(_, next_profiles)| next_profiles.clone());
+    let committed_in_memory = match relational_update {
+        Some((previous_profiles, next_profiles)) => persist(
+            Some((&previous_profiles, next_profiles, &previous_subscriptions)),
+            &next,
+        )?,
+        None => persist(None, &next)?,
+    };
+    if !committed_in_memory {
+        if let Some(next_profiles) = next_profiles_for_memory {
+            let mut profiles = lock(state.proxy_configs(), "proxy_config")?;
+            *profiles = next_profiles;
+        }
+        let mut subscriptions = lock(state.subscriptions(), "subscription")?;
+        *subscriptions = next;
+    }
+
+    Ok(profile.redacted_for_ui())
 }
 
 pub async fn sync(app_handle: AppHandle, id: String) -> AppResult<SubscriptionProfile> {
     let id = normalize_required(id, "id")?;
     let state = app_handle.state::<AppState>();
-    sync_by_id(&app_handle, state.inner(), &id, false).await
+    sync_by_id(&app_handle, state.inner(), &id, false, None)
+        .await
+        .map(|profile| profile.redacted_for_ui())
 }
 
 /// Sync every enabled subscription sequentially. Returns the number
@@ -587,6 +790,7 @@ async fn sync_by_id(
     state: &AppState,
     id: &str,
     automatic: bool,
+    batch: Option<std::sync::Arc<znet_client_capabilities::network::ConditionalGetBatch>>,
 ) -> AppResult<SubscriptionProfile> {
     let _in_flight = begin_in_flight(state.subscription_syncs(), "subscription", id)?;
     let subscription = {
@@ -605,7 +809,7 @@ async fn sync_by_id(
             "automatic synchronization is disabled",
         ));
     }
-    sync_guarded(app_handle, state, subscription).await
+    sync_guarded(app_handle, state, subscription, batch).await
 }
 
 /// A foreground pass cannot replace a newer manual/source result. The same
@@ -631,7 +835,7 @@ pub(crate) async fn sync_due(
     if !matches_due_snapshot(&current, &expected, now_unix_ms()) {
         return Ok(None);
     }
-    sync_guarded(&app_handle, state.inner(), current)
+    sync_guarded(&app_handle, state.inner(), current, None)
         .await
         .map(Some)
 }
@@ -657,6 +861,17 @@ fn matches_due_snapshot(
         && current.format == expected.format
         && current.kernel == expected.kernel
         && current.user_agent == expected.user_agent
+        && current.use_proxy == expected.use_proxy
+        && current.node_filter == expected.node_filter
+        && current.website_url == expected.website_url
+        && current.decrypt_password == expected.decrypt_password
+        && current.reload_after_update == expected.reload_after_update
+        && current.probe_after_update == expected.probe_after_update
+        && current.remove_failed_nodes_after_probe == expected.remove_failed_nodes_after_probe
+        && current.send_device_id == expected.send_device_id
+        && current.preserve_rules == expected.preserve_rules
+        && current.prefer_profile_dns == expected.prefer_profile_dns
+        && current.fetch_site_icon == expected.fetch_site_icon
         && current.target_proxy_config_id == expected.target_proxy_config_id
         && current.update_interval_secs == expected.update_interval_secs
 }
@@ -665,6 +880,7 @@ async fn sync_guarded(
     app_handle: &AppHandle,
     state: &AppState,
     subscription: SubscriptionProfile,
+    batch: Option<std::sync::Arc<znet_client_capabilities::network::ConditionalGetBatch>>,
 ) -> AppResult<SubscriptionProfile> {
     let id = subscription.id.clone();
     if subscription.managed_source.is_some() {
@@ -675,7 +891,7 @@ async fn sync_guarded(
         return Err(error);
     }
 
-    let result = sync_subscription(app_handle, state, subscription).await;
+    let result = sync_subscription(app_handle, state, subscription, batch).await;
     if let Err(error) = &result {
         // A ledger-bound UNKNOWN source is part of the exact prepared graph.
         // Rewriting its timestamp/error here would invalidate recovery.
@@ -710,9 +926,14 @@ async fn sync_all_with_state(
         .map(|profile| profile.id.clone())
         .collect();
 
+    let batch =
+        std::sync::Arc::new(znet_client_capabilities::network::ConditionalGetBatch::default());
     let mut succeeded = 0usize;
     for id in &ids {
-        if sync_by_id(app_handle, state, id, true).await.is_ok() {
+        if sync_by_id(app_handle, state, id, true, Some(batch.clone()))
+            .await
+            .is_ok()
+        {
             succeeded += 1;
         }
     }
@@ -743,8 +964,9 @@ async fn sync_subscription(
     app_handle: &AppHandle,
     state: &AppState,
     subscription: SubscriptionProfile,
+    batch: Option<std::sync::Arc<znet_client_capabilities::network::ConditionalGetBatch>>,
 ) -> AppResult<SubscriptionProfile> {
-    Box::pin(sync_with_publication(
+    let updated = Box::pin(sync_with_publication(
         state,
         subscription,
         |input, source, next_source| async move {
@@ -757,8 +979,294 @@ async fn sync_subscription(
             .await
         },
         false,
+        batch,
     ))
-    .await
+    .await?;
+
+    if updated.probe_after_update == Some(true)
+        && updated.reload_after_update != Some(false)
+    {
+        if let Some(refreshed) =
+            Box::pin(post_update_probe_and_prune(app_handle, state, &updated)).await
+        {
+            return Ok(refreshed);
+        }
+    }
+    Ok(updated)
+}
+
+#[cfg(feature = "tool-node-probe")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PostProbeOutcome {
+    Reachable,
+    Unreachable,
+    IpcError,
+}
+
+#[cfg(feature = "tool-node-probe")]
+async fn post_update_probe_and_prune(
+    app_handle: &AppHandle,
+    state: &AppState,
+    subscription: &SubscriptionProfile,
+) -> Option<SubscriptionProfile> {
+    use crate::client_core::{ProbeJobKind, ProbeObservation, ProbeObservationSource};
+    use crate::models::core_process::CoreProcessState;
+    use std::collections::HashSet;
+
+    if subscription.reload_after_update == Some(false) {
+        return None;
+    }
+    let running = crate::services::core_process::refresh_status(state)
+        .ok()
+        .is_some_and(|status| status.state == CoreProcessState::Running);
+    if !running {
+        return None;
+    }
+    let target_id = subscription.target_proxy_config_id.as_deref()?;
+    let active_profile = lock(state.proxy_configs(), "proxy_config")
+        .ok()?
+        .iter()
+        .find(|profile| profile.id == target_id && profile.active)
+        .cloned()?;
+    let content = active_profile.content.clone()?;
+    let tags = advanced::proxy_node_tags(&content);
+    if tags.is_empty() {
+        return None;
+    }
+    let core = lock(state.app_config(), "app_config").ok()?.core.clone();
+    let options = crate::services::core_config::ipc_options_from_app_config(&core);
+    let url = crate::services::url_test::configured_url(state).ok()?;
+    let scope = state.client_core_snapshot().scope;
+    let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(8));
+
+    let mut handles = Vec::with_capacity(tags.len());
+    for tag in tags {
+        let permit = semaphore.clone().acquire_owned().await.ok()?;
+        let state_cloned = state.clone();
+        let url_cloned = url.clone();
+        let options_cloned = options.clone();
+        let scope_cloned = scope.clone();
+        handles.push(tauri::async_runtime::spawn(async move {
+            let _permit = permit;
+            let op_scope = format!("sub-post-probe:{tag}");
+            let outcome = crate::services::native_operation::execute_async(
+                &state_cloned,
+                "kernel.probe",
+                &op_scope,
+                Duration::from_secs(12),
+                crate::kernel::zero::commands::probe_outbound(
+                    tag.clone(),
+                    Some(url_cloned),
+                    Some(options_cloned),
+                ),
+            )
+            .await;
+            let now = now_unix_ms();
+            let (probe_outcome, reachable, latency_ms, message) = match outcome {
+                Ok(resp) => (
+                    if resp.reachable {
+                        PostProbeOutcome::Reachable
+                    } else {
+                        PostProbeOutcome::Unreachable
+                    },
+                    resp.reachable,
+                    resp.latency_ms,
+                    resp.message,
+                ),
+                Err(err) => (PostProbeOutcome::IpcError, false, None, Some(err.message)),
+            };
+            state_cloned.record_client_probe_observation(ProbeObservation {
+                scope: scope_cloned,
+                job_kind: ProbeJobKind::ScheduledPolicyObservation,
+                target_tag: tag.clone(),
+                reachable,
+                latency_ms,
+                message,
+                source: ProbeObservationSource::ScheduledPolicy,
+                observed_at_unix_ms: now,
+                policy_tag: None,
+                selected_tag: None,
+            });
+            (tag, probe_outcome)
+        }));
+    }
+
+    let mut failed_tags = HashSet::new();
+    let mut reachable_count = 0usize;
+    let mut had_ipc_error = false;
+    for handle in handles {
+        match handle.await {
+            Ok((_, PostProbeOutcome::Reachable)) => {
+                reachable_count += 1;
+            }
+            Ok((tag, PostProbeOutcome::Unreachable)) => {
+                failed_tags.insert(tag);
+            }
+            Ok((_, PostProbeOutcome::IpcError)) | Err(_) => {
+                had_ipc_error = true;
+            }
+        }
+    }
+    let _ = app_handle.emit(
+        crate::services::probe::CLIENT_CORE_UPDATED_EVENT,
+        state.client_core_snapshot(),
+    );
+
+    if had_ipc_error
+        || subscription.remove_failed_nodes_after_probe != Some(true)
+        || reachable_count == 0
+        || failed_tags.is_empty()
+    {
+        return None;
+    }
+
+    match apply_post_update_pruned_nodes(app_handle, state, subscription, &failed_tags).await {
+        Ok(updated) => updated,
+        Err(err) => {
+            crate::services::file_logger::emit(
+                "warn",
+                "subscription",
+                "subscription.post_update_prune_skipped",
+                Some(json!({
+                    "subscriptionId": subscription.id,
+                    "code": err.code,
+                })),
+            );
+            None
+        }
+    }
+}
+
+#[cfg(not(feature = "tool-node-probe"))]
+async fn post_update_probe_and_prune(
+    _app_handle: &AppHandle,
+    _state: &AppState,
+    _subscription: &SubscriptionProfile,
+) -> Option<SubscriptionProfile> {
+    None
+}
+
+async fn apply_post_update_pruned_nodes(
+    app_handle: &AppHandle,
+    state: &AppState,
+    subscription: &SubscriptionProfile,
+    failed_tags: &std::collections::HashSet<String>,
+) -> AppResult<Option<SubscriptionProfile>> {
+    let now = now_unix_ms();
+    let previous_profile = subscription
+        .target_proxy_config_id
+        .as_deref()
+        .and_then(|target_id| {
+            lock(state.proxy_configs(), "proxy_config")
+                .ok()
+                .and_then(|profiles| profiles.iter().find(|p| p.id == target_id).cloned())
+        });
+    let Some((upsert, next_source, metadata)) =
+        build_pruned_subscription_update_with_metadata(state, subscription, failed_tags, now)?
+    else {
+        return Ok(None);
+    };
+    let (published_profile, confirmed) = proxy_config::upsert_ordinary_subscription_runtime(
+        app_handle.clone(),
+        upsert,
+        subscription,
+        next_source.clone(),
+    )
+    .await?;
+    let persisted_source = match confirmed {
+        Some(source) => source,
+        None => update_sync_success(
+            state,
+            &subscription.id,
+            published_profile.id.clone(),
+            metadata,
+            now,
+        )?,
+    };
+    // Keep conditional_sync cache synchronized with the pruned material and updated revisions.
+    if let Ok((Some(existing_cache), cache_revision)) =
+        conditional_sync::load(state.capabilities().clone(), persisted_source.id.clone()).await
+    {
+        let user_agent = if is_auto_user_agent_setting(persisted_source.user_agent.as_deref()) {
+            find_cached_auto_user_agent(
+                subscription,
+                Some(&existing_cache),
+                previous_profile.as_ref(),
+            )
+            .map(str::to_string)
+            .unwrap_or_else(|| default_user_agent_for_format(&persisted_source.format).to_string())
+        } else {
+            persisted_source
+                .user_agent
+                .clone()
+                .unwrap_or_else(|| default_user_agent_for_format(&persisted_source.format).to_string())
+        };
+        if let Ok(refreshed) = conditional_sync::Cache::confirmed(
+            &persisted_source,
+            &user_agent,
+            &published_profile,
+            &existing_cache.validators(),
+        ) {
+            let _ = conditional_sync::save(
+                state.capabilities().clone(),
+                persisted_source.id.clone(),
+                refreshed,
+                cache_revision,
+            )
+            .await;
+        }
+    }
+    Ok(Some(persisted_source))
+}
+
+#[cfg(test)]
+fn build_pruned_subscription_update(
+    state: &AppState,
+    subscription: &SubscriptionProfile,
+    failed_tags: &std::collections::HashSet<String>,
+    now: u64,
+) -> AppResult<Option<(ProxyConfigUpsert, SubscriptionProfile)>> {
+    Ok(
+        build_pruned_subscription_update_with_metadata(state, subscription, failed_tags, now)?
+            .map(|(upsert, next_source, _)| (upsert, next_source)),
+    )
+}
+
+fn build_pruned_subscription_update_with_metadata(
+    state: &AppState,
+    subscription: &SubscriptionProfile,
+    failed_tags: &std::collections::HashSet<String>,
+    now: u64,
+) -> AppResult<Option<(ProxyConfigUpsert, SubscriptionProfile, SyncMetadata)>> {
+    let Some(target_id) = subscription.target_proxy_config_id.as_deref() else {
+        return Ok(None);
+    };
+    let target = lock(state.proxy_configs(), "proxy_config")?
+        .iter()
+        .find(|profile| profile.id == target_id)
+        .cloned();
+    let Some(target) = target else {
+        return Ok(None);
+    };
+    let Some(mut content) = target.content.clone() else {
+        return Ok(None);
+    };
+    let removed = advanced::prune_failed_nodes(&mut content, failed_tags);
+    if removed == 0 {
+        return Ok(None);
+    }
+    let metadata = SyncMetadata {
+        node_count: Some(count_proxy_nodes(&content)),
+        upload_bytes: subscription.upload_bytes,
+        download_bytes: subscription.download_bytes,
+        total_bytes: subscription.total_bytes,
+        expire_at_unix_ms: subscription.expire_at_unix_ms,
+        site_icon_data_url: subscription.site_icon_data_url.clone(),
+    };
+    let upsert =
+        build_synced_proxy_config_upsert(subscription, target_id, content.clone(), target.active);
+    let next_source = synced_source_candidate(subscription, target_id, Some(&content), &metadata, now);
+    Ok(Some((upsert, next_source, metadata)))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -810,6 +1318,33 @@ where
                 .map(|profile| (profile, None))
         },
         true,
+        None,
+    ))
+    .await
+}
+
+#[cfg(test)]
+async fn sync_with_publish_and_derived_target_policy<P, F>(
+    state: &AppState,
+    subscription: SubscriptionProfile,
+    derived_target_policy: znet_client_capabilities::network::TargetAddressPolicy,
+    publish: P,
+) -> AppResult<SubscriptionProfile>
+where
+    P: FnOnce(ProxyConfigUpsert) -> F,
+    F: std::future::Future<Output = AppResult<ProxyConfigProfile>>,
+{
+    Box::pin(sync_with_publication_and_policy(
+        state,
+        subscription,
+        |input, _, _| async move {
+            Box::pin(publish(input))
+                .await
+                .map(|profile| (profile, None))
+        },
+        true,
+        None,
+        derived_target_policy,
     ))
     .await
 }
@@ -819,6 +1354,30 @@ async fn sync_with_publication<P, F>(
     subscription: SubscriptionProfile,
     publish: P,
     rejection_has_no_effect: bool,
+    batch: Option<std::sync::Arc<znet_client_capabilities::network::ConditionalGetBatch>>,
+) -> AppResult<SubscriptionProfile>
+where
+    P: FnOnce(ProxyConfigUpsert, SubscriptionProfile, SubscriptionProfile) -> F,
+    F: std::future::Future<Output = AppResult<(ProxyConfigProfile, Option<SubscriptionProfile>)>>,
+{
+    Box::pin(sync_with_publication_and_policy(
+        state,
+        subscription,
+        publish,
+        rejection_has_no_effect,
+        batch,
+        znet_client_capabilities::network::TargetAddressPolicy::PublicOnly,
+    ))
+    .await
+}
+
+async fn sync_with_publication_and_policy<P, F>(
+    state: &AppState,
+    subscription: SubscriptionProfile,
+    publish: P,
+    rejection_has_no_effect: bool,
+    batch: Option<std::sync::Arc<znet_client_capabilities::network::ConditionalGetBatch>>,
+    derived_target_policy: znet_client_capabilities::network::TargetAddressPolicy,
 ) -> AppResult<SubscriptionProfile>
 where
     P: FnOnce(ProxyConfigUpsert, SubscriptionProfile, SubscriptionProfile) -> F,
@@ -835,6 +1394,8 @@ where
         publish,
         &phase,
         rejection_has_no_effect,
+        batch,
+        derived_target_policy,
     ))
     .await;
     finish_sync_publication(result, phase.get(), || {
@@ -869,70 +1430,233 @@ async fn fetch_and_publish<P, F>(
     publish: P,
     phase: &SyncPublicationState,
     rejection_has_no_effect: bool,
+    batch: Option<std::sync::Arc<znet_client_capabilities::network::ConditionalGetBatch>>,
+    derived_target_policy: znet_client_capabilities::network::TargetAddressPolicy,
 ) -> AppResult<SubscriptionProfile>
 where
     P: FnOnce(ProxyConfigUpsert, SubscriptionProfile, SubscriptionProfile) -> F,
     F: std::future::Future<Output = AppResult<(ProxyConfigProfile, Option<SubscriptionProfile>)>>,
 {
-    let user_agent = subscription
-        .user_agent
-        .clone()
-        .unwrap_or_else(|| default_user_agent_for_format(&subscription.format).to_string());
+    let route_resolver = build_subscription_route_resolver(state, subscription.use_proxy);
+    let preflight_resolver = route_resolver.clone();
+    let target_url = subscription.url.clone();
+    tauri::async_runtime::spawn_blocking(move || preflight_resolver(&target_url))
+        .await
+        .map_err(|_| AppError::internal("订阅路由解析工作线程中断，请重试"))??;
     let (cache, cache_revision) =
         conditional_sync::load(state.capabilities().clone(), subscription.id.clone()).await?;
-    let validators = {
+    let existing_profile = {
         let profiles = lock(state.proxy_configs(), "proxy_config")?;
         subscription
             .target_proxy_config_id
             .as_ref()
             .and_then(|id| profiles.iter().find(|profile| &profile.id == id))
+            .cloned()
+    };
+    let cached_auto_ua = if is_auto_user_agent_setting(subscription.user_agent.as_deref())
+        && is_auto_format(&subscription.format)
+    {
+        find_cached_auto_user_agent(&subscription, cache.as_ref(), existing_profile.as_ref())
+    } else {
+        None
+    };
+    let (candidate_user_agents, auto_ua_fallback) =
+        resolve_subscription_user_agent_candidates(&subscription, cached_auto_ua);
+    let extra_headers = if subscription.send_device_id == Some(true) {
+        advanced::anonymous_device_headers()?
+    } else {
+        std::collections::BTreeMap::new()
+    };
+    let preserve_rules = subscription.preserve_rules != Some(false);
+    let mut resolved_attempt: Option<(String, SubscriptionFetch, ParsedSubscriptionConfig, usize)> =
+        None;
+    let mut last_retryable_error: Option<AppError> = None;
+
+    for (attempt_index, candidate_ua) in candidate_user_agents.iter().enumerate() {
+        let has_more_candidates = attempt_index + 1 < candidate_user_agents.len();
+        let validators = existing_profile
+            .as_ref()
             .and_then(|profile| {
                 cache
                     .as_ref()
-                    .filter(|cache| cache.matches(&subscription, &user_agent, profile))
+                    .filter(|cache| cache.matches(&subscription, candidate_ua, profile))
             })
             .map(conditional_sync::Cache::validators)
-            .unwrap_or_default()
-    };
-    let response = fetch_subscription_content(
-        state.capabilities().clone(),
-        subscription.url.clone(),
-        user_agent.clone(),
-        validators,
-    )
-    .await?;
-    if response.not_modified {
-        // Serialize against local material edits, then recheck both identities.
-        let _operation = state.proxy_config_operation().lock().await;
-        let (updated, refreshed) = conditional_sync::confirm_not_modified(
-            state,
-            &subscription,
-            &user_agent,
-            cache
-                .as_ref()
-                .ok_or_else(|| AppError::invalid_argument("304 没有已确认材料的条件请求记录"))?,
-            &response.userinfo,
-            now_unix_ms(),
-            domain_store::save_subscriptions,
-        )?;
-        phase.set(SyncPublicationPhase::Published);
-        conditional_sync::save(
+            .unwrap_or_default();
+
+        let response = match fetch_subscription_attempt(
             state.capabilities().clone(),
-            updated.id.clone(),
-            refreshed,
-            cache_revision,
+            subscription.url.clone(),
+            candidate_ua.clone(),
+            validators,
+            extra_headers.clone(),
+            route_resolver.clone(),
+            batch.clone(),
         )
-        .await?;
-        return Ok(updated);
-    }
-    let parsed =
-        parse_subscription_content(&response.content, &subscription.format).map_err(|_| {
-            AppError {
+        .await
+        {
+            Ok(resp) => resp,
+            Err(fetch_err) => {
+                if auto_ua_fallback
+                    && has_more_candidates
+                    && (fetch_err.retryable_body_failure
+                        || fetch_err
+                            .http_status
+                            .is_some_and(should_retry_auto_ua_http_status))
+                {
+                    last_retryable_error = Some(fetch_err.error);
+                    continue;
+                }
+                return Err(fetch_err.error);
+            }
+        };
+
+        if response.not_modified {
+            // Serialize against local material edits, then recheck both identities.
+            let _operation = state.proxy_config_operation().lock().await;
+            let (updated, refreshed) = conditional_sync::confirm_not_modified(
+                state,
+                &subscription,
+                candidate_ua,
+                cache
+                    .as_ref()
+                    .ok_or_else(|| AppError::invalid_argument("304 没有已确认材料的条件请求记录"))?,
+                &response.userinfo,
+                now_unix_ms(),
+                domain_store::save_subscriptions,
+            )?;
+            phase.set(SyncPublicationPhase::Published);
+            conditional_sync::save(
+                state.capabilities().clone(),
+                updated.id.clone(),
+                refreshed,
+                cache_revision,
+            )
+            .await?;
+            return Ok(updated);
+        }
+
+        let decoded_payload = match subscription
+            .decrypt_password
+            .as_deref()
+            .filter(|password| !password.is_empty())
+        {
+            Some(password) => match advanced::decrypt_subscription_payload(&response.content, password)
+            {
+                Ok(text) => text,
+                Err(decrypt_err) => {
+                    if auto_ua_fallback && has_more_candidates {
+                        last_retryable_error = Some(decrypt_err);
+                        continue;
+                    }
+                    return Err(decrypt_err);
+                }
+            },
+            None => response.content.clone(),
+        };
+
+        let parsed = match parse_subscription_content_with_options(
+            &decoded_payload,
+            &subscription.format,
+            preserve_rules,
+        ) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                let parse_err = AppError {
+                    code: "subscription_parse_error",
+                    message: "订阅正文无法按所选格式解析或验证，已保留旧材料".into(),
+                    details: None,
+                };
+                if auto_ua_fallback && has_more_candidates {
+                    last_retryable_error = Some(parse_err);
+                    continue;
+                }
+                return Err(parse_err);
+            }
+        };
+
+        if auto_ua_fallback && !parsed.has_proxy_providers() && count_proxy_nodes(&parsed.content) == 0
+        {
+            let empty_err = AppError {
                 code: "subscription_parse_error",
                 message: "订阅正文无法按所选格式解析或验证，已保留旧材料".into(),
                 details: None,
+            };
+            if has_more_candidates {
+                last_retryable_error = Some(empty_err);
+                continue;
             }
-        })?;
+            return Err(last_retryable_error.unwrap_or(empty_err));
+        }
+
+        resolved_attempt = Some((candidate_ua.clone(), response, parsed, attempt_index));
+        break;
+    }
+
+    let (user_agent, response, mut parsed, attempt_index) = resolved_attempt.ok_or_else(|| {
+        last_retryable_error.unwrap_or_else(|| AppError {
+            code: "subscription_parse_error",
+            message: "订阅正文无法按所选格式解析或验证，已保留旧材料".into(),
+            details: None,
+        })
+    })?;
+
+    let logged_user_agent =
+        log_safe_resolved_user_agent(subscription.user_agent.as_deref(), &user_agent);
+    crate::services::file_logger::emit(
+        "info",
+        "subscription",
+        "subscription.user_agent.resolved",
+        Some(json!({
+            "subscriptionId": subscription.id,
+            "userAgent": logged_user_agent,
+            "detectedFormat": parsed.format,
+            "attemptIndex": attempt_index,
+            "usedCachedUserAgent": cached_auto_ua == Some(user_agent.as_str()),
+        })),
+    );
+    if !parsed.has_proxy_providers() {
+        if !preserve_rules {
+            advanced::strip_imported_route_rules(&mut parsed.content);
+            parsed.rule_providers.clear();
+        }
+        if let Some(filter) = subscription
+            .node_filter
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            let pending_rule_set_tags: Vec<String> = parsed
+                .rule_providers
+                .iter()
+                .map(|provider| provider.tag.clone())
+                .collect();
+            let _ = advanced::apply_node_filter_with_pending_rule_sets(
+                &mut parsed.content,
+                filter,
+                &pending_rule_set_tags,
+            )?;
+        }
+    }
+    let site_icon_data_url = if subscription.fetch_site_icon == Some(true) {
+        let icon_user_agent = advanced::site_icon_url_for(
+            subscription.website_url.as_deref(),
+            &subscription.url,
+        )
+        .map(|icon_url| derived_request_user_agent(&subscription, &user_agent, &icon_url))
+        .unwrap_or_else(|| DEFAULT_USER_AGENT.to_string());
+        advanced::fetch_site_icon(
+            state.capabilities().clone(),
+            subscription.website_url.clone(),
+            subscription.url.clone(),
+            icon_user_agent,
+            route_resolver.clone(),
+            batch,
+        )
+        .await
+    } else {
+        None
+    };
     let now = now_unix_ms();
     let target_proxy_config_id = subscription
         .target_proxy_config_id
@@ -945,6 +1669,7 @@ where
         download_bytes: response.userinfo.download,
         total_bytes: response.userinfo.total,
         expire_at_unix_ms: response.userinfo.expire_ms(),
+        site_icon_data_url,
     };
 
     let (updated, published) = Box::pin(apply_parsed_subscription(
@@ -952,12 +1677,14 @@ where
         subscription,
         parsed,
         user_agent.clone(),
+        route_resolver,
         metadata,
         now,
         target_proxy_config_id,
         publish,
         phase,
         rejection_has_no_effect,
+        derived_target_policy,
     ))
     .await
     .map_err(sanitized_apply_error)?;
@@ -1002,6 +1729,7 @@ fn sanitized_apply_error(error: AppError) -> AppError {
             | "config_apply_uncertain"
             | "subscription_local_recovery_pending" => UNKNOWN_APPLY_MESSAGE,
             "conflict" => "订阅来源或配置版本已变化，未确认新的运行状态；请刷新后核对",
+            "managed_proxy_lost" => MANAGED_PROXY_LOST_ERROR,
             "invalid_argument" => "订阅配置或规则依赖校验失败，旧确认材料已保留",
             _ => "订阅材料准备或运行提交失败；请核对材料与运行状态",
         }
@@ -1010,30 +1738,36 @@ fn sanitized_apply_error(error: AppError) -> AppError {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn apply_parsed_subscription<P, F>(
     state: &AppState,
     subscription: SubscriptionProfile,
     parsed: ParsedSubscriptionConfig,
     user_agent: String,
-    metadata: SyncMetadata,
+    route_resolver: RouteResolver,
+    mut metadata: SyncMetadata,
     now: u64,
     target_proxy_config_id: String,
     publish: P,
     phase: &SyncPublicationState,
     rejection_has_no_effect: bool,
+    derived_target_policy: znet_client_capabilities::network::TargetAddressPolicy,
 ) -> AppResult<(SubscriptionProfile, ProxyConfigProfile)>
 where
     P: FnOnce(ProxyConfigUpsert, SubscriptionProfile, SubscriptionProfile) -> F,
     F: std::future::Future<Output = AppResult<(ProxyConfigProfile, Option<SubscriptionProfile>)>>,
 {
-    let parsed = Box::pin(prepare_parsed_subscription(
+    let parsed = Box::pin(prepare_parsed_subscription_with_policy(
         state,
         &subscription,
         parsed,
         user_agent,
+        route_resolver,
         None,
+        derived_target_policy,
     ))
     .await?;
+    metadata.node_count = Some(count_proxy_nodes(&parsed.content));
     ensure_subscription_unchanged(state, &subscription)?;
     let input =
         prepare_synced_proxy_config_upsert(state, &subscription, &target_proxy_config_id, parsed)?;
@@ -1067,23 +1801,127 @@ where
 async fn prepare_parsed_subscription(
     state: &AppState,
     subscription: &SubscriptionProfile,
-    mut parsed: ParsedSubscriptionConfig,
+    parsed: ParsedSubscriptionConfig,
     user_agent: String,
+    route_resolver: RouteResolver,
     commit_guard: Option<&(dyn Fn() -> AppResult<()> + Send + Sync)>,
 ) -> AppResult<ParsedSubscriptionConfig> {
+    Box::pin(prepare_parsed_subscription_with_policy(
+        state,
+        subscription,
+        parsed,
+        user_agent,
+        route_resolver,
+        commit_guard,
+        znet_client_capabilities::network::TargetAddressPolicy::PublicOnly,
+    ))
+    .await
+}
+
+async fn prepare_parsed_subscription_with_policy(
+    state: &AppState,
+    subscription: &SubscriptionProfile,
+    mut parsed: ParsedSubscriptionConfig,
+    user_agent: String,
+    route_resolver: RouteResolver,
+    commit_guard: Option<&(dyn Fn() -> AppResult<()> + Send + Sync)>,
+    derived_target_policy: znet_client_capabilities::network::TargetAddressPolicy,
+) -> AppResult<ParsedSubscriptionConfig> {
+    let preserve_rules = subscription.preserve_rules != Some(false);
+    if let Some(clash_root) = parsed.pending_clash_root.take() {
+        let proxy_providers = std::mem::take(&mut parsed.proxy_providers);
+        if !proxy_providers.is_empty() {
+            if let Some(guard) = commit_guard {
+                guard()?;
+            }
+            let fetched_providers = fetch_clash_proxy_providers(
+                state,
+                subscription,
+                &proxy_providers,
+                &user_agent,
+                route_resolver.clone(),
+                commit_guard,
+                derived_target_policy,
+            )
+            .await?;
+            let has_inline_proxies = clash_root
+                .get("proxies")
+                .and_then(Value::as_array)
+                .is_some_and(|items| !items.is_empty());
+            let has_provider_proxies = fetched_providers.iter().any(|(_, nodes)| !nodes.is_empty());
+            if !has_inline_proxies && !has_provider_proxies {
+                return Err(AppError::invalid_argument(
+                    "订阅 proxy-providers 拉取后无可用代理节点，已保留旧材料",
+                ));
+            }
+            let (content, rule_providers) = convert_clash_to_zero_with_providers(
+                &clash_root,
+                preserve_rules,
+                &fetched_providers,
+            )?;
+            if count_proxy_nodes(&content) == 0 {
+                return Err(AppError::invalid_argument(
+                    "订阅 proxy-providers 拉取后无可用代理节点，已保留旧材料",
+                ));
+            }
+            parsed.content = content;
+            parsed.rule_providers = rule_providers;
+            if !preserve_rules {
+                advanced::strip_imported_route_rules(&mut parsed.content);
+                parsed.rule_providers.clear();
+            }
+            if let Some(filter) = subscription
+                .node_filter
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                let pending_rule_set_tags: Vec<String> = parsed
+                    .rule_providers
+                    .iter()
+                    .map(|provider| provider.tag.clone())
+                    .collect();
+                let _ = advanced::apply_node_filter_with_pending_rule_sets(
+                    &mut parsed.content,
+                    filter,
+                    &pending_rule_set_tags,
+                )?;
+            }
+        }
+    }
+    if subscription.preserve_rules == Some(false) {
+        advanced::strip_imported_route_rules(&mut parsed.content);
+        parsed.rule_providers.clear();
+        if let Some(guard) = commit_guard {
+            guard()?;
+        }
+        crate::services::route_integrity::validate(&parsed.content)?;
+        return Ok(parsed);
+    }
     let sources = if parsed.format.contains("clash") {
         std::mem::take(&mut parsed.rule_providers)
             .into_iter()
-            .map(|provider| rule_set::ManagedRuleSetSource {
-                tag: provider.tag,
-                url: provider.url,
-                format: "clash-classical-yaml".to_string(),
-                update_interval_secs: provider.update_interval_secs,
-                user_agent: Some(user_agent.clone()),
+            .map(|provider| {
+                let provider_ua = derived_request_user_agent(subscription, &user_agent, &provider.url);
+                rule_set::ManagedRuleSetSource {
+                    tag: provider.tag,
+                    url: provider.url,
+                    format: provider.format,
+                    update_interval_secs: provider.update_interval_secs,
+                    user_agent: Some(provider_ua),
+                }
             })
             .collect::<Vec<_>>()
     } else {
-        zero_url_rule_set_sources(&parsed.content, Some(user_agent.clone()))?
+        let mut sources = zero_url_rule_set_sources(&parsed.content, Some(user_agent.clone()))?;
+        for source in &mut sources {
+            source.user_agent = Some(derived_request_user_agent(
+                subscription,
+                &user_agent,
+                &source.url,
+            ));
+        }
+        sources
     };
     let managed_tags = sources
         .iter()
@@ -1093,20 +1931,24 @@ async fn prepare_parsed_subscription(
         guard()?;
     }
     let outcome = if let Some(guard) = commit_guard {
-        rule_set::sync_managed_subscription_sources_authorized(
+        rule_set::sync_managed_subscription_sources_authorized_with_route_and_policy(
             state,
             &subscription.id,
             &subscription.name,
             sources,
             Some(guard),
+            subscription.use_proxy.map(|_| route_resolver),
+            derived_target_policy,
         )
         .await?
     } else {
-        rule_set::sync_managed_subscription_sources(
+        rule_set::sync_managed_subscription_sources_with_route_and_policy(
             state,
             &subscription.id,
             &subscription.name,
             sources,
+            subscription.use_proxy.map(|_| route_resolver),
+            derived_target_policy,
         )
         .await?
     };
@@ -1232,18 +2074,19 @@ where
     let previous_rules = rule_set::subscription_sources(state, &id)?;
     let phase = SyncPublicationState::new();
     let result = async {
-        let metadata = SyncMetadata {
-            node_count: Some(count_proxy_nodes(&parsed.content)),
-            ..SyncMetadata::default()
-        };
         let parsed = prepare_parsed_subscription(
             state,
             &profile,
             parsed,
             DEFAULT_USER_AGENT.into(),
+            build_subscription_route_resolver(state, profile.use_proxy),
             Some(&authorize),
         )
         .await?;
+        let metadata = SyncMetadata {
+            node_count: Some(count_proxy_nodes(&parsed.content)),
+            ..SyncMetadata::default()
+        };
 
         profile.target_proxy_config_id = Some(target_proxy_config_id.clone());
         profile.last_sync_at_unix_ms = Some(now);
@@ -1564,6 +2407,19 @@ fn stage_managed_subscription(
                 policy_selections: Default::default(),
                 update_interval_secs: None,
                 user_agent: None,
+                use_proxy: None,
+                node_filter: None,
+                website_url: None,
+                decrypt_password: None,
+                has_decrypt_password: false,
+                reload_after_update: None,
+                probe_after_update: None,
+                remove_failed_nodes_after_probe: None,
+                send_device_id: None,
+                preserve_rules: None,
+                prefer_profile_dns: None,
+                fetch_site_icon: None,
+                site_icon_data_url: None,
                 node_count: None,
                 upload_bytes: None,
                 download_bytes: None,
@@ -1782,8 +2638,159 @@ fn default_user_agent_for_format(format: &str) -> &'static str {
         "" | "auto" | "clash" | "clash-yaml" | "yaml" | "clash-base64-yaml" | "base64-yaml" => {
             DEFAULT_CLASH_USER_AGENT
         }
+        "sing-box" | "singbox" | "sing-box-json" | "singbox-json" => SINGBOX_USER_AGENT,
+        "surge" | "surge-ini" => SURGE_USER_AGENT,
+        "shadowrocket" => SHADOWROCKET_USER_AGENT,
+        "v2ray" | "v2rayn" => V2RAYN_USER_AGENT,
         _ => DEFAULT_USER_AGENT,
     }
+}
+
+fn is_auto_format(format: &str) -> bool {
+    matches!(format.trim().to_ascii_lowercase().as_str(), "" | "auto")
+}
+
+fn url_has_query_token(url_lower: &str, token: &str) -> bool {
+    let without_fragment = url_lower.split('#').next().unwrap_or(url_lower);
+    if let Some((_, query)) = without_fragment.split_once('?') {
+        return query.split('&').any(|segment| {
+            segment == token
+                || segment
+                    .strip_prefix(token)
+                    .is_some_and(|rest| rest.starts_with('='))
+        });
+    }
+    let needle = format!("&{token}");
+    let mut search = without_fragment;
+    while let Some(idx) = search.find(&needle) {
+        let after = &search[idx + needle.len()..];
+        if after.is_empty() || after.starts_with('&') || after.starts_with('=') {
+            return true;
+        }
+        search = after;
+    }
+    false
+}
+
+fn preferred_user_agent_from_url(url: &str) -> &'static str {
+    let lower = url.to_ascii_lowercase();
+    if lower.contains("sing-box")
+        || lower.contains("singbox")
+        || lower.contains("target=singbox")
+        || url_has_query_token(&lower, "sb")
+    {
+        return SINGBOX_USER_AGENT;
+    }
+    if lower.contains("v2ray")
+        || lower.contains("sub=v2ray")
+        || url_has_query_token(&lower, "b64")
+    {
+        return V2RAYN_USER_AGENT;
+    }
+    if lower.contains("shadowrocket") {
+        return SHADOWROCKET_USER_AGENT;
+    }
+    if lower.contains("surge") {
+        return SURGE_USER_AGENT;
+    }
+    DEFAULT_CLASH_USER_AGENT
+}
+
+fn build_auto_user_agent_candidates(url: &str, cached_user_agent: Option<&str>) -> Vec<String> {
+    let mut candidates: Vec<String> = Vec::with_capacity(AUTO_USER_AGENT_FALLBACK_CHAIN.len() + 2);
+    let mut push_unique = |ua: &str| {
+        let trimmed = ua.trim();
+        if !trimmed.is_empty() && !candidates.iter().any(|existing| existing == trimmed) {
+            candidates.push(trimmed.to_string());
+        }
+    };
+    if let Some(cached) = cached_user_agent {
+        push_unique(cached);
+    }
+    push_unique(preferred_user_agent_from_url(url));
+    for ua in AUTO_USER_AGENT_FALLBACK_CHAIN {
+        push_unique(ua);
+    }
+    candidates
+}
+
+fn is_auto_user_agent_setting(user_agent: Option<&str>) -> bool {
+    matches!(user_agent.map(str::trim), None | Some(""))
+}
+
+fn log_safe_resolved_user_agent(
+    configured_user_agent: Option<&str>,
+    resolved_user_agent: &str,
+) -> &'static str {
+    if !is_auto_user_agent_setting(configured_user_agent) {
+        return "manual";
+    }
+    ALL_KNOWN_AUTO_USER_AGENTS
+        .iter()
+        .copied()
+        .find(|&candidate| candidate == resolved_user_agent)
+        .unwrap_or("manual")
+}
+
+fn derived_request_user_agent(
+    subscription: &SubscriptionProfile,
+    resolved_subscription_ua: &str,
+    derived_url: &str,
+) -> String {
+    if is_auto_user_agent_setting(subscription.user_agent.as_deref()) {
+        return resolved_subscription_ua.to_string();
+    }
+    let same_origin = znet_client_capabilities::network::origin(&subscription.url)
+        .ok()
+        .zip(znet_client_capabilities::network::origin(derived_url).ok())
+        .is_some_and(|(sub_origin, target_origin)| sub_origin == target_origin);
+    if same_origin {
+        resolved_subscription_ua.to_string()
+    } else {
+        DEFAULT_USER_AGENT.to_string()
+    }
+}
+
+fn resolve_subscription_user_agent_candidates(
+    subscription: &SubscriptionProfile,
+    cached_user_agent: Option<&str>,
+) -> (Vec<String>, bool) {
+    if !is_auto_user_agent_setting(subscription.user_agent.as_deref()) {
+        if let Some(manual) = subscription
+            .user_agent
+            .as_deref()
+            .map(str::trim)
+            .filter(|ua| !ua.is_empty())
+        {
+            return (vec![manual.to_string()], false);
+        }
+    }
+    if is_auto_format(&subscription.format) {
+        return (
+            build_auto_user_agent_candidates(&subscription.url, cached_user_agent),
+            true,
+        );
+    }
+    (
+        vec![default_user_agent_for_format(&subscription.format).to_string()],
+        false,
+    )
+}
+
+fn should_retry_auto_ua_http_status(status: u16) -> bool {
+    matches!(status, 400 | 403 | 406 | 415 | 422)
+}
+
+fn find_cached_auto_user_agent(
+    subscription: &SubscriptionProfile,
+    cache: Option<&conditional_sync::Cache>,
+    profile: Option<&ProxyConfigProfile>,
+) -> Option<&'static str> {
+    let (cache, profile) = (cache?, profile?);
+    ALL_KNOWN_AUTO_USER_AGENTS
+        .iter()
+        .copied()
+        .find(|candidate| cache.matches_user_agent(subscription, candidate, profile))
 }
 
 fn log_rule_provider_failure(
@@ -1925,6 +2932,17 @@ fn ensure_subscription_unchanged(
     if current.updated_at_unix_ms != snapshot.updated_at_unix_ms
         || current.url != snapshot.url
         || current.user_agent != snapshot.user_agent
+        || current.use_proxy != snapshot.use_proxy
+        || current.node_filter != snapshot.node_filter
+        || current.website_url != snapshot.website_url
+        || current.decrypt_password != snapshot.decrypt_password
+        || current.reload_after_update != snapshot.reload_after_update
+        || current.probe_after_update != snapshot.probe_after_update
+        || current.remove_failed_nodes_after_probe != snapshot.remove_failed_nodes_after_probe
+        || current.send_device_id != snapshot.send_device_id
+        || current.preserve_rules != snapshot.preserve_rules
+        || current.prefer_profile_dns != snapshot.prefer_profile_dns
+        || current.fetch_site_icon != snapshot.fetch_site_icon
         || current.kernel != snapshot.kernel
         || current.last_sync_at_unix_ms != snapshot.last_sync_at_unix_ms
         || current.last_error != snapshot.last_error
@@ -1959,17 +2977,357 @@ impl std::fmt::Debug for SubscriptionFetch {
     }
 }
 
-async fn fetch_subscription_content(
+const NO_PROXY_AVAILABLE_ERROR: &str =
+    "已开启使用代理拉取订阅，但代理内核未运行且未检测到系统代理；请先开启代理或关闭该选项后重试";
+const SOCKS5_ONLY_LOCAL_PROXY_ERROR: &str =
+    "已开启使用代理拉取订阅，但当前本地代理仅启用了 SOCKS5 入站且未检测到可用的 HTTP/HTTPS 系统代理；请启用 mixed 或 http 本地入站，或关闭该选项后重试";
+const MANAGED_PROXY_LOST_CODE: &str = "managed_proxy_lost";
+const MANAGED_PROXY_LOST_ERROR: &str =
+    "受管本地代理已停止或监听端点已变化，已中止继续使用旧代理端口；请重新启动代理后重试";
+
+pub(crate) type RouteResolver = std::sync::Arc<
+    dyn Fn(&str) -> AppResult<znet_client_capabilities::network::HopRoute<AppError>> + Send + Sync,
+>;
+
+type ManagedDialAcquire = std::sync::Arc<
+    dyn Fn(
+            &crate::runtime_host::OwnedManagedHttpProxy,
+        ) -> Option<crate::runtime_host::ManagedProxyDialGuard>
+        + Send
+        + Sync,
+>;
+
+fn make_managed_proxy_hop_route(
+    expected: crate::runtime_host::OwnedManagedHttpProxy,
+    owned_managed_proxy: std::sync::Arc<
+        dyn Fn() -> Option<crate::runtime_host::OwnedManagedHttpProxy> + Send + Sync,
+    >,
+    acquire_dial_guard: ManagedDialAcquire,
+) -> AppResult<znet_client_capabilities::network::HopRoute<AppError>> {
+    use crate::configuration::preferences::LocalHttpProxyEndpoint;
+    use std::sync::atomic::Ordering;
+    use znet_client_capabilities::network::{DialAcquire, DialLease, DialVerify, HopRoute};
+    let LocalHttpProxyEndpoint::Http { host, port } = expected.endpoint.clone() else {
+        return Err(AppError {
+            code: MANAGED_PROXY_LOST_CODE,
+            message: MANAGED_PROXY_LOST_ERROR.into(),
+            details: None,
+        });
+    };
+    let expected_for_dial = expected.clone();
+    let acquire_dial_lease: DialAcquire<AppError> = std::sync::Arc::new(move || {
+        let guard = acquire_dial_guard(&expected_for_dial).ok_or_else(|| AppError {
+            code: MANAGED_PROXY_LOST_CODE,
+            message: MANAGED_PROXY_LOST_ERROR.into(),
+            details: None,
+        })?;
+        Ok(Box::new(guard) as DialLease)
+    });
+    let expected_alive = expected.proxy_alive.clone();
+    let verify_after_transfer: DialVerify<AppError> = std::sync::Arc::new(move || {
+        if !expected_alive.load(Ordering::SeqCst)
+            || owned_managed_proxy().as_ref() != Some(&expected)
+        {
+            return Err(AppError {
+                code: MANAGED_PROXY_LOST_CODE,
+                message: MANAGED_PROXY_LOST_ERROR.into(),
+                details: None,
+            });
+        }
+        Ok(())
+    });
+    Ok(HopRoute::GuardedProxy {
+        host,
+        port,
+        acquire_dial_lease,
+        verify_after_transfer,
+    })
+}
+
+fn resolve_env_http_proxy_for_url(
+    target: &reqwest::Url,
+    env_lookup: &(impl Fn(&str) -> Option<String> + ?Sized),
+) -> Option<String> {
+    if crate::services::system_proxy::url_matches_no_proxy_env(target, env_lookup) {
+        return None;
+    }
+    let vars: &[&str] = match target.scheme().to_ascii_lowercase().as_str() {
+        "https" => &["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"],
+        "http" => &["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"],
+        _ => return None,
+    };
+    vars.iter()
+        .filter_map(|key| env_lookup(key))
+        .find_map(|value| crate::services::system_proxy::normalize_concrete_http_proxy_url(&value))
+}
+
+pub(crate) fn build_subscription_route_resolver(
+    state: &AppState,
+    use_proxy: Option<bool>,
+) -> RouteResolver {
+    let owned_state = state.clone();
+    let dial_state = state.clone();
+    let blocked_state = state.clone();
+    build_subscription_route_resolver_with_dial_probe(
+        use_proxy,
+        std::sync::Arc::new(move || owned_state.owned_managed_http_proxy()),
+        std::sync::Arc::new(move |expected| dial_state.begin_managed_proxy_dial(expected)),
+        std::sync::Arc::new(move |proxy_url| {
+            blocked_state.is_suspended_or_retired_managed_proxy_url(proxy_url)
+        }),
+        std::sync::Arc::new(crate::services::system_proxy::http_proxy_for_url),
+        std::sync::Arc::new(|key| std::env::var(key).ok()),
+    )
+}
+
+pub(crate) fn build_subscription_route_resolver_with_probes(
+    use_proxy: Option<bool>,
+    owned_managed_proxy: std::sync::Arc<
+        dyn Fn() -> Option<crate::runtime_host::OwnedManagedHttpProxy> + Send + Sync,
+    >,
+    desktop_system_proxy: std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+    env_lookup: std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+) -> RouteResolver {
+    build_subscription_route_resolver_with_probes_and_blocked(
+        use_proxy,
+        owned_managed_proxy,
+        std::sync::Arc::new(|_| false),
+        desktop_system_proxy,
+        env_lookup,
+    )
+}
+
+fn build_subscription_route_resolver_with_probes_and_blocked(
+    use_proxy: Option<bool>,
+    owned_managed_proxy: std::sync::Arc<
+        dyn Fn() -> Option<crate::runtime_host::OwnedManagedHttpProxy> + Send + Sync,
+    >,
+    is_blocked_managed_proxy: std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    desktop_system_proxy: std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+    env_lookup: std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+) -> RouteResolver {
+    let probe_for_dial = owned_managed_proxy.clone();
+    let acquire_dial_guard: ManagedDialAcquire = std::sync::Arc::new(move |expected| {
+        let guard = expected.dial_gate.try_acquire_read()?;
+        if !expected
+            .proxy_alive
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return None;
+        }
+        if probe_for_dial().as_ref() != Some(expected) {
+            return None;
+        }
+        Some(guard)
+    });
+    build_subscription_route_resolver_with_dial_probe(
+        use_proxy,
+        owned_managed_proxy,
+        acquire_dial_guard,
+        is_blocked_managed_proxy,
+        desktop_system_proxy,
+        env_lookup,
+    )
+}
+
+fn build_subscription_route_resolver_with_dial_probe(
+    use_proxy: Option<bool>,
+    owned_managed_proxy: std::sync::Arc<
+        dyn Fn() -> Option<crate::runtime_host::OwnedManagedHttpProxy> + Send + Sync,
+    >,
+    acquire_dial_guard: ManagedDialAcquire,
+    is_blocked_managed_proxy: std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    desktop_system_proxy: std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+    env_lookup: std::sync::Arc<dyn Fn(&str) -> Option<String> + Send + Sync>,
+) -> RouteResolver {
+    use crate::configuration::preferences::LocalHttpProxyEndpoint;
+    use std::sync::atomic::Ordering;
+    use znet_client_capabilities::network::{HopRoute, Route};
+    match use_proxy {
+        None => std::sync::Arc::new(|_| Ok(HopRoute::Static(Route::System))),
+        Some(false) => std::sync::Arc::new(|_| Ok(HopRoute::Static(Route::Direct))),
+        Some(true) => {
+            let pinned_managed_owner = std::sync::Arc::new(std::sync::Mutex::new(
+                None::<crate::runtime_host::OwnedManagedHttpProxy>,
+            ));
+            std::sync::Arc::new(move |target_url: &str| {
+                let parsed_target = crate::services::system_proxy::parse_http_target_url(
+                    target_url,
+                )
+                .ok_or_else(|| {
+                    AppError::invalid_argument("订阅地址无效：仅支持 http:// 或 https:// 地址")
+                })?;
+                let pinned = pinned_managed_owner
+                    .lock()
+                    .map_err(|_| AppError::internal("managed proxy ownership lock poisoned"))?
+                    .clone();
+                if let Some(expected) = pinned {
+                    if !expected.proxy_alive.load(Ordering::SeqCst)
+                        || owned_managed_proxy().as_ref() != Some(&expected)
+                    {
+                        return Err(AppError {
+                            code: MANAGED_PROXY_LOST_CODE,
+                            message: MANAGED_PROXY_LOST_ERROR.into(),
+                            details: None,
+                        });
+                    }
+                    if crate::services::system_proxy::url_matches_no_proxy_env(
+                        &parsed_target,
+                        &*env_lookup,
+                    ) {
+                        return Err(AppError::invalid_argument(NO_PROXY_AVAILABLE_ERROR));
+                    }
+                    return make_managed_proxy_hop_route(
+                        expected,
+                        owned_managed_proxy.clone(),
+                        acquire_dial_guard.clone(),
+                    );
+                }
+
+                if crate::services::system_proxy::url_matches_no_proxy_env(
+                    &parsed_target,
+                    &*env_lookup,
+                ) {
+                    return Err(AppError::invalid_argument(NO_PROXY_AVAILABLE_ERROR));
+                }
+
+                let mut socks5_only_core = false;
+                if let Some(owned) = owned_managed_proxy() {
+                    if owned.proxy_alive.load(Ordering::SeqCst) {
+                        match &owned.endpoint {
+                            LocalHttpProxyEndpoint::Http { .. } => {
+                                let mut guard = pinned_managed_owner.lock().map_err(|_| {
+                                    AppError::internal("managed proxy ownership lock poisoned")
+                                })?;
+                                *guard = Some(owned.clone());
+                                return make_managed_proxy_hop_route(
+                                    owned,
+                                    owned_managed_proxy.clone(),
+                                    acquire_dial_guard.clone(),
+                                );
+                            }
+                            LocalHttpProxyEndpoint::Socks5Only => {
+                                socks5_only_core = true;
+                            }
+                            LocalHttpProxyEndpoint::Unavailable => {}
+                        }
+                    }
+                }
+                if let Some(system_proxy_url) = desktop_system_proxy(target_url).and_then(|value| {
+                    crate::services::system_proxy::normalize_concrete_http_proxy_url(&value)
+                }) {
+                    if is_blocked_managed_proxy(&system_proxy_url) {
+                        return Err(AppError {
+                            code: MANAGED_PROXY_LOST_CODE,
+                            message: MANAGED_PROXY_LOST_ERROR.into(),
+                            details: None,
+                        });
+                    }
+                    return Ok(HopRoute::Static(Route::Proxy(system_proxy_url)));
+                }
+                if let Some(env_proxy_url) =
+                    resolve_env_http_proxy_for_url(&parsed_target, &*env_lookup)
+                {
+                    if is_blocked_managed_proxy(&env_proxy_url) {
+                        return Err(AppError {
+                            code: MANAGED_PROXY_LOST_CODE,
+                            message: MANAGED_PROXY_LOST_ERROR.into(),
+                            details: None,
+                        });
+                    }
+                    return Ok(HopRoute::Static(Route::Proxy(env_proxy_url)));
+                }
+                if socks5_only_core {
+                    return Err(AppError::invalid_argument(SOCKS5_ONLY_LOCAL_PROXY_ERROR));
+                }
+                Err(AppError::invalid_argument(NO_PROXY_AVAILABLE_ERROR))
+            })
+        }
+    }
+}
+
+struct FetchAttemptError {
+    error: AppError,
+    http_status: Option<u16>,
+    retryable_body_failure: bool,
+}
+
+async fn fetch_subscription_attempt(
     manager: znet_client_core::capability::Manager,
     url: String,
     user_agent: String,
     validators: znet_client_capabilities::network::Validators,
-) -> AppResult<SubscriptionFetch> {
+    extra_headers: std::collections::BTreeMap<String, String>,
+    route_resolver: RouteResolver,
+    batch: Option<std::sync::Arc<znet_client_capabilities::network::ConditionalGetBatch>>,
+) -> Result<SubscriptionFetch, FetchAttemptError> {
+    fetch_subscription_attempt_with_policy(
+        manager,
+        url,
+        user_agent,
+        validators,
+        extra_headers,
+        route_resolver,
+        batch,
+        znet_client_capabilities::network::TargetAddressPolicy::Any,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fetch_subscription_attempt_with_policy(
+    manager: znet_client_core::capability::Manager,
+    url: String,
+    user_agent: String,
+    validators: znet_client_capabilities::network::Validators,
+    extra_headers: std::collections::BTreeMap<String, String>,
+    route_resolver: RouteResolver,
+    batch: Option<std::sync::Arc<znet_client_capabilities::network::ConditionalGetBatch>>,
+    target_policy: znet_client_capabilities::network::TargetAddressPolicy,
+) -> Result<SubscriptionFetch, FetchAttemptError> {
     tauri::async_runtime::spawn_blocking(move || {
-        fetch_subscription_conditional_blocking(&manager, &url, &user_agent, &validators)
+        fetch_subscription_attempt_blocking_with_route_and_headers(
+            &manager,
+            &url,
+            &user_agent,
+            &validators,
+            &extra_headers,
+            &route_resolver,
+            batch.as_deref(),
+            target_policy,
+        )
     })
     .await
-    .map_err(|_| AppError::internal("订阅读取工作线程中断，结果未确认"))?
+    .map_err(|_| FetchAttemptError {
+        error: AppError::internal("订阅读取工作线程中断，结果未确认"),
+        http_status: None,
+        retryable_body_failure: false,
+    })?
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fetch_subscription_content_with_policy(
+    manager: znet_client_core::capability::Manager,
+    url: String,
+    user_agent: String,
+    validators: znet_client_capabilities::network::Validators,
+    extra_headers: std::collections::BTreeMap<String, String>,
+    route_resolver: RouteResolver,
+    batch: Option<std::sync::Arc<znet_client_capabilities::network::ConditionalGetBatch>>,
+    target_policy: znet_client_capabilities::network::TargetAddressPolicy,
+) -> AppResult<SubscriptionFetch> {
+    fetch_subscription_attempt_with_policy(
+        manager,
+        url,
+        user_agent,
+        validators,
+        extra_headers,
+        route_resolver,
+        batch,
+        target_policy,
+    )
+    .await
+    .map_err(|err| err.error)
 }
 
 #[cfg(test)]
@@ -1980,46 +3338,133 @@ fn fetch_subscription_content_blocking(
 ) -> AppResult<SubscriptionFetch> {
     fetch_subscription_conditional_blocking(manager, url, user_agent, &Default::default())
 }
+
+#[cfg(test)]
 fn fetch_subscription_conditional_blocking(
     manager: &znet_client_core::capability::Manager,
     url: &str,
     user_agent: &str,
     validators: &znet_client_capabilities::network::Validators,
 ) -> AppResult<SubscriptionFetch> {
+    let default_resolver: RouteResolver = std::sync::Arc::new(|_| {
+        Ok(znet_client_capabilities::network::HopRoute::Static(
+            znet_client_capabilities::network::Route::System,
+        ))
+    });
+    fetch_subscription_conditional_blocking_with_route(
+        manager,
+        url,
+        user_agent,
+        validators,
+        &default_resolver,
+        None,
+    )
+}
+
+#[cfg(test)]
+fn fetch_subscription_conditional_blocking_with_route(
+    manager: &znet_client_core::capability::Manager,
+    url: &str,
+    user_agent: &str,
+    validators: &znet_client_capabilities::network::Validators,
+    route_resolver: &RouteResolver,
+    batch: Option<&znet_client_capabilities::network::ConditionalGetBatch>,
+) -> AppResult<SubscriptionFetch> {
+    fetch_subscription_conditional_blocking_with_route_and_headers(
+        manager,
+        url,
+        user_agent,
+        validators,
+        &std::collections::BTreeMap::new(),
+        route_resolver,
+        batch,
+    )
+}
+
+#[cfg(test)]
+fn fetch_subscription_conditional_blocking_with_route_and_headers(
+    manager: &znet_client_core::capability::Manager,
+    url: &str,
+    user_agent: &str,
+    validators: &znet_client_capabilities::network::Validators,
+    extra_headers: &std::collections::BTreeMap<String, String>,
+    route_resolver: &RouteResolver,
+    batch: Option<&znet_client_capabilities::network::ConditionalGetBatch>,
+) -> AppResult<SubscriptionFetch> {
+    fetch_subscription_attempt_blocking_with_route_and_headers(
+        manager,
+        url,
+        user_agent,
+        validators,
+        extra_headers,
+        route_resolver,
+        batch,
+        znet_client_capabilities::network::TargetAddressPolicy::Any,
+    )
+    .map_err(|err| err.error)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fetch_subscription_attempt_blocking_with_route_and_headers(
+    manager: &znet_client_core::capability::Manager,
+    url: &str,
+    user_agent: &str,
+    validators: &znet_client_capabilities::network::Validators,
+    extra_headers: &std::collections::BTreeMap<String, String>,
+    route_resolver: &RouteResolver,
+    batch: Option<&znet_client_capabilities::network::ConditionalGetBatch>,
+    target_policy: znet_client_capabilities::network::TargetAddressPolicy,
+) -> Result<SubscriptionFetch, FetchAttemptError> {
     use znet_client_capabilities::network;
-    let error = |error| AppError {
-        code: "upstream_error",
-        message: match error {
-            znet_client_core::capability::Error::BudgetExceeded => {
-                "订阅读取超出限制：正文最多 8 MiB，重定向最多 10 次"
+    let error = |error| FetchAttemptError {
+        error: AppError {
+            code: "upstream_error",
+            message: match error {
+                znet_client_core::capability::Error::BudgetExceeded => {
+                    "订阅读取超出限制：正文最多 8 MiB，重定向最多 10 次"
+                }
+                znet_client_core::capability::Error::Expired
+                | znet_client_core::capability::Error::Deadline => "订阅读取超时，请稍后重试",
+                znet_client_core::capability::Error::InvalidRequest => {
+                    "订阅地址或请求参数无效：仅支持不含用户名和密码的 HTTP(S) 地址"
+                }
+                znet_client_core::capability::Error::PermissionDenied => {
+                    "订阅读取被访问策略拒绝，请检查地址及重定向目标"
+                }
+                znet_client_core::capability::Error::Busy => "当前网络任务较多，请稍后重试",
+                znet_client_core::capability::Error::Cancelled
+                | znet_client_core::capability::Error::Revoked => "订阅读取已停止",
+                _ => "订阅网络请求失败，请检查连接后重试",
             }
-            znet_client_core::capability::Error::Expired
-            | znet_client_core::capability::Error::Deadline => "订阅读取超时，请稍后重试",
-            znet_client_core::capability::Error::InvalidRequest => {
-                "订阅地址或请求参数无效：仅支持不含用户名和密码的 HTTP(S) 地址"
-            }
-            znet_client_core::capability::Error::PermissionDenied => {
-                "订阅读取被访问策略拒绝，请检查地址及重定向目标"
-            }
-            znet_client_core::capability::Error::Busy => "当前网络任务较多，请稍后重试",
-            znet_client_core::capability::Error::Cancelled
-            | znet_client_core::capability::Error::Revoked => "订阅读取已停止",
-            _ => "订阅网络请求失败，请检查连接后重试",
-        }
-        .to_owned(),
-        details: None,
+            .to_owned(),
+            details: None,
+        },
+        http_status: None,
+        retryable_body_failure: false,
     };
     let lease = znet_client_capabilities::subscription::begin(manager).map_err(error)?;
-    let response = network::get_conditional(
+    let response = match network::get_conditional_in_batch_with_route_resolver_headers_and_policy(
         &lease,
         url,
         user_agent,
         network::MAX_BODY_BYTES,
         &["subscription-userinfo", "etag", "last-modified"],
         validators,
-    )
-    .and_then(|resource| resource.take(&lease))
-    .map_err(error)?;
+        extra_headers,
+        target_policy,
+        batch,
+        |hop_url| route_resolver(hop_url),
+    ) {
+        Ok(resource) => resource.take(&lease).map_err(error)?,
+        Err(network::RouteResolveError::Route(route_error)) => {
+            return Err(FetchAttemptError {
+                error: route_error,
+                http_status: None,
+                retryable_body_failure: false,
+            })
+        }
+        Err(network::RouteResolveError::Capability(cap_error)) => return Err(error(cap_error)),
+    };
     let userinfo = response
         .headers
         .get("subscription-userinfo")
@@ -2030,14 +3475,29 @@ fn fetch_subscription_conditional_blocking(
         etag: response.headers.get("etag").cloned(),
         last_modified: response.headers.get("last-modified").cloned(),
     };
-    if !conditional_sync::valid_validator(&response_validators.etag)
-        || !conditional_sync::valid_validator(&response_validators.last_modified)
-    {
-        return Err(AppError::invalid_argument(
-            "订阅服务器返回了无效条件请求字段，旧材料已保留",
-        ));
-    }
-    if response.status == 304 && (validators.etag.is_some() || validators.last_modified.is_some()) {
+    if response.status == 304 {
+        if !response.sent_conditional_headers {
+            return Err(FetchAttemptError {
+                error: AppError {
+                    code: "upstream_error",
+                    message: "订阅服务器在未发送条件验证头的情况下返回 HTTP 304，已拒绝推进同步时间并保留旧材料".into(),
+                    details: None,
+                },
+                http_status: Some(response.status),
+                retryable_body_failure: false,
+            });
+        }
+        if !conditional_sync::valid_validator(&response_validators.etag)
+            || !conditional_sync::valid_validator(&response_validators.last_modified)
+        {
+            return Err(FetchAttemptError {
+                error: AppError::invalid_argument(
+                    "订阅服务器返回了无效条件请求字段，旧材料已保留",
+                ),
+                http_status: Some(response.status),
+                retryable_body_failure: false,
+            });
+        }
         return Ok(SubscriptionFetch {
             content: String::new(),
             userinfo,
@@ -2046,22 +3506,49 @@ fn fetch_subscription_conditional_blocking(
         });
     }
     if response.status != 200 {
-        return Err(AppError {
-            code: "upstream_error",
-            message: format!("subscription server returned HTTP {}", response.status),
-            details: None,
+        let retryable_body_failure = (200..300).contains(&response.status);
+        return Err(FetchAttemptError {
+            error: AppError {
+                code: "upstream_error",
+                message: format!("subscription server returned HTTP {}", response.status),
+                details: None,
+            },
+            http_status: Some(response.status),
+            retryable_body_failure,
         });
     }
-    let content = String::from_utf8(response.body)
-        .map_err(|_| AppError::invalid_argument("订阅正文不是有效 UTF-8，已保留旧材料"))?;
+    let content = String::from_utf8(response.body).map_err(|_| FetchAttemptError {
+        error: AppError::invalid_argument("订阅正文不是有效 UTF-8，已保留旧材料"),
+        http_status: Some(200),
+        retryable_body_failure: true,
+    })?;
+    if content.trim().is_empty() {
+        return Err(FetchAttemptError {
+            error: AppError {
+                code: "subscription_parse_error",
+                message: "订阅正文为空，已保留旧材料".into(),
+                details: None,
+            },
+            http_status: Some(200),
+            retryable_body_failure: true,
+        });
+    }
+    if !conditional_sync::valid_validator(&response_validators.etag)
+        || !conditional_sync::valid_validator(&response_validators.last_modified)
+    {
+        return Err(FetchAttemptError {
+            error: AppError::invalid_argument(
+                "订阅服务器返回了无效条件请求字段，旧材料已保留",
+            ),
+            http_status: Some(200),
+            retryable_body_failure: false,
+        });
+    }
     Ok(SubscriptionFetch {
         content,
         userinfo,
         not_modified: false,
-        validators: network::Validators {
-            etag: response.headers.get("etag").cloned(),
-            last_modified: response.headers.get("last-modified").cloned(),
-        },
+        validators: response_validators,
     })
 }
 
@@ -2110,23 +3597,55 @@ fn parse_subscription_userinfo(header: &str) -> SubscriptionUserinfo {
     info
 }
 
+const MAX_CLASH_PROXY_PROVIDERS: usize = 16;
+
 #[derive(Clone, Debug)]
 pub struct ParsedSubscriptionConfig {
     pub content: serde_json::Value,
     pub format: String,
     rule_providers: Vec<ClashRuleProvider>,
+    proxy_providers: Vec<ClashProxyProvider>,
+    pending_clash_root: Option<serde_json::Value>,
+}
+
+impl ParsedSubscriptionConfig {
+    pub(crate) fn has_rule_providers(&self) -> bool {
+        !self.rule_providers.is_empty()
+    }
+
+    pub(crate) fn has_proxy_providers(&self) -> bool {
+        !self.proxy_providers.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ClashRuleProvider {
     tag: String,
     url: String,
+    format: String,
     update_interval_secs: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ClashProxyProvider {
+    name: String,
+    url: String,
+    prefix: Option<String>,
+    filter: Option<String>,
+    exclude_filter: Option<String>,
 }
 
 pub fn parse_subscription_content(
     content: &str,
     format: &str,
+) -> AppResult<ParsedSubscriptionConfig> {
+    parse_subscription_content_with_options(content, format, true)
+}
+
+pub(crate) fn parse_subscription_content_with_options(
+    content: &str,
+    format: &str,
+    preserve_rules: bool,
 ) -> AppResult<ParsedSubscriptionConfig> {
     let content = content.trim();
     if content.is_empty() {
@@ -2137,15 +3656,24 @@ pub fn parse_subscription_content(
 
     let format = format.trim().to_ascii_lowercase();
     match format.as_str() {
-        "" | "auto" => parse_auto_subscription_content(content),
+        "" | "auto" => parse_auto_subscription_content_with_options(content, preserve_rules),
         "zero" | "zero-base64-json" | "base64-json" | "znet-sink"
         | "znet-sink-base64" => parse_base64_json_subscription_content(content),
         "zero-json" => Err(AppError::invalid_argument(
             "plaintext Zero JSON subscriptions are not supported; use Base64 Zero JSON (format: zero)",
         )),
-        "clash" | "clash-yaml" | "yaml" => parse_clash_yaml_subscription_content(content),
+        "clash" | "clash-yaml" | "yaml" => {
+            parse_clash_yaml_subscription_content_with_options(content, preserve_rules)
+        }
         "clash-base64-yaml" | "base64-yaml" => {
-            parse_base64_clash_yaml_subscription_content(content)
+            parse_base64_clash_yaml_subscription_content_with_options(content, preserve_rules)
+        }
+        "sing-box" | "singbox" | "sing-box-json" | "singbox-json" => {
+            parse_singbox_subscription_content(content)
+        }
+        "surge" | "surge-ini" | "shadowrocket" => parse_surge_subscription_content(content),
+        "uri" | "uri-list" | "base64-uri" | "base64-uri-list" | "v2ray" | "v2rayn" => {
+            parse_uri_list_subscription_content(content)
         }
         _ => Err(AppError::invalid_argument(format!(
             "unsupported subscription format: {format}"
@@ -2153,10 +3681,117 @@ pub fn parse_subscription_content(
     }
 }
 
-fn parse_auto_subscription_content(content: &str) -> AppResult<ParsedSubscriptionConfig> {
-    // 1. Plaintext Zero JSON is intentionally rejected at the external subscription boundary.
+pub(crate) fn looks_like_singbox_config(value: &Value) -> bool {
+    singbox::looks_like_singbox_config(value)
+}
+
+pub(crate) fn convert_singbox_config(value: &Value) -> AppResult<Value> {
+    singbox::convert_singbox_to_zero(value)
+}
+
+pub(crate) fn looks_like_surge_config(content: &str) -> bool {
+    surge::looks_like_surge_config(content)
+}
+
+pub(crate) fn parse_surge_config_value(content: &str) -> AppResult<Value> {
+    surge::convert_surge_to_zero(content)
+}
+
+pub(crate) fn parse_base64_third_party_config_if_applicable(
+    content: &str,
+    preserve_rules: bool,
+    try_local_clash_yaml: impl FnOnce(&str, bool) -> Option<AppResult<Value>>,
+) -> Option<AppResult<Value>> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let decoded = match decode_base64(trimmed) {
+        Ok(bytes) => bytes,
+        Err(error) if is_base64_budget_exceeded_error(&error) => return Some(Err(error)),
+        Err(_) => return None,
+    };
+    let text = String::from_utf8(decoded).ok()?;
+    let decoded_trimmed = text.strip_prefix('\u{feff}').unwrap_or(&text).trim();
+    if decoded_trimmed.is_empty() {
+        return None;
+    }
+    if decoded_trimmed.starts_with('{') {
+        if let Ok(value) = serde_json::from_str::<Value>(decoded_trimmed) {
+            if singbox::looks_like_singbox_config(&value) {
+                return Some(singbox::convert_singbox_to_zero(&value));
+            }
+            if looks_like_zero_config(&value) {
+                return Some(Ok(value));
+            }
+        }
+    }
+    if surge::looks_like_surge_config(decoded_trimmed) {
+        return Some(surge::convert_surge_to_zero(decoded_trimmed));
+    }
+    if !decoded_trimmed.starts_with('{') && !decoded_trimmed.starts_with('[') {
+        if let Some(clash_result) = try_local_clash_yaml(decoded_trimmed, preserve_rules) {
+            return Some(clash_result);
+        }
+    }
+    None
+}
+
+pub(crate) fn parse_uri_list_if_applicable(content: &str) -> Option<AppResult<Value>> {
+    let content = content.trim();
+    if content.is_empty() {
+        return None;
+    }
+    if uri_list::looks_like_uri_list_text(content) {
+        return Some(uri_list::parse_raw_uri_list(content));
+    }
+    match uri_list::decode_base64_uri_list_text(content) {
+        Ok(Some(decoded)) => Some(uri_list::parse_raw_uri_list(&decoded)),
+        Ok(None) => None,
+        Err(error) => Some(Err(error)),
+    }
+}
+
+fn parse_singbox_subscription_content(content: &str) -> AppResult<ParsedSubscriptionConfig> {
+    let (converted, format) = singbox::parse_singbox_text(content)?;
+    Ok(ParsedSubscriptionConfig {
+        content: converted,
+        format: format.to_string(),
+        rule_providers: Vec::new(),
+        proxy_providers: Vec::new(),
+        pending_clash_root: None,
+    })
+}
+
+fn parse_surge_subscription_content(content: &str) -> AppResult<ParsedSubscriptionConfig> {
+    let (converted, format) = surge::parse_surge_text(content)?;
+    Ok(ParsedSubscriptionConfig {
+        content: converted,
+        format: format.to_string(),
+        rule_providers: Vec::new(),
+        proxy_providers: Vec::new(),
+        pending_clash_root: None,
+    })
+}
+
+fn parse_auto_subscription_content_with_options(
+    content: &str,
+    preserve_rules: bool,
+) -> AppResult<ParsedSubscriptionConfig> {
+    // 1. Plaintext JSON: convert sing-box JSON, but strictly reject plaintext Zero JSON
+    // at the external subscription boundary.
     if content.starts_with('{') || content.starts_with('[') {
         if let Ok(value) = serde_json::from_str::<Value>(content) {
+            if singbox::looks_like_singbox_config(&value) {
+                let converted = singbox::convert_singbox_to_zero(&value)?;
+                return Ok(ParsedSubscriptionConfig {
+                    content: converted,
+                    format: "sing-box-converted".to_string(),
+                    rule_providers: Vec::new(),
+                    proxy_providers: Vec::new(),
+                    pending_clash_root: None,
+                });
+            }
             if looks_like_zero_config(&value) {
                 return Err(AppError::invalid_argument(
                     "plaintext Zero JSON subscriptions are not supported; use Base64 Zero JSON (format: zero)",
@@ -2165,25 +3800,111 @@ fn parse_auto_subscription_content(content: &str) -> AppResult<ParsedSubscriptio
         }
     }
 
-    // 2. Base64-encoded Zero JSON.
-    if let Ok(parsed) = parse_base64_json_subscription_content(content) {
-        return Ok(parsed);
+    // 2. Base64-encoded JSON (sing-box JSON or Zero native JSON).
+    match parse_base64_json_subscription_content(content) {
+        Ok(parsed) => {
+            if singbox::looks_like_singbox_config(&parsed.content) {
+                let converted = singbox::convert_singbox_to_zero(&parsed.content)?;
+                return Ok(ParsedSubscriptionConfig {
+                    content: converted,
+                    format: "sing-box-base64-converted".to_string(),
+                    rule_providers: Vec::new(),
+                    proxy_providers: Vec::new(),
+                    pending_clash_root: None,
+                });
+            }
+            return Ok(parsed);
+        }
+        Err(error) if is_base64_budget_exceeded_error(&error) => return Err(error),
+        Err(_) => {}
     }
 
     // 3. Raw Clash YAML.
-    if let Ok(parsed) = parse_clash_yaml_subscription_content(content) {
+    if let Ok(parsed) = parse_clash_yaml_subscription_content_with_options(content, preserve_rules)
+    {
         return Ok(parsed);
     }
 
     // 4. Base64-encoded Clash YAML (common for clash subscriptions).
-    if let Ok(parsed) = parse_base64_clash_yaml_subscription_content(content) {
-        return Ok(parsed);
+    match parse_base64_clash_yaml_subscription_content_with_options(content, preserve_rules) {
+        Ok(parsed) => return Ok(parsed),
+        Err(error) if is_base64_budget_exceeded_error(&error) => return Err(error),
+        Err(_) => {}
+    }
+
+    // 5. Raw Surge / Shadowrocket INI (`[Proxy]` section).
+    if surge::looks_like_surge_config(content) {
+        let converted = surge::convert_surge_to_zero(content)?;
+        return Ok(ParsedSubscriptionConfig {
+            content: converted,
+            format: "surge-converted".to_string(),
+            rule_providers: Vec::new(),
+            proxy_providers: Vec::new(),
+            pending_clash_root: None,
+        });
+    }
+
+    // 6. Base64-encoded Surge / Shadowrocket INI.
+    if let Some(decoded_surge) = surge::decode_base64_surge_config(content)? {
+        let converted = surge::convert_surge_to_zero(&decoded_surge)?;
+        return Ok(ParsedSubscriptionConfig {
+            content: converted,
+            format: "surge-base64-converted".to_string(),
+            rule_providers: Vec::new(),
+            proxy_providers: Vec::new(),
+            pending_clash_root: None,
+        });
+    }
+
+    // 7. Base64-encoded proxy node URI list (v2rayN / ss / vmess / trojan / vless / hysteria2).
+    if let Some(decoded_uri_text) = uri_list::decode_base64_uri_list_text(content)? {
+        let converted = uri_list::parse_raw_uri_list(&decoded_uri_text)?;
+        return Ok(ParsedSubscriptionConfig {
+            content: converted,
+            format: "base64-uri-list-converted".to_string(),
+            rule_providers: Vec::new(),
+            proxy_providers: Vec::new(),
+            pending_clash_root: None,
+        });
+    }
+
+    // 8. Plaintext proxy node URI list.
+    if uri_list::looks_like_uri_list_text(content) {
+        let converted = uri_list::parse_raw_uri_list(content)?;
+        return Ok(ParsedSubscriptionConfig {
+            content: converted,
+            format: "uri-list-converted".to_string(),
+            rule_providers: Vec::new(),
+            proxy_providers: Vec::new(),
+            pending_clash_root: None,
+        });
     }
 
     Err(AppError::invalid_argument(
         "subscription content did not match any supported format \
-         (zero, clash)",
+         (zero, clash, sing-box, surge, uri)",
     ))
+}
+
+fn parse_uri_list_subscription_content(content: &str) -> AppResult<ParsedSubscriptionConfig> {
+    if uri_list::looks_like_uri_list_text(content) {
+        let converted = uri_list::parse_raw_uri_list(content)?;
+        return Ok(ParsedSubscriptionConfig {
+            content: converted,
+            format: "uri-list-converted".to_string(),
+            rule_providers: Vec::new(),
+            proxy_providers: Vec::new(),
+            pending_clash_root: None,
+        });
+    }
+    let converted = uri_list::parse_base64_uri_list(content)?;
+    Ok(ParsedSubscriptionConfig {
+        content: converted,
+        format: "base64-uri-list-converted".to_string(),
+        rule_providers: Vec::new(),
+        proxy_providers: Vec::new(),
+        pending_clash_root: None,
+    })
 }
 
 /// Heuristic: does this JSON object look like a Zero kernel config?
@@ -2227,26 +3948,27 @@ fn parse_base64_json_subscription_content(content: &str) -> AppResult<ParsedSubs
         content,
         format: "zero-base64-json".to_string(),
         rule_providers: Vec::new(),
+        proxy_providers: Vec::new(),
+        pending_clash_root: None,
     })
 }
 
-fn parse_clash_yaml_subscription_content(content: &str) -> AppResult<ParsedSubscriptionConfig> {
+fn parse_clash_yaml_subscription_content_with_options(
+    content: &str,
+    preserve_rules: bool,
+) -> AppResult<ParsedSubscriptionConfig> {
     let clash: Value = serde_yaml::from_str(content).map_err(|error| AppError {
         code: "invalid_argument",
         message: format!("subscription Clash YAML is invalid: {error}"),
         details: None,
     })?;
 
-    let (content, rule_providers) = convert_clash_to_zero(&clash)?;
-    Ok(ParsedSubscriptionConfig {
-        content,
-        format: "clash-yaml-converted".to_string(),
-        rule_providers,
-    })
+    build_parsed_clash_config(clash, "clash-yaml-converted", preserve_rules)
 }
 
-fn parse_base64_clash_yaml_subscription_content(
+fn parse_base64_clash_yaml_subscription_content_with_options(
     content: &str,
+    preserve_rules: bool,
 ) -> AppResult<ParsedSubscriptionConfig> {
     let decoded = decode_base64(content)?;
     let decoded = String::from_utf8(decoded).map_err(|error| AppError {
@@ -2261,11 +3983,47 @@ fn parse_base64_clash_yaml_subscription_content(
         details: None,
     })?;
 
-    let (content, rule_providers) = convert_clash_to_zero(&clash)?;
+    build_parsed_clash_config(clash, "clash-base64-yaml-converted", preserve_rules)
+}
+
+fn build_parsed_clash_config(
+    clash: Value,
+    format: &str,
+    preserve_rules: bool,
+) -> AppResult<ParsedSubscriptionConfig> {
+    let root = clash.as_object().ok_or_else(|| {
+        AppError::invalid_argument("subscription Clash YAML root must be an object")
+    })?;
+    let proxy_providers = extract_clash_proxy_providers(root)?;
+    if !proxy_providers.is_empty() {
+        let preliminary = convert_clash_to_zero_with_providers(&clash, false, &[])
+            .map(|(content, _)| content)
+            .unwrap_or_else(|_| {
+                json!({
+                    "outbounds": [
+                        { "tag": "direct", "protocol": { "type": "direct" } },
+                        { "tag": "block", "protocol": { "type": "block" } }
+                    ],
+                    "outbound_groups": [],
+                    "route": { "final": { "type": "route", "outbound": "direct" } }
+                })
+            });
+        return Ok(ParsedSubscriptionConfig {
+            content: preliminary,
+            format: format.to_string(),
+            rule_providers: Vec::new(),
+            proxy_providers,
+            pending_clash_root: Some(clash),
+        });
+    }
+    let (content, rule_providers) =
+        convert_clash_to_zero_with_providers(&clash, preserve_rules, &[])?;
     Ok(ParsedSubscriptionConfig {
         content,
-        format: "clash-base64-yaml-converted".to_string(),
+        format: format.to_string(),
         rule_providers,
+        proxy_providers: Vec::new(),
+        pending_clash_root: None,
     })
 }
 
@@ -2310,34 +4068,443 @@ fn resolve_outbound_protocol(node: &Value) -> &str {
         .unwrap_or("unknown")
 }
 
-fn convert_clash_to_zero(clash: &Value) -> AppResult<(Value, Vec<ClashRuleProvider>)> {
+#[derive(Clone, Debug)]
+struct ConvertedClashProxy {
+    tag: String,
+    outbound: Value,
+    dialer_proxy: Option<String>,
+}
+
+fn extract_clash_proxy_providers(root: &Map<String, Value>) -> AppResult<Vec<ClashProxyProvider>> {
+    let Some(providers) = root.get("proxy-providers").and_then(Value::as_object) else {
+        return Ok(Vec::new());
+    };
+    let mut extracted = Vec::new();
+    for (name, raw_provider) in providers {
+        if extracted.len() >= MAX_CLASH_PROXY_PROVIDERS {
+            warn_skipped_clash_proxy_provider(
+                name,
+                &format!("exceeded maximum proxy-providers limit ({MAX_CLASH_PROXY_PROVIDERS})"),
+            );
+            continue;
+        }
+        let Some(provider) = raw_provider.as_object() else {
+            warn_skipped_clash_proxy_provider(name, "provider definition is not an object");
+            continue;
+        };
+        let provider_type = string_field(provider, "type")
+            .unwrap_or_else(|| "http".to_string())
+            .to_ascii_lowercase();
+        if provider_type != "http" {
+            warn_skipped_clash_proxy_provider(
+                name,
+                &format!("unsupported provider type '{provider_type}'"),
+            );
+            continue;
+        }
+        let Some(url) = string_field(provider, "url") else {
+            warn_skipped_clash_proxy_provider(name, "provider URL is missing");
+            continue;
+        };
+        if validate_http_url(&url).is_err() {
+            warn_skipped_clash_proxy_provider(name, "provider URL is not a valid http(s) URL");
+            continue;
+        }
+        let override_obj = provider.get("override").and_then(Value::as_object);
+        let prefix = raw_non_empty_string_field(provider, "prefix")
+            .or_else(|| override_obj.and_then(|o| raw_non_empty_string_field(o, "additional-prefix")))
+            .or_else(|| override_obj.and_then(|o| raw_non_empty_string_field(o, "additional_prefix")));
+        let filter = optional_string_filter_field(provider, "proxy-provider", name, &["filter"])?;
+        let exclude_filter = optional_string_filter_field(
+            provider,
+            "proxy-provider",
+            name,
+            &["exclude-filter", "exclude_filter"],
+        )?;
+        extracted.push(ClashProxyProvider {
+            name: name.to_string(),
+            url,
+            prefix,
+            filter,
+            exclude_filter,
+        });
+    }
+    Ok(extracted)
+}
+
+fn warn_skipped_clash_proxy_provider(name: &str, reason: &str) {
+    crate::services::file_logger::emit(
+        "warn",
+        "subscription",
+        "subscription.proxy_provider.definition_skipped",
+        Some(json!({
+            "providerName": name,
+            "reason": reason,
+        })),
+    );
+}
+
+fn warn_clash_proxy_provider_fetch_failed(
+    subscription_id: &str,
+    subscription_name: &str,
+    provider_name: &str,
+    reason: &str,
+) {
+    crate::services::file_logger::emit(
+        "warn",
+        "subscription",
+        "subscription.proxy_provider.fetch_failed",
+        Some(json!({
+            "subscriptionId": subscription_id,
+            "subscriptionName": subscription_name,
+            "providerName": provider_name,
+            "reason": reason,
+        })),
+    );
+}
+
+fn raw_non_empty_string_field(obj: &Map<String, Value>, key: &str) -> Option<String> {
+    obj.get(key)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(ToString::to_string)
+}
+
+async fn fetch_clash_proxy_providers(
+    state: &AppState,
+    subscription: &SubscriptionProfile,
+    providers: &[ClashProxyProvider],
+    user_agent: &str,
+    route_resolver: RouteResolver,
+    commit_guard: Option<&(dyn Fn() -> AppResult<()> + Send + Sync)>,
+    target_policy: znet_client_capabilities::network::TargetAddressPolicy,
+) -> AppResult<Vec<(String, Vec<ConvertedClashProxy>)>> {
+    // Validate all provider filters upfront so unsupported/invalid regexes are
+    // rejected immediately instead of silently relaxing filters after download.
+    for provider in providers {
+        let _ = compile_optional_clash_regex(
+            "proxy-provider",
+            &provider.name,
+            "filter",
+            provider.filter.as_deref(),
+        )?;
+        let _ = compile_optional_clash_regex(
+            "proxy-provider",
+            &provider.name,
+            "exclude-filter",
+            provider.exclude_filter.as_deref(),
+        )?;
+    }
+
+    let mut resolved = Vec::with_capacity(providers.len());
+    let mut total_regex_steps = advanced::MAX_CLASH_REGEX_STEPS_TOTAL;
+    let batch =
+        std::sync::Arc::new(znet_client_capabilities::network::ConditionalGetBatch::default());
+    for provider in providers {
+        if let Some(guard) = commit_guard {
+            guard()?;
+        }
+        let provider_ua = derived_request_user_agent(subscription, user_agent, &provider.url);
+        let fetched = fetch_subscription_content_with_policy(
+            state.capabilities().clone(),
+            provider.url.clone(),
+            provider_ua,
+            Default::default(),
+            std::collections::BTreeMap::new(),
+            route_resolver.clone(),
+            Some(batch.clone()),
+            target_policy,
+        )
+        .await;
+        let response = match fetched {
+            Ok(resp) => resp,
+            Err(error) => {
+                warn_clash_proxy_provider_fetch_failed(
+                    &subscription.id,
+                    &subscription.name,
+                    &provider.name,
+                    &error.message,
+                );
+                continue;
+            }
+        };
+        let parsed_proxies = match parse_clash_proxy_provider_payload(&response.content) {
+            Ok(nodes) => nodes,
+            Err(error) => {
+                warn_clash_proxy_provider_fetch_failed(
+                    &subscription.id,
+                    &subscription.name,
+                    &provider.name,
+                    &error.message,
+                );
+                continue;
+            }
+        };
+        let filtered = apply_proxy_provider_filters_and_prefix(
+            provider,
+            parsed_proxies,
+            &mut total_regex_steps,
+        )?;
+        resolved.push((provider.name.clone(), filtered));
+    }
+    Ok(resolved)
+}
+
+fn compile_optional_clash_regex(
+    scope: &str,
+    owner: &str,
+    field: &str,
+    pattern: Option<&str>,
+) -> AppResult<Option<advanced::ClashRegex>> {
+    let Some(pattern) = pattern.map(str::trim).filter(|p| !p.is_empty()) else {
+        return Ok(None);
+    };
+    match advanced::ClashRegex::compile(pattern) {
+        Ok(compiled) => Ok(Some(compiled)),
+        Err(error) => {
+            crate::services::file_logger::emit(
+                "warn",
+                "subscription",
+                "subscription.clash_filter.invalid_regex",
+                Some(json!({
+                    "scope": scope,
+                    "owner": owner,
+                    "field": field,
+                    "reason": error.message,
+                })),
+            );
+            Err(AppError::invalid_argument(format!(
+                "{scope} '{owner}' 的 {field} 正则不受支持或无效：{}",
+                error.message
+            )))
+        }
+    }
+}
+
+const MAX_CLASH_PROVIDER_PROXIES: usize = 8_192;
+
+fn apply_proxy_provider_filters_and_prefix(
+    provider: &ClashProxyProvider,
+    proxies: Vec<ConvertedClashProxy>,
+    total_regex_steps: &mut usize,
+) -> AppResult<Vec<ConvertedClashProxy>> {
+    if proxies.len() > MAX_CLASH_PROVIDER_PROXIES {
+        return Err(AppError::invalid_argument(format!(
+            "proxy-provider '{}' 节点数超出安全上限（上限 {MAX_CLASH_PROVIDER_PROXIES}）",
+            provider.name
+        )));
+    }
+    let include_re = compile_optional_clash_regex(
+        "proxy-provider",
+        &provider.name,
+        "filter",
+        provider.filter.as_deref(),
+    )?;
+    let exclude_re = compile_optional_clash_regex(
+        "proxy-provider",
+        &provider.name,
+        "exclude-filter",
+        provider.exclude_filter.as_deref(),
+    )?;
+    let prefix = provider.prefix.as_deref().unwrap_or("");
+    let mut output = Vec::with_capacity(proxies.len());
+    for mut node in proxies {
+        if node.tag.chars().count() > advanced::MAX_CLASH_REGEX_INPUT_CHARS {
+            return Err(AppError::invalid_argument(format!(
+                "proxy-provider '{}' 包含超长节点名（上限 {} 字符）",
+                provider.name,
+                advanced::MAX_CLASH_REGEX_INPUT_CHARS
+            )));
+        }
+        if let Some(re) = &include_re {
+            if !re.is_match_with_budget(&node.tag, total_regex_steps)? {
+                continue;
+            }
+        }
+        if let Some(re) = &exclude_re {
+            if re.is_match_with_budget(&node.tag, total_regex_steps)? {
+                continue;
+            }
+        }
+        if !prefix.is_empty() {
+            let prefixed = format!("{prefix}{}", node.tag);
+            if prefixed.chars().count() > advanced::MAX_CLASH_REGEX_INPUT_CHARS {
+                return Err(AppError::invalid_argument(format!(
+                    "proxy-provider '{}' 添加前缀后节点名超长（上限 {} 字符）",
+                    provider.name,
+                    advanced::MAX_CLASH_REGEX_INPUT_CHARS
+                )));
+            }
+            if let Some(obj) = node.outbound.as_object_mut() {
+                obj.insert("tag".to_string(), Value::String(prefixed.clone()));
+            }
+            node.tag = prefixed;
+        }
+        output.push(node);
+    }
+    Ok(output)
+}
+
+fn parse_clash_proxy_provider_payload(content: &str) -> AppResult<Vec<ConvertedClashProxy>> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::invalid_argument(
+            "proxy-provider response must not be empty",
+        ));
+    }
+
+    // 1. Raw Clash YAML (`proxies:` mapping or top-level YAML sequence of proxy objects).
+    if let Some(nodes) = try_parse_clash_yaml_proxy_list(trimmed) {
+        return Ok(nodes);
+    }
+
+    // 2. Base64-encoded Clash YAML.
+    match decode_base64(trimmed) {
+        Ok(decoded_bytes) => {
+            if let Ok(decoded_text) = String::from_utf8(decoded_bytes) {
+                if let Some(nodes) = try_parse_clash_yaml_proxy_list(decoded_text.trim()) {
+                    return Ok(nodes);
+                }
+            }
+        }
+        Err(error) if is_base64_budget_exceeded_error(&error) => return Err(error),
+        Err(_) => {}
+    }
+
+    // 3. Base64-encoded URI list (e.g., edgetunnel `&b64`).
+    if let Some(decoded_uri_text) = uri_list::decode_base64_uri_list_text(trimmed)? {
+        let outbounds = uri_list::parse_raw_uri_list_outbounds(&decoded_uri_text)?;
+        return Ok(outbounds
+            .into_iter()
+            .filter_map(converted_proxy_from_zero_outbound)
+            .collect());
+    }
+
+    // 4. Plaintext URI list.
+    if uri_list::looks_like_uri_list_text(trimmed) {
+        let outbounds = uri_list::parse_raw_uri_list_outbounds(trimmed)?;
+        return Ok(outbounds
+            .into_iter()
+            .filter_map(converted_proxy_from_zero_outbound)
+            .collect());
+    }
+
+    Err(AppError::invalid_argument(
+        "proxy-provider content did not match Clash YAML or URI list format",
+    ))
+}
+
+fn try_parse_clash_yaml_proxy_list(raw: &str) -> Option<Vec<ConvertedClashProxy>> {
+    let yaml: Value = serde_yaml::from_str(raw).ok()?;
+    let items = yaml
+        .as_object()
+        .and_then(|obj| obj.get("proxies"))
+        .and_then(Value::as_array)
+        .or_else(|| yaml.as_array())?;
+    let converted: Vec<ConvertedClashProxy> =
+        items.iter().filter_map(convert_clash_proxy_entry).collect();
+    if converted.is_empty() {
+        None
+    } else {
+        Some(converted)
+    }
+}
+
+fn converted_proxy_from_zero_outbound(outbound: Value) -> Option<ConvertedClashProxy> {
+    let tag = outbound.get("tag").and_then(Value::as_str)?.to_string();
+    Some(ConvertedClashProxy {
+        tag,
+        outbound,
+        dialer_proxy: None,
+    })
+}
+
+fn convert_clash_to_zero_with_providers(
+    clash: &Value,
+    preserve_rules: bool,
+    fetched_providers: &[(String, Vec<ConvertedClashProxy>)],
+) -> AppResult<(Value, Vec<ClashRuleProvider>)> {
     let root = clash.as_object().ok_or_else(|| {
         AppError::invalid_argument("subscription Clash YAML root must be an object")
     })?;
 
-    let proxies = root
-        .get("proxies")
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
-            AppError::invalid_argument("subscription Clash YAML must contain proxies")
-        })?;
+    let inline_proxies_array = root.get("proxies").and_then(Value::as_array);
+    if inline_proxies_array.is_none() && fetched_providers.is_empty() {
+        return Err(AppError::invalid_argument(
+            "subscription Clash YAML must contain proxies",
+        ));
+    }
 
-    let mut outbounds = Vec::new();
-    outbounds.push(json!({ "tag": "direct", "protocol": { "type": "direct" } }));
-    outbounds.push(json!({ "tag": "block", "protocol": { "type": "block" } }));
-    outbounds.extend(proxies.iter().filter_map(convert_clash_proxy));
+    let mut seen_proxy_tags = std::collections::BTreeSet::from([
+        "direct".to_string(),
+        "block".to_string(),
+    ]);
+    let mut skipped_outbound_tags = std::collections::BTreeSet::new();
+    let mut merged_proxies: Vec<ConvertedClashProxy> = Vec::new();
+    let mut inline_proxy_tags: Vec<String> = Vec::new();
+    let mut skipped_incompatible_transport: usize = 0;
+
+    if let Some(proxies) = inline_proxies_array {
+        for raw_proxy in proxies {
+            match convert_clash_proxy_entry_detailed(raw_proxy) {
+                ClashProxyConversion::Converted(entry) => {
+                    if seen_proxy_tags.insert(entry.tag.clone()) {
+                        inline_proxy_tags.push(entry.tag.clone());
+                        merged_proxies.push(entry);
+                    }
+                }
+                ClashProxyConversion::SkippedIncompatibleTransport { tag, protocol, reason } => {
+                    skipped_incompatible_transport += 1;
+                    if !merged_proxies.iter().any(|proxy| proxy.tag == tag) {
+                        skipped_outbound_tags.insert(tag.clone());
+                    }
+                    warn_skipped_clash_outbound(&tag, &protocol, reason);
+                }
+                ClashProxyConversion::SkippedInvalid => {
+                    if let Some(tag) = raw_proxy.as_object().and_then(|o| string_field(o, "name")) {
+                        if !merged_proxies.iter().any(|proxy| proxy.tag == tag) {
+                            skipped_outbound_tags.insert(tag);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut provider_tags: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
+    let mut all_provider_proxy_tags: Vec<String> = Vec::new();
+    let mut all_provider_tag_set = std::collections::BTreeSet::new();
+    for (provider_name, nodes) in fetched_providers {
+        let mut tags_for_provider = Vec::new();
+        let mut per_provider_seen = std::collections::BTreeSet::new();
+        for entry in nodes {
+            if entry.tag.eq_ignore_ascii_case("direct") || entry.tag.eq_ignore_ascii_case("block") {
+                continue;
+            }
+            if per_provider_seen.insert(entry.tag.clone()) {
+                tags_for_provider.push(entry.tag.clone());
+            }
+            if all_provider_tag_set.insert(entry.tag.clone()) {
+                all_provider_proxy_tags.push(entry.tag.clone());
+            }
+            if seen_proxy_tags.insert(entry.tag.clone()) {
+                merged_proxies.push(entry.clone());
+            }
+        }
+        provider_tags.insert(provider_name.clone(), tags_for_provider);
+    }
+
+    if merged_proxies.is_empty() && skipped_incompatible_transport > 0 {
+        return Err(AppError::invalid_argument(
+            "订阅中所有节点均声明了不兼容的显式传输层（例如 VLESS REALITY 不支持 ws/grpc/httpupgrade，或传输类型不受支持），已拒绝静默降级为 TCP",
+        ));
+    }
 
     // Collect every resolvable tag up front — both proxy node tags and
     // policy group names — so a group may reference another group (nested
     // groups, e.g. a `select` group pointing at an `url-test` group).
-    // Without this, the referenced group's tag is unknown while each group
-    // is being converted, so intra-group references get dropped (and a
-    // group that references only other groups disappears entirely).
-    let mut known_tags = outbounds
-        .iter()
-        .filter_map(|outbound| outbound.get("tag").and_then(Value::as_str))
-        .map(ToString::to_string)
-        .collect::<std::collections::BTreeSet<_>>();
+    let mut known_tags = seen_proxy_tags.clone();
     if let Some(groups) = root.get("proxy-groups").and_then(Value::as_array) {
         for group in groups {
             if let Some(name) = group.as_object().and_then(|o| string_field(o, "name")) {
@@ -2346,16 +4513,92 @@ fn convert_clash_to_zero(clash: &Value) -> AppResult<(Value, Vec<ClashRuleProvid
         }
     }
 
-    let outbound_groups = root
-        .get("proxy-groups")
+    let mut total_regex_steps = advanced::MAX_CLASH_REGEX_STEPS_TOTAL;
+    let mut total_group_expansions = 0usize;
+    let mut outbound_groups = Vec::new();
+    if let Some(groups) = root.get("proxy-groups").and_then(Value::as_array) {
+        for group in groups {
+            if let Some(converted) = convert_clash_proxy_group(
+                group,
+                &known_tags,
+                &provider_tags,
+                &inline_proxy_tags,
+                &all_provider_proxy_tags,
+                &mut total_regex_steps,
+                &mut total_group_expansions,
+            )? {
+                outbound_groups.push(converted);
+            }
+        }
+    }
+
+    // Iteratively drop empty groups and prune references to dropped groups
+    // (for example when a proxy-provider fails to fetch).
+    prune_empty_clash_groups(&mut outbound_groups, &seen_proxy_tags, &mut known_tags);
+
+    let (outbounds, dropped_relay_tags) = apply_dialer_proxy_chains(
+        merged_proxies,
+        &mut outbound_groups,
+        &mut known_tags,
+        &skipped_outbound_tags,
+    )?;
+
+    if !dropped_relay_tags.is_empty() {
+        if let Some(source_rules) = root.get("rules").and_then(Value::as_array) {
+            if let Some(raw_match_target) = source_rules.iter().rev().find_map(|rule| {
+                let parts = rule
+                    .as_str()
+                    .map(|raw| raw.split(',').map(str::trim).collect::<Vec<_>>())?;
+                if parts.len() == 2 && parts[0].eq_ignore_ascii_case("MATCH") {
+                    Some(parts[1].to_string())
+                } else {
+                    None
+                }
+            }) {
+                if dropped_relay_tags.contains(raw_match_target.as_str()) {
+                    return Err(AppError::invalid_argument(format!(
+                        "订阅默认出口 MATCH 指向校验失败的中转节点 '{raw_match_target}'，已拒绝更新并保留旧配置"
+                    )));
+                }
+            }
+        }
+    }
+
+    let final_outbound = root
+        .get("rules")
         .and_then(Value::as_array)
-        .map(|groups| {
-            groups
+        .and_then(|rules| {
+            rules
                 .iter()
-                .filter_map(|group| convert_clash_proxy_group(group, &known_tags))
-                .collect::<Vec<_>>()
+                .rev()
+                .find_map(|rule| clash_match_outbound(rule, &known_tags))
         })
-        .unwrap_or_default();
+        .unwrap_or_else(|| {
+            outbound_groups
+                .first()
+                .and_then(|group| group.get("tag").and_then(Value::as_str))
+                .or_else(|| {
+                    outbounds
+                        .iter()
+                        .filter(|node| !advanced::is_builtin_or_special_outbound(node))
+                        .find_map(|node| node.get("tag").and_then(Value::as_str))
+                })
+                .unwrap_or("direct")
+                .to_string()
+        });
+
+    if !preserve_rules {
+        return Ok((
+            json!({
+                "outbounds": outbounds,
+                "outbound_groups": outbound_groups,
+                "route": {
+                    "final": { "type": "route", "outbound": final_outbound }
+                }
+            }),
+            Vec::new(),
+        ));
+    }
 
     let mut rules = Vec::new();
     if let Some(source_rules) = root.get("rules") {
@@ -2401,13 +4644,22 @@ fn convert_clash_to_zero(clash: &Value) -> AppResult<(Value, Vec<ClashRuleProvid
         })
         .map(ToString::to_string)
         .collect::<std::collections::BTreeSet<_>>();
-    let rule_providers = convert_clash_rule_providers(root, &referenced_rule_sets);
+    let (rule_providers, unmirrored_mrs_tags) =
+        convert_clash_rule_providers(root, &referenced_rule_sets);
+    if !unmirrored_mrs_tags.is_empty() {
+        let missing_mrs: Vec<&str> = unmirrored_mrs_tags.iter().map(String::as_str).collect();
+        return Err(AppError::invalid_argument(format!(
+            "订阅引用的 .mrs 二进制规则集缺少可靠的 YAML 镜像，已拒绝导入以保留原路由策略（如需跳过规则集请关闭「保留订阅规则」）：{}",
+            missing_mrs.join(", ")
+        )));
+    }
     let available_rule_sets = rule_providers
         .iter()
         .map(|provider| provider.tag.clone())
         .collect::<std::collections::BTreeSet<_>>();
     let missing = referenced_rule_sets
-        .difference(&available_rule_sets)
+        .iter()
+        .filter(|tag| !available_rule_sets.contains(*tag))
         .cloned()
         .collect::<Vec<_>>();
     if !missing.is_empty() {
@@ -2416,23 +4668,6 @@ fn convert_clash_to_zero(clash: &Value) -> AppResult<(Value, Vec<ClashRuleProvid
             missing.join(", ")
         )));
     }
-
-    let final_outbound = root
-        .get("rules")
-        .and_then(Value::as_array)
-        .and_then(|rules| {
-            rules
-                .iter()
-                .rev()
-                .find_map(|rule| clash_match_outbound(rule, &known_tags))
-        })
-        .unwrap_or_else(|| {
-            outbound_groups
-                .first()
-                .and_then(|group| group.get("tag").and_then(Value::as_str))
-                .unwrap_or("direct")
-                .to_string()
-        });
 
     Ok((
         json!({
@@ -2448,15 +4683,372 @@ fn convert_clash_to_zero(clash: &Value) -> AppResult<(Value, Vec<ClashRuleProvid
     ))
 }
 
+fn prune_empty_clash_groups(
+    outbound_groups: &mut Vec<Value>,
+    base_outbound_tags: &std::collections::BTreeSet<String>,
+    known_tags: &mut std::collections::BTreeSet<String>,
+) {
+    loop {
+        let mut valid_tags = base_outbound_tags.clone();
+        for group in outbound_groups.iter() {
+            if let Some(tag) = group.get("tag").and_then(Value::as_str) {
+                valid_tags.insert(tag.to_string());
+            }
+        }
+        let mut removed_any = false;
+        outbound_groups.retain_mut(|group| {
+            let Some(obj) = group.as_object_mut() else {
+                return false;
+            };
+            let members_key = if obj.contains_key("proxies") {
+                "proxies"
+            } else {
+                "outbounds"
+            };
+            let remaining = if let Some(members) =
+                obj.get_mut(members_key).and_then(Value::as_array_mut)
+            {
+                members.retain(|member| {
+                    member.as_str().is_some_and(|tag| {
+                        tag == "direct" || tag == "block" || valid_tags.contains(tag)
+                    })
+                });
+                members.len()
+            } else {
+                0
+            };
+            if remaining == 0 {
+                removed_any = true;
+                false
+            } else {
+                true
+            }
+        });
+        if !removed_any {
+            *known_tags = valid_tags;
+            break;
+        }
+    }
+}
+
+fn apply_dialer_proxy_chains(
+    mut proxies: Vec<ConvertedClashProxy>,
+    outbound_groups: &mut Vec<Value>,
+    known_tags: &mut std::collections::BTreeSet<String>,
+    skipped_outbound_tags: &std::collections::BTreeSet<String>,
+) -> AppResult<(Vec<Value>, std::collections::BTreeSet<String>)> {
+    let mut dropped_relay_tags = std::collections::BTreeSet::<String>::new();
+
+    // Iteratively validate relay chains until a fixed point is reached.
+    // A node whose `dialer-proxy` / `detour` fails validation is NEVER emitted as
+    // a bare direct landing outbound — it is removed from the output pool and all
+    // group references to it are scrubbed (rejecting the update if any group
+    // becomes empty, loses its explicit default, or leaves 0 usable nodes).
+    let resolved_relays: std::collections::BTreeMap<String, String> = loop {
+        let mut active_proxy_tags = std::collections::BTreeSet::new();
+        for proxy in &proxies {
+            active_proxy_tags.insert(proxy.tag.clone());
+        }
+
+        let mut group_types = std::collections::BTreeMap::<String, String>::new();
+        for group in outbound_groups.iter() {
+            if let (Some(tag), Some(kind)) = (
+                group.get("tag").and_then(Value::as_str),
+                group.get("type").and_then(Value::as_str),
+            ) {
+                group_types.insert(tag.to_string(), kind.to_string());
+            }
+        }
+
+        let mut valid_targets = active_proxy_tags.clone();
+        valid_targets.extend(group_types.keys().cloned());
+
+        let mut tentative_relays = std::collections::BTreeMap::<String, String>::new();
+        let mut invalid_this_round: Vec<(String, String, &'static str)> = Vec::new();
+
+        for proxy in &proxies {
+            let Some(raw_transit) = proxy.dialer_proxy.as_deref() else {
+                continue;
+            };
+            let trimmed_transit = raw_transit.trim();
+            if trimmed_transit.is_empty() {
+                continue;
+            }
+            let is_exact_skipped = skipped_outbound_tags.contains(trimmed_transit);
+            let is_active_target = valid_targets.contains(trimmed_transit);
+            let is_ci_skipped = !is_active_target
+                && skipped_outbound_tags
+                    .iter()
+                    .any(|tag| tag.eq_ignore_ascii_case(trimmed_transit));
+            if is_exact_skipped || is_ci_skipped {
+                invalid_this_round.push((
+                    proxy.tag.clone(),
+                    trimmed_transit.to_string(),
+                    "dialer-proxy target is skipped or unavailable",
+                ));
+                continue;
+            }
+            let has_ci_user_target = !is_active_target
+                && (valid_targets
+                    .iter()
+                    .any(|tag| tag.eq_ignore_ascii_case(trimmed_transit))
+                    || dropped_relay_tags
+                        .iter()
+                        .any(|tag| tag.eq_ignore_ascii_case(trimmed_transit)));
+            if has_ci_user_target {
+                invalid_this_round.push((
+                    proxy.tag.clone(),
+                    trimmed_transit.to_string(),
+                    "dialer-proxy target not found",
+                ));
+                continue;
+            }
+            if !is_active_target
+                && (trimmed_transit.eq_ignore_ascii_case("direct")
+                    || trimmed_transit.eq_ignore_ascii_case("pass"))
+            {
+                continue;
+            }
+            if !is_active_target
+                && (trimmed_transit.eq_ignore_ascii_case("reject")
+                    || trimmed_transit.eq_ignore_ascii_case("block"))
+            {
+                invalid_this_round.push((
+                    proxy.tag.clone(),
+                    trimmed_transit.to_string(),
+                    "cannot chain through block/reject",
+                ));
+                continue;
+            }
+            let Some(transit_tag) = normalize_outbound_ref_with_skipped(
+                trimmed_transit,
+                &valid_targets,
+                skipped_outbound_tags,
+            ) else {
+                invalid_this_round.push((
+                    proxy.tag.clone(),
+                    trimmed_transit.to_string(),
+                    "dialer-proxy target not found",
+                ));
+                continue;
+            };
+            if transit_tag == proxy.tag {
+                invalid_this_round.push((
+                    proxy.tag.clone(),
+                    transit_tag,
+                    "self-referencing dialer-proxy",
+                ));
+                continue;
+            }
+            if group_types.contains_key(&proxy.tag) {
+                invalid_this_round.push((
+                    proxy.tag.clone(),
+                    transit_tag,
+                    "node tag collides with an existing proxy group",
+                ));
+                continue;
+            }
+            if group_types.get(&transit_tag).map(String::as_str) == Some("fallback") {
+                invalid_this_round.push((
+                    proxy.tag.clone(),
+                    transit_tag,
+                    "fallback group cannot be used as a Zero relay hop",
+                ));
+                continue;
+            }
+            tentative_relays.insert(proxy.tag.clone(), transit_tag);
+        }
+
+        for (node_tag, transit_tag) in &tentative_relays {
+            if would_create_relay_or_group_cycle(
+                node_tag,
+                transit_tag,
+                outbound_groups,
+                &tentative_relays,
+            ) {
+                invalid_this_round.push((
+                    node_tag.clone(),
+                    transit_tag.clone(),
+                    "dialer-proxy introduces a group or relay reference cycle",
+                ));
+            }
+        }
+
+        if invalid_this_round.is_empty() {
+            break tentative_relays;
+        }
+
+        let mut failed_set = std::collections::BTreeSet::new();
+        for (node_tag, transit_tag, reason) in invalid_this_round {
+            if failed_set.insert(node_tag.clone()) {
+                warn_skipped_dialer_proxy(&node_tag, &transit_tag, reason);
+                dropped_relay_tags.insert(node_tag);
+            }
+        }
+        proxies.retain(|proxy| !failed_set.contains(&proxy.tag));
+
+        // Clean all proxy groups referencing dropped relay nodes; fail closed if any
+        // group becomes empty or loses its explicit default outbound.
+        for group in outbound_groups.iter_mut() {
+            let Some(obj) = group.as_object_mut() else {
+                continue;
+            };
+            let group_tag = obj
+                .get("tag")
+                .and_then(Value::as_str)
+                .unwrap_or("<unnamed>")
+                .to_string();
+            if let Some(default_tag) = obj.get("default").and_then(Value::as_str) {
+                if failed_set.contains(default_tag) {
+                    return Err(AppError::invalid_argument(format!(
+                        "代理组 '{group_tag}' 的默认出口指向校验失败的中转节点 '{default_tag}'，已拒绝更新并保留旧配置"
+                    )));
+                }
+            }
+            let members_key = if obj.contains_key("proxies") {
+                "proxies"
+            } else {
+                "outbounds"
+            };
+            if let Some(members) = obj.get_mut(members_key).and_then(Value::as_array_mut) {
+                let before = members.len();
+                members.retain(|member| {
+                    member
+                        .as_str()
+                        .is_none_or(|tag| !failed_set.contains(tag))
+                });
+                if before > 0 && members.is_empty() {
+                    return Err(AppError::invalid_argument(format!(
+                        "代理组 '{group_tag}' 在移除校验失败的中转节点后为空，已拒绝更新并保留旧配置"
+                    )));
+                }
+            }
+        }
+    };
+
+    for dropped in &dropped_relay_tags {
+        known_tags.remove(dropped);
+    }
+
+    if !dropped_relay_tags.is_empty() && proxies.is_empty() {
+        return Err(AppError::invalid_argument(
+            "移除校验失败的中转节点后订阅无可用代理节点，已拒绝更新并保留旧配置",
+        ));
+    }
+
+    let mut outbounds = Vec::with_capacity(proxies.len() + 2);
+    outbounds.push(json!({ "tag": "direct", "protocol": { "type": "direct" } }));
+    outbounds.push(json!({ "tag": "block", "protocol": { "type": "block" } }));
+
+    let mut used_tags = known_tags.clone();
+    used_tags.insert("direct".to_string());
+    used_tags.insert("block".to_string());
+
+    for mut proxy in proxies {
+        let Some(transit_tag) = resolved_relays.get(&proxy.tag) else {
+            outbounds.push(proxy.outbound);
+            continue;
+        };
+        let landing_tag = allocate_landing_leaf_tag(&proxy.tag, &mut used_tags);
+        if let Some(obj) = proxy.outbound.as_object_mut() {
+            obj.insert("tag".to_string(), Value::String(landing_tag.clone()));
+        }
+        outbounds.push(proxy.outbound);
+        outbound_groups.push(json!({
+            "tag": proxy.tag,
+            "type": "relay",
+            "proxies": [transit_tag, landing_tag],
+        }));
+    }
+
+    Ok((outbounds, dropped_relay_tags))
+}
+
+fn allocate_landing_leaf_tag(
+    base: &str,
+    used_tags: &mut std::collections::BTreeSet<String>,
+) -> String {
+    let first = format!("{base}__landing");
+    if used_tags.insert(first.clone()) {
+        return first;
+    }
+    let mut suffix = 2usize;
+    loop {
+        let candidate = format!("{base}__landing_{suffix}");
+        if used_tags.insert(candidate.clone()) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+fn would_create_relay_or_group_cycle(
+    new_group_tag: &str,
+    transit_tag: &str,
+    outbound_groups: &[Value],
+    tentative_relays: &std::collections::BTreeMap<String, String>,
+) -> bool {
+    let mut adjacency = std::collections::HashMap::<&str, Vec<&str>>::new();
+    for group in outbound_groups {
+        let Some(tag) = group.get("tag").and_then(Value::as_str) else {
+            continue;
+        };
+        let members = group
+            .get("proxies")
+            .or_else(|| group.get("outbounds"))
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+            .unwrap_or_default();
+        adjacency.insert(tag, members);
+    }
+    for (relay_tag, hop) in tentative_relays {
+        adjacency
+            .entry(relay_tag.as_str())
+            .or_default()
+            .push(hop.as_str());
+    }
+
+    let mut stack = vec![transit_tag];
+    let mut visited = std::collections::HashSet::new();
+    while let Some(current) = stack.pop() {
+        if current == new_group_tag {
+            return true;
+        }
+        if !visited.insert(current) {
+            continue;
+        }
+        if let Some(neighbors) = adjacency.get(current) {
+            for &next in neighbors {
+                stack.push(next);
+            }
+        }
+    }
+    false
+}
+
+fn warn_skipped_dialer_proxy(node_tag: &str, dialer_proxy: &str, reason: &str) {
+    crate::services::file_logger::emit(
+        "warn",
+        "subscription",
+        "subscription.dialer_proxy.skipped",
+        Some(json!({
+            "nodeTag": node_tag,
+            "dialerProxy": dialer_proxy,
+            "reason": reason,
+        })),
+    );
+}
+
 fn convert_clash_rule_providers(
     root: &Map<String, Value>,
     referenced: &std::collections::BTreeSet<String>,
-) -> Vec<ClashRuleProvider> {
+) -> (Vec<ClashRuleProvider>, std::collections::BTreeSet<String>) {
+    let mut skipped_mrs_tags = std::collections::BTreeSet::new();
     let Some(providers) = root.get("rule-providers").and_then(Value::as_object) else {
         for tag in referenced {
             warn_skipped_clash_rule_provider(tag, "rule-providers is missing");
         }
-        return Vec::new();
+        return (Vec::new(), skipped_mrs_tags);
     };
 
     let mut converted = Vec::with_capacity(referenced.len());
@@ -2469,22 +5061,86 @@ fn convert_clash_rule_providers(
             .unwrap_or_else(|| "http".to_string())
             .to_ascii_lowercase();
         if provider_type != "http" {
-            warn_skipped_clash_rule_provider(
-                tag,
-                &format!("unsupported provider type '{provider_type}'"),
-            );
+            warn_skipped_clash_rule_provider(tag, "unsupported provider type");
             continue;
         }
         let behavior = string_field(provider, "behavior")
             .unwrap_or_else(|| "classical".to_string())
             .to_ascii_lowercase();
-        if behavior != "classical" {
-            warn_skipped_clash_rule_provider(tag, &format!("unsupported behavior '{behavior}'"));
+        if !matches!(behavior.as_str(), "classical" | "domain" | "ipcidr") {
+            warn_skipped_clash_rule_provider(tag, "unsupported behavior");
             continue;
         }
-        let Some(url) = string_field(provider, "url") else {
+        let Some(raw_url) = string_field(provider, "url") else {
             warn_skipped_clash_rule_provider(tag, "provider URL is missing");
             continue;
+        };
+        let normalized_url = normalize_clash_rule_provider_url(&raw_url);
+        let declared_format = string_field(provider, "format")
+            .map(|value| value.to_ascii_lowercase())
+            .unwrap_or_else(|| {
+                if url_path_ends_with_mrs(&normalized_url) {
+                    "mrs".to_string()
+                } else {
+                    "yaml".to_string()
+                }
+            });
+        let is_mrs = declared_format == "mrs" || url_path_ends_with_mrs(&normalized_url);
+        let (effective_url, rule_format) = if is_mrs {
+            match resolve_known_mrs_yaml_mirror(&normalized_url) {
+                Some((mirror_url, mirror_strategy)) => {
+                    crate::services::file_logger::emit(
+                        "info",
+                        "subscription",
+                        "subscription.rule_provider.mrs_mirror_fallback",
+                        Some(json!({
+                            "ruleSetTagHash": log_safe_rule_set_tag_hash(tag),
+                            "behavior": behavior,
+                            "mirrorStrategy": mirror_strategy,
+                            "status": "mirrored",
+                        })),
+                    );
+                    let fmt = match behavior.as_str() {
+                        "domain" => "clash-domain-yaml",
+                        "ipcidr" => "clash-ipcidr-yaml",
+                        _ => "clash-classical-yaml",
+                    };
+                    (mirror_url, fmt.to_string())
+                }
+                None => {
+                    crate::services::file_logger::emit(
+                        "warn",
+                        "subscription",
+                        "subscription.rule_provider.mrs_mirror_fallback",
+                        Some(json!({
+                            "ruleSetTagHash": log_safe_rule_set_tag_hash(tag),
+                            "behavior": behavior,
+                            "mirrorStrategy": "none",
+                            "status": "unmirrored",
+                        })),
+                    );
+                    warn_skipped_clash_rule_provider(
+                        tag,
+                        "unsupported mrs rule-provider without known yaml mirror",
+                    );
+                    skipped_mrs_tags.insert(tag.clone());
+                    continue;
+                }
+            }
+        } else {
+            let fmt = match (behavior.as_str(), declared_format.as_str()) {
+                ("classical", "yaml") => "clash-classical-yaml",
+                ("classical", "text") => "clash-classical-text",
+                ("domain", "yaml") => "clash-domain-yaml",
+                ("domain", "text") => "clash-domain-text",
+                ("ipcidr", "yaml") => "clash-ipcidr-yaml",
+                ("ipcidr", "text") => "clash-ipcidr-text",
+                _ => {
+                    warn_skipped_clash_rule_provider(tag, "unsupported format");
+                    continue;
+                }
+            };
+            (normalized_url, fmt.to_string())
         };
         let update_interval_secs = provider
             .get("interval")
@@ -2496,20 +5152,92 @@ fn convert_clash_rule_providers(
             .filter(|seconds| *seconds > 0);
         converted.push(ClashRuleProvider {
             tag: tag.to_string(),
-            url: normalize_clash_rule_provider_url(&url),
+            url: effective_url,
+            format: rule_format,
             update_interval_secs,
         });
     }
-    converted
+    (converted, skipped_mrs_tags)
 }
 
-fn warn_skipped_clash_rule_provider(tag: &str, reason: &str) {
+fn url_path_ends_with_mrs(url: &str) -> bool {
+    reqwest::Url::parse(url)
+        .ok()
+        .is_some_and(|parsed| parsed.path().to_ascii_lowercase().ends_with(".mrs"))
+}
+
+fn resolve_known_mrs_yaml_mirror(url: &str) -> Option<(String, &'static str)> {
+    let mut parsed = reqwest::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let path = parsed.path().to_string();
+    if !path.to_ascii_lowercase().ends_with(".mrs") {
+        return None;
+    }
+    let is_jsdelivr = matches!(
+        host.as_str(),
+        "cdn.jsdelivr.net"
+            | "fastly.jsdelivr.net"
+            | "gcore.jsdelivr.net"
+            | "testingcf.jsdelivr.net"
+    );
+    let is_metacubex_geo = match host.as_str() {
+        "raw.githubusercontent.com" => {
+            path.starts_with("/MetaCubeX/meta-rules-dat/meta/geo/")
+                || path.starts_with("/MetaCubeX/meta-rules-dat/refs/heads/meta/geo/")
+        }
+        "github.com" => {
+            path.starts_with("/MetaCubeX/meta-rules-dat/raw/meta/geo/")
+                || path.starts_with("/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo/")
+        }
+        _ if is_jsdelivr => path.starts_with("/gh/MetaCubeX/meta-rules-dat@meta/geo/"),
+        _ => false,
+    };
+    let is_awavenue_ads = match host.as_str() {
+        "raw.githubusercontent.com" => {
+            path.starts_with("/TG-Twilight/AWAvenue-Ads-Rule/")
+                && path.ends_with("/Filters/AWAvenue-Ads-Rule-Clash.mrs")
+        }
+        "github.com" => {
+            path.starts_with("/TG-Twilight/AWAvenue-Ads-Rule/raw/")
+                && path.ends_with("/Filters/AWAvenue-Ads-Rule-Clash.mrs")
+        }
+        _ if is_jsdelivr => {
+            path.starts_with("/gh/TG-Twilight/AWAvenue-Ads-Rule@")
+                && path.ends_with("/Filters/AWAvenue-Ads-Rule-Clash.mrs")
+        }
+        _ => false,
+    };
+    let strategy = if is_metacubex_geo {
+        "metacubex_geo_yaml"
+    } else if is_awavenue_ads {
+        "awavenue_ads_yaml"
+    } else {
+        return None;
+    };
+    let yaml_path = format!("{}.yaml", &path[..path.len() - 4]);
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    parsed.set_path(&yaml_path);
+    Some((parsed.to_string(), strategy))
+}
+
+fn log_safe_rule_set_tag_hash(tag: &str) -> String {
+    let full = format!("{:x}", Sha256::digest(tag.as_bytes()));
+    full[..12].to_string()
+}
+
+fn warn_skipped_clash_rule_provider(tag: &str, reason: &'static str) {
     crate::services::file_logger::emit(
         "warn",
         "subscription",
         "subscription.rule_provider.definition_skipped",
         Some(json!({
-            "ruleSetTag": tag,
+            "ruleSetTagHash": log_safe_rule_set_tag_hash(tag),
             "reason": reason,
         })),
     );
@@ -2525,10 +5253,56 @@ fn normalize_clash_rule_provider_url(url: &str) -> String {
         .unwrap_or_else(|| url.to_string())
 }
 
-fn convert_clash_proxy(proxy: &Value) -> Option<Value> {
-    let source = proxy.as_object()?;
-    let tag = string_field(source, "name")?;
-    let proxy_type = string_field(source, "type")?.to_ascii_lowercase();
+enum ClashProxyConversion {
+    Converted(ConvertedClashProxy),
+    SkippedIncompatibleTransport {
+        tag: String,
+        protocol: String,
+        reason: &'static str,
+    },
+    SkippedInvalid,
+}
+
+fn warn_skipped_clash_outbound(tag: &str, protocol: &str, reason: &str) {
+    crate::services::file_logger::emit(
+        "warn",
+        "subscription",
+        "subscription.clash.outbound_skipped",
+        Some(json!({
+            "nodeTag": tag,
+            "protocolType": protocol,
+            "reason": reason,
+        })),
+    );
+}
+
+fn convert_clash_proxy_entry(proxy: &Value) -> Option<ConvertedClashProxy> {
+    match convert_clash_proxy_entry_detailed(proxy) {
+        ClashProxyConversion::Converted(entry) => Some(entry),
+        ClashProxyConversion::SkippedIncompatibleTransport {
+            tag,
+            protocol,
+            reason,
+        } => {
+            warn_skipped_clash_outbound(&tag, &protocol, reason);
+            None
+        }
+        ClashProxyConversion::SkippedInvalid => None,
+    }
+}
+
+fn convert_clash_proxy_entry_detailed(proxy: &Value) -> ClashProxyConversion {
+    let Some(source) = proxy.as_object() else {
+        return ClashProxyConversion::SkippedInvalid;
+    };
+    let Some(tag) = string_field(source, "name") else {
+        return ClashProxyConversion::SkippedInvalid;
+    };
+    let Some(proxy_type) = string_field(source, "type").map(|s| s.to_ascii_lowercase()) else {
+        return ClashProxyConversion::SkippedInvalid;
+    };
+    let dialer_proxy = string_field(source, "dialer-proxy")
+        .or_else(|| string_field(source, "dialer_proxy"));
 
     // Build the nested `protocol` object per Zero's strict serde schema.
     // Each protocol accepts only a specific field set; clash-only fields
@@ -2536,14 +5310,59 @@ fn convert_clash_proxy(proxy: &Value) -> Option<Value> {
     // are normalized or dropped in the builders. See:
     // https://docs.zerodenet.org/project/config#outbounds
     let protocol = match proxy_type.as_str() {
-        "ss" | "shadowsocks" => build_shadowsocks(source)?,
-        "ssr" => build_shadowsocksr(source)?,
-        "vmess" => build_vmess(source)?,
-        "vless" => build_vless(source)?,
-        "trojan" => build_trojan(source)?,
-        "socks5" | "socks" => build_socks(source)?,
-        "http" | "https" => build_http(source)?,
-        "hysteria2" | "hysteria" => build_hysteria2(source)?,
+        "ss" | "shadowsocks" => match build_shadowsocks(source) {
+            Some(p) => p,
+            None => return ClashProxyConversion::SkippedInvalid,
+        },
+        "ssr" => match build_shadowsocksr(source) {
+            Some(p) => p,
+            None => return ClashProxyConversion::SkippedInvalid,
+        },
+        "vmess" => match build_vmess(source) {
+            Ok(Some(p)) => p,
+            Ok(None) => return ClashProxyConversion::SkippedInvalid,
+            Err(reason) => {
+                return ClashProxyConversion::SkippedIncompatibleTransport {
+                    tag,
+                    protocol: proxy_type,
+                    reason,
+                };
+            }
+        },
+        "vless" => match build_vless(source) {
+            Ok(Some(p)) => p,
+            Ok(None) => return ClashProxyConversion::SkippedInvalid,
+            Err(reason) => {
+                return ClashProxyConversion::SkippedIncompatibleTransport {
+                    tag,
+                    protocol: proxy_type,
+                    reason,
+                };
+            }
+        },
+        "trojan" => match build_trojan(source) {
+            Ok(Some(p)) => p,
+            Ok(None) => return ClashProxyConversion::SkippedInvalid,
+            Err(reason) => {
+                return ClashProxyConversion::SkippedIncompatibleTransport {
+                    tag,
+                    protocol: proxy_type,
+                    reason,
+                };
+            }
+        },
+        "socks5" | "socks" => match build_socks(source) {
+            Some(p) => p,
+            None => return ClashProxyConversion::SkippedInvalid,
+        },
+        "http" | "https" => match build_http(source) {
+            Some(p) => p,
+            None => return ClashProxyConversion::SkippedInvalid,
+        },
+        "hysteria2" | "hysteria" => match build_hysteria2(source) {
+            Some(p) => p,
+            None => return ClashProxyConversion::SkippedInvalid,
+        },
         other => {
             // Unknown protocol — emit clash's own type tag so the kernel can
             // surface a clear "unsupported protocol" error instead of the node
@@ -2555,9 +5374,13 @@ fn convert_clash_proxy(proxy: &Value) -> Option<Value> {
     };
 
     let mut outbound = Map::new();
-    outbound.insert("tag".to_string(), Value::String(tag));
+    outbound.insert("tag".to_string(), Value::String(tag.clone()));
     outbound.insert("protocol".to_string(), Value::Object(protocol));
-    Some(Value::Object(outbound))
+    ClashProxyConversion::Converted(ConvertedClashProxy {
+        tag,
+        outbound: Value::Object(outbound),
+        dialer_proxy,
+    })
 }
 
 // ── per-protocol builders ──
@@ -2612,9 +5435,93 @@ fn build_shadowsocksr(s: &Map<String, Value>) -> Option<Map<String, Value>> {
     Some(p)
 }
 
-fn build_trojan(s: &Map<String, Value>) -> Option<Map<String, Value>> {
-    let (server, port) = server_port(s)?;
-    let password = string_field(s, "password")?;
+fn has_clash_non_tcp_transport(s: &Map<String, Value>) -> bool {
+    if let Some(network) = string_field(s, "network") {
+        if !matches!(network.to_ascii_lowercase().as_str(), "tcp" | "raw") {
+            return true;
+        }
+    }
+    const NON_TCP_OPT_KEYS: &[&str] = &[
+        "ws-opts",
+        "ws_opts",
+        "grpc-opts",
+        "grpc_opts",
+        "h2-opts",
+        "h2_opts",
+        "http-opts",
+        "http_opts",
+        "httpupgrade-opts",
+        "httpupgrade_opts",
+        "xhttp-opts",
+        "xhttp_opts",
+        "splithttp-opts",
+        "splithttp_opts",
+    ];
+    NON_TCP_OPT_KEYS
+        .iter()
+        .any(|key| s.get(*key).is_some_and(|v| !v.is_null()))
+}
+
+fn attach_ws_or_grpc_transport(
+    s: &Map<String, Value>,
+    p: &mut Map<String, Value>,
+) -> Result<(), &'static str> {
+    let network = string_field(s, "network").map(|value| value.to_ascii_lowercase());
+    match network.as_deref() {
+        Some("tcp") | Some("raw") => Ok(()),
+        Some("ws") => {
+            let ws = build_ws(s).ok_or("ws transport options are invalid or incomplete")?;
+            p.insert("ws".to_string(), Value::Object(ws));
+            Ok(())
+        }
+        Some("grpc") => {
+            let grpc = build_grpc(s).ok_or("grpc transport is missing service name")?;
+            p.insert("grpc".to_string(), Value::Object(grpc));
+            Ok(())
+        }
+        None => {
+            const UNSUPPORTED_OPT_KEYS: &[&str] = &[
+                "h2-opts",
+                "h2_opts",
+                "http-opts",
+                "http_opts",
+                "httpupgrade-opts",
+                "httpupgrade_opts",
+                "xhttp-opts",
+                "xhttp_opts",
+                "splithttp-opts",
+                "splithttp_opts",
+            ];
+            if UNSUPPORTED_OPT_KEYS
+                .iter()
+                .any(|key| s.get(*key).is_some_and(|v| !v.is_null()))
+            {
+                return Err("unsupported explicit transport options");
+            }
+            if let Some(ws) = build_ws(s) {
+                p.insert("ws".to_string(), Value::Object(ws));
+            } else if let Some(grpc) = build_grpc(s) {
+                p.insert("grpc".to_string(), Value::Object(grpc));
+            } else if s
+                .get("grpc-opts")
+                .or_else(|| s.get("grpc_opts"))
+                .is_some_and(Value::is_object)
+            {
+                return Err("grpc transport is missing service name");
+            }
+            Ok(())
+        }
+        Some(_) => Err("unsupported explicit transport network"),
+    }
+}
+
+fn build_trojan(s: &Map<String, Value>) -> Result<Option<Map<String, Value>>, &'static str> {
+    let Some((server, port)) = server_port(s) else {
+        return Ok(None);
+    };
+    let Some(password) = string_field(s, "password") else {
+        return Ok(None);
+    };
     let mut p = Map::new();
     p.insert("type".to_string(), json!("trojan"));
     p.insert("server".to_string(), json!(server));
@@ -2629,12 +5536,17 @@ fn build_trojan(s: &Map<String, Value>) -> Option<Map<String, Value>> {
     if let Some(fp) = resolve_client_fingerprint(s) {
         p.insert("client_fingerprint".to_string(), json!(fp));
     }
-    Some(p)
+    attach_ws_or_grpc_transport(s, &mut p)?;
+    Ok(Some(p))
 }
 
-fn build_vmess(s: &Map<String, Value>) -> Option<Map<String, Value>> {
-    let (server, port) = server_port(s)?;
-    let id = string_field(s, "uuid").or_else(|| string_field(s, "id"))?;
+fn build_vmess(s: &Map<String, Value>) -> Result<Option<Map<String, Value>>, &'static str> {
+    let Some((server, port)) = server_port(s) else {
+        return Ok(None);
+    };
+    let Some(id) = string_field(s, "uuid").or_else(|| string_field(s, "id")) else {
+        return Ok(None);
+    };
     let mut p = Map::new();
     p.insert("type".to_string(), json!("vmess"));
     p.insert("server".to_string(), json!(server));
@@ -2650,33 +5562,44 @@ fn build_vmess(s: &Map<String, Value>) -> Option<Map<String, Value>> {
     if let Some(tls) = build_tls(s) {
         p.insert("tls".to_string(), Value::Object(tls));
     }
-    if let Some(ws) = build_ws(s) {
-        p.insert("ws".to_string(), Value::Object(ws));
-    }
-    if let Some(grpc) = build_grpc(s) {
-        p.insert("grpc".to_string(), Value::Object(grpc));
-    }
-    Some(p)
+    attach_ws_or_grpc_transport(s, &mut p)?;
+    Ok(Some(p))
 }
 
-fn build_vless(s: &Map<String, Value>) -> Option<Map<String, Value>> {
-    let (server, port) = server_port(s)?;
-    let id = string_field(s, "uuid").or_else(|| string_field(s, "id"))?;
+fn build_vless(s: &Map<String, Value>) -> Result<Option<Map<String, Value>>, &'static str> {
+    let Some((server, port)) = server_port(s) else {
+        return Ok(None);
+    };
+    let Some(id) = string_field(s, "uuid").or_else(|| string_field(s, "id")) else {
+        return Ok(None);
+    };
     let mut p = Map::new();
     p.insert("type".to_string(), json!("vless"));
     p.insert("server".to_string(), json!(server));
     p.insert("port".to_string(), json!(port));
     p.insert("id".to_string(), json!(id));
+    if let Some(encryption) = string_field(s, "encryption") {
+        if !encryption.eq_ignore_ascii_case("none") {
+            p.insert("encryption".to_string(), json!(encryption));
+        }
+    }
+    if let Some(flow) = string_field(s, "flow") {
+        p.insert("flow".to_string(), json!(flow));
+    }
     if let Some(reality) = build_reality(s) {
+        // Zero VLESS forbids setting both `tls` and `reality`, and `reality`
+        // supports raw TCP only. Never silently strip non-TCP transport to TCP.
+        if has_clash_non_tcp_transport(s) {
+            return Err("VLESS REALITY does not support non-TCP transport");
+        }
         p.insert("reality".to_string(), Value::Object(reality));
+    } else {
+        if let Some(tls) = build_tls(s) {
+            p.insert("tls".to_string(), Value::Object(tls));
+        }
+        attach_ws_or_grpc_transport(s, &mut p)?;
     }
-    if let Some(tls) = build_tls(s) {
-        p.insert("tls".to_string(), Value::Object(tls));
-    }
-    if let Some(ws) = build_ws(s) {
-        p.insert("ws".to_string(), Value::Object(ws));
-    }
-    Some(p)
+    Ok(Some(p))
 }
 
 fn build_socks(s: &Map<String, Value>) -> Option<Map<String, Value>> {
@@ -2726,6 +5649,9 @@ fn build_hysteria2(s: &Map<String, Value>) -> Option<Map<String, Value>> {
     p.insert("server".to_string(), json!(server));
     p.insert("port".to_string(), json!(port));
     p.insert("password".to_string(), json!(password));
+    if let Some(sni) = resolve_sni(s) {
+        p.insert("server_name".to_string(), json!(sni));
+    }
     if let Some(insecure) = resolve_insecure(s) {
         p.insert("insecure".to_string(), json!(insecure));
     }
@@ -2737,13 +5663,15 @@ fn build_hysteria2(s: &Map<String, Value>) -> Option<Map<String, Value>> {
 
 // ── TLS / transport builders ──
 //
-// Clash spreads TLS across flat fields (sni, skip-cert-verify, alpn,
-// disable-sni) and models transports as `ws-opts` / `grpc-opts` /
-// `reality-opts`. Zero wants one nested object per outbound. Each builder
-// returns None when no relevant fields are present so the caller can skip
-// emitting an empty object.
+// Clash spreads TLS across flat fields (tls, sni/servername, skip-cert-verify,
+// alpn, disable-sni, client-fingerprint) and models transports as `ws-opts` /
+// `grpc-opts` / `reality-opts`. Zero wants one nested object per outbound.
 
 fn build_tls(s: &Map<String, Value>) -> Option<Map<String, Value>> {
+    let explicit_tls = s.get("tls").and_then(Value::as_bool);
+    if explicit_tls == Some(false) {
+        return None;
+    }
     let server_name = resolve_sni(s);
     let insecure = resolve_insecure(s);
     let alpn = s.get("alpn").and_then(Value::as_array).cloned();
@@ -2751,7 +5679,14 @@ fn build_tls(s: &Map<String, Value>) -> Option<Map<String, Value>> {
         .get("disable-sni")
         .or_else(|| s.get("disable_sni"))
         .and_then(Value::as_bool);
-    if server_name.is_none() && insecure.is_none() && alpn.is_none() && disable_sni.is_none() {
+    let client_fingerprint = resolve_client_fingerprint(s);
+    if explicit_tls != Some(true)
+        && server_name.is_none()
+        && insecure.is_none()
+        && alpn.is_none()
+        && disable_sni.is_none()
+        && client_fingerprint.is_none()
+    {
         return None;
     }
     let mut tls = Map::new();
@@ -2767,20 +5702,114 @@ fn build_tls(s: &Map<String, Value>) -> Option<Map<String, Value>> {
     if let Some(alpn) = alpn {
         tls.insert("alpn".to_string(), Value::Array(alpn));
     }
+    if let Some(fp) = client_fingerprint {
+        tls.insert("client_fingerprint".to_string(), json!(fp));
+    }
     Some(tls)
 }
 
+fn ws_path_has_ed_param(path: &str) -> bool {
+    let Some((_, query)) = path.split_once('?') else {
+        return false;
+    };
+    query.split('&').any(|pair| {
+        let key = pair.split_once('=').map(|(k, _)| k).unwrap_or(pair);
+        key.eq_ignore_ascii_case("ed")
+    })
+}
+
+fn fold_ws_max_early_data(path: &str, max_early_data: u64) -> String {
+    if ws_path_has_ed_param(path) {
+        return path.to_string();
+    }
+    if !path.contains('?') {
+        format!("{path}?ed={max_early_data}")
+    } else if path.ends_with('?') || path.ends_with('&') {
+        format!("{path}ed={max_early_data}")
+    } else {
+        format!("{path}&ed={max_early_data}")
+    }
+}
+
+fn is_reserved_ws_header(header_lower: &str) -> bool {
+    matches!(
+        header_lower,
+        "host"
+            | "connection"
+            | "upgrade"
+            | "sec-websocket-key"
+            | "sec-websocket-version"
+            | "sec-websocket-protocol"
+            | "sec-websocket-extensions"
+            | "sec-websocket-accept"
+    )
+}
+
 fn build_ws(s: &Map<String, Value>) -> Option<Map<String, Value>> {
+    let network = string_field(s, "network");
+    if let Some(net) = network.as_deref() {
+        if !net.eq_ignore_ascii_case("ws") {
+            return None;
+        }
+    }
+    let is_ws_network = network
+        .as_deref()
+        .is_some_and(|net| net.eq_ignore_ascii_case("ws"));
     let ws = s
         .get("ws-opts")
         .or_else(|| s.get("ws_opts"))
-        .and_then(Value::as_object)?;
+        .and_then(Value::as_object);
+    if ws.is_none() && !is_ws_network {
+        return None;
+    }
+
     let mut w = Map::new();
-    if let Some(path) = string_field(ws, "path") {
+    let raw_path = ws.and_then(|o| string_field(o, "path"));
+    let max_early_data = ws
+        .and_then(|o| o.get("max-early-data").or_else(|| o.get("max_early_data")))
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|raw| raw.trim().parse::<u64>().ok()))
+        })
+        .filter(|value| *value > 0);
+
+    let effective_path = if let Some(ed) = max_early_data {
+        let base = raw_path.as_deref().unwrap_or("/");
+        Some(fold_ws_max_early_data(base, ed))
+    } else if raw_path.is_some() {
+        raw_path
+    } else if is_ws_network {
+        Some("/".to_string())
+    } else {
+        None
+    };
+    if let Some(path) = effective_path {
         w.insert("path".to_string(), json!(path));
     }
-    if let Some(headers) = ws.get("headers").and_then(Value::as_object).cloned() {
-        w.insert("headers".to_string(), Value::Object(headers));
+
+    let mut ws_host = ws.and_then(|o| string_field(o, "host"));
+    let mut custom_headers = Map::new();
+    if let Some(headers) = ws.and_then(|o| o.get("headers")).and_then(Value::as_object) {
+        for (key, value) in headers {
+            let Some(val_str) = value.as_str() else {
+                continue;
+            };
+            let key_lower = key.to_ascii_lowercase();
+            if key_lower == "host" {
+                let trimmed = val_str.trim();
+                if ws_host.is_none() && !trimmed.is_empty() {
+                    ws_host = Some(trimmed.to_string());
+                }
+            } else if !is_reserved_ws_header(&key_lower) {
+                custom_headers.insert(key.clone(), Value::String(val_str.to_string()));
+            }
+        }
+    }
+    if let Some(host) = ws_host {
+        w.insert("host".to_string(), json!(host));
+    }
+    if !custom_headers.is_empty() {
+        w.insert("headers".to_string(), Value::Object(custom_headers));
     }
     if w.is_empty() {
         return None;
@@ -2788,7 +5817,19 @@ fn build_ws(s: &Map<String, Value>) -> Option<Map<String, Value>> {
     Some(w)
 }
 
+fn is_valid_grpc_authority(value: &str) -> bool {
+    !value.is_empty()
+        && !value
+            .bytes()
+            .any(|b| b <= 32 || b >= 127 || b"/?#@".contains(&b))
+}
+
 fn build_grpc(s: &Map<String, Value>) -> Option<Map<String, Value>> {
+    if let Some(net) = string_field(s, "network") {
+        if !net.eq_ignore_ascii_case("grpc") {
+            return None;
+        }
+    }
     let grpc = s
         .get("grpc-opts")
         .or_else(|| s.get("grpc_opts"))
@@ -2796,13 +5837,17 @@ fn build_grpc(s: &Map<String, Value>) -> Option<Map<String, Value>> {
     let service = string_field(grpc, "grpc-service-name")
         .or_else(|| string_field(grpc, "grpc_service_name"))
         .or_else(|| string_field(grpc, "service-name"))
-        .or_else(|| string_field(grpc, "serviceName"));
+        .or_else(|| string_field(grpc, "serviceName"))?;
     let mut g = Map::new();
-    if let Some(service) = service {
-        g.insert("service_name".to_string(), json!(service));
+    g.insert("service_names".to_string(), json!([service]));
+    if string_field(grpc, "mode").is_some_and(|mode| mode.eq_ignore_ascii_case("multi")) {
+        g.insert("multi_mode".to_string(), json!(true));
     }
-    if g.is_empty() {
-        return None;
+    if let Some(authority) = string_field(grpc, "authority")
+        .or_else(|| string_field(grpc, "host"))
+        .filter(|value| is_valid_grpc_authority(value))
+    {
+        g.insert("authority".to_string(), json!(authority));
     }
     Some(g)
 }
@@ -2823,6 +5868,12 @@ fn build_reality(s: &Map<String, Value>) -> Option<Map<String, Value>> {
         .or_else(|| resolve_sni(s));
     if let Some(server_name) = server_name {
         reality.insert("server_name".to_string(), json!(server_name));
+    }
+    if let Some(spider_x) = string_field(r, "spider-x").or_else(|| string_field(r, "spider_x")) {
+        reality.insert("spider_x".to_string(), json!(spider_x));
+    }
+    if let Some(fp) = resolve_client_fingerprint(s) {
+        reality.insert("client_fingerprint".to_string(), json!(fp));
     }
     Some(reality)
 }
@@ -2849,23 +5900,145 @@ fn resolve_client_fingerprint(s: &Map<String, Value>) -> Option<String> {
 fn convert_clash_proxy_group(
     group: &Value,
     known_tags: &std::collections::BTreeSet<String>,
-) -> Option<Value> {
-    let source = group.as_object()?;
-    let tag = string_field(source, "name")?;
+    provider_tags: &std::collections::BTreeMap<String, Vec<String>>,
+    inline_proxy_tags: &[String],
+    all_provider_proxy_tags: &[String],
+    total_regex_steps: &mut usize,
+    total_group_expansions: &mut usize,
+) -> AppResult<Option<Value>> {
+    let Some(source) = group.as_object() else {
+        return Ok(None);
+    };
+    let Some(tag) = string_field(source, "name") else {
+        return Ok(None);
+    };
     let group_type = string_field(source, "type")
         .unwrap_or_else(|| "select".to_string())
         .to_ascii_lowercase();
 
-    let members: Vec<Value> = source
-        .get("proxies")
-        .and_then(Value::as_array)?
-        .iter()
-        .filter_map(Value::as_str)
-        .filter_map(|t| normalize_outbound_ref(t, known_tags))
-        .map(Value::String)
-        .collect();
+    let raw_filter = optional_string_filter_field(source, "proxy-group", &tag, &["filter"])?;
+    let raw_exclude_filter = optional_string_filter_field(
+        source,
+        "proxy-group",
+        &tag,
+        &["exclude-filter", "exclude_filter"],
+    )?;
+    let include_re = compile_optional_clash_regex(
+        "proxy-group",
+        &tag,
+        "filter",
+        raw_filter.as_deref(),
+    )?;
+    let exclude_re = compile_optional_clash_regex(
+        "proxy-group",
+        &tag,
+        "exclude-filter",
+        raw_exclude_filter.as_deref(),
+    )?;
+    let mut group_regex_steps = (*total_regex_steps).min(advanced::MAX_CLASH_REGEX_STEPS_PER_GROUP);
+    let mut group_expansions = 0usize;
+
+    let mut members: Vec<Value> = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+
+    if let Some(proxies) = source.get("proxies").and_then(Value::as_array) {
+        for raw_member in proxies.iter().filter_map(Value::as_str) {
+            if let Some(normalized) = normalize_outbound_ref(raw_member, known_tags) {
+                if seen.insert(normalized.clone()) {
+                    members.push(Value::String(normalized));
+                }
+            }
+        }
+    }
+
+    let mut consider_candidate = |node_tag: &str| -> AppResult<()> {
+        if seen.contains(node_tag) || !known_tags.contains(node_tag) {
+            return Ok(());
+        }
+        group_expansions += 1;
+        *total_group_expansions += 1;
+        if group_expansions > advanced::MAX_CLASH_GROUP_EXPANSION
+            || *total_group_expansions > advanced::MAX_CLASH_TOTAL_GROUP_EXPANSIONS
+        {
+            return Err(AppError::invalid_argument(
+                "Clash 代理组节点展开数量超出安全上限，已拒绝此次订阅更新",
+            ));
+        }
+        if include_re.is_some() || exclude_re.is_some() {
+            let before = group_regex_steps;
+            let matched = {
+                let inc_ok = match &include_re {
+                    Some(re) => re.is_match_with_budget(node_tag, &mut group_regex_steps)?,
+                    None => true,
+                };
+                let exc_hit = if inc_ok {
+                    match &exclude_re {
+                        Some(re) => re.is_match_with_budget(node_tag, &mut group_regex_steps)?,
+                        None => false,
+                    }
+                } else {
+                    false
+                };
+                inc_ok && !exc_hit
+            };
+            let spent = before.saturating_sub(group_regex_steps);
+            *total_regex_steps = total_regex_steps.saturating_sub(spent);
+            if !matched {
+                return Ok(());
+            }
+        }
+        if seen.insert(node_tag.to_string()) {
+            members.push(Value::String(node_tag.to_string()));
+        }
+        Ok(())
+    };
+
+    if let Some(use_list) = source.get("use").and_then(Value::as_array) {
+        let mut seen_providers = std::collections::BTreeSet::new();
+        for provider_name in use_list.iter().filter_map(Value::as_str) {
+            let trimmed = provider_name.trim();
+            if trimmed.is_empty() || !seen_providers.insert(trimmed) {
+                continue;
+            }
+            if let Some(nodes) = provider_tags.get(trimmed) {
+                for node_tag in nodes {
+                    consider_candidate(node_tag)?;
+                }
+            }
+        }
+    }
+
+    let include_all = source
+        .get("include-all")
+        .or_else(|| source.get("include_all"))
+        .and_then(Value::as_bool)
+        == Some(true);
+    let include_all_proxies = include_all
+        || source
+            .get("include-all-proxies")
+            .or_else(|| source.get("include_all_proxies"))
+            .and_then(Value::as_bool)
+            == Some(true);
+    let include_all_providers = include_all
+        || source
+            .get("include-all-providers")
+            .or_else(|| source.get("include_all_providers"))
+            .and_then(Value::as_bool)
+            == Some(true);
+
+    if include_all_proxies {
+        for node_tag in inline_proxy_tags {
+            consider_candidate(node_tag)?;
+        }
+    }
+    if include_all_providers {
+        for node_tag in all_provider_proxy_tags {
+            consider_candidate(node_tag)?;
+        }
+    }
+
     if members.is_empty() {
-        return None;
+        return Ok(None);
     }
 
     let mapped_type = match group_type.as_str() {
@@ -2891,11 +6064,28 @@ fn convert_clash_proxy_group(
 
     match mapped_type {
         "url_test" => {
-            if let Some(url) = source.get("url") {
-                converted.insert("url".to_string(), url.clone());
+            if let Some(url) = string_field(source, "url") {
+                if url.starts_with("http://") {
+                    converted.insert("url".to_string(), Value::String(url));
+                } else if let Some(rest) = url.strip_prefix("https://") {
+                    converted.insert("url".to_string(), Value::String(format!("http://{rest}")));
+                }
             }
-            if let Some(interval) = source.get("interval") {
-                converted.insert("interval_seconds".to_string(), interval.clone());
+            if let Some(interval) = source
+                .get("interval")
+                .and_then(|v| {
+                    v.as_u64()
+                        .or_else(|| v.as_str().and_then(|raw| raw.trim().parse().ok()))
+                })
+                .filter(|secs| *secs > 0)
+            {
+                converted.insert("interval_seconds".to_string(), json!(interval));
+            }
+            if let Some(tolerance) = source.get("tolerance").and_then(|v| {
+                v.as_u64()
+                    .or_else(|| v.as_str().and_then(|raw| raw.trim().parse().ok()))
+            }) {
+                converted.insert("tolerance_ms".to_string(), json!(tolerance));
             }
         }
         "load_balance" => {
@@ -2906,7 +6096,7 @@ fn convert_clash_proxy_group(
         _ => {}
     }
 
-    Some(Value::Object(converted))
+    Ok(Some(Value::Object(converted)))
 }
 
 fn convert_clash_rule(
@@ -2978,9 +6168,29 @@ fn normalize_outbound_ref(
     tag: &str,
     known_tags: &std::collections::BTreeSet<String>,
 ) -> Option<String> {
+    normalize_outbound_ref_with_skipped(tag, known_tags, &std::collections::BTreeSet::new())
+}
+
+fn normalize_outbound_ref_with_skipped(
+    tag: &str,
+    known_tags: &std::collections::BTreeSet<String>,
+    skipped_outbound_tags: &std::collections::BTreeSet<String>,
+) -> Option<String> {
     let trimmed = tag.trim();
+    if trimmed.is_empty() || skipped_outbound_tags.contains(trimmed) {
+        return None;
+    }
     if known_tags.contains(trimmed) {
         return Some(trimmed.to_string());
+    }
+    if skipped_outbound_tags
+        .iter()
+        .any(|skipped| skipped.eq_ignore_ascii_case(trimmed))
+        || known_tags.iter().any(|known| {
+            known != "direct" && known != "block" && known.eq_ignore_ascii_case(trimmed)
+        })
+    {
+        return None;
     }
 
     match trimmed.to_ascii_uppercase().as_str() {
@@ -3006,27 +6216,116 @@ fn string_field(map: &Map<String, Value>, key: &str) -> Option<String> {
         .map(ToString::to_string)
 }
 
+/// Read an optional string filter field (`filter` / `exclude-filter`), distinguishing
+/// missing or `null` values (treated as unset) from explicit non-string YAML values
+/// (Sequence/Mapping/Number/Bool), which fail closed instead of silently relaxing the filter.
+fn optional_string_filter_field(
+    map: &Map<String, Value>,
+    scope: &str,
+    owner: &str,
+    keys: &[&str],
+) -> AppResult<Option<String>> {
+    let mut selected: Option<String> = None;
+    for &key in keys {
+        let Some(value) = map.get(key) else {
+            continue;
+        };
+        match value {
+            Value::Null => {}
+            Value::String(raw) => {
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() && selected.is_none() {
+                    selected = Some(trimmed.to_string());
+                }
+            }
+            _ => {
+                return Err(AppError::invalid_argument(format!(
+                    "{scope} '{owner}' 的 {key} 字段必须为字符串（不支持数组、对象、数字或布尔值），已拒绝此次订阅更新"
+                )));
+            }
+        }
+    }
+    Ok(selected)
+}
+
 // Per-protocol outbound construction lives in the `build_*` functions above.
 // Zero's strict serde needs an explicit field set per protocol, so a generic
 // key map is not enough — each protocol builds its own object.
 
+const BASE64_BUDGET_EXCEEDED_MESSAGE: &str =
+    "base64 payload exceeds maximum allowed size (8 MiB)";
+
+pub(crate) fn is_base64_budget_exceeded_error(error: &AppError) -> bool {
+    error.code == "invalid_argument"
+        && error
+            .message
+            .contains("exceeds maximum allowed size (8 MiB)")
+}
+
+fn is_base64_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'-' | b'_' | b'=')
+}
+
 fn decode_base64(content: &str) -> AppResult<Vec<u8>> {
-    let compact = content.split_whitespace().collect::<String>();
-    if compact.is_empty() {
+    const MAX_DECODED_BYTES: usize = znet_client_capabilities::network::MAX_BODY_BYTES;
+
+    let mut non_ws_len: usize = 0;
+    let mut trailing_pad_len: usize = 0;
+    for byte in content.bytes() {
+        if byte.is_ascii_whitespace() {
+            continue;
+        }
+        if !is_base64_byte(byte) {
+            return Err(AppError::invalid_argument(
+                "subscription response must be base64 encoded: invalid character",
+            ));
+        }
+        if byte == b'=' {
+            trailing_pad_len += 1;
+        } else {
+            trailing_pad_len = 0;
+        }
+        non_ws_len += 1;
+    }
+
+    if non_ws_len == 0 {
         return Err(AppError::invalid_argument(
             "subscription response must not be empty",
         ));
     }
 
+    let unpadded_len = non_ws_len.saturating_sub(trailing_pad_len);
+    if unpadded_len == 0 || unpadded_len % 4 == 1 {
+        return Err(AppError::invalid_argument(
+            "subscription response must be base64 encoded: invalid length",
+        ));
+    }
+    let estimated_decoded_bytes = (unpadded_len / 4) * 3
+        + match unpadded_len % 4 {
+            2 => 1,
+            3 => 2,
+            _ => 0,
+        };
+    if estimated_decoded_bytes > MAX_DECODED_BYTES {
+        return Err(AppError::invalid_argument(BASE64_BUDGET_EXCEEDED_MESSAGE));
+    }
+
+    let compact = content.split_whitespace().collect::<String>();
     let padded = pad_base64(&compact);
-    general_purpose::STANDARD
+    let decoded = general_purpose::STANDARD
         .decode(&padded)
         .or_else(|_| general_purpose::URL_SAFE.decode(&padded))
         .map_err(|error| AppError {
             code: "invalid_argument",
             message: format!("subscription response must be base64 encoded: {error}"),
             details: None,
-        })
+        })?;
+    if decoded.len() > MAX_DECODED_BYTES {
+        return Err(AppError::invalid_argument(
+            "decoded base64 payload exceeds maximum allowed size (8 MiB)",
+        ));
+    }
+    Ok(decoded)
 }
 
 fn pad_base64(content: &str) -> String {
@@ -3051,7 +6350,11 @@ fn prepare_synced_proxy_config_upsert(
     let existing_active = existing_profile
         .as_ref()
         .is_some_and(|profile| profile.active);
-    if parsed.format.contains("clash") {
+    if parsed.format.contains("clash")
+        || parsed.format.contains("uri")
+        || parsed.format.contains("sing-box")
+        || parsed.format.contains("surge")
+    {
         let (host, port) = {
             let config = lock(state.app_config(), "app_config")?;
             (config.local_proxy.host.clone(), config.local_proxy.port)
@@ -3098,6 +6401,8 @@ fn build_synced_proxy_config_upsert(
         path: Some(subscription.url.clone()),
         content: Some(content),
         active: Some(active),
+        preserve_rules: subscription.preserve_rules,
+        prefer_profile_dns: subscription.prefer_profile_dns,
     }
 }
 
@@ -3164,6 +6469,11 @@ fn synced_source_candidate(
     source.download_bytes = metadata.download_bytes;
     source.total_bytes = metadata.total_bytes;
     source.expire_at_unix_ms = metadata.expire_at_unix_ms;
+    if source.fetch_site_icon == Some(false) {
+        source.site_icon_data_url = None;
+    } else if let Some(icon) = metadata.site_icon_data_url.as_ref() {
+        source.site_icon_data_url = Some(icon.clone());
+    }
     source
 }
 
@@ -3305,6 +6615,8 @@ async fn run_auto_sync_pass(
         return;
     }
 
+    let batch =
+        std::sync::Arc::new(znet_client_capabilities::network::ConditionalGetBatch::default());
     for attempt in due {
         let attempt_label = match &attempt.kind {
             AutoSyncAttemptKind::Initial => "scheduled attempt".to_string(),
@@ -3312,7 +6624,7 @@ async fn run_auto_sync_pass(
                 format!("retry {number}/{AUTO_SYNC_MAX_RETRIES}")
             }
         };
-        match sync_by_id(app, state.inner(), &attempt.id, true).await {
+        match sync_by_id(app, state.inner(), &attempt.id, true, Some(batch.clone())).await {
             Ok(profile) => {
                 retry_states.remove(&attempt.id);
                 logs::znet_host_log_fields(
@@ -3946,6 +7258,8 @@ mod tests {
             &owner.remote_subscription_id,
         );
         let input = ProxyConfigUpsert {
+            preserve_rules: None,
+            prefer_profile_dns: None,
             id: Some(config_id.clone()),
             name: "Panel / Primary".into(),
             kernel: Some("zero".into()),
@@ -4068,6 +7382,8 @@ mod tests {
             content: Some(json!({"outbounds": []})),
             active,
             managed_source,
+            preserve_rules: None,
+            prefer_profile_dns: None,
             updated_at_unix_ms: 1,
             capabilities: Default::default(),
         }
@@ -4075,6 +7391,18 @@ mod tests {
 
     fn subscription_with_target(id: &str, target: Option<&str>) -> SubscriptionProfile {
         SubscriptionProfile {
+            node_filter: None,
+            website_url: None,
+            decrypt_password: None,
+            has_decrypt_password: false,
+            reload_after_update: None,
+            probe_after_update: None,
+            remove_failed_nodes_after_probe: None,
+            send_device_id: None,
+            preserve_rules: None,
+            prefer_profile_dns: None,
+            fetch_site_icon: None,
+            site_icon_data_url: None,
             id: id.into(),
             name: id.into(),
             url: format!("https://example.com/{id}"),
@@ -4086,6 +7414,7 @@ mod tests {
             policy_selections: Default::default(),
             update_interval_secs: None,
             user_agent: None,
+            use_proxy: None,
             node_count: None,
             upload_bytes: None,
             download_bytes: None,
@@ -4456,6 +7785,18 @@ rule-providers:
     #[test]
     fn synced_proxy_config_uses_json_target_format_after_source_conversion() {
         let subscription = SubscriptionProfile {
+            node_filter: None,
+            website_url: None,
+            decrypt_password: None,
+            has_decrypt_password: false,
+            reload_after_update: None,
+            probe_after_update: None,
+            remove_failed_nodes_after_probe: None,
+            send_device_id: None,
+            preserve_rules: None,
+            prefer_profile_dns: None,
+            fetch_site_icon: None,
+            site_icon_data_url: None,
             id: "subscription-1".to_string(),
             name: "Converted Clash".to_string(),
             url: "https://example.com/subscription".to_string(),
@@ -4467,6 +7808,7 @@ rule-providers:
             policy_selections: Default::default(),
             update_interval_secs: None,
             user_agent: None,
+            use_proxy: None,
             node_count: None,
             upload_bytes: None,
             download_bytes: None,
@@ -4681,6 +8023,18 @@ proxy-groups:
 
         let mk = |id: &str, enabled: bool, interval: Option<u64>, last_sync: Option<u64>| {
             SubscriptionProfile {
+                node_filter: None,
+                website_url: None,
+                decrypt_password: None,
+                has_decrypt_password: false,
+                reload_after_update: None,
+                probe_after_update: None,
+                remove_failed_nodes_after_probe: None,
+                send_device_id: None,
+                preserve_rules: None,
+                prefer_profile_dns: None,
+                fetch_site_icon: None,
+                site_icon_data_url: None,
                 id: id.to_string(),
                 name: id.to_string(),
                 url: "https://example.com/sub".to_string(),
@@ -4692,6 +8046,7 @@ proxy-groups:
                 policy_selections: Default::default(),
                 update_interval_secs: interval,
                 user_agent: None,
+                use_proxy: None,
                 node_count: None,
                 upload_bytes: None,
                 download_bytes: None,
@@ -4743,6 +8098,18 @@ proxy-groups:
             .lock()
             .unwrap()
             .push(SubscriptionProfile {
+                node_filter: None,
+                website_url: None,
+                decrypt_password: None,
+                has_decrypt_password: false,
+                reload_after_update: None,
+                probe_after_update: None,
+                remove_failed_nodes_after_probe: None,
+                send_device_id: None,
+                preserve_rules: None,
+                prefer_profile_dns: None,
+                fetch_site_icon: None,
+                site_icon_data_url: None,
                 id: "bounded".to_string(),
                 name: "Bounded".to_string(),
                 url: "https://example.com/sub".to_string(),
@@ -4754,6 +8121,7 @@ proxy-groups:
                 policy_selections: Default::default(),
                 update_interval_secs: Some(interval_secs),
                 user_agent: None,
+                use_proxy: None,
                 node_count: None,
                 upload_bytes: None,
                 download_bytes: None,
@@ -4839,6 +8207,18 @@ proxy-groups:
             .lock()
             .unwrap()
             .push(SubscriptionProfile {
+                node_filter: None,
+                website_url: None,
+                decrypt_password: None,
+                has_decrypt_password: false,
+                reload_after_update: None,
+                probe_after_update: None,
+                remove_failed_nodes_after_probe: None,
+                send_device_id: None,
+                preserve_rules: None,
+                prefer_profile_dns: None,
+                fetch_site_icon: None,
+                site_icon_data_url: None,
                 id: "manual-success".to_string(),
                 name: "Manual success".to_string(),
                 url: "https://example.com/sub".to_string(),
@@ -4850,6 +8230,7 @@ proxy-groups:
                 policy_selections: Default::default(),
                 update_interval_secs: Some(60),
                 user_agent: None,
+                use_proxy: None,
                 node_count: None,
                 upload_bytes: None,
                 download_bytes: None,
@@ -4876,6 +8257,4784 @@ proxy-groups:
                 .is_empty()
         );
         assert!(!retries.contains_key("manual-success"));
+    }
+
+    #[test]
+    fn legacy_subscription_json_without_use_proxy_deserializes_to_none() {
+        let legacy_json = json!({
+            "id": "sub-legacy",
+            "name": "Legacy Sub",
+            "url": "https://example.com/sub",
+            "enabled": true,
+            "kernel": "zero",
+            "format": "auto",
+            "targetProxyConfigId": null,
+            "updatedAtUnixMs": 1_700_000_000_000_u64,
+            "lastSyncAtUnixMs": null,
+            "lastError": null
+        });
+        let profile: SubscriptionProfile = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(profile.use_proxy, None);
+        let serialized = serde_json::to_value(&profile).unwrap();
+        assert!(
+            serialized.get("useProxy").is_none(),
+            "None use_proxy should be omitted when serializing"
+        );
+
+        let with_true: SubscriptionProfile = serde_json::from_value(json!({
+            "id": "sub-proxy",
+            "name": "Proxy Sub",
+            "url": "https://example.com/sub",
+            "enabled": true,
+            "kernel": "zero",
+            "format": "auto",
+            "targetProxyConfigId": null,
+            "useProxy": true,
+            "updatedAtUnixMs": 1_700_000_000_000_u64,
+            "lastSyncAtUnixMs": null,
+            "lastError": null
+        }))
+        .unwrap();
+        assert_eq!(with_true.use_proxy, Some(true));
+        assert_eq!(serde_json::to_value(&with_true).unwrap()["useProxy"], true);
+
+        let upsert: SubscriptionUpsert = serde_json::from_value(json!({
+            "name": "Upsert Sub",
+            "url": "https://example.com/sub",
+            "useProxy": false
+        }))
+        .unwrap();
+        assert_eq!(upsert.use_proxy, Some(false));
+
+        let legacy_upsert: SubscriptionUpsert = serde_json::from_value(json!({
+            "name": "Legacy Upsert",
+            "url": "https://example.com/sub"
+        }))
+        .unwrap();
+        assert_eq!(legacy_upsert.use_proxy, None);
+    }
+
+    #[test]
+    fn resolve_subscription_fetch_route_enforces_system_direct_proxy_and_honest_error() {
+        use crate::configuration::preferences::{http_endpoint, LocalHttpProxyEndpoint};
+        use crate::models::app_config::AppConfig;
+        use crate::runtime_host::OwnedManagedHttpProxy;
+        use crate::state::app_state::AppState;
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc, Mutex,
+        };
+        use znet_client_capabilities::network::{HopRoute, Route};
+
+        let https_url = "https://sub.example.com/feed";
+        let http_url = "http://sub.example.com/feed";
+        let empty_state = AppState::new(AppConfig::default());
+        let no_env: Arc<dyn Fn(&str) -> Option<String> + Send + Sync> = Arc::new(|_| None);
+        let no_system_proxy: Arc<dyn Fn(&str) -> Option<String> + Send + Sync> = Arc::new(|_| None);
+        let no_managed: Arc<dyn Fn() -> Option<OwnedManagedHttpProxy> + Send + Sync> =
+            Arc::new(|| None);
+
+        // Legacy unspecified (None) -> Route::System
+        assert!(matches!(
+            build_subscription_route_resolver(&empty_state, None)(https_url).unwrap(),
+            HopRoute::Static(Route::System)
+        ));
+
+        // Explicit direct (Some(false)) -> Route::Direct
+        assert!(matches!(
+            build_subscription_route_resolver(&empty_state, Some(false))(https_url).unwrap(),
+            HopRoute::Static(Route::Direct)
+        ));
+
+        // P1-2: A bare unowned TcpListener on the active profile's configured port MUST NOT be
+        // accepted when owned_managed_http_proxy() is None!
+        let unowned_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = unowned_listener.local_addr().unwrap().port();
+        let mut active_cfg = AppConfig::default();
+        active_cfg.local_proxy.host = "127.0.0.1".to_string();
+        active_cfg.local_proxy.port = port;
+        active_cfg.overrides.listener = true;
+        let active_profile = ProxyConfigProfile {
+            preserve_rules: None,
+            prefer_profile_dns: None,
+            id: "cfg-active".into(),
+            name: "Active".into(),
+            kernel: "zero".into(),
+            format: "json".into(),
+            path: None,
+            content: Some(json!({
+                "inbounds": [{
+                    "tag": "mixed-in",
+                    "listen": { "address": "127.0.0.1", "port": port },
+                    "protocol": { "type": "mixed" }
+                }]
+            })),
+            active: true,
+            policy_selections: Default::default(),
+            managed_source: None,
+            updated_at_unix_ms: 1,
+            capabilities: Default::default(),
+        };
+        let active_state = AppState::with_domain_data(
+            active_cfg,
+            vec![active_profile],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let owned_from_state = {
+            let state = active_state.clone();
+            Arc::new(move || state.owned_managed_http_proxy())
+        };
+        let unowned_err = build_subscription_route_resolver_with_probes(
+            Some(true),
+            owned_from_state,
+            no_system_proxy.clone(),
+            no_env.clone(),
+        )(https_url)
+        .err()
+        .expect("unowned listener must be rejected");
+        assert_eq!(unowned_err.code, "invalid_argument");
+        assert_eq!(unowned_err.message, NO_PROXY_AVAILABLE_ERROR);
+
+        // P1-2: Confirmed managed proxy ownership (pid, generation, endpoint, proxy_alive) succeeds while live
+        // AND invalidates immediately if process exits, restarts, or changes generation!
+        let managed_alive = Arc::new(AtomicBool::new(true));
+        let managed_gate = crate::runtime_host::DialGate::new_open();
+        let managed_slot = Arc::new(Mutex::new(Some(OwnedManagedHttpProxy {
+            pid: 4242,
+            generation: 7,
+            endpoint: LocalHttpProxyEndpoint::Http {
+                host: "127.0.0.1".to_string(),
+                port,
+            },
+            proxy_alive: managed_alive.clone(),
+            dial_gate: managed_gate.clone(),
+        })));
+        let managed_probe = {
+            let slot = managed_slot.clone();
+            Arc::new(move || slot.lock().unwrap().clone())
+        };
+        let managed_resolver = build_subscription_route_resolver_with_probes(
+            Some(true),
+            managed_probe,
+            no_system_proxy.clone(),
+            no_env.clone(),
+        );
+        match managed_resolver(https_url).unwrap() {
+            HopRoute::GuardedProxy {
+                host,
+                port: resolved_port,
+                acquire_dial_lease,
+                verify_after_transfer,
+            } => {
+                assert_eq!(host, "127.0.0.1");
+                assert_eq!(resolved_port, port);
+                assert!(acquire_dial_lease().is_ok());
+                assert!(verify_after_transfer().is_ok());
+            }
+            HopRoute::Static(other) => {
+                panic!("managed proxy must return GuardedProxy, got Static({other:?})")
+            }
+        }
+
+        // Simulated restart with new generation invalidates subsequent hops immediately
+        *managed_slot.lock().unwrap() = Some(OwnedManagedHttpProxy {
+            pid: 4242,
+            generation: 8,
+            endpoint: LocalHttpProxyEndpoint::Http {
+                host: "127.0.0.1".to_string(),
+                port,
+            },
+            proxy_alive: Arc::new(AtomicBool::new(true)),
+            dial_gate: crate::runtime_host::DialGate::new_open(),
+        });
+        let gen_err = managed_resolver(https_url).unwrap_err();
+        assert_eq!(gen_err.code, MANAGED_PROXY_LOST_CODE);
+        assert_eq!(gen_err.message, MANAGED_PROXY_LOST_ERROR);
+
+        // Simulated process exit invalidates subsequent hops immediately
+        managed_alive.store(false, Ordering::SeqCst);
+        *managed_slot.lock().unwrap() = None;
+        let exit_err = managed_resolver(https_url).unwrap_err();
+        assert_eq!(exit_err.code, MANAGED_PROXY_LOST_CODE);
+        assert_eq!(exit_err.message, MANAGED_PROXY_LOST_ERROR);
+        drop(unowned_listener);
+
+        // P2-2: Pure socks5-only managed inbound MUST NOT be treated as http://
+        let socks_only_profile = ProxyConfigProfile {
+            preserve_rules: None,
+            prefer_profile_dns: None,
+            id: "cfg-socks".into(),
+            name: "Socks Only".into(),
+            kernel: "zero".into(),
+            format: "json".into(),
+            path: None,
+            content: Some(json!({
+                "inbounds": [{
+                    "tag": "socks-in",
+                    "listen": { "address": "127.0.0.1", "port": 1080 },
+                    "protocol": { "type": "socks5" }
+                }]
+            })),
+            active: true,
+            policy_selections: Default::default(),
+            managed_source: None,
+            updated_at_unix_ms: 1,
+            capabilities: Default::default(),
+        };
+        let mut socks_cfg = AppConfig::default();
+        socks_cfg.overrides.listener = false;
+        let socks_only_state = AppState::with_domain_data(
+            socks_cfg,
+            vec![socks_only_profile],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let socks_endpoint = http_endpoint(&socks_only_state).unwrap();
+        assert_eq!(socks_endpoint, LocalHttpProxyEndpoint::Socks5Only);
+        let socks_alive = Arc::new(AtomicBool::new(true));
+        let socks_gate = crate::runtime_host::DialGate::new_open();
+        let socks_managed = Arc::new(move || {
+            Some(OwnedManagedHttpProxy {
+                pid: 4243,
+                generation: 1,
+                endpoint: socks_endpoint.clone(),
+                proxy_alive: socks_alive.clone(),
+                dial_gate: socks_gate.clone(),
+            })
+        });
+        let socks_err = build_subscription_route_resolver_with_probes(
+            Some(true),
+            socks_managed,
+            no_system_proxy.clone(),
+            no_env.clone(),
+        )(https_url)
+        .err()
+        .expect("socks5-only inbound must be rejected");
+        assert_eq!(socks_err.code, "invalid_argument");
+        assert_eq!(socks_err.message, SOCKS5_ONLY_LOCAL_PROXY_ERROR);
+
+        // P2-2: When socks5 inbound precedes an http/mixed inbound, preferences::http_endpoint picks http/mixed
+        let mixed_second_profile = ProxyConfigProfile {
+            preserve_rules: None,
+            prefer_profile_dns: None,
+            id: "cfg-socks-and-http".into(),
+            name: "Socks And Http".into(),
+            kernel: "zero".into(),
+            format: "json".into(),
+            path: None,
+            content: Some(json!({
+                "inbounds": [
+                    {
+                        "tag": "socks-in",
+                        "listen": { "address": "127.0.0.1", "port": 1080 },
+                        "protocol": { "type": "socks5" }
+                    },
+                    {
+                        "tag": "http-in",
+                        "listen": { "address": "127.0.0.1", "port": 7891 },
+                        "protocol": { "type": "http" }
+                    }
+                ]
+            })),
+            active: true,
+            policy_selections: Default::default(),
+            managed_source: None,
+            updated_at_unix_ms: 1,
+            capabilities: Default::default(),
+        };
+        let mut mixed_second_cfg = AppConfig::default();
+        mixed_second_cfg.overrides.listener = false;
+        let mixed_second_state = AppState::with_domain_data(
+            mixed_second_cfg,
+            vec![mixed_second_profile],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let mixed_second_endpoint = http_endpoint(&mixed_second_state).unwrap();
+        assert_eq!(
+            mixed_second_endpoint,
+            LocalHttpProxyEndpoint::Http {
+                host: "127.0.0.1".to_string(),
+                port: 7891,
+            }
+        );
+
+        // P1-1: Desktop system proxy returns explicit Route::Proxy(...), NEVER Route::System!
+        assert!(matches!(
+            build_subscription_route_resolver_with_probes(
+                Some(true),
+                no_managed.clone(),
+                Arc::new(move |url| {
+                    assert_eq!(url, https_url);
+                    Some("http://127.0.0.1:7897".to_string())
+                }),
+                no_env.clone(),
+            )(https_url)
+            .unwrap(),
+            HopRoute::Static(Route::Proxy(ref proxy)) if proxy == "http://127.0.0.1:7897"
+        ));
+
+        // P1-1: NO_PROXY prevents system proxy fallback from matching excluded hosts!
+        let no_proxy_for_example: Arc<dyn Fn(&str) -> Option<String> + Send + Sync> =
+            Arc::new(|key: &str| match key {
+                "NO_PROXY" => Some(".example.com".to_string()),
+                _ => None,
+            });
+        assert_eq!(
+            build_subscription_route_resolver_with_probes(
+                Some(true),
+                no_managed.clone(),
+                Arc::new(|_| Some("http://127.0.0.1:7897".to_string())),
+                no_proxy_for_example,
+            )(https_url)
+            .err()
+            .expect("NO_PROXY must block system proxy fallback")
+            .message,
+            NO_PROXY_AVAILABLE_ERROR
+        );
+
+        // P1-1: Scheme mismatch (HTTP_PROXY only for https:// target) MUST be rejected!
+        let http_only_env: Arc<dyn Fn(&str) -> Option<String> + Send + Sync> =
+            Arc::new(|key: &str| match key {
+                "HTTP_PROXY" => Some("http://127.0.0.1:8080".to_string()),
+                _ => None,
+            });
+        let http_only_resolver = build_subscription_route_resolver_with_probes(
+            Some(true),
+            no_managed.clone(),
+            no_system_proxy.clone(),
+            http_only_env,
+        );
+        assert_eq!(
+            http_only_resolver(https_url)
+                .err()
+                .expect("HTTP_PROXY must not satisfy https://")
+                .message,
+            NO_PROXY_AVAILABLE_ERROR
+        );
+        assert!(matches!(
+            http_only_resolver(http_url).unwrap(),
+            HopRoute::Static(Route::Proxy(ref proxy)) if proxy == "http://127.0.0.1:8080"
+        ));
+
+        // P1-1: NO_PROXY match MUST reject env proxy instead of falling back to direct/System!
+        let no_proxy_env: Arc<dyn Fn(&str) -> Option<String> + Send + Sync> =
+            Arc::new(|key: &str| match key {
+                "HTTPS_PROXY" => Some("http://127.0.0.1:8443".to_string()),
+                "NO_PROXY" => Some("localhost,.example.com".to_string()),
+                _ => None,
+            });
+        let no_proxy_resolver = build_subscription_route_resolver_with_probes(
+            Some(true),
+            no_managed.clone(),
+            no_system_proxy.clone(),
+            no_proxy_env,
+        );
+        assert_eq!(
+            no_proxy_resolver(https_url)
+                .err()
+                .expect("NO_PROXY must block env proxy")
+                .message,
+            NO_PROXY_AVAILABLE_ERROR
+        );
+        assert!(matches!(
+            no_proxy_resolver("https://sub.other.org/feed").unwrap(),
+            HopRoute::Static(Route::Proxy(ref proxy)) if proxy == "http://127.0.0.1:8443"
+        ));
+
+        // P1-1: Unsupported socks5:// env proxy is rejected
+        let socks_env: Arc<dyn Fn(&str) -> Option<String> + Send + Sync> =
+            Arc::new(|key: &str| match key {
+                "ALL_PROXY" => Some("socks5://127.0.0.1:1080".to_string()),
+                _ => None,
+            });
+        assert_eq!(
+            build_subscription_route_resolver_with_probes(
+                Some(true),
+                no_managed,
+                no_system_proxy,
+                socks_env,
+            )(https_url)
+            .err()
+            .expect("socks5:// env proxy must be rejected")
+            .message,
+            NO_PROXY_AVAILABLE_ERROR
+        );
+    }
+
+    #[test]
+    fn cross_host_redirect_to_no_proxy_aborts_before_connecting() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+
+        // Excluded target listener MUST receive 0 connections after hop 1 redirects to it.
+        let excluded_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        excluded_listener.set_nonblocking(true).unwrap();
+        let excluded_addr = excluded_listener.local_addr().unwrap();
+        let excluded_target_url = format!("http://{excluded_addr}/b");
+        let redirect_location = excluded_target_url.clone();
+
+        // Mock HTTP proxy serves hop 1 with 302 -> excluded target, and MUST NOT receive hop 2.
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_url = format!("http://{}", proxy_listener.local_addr().unwrap());
+        let proxy_listener_for_assert = proxy_listener.try_clone().unwrap();
+        let proxy_server = std::thread::spawn(move || {
+            let (mut stream, _) = proxy_listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            assert!(
+                req.starts_with("GET http://sub.example/a "),
+                "hop 1 must go through explicit proxy, got: {req}"
+            );
+            let response = format!(
+                "HTTP/1.1 302 Found\r\nLocation: {redirect_location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+
+        let env_proxy = proxy_url.clone();
+        let no_proxy_entry = format!("excluded.local,{excluded_addr}");
+        let resolver = build_subscription_route_resolver_with_probes(
+            Some(true),
+            Arc::new(|| None),
+            Arc::new(|_| None),
+            Arc::new(move |key: &str| match key {
+                "HTTP_PROXY" => Some(env_proxy.clone()),
+                "NO_PROXY" => Some(no_proxy_entry.clone()),
+                _ => None,
+            }),
+        );
+
+        let manager = znet_client_core::capability::Manager::default();
+        let err = fetch_subscription_conditional_blocking_with_route(
+            &manager,
+            "http://sub.example/a",
+            "ZNet-RedirectTest/1",
+            &Default::default(),
+            &resolver,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "invalid_argument");
+        assert_eq!(err.message, NO_PROXY_AVAILABLE_ERROR);
+
+        proxy_server.join().unwrap();
+        proxy_listener_for_assert.set_nonblocking(true).unwrap();
+        assert!(
+            matches!(excluded_listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "excluded redirect target must receive 0 connections"
+        );
+        assert!(
+            matches!(proxy_listener_for_assert.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "proxy must receive 0 connections for NO_PROXY-excluded hop 2"
+        );
+    }
+
+    #[test]
+    fn managed_runtime_exit_between_redirect_hops_aborts_with_managed_proxy_lost() {
+        use crate::configuration::preferences::LocalHttpProxyEndpoint;
+        use crate::runtime_host::OwnedManagedHttpProxy;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc, Mutex,
+        };
+
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_port = proxy_listener.local_addr().unwrap().port();
+        let proxy_listener_for_assert = proxy_listener.try_clone().unwrap();
+
+        let proxy_alive = Arc::new(AtomicBool::new(true));
+        let managed_slot = Arc::new(Mutex::new(Some(OwnedManagedHttpProxy {
+            pid: 5150,
+            generation: 3,
+            endpoint: LocalHttpProxyEndpoint::Http {
+                host: "127.0.0.1".to_string(),
+                port: proxy_port,
+            },
+            proxy_alive: proxy_alive.clone(),
+            dial_gate: crate::runtime_host::DialGate::new_open(),
+        })));
+        let managed_slot_for_server = managed_slot.clone();
+        let proxy_alive_for_server = proxy_alive.clone();
+
+        // Hop 1 succeeds via managed proxy and responds 302 -> other.example/b,
+        // while simulating managed core exit BEFORE hop 2 can be sent.
+        let proxy_server = std::thread::spawn(move || {
+            let (mut stream, _) = proxy_listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            assert!(
+                req.starts_with("GET http://sub.example/a "),
+                "hop 1 must go through managed proxy, got: {req}"
+            );
+            // Simulate managed runtime exiting between hop 1 and hop 2!
+            proxy_alive_for_server.store(false, Ordering::SeqCst);
+            *managed_slot_for_server.lock().unwrap() = None;
+            let response = "HTTP/1.1 302 Found\r\nLocation: http://other.example/b\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+
+        let resolver = build_subscription_route_resolver_with_probes(
+            Some(true),
+            Arc::new(move || managed_slot.lock().unwrap().clone()),
+            Arc::new(|_| Some("http://127.0.0.1:9999".to_string())),
+            Arc::new(|_| None),
+        );
+
+        let manager = znet_client_core::capability::Manager::default();
+        let err = fetch_subscription_conditional_blocking_with_route(
+            &manager,
+            "http://sub.example/a",
+            "ZNet-RedirectOwnerTest/1",
+            &Default::default(),
+            &resolver,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, MANAGED_PROXY_LOST_CODE);
+        assert_eq!(err.message, MANAGED_PROXY_LOST_ERROR);
+
+        proxy_server.join().unwrap();
+        proxy_listener_for_assert.set_nonblocking(true).unwrap();
+        assert!(
+            matches!(proxy_listener_for_assert.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "old proxy listener must receive 0 connections for hop 2 after managed runtime exits"
+        );
+    }
+
+    #[test]
+    fn managed_proxy_toctou_invalidation_after_hop_resolve_makes_zero_connections() {
+        use crate::configuration::preferences::LocalHttpProxyEndpoint;
+        use crate::runtime_host::OwnedManagedHttpProxy;
+        use std::net::TcpListener;
+        use std::sync::{
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        proxy_listener.set_nonblocking(true).unwrap();
+        let proxy_port = proxy_listener.local_addr().unwrap().port();
+
+        // Simulate the exact TOCTOU window:
+        // 1. resolve_hop probes owned_managed_proxy() and sees proxy_alive == true.
+        // 2. Right after resolve_hop builds HopRoute::GuardedProxy (and BEFORE .send() dials),
+        //    stop_with_cleanup flips proxy_alive to false.
+        // 3. GuardedProxyResolver::resolve runs inside .send(), sees proxy_alive == false,
+        //    aborts before TcpStream::connect, and surfaces managed_proxy_lost with 0 TCP connections.
+        let proxy_alive = Arc::new(AtomicBool::new(true));
+        let dial_gate = crate::runtime_host::DialGate::new_open();
+        let owned = OwnedManagedHttpProxy {
+            pid: 6161,
+            generation: 9,
+            endpoint: LocalHttpProxyEndpoint::Http {
+                host: "127.0.0.1".to_string(),
+                port: proxy_port,
+            },
+            proxy_alive: proxy_alive.clone(),
+            dial_gate: dial_gate.clone(),
+        };
+        let probe_calls = Arc::new(AtomicUsize::new(0));
+        let inner_resolver = build_subscription_route_resolver_with_probes(
+            Some(true),
+            {
+                let owned = owned.clone();
+                let calls = probe_calls.clone();
+                Arc::new(move || {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    if owned.proxy_alive.load(Ordering::SeqCst) {
+                        Some(owned.clone())
+                    } else {
+                        None
+                    }
+                })
+            },
+            Arc::new(|_| None),
+            Arc::new(|_| None),
+        );
+        let toctou_resolver: RouteResolver = {
+            let alive = proxy_alive.clone();
+            let gate = dial_gate.clone();
+            Arc::new(move |url| {
+                let hop_route = inner_resolver(url)?;
+                // Invalidate AFTER resolve_hop succeeds and BEFORE dial bridge connects!
+                alive.store(false, Ordering::SeqCst);
+                gate.close_and_drain();
+                Ok(hop_route)
+            })
+        };
+
+        let manager = znet_client_core::capability::Manager::default();
+        let err = fetch_subscription_conditional_blocking_with_route(
+            &manager,
+            "http://sub.example/feed",
+            "ZNet-ToctouTest/1",
+            &Default::default(),
+            &toctou_resolver,
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, MANAGED_PROXY_LOST_CODE);
+        assert_eq!(err.message, MANAGED_PROXY_LOST_ERROR);
+        assert!(probe_calls.load(Ordering::SeqCst) >= 1);
+        assert!(
+            matches!(proxy_listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "old managed proxy listener must receive 0 TCP connections when invalidated after resolve_hop"
+        );
+    }
+
+    #[test]
+    fn suspended_or_retired_managed_proxy_is_rejected_in_system_and_env_fallback() {
+        use crate::models::app_config::AppConfig;
+        use crate::state::app_state::AppState;
+        use std::sync::Arc;
+        use znet_client_capabilities::network::{HopRoute, Route};
+
+        // Simulate a live desktop managed child whose HTTP proxy on 127.0.0.1:7890
+        // is suspended during a live port switch to 17890.
+        let state = AppState::new(AppConfig::default());
+        #[cfg(unix)]
+        {
+            state.runtime_host().install_test_managed_http_proxy(
+                "/tmp/znet-blocked-fallback.sock",
+                "inst-fallback",
+                "127.0.0.1",
+                7890,
+            );
+            assert!(state
+                .runtime_host()
+                .pre_invalidate_managed_http_proxy_if_changing(
+                    Some("/tmp/znet-blocked-fallback.sock"),
+                    &json!({
+                        "inbounds": [{
+                            "tag": "mixed-in",
+                            "listen": { "address": "127.0.0.1", "port": 17890 },
+                            "protocol": { "type": "mixed" }
+                        }]
+                    }),
+                ));
+            assert!(state.owned_managed_http_proxy().is_none());
+            assert!(state.is_suspended_or_retired_managed_proxy_url("http://127.0.0.1:7890"));
+            assert!(state.is_suspended_or_retired_managed_proxy_url("http://localhost:7890"));
+            assert!(state.is_suspended_or_retired_managed_proxy_url("http://[::1]:7890"));
+            assert!(state.is_suspended_or_retired_managed_proxy_url("http://0.0.0.0:7890"));
+            assert!(state.is_suspended_or_retired_managed_proxy_url("http://[::]:7890"));
+            assert!(!state.is_suspended_or_retired_managed_proxy_url("http://10.0.0.5:3128"));
+        }
+
+        let is_blocked: Arc<dyn Fn(&str) -> bool + Send + Sync> = {
+            let blocked_state = state.clone();
+            Arc::new(move |url| {
+                #[cfg(unix)]
+                {
+                    blocked_state.is_suspended_or_retired_managed_proxy_url(url)
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = &blocked_state;
+                    url.contains(":7890")
+                }
+            })
+        };
+
+        // 1. Desktop system proxy still pointing to suspended 127.0.0.1:7890 MUST be rejected!
+        let sys_ip_err = build_subscription_route_resolver_with_probes_and_blocked(
+            Some(true),
+            Arc::new(|| None),
+            is_blocked.clone(),
+            Arc::new(|_| Some("http://127.0.0.1:7890".to_string())),
+            Arc::new(|_| None),
+        )("https://sub.example/feed")
+        .unwrap_err();
+        assert_eq!(sys_ip_err.code, MANAGED_PROXY_LOST_CODE);
+        assert_eq!(sys_ip_err.message, MANAGED_PROXY_LOST_ERROR);
+
+        // 2. Desktop system proxy pointing to loopback alias localhost:7890 MUST ALSO be rejected!
+        let sys_localhost_err = build_subscription_route_resolver_with_probes_and_blocked(
+            Some(true),
+            Arc::new(|| None),
+            is_blocked.clone(),
+            Arc::new(|_| Some("http://localhost:7890".to_string())),
+            Arc::new(|_| None),
+        )("https://sub.example/feed")
+        .unwrap_err();
+        assert_eq!(sys_localhost_err.code, MANAGED_PROXY_LOST_CODE);
+
+        // 2b. Wildcard/unspecified local aliases 0.0.0.0:7890 and [::]:7890 MUST match symmetrically!
+        for wildcard_proxy in ["http://0.0.0.0:7890", "http://[::]:7890"] {
+            let wildcard_err = build_subscription_route_resolver_with_probes_and_blocked(
+                Some(true),
+                Arc::new(|| None),
+                is_blocked.clone(),
+                Arc::new(move |_| Some(wildcard_proxy.to_string())),
+                Arc::new(|_| None),
+            )("https://sub.example/feed")
+            .unwrap_err();
+            assert_eq!(wildcard_err.code, MANAGED_PROXY_LOST_CODE);
+        }
+
+        // 2c. Blocked system proxy MUST fail immediately with managed_proxy_lost and NEVER fall through to HTTPS_PROXY!
+        let no_fallthrough_err = build_subscription_route_resolver_with_probes_and_blocked(
+            Some(true),
+            Arc::new(|| None),
+            is_blocked.clone(),
+            Arc::new(|_| Some("http://127.0.0.1:7890".to_string())),
+            Arc::new(|key| match key {
+                "HTTPS_PROXY" => Some("http://198.51.100.10:8080".to_string()),
+                _ => None,
+            }),
+        )("https://sub.example/feed")
+        .unwrap_err();
+        assert_eq!(no_fallthrough_err.code, MANAGED_PROXY_LOST_CODE);
+
+        // 3. Env HTTPS_PROXY pointing to suspended/retired 127.0.0.1:7890 MUST be rejected!
+        let env_err = build_subscription_route_resolver_with_probes_and_blocked(
+            Some(true),
+            Arc::new(|| None),
+            is_blocked.clone(),
+            Arc::new(|_| None),
+            Arc::new(|key| match key {
+                "HTTPS_PROXY" => Some("http://127.0.0.1:7890".to_string()),
+                _ => None,
+            }),
+        )("https://sub.example/feed")
+        .unwrap_err();
+        assert_eq!(env_err.code, MANAGED_PROXY_LOST_CODE);
+
+        // 4. Unrelated external proxy is NOT blocked and remains usable.
+        assert!(matches!(
+            build_subscription_route_resolver_with_probes_and_blocked(
+                Some(true),
+                Arc::new(|| None),
+                is_blocked,
+                Arc::new(|_| Some("http://10.0.0.5:3128".to_string())),
+                Arc::new(|_| None),
+            )("https://sub.example/feed")
+            .unwrap(),
+            HopRoute::Static(Route::Proxy(ref proxy)) if proxy == "http://10.0.0.5:3128"
+        ));
+
+        #[cfg(unix)]
+        state.runtime_host().stop_test_managed_child();
+    }
+
+    #[test]
+    fn upsert_validates_advanced_fields_retains_or_clears_password_and_redacts_ipc() {
+        let state = AppState::with_domain_data(
+            Default::default(),
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        );
+
+        // Invalid website_url rejected immediately at save time.
+        let bad_site = upsert_with_persist(
+            &state,
+            SubscriptionUpsert {
+                id: None,
+                name: "Bad Site".into(),
+                url: "https://sub.example.com/feed".into(),
+                enabled: Some(true),
+                kernel: None,
+                format: None,
+                target_proxy_config_id: None,
+                update_interval_secs: None,
+                user_agent: None,
+                use_proxy: None,
+                node_filter: None,
+                website_url: Some("javascript:alert(1)".into()),
+                decrypt_password: None,
+                clear_decrypt_password: None,
+                reload_after_update: None,
+                probe_after_update: None,
+                remove_failed_nodes_after_probe: None,
+                send_device_id: None,
+                preserve_rules: None,
+                prefer_profile_dns: None,
+                fetch_site_icon: None,
+            },
+            |_| Ok(()),
+        );
+        assert!(bad_site.is_err());
+
+        // Invalid node_filter rejected immediately at save time.
+        let bad_filter = upsert_with_persist(
+            &state,
+            SubscriptionUpsert {
+                id: None,
+                name: "Bad Filter".into(),
+                url: "https://sub.example.com/feed".into(),
+                enabled: Some(true),
+                kernel: None,
+                format: None,
+                target_proxy_config_id: None,
+                update_interval_secs: None,
+                user_agent: None,
+                use_proxy: None,
+                node_filter: Some("!".into()),
+                website_url: None,
+                decrypt_password: None,
+                clear_decrypt_password: None,
+                reload_after_update: None,
+                probe_after_update: None,
+                remove_failed_nodes_after_probe: None,
+                send_device_id: None,
+                preserve_rules: None,
+                prefer_profile_dns: None,
+                fetch_site_icon: None,
+            },
+            |_| Ok(()),
+        );
+        assert!(bad_filter.is_err());
+
+        // Create subscription with password + probe=false + remove_failed=true (must force remove_failed=false).
+        let created = upsert_with_persist(
+            &state,
+            SubscriptionUpsert {
+                id: Some("sub-adv-1".into()),
+                name: "Adv Sub".into(),
+                url: "https://sub.example.com/feed".into(),
+                enabled: Some(true),
+                kernel: Some("zero".into()),
+                format: Some("auto".into()),
+                target_proxy_config_id: None,
+                update_interval_secs: Some(3600),
+                user_agent: None,
+                use_proxy: Some(false),
+                node_filter: Some("HK|JP, !Expired".into()),
+                website_url: Some("https://portal.example.com/home".into()),
+                decrypt_password: Some("my-secret-pw-123".into()),
+                clear_decrypt_password: None,
+                reload_after_update: Some(false),
+                probe_after_update: Some(false),
+                remove_failed_nodes_after_probe: Some(true),
+                send_device_id: Some(true),
+                preserve_rules: Some(false),
+                prefer_profile_dns: Some(true),
+                fetch_site_icon: Some(true),
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+
+        // Returned IPC DTO is redacted: no plaintext password, has_decrypt_password == true.
+        assert_eq!(created.decrypt_password, None);
+        assert!(created.has_decrypt_password);
+        assert_eq!(created.remove_failed_nodes_after_probe, Some(false));
+        assert_eq!(created.reload_after_update, Some(false));
+        assert_eq!(created.send_device_id, Some(true));
+        assert_eq!(created.preserve_rules, Some(false));
+        assert_eq!(created.prefer_profile_dns, Some(true));
+        assert_eq!(created.fetch_site_icon, Some(true));
+        let json_out = serde_json::to_string(&created).unwrap();
+        assert!(!json_out.contains("my-secret-pw-123"));
+        assert!(json_out.contains("\"hasDecryptPassword\":true"));
+
+        // Seed a verified site_icon_data_url and confirm Debug redacts/summarizes its length while UI keeps it.
+        state.subscriptions().lock().unwrap()[0].site_icon_data_url =
+            Some("data:image/png;base64,iVBORw0KGgo=".into());
+
+        // Stored state keeps plaintext password for sync decryption, while Debug & catalog redact it.
+        let stored = state.subscriptions().lock().unwrap()[0].clone();
+        assert_eq!(stored.decrypt_password.as_deref(), Some("my-secret-pw-123"));
+        let debug_str = format!("{stored:?}");
+        assert!(!debug_str.contains("my-secret-pw-123"));
+        assert!(!debug_str.contains("iVBORw0KGgo="));
+        assert!(debug_str.contains("<data_url len="));
+        assert_eq!(
+            stored.redacted_for_ui().site_icon_data_url.as_deref(),
+            Some("data:image/png;base64,iVBORw0KGgo=")
+        );
+        let catalog = crate::services::configuration_catalog::list(&state).unwrap();
+        let catalog_json = serde_json::to_string(&catalog).unwrap();
+        assert!(!catalog_json.contains("my-secret-pw-123"));
+        assert!(catalog_json.contains("\"hasDecryptPassword\":true"));
+
+        // Subsequent edit with None / empty password and clear_decrypt_password=None retains old password.
+        let edited = upsert_with_persist(
+            &state,
+            SubscriptionUpsert {
+                id: Some("sub-adv-1".into()),
+                name: "Adv Sub Renamed".into(),
+                url: "https://sub.example.com/feed".into(),
+                enabled: Some(true),
+                kernel: Some("zero".into()),
+                format: Some("auto".into()),
+                target_proxy_config_id: None,
+                update_interval_secs: Some(3600),
+                user_agent: None,
+                use_proxy: Some(false),
+                node_filter: Some("HK|JP".into()),
+                website_url: Some("https://portal.example.com/home".into()),
+                decrypt_password: Some(String::new()),
+                clear_decrypt_password: None,
+                reload_after_update: Some(false),
+                probe_after_update: Some(true),
+                remove_failed_nodes_after_probe: Some(true),
+                send_device_id: Some(true),
+                preserve_rules: Some(false),
+                prefer_profile_dns: Some(true),
+                fetch_site_icon: None,
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert!(edited.has_decrypt_password);
+        assert_eq!(edited.decrypt_password, None);
+        assert_eq!(edited.remove_failed_nodes_after_probe, Some(true));
+        assert_eq!(edited.fetch_site_icon, Some(true));
+        assert_eq!(
+            edited.site_icon_data_url.as_deref(),
+            Some("data:image/png;base64,iVBORw0KGgo=")
+        );
+        assert_eq!(
+            state.subscriptions().lock().unwrap()[0]
+                .decrypt_password
+                .as_deref(),
+            Some("my-secret-pw-123")
+        );
+
+        // Omitting node_filter & website_url (None) preserves existing values; clear_decrypt_password=true wipes password.
+        let cleared = upsert_with_persist(
+            &state,
+            SubscriptionUpsert {
+                id: Some("sub-adv-1".into()),
+                name: "Adv Sub Cleared".into(),
+                url: "https://sub.example.com/feed".into(),
+                enabled: Some(true),
+                kernel: Some("zero".into()),
+                format: Some("auto".into()),
+                target_proxy_config_id: None,
+                update_interval_secs: Some(3600),
+                user_agent: None,
+                use_proxy: Some(false),
+                node_filter: None,
+                website_url: None,
+                decrypt_password: None,
+                clear_decrypt_password: Some(true),
+                reload_after_update: None,
+                probe_after_update: None,
+                remove_failed_nodes_after_probe: None,
+                send_device_id: None,
+                preserve_rules: None,
+                prefer_profile_dns: None,
+                fetch_site_icon: Some(false),
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert!(!cleared.has_decrypt_password);
+        assert_eq!(cleared.decrypt_password, None);
+        assert_eq!(cleared.node_filter.as_deref(), Some("HK|JP"));
+        assert_eq!(
+            cleared.website_url.as_deref(),
+            Some("https://portal.example.com/home")
+        );
+        assert_eq!(cleared.fetch_site_icon, Some(false));
+        assert_eq!(cleared.site_icon_data_url, None);
+        assert_eq!(state.subscriptions().lock().unwrap()[0].decrypt_password, None);
+
+        // Passing explicit empty/blank strings clears node_filter and website_url symmetrically.
+        let blanked = upsert_with_persist(
+            &state,
+            SubscriptionUpsert {
+                id: Some("sub-adv-1".into()),
+                name: "Adv Sub Blanked".into(),
+                url: "https://sub.example.com/feed".into(),
+                enabled: Some(true),
+                kernel: Some("zero".into()),
+                format: Some("auto".into()),
+                target_proxy_config_id: None,
+                update_interval_secs: Some(3600),
+                user_agent: None,
+                use_proxy: Some(false),
+                node_filter: Some("   ".into()),
+                website_url: Some("".into()),
+                decrypt_password: None,
+                clear_decrypt_password: None,
+                reload_after_update: None,
+                probe_after_update: None,
+                remove_failed_nodes_after_probe: None,
+                send_device_id: None,
+                preserve_rules: None,
+                prefer_profile_dns: None,
+                fetch_site_icon: None,
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(blanked.node_filter, None);
+        assert_eq!(blanked.website_url, None);
+    }
+
+    #[test]
+    fn post_update_prune_removes_failed_nodes_and_guards_against_emptying_all() {
+        use std::collections::HashSet;
+
+        let config = json!({
+            "inbounds": [{
+                "tag": "mixed-in",
+                "listen": { "address": "127.0.0.1", "port": 10808 },
+                "protocol": { "type": "mixed" }
+            }],
+            "outbounds": [
+                { "tag": "direct", "protocol": { "type": "direct" } },
+                { "tag": "HK-1", "protocol": { "type": "socks5", "server": "1.1.1.1", "port": 1080 } },
+                { "tag": "US-Dead", "protocol": { "type": "socks5", "server": "1.1.1.2", "port": 1080 } }
+            ],
+            "outbound_groups": [
+                { "tag": "Proxy", "type": "selector", "outbounds": ["HK-1", "US-Dead"] }
+            ],
+            "route": { "final": { "type": "route", "outbound": "Proxy" } }
+        });
+        let mut profile = proxy_profile("cfg-prune", true, None);
+        profile.content = Some(config);
+        let mut sub = subscription_with_target("sub-prune", Some("cfg-prune"));
+        sub.probe_after_update = Some(true);
+        sub.remove_failed_nodes_after_probe = Some(true);
+        sub.reload_after_update = Some(false);
+        sub.prefer_profile_dns = Some(true);
+        let state = AppState::with_domain_data(
+            Default::default(),
+            vec![profile],
+            vec![sub.clone()],
+            vec![],
+            vec![],
+        );
+
+        // Partial failure prunes only failed node, updates node_count, and keeps options.
+        let (upsert, next_source) = build_pruned_subscription_update(
+            &state,
+            &sub,
+            &HashSet::from(["US-Dead".to_string()]),
+            12345,
+        )
+        .unwrap()
+        .expect("should produce pruned update");
+        assert_eq!(next_source.node_count, Some(1));
+        assert_eq!(upsert.prefer_profile_dns, Some(true));
+        let pruned_content = upsert.content.unwrap();
+        assert_eq!(advanced::proxy_node_tags(&pruned_content), vec!["HK-1"]);
+        assert_eq!(pruned_content["outbound_groups"][0]["outbounds"], json!(["HK-1"]));
+
+        // Total failure (all nodes failed) triggers 0-node guard and returns None.
+        let guarded = build_pruned_subscription_update(
+            &state,
+            &sub,
+            &HashSet::from(["HK-1".to_string(), "US-Dead".to_string()]),
+            12345,
+        )
+        .unwrap();
+        assert!(guarded.is_none());
+    }
+
+    #[tokio::test]
+    async fn e2e_encrypted_subscription_sync_applies_device_headers_decrypt_strip_rules_and_filter() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let clash_yaml = r#"
+proxies:
+  - name: HK-IEPL
+    type: ss
+    server: 1.1.1.1
+    port: 443
+    cipher: aes-128-gcm
+    password: pass
+  - name: JP-Expired
+    type: ss
+    server: 1.1.1.2
+    port: 443
+    cipher: aes-128-gcm
+    password: pass
+  - name: SG-Fast
+    type: ss
+    server: 1.1.1.3
+    port: 443
+    cipher: aes-128-gcm
+    password: pass
+proxy-groups:
+  - name: Proxy
+    type: select
+    proxies:
+      - HK-IEPL
+      - JP-Expired
+      - SG-Fast
+rules:
+  - DOMAIN-SUFFIX,example.com,DIRECT
+  - MATCH,Proxy
+"#;
+        let secret = "e2e-sync-secret";
+        let encrypted_body = advanced::encrypt_subscription_payload_compact(clash_yaml, secret);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body_for_server = encrypted_body.clone();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut headers = std::collections::BTreeMap::new();
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+                }
+            }
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+                body_for_server.len(),
+                body_for_server
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            headers
+        });
+
+        let mut sub = subscription_with_target("sub-e2e-adv", Some("cfg-e2e-adv"));
+        sub.url = format!("http://{addr}/feed");
+        sub.format = "clash".into();
+        sub.use_proxy = Some(false);
+        sub.decrypt_password = Some(secret.into());
+        sub.has_decrypt_password = true;
+        sub.send_device_id = Some(true);
+        sub.preserve_rules = Some(false);
+        sub.prefer_profile_dns = Some(true);
+        sub.reload_after_update = Some(false);
+        sub.node_filter = Some("HK|SG, !Expired".into());
+
+        // Exercise fetch with anonymous device headers + decrypt + strip rules + filter.
+        let extra_headers = advanced::anonymous_device_headers_in_dir(temp_dir.path()).unwrap();
+        let resolver = build_subscription_route_resolver_with_probes(
+            Some(false),
+            std::sync::Arc::new(|| None),
+            std::sync::Arc::new(|_| None),
+            std::sync::Arc::new(|_| None),
+        );
+        let state = AppState::with_domain_data(
+            Default::default(),
+            vec![],
+            vec![sub.clone()],
+            vec![],
+            vec![],
+        );
+        let cap_manager = state.capabilities().clone();
+        let fetch_url = sub.url.clone();
+        let resolver_for_fetch = resolver.clone();
+        let fetched = tokio::task::spawn_blocking(move || {
+            fetch_subscription_conditional_blocking_with_route_and_headers(
+                &cap_manager,
+                &fetch_url,
+                "ZNet-Sink/test",
+                &Default::default(),
+                &extra_headers,
+                &resolver_for_fetch,
+                None,
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        let seen_headers = server.join().unwrap();
+        assert!(seen_headers.contains_key("x-hwid"));
+        assert_eq!(seen_headers.get("x-device-model").map(String::as_str), Some("ZNet-Sink"));
+
+        let decrypted = advanced::decrypt_subscription_payload(
+            &fetched.content,
+            sub.decrypt_password.as_deref().unwrap(),
+        )
+        .unwrap();
+        let mut parsed = parse_subscription_content(&decrypted, &sub.format).unwrap();
+        advanced::strip_imported_route_rules(&mut parsed.content);
+        parsed.rule_providers.clear();
+        let remaining =
+            advanced::apply_node_filter(&mut parsed.content, sub.node_filter.as_deref().unwrap())
+                .unwrap();
+        assert_eq!(remaining, 2);
+        assert_eq!(count_proxy_nodes(&parsed.content), 2);
+        assert!(parsed.content.pointer("/route/rules").is_none());
+        assert!(parsed.content.pointer("/route/rule_sets").is_none());
+
+        let prepared = prepare_parsed_subscription(
+            &state,
+            &sub,
+            parsed,
+            "ZNet-Sink/test".into(),
+            resolver,
+            None,
+        )
+        .await
+        .unwrap();
+        let upsert =
+            prepare_synced_proxy_config_upsert(&state, &sub, "cfg-e2e-adv", prepared).unwrap();
+        assert_eq!(upsert.preserve_rules, Some(false));
+        assert_eq!(upsert.prefer_profile_dns, Some(true));
+        let final_tags = advanced::proxy_node_tags(upsert.content.as_ref().unwrap());
+        assert_eq!(final_tags, vec!["HK-IEPL", "SG-Fast"]);
+    }
+
+    #[test]
+    fn upsert_preserves_omitted_fields_clears_blank_and_syncs_prefer_profile_dns_and_site_icon() {
+        let initial_profile = ProxyConfigProfile {
+            preserve_rules: None,
+            prefer_profile_dns: Some(false),
+            policy_selections: Default::default(),
+            id: "cfg-linked".into(),
+            name: "Linked".into(),
+            kernel: "zero".into(),
+            format: "zero-json".into(),
+            path: None,
+            content: Some(json!({
+                "outbounds": [{ "tag": "direct", "protocol": { "type": "direct" } }],
+                "route": { "final": { "type": "direct" } }
+            })),
+            active: true,
+            managed_source: None,
+            updated_at_unix_ms: 1,
+            capabilities: Default::default(),
+        };
+        let initial_sub = SubscriptionProfile {
+            id: "sub-upsert-test".into(),
+            name: "Initial".into(),
+            url: "https://example.com/sub".into(),
+            enabled: true,
+            kernel: "zero".into(),
+            format: "auto".into(),
+            user_agent: None,
+            use_proxy: None,
+            target_proxy_config_id: Some("cfg-linked".into()),
+            updated_at_unix_ms: 1,
+            last_sync_at_unix_ms: None,
+            last_error: None,
+            node_count: Some(1),
+            upload_bytes: None,
+            download_bytes: None,
+            used_bytes: None,
+            total_bytes: None,
+            expire_at_unix_ms: None,
+            update_interval_secs: None,
+            policy_selections: Default::default(),
+            managed_source: None,
+            node_filter: Some("HK|JP".into()),
+            decrypt_password: None,
+            has_decrypt_password: false,
+            send_device_id: None,
+            preserve_rules: Some(true),
+            prefer_profile_dns: Some(false),
+            reload_after_update: None,
+            probe_after_update: None,
+            remove_failed_nodes_after_probe: None,
+            website_url: Some("https://portal.example.com".into()),
+            fetch_site_icon: Some(true),
+            site_icon_data_url: Some("data:image/png;base64,iVBORw0KGgo=".into()),
+        };
+        let state = AppState::with_domain_data(
+            crate::models::app_config::AppConfig::default(),
+            vec![initial_profile],
+            vec![initial_sub],
+            vec![],
+            vec![],
+        );
+
+        // Omitting node_filter / website_url / fetch_site_icon preserves existing values,
+        // and updating prefer_profile_dns syncs linked ProxyConfigProfile.prefer_profile_dns.
+        let preserved = upsert_with_relational_persist(
+            &state,
+            SubscriptionUpsert {
+                id: Some("sub-upsert-test".into()),
+                name: "Initial".into(),
+                url: "https://example.com/sub".into(),
+                enabled: Some(false),
+                kernel: None,
+                format: None,
+                user_agent: None,
+                use_proxy: None,
+                target_proxy_config_id: None,
+                update_interval_secs: None,
+                node_filter: None,
+                decrypt_password: None,
+                clear_decrypt_password: None,
+                send_device_id: None,
+                preserve_rules: None,
+                prefer_profile_dns: Some(true),
+                reload_after_update: None,
+                probe_after_update: None,
+                remove_failed_nodes_after_probe: None,
+                website_url: None,
+                fetch_site_icon: None,
+            },
+            |_, _| Ok(false),
+        )
+        .unwrap();
+        assert_eq!(preserved.node_filter.as_deref(), Some("HK|JP"));
+        assert_eq!(
+            preserved.website_url.as_deref(),
+            Some("https://portal.example.com")
+        );
+        assert_eq!(preserved.fetch_site_icon, Some(true));
+        assert!(preserved.site_icon_data_url.is_some());
+        assert_eq!(preserved.prefer_profile_dns, Some(true));
+        let linked_profile = lock(state.proxy_configs(), "proxy_config")
+            .unwrap()
+            .iter()
+            .find(|p| p.id == "cfg-linked")
+            .cloned()
+            .unwrap();
+        assert_eq!(linked_profile.prefer_profile_dns, Some(true));
+
+        // Explicit blank strings clear node_filter & website_url; fetch_site_icon=Some(false) clears data URL.
+        let cleared = upsert_with_relational_persist(
+            &state,
+            SubscriptionUpsert {
+                id: Some("sub-upsert-test".into()),
+                name: "Initial".into(),
+                url: "https://example.com/sub".into(),
+                enabled: Some(true),
+                kernel: None,
+                format: None,
+                user_agent: None,
+                use_proxy: None,
+                target_proxy_config_id: None,
+                update_interval_secs: None,
+                node_filter: Some("   ".into()),
+                decrypt_password: None,
+                clear_decrypt_password: None,
+                send_device_id: None,
+                preserve_rules: None,
+                prefer_profile_dns: None,
+                reload_after_update: None,
+                probe_after_update: None,
+                remove_failed_nodes_after_probe: None,
+                website_url: Some("  ".into()),
+                fetch_site_icon: Some(false),
+            },
+            |_, _| Ok(false),
+        )
+        .unwrap();
+        assert_eq!(cleared.node_filter, None);
+        assert_eq!(cleared.website_url, None);
+        assert_eq!(cleared.fetch_site_icon, Some(false));
+        assert_eq!(cleared.site_icon_data_url, None);
+    }
+
+    #[test]
+    fn parse_subscription_clash_with_preserve_rules_false_strips_unsupported_rules_before_validation(
+    ) {
+        let clash_yaml = r#"
+proxies:
+  - name: "HK-1"
+    type: ss
+    server: 198.51.100.10
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+proxy-groups:
+  - name: "Proxy"
+    type: select
+    proxies:
+      - "HK-1"
+rule-providers:
+  remote_ads:
+    type: http
+    behavior: domain
+    url: "https://example.com/ads.yaml"
+    path: ./rules/ads.yaml
+rules:
+  - RULE-SET,remote_ads,REJECT
+  - UNSUPPORTED-RULE-TYPE,foo,Proxy
+  - MATCH,Proxy
+"#;
+        assert!(parse_subscription_content_with_options(clash_yaml, "auto", true).is_err());
+        let parsed = parse_subscription_content_with_options(clash_yaml, "auto", false).unwrap();
+        assert!(parsed.rule_providers.is_empty());
+        assert!(parsed.content.pointer("/route/rules").is_none());
+        assert!(parsed.content.pointer("/route/geoip_database").is_none());
+    }
+
+    #[test]
+    fn get_gate_pro_clash_yaml_converts_tls_ws_dialer_proxy_and_rule_providers_for_zero_core() {
+        let clash_yaml = r#"
+proxies:
+  - name: "Edge-Transit-HK"
+    type: vless
+    server: edge.example.com
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+    tls: true
+    servername: cdn.example.net
+    client-fingerprint: chrome
+    network: ws
+    ws-opts:
+      path: "/?proxyip=sstp%3A%2F%2Fvpn%3Avpn%40198.51.100.10%3A443"
+      max-early-data: 2560
+      headers:
+        Host: cdn.example.net
+        X-Edge-Tag: alpha
+  - name: "Edge-Existing-ED"
+    type: vless
+    server: edge.example.com
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+    tls: true
+    network: ws
+    ws-opts:
+      path: "/?ed=2048&proxyip=sstp%3A%2F%2Fvpn%3Avpn%40198.51.100.10%3A443"
+      max-early-data: 2560
+      headers:
+        Host: cdn.example.net
+  - name: "Edge-Plain-NoTls"
+    type: vless
+    server: edge.example.com
+    port: 80
+    uuid: 11111111-2222-3333-4444-555555555555
+    tls: false
+    servername: ignored.example.net
+    skip-cert-verify: true
+    network: ws
+    ws-opts:
+      path: "/plain"
+  - name: "Edge-Vision-TCP"
+    type: vless
+    server: vision.example.com
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+    tls: true
+    servername: vision.example.com
+    flow: xtls-rprx-vision
+    client-fingerprint: firefox
+  - name: "Edge-GRPC"
+    type: vless
+    server: grpc.example.com
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+    tls: true
+    servername: grpc.example.com
+    network: grpc
+    grpc-opts:
+      grpc-service-name: tunnel-svc
+  - name: "Landing-Via-Group"
+    type: vless
+    server: 198.51.100.20
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+    tls: true
+    servername: landing.example.net
+    client-fingerprint: chrome
+    network: ws
+    ws-opts:
+      path: "/landing"
+      headers:
+        Host: landing.example.net
+    dialer-proxy: "Auto-Transit"
+  - name: "Landing-Via-Node"
+    type: trojan
+    server: 198.51.100.21
+    port: 443
+    password: example-password
+    sni: trojan.example.net
+    network: ws
+    ws-opts:
+      path: "/tr"
+      headers:
+        Host: trojan.example.net
+    dialer-proxy: "Edge-Transit-HK"
+  - name: "Landing-Broken-Dialer"
+    type: vless
+    server: 198.51.100.22
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+    tls: true
+    dialer-proxy: "Does-Not-Exist"
+proxy-groups:
+  - name: "Auto-Transit"
+    type: url-test
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 50
+    proxies:
+      - "Edge-Transit-HK"
+      - "Edge-Existing-ED"
+  - name: "Proxy"
+    type: select
+    proxies:
+      - "Auto-Transit"
+      - "Landing-Via-Group"
+      - "Landing-Via-Node"
+      - "Landing-Broken-Dialer"
+      - "Edge-Plain-NoTls"
+      - "Edge-Vision-TCP"
+      - "Edge-GRPC"
+      - "DIRECT"
+rule-providers:
+  cn_domain:
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/cn.mrs"
+    interval: 86400
+  cn_ip:
+    type: http
+    behavior: ipcidr
+    format: mrs
+    url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/cn.mrs"
+    interval: 86400
+  ads_domain:
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://testingcf.jsdelivr.net/gh/TG-Twilight/AWAvenue-Ads-Rule@main/Filters/AWAvenue-Ads-Rule-Clash.mrs"
+    interval: 86400
+  plain_text_domain:
+    type: http
+    behavior: domain
+    format: text
+    url: "https://rules.example.com/custom-domains.txt"
+    interval: 3600
+  unreferenced_unknown_mrs:
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://unknown.example.com/custom/opaque.mrs"
+    interval: 3600
+rules:
+  - RULE-SET,ads_domain,REJECT
+  - RULE-SET,plain_text_domain,Proxy
+  - RULE-SET,cn_domain,DIRECT
+  - RULE-SET,cn_ip,DIRECT
+  - MATCH,Proxy
+"#;
+
+        let parsed = parse_subscription_content_with_options(clash_yaml, "clash", true).unwrap();
+        let outbounds = parsed.content["outbounds"].as_array().unwrap();
+        let groups = parsed.content["outbound_groups"].as_array().unwrap();
+
+        // 1. VLESS+WS+TLS + client-fingerprint + max-early-data folding + Host promoted to ws.host
+        let transit = outbounds
+            .iter()
+            .find(|n| n["tag"] == "Edge-Transit-HK")
+            .unwrap();
+        assert_eq!(transit["protocol"]["tls"]["server_name"], "cdn.example.net");
+        assert_eq!(transit["protocol"]["tls"]["client_fingerprint"], "chrome");
+        assert_eq!(
+            transit["protocol"]["ws"]["path"],
+            "/?proxyip=sstp%3A%2F%2Fvpn%3Avpn%40198.51.100.10%3A443&ed=2560"
+        );
+        assert_eq!(transit["protocol"]["ws"]["host"], "cdn.example.net");
+        assert_eq!(transit["protocol"]["ws"]["headers"]["X-Edge-Tag"], "alpha");
+        assert!(transit["protocol"]["ws"]["headers"].get("Host").is_none());
+
+        // 2. Existing ed= query param is preserved without duplication; bare tls: true emits `{}`
+        let existing_ed = outbounds
+            .iter()
+            .find(|n| n["tag"] == "Edge-Existing-ED")
+            .unwrap();
+        assert_eq!(existing_ed["protocol"]["tls"], json!({}));
+        assert_eq!(
+            existing_ed["protocol"]["ws"]["path"],
+            "/?ed=2048&proxyip=sstp%3A%2F%2Fvpn%3Avpn%40198.51.100.10%3A443"
+        );
+
+        // 3. Explicit tls: false suppresses TLS even when sni / skip-cert-verify are set
+        let plain = outbounds
+            .iter()
+            .find(|n| n["tag"] == "Edge-Plain-NoTls")
+            .unwrap();
+        assert!(plain["protocol"].get("tls").is_none());
+
+        // 4. VLESS flow + gRPC service_names schema alignment
+        let vision = outbounds
+            .iter()
+            .find(|n| n["tag"] == "Edge-Vision-TCP")
+            .unwrap();
+        assert_eq!(vision["protocol"]["flow"], "xtls-rprx-vision");
+        assert_eq!(vision["protocol"]["tls"]["client_fingerprint"], "firefox");
+
+        let grpc_node = outbounds.iter().find(|n| n["tag"] == "Edge-GRPC").unwrap();
+        assert_eq!(
+            grpc_node["protocol"]["grpc"]["service_names"],
+            json!(["tunnel-svc"])
+        );
+
+        // 5. dialer-proxy -> relay group + __landing leaf outbound (both group & node transit)
+        assert!(outbounds
+            .iter()
+            .any(|n| n["tag"] == "Landing-Via-Group__landing"));
+        assert!(outbounds
+            .iter()
+            .any(|n| n["tag"] == "Landing-Via-Node__landing"));
+        let relay_via_group = groups
+            .iter()
+            .find(|g| g["tag"] == "Landing-Via-Group")
+            .unwrap();
+        assert_eq!(relay_via_group["type"], "relay");
+        assert_eq!(
+            relay_via_group["proxies"],
+            json!(["Auto-Transit", "Landing-Via-Group__landing"])
+        );
+        let relay_via_node = groups
+            .iter()
+            .find(|g| g["tag"] == "Landing-Via-Node")
+            .unwrap();
+        assert_eq!(relay_via_node["type"], "relay");
+        assert_eq!(
+            relay_via_node["proxies"],
+            json!(["Edge-Transit-HK", "Landing-Via-Node__landing"])
+        );
+
+        // Missing dialer-proxy MUST NOT leak a bare direct landing node; remove it and scrub group refs.
+        assert!(outbounds
+            .iter()
+            .all(|n| n["tag"] != "Landing-Broken-Dialer"));
+        assert!(groups.iter().all(|g| g["tag"] != "Landing-Broken-Dialer"));
+        let proxy_group = groups.iter().find(|g| g["tag"] == "Proxy").unwrap();
+        assert!(proxy_group["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| m.as_str() != Some("Landing-Broken-Dialer")));
+
+        // 6. rule-providers: MetaCubeX & AWAvenue .mrs mirrored to .yaml; unreferenced unknown .mrs ignored
+        let provider_by_tag: std::collections::BTreeMap<&str, &ClashRuleProvider> = parsed
+            .rule_providers
+            .iter()
+            .map(|p| (p.tag.as_str(), p))
+            .collect();
+        assert_eq!(provider_by_tag.len(), 4);
+        assert_eq!(
+            provider_by_tag["cn_domain"].url,
+            "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/cn.yaml"
+        );
+        assert_eq!(provider_by_tag["cn_domain"].format, "clash-domain-yaml");
+        assert_eq!(
+            provider_by_tag["cn_ip"].url,
+            "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/cn.yaml"
+        );
+        assert_eq!(provider_by_tag["cn_ip"].format, "clash-ipcidr-yaml");
+        assert_eq!(
+            provider_by_tag["ads_domain"].url,
+            "https://testingcf.jsdelivr.net/gh/TG-Twilight/AWAvenue-Ads-Rule@main/Filters/AWAvenue-Ads-Rule-Clash.yaml"
+        );
+        assert_eq!(provider_by_tag["ads_domain"].format, "clash-domain-yaml");
+        assert_eq!(
+            provider_by_tag["plain_text_domain"].format,
+            "clash-domain-text"
+        );
+        assert!(!provider_by_tag.contains_key("unreferenced_unknown_mrs"));
+
+        // 7. Real Zero Core RuntimeConfig::parse validation (with placeholder ZRS definitions)
+        let mut runtime_check = parsed.content.clone();
+        ensure_clash_local_inbound(&mut runtime_check, None, "127.0.0.1", 7890).unwrap();
+        runtime_check["route"]["rule_sets"] = json!(parsed
+            .rule_providers
+            .iter()
+            .map(|p| json!({
+                "tag": p.tag,
+                "type": "file",
+                "path": format!("/tmp/znet-test-{}.zrs", p.tag),
+                "format": "zrs"
+            }))
+            .collect::<Vec<_>>());
+        zero_config::RuntimeConfig::parse(&runtime_check.to_string())
+            .expect("converted get-gate-pro config must pass Zero Core RuntimeConfig::parse");
+
+        // 8. preserve_rules = false strips rules and rule-providers cleanly and still passes Zero Core
+        let stripped = parse_subscription_content_with_options(clash_yaml, "clash", false).unwrap();
+        assert!(stripped.rule_providers.is_empty());
+        assert!(stripped.content.pointer("/route/rules").is_none());
+        let mut stripped_check = stripped.content.clone();
+        ensure_clash_local_inbound(&mut stripped_check, None, "127.0.0.1", 7890).unwrap();
+        zero_config::RuntimeConfig::parse(&stripped_check.to_string())
+            .expect("preserve_rules=false config must pass Zero Core RuntimeConfig::parse");
+    }
+
+    #[tokio::test]
+    async fn clash_proxy_providers_fetch_yaml_and_b64_uri_list_with_filters_and_degradation() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let yaml_provider_body = r#"
+proxies:
+  - name: "HK-Edge-01"
+    type: vless
+    server: edge.example.com
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+    tls: true
+    servername: cdn.example.net
+    client-fingerprint: chrome
+    network: ws
+    ws-opts:
+      path: "/?proxyip=sstp%3A%2F%2Fvpn%3Avpn%40198.51.100.10%3A443"
+      headers:
+        Host: cdn.example.net
+  - name: "JP-Expired-99"
+    type: vless
+    server: edge.example.com
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+    tls: true
+  - name: "SG-Edge-02"
+    type: vless
+    server: edge.example.com
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+    tls: true
+"#
+        .to_string();
+
+        let raw_b64_uris = "\
+vless://11111111-2222-3333-4444-555555555555@edge.example.com:443?encryption=none&security=tls&sni=cdn.example.net&fp=chrome&type=ws&host=cdn.example.net&path=%2F%3Fproxyip%3Dsstp%253A%252F%252Fvpn%253Avpn%2540198.51.100.10%253A443#US-B64-01\n\
+vless://11111111-2222-3333-4444-555555555555@edge.example.com:443?encryption=none&security=tls&sni=cdn.example.net&fp=chrome&type=ws&host=cdn.example.net&path=%2F%3Fed%3D2560#US-B64-Expired\n";
+        let b64_provider_body = general_purpose::STANDARD.encode(raw_b64_uris.as_bytes());
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let yaml_body_clone = yaml_provider_body.clone();
+        let b64_body_clone = b64_provider_body.clone();
+        let server = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut req_line = String::new();
+                let _ = reader.read_line(&mut req_line);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let path = req_line.split_whitespace().nth(1).unwrap_or("/");
+                let (status, body) = match path {
+                    "/providers/yaml" => ("200 OK", yaml_body_clone.as_str()),
+                    "/providers/b64" => ("200 OK", b64_body_clone.as_str()),
+                    _ => ("500 Internal Server Error", "provider down"),
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let root_clash_yaml = format!(
+            r#"
+proxy-providers:
+  EdgeYaml:
+    type: http
+    url: "http://{addr}/providers/yaml"
+    prefix: "[Y] "
+    filter: "(?i)HK|SG|JP"
+    exclude-filter: "(?i)expired"
+  EdgeB64:
+    type: http
+    url: "http://{addr}/providers/b64"
+    exclude-filter: "Expired"
+  BrokenProvider:
+    type: http
+    url: "http://{addr}/providers/broken"
+proxy-groups:
+  - name: "Auto-All"
+    type: url-test
+    url: https://www.gstatic.com/generate_204
+    interval: 300
+    use:
+      - EdgeYaml
+      - EdgeB64
+      - BrokenProvider
+  - name: "Only-HK"
+    type: select
+    use:
+      - EdgeYaml
+    filter: "HK"
+  - name: "Broken-Only"
+    type: select
+    use:
+      - BrokenProvider
+  - name: "Proxy"
+    type: select
+    proxies:
+      - "Auto-All"
+      - "Only-HK"
+      - "Broken-Only"
+      - "DIRECT"
+rules:
+  - MATCH,Proxy
+"#
+        );
+
+        let parsed = parse_subscription_content_with_options(&root_clash_yaml, "clash", true)
+            .expect("Clash YAML with only proxy-providers must parse for async preparation");
+        assert!(parsed.has_proxy_providers());
+
+        let mut sub = subscription_with_target("sub-providers", Some("cfg-providers"));
+        sub.format = "clash".into();
+        sub.use_proxy = Some(false);
+        sub.preserve_rules = Some(false);
+        sub.node_filter = Some("HK|US".into());
+
+        let state = AppState::with_domain_data(
+            Default::default(),
+            vec![],
+            vec![sub.clone()],
+            vec![],
+            vec![],
+        );
+        let resolver = build_subscription_route_resolver_with_probes(
+            Some(false),
+            std::sync::Arc::new(|| None),
+            std::sync::Arc::new(|_| None),
+            std::sync::Arc::new(|_| None),
+        );
+
+        let prepared = prepare_parsed_subscription_with_policy(
+            &state,
+            &sub,
+            parsed,
+            "Clash.Meta".into(),
+            resolver.clone(),
+            None,
+            znet_client_capabilities::network::TargetAddressPolicy::Any,
+        )
+        .await
+        .expect("proxy-providers merge with single-source degradation and node_filter must succeed");
+
+        let final_tags = advanced::proxy_node_tags(&prepared.content);
+        // Provider filters removed JP-Expired-99 & US-B64-Expired; subscription node_filter kept HK & US (dropping SG).
+        assert_eq!(final_tags, vec!["[Y] HK-Edge-01", "US-B64-01"]);
+
+        // Verify Base64 URI node preserved query string & TLS fingerprint.
+        let us_node = prepared.content["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["tag"] == "US-B64-01")
+            .unwrap();
+        assert_eq!(
+            us_node["protocol"]["ws"]["path"],
+            "/?proxyip=sstp%3A%2F%2Fvpn%3Avpn%40198.51.100.10%3A443"
+        );
+        assert_eq!(us_node["protocol"]["ws"]["host"], "cdn.example.net");
+        assert_eq!(us_node["protocol"]["tls"]["client_fingerprint"], "chrome");
+
+        // Broken-Only group was pruned cleanly; Only-HK kept `[Y] HK-Edge-01`; Auto-All kept both surviving nodes.
+        let groups = prepared.content["outbound_groups"].as_array().unwrap();
+        assert!(groups.iter().all(|g| g["tag"] != "Broken-Only"));
+        let only_hk = groups.iter().find(|g| g["tag"] == "Only-HK").unwrap();
+        assert_eq!(only_hk["outbounds"], json!(["[Y] HK-Edge-01"]));
+        let auto_all = groups.iter().find(|g| g["tag"] == "Auto-All").unwrap();
+        assert_eq!(
+            auto_all["outbounds"],
+            json!(["[Y] HK-Edge-01", "US-B64-01"])
+        );
+
+        // Resulting config must pass real Zero Core validation.
+        let mut check_cfg = prepared.content.clone();
+        ensure_clash_local_inbound(&mut check_cfg, None, "127.0.0.1", 7890).unwrap();
+        zero_config::RuntimeConfig::parse(&check_cfg.to_string())
+            .expect("merged proxy-providers config must pass Zero Core RuntimeConfig::parse");
+
+        // All providers failing (0 total nodes) must return an explicit error, never silently empty config.
+        let all_broken_yaml = format!(
+            r#"
+proxy-providers:
+  BrokenOnly:
+    type: http
+    url: "http://{addr}/providers/broken"
+proxy-groups:
+  - name: "Proxy"
+    type: select
+    use:
+      - BrokenOnly
+"#
+        );
+        let broken_parsed =
+            parse_subscription_content_with_options(&all_broken_yaml, "clash", false).unwrap();
+        let err = prepare_parsed_subscription_with_policy(
+            &state,
+            &sub,
+            broken_parsed,
+            "Clash.Meta".into(),
+            resolver,
+            None,
+            znet_client_capabilities::network::TargetAddressPolicy::Any,
+        )
+        .await
+        .expect_err("0 surviving proxy nodes across all providers must fail clearly");
+        assert!(
+            err.message.contains("无可用代理节点"),
+            "unexpected error message: {}",
+            err.message
+        );
+
+        let _ = server.join();
+    }
+
+    #[test]
+    fn url_clue_user_agent_priority_and_deduplicated_fallback_chain() {
+        assert_eq!(default_user_agent_for_format("auto"), "Clash.Meta");
+        assert_eq!(
+            preferred_user_agent_from_url("https://sub.example.com/api?target=singbox&token=demo"),
+            "sing-box/1.11.0"
+        );
+        assert_eq!(
+            preferred_user_agent_from_url("https://sub.example.com/sing-box/profile"),
+            "sing-box/1.11.0"
+        );
+        assert_eq!(
+            preferred_user_agent_from_url("https://sub.example.com/api?id=1&sb"),
+            "sing-box/1.11.0"
+        );
+        assert_eq!(
+            preferred_user_agent_from_url("https://sub.example.com/api?sub=v2ray"),
+            "v2rayN/7.0"
+        );
+        assert_eq!(
+            preferred_user_agent_from_url("https://sub.example.com/api?token=demo&b64"),
+            "v2rayN/7.0"
+        );
+        assert_eq!(
+            preferred_user_agent_from_url("https://sub.example.com/shadowrocket/sub"),
+            "Shadowrocket/2099"
+        );
+        assert_eq!(
+            preferred_user_agent_from_url("https://sub.example.com/surge/profile.conf"),
+            "Surge/5"
+        );
+        assert_eq!(
+            preferred_user_agent_from_url("https://sub.example.com/api?token=sbox-plain"),
+            "Clash.Meta"
+        );
+
+        let default_chain = build_auto_user_agent_candidates("https://sub.example.com/sub", None);
+        assert_eq!(
+            default_chain,
+            vec![
+                "Clash.Meta".to_string(),
+                "mihomo/1.19.28".to_string(),
+                "clash-verge/v2.2.3".to_string(),
+                "sing-box/1.11.0".to_string(),
+                "v2rayN/7.0".to_string(),
+                "Shadowrocket/2099".to_string(),
+                DEFAULT_USER_AGENT.to_string(),
+            ]
+        );
+
+        let sb_chain =
+            build_auto_user_agent_candidates("https://sub.example.com/api?target=singbox", None);
+        assert_eq!(sb_chain[0], "sing-box/1.11.0");
+        assert_eq!(sb_chain[1], "Clash.Meta");
+        assert_eq!(
+            sb_chain.iter().filter(|ua| ua.as_str() == "sing-box/1.11.0").count(),
+            1
+        );
+
+        let cached_chain = build_auto_user_agent_candidates(
+            "https://sub.example.com/sub",
+            Some("Shadowrocket/2099"),
+        );
+        assert_eq!(cached_chain[0], "Shadowrocket/2099");
+        assert_eq!(cached_chain[1], "Clash.Meta");
+        assert_eq!(
+            cached_chain
+                .iter()
+                .filter(|ua| ua.as_str() == "Shadowrocket/2099")
+                .count(),
+            1
+        );
+
+        // Manual UA strictly disables auto fallback.
+        let mut manual_sub = subscription_with_target("sub-manual", None);
+        manual_sub.format = "auto".into();
+        manual_sub.user_agent = Some("CustomClient/1.0".into());
+        let (manual_candidates, auto_enabled) =
+            resolve_subscription_user_agent_candidates(&manual_sub, Some("sing-box/1.11.0"));
+        assert!(!auto_enabled);
+        assert_eq!(manual_candidates, vec!["CustomClient/1.0".to_string()]);
+
+        // Blank / None UA with format=auto enables fallback.
+        let mut auto_sub = subscription_with_target("sub-auto", None);
+        auto_sub.format = "auto".into();
+        auto_sub.user_agent = None;
+        let (auto_candidates, auto_enabled) =
+            resolve_subscription_user_agent_candidates(&auto_sub, None);
+        assert!(auto_enabled);
+        assert_eq!(auto_candidates[0], "Clash.Meta");
+
+        // Explicitly entered `ZNet-Sink/<ver>` UA MUST stay manual and NEVER enter auto fallback.
+        let mut manual_znet_sub = subscription_with_target("sub-manual-znet", None);
+        manual_znet_sub.format = "auto".into();
+        manual_znet_sub.user_agent = Some(DEFAULT_USER_AGENT.to_string());
+        let (znet_candidates, znet_auto_enabled) =
+            resolve_subscription_user_agent_candidates(&manual_znet_sub, Some("sing-box/1.11.0"));
+        assert!(!znet_auto_enabled);
+        assert_eq!(znet_candidates, vec![DEFAULT_USER_AGENT.to_string()]);
+    }
+
+    #[test]
+    fn auto_user_agent_fallback_routes_by_header_caches_hit_and_respects_manual_and_5xx() {
+        const CHILD: &str = "ZNET_TEST_AUTO_UA_FALLBACK";
+        if std::env::var_os(CHILD).is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let name = std::thread::current().name().unwrap().to_owned();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &name, "--nocapture"])
+                .env(CHILD, "1")
+                .env("ZNET_SINK_DATA_DIR", dir.path())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
+
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        let singbox_payload = json!({
+            "outbounds": [
+                { "type": "direct", "tag": "direct" },
+                {
+                    "type": "vless",
+                    "tag": "HK-SB-01",
+                    "server": "edge.example.com",
+                    "server_port": 443,
+                    "uuid": "11111111-2222-3333-4444-555555555555",
+                    "tls": {
+                        "enabled": true,
+                        "server_name": "cdn.example.net",
+                        "utls": { "enabled": true, "fingerprint": "chrome" }
+                    },
+                    "transport": {
+                        "type": "ws",
+                        "path": "/ws",
+                        "headers": { "Host": "cdn.example.net" }
+                    }
+                },
+                { "type": "selector", "tag": "Proxy", "outbounds": ["HK-SB-01", "direct"] }
+            ],
+            "route": { "final": "Proxy" }
+        })
+        .to_string();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen_requests: Arc<Mutex<Vec<(String, String, Option<String>)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let seen_for_server = seen_requests.clone();
+        let sb_body = singbox_payload.clone();
+
+        // Total expected requests:
+        // 4 (auto fallback: Clash.Meta -> 403, mihomo/1.19.28 -> 403, clash-verge -> 200 HTML, sing-box -> 200 JSON)
+        // + 1 (second sync uses cached sing-box UA -> 304)
+        // + 1 (manual UA -> 403, no fallback)
+        // + 1 (503 in auto mode -> stops immediately, no fallback)
+        // = 7 requests total.
+        let server = std::thread::spawn(move || {
+            for _ in 0..7 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut req_line = String::new();
+                if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+                    break;
+                }
+                let path = req_line
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/")
+                    .to_string();
+                let mut ua = String::new();
+                let mut if_none_match = None;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':') {
+                        let key = k.trim().to_ascii_lowercase();
+                        let val = v.trim().to_string();
+                        if key == "user-agent" {
+                            ua = val;
+                        } else if key == "if-none-match" {
+                            if_none_match = Some(val);
+                        }
+                    }
+                }
+                seen_for_server
+                    .lock()
+                    .unwrap()
+                    .push((path.clone(), ua.clone(), if_none_match.clone()));
+
+                let resp = if path == "/err503" {
+                    "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndown"
+                        .to_string()
+                } else if ua == "Clash.Meta" || ua == "mihomo/1.19.28" || ua == "ManualOnly/1.0" {
+                    "HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nforbidden"
+                        .to_string()
+                } else if ua == "clash-verge/v2.2.3" {
+                    let html = "<html><body>Unsupported client</body></html>";
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        html.len(),
+                        html
+                    )
+                } else if ua == "sing-box/1.11.0" {
+                    if if_none_match.as_deref() == Some("\"sb-v1\"") {
+                        "HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n".to_string()
+                    } else {
+                        format!(
+                            "HTTP/1.1 200 OK\r\nETag: \"sb-v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            sb_body.len(),
+                            sb_body
+                        )
+                    }
+                } else {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string()
+                };
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let dir = crate::services::data_dir().unwrap();
+        let mut auto_sub = subscription_with_target("sub-auto-ua", None);
+        auto_sub.url = format!("http://{addr}/sub");
+        auto_sub.format = "auto".into();
+        auto_sub.user_agent = None;
+        auto_sub.use_proxy = Some(false);
+
+        let mut manual_sub = subscription_with_target("sub-manual-ua", None);
+        manual_sub.url = format!("http://{addr}/sub");
+        manual_sub.format = "auto".into();
+        manual_sub.user_agent = Some("ManualOnly/1.0".into());
+        manual_sub.use_proxy = Some(false);
+
+        let mut err503_sub = subscription_with_target("sub-503-ua", None);
+        err503_sub.url = format!("http://{addr}/err503");
+        err503_sub.format = "auto".into();
+        err503_sub.user_agent = None;
+        err503_sub.use_proxy = Some(false);
+
+        let subs = vec![auto_sub.clone(), manual_sub.clone(), err503_sub.clone()];
+        crate::services::app_database::save_domain_data(&dir, &[], &subs).unwrap();
+        let state = AppState::with_domain_data(Default::default(), vec![], subs, vec![], vec![]);
+
+        tauri::async_runtime::block_on(async {
+            // 1. Auto fallback hits sing-box/1.11.0 on attempt 3 and converts cleanly.
+            let synced = sync_with_publish(&state, auto_sub.clone(), |input| {
+                let state = &state;
+                let dir = &dir;
+                async move {
+                    let prev = lock(state.proxy_configs(), "proxy_config")?.clone();
+                    let (next, profile) = proxy_config::build_upsert_profiles(&prev, input)?;
+                    domain_store::save_proxy_configs_to_dir(dir, &next)?;
+                    *lock(state.proxy_configs(), "proxy_config")? = next;
+                    Ok(profile)
+                }
+            })
+            .await
+            .expect("auto UA fallback should succeed with sing-box/1.11.0");
+            assert_eq!(synced.node_count, Some(1));
+
+            // Validate converted profile passes Zero Core schema.
+            let saved_profile = lock(state.proxy_configs(), "proxy_config")
+                .unwrap()
+                .iter()
+                .find(|p| Some(&p.id) == synced.target_proxy_config_id.as_ref())
+                .cloned()
+                .unwrap();
+            let content = saved_profile.content.as_ref().unwrap();
+            zero_config::RuntimeConfig::parse(&content.to_string())
+                .expect("auto-fallback sing-box config must pass Zero Core RuntimeConfig::parse");
+
+            // 2. Second sync promotes cached UA (`sing-box/1.11.0`) first and hits 304 on 1st request.
+            let synced_again = sync_with_publish(&state, synced.clone(), |_input| async move {
+                panic!("304 Not Modified must not republish material");
+            })
+            .await
+            .expect("cached UA second sync should confirm 304 without fallback");
+            assert_eq!(synced_again.node_count, Some(1));
+
+            // 3. Manual UA never falls back on 403.
+            let manual_err = sync_with_publish(&state, manual_sub, |_input| async move {
+                panic!("manual 403 must not publish");
+            })
+            .await
+            .expect_err("manual UA 403 must fail immediately");
+            assert_eq!(manual_err.code, "upstream_error");
+
+            // 4. Auto mode stops immediately on 503 without trying other UAs.
+            let err503 = sync_with_publish(&state, err503_sub, |_input| async move {
+                panic!("503 must not publish");
+            })
+            .await
+            .expect_err("503 must stop immediately in auto mode");
+            assert_eq!(err503.code, "upstream_error");
+        });
+
+        server.join().unwrap();
+
+        let recorded = seen_requests.lock().unwrap();
+        let observed_uas: Vec<&str> = recorded.iter().map(|(_, ua, _)| ua.as_str()).collect();
+        assert_eq!(
+            observed_uas,
+            vec![
+                "Clash.Meta",
+                "mihomo/1.19.28",
+                "clash-verge/v2.2.3",
+                "sing-box/1.11.0",
+                "sing-box/1.11.0",
+                "ManualOnly/1.0",
+                "Clash.Meta",
+            ]
+        );
+        assert_eq!(recorded[4].2.as_deref(), Some("\"sb-v1\""));
+    }
+
+    #[test]
+    fn singbox_json_conversion_all_protocols_groups_detour_and_zero_rejection() {
+        let sb_json = json!({
+            "outbounds": [
+                { "type": "direct", "tag": "DIRECT-OUT" },
+                { "type": "block", "tag": "BLOCK-OUT" },
+                { "type": "dns", "tag": "dns-out" },
+                {
+                    "type": "vless",
+                    "tag": "VLESS-WS",
+                    "server": "edge.example.com",
+                    "server_port": 443,
+                    "uuid": "11111111-2222-3333-4444-555555555555",
+                    "tls": {
+                        "enabled": true,
+                        "server_name": "cdn.example.net",
+                        "alpn": ["http/1.1"],
+                        "utls": { "enabled": true, "fingerprint": "chrome" }
+                    },
+                    "transport": {
+                        "type": "ws",
+                        "path": "/ws",
+                        "max_early_data": 2048,
+                        "headers": { "Host": "cdn.example.net", "X-Custom": "demo" }
+                    }
+                },
+                {
+                    "type": "vless",
+                    "tag": "VLESS-REALITY",
+                    "server": "198.51.100.10",
+                    "server_port": 443,
+                    "uuid": "22222222-2222-3333-4444-555555555555",
+                    "flow": "xtls-rprx-vision",
+                    "tls": {
+                        "enabled": true,
+                        "server_name": "reality.example.com",
+                        "utls": { "enabled": true, "fingerprint": "firefox" },
+                        "reality": {
+                            "enabled": true,
+                            "public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                            "short_id": "01234567"
+                        }
+                    }
+                },
+                {
+                    "type": "vless",
+                    "tag": "VLESS-HU",
+                    "server": "hu.example.com",
+                    "server_port": 443,
+                    "uuid": "33333333-2222-3333-4444-555555555555",
+                    "tls": { "enabled": true, "server_name": "hu.example.com" },
+                    "transport": { "type": "httpupgrade", "host": "hu.example.com", "path": "/up" }
+                },
+                {
+                    "type": "hysteria2",
+                    "tag": "HY2-01",
+                    "server": "hy2.example.com",
+                    "server_port": 8443,
+                    "password": "hy2-secret-password",
+                    "up_mbps": 50,
+                    "down_mbps": 200,
+                    "obfs": { "type": "salamander", "password": "obfs-secret" },
+                    "tls": { "enabled": true, "server_name": "hy2.example.com", "insecure": true }
+                },
+                {
+                    "type": "trojan",
+                    "tag": "TROJAN-GRPC",
+                    "server": "trojan.example.com",
+                    "server_port": 443,
+                    "password": "trojan-secret",
+                    "tls": {
+                        "enabled": true,
+                        "server_name": "trojan.example.com",
+                        "utls": { "enabled": true, "fingerprint": "safari" }
+                    },
+                    "transport": { "type": "grpc", "service_name": "tun-grpc" }
+                },
+                {
+                    "type": "vmess",
+                    "tag": "VMESS-WS",
+                    "server": "vmess.example.com",
+                    "server_port": 443,
+                    "uuid": "44444444-2222-3333-4444-555555555555",
+                    "security": "aes-128-gcm",
+                    "tls": { "enabled": true, "server_name": "vmess.example.com" },
+                    "transport": { "type": "ws", "path": "/vm", "headers": { "Host": "vmess.example.com" } }
+                },
+                {
+                    "type": "shadowsocks",
+                    "tag": "SS-01",
+                    "server": "203.0.113.20",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "ss-password"
+                },
+                {
+                    "type": "socks",
+                    "tag": "LANDING-SOCKS",
+                    "server": "198.51.100.50",
+                    "server_port": 1080,
+                    "username": "user",
+                    "password": "pass",
+                    "detour": "VLESS-WS"
+                },
+                {
+                    "type": "socks",
+                    "tag": "CYCLE-A",
+                    "server": "198.51.100.51",
+                    "server_port": 1080,
+                    "detour": "CYCLE-B"
+                },
+                {
+                    "type": "socks",
+                    "tag": "CYCLE-B",
+                    "server": "198.51.100.52",
+                    "server_port": 1080,
+                    "detour": "CYCLE-A"
+                },
+                {
+                    "type": "urltest",
+                    "tag": "Auto",
+                    "outbounds": ["VLESS-WS", "VLESS-REALITY", "HY2-01"],
+                    "url": "https://www.gstatic.com/generate_204",
+                    "interval": "3m",
+                    "tolerance": 50
+                },
+                {
+                    "type": "selector",
+                    "tag": "Proxy",
+                    "outbounds": ["Auto", "VLESS-WS", "LANDING-SOCKS", "TROJAN-GRPC", "VMESS-WS", "SS-01", "DIRECT-OUT", "BLOCK-OUT"],
+                    "default": "Auto"
+                }
+            ],
+            "route": { "final": "Proxy" }
+        })
+        .to_string();
+
+        // Plaintext auto detection.
+        let parsed = parse_subscription_content(&sb_json, "auto").unwrap();
+        assert_eq!(parsed.format, "sing-box-converted");
+
+        // Base64 auto detection & explicit format.
+        let encoded = general_purpose::STANDARD.encode(sb_json.as_bytes());
+        let parsed_b64 = parse_subscription_content(&encoded, "auto").unwrap();
+        assert_eq!(parsed_b64.format, "sing-box-base64-converted");
+        assert_eq!(parsed_b64.content, parsed.content);
+
+        let explicit = parse_subscription_content(&sb_json, "singbox").unwrap();
+        assert_eq!(explicit.content, parsed.content);
+
+        let outbounds = parsed.content["outbounds"].as_array().unwrap();
+        let find_ob = |tag: &str| outbounds.iter().find(|o| o["tag"] == tag).unwrap();
+
+        let vless_ws = find_ob("VLESS-WS");
+        assert_eq!(vless_ws["protocol"]["type"], "vless");
+        assert_eq!(vless_ws["protocol"]["ws"]["path"], "/ws?ed=2048");
+        assert_eq!(vless_ws["protocol"]["ws"]["host"], "cdn.example.net");
+        assert_eq!(vless_ws["protocol"]["ws"]["headers"]["X-Custom"], "demo");
+        assert_eq!(vless_ws["protocol"]["tls"]["client_fingerprint"], "chrome");
+
+        let vless_reality = find_ob("VLESS-REALITY");
+        assert!(vless_reality["protocol"].get("tls").is_none());
+        assert_eq!(
+            vless_reality["protocol"]["reality"]["public_key"],
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+        );
+        assert_eq!(vless_reality["protocol"]["reality"]["short_id"], "01234567");
+        assert_eq!(
+            vless_reality["protocol"]["reality"]["client_fingerprint"],
+            "firefox"
+        );
+
+        let vless_hu = find_ob("VLESS-HU");
+        assert_eq!(vless_hu["protocol"]["http_upgrade"]["path"], "/up");
+        assert_eq!(vless_hu["protocol"]["http_upgrade"]["host"], "hu.example.com");
+
+        let hy2 = find_ob("HY2-01");
+        assert_eq!(hy2["protocol"]["type"], "hysteria2");
+        assert_eq!(hy2["protocol"]["up_bps"], 50 * 125_000);
+        assert_eq!(hy2["protocol"]["down_bps"], 200 * 125_000);
+        assert_eq!(hy2["protocol"]["transport"]["obfs"]["type"], "salamander");
+        assert_eq!(hy2["protocol"]["transport"]["obfs"]["password"], "obfs-secret");
+
+        let trojan = find_ob("TROJAN-GRPC");
+        assert_eq!(trojan["protocol"]["type"], "trojan");
+        assert_eq!(trojan["protocol"]["sni"], "trojan.example.com");
+        assert_eq!(trojan["protocol"]["client_fingerprint"], "safari");
+        assert_eq!(trojan["protocol"]["grpc"]["service_names"], json!(["tun-grpc"]));
+
+        let vmess = find_ob("VMESS-WS");
+        assert_eq!(vmess["protocol"]["type"], "vmess");
+        assert_eq!(vmess["protocol"]["cipher"], "aes-128-gcm");
+        assert_eq!(vmess["protocol"]["ws"]["path"], "/vm");
+
+        let ss = find_ob("SS-01");
+        assert_eq!(ss["protocol"]["type"], "shadowsocks");
+        assert_eq!(ss["protocol"]["cipher"], "aes-256-gcm");
+
+        // Detour converted into relay group + __landing leaf outbound; cycle broken cleanly.
+        let landing_leaf = find_ob("LANDING-SOCKS__landing");
+        assert_eq!(landing_leaf["protocol"]["type"], "socks5");
+
+        let groups = parsed.content["outbound_groups"].as_array().unwrap();
+        let relay = groups.iter().find(|g| g["tag"] == "LANDING-SOCKS").unwrap();
+        assert_eq!(relay["type"], "relay");
+        assert_eq!(relay["proxies"], json!(["VLESS-WS", "LANDING-SOCKS__landing"]));
+
+        let auto_group = groups.iter().find(|g| g["tag"] == "Auto").unwrap();
+        assert_eq!(auto_group["type"], "url_test");
+        assert_eq!(auto_group["url"], "http://www.gstatic.com/generate_204");
+        assert_eq!(auto_group["interval_seconds"], 180);
+        assert_eq!(auto_group["tolerance_ms"], 50);
+
+        let proxy_group = groups.iter().find(|g| g["tag"] == "Proxy").unwrap();
+        assert_eq!(proxy_group["type"], "selector");
+        assert_eq!(proxy_group["default"], "Auto");
+        assert!(proxy_group["outbounds"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("direct")));
+        assert!(proxy_group["outbounds"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("block")));
+
+        // Converted config passes REAL Zero Core validation!
+        let mut check_cfg = parsed.content.clone();
+        ensure_clash_local_inbound(&mut check_cfg, None, "127.0.0.1", 7890).unwrap();
+        zero_config::RuntimeConfig::parse(&check_cfg.to_string())
+            .expect("converted sing-box config must pass Zero Core RuntimeConfig::parse");
+
+        // Plaintext Zero JSON must STILL be rejected in auto mode!
+        let zero_raw = r#"{"outbounds":[{"tag":"direct","protocol":{"type":"direct"}}],"route":{"final":{"type":"direct"}}}"#;
+        let zero_err = parse_subscription_content(zero_raw, "auto").unwrap_err();
+        assert!(
+            zero_err
+                .message
+                .contains("plaintext Zero JSON subscriptions are not supported"),
+            "unexpected error: {}",
+            zero_err.message
+        );
+    }
+
+    #[test]
+    fn surge_ini_conversion_proxies_groups_and_invalid_line_tolerance() {
+        let surge_ini = r#"
+[General]
+loglevel = notify
+
+[Proxy]
+DIRECT = direct
+REJECT = reject
+SS-HK = ss, 203.0.113.10, 8388, encrypt-method=aes-256-gcm, password=ss-pass
+VMESS-JP = vmess, jp.example.com, 443, username=11111111-2222-3333-4444-555555555555, encrypt-method=auto, tls=true, sni=jp.example.com, ws=true, ws-path=/vm, ws-headers="Host:jp.example.com|X-Tag:demo"
+TROJAN-SG = trojan, sg.example.com, 443, password=tj-pass, sni=sg.example.com, skip-cert-verify=true, grpc=true, grpc-service-name=svc-sg
+VLESS-US = vless, 198.51.100.30, 443, username=22222222-2222-3333-4444-555555555555, flow=xtls-rprx-vision, sni=us.example.com, reality-base64-pubkey=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA, reality-hex-shortid=abcd1234
+SOCKS-01 = socks5, 198.51.100.31, 1080, user1, pass1
+SOCKS-TLS = socks5-tls, 198.51.100.32, 1081, username=user2, password=pass2
+HTTP-01 = http, 198.51.100.33, 8080, huser, hpass
+HTTPS-01 = https, 198.51.100.34, 8443, suser, spass
+UNSUPPORTED-SNELL = snell, 198.51.100.35, 9000, psk=secret, version=4
+MALFORMED-LINE-WITHOUT-EQUALS
+
+[Proxy Group]
+Auto = url-test, SS-HK, VMESS-JP, TROJAN-SG, url=https://www.gstatic.com/generate_204, interval=300, tolerance=60
+Fallback = fallback, SS-HK, TROJAN-SG, url=http://www.gstatic.com/generate_204
+AllHK = select, include-all-proxies=1, policy-regex-filter="HK|SG"
+Proxy = select, Auto, Fallback, AllHK, VLESS-US, SOCKS-01, SOCKS-TLS, HTTP-01, HTTPS-01, DIRECT, REJECT
+UnsupportedSsid = ssid, default=Proxy, "HomeWiFi"=DIRECT
+
+[Rule]
+DOMAIN-SUFFIX,example.com,Proxy
+FINAL,Proxy
+"#;
+
+        let parsed = parse_subscription_content(surge_ini, "auto").unwrap();
+        assert_eq!(parsed.format, "surge-converted");
+
+        let explicit = parse_subscription_content(surge_ini, "surge").unwrap();
+        assert_eq!(explicit.content, parsed.content);
+
+        let encoded = general_purpose::STANDARD.encode(surge_ini.as_bytes());
+        let parsed_b64 = parse_subscription_content(&encoded, "auto").unwrap();
+        assert_eq!(parsed_b64.format, "surge-base64-converted");
+        assert_eq!(parsed_b64.content, parsed.content);
+
+        let outbounds = parsed.content["outbounds"].as_array().unwrap();
+        let find_ob = |tag: &str| outbounds.iter().find(|o| o["tag"] == tag).unwrap();
+        assert_eq!(find_ob("SS-HK")["protocol"]["type"], "shadowsocks");
+        assert_eq!(find_ob("VMESS-JP")["protocol"]["type"], "vmess");
+        assert_eq!(find_ob("VMESS-JP")["protocol"]["ws"]["host"], "jp.example.com");
+        assert_eq!(find_ob("VMESS-JP")["protocol"]["ws"]["headers"]["X-Tag"], "demo");
+        assert_eq!(find_ob("TROJAN-SG")["protocol"]["type"], "trojan");
+        assert_eq!(find_ob("TROJAN-SG")["protocol"]["insecure"], true);
+        assert_eq!(
+            find_ob("TROJAN-SG")["protocol"]["grpc"]["service_names"],
+            json!(["svc-sg"])
+        );
+        assert_eq!(find_ob("VLESS-US")["protocol"]["type"], "vless");
+        assert_eq!(
+            find_ob("VLESS-US")["protocol"]["reality"]["short_id"],
+            "abcd1234"
+        );
+        assert_eq!(find_ob("SOCKS-01")["protocol"]["type"], "socks5");
+        assert_eq!(find_ob("SOCKS-01")["protocol"]["username"], "user1");
+        assert_eq!(find_ob("SOCKS-TLS")["protocol"]["type"], "socks5");
+        assert_eq!(find_ob("SOCKS-TLS")["protocol"]["username"], "user2");
+        assert_eq!(find_ob("HTTP-01")["protocol"]["type"], "http");
+        assert_eq!(find_ob("HTTPS-01")["protocol"]["tls"], true);
+        assert!(outbounds.iter().all(|o| o["tag"] != "UNSUPPORTED-SNELL"));
+
+        let groups = parsed.content["outbound_groups"].as_array().unwrap();
+        let auto_g = groups.iter().find(|g| g["tag"] == "Auto").unwrap();
+        assert_eq!(auto_g["type"], "url_test");
+        assert_eq!(auto_g["url"], "http://www.gstatic.com/generate_204");
+        assert_eq!(auto_g["interval_seconds"], 300);
+        assert_eq!(auto_g["tolerance_ms"], 60);
+        let fallback_g = groups.iter().find(|g| g["tag"] == "Fallback").unwrap();
+        assert_eq!(fallback_g["type"], "fallback");
+        let all_hk = groups.iter().find(|g| g["tag"] == "AllHK").unwrap();
+        assert_eq!(all_hk["outbounds"], json!(["SS-HK", "TROJAN-SG"]));
+        assert!(groups.iter().all(|g| g["tag"] != "UnsupportedSsid"));
+        assert_eq!(parsed.content["route"]["final"]["outbound"], "Proxy");
+
+        // Zero-compatible Surge profile passes REAL Zero Core RuntimeConfig::parse.
+        let surge_zero_compat = r#"
+[Proxy]
+SS-HK = ss, 203.0.113.10, 8388, encrypt-method=aes-256-gcm, password=ss-pass
+TROJAN-SG = trojan, sg.example.com, 443, password=tj-pass, sni=sg.example.com
+
+[Proxy Group]
+Auto = url-test, SS-HK, TROJAN-SG, url=https://www.gstatic.com/generate_204, interval=300, tolerance=50
+Proxy = select, Auto, SS-HK, TROJAN-SG, DIRECT
+
+[Rule]
+FINAL,Proxy
+"#;
+        let mut zero_check = parse_subscription_content(surge_zero_compat, "auto")
+            .unwrap()
+            .content;
+        ensure_clash_local_inbound(&mut zero_check, None, "127.0.0.1", 7890).unwrap();
+        zero_config::RuntimeConfig::parse(&zero_check.to_string())
+            .expect("Zero-compatible Surge INI must pass Zero Core RuntimeConfig::parse");
+    }
+
+    #[tokio::test]
+    async fn proxy_providers_default_public_only_policy_rejects_loopback_with_zero_connections() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let yaml = format!(
+            r#"
+proxy-providers:
+  LocalSecret:
+    type: http
+    url: "http://{addr}/internal"
+proxy-groups:
+  - name: "Proxy"
+    type: select
+    use:
+      - LocalSecret
+"#
+        );
+        let parsed = parse_subscription_content_with_options(&yaml, "clash", false).unwrap();
+        let mut sub = subscription_with_target("sub-ssrf-provider", None);
+        sub.format = "clash".into();
+        sub.use_proxy = Some(false);
+        sub.preserve_rules = Some(false);
+
+        let state = AppState::with_domain_data(
+            Default::default(),
+            vec![],
+            vec![sub.clone()],
+            vec![],
+            vec![],
+        );
+        let resolver = build_subscription_route_resolver_with_probes(
+            Some(false),
+            std::sync::Arc::new(|| None),
+            std::sync::Arc::new(|_| None),
+            std::sync::Arc::new(|_| None),
+        );
+
+        let err = prepare_parsed_subscription(
+            &state,
+            &sub,
+            parsed,
+            "Clash.Meta".into(),
+            resolver,
+            None,
+        )
+        .await
+        .expect_err("loopback proxy-provider must be rejected under default PublicOnly policy");
+        assert!(err.message.contains("无可用代理节点"));
+        assert!(
+            matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "loopback proxy-provider listener must receive 0 connections"
+        );
+    }
+
+    #[test]
+    fn incompatible_explicit_transports_never_downgrade_to_raw_tcp() {
+        // 1. Clash: VLESS+REALITY+gRPC, VLESS+REALITY+WS, VLESS+REALITY+httpupgrade, unknown network
+        let clash_mixed = r#"
+proxies:
+  - name: "Good-Reality-TCP"
+    type: vless
+    server: 198.51.100.10
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+    tls: true
+    network: tcp
+    reality-opts:
+      public-key: pubkey-demo
+  - name: "Bad-Reality-GRPC"
+    type: vless
+    server: 198.51.100.11
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+    tls: true
+    network: grpc
+    grpc-opts:
+      grpc-service-name: svc
+    reality-opts:
+      public-key: pubkey-demo
+  - name: "Bad-Reality-WS"
+    type: vless
+    server: 198.51.100.12
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+    tls: true
+    network: ws
+    ws-opts:
+      path: /ws
+    reality-opts:
+      public-key: pubkey-demo
+  - name: "Bad-Unknown-KCP"
+    type: vmess
+    server: 198.51.100.13
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+    network: kcp
+proxy-groups:
+  - name: "Proxy"
+    type: select
+    proxies:
+      - "Good-Reality-TCP"
+      - "Bad-Reality-GRPC"
+      - "Bad-Reality-WS"
+      - "Bad-Unknown-KCP"
+"#;
+        let parsed = parse_subscription_content_with_options(clash_mixed, "clash", false).unwrap();
+        let tags = advanced::proxy_node_tags(&parsed.content);
+        assert_eq!(tags, vec!["Good-Reality-TCP"]);
+
+        // Only incompatible nodes -> explicit error (never 0-node success or raw TCP downgrade).
+        let clash_only_bad = r#"
+proxies:
+  - name: "Only-Reality-GRPC"
+    type: vless
+    server: 198.51.100.11
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+    tls: true
+    network: grpc
+    grpc-opts:
+      grpc-service-name: svc
+    reality-opts:
+      public-key: pubkey-demo
+"#;
+        assert!(parse_subscription_content_with_options(clash_only_bad, "clash", false).is_err());
+
+        // 2. sing-box: VLESS+REALITY+gRPC / VLESS+REALITY+WS / VMess+httpupgrade never downgrade to TCP.
+        let sb_mixed = json!({
+            "outbounds": [
+                { "type": "direct", "tag": "direct" },
+                {
+                    "type": "vless",
+                    "tag": "SB-Good-Reality",
+                    "server": "198.51.100.10",
+                    "server_port": 443,
+                    "uuid": "11111111-2222-3333-4444-555555555555",
+                    "tls": {
+                        "enabled": true,
+                        "server_name": "www.example.com",
+                        "reality": { "enabled": true, "public_key": "pubkey-demo" }
+                    }
+                },
+                {
+                    "type": "vless",
+                    "tag": "SB-Bad-Reality-WS",
+                    "server": "198.51.100.11",
+                    "server_port": 443,
+                    "uuid": "11111111-2222-3333-4444-555555555555",
+                    "tls": {
+                        "enabled": true,
+                        "server_name": "www.example.com",
+                        "reality": { "enabled": true, "public_key": "pubkey-demo" }
+                    },
+                    "transport": { "type": "ws", "path": "/ws" }
+                },
+                {
+                    "type": "vless",
+                    "tag": "SB-Bad-Reality-GRPC",
+                    "server": "198.51.100.12",
+                    "server_port": 443,
+                    "uuid": "11111111-2222-3333-4444-555555555555",
+                    "tls": {
+                        "enabled": true,
+                        "server_name": "www.example.com",
+                        "reality": { "enabled": true, "public_key": "pubkey-demo" }
+                    },
+                    "transport": { "type": "grpc", "service_name": "svc" }
+                }
+            ]
+        })
+        .to_string();
+        let sb_parsed = parse_subscription_content(&sb_mixed, "sing-box").unwrap();
+        assert_eq!(advanced::proxy_node_tags(&sb_parsed.content), vec!["SB-Good-Reality"]);
+
+        let sb_only_bad = json!({
+            "outbounds": [
+                {
+                    "type": "vless",
+                    "tag": "SB-Only-Bad",
+                    "server": "198.51.100.11",
+                    "server_port": 443,
+                    "uuid": "11111111-2222-3333-4444-555555555555",
+                    "tls": {
+                        "enabled": true,
+                        "server_name": "www.example.com",
+                        "reality": { "enabled": true, "public_key": "pubkey-demo" }
+                    },
+                    "transport": { "type": "httpupgrade", "path": "/hu" }
+                }
+            ]
+        })
+        .to_string();
+        assert!(parse_subscription_content(&sb_only_bad, "sing-box").is_err());
+
+        // 3. URI list: vless REALITY + ws/grpc rejected explicitly.
+        let bad_uri = "vless://11111111-2222-3333-4444-555555555555@198.51.100.10:443?security=reality&pbk=demo&type=grpc&serviceName=svc#BadURI";
+        assert!(parse_subscription_content(bad_uri, "uri").is_err());
+    }
+
+    #[test]
+    fn invalid_relay_chains_never_publish_bare_landing_nodes_across_clash_singbox_and_surge() {
+        // 1. Clash: cyclic relay empties group -> rejected (never publishes bare landing node).
+        let clash_cycle_empties_group = r#"
+proxies:
+  - name: "Normal-HK"
+    type: ss
+    server: 198.51.100.10
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+  - name: "Landing-Cycle"
+    type: ss
+    server: 198.51.100.20
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+    dialer-proxy: "Cycle-Group"
+proxy-groups:
+  - name: "Cycle-Group"
+    type: select
+    proxies:
+      - "Landing-Cycle"
+  - name: "Proxy"
+    type: select
+    proxies:
+      - "Normal-HK"
+      - "Cycle-Group"
+"#;
+        assert!(
+            parse_subscription_content_with_options(clash_cycle_empties_group, "clash", false)
+                .is_err()
+        );
+
+        // 2. Clash: cascading broken relay (A -> B -> Missing) drops both; never publishes either bare.
+        let clash_cascade = r#"
+proxies:
+  - name: "Normal-HK"
+    type: ss
+    server: 198.51.100.10
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+  - name: "Hop-B"
+    type: ss
+    server: 198.51.100.21
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+    dialer-proxy: "Missing-Transit"
+  - name: "Landing-A"
+    type: ss
+    server: 198.51.100.22
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+    dialer-proxy: "Hop-B"
+proxy-groups:
+  - name: "Proxy"
+    type: select
+    proxies:
+      - "Normal-HK"
+      - "Hop-B"
+      - "Landing-A"
+"#;
+        let parsed = parse_subscription_content_with_options(clash_cascade, "clash", false).unwrap();
+        let tags = advanced::proxy_node_tags(&parsed.content);
+        assert_eq!(tags, vec!["Normal-HK"]);
+        let proxy_members = parsed.content["outbound_groups"][0]["outbounds"]
+            .as_array()
+            .unwrap();
+        assert_eq!(proxy_members, &vec![json!("Normal-HK")]);
+
+        // 3. Clash: MATCH targeting a failed relay node MUST fail (never fall back to direct).
+        let clash_match_dropped = r#"
+proxies:
+  - name: "Normal-HK"
+    type: ss
+    server: 198.51.100.10
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+  - name: "Landing-Broken"
+    type: ss
+    server: 198.51.100.22
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+    dialer-proxy: "Does-Not-Exist"
+rules:
+  - MATCH,Landing-Broken
+"#;
+        assert!(
+            parse_subscription_content_with_options(clash_match_dropped, "clash", true).is_err()
+        );
+
+        // 4. sing-box: detour pointing to missing transit on sole node -> rejected.
+        let sb_broken_detour = json!({
+            "outbounds": [
+                {
+                    "type": "shadowsocks",
+                    "tag": "SB-Landing",
+                    "server": "198.51.100.30",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "secret",
+                    "detour": "Missing-Hop"
+                }
+            ]
+        })
+        .to_string();
+        assert!(parse_subscription_content(&sb_broken_detour, "sing-box").is_err());
+
+        // 5. Surge: underlying-proxy pointing to missing hop when FINAL targets it -> rejected.
+        let surge_broken_final = "\
+[Proxy]
+Good = ss, 198.51.100.10, 8388, encrypt-method=aes-256-gcm, password=secret
+Landing = ss, 198.51.100.31, 8388, encrypt-method=aes-256-gcm, password=secret, underlying-proxy=MissingHop
+[Rule]
+FINAL,Landing
+";
+        assert!(parse_subscription_content(surge_broken_final, "surge").is_err());
+    }
+
+    #[test]
+    fn clash_group_use_deduplication_and_strict_invalid_regex_rejection() {
+        // 1. Invalid/unsupported filter regex on proxy-group MUST fail (never silently relax to match-all).
+        let invalid_filter_yaml = r#"
+proxies:
+  - name: "HK-01"
+    type: ss
+    server: 198.51.100.10
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+  - name: "US-01"
+    type: ss
+    server: 198.51.100.11
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+proxy-groups:
+  - name: "Only-HK"
+    type: select
+    include-all-proxies: true
+    filter: "(?!US)HK"
+"#;
+        assert!(
+            parse_subscription_content_with_options(invalid_filter_yaml, "clash", false).is_err()
+        );
+
+        // 2. Unsupported large quantifier `{999}` MUST fail instead of being silently dropped.
+        let huge_quant_yaml = invalid_filter_yaml.replace("(?!US)HK", "HK{999}");
+        assert!(parse_subscription_content_with_options(&huge_quant_yaml, "clash", false).is_err());
+
+        // 3. Duplicate `use` entries deduplicate before regex evaluation.
+        let repeated_uses: Vec<Value> = (0..500).map(|_| json!("PoolA")).collect();
+        let clash_root = json!({
+            "proxies": [],
+            "proxy-groups": [
+                {
+                    "name": "DedupGroup",
+                    "type": "select",
+                    "use": repeated_uses,
+                    "filter": "HK{2}"
+                }
+            ]
+        });
+        let provider_nodes = vec![
+            (
+                "PoolA".to_string(),
+                vec![
+                    ConvertedClashProxy {
+                        tag: "HKK-01".to_string(),
+                        outbound: json!({
+                            "tag": "HKK-01",
+                            "protocol": { "type": "direct" }
+                        }),
+                        dialer_proxy: None,
+                    },
+                    ConvertedClashProxy {
+                        tag: "HK-01".to_string(),
+                        outbound: json!({
+                            "tag": "HK-01",
+                            "protocol": { "type": "direct" }
+                        }),
+                        dialer_proxy: None,
+                    },
+                ],
+            ),
+        ];
+        let (converted, _) =
+            convert_clash_to_zero_with_providers(&clash_root, false, &provider_nodes).unwrap();
+        assert_eq!(
+            converted["outbound_groups"][0]["outbounds"],
+            json!(["HKK-01"])
+        );
+
+        // 4. Surge invalid policy-regex-filter MUST fail (never silently relax).
+        let surge_invalid_regex = "\
+[Proxy]
+HK-1 = ss, 198.51.100.10, 8388, encrypt-method=aes-256-gcm, password=secret
+US-1 = ss, 198.51.100.11, 8388, encrypt-method=aes-256-gcm, password=secret
+[Proxy Group]
+OnlyHK = select, include-all-proxies=1, policy-regex-filter=(?!US)HK
+";
+        assert!(parse_subscription_content(surge_invalid_regex, "surge").is_err());
+    }
+
+    #[test]
+    fn unmirrored_mrs_rule_provider_fails_when_preserve_rules_true_and_skips_only_when_false() {
+        let yaml_with_unmirrored_mrs = r#"
+proxies:
+  - name: "HK-1"
+    type: ss
+    server: 198.51.100.10
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+proxy-groups:
+  - name: "Proxy"
+    type: select
+    proxies:
+      - "HK-1"
+rule-providers:
+  private_ads:
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://private.example.com/rules/ads.mrs"
+rules:
+  - RULE-SET,private_ads,REJECT
+  - MATCH,Proxy
+"#;
+        // preserve_rules = true MUST reject so REJECT rules are never silently dropped into MATCH,Proxy.
+        let err = parse_subscription_content_with_options(yaml_with_unmirrored_mrs, "clash", true)
+            .expect_err("unmirrored referenced .mrs must fail when preserve_rules=true");
+        assert!(
+            err.message.contains("private_ads") && err.message.contains(".mrs"),
+            "unexpected error: {}",
+            err.message
+        );
+
+        // preserve_rules = false explicitly strips rules and succeeds cleanly.
+        let stripped =
+            parse_subscription_content_with_options(yaml_with_unmirrored_mrs, "clash", false)
+                .unwrap();
+        assert!(stripped.rule_providers.is_empty());
+        assert!(stripped.content.pointer("/route/rules").is_none());
+    }
+
+    #[test]
+    fn manual_znet_sink_ua_never_falls_back_and_auto_ua_retries_204_empty_and_non_utf8() {
+        const CHILD: &str = "ZNET_TEST_A06_A07_UA";
+        if std::env::var_os(CHILD).is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let name = std::thread::current().name().unwrap().to_owned();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &name, "--nocapture"])
+                .env(CHILD, "1")
+                .env("ZNET_SINK_DATA_DIR", dir.path())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
+
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        use std::sync::{Arc, Mutex};
+
+        let valid_clash = "proxies:\n  - {name: HK-OK, type: ss, server: 198.51.100.10, port: 8388, cipher: aes-256-gcm, password: secret}\n";
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen_uas: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen_for_server = seen_uas.clone();
+
+        // 1 request for manual ZNet-Sink/0.0.3 (403 -> must NOT fallback)
+        // + 4 requests for auto UA:
+        //   attempt 0 (Clash.Meta) -> 204 No Content
+        //   attempt 1 (mihomo/1.19.28) -> 200 empty body
+        //   attempt 2 (clash-verge/v2.2.3) -> 200 non-UTF-8 bytes
+        //   attempt 3 (sing-box/1.11.0) -> 200 valid Clash YAML
+        let server = std::thread::spawn(move || {
+            for _ in 0..5 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut req_line = String::new();
+                let _ = reader.read_line(&mut req_line);
+                let path = req_line
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/")
+                    .to_string();
+                let mut ua = String::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':') {
+                        if k.trim().eq_ignore_ascii_case("user-agent") {
+                            ua = v.trim().to_string();
+                        }
+                    }
+                }
+                seen_for_server.lock().unwrap().push((path.clone(), ua.clone()));
+
+                if path == "/manual" {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nforbidden",
+                    );
+                } else if ua == "Clash.Meta" {
+                    let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+                } else if ua == "mihomo/1.19.28" {
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                } else if ua == "clash-verge/v2.2.3" {
+                    let header = b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(header);
+                    let _ = stream.write_all(&[0xff, 0xfe, 0x80, 0x81]);
+                } else {
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        valid_clash.len(),
+                        valid_clash
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            }
+        });
+
+        let dir = crate::services::data_dir().unwrap();
+        let mut manual_znet = subscription_with_target("sub-manual-znet", None);
+        manual_znet.url = format!("http://{addr}/manual");
+        manual_znet.format = "auto".into();
+        manual_znet.user_agent = Some("ZNet-Sink/0.0.3".into());
+        manual_znet.use_proxy = Some(false);
+
+        let mut auto_sub = subscription_with_target("sub-auto-204-utf8", None);
+        auto_sub.url = format!("http://{addr}/auto");
+        auto_sub.format = "auto".into();
+        auto_sub.user_agent = None;
+        auto_sub.use_proxy = Some(false);
+
+        let subs = vec![manual_znet.clone(), auto_sub.clone()];
+        crate::services::app_database::save_domain_data(&dir, &[], &subs).unwrap();
+        let state = AppState::with_domain_data(Default::default(), vec![], subs, vec![], vec![]);
+
+        tauri::async_runtime::block_on(async {
+            // 1. Explicit manual `ZNet-Sink/0.0.3` fails immediately on 403 without fallback.
+            let err = sync_with_publish(&state, manual_znet, |_input| async move {
+                panic!("manual ZNet-Sink UA must not fall back");
+            })
+            .await
+            .expect_err("manual ZNet-Sink/0.0.3 must stop on 403");
+            assert_eq!(err.code, "upstream_error");
+
+            // 2. Auto mode falls back across 204, 200 empty, and 200 non-UTF-8 and succeeds on attempt 3.
+            let synced = sync_with_publish(&state, auto_sub, |input| {
+                let state = &state;
+                let dir = &dir;
+                async move {
+                    let prev = lock(state.proxy_configs(), "proxy_config")?.clone();
+                    let (next, profile) = proxy_config::build_upsert_profiles(&prev, input)?;
+                    domain_store::save_proxy_configs_to_dir(dir, &next)?;
+                    *lock(state.proxy_configs(), "proxy_config")? = next;
+                    Ok(profile)
+                }
+            })
+            .await
+            .expect("auto UA fallback must recover from 204, empty body, and non-UTF-8");
+            assert_eq!(synced.node_count, Some(1));
+        });
+
+        server.join().unwrap();
+        let observed = seen_uas.lock().unwrap();
+        assert_eq!(
+            *observed,
+            vec![
+                ("/manual".to_string(), "ZNet-Sink/0.0.3".to_string()),
+                ("/auto".to_string(), "Clash.Meta".to_string()),
+                ("/auto".to_string(), "mihomo/1.19.28".to_string()),
+                ("/auto".to_string(), "clash-verge/v2.2.3".to_string()),
+                ("/auto".to_string(), "sing-box/1.11.0".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn cross_origin_redirect_304_is_rejected_and_does_not_advance_subscription_sync() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let target_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target_url = format!("http://{}/feed", target_listener.local_addr().unwrap());
+        let target_server = std::thread::spawn(move || {
+            let (mut stream, _) = target_listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(b"HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n");
+        });
+
+        let origin_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin_url = format!("http://{}/feed", origin_listener.local_addr().unwrap());
+        let loc = target_url.clone();
+        let origin_server = std::thread::spawn(move || {
+            let (mut stream, _) = origin_listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let resp = format!(
+                "HTTP/1.1 302 Found\r\nLocation: {loc}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        });
+
+        let manager = znet_client_core::capability::Manager::default();
+        let resolver: RouteResolver = std::sync::Arc::new(|_| {
+            Ok(znet_client_capabilities::network::HopRoute::Static(
+                znet_client_capabilities::network::Route::Direct,
+            ))
+        });
+        let validators = znet_client_capabilities::network::Validators {
+            etag: Some("\"v1\"".to_string()),
+            last_modified: None,
+        };
+        let err = match fetch_subscription_attempt_blocking_with_route_and_headers(
+            &manager,
+            &origin_url,
+            "ZNet-Sink/test",
+            &validators,
+            &std::collections::BTreeMap::new(),
+            &resolver,
+            None,
+            znet_client_capabilities::network::TargetAddressPolicy::Any,
+        ) {
+            Ok(_) => panic!("cross-origin 304 without conditional headers must be rejected"),
+            Err(err) => err,
+        };
+        assert_eq!(err.error.code, "upstream_error");
+        assert_eq!(err.http_status, Some(304));
+        assert!(!err.retryable_body_failure);
+
+        origin_server.join().unwrap();
+        target_server.join().unwrap();
+    }
+
+    #[test]
+    fn file_logs_redact_mrs_urls_queries_and_manual_ua_and_cross_origin_derived_uses_default_ua() {
+        // 1. Unit checks for mirror URL query/credential stripping & cross-origin derived UA.
+        let (clean_mirror, strategy) = resolve_known_mrs_yaml_mirror(
+            "https://user:secretpass@raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.mrs?token=TOP_SECRET_QUERY#frag",
+        )
+        .expect("MetaCubeX geo mirror must resolve");
+        assert_eq!(
+            clean_mirror,
+            "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.yaml"
+        );
+        assert_eq!(strategy, "metacubex_geo_yaml");
+        assert!(!clean_mirror.contains("secretpass"));
+        assert!(!clean_mirror.contains("TOP_SECRET_QUERY"));
+
+        let mut manual_sub = subscription_with_target("sub-ua-redaction", None);
+        manual_sub.url = "https://sub.primary.example/feed".into();
+        manual_sub.user_agent = Some("SecretManualTokenUA/9.9".into());
+        assert_eq!(
+            derived_request_user_agent(
+                &manual_sub,
+                "SecretManualTokenUA/9.9",
+                "https://cdn.thirdparty.example/rules.yaml"
+            ),
+            DEFAULT_USER_AGENT
+        );
+        assert_eq!(
+            derived_request_user_agent(
+                &manual_sub,
+                "SecretManualTokenUA/9.9",
+                "https://sub.primary.example/provider.yaml"
+            ),
+            "SecretManualTokenUA/9.9"
+        );
+        assert_eq!(
+            log_safe_resolved_user_agent(
+                manual_sub.user_agent.as_deref(),
+                "SecretManualTokenUA/9.9"
+            ),
+            "manual"
+        );
+        assert_eq!(
+            log_safe_resolved_user_agent(None, "sing-box/1.11.0"),
+            "sing-box/1.11.0"
+        );
+
+        // 2. End-to-end file_logger output check in an isolated child process.
+        const CHILD: &str = "ZNET_TEST_A14_LOG_REDACTION";
+        if std::env::var_os(CHILD).is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let name = std::thread::current().name().unwrap().to_owned();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &name, "--nocapture"])
+                .env(CHILD, "1")
+                .env("ZNET_SINK_DATA_DIR", dir.path())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
+
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        crate::services::file_logger::init();
+        let dir = crate::services::data_dir().unwrap();
+
+        let clash_with_secret_mrs = r#"
+proxies:
+  - name: "HK-1"
+    type: ss
+    server: 198.51.100.10
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+proxy-groups:
+  - name: "Proxy"
+    type: select
+    proxies:
+      - "HK-1"
+rule-providers:
+  "https://secret-tag.example/cn.mrs?token=TAG_TOKEN_LEAK_CANARY":
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://user:secretpass@raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.mrs?token=SUPER_SECRET_QUERY#frag"
+  "https://unmirrored-tag.example/custom.mrs?token=UNMIRRORED_TAG_CANARY":
+    type: http
+    behavior: domain
+    format: mrs
+    url: "https://custom.example/unmirrored.mrs?token=UNMIRRORED_URL_SECRET"
+rules:
+  - RULE-SET,https://secret-tag.example/cn.mrs?token=TAG_TOKEN_LEAK_CANARY,DIRECT
+  - RULE-SET,https://unmirrored-tag.example/custom.mrs?token=UNMIRRORED_TAG_CANARY,DIRECT
+  - MATCH,Proxy
+"#;
+        let _ = parse_subscription_content_with_options(clash_with_secret_mrs, "clash", true);
+
+        // Trigger subscription.user_agent.resolved with a manual custom UA.
+        let valid_clash = "proxies:\n  - {name: HK-1, type: ss, server: 198.51.100.10, port: 8388, cipher: aes-256-gcm, password: secret}\n";
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                valid_clash.len(),
+                valid_clash
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        });
+
+        let mut sub = subscription_with_target("sub-log-audit", None);
+        sub.url = format!("http://{addr}/sub?token=SUB_QUERY_SECRET");
+        sub.format = "clash".into();
+        sub.user_agent = Some("SecretManualTokenUA/9.9".into());
+        sub.use_proxy = Some(false);
+        crate::services::app_database::save_domain_data(&dir, &[], &[sub.clone()]).unwrap();
+        let state =
+            AppState::with_domain_data(Default::default(), vec![], vec![sub.clone()], vec![], vec![]);
+
+        tauri::async_runtime::block_on(async {
+            let _ = sync_with_publish(&state, sub, |input| {
+                let state = &state;
+                let dir = &dir;
+                async move {
+                    let prev = lock(state.proxy_configs(), "proxy_config")?.clone();
+                    let (next, profile) = proxy_config::build_upsert_profiles(&prev, input)?;
+                    domain_store::save_proxy_configs_to_dir(dir, &next)?;
+                    *lock(state.proxy_configs(), "proxy_config")? = next;
+                    Ok(profile)
+                }
+            })
+            .await
+            .unwrap();
+        });
+        server.join().unwrap();
+
+        let log_path = dir.join("logs").join("gui.log.jsonl");
+        let log_contents = std::fs::read_to_string(&log_path).unwrap();
+        assert!(log_contents.contains("\"mirrorStrategy\":\"metacubex_geo_yaml\""));
+        assert!(log_contents.contains("\"status\":\"mirrored\""));
+        assert!(log_contents.contains("\"status\":\"unmirrored\""));
+        assert!(log_contents.contains("\"ruleSetTagHash\""));
+        assert!(log_contents.contains("\"userAgent\":\"manual\""));
+        assert!(!log_contents.contains("\"ruleSetTag\""));
+        assert!(!log_contents.contains("TAG_TOKEN_LEAK_CANARY"));
+        assert!(!log_contents.contains("UNMIRRORED_TAG_CANARY"));
+        assert!(!log_contents.contains("UNMIRRORED_URL_SECRET"));
+        assert!(!log_contents.contains("secret-tag.example"));
+        assert!(!log_contents.contains("unmirrored-tag.example"));
+        assert!(!log_contents.contains("SUPER_SECRET_QUERY"));
+        assert!(!log_contents.contains("SUB_QUERY_SECRET"));
+        assert!(!log_contents.contains("secretpass"));
+        assert!(!log_contents.contains("SecretManualTokenUA"));
+        assert!(!log_contents.contains("sourceUrl"));
+        assert!(!log_contents.contains("mirrorUrl"));
+        assert!(!log_contents.contains("raw.githubusercontent.com"));
+    }
+
+    #[test]
+    fn singbox_and_surge_reject_skipped_or_broken_explicit_default_outbounds() {
+        // 1. sing-box: route.final points to an incompatible skipped node while another valid node exists -> rejected.
+        let sb_final_skipped = json!({
+            "outbounds": [
+                {
+                    "type": "shadowsocks",
+                    "tag": "Good-SS",
+                    "server": "198.51.100.10",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "secret"
+                },
+                {
+                    "type": "vless",
+                    "tag": "Skipped-Reality-WS",
+                    "server": "198.51.100.11",
+                    "server_port": 443,
+                    "uuid": "11111111-2222-3333-4444-555555555555",
+                    "tls": {
+                        "enabled": true,
+                        "server_name": "www.example.com",
+                        "reality": { "enabled": true, "public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }
+                    },
+                    "transport": { "type": "ws", "path": "/ws" }
+                }
+            ],
+            "route": { "final": "Skipped-Reality-WS" }
+        })
+        .to_string();
+        assert!(
+            parse_subscription_content(&sb_final_skipped, "sing-box").is_err(),
+            "sing-box explicit route.final targeting skipped incompatible node must fail"
+        );
+
+        // 2. sing-box: route.final points to a skipped incompatible node with detour -> rejected.
+        let sb_final_skipped_detour = json!({
+            "outbounds": [
+                {
+                    "type": "shadowsocks",
+                    "tag": "Good-SS",
+                    "server": "198.51.100.10",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "secret"
+                },
+                {
+                    "type": "vless",
+                    "tag": "Skipped-Detour-Reality-WS",
+                    "server": "198.51.100.11",
+                    "server_port": 443,
+                    "uuid": "11111111-2222-3333-4444-555555555555",
+                    "detour": "Good-SS",
+                    "tls": {
+                        "enabled": true,
+                        "server_name": "www.example.com",
+                        "reality": { "enabled": true, "public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }
+                    },
+                    "transport": { "type": "ws", "path": "/ws" }
+                }
+            ],
+            "route": { "final": "Skipped-Detour-Reality-WS" }
+        })
+        .to_string();
+        assert!(
+            parse_subscription_content(&sb_final_skipped_detour, "sing-box").is_err(),
+            "sing-box explicit route.final targeting skipped detour node must fail"
+        );
+
+        // 3. sing-box: selector group explicit default points to a skipped incompatible node -> rejected.
+        let sb_group_default_skipped = json!({
+            "outbounds": [
+                {
+                    "type": "shadowsocks",
+                    "tag": "Good-SS",
+                    "server": "198.51.100.10",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "secret"
+                },
+                {
+                    "type": "vless",
+                    "tag": "Skipped-Reality-WS",
+                    "server": "198.51.100.11",
+                    "server_port": 443,
+                    "uuid": "11111111-2222-3333-4444-555555555555",
+                    "tls": {
+                        "enabled": true,
+                        "server_name": "www.example.com",
+                        "reality": { "enabled": true, "public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }
+                    },
+                    "transport": { "type": "ws", "path": "/ws" }
+                },
+                {
+                    "type": "selector",
+                    "tag": "Proxy",
+                    "outbounds": ["Skipped-Reality-WS", "Good-SS"],
+                    "default": "Skipped-Reality-WS"
+                }
+            ],
+            "route": { "final": "Proxy" }
+        })
+        .to_string();
+        assert!(
+            parse_subscription_content(&sb_group_default_skipped, "sing-box").is_err(),
+            "sing-box selector explicit default targeting skipped node must fail"
+        );
+
+        // 4. sing-box: omitting route.final still derives fallback cleanly.
+        let sb_no_final = json!({
+            "outbounds": [
+                {
+                    "type": "shadowsocks",
+                    "tag": "Good-SS",
+                    "server": "198.51.100.10",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "secret"
+                }
+            ]
+        })
+        .to_string();
+        let sb_ok = parse_subscription_content(&sb_no_final, "sing-box").unwrap();
+        assert_eq!(sb_ok.content["route"]["final"]["outbound"], "Good-SS");
+
+        // 5. Surge: FINAL points to skipped unsupported proxy (snell) -> rejected.
+        let surge_final_skipped_snell = "\
+[Proxy]
+Good-SS = ss, 198.51.100.10, 8388, encrypt-method=aes-256-gcm, password=secret
+Skipped-Snell = snell, 198.51.100.20, 9000, psk=secret, version=4
+[Rule]
+FINAL,Skipped-Snell
+";
+        assert!(
+            parse_subscription_content(surge_final_skipped_snell, "surge").is_err(),
+            "Surge explicit FINAL targeting skipped snell node must fail"
+        );
+
+        // 6. Surge: FINAL points to skipped incompatible VLESS+REALITY+WS with underlying-proxy -> rejected.
+        let surge_final_skipped_vless = "\
+[Proxy]
+Good-SS = ss, 198.51.100.10, 8388, encrypt-method=aes-256-gcm, password=secret
+Skipped-Reality = vless, 198.51.100.21, 443, username=11111111-2222-3333-4444-555555555555, ws=true, ws-path=/ws, reality-base64-pubkey=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA, underlying-proxy=Good-SS
+[Rule]
+FINAL,Skipped-Reality
+";
+        assert!(
+            parse_subscription_content(surge_final_skipped_vless, "surge").is_err(),
+            "Surge explicit FINAL targeting skipped incompatible VLESS+REALITY+WS node must fail"
+        );
+
+        // 7. Surge: omitting FINAL still derives fallback cleanly.
+        let surge_no_final = "\
+[Proxy]
+Good-SS = ss, 198.51.100.10, 8388, encrypt-method=aes-256-gcm, password=secret
+";
+        let surge_ok = parse_subscription_content(surge_no_final, "surge").unwrap();
+        assert_eq!(surge_ok.content["route"]["final"]["outbound"], "Good-SS");
+    }
+
+    #[test]
+    fn clash_rejects_non_string_filter_and_exclude_filter_values_instead_of_relaxing() {
+        let base_proxies = r#"
+proxies:
+  - name: "HK-01"
+    type: ss
+    server: 198.51.100.10
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+  - name: "US-01"
+    type: ss
+    server: 198.51.100.11
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+"#;
+
+        // 1. proxy-groups: Sequence / Number / Bool / Mapping filter & exclude-filter MUST fail.
+        for bad_group_field in [
+            "filter: [HK, US]",
+            "filter: 123",
+            "filter: true",
+            "filter: { match: HK }",
+            "exclude-filter: 123",
+            "exclude-filter: [US]",
+            "exclude_filter: false",
+        ] {
+            let yaml = format!(
+                "{base_proxies}proxy-groups:\n  - name: \"Proxy\"\n    type: select\n    include-all-proxies: true\n    {bad_group_field}\n"
+            );
+            let err = parse_subscription_content_with_options(&yaml, "clash", false)
+                .expect_err(&format!("non-string proxy-group {bad_group_field} must fail"));
+            assert_eq!(err.code, "invalid_argument");
+        }
+
+        // 2. proxy-providers: Sequence / Number filter & exclude-filter MUST fail.
+        for bad_provider_field in [
+            "filter: [HK]",
+            "exclude-filter: 123",
+            "exclude_filter: { bad: true }",
+        ] {
+            let yaml = format!(
+                "proxy-providers:\n  SubA:\n    type: http\n    url: https://provider.example.com/list.yaml\n    {bad_provider_field}\nproxy-groups:\n  - name: \"Proxy\"\n    type: select\n    use:\n      - SubA\n"
+            );
+            let err = parse_subscription_content_with_options(&yaml, "clash", false)
+                .expect_err(&format!("non-string proxy-provider {bad_provider_field} must fail"));
+            assert_eq!(err.code, "invalid_argument");
+        }
+
+        // 3. Explicit YAML null remains allowed as unset filter.
+        let null_filter_yaml = format!(
+            "{base_proxies}proxy-groups:\n  - name: \"Proxy\"\n    type: select\n    include-all-proxies: true\n    filter: null\n    exclude-filter: null\n"
+        );
+        let parsed = parse_subscription_content_with_options(&null_filter_yaml, "clash", false)
+            .expect("explicit YAML null filter must be treated as unset");
+        assert_eq!(
+            parsed.content["outbound_groups"][0]["outbounds"],
+            json!(["HK-01", "US-01"])
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_ua_fallback_succeeds_after_204_or_empty_200_with_empty_etag() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let valid_clash = "proxies:\n  - {name: HK-1, type: ss, server: 198.51.100.10, port: 8388, cipher: aes-256-gcm, password: secret}\n";
+
+        for (case_name, first_response) in [
+            (
+                "204-empty-etag",
+                "HTTP/1.1 204 No Content\r\nETag:\r\nConnection: close\r\n\r\n",
+            ),
+            (
+                "200-empty-body-empty-etag",
+                "HTTP/1.1 200 OK\r\nETag:\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            ),
+            (
+                "204-quoted-empty-etag",
+                "HTTP/1.1 204 No Content\r\nETag: \"\"\r\nConnection: close\r\n\r\n",
+            ),
+            (
+                "200-empty-body-quoted-empty-etag",
+                "HTTP/1.1 200 OK\r\nETag: \"\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            ),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let first_resp = first_response.to_string();
+            let second_body = valid_clash.to_string();
+            let seen_uas = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            let seen_uas_server = seen_uas.clone();
+
+            let server = std::thread::spawn(move || {
+                for turn in 0..2 {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap();
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let ua = req
+                        .lines()
+                        .find_map(|line| {
+                            let (k, v) = line.split_once(':')?;
+                            k.eq_ignore_ascii_case("user-agent")
+                                .then(|| v.trim().to_string())
+                        })
+                        .unwrap_or_default();
+                    seen_uas_server.lock().unwrap().push(ua);
+                    if turn == 0 {
+                        let _ = stream.write_all(first_resp.as_bytes());
+                    } else {
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nETag: \"v-ok\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            second_body.len(),
+                            second_body
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                    }
+                }
+            });
+
+            let dir = tempfile::tempdir().unwrap();
+            let mut sub = subscription_with_target(&format!("sub-a07-{case_name}"), None);
+            sub.url = format!("http://{addr}/sub");
+            sub.format = "auto".into();
+            sub.user_agent = None; // Auto UA mode
+            sub.use_proxy = Some(false);
+            crate::services::app_database::save_domain_data(dir.path(), &[], &[sub.clone()])
+                .unwrap();
+            let state = AppState::with_domain_data(
+                Default::default(),
+                vec![],
+                vec![sub.clone()],
+                vec![],
+                vec![],
+            );
+
+            let synced = sync_with_publish(&state, sub, |input| {
+                let state = &state;
+                let dir_path = dir.path().to_path_buf();
+                async move {
+                    let prev = lock(state.proxy_configs(), "proxy_config")?.clone();
+                    let (next, profile) = proxy_config::build_upsert_profiles(&prev, input)?;
+                    domain_store::save_proxy_configs_to_dir(&dir_path, &next)?;
+                    *lock(state.proxy_configs(), "proxy_config")? = next;
+                    Ok(profile)
+                }
+            })
+            .await
+            .unwrap_or_else(|e| panic!("case {case_name} must fall back to next UA and succeed: {}", e.message));
+
+            server.join().unwrap();
+            assert_eq!(synced.node_count, Some(1), "case {case_name}");
+            let uas = seen_uas.lock().unwrap().clone();
+            assert_eq!(uas.len(), 2, "case {case_name} should attempt 2 UAs");
+            assert_ne!(uas[0], uas[1], "case {case_name} must switch UA on fallback");
+        }
+
+        // Non-empty 200 body with empty ETag header is still rejected when adopting validators.
+        let bad_etag_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let bad_etag_url = format!("http://{}/sub", bad_etag_listener.local_addr().unwrap());
+        let body = valid_clash.to_string();
+        let bad_etag_server = std::thread::spawn(move || {
+            let (mut stream, _) = bad_etag_listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nETag:\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        });
+        let manager = znet_client_core::capability::Manager::default();
+        let resolver: RouteResolver = std::sync::Arc::new(|_| {
+            Ok(znet_client_capabilities::network::HopRoute::Static(
+                znet_client_capabilities::network::Route::Direct,
+            ))
+        });
+        let err = match fetch_subscription_attempt_with_policy(
+            manager,
+            bad_etag_url,
+            "ZNet-Sink/test".into(),
+            Default::default(),
+            std::collections::BTreeMap::new(),
+            resolver,
+            None,
+            znet_client_capabilities::network::TargetAddressPolicy::Any,
+        )
+        .await
+        {
+            Ok(_) => panic!("non-empty 200 with empty ETag header must be rejected"),
+            Err(err) => err,
+        };
+        assert_eq!(err.error.code, "invalid_argument");
+        assert!(!err.retryable_body_failure);
+        bad_etag_server.join().unwrap();
+    }
+
+    #[test]
+    fn singbox_and_surge_reject_skipped_builtin_name_overrides_and_empty_or_non_string_defaults() {
+        // 1. sing-box: explicitly declared proxy named DIRECT/BLOCK/REJECT that is skipped must NOT
+        // silently resolve to built-in direct/block when referenced by route.final or selector.default.
+        let sb_skipped_direct_final = json!({
+            "outbounds": [
+                {
+                    "type": "shadowsocks",
+                    "tag": "Good-SS",
+                    "server": "198.51.100.10",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "secret"
+                },
+                {
+                    "type": "vless",
+                    "tag": "DIRECT",
+                    "server": "198.51.100.11",
+                    "server_port": 443,
+                    "uuid": "11111111-2222-3333-4444-555555555555"
+                }
+            ],
+            "route": { "final": "DIRECT" }
+        })
+        .to_string();
+        assert!(
+            parse_subscription_content(&sb_skipped_direct_final, "sing-box").is_err(),
+            "sing-box route.final targeting skipped DIRECT proxy must not fall back to built-in direct"
+        );
+
+        let sb_skipped_reject_final = json!({
+            "outbounds": [
+                {
+                    "type": "shadowsocks",
+                    "tag": "Good-SS",
+                    "server": "198.51.100.10",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "secret"
+                },
+                {
+                    "type": "vless",
+                    "tag": "REJECT",
+                    "server": "198.51.100.11",
+                    "server_port": 443,
+                    "uuid": "11111111-2222-3333-4444-555555555555",
+                    "tls": {
+                        "enabled": true,
+                        "server_name": "www.example.com",
+                        "reality": { "enabled": true, "public_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }
+                    },
+                    "transport": { "type": "ws", "path": "/ws" }
+                }
+            ],
+            "route": { "final": "REJECT" }
+        })
+        .to_string();
+        assert!(
+            parse_subscription_content(&sb_skipped_reject_final, "sing-box").is_err(),
+            "sing-box route.final targeting skipped REJECT proxy must not fall back to built-in block"
+        );
+
+        let sb_skipped_direct_selector_default = json!({
+            "outbounds": [
+                {
+                    "type": "shadowsocks",
+                    "tag": "Good-SS",
+                    "server": "198.51.100.10",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "secret"
+                },
+                {
+                    "type": "vless",
+                    "tag": "DIRECT",
+                    "server": "198.51.100.11",
+                    "server_port": 443,
+                    "uuid": "11111111-2222-3333-4444-555555555555"
+                },
+                {
+                    "type": "selector",
+                    "tag": "Proxy",
+                    "outbounds": ["DIRECT", "Good-SS"],
+                    "default": "DIRECT"
+                }
+            ],
+            "route": { "final": "Proxy" }
+        })
+        .to_string();
+        assert!(
+            parse_subscription_content(&sb_skipped_direct_selector_default, "sing-box").is_err(),
+            "sing-box selector.default targeting skipped DIRECT proxy must not fall back to built-in direct"
+        );
+
+        // 2. sing-box: non-string or empty route.final and selector.default must fail instead of auto-deriving.
+        for bad_final in [json!(""), json!("   "), json!(["Good-SS"]), json!(123), json!(true), json!(null)] {
+            let payload = json!({
+                "outbounds": [
+                    {
+                        "type": "shadowsocks",
+                        "tag": "Good-SS",
+                        "server": "198.51.100.10",
+                        "server_port": 8388,
+                        "method": "aes-256-gcm",
+                        "password": "secret"
+                    }
+                ],
+                "route": { "final": bad_final }
+            })
+            .to_string();
+            assert!(
+                parse_subscription_content(&payload, "sing-box").is_err(),
+                "sing-box invalid route.final={bad_final} must be rejected"
+            );
+        }
+
+        for bad_default in [json!(""), json!("   "), json!(["Good-SS"]), json!(42), json!(false)] {
+            let payload = json!({
+                "outbounds": [
+                    {
+                        "type": "shadowsocks",
+                        "tag": "Good-SS",
+                        "server": "198.51.100.10",
+                        "server_port": 8388,
+                        "method": "aes-256-gcm",
+                        "password": "secret"
+                    },
+                    {
+                        "type": "selector",
+                        "tag": "Proxy",
+                        "outbounds": ["Good-SS"],
+                        "default": bad_default
+                    }
+                ],
+                "route": { "final": "Proxy" }
+            })
+            .to_string();
+            assert!(
+                parse_subscription_content(&payload, "sing-box").is_err(),
+                "sing-box invalid selector.default={bad_default} must be rejected"
+            );
+        }
+
+        // Control: undeclared DIRECT in sing-box route.final still resolves to built-in direct.
+        let sb_builtin_direct = json!({
+            "outbounds": [
+                {
+                    "type": "shadowsocks",
+                    "tag": "Good-SS",
+                    "server": "198.51.100.10",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "secret"
+                }
+            ],
+            "route": { "final": "DIRECT" }
+        })
+        .to_string();
+        let sb_builtin_ok = parse_subscription_content(&sb_builtin_direct, "sing-box").unwrap();
+        assert_eq!(sb_builtin_ok.content["route"]["final"]["outbound"], "direct");
+
+        // 3. Surge: skipped proxy named DIRECT/REJECT must NOT fall back to built-in direct/block.
+        let surge_skipped_direct = "\
+[Proxy]
+Good-SS = ss, 198.51.100.10, 8388, encrypt-method=aes-256-gcm, password=secret
+DIRECT = snell, 198.51.100.20, 9000, psk=secret, version=4
+[Rule]
+FINAL,DIRECT
+";
+        assert!(
+            parse_subscription_content(surge_skipped_direct, "surge").is_err(),
+            "Surge FINAL,DIRECT with skipped DIRECT proxy must not fall back to built-in direct"
+        );
+
+        let surge_skipped_reject = "\
+[Proxy]
+Good-SS = ss, 198.51.100.10, 8388, encrypt-method=aes-256-gcm, password=secret
+REJECT = snell, 198.51.100.20, 9000, psk=secret, version=4
+[Rule]
+FINAL,REJECT
+";
+        assert!(
+            parse_subscription_content(surge_skipped_reject, "surge").is_err(),
+            "Surge FINAL,REJECT with skipped REJECT proxy must not fall back to built-in block"
+        );
+
+        // 4. Surge: empty FINAL rules must fail instead of falling back to auto-derivation.
+        for empty_final_rule in ["FINAL,", "FINAL,   ", "FINAL", "FINAL,,dns-failed"] {
+            let surge_empty_final = format!(
+                "\
+[Proxy]
+Good-SS = ss, 198.51.100.10, 8388, encrypt-method=aes-256-gcm, password=secret
+[Rule]
+{empty_final_rule}
+"
+            );
+            assert!(
+                parse_subscription_content(&surge_empty_final, "surge").is_err(),
+                "Surge empty final rule '{empty_final_rule}' must be rejected"
+            );
+        }
+
+        // Control: undeclared DIRECT in Surge FINAL still resolves to built-in direct.
+        let surge_builtin_direct = "\
+[Proxy]
+Good-SS = ss, 198.51.100.10, 8388, encrypt-method=aes-256-gcm, password=secret
+[Rule]
+FINAL,DIRECT
+";
+        let surge_builtin_ok = parse_subscription_content(surge_builtin_direct, "surge").unwrap();
+        assert_eq!(surge_builtin_ok.content["route"]["final"]["outbound"], "direct");
+    }
+
+    #[test]
+    fn singbox_rejects_typeless_skipped_tag_fallback_and_invalid_default_on_memberless_selector() {
+        // A-03(a) 1: outbound with explicit tag "REJECT" and missing/invalid type must be recorded
+        // in skipped_outbound_tags so route.final: "REJECT" does NOT fall back to built-in block.
+        for bad_outbound in [
+            json!({ "tag": "REJECT" }),
+            json!({ "tag": "REJECT", "type": "" }),
+            json!({ "tag": "REJECT", "type": 123 }),
+        ] {
+            let payload = json!({
+                "outbounds": [
+                    {
+                        "type": "shadowsocks",
+                        "tag": "Good-SS",
+                        "server": "198.51.100.10",
+                        "server_port": 8388,
+                        "method": "aes-256-gcm",
+                        "password": "secret"
+                    },
+                    bad_outbound
+                ],
+                "route": { "final": "REJECT" }
+            })
+            .to_string();
+            assert!(
+                parse_subscription_content(&payload, "sing-box").is_err(),
+                "typeless/invalid-type REJECT outbound must block route.final fallback to built-in block"
+            );
+        }
+
+        // A-03(a) 2: selector missing `outbounds` or with empty `outbounds: []` must still reject
+        // invalid explicit `default` (empty string, non-string, or unresolvable string).
+        for bad_selector in [
+            json!({ "type": "selector", "tag": "Proxy", "default": "" }),
+            json!({ "type": "selector", "tag": "Proxy", "default": "   " }),
+            json!({ "type": "selector", "tag": "Proxy", "default": 42 }),
+            json!({ "type": "selector", "tag": "Proxy", "default": false }),
+            json!({ "type": "selector", "tag": "Proxy", "default": "Good-SS" }),
+            json!({ "type": "selector", "tag": "Proxy", "outbounds": [], "default": "" }),
+            json!({ "type": "selector", "tag": "Proxy", "outbounds": [], "default": ["Good-SS"] }),
+            json!({ "type": "selector", "tag": "Proxy", "outbounds": [], "default": "Good-SS" }),
+        ] {
+            let payload = json!({
+                "outbounds": [
+                    {
+                        "type": "shadowsocks",
+                        "tag": "Good-SS",
+                        "server": "198.51.100.10",
+                        "server_port": 8388,
+                        "method": "aes-256-gcm",
+                        "password": "secret"
+                    },
+                    bad_selector
+                ],
+                "route": { "final": "Good-SS" }
+            })
+            .to_string();
+            assert!(
+                parse_subscription_content(&payload, "sing-box").is_err(),
+                "memberless/empty selector with explicit default must fail instead of masking default"
+            );
+        }
+    }
+
+    #[test]
+    fn singbox_and_surge_prescan_skipped_groups_before_resolving_earlier_group_refs() {
+        // A-03(b) 1: sing-box earlier group referencing `direct` must NOT fall back to built-in
+        // direct when a LATER group declares reserved tag `direct`.
+        let sb_later_reserved_group = json!({
+            "outbounds": [
+                {
+                    "type": "shadowsocks",
+                    "tag": "Good-SS",
+                    "server": "198.51.100.10",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "secret"
+                },
+                {
+                    "type": "selector",
+                    "tag": "Proxy",
+                    "outbounds": ["direct", "Good-SS"]
+                },
+                {
+                    "type": "selector",
+                    "tag": "direct",
+                    "outbounds": ["Good-SS"]
+                }
+            ],
+            "route": { "final": "Proxy" }
+        })
+        .to_string();
+        let sb_parsed = parse_subscription_content(&sb_later_reserved_group, "sing-box")
+            .expect("Proxy still retains Good-SS while rejecting skipped direct group ref");
+        assert_eq!(
+            sb_parsed.content["outbound_groups"][0]["outbounds"],
+            json!(["Good-SS"]),
+            "earlier group must not resolve `direct` to built-in direct when a later group is named `direct`"
+        );
+
+        let sb_later_reserved_group_default = json!({
+            "outbounds": [
+                {
+                    "type": "shadowsocks",
+                    "tag": "Good-SS",
+                    "server": "198.51.100.10",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "secret"
+                },
+                {
+                    "type": "selector",
+                    "tag": "Proxy",
+                    "outbounds": ["direct", "Good-SS"],
+                    "default": "direct"
+                },
+                {
+                    "type": "selector",
+                    "tag": "direct",
+                    "outbounds": ["Good-SS"]
+                }
+            ],
+            "route": { "final": "Proxy" }
+        })
+        .to_string();
+        assert!(
+            parse_subscription_content(&sb_later_reserved_group_default, "sing-box").is_err(),
+            "earlier selector default targeting later reserved-name `direct` group must fail"
+        );
+
+        // A-03(b) 2: sing-box skipped uppercase `DIRECT` proxy must also block lowercase `direct`
+        // (verifying built-in `direct` placeholder is not seeded into known_tags).
+        let sb_skipped_upper_direct_lower_ref = json!({
+            "outbounds": [
+                {
+                    "type": "shadowsocks",
+                    "tag": "Good-SS",
+                    "server": "198.51.100.10",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "secret"
+                },
+                {
+                    "type": "vless",
+                    "tag": "DIRECT",
+                    "server": "198.51.100.11",
+                    "server_port": 443,
+                    "uuid": "11111111-2222-3333-4444-555555555555"
+                }
+            ],
+            "route": { "final": "direct" }
+        })
+        .to_string();
+        assert!(
+            parse_subscription_content(&sb_skipped_upper_direct_lower_ref, "sing-box").is_err(),
+            "route.final `direct` must not bypass skipped uppercase `DIRECT` via built-in placeholder"
+        );
+
+        // A-03(b) 3: Surge earlier group referencing `direct` must NOT fall back to built-in direct
+        // when a LATER group declares reserved tag `direct`.
+        let surge_later_reserved_group = "\
+[Proxy]
+Good-SS = ss, 198.51.100.10, 8388, encrypt-method=aes-256-gcm, password=secret
+[Proxy Group]
+Proxy = select, direct, Good-SS
+direct = select, Good-SS
+[Rule]
+FINAL,Proxy
+";
+        let surge_parsed = parse_subscription_content(surge_later_reserved_group, "surge")
+            .expect("Proxy still retains Good-SS while rejecting skipped direct group ref");
+        assert_eq!(
+            surge_parsed.content["outbound_groups"][0]["outbounds"],
+            json!(["Good-SS"]),
+            "Surge earlier group must not resolve `direct` to built-in direct when a later group is named `direct`"
+        );
+
+        let surge_only_reserved_group_ref = "\
+[Proxy]
+Good-SS = ss, 198.51.100.10, 8388, encrypt-method=aes-256-gcm, password=secret
+[Proxy Group]
+Proxy = select, direct
+direct = select, Good-SS
+[Rule]
+FINAL,Proxy
+";
+        assert!(
+            parse_subscription_content(surge_only_reserved_group_ref, "surge").is_err(),
+            "Surge group referencing only a later reserved-name `direct` group must become empty and fail FINAL"
+        );
+
+        // Control: undeclared `DIRECT` / `direct` in groups still resolves and survives pruning.
+        let surge_valid_direct_member = "\
+[Proxy]
+Good-SS = ss, 198.51.100.10, 8388, encrypt-method=aes-256-gcm, password=secret
+[Proxy Group]
+Proxy = select, Good-SS, DIRECT
+[Rule]
+FINAL,Proxy
+";
+        let surge_ok = parse_subscription_content(surge_valid_direct_member, "surge").unwrap();
+        assert_eq!(
+            surge_ok.content["outbound_groups"][0]["outbounds"],
+            json!(["Good-SS", "direct"])
+        );
+    }
+
+    #[test]
+    fn detour_and_underlying_proxy_reject_skipped_pass_or_direct_instead_of_builtin_direct() {
+        // A-03(c) 1: sing-box detour targeting skipped PASS outbound must drop the relay node,
+        // NOT map PASS to built-in direct.
+        let sb_detour_skipped_pass = json!({
+            "outbounds": [
+                {
+                    "type": "shadowsocks",
+                    "tag": "Good-SS",
+                    "server": "198.51.100.10",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "secret"
+                },
+                {
+                    "tag": "PASS"
+                },
+                {
+                    "type": "shadowsocks",
+                    "tag": "Landing-Via-Pass",
+                    "server": "198.51.100.20",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "secret",
+                    "detour": "PASS"
+                }
+            ],
+            "route": { "final": "Landing-Via-Pass" }
+        })
+        .to_string();
+        assert!(
+            parse_subscription_content(&sb_detour_skipped_pass, "sing-box").is_err(),
+            "sing-box detour targeting skipped PASS must drop Landing-Via-Pass and fail route.final"
+        );
+
+        // A-03(c) 2: sing-box detour targeting skipped DIRECT outbound must drop the relay node,
+        // NOT downgrade to bare direct landing.
+        let sb_detour_skipped_direct = json!({
+            "outbounds": [
+                {
+                    "type": "shadowsocks",
+                    "tag": "Good-SS",
+                    "server": "198.51.100.10",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "secret"
+                },
+                {
+                    "type": "vless",
+                    "tag": "DIRECT",
+                    "server": "198.51.100.11",
+                    "server_port": 443,
+                    "uuid": "11111111-2222-3333-4444-555555555555"
+                },
+                {
+                    "type": "shadowsocks",
+                    "tag": "Landing-Via-Direct",
+                    "server": "198.51.100.20",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "secret",
+                    "detour": "DIRECT"
+                }
+            ],
+            "route": { "final": "Good-SS" }
+        })
+        .to_string();
+        let sb_parsed = parse_subscription_content(&sb_detour_skipped_direct, "sing-box")
+            .expect("Good-SS remains usable when Landing-Via-Direct is dropped");
+        let sb_tags: Vec<&str> = sb_parsed.content["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|o| o.get("tag").and_then(Value::as_str))
+            .collect();
+        assert!(
+            !sb_tags.contains(&"Landing-Via-Direct"),
+            "Landing-Via-Direct must be dropped instead of silently downgraded to direct"
+        );
+
+        // A-03(c) 3: Surge underlying-proxy targeting skipped PASS or DIRECT must drop the relay node.
+        let surge_underlying_skipped_pass = "\
+[Proxy]
+Good-SS = ss, 198.51.100.10, 8388, encrypt-method=aes-256-gcm, password=secret
+PASS = snell, 198.51.100.15, 9000, psk=secret, version=4
+Landing = ss, 198.51.100.20, 8388, encrypt-method=aes-256-gcm, password=secret, underlying-proxy=PASS
+[Rule]
+FINAL,Landing
+";
+        assert!(
+            parse_subscription_content(surge_underlying_skipped_pass, "surge").is_err(),
+            "Surge underlying-proxy targeting skipped PASS must drop Landing and fail FINAL"
+        );
+
+        let surge_underlying_skipped_direct = "\
+[Proxy]
+Good-SS = ss, 198.51.100.10, 8388, encrypt-method=aes-256-gcm, password=secret
+DIRECT = snell, 198.51.100.15, 9000, psk=secret, version=4
+Landing = ss, 198.51.100.20, 8388, encrypt-method=aes-256-gcm, password=secret, underlying-proxy=DIRECT
+[Rule]
+FINAL,Landing
+";
+        assert!(
+            parse_subscription_content(surge_underlying_skipped_direct, "surge").is_err(),
+            "Surge underlying-proxy targeting skipped DIRECT must drop Landing and fail FINAL"
+        );
+    }
+
+    #[test]
+    fn singbox_and_surge_block_order_independent_builtin_fallback_and_skipped_direct_alias_override()
+    {
+        // 1a. sing-box: earlier group referencing `pAsS` must NOT fall back to built-in `direct`
+        // when a LATER group is declared as `PASS` whose members are all missing.
+        let sb_pass_later_missing_with_good = json!({
+            "outbounds": [
+                {
+                    "type": "shadowsocks",
+                    "tag": "Good-SS",
+                    "server": "198.51.100.10",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "secret"
+                },
+                {
+                    "type": "selector",
+                    "tag": "Proxy",
+                    "outbounds": ["pAsS", "Good-SS"]
+                },
+                {
+                    "type": "selector",
+                    "tag": "PASS",
+                    "outbounds": ["Missing-Node"]
+                }
+            ],
+            "route": { "final": "Proxy" }
+        })
+        .to_string();
+        let sb_pass_parsed =
+            parse_subscription_content(&sb_pass_later_missing_with_good, "sing-box")
+                .expect("Proxy retains Good-SS while rejecting later invalid PASS group ref");
+        assert_eq!(
+            sb_pass_parsed.content["outbound_groups"][0]["outbounds"],
+            json!(["Good-SS"]),
+            "earlier sing-box group referencing `pAsS` must NOT fall back to built-in direct when later group `PASS` is declared"
+        );
+
+        let sb_pass_later_missing_only = json!({
+            "outbounds": [
+                {
+                    "type": "shadowsocks",
+                    "tag": "Good-SS",
+                    "server": "198.51.100.10",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "secret"
+                },
+                {
+                    "type": "selector",
+                    "tag": "Proxy",
+                    "outbounds": ["pAsS"]
+                },
+                {
+                    "type": "selector",
+                    "tag": "PASS",
+                    "outbounds": ["Missing-Node"]
+                }
+            ],
+            "route": { "final": "Proxy" }
+        })
+        .to_string();
+        assert!(
+            parse_subscription_content(&sb_pass_later_missing_only, "sing-box").is_err(),
+            "earlier sing-box group referencing only `pAsS` must become empty and fail route.final when later group `PASS` has missing members"
+        );
+
+        // 1b. Surge: earlier group referencing `pAsS` must NOT fall back to built-in `direct`
+        // when a LATER group is declared as `PASS` whose members are all missing.
+        let surge_pass_later_missing_with_good = "\
+[Proxy]
+Good-SS = ss, 198.51.100.10, 8388, encrypt-method=aes-256-gcm, password=secret
+[Proxy Group]
+Proxy = select, pAsS, Good-SS
+PASS = select, Missing-Node
+[Rule]
+FINAL,Proxy
+";
+        let surge_pass_parsed =
+            parse_subscription_content(surge_pass_later_missing_with_good, "surge")
+                .expect("Surge Proxy retains Good-SS while rejecting later invalid PASS group ref");
+        assert_eq!(
+            surge_pass_parsed.content["outbound_groups"][0]["outbounds"],
+            json!(["Good-SS"]),
+            "earlier Surge group referencing `pAsS` must NOT fall back to built-in direct when later group `PASS` is declared"
+        );
+
+        let surge_pass_later_missing_only = "\
+[Proxy]
+Good-SS = ss, 198.51.100.10, 8388, encrypt-method=aes-256-gcm, password=secret
+[Proxy Group]
+Proxy = select, pAsS
+PASS = select, Missing-Node
+[Rule]
+FINAL,Proxy
+";
+        assert!(
+            parse_subscription_content(surge_pass_later_missing_only, "surge").is_err(),
+            "earlier Surge group referencing only `pAsS` must become empty and fail FINAL when later group `PASS` has missing members"
+        );
+
+        // 2a. sing-box: skipped tag `Transit` followed by a `direct` alias with the same tag must NOT
+        // clear `detour` to None; the landing node must be dropped instead of published bare.
+        let sb_skipped_transit_then_direct_alias = json!({
+            "outbounds": [
+                {
+                    "type": "shadowsocks",
+                    "tag": "Good-SS",
+                    "server": "198.51.100.10",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "secret"
+                },
+                {
+                    "tag": "Transit"
+                },
+                {
+                    "type": "direct",
+                    "tag": "Transit"
+                },
+                {
+                    "type": "shadowsocks",
+                    "tag": "Landing-Via-Transit",
+                    "server": "198.51.100.20",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "secret",
+                    "detour": "Transit"
+                }
+            ],
+            "route": { "final": "Good-SS" }
+        })
+        .to_string();
+        let sb_transit_parsed =
+            parse_subscription_content(&sb_skipped_transit_then_direct_alias, "sing-box")
+                .expect("Good-SS remains usable when Landing-Via-Transit is dropped");
+        let sb_transit_tags: Vec<&str> = sb_transit_parsed.content["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|o| o.get("tag").and_then(Value::as_str))
+            .collect();
+        assert!(
+            !sb_transit_tags.contains(&"Landing-Via-Transit"),
+            "sing-box Landing-Via-Transit must be dropped when Transit was skipped before a later direct alias"
+        );
+
+        let sb_skipped_transit_final = json!({
+            "outbounds": [
+                {
+                    "type": "shadowsocks",
+                    "tag": "Good-SS",
+                    "server": "198.51.100.10",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "secret"
+                },
+                {
+                    "tag": "Transit"
+                },
+                {
+                    "type": "direct",
+                    "tag": "Transit"
+                },
+                {
+                    "type": "shadowsocks",
+                    "tag": "Landing-Via-Transit",
+                    "server": "198.51.100.20",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "secret",
+                    "detour": "Transit"
+                }
+            ],
+            "route": { "final": "Landing-Via-Transit" }
+        })
+        .to_string();
+        assert!(
+            parse_subscription_content(&sb_skipped_transit_final, "sing-box").is_err(),
+            "sing-box route.final targeting Landing-Via-Transit must fail when Transit was skipped before a direct alias"
+        );
+
+        // 2b. Surge: skipped tag `Transit` followed by `Transit = direct` must NOT clear
+        // `underlying-proxy` to None; the landing node must be dropped instead of published bare.
+        let surge_skipped_transit_then_direct_alias = "\
+[Proxy]
+Good-SS = ss, 198.51.100.10, 8388, encrypt-method=aes-256-gcm, password=secret
+Transit = snell, 198.51.100.15, 9000, psk=secret, version=4
+Transit = direct
+Landing-Via-Transit = ss, 198.51.100.20, 8388, encrypt-method=aes-256-gcm, password=secret, underlying-proxy=Transit
+[Rule]
+FINAL,Good-SS
+";
+        let surge_transit_parsed =
+            parse_subscription_content(surge_skipped_transit_then_direct_alias, "surge")
+                .expect("Good-SS remains usable when Surge Landing-Via-Transit is dropped");
+        let surge_transit_tags: Vec<&str> = surge_transit_parsed.content["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|o| o.get("tag").and_then(Value::as_str))
+            .collect();
+        assert!(
+            !surge_transit_tags.contains(&"Landing-Via-Transit"),
+            "Surge Landing-Via-Transit must be dropped when Transit was skipped before a later direct alias"
+        );
+
+        let surge_skipped_transit_final = "\
+[Proxy]
+Good-SS = ss, 198.51.100.10, 8388, encrypt-method=aes-256-gcm, password=secret
+Transit =
+Transit = direct
+Landing-Via-Transit = ss, 198.51.100.20, 8388, encrypt-method=aes-256-gcm, password=secret, underlying-proxy=Transit
+[Rule]
+FINAL,Landing-Via-Transit
+";
+        assert!(
+            parse_subscription_content(surge_skipped_transit_final, "surge").is_err(),
+            "Surge FINAL targeting Landing-Via-Transit must fail when Transit was skipped before a direct alias"
+        );
+
+        // Control: non-skipped explicit direct alias still works cleanly for detour / underlying-proxy.
+        let surge_clean_direct_alias = "\
+[Proxy]
+Direct-Alias = direct
+Landing = ss, 198.51.100.20, 8388, encrypt-method=aes-256-gcm, password=secret, underlying-proxy=Direct-Alias
+[Rule]
+FINAL,Landing
+";
+        let surge_clean = parse_subscription_content(surge_clean_direct_alias, "surge")
+            .expect("non-skipped explicit direct alias should still allow direct landing");
+        assert_eq!(surge_clean.content["route"]["final"]["outbound"], "Landing");
+    }
+
+    #[test]
+    fn relay_case_mismatched_valid_user_pass_never_falls_back_to_builtin_direct() {
+        // Direct unit check on normalize_outbound_ref_with_skipped: valid user tag `PASS` must block
+        // case-mismatched `pass` from falling back to built-in `direct`.
+        let mut known_with_pass = std::collections::BTreeSet::new();
+        known_with_pass.insert("PASS".to_string());
+        let empty_skipped = std::collections::BTreeSet::new();
+        assert_eq!(
+            normalize_outbound_ref_with_skipped("PASS", &known_with_pass, &empty_skipped),
+            Some("PASS".to_string())
+        );
+        assert_eq!(
+            normalize_outbound_ref_with_skipped("pass", &known_with_pass, &empty_skipped),
+            None,
+            "case-mismatched `pass` must NOT fall back to built-in direct when valid user tag `PASS` exists"
+        );
+        let empty_known = std::collections::BTreeSet::new();
+        assert_eq!(
+            normalize_outbound_ref_with_skipped("pass", &empty_known, &empty_skipped),
+            Some("direct".to_string())
+        );
+
+        // 1a. sing-box: valid user node `PASS` + Landing with lowercase `"detour": "pass"` must drop Landing.
+        let sb_valid_pass_node_case_mismatch = json!({
+            "outbounds": [
+                {
+                    "type": "shadowsocks",
+                    "tag": "PASS",
+                    "server": "198.51.100.10",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "secret"
+                },
+                {
+                    "type": "shadowsocks",
+                    "tag": "Landing",
+                    "server": "198.51.100.20",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "secret",
+                    "detour": "pass"
+                }
+            ],
+            "route": { "final": "PASS" }
+        })
+        .to_string();
+        let sb_parsed = parse_subscription_content(&sb_valid_pass_node_case_mismatch, "sing-box")
+            .expect("PASS remains usable when case-mismatched Landing is dropped");
+        let sb_tags: Vec<&str> = sb_parsed.content["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|o| o.get("tag").and_then(Value::as_str))
+            .collect();
+        assert!(
+            !sb_tags.contains(&"Landing"),
+            "sing-box Landing with detour `pass` must be dropped when valid user node `PASS` exists"
+        );
+        assert!(sb_tags.contains(&"PASS"));
+
+        // 1b. sing-box: valid user group `PASS` + Landing with `"detour": "pass"` and route.final: "Landing" must fail.
+        let sb_valid_pass_group_final = json!({
+            "outbounds": [
+                {
+                    "type": "shadowsocks",
+                    "tag": "Good-SS",
+                    "server": "198.51.100.10",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "secret"
+                },
+                {
+                    "type": "selector",
+                    "tag": "PASS",
+                    "outbounds": ["Good-SS"]
+                },
+                {
+                    "type": "shadowsocks",
+                    "tag": "Landing",
+                    "server": "198.51.100.20",
+                    "server_port": 8388,
+                    "method": "aes-256-gcm",
+                    "password": "secret",
+                    "detour": "pass"
+                }
+            ],
+            "route": { "final": "Landing" }
+        })
+        .to_string();
+        assert!(
+            parse_subscription_content(&sb_valid_pass_group_final, "sing-box").is_err(),
+            "sing-box route.final targeting Landing with case-mismatched detour `pass` must fail"
+        );
+
+        // 2a. Surge: valid user node `PASS` + Landing with `underlying-proxy=pass` must drop Landing.
+        let surge_valid_pass_node_case_mismatch = "\
+[Proxy]
+PASS = ss, 198.51.100.10, 8388, encrypt-method=aes-256-gcm, password=secret
+Landing = ss, 198.51.100.20, 8388, encrypt-method=aes-256-gcm, password=secret, underlying-proxy=pass
+[Rule]
+FINAL,PASS
+";
+        let surge_parsed = parse_subscription_content(surge_valid_pass_node_case_mismatch, "surge")
+            .expect("Surge PASS remains usable when case-mismatched Landing is dropped");
+        let surge_tags: Vec<&str> = surge_parsed.content["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|o| o.get("tag").and_then(Value::as_str))
+            .collect();
+        assert!(
+            !surge_tags.contains(&"Landing"),
+            "Surge Landing with underlying-proxy=pass must be dropped when valid user node `PASS` exists"
+        );
+        assert!(surge_tags.contains(&"PASS"));
+
+        // 2b. Surge: valid user group `PASS` + Landing with `underlying-proxy=pass` and FINAL,Landing must fail.
+        let surge_valid_pass_group_final = "\
+[Proxy]
+Good-SS = ss, 198.51.100.10, 8388, encrypt-method=aes-256-gcm, password=secret
+Landing = ss, 198.51.100.20, 8388, encrypt-method=aes-256-gcm, password=secret, underlying-proxy=pass
+[Proxy Group]
+PASS = select, Good-SS
+[Rule]
+FINAL,Landing
+";
+        assert!(
+            parse_subscription_content(surge_valid_pass_group_final, "surge").is_err(),
+            "Surge FINAL targeting Landing with case-mismatched underlying-proxy=pass must fail"
+        );
+
+        // 3a. Clash: valid user node `PASS` + Landing with `dialer-proxy: pass` must drop Landing.
+        let clash_valid_pass_node_case_mismatch = "\
+proxies:
+  - name: PASS
+    type: ss
+    server: 198.51.100.10
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+  - name: Landing
+    type: ss
+    server: 198.51.100.20
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+    dialer-proxy: pass
+rules:
+  - MATCH,PASS
+";
+        let clash_parsed =
+            parse_subscription_content(clash_valid_pass_node_case_mismatch, "clash")
+                .expect("Clash PASS remains usable when case-mismatched Landing is dropped");
+        let clash_tags: Vec<&str> = clash_parsed.content["outbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|o| o.get("tag").and_then(Value::as_str))
+            .collect();
+        assert!(
+            !clash_tags.contains(&"Landing"),
+            "Clash Landing with dialer-proxy: pass must be dropped when valid user node `PASS` exists"
+        );
+        assert!(clash_tags.contains(&"PASS"));
+
+        // 3b. Clash: valid user group `PASS` + Landing with `dialer-proxy: pass` and MATCH,Landing must fail.
+        let clash_valid_pass_group_final = "\
+proxies:
+  - name: Good-SS
+    type: ss
+    server: 198.51.100.10
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+  - name: Landing
+    type: ss
+    server: 198.51.100.20
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+    dialer-proxy: pass
+proxy-groups:
+  - name: PASS
+    type: select
+    proxies:
+      - Good-SS
+rules:
+  - MATCH,Landing
+";
+        assert!(
+            parse_subscription_content(clash_valid_pass_group_final, "clash").is_err(),
+            "Clash MATCH targeting Landing with case-mismatched dialer-proxy: pass must fail"
+        );
+
+        // 4. Control: exact-case `dialer-proxy: PASS` still chains through valid user node `PASS`.
+        let clash_exact_pass_chain = "\
+proxies:
+  - name: PASS
+    type: ss
+    server: 198.51.100.10
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+  - name: Landing
+    type: ss
+    server: 198.51.100.20
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+    dialer-proxy: PASS
+rules:
+  - MATCH,Landing
+";
+        let clash_exact = parse_subscription_content(clash_exact_pass_chain, "clash")
+            .expect("exact-case dialer-proxy: PASS must build a valid relay chain");
+        let relay_groups = clash_exact.content["outbound_groups"]
+            .as_array()
+            .expect("relay group emitted for exact-case PASS");
+        assert!(
+            relay_groups.iter().any(|group| {
+                group.get("tag").and_then(Value::as_str) == Some("Landing")
+                    && group.get("type").and_then(Value::as_str) == Some("relay")
+            }),
+            "exact-case PASS must produce a relay outbound group for Landing"
+        );
     }
 }
 

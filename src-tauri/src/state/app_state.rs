@@ -726,6 +726,38 @@ impl AppState {
         self.runtime_host.generation()
     }
 
+    /// Return the confirmed local HTTP proxy listener owned by this platform's
+    /// managed runtime (desktop child process or mobile native runtime).
+    pub(crate) fn owned_managed_http_proxy(
+        &self,
+    ) -> Option<crate::runtime_host::OwnedManagedHttpProxy> {
+        if crate::mobile_host::snapshot().mobile {
+            crate::mobile_host::owned_managed_http_proxy()
+        } else {
+            self.runtime_host.owned_http_proxy()
+        }
+    }
+
+    pub(crate) fn begin_managed_proxy_dial(
+        &self,
+        expected: &crate::runtime_host::OwnedManagedHttpProxy,
+    ) -> Option<crate::runtime_host::ManagedProxyDialGuard> {
+        if crate::mobile_host::snapshot().mobile {
+            None
+        } else {
+            self.runtime_host.begin_managed_proxy_dial(expected)
+        }
+    }
+
+    pub(crate) fn is_suspended_or_retired_managed_proxy_url(&self, proxy_url: &str) -> bool {
+        if crate::mobile_host::snapshot().mobile {
+            false
+        } else {
+            self.runtime_host
+                .is_suspended_or_retired_managed_proxy_url(proxy_url)
+        }
+    }
+
     pub(crate) fn next_record_id(&self) -> u64 {
         self.next_record_id.fetch_add(1, Ordering::SeqCst) + 1
     }
@@ -820,6 +852,8 @@ fn config_revision(profile: Option<&ProxyConfigProfile>) -> crate::client_core::
         &profile.format,
         &profile.path,
         &profile.content,
+        profile.prefer_profile_dns,
+        profile.preserve_rules,
     ))
     .unwrap_or_default();
     let digest = Sha256::digest(bytes);
@@ -1296,6 +1330,8 @@ mod tests {
 
     fn proxy_profile(id: &str, active: bool) -> ProxyConfigProfile {
         ProxyConfigProfile {
+            preserve_rules: None,
+            prefer_profile_dns: None,
             policy_selections: Default::default(),
             id: id.to_string(),
             name: id.to_string(),

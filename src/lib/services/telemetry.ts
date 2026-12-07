@@ -91,6 +91,49 @@ export async function tracedOperation<T>(
   }
 }
 
+export function serializeRejectionFallback(reason: unknown, fallback = 'Unhandled promise rejection'): string {
+  if (typeof reason === 'string') {
+    const trimmed = reason.trim();
+    return trimmed && trimmed !== '[object Object]' ? trimmed : fallback;
+  }
+  if (reason && typeof reason === 'object') {
+    const obj = reason as Record<string, unknown>;
+    if (typeof obj.message === 'string' && obj.message.trim() && obj.message.trim() !== '[object Object]') {
+      return obj.message.trim();
+    }
+    const details = obj.details;
+    if (details && typeof details === 'object') {
+      const nestedError = (details as Record<string, unknown>).error;
+      if (nestedError && typeof nestedError === 'object') {
+        const nestedMessage = (nestedError as Record<string, unknown>).message;
+        if (typeof nestedMessage === 'string' && nestedMessage.trim() && nestedMessage.trim() !== '[object Object]') {
+          return nestedMessage.trim();
+        }
+      }
+    }
+    try {
+      const serialized = JSON.stringify(reason);
+      if (serialized && serialized !== '{}' && serialized !== '[]') {
+        return serialized;
+      }
+    } catch {
+      // Ignore circular or non-serializable rejection reasons.
+    }
+    return fallback;
+  }
+  if (reason === null || reason === undefined) return fallback;
+  const text = String(reason).trim();
+  return text && text !== '[object Object]' ? text : fallback;
+}
+
+export function isKnownNotificationInitRace(message: string): boolean {
+  return (
+    message.includes('notification.is_permission_granted') &&
+    message.includes('not allowed') &&
+    message.includes('URL: about:blank')
+  );
+}
+
 let globalHandlersInstalled = false;
 
 export function installGlobalErrorTelemetry(getContext: () => Record<string, unknown> = () => ({})): () => void {
@@ -114,7 +157,14 @@ export function installGlobalErrorTelemetry(getContext: () => Record<string, unk
     });
   };
   const onUnhandledRejection = (event: PromiseRejectionEvent) => {
-    const { message, ...details } = describeUiError(event.reason, String(event.reason));
+    const { message, ...details } = describeUiError(
+      event.reason,
+      serializeRejectionFallback(event.reason),
+    );
+    if (isKnownNotificationInitRace(message)) {
+      event.preventDefault();
+      return;
+    }
     void recordTelemetry({
       level: 'error',
       area: 'ui',

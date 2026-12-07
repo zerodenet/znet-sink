@@ -15,6 +15,8 @@ fn source() -> Value {
 }
 fn profile() -> ProxyConfigProfile {
     ProxyConfigProfile {
+        preserve_rules: None,
+        prefer_profile_dns: None,
         policy_selections: Default::default(),
         id: "manual".into(),
         name: "ordinary".into(),

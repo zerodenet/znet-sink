@@ -713,8 +713,14 @@ fn parse_network_address(value: &Value) -> Option<String> {
 
 fn endpoint_display(host: Option<&str>, port: Option<u64>) -> Option<String> {
     match (host, port) {
-        (Some(host), Some(port)) if host.contains(':') => Some(format!("[{host}]:{port}")),
-        (Some(host), Some(port)) => Some(format!("{host}:{port}")),
+        (Some(host), Some(port)) => {
+            let host = crate::services::system_proxy::strip_ipv6_brackets(host);
+            if host.contains(':') && !host.starts_with('[') {
+                Some(format!("[{host}]:{port}"))
+            } else {
+                Some(format!("{host}:{port}"))
+            }
+        }
         (Some(host), None) => Some(host.to_owned()),
         (None, Some(port)) => Some(port.to_string()),
         (None, None) => None,
@@ -1078,3 +1084,31 @@ mod compatibility_tests;
 #[cfg(test)]
 #[path = "flow_close_parsing_tests.rs"]
 mod flow_close_tests;
+
+#[cfg(test)]
+mod endpoint_display_tests {
+    use super::endpoint_display;
+
+    #[test]
+    fn endpoint_display_never_double_brackets_ipv6_hosts() {
+        assert_eq!(
+            endpoint_display(Some("[::1]"), Some(7890)).as_deref(),
+            Some("[::1]:7890")
+        );
+        assert_eq!(
+            endpoint_display(Some(" [2001:db8::1] "), Some(443)).as_deref(),
+            Some("[2001:db8::1]:443")
+        );
+        assert_eq!(
+            endpoint_display(Some("::1"), Some(7890)).as_deref(),
+            Some("[::1]:7890")
+        );
+        assert_eq!(
+            endpoint_display(Some("127.0.0.1"), Some(7890)).as_deref(),
+            Some("127.0.0.1:7890")
+        );
+        assert_eq!(endpoint_display(Some("[::1]"), None).as_deref(), Some("[::1]"));
+        assert_eq!(endpoint_display(None, Some(443)).as_deref(), Some("443"));
+        assert_eq!(endpoint_display(None, None), None);
+    }
+}

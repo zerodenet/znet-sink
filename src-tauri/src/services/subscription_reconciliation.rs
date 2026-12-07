@@ -388,6 +388,7 @@ pub(crate) async fn recover(
         &recovery_id,
         &observed,
     )
+    .map(|profile| profile.redacted_for_ui())
 }
 
 #[cfg(test)]

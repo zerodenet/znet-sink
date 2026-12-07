@@ -10,6 +10,10 @@ export interface ProxyConfigProfile {
   active: boolean;
   policySelections?: Record<string, string>;
   managedSource?: ManagedSubscriptionSource;
+  /** Whether to preserve routing rules bundled in this local config (default true). */
+  preserveRules?: boolean;
+  /** Whether to prefer DNS configuration bundled in this local config (default false). */
+  preferProfileDns?: boolean;
   updatedAtUnixMs: number;
   capabilities: ProxyConfigCapabilities;
 }
@@ -30,6 +34,9 @@ export interface ProxyConfigUpsert {
   path?: string;
   content?: unknown;
   active?: boolean;
+  preserveRules?: boolean;
+  preferProfileDns?: boolean;
+  fetchSiteIcon?: boolean;
 }
 
 export interface ProxyConfigImport {
@@ -40,6 +47,9 @@ export interface ProxyConfigImport {
   path?: string;
   content?: string;
   active?: boolean;
+  preserveRules?: boolean;
+  preferProfileDns?: boolean;
+  fetchSiteIcon?: boolean;
 }
 
 export interface ProxyConfigCapabilities {
@@ -68,6 +78,30 @@ export interface SubscriptionProfile {
   updateIntervalSecs?: number;
   /** Custom User-Agent used when fetching this subscription. */
   userAgent?: string;
+  /** Whether to fetch this subscription through the local/system proxy. */
+  useProxy?: boolean;
+  /** Node filter expression (keywords / exclusions / wildcards, e.g. `香港|日本,!过期`). */
+  nodeFilter?: string;
+  /** Provider website URL (`http://` or `https://`). */
+  websiteUrl?: string;
+  /** Whether a decrypt password is stored for this subscription (never echoes plaintext). */
+  hasDecryptPassword?: boolean;
+  /** Whether to reload active configuration after subscription update (default true). */
+  reloadAfterUpdate?: boolean;
+  /** Whether to probe node latency after subscription update (default false). */
+  probeAfterUpdate?: boolean;
+  /** Whether to remove nodes that fail post-update latency probe (default false). */
+  removeFailedNodesAfterProbe?: boolean;
+  /** Whether to send an anonymous device identifier header when fetching (default false). */
+  sendDeviceId?: boolean;
+  /** Whether to preserve routing rules bundled in this subscription (default true). */
+  preserveRules?: boolean;
+  /** Whether to prefer DNS configuration bundled in this subscription (default false). */
+  preferProfileDns?: boolean;
+  /** Whether to fetch and cache the subscription website icon (default false). */
+  fetchSiteIcon?: boolean;
+  /** Safely cached data URL of the fetched subscription website icon. */
+  siteIconDataUrl?: string | null;
   /** Number of proxy nodes detected during the last sync. */
   nodeCount?: number;
   uploadBytes?: number;
@@ -92,6 +126,18 @@ export interface SubscriptionUpsert {
   targetProxyConfigId?: string;
   updateIntervalSecs?: number;
   userAgent?: string;
+  useProxy?: boolean;
+  nodeFilter?: string;
+  websiteUrl?: string;
+  decryptPassword?: string;
+  clearDecryptPassword?: boolean;
+  reloadAfterUpdate?: boolean;
+  probeAfterUpdate?: boolean;
+  removeFailedNodesAfterProbe?: boolean;
+  sendDeviceId?: boolean;
+  preserveRules?: boolean;
+  preferProfileDns?: boolean;
+  fetchSiteIcon?: boolean;
 }
 
 export interface SubscriptionSyncAllOutcome {
@@ -181,6 +227,7 @@ export interface RuleSetSource {
   format: 'auto' | 'zero-rule-ir-v1' | 'clash-classical-yaml';
   updateIntervalSecs?: number;
   userAgent?: string;
+  useProxy?: boolean;
 }
 
 export interface RuleSetSourceState {

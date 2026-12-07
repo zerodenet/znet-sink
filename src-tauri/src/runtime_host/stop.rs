@@ -55,7 +55,10 @@ pub(super) fn stop_for_exit(
         alive && process.endpoint.is_some()
     };
     let owned_listener = if has_owned_child {
-        crate::configuration::preferences::endpoint(state.inner()).ok()
+        state
+            .runtime_host()
+            .running_local_proxy_endpoint()
+            .or_else(|| crate::configuration::preferences::endpoint_for_read(state.inner()).ok())
     } else {
         None
     };
@@ -76,7 +79,7 @@ fn stop_with_cleanup(
         super::cleanup::release_capture(cleanup_system_proxy, crate::capture::dns::release, || {
             system_proxy_guard::clear_on_exit(owned_listener)
         });
-    let (child, mut stderr_handle) = {
+    let (child, mut stderr_handle, dial_gate_to_drain) = {
         let mut process = lock(state.runtime_host().process(), "core_process")?;
         refresh_locked_status(&mut process, state.inner())?;
         if process.child.is_some() {
@@ -89,12 +92,22 @@ fn stop_with_cleanup(
             process.status.last_error = None;
         }
         // Retire only the endpoint recorded when this owned child became ready.
+        // Flip proxy_alive=false and close dial_gate BEFORE dropping the lock and
+        // draining active dials, BEFORE stopping the child.
+        let dial_gate = process.invalidate_and_take_dial_gate();
         if let Some(endpoint) = process.endpoint.as_ref() {
             crate::kernel::connection::reset_endpoint(endpoint);
         }
         process.status.exit_reason = Some(CoreProcessExitReason::Stopped);
-        (process.child.take(), process.stderr_handle.take())
+        (
+            process.child.take(),
+            process.stderr_handle.take(),
+            dial_gate,
+        )
     };
+    // Drain any in-flight loopback TcpStream::connect BEFORE stopping the child
+    // (lock-order invariant: Host::process is NOT held here).
+    dial_gate_to_drain.close_and_drain();
 
     let Some(mut child) = child else {
         // The GUI only controls children it owns. An independently launched
@@ -117,6 +130,7 @@ fn stop_with_cleanup(
     match wait_result {
         Ok(status) => {
             process.endpoint = None;
+            process.invalidate_managed_http_proxy();
             process.status.state = CoreProcessState::Exited;
             process.status.pid = None;
             process.status.exit_code = status.code();

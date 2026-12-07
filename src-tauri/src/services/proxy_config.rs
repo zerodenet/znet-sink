@@ -86,10 +86,9 @@ pub(crate) fn build_upsert_profiles(
     let updated_at_unix_ms = now_unix_ms();
     let capabilities = analyze_capabilities(input.content.as_ref());
 
+    let existing_profile = previous.iter().find(|profile| profile.id == id);
     let profile = ProxyConfigProfile {
-        policy_selections: previous
-            .iter()
-            .find(|profile| profile.id == id)
+        policy_selections: existing_profile
             .map(|profile| profile.policy_selections.clone())
             .unwrap_or_default(),
         id: id.clone(),
@@ -99,10 +98,13 @@ pub(crate) fn build_upsert_profiles(
         path,
         content: input.content,
         active,
-        managed_source: previous
-            .iter()
-            .find(|profile| profile.id == id)
-            .and_then(|profile| profile.managed_source.clone()),
+        managed_source: existing_profile.and_then(|profile| profile.managed_source.clone()),
+        preserve_rules: input
+            .preserve_rules
+            .or_else(|| existing_profile.and_then(|profile| profile.preserve_rules)),
+        prefer_profile_dns: input
+            .prefer_profile_dns
+            .or_else(|| existing_profile.and_then(|profile| profile.prefer_profile_dns)),
         updated_at_unix_ms,
         capabilities,
     };
@@ -143,11 +145,16 @@ fn import_to_upsert(
     manager: &znet_client_core::capability::Manager,
     input: ProxyConfigImport,
 ) -> AppResult<ProxyConfigUpsert> {
-    let parsed = crate::configuration::material::import(
+    let preserve_rules = input.preserve_rules != Some(false);
+    let mut parsed = crate::configuration::material::import_with_options(
         manager,
         input.content,
         normalize_optional(input.path.clone()),
+        preserve_rules,
     )?;
+    if !preserve_rules {
+        crate::services::subscription::advanced::strip_imported_route_rules(&mut parsed);
+    }
     Ok(ProxyConfigUpsert {
         id: input.id,
         name: input.name,
@@ -156,7 +163,57 @@ fn import_to_upsert(
         path: input.path,
         content: Some(parsed),
         active: input.active,
+        preserve_rules: input.preserve_rules,
+        prefer_profile_dns: input.prefer_profile_dns,
     })
+}
+
+/// Compose and natively validate a candidate Zero profile BEFORE persisting it
+/// over previously confirmed material (covers `reload_after_update == false`,
+/// non-running updates, and post-prune writebacks).
+fn validate_profile_before_persist(
+    state: &AppState,
+    next_profiles: &[ProxyConfigProfile],
+    next_subscriptions: &[SubscriptionProfile],
+    profile: &ProxyConfigProfile,
+) -> AppResult<()> {
+    if profile.kernel != "zero" {
+        return Ok(());
+    }
+    let Some(source) = profile.content.as_ref() else {
+        return Ok(());
+    };
+    let app = lock(state.app_config(), "app_config")?.clone();
+    let prefer_profile_dns = crate::configuration::composition::resolve_prefer_profile_dns_from(
+        next_profiles,
+        next_subscriptions,
+        Some(&profile.id),
+        Some(source),
+    );
+    let preserve_rules = crate::configuration::composition::resolve_preserve_rules_from(
+        next_profiles,
+        next_subscriptions,
+        Some(&profile.id),
+        Some(source),
+    );
+    let effective_source = if preserve_rules {
+        source.clone()
+    } else {
+        let mut stripped = source.clone();
+        crate::services::subscription::advanced::strip_imported_route_rules(&mut stripped);
+        stripped
+    };
+    let candidate = crate::services::rule_overlay::compose_effective_candidate_with_app_and_options(
+        state,
+        &effective_source,
+        Some(&profile.id),
+        &app,
+        crate::configuration::composition::CompositionOptions { prefer_profile_dns },
+    )?;
+    zero_config::RuntimeConfig::parse(&candidate.config.to_string()).map_err(|_| {
+        AppError::invalid_argument("配置组合后的 Zero 原生校验未通过，已保留旧确认材料")
+    })?;
+    Ok(())
 }
 
 pub async fn upsert_runtime(
@@ -192,10 +249,53 @@ pub(crate) async fn upsert_ordinary_subscription_runtime(
     }
     let previous_active = previous.iter().find(|profile| profile.active);
     let next_active = next.iter().find(|profile| profile.active);
-    let runtime_changed = previous_active.map(|item| (&item.id, &item.content))
-        != next_active.map(|item| (&item.id, &item.content));
+    let runtime_changed = previous_active
+        .map(|item| (&item.id, &item.content, item.prefer_profile_dns, item.preserve_rules))
+        != next_active
+            .map(|item| (&item.id, &item.content, item.prefer_profile_dns, item.preserve_rules));
     let running = core_process::refresh_status(state.inner())?.state == CoreProcessState::Running;
+    // When reload_after_update is explicitly disabled, compose & validate with
+    // zero_config BEFORE persisting, and if the kernel is running, preserve the
+    // running config_revision & runtime_bridge without hot-reloading.
+    if expected_source.reload_after_update == Some(false)
+        || next_source.reload_after_update == Some(false)
+    {
+        let previous_subscriptions = lock(state.subscriptions(), "subscription")?.clone();
+        let mut next_subscriptions = previous_subscriptions.clone();
+        if let Some(slot) = next_subscriptions
+            .iter_mut()
+            .find(|item| item.id == expected_source.id)
+        {
+            *slot = next_source.clone();
+        } else {
+            return Err(AppError::not_found(
+                "subscription",
+                expected_source.id.clone(),
+            ));
+        }
+        validate_profile_before_persist(state.inner(), &next, &next_subscriptions, &profile)?;
+        if running {
+            crate::configuration::persistence::commit_relational_preserving_runtime(
+                state.inner(),
+                &previous,
+                &previous_subscriptions,
+                next,
+                next_subscriptions,
+            )?;
+        } else {
+            crate::configuration::persistence::commit_relational(
+                state.inner(),
+                &previous,
+                &previous_subscriptions,
+                next,
+                next_subscriptions,
+            )?;
+        }
+        return Ok((profile, Some(next_source)));
+    }
     if !running || !runtime_changed {
+        let subscriptions = lock(state.subscriptions(), "subscription")?.clone();
+        validate_profile_before_persist(state.inner(), &next, &subscriptions, &profile)?;
         let profile = upsert_runtime_locked(app_handle.clone(), input).await?;
         return Ok((profile, None));
     }
@@ -211,11 +311,18 @@ pub(crate) async fn upsert_ordinary_subscription_runtime(
         state.rule_sets(),
         "rule_set",
     )?)?;
-    let effective = crate::services::rule_overlay::compose_effective_candidate_with_app(
+    let prefer_profile_dns = crate::configuration::composition::resolve_prefer_profile_dns_from(
+        &next,
+        std::slice::from_ref(&next_source),
+        Some(&active.id),
+        Some(&source),
+    );
+    let effective = crate::services::rule_overlay::compose_effective_candidate_with_app_and_options(
         state.inner(),
         &source,
         Some(&active.id),
         &app,
+        crate::configuration::composition::CompositionOptions { prefer_profile_dns },
     )?
     .config;
     if !ordinary_local_recovery_has_no_proxy_retarget(state.inner(), &app, &source, &active.id)? {
@@ -433,11 +540,20 @@ async fn upsert_runtime_transition(
     let next_active = next.iter().find(|item| item.active).cloned();
     let runtime_changed = previous_active
         .as_ref()
-        .map(|item| (&item.id, &item.content))
-        != next_active.as_ref().map(|item| (&item.id, &item.content));
+        .map(|item| (&item.id, &item.content, item.prefer_profile_dns, item.preserve_rules))
+        != next_active
+            .as_ref()
+            .map(|item| (&item.id, &item.content, item.prefer_profile_dns, item.preserve_rules));
     let running = core_process::refresh_status(state.inner())?.state == CoreProcessState::Running;
 
     if !running || !runtime_changed {
+        let current_subscriptions = match &publication {
+            ProfilePublication::Relational {
+                next_subscriptions, ..
+            } => next_subscriptions.clone(),
+            ProfilePublication::ProfilesOnly => lock(state.subscriptions(), "subscription")?.clone(),
+        };
+        validate_profile_before_persist(state.inner(), &next, &current_subscriptions, &profile)?;
         publication.commit(state.inner(), &previous, next)?;
         if let Err(mut error) = retarget_active(state.clone()) {
             append_recovery(
@@ -458,10 +574,36 @@ async fn upsert_runtime_transition(
         AppError::invalid_argument("cannot apply a proxy config without parsed content")
     })?;
     let source = content.clone();
-    let content = crate::services::rule_overlay::compose_effective_config_for(
-        state.inner(),
-        &content,
+    let current_subscriptions = match &publication {
+        ProfilePublication::Relational {
+            next_subscriptions, ..
+        } => next_subscriptions.clone(),
+        ProfilePublication::ProfilesOnly => lock(state.subscriptions(), "subscription")?.clone(),
+    };
+    let prefer_profile_dns = crate::configuration::composition::resolve_prefer_profile_dns_from(
+        &next,
+        &current_subscriptions,
         Some(&next_active.id),
+        Some(&source),
+    );
+    let preserve_rules = crate::configuration::composition::resolve_preserve_rules_from(
+        &next,
+        &current_subscriptions,
+        Some(&next_active.id),
+        Some(&source),
+    );
+    let compose_base = if preserve_rules {
+        content
+    } else {
+        let mut stripped = content;
+        crate::services::subscription::advanced::strip_imported_route_rules(&mut stripped);
+        stripped
+    };
+    let content = crate::services::rule_overlay::compose_effective_config_for_with_options(
+        state.inner(),
+        &compose_base,
+        Some(&next_active.id),
+        crate::configuration::composition::CompositionOptions { prefer_profile_dns },
     )?;
     let options = ipc_options(state.inner())?;
     let adapter = ZeroAdapter::new();
@@ -1031,10 +1173,24 @@ pub fn analyze_capabilities(config: Option<&Value>) -> ProxyConfigCapabilities {
     capabilities
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalProxyProtocol {
+    Mixed,
+    Http,
+    Socks5,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalProxyEndpoint {
     pub host: String,
     pub port: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LocalProxyInbound {
+    host: String,
+    port: u16,
+    protocol: LocalProxyProtocol,
 }
 
 pub fn extract_local_proxy(config: &Value) -> Option<LocalProxyEndpoint> {
@@ -1044,7 +1200,36 @@ pub fn extract_local_proxy(config: &Value) -> Option<LocalProxyEndpoint> {
         .and_then(|inbounds| inbounds.iter().find_map(extract_inbound_endpoint))
 }
 
+/// Extract an HTTP-capable local proxy inbound (`mixed` or `http`), skipping pure `socks5`.
+pub fn extract_local_http_proxy(config: &Value) -> Option<LocalProxyEndpoint> {
+    config
+        .get("inbounds")
+        .and_then(Value::as_array)
+        .and_then(|inbounds| {
+            inbounds
+                .iter()
+                .filter_map(extract_inbound_with_protocol)
+                .find(|inbound| {
+                    matches!(
+                        inbound.protocol,
+                        LocalProxyProtocol::Mixed | LocalProxyProtocol::Http
+                    )
+                })
+                .map(|inbound| LocalProxyEndpoint {
+                    host: inbound.host,
+                    port: inbound.port,
+                })
+        })
+}
+
 pub fn parse_config_content(content: &str) -> AppResult<Value> {
+    parse_config_content_with_options(content, true)
+}
+
+pub(crate) fn parse_config_content_with_options(
+    content: &str,
+    preserve_rules: bool,
+) -> AppResult<Value> {
     let content = content.trim();
     if content.is_empty() {
         return Err(AppError::invalid_argument(
@@ -1052,11 +1237,112 @@ pub fn parse_config_content(content: &str) -> AppResult<Value> {
         ));
     }
 
-    serde_json::from_str(content).map_err(|error| AppError {
-        code: "invalid_argument",
-        message: format!("proxy config must be valid JSON: {error}"),
-        details: None,
-    })
+    match serde_json::from_str::<Value>(content) {
+        Ok(value) => {
+            if crate::services::subscription::looks_like_singbox_config(&value) {
+                return crate::services::subscription::convert_singbox_config(&value);
+            }
+            Ok(value)
+        }
+        Err(error) => {
+            if crate::services::subscription::looks_like_surge_config(content) {
+                return crate::services::subscription::parse_surge_config_value(content);
+            }
+            if !content.starts_with('{') && !content.starts_with('[') {
+                if let Some(clash_result) = try_parse_local_clash_yaml(content, preserve_rules) {
+                    return clash_result;
+                }
+                if let Some(third_party_result) =
+                    crate::services::subscription::parse_base64_third_party_config_if_applicable(
+                        content,
+                        preserve_rules,
+                        try_parse_local_clash_yaml,
+                    )
+                {
+                    return third_party_result;
+                }
+                if let Some(uri_result) =
+                    crate::services::subscription::parse_uri_list_if_applicable(content)
+                {
+                    return uri_result;
+                }
+            }
+            Err(AppError {
+                code: "invalid_argument",
+                message: format!("proxy config must be valid JSON: {error}"),
+                details: None,
+            })
+        }
+    }
+}
+
+fn try_parse_local_clash_yaml(content: &str, preserve_rules: bool) -> Option<AppResult<Value>> {
+    let yaml_root = serde_yaml::from_str::<Value>(content).ok()?;
+    let obj = yaml_root.as_object()?;
+    let has_inline_proxies = obj
+        .get("proxies")
+        .and_then(Value::as_array)
+        .is_some_and(|items| !items.is_empty());
+    let proxy_provider_names: std::collections::BTreeSet<&str> = obj
+        .get("proxy-providers")
+        .and_then(Value::as_object)
+        .map(|items| items.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    let has_proxy_providers = !proxy_provider_names.is_empty();
+    let references_proxy_providers = has_proxy_providers
+        && obj
+            .get("proxy-groups")
+            .and_then(Value::as_array)
+            .is_some_and(|groups| {
+                groups.iter().any(|group| {
+                    let Some(g) = group.as_object() else {
+                        return false;
+                    };
+                    let includes_providers = g
+                        .get("include-all")
+                        .or_else(|| g.get("include_all"))
+                        .or_else(|| g.get("include-all-providers"))
+                        .or_else(|| g.get("include_all_providers"))
+                        .and_then(Value::as_bool)
+                        == Some(true);
+                    let uses_provider = g
+                        .get("use")
+                        .and_then(Value::as_array)
+                        .is_some_and(|uses| {
+                            uses.iter()
+                                .filter_map(Value::as_str)
+                                .any(|name| proxy_provider_names.contains(name.trim()))
+                        });
+                    includes_providers || uses_provider
+                })
+            });
+    if has_proxy_providers && (!has_inline_proxies || references_proxy_providers) {
+        return Some(Err(AppError::invalid_argument(
+            "本地 YAML 包含未解析的远端 proxy-providers 依赖，请改用远程订阅链接导入",
+        )));
+    }
+    if obj.contains_key("proxies") || has_proxy_providers {
+        let parsed = match crate::services::subscription::parse_subscription_content_with_options(
+            content,
+            "clash",
+            preserve_rules,
+        ) {
+            Ok(parsed) => parsed,
+            Err(error) => return Some(Err(error)),
+        };
+        if parsed.has_proxy_providers() {
+            return Some(Err(AppError::invalid_argument(
+                "本地 YAML 包含未解析的远端 proxy-providers 依赖，请改用远程订阅链接导入",
+            )));
+        }
+        if preserve_rules && parsed.has_rule_providers() {
+            return Some(Err(AppError::invalid_argument(
+                "本地 YAML 包含远端 rule-providers 依赖，请改用远程订阅链接导入或移除远端规则集引用",
+            )));
+        }
+        return Some(Ok(parsed.content));
+    }
+    None
 }
 
 fn has_non_empty_array(config: &Value, keys: &[&str]) -> bool {
@@ -1069,33 +1355,45 @@ fn has_non_empty_array(config: &Value, keys: &[&str]) -> bool {
 }
 
 fn extract_inbound_endpoint(inbound: &Value) -> Option<LocalProxyEndpoint> {
-    let protocol = inbound
+    extract_inbound_with_protocol(inbound).map(|inbound| LocalProxyEndpoint {
+        host: inbound.host,
+        port: inbound.port,
+    })
+}
+
+fn extract_inbound_with_protocol(inbound: &Value) -> Option<LocalProxyInbound> {
+    let protocol = match inbound
         .get("protocol")?
         .get("type")?
         .as_str()?
         .trim()
-        .to_ascii_lowercase();
-    if !matches!(protocol.as_str(), "mixed" | "http" | "socks5") {
-        return None;
-    }
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "mixed" => LocalProxyProtocol::Mixed,
+        "http" => LocalProxyProtocol::Http,
+        "socks5" => LocalProxyProtocol::Socks5,
+        _ => return None,
+    };
     let listen = inbound.get("listen")?;
     let port = listen.get("port")?.as_u64()?;
     let port = u16::try_from(port).ok().filter(|port| *port != 0)?;
-    let host = listen
+    let raw_host = listen
         .get("address")
         .and_then(Value::as_str)
-        .unwrap_or("127.0.0.1")
-        .trim();
+        .unwrap_or("127.0.0.1");
+    let host = crate::services::system_proxy::strip_ipv6_brackets(raw_host);
     if host.is_empty() {
         return None;
     }
 
-    Some(LocalProxyEndpoint {
+    Some(LocalProxyInbound {
         host: match host {
-            "0.0.0.0" | "::" | "[::]" => "127.0.0.1".to_string(),
+            "0.0.0.0" | "::" => "127.0.0.1".to_string(),
             _ => host.to_string(),
         },
         port,
+        protocol,
     })
 }
 
@@ -1169,6 +1467,8 @@ mod tests {
             content: Some(json!({ "id": id })),
             active,
             managed_source: None,
+            preserve_rules: None,
+            prefer_profile_dns: None,
             updated_at_unix_ms: 1,
             capabilities: Default::default(),
         }
@@ -1183,6 +1483,8 @@ mod tests {
             path: None,
             content: Some(json!({ "updated": true })),
             active,
+            preserve_rules: None,
+            prefer_profile_dns: None,
         }
     }
 
@@ -1281,5 +1583,555 @@ mod tests {
         });
 
         assert_eq!(extract_local_proxy(&config), None);
+    }
+
+    #[test]
+    fn extract_local_proxy_strips_ipv6_brackets_and_normalizes_wildcard() {
+        for (address, expected_host) in [
+            ("[::1]", "::1"),
+            (" [::1] ", "::1"),
+            ("[2001:db8::1]", "2001:db8::1"),
+            ("[::]", "127.0.0.1"),
+            ("::", "127.0.0.1"),
+            ("0.0.0.0", "127.0.0.1"),
+        ] {
+            let config = json!({
+                "inbounds": [{
+                    "tag": "mixed-in",
+                    "listen": { "address": address, "port": 7890 },
+                    "protocol": { "type": "mixed" }
+                }]
+            });
+            let endpoint = extract_local_proxy(&config).unwrap();
+            assert_eq!(endpoint.host, expected_host, "address={address}");
+            assert_eq!(endpoint.port, 7890);
+
+            let http_endpoint = super::extract_local_http_proxy(&config).unwrap();
+            assert_eq!(http_endpoint.host, expected_host, "address={address}");
+            assert_eq!(http_endpoint.port, 7890);
+        }
+    }
+
+    #[test]
+    fn local_import_honors_preserve_rules_false_and_persists_prefer_profile_dns() {
+        use crate::models::app_config::AppConfig;
+        use crate::models::dns_config::ClientDnsConfig;
+        use crate::models::proxy_config::ProxyConfigImport;
+        use crate::state::app_state::AppState;
+
+        let raw = json!({
+            "inbounds": [{
+                "tag": "mixed-in",
+                "listen": { "address": "127.0.0.1", "port": 10808 },
+                "protocol": { "type": "mixed" }
+            }],
+            "outbounds": [
+                { "tag": "direct", "protocol": { "type": "direct" } },
+                { "tag": "node-1", "protocol": { "type": "socks5", "server": "1.1.1.1", "port": 1080 } }
+            ],
+            "route": {
+                "rule_sets": [{ "tag": "cn", "type": "file", "path": "/tmp/cn.zrs", "format": "zrs" }],
+                "rules": [{
+                    "condition": { "type": "rule_set", "tag": "cn" },
+                    "action": { "type": "route", "outbound": "direct" }
+                }],
+                "final": { "type": "route", "outbound": "node-1" }
+            },
+            "runtime": {
+                "dns": {
+                    "servers": {
+                        "profile-dns": { "type": "udp", "host": "223.5.5.5", "port": 53 }
+                    },
+                    "default_server": "profile-dns"
+                }
+            }
+        });
+        let manager = znet_client_core::capability::Manager::default();
+        let upsert_input = super::import_to_upsert(
+            &manager,
+            ProxyConfigImport {
+                id: Some("local-adv".into()),
+                name: "Local Adv".into(),
+                kernel: Some("zero".into()),
+                format: Some("json".into()),
+                path: None,
+                content: Some(raw.to_string()),
+                active: Some(true),
+                preserve_rules: Some(false),
+                prefer_profile_dns: Some(true),
+            },
+        )
+        .unwrap();
+
+        let content = upsert_input.content.as_ref().unwrap();
+        assert!(content.pointer("/route/rules").is_none());
+        assert!(content.pointer("/route/rule_sets").is_none());
+        assert_eq!(upsert_input.preserve_rules, Some(false));
+        assert_eq!(upsert_input.prefer_profile_dns, Some(true));
+
+        let (profiles, saved) = build_upsert_profiles(&[], upsert_input).unwrap();
+        assert_eq!(saved.preserve_rules, Some(false));
+        assert_eq!(saved.prefer_profile_dns, Some(true));
+
+        // Subsequent upsert omitting those optional fields preserves stored values.
+        let mut edit = upsert("local-adv", Some(true));
+        edit.content = saved.content.clone();
+        let (_, edited) = build_upsert_profiles(&profiles, edit).unwrap();
+        assert_eq!(edited.preserve_rules, Some(false));
+        assert_eq!(edited.prefer_profile_dns, Some(true));
+
+        // Composing effective config via rule_overlay preserves profile DNS over global DNS.
+        let mut app = AppConfig::default();
+        app.overrides.dns = true;
+        app.dns.enabled = true;
+        app.dns.config = Some(
+            serde_json::from_value::<ClientDnsConfig>(json!({
+                "servers": {
+                    "global-dns": { "type": "udp", "host": "1.1.1.1", "port": 53 }
+                },
+                "default_server": "global-dns"
+            }))
+            .unwrap(),
+        );
+        let state = AppState::with_domain_data(app, vec![saved.clone()], vec![], vec![], vec![]);
+        let effective = crate::services::rule_overlay::compose_effective_config_for(
+            &state,
+            saved.content.as_ref().unwrap(),
+            Some(&saved.id),
+        )
+        .unwrap();
+        assert!(effective.pointer("/runtime/dns/servers/profile-dns").is_some());
+        assert!(effective.pointer("/runtime/dns/servers/global-dns").is_none());
+    }
+
+    #[test]
+    fn validate_profile_before_persist_rejects_invalid_and_preserve_rules_false_strips_in_composition(
+    ) {
+        let valid_content = json!({
+            "inbounds": [{
+                "tag": "mixed-in",
+                "listen": { "address": "127.0.0.1", "port": 7890 },
+                "protocol": { "type": "mixed" }
+            }],
+            "outbounds": [
+                { "tag": "direct", "protocol": { "type": "direct" } },
+                { "tag": "HK", "protocol": { "type": "trojan", "server": "1.1.1.1", "port": 443, "password": "p" } }
+            ],
+            "route": {
+                "rules": [{
+                    "condition": { "type": "domain", "values": ["example.com"] },
+                    "action": { "type": "route", "outbound": "HK" }
+                }],
+                "final": { "type": "route", "outbound": "HK" }
+            }
+        });
+        let valid_profile = ProxyConfigProfile {
+            preserve_rules: Some(false),
+            prefer_profile_dns: None,
+            policy_selections: Default::default(),
+            id: "local-strip".into(),
+            name: "Local Strip".into(),
+            kernel: "zero".into(),
+            format: "zero-json".into(),
+            path: None,
+            content: Some(valid_content.clone()),
+            active: true,
+            managed_source: None,
+            updated_at_unix_ms: 1,
+            capabilities: Default::default(),
+        };
+        let state = crate::state::app_state::AppState::with_domain_data(
+            crate::models::app_config::AppConfig::default(),
+            vec![valid_profile.clone()],
+            vec![],
+            vec![],
+            vec![],
+        );
+        super::validate_profile_before_persist(&state, &[valid_profile.clone()], &[], &valid_profile)
+            .unwrap();
+
+        // Runtime composition honors preserve_rules=Some(false) on local profiles.
+        let effective = crate::services::rule_overlay::compose_effective_config_for(
+            &state,
+            &valid_content,
+            Some("local-strip"),
+        )
+        .unwrap();
+        let rules = effective
+            .pointer("/route/rules")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            rules.is_empty(),
+            "preserve_rules=false on local profile must strip imported rules during composition"
+        );
+
+        // Invalid candidate (dangling route.final) must be rejected before persistence.
+        let mut invalid_profile = valid_profile;
+        invalid_profile.content = Some(json!({
+            "inbounds": [],
+            "outbounds": [{ "tag": "direct", "protocol": { "type": "direct" } }],
+            "route": { "final": { "type": "route", "outbound": "NonExistent" } }
+        }));
+        assert!(super::validate_profile_before_persist(
+            &state,
+            &[invalid_profile.clone()],
+            &[],
+            &invalid_profile
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn local_clash_yaml_with_only_proxy_providers_returns_friendly_chinese_hint() {
+        let yaml = r#"
+proxy-providers:
+  EdgePool:
+    type: http
+    url: "https://sub.example.com/edge?b64"
+proxy-groups:
+  - name: "Proxy"
+    type: select
+    use:
+      - EdgePool
+rules:
+  - MATCH,Proxy
+"#;
+        let err = super::parse_config_content(yaml).unwrap_err();
+        assert_eq!(err.code, "invalid_argument");
+        assert!(
+            err.message.contains("proxy-providers") && err.message.contains("远程订阅"),
+            "expected friendly Chinese hint, got: {}",
+            err.message
+        );
+        assert!(
+            !err.message.contains("must be valid JSON"),
+            "must not fall through to misleading JSON error: {}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn local_import_auto_detects_singbox_json_and_surge_ini() {
+        use base64::{engine::general_purpose, Engine as _};
+
+        let singbox_json = json!({
+            "outbounds": [
+                { "type": "direct", "tag": "direct" },
+                {
+                    "type": "vless",
+                    "tag": "HK-Local-SB",
+                    "server": "edge.example.com",
+                    "server_port": 443,
+                    "uuid": "11111111-2222-3333-4444-555555555555",
+                    "tls": { "enabled": true, "server_name": "edge.example.com" }
+                },
+                { "type": "selector", "tag": "Proxy", "outbounds": ["HK-Local-SB", "direct"] }
+            ],
+            "route": { "final": "Proxy" }
+        })
+        .to_string();
+
+        let parsed_sb = super::parse_config_content(&singbox_json).unwrap();
+        assert_eq!(parsed_sb["outbounds"][2]["tag"], "HK-Local-SB");
+        assert_eq!(parsed_sb["outbounds"][2]["protocol"]["type"], "vless");
+        assert_eq!(parsed_sb["outbound_groups"][0]["tag"], "Proxy");
+        zero_config::RuntimeConfig::parse(&parsed_sb.to_string())
+            .expect("locally imported sing-box JSON must pass Zero Core RuntimeConfig::parse");
+
+        // Base64-encoded sing-box JSON also imports locally.
+        let sb_b64 = general_purpose::STANDARD.encode(singbox_json.as_bytes());
+        let parsed_sb_b64 = super::parse_config_content(&sb_b64).unwrap();
+        assert_eq!(parsed_sb_b64, parsed_sb);
+
+        // Plaintext Surge INI (starting with `[General]` / `[Proxy]`) imports locally.
+        let surge_ini = "\
+[General]
+loglevel = notify
+
+[Proxy]
+SG-Local = trojan, sg.example.com, 443, password=local-secret, sni=sg.example.com
+
+[Proxy Group]
+Proxy = select, SG-Local, DIRECT
+
+[Rule]
+FINAL,Proxy
+";
+        let parsed_surge = super::parse_config_content(surge_ini).unwrap();
+        assert_eq!(parsed_surge["outbounds"][2]["tag"], "SG-Local");
+        assert_eq!(parsed_surge["outbounds"][2]["protocol"]["type"], "trojan");
+        assert_eq!(parsed_surge["outbound_groups"][0]["tag"], "Proxy");
+        zero_config::RuntimeConfig::parse(&parsed_surge.to_string())
+            .expect("locally imported Surge INI must pass Zero Core RuntimeConfig::parse");
+
+        // Base64-encoded Surge INI also imports locally.
+        let surge_b64 = general_purpose::STANDARD.encode(surge_ini.as_bytes());
+        let parsed_surge_b64 = super::parse_config_content(&surge_b64).unwrap();
+        assert_eq!(parsed_surge_b64, parsed_surge);
+
+        // Zero native JSON still imports directly without alteration.
+        let zero_native = json!({
+            "inbounds": [],
+            "outbounds": [
+                { "tag": "direct", "protocol": { "type": "direct" } }
+            ],
+            "route": { "final": { "type": "direct" } }
+        });
+        let parsed_zero = super::parse_config_content(&zero_native.to_string()).unwrap();
+        assert_eq!(parsed_zero, zero_native);
+
+        // A-09(a): Local import supports bounded Base64-encoded Zero native JSON.
+        let zero_b64 = general_purpose::STANDARD.encode(zero_native.to_string().as_bytes());
+        let parsed_zero_b64 = super::parse_config_content(&zero_b64).unwrap();
+        assert_eq!(parsed_zero_b64, zero_native);
+
+        // Non-Zero arbitrary Base64 JSON is still rejected.
+        let non_zero_b64 = general_purpose::STANDARD.encode(br#"{"hello":"world"}"#);
+        assert!(super::parse_config_content(&non_zero_b64).is_err());
+
+        // Remote subscription boundary STILL strictly rejects plaintext Zero JSON.
+        assert!(crate::services::subscription::parse_subscription_content_with_options(
+            &zero_native.to_string(),
+            "auto",
+            true,
+        )
+        .is_err());
+
+        // A-09(b): Local Clash YAML with inline proxies + unresolved proxy-providers MUST fail
+        // with a friendly error instead of silently saving an unexpanded preliminary stub.
+        let mixed_clash_yaml = r#"
+proxies:
+  - name: "Inline-HK"
+    type: ss
+    server: 198.51.100.10
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+proxy-providers:
+  RemotePool:
+    type: http
+    url: "https://example.com/provider.yaml"
+proxy-groups:
+  - name: "Proxy"
+    type: select
+    proxies:
+      - "Inline-HK"
+    use:
+      - RemotePool
+rules:
+  - DOMAIN-SUFFIX,blocked.example,REJECT
+  - MATCH,Proxy
+"#;
+        let mixed_err = super::parse_config_content(mixed_clash_yaml)
+            .expect_err("local Clash YAML with unresolved proxy-providers must be rejected");
+        assert!(
+            mixed_err.message.contains("proxy-providers")
+                && mixed_err.message.contains("远程订阅"),
+            "unexpected error: {}",
+            mixed_err.message
+        );
+
+        // Local Clash YAML with referenced remote rule-providers MUST also be rejected.
+        let rule_provider_clash = r#"
+proxies:
+  - name: "Inline-HK"
+    type: ss
+    server: 198.51.100.10
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+rule-providers:
+  remote_ads:
+    type: http
+    behavior: domain
+    url: "https://example.com/ads.yaml"
+rules:
+  - RULE-SET,remote_ads,REJECT
+  - MATCH,Inline-HK
+"#;
+        let rule_err = super::parse_config_content(rule_provider_clash)
+            .expect_err("local Clash YAML with referenced rule-providers must be rejected");
+        assert!(
+            rule_err.message.contains("rule-providers") && rule_err.message.contains("远程订阅"),
+            "unexpected error: {}",
+            rule_err.message
+        );
+    }
+
+    #[test]
+    fn local_import_supports_wrapped_base64_clash_yaml_and_enforces_provider_restrictions() {
+        use base64::{engine::general_purpose, Engine as _};
+
+        fn wrap_b64(raw: &str) -> String {
+            let encoded = general_purpose::STANDARD.encode(raw.as_bytes());
+            encoded
+                .as_bytes()
+                .chunks(64)
+                .map(|chunk| std::str::from_utf8(chunk).unwrap())
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
+
+        let valid_clash_yaml = r#"
+proxies:
+  - name: "HK-B64-Local"
+    type: ss
+    server: 198.51.100.10
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+proxy-groups:
+  - name: "Proxy"
+    type: select
+    proxies:
+      - "HK-B64-Local"
+      - DIRECT
+rules:
+  - DOMAIN-SUFFIX,blocked.example,REJECT
+  - MATCH,Proxy
+"#;
+        let wrapped_b64 = wrap_b64(valid_clash_yaml);
+        assert!(wrapped_b64.contains('\n'), "fixture must be multi-line wrapped Base64");
+
+        // preserve_rules=true imports wrapped Base64 Clash YAML with rules preserved.
+        let imported = super::parse_config_content(&wrapped_b64)
+            .expect("wrapped Base64 Clash YAML must import locally");
+        assert_eq!(imported["outbounds"][2]["tag"], "HK-B64-Local");
+        assert_eq!(imported["outbound_groups"][0]["tag"], "Proxy");
+        assert!(
+            imported["route"]["rules"]
+                .as_array()
+                .is_some_and(|rules| !rules.is_empty()),
+            "preserve_rules=true must preserve Clash YAML rules"
+        );
+        zero_config::RuntimeConfig::parse(&imported.to_string())
+            .expect("locally imported Base64 Clash YAML must pass Zero Core RuntimeConfig::parse");
+
+        // preserve_rules=false strips imported rules on Base64 Clash YAML just like plaintext YAML.
+        let stripped = super::parse_config_content_with_options(&wrapped_b64, false)
+            .expect("wrapped Base64 Clash YAML with preserve_rules=false must import locally");
+        assert!(
+            stripped
+                .pointer("/route/rules")
+                .and_then(|v| v.as_array())
+                .is_none_or(|rules| rules.is_empty()),
+            "preserve_rules=false must strip imported rules for Base64 Clash YAML"
+        );
+
+        // Unresolved remote proxy-providers in Base64 Clash YAML MUST still be rejected (A-09).
+        let remote_proxy_provider_b64 = wrap_b64(
+            r#"
+proxies:
+  - name: "Inline-HK"
+    type: ss
+    server: 198.51.100.10
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+proxy-providers:
+  RemotePool:
+    type: http
+    url: "https://example.com/provider.yaml"
+proxy-groups:
+  - name: "Proxy"
+    type: select
+    proxies:
+      - "Inline-HK"
+    use:
+      - RemotePool
+rules:
+  - MATCH,Proxy
+"#,
+        );
+        let pp_err = super::parse_config_content(&remote_proxy_provider_b64)
+            .expect_err("Base64 Clash YAML with unresolved proxy-providers must be rejected");
+        assert!(
+            pp_err.message.contains("proxy-providers") && pp_err.message.contains("远程订阅"),
+            "unexpected error: {}",
+            pp_err.message
+        );
+
+        // Referenced remote rule-providers in Base64 Clash YAML MUST still be rejected when preserve_rules=true (A-09).
+        let remote_rule_provider_b64 = wrap_b64(
+            r#"
+proxies:
+  - name: "Inline-HK"
+    type: ss
+    server: 198.51.100.10
+    port: 8388
+    cipher: aes-256-gcm
+    password: secret
+rule-providers:
+  remote_ads:
+    type: http
+    behavior: domain
+    url: "https://example.com/ads.yaml"
+rules:
+  - RULE-SET,remote_ads,REJECT
+  - MATCH,Inline-HK
+"#,
+        );
+        let rp_err = super::parse_config_content(&remote_rule_provider_b64)
+            .expect_err("Base64 Clash YAML with referenced rule-providers must be rejected");
+        assert!(
+            rp_err.message.contains("rule-providers") && rp_err.message.contains("远程订阅"),
+            "unexpected error: {}",
+            rp_err.message
+        );
+    }
+
+    #[test]
+    fn local_import_terminates_oversized_base64_with_budget_error_without_uri_fallback() {
+        use base64::{engine::general_purpose, Engine as _};
+
+        // Build a Base64-encoded URI list whose decoded size exceeds the 8 MiB budget.
+        // Start with an intentionally malformed URI so if fallback URI decoding were ever
+        // entered without the budget cap, it would fail with a URI line error instead of 8 MiB.
+        let mut raw_uri_payload = String::with_capacity(
+            znet_client_capabilities::network::MAX_BODY_BYTES + 1024,
+        );
+        raw_uri_payload.push_str("trojan://bad-missing-at-sign\n");
+        while raw_uri_payload.len() <= znet_client_capabilities::network::MAX_BODY_BYTES {
+            raw_uri_payload.push_str("trojan://secret@node.example.com:443#OversizedNode\n");
+        }
+        let oversized_b64 = general_purpose::STANDARD.encode(raw_uri_payload.as_bytes());
+
+        // 1. Third-party Base64 probe itself must surface Some(Err(budget)) rather than None.
+        let probe_err = crate::services::subscription::parse_base64_third_party_config_if_applicable(
+            &oversized_b64,
+            true,
+            super::try_parse_local_clash_yaml,
+        )
+        .expect("oversized Base64 must terminate probe with Some(Err), not fall through as None")
+        .expect_err("oversized Base64 probe must return Err");
+        assert_eq!(probe_err.code, "invalid_argument");
+        assert!(
+            probe_err.message.contains("8 MiB"),
+            "expected 8 MiB budget error, got: {}",
+            probe_err.message
+        );
+
+        // 2. Full local import entry point must return the 8 MiB budget error directly.
+        let local_err = super::parse_config_content(&oversized_b64)
+            .expect_err("local import of >8 MiB Base64 payload must fail with budget error");
+        assert_eq!(local_err.code, "invalid_argument");
+        assert!(
+            local_err.message.contains("8 MiB"),
+            "expected 8 MiB budget error without falling into URI decode, got: {}",
+            local_err.message
+        );
+
+        // 3. Defense-in-depth: direct URI list Base64 probe also enforces the 8 MiB budget.
+        let uri_err = crate::services::subscription::parse_uri_list_if_applicable(&oversized_b64)
+            .expect("URI list probe must return Some(Err) for >8 MiB Base64")
+            .expect_err("URI list probe must reject >8 MiB Base64");
+        assert_eq!(uri_err.code, "invalid_argument");
+        assert!(
+            uri_err.message.contains("8 MiB"),
+            "expected 8 MiB budget error in URI defense-in-depth, got: {}",
+            uri_err.message
+        );
     }
 }

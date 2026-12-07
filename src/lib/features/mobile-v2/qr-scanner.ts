@@ -1,0 +1,414 @@
+export const MAX_QR_IMAGE_BYTES = 15 * 1024 * 1024;
+export const MAX_QR_TEXT_BYTES = 256 * 1024;
+
+export type QrDecodeResult =
+	| { ok: true; text: string }
+	| { ok: false; error: string };
+
+export interface BarcodeDetectorHit {
+	rawValue?: string;
+}
+
+export interface BarcodeDetectorLike {
+	detect: (source: ImageBitmapSource) => Promise<BarcodeDetectorHit[]>;
+}
+
+interface BarcodeDetectorConstructorLike {
+	new (options?: { formats?: string[] }): BarcodeDetectorLike;
+	getSupportedFormats?: () => Promise<string[]>;
+}
+
+export interface NativeQrScannerBridge {
+	scanQrCode: () => Promise<string | null | undefined>;
+}
+
+export interface DetectedImportSourceFormat {
+	kind: 'url' | 'yaml' | 'singbox' | 'surge' | 'json' | 'uri' | 'base64' | 'unknown';
+	label: string;
+	valid: boolean;
+}
+
+const NODE_URI_LINE_RE = /^(vless|vmess|trojan|ss|hysteria2|hy2):\/\//i;
+const NODE_URI_ANY_RE = /(vless|vmess|trojan|ss|hysteria2|hy2):\/\//i;
+
+function getBarcodeDetectorCtor(): BarcodeDetectorConstructorLike | null {
+	if (typeof globalThis === 'undefined') return null;
+	const candidate = (globalThis as { BarcodeDetector?: unknown }).BarcodeDetector;
+	if (typeof candidate !== 'function') return null;
+	return candidate as BarcodeDetectorConstructorLike;
+}
+
+export function isBarcodeDetectorSupported(): boolean {
+	return getBarcodeDetectorCtor() !== null;
+}
+
+export async function isQrBarcodeDetectorAvailable(): Promise<boolean> {
+	const Ctor = getBarcodeDetectorCtor();
+	if (!Ctor) return false;
+	if (typeof Ctor.getSupportedFormats === 'function') {
+		try {
+			const formats = await Ctor.getSupportedFormats();
+			if (Array.isArray(formats)) {
+				return formats.includes('qr_code');
+			}
+		} catch {
+			return false;
+		}
+	}
+	return true;
+}
+
+export function createQrBarcodeDetector(): BarcodeDetectorLike | null {
+	const Ctor = getBarcodeDetectorCtor();
+	if (!Ctor) return null;
+	try {
+		return new Ctor({ formats: ['qr_code'] });
+	} catch {
+		return null;
+	}
+}
+
+export function getNativeQrScannerBridge(): NativeQrScannerBridge | null {
+	if (typeof window === 'undefined') return null;
+	const raw = (window as unknown as { __ZERO_NATIVE_QR_SCANNER__?: unknown })
+		.__ZERO_NATIVE_QR_SCANNER__;
+	if (
+		raw &&
+		typeof raw === 'object' &&
+		typeof (raw as { scanQrCode?: unknown }).scanQrCode === 'function'
+	) {
+		return raw as NativeQrScannerBridge;
+	}
+	return null;
+}
+
+export function hasNativeQrScannerBridge(): boolean {
+	return getNativeQrScannerBridge() !== null;
+}
+
+export async function invokeNativeQrScanner(): Promise<QrDecodeResult> {
+	const bridge = getNativeQrScannerBridge();
+	if (!bridge) {
+		return { ok: false, error: '当前环境未接入系统原生扫码桥接。' };
+	}
+	try {
+		const raw = await bridge.scanQrCode();
+		if (typeof raw !== 'string') {
+			return { ok: false, error: '未获取到二维码内容，请重试。' };
+		}
+		return sanitizeDecodedQrText(raw);
+	} catch {
+		return { ok: false, error: '原生扫码调用失败，请改用摄像头或相册识别。' };
+	}
+}
+
+function utf8ByteLength(text: string): number {
+	if (typeof TextEncoder !== 'undefined') {
+		return new TextEncoder().encode(text).byteLength;
+	}
+	return text.length * 2;
+}
+
+export function sanitizeDecodedQrText(raw: string): QrDecodeResult {
+	const cleaned = raw.replace(/\0/g, '').trim();
+	if (!cleaned) {
+		return { ok: false, error: '二维码内容为空，请重新扫描或更换图片。' };
+	}
+	if (utf8ByteLength(cleaned) > MAX_QR_TEXT_BYTES) {
+		return {
+			ok: false,
+			error: '二维码内容超出 256 KiB 限制，请改用订阅链接或文件导入。',
+		};
+	}
+	return { ok: true, text: cleaned };
+}
+
+export async function decodeQrFromVideoFrame(
+	video: HTMLVideoElement,
+	detector: BarcodeDetectorLike,
+): Promise<QrDecodeResult | null> {
+	if (video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
+		return null;
+	}
+	const hits = await detector.detect(video);
+	for (const hit of hits) {
+		if (typeof hit.rawValue === 'string' && hit.rawValue.trim()) {
+			return sanitizeDecodedQrText(hit.rawValue);
+		}
+	}
+	return null;
+}
+
+function loadHtmlImageFromObjectUrl(objectUrl: string): Promise<HTMLImageElement> {
+	return new Promise((resolve, reject) => {
+		const img = new Image();
+		img.decoding = 'async';
+		img.onload = () => resolve(img);
+		img.onerror = () => reject(new Error('无法解码图片文件'));
+		img.src = objectUrl;
+	});
+}
+
+export async function decodeQrFromImageFile(file: File): Promise<QrDecodeResult> {
+	if (!file || file.size <= 0) {
+		return { ok: false, error: '所选图片文件为空，请重新选择。' };
+	}
+	if (file.size > MAX_QR_IMAGE_BYTES) {
+		return { ok: false, error: '图片体积超过 15 MB 限制，请选择更小的二维码图片。' };
+	}
+	if (file.type && !file.type.toLowerCase().startsWith('image/')) {
+		return { ok: false, error: '请选择 PNG、JPEG 或 WEBP 等常见图片格式。' };
+	}
+
+	const supported = await isQrBarcodeDetectorAvailable();
+	const detector = supported ? createQrBarcodeDetector() : null;
+	if (!detector) {
+		return {
+			ok: false,
+			error: '当前环境不支持本地二维码解码，请复制链接后粘贴。',
+		};
+	}
+
+	let bitmap: ImageBitmap | null = null;
+	let objectUrl: string | null = null;
+
+	try {
+		let source: ImageBitmapSource;
+		if (typeof createImageBitmap === 'function') {
+			bitmap = await createImageBitmap(file);
+			source = bitmap;
+		} else if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function' && typeof Image !== 'undefined') {
+			objectUrl = URL.createObjectURL(file);
+			source = await loadHtmlImageFromObjectUrl(objectUrl);
+		} else {
+			return {
+				ok: false,
+				error: '当前环境不支持读取图片内容，请复制链接后粘贴。',
+			};
+		}
+
+		const hits = await detector.detect(source);
+		for (const hit of hits) {
+			if (typeof hit.rawValue === 'string' && hit.rawValue.trim()) {
+				return sanitizeDecodedQrText(hit.rawValue);
+			}
+		}
+		return {
+			ok: false,
+			error: '未在图片中识别到有效二维码，请确认二维码清晰完整后重试。',
+		};
+	} catch {
+		return {
+			ok: false,
+			error: '读取或解码二维码图片失败，请更换清晰的二维码图片重试。',
+		};
+	} finally {
+		if (bitmap) {
+			try {
+				bitmap.close();
+			} catch {
+				// Ignore bitmap close errors
+			}
+		}
+		if (objectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+			try {
+				URL.revokeObjectURL(objectUrl);
+			} catch {
+				// Ignore revoke errors
+			}
+		}
+	}
+}
+
+function isZeroNativeOutbound(item: unknown): boolean {
+	if (!item || typeof item !== 'object') return false;
+	const proto = (item as Record<string, unknown>).protocol;
+	return proto !== null && typeof proto === 'object';
+}
+
+function countSurgeProxyEntries(content: string): { hasProxySection: boolean; proxyCount: number } {
+	let inProxySection = false;
+	let hasProxySection = false;
+	let proxyCount = 0;
+
+	for (const rawLine of content.split(/\r?\n/)) {
+		const line = rawLine.trim();
+		if (!line || line.startsWith('#') || line.startsWith(';') || line.startsWith('//')) {
+			continue;
+		}
+		const sectionMatch = /^\[([^\]]+)\]$/.exec(line);
+		if (sectionMatch) {
+			inProxySection = sectionMatch[1].trim().toLowerCase() === 'proxy';
+			if (inProxySection) hasProxySection = true;
+			continue;
+		}
+		if (inProxySection && line.includes('=')) {
+			proxyCount += 1;
+		}
+	}
+
+	return { hasProxySection, proxyCount };
+}
+
+function decodeBase64Utf8(raw: string): string | null {
+	const compact = raw.replace(/\s+/g, '');
+	if (compact.length < 16 || !/^[A-Za-z0-9+/=_-]+$/.test(compact)) {
+		return null;
+	}
+	let normalized = compact.replace(/-/g, '+').replace(/_/g, '/');
+	const remainder = normalized.length % 4;
+	if (remainder === 1) return null;
+	if (remainder > 0) {
+		normalized += '='.repeat(4 - remainder);
+	}
+	try {
+		const binary = atob(normalized);
+		const bytes = new Uint8Array(binary.length);
+		for (let i = 0; i < binary.length; i += 1) {
+			bytes[i] = binary.charCodeAt(i);
+		}
+		return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+	} catch {
+		return null;
+	}
+}
+
+function detectPlaintextImportSourceFormat(
+	trimmed: string,
+	options: { reportMalformedJson: boolean },
+): DetectedImportSourceFormat | null {
+	if (!trimmed) return null;
+
+	if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+		try {
+			const obj = JSON.parse(trimmed) as Record<string, unknown>;
+			if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+				const hasOutboundsArray = Array.isArray(obj.outbounds);
+				const isZeroNative =
+					'outbound_groups' in obj ||
+					(hasOutboundsArray && (obj.outbounds as unknown[]).some(isZeroNativeOutbound));
+
+				if (hasOutboundsArray && !isZeroNative) {
+					const count = (obj.outbounds as unknown[]).length;
+					return {
+						kind: 'singbox',
+						label: count > 0 ? `sing-box JSON · ${count} 个出站` : 'sing-box JSON 配置',
+						valid: true,
+					};
+				}
+
+				const outbounds = hasOutboundsArray
+					? (obj.outbounds as unknown[]).length
+					: Array.isArray(obj.proxies)
+						? obj.proxies.length
+						: 0;
+				return {
+					kind: 'json',
+					label: outbounds > 0 ? `Zero JSON · ${outbounds} 个节点` : 'Zero JSON 配置',
+					valid: true,
+				};
+			}
+		} catch {
+			if (options.reportMalformedJson) {
+				return { kind: 'unknown', label: 'JSON 格式不完整，请检查内容', valid: false };
+			}
+			return null;
+		}
+	}
+
+	const surgeInfo = countSurgeProxyEntries(trimmed);
+	if (surgeInfo.hasProxySection) {
+		return {
+			kind: 'surge',
+			label:
+				surgeInfo.proxyCount > 0
+					? `Surge 配置 · ${surgeInfo.proxyCount} 个节点`
+					: 'Surge 配置内容',
+			valid: true,
+		};
+	}
+
+	if (/(^|\n)\s*(proxies|outbounds|proxy-groups)\s*:/m.test(trimmed)) {
+		const matches = trimmed.match(/(^|\n)\s*-\s*(?:name\s*:|\{[^}\n]*\bname\s*:)/gm);
+		const count = matches ? matches.length : 0;
+		return {
+			kind: 'yaml',
+			label: count > 0 ? `Clash YAML · ${count} 个节点` : 'Clash YAML 配置',
+			valid: true,
+		};
+	}
+
+	const uriLines = trimmed
+		.split(/\r?\n/)
+		.map((l) => l.trim())
+		.filter((l) => NODE_URI_LINE_RE.test(l));
+	if (uriLines.length > 0) {
+		return {
+			kind: 'uri',
+			label: `节点链接 · ${uriLines.length} 个节点`,
+			valid: true,
+		};
+	}
+
+	return null;
+}
+
+export function detectMobileImportSourceFormat(raw: string): DetectedImportSourceFormat | null {
+	const trimmed = raw.replace(/^\uFEFF/, '').trim();
+	if (!trimmed) return null;
+
+	if (/^https?:\/\/\S+$/i.test(trimmed)) {
+		try {
+			new URL(trimmed);
+			return { kind: 'url', label: '远程订阅链接', valid: true };
+		} catch {
+			return { kind: 'unknown', label: '链接格式有误，请检查地址', valid: false };
+		}
+	}
+
+	const plaintext = detectPlaintextImportSourceFormat(trimmed, { reportMalformedJson: true });
+	if (plaintext) {
+		return plaintext;
+	}
+
+	const decoded = decodeBase64Utf8(trimmed);
+	if (decoded !== null) {
+		const decodedTrimmed = decoded.replace(/^\uFEFF/, '').trim();
+		const inner = detectPlaintextImportSourceFormat(decodedTrimmed, {
+			reportMalformedJson: false,
+		});
+		if (inner?.valid) {
+			if (inner.kind === 'uri') {
+				const count = decodedTrimmed
+					.split(/\r?\n/)
+					.filter((l) => NODE_URI_LINE_RE.test(l.trim())).length;
+				return {
+					kind: 'base64',
+					label: count > 0 ? `Base64 订阅 · ${count} 个节点` : 'Base64 订阅内容',
+					valid: true,
+				};
+			}
+			return {
+				kind: inner.kind,
+				label: `Base64 · ${inner.label}`,
+				valid: true,
+			};
+		}
+		if (NODE_URI_ANY_RE.test(decodedTrimmed)) {
+			const count = decodedTrimmed
+				.split(/\r?\n/)
+				.filter((l) => NODE_URI_LINE_RE.test(l.trim())).length;
+			return {
+				kind: 'base64',
+				label: count > 0 ? `Base64 订阅 · ${count} 个节点` : 'Base64 订阅内容',
+				valid: true,
+			};
+		}
+	}
+
+	return {
+		kind: 'unknown',
+		label: '未识别格式，请输入订阅链接、Clash YAML、sing-box、Surge、节点链接或 Base64',
+		valid: false,
+	};
+}

@@ -116,8 +116,7 @@ pub fn normalize_url(raw: &str) -> AppResult<String> {
 
 #[cfg(feature = "tool-node-probe")]
 pub fn configured_url(state: &AppState) -> AppResult<String> {
-    let config = common::lock(state.app_config(), "app_config")?.clone();
-    let source = crate::configuration::preferences::source(state)?;
+    let (config, source) = crate::configuration::preferences::current_for_read(state)?;
     if !config.overrides.url_test {
         if let Some(value) = source.pointer("/runtime/latency_test_url") {
             return normalize_url(value.as_str().ok_or_else(|| {

@@ -858,6 +858,8 @@ mod tests {
 
     fn proxy_profile(id: &str) -> ProxyConfigProfile {
         ProxyConfigProfile {
+            preserve_rules: None,
+            prefer_profile_dns: None,
             policy_selections: Default::default(),
             id: id.to_string(),
             name: "Local".to_string(),
@@ -878,6 +880,18 @@ mod tests {
         target_proxy_config_id: Option<String>,
     ) -> SubscriptionProfile {
         SubscriptionProfile {
+            node_filter: None,
+            website_url: None,
+            decrypt_password: None,
+            has_decrypt_password: false,
+            reload_after_update: None,
+            probe_after_update: None,
+            remove_failed_nodes_after_probe: None,
+            send_device_id: None,
+            preserve_rules: None,
+            prefer_profile_dns: None,
+            fetch_site_icon: None,
+            site_icon_data_url: None,
             id: id.to_string(),
             name: "Remote".to_string(),
             url: url.to_string(),
@@ -889,6 +903,7 @@ mod tests {
             policy_selections: Default::default(),
             update_interval_secs: None,
             user_agent: None,
+            use_proxy: None,
             node_count: None,
             upload_bytes: None,
             download_bytes: None,

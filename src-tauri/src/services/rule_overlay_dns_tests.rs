@@ -17,6 +17,8 @@ fn state(profiles: Vec<RuleSetProfile>, tag: &str, mode: &str) -> AppState {
     AppState::with_domain_data(
         app,
         vec![ProxyConfigProfile {
+            preserve_rules: None,
+            prefer_profile_dns: None,
             id: "active".into(),
             name: "Active".into(),
             kernel: "zero".into(),

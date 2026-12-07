@@ -267,9 +267,8 @@ async fn page_sdk_execute(
             let use_plugin = plugin_id.clone();
             blocking(app.clone(), move |state| {
                 use_binding.check_lease(&use_lease, Some(&use_request))?;
-                let network_proxy = crate::configuration::preferences::endpoint(state)
-                    .ok()
-                    .map(|(host, port)| format!("http://{host}:{port}"));
+                let network_proxy =
+                    crate::configuration::preferences::plugin_network_proxy_url(state);
                 let value = state.plugins().sdk_call_with_lease(
                     state.capabilities(),
                     &use_plugin,
@@ -381,16 +380,36 @@ pub async fn plugins_page_protected_load(
             .validate_config(content.clone(), options.clone())
             .await?;
         binding.check_lease(&lease, Some(&request))?;
-        let identity = crate::configuration::apply::apply_authorized_for(
+        let endpoint = crate::kernel::protocol::endpoint_from_options(Some(&options))?;
+        let _config_apply_guard = state.runtime_host().lock_config_apply().await;
+        let suspended = state
+            .runtime_host()
+            .suspend_managed_http_proxy_if_changing(Some(endpoint.path.as_str()), &content);
+        let identity = match crate::configuration::apply::apply_authorized_for(
             lease.host_lease(),
             znet_client_core::capability::Permission::new(
                 "runtime.protected.load",
                 "active-runtime",
             ),
-            content,
+            content.clone(),
             options,
         )
-        .await?;
+        .await
+        {
+            Ok(identity) => identity,
+            Err(error) => {
+                state
+                    .runtime_host()
+                    .restore_suspended_managed_http_proxy(suspended, &error);
+                return Err(error);
+            }
+        };
+        state.runtime_host().update_managed_http_proxy_for_endpoint(
+            &endpoint.path,
+            Some(identity.core_instance_id.as_str()),
+            None,
+            &content,
+        );
         binding.check_lease(&lease, Some(&request))?;
         state
             .plugins()

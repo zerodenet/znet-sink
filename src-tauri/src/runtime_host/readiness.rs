@@ -10,9 +10,17 @@ use crate::kernel::{
 };
 use crate::models::core::CoreEndpoint;
 
+#[cfg(test)]
 pub(super) fn wait_for_ready(child: &mut Child, endpoint: &CoreEndpoint) -> AppResult<()> {
+    wait_for_ready_with_instance_id(child, endpoint).map(|_| ())
+}
+
+pub(super) fn wait_for_ready_with_instance_id(
+    child: &mut Child,
+    endpoint: &CoreEndpoint,
+) -> AppResult<Option<String>> {
     let pid = child.id();
-    wait(
+    wait_value(
         || {
             child
                 .try_wait()
@@ -28,7 +36,7 @@ pub(super) fn wait_for_ready(child: &mut Child, endpoint: &CoreEndpoint) -> AppR
     )
 }
 
-fn probe(endpoint: &CoreEndpoint, pid: u32, timeout: Duration) -> AppResult<()> {
+fn probe(endpoint: &CoreEndpoint, pid: u32, timeout: Duration) -> AppResult<Option<String>> {
     let deadline = Instant::now() + timeout;
     // Released Windows kernels may close a one-shot pipe before the response
     // is consumed. Use the acknowledged subscription handshake already used
@@ -45,7 +53,14 @@ fn probe(endpoint: &CoreEndpoint, pid: u32, timeout: Duration) -> AppResult<()> 
             "core IPC belongs to a different process",
         ));
     }
-    Ok(())
+    let instance_id = runtime
+        .get("core_instance_id")
+        .or_else(|| runtime.get("coreInstanceId"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    Ok(instance_id)
 }
 
 fn query(connection: &MultiplexedConnection, variant: &str, deadline: Instant) -> AppResult<Value> {
@@ -68,13 +83,24 @@ fn query(connection: &MultiplexedConnection, variant: &str, deadline: Instant) -
         .ok_or_else(|| AppError::internal(format!("core readiness response omitted {variant}")))
 }
 
+#[cfg(test)]
 fn wait(
-    mut alive: impl FnMut() -> AppResult<bool>,
-    mut probe: impl FnMut(Duration) -> AppResult<()>,
+    alive: impl FnMut() -> AppResult<bool>,
+    probe: impl FnMut(Duration) -> AppResult<()>,
     timeout: Duration,
     interval: Duration,
     stable_for: Duration,
 ) -> AppResult<()> {
+    wait_value(alive, probe, timeout, interval, stable_for)
+}
+
+fn wait_value<T>(
+    mut alive: impl FnMut() -> AppResult<bool>,
+    mut probe: impl FnMut(Duration) -> AppResult<T>,
+    timeout: Duration,
+    interval: Duration,
+    stable_for: Duration,
+) -> AppResult<T> {
     let deadline = Instant::now() + timeout;
     let mut healthy_since = None;
     let mut last_probe_error = None;
@@ -89,7 +115,7 @@ fn wait(
             return Err(readiness_timeout(last_probe_error));
         }
         match probe(remaining.min(Duration::from_millis(500))) {
-            Ok(()) => {
+            Ok(result) => {
                 last_probe_error = None;
                 if !alive()? {
                     return Err(AppError::internal(
@@ -101,7 +127,7 @@ fn wait(
                 // confirm config.apply_runtime before reporting running.
                 let since = healthy_since.get_or_insert_with(Instant::now);
                 if since.elapsed() >= stable_for {
-                    return Ok(());
+                    return Ok(result);
                 }
             }
             Err(error) if Instant::now() >= deadline => {

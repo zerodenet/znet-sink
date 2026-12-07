@@ -67,7 +67,11 @@ async fn run_fixture() {
         let input = lock(state.subscriptions(), "subscription").unwrap()[0].clone();
         let _guard =
             begin_in_flight(state.subscription_syncs(), "subscription", &input.id).unwrap();
-        let result = Box::pin(sync_with_publish(&state, input, |input| {
+        let result = Box::pin(sync_with_publish_and_derived_target_policy(
+            &state,
+            input,
+            znet_client_capabilities::network::TargetAddressPolicy::Any,
+            |input| {
             let state = &state;
             let published = &published;
             let publishes = &publishes;
@@ -95,6 +99,8 @@ async fn run_fixture() {
                     ));
                 }
                 let next = ProxyConfigProfile {
+                    preserve_rules: None,
+                    prefer_profile_dns: None,
                     policy_selections: Default::default(),
                     id: input.id.unwrap(),
                     name: input.name,

@@ -11,6 +11,8 @@ use serde_json::{json, Value};
 
 fn profile(id: &str, active: bool) -> ProxyConfigProfile {
     ProxyConfigProfile {
+        preserve_rules: None,
+        prefer_profile_dns: None,
         policy_selections: Default::default(),
         id: id.into(),
         name: "same visible name".into(),

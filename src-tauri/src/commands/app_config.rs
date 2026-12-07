@@ -59,9 +59,7 @@ pub async fn app_config_import_kernel_settings(
     let old_config = app_config::get(state.clone())?;
     let mut new_config =
         kernel_settings::import_from_path(state.capabilities(), &old_config, path)?;
-    let active_id = crate::configuration::local_edits::active(state.inner())
-        .ok()
-        .map(|v| v.0);
+    let active_id = crate::configuration::local_edits::context(state.inner())?.0;
     crate::configuration::local_edits::migrate_legacy(&mut new_config, active_id.as_deref());
     if new_config == old_config {
         return Ok(new_config);
@@ -79,6 +77,7 @@ pub async fn app_config_import_kernel_settings(
         crate::services::bypass::require_core_support(&new_config).await?;
     }
     let legacy_tun_runtime_enabled = if kernel_running
+        && active_id.is_some()
         && (old_config.tun.enabled.is_none() || new_config.tun.enabled.is_none())
     {
         Some(crate::commands::core_process::app_tun_runtime_enabled(state.inner()).await?)
@@ -92,7 +91,7 @@ pub async fn app_config_import_kernel_settings(
     };
     app_config::replace(state.inner(), new_config.clone())?;
 
-    if kernel_running {
+    if kernel_running && active_id.is_some() {
         let imported_tun_override = new_config
             .tun
             .enabled
@@ -186,11 +185,15 @@ pub(crate) async fn apply_candidate(
     // Read legacy capture intent before replacing settings or stopping the process.
     let was_running =
         core_process::refresh_status(state.inner())?.state == CoreProcessState::Running;
+    let has_active_profile = crate::configuration::local_edits::context(state.inner())?
+        .0
+        .is_some();
     if was_running && old_config.bypass != new_config.bypass {
         crate::services::bypass::require_core_support(&new_config).await?;
     }
     let effects = effects::between(&old_config, &new_config);
-    let legacy_tun = if was_running && effects.restart && old_config.tun.enabled.is_none() {
+    let (needs_restart, needs_recompose) = effects.runtime_action(has_active_profile);
+    let legacy_tun = if was_running && needs_restart && old_config.tun.enabled.is_none() {
         Some(crate::commands::core_process::app_tun_runtime_enabled(state.inner()).await?)
     } else {
         None
@@ -203,7 +206,7 @@ pub(crate) async fn apply_candidate(
     if effects.restart || effects.recompose || old_config.dns != new_config.dns {
         rule_overlay::validate_app_config_candidate(state.inner(), &new_config)?;
     }
-    app_config::replace(state.inner(), new_config.clone())?;
+    app_config::compare_and_replace_local(state.inner(), &old_config, new_config.clone())?;
 
     // Process transitions run without holding the settings mutex.
     let kernel_running =
@@ -213,18 +216,22 @@ pub(crate) async fn apply_candidate(
     } else {
         system_proxy_guard::is_enabled_by_guard().unwrap_or(false)
     };
-    let runtime_config_changed = effects.recompose;
 
     if kernel_running {
-        if effects.restart {
+        if needs_restart {
             // Drop the stale multiplexed connection so the next request
             // opens a fresh one against the (possibly new) endpoint.
             crate::kernel::connection::reset();
 
             // auto_start is a next-launch preference, not permission to stop
             // a kernel the user already started manually.
+            let tun_override = if has_active_profile {
+                legacy_tun
+            } else {
+                Some(false)
+            };
             let transition =
-                restart_core_and_restore_tun(app_handle.clone(), state.inner(), legacy_tun).await;
+                restart_core_and_restore_tun(app_handle.clone(), state.inner(), tun_override).await;
 
             if let Err(error) = transition {
                 let storage_rollback = app_config::replace(state.inner(), old_config.clone())
@@ -259,7 +266,7 @@ pub(crate) async fn apply_candidate(
                 }
                 return Err(AppError::internal(message));
             }
-        } else if runtime_config_changed {
+        } else if needs_recompose {
             // Endpoint, routing and URLTest preferences change the effective
             // runtime configuration without rewriting subscription sources.
             if let Err(error) =
@@ -307,8 +314,8 @@ pub(crate) async fn apply_candidate(
                 error
                     .message
                     .push_str(&format!("; settings rollback failed: {}", rollback.message));
-            } else if kernel_running && (runtime_config_changed || effects.restart) {
-                let rollback = if effects.restart {
+            } else if kernel_running && (needs_recompose || needs_restart) {
+                let rollback = if needs_restart {
                     restart_core_and_restore_tun(app_handle.clone(), state.inner(), legacy_tun)
                         .await
                 } else {
@@ -330,6 +337,7 @@ pub(crate) async fn apply_candidate(
         }
     }
 
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     if old_config.ui.tray_rate_enabled != new_config.ui.tray_rate_enabled {
         crate::desktop::tray::set_rate_display_enabled(
             &app_handle,

@@ -10,7 +10,7 @@
   import {saveProfileSettings, restoreProfileSettings, isLocallyEdited, type ProfileSettings} from '$lib/services/profile-settings';
   let snapshot = $state<ProfileSettings | null>(null);
 
-  const DEFAULT_URL = 'http://www.gstatic.com/generate_204';
+  const DEFAULT_URL = 'https://cp.cloudflare.com/generate_204';
   let url = $state(DEFAULT_URL);
 
   const DEFAULT_TOLERANCE_MS = 50;
@@ -109,7 +109,7 @@
         <span class="label-text">公共测速地址</span>
         <span class="label-desc">修改后用于所有配置的公共测速；策略组已有的专用地址继续保留。</span>
       </div>
-      <Input class="w-full max-w-sm font-mono" bind:value={url} oninput={() => (saved = false)} disabled={saving} aria-label="公共测速地址" placeholder="http://www.gstatic.com/generate_204" />
+      <Input class="w-full max-w-sm font-mono" bind:value={url} oninput={() => (saved = false)} disabled={saving} aria-label="公共测速地址" placeholder="https://cp.cloudflare.com/generate_204" />
     </div>
     <div class="config-row">
       <div class="config-row-label">

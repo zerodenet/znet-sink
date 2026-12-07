@@ -40,6 +40,11 @@ fn key(id: &str) -> String {
     digest(id.as_bytes())
 }
 fn source(subscription: &SubscriptionProfile, user_agent: &str) -> String {
+    let password_hash = advanced::password_fingerprint(subscription.decrypt_password.as_deref());
+    let icon_website = subscription
+        .fetch_site_icon
+        .filter(|enabled| *enabled)
+        .and(subscription.website_url.as_deref());
     digest(
         &serde_json::to_vec(&(
             &subscription.id,
@@ -47,6 +52,13 @@ fn source(subscription: &SubscriptionProfile, user_agent: &str) -> String {
             user_agent,
             &subscription.format,
             &subscription.kernel,
+            &subscription.node_filter,
+            subscription.preserve_rules,
+            subscription.prefer_profile_dns,
+            subscription.send_device_id,
+            subscription.fetch_site_icon,
+            icon_website,
+            password_hash,
         ))
         .expect("string tuple serialization"),
     )
@@ -101,7 +113,7 @@ impl Cache {
             && self.target_revision == profile.updated_at_unix_ms
             && material(profile).is_ok_and(|hash| hash == self.material)
     }
-    pub(super) fn matches(
+    pub(super) fn matches_user_agent(
         &self,
         subscription: &SubscriptionProfile,
         user_agent: &str,
@@ -116,6 +128,14 @@ impl Cache {
             && self.source_revision == subscription.updated_at_unix_ms
             && Some(self.last_sync) == subscription.last_sync_at_unix_ms
             && self.matches_material(profile)
+    }
+    pub(super) fn matches(
+        &self,
+        subscription: &SubscriptionProfile,
+        user_agent: &str,
+        profile: &ProxyConfigProfile,
+    ) -> bool {
+        self.matches_user_agent(subscription, user_agent, profile)
             && (self.etag.is_some() || self.last_modified.is_some())
     }
     pub(super) fn validators(&self) -> Validators {

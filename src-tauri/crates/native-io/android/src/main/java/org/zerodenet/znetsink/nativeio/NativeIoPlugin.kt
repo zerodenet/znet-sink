@@ -54,6 +54,142 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
             catch (_: Exception) { invoke.reject("job-status-unavailable") }
         } } catch (_: RejectedExecutionException) { invoke.reject("job-status-unavailable") }
     }
+
+    @Command
+    fun getMobileSystemIntegrationStatus(invoke: Invoke) {
+        if (invoke.getArgs().length() != 0 || destroyed.get()) {
+            invoke.reject("invalid-system-integration-request")
+            return
+        }
+        try {
+            worker.execute {
+                try {
+                    check(!destroyed.get())
+                    invoke.resolve(NativeSystemIntegration.readStatus(activity.applicationContext))
+                } catch (_: Exception) {
+                    invoke.reject("system-integration-status-unavailable")
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            invoke.reject("system-integration-status-unavailable")
+        }
+    }
+
+    @Command
+    fun setAutoStartEnabled(invoke: Invoke) {
+        val raw = invoke.getArgs()
+        if (raw.keys().asSequence().any { it != "enabled" } || raw.opt("enabled") !is Boolean || destroyed.get()) {
+            invoke.reject("invalid-auto-start-request")
+            return
+        }
+        val enabled = raw.getBoolean("enabled")
+        try {
+            worker.execute {
+                try {
+                    check(!destroyed.get())
+                    invoke.resolve(NativeSystemIntegration.setAutoStartEnabled(activity.applicationContext, enabled))
+                } catch (_: Exception) {
+                    invoke.reject("auto-start-update-failed")
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            invoke.reject("auto-start-update-failed")
+        }
+    }
+
+    @Command
+    fun openBatteryOptimizationSettings(invoke: Invoke) {
+        if (invoke.getArgs().length() != 0 || destroyed.get() || activity.isFinishing || activity.isDestroyed) {
+            invoke.reject("battery-settings-unavailable")
+            return
+        }
+        activity.runOnUiThread {
+            if (destroyed.get() || activity.isFinishing || activity.isDestroyed) {
+                invoke.reject("battery-settings-unavailable")
+                return@runOnUiThread
+            }
+            try {
+                invoke.resolve(NativeSystemIntegration.openBatteryOptimizationSettings(activity))
+            } catch (_: Exception) {
+                invoke.reject("battery-settings-unavailable")
+            }
+        }
+    }
+
+    @Command
+    fun openOemBatterySettings(invoke: Invoke) {
+        if (invoke.getArgs().length() != 0 || destroyed.get() || activity.isFinishing || activity.isDestroyed) {
+            invoke.reject("oem-battery-settings-unavailable")
+            return
+        }
+        activity.runOnUiThread {
+            if (destroyed.get() || activity.isFinishing || activity.isDestroyed) {
+                invoke.reject("oem-battery-settings-unavailable")
+                return@runOnUiThread
+            }
+            try {
+                invoke.resolve(NativeSystemIntegration.openOemBatterySettings(activity))
+            } catch (_: Exception) {
+                invoke.reject("oem-battery-settings-unavailable")
+            }
+        }
+    }
+
+    @Command
+    fun openAutoStartSettings(invoke: Invoke) {
+        if (invoke.getArgs().length() != 0 || destroyed.get() || activity.isFinishing || activity.isDestroyed) {
+            invoke.reject("auto-start-settings-unavailable")
+            return
+        }
+        activity.runOnUiThread {
+            if (destroyed.get() || activity.isFinishing || activity.isDestroyed) {
+                invoke.reject("auto-start-settings-unavailable")
+                return@runOnUiThread
+            }
+            try {
+                invoke.resolve(NativeSystemIntegration.openAutoStartSettings(activity))
+            } catch (_: Exception) {
+                invoke.reject("auto-start-settings-unavailable")
+            }
+        }
+    }
+
+    @Command
+    fun setSystemBarStyle(invoke: Invoke) {
+        val raw = invoke.getArgs()
+        val allowed = setOf("dark", "barColor", "navBarColor")
+        val dark = raw.opt("dark")
+        val barColor = raw.opt("barColor")
+        val hasNavBarColor = raw.has("navBarColor") && !raw.isNull("navBarColor")
+        val navBarColor = if (hasNavBarColor) raw.opt("navBarColor") else null
+        val navBarColorValid = !hasNavBarColor ||
+            (navBarColor is String && NativeSystemIntegration.isValidHexBarColor(navBarColor))
+        if (raw.keys().asSequence().any { it !in allowed } ||
+            dark !is Boolean ||
+            barColor !is String ||
+            !NativeSystemIntegration.isValidHexBarColor(barColor) ||
+            !navBarColorValid ||
+            destroyed.get() ||
+            activity.isFinishing ||
+            activity.isDestroyed
+        ) {
+            invoke.reject("invalid-system-bar-style-request")
+            return
+        }
+        val resolvedNavBarColor = navBarColor as? String
+        activity.runOnUiThread {
+            if (destroyed.get() || activity.isFinishing || activity.isDestroyed) {
+                invoke.reject("system-bar-style-unavailable")
+                return@runOnUiThread
+            }
+            try {
+                NativeSystemIntegration.setSystemBarStyle(activity, dark, barColor, resolvedNavBarColor)
+                invoke.resolve(JSObject().put("applied", true))
+            } catch (_: Exception) {
+                invoke.reject("system-bar-style-unavailable")
+            }
+        }
+    }
     @Command
     fun readPluginVaultMaster(invoke: Invoke) {
         val raw = invoke.getArgs()

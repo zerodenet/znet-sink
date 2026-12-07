@@ -595,7 +595,7 @@ fn default_tun_mtu() -> u16 {
 }
 
 pub fn default_url_test_url() -> String {
-    "http://www.gstatic.com/generate_204".to_owned()
+    "http://cp.cloudflare.com/generate_204".to_owned()
 }
 
 pub fn default_url_test_tolerance_ms() -> u64 {

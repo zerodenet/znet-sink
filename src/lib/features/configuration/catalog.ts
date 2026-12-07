@@ -36,6 +36,7 @@ export function canonicalSubscriptionFormat(value: string): string {
   const format = value.trim().toLowerCase();
   if (['zero', 'zero-json', 'zero-base64-json', 'base64-json', 'znet-sink', 'znet-sink-base64'].includes(format)) return 'zero';
   if (format.includes('clash') || ['yaml', 'base64-yaml'].includes(format)) return 'clash';
+  if (['uri', 'uri-list', 'base64-uri', 'nodes'].includes(format)) return 'uri';
   return format || 'auto';
 }
 export function subscriptionUsedBytes(source: SubscriptionProfile): number | null {

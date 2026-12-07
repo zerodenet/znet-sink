@@ -19,6 +19,25 @@
         if (link) link.href = dark ? '/app-icon.png' : '/app-icon-bg.png';
       })();
     </script>
+    <script>
+      (function() {
+        try {
+          var ua = navigator.userAgent || '';
+          var isMobilePlatform = /Android|iPhone|iPad|iPod/i.test(ua)
+            || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+          var isMobileLayout = isMobilePlatform
+            || (window.matchMedia && window.matchMedia('(max-width: 640px)').matches);
+          if (!isMobileLayout) return;
+          var mt = localStorage.getItem('zero.mobile.theme');
+          if (mt === 'system' || mt === 'light' || mt === 'dark' || mt === 'orange' || mt === 'pink' || mt === 'lavender') {
+            var resolvedMt = mt === 'system'
+              ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+              : mt;
+            document.documentElement.dataset.mobileTheme = resolvedMt;
+          }
+        } catch (e) {}
+      })();
+    </script>
     %sveltekit.head%
   </head>
   <body data-sveltekit-preload-data="hover">

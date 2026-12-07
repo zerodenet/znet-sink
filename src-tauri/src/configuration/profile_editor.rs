@@ -342,6 +342,8 @@ pub(crate) fn save(state: &AppState, input: SaveInput) -> AppResult<Saved> {
                 content: None,
                 active: false,
                 managed_source: None,
+                preserve_rules: None,
+                prefer_profile_dns: None,
                 updated_at_unix_ms: 0,
                 capabilities: Default::default(),
             }

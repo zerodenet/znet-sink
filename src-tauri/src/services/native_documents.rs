@@ -225,6 +225,8 @@ mod tests {
     use super::*;
     fn profile() -> ProxyConfigProfile {
         ProxyConfigProfile {
+            preserve_rules: None,
+            prefer_profile_dns: None,
             policy_selections: Default::default(),
             id: "local".into(),
             name: "Local".into(),

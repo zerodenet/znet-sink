@@ -1,0 +1,68 @@
+<script lang="ts">
+	import { Globe } from '@lucide/svelte';
+	import { tv } from 'tailwind-variants';
+	import { extractNodeRegion } from '$lib/features/mobile-v2/helpers';
+	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
+
+	const badgeStyles = tv({
+		base: 'grid flex-none place-items-center overflow-hidden font-bold tracking-[0.02em]',
+		variants: {
+			size: {
+				sm: 'w-[34px] h-[34px] rounded-[10px] text-[11px] leading-none',
+				md: 'w-[40px] h-[40px] rounded-[12px] text-[13px] leading-none',
+			},
+			tone: {
+				'm-cc-hk': 'bg-[#FDECEC] text-[#C41E3A] m-dark:bg-[#2E1518] m-dark:text-[#FF8A93]',
+				'm-cc-jp': 'bg-[#FCE4EC] text-[#BE185D] m-dark:bg-[#2E1522] m-dark:text-[#FF8CC0]',
+				'm-cc-us': 'bg-[#E8F1FF] text-[#1D4ED8] m-dark:bg-[#10213D] m-dark:text-[#7FB4FF]',
+				'm-cc-sg': 'bg-[#FFF1E6] text-[#C2410C] m-dark:bg-[#2E1C10] m-dark:text-[#FFA86B]',
+				'm-cc-kr': 'bg-[#EEF2FF] text-[#3730A3] m-dark:bg-[#191B38] m-dark:text-[#A5ADFF]',
+				'm-cc-de': 'bg-[#FFF7ED] text-[#C2410C] m-dark:bg-[#2B1E12] m-dark:text-[#FFB27A]',
+				'm-cc-gb': 'bg-[#EEF2FF] text-[#1D4ED8] m-dark:bg-[#191B38] m-dark:text-[#8FB0FF]',
+				'm-cc-tw': 'bg-[#E0F2FE] text-[#0369A1] m-dark:bg-[#0F2433] m-dark:text-[#6CC8F5]',
+				'm-cc-default': 'bg-m-fill text-m-sub',
+				flag: 'overflow-hidden bg-white m-dark:bg-m-card p-0 ring-1 ring-inset ring-black/[0.08] m-dark:ring-white/[0.10] shadow-[0_1px_2px_rgba(0,0,0,0.05)] m-dark:shadow-none',
+			},
+		},
+		compoundVariants: [
+			{
+				size: 'sm',
+				tone: 'flag',
+				class: 'w-[34px] h-[26px] rounded-[6px]',
+			},
+			{
+				size: 'md',
+				tone: 'flag',
+				class: 'w-[40px] h-[30px] rounded-[7px]',
+			},
+		],
+	});
+
+	let {
+		name,
+		size = 'md',
+	}: {
+		name: string;
+		size?: 'sm' | 'md';
+	} = $props();
+
+	const region = $derived(extractNodeRegion(name));
+	const useFlag = $derived(mobileApp.nodeIconStyle === 'flag' && Boolean(region.flagCode));
+	type BadgeTone = NonNullable<Parameters<typeof badgeStyles>[0]>['tone'];
+	const tone = $derived<BadgeTone>(
+		(useFlag ? 'flag' : region.badgeClass) as BadgeTone,
+	);
+</script>
+
+<span class={badgeStyles({ size, tone })} aria-hidden="true">
+	{#if useFlag && region.flagCode}
+		<span
+			class="fi fi-{region.flagCode} block rounded-[inherit] ring-1 ring-inset ring-black/[0.08] m-dark:ring-white/[0.10]"
+			style="width: 100%; height: 100%; line-height: 1; background-size: cover; background-position: center;"
+		></span>
+	{:else if region.code}
+		{region.code}
+	{:else}
+		<Globe size={size === 'sm' ? 16 : 18} strokeWidth={1.9} />
+	{/if}
+</span>

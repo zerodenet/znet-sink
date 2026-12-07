@@ -1,0 +1,61 @@
+<script lang="ts">
+	import { Cloud, Compass, Globe, Radio, Rocket, Shield, Sparkles, Zap } from '@lucide/svelte';
+	import { getProfileAvatarSpec } from '$lib/features/mobile-v2/helpers';
+
+	let {
+		seed,
+		siteIconDataUrl = null,
+		size = 'md',
+	}: {
+		seed: string;
+		siteIconDataUrl?: string | null;
+		size?: 'sm' | 'md';
+	} = $props();
+
+	let failedSrc = $state<string | null>(null);
+
+	const spec = $derived(getProfileAvatarSpec(seed));
+	const safeIconSrc = $derived.by(() => {
+		const raw = siteIconDataUrl?.trim();
+		if (!raw || !raw.startsWith('data:image/')) return null;
+		if (failedSrc === raw) return null;
+		return raw;
+	});
+
+	const boxClass = $derived(size === 'sm' ? 'size-8 rounded-[10px]' : 'size-9 rounded-[11px]');
+	const iconSize = $derived(size === 'sm' ? 16 : 18);
+</script>
+
+<span
+	class="grid flex-none place-items-center overflow-hidden {boxClass} {safeIconSrc
+		? 'bg-m-card ring-1 ring-m-line'
+		: `${spec.bgClass} ${spec.fgClass}`}"
+	aria-hidden="true"
+>
+	{#if safeIconSrc}
+		<img
+			src={safeIconSrc}
+			alt=""
+			class="size-full object-cover"
+			onerror={() => {
+				failedSrc = safeIconSrc;
+			}}
+		/>
+	{:else if spec.icon === 'rocket'}
+		<Rocket size={iconSize} strokeWidth={1.85} />
+	{:else if spec.icon === 'compass'}
+		<Compass size={iconSize} strokeWidth={1.85} />
+	{:else if spec.icon === 'globe'}
+		<Globe size={iconSize} strokeWidth={1.85} />
+	{:else if spec.icon === 'shield'}
+		<Shield size={iconSize} strokeWidth={1.85} />
+	{:else if spec.icon === 'zap'}
+		<Zap size={iconSize} strokeWidth={1.85} />
+	{:else if spec.icon === 'sparkles'}
+		<Sparkles size={iconSize} strokeWidth={1.85} />
+	{:else if spec.icon === 'cloud'}
+		<Cloud size={iconSize} strokeWidth={1.85} />
+	{:else}
+		<Radio size={iconSize} strokeWidth={1.85} />
+	{/if}
+</span>

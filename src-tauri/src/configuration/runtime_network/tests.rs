@@ -12,6 +12,8 @@ fn source() -> Value {
 }
 fn profile() -> ProxyConfigProfile {
     ProxyConfigProfile {
+        preserve_rules: None,
+        prefer_profile_dns: None,
         policy_selections: Default::default(),
         id: "manual".into(),
         name: "ordinary".into(),
@@ -440,4 +442,85 @@ fn ipv6_intent_does_not_invent_a_schema_mtu_floor_beyond_the_pinned_576_limit() 
     raw["runtime"]["network"]["mtu"] = json!(575);
     raw["runtime"].as_object_mut().unwrap().remove("tun");
     assert!(values(&AppConfig::default(), &raw).is_err());
+}
+
+#[test]
+fn snapshot_reads_localhost_and_bracketed_ipv6_without_relaxing_write_policy() {
+    for (host, expected_exposure) in [
+        ("localhost", "loopback"),
+        ("LOCALHOST", "loopback"),
+        ("[::1]", "loopback"),
+        ("[::]", "all-interfaces"),
+    ] {
+        let f = fixture(profile(), vec![]);
+        {
+            let mut app = lock(f.state.app_config(), "a").unwrap();
+            app.client_edits = Some(BTreeMap::from([("localProxy.host".into(), json!(host))]));
+            app_config_store::save(&f.dir.path().join("app-config.json"), &app).unwrap();
+        }
+        let s = snapshot(&f.state).unwrap();
+        let listener = s.values.unwrap().listener.unwrap();
+        assert_eq!(listener.host, host);
+        assert_eq!(listener.exposure, expected_exposure);
+
+        // Editing unrelated MTU or resetting localProxy.host must work while localhost is saved.
+        let mut reset_draft = draft(&f);
+        reset_draft.changes.clear();
+        reset_draft.reset = vec!["localProxy.host".into()];
+        let reset_plan = preview(&f.state, reset_draft).unwrap();
+        assert_eq!(reset_plan.before.listener.unwrap().exposure, expected_exposure);
+        assert_eq!(reset_plan.after.listener.unwrap().host, "127.0.0.2");
+
+        // Writing a hostname through runtime_network remains rejected.
+        let mut bad_write = draft(&f);
+        bad_write.changes = BTreeMap::from([("localProxy.host".into(), json!("localhost"))]);
+        assert!(preview(&f.state, bad_write).is_err());
+    }
+
+    for rejected in ["[127.0.0.1]", "[localhost]", "[ff02::1]", "::ffff:224.0.0.1"] {
+        assert!(read_exposure(rejected).is_err(), "{rejected}");
+    }
+}
+
+#[test]
+fn snapshot_and_reset_recover_from_corrupt_historical_network_edits_while_rejecting_bad_writes() {
+    for (key, bad_val) in [
+        ("tun.mtu", json!("1500")),
+        ("runtime.udpUpstreamIdleTimeoutSeconds", json!("30")),
+        ("localProxy.host", json!("224.0.0.1")),
+        ("localProxy.host", json!(null)),
+        ("localProxy.port", json!("9000")),
+        ("localProxy.port", json!(0)),
+    ] {
+        let f = fixture(profile(), vec![]);
+        {
+            let mut app = lock(f.state.app_config(), "a").unwrap();
+            app.client_edits = Some(BTreeMap::from([(key.into(), bad_val.clone())]));
+            app_config_store::save(&f.dir.path().join("app-config.json"), &app).unwrap();
+        }
+
+        // Snapshot must succeed and surface the corrupt key in edited_fields so UI can reset it.
+        let s = snapshot(&f.state).unwrap();
+        let v = s.values.unwrap();
+        assert_eq!(v.mtu, 1400);
+        assert_eq!(v.listener.as_ref().unwrap().host, "127.0.0.2");
+        assert_eq!(v.listener.as_ref().unwrap().port, 7891);
+        assert_eq!(s.edited_fields, vec![key.to_string()]);
+
+        // Invalid new writes remain strictly rejected.
+        let mut bad_write = draft(&f);
+        bad_write.changes = BTreeMap::from([("localProxy.host".into(), json!("224.0.0.1"))]);
+        assert!(preview(&f.state, bad_write).is_err());
+
+        // Resetting the corrupt historical key must succeed and clear it on disk.
+        let mut reset_draft = draft(&f);
+        reset_draft.changes.clear();
+        reset_draft.reset = vec![key.into()];
+        let reset_plan = preview(&f.state, reset_draft).unwrap();
+        assert_eq!(
+            save(&f.state, &reset_plan.plan_id).unwrap().state,
+            "saved_pending_apply"
+        );
+        assert!(snapshot(&f.state).unwrap().edited_fields.is_empty());
+    }
 }

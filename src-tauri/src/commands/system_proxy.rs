@@ -37,8 +37,12 @@ pub async fn system_proxy_enable(
         async {
             ensure_active_proxy_config(state.inner())?;
             ensure_core_ready(app_handle.clone(), state.clone()).await?;
-            let (host, port, bypass) =
+            let (configured_host, configured_port, bypass) =
                 crate::configuration::preferences::proxy_settings(state.inner())?;
+            let (host, port) = state
+                .runtime_host()
+                .running_local_proxy_endpoint()
+                .unwrap_or((configured_host, configured_port));
             tauri::async_runtime::spawn_blocking(move || {
                 local_proxy::wait_until_listening(&host, port)?;
                 system_proxy_guard::enable_with_guard_and_bypass(&host, port, &bypass)?;
@@ -217,6 +221,8 @@ mod tests {
         let state = AppState::with_domain_data(
             AppConfig::default(),
             vec![ProxyConfigProfile {
+                preserve_rules: None,
+                prefer_profile_dns: None,
                 policy_selections: Default::default(),
                 id: "active".to_string(),
                 name: "Active".to_string(),

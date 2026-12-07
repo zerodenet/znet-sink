@@ -123,6 +123,7 @@ pub async fn subscription_recover_confirmed_local(
         recovery_id,
     )
     .await
+    .map(|profile| profile.redacted_for_ui())
 }
 fn parse_reconciliation_version(value: &str) -> AppResult<u64> {
     let version = value

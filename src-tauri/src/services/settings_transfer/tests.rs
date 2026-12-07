@@ -343,6 +343,8 @@ fn shared_normalization_is_stored_in_the_sparse_candidate() {
 #[test]
 fn source_metadata_version_change_rejects_an_otherwise_matching_scope() {
     let profile = crate::models::proxy_config::ProxyConfigProfile {
+        preserve_rules: None,
+        prefer_profile_dns: None,
         policy_selections: Default::default(),
         id: "profile-a".into(),
         name: "A".into(),
@@ -441,4 +443,87 @@ fn urltest_opaque_paths_are_rejected_and_omitted_without_changing_current_settin
         &current
     )
     .is_ok());
+}
+
+#[test]
+fn settings_transfer_unifies_local_proxy_host_validation_and_none_profile_context() {
+    let mut current = AppConfig::default();
+    current.client_edits = None;
+    current.profile_edits.insert(
+        "".into(),
+        BTreeMap::from([("localProxy.port".into(), json!(9999))]),
+    );
+
+    let next = candidate(
+        &current,
+        &doc(json!({"localProxy.host": "[::1]"})),
+        None,
+        &json!({}),
+    )
+    .unwrap();
+    let edits = next.client_edits.as_ref().unwrap();
+    assert_eq!(edits["localProxy.host"], json!("::1"));
+    assert!(
+        !edits.contains_key("localProxy.port"),
+        "None profile context must not read legacy empty-string profile_edits"
+    );
+
+    for invalid in [
+        json!("[127.0.0.1]"),
+        json!("[localhost]"),
+        json!("224.0.0.1"),
+        json!("ff02::1"),
+        json!("::ffff:224.0.0.1"),
+        json!("example.com"),
+        json!(null),
+    ] {
+        assert!(
+            candidate(
+                &AppConfig::default(),
+                &doc(json!({"localProxy.host": invalid.clone()})),
+                None,
+                &json!({})
+            )
+            .is_err(),
+            "expected rejection for {invalid}"
+        );
+    }
+}
+
+#[test]
+fn offline_transfer_validates_merged_candidate_and_never_persists_multicast_host() {
+    let mut current = AppConfig::default();
+    current.client_edits = Some(BTreeMap::from([(
+        "localProxy.host".into(),
+        json!("224.0.0.1"),
+    )]));
+
+    // Merging a valid offline transfer edit prunes untouched corrupt multicast host
+    // and passes strict validation without persisting the multicast address.
+    let next = candidate(&current, &doc(json!({"tun.mtu": 1400})), None, &json!({})).unwrap();
+    let edits = next.client_edits.as_ref().unwrap();
+    assert!(!edits.contains_key("localProxy.host"));
+    assert_eq!(edits["tun.mtu"], json!(1400));
+    crate::configuration::local_edits::validate_client_edits(&next, edits).unwrap();
+    crate::configuration::local_edits::settings_strict(&next, None, &json!({})).unwrap();
+
+    // Commit guard also rejects any candidate carrying an invalid multicast host
+    // before touching storage or returning saved/pending-apply.
+    let state = AppState::new(AppConfig::default());
+    let plan_preview = prepare(&state, json!({"tun.mtu": 1400}));
+    {
+        let mut all = lock(plans(), "test").unwrap();
+        let entry = all.get_mut(&plan_preview.plan_id).unwrap();
+        entry
+            .candidate
+            .client_edits
+            .as_mut()
+            .unwrap()
+            .insert("localProxy.host".into(), json!("224.0.0.1"));
+    }
+    let error = commit_with(&state, "test-main", &plan_preview.plan_id, |_, _| {
+        panic!("invalid merged candidate must never be published")
+    })
+    .unwrap_err();
+    assert_eq!(error.code, "invalid_argument");
 }

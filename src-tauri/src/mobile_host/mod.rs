@@ -88,6 +88,13 @@ pub fn snapshot() -> MobilePlatformSnapshot {
     snapshot_for(platform)
 }
 
+/// Confirmed local HTTP/mixed proxy listener owned by the mobile native runtime.
+/// Returns `None` until the embedded mobile kernel/VPN service exposes a
+/// verified runtime-owned listener.
+pub(crate) fn owned_managed_http_proxy() -> Option<crate::runtime_host::OwnedManagedHttpProxy> {
+    None
+}
+
 fn snapshot_for(platform: &'static str) -> MobilePlatformSnapshot {
     let owner = match platform {
         "android" => "android-vpn-service",

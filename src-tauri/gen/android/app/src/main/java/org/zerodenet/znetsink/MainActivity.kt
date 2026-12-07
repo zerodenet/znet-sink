@@ -1,7 +1,9 @@
 package org.zerodenet.znetsink
 
+import android.graphics.Color
 import android.os.Bundle
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import android.provider.Settings
 import android.util.TypedValue
@@ -13,12 +15,14 @@ import android.widget.TextView
 import android.view.View
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.doOnAttach
 import androidx.webkit.WebViewCompat
+import org.zerodenet.znetsink.nativeio.NativeSystemIntegration
 import kotlin.math.max
 
 class MainActivity : TauriActivity() {
@@ -26,10 +30,16 @@ class MainActivity : TauriActivity() {
   private var backRequestPending = false
   private var keyboardVisible = false
   private var compatibilityView: ScrollView? = null
+  private var lastUiModeNight: Int = Configuration.UI_MODE_NIGHT_UNDEFINED
 
   override fun onCreate(savedInstanceState: Bundle?) {
-    enableEdgeToEdge()
+    enableEdgeToEdge(
+      statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+      navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+    )
     super.onCreate(savedInstanceState)
+    lastUiModeNight = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+    NativeSystemIntegration.applyCurrentSystemBarStyle(this)
     // Android 7's WebView does not supply CSS safe-area variables. Native layout owns
     // system bars/cutouts/IME bounds, so forms and the fixed navigation stay reachable.
     val content = findViewById<View>(android.R.id.content)
@@ -37,6 +47,7 @@ class MainActivity : TauriActivity() {
       val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
       val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime())
       keyboardVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
+      NativeSystemIntegration.updateBottomSystemBarInset(this, bars.bottom)
       view.setPadding(bars.left, bars.top, bars.right, max(bars.bottom, keyboard.bottom))
       insets
     }
@@ -147,6 +158,33 @@ class MainActivity : TauriActivity() {
     try { webView.settings.userAgentString.orEmpty() } catch (_: RuntimeException) { "" }
 
   private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
+
+  override fun onConfigurationChanged(newConfig: Configuration) {
+    super.onConfigurationChanged(newConfig)
+    val nightMode = newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
+    if (nightMode != lastUiModeNight) {
+      lastUiModeNight = nightMode
+      val isNight = nightMode == Configuration.UI_MODE_NIGHT_YES
+      val webView = hostWebView
+      if (webView != null && !isFinishing && !isDestroyed) {
+        try {
+          webView.evaluateJavascript(
+            "window.dispatchEvent(new CustomEvent('mobile:system-theme-change', { detail: { dark: $isNight } }))",
+            null,
+          )
+        } catch (_: RuntimeException) {
+          // Ignore if WebView is being torn down during configuration transition.
+        }
+      }
+    }
+  }
+
+  override fun onWindowFocusChanged(hasFocus: Boolean) {
+    super.onWindowFocusChanged(hasFocus)
+    if (hasFocus) {
+      NativeSystemIntegration.applyCurrentSystemBarStyle(this)
+    }
+  }
 
   override fun onDestroy() {
     compatibilityView = null

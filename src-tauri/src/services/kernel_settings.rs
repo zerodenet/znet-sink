@@ -123,6 +123,14 @@ pub(crate) fn import_from_str(current: &AppConfig, content: &str) -> AppResult<A
     normalize_and_validate(&mut settings)?;
     let mut next = current.clone();
     settings.apply_to(&mut next);
+    if let Some(edits) = next.client_edits.as_mut() {
+        if let Some(host_value) = edits.get_mut("localProxy.host") {
+            let raw = host_value
+                .as_str()
+                .ok_or_else(|| AppError::invalid_argument("监听地址不能为空"))?;
+            *host_value = serde_json::json!(super::app_config::validate_local_proxy_host(raw)?);
+        }
+    }
     crate::configuration::local_edits::validate_client_edits(
         &next,
         next.client_edits.as_ref().unwrap(),
@@ -559,5 +567,55 @@ mod tests {
         );
 
         assert!(import_from_str(&current, &serde_json::to_string(&bundle).unwrap()).is_err());
+    }
+
+    #[test]
+    fn imported_local_proxy_host_is_normalized_and_rejects_invalid_or_multicast_hosts() {
+        let current = AppConfig::default();
+        for (raw, expected) in [
+            (" [::1] ", "::1"),
+            (" LOCALHOST ", "localhost"),
+            ("127.0.0.1", "127.0.0.1"),
+        ] {
+            let mut bundle = ClientKernelSettingsBundle {
+                schema_version: CLIENT_KERNEL_SETTINGS_SCHEMA.to_string(),
+                exported_at_unix_ms: 1,
+                settings: ClientKernelSettings::from_app_config(&current),
+            };
+            bundle.settings.client_edits = Some(std::collections::BTreeMap::from([(
+                "localProxy.host".into(),
+                serde_json::json!(raw),
+            )]));
+            let imported =
+                import_from_str(&current, &serde_json::to_string(&bundle).unwrap()).unwrap();
+            assert_eq!(
+                imported.client_edits.as_ref().unwrap()["localProxy.host"],
+                expected,
+                "{raw}"
+            );
+        }
+
+        for invalid in [
+            serde_json::json!("[127.0.0.1]"),
+            serde_json::json!("[localhost]"),
+            serde_json::json!("224.0.0.1"),
+            serde_json::json!("ff02::1"),
+            serde_json::json!("::ffff:224.0.0.1"),
+            serde_json::json!(null),
+        ] {
+            let mut bundle = ClientKernelSettingsBundle {
+                schema_version: CLIENT_KERNEL_SETTINGS_SCHEMA.to_string(),
+                exported_at_unix_ms: 1,
+                settings: ClientKernelSettings::from_app_config(&current),
+            };
+            bundle.settings.client_edits = Some(std::collections::BTreeMap::from([(
+                "localProxy.host".into(),
+                invalid.clone(),
+            )]));
+            assert!(
+                import_from_str(&current, &serde_json::to_string(&bundle).unwrap()).is_err(),
+                "expected rejection for {invalid}"
+            );
+        }
     }
 }

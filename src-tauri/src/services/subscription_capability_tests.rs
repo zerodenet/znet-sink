@@ -85,6 +85,8 @@ fn subscription_unexpected_304_is_rejected_and_existing_material_is_untouched() 
         .lock()
         .unwrap()
         .push(ProxyConfigProfile { policy_selections: Default::default(),
+            preserve_rules: None,
+            prefer_profile_dns: None,
             id: "valid-material".into(),
             name: "Previous valid material".into(),
             kernel: "zero".into(),

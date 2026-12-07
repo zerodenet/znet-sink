@@ -43,17 +43,33 @@ import { RuntimeStatusObserver } from './runtime-status-observer';
 
 
 class GuiStateStore {
+  private runtimeMutationListeners = new Set<() => void>();
+  private notifyRuntimeMutation() {
+    for (const listener of this.runtimeMutationListeners) {
+      try {
+        listener();
+      } catch {
+        // Keep runtime mutation listeners isolated
+      }
+    }
+  }
+  subscribeRuntimeMutation(listener: () => void): () => void {
+    this.runtimeMutationListeners.add(listener);
+    return () => {
+      this.runtimeMutationListeners.delete(listener);
+    };
+  }
   private networkState = new NetworkProbeState({query: guiNetworkProbe, changed: () => { void this.refreshSelfTest(); }, error: (error) => this.errorMessage(error)});
-  private policyState = new PolicyState({getGuiProxyModeStatus, getConfigProxyNodes, getConfigPolicyGroups, getGuiPolicyGroups, errorMessage: (error) => this.errorMessage(error)});
+  private policyState = new PolicyState({getGuiProxyModeStatus, getConfigProxyNodes, getConfigPolicyGroups, getGuiPolicyGroups, errorMessage: (error) => this.errorMessage(error), onProxyModeChange: () => this.notifyRuntimeMutation()});
   private runtimeObservation = new RuntimeObservation();
   get selfTest() { return this.runtimeObservation.selfTest; }
   set selfTest(value: SelfTestSnapshot | null) { this.runtimeObservation.selfTest = value; }
   get connection() { return this.runtimeObservation.connection; }
-  set connection(value: ConnectionStatus | null) { this.runtimeObservation.connection = value; }
+  set connection(value: ConnectionStatus | null) { this.runtimeObservation.connection = value; this.notifyRuntimeMutation(); }
   get connectionUpdatedAt() { return this.runtimeObservation.connectionUpdatedAt; }
   set connectionUpdatedAt(value: number) { this.runtimeObservation.connectionUpdatedAt = value; }
   get connectionError() { return this.runtimeObservation.connectionError; }
-  set connectionError(value: string | null) { this.runtimeObservation.connectionError = value; }
+  set connectionError(value: string | null) { this.runtimeObservation.connectionError = value; this.notifyRuntimeMutation(); }
   get selfTestUpdatedAt() { return this.runtimeObservation.selfTestUpdatedAt; }
   set selfTestUpdatedAt(value: number) { this.runtimeObservation.selfTestUpdatedAt = value; }
   get proxyMode() { return this.policyState.proxyMode; }
@@ -67,11 +83,11 @@ class GuiStateStore {
   get policyGroupsError() { return this.policyState.policyGroupsError; }
   set policyGroupsError(value: string | null) { this.policyState.policyGroupsError = value; }
   get tunStatus() { return this.runtimeObservation.tunStatus; }
-  set tunStatus(value: GuiManagedTunStatus | null) { this.runtimeObservation.tunStatus = value; }
+  set tunStatus(value: GuiManagedTunStatus | null) { this.runtimeObservation.tunStatus = value; this.notifyRuntimeMutation(); }
   get tunStatusError() { return this.runtimeObservation.tunStatusError; }
-  set tunStatusError(value: string | null) { this.runtimeObservation.tunStatusError = value; }
+  set tunStatusError(value: string | null) { this.runtimeObservation.tunStatusError = value; this.notifyRuntimeMutation(); }
   get savedTunEnabled() { return this.runtimeObservation.savedTunEnabled; }
-  set savedTunEnabled(value: boolean | undefined) { this.runtimeObservation.savedTunEnabled = value; }
+  set savedTunEnabled(value: boolean | undefined) { this.runtimeObservation.savedTunEnabled = value; this.notifyRuntimeMutation(); }
   private tunStatusRefreshGate = this.runtimeObservation.tunGate;
   get configNodes() { return this.policyState.configNodes; }
   set configNodes(value: ConfigProxyNode[]) { this.policyState.configNodes = value; }
@@ -90,7 +106,9 @@ class GuiStateStore {
   systemProxyRecoveryOpen = $state(false);
   isInitializing = $state(true);
   isLoading = $state(false);
-  isConnecting = $state(false);
+  private _isConnecting = $state(false);
+  get isConnecting() { return this._isConnecting; }
+  set isConnecting(value: boolean) { this._isConnecting = value; this.notifyRuntimeMutation(); }
   liteConnectError = $state<string | null>(null);
   isDisconnecting = $state(false);
   isStartingCore = $state(false);

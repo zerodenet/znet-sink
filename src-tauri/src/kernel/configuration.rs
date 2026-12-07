@@ -32,6 +32,9 @@ impl BoundControl {
             connection,
         })
     }
+    pub(crate) fn endpoint_path(&self) -> &str {
+        &self.binding.endpoint.path
+    }
     pub(crate) async fn call(&self, frame: Value) -> AppResult<Value> {
         self.call_with_minimum_response_timeout(frame, None).await
     }

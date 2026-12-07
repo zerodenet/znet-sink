@@ -142,6 +142,16 @@ pub(crate) fn candidate(
     profile: Option<&str>,
     source: &Value,
 ) -> AppResult<AppConfig> {
+    candidate_with_options(current, document, profile, source, false)
+}
+
+pub(crate) fn candidate_with_options(
+    current: &AppConfig,
+    document: &SettingsDocument,
+    profile: Option<&str>,
+    source: &Value,
+    prefer_profile_dns: bool,
+) -> AppResult<AppConfig> {
     for (key, value) in &document.client_edits {
         validation::validate_field(key, value, current)?;
     }
@@ -189,34 +199,30 @@ pub(crate) fn candidate(
         );
     }
     // Existing ownership chain migrates legacy explicit choices once and keeps endpoint overrides.
-    next = crate::configuration::local_edits::candidate(&next, profile.unwrap_or(""), edits, &[])
+    next = crate::configuration::local_edits::candidate_for_context(&next, profile, edits, &[])
         .map_err(|_| validation::invalid("clientEdits"))?;
+    if let Some(client_edits) = next.client_edits.as_ref() {
+        crate::configuration::local_edits::validate_client_edits(&next, client_edits)
+            .map_err(|_| validation::invalid("clientEdits"))?;
+    }
     let effective: AppConfig = if profile.is_some() {
-        serde_json::from_value(crate::configuration::local_edits::settings(
-            &next, profile, source,
-        )?)
+        serde_json::from_value(
+            crate::configuration::local_edits::settings_strict(&next, profile, source)
+                .map_err(|_| validation::invalid("clientEdits"))?,
+        )
         .map_err(|_| validation::invalid("clientEdits"))?
     } else {
-        let mut values =
-            serde_json::to_value(&next).map_err(|_| validation::invalid("clientEdits"))?;
-        for (key, value) in next
-            .client_edits
-            .iter()
-            .flat_map(|v| v.iter())
-            .filter(|(key, _)| validation::FIELDS.contains(&key.as_str()))
-        {
-            if let Some((section, field)) = key.split_once('.') {
-                values[section][field] = value.clone();
-            } else {
-                values[key] = value.clone();
-            }
-        }
-        serde_json::from_value(values).map_err(|_| validation::invalid("clientEdits"))?
+        let empty = serde_json::json!({});
+        serde_json::from_value(
+            crate::configuration::local_edits::settings_strict(&next, None, &empty)
+                .map_err(|_| validation::invalid("clientEdits"))?,
+        )
+        .map_err(|_| validation::invalid("clientEdits"))?
     };
     validate_combined(&effective)?;
     if !document.client_edits.is_empty() && profile.is_some() {
         let (scoped, edited) = crate::configuration::local_edits::resolve(&next, profile, source)?;
-        let composed = crate::configuration::composition::finalize(
+        let composed = crate::configuration::composition::finalize_with_options(
             source,
             edited,
             &crate::configuration::composition::Inputs {
@@ -225,6 +231,7 @@ pub(crate) fn candidate(
                 supports_tolerance: true,
                 selections: BTreeMap::new(),
             },
+            crate::configuration::composition::CompositionOptions { prefer_profile_dns },
         )?;
         // The actual Zero parser retains protocol ownership and validates the native schema.
         zero_config::RuntimeConfig::parse(&composed.config.to_string())
@@ -276,7 +283,13 @@ pub(crate) fn preview(state: &AppState, owner: &str, content: &str) -> AppResult
     let scope = state.client_core_snapshot().scope;
     let source_version = source_version(state)?;
     let (profile, source) = crate::configuration::local_edits::context(state)?;
-    let candidate = candidate(&current, &document, profile.as_deref(), &source)?;
+    let prefer_profile_dns = crate::configuration::composition::resolve_prefer_profile_dns(
+        state,
+        profile.as_deref(),
+        Some(&source),
+    )?;
+    let candidate =
+        candidate_with_options(&current, &document, profile.as_deref(), &source, prefer_profile_dns)?;
     let mut changed = Vec::new();
     let mut unchanged = Vec::new();
     for key in document.client_edits.keys() {
@@ -386,6 +399,17 @@ fn commit_with(
             "source",
             "来源版本已变化，请重新预览导入范围",
         ));
+    }
+    if plan.preview.runtime_required {
+        if let Some(client_edits) = plan.candidate.client_edits.as_ref() {
+            crate::configuration::local_edits::validate_client_edits(&plan.candidate, client_edits)
+                .map_err(|_| validation::invalid("clientEdits"))?;
+        }
+        if plan.source_version.is_none() {
+            let empty = serde_json::json!({});
+            crate::configuration::local_edits::settings_strict(&plan.candidate, None, &empty)
+                .map_err(|_| validation::invalid("clientEdits"))?;
+        }
     }
     publish(&plan.current, plan.candidate.clone())?;
     let receipt = TransferReceipt {

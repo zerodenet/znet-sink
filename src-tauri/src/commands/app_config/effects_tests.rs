@@ -111,3 +111,43 @@ fn global_dns_and_tun_changes_rebuild_capture_with_unchanged_raw_defaults() {
         }
     }
 }
+
+#[test]
+fn bootstrap_without_active_profile_skips_recompose_and_restarts_only_for_core_launch_changes() {
+    let old = AppConfig::default();
+
+    // Global network/capture edits should not restart or recompose a bootstrap kernel.
+    for changes in [
+        std::collections::BTreeMap::from([("tun.mtu".into(), serde_json::json!(1280))]),
+        std::collections::BTreeMap::from([("localProxy.port".into(), serde_json::json!(8899))]),
+        std::collections::BTreeMap::from([(
+            "routing.injectCommonRules".into(),
+            serde_json::json!(false),
+        )]),
+        std::collections::BTreeMap::from([(
+            "dns".into(),
+            serde_json::json!({"enabled": false, "config": null, "dnsHijack": false}),
+        )]),
+    ] {
+        let next =
+            crate::configuration::local_edits::candidate_for_context(&old, None, changes, &[])
+                .unwrap();
+        let effects = between(&old, &next);
+        assert_eq!(effects.runtime_action(false), (false, false));
+        assert!(effects.runtime_action(true).0 || effects.runtime_action(true).1);
+    }
+
+    // Core process launch parameter changes still require restart even without an active profile.
+    for mutate in [
+        |cfg: &mut AppConfig| cfg.core.executable_path = Some("/opt/zero".into()),
+        |cfg: &mut AppConfig| cfg.core.socket = Some("/tmp/new.sock".into()),
+        |cfg: &mut AppConfig| cfg.core.working_dir = Some("/tmp/work".into()),
+        |cfg: &mut AppConfig| cfg.core.config_path = Some("/tmp/cfg.json".into()),
+    ] {
+        let mut next = old.clone();
+        mutate(&mut next);
+        let effects = between(&old, &next);
+        assert_eq!(effects.runtime_action(false), (true, false));
+        assert_eq!(effects.runtime_action(true), (true, false));
+    }
+}

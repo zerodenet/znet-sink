@@ -51,6 +51,7 @@ pub(super) fn refresh_locked_status(
             }
             process.status.exited_at_unix_ms = Some(crate::services::common::now_unix_ms());
             process.child = None;
+            process.invalidate_managed_http_proxy();
 
             if let Some(handle) = process.stderr_handle.take() {
                 let _ = handle.join();

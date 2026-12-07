@@ -3,6 +3,12 @@
 @import "./lib/components/ui/controls.css";
 @import "flag-icons/css/flag-icons.min.css";
 @import "@fontsource-variable/inter/wght.css";
+@import "@fontsource-variable/geist/wght.css";
+
+@custom-variant m-dark (&:where([data-mobile-theme="dark"], [data-mobile-theme="dark"] *));
+@custom-variant m-orange (&:where([data-mobile-theme="orange"], [data-mobile-theme="orange"] *));
+@custom-variant m-pink (&:where([data-mobile-theme="pink"], [data-mobile-theme="pink"] *));
+@custom-variant m-lavender (&:where([data-mobile-theme="lavender"], [data-mobile-theme="lavender"] *));
 
 @theme {
   --color-background: var(--background);
@@ -32,7 +38,37 @@
   --color-titlebar: var(--titlebar);
   --color-titlebar-border: var(--titlebar-border);
 
+  /* Zero Mobile UI v2 tokens (light-first; dark overrides in phase 2) */
+  --color-m-bg: var(--m-bg);
+  --color-m-card: var(--m-card);
+  --color-m-fill: var(--m-fill);
+  --color-m-seg: var(--m-seg);
+  --color-m-line: var(--m-line);
+  --color-m-text: var(--m-text);
+  --color-m-body: var(--m-body);
+  --color-m-sub: var(--m-sub);
+  --color-m-muted: var(--m-muted);
+  --color-m-dim: var(--m-dim);
+  --color-m-blue: var(--m-blue);
+  --color-m-blue-soft: var(--m-blue-soft);
+  --color-m-green: var(--m-green);
+  --color-m-amber: var(--m-amber);
+  --color-m-red: var(--m-red);
+  --color-m-red-soft: var(--m-red-soft);
+  --color-m-note-bg: var(--m-note-bg);
+  --color-m-note-fg: var(--m-note-fg);
+  --color-m-accent-solid: var(--m-accent-solid);
+  --color-m-accent-vivid: var(--m-accent-vivid);
+  --color-m-elev: var(--m-elev);
+  --color-m-edge: var(--m-edge);
+  --color-m-nav-active: var(--m-nav-active);
+  --color-m-seg-active: var(--m-seg-active);
+  --color-m-switch-off: var(--m-switch-off);
+  --color-m-sheet: var(--m-sheet);
+  --color-m-scrim: var(--m-scrim);
+
   --font-sans: "Inter Variable", "PingFang SC", "Microsoft YaHei UI", "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", system-ui, -apple-system, sans-serif;
+  --font-num: "Geist Variable", "Inter Variable", "PingFang SC", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", ui-monospace, monospace;
 
   --radius-xs: 4px;
@@ -107,6 +143,222 @@
   --control-radius: 7px;
   --layer-dialog: 1000;
   --layer-menu: 1100;
+
+  /* Zero Mobile UI v2 light tokens */
+  --m-bg: #F2F2F7;
+  --m-card: #FFFFFF;
+  --m-fill: #EFEFF4;
+  --m-seg: #E9E9EB;
+  --m-line: #E5E5EA;
+  --m-text: #000000;
+  --m-body: #3A3A3C;
+  --m-sub: #636366;
+  --m-muted: #8E8E93;
+  --m-dim: #C7C7CC;
+  --m-blue: #007AFF;
+  --m-blue-soft: #E8F1FF;
+  --m-green: #34C759;
+  --m-amber: #FF9F0A;
+  --m-red: #FF3B30;
+  --m-red-soft: #FFECEA;
+  --m-note-bg: #FFF6E5;
+  --m-note-fg: #8A5A00;
+  --m-accent-solid: #007AFF;
+  --m-accent-vivid: #007AFF;
+  --m-elev: #FFFFFF;
+  --m-edge: rgba(0, 0, 0, 0.06);
+  --m-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+  --m-nav-shadow: 0 8px 24px rgba(0, 0, 0, 0.09);
+  --m-nav-active: #E8E8ED;
+  --m-seg-active: #FFFFFF;
+  --m-switch-off: #E9E9EB;
+  --m-sheet: #F2F2F7;
+  --m-scrim: rgba(0, 0, 0, 0.35);
+}
+
+/* ============================================
+   ZERO MOBILE UI V2 THEMES (isolated via data-mobile-theme)
+   ============================================ */
+:root[data-mobile-theme="dark"] {
+  color-scheme: dark;
+  --m-bg: #0A0A0C;
+  --m-card: #151518;
+  --m-fill: #1E1E22;
+  --m-seg: #1C1C20;
+  --m-line: #26262B;
+  --m-text: #F4F4F6;
+  --m-body: #D4D4D9;
+  --m-sub: #A8A8AF;
+  --m-muted: #8C8C94;
+  --m-dim: #5A5A61;
+  --m-blue: #3D9BFF;
+  --m-blue-soft: #0F2440;
+  --m-green: #32D35E;
+  --m-amber: #FFB23F;
+  --m-red: #FF5A50;
+  --m-red-soft: #3A1715;
+  --m-note-bg: #2A2112;
+  --m-note-fg: #F2C46B;
+  --m-accent-solid: #1A6AE0;
+  --m-accent-vivid: #3D9BFF;
+  --m-elev: #1E1E22;
+  --m-edge: rgba(255, 255, 255, 0.08);
+  --m-card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --m-nav-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+  --m-nav-active: #2C2C31;
+  --m-seg-active: #2C2C31;
+  --m-switch-off: #3A3A40;
+  --m-sheet: #101013;
+  --m-scrim: rgba(0, 0, 0, 0.60);
+}
+
+:root[data-mobile-theme="orange"] {
+  color-scheme: light;
+  --m-bg: #F3EFEA;
+  --m-card: #FFFFFF;
+  --m-fill: #EEE8E1;
+  --m-seg: #E8E1D9;
+  --m-line: #ECE5DD;
+  --m-text: #1F1A16;
+  --m-body: #3D3630;
+  --m-sub: #6B625A;
+  --m-muted: #6E655C;
+  --m-dim: #C9BFB4;
+  --m-blue: #BF3F0A;
+  --m-blue-soft: #FCEDE4;
+  --m-green: #1E7F45;
+  --m-amber: #9A5B00;
+  --m-red: #B8233A;
+  --m-red-soft: #FBE8EB;
+  --m-note-bg: #FAF0D7;
+  --m-note-fg: #7A5200;
+  --m-accent-solid: #BF3F0A;
+  --m-accent-vivid: #F2561D;
+  --m-elev: #FFFFFF;
+  --m-edge: rgba(64, 40, 16, 0.07);
+  --m-card-shadow: 0 1px 2px rgba(64, 40, 16, 0.04), 0 0 0 1px rgba(64, 40, 16, 0.045);
+  --m-nav-shadow: 0 8px 24px rgba(64, 40, 16, 0.08);
+  --m-nav-active: #F8ECE3;
+  --m-seg-active: #FFFFFF;
+  --m-switch-off: #DDD4CA;
+  --m-sheet: #F3EFEA;
+  --m-scrim: rgba(40, 24, 12, 0.32);
+}
+
+:root[data-mobile-theme="pink"] {
+  color-scheme: light;
+  --m-bg: #FBF1F4;
+  --m-card: #FFFFFF;
+  --m-fill: #F6E9EE;
+  --m-seg: #F1E2E8;
+  --m-line: #F1E1E7;
+  --m-text: #2A0F19;
+  --m-body: #4A2632;
+  --m-sub: #6E4A56;
+  --m-muted: #7A5662;
+  --m-dim: #D8C1CA;
+  --m-blue: #B0245A;
+  --m-blue-soft: #FCE8EF;
+  --m-green: #1E7F4E;
+  --m-amber: #9A5B00;
+  --m-red: #C4320A;
+  --m-red-soft: #FDEBE4;
+  --m-note-bg: #FAF0D7;
+  --m-note-fg: #7A5200;
+  --m-accent-solid: #B0245A;
+  --m-accent-vivid: #E9547F;
+  --m-elev: #FFFFFF;
+  --m-edge: rgba(90, 24, 48, 0.07);
+  --m-card-shadow: 0 1px 2px rgba(90, 24, 48, 0.04), 0 0 0 1px rgba(90, 24, 48, 0.045);
+  --m-nav-shadow: 0 8px 24px rgba(90, 24, 48, 0.08);
+  --m-nav-active: #FBE5EE;
+  --m-seg-active: #FFFFFF;
+  --m-switch-off: #EAD8E0;
+  --m-sheet: #FBF1F4;
+  --m-scrim: rgba(42, 15, 25, 0.32);
+}
+
+:root[data-mobile-theme="lavender"] {
+  color-scheme: light;
+  --m-bg: #F1EEF9;
+  --m-card: #FFFFFF;
+  --m-fill: #ECE8F6;
+  --m-seg: #E6E1F3;
+  --m-line: #E8E4F2;
+  --m-text: #1E1A2E;
+  --m-body: #3A3550;
+  --m-sub: #5B5571;
+  --m-muted: #655F7C;
+  --m-dim: #CBC5DE;
+  --m-blue: #5242B8;
+  --m-blue-soft: #EDE9FC;
+  --m-green: #2B7557;
+  --m-amber: #9A5216;
+  --m-red: #B3304A;
+  --m-red-soft: #FBE9EC;
+  --m-note-bg: #FBEDE0;
+  --m-note-fg: #844516;
+  --m-accent-solid: #5242B8;
+  --m-accent-vivid: #7B6CE0;
+  --m-elev: #FFFFFF;
+  --m-edge: rgba(46, 32, 110, 0.07);
+  --m-card-shadow: 0 1px 2px rgba(46, 32, 110, 0.04), 0 0 0 1px rgba(46, 32, 110, 0.045);
+  --m-nav-shadow: 0 8px 24px rgba(46, 32, 110, 0.09);
+  --m-nav-active: #ECE7FB;
+  --m-seg-active: #FFFFFF;
+  --m-switch-off: #E1DCEE;
+  --m-sheet: #F1EEF9;
+  --m-scrim: rgba(30, 26, 46, 0.32);
+}
+
+/* Bridge shared desktop-token subviews hosted inside Mobile v2 (e.g. ClientUpdateView -> MobileVersions) */
+[data-mobile-theme-bridge] {
+  --background: var(--m-bg);
+  --foreground: var(--m-text);
+  --card: var(--m-card);
+  --border: var(--m-line);
+  --popover: var(--m-elev);
+  --popover-foreground: var(--m-text);
+  --surface: var(--m-fill);
+  --surface-border: var(--m-line);
+  --primary: var(--m-accent-solid);
+  --primary-foreground: #FFFFFF;
+  --secondary: var(--m-fill);
+  --secondary-foreground: var(--m-text);
+  --input: var(--m-line);
+  --ring: var(--m-blue);
+  --muted: var(--m-fill);
+  --muted-foreground: var(--m-muted);
+  --accent: var(--m-blue-soft);
+  --accent-foreground: var(--m-blue);
+  --destructive: var(--m-red);
+  --destructive-foreground: #FFFFFF;
+  --success: var(--m-green);
+  --warning: var(--m-amber);
+  --dialog-bg: var(--m-elev);
+  --dialog-overlay-bg: var(--m-scrim);
+  --segment-bg: var(--m-seg);
+  --segment-active-bg: var(--m-seg-active);
+  --segment-active-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+:root[data-mobile-theme="dark"] .znet-field::placeholder,
+:root[data-mobile-theme="orange"] .znet-field::placeholder,
+:root[data-mobile-theme="pink"] .znet-field::placeholder,
+:root[data-mobile-theme="lavender"] .znet-field::placeholder {
+  color: var(--m-muted);
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 180ms;
+  animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+:root[data-mobile-theme-switching] *,
+:root[data-mobile-theme-switching] *::before,
+:root[data-mobile-theme-switching] *::after {
+  transition: background-color 180ms ease-out, border-color 180ms ease-out, color 180ms ease-out, fill 180ms ease-out, stroke 180ms ease-out, box-shadow 180ms ease-out !important;
 }
 
 /* ============================================
@@ -192,12 +444,14 @@ body {
   color: var(--foreground);
 }
 
-h1, h2, h3, h4 {
-  text-wrap: balance;
-}
+@layer base {
+  h1, h2, h3, h4 {
+    text-wrap: balance;
+  }
 
-p {
-  text-wrap: pretty;
+  p {
+    text-wrap: pretty;
+  }
 }
 
 /* ============================================
@@ -310,6 +564,15 @@ p {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: 0.01ms !important;
+  }
+  :root[data-mobile-theme-switching] *,
+  :root[data-mobile-theme-switching] *::before,
+  :root[data-mobile-theme-switching] *::after {
+    transition-duration: 0.01ms !important;
   }
 }
 
@@ -455,12 +718,12 @@ body .about-root .update-banner-body {
   --control-height: 44px;
   --control-height-comfortable: 44px;
 }
-:root[data-znet-presentation="mobile"] button,
-:root[data-znet-presentation="mobile"] [role="button"],
+:root[data-znet-presentation="mobile"] button:not([data-slot="switch"]):not([data-mobile-compact]),
+:root[data-znet-presentation="mobile"] [role="button"]:not([data-mobile-compact]),
 :root[data-znet-presentation="mobile"] [role="combobox"],
 :root[data-znet-presentation="mobile"] [role="option"] {
   min-height: 44px;
 }
-:root[data-znet-presentation="mobile"] button { min-width: 44px; }
+:root[data-znet-presentation="mobile"] button:not([data-slot="switch"]):not([data-mobile-compact]) { min-width: 44px; }
 :root[data-znet-presentation="mobile"] input:not([type="checkbox"]):not([type="radio"]),
 :root[data-znet-presentation="mobile"] textarea { min-height: 44px; font-size: 1rem; }

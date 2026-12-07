@@ -63,12 +63,47 @@ pub fn compose_effective_config(state: &AppState, base: &Value) -> AppResult<Val
     compose_effective_config_for(state, base, id.as_deref())
 }
 
+fn resolve_prefer_profile_dns(
+    state: &AppState,
+    id: Option<&str>,
+    base: &Value,
+) -> AppResult<bool> {
+    crate::configuration::composition::resolve_prefer_profile_dns(state, id, Some(base))
+}
+
+fn effective_base_for_preserve_rules(
+    state: &AppState,
+    id: Option<&str>,
+    base: &Value,
+) -> AppResult<Value> {
+    if crate::configuration::composition::resolve_preserve_rules(state, id, Some(base))? {
+        Ok(base.clone())
+    } else {
+        let mut stripped = base.clone();
+        crate::services::subscription::advanced::strip_imported_route_rules(&mut stripped);
+        Ok(stripped)
+    }
+}
+
 pub(crate) fn compose_effective_config_for(
     state: &AppState,
     base: &Value,
     id: Option<&str>,
 ) -> AppResult<Value> {
     let candidate = compose_effective_candidate_for(state, base, id)?;
+    state.configuration().record(candidate.report.clone());
+    Ok(candidate.config)
+}
+
+pub(crate) fn compose_effective_config_for_with_options(
+    state: &AppState,
+    base: &Value,
+    id: Option<&str>,
+    options: crate::configuration::composition::CompositionOptions,
+) -> AppResult<Value> {
+    let app = common::lock(state.app_config(), "app_config")?.clone();
+    let candidate =
+        compose_effective_candidate_with_app_and_options(state, base, id, &app, options)?;
     state.configuration().record(candidate.report.clone());
     Ok(candidate.config)
 }
@@ -88,9 +123,27 @@ pub(crate) fn compose_effective_candidate_with_app(
     id: Option<&str>,
     app: &AppConfig,
 ) -> AppResult<crate::configuration::composition::Candidate> {
+    let prefer_profile_dns = resolve_prefer_profile_dns(state, id, base)?;
+    compose_effective_candidate_with_app_and_options(
+        state,
+        base,
+        id,
+        app,
+        crate::configuration::composition::CompositionOptions { prefer_profile_dns },
+    )
+}
+
+pub(crate) fn compose_effective_candidate_with_app_and_options(
+    state: &AppState,
+    base: &Value,
+    id: Option<&str>,
+    app: &AppConfig,
+    options: crate::configuration::composition::CompositionOptions,
+) -> AppResult<crate::configuration::composition::Candidate> {
     require_route_rules_source(state, app, id)?;
     let profiles = common::lock(state.rule_sets(), "rule_set")?.clone();
-    let (app, edited) = crate::configuration::local_edits::resolve(app, id, base)?;
+    let effective_base = effective_base_for_preserve_rules(state, id, base)?;
+    let (app, edited) = crate::configuration::local_edits::resolve(app, id, &effective_base)?;
     let config = compose_rules_for(
         &edited,
         app.routing.inject_common_rules,
@@ -107,10 +160,11 @@ pub(crate) fn compose_effective_candidate_with_app(
         supports_tolerance: url_test::supports_tolerance(state),
         selections,
     };
-    let mut candidate = crate::configuration::composition::finalize_with_assets(
-        base,
+    let mut candidate = crate::configuration::composition::finalize_with_assets_and_options(
+        &effective_base,
         config,
         &inputs,
+        options,
         |candidate| materialize_dns_rule_sets(candidate, &profiles),
     )?;
     if !inputs
@@ -122,7 +176,7 @@ pub(crate) fn compose_effective_candidate_with_app(
         candidate.report.compare(
             "client_settings",
             &["/inbounds", "/runtime", "/outbound_groups"],
-            base,
+            &effective_base,
             &edited,
         );
     }
@@ -130,9 +184,12 @@ pub(crate) fn compose_effective_candidate_with_app(
         .and_then(|id| inputs.app.profile_edits.get(id))
         .is_some_and(|edits| edits.contains_key("endpoints"))
     {
-        candidate
-            .report
-            .compare("profile_local_edits", &["/endpoints"], base, &edited);
+        candidate.report.compare(
+            "profile_local_edits",
+            &["/endpoints"],
+            &effective_base,
+            &edited,
+        );
     }
     Ok(candidate)
 }
@@ -153,23 +210,35 @@ pub(crate) fn validate_app_config_candidate(
     state: &AppState,
     app_config: &AppConfig,
 ) -> AppResult<()> {
-    let Some(base) = active_content(state)? else {
+    if let Some(edits) = app_config.client_edits.as_ref() {
+        crate::configuration::local_edits::validate_client_edits(app_config, edits)?;
+    }
+    let Some(base) = active_content_or_none(state)? else {
+        let empty = serde_json::json!({});
+        crate::configuration::local_edits::settings_strict(app_config, None, &empty)?;
+        crate::configuration::local_edits::validate_combined_tun_and_dns(app_config, None, &empty)?;
         return Ok(());
     };
     let profiles = common::lock(state.rule_sets(), "rule_set")?.clone();
     let (id, _) = policy_selection::saved_selections(state, &base)?;
     require_route_rules_source(state, app_config, id.as_deref())?;
+    let effective_base = effective_base_for_preserve_rules(state, id.as_deref(), &base)?;
+    crate::configuration::local_edits::validate_combined_tun_and_dns(
+        app_config,
+        id.as_deref(),
+        &effective_base,
+    )?;
     let (scoped, edited) =
-        crate::configuration::local_edits::resolve(app_config, id.as_deref(), &base)?;
+        crate::configuration::local_edits::resolve(app_config, id.as_deref(), &effective_base)?;
     let enabled = scoped.routing.inject_common_rules
         && (scoped.overrides.rules || edited.pointer("/route/rules").is_none());
     let config = compose_rules_for(&edited, enabled, &profiles, scoped.overrides.rules)?;
     finalize_effective_config(
         state,
-        &base,
+        &effective_base,
         config,
-        Some(&app_config.dns),
-        Some(app_config.url_test.tolerance_ms),
+        None,
+        None,
         Some(app_config),
         &profiles,
     )?;
@@ -258,16 +327,22 @@ fn finalize_effective_config(
             .or_default()
             .insert("ruleSetReferences".into(), metadata);
     }
+    let prefer_profile_dns = if dns_override.is_some() {
+        false
+    } else {
+        resolve_prefer_profile_dns(state, source_profile_id.as_deref(), base)?
+    };
     let inputs = crate::configuration::composition::Inputs {
         source_profile_id,
         app,
         supports_tolerance: url_test::supports_tolerance(state),
         selections,
     };
-    let candidate = crate::configuration::composition::finalize_with_assets(
+    let candidate = crate::configuration::composition::finalize_with_assets_and_options(
         base,
         config,
         &inputs,
+        crate::configuration::composition::CompositionOptions { prefer_profile_dns },
         |candidate| materialize_dns_rule_sets(candidate, profiles),
     )?;
     state.configuration().record(candidate.report.clone());
@@ -294,7 +369,7 @@ use crate::configuration::dns::resolve_dns_detours;
 use crate::configuration::rules::{common_tag, eligible_profiles};
 
 pub fn status(state: &AppState) -> AppResult<CommonRuleInjectionStatus> {
-    let (scoped, _) = crate::configuration::preferences::current(state)?;
+    let (scoped, _) = crate::configuration::preferences::current_for_read(state)?;
     let enabled = scoped.routing.inject_common_rules;
     let eligible_count = {
         let profiles = common::lock(state.rule_sets(), "rule_set")?;
@@ -323,7 +398,7 @@ pub fn status(state: &AppState) -> AppResult<CommonRuleInjectionStatus> {
             reason: Some("当前没有活动配置".to_string()),
         });
     };
-    let inherited = active_content(state)?
+    let inherited = active_content_or_none(state)?
         .is_some_and(|base| base.pointer("/route/rules").is_some())
         && !scoped.overrides.rules;
     let effective = enabled && !inherited && mode == "rule" && eligible_count > 0;
@@ -351,7 +426,11 @@ pub fn status(state: &AppState) -> AppResult<CommonRuleInjectionStatus> {
 pub fn effective_rule_set_options(state: &AppState) -> AppResult<Vec<EffectiveRuleSetOption>> {
     // An invalid saved DNS reference must not prevent selecting its replacement.
     // Include ready client assets even when common route injection is off.
-    let config = active_content(state)?.unwrap_or_else(|| serde_json::json!({}));
+    let config = common::lock(state.proxy_configs(), "proxy_config")?
+        .iter()
+        .find(|profile| profile.active)
+        .and_then(|profile| profile.content.clone())
+        .unwrap_or_else(|| serde_json::json!({}));
     let profiles = common::lock(state.rule_sets(), "rule_set")?;
     let mut definitions = config
         .pointer("/route/rule_sets")
@@ -422,12 +501,17 @@ pub async fn set_enabled(
     let state = app_handle.state::<AppState>();
     let _operation = state.proxy_config_operation().lock().await;
     let previous = common::lock(state.app_config(), "app_config")?.clone();
-    let (id, _) = crate::configuration::local_edits::active(state.inner())?;
+    let (id, _) = crate::configuration::local_edits::context(state.inner())?;
     let changes = std::collections::BTreeMap::from([(
         "routing.injectCommonRules".to_owned(),
         serde_json::json!(enabled),
     )]);
-    let next = crate::configuration::local_edits::candidate(&previous, &id, changes, &[])?;
+    let next = crate::configuration::local_edits::candidate_for_context(
+        &previous,
+        id.as_deref(),
+        changes,
+        &[],
+    )?;
     crate::commands::app_config::apply_candidate(app_handle.clone(), state.clone(), previous, next)
         .await?;
     status(state.inner())
@@ -465,7 +549,7 @@ pub async fn set_binding(
     });
     let updated = profile.clone();
 
-    let base = active_content(state.inner())?;
+    let base = active_content_or_none(state.inner())?;
     let inject_enabled = common::lock(state.app_config(), "app_config")?
         .routing
         .inject_common_rules;
@@ -563,26 +647,80 @@ fn verify_artifact(
 }
 
 fn active_content(state: &AppState) -> AppResult<Option<Value>> {
-    Ok(common::lock(state.proxy_configs(), "proxy_config")?
+    let active = common::lock(state.proxy_configs(), "proxy_config")?
         .iter()
         .find(|profile| profile.active)
-        .and_then(|profile| profile.content.clone()))
+        .cloned();
+    match active {
+        None => Ok(None),
+        Some(profile) => profile.content.filter(Value::is_object).map(Some).ok_or_else(|| {
+            AppError::invalid_argument(format!(
+                "active proxy config '{}' has no material",
+                profile.id
+            ))
+        }),
+    }
+}
+
+fn active_content_or_none(state: &AppState) -> AppResult<Option<Value>> {
+    let active = common::lock(state.proxy_configs(), "proxy_config")?
+        .iter()
+        .find(|profile| profile.active)
+        .cloned();
+    Ok(active
+        .and_then(|profile| profile.content)
+        .filter(Value::is_object))
 }
 
 async fn apply_if_running(state: &AppState, config: Option<Value>) -> AppResult<()> {
     if core_process::refresh_status(state)?.state != CoreProcessState::Running {
         return Ok(());
     }
-    let config = config.ok_or_else(|| {
-        AppError::invalid_argument("a running kernel requires an active proxy config")
-    })?;
+    let Some(config) = config else {
+        return Ok(());
+    };
     let core = common::lock(state.app_config(), "app_config")?.core.clone();
-    crate::services::config_apply::apply(
-        state.capabilities(),
-        config,
-        core_config::ipc_options_from_app_config(&core),
-    )
+    let options = core_config::ipc_options_from_app_config(&core);
+    let endpoint = crate::kernel::protocol::endpoint_from_options(Some(&options))?;
+    let endpoint_path = endpoint.path.clone();
+    apply_live_config(state, &endpoint_path, config, |config| {
+        crate::services::config_apply::apply_with_identity(state.capabilities(), config, options)
+    })
     .await
+}
+
+async fn apply_live_config<F, Fut>(
+    state: &AppState,
+    endpoint_path: &str,
+    config: Value,
+    apply: F,
+) -> AppResult<()>
+where
+    F: FnOnce(Value) -> Fut,
+    Fut: std::future::Future<Output = AppResult<crate::kernel::zero::queries::KernelRuntimeIdentity>>,
+{
+    let _config_apply_guard = state.runtime_host().lock_config_apply().await;
+    let suspended = state
+        .runtime_host()
+        .suspend_managed_http_proxy_if_changing(Some(endpoint_path), &config);
+    let identity = match apply(config.clone()).await {
+        Ok(identity) => identity,
+        Err(error) => {
+            state
+                .runtime_host()
+                .restore_suspended_managed_http_proxy(suspended, &error);
+            return Err(error);
+        }
+    };
+    state
+        .runtime_host()
+        .update_managed_http_proxy_for_endpoint(
+            endpoint_path,
+            Some(identity.core_instance_id.as_str()),
+            None,
+            &config,
+        );
+    Ok(())
 }
 
 #[cfg(test)]
@@ -789,6 +927,8 @@ mod tests {
         let state = AppState::with_domain_data(
             AppConfig::default(),
             vec![ProxyConfigProfile {
+                preserve_rules: None,
+                prefer_profile_dns: None,
                 policy_selections: Default::default(),
                 id: "active".into(),
                 name: "Active".into(),
@@ -913,6 +1053,8 @@ mod tests {
         let state = AppState::with_domain_data(
             app,
             vec![ProxyConfigProfile {
+                preserve_rules: None,
+                prefer_profile_dns: None,
                 policy_selections: Default::default(),
                 id: "active".into(),
                 name: "Active".into(),
@@ -963,6 +1105,8 @@ mod tests {
         let state = AppState::with_domain_data(
             AppConfig::default(),
             vec![ProxyConfigProfile {
+                preserve_rules: None,
+                prefer_profile_dns: None,
                 policy_selections: Default::default(),
                 id: "active".into(),
                 name: "Active".into(),
@@ -1034,6 +1178,353 @@ mod tests {
         });
         assert!(compose_with(&base, false, &[]).is_err());
         assert_eq!(base["route"]["rules"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn active_content_and_effective_config_distinguish_no_profile_from_missing_material() {
+        let empty_state = AppState::with_domain_data(
+            AppConfig::default(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        assert!(active_content(&empty_state).unwrap().is_none());
+        assert!(current_effective_config(&empty_state).unwrap().is_none());
+
+        let missing_material_state = AppState::with_domain_data(
+            AppConfig::default(),
+            vec![ProxyConfigProfile {
+                preserve_rules: None,
+                prefer_profile_dns: None,
+                policy_selections: Default::default(),
+                id: "broken".into(),
+                name: "Broken".into(),
+                kernel: "zero".into(),
+                format: "zero-json".into(),
+                path: None,
+                content: None,
+                active: true,
+                managed_source: None,
+                updated_at_unix_ms: 0,
+                capabilities: ProxyConfigCapabilities::default(),
+            }],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let err = current_effective_config(&missing_material_state).unwrap_err();
+        assert_eq!(err.code, "invalid_argument");
+        assert!(err.message.contains("no material"));
+    }
+
+    #[tokio::test]
+    async fn apply_if_running_succeeds_with_none_config_for_bootstrap_mode() {
+        let state = AppState::with_domain_data(
+            AppConfig::default(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        apply_if_running(&state, None).await.unwrap();
+    }
+
+    #[test]
+    fn validate_app_config_candidate_rejects_invalid_client_edits_without_active_profile() {
+        let state = AppState::with_domain_data(
+            AppConfig::default(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let valid = crate::configuration::local_edits::candidate_for_context(
+            &AppConfig::default(),
+            None,
+            std::collections::BTreeMap::from([
+                ("localProxy.host".into(), json!("::1")),
+                ("localProxy.port".into(), json!(8899)),
+                ("routing.injectCommonRules".into(), json!(false)),
+            ]),
+            &[],
+        )
+        .unwrap();
+        validate_app_config_candidate(&state, &valid).unwrap();
+
+        for (key, value) in [
+            ("localProxy.host", json!(null)),
+            ("localProxy.host", json!("[127.0.0.1]")),
+            ("localProxy.host", json!("224.0.0.1")),
+            ("localProxy.port", json!(null)),
+            ("urlTest.toleranceMs", json!(null)),
+            ("tun.mtu", json!(null)),
+            ("dns", json!(null)),
+            ("routing.injectCommonRules", json!(null)),
+        ] {
+            let mut candidate = AppConfig::default();
+            candidate.client_edits =
+                Some(std::collections::BTreeMap::from([(key.into(), value.clone())]));
+            assert!(
+                validate_app_config_candidate(&state, &candidate).is_err(),
+                "expected rejection without active profile for {key}={value}"
+            );
+        }
+    }
+
+    #[test]
+    fn common_rule_status_tolerates_unrelated_corrupt_local_proxy_host() {
+        let mut app_config = AppConfig::default();
+        app_config.client_edits = Some(std::collections::BTreeMap::from([
+            ("localProxy.host".into(), json!("224.0.0.1")),
+            ("routing.injectCommonRules".into(), json!(true)),
+        ]));
+        let active = ProxyConfigProfile {
+            preserve_rules: None,
+            prefer_profile_dns: None,
+            policy_selections: Default::default(),
+            id: "active".into(),
+            name: "Active".into(),
+            kernel: "zero".into(),
+            format: "json".into(),
+            path: None,
+            content: Some(json!({
+                "mode": { "type": "rule" },
+                "inbounds": [{
+                    "tag": "mixed-in",
+                    "listen": { "address": "127.0.0.1", "port": 7890 },
+                    "protocol": { "type": "mixed" }
+                }],
+                "route": { "final": { "type": "direct" } }
+            })),
+            active: true,
+            managed_source: None,
+            updated_at_unix_ms: 1,
+            capabilities: ProxyConfigCapabilities::default(),
+        };
+        let state = AppState::with_domain_data(app_config, vec![active], vec![], vec![], vec![]);
+
+        let current = status(&state).unwrap();
+        assert!(current.enabled);
+        assert_eq!(current.mode.as_deref(), Some("rule"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn apply_live_config_synchronizes_managed_http_proxy_and_dial_gate() {
+        use crate::configuration::preferences::LocalHttpProxyEndpoint;
+        use crate::kernel::zero::queries::KernelRuntimeIdentity;
+        use std::process::{Command, Stdio};
+
+        let state = AppState::default();
+        let child = Command::new("sh")
+            .args(["-c", "read line"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let endpoint_path = "/tmp/znet-rule-overlay-live-test.sock";
+        state.runtime_host().install_test_managed_proxy(
+            child,
+            endpoint_path,
+            "inst-rule-overlay",
+            LocalHttpProxyEndpoint::Http {
+                host: "127.0.0.1".into(),
+                port: 7890,
+            },
+        );
+
+        let updated_config = json!({
+            "inbounds": [{
+                "tag": "mixed-in",
+                "listen": { "address": "127.0.0.1", "port": 18890 },
+                "protocol": { "type": "mixed" }
+            }]
+        });
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            apply_live_config(&state, endpoint_path, updated_config.clone(), |_| async {
+                assert!(state.runtime_host().owned_http_proxy().is_none());
+                assert!(state
+                    .runtime_host()
+                    .is_suspended_or_retired_managed_proxy_url("http://127.0.0.1:7890"));
+                Ok(KernelRuntimeIdentity {
+                    core_instance_id: "inst-rule-overlay".into(),
+                    config_revision: 2,
+                })
+            })
+            .await
+            .unwrap();
+
+            let owned = state.runtime_host().owned_http_proxy().unwrap();
+            assert_eq!(
+                owned.endpoint,
+                LocalHttpProxyEndpoint::Http {
+                    host: "127.0.0.1".into(),
+                    port: 18890,
+                }
+            );
+            assert!(owned.dial_gate.try_acquire_read().is_some());
+
+            let failing_config = json!({
+                "inbounds": [{
+                    "tag": "mixed-in",
+                    "listen": { "address": "127.0.0.1", "port": 19999 },
+                    "protocol": { "type": "mixed" }
+                }]
+            });
+            let err = apply_live_config(&state, endpoint_path, failing_config.clone(), |_| async {
+                assert!(state.runtime_host().owned_http_proxy().is_none());
+                Err(AppError::internal("simulated apply failure"))
+            })
+            .await
+            .unwrap_err();
+            assert_eq!(err.message, "simulated apply failure");
+            assert!(state.runtime_host().owned_http_proxy().is_none());
+
+            // Restore an owned proxy, then verify a definite pre-apply rejection rolls back the
+            // suspended managed proxy and reopens the dial gate instead of stranding fail-closed.
+            assert!(state.runtime_host().update_managed_http_proxy_for_endpoint(
+                endpoint_path,
+                Some("inst-rule-overlay"),
+                Some(pid),
+                &updated_config,
+            ));
+            let err_pre = apply_live_config(&state, endpoint_path, failing_config, |_| async {
+                assert!(state.runtime_host().owned_http_proxy().is_none());
+                Err(AppError::invalid_argument("pre-flight schema rejected"))
+            })
+            .await
+            .unwrap_err();
+            assert_eq!(err_pre.code, "invalid_argument");
+            let rolled_back = state.runtime_host().owned_http_proxy().unwrap();
+            assert_eq!(
+                rolled_back.endpoint,
+                LocalHttpProxyEndpoint::Http {
+                    host: "127.0.0.1".into(),
+                    port: 18890,
+                }
+            );
+            assert!(rolled_back.dial_gate.try_acquire_read().is_some());
+        });
+    }
+
+    #[test]
+    fn validate_app_config_uses_client_edits_dns_handles_missing_material_and_draft_overrides_prefer_profile_dns(
+    ) {
+        let base = json!({
+            "outbounds": [{ "tag": "Proxy", "protocol": { "type": "direct" } }],
+            "route": { "final": { "type": "route", "outbound": "Proxy" } },
+            "runtime": {
+                "dns": {
+                    "servers": { "profile_dns": { "type": "system" } },
+                    "default_server": "profile_dns"
+                }
+            }
+        });
+        let profile = ProxyConfigProfile {
+            preserve_rules: None,
+            prefer_profile_dns: Some(true),
+            policy_selections: Default::default(),
+            id: "active".into(),
+            name: "Active".into(),
+            kernel: "zero".into(),
+            format: "zero-json".into(),
+            path: None,
+            content: Some(base.clone()),
+            active: true,
+            managed_source: None,
+            updated_at_unix_ms: 0,
+            capabilities: ProxyConfigCapabilities::default(),
+        };
+        let state = AppState::with_domain_data(
+            AppConfig::default(),
+            vec![profile],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+
+        // Even when prefer_profile_dns == true, explicit DNS draft preview MUST NOT be swallowed.
+        let draft: AppDnsConfig = serde_json::from_value(json!({
+            "enabled": true,
+            "config": {
+                "servers": { "draft_dns": { "type": "system" } },
+                "default_server": "draft_dns"
+            },
+            "dnsHijack": false
+        }))
+        .unwrap();
+        let preview = compose_effective_config_with_dns(&state, &base, &draft).unwrap();
+        assert_eq!(preview["runtime"]["dns"]["default_server"], "draft_dns");
+
+        // validate_app_config_candidate validates client_edits["dns"], not stale top-level app_config.dns.
+        let state_client_dns = AppState::with_domain_data(
+            AppConfig::default(),
+            vec![ProxyConfigProfile {
+                preserve_rules: None,
+                prefer_profile_dns: Some(false),
+                policy_selections: Default::default(),
+                id: "active".into(),
+                name: "Active".into(),
+                kernel: "zero".into(),
+                format: "zero-json".into(),
+                path: None,
+                content: Some(base.clone()),
+                active: true,
+                managed_source: None,
+                updated_at_unix_ms: 0,
+                capabilities: ProxyConfigCapabilities::default(),
+            }],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        let mut dns_with_missing_detour = dns_with_detour("MissingInEdits");
+        dns_with_missing_detour["servers"]["local"] = json!({ "type": "system" });
+        dns_with_missing_detour["policy"] = json!({ "node_server": "local" });
+        let mut candidate = AppConfig::default();
+        // Top-level dns is valid/default, while client_edits["dns"] has an undefined detour.
+        candidate.client_edits = Some(std::collections::BTreeMap::from([(
+            "dns".into(),
+            json!({
+                "enabled": true,
+                "config": dns_with_missing_detour,
+                "dnsHijack": false
+            }),
+        )]));
+        let err = validate_app_config_candidate(&state_client_dns, &candidate).unwrap_err();
+        assert_eq!(err.code, "invalid_argument");
+        assert!(
+            err.message.contains("MissingInEdits"),
+            "unexpected err: {}",
+            err.message
+        );
+
+        // Active profile with content: None does not lock out validate_app_config_candidate.
+        let no_material_state = AppState::with_domain_data(
+            AppConfig::default(),
+            vec![ProxyConfigProfile {
+                preserve_rules: None,
+                prefer_profile_dns: None,
+                policy_selections: Default::default(),
+                id: "empty-mat".into(),
+                name: "EmptyMat".into(),
+                kernel: "zero".into(),
+                format: "zero-json".into(),
+                path: None,
+                content: None,
+                active: true,
+                managed_source: None,
+                updated_at_unix_ms: 0,
+                capabilities: ProxyConfigCapabilities::default(),
+            }],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        );
+        validate_app_config_candidate(&no_material_state, &AppConfig::default()).unwrap();
     }
 }
 

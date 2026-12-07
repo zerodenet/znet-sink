@@ -254,9 +254,38 @@ async fn managed_config_command(
         .ok_or_else(|| crate::errors::AppError::invalid_argument("config is required"))?;
     let options = resolve_options(state, options)?.unwrap_or_default();
     let endpoint = ipc::endpoint_from_options(Some(&options))?;
-    let result = crate::configuration::apply::apply_with_identity(state.capabilities(), config, options).await.map(|identity| serde_json::json!({
-        "api_id":"zero.api.v1", "id":id, "ok":true,
-        "result":{"accepted":true,"result":{"applied":true,"persistence":"runtime_only","core_instance_id":identity.core_instance_id,"config_revision":identity.config_revision}}
-    }));
+    let endpoint_path = endpoint.path.clone();
+    let _config_apply_guard = state.runtime_host().lock_config_apply().await;
+    let suspended = state
+        .runtime_host()
+        .suspend_managed_http_proxy_if_changing(Some(endpoint_path.as_str()), &config);
+    let result = match crate::configuration::apply::apply_with_identity(
+        state.capabilities(),
+        config.clone(),
+        options,
+    )
+    .await
+    {
+        Ok(identity) => {
+            state
+                .runtime_host()
+                .update_managed_http_proxy_for_endpoint(
+                    &endpoint_path,
+                    Some(identity.core_instance_id.as_str()),
+                    None,
+                    &config,
+                );
+            Ok(serde_json::json!({
+                "api_id":"zero.api.v1", "id":id, "ok":true,
+                "result":{"accepted":true,"result":{"applied":true,"persistence":"runtime_only","core_instance_id":identity.core_instance_id,"config_revision":identity.config_revision}}
+            }))
+        }
+        Err(error) => {
+            state
+                .runtime_host()
+                .restore_suspended_managed_http_proxy(suspended, &error);
+            Err(error)
+        }
+    };
     Ok(CoreCallResult::from_core_result(endpoint, id, result))
 }

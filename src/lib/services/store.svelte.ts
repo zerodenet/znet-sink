@@ -96,10 +96,10 @@ class AppStateStore {
         this.desktopGuideOpen = shouldStartDesktopGuide(this.onboardingRequired, this.uiMode, count);
         this.deferDesktopAutoConnect = this.desktopGuideOpen;
       }
-      // Desktop UI and observation do not depend on tour visibility.
-      this.isInitialized = desktop || !this.onboardingRequired;
+      // Desktop and Mobile v2 enter the main shell directly without a blocking onboarding gate.
+      this.isInitialized = true;
     } catch (e) {
-      this.loadError = `后端加载失败: ${e instanceof Error ? e.message : String(e)}`;
+      this.loadError = `后端加载失败: ${formatStoreError(e, '后端服务暂不可用')}`;
     } finally {
       this.appLoading = false;
     }
@@ -180,7 +180,7 @@ class AppStateStore {
         // Keep the local choice usable even when persistence fails. The toast
         // makes the durability issue visible without undoing the UI switch.
         if (generation === this.uiModeGeneration && this.uiMode === mode) {
-          toastError(`已切换到${mode === 'lite' ? '简约' : '专业'}模式，但保存设置失败：${e instanceof Error ? e.message : String(e)}`);
+          toastError(`已切换到${mode === 'lite' ? '简约' : '专业'}模式，但保存设置失败：${formatStoreError(e, '请稍后重试')}`);
         }
       })
       .finally(() => {
@@ -279,6 +279,42 @@ class AppStateStore {
       resetOnboardingStorage(localStorage);
     }
   }
+}
+
+function formatStoreError(error: unknown, fallback = '未知错误'): string {
+  if (typeof error === 'string') {
+    const trimmed = error.trim();
+    return trimmed && trimmed !== '[object Object]' ? trimmed : fallback;
+  }
+  if (error instanceof Error) {
+    const trimmed = error.message.trim();
+    return trimmed && trimmed !== '[object Object]' ? trimmed : fallback;
+  }
+  if (error && typeof error === 'object') {
+    const obj = error as Record<string, unknown>;
+    if (typeof obj.message === 'string' && obj.message.trim() && obj.message.trim() !== '[object Object]') {
+      return obj.message.trim();
+    }
+    const details = obj.details;
+    if (details && typeof details === 'object') {
+      const nestedError = (details as Record<string, unknown>).error;
+      if (nestedError && typeof nestedError === 'object') {
+        const nestedMessage = (nestedError as Record<string, unknown>).message;
+        if (typeof nestedMessage === 'string' && nestedMessage.trim() && nestedMessage.trim() !== '[object Object]') {
+          return nestedMessage.trim();
+        }
+      }
+    }
+    try {
+      const serialized = JSON.stringify(error);
+      if (serialized && serialized !== '{}' && serialized !== '[]') {
+        return serialized;
+      }
+    } catch {
+      // Ignore circular or non-serializable objects.
+    }
+  }
+  return fallback;
 }
 
 export const store = new AppStateStore();

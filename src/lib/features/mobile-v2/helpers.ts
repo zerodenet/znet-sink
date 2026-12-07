@@ -1,0 +1,577 @@
+import { parseNodeName } from '$lib/services/node-utils';
+
+export type RegionCode = 'HK' | 'JP' | 'US' | 'SG' | 'KR' | 'DE' | 'GB' | 'TW' | 'FR' | 'NL' | 'CA' | 'AU' | 'IN';
+
+export interface NodeRegionInfo {
+  code: string | null;
+  flagCode: string | null;
+  badgeClass: string;
+}
+
+const REGION_MATCHERS: Array<{ code: RegionCode; flag: string; badgeClass: string; pattern: RegExp }> = [
+  { code: 'HK', flag: 'hk', badgeClass: 'm-cc-hk', pattern: /香港|\bHK\b|hong\s*kong/i },
+  { code: 'JP', flag: 'jp', badgeClass: 'm-cc-jp', pattern: /日本|东京|大阪|\bJP\b|japan|tokyo|osaka/i },
+  { code: 'US', flag: 'us', badgeClass: 'm-cc-us', pattern: /美国|洛杉矶|硅谷|圣何塞|西雅图|纽约|\bUS\b|united\s*states|america/i },
+  { code: 'SG', flag: 'sg', badgeClass: 'm-cc-sg', pattern: /新加坡|狮城|\bSG\b|singapore/i },
+  { code: 'KR', flag: 'kr', badgeClass: 'm-cc-kr', pattern: /韩国|首尔|\bKR\b|korea|seoul/i },
+  { code: 'DE', flag: 'de', badgeClass: 'm-cc-de', pattern: /德国|法兰克福|\bDE\b|germany|frankfurt/i },
+  { code: 'GB', flag: 'gb', badgeClass: 'm-cc-gb', pattern: /英国|伦敦|\bUK\b|\bGB\b|britain|london/i },
+  { code: 'TW', flag: 'tw', badgeClass: 'm-cc-tw', pattern: /台湾|台北|\bTW\b|taiwan|taipei/i },
+  { code: 'IN', flag: 'in', badgeClass: 'm-cc-sg', pattern: /印度|孟买|班加罗尔|\bIN\b|india|mumbai/i },
+  { code: 'FR', flag: 'fr', badgeClass: 'm-cc-us', pattern: /法国|巴黎|\bFR\b|france|paris/i },
+  { code: 'NL', flag: 'nl', badgeClass: 'm-cc-de', pattern: /荷兰|阿姆斯特丹|\bNL\b|netherlands/i },
+  { code: 'CA', flag: 'ca', badgeClass: 'm-cc-hk', pattern: /加拿大|多伦多|\bCA\b|canada/i },
+  { code: 'AU', flag: 'au', badgeClass: 'm-cc-gb', pattern: /澳大利亚|悉尼|\bAU\b|australia/i },
+];
+
+export function extractNodeRegion(name: string): NodeRegionInfo {
+  const parsed = parseNodeName(name);
+  if (parsed.flagCode) {
+    const upper = parsed.flagCode.toUpperCase();
+    const byFlag = REGION_MATCHERS.find((item) => item.code === upper);
+    if (byFlag) {
+      return { code: byFlag.code, flagCode: byFlag.flag, badgeClass: byFlag.badgeClass };
+    }
+  }
+  for (const item of REGION_MATCHERS) {
+    if (item.pattern.test(name)) {
+      return { code: item.code, flagCode: item.flag, badgeClass: item.badgeClass };
+    }
+  }
+  if (parsed.flagCode) {
+    return {
+      code: parsed.flagCode.toUpperCase(),
+      flagCode: parsed.flagCode.toLowerCase(),
+      badgeClass: 'm-cc-default',
+    };
+  }
+  return { code: null, flagCode: null, badgeClass: 'm-cc-default' };
+}
+
+export function cleanNodeDisplayName(name: string): string {
+  const parsed = parseNodeName(name);
+  return parsed.cleanName || name;
+}
+
+/**
+ * Format protocol + transport/security label strictly following Zero UI v2 rules:
+ * - Never expose server host/IP or port.
+ * - Never show unsupported AnyTLS / TUIC labels or residential/F/Q tags.
+ */
+export function formatProtocolSummary(protocol?: string, transport?: string, security?: string): string {
+  const rawProto = (protocol ?? '').trim().toLowerCase();
+  let main = 'VLESS';
+  if (rawProto.includes('vless')) main = 'VLESS';
+  else if (rawProto.includes('hysteria2') || rawProto.includes('hy2')) main = 'Hysteria2';
+  else if (rawProto.includes('trojan')) main = 'Trojan';
+  else if (rawProto.includes('vmess')) main = 'VMess';
+  else if (rawProto === 'ss' || rawProto.includes('shadowsocks')) main = 'SS';
+  else if (rawProto.includes('mieru')) main = 'mieru';
+  else if (rawProto.includes('wireguard') || rawProto === 'wg') main = 'WireGuard';
+  else if (rawProto.includes('direct')) main = 'DIRECT';
+  else if (rawProto.includes('reject') || rawProto.includes('block')) main = 'REJECT';
+  else if (rawProto) main = protocol!.trim().toUpperCase();
+
+  const detail = (security || transport || '').trim();
+  if (!detail) return main;
+  const upperDetail = detail.toLowerCase() === 'reality'
+    ? 'REALITY'
+    : detail.toUpperCase();
+  if (upperDetail === main.toUpperCase()) return main;
+  return `${main} · ${upperDetail}`;
+}
+
+export type LatencyTone = 'ok' | 'mid' | 'slow' | 'bad';
+
+export function latencyTone(ms?: number | null, alive?: boolean): LatencyTone {
+  if (alive === false || (typeof ms === 'number' && ms < 0)) return 'bad';
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return 'bad';
+  if (ms <= 100) return 'ok';
+  if (ms <= 200) return 'mid';
+  return 'slow';
+}
+
+export function formatLatencyText(ms?: number | null, alive?: boolean): string {
+  if (alive === false || (typeof ms === 'number' && ms < 0)) return '超时';
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return '—';
+  return `${Math.round(ms)}ms`;
+}
+
+export interface SplitRate {
+  value: string;
+  unit: string;
+}
+
+export function splitMobileRate(bytesPerSec: number): SplitRate {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) {
+    return { value: '0.00', unit: 'MB/s' };
+  }
+  if (bytesPerSec >= 1_000_000_000) {
+    return { value: (bytesPerSec / 1_000_000_000).toFixed(2), unit: 'GB/s' };
+  }
+  if (bytesPerSec >= 1_000_000) {
+    return { value: (bytesPerSec / 1_000_000).toFixed(2), unit: 'MB/s' };
+  }
+  if (bytesPerSec >= 1_000) {
+    return { value: (bytesPerSec / 1_000).toFixed(1), unit: 'KB/s' };
+  }
+  return { value: String(Math.round(bytesPerSec)), unit: 'B/s' };
+}
+
+export function formatMobileBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes >= 1_000_000_000) return `${(bytes / 1_000_000_000).toFixed(2)} GB`;
+  if (bytes >= 1_000_000) return `${(bytes / 1_000_000).toFixed(1)} MB`;
+  if (bytes >= 1_000) return `${Math.round(bytes / 1_000)} KB`;
+  return `${Math.round(bytes)} B`;
+}
+
+export function formatMobileBytesSplit(bytes: number): SplitRate {
+  if (!Number.isFinite(bytes) || bytes <= 0) return { value: '0.00', unit: 'GB' };
+  if (bytes >= 1_000_000_000) return { value: (bytes / 1_000_000_000).toFixed(2), unit: 'GB' };
+  if (bytes >= 1_000_000) return { value: (bytes / 1_000_000).toFixed(2), unit: 'MB' };
+  if (bytes >= 1_000) return { value: (bytes / 1_000).toFixed(1), unit: 'KB' };
+  return { value: String(Math.round(bytes)), unit: 'B' };
+}
+
+export function formatUptime(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = safe % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+export function formatFlowDuration(totalSeconds: number): string {
+  const safe = Math.max(0, Math.floor(totalSeconds));
+  const m = Math.floor(safe / 60);
+  const s = safe % 60;
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
+export function formatRelativeTime(timestampMs?: number | null): string {
+  if (!timestampMs || !Number.isFinite(timestampMs)) return '未知时间';
+  const diffSec = Math.max(0, Math.floor((Date.now() - timestampMs) / 1000));
+  if (diffSec < 60) return '刚刚';
+  const min = Math.floor(diffSec / 60);
+  if (min < 60) return `${min} 分钟前`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr} 小时前`;
+  const days = Math.floor(hr / 24);
+  if (days === 1) return '昨天';
+  return `${days} 天前`;
+}
+
+export function formatRelativeUpdated(timestampMs?: number | null): string {
+  if (!timestampMs || !Number.isFinite(timestampMs)) return '未更新';
+  const diffSec = Math.max(0, Math.floor((Date.now() - timestampMs) / 1000));
+  if (diffSec < 60) return '刚刚更新';
+  const min = Math.floor(diffSec / 60);
+  if (min < 60) return `${min} 分钟前更新`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr} 小时前更新`;
+  const days = Math.floor(hr / 24);
+  if (days === 1) return '昨天更新';
+  return `${days} 天前更新`;
+}
+
+export const MAX_PROFILE_NAME_LENGTH = 32;
+
+export interface SubscriptionUserAgentPreset {
+  value: string;
+  label: string;
+}
+
+export const SUBSCRIPTION_USER_AGENT_PRESETS: readonly SubscriptionUserAgentPreset[] = [
+  { value: '', label: '自动（智能识别主流客户端）' },
+  { value: 'Clash.Meta', label: 'Clash Meta / Mihomo' },
+  { value: 'mihomo/1.19.28', label: 'Mihomo (1.19)' },
+  { value: 'clash-verge/v2.2.3', label: 'Clash Verge' },
+  { value: 'sing-box/1.11.0', label: 'sing-box' },
+  { value: 'v2rayN/7.0', label: 'v2rayN' },
+  { value: 'Shadowrocket/2099', label: 'Shadowrocket' },
+  { value: 'Zero/0.0.3', label: 'Zero/0.0.3' },
+];
+
+export function isSubscriptionUserAgentPreset(value: string | null | undefined): boolean {
+  const trimmed = (value ?? '').trim();
+  return SUBSCRIPTION_USER_AGENT_PRESETS.some((item) => item.value === trimmed);
+}
+
+export function formatSubscriptionUserAgentLabel(value: string | null | undefined): string {
+  const trimmed = (value ?? '').trim();
+  if (!trimmed) return SUBSCRIPTION_USER_AGENT_PRESETS[0].label;
+  const preset = SUBSCRIPTION_USER_AGENT_PRESETS.find((item) => item.value === trimmed);
+  return preset ? preset.label : trimmed;
+}
+
+export function clampProfileName(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const chars = Array.from(trimmed);
+  return chars.length > MAX_PROFILE_NAME_LENGTH
+    ? chars.slice(0, MAX_PROFILE_NAME_LENGTH).join('')
+    : trimmed;
+}
+
+export type ProfileAvatarIconName =
+  | 'rocket'
+  | 'compass'
+  | 'globe'
+  | 'shield'
+  | 'zap'
+  | 'sparkles'
+  | 'cloud'
+  | 'radio';
+
+export interface ProfileAvatarSpec {
+  icon: ProfileAvatarIconName;
+  bgClass: string;
+  fgClass: string;
+}
+
+const PROFILE_AVATAR_SPECS: readonly ProfileAvatarSpec[] = [
+  {
+    icon: 'rocket',
+    bgClass: 'bg-m-blue-soft',
+    fgClass: 'text-m-blue',
+  },
+  {
+    icon: 'compass',
+    bgClass: 'bg-[#E8F8EE] m-dark:bg-[#143020]',
+    fgClass: 'text-[#1D8A46] m-dark:text-[#4AE07A]',
+  },
+  {
+    icon: 'globe',
+    bgClass: 'bg-[#E6F7FA] m-dark:bg-[#102B33]',
+    fgClass: 'text-[#0D7E94] m-dark:text-[#4BD3E8]',
+  },
+  {
+    icon: 'shield',
+    bgClass: 'bg-[#EEF0FF] m-dark:bg-[#191E3D]',
+    fgClass: 'text-[#3E4FD6] m-dark:text-[#8A9BFF]',
+  },
+  {
+    icon: 'zap',
+    bgClass: 'bg-[#FFF3E0] m-dark:bg-[#332410]',
+    fgClass: 'text-[#C86B00] m-dark:text-[#FFB84D]',
+  },
+  {
+    icon: 'sparkles',
+    bgClass: 'bg-[#F3EAFF] m-dark:bg-[#27183B]',
+    fgClass: 'text-[#7B3FE4] m-dark:text-[#B98CFF]',
+  },
+  {
+    icon: 'cloud',
+    bgClass: 'bg-[#E8F6F1] m-dark:bg-[#112E28]',
+    fgClass: 'text-[#177E68] m-dark:text-[#4CD6B6]',
+  },
+  {
+    icon: 'radio',
+    bgClass: 'bg-[#FCEBF1] m-dark:bg-[#361623]',
+    fgClass: 'text-[#C42B64] m-dark:text-[#FF78A8]',
+  },
+];
+
+export function getProfileAvatarSpec(seed: string): ProfileAvatarSpec {
+  const input = (seed || 'profile').trim() || 'profile';
+  let hash = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const index = (hash >>> 0) % PROFILE_AVATAR_SPECS.length;
+  return PROFILE_AVATAR_SPECS[index];
+}
+
+export interface SubscriptionTrafficSource {
+  kind?: 'subscription' | 'local';
+  uploadBytes?: number | null;
+  downloadBytes?: number | null;
+  usedBytes?: number | null;
+  totalBytes?: number | null;
+  expireAtUnixMs?: number | null;
+}
+
+export interface SubscriptionTrafficDisplay {
+  usedBytes: number;
+  totalBytes: number | null;
+  uploadBytes: number | null;
+  downloadBytes: number | null;
+  percent: number | null;
+  clampedPercent: number | null;
+  tone: 'normal' | 'warn' | 'danger';
+  barColorClass: string;
+  usageLabel: string;
+  expireLabel: string | null;
+  usedText: string;
+  totalText: string | null;
+  uploadText: string | null;
+  downloadText: string | null;
+}
+
+function isValidTrafficByteCount(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value >= 0 &&
+    value <= Number.MAX_SAFE_INTEGER
+  );
+}
+
+export function formatSubscriptionTraffic(
+  profile: SubscriptionTrafficSource | null | undefined,
+): SubscriptionTrafficDisplay | null {
+  if (!profile || profile.kind === 'local') return null;
+
+  const uploadBytes = isValidTrafficByteCount(profile.uploadBytes) ? profile.uploadBytes : null;
+  const downloadBytes = isValidTrafficByteCount(profile.downloadBytes) ? profile.downloadBytes : null;
+  const totalBytes =
+    isValidTrafficByteCount(profile.totalBytes) && profile.totalBytes > 0
+      ? profile.totalBytes
+      : null;
+
+  let usedBytes: number | null = null;
+  if (isValidTrafficByteCount(profile.usedBytes)) {
+    usedBytes = profile.usedBytes;
+  } else if (uploadBytes !== null && downloadBytes !== null) {
+    const sum = uploadBytes + downloadBytes;
+    if (Number.isFinite(sum) && sum <= Number.MAX_SAFE_INTEGER) {
+      usedBytes = sum;
+    }
+  } else if (uploadBytes !== null) {
+    usedBytes = uploadBytes;
+  } else if (downloadBytes !== null) {
+    usedBytes = downloadBytes;
+  }
+
+  if (usedBytes === null && totalBytes === null) {
+    return null;
+  }
+
+  const effectiveUsed = usedBytes ?? 0;
+  const rawPercent =
+    totalBytes !== null && totalBytes > 0 ? (effectiveUsed / totalBytes) * 100 : null;
+  const percent = rawPercent !== null ? Math.round(rawPercent * 10) / 10 : null;
+  const clampedPercent =
+    rawPercent !== null ? Math.max(0, Math.min(100, rawPercent)) : null;
+
+  const tone: 'normal' | 'warn' | 'danger' =
+    rawPercent !== null && rawPercent > 90
+      ? 'danger'
+      : rawPercent !== null && rawPercent >= 70
+        ? 'warn'
+        : 'normal';
+
+  const barColorClass =
+    tone === 'danger'
+      ? 'bg-m-red'
+      : tone === 'warn'
+        ? 'bg-m-amber'
+        : 'bg-m-blue';
+
+  const usedText = formatMobileBytes(effectiveUsed);
+  const totalText = totalBytes !== null ? formatMobileBytes(totalBytes) : null;
+  const usageLabel = totalText ? `${usedText} / ${totalText}` : `已用 ${usedText}`;
+
+  let expireLabel: string | null = null;
+  if (
+    typeof profile.expireAtUnixMs === 'number' &&
+    Number.isFinite(profile.expireAtUnixMs) &&
+    profile.expireAtUnixMs > 0
+  ) {
+    const d = new Date(profile.expireAtUnixMs);
+    if (!Number.isNaN(d.getTime())) {
+      expireLabel = `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
+    }
+  }
+
+  return {
+    usedBytes: effectiveUsed,
+    totalBytes,
+    uploadBytes,
+    downloadBytes,
+    percent,
+    clampedPercent,
+    tone,
+    barColorClass,
+    usageLabel,
+    expireLabel,
+    usedText,
+    totalText,
+    uploadText: uploadBytes !== null ? formatMobileBytes(uploadBytes) : null,
+    downloadText: downloadBytes !== null ? formatMobileBytes(downloadBytes) : null,
+  };
+}
+
+export function formatGroupKindLabel(kind: 'URLTEST' | 'SELECTOR' | 'FALLBACK' | string): string {
+  const upper = (kind || '').trim().toUpperCase();
+  if (upper === 'URLTEST' || upper === 'URL-TEST') return '自动测速';
+  if (upper === 'FALLBACK') return '故障转移';
+  return '手动选择';
+}
+
+const GENERIC_SUBSCRIPTION_PATH_SEGMENTS = new Set([
+  'sub',
+  'subs',
+  'subscribe',
+  'subscription',
+  'subscriptions',
+  'link',
+  'links',
+  'download',
+  'api',
+  'config',
+  'configs',
+  'clash',
+  'v2ray',
+  'singbox',
+  'sing-box',
+  'zero',
+  'get',
+  'fetch',
+  'client',
+  'profile',
+  'profiles',
+  'node',
+  'nodes',
+  'proxy',
+  'proxies',
+  'v1',
+  'v2',
+  'v3',
+  'index',
+  'default',
+  'raw',
+]);
+
+function isOpaqueSubscriptionToken(segment: string): boolean {
+  if (/^\d+$/.test(segment)) return true;
+  if (/^[0-9a-f]{12,}$/i.test(segment)) return true;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(segment)) return true;
+  if (segment.length >= 16 && /^[A-Za-z0-9_-]+$/.test(segment)) {
+    const hasLower = /[a-z]/.test(segment);
+    const hasUpper = /[A-Z]/.test(segment);
+    const hasDigit = /\d/.test(segment);
+    const classCount = Number(hasLower) + Number(hasUpper) + Number(hasDigit);
+    if (classCount >= 2) return true;
+  }
+  return false;
+}
+
+function safeDecodeSubscriptionSegment(raw: string): string {
+  try {
+    return decodeURIComponent(raw).trim();
+  } catch {
+    return raw.trim();
+  }
+}
+
+export function deriveSubscriptionNameFromUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+
+    const hashRemark = safeDecodeSubscriptionSegment(parsed.hash.replace(/^#/, ''));
+    if (
+      hashRemark.length >= 1 &&
+      hashRemark.length <= 80 &&
+      !isOpaqueSubscriptionToken(hashRemark)
+    ) {
+      return clampProfileName(hashRemark);
+    }
+
+    for (const key of ['name', 'remarks', 'remark', 'title', 'filename', 'profile']) {
+      const param = parsed.searchParams.get(key)?.trim();
+      if (!param) continue;
+      const cleaned = param.replace(/\.(yaml|yml|json|txt)$/i, '').trim();
+      if (
+        cleaned.length >= 1 &&
+        cleaned.length <= 80 &&
+        !GENERIC_SUBSCRIPTION_PATH_SEGMENTS.has(cleaned.toLowerCase()) &&
+        !isOpaqueSubscriptionToken(cleaned)
+      ) {
+        return clampProfileName(cleaned);
+      }
+    }
+
+    const tail = parsed.pathname.split('/').filter(Boolean).at(-1);
+    if (tail) {
+      const decoded = safeDecodeSubscriptionSegment(tail).replace(/\.(yaml|yml|json|txt)$/i, '').trim();
+      if (
+        decoded.length >= 2 &&
+        decoded.length <= 80 &&
+        !GENERIC_SUBSCRIPTION_PATH_SEGMENTS.has(decoded.toLowerCase()) &&
+        !isOpaqueSubscriptionToken(decoded)
+      ) {
+        return clampProfileName(decoded);
+      }
+    }
+
+    return clampProfileName(parsed.hostname.replace(/^www\./i, ''));
+  } catch {
+    return '';
+  }
+}
+
+export function maskSubscriptionUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const url = new URL(trimmed);
+    const segments = url.pathname.split('/').filter(Boolean);
+    const prefix = segments.length > 0 ? `/${segments[0]}/••••` : '/••••';
+    const keys = [...url.searchParams.keys()];
+    const query = keys.length > 0 ? `?${keys[0]}=••••` : '';
+    return `${url.origin}${prefix}${query}`;
+  } catch {
+    if (trimmed.length <= 20) return '••••••••';
+    return `${trimmed.slice(0, 16)}••••${trimmed.slice(-4)}`;
+  }
+}
+
+export interface SmoothChartPaths {
+  line: string;
+  area: string;
+  lastX: number;
+  lastY: number;
+}
+
+export function buildSmoothChartPaths(
+  values: number[],
+  width: number,
+  height: number,
+  maxOverride?: number,
+  padTop = 10,
+  padBottom = 10,
+  minOverride = 0,
+): SmoothChartPaths {
+  const pts = values.length >= 2 ? values : [0, 0];
+  const floor = Math.max(0, minOverride);
+  const peak = Math.max(maxOverride ?? 0, ...pts, floor + 1);
+  const span = Math.max(1, peak - floor);
+  const usableH = Math.max(4, height - padTop - padBottom);
+  const stepX = width / (pts.length - 1);
+
+  const coords = pts.map((v, idx) => {
+    const ratio = Math.max(0, Math.min(1, (v - floor) / span));
+    return {
+      x: idx * stepX,
+      y: height - padBottom - ratio * usableH,
+    };
+  });
+
+  let d = `M${coords[0].x.toFixed(1)},${coords[0].y.toFixed(1)}`;
+  for (let i = 1; i < coords.length; i++) {
+    const prev = coords[i - 1];
+    const curr = coords[i];
+    const midX = ((prev.x + curr.x) / 2).toFixed(1);
+    d += ` C${midX},${prev.y.toFixed(1)} ${midX},${curr.y.toFixed(1)} ${curr.x.toFixed(1)},${curr.y.toFixed(1)}`;
+  }
+
+  const last = coords[coords.length - 1];
+  const area = `${d} L${width.toFixed(1)},${height.toFixed(1)} L0,${height.toFixed(1)} Z`;
+  return { line: d, area, lastX: last.x, lastY: last.y };
+}

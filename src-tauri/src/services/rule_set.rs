@@ -354,12 +354,51 @@ pub(crate) async fn sync_managed_subscription_sources(
     subscription_name: &str,
     sources: Vec<ManagedRuleSetSource>,
 ) -> AppResult<ManagedRuleSetSyncOutcome> {
-    sync_managed_subscription_sources_authorized(
+    sync_managed_subscription_sources_with_route(
         state,
         subscription_id,
         subscription_name,
         sources,
         None,
+    )
+    .await
+}
+
+pub(crate) async fn sync_managed_subscription_sources_with_route(
+    state: &AppState,
+    subscription_id: &str,
+    subscription_name: &str,
+    sources: Vec<ManagedRuleSetSource>,
+    route_resolver: Option<crate::services::subscription::RouteResolver>,
+) -> AppResult<ManagedRuleSetSyncOutcome> {
+    sync_managed_subscription_sources_authorized_with_route_and_policy(
+        state,
+        subscription_id,
+        subscription_name,
+        sources,
+        None,
+        route_resolver,
+        znet_client_capabilities::network::TargetAddressPolicy::PublicOnly,
+    )
+    .await
+}
+
+pub(crate) async fn sync_managed_subscription_sources_with_route_and_policy(
+    state: &AppState,
+    subscription_id: &str,
+    subscription_name: &str,
+    sources: Vec<ManagedRuleSetSource>,
+    route_resolver: Option<crate::services::subscription::RouteResolver>,
+    target_policy: znet_client_capabilities::network::TargetAddressPolicy,
+) -> AppResult<ManagedRuleSetSyncOutcome> {
+    sync_managed_subscription_sources_authorized_with_route_and_policy(
+        state,
+        subscription_id,
+        subscription_name,
+        sources,
+        None,
+        route_resolver,
+        target_policy,
     )
     .await
 }
@@ -391,6 +430,46 @@ pub(crate) async fn sync_managed_subscription_sources_authorized(
     sources: Vec<ManagedRuleSetSource>,
     authorize: Option<&(dyn Fn() -> AppResult<()> + Send + Sync)>,
 ) -> AppResult<ManagedRuleSetSyncOutcome> {
+    sync_managed_subscription_sources_authorized_with_route(
+        state,
+        subscription_id,
+        subscription_name,
+        sources,
+        authorize,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn sync_managed_subscription_sources_authorized_with_route(
+    state: &AppState,
+    subscription_id: &str,
+    subscription_name: &str,
+    sources: Vec<ManagedRuleSetSource>,
+    authorize: Option<&(dyn Fn() -> AppResult<()> + Send + Sync)>,
+    route_resolver: Option<crate::services::subscription::RouteResolver>,
+) -> AppResult<ManagedRuleSetSyncOutcome> {
+    sync_managed_subscription_sources_authorized_with_route_and_policy(
+        state,
+        subscription_id,
+        subscription_name,
+        sources,
+        authorize,
+        route_resolver,
+        znet_client_capabilities::network::TargetAddressPolicy::PublicOnly,
+    )
+    .await
+}
+
+pub(crate) async fn sync_managed_subscription_sources_authorized_with_route_and_policy(
+    state: &AppState,
+    subscription_id: &str,
+    subscription_name: &str,
+    sources: Vec<ManagedRuleSetSource>,
+    authorize: Option<&(dyn Fn() -> AppResult<()> + Send + Sync)>,
+    route_resolver: Option<crate::services::subscription::RouteResolver>,
+    target_policy: znet_client_capabilities::network::TargetAddressPolicy,
+) -> AppResult<ManagedRuleSetSyncOutcome> {
     let check = || authorize.map_or(Ok(()), |authorize| authorize());
     check()?;
     let id_prefix = managed_rule_set_id_prefix(subscription_id);
@@ -403,10 +482,22 @@ pub(crate) async fn sync_managed_subscription_sources_authorized(
 
     let batch =
         std::sync::Arc::new(znet_client_capabilities::network::ConditionalGetBatch::default());
+    let route_policy_cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let route_resolver =
+        route_resolver.map(|inner| -> crate::services::subscription::RouteResolver {
+            let cancelled = route_policy_cancelled.clone();
+            std::sync::Arc::new(move |target_url: &str| {
+                if cancelled.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(AppError::internal("rule fetch cancelled by route policy"));
+                }
+                inner(target_url)
+            })
+        });
     let mut remaining = sources.as_slice();
     while !remaining.is_empty() {
-        // External authorizers retain their original per-item dispatch boundary.
-        let width = if authorize.is_some() {
+        // External authorizers and explicit route-policy syncs run sequentially so a
+        // route-policy error aborts immediately and no later source can dial.
+        let width = if authorize.is_some() || route_resolver.is_some() {
             1
         } else {
             independent_prefix(remaining)
@@ -444,12 +535,22 @@ pub(crate) async fn sync_managed_subscription_sources_authorized(
                     let manager = state.capabilities().clone();
                     let batch = batch.clone();
                     let request = source.clone();
+                    let worker_route_resolver = route_resolver.clone();
                     let cancelled = window.subscribe();
                     let job = tauri::async_runtime::spawn_blocking(move || {
                         let result = if cancelled.has_changed().is_err() {
-                            Err(AppError::internal("rule fetch cancelled"))
+                            Err(RuleFetchFailure::Source(AppError::internal(
+                                "rule fetch cancelled",
+                            )))
                         } else {
-                            fetch_source_blocking(manager, &request, prior.as_ref(), Some(&batch))
+                            fetch_source_blocking_with_resolver_classified(
+                                manager,
+                                &request,
+                                prior.as_ref(),
+                                Some(&batch),
+                                worker_route_resolver.as_ref(),
+                                target_policy,
+                            )
                         };
                         (result, slot)
                     });
@@ -462,13 +563,23 @@ pub(crate) async fn sync_managed_subscription_sources_authorized(
         for (managed, id, previous, source, job) in downloads {
             let fetched = match job {
                 Ok(job) => job.await.map_err(|error| {
-                    AppError::internal(format!("rule download worker failed: {error}"))
+                    RuleFetchFailure::Source(AppError::internal(format!(
+                        "rule download worker failed: {error}"
+                    )))
                 }),
-                Err(error) => Err(error),
+                Err(error) => Err(RuleFetchFailure::Source(error)),
             };
             let (response, _slot) = match fetched {
                 Ok((result, slot)) => (result, Some(slot)),
                 Err(error) => (Err(error), None),
+            };
+            let response = match response {
+                Ok(outcome) => Ok(outcome),
+                Err(RuleFetchFailure::RoutePolicy(error)) => {
+                    route_policy_cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+                    return Err(error);
+                }
+                Err(RuleFetchFailure::Source(error)) => Err(error),
             };
             let result = (|| {
                 let values = match response? {
@@ -491,8 +602,9 @@ pub(crate) async fn sync_managed_subscription_sources_authorized(
                                 metadata,
                             )?
                         } else {
-                            let semantic_ir = convert_managed_clash_source(
+                            let semantic_ir = convert_managed_rule_source(
                                 resource_text(&resource)?,
+                                &source.format,
                                 &display_name,
                             )?;
                             build_zrs_artifact(state.capabilities(), &id, &semantic_ir)?
@@ -907,6 +1019,11 @@ fn normalize_source(mut source: RuleSetSource) -> AppResult<RuleSetSource> {
         "" | "auto" => "auto".into(),
         "zero" | "zero-rule" | "zero-rule-ir-v1" => "zero-rule-ir-v1".into(),
         "clash" | "clash-yaml" | "clash-classical-yaml" => "clash-classical-yaml".into(),
+        "clash-classical-text" => "clash-classical-text".into(),
+        "clash-domain" | "clash-domain-yaml" => "clash-domain-yaml".into(),
+        "clash-domain-text" => "clash-domain-text".into(),
+        "clash-ipcidr" | "clash-ipcidr-yaml" => "clash-ipcidr-yaml".into(),
+        "clash-ipcidr-text" => "clash-ipcidr-text".into(),
         other => {
             return Err(AppError::invalid_argument(format!(
                 "unsupported subscription adapter: {other}"
@@ -981,12 +1098,63 @@ async fn fetch_source(
     .map_err(|error| AppError::internal(format!("rule download worker failed: {error}")))?
 }
 
+enum RuleFetchFailure {
+    RoutePolicy(AppError),
+    Source(AppError),
+}
+
+impl RuleFetchFailure {
+    fn into_app_error(self) -> AppError {
+        match self {
+            Self::RoutePolicy(error) | Self::Source(error) => error,
+        }
+    }
+}
+
 fn fetch_source_blocking(
     manager: znet_client_core::capability::Manager,
     source: &RuleSetSource,
     previous: Option<&RuleSetSourceState>,
     batch: Option<&znet_client_capabilities::network::ConditionalGetBatch>,
 ) -> AppResult<FetchOutcome> {
+    fetch_source_blocking_with_resolver_classified(
+        manager,
+        source,
+        previous,
+        batch,
+        None,
+        znet_client_capabilities::network::TargetAddressPolicy::Any,
+    )
+    .map_err(RuleFetchFailure::into_app_error)
+}
+
+#[cfg(test)]
+fn fetch_source_blocking_with_route(
+    manager: znet_client_core::capability::Manager,
+    source: &RuleSetSource,
+    previous: Option<&RuleSetSourceState>,
+    batch: Option<&znet_client_capabilities::network::ConditionalGetBatch>,
+    route_resolver: Option<&crate::services::subscription::RouteResolver>,
+) -> AppResult<FetchOutcome> {
+    fetch_source_blocking_with_resolver_classified(
+        manager,
+        source,
+        previous,
+        batch,
+        route_resolver,
+        znet_client_capabilities::network::TargetAddressPolicy::Any,
+    )
+    .map_err(RuleFetchFailure::into_app_error)
+}
+
+fn fetch_source_blocking_with_resolver_classified(
+    manager: znet_client_core::capability::Manager,
+    source: &RuleSetSource,
+    previous: Option<&RuleSetSourceState>,
+    batch: Option<&znet_client_capabilities::network::ConditionalGetBatch>,
+    route_resolver: Option<&crate::services::subscription::RouteResolver>,
+    target_policy: znet_client_capabilities::network::TargetAddressPolicy,
+) -> Result<FetchOutcome, RuleFetchFailure> {
     let url = source.url.clone();
     let user_agent = source
         .user_agent
@@ -994,33 +1162,61 @@ fn fetch_source_blocking(
         .unwrap_or_else(|| DEFAULT_USER_AGENT.to_string());
     let previous = previous.cloned().unwrap_or_default();
     use znet_client_capabilities::{network, subscription::web_read};
-    let failure = |error| AppError::internal(format!("规则来源读取失败：{error}"));
+    let failure =
+        |error| RuleFetchFailure::Source(AppError::internal(format!("规则来源读取失败：{error}")));
     let lease = web_read(&manager, "builtin.rules", MAX_INPUT_BYTES).map_err(failure)?;
     let validators = network::Validators {
         etag: previous.etag.clone(),
         last_modified: previous.last_modified.clone(),
     };
-    let response = network::get_conditional_in_batch(
-        &lease,
-        &url,
-        &user_agent,
-        MAX_INPUT_BYTES,
-        &["etag", "last-modified"],
-        &validators,
-        batch,
-    )
-    .and_then(|resource| resource.take(&lease))
-    .map_err(failure)?;
+    let response = if let Some(resolver) = route_resolver {
+        match network::get_conditional_in_batch_with_route_resolver_and_policy(
+            &lease,
+            &url,
+            &user_agent,
+            MAX_INPUT_BYTES,
+            &["etag", "last-modified"],
+            &validators,
+            target_policy,
+            batch,
+            |hop_url| resolver(hop_url),
+        ) {
+            Ok(resource) => resource.take(&lease).map_err(failure)?,
+            Err(network::RouteResolveError::Route(route_error)) => {
+                return Err(RuleFetchFailure::RoutePolicy(route_error));
+            }
+            Err(network::RouteResolveError::Capability(cap_error)) => {
+                return Err(failure(cap_error));
+            }
+        }
+    } else {
+        network::get_conditional_in_batch_with_policy(
+            &lease,
+            &url,
+            &user_agent,
+            MAX_INPUT_BYTES,
+            &["etag", "last-modified"],
+            &validators,
+            target_policy,
+            batch,
+        )
+        .and_then(|resource| resource.take(&lease))
+        .map_err(failure)?
+    };
     let checked_at = now_unix_ms();
     if response.status == 304 {
+        if !response.sent_conditional_headers {
+            return Err(RuleFetchFailure::Source(AppError::invalid_argument(
+                "规则来源在未发送条件验证头的情况下返回 HTTP 304，已拒绝推进同步时间",
+            )));
+        }
         let mut state = previous;
         state.last_checked_at_unix_ms = Some(checked_at);
         return Ok(FetchOutcome::NotModified(state));
     }
     if !(200..300).contains(&response.status) {
-        return Err(AppError::invalid_argument(format!(
-            "规则来源返回 HTTP {}",
-            response.status
+        return Err(RuleFetchFailure::Source(AppError::invalid_argument(
+            format!("规则来源返回 HTTP {}", response.status),
         )));
     }
     let etag = response.headers.get("etag").cloned();
@@ -1412,6 +1608,11 @@ pub fn convert_source(content: &str, format: &str, display_name: &str) -> AppRes
             canonical_ir(value, display_name)
         }
         "clash-classical-yaml" => convert_clash(content, display_name),
+        "clash-classical-text" => convert_clash_classical_text(content, display_name, false),
+        "clash-domain-yaml" => convert_clash_domain_yaml(content, display_name),
+        "clash-domain-text" => convert_clash_domain_text(content, display_name),
+        "clash-ipcidr-yaml" => convert_clash_ipcidr_yaml(content, display_name),
+        "clash-ipcidr-text" => convert_clash_ipcidr_text(content, display_name),
         "auto" => serde_json::from_str(content)
             .ok()
             .and_then(|value| canonical_ir(value, display_name).ok())
@@ -1423,6 +1624,25 @@ pub fn convert_source(content: &str, format: &str, display_name: &str) -> AppRes
     }
 }
 
+pub(crate) fn convert_managed_rule_source(
+    content: &str,
+    format: &str,
+    display_name: &str,
+) -> AppResult<Value> {
+    if content.len() > MAX_INPUT_BYTES {
+        return Err(AppError::invalid_argument("rule source exceeds 64 MiB"));
+    }
+    match format {
+        "clash-classical-yaml" => convert_managed_clash_source(content, display_name),
+        "clash-classical-text" => convert_clash_classical_text(content, display_name, true),
+        "clash-domain-yaml" => convert_clash_domain_yaml(content, display_name),
+        "clash-domain-text" => convert_clash_domain_text(content, display_name),
+        "clash-ipcidr-yaml" => convert_clash_ipcidr_yaml(content, display_name),
+        "clash-ipcidr-text" => convert_clash_ipcidr_text(content, display_name),
+        other => convert_source(content, other, display_name),
+    }
+}
+
 fn convert_clash(content: &str, display_name: &str) -> AppResult<Value> {
     convert_clash_with_policy(content, display_name, false)
 }
@@ -1431,25 +1651,77 @@ pub(crate) fn convert_managed_clash_source(content: &str, display_name: &str) ->
     convert_clash_with_policy(content, display_name, true)
 }
 
-fn convert_clash_with_policy(
-    content: &str,
-    display_name: &str,
-    skip_process_rules: bool,
-) -> AppResult<Value> {
-    let yaml: Value = serde_yaml::from_str(content).map_err(|error| {
-        AppError::invalid_argument(format!("Clash rule YAML is invalid: {error}"))
-    })?;
+fn extract_yaml_payload_strings(content: &str, kind: &str) -> AppResult<Vec<String>> {
+    let yaml: Value = serde_yaml::from_str(content)
+        .map_err(|error| AppError::invalid_argument(format!("Clash {kind} YAML is invalid: {error}")))?;
     let payload = yaml
         .get("payload")
         .and_then(Value::as_array)
         .or_else(|| yaml.as_array())
-        .ok_or_else(|| AppError::invalid_argument("Clash rules must contain a payload array"))?;
-    let mut rules = Vec::with_capacity(payload.len());
-    let mut skipped_process_rules = 0usize;
+        .ok_or_else(|| {
+            AppError::invalid_argument(format!("Clash {kind} YAML must contain a payload array"))
+        })?;
+    let mut entries = Vec::with_capacity(payload.len());
     for entry in payload {
-        let raw = entry
-            .as_str()
-            .ok_or_else(|| AppError::invalid_argument("Clash payload entries must be strings"))?;
+        let raw = entry.as_str().ok_or_else(|| {
+            AppError::invalid_argument(format!("Clash {kind} payload entries must be strings"))
+        })?;
+        entries.push(raw.to_string());
+    }
+    Ok(entries)
+}
+
+fn strip_rule_line_comment_and_quotes(raw: &str) -> &str {
+    let trimmed = raw.trim_start_matches('\u{feff}').trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('#')
+        || trimmed.starts_with("//")
+        || trimmed.starts_with(';')
+    {
+        return "";
+    }
+    let without_comment = trimmed
+        .split('#')
+        .next()
+        .unwrap_or(trimmed)
+        .split("//")
+        .next()
+        .unwrap_or(trimmed)
+        .trim();
+    without_comment
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .or_else(|| {
+            without_comment
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+        })
+        .map(str::trim)
+        .unwrap_or(without_comment)
+}
+
+fn convert_clash_classical_text(
+    content: &str,
+    display_name: &str,
+    skip_process_rules: bool,
+) -> AppResult<Value> {
+    let entries: Vec<String> = content
+        .lines()
+        .map(strip_rule_line_comment_and_quotes)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect();
+    convert_clash_classical_entries(&entries, display_name, skip_process_rules)
+}
+
+fn convert_clash_classical_entries(
+    entries: &[String],
+    display_name: &str,
+    skip_process_rules: bool,
+) -> AppResult<Value> {
+    let mut rules = Vec::with_capacity(entries.len());
+    let mut skipped_process_rules = 0usize;
+    for raw in entries {
         let mut parts = raw.split(',').map(str::trim);
         let source_type = parts.next().unwrap_or("").to_ascii_uppercase();
         let value = parts
@@ -1490,6 +1762,188 @@ fn convert_clash_with_policy(
         json!({ "version": 1, "name": display_name, "rules": rules }),
         display_name,
     )
+}
+
+fn convert_clash_domain_yaml(content: &str, display_name: &str) -> AppResult<Value> {
+    let entries = extract_yaml_payload_strings(content, "domain rule")?;
+    convert_clash_domain_entries(entries.iter().map(String::as_str), "clash-domain-yaml", display_name)
+}
+
+fn convert_clash_domain_text(content: &str, display_name: &str) -> AppResult<Value> {
+    convert_clash_domain_entries(content.lines(), "clash-domain-text", display_name)
+}
+
+fn is_supported_zero_domain_candidate(domain: &str) -> bool {
+    if domain.is_empty() || domain.len() > 253 || domain.starts_with('.') || domain.ends_with('.') {
+        return false;
+    }
+    if domain.contains("..") {
+        return false;
+    }
+    if domain.chars().any(|ch| {
+        ch.is_control()
+            || ch.is_whitespace()
+            || matches!(
+                ch,
+                '*' | '?'
+                    | '+'
+                    | '/'
+                    | '\\'
+                    | ':'
+                    | '@'
+                    | '['
+                    | ']'
+                    | '('
+                    | ')'
+                    | '{'
+                    | '}'
+                    | '|'
+                    | '^'
+                    | '$'
+                    | ','
+                    | ';'
+                    | '\''
+                    | '"'
+                    | '%'
+            )
+    }) {
+        return false;
+    }
+    domain
+        .split('.')
+        .all(|label| !label.is_empty() && label.len() <= 63)
+}
+
+fn convert_clash_domain_entries<'a>(
+    entries: impl IntoIterator<Item = &'a str>,
+    format: &str,
+    display_name: &str,
+) -> AppResult<Value> {
+    let mut rules = Vec::new();
+    let mut skipped_unsupported = 0usize;
+    for raw in entries {
+        let entry = strip_rule_line_comment_and_quotes(raw);
+        if entry.is_empty() {
+            continue;
+        }
+        let (rule_type, candidate) = if let Some(rest) = entry.strip_prefix("+.") {
+            ("domain_suffix", rest)
+        } else if let Some(rest) = entry.strip_prefix('.') {
+            ("domain_suffix", rest)
+        } else {
+            ("domain_exact", entry)
+        };
+        let domain = candidate.trim().trim_end_matches('.');
+        if !is_supported_zero_domain_candidate(domain) {
+            skipped_unsupported += 1;
+            continue;
+        }
+        rules.push(json!({ "type": rule_type, "value": domain }));
+    }
+    if skipped_unsupported > 0 {
+        crate::services::file_logger::emit(
+            "warn",
+            "subscription",
+            "subscription.rule_provider.unsupported_rules_skipped",
+            Some(json!({
+                "ruleSet": display_name,
+                "format": format,
+                "skipped": skipped_unsupported,
+                "reason": "Zero Rule IR v1 does not support wildcard or invalid domain entries"
+            })),
+        );
+    }
+    canonical_ir(
+        json!({ "version": 1, "name": display_name, "rules": rules }),
+        display_name,
+    )
+}
+
+fn convert_clash_ipcidr_yaml(content: &str, display_name: &str) -> AppResult<Value> {
+    let entries = extract_yaml_payload_strings(content, "ipcidr rule")?;
+    convert_clash_ipcidr_entries(entries.iter().map(String::as_str), "clash-ipcidr-yaml", display_name)
+}
+
+fn convert_clash_ipcidr_text(content: &str, display_name: &str) -> AppResult<Value> {
+    convert_clash_ipcidr_entries(content.lines(), "clash-ipcidr-text", display_name)
+}
+
+fn parse_clash_ipcidr_entry(entry: &str) -> Option<(&'static str, String)> {
+    let candidate = entry.split(',').next().unwrap_or(entry).trim();
+    if candidate.is_empty() {
+        return None;
+    }
+    if let Some((ip_str, prefix_str)) = candidate.split_once('/') {
+        let prefix = prefix_str.trim().parse::<u8>().ok()?;
+        if let Ok(ip) = ip_str.trim().parse::<std::net::Ipv4Addr>() {
+            if prefix <= 32 {
+                return Some(("ipv4_cidr", format!("{ip}/{prefix}")));
+            }
+            return None;
+        }
+        if let Ok(ip) = ip_str.trim().parse::<std::net::Ipv6Addr>() {
+            if prefix <= 128 {
+                return Some(("ipv6_cidr", format!("{ip}/{prefix}")));
+            }
+            return None;
+        }
+        None
+    } else if let Ok(ip) = candidate.parse::<std::net::Ipv4Addr>() {
+        Some(("ipv4_cidr", format!("{ip}/32")))
+    } else if let Ok(ip) = candidate.parse::<std::net::Ipv6Addr>() {
+        Some(("ipv6_cidr", format!("{ip}/128")))
+    } else {
+        None
+    }
+}
+
+fn convert_clash_ipcidr_entries<'a>(
+    entries: impl IntoIterator<Item = &'a str>,
+    format: &str,
+    display_name: &str,
+) -> AppResult<Value> {
+    let mut rules = Vec::new();
+    let mut skipped_unsupported = 0usize;
+    for raw in entries {
+        let entry = strip_rule_line_comment_and_quotes(raw);
+        if entry.is_empty() {
+            continue;
+        }
+        match parse_clash_ipcidr_entry(entry) {
+            Some((rule_type, normalized)) => {
+                rules.push(json!({ "type": rule_type, "value": normalized }));
+            }
+            None => {
+                skipped_unsupported += 1;
+            }
+        }
+    }
+    if skipped_unsupported > 0 {
+        crate::services::file_logger::emit(
+            "warn",
+            "subscription",
+            "subscription.rule_provider.unsupported_rules_skipped",
+            Some(json!({
+                "ruleSet": display_name,
+                "format": format,
+                "skipped": skipped_unsupported,
+                "reason": "skipped invalid or unsupported IP/CIDR entries"
+            })),
+        );
+    }
+    canonical_ir(
+        json!({ "version": 1, "name": display_name, "rules": rules }),
+        display_name,
+    )
+}
+
+fn convert_clash_with_policy(
+    content: &str,
+    display_name: &str,
+    skip_process_rules: bool,
+) -> AppResult<Value> {
+    let entries = extract_yaml_payload_strings(content, "rule")?;
+    convert_clash_classical_entries(&entries, display_name, skip_process_rules)
 }
 
 fn build_zrs_artifact(
@@ -2014,6 +2468,572 @@ mod tests {
             .pop()
             .unwrap();
         assert_eq!(next_cycle.kind, AutoUpdateAttemptKind::Initial);
+    }
+
+    #[test]
+    fn fetch_source_blocking_with_route_honors_proxy_and_direct_routes() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use znet_client_capabilities::network::Route;
+
+        let origin_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin_url = format!(
+            "http://{}/rules.yaml",
+            origin_listener.local_addr().unwrap()
+        );
+        let origin_body = "payload:\n  - DOMAIN,direct.example.com\n";
+        let origin_server = std::thread::spawn(move || {
+            let (mut stream, _) = origin_listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf).unwrap();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                origin_body.len(),
+                origin_body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_url = format!("http://{}", proxy_listener.local_addr().unwrap());
+        let proxy_body = "payload:\n  - DOMAIN,proxied.example.com\n";
+        let proxy_server = std::thread::spawn(move || {
+            let (mut stream, _) = proxy_listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            assert!(
+                req.starts_with("GET http://"),
+                "proxy must receive absolute-URI request, got: {req}"
+            );
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                proxy_body.len(),
+                proxy_body
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+
+        let manager = znet_client_core::capability::Manager::default();
+        let source = RuleSetSource {
+            url: origin_url,
+            format: "clash-classical-yaml".to_string(),
+            update_interval_secs: None,
+            user_agent: Some("ZNet-RuleSet-RouteTest/1".to_string()),
+        };
+
+        let proxy_resolver: crate::services::subscription::RouteResolver =
+            std::sync::Arc::new(move |_| {
+                Ok(znet_client_capabilities::network::HopRoute::Static(
+                    Route::Proxy(proxy_url.clone()),
+                ))
+            });
+        let proxied = fetch_source_blocking_with_route(
+            manager.clone(),
+            &source,
+            None,
+            None,
+            Some(&proxy_resolver),
+        )
+        .unwrap();
+        match proxied {
+            FetchOutcome::Modified(resource) => {
+                assert_eq!(String::from_utf8(resource.bytes).unwrap(), proxy_body);
+            }
+            FetchOutcome::NotModified(_) => panic!("expected Modified from proxy"),
+        }
+
+        let direct_resolver: crate::services::subscription::RouteResolver =
+            std::sync::Arc::new(|_| {
+                Ok(znet_client_capabilities::network::HopRoute::Static(
+                    Route::Direct,
+                ))
+            });
+        let direct =
+            fetch_source_blocking_with_route(manager, &source, None, None, Some(&direct_resolver))
+                .unwrap();
+        match direct {
+            FetchOutcome::Modified(resource) => {
+                assert_eq!(String::from_utf8(resource.bytes).unwrap(), origin_body);
+            }
+            FetchOutcome::NotModified(_) => panic!("expected Modified from origin"),
+        }
+
+        proxy_server.join().unwrap();
+        origin_server.join().unwrap();
+    }
+
+    #[test]
+    fn invalidated_managed_proxy_guard_aborts_rule_set_fetch_before_connecting() {
+        use std::net::TcpListener;
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+        use znet_client_capabilities::network::Route;
+
+        // Bind a nonblocking listener pretending to hijack the old proxy port after core exit.
+        let hijacker = TcpListener::bind("127.0.0.1:0").unwrap();
+        hijacker.set_nonblocking(true).unwrap();
+        let hijack_proxy_url = format!("http://{}", hijacker.local_addr().unwrap());
+
+        let still_owned = Arc::new(AtomicBool::new(false));
+        let resolver: crate::services::subscription::RouteResolver = {
+            let still_owned = still_owned.clone();
+            Arc::new(move |_| {
+                if !still_owned.load(Ordering::SeqCst) {
+                    return Err(AppError {
+                        code: "managed_proxy_lost",
+                        message: "managed proxy lost".into(),
+                        details: None,
+                    });
+                }
+                Ok(znet_client_capabilities::network::HopRoute::Static(
+                    Route::Proxy(hijack_proxy_url.clone()),
+                ))
+            })
+        };
+
+        let manager = znet_client_core::capability::Manager::default();
+        let source = RuleSetSource {
+            url: "http://127.0.0.1:9/rules.yaml".to_string(),
+            format: "clash-classical-yaml".to_string(),
+            update_interval_secs: None,
+            user_agent: Some("ZNet-RuleSet-GuardTest/1".to_string()),
+        };
+
+        let err =
+            match fetch_source_blocking_with_route(manager, &source, None, None, Some(&resolver)) {
+                Ok(_) => panic!("invalidated guard must fail before connecting"),
+                Err(err) => err,
+            };
+        assert_eq!(err.code, "managed_proxy_lost");
+
+        // Also test async sync_managed_subscription_sources_with_route aborts immediately!
+        let state = AppState::new(AppConfig::default());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let async_err = rt
+            .block_on(sync_managed_subscription_sources_with_route(
+                &state,
+                "sub-1",
+                "Sub 1",
+                vec![ManagedRuleSetSource {
+                    tag: "demo".into(),
+                    url: "http://127.0.0.1:9/rules.yaml".into(),
+                    format: "clash-classical-yaml".into(),
+                    update_interval_secs: None,
+                    user_agent: None,
+                }],
+                Some(resolver),
+            ))
+            .unwrap_err();
+        assert_eq!(async_err.code, "managed_proxy_lost");
+
+        // Assert ZERO connections ever reached the hijacking listener!
+        assert!(
+            matches!(hijacker.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "hijacking listener must receive 0 connections when managed proxy guard is invalidated"
+        );
+    }
+
+    #[test]
+    fn remote_rule_set_re_evaluates_host_and_scheme_instead_of_inheriting_subscription_proxy() {
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use znet_client_capabilities::network::{HopRoute, Route};
+
+        let https_proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        https_proxy_listener.set_nonblocking(true).unwrap();
+        let https_proxy_url = format!("http://{}", https_proxy_listener.local_addr().unwrap());
+
+        // Case A: Only HTTPS_PROXY is configured; subscription URL is https:// (matches),
+        // but embedded rule-provider is http:// (no matching proxy -> MUST fail before connecting).
+        let https_only_proxy = https_proxy_url.clone();
+        let https_only_resolver =
+            crate::services::subscription::build_subscription_route_resolver_with_probes(
+                Some(true),
+                Arc::new(|| None),
+                Arc::new(|_| None),
+                Arc::new(move |key: &str| match key {
+                    "HTTPS_PROXY" => Some(https_only_proxy.clone()),
+                    _ => None,
+                }),
+            );
+        assert!(matches!(
+            https_only_resolver("https://sub.example/config").unwrap(),
+            HopRoute::Static(Route::Proxy(ref proxy)) if proxy == &https_proxy_url
+        ));
+
+        let manager = znet_client_core::capability::Manager::default();
+        let http_rule_source = RuleSetSource {
+            url: "http://other.example/rules.yaml".to_string(),
+            format: "clash-classical-yaml".to_string(),
+            update_interval_secs: None,
+            user_agent: Some("ZNet-RuleSet-SchemeTest/1".to_string()),
+        };
+        let scheme_err = match fetch_source_blocking_with_route(
+            manager.clone(),
+            &http_rule_source,
+            None,
+            None,
+            Some(&https_only_resolver),
+        ) {
+            Ok(_) => panic!("http:// rule_set must not inherit https:// subscription proxy"),
+            Err(err) => err,
+        };
+        assert_eq!(scheme_err.code, "invalid_argument");
+
+        let state = AppState::new(AppConfig::default());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let async_scheme_err = rt
+            .block_on(sync_managed_subscription_sources_with_route(
+                &state,
+                "sub-scheme",
+                "Sub Scheme",
+                vec![ManagedRuleSetSource {
+                    tag: "http-rules".into(),
+                    url: "http://other.example/rules.yaml".into(),
+                    format: "clash-classical-yaml".into(),
+                    update_interval_secs: None,
+                    user_agent: None,
+                }],
+                Some(https_only_resolver),
+            ))
+            .unwrap_err();
+        assert_eq!(async_scheme_err.code, "invalid_argument");
+
+        // Case B: ALL_PROXY is configured, but NO_PROXY excludes excluded.local;
+        // subscription URL https://sub.example/config matches, while embedded rule-provider
+        // http://excluded.local/rules.yaml MUST fail before connecting.
+        let all_proxy = https_proxy_url.clone();
+        let no_proxy_resolver =
+            crate::services::subscription::build_subscription_route_resolver_with_probes(
+                Some(true),
+                Arc::new(|| None),
+                Arc::new(|_| None),
+                Arc::new(move |key: &str| match key {
+                    "ALL_PROXY" => Some(all_proxy.clone()),
+                    "NO_PROXY" => Some("excluded.local".to_string()),
+                    _ => None,
+                }),
+            );
+        assert!(matches!(
+            no_proxy_resolver("https://sub.example/config").unwrap(),
+            HopRoute::Static(Route::Proxy(ref proxy)) if proxy == &https_proxy_url
+        ));
+        let excluded_rule_source = RuleSetSource {
+            url: "http://excluded.local/rules.yaml".to_string(),
+            format: "clash-classical-yaml".to_string(),
+            update_interval_secs: None,
+            user_agent: Some("ZNet-RuleSet-NoProxyTest/1".to_string()),
+        };
+        let excluded_err = match fetch_source_blocking_with_route(
+            manager,
+            &excluded_rule_source,
+            None,
+            None,
+            Some(&no_proxy_resolver),
+        ) {
+            Ok(_) => panic!("NO_PROXY-excluded rule_set must fail before connecting"),
+            Err(err) => err,
+        };
+        assert_eq!(excluded_err.code, "invalid_argument");
+
+        let async_excluded_err = rt
+            .block_on(sync_managed_subscription_sources_with_route(
+                &state,
+                "sub-noproxy",
+                "Sub NoProxy",
+                vec![ManagedRuleSetSource {
+                    tag: "excluded-rules".into(),
+                    url: "http://excluded.local/rules.yaml".into(),
+                    format: "clash-classical-yaml".into(),
+                    update_interval_secs: None,
+                    user_agent: None,
+                }],
+                Some(no_proxy_resolver),
+            ))
+            .unwrap_err();
+        assert_eq!(async_excluded_err.code, "invalid_argument");
+
+        assert!(
+            matches!(https_proxy_listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "proxy listener must receive 0 connections for rejected remote rule_set targets"
+        );
+    }
+
+    #[test]
+    fn route_policy_error_aborts_subsequent_rule_sets_immediately_with_zero_connections() {
+        use std::net::TcpListener;
+        use std::sync::Arc;
+
+        // Source #2 target listener AND the proxy listener MUST BOTH receive 0 connections
+        // when Source #1 fails with a route-policy error (NO_PROXY exclusion).
+        let second_source_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        second_source_listener.set_nonblocking(true).unwrap();
+        let second_source_url = format!(
+            "http://{}/rules-2.yaml",
+            second_source_listener.local_addr().unwrap()
+        );
+
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        proxy_listener.set_nonblocking(true).unwrap();
+        let proxy_url = format!("http://{}", proxy_listener.local_addr().unwrap());
+
+        let env_proxy = proxy_url.clone();
+        let resolver = crate::services::subscription::build_subscription_route_resolver_with_probes(
+            Some(true),
+            Arc::new(|| None),
+            Arc::new(|_| None),
+            Arc::new(move |key: &str| match key {
+                "HTTP_PROXY" => Some(env_proxy.clone()),
+                "NO_PROXY" => Some("excluded.local".to_string()),
+                _ => None,
+            }),
+        );
+
+        let state = AppState::new(AppConfig::default());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let err = rt
+            .block_on(sync_managed_subscription_sources_with_route(
+                &state,
+                "sub-seq-abort",
+                "Sub Seq Abort",
+                vec![
+                    ManagedRuleSetSource {
+                        tag: "first-excluded".into(),
+                        url: "http://excluded.local/rules-1.yaml".into(),
+                        format: "clash-classical-yaml".into(),
+                        update_interval_secs: None,
+                        user_agent: None,
+                    },
+                    ManagedRuleSetSource {
+                        tag: "second-never-dialed".into(),
+                        url: second_source_url,
+                        format: "clash-classical-yaml".into(),
+                        update_interval_secs: None,
+                        user_agent: None,
+                    },
+                ],
+                Some(resolver),
+            ))
+            .unwrap_err();
+        assert_eq!(err.code, "invalid_argument");
+
+        assert!(
+            matches!(second_source_listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "second rule_set target must receive 0 connections after first fails route policy"
+        );
+        assert!(
+            matches!(proxy_listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "proxy listener must receive 0 connections after first rule_set fails route policy"
+        );
+    }
+
+    #[test]
+    fn clash_domain_and_ipcidr_yaml_and_text_compile_to_verified_zrs() {
+        let domain_yaml = r#"
+payload:
+  - '+.example.com'
+  - '.sub.example.net'
+  - 'exact.example.org'
+  - '*.wildcard.example.com'
+  - 'mid.*.example.com'
+  - ''
+  - '# comment'
+"#;
+        let ir_domain_yaml =
+            convert_source(domain_yaml, "clash-domain-yaml", "DomainYaml").unwrap();
+        let rules = ir_domain_yaml["rules"].as_array().unwrap();
+        assert_eq!(
+            rules,
+            &vec![
+                json!({ "type": "domain_suffix", "value": "example.com" }),
+                json!({ "type": "domain_suffix", "value": "sub.example.net" }),
+                json!({ "type": "domain_exact", "value": "exact.example.org" }),
+            ]
+        );
+        let decoded = decode_json(&serde_json::to_vec(&ir_domain_yaml).unwrap()).unwrap();
+        let (compiled, _) = RuleSetCompiler.compile(decoded).unwrap();
+        let zrs_bytes = encode(&compiled).unwrap();
+        let meta = verify(&zrs_bytes, VerifyMode::FullChecksum).unwrap();
+        assert_eq!(meta.entry_count(), 3);
+
+        let domain_text = "\
+# header comment
++.cdn.example.net
+.edge.example.org
+api.example.com # inline comment
+*.ignored.example.com
+foo.*.bar.example.com
+";
+        let ir_domain_text =
+            convert_source(domain_text, "clash-domain-text", "DomainText").unwrap();
+        let text_rules = ir_domain_text["rules"].as_array().unwrap();
+        assert_eq!(
+            text_rules,
+            &vec![
+                json!({ "type": "domain_suffix", "value": "cdn.example.net" }),
+                json!({ "type": "domain_suffix", "value": "edge.example.org" }),
+                json!({ "type": "domain_exact", "value": "api.example.com" }),
+            ]
+        );
+        let decoded = decode_json(&serde_json::to_vec(&ir_domain_text).unwrap()).unwrap();
+        let (compiled, _) = RuleSetCompiler.compile(decoded).unwrap();
+        let zrs_bytes = encode(&compiled).unwrap();
+        assert_eq!(
+            verify(&zrs_bytes, VerifyMode::FullChecksum)
+                .unwrap()
+                .entry_count(),
+            3
+        );
+
+        let ipcidr_yaml = r#"
+payload:
+  - '198.51.100.0/24'
+  - '203.0.113.7'
+  - '2001:db8::/32'
+  - '2001:db8::1'
+  - 'not-an-ip/24'
+"#;
+        let ir_ip_yaml = convert_source(ipcidr_yaml, "clash-ipcidr-yaml", "IpYaml").unwrap();
+        assert_eq!(
+            ir_ip_yaml["rules"].as_array().unwrap(),
+            &vec![
+                json!({ "type": "ipv4_cidr", "value": "198.51.100.0/24" }),
+                json!({ "type": "ipv4_cidr", "value": "203.0.113.7/32" }),
+                json!({ "type": "ipv6_cidr", "value": "2001:db8::/32" }),
+                json!({ "type": "ipv6_cidr", "value": "2001:db8::1/128" }),
+            ]
+        );
+        let decoded = decode_json(&serde_json::to_vec(&ir_ip_yaml).unwrap()).unwrap();
+        let (compiled, _) = RuleSetCompiler.compile(decoded).unwrap();
+        let zrs_bytes = encode(&compiled).unwrap();
+        assert!(verify(&zrs_bytes, VerifyMode::FullChecksum).unwrap().entry_count() >= 3);
+
+        let ipcidr_text = "\
+# ip list
+192.0.2.0/24
+2001:db8:abcd::/48
+invalid-entry
+";
+        let ir_ip_text = convert_source(ipcidr_text, "clash-ipcidr-text", "IpText").unwrap();
+        assert_eq!(
+            ir_ip_text["rules"].as_array().unwrap(),
+            &vec![
+                json!({ "type": "ipv4_cidr", "value": "192.0.2.0/24" }),
+                json!({ "type": "ipv6_cidr", "value": "2001:db8:abcd::/48" }),
+            ]
+        );
+        let decoded = decode_json(&serde_json::to_vec(&ir_ip_text).unwrap()).unwrap();
+        let (compiled, _) = RuleSetCompiler.compile(decoded).unwrap();
+        let zrs_bytes = encode(&compiled).unwrap();
+        assert_eq!(
+            verify(&zrs_bytes, VerifyMode::FullChecksum)
+                .unwrap()
+                .entry_count(),
+            2
+        );
+    }
+
+    #[test]
+    fn managed_subscription_rule_provider_rejects_non_public_target_by_default() {
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let local_url = format!("http://{}/rules.yaml", listener.local_addr().unwrap());
+
+        let state = AppState::new(AppConfig::default());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let outcome = rt
+            .block_on(sync_managed_subscription_sources_with_route(
+                &state,
+                "sub-ssrf-rule",
+                "Sub SSRF Rule",
+                vec![ManagedRuleSetSource {
+                    tag: "internal-rules".into(),
+                    url: local_url,
+                    format: "clash-classical-yaml".into(),
+                    update_interval_secs: None,
+                    user_agent: None,
+                }],
+                None,
+            ))
+            .unwrap();
+        assert_eq!(outcome.artifacts.len(), 0);
+        assert_eq!(outcome.failures.len(), 1);
+        assert!(
+            matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "loopback listener must receive 0 connections from managed rule-provider sync"
+        );
+    }
+
+    #[test]
+    fn cross_origin_redirect_304_without_conditional_headers_is_rejected_for_rule_set() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let target_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target_url = format!("http://{}/rules.yaml", target_listener.local_addr().unwrap());
+        let target_server = std::thread::spawn(move || {
+            let (mut stream, _) = target_listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let _ = stream.write_all(b"HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n");
+        });
+
+        let origin_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin_url = format!("http://{}/rules.yaml", origin_listener.local_addr().unwrap());
+        let loc = target_url.clone();
+        let origin_server = std::thread::spawn(move || {
+            let (mut stream, _) = origin_listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let resp = format!(
+                "HTTP/1.1 302 Found\r\nLocation: {loc}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        });
+
+        let manager = znet_client_core::capability::Manager::default();
+        let source = RuleSetSource {
+            url: origin_url,
+            format: "clash-classical-yaml".to_string(),
+            update_interval_secs: None,
+            user_agent: Some("ZNet-Sink/test".to_string()),
+        };
+        let previous = RuleSetSourceState {
+            etag: Some("\"v1\"".to_string()),
+            last_modified: None,
+            content_sha256: Some("abc".to_string()),
+            content_bytes: Some(12),
+            last_checked_at_unix_ms: Some(100),
+        };
+        let err = match fetch_source_blocking(manager, &source, Some(&previous), None) {
+            Ok(_) => panic!("cross-origin 304 without conditional headers must be rejected"),
+            Err(err) => err,
+        };
+        assert!(
+            err.message.contains("304"),
+            "unexpected error message: {}",
+            err.message
+        );
+
+        origin_server.join().unwrap();
+        target_server.join().unwrap();
     }
 }
 

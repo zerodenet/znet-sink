@@ -77,6 +77,7 @@ pub(crate) fn prepare_update(current: &AppConfig, patch: AppConfigPatch) -> AppR
                 .tun
                 .as_ref()
                 .is_some_and(|p| p.exclude_cidrs.is_some()));
+    let explicit_bypass_patch = patch.bypass.is_some();
     if let Some(bypass) = patch.bypass {
         config.bypass = Some(bypass);
     }
@@ -186,13 +187,7 @@ pub(crate) fn prepare_update(current: &AppConfig, patch: AppConfigPatch) -> AppR
 
     if let Some(local_proxy) = patch.local_proxy {
         if let Some(host) = local_proxy.host {
-            let host = host.trim().to_string();
-            if host.is_empty() {
-                return Err(AppError::invalid_argument(
-                    "localProxy.host must not be empty",
-                ));
-            }
-            config.local_proxy.host = host;
+            config.local_proxy.host = validate_local_proxy_host(&host)?;
         }
         if let Some(port) = local_proxy.port {
             validate_port(port, "localProxy.port")?;
@@ -310,7 +305,12 @@ pub(crate) fn prepare_update(current: &AppConfig, patch: AppConfigPatch) -> AppR
         config.bypass = None;
     }
     config.local_proxy.source_proxy_config_id = None;
-    super::bypass::normalize(&mut config)?;
+    if explicit_bypass_patch || legacy_bypass_patch {
+        super::bypass::normalize(&mut config)?;
+    } else {
+        // Historical corrupt `app.bypass` must not interlock saving unrelated settings.
+        let _ = super::bypass::normalize(&mut config);
+    }
     normalize_tun_mask(&mut config.tun);
     Ok(config)
 }
@@ -506,6 +506,49 @@ pub fn normalize_menu_keys(keys: Vec<String>) -> Vec<String> {
         .collect()
 }
 
+fn is_multicast_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_multicast(),
+        IpAddr::V6(v6) => {
+            v6.is_multicast() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_multicast())
+        }
+    }
+}
+
+pub fn validate_local_proxy_host(raw: &str) -> AppResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::invalid_argument("监听地址不能为空"));
+    }
+    if trimmed.starts_with('[') || trimmed.ends_with(']') {
+        let bracketed = trimmed
+            .strip_prefix('[')
+            .and_then(|value| value.strip_suffix(']'))
+            .ok_or_else(|| {
+                AppError::invalid_argument("监听地址必须是有效的 IP 地址或 localhost")
+            })?;
+        let ipv6 = bracketed.parse::<Ipv6Addr>().map_err(|_| {
+            AppError::invalid_argument("监听地址必须是有效的 IP 地址或 localhost")
+        })?;
+        if is_multicast_ip(IpAddr::V6(ipv6)) {
+            return Err(AppError::invalid_argument("监听地址不能是组播地址"));
+        }
+        return Ok(ipv6.to_string());
+    }
+    if trimmed.eq_ignore_ascii_case("localhost") {
+        return Ok("localhost".to_string());
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        if is_multicast_ip(ip) {
+            return Err(AppError::invalid_argument("监听地址不能是组播地址"));
+        }
+        return Ok(ip.to_string());
+    }
+    Err(AppError::invalid_argument(
+        "监听地址必须是有效的 IP 地址或 localhost",
+    ))
+}
+
 pub fn validate_port(port: u16, field: &'static str) -> AppResult<()> {
     if port == 0 {
         return Err(AppError::invalid_argument(format!(
@@ -607,7 +650,7 @@ mod tests {
     use super::{
         migrate_builtin_domestic_resolvers, migrate_legacy_recommended_node_dns,
         normalize_network_probe_urls, normalize_proxy_bypass, normalize_tun_cidrs,
-        normalize_tun_mask, prepare_update,
+        normalize_tun_mask, prepare_update, validate_local_proxy_host,
     };
     use crate::models::app_config::{default_network_probe_urls, AppConfig, AppConfigPatch};
 
@@ -759,5 +802,82 @@ mod tests {
         assert!(dns.servers.contains_key("alidns"));
         assert!(dns.servers.contains_key("114dns"));
         assert!(!migrate_builtin_domestic_resolvers(&mut config));
+    }
+
+    #[test]
+    fn local_proxy_host_accepts_valid_ips_and_localhost_and_rejects_invalid_hosts() {
+        for (raw, expected) in [
+            ("127.0.0.1", "127.0.0.1"),
+            (" 127.0.0.1 ", "127.0.0.1"),
+            ("0.0.0.0", "0.0.0.0"),
+            ("::1", "::1"),
+            ("[::1]", "::1"),
+            (" [::1] ", "::1"),
+            ("[2001:db8::1]", "2001:db8::1"),
+            ("::ffff:127.0.0.1", "::ffff:127.0.0.1"),
+            ("[::ffff:127.0.0.1]", "::ffff:127.0.0.1"),
+            ("::", "::"),
+            ("[::]", "::"),
+            ("localhost", "localhost"),
+            (" LOCALHOST ", "localhost"),
+            ("192.168.1.5", "192.168.1.5"),
+        ] {
+            assert_eq!(validate_local_proxy_host(raw).unwrap(), expected, "{raw}");
+            let patch: AppConfigPatch = serde_json::from_value(serde_json::json!({
+                "localProxy": { "host": raw }
+            }))
+            .unwrap();
+            let updated = prepare_update(&AppConfig::default(), patch).unwrap();
+            assert_eq!(updated.local_proxy.host, expected, "{raw}");
+        }
+
+        for empty in ["", "   "] {
+            let error = validate_local_proxy_host(empty).unwrap_err();
+            assert_eq!(error.code, "invalid_argument");
+            assert_eq!(error.message, "监听地址不能为空");
+        }
+
+        for invalid in [
+            "-1",
+            "abc",
+            "999.0.0.1",
+            "127.0.0.1:7890",
+            "127.0.0.1 foo",
+            "[::1",
+            "::1]",
+            "[127.0.0.1]",
+            "[localhost]",
+            "[LOCALHOST]",
+        ] {
+            let error = validate_local_proxy_host(invalid).unwrap_err();
+            assert_eq!(error.code, "invalid_argument", "{invalid}");
+            assert_eq!(
+                error.message, "监听地址必须是有效的 IP 地址或 localhost",
+                "{invalid}"
+            );
+            let patch: AppConfigPatch = serde_json::from_value(serde_json::json!({
+                "localProxy": { "host": invalid }
+            }))
+            .unwrap();
+            let patch_error = prepare_update(&AppConfig::default(), patch).unwrap_err();
+            assert_eq!(patch_error.code, "invalid_argument", "{invalid}");
+            assert_eq!(
+                patch_error.message, "监听地址必须是有效的 IP 地址或 localhost",
+                "{invalid}"
+            );
+        }
+
+        for multicast in [
+            "224.0.0.1",
+            "239.255.255.250",
+            "ff02::1",
+            "[ff02::1]",
+            "::ffff:224.0.0.1",
+            "[::ffff:224.0.0.1]",
+        ] {
+            let error = validate_local_proxy_host(multicast).unwrap_err();
+            assert_eq!(error.code, "invalid_argument", "{multicast}");
+            assert_eq!(error.message, "监听地址不能是组播地址", "{multicast}");
+        }
     }
 }

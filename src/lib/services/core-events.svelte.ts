@@ -151,7 +151,7 @@ class CoreEventsService {
     } catch (e) {
       await this._stop();
       this.status = 'error';
-      this.lastError = String(e);
+      this.lastError = formatEventStreamError(e, '事件流连接失败');
     }
   }
 
@@ -659,6 +659,42 @@ class CoreEventsService {
     await guiState.refreshNodeStateAfterConfigChange();
     if (!this._stopped && scope === this._scope) await this._fetchInitialState();
   }
+}
+
+function formatEventStreamError(error: unknown, fallback = '事件流连接失败'): string {
+  if (typeof error === 'string') {
+    const trimmed = error.trim();
+    return trimmed && trimmed !== '[object Object]' ? trimmed : fallback;
+  }
+  if (error instanceof Error) {
+    const trimmed = error.message.trim();
+    return trimmed && trimmed !== '[object Object]' ? trimmed : fallback;
+  }
+  if (error && typeof error === 'object') {
+    const obj = error as Record<string, unknown>;
+    if (typeof obj.message === 'string' && obj.message.trim() && obj.message.trim() !== '[object Object]') {
+      return obj.message.trim();
+    }
+    const details = obj.details;
+    if (details && typeof details === 'object') {
+      const nestedError = (details as Record<string, unknown>).error;
+      if (nestedError && typeof nestedError === 'object') {
+        const nestedMessage = (nestedError as Record<string, unknown>).message;
+        if (typeof nestedMessage === 'string' && nestedMessage.trim() && nestedMessage.trim() !== '[object Object]') {
+          return nestedMessage.trim();
+        }
+      }
+    }
+    try {
+      const serialized = JSON.stringify(error);
+      if (serialized && serialized !== '{}' && serialized !== '[]') {
+        return serialized;
+      }
+    } catch {
+      // Ignore circular or non-serializable objects.
+    }
+  }
+  return fallback;
 }
 
 function awaitIgnore(promise: Promise<unknown>) {

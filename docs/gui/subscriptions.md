@@ -51,11 +51,12 @@
 
 | 值 | 说明 |
 | --- | --- |
-| `auto` | 自动识别 Zero base64 JSON、Clash YAML 或 base64 YAML |
+| `auto` | 自动识别 Zero base64 JSON、Clash YAML / base64 YAML，或 Base64 / 明文节点 URI 列表 |
 | `zero` | Zero base64 JSON；不接收明文 Zero JSON |
 | `clash` | Clash 明文或 base64 YAML，转换为 Zero 配置 |
+| `uri` | Base64 或明文节点 URI 列表（支持 `vmess://`、`ss://`、`trojan://`、`vless://`、`hysteria2://` / `hy2://`），转换为 Zero 配置并生成默认 `Proxy` 选择组 |
 
-存储层兼容 `zero-base64-json`、`base64-json`、`clash-yaml`、`clash-base64-yaml` 等历史别名。通用节点 URI 列表不在支持范围。
+存储层兼容 `zero-base64-json`、`base64-json`、`clash-yaml`、`clash-base64-yaml`、`base64-uri-list`、`v2rayn` 等别名。URI 列表中若包含无法解析或未支持的协议/传输行，会明确拒绝导入而不静默丢弃节点。
 
 Clash 路由转换支持三段式 `DOMAIN`、`DOMAIN-SUFFIX`、`DOMAIN-KEYWORD`、`IP-CIDR`、`IP-CIDR6`、`GEOIP`、`RULE-SET`，以及末尾的两段式 `MATCH`。规则目标必须存在。额外修饰参数（包括 `no-resolve`）、未支持的规则类型、错误目标、非末尾 MATCH 均明确拒绝；不会删除这些规则后宣称成功。此处声明的是转换范围，实际 GEOIP 数据、协议与运行配置仍需通过 Zero 校验。
 

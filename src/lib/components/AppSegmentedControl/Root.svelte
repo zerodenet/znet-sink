@@ -9,41 +9,52 @@
   > & {
     value?: string;
     onValueChange?: (value: string) => void;
+    variant?: 'default' | 'mobile';
+    compact?: boolean;
     children?: Snippet;
   };
 
   let {
     value = $bindable(''),
     onValueChange,
+    variant = 'default',
+    compact = false,
     disabled = false,
     class: className,
     children,
     ...restProps
   }: Props = $props();
 
-  let lastValue = $state(value);
-
-  $effect(() => {
-    if (value) lastValue = value;
-  });
-
   function handleValueChange(nextValue: string) {
+    // Disallow unselecting the active segment in single-choice segmented controls.
     if (!nextValue) {
-      value = lastValue;
       return;
     }
-    lastValue = nextValue;
-    onValueChange?.(nextValue);
+    if (onValueChange) {
+      // Controlled mode: let the parent decide whether to update `value` so rejected
+      // async transitions (e.g. failed proxy mode switch) rebound cleanly.
+      onValueChange(nextValue);
+      return;
+    }
+    value = nextValue;
   }
 </script>
 
 <ToggleGroup.Root
   type="single"
-  bind:value
+  bind:value={() => value ?? '', () => {}}
   onValueChange={handleValueChange}
   {disabled}
   data-slot="segmented-root"
-  class={cn('znet-segmented-root', className)}
+  data-variant={variant}
+  class={cn(
+    variant === 'mobile'
+      ? compact
+        ? 'inline-flex flex-none items-center rounded-[9px] bg-m-seg p-[2px]'
+        : 'flex w-full items-center rounded-[11px] bg-m-seg p-[3px]'
+      : 'znet-segmented-root',
+    className,
+  )}
   {...restProps}
 >
   {@render children?.()}

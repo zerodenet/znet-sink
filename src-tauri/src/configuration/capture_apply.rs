@@ -126,24 +126,72 @@ impl Backend for Live<'_> {
         Ok(Snapshot { identity, tun })
     }
     async fn apply(&self, config: &Value) -> AppResult<KernelRuntimeIdentity> {
+        let _config_apply_guard = self.state.runtime_host().lock_config_apply().await;
         if let Some(pinned) = &self.pinned {
             let expected = pinned.expected()?;
-            let receipt = super::apply::apply_with_bound_identity(
+            let suspended = self
+                .state
+                .runtime_host()
+                .suspend_managed_http_proxy_if_changing(
+                    Some(pinned.control.endpoint_path()),
+                    config,
+                );
+            let receipt = match super::apply::apply_with_bound_identity(
                 self.state.capabilities(),
                 config.clone(),
                 pinned.control.clone(),
                 &expected,
             )
-            .await?;
+            .await
+            {
+                Ok(receipt) => receipt,
+                Err(error) => {
+                    self.state
+                        .runtime_host()
+                        .restore_suspended_managed_http_proxy(suspended, &error);
+                    return Err(error);
+                }
+            };
             pinned.advance(&receipt)?;
+            self.state
+                .runtime_host()
+                .update_managed_http_proxy_for_endpoint(
+                    pinned.control.endpoint_path(),
+                    Some(receipt.core_instance_id.as_str()),
+                    None,
+                    config,
+                );
             return Ok(receipt);
         }
-        super::apply::apply_with_identity(
+        let endpoint = crate::kernel::protocol::endpoint_from_options(Some(&self.options))?;
+        let suspended = self
+            .state
+            .runtime_host()
+            .suspend_managed_http_proxy_if_changing(Some(endpoint.path.as_str()), config);
+        let receipt = match super::apply::apply_with_identity(
             self.state.capabilities(),
             config.clone(),
             self.options.clone(),
         )
         .await
+        {
+            Ok(receipt) => receipt,
+            Err(error) => {
+                self.state
+                    .runtime_host()
+                    .restore_suspended_managed_http_proxy(suspended, &error);
+                return Err(error);
+            }
+        };
+        self.state
+            .runtime_host()
+            .update_managed_http_proxy_for_endpoint(
+                &endpoint.path,
+                Some(receipt.core_instance_id.as_str()),
+                None,
+                config,
+            );
+        Ok(receipt)
     }
     async fn stop(&self) -> AppResult<()> {
         crate::services::native_operation::execute_async(
@@ -272,15 +320,29 @@ async fn apply_profile_inner(
     let next_params =
         super::preferences::tun_params_for(&next_app, &next_source, next_app.tun.clone())?;
     ensure_capture_plan(pinned.as_ref().map(|p| &p.capture), &next_params)?;
-    let previous_id = crate::services::common::lock(state.proxy_configs(), "proxy_config")?
+    let previous_active = crate::services::common::lock(state.proxy_configs(), "proxy_config")?
         .iter()
         .find(|p| p.active)
+        .cloned();
+    let previous_id = previous_active
+        .as_ref()
+        .filter(|p| p.content.as_ref().is_some_and(Value::is_object))
         .map(|p| p.id.clone());
-    let previous_config = crate::services::rule_overlay::compose_effective_config_for(
-        state,
-        &previous_source,
-        previous_id.as_deref(),
-    )?;
+    let previous_config = if previous_id.is_some() {
+        crate::services::rule_overlay::compose_effective_config_for(
+            state,
+            &previous_source,
+            previous_id.as_deref(),
+        )?
+    } else {
+        // Bootstrap empty state has no active profile material; do not compose `{}`
+        // (which lacks `route.final` and would deadlock first-time import/sync/activation).
+        json!({
+            "inbounds": [],
+            "outbounds": [{ "tag": "direct", "protocol": { "type": "direct" } }],
+            "route": { "final": { "type": "direct" } }
+        })
+    };
     let identity = Box::pin(apply(
         &Live {
             state,

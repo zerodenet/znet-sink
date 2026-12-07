@@ -181,12 +181,14 @@ pub(super) fn spawn_monitor(
                 process.status.exit_reason = Some(reason);
                 process.status.exited_at_unix_ms = Some(crate::services::common::now_unix_ms());
                 process.child = None;
+                let dial_gate_to_drain = process.invalidate_and_take_dial_gate();
                 process.status.pid = None;
                 if let Some(endpoint) = process.endpoint.take() {
                     crate::kernel::connection::reset_endpoint(&endpoint);
                 }
                 let stderr_handle = process.stderr_handle.take();
                 drop(process);
+                dial_gate_to_drain.close_and_drain();
                 if let Some(handle) = stderr_handle {
                     let _ = handle.join();
                 }

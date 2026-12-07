@@ -17,11 +17,13 @@ vite.config.ts.timestamp-*
 *.pfx
 .pnpm-store
 src-tauri/target/
+src-tauri/crates/mobile-runtime/target/
 /sdk/rust/target/
 /sdk/rust/Cargo.lock
 # Local agent / tooling config dirs (project-local, not shared in repo)
 .agents/
 .claude/
+.codegraph/
 .codex/
 .opencode/
 

@@ -1,0 +1,5428 @@
+import assert from 'node:assert/strict';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { stripTypeScriptTypes } from 'node:module';
+import { test } from 'node:test';
+
+const stateSrc = readFileSync('src/lib/features/mobile-v2/state.svelte.ts', 'utf8');
+const coreSrc = readFileSync('src/lib/services/core.ts', 'utf8');
+const dnsConfigSrc = readFileSync('src/lib/services/dns-config.ts', 'utf8');
+const bypassDefaults = JSON.parse(readFileSync('src/lib/constants/bypass-defaults.json', 'utf8'));
+
+function loadPureCoreErrorHelpers() {
+  const startMarker = 'export function getAppErrorInfo(';
+  const endMarker = 'export function handleAppError(';
+  const start = coreSrc.indexOf(startMarker);
+  const end = coreSrc.indexOf(endMarker);
+  assert.ok(start >= 0 && end > start, 'getAppErrorInfo must exist in core.ts');
+  const errorHelpersJs = stripTypeScriptTypes(
+    coreSrc.slice(start, end).replace(/\bexport\s+(?=function\b)/g, ''),
+    { mode: 'strip' },
+  );
+  return new Function(
+    `${errorHelpersJs}\nreturn { getAppErrorInfo, getAppErrorMessage };`,
+  )();
+}
+
+function loadPureDnsConfigHelpers() {
+  const startMarker = "export const DNS_DETOUR_ROUTE_FINAL = '$route_final';";
+  const endMarker = 'export async function loadGlobalDnsSettings(';
+  const start = dnsConfigSrc.indexOf(startMarker);
+  const end = dnsConfigSrc.indexOf(endMarker);
+  assert.ok(start >= 0 && end > start, 'pure DNS config section must exist in dns-config.ts');
+  const tsSlice = dnsConfigSrc
+    .slice(start, end)
+    .replace(/\bexport\s+(?=(?:type|interface|function|const)\b)/g, '');
+  const jsSlice = stripTypeScriptTypes(tsSlice, { mode: 'strip' });
+  const factory = new Function(
+    `${jsSlice}\nreturn { DNS_DETOUR_ROUTE_FINAL, createRecommendedDnsConfig, getDnsAddressFamilyPolicy, projectDnsSettings, readDnsSettings, setDnsAddressFamilyPolicy, setDnsMode, validateDnsDraft };`,
+  );
+  return factory();
+}
+
+function loadPureHelpersFromState(dnsConfigHelpers, coreErrorHelpers) {
+  const startMarker = 'export type RemoteDnsValidationResult =';
+  const endMarker = 'function hasTauriBackend(): boolean {';
+  const start = stateSrc.indexOf(startMarker);
+  const end = stateSrc.indexOf(endMarker);
+  assert.ok(start >= 0 && end > start, 'pure helper section must exist in state.svelte.ts');
+  const tsSlice = stateSrc
+    .slice(start, end)
+    .replace(/\bexport\s+(?=(?:type|interface|function|const)\b)/g, '');
+  const jsSlice = stripTypeScriptTypes(tsSlice, { mode: 'strip' });
+  const factory = new Function(
+    'bypassDefaults',
+    'createRecommendedDnsConfig',
+    'getDnsAddressFamilyPolicy',
+    'projectDnsSettings',
+    'readDnsSettings',
+    'setDnsAddressFamilyPolicy',
+    'setDnsMode',
+    'validateDnsDraft',
+    'getAppErrorInfo',
+    `${jsSlice}\nreturn { validateRemoteDnsInput, validateOptionalDnsInput, formatDnsServerToRemoteDns, parseDnsExcludeDomains, formatMobileDnsSummary, readMobileDnsFromConfig, createRecommendedMobileDnsDraft, buildMobileDnsDraft, computeDnsSnapshotDigest, checkDnsConcurrency, buildMobileDnsPatch, readTunBypassLanFromConfig, mergeBypassLanRules, DEFAULT_URL_TEST_URL, DEFAULT_URL_TEST_TOLERANCE_MS, DEFAULT_LOCAL_PROXY_HOST, DEFAULT_LOCAL_PROXY_PORT, DEFAULT_TUN_MTU, MIN_TUN_MTU, MAX_TUN_MTU, URL_TEST_PRESETS, validateUrlTestUrl, validateUrlTestTolerance, formatUrlTestHostSubtitle, isValidLocalProxyHost, validateLocalProxyEndpoint, buildLocalProxyPartialPatch, buildUrlTestPartialPatch, formatLocalProxyEndpoint, formatMixedEndpointSummary, validateTunMtu, parseCustomBypassRules, extractCustomBypassRules, buildBypassConfigWithCustomRules, OVERVIEW_MBPS_TO_BPS, overviewRateMbToBps, extractMobileSpeedSeries, validateProfileWebsiteUrl, validateSubscriptionHttpUrl, buildSubscriptionImportPayload, formatFlowCloseError, summarizeFlowCloseReceipt, resolvePowerOrbTapAction, summarizeCloseConnectionsOutcome, isDnsConflictError, validateDnsSavePreconditions, validateBatchCloseInventoryId, formatMobileErrorMessage };`,
+  );
+  return factory(
+    bypassDefaults,
+    dnsConfigHelpers.createRecommendedDnsConfig,
+    dnsConfigHelpers.getDnsAddressFamilyPolicy,
+    dnsConfigHelpers.projectDnsSettings,
+    dnsConfigHelpers.readDnsSettings,
+    dnsConfigHelpers.setDnsAddressFamilyPolicy,
+    dnsConfigHelpers.setDnsMode,
+    dnsConfigHelpers.validateDnsDraft,
+    coreErrorHelpers.getAppErrorInfo,
+  );
+}
+
+function loadDemoDataModule() {
+  const demoSrc = readFileSync('src/lib/features/mobile-v2/demo-data.ts', 'utf8');
+  const stripped = demoSrc.replace(/\bexport\s+(?=(?:type|interface|function|const)\b)/g, '');
+  const jsSlice = stripTypeScriptTypes(stripped, { mode: 'strip' });
+  const factory = new Function(
+    `${jsSlice}\nreturn { DEMO_PROFILES, DEMO_CONNECTIONS, getDemoConnectionCounts, getDemoConnectionsForMode };`,
+  );
+  return factory();
+}
+
+const coreErrorHelpers = loadPureCoreErrorHelpers();
+const dnsConfigHelpers = loadPureDnsConfigHelpers();
+const helpers = loadPureHelpersFromState(dnsConfigHelpers, coreErrorHelpers);
+const demoModule = loadDemoDataModule();
+
+test('F3: validateRemoteDnsInput & validateOptionalDnsInput accept IPv4, IPv6, DoH, DoT, DoQ, UDP, system and reject invalid inputs', () => {
+  const ipv4 = helpers.validateRemoteDnsInput('8.8.8.8');
+  assert.equal(ipv4.ok, true);
+  assert.deepEqual(ipv4.server, { type: 'udp', host: '8.8.8.8', port: 53 });
+  assert.equal(ipv4.normalized, '8.8.8.8');
+
+  const ipv4Port = helpers.validateRemoteDnsInput('1.1.1.1:5353');
+  assert.equal(ipv4Port.ok, true);
+  assert.deepEqual(ipv4Port.server, { type: 'udp', host: '1.1.1.1', port: 5353 });
+  assert.equal(ipv4Port.normalized, '1.1.1.1:5353');
+
+  const ipv6 = helpers.validateRemoteDnsInput('2606:4700:4700::1111');
+  assert.equal(ipv6.ok, true);
+  assert.deepEqual(ipv6.server, { type: 'udp', host: '2606:4700:4700::1111', port: 53 });
+
+  const doh = helpers.validateRemoteDnsInput('https://dns.google/dns-query');
+  assert.equal(doh.ok, true);
+  assert.deepEqual(doh.server, {
+    type: 'doh',
+    host: 'dns.google',
+    port: 443,
+    path: '/dns-query',
+  });
+  assert.equal(doh.normalized, 'https://dns.google/dns-query');
+
+  const dot = helpers.validateRemoteDnsInput('tls://1.1.1.1:853');
+  assert.equal(dot.ok, true);
+  assert.deepEqual(dot.server, { type: 'dot', host: '1.1.1.1', port: 853 });
+  assert.equal(dot.normalized, 'tls://1.1.1.1');
+
+  const doq = helpers.validateRemoteDnsInput('quic://dns.adguard-dns.com:853');
+  assert.equal(doq.ok, true);
+  assert.deepEqual(doq.server, { type: 'doq', host: 'dns.adguard-dns.com', port: 853 });
+  assert.equal(doq.normalized, 'quic://dns.adguard-dns.com');
+
+  const sys = helpers.validateRemoteDnsInput('SYSTEM');
+  assert.equal(sys.ok, true);
+  assert.deepEqual(sys.server, { type: 'system' });
+  assert.equal(sys.normalized, 'system');
+
+  const emptyOpt = helpers.validateOptionalDnsInput('   ');
+  assert.deepEqual(emptyOpt, { ok: true, empty: true, normalized: '', server: undefined });
+
+  const filledOpt = helpers.validateOptionalDnsInput('223.5.5.5');
+  assert.equal(filledOpt.ok, true);
+  assert.equal(filledOpt.empty, false);
+  assert.deepEqual(filledOpt.server, { type: 'udp', host: '223.5.5.5', port: 53 });
+
+  for (const invalid of ['', '   ', 'abc', '999.999.1.1', 'http://1.1.1.1/dns-query', '1.1.1.1:99999', '1.1.1.1 bad']) {
+    const res = helpers.validateRemoteDnsInput(invalid);
+    assert.equal(res.ok, false, `expected "${invalid}" to be rejected`);
+  }
+});
+
+test('F3: canonical 3-mode DNS (fake_ip / real / disabled), dnsHijack, servers, address_family, Fake-IP fields, and untouched desktop preservation', () => {
+  const existing = {
+    enabled: true,
+    dnsHijack: true,
+    config: {
+      servers: {
+        cloudflare: {
+          type: 'doh',
+          host: 'cloudflare-dns.com',
+          port: 443,
+          path: '/dns-query',
+          bootstrap: ['1.1.1.1'],
+          detour: '$route_final',
+        },
+        alidns: {
+          type: 'doh',
+          host: 'dns.alidns.com',
+          port: 443,
+          path: '/dns-query',
+          bootstrap: ['223.5.5.5'],
+        },
+        corp: {
+          type: 'udp',
+          host: '10.0.0.53',
+          port: 53,
+        },
+      },
+      default_server: 'cloudflare',
+      dispatch: [
+        { condition: { type: 'domain', values: ['cn'] }, server: 'alidns' },
+        { condition: { type: 'domain', values: ['corp.internal'] }, server: 'corp' },
+      ],
+      cache: { max_entries: 2048, max_ttl_seconds: 600 },
+      reverse_mapping: { max_entries: 1024, max_domains_per_address: 8, max_ttl_seconds: 300 },
+      policy: {
+        timeout_ms: 4500,
+        fallback_servers: ['alidns'],
+        node_server: 'alidns',
+        direct_server: 'alidns',
+        address_family: 'prefer_ipv4',
+        reject_address_cidrs: ['0.0.0.0/32'],
+      },
+      answer: {
+        type: 'fake_ip',
+        cidr: '198.18.0.0/15',
+        ipv6_cidr: 'fd00::/96',
+        ttl_seconds: 43200,
+        max_entries: 4096,
+        exclude_domains: ['local.test'],
+      },
+    },
+  };
+
+  // 1. Read canonical config into mobile snapshot
+  const initial = helpers.readMobileDnsFromConfig(existing);
+  assert.deepEqual(initial, {
+    mode: 'fake_ip',
+    dnsHijack: true,
+    defaultServer: 'https://cloudflare-dns.com/dns-query',
+    directServer: 'https://dns.alidns.com/dns-query',
+    nodeServer: 'https://dns.alidns.com/dns-query',
+    addressFamily: 'prefer_ipv4',
+    fakeIpCidr: '198.18.0.0/15',
+    fakeIpIpv6Cidr: 'fd00::/96',
+    fakeIpExcludeDomains: ['local.test'],
+    dispatchCount: 2,
+  });
+
+  // 2. Update default/direct/node servers, address_family, and Fake-IP fields in fake_ip mode
+  const fakeIpPatch = helpers.buildMobileDnsPatch(existing, {
+    mode: 'fake_ip',
+    dnsHijack: true,
+    defaultServer: 'https://dns.google/dns-query',
+    directServer: '223.5.5.5',
+    nodeServer: 'https://dns.alidns.com/dns-query',
+    addressFamily: 'prefer_ipv6',
+    fakeIpCidr: '198.18.0.0/16',
+    fakeIpIpv6Cidr: 'fc00::/64',
+    fakeIpExcludeDomains: 'local.test, *.lan\nprinter.home, local.test',
+  });
+
+  assert.equal(fakeIpPatch.enabled, true);
+  assert.equal(fakeIpPatch.dnsHijack, true);
+  assert.equal(fakeIpPatch.config.default_server, 'cloudflare');
+  assert.equal(fakeIpPatch.config.servers.cloudflare.host, 'dns.google');
+  assert.equal(fakeIpPatch.config.servers.cloudflare.detour, '$route_final');
+  // alidns is referenced by dispatch & node_server, so editing direct_server must NOT overwrite alidns
+  assert.deepEqual(fakeIpPatch.config.servers.alidns, existing.config.servers.alidns);
+  assert.deepEqual(fakeIpPatch.config.servers.corp, existing.config.servers.corp);
+  assert.equal(fakeIpPatch.config.policy.direct_server, 'direct');
+  assert.deepEqual(fakeIpPatch.config.servers.direct, { type: 'udp', host: '223.5.5.5', port: 53 });
+  assert.equal(fakeIpPatch.config.policy.node_server, 'alidns');
+  assert.equal(fakeIpPatch.config.policy.address_family, 'prefer_ipv6');
+  assert.equal(fakeIpPatch.config.policy.timeout_ms, 4500);
+  assert.deepEqual(fakeIpPatch.config.policy.reject_address_cidrs, ['0.0.0.0/32']);
+  assert.deepEqual(fakeIpPatch.config.dispatch, existing.config.dispatch);
+  assert.deepEqual(fakeIpPatch.config.cache, existing.config.cache);
+  assert.deepEqual(fakeIpPatch.config.reverse_mapping, existing.config.reverse_mapping);
+  assert.equal(fakeIpPatch.config.answer.type, 'fake_ip');
+  assert.equal(fakeIpPatch.config.answer.cidr, '198.18.0.0/16');
+  assert.equal(fakeIpPatch.config.answer.ipv6_cidr, 'fc00::/64');
+  assert.equal(fakeIpPatch.config.answer.ttl_seconds, 43200);
+  assert.equal(fakeIpPatch.config.answer.max_entries, 4096);
+  assert.deepEqual(fakeIpPatch.config.answer.exclude_domains, ['local.test', '*.lan', 'printer.home']);
+
+  const afterFakeIp = helpers.readMobileDnsFromConfig(fakeIpPatch);
+  assert.deepEqual(afterFakeIp, {
+    mode: 'fake_ip',
+    dnsHijack: true,
+    defaultServer: 'https://dns.google/dns-query',
+    directServer: '223.5.5.5',
+    nodeServer: 'https://dns.alidns.com/dns-query',
+    addressFamily: 'prefer_ipv6',
+    fakeIpCidr: '198.18.0.0/16',
+    fakeIpIpv6Cidr: 'fc00::/64',
+    fakeIpExcludeDomains: ['local.test', '*.lan', 'printer.home'],
+    dispatchCount: 2,
+  });
+
+  // 3. Switch to real IP mode with dnsHijack disabled, ipv4_only, and cleared directServer
+  const realPatch = helpers.buildMobileDnsPatch(fakeIpPatch, {
+    mode: 'real',
+    dnsHijack: false,
+    defaultServer: 'https://dns.google/dns-query',
+    directServer: '',
+    nodeServer: '119.29.29.29',
+    addressFamily: 'ipv4_only',
+    fakeIpCidr: '198.18.0.0/16',
+    fakeIpIpv6Cidr: '',
+    fakeIpExcludeDomains: '',
+  });
+  assert.equal(realPatch.enabled, true);
+  assert.equal(realPatch.dnsHijack, false);
+  assert.equal(realPatch.config.answer.type, 'real');
+  assert.equal(realPatch.config.policy.address_family, 'ipv4_only');
+  assert.equal(realPatch.config.policy.direct_server, undefined);
+  assert.equal(realPatch.config.policy.node_server, 'node');
+  assert.deepEqual(realPatch.config.servers.node, { type: 'udp', host: '119.29.29.29', port: 53 });
+  assert.deepEqual(realPatch.config.dispatch, existing.config.dispatch);
+
+  const afterReal = helpers.readMobileDnsFromConfig(realPatch);
+  assert.equal(afterReal.mode, 'real');
+  assert.equal(afterReal.dnsHijack, false);
+  assert.equal(afterReal.directServer, '');
+  assert.equal(afterReal.nodeServer, '119.29.29.29');
+  assert.equal(afterReal.addressFamily, 'ipv4_only');
+  assert.equal(afterReal.dispatchCount, 2);
+
+  // 4. Switch to disabled mode: turns off enabled & dnsHijack while preserving servers, dispatch, and policy
+  const disabledPatch = helpers.buildMobileDnsPatch(realPatch, {
+    mode: 'disabled',
+    dnsHijack: true, // must be forced false when disabled
+    defaultServer: '9.9.9.9',
+    directServer: '',
+    nodeServer: '119.29.29.29',
+    addressFamily: 'ipv6_only',
+    fakeIpCidr: '198.18.0.0/15',
+    fakeIpIpv6Cidr: '',
+    fakeIpExcludeDomains: '',
+  });
+  assert.equal(disabledPatch.enabled, false);
+  assert.equal(disabledPatch.dnsHijack, false);
+  assert.equal(disabledPatch.config.policy.address_family, 'ipv6_only');
+  assert.deepEqual(disabledPatch.config.dispatch, existing.config.dispatch);
+  assert.deepEqual(disabledPatch.config.servers.corp, existing.config.servers.corp);
+  const afterDisabled = helpers.readMobileDnsFromConfig(disabledPatch);
+  assert.equal(afterDisabled.mode, 'disabled');
+  assert.equal(afterDisabled.dnsHijack, false);
+  assert.equal(afterDisabled.defaultServer, '9.9.9.9');
+  assert.equal(afterDisabled.dispatchCount, 2);
+});
+
+test('F3: canonical validateDnsDraft catches invalid Fake-IP CIDR, invalid IPv6 CIDR, and missing node_server with detour', () => {
+  const recommended = helpers.createRecommendedMobileDnsDraft('fake_ip');
+  assert.equal(recommended.snapshot.mode, 'fake_ip');
+  assert.equal(recommended.snapshot.dnsHijack, true);
+  assert.equal(recommended.snapshot.defaultServer, 'https://cloudflare-dns.com/dns-query');
+  assert.equal(recommended.snapshot.directServer, '');
+  assert.equal(recommended.snapshot.nodeServer, 'https://dns.alidns.com/dns-query');
+  assert.equal(recommended.snapshot.addressFamily, 'prefer_ipv4');
+  assert.equal(recommended.snapshot.fakeIpCidr, '198.18.0.0/15');
+  assert.equal(recommended.snapshot.dispatchCount, 0);
+
+  // Valid recommended config builds cleanly with 0 errors
+  const validBuilt = helpers.buildMobileDnsDraft(recommended.baseConfig, {
+    mode: recommended.snapshot.mode,
+    dnsHijack: recommended.snapshot.dnsHijack,
+    defaultServer: recommended.snapshot.defaultServer,
+    directServer: recommended.snapshot.directServer,
+    nodeServer: recommended.snapshot.nodeServer,
+    addressFamily: recommended.snapshot.addressFamily,
+    fakeIpCidr: recommended.snapshot.fakeIpCidr,
+    fakeIpIpv6Cidr: recommended.snapshot.fakeIpIpv6Cidr,
+    fakeIpExcludeDomains: recommended.snapshot.fakeIpExcludeDomains,
+  });
+  assert.equal(validBuilt.ok, true);
+
+  // Invalid Fake-IP IPv4 CIDR rejected
+  const badCidr = helpers.buildMobileDnsDraft(recommended.baseConfig, {
+    mode: 'fake_ip',
+    dnsHijack: true,
+    defaultServer: recommended.snapshot.defaultServer,
+    directServer: '',
+    nodeServer: recommended.snapshot.nodeServer,
+    addressFamily: 'prefer_ipv4',
+    fakeIpCidr: '198.18.0.0',
+    fakeIpIpv6Cidr: '',
+    fakeIpExcludeDomains: '',
+  });
+  assert.equal(badCidr.ok, false);
+  assert.ok(badCidr.issues.some((i) => i.field === 'answer.cidr'));
+
+  // Invalid Fake-IP IPv6 CIDR rejected
+  const badIpv6Cidr = helpers.buildMobileDnsDraft(recommended.baseConfig, {
+    mode: 'fake_ip',
+    dnsHijack: true,
+    defaultServer: recommended.snapshot.defaultServer,
+    directServer: '',
+    nodeServer: recommended.snapshot.nodeServer,
+    addressFamily: 'prefer_ipv4',
+    fakeIpCidr: '198.18.0.0/15',
+    fakeIpIpv6Cidr: '198.18.0.0/15',
+    fakeIpExcludeDomains: '',
+  });
+  assert.equal(badIpv6Cidr.ok, false);
+  assert.ok(badIpv6Cidr.issues.some((i) => i.field === 'answer.ipv6_cidr'));
+
+  // Clearing node_server while detoured default_server exists is caught by canonical validateDnsDraft
+  const missingNode = helpers.buildMobileDnsDraft(recommended.baseConfig, {
+    mode: 'fake_ip',
+    dnsHijack: true,
+    defaultServer: recommended.snapshot.defaultServer,
+    directServer: '',
+    nodeServer: '',
+    addressFamily: 'prefer_ipv4',
+    fakeIpCidr: '198.18.0.0/15',
+    fakeIpIpv6Cidr: '',
+    fakeIpExcludeDomains: '',
+  });
+  assert.equal(missingNode.ok, false);
+  assert.ok(missingNode.issues.some((i) => i.field === 'policy.node_server'));
+
+  // Recommended real mode has dnsHijack=false and real answer
+  const recommendedReal = helpers.createRecommendedMobileDnsDraft('real');
+  assert.equal(recommendedReal.snapshot.mode, 'real');
+  assert.equal(recommendedReal.snapshot.dnsHijack, false);
+  assert.equal(recommendedReal.baseConfig.config.answer.type, 'real');
+});
+
+test('F3: formatMobileDnsSummary displays all 3 modes and active remote/direct DNS cleanly', () => {
+  assert.deepEqual(
+    helpers.formatMobileDnsSummary('fake_ip', 'https://cloudflare-dns.com/dns-query', ''),
+    {
+      modeLabel: 'Fake-IP',
+      subtitle: '远程 https://cloudflare-dns.com/dns-query',
+    },
+  );
+  assert.deepEqual(
+    helpers.formatMobileDnsSummary('real', 'https://1.1.1.1/dns-query', '223.5.5.5'),
+    {
+      modeLabel: '真实 IP',
+      subtitle: '远程 1.1.1.1 · 直连 223.5.5.5',
+    },
+  );
+  assert.deepEqual(
+    helpers.formatMobileDnsSummary('disabled', '1.1.1.1', '223.5.5.5'),
+    {
+      modeLabel: '已停用',
+      subtitle: '跟随系统解析',
+    },
+  );
+});
+
+test('F3: mergeBypassLanRules preserves existing custom bypass rules when toggling LAN bypass on/off', () => {
+  const existingWithCustom = {
+    localNetworks: false,
+    rules: [...bypassDefaults, 'corp.internal', '100.64.0.0/10'],
+  };
+
+  assert.equal(helpers.readTunBypassLanFromConfig(existingWithCustom), true);
+
+  // Turning LAN bypass OFF removes ONLY default LAN entries and keeps custom rules intact
+  const disabled = helpers.mergeBypassLanRules(existingWithCustom, false);
+  assert.equal(disabled.localNetworks, false);
+  assert.deepEqual(disabled.rules, ['corp.internal', '100.64.0.0/10']);
+  assert.equal(helpers.readTunBypassLanFromConfig(disabled), false);
+
+  // Turning LAN bypass ON restores default LAN entries while preserving custom rules without duplicates
+  const reenabled = helpers.mergeBypassLanRules(disabled, true);
+  assert.equal(reenabled.localNetworks, true);
+  assert.ok(reenabled.rules.includes('corp.internal'));
+  assert.ok(reenabled.rules.includes('100.64.0.0/10'));
+  for (const entry of bypassDefaults) {
+    assert.ok(reenabled.rules.includes(entry), `missing default LAN entry ${entry}`);
+  }
+  assert.equal(reenabled.rules.length, bypassDefaults.length + 2);
+  assert.equal(helpers.readTunBypassLanFromConfig(reenabled), true);
+
+  // Toggling from legacy localNetworks:true + custom rules also preserves custom rules
+  const legacyEnabled = { localNetworks: true, rules: ['intranet.example', '192.168.0.0/16'] };
+  const legacyDisabled = helpers.mergeBypassLanRules(legacyEnabled, false);
+  assert.deepEqual(legacyDisabled, { localNetworks: false, rules: ['intranet.example'] });
+});
+
+test('F3/F5/F6/F9/F12/F13: settings views and state.svelte.ts honor data honesty, touch targets, and disabled styling', () => {
+  const dnsView = readFileSync('src/lib/components/mobile-v2/settings/DnsView.svelte', 'utf8');
+  const batteryView = readFileSync('src/lib/components/mobile-v2/settings/BatteryView.svelte', 'utf8');
+  const logsView = readFileSync('src/lib/components/mobile-v2/settings/LogsView.svelte', 'utf8');
+  const mixedPortView = readFileSync('src/lib/components/mobile-v2/settings/MixedPortView.svelte', 'utf8');
+  const appBypassView = readFileSync('src/lib/components/mobile-v2/settings/AppBypassView.svelte', 'utf8');
+  const aboutView = readFileSync('src/lib/components/mobile-v2/settings/AboutView.svelte', 'utf8');
+  const settingsView = readFileSync('src/lib/components/mobile-v2/settings/SettingsView.svelte', 'utf8');
+
+  // F3: state.svelte.ts never sends bypass rules: [] and aligns with canonical dns-config.ts
+  assert.doesNotMatch(stateSrc, /bypass:\s*\{\s*localNetworks:\s*enabled,\s*rules:\s*\[\]\s*\}/);
+  assert.match(stateSrc, /from '\$lib\/services\/dns-config'/);
+  assert.match(stateSrc, /readDnsSettings\(/);
+  assert.match(stateSrc, /projectDnsSettings\(/);
+  assert.match(stateSrc, /setDnsMode\(/);
+  assert.match(stateSrc, /setDnsAddressFamilyPolicy\(/);
+  assert.match(stateSrc, /validateDnsDraft\(/);
+  assert.match(stateSrc, /createRecommendedDnsConfig\(/);
+  assert.match(stateSrc, /buildMobileDnsPatch\(/);
+  assert.match(stateSrc, /mergeBypassLanRules\(/);
+  assert.match(dnsView, /validateRemoteDnsInput\(/);
+  assert.match(dnsView, /validateOptionalDnsInput\(/);
+  assert.match(dnsView, /buildMobileDnsDraft\(/);
+  assert.match(dnsView, /createRecommendedMobileDnsDraft\(/);
+  assert.match(dnsView, /value="fake_ip"/);
+  assert.match(dnsView, /value="real"/);
+  assert.match(dnsView, /value="disabled"/);
+  assert.match(dnsView, /接管全局 DNS（53 端口）/);
+  assert.match(dnsView, /默认 DNS/);
+  assert.match(dnsView, /国内直连 DNS/);
+  assert.match(dnsView, /IP 版本/);
+  assert.match(dnsView, /IPv4 优先/);
+  assert.match(dnsView, /IPv6 优先/);
+  assert.match(dnsView, /仅 IPv4/);
+  assert.match(dnsView, /仅 IPv6/);
+  assert.match(dnsView, /高级选项/);
+  assert.match(dnsView, /节点服务器解析/);
+  assert.match(dnsView, /from '\$lib\/components\/ui\/select'/);
+  assert.match(dnsView, /from '\$lib\/components\/ui\/textarea'/);
+  assert.match(dnsView, /桌面端分流规则/);
+  assert.match(dnsView, /已保留 \{dispatchCount\} 条/);
+  assert.match(dnsView, /恢复推荐配置/);
+  assert.match(settingsView, /formatMobileDnsSummary\(/);
+
+  // F5: BatteryView & SettingsView use real Android system integration (no fake placebo toasts)
+  assert.doesNotMatch(batteryView, /showToast\(/);
+  assert.match(batteryView, /openBatteryOptimizationSettings\(\)/);
+  assert.match(batteryView, /refreshMobileSystemStatus\(\)/);
+  assert.match(batteryView, /visibilitychange/);
+  assert.match(batteryView, /电池优化状态：已忽略（后台保活已就绪）/);
+  assert.match(batteryView, /电池优化状态：未忽略（锁屏后可能被系统限制）/);
+  assert.match(batteryView, /前往系统开启电池豁免/);
+  assert.match(batteryView, /openOemBatterySettings\(\)/);
+  assert.match(batteryView, /ZNet Sink/);
+  assert.match(settingsView, /mobileApp\.setAutoStartEnabled/);
+  assert.match(settingsView, /mobileApp\.openAutoStartSettings/);
+  assert.match(settingsView, /mobileApp\.ignoringBatteryOptimizations/);
+  assert.match(settingsView, /开机自动打开，点此去系统开/);
+  assert.match(settingsView, /开机自动打开，需去系统里开/);
+  assert.doesNotMatch(settingsView, /系统重启后自动恢复运行/);
+  assert.match(stateSrc, /getMobileSystemIntegrationStatus\(\)/);
+  assert.match(stateSrc, /setNativeAutoStartEnabled\(/);
+  assert.match(stateSrc, /openNativeBatteryOptimizationSettings\(\)/);
+  assert.match(stateSrc, /openNativeOemBatterySettings\(\)/);
+  assert.match(stateSrc, /openNativeAutoStartSettings\(\)/);
+
+  // F6: LogsView reports clipboard failure honestly
+  assert.match(logsView, /await navigator\.clipboard\.writeText/);
+  assert.match(logsView, /复制失败，请手动长按复制/);
+  assert.match(logsView, /filteredLogs\.length > 0/);
+
+  // F12: disabled styling on action buttons
+  for (const [name, src] of [
+    ['DnsView', dnsView],
+    ['MixedPortView', mixedPortView],
+    ['LogsView', logsView],
+    ['BatteryView', batteryView],
+  ]) {
+    assert.match(src, /disabled:opacity-45/, `${name} must include disabled:opacity-45`);
+    assert.match(src, /disabled:cursor-not-allowed/, `${name} must include disabled:cursor-not-allowed`);
+  }
+
+  // F13: AppBypassView distinguishes missing native list vs search miss and hides search when empty
+  assert.match(appBypassView, /暂未获取到手机应用列表/);
+  assert.match(appBypassView, /未找到匹配的应用/);
+  assert.match(appBypassView, /\{#if hasApps\}/);
+
+  // F9: no data-mobile-compact shrinking buttons in settings/*
+  for (const [name, src] of [
+    ['DnsView', dnsView],
+    ['BatteryView', batteryView],
+    ['LogsView', logsView],
+    ['MixedPortView', mixedPortView],
+    ['AppBypassView', appBypassView],
+    ['AboutView', aboutView],
+    ['SettingsView', settingsView],
+  ]) {
+    assert.doesNotMatch(src, /data-mobile-compact/, `${name} must not use data-mobile-compact`);
+    assert.doesNotMatch(src, /<style\b/, `${name} must not contain <style>`);
+    assert.doesNotMatch(src, /backdrop-filter|backdrop-blur/, `${name} must not use backdrop-filter`);
+    assert.doesNotMatch(src, /\bdemoMode\b/, `${name} must not branch on demoMode`);
+  }
+
+  // Non-breaking helpers in state.svelte.ts
+  assert.match(stateSrc, /get probeAborted\(\): boolean/);
+  assert.match(stateSrc, /async createEmptyLocalProfile\([\s\S]*?name: string/);
+  assert.match(stateSrc, /async updateProfileAutoUpdate\(id: string, hours: number\)/);
+  assert.match(stateSrc, /async renameProfile\(id: string, name: string, url\?: string\): Promise<boolean>/);
+  assert.match(stateSrc, /async importLocalConfig\([\s\S]*?content: string,[\s\S]*?name\?: string/);
+  assert.match(stateSrc, /get tunSubtitle\(\): string/);
+  assert.match(stateSrc, /clearToast\(\)/);
+});
+
+test('P0-1 & P2-1: overviewRateMbToBps and extractMobileSpeedSeries convert MB/s to B/s across 60 samples', () => {
+  assert.equal(helpers.OVERVIEW_MBPS_TO_BPS, 1_000_000);
+  assert.equal(helpers.overviewRateMbToBps(8.62), 8_620_000);
+  assert.equal(helpers.overviewRateMbToBps(0.001), 1_000);
+  assert.equal(helpers.overviewRateMbToBps(0), 0);
+  assert.equal(helpers.overviewRateMbToBps(-2.5), 0);
+  assert.equal(helpers.overviewRateMbToBps(undefined), 0);
+  assert.equal(helpers.overviewRateMbToBps(Number.NaN), 0);
+
+  const history = Array.from({ length: 75 }, (_, i) => ({
+    down: (i + 1) * 0.5,
+    up: (i + 1) * 0.1,
+  }));
+  const downSeries = helpers.extractMobileSpeedSeries(history, 'down', 60);
+  const upSeries = helpers.extractMobileSpeedSeries(history, 'up', 60);
+  assert.equal(downSeries.length, 60);
+  assert.equal(upSeries.length, 60);
+  // First element of 60-sample tail from 75 items is index 15 -> value 16 * 0.5 MB/s = 8_000_000 B/s
+  assert.equal(downSeries[0], 8_000_000);
+  assert.equal(downSeries.at(-1), 37_500_000);
+  assert.equal(Math.round(upSeries.at(-1)), 7_500_000);
+});
+
+test('P0-4: buildSubscriptionImportPayload forwards updateIntervalSecs and userAgent cleanly', () => {
+  const full = helpers.buildSubscriptionImportPayload(
+    '  https://sub.example.net/api/v1/feed?token=abc  ',
+    '  主力订阅  ',
+    { updateIntervalSecs: 21600, userAgent: '  Zero/0.0.3  ' },
+  );
+  assert.deepEqual(full, {
+    name: '主力订阅',
+    url: 'https://sub.example.net/api/v1/feed?token=abc',
+    enabled: true,
+    updateIntervalSecs: 21600,
+    userAgent: 'Zero/0.0.3',
+  });
+
+  // Omits invalid/zero interval and blank userAgent, derives name from URL hostname
+  const minimal = helpers.buildSubscriptionImportPayload('https://alpha.example.org/sub', '', {
+    updateIntervalSecs: 0,
+    userAgent: '   ',
+  });
+  assert.deepEqual(minimal, {
+    name: 'alpha',
+    url: 'https://alpha.example.org/sub',
+    enabled: true,
+  });
+  assert.equal('updateIntervalSecs' in minimal, false);
+  assert.equal('userAgent' in minimal, false);
+});
+
+test('P2-13: summarizeCloseConnectionsOutcome counts fulfilled, rejected, and closed:false honestly', () => {
+  const allOk = helpers.summarizeCloseConnectionsOutcome([
+    { status: 'fulfilled', value: { flowId: 'f1', closed: true } },
+    { status: 'fulfilled', value: { flowId: 'f2', closed: true } },
+  ]);
+  assert.deepEqual(allOk, { closed: 2, failed: 0, message: '已关闭全部活动连接' });
+
+  const partial = helpers.summarizeCloseConnectionsOutcome([
+    { status: 'fulfilled', value: { flowId: 'f1', closed: true } },
+    { status: 'rejected', reason: new Error('timeout') },
+    { status: 'fulfilled', value: { flowId: 'f3', closed: false } },
+  ]);
+  assert.deepEqual(partial, {
+    closed: 1,
+    failed: 2,
+    message: '已关闭 1 条，2 条断开失败',
+  });
+});
+
+test('Demo data & MobileAppShell contracts: mode counts, profile kinds, sheet mounting, and root tnum removal', () => {
+  assert.deepEqual(demoModule.getDemoConnectionCounts('rule'), { total: 42, proxy: 28, direct: 14 });
+  assert.deepEqual(demoModule.getDemoConnectionCounts('global'), { total: 42, proxy: 42, direct: 0 });
+  assert.deepEqual(demoModule.getDemoConnectionCounts('direct'), { total: 42, proxy: 0, direct: 42 });
+  assert.deepEqual(demoModule.getDemoConnectionCounts('rule', 0, 9), { total: 0, proxy: 0, direct: 0 });
+
+  const globalConns = demoModule.getDemoConnectionsForMode('global');
+  assert.equal(globalConns.filter((c) => c.isDirect).length, 0);
+  const directConns = demoModule.getDemoConnectionsForMode('direct');
+  assert.equal(directConns.filter((c) => !c.isDirect).length, 0);
+
+  const selfHosted = demoModule.DEMO_PROFILES.find((p) => p.name === '自建落地');
+  const backup = demoModule.DEMO_PROFILES.find((p) => p.name === '备份源');
+  assert.equal(selfHosted?.kind, 'subscription');
+  assert.equal(backup?.kind, 'local');
+
+  const shellSrc = readFileSync('src/lib/components/mobile-v2/MobileAppShell.svelte', 'utf8');
+  assert.doesNotMatch(shellSrc, /class="[^"]*\btnum\b[^"]*bg-m-bg/);
+  assert.match(shellSrc, /mobileNav\.sheet\.kind === 'profile-add'/);
+  assert.match(shellSrc, /mobileNav\.sheet\.kind === 'profile-more'/);
+  assert.match(shellSrc, /mobileApp\.clearToast\(\)/);
+  assert.doesNotMatch(shellSrc, /<style\b/);
+  assert.doesNotMatch(shellSrc, /backdrop-filter|backdrop-blur/);
+});
+
+test('PC Parity: UrlTest validation, preset URLs, tolerance, and host subtitle formatting', () => {
+  assert.equal(helpers.DEFAULT_URL_TEST_URL, 'https://cp.cloudflare.com/generate_204');
+  assert.equal(helpers.URL_TEST_PRESETS.length, 3);
+  assert.deepEqual(
+    helpers.URL_TEST_PRESETS.map((p) => p.label),
+    ['Cloudflare', 'Google', 'Apple'],
+  );
+
+  for (const preset of helpers.URL_TEST_PRESETS) {
+    const res = helpers.validateUrlTestUrl(preset.url);
+    assert.equal(res.ok, true, `preset ${preset.label} must be valid`);
+  }
+
+  // Exact PC URL validation rejects non-HTTP(S), credentials, hash fragments, and empty strings
+  for (const bad of [
+    '',
+    '   ',
+    'ftp://example.com/204',
+    'gstatic.com/generate_204',
+    'https://user:pass@example.com/204',
+    'https://user@example.com/204',
+    'https://example.com/204#frag',
+    'javascript:alert(1)',
+  ]) {
+    const res = helpers.validateUrlTestUrl(bad);
+    assert.equal(res.ok, false, `expected "${bad}" to be rejected`);
+  }
+
+  // Tolerance validation: integer >= 0
+  assert.deepEqual(helpers.validateUrlTestTolerance('0'), { ok: true, value: 0 });
+  assert.deepEqual(helpers.validateUrlTestTolerance('50'), { ok: true, value: 50 });
+  assert.deepEqual(helpers.validateUrlTestTolerance(120), { ok: true, value: 120 });
+  for (const badTol of ['', '   ', '-1', '12.5', 'abc', '50ms']) {
+    const res = helpers.validateUrlTestTolerance(badTol);
+    assert.equal(res.ok, false, `expected tolerance "${badTol}" to be rejected`);
+  }
+
+  // Subtitle formatting strips scheme and leading www., defaults to Cloudflare
+  assert.equal(
+    helpers.formatUrlTestHostSubtitle(''),
+    'cp.cloudflare.com/generate_204',
+  );
+  assert.equal(
+    helpers.formatUrlTestHostSubtitle('http://www.gstatic.com/generate_204'),
+    'gstatic.com/generate_204',
+  );
+  assert.equal(
+    helpers.formatUrlTestHostSubtitle('https://cp.cloudflare.com/generate_204'),
+    'cp.cloudflare.com/generate_204',
+  );
+  assert.equal(
+    helpers.formatUrlTestHostSubtitle('http://captive.apple.com/hotspot-detect.html'),
+    'captive.apple.com/hotspot-detect.html',
+  );
+});
+
+test('PC Parity: MixedPort endpoint validation (host + port 1-65535) and summary formatting', () => {
+  assert.deepEqual(helpers.validateLocalProxyEndpoint('127.0.0.1', '7890'), {
+    ok: true,
+    host: '127.0.0.1',
+    port: 7890,
+  });
+  assert.deepEqual(helpers.validateLocalProxyEndpoint('0.0.0.0', 1), {
+    ok: true,
+    host: '0.0.0.0',
+    port: 1,
+  });
+  assert.deepEqual(helpers.validateLocalProxyEndpoint('192.168.1.20', '65535'), {
+    ok: true,
+    host: '192.168.1.20',
+    port: 65535,
+  });
+
+  const emptyHost = helpers.validateLocalProxyEndpoint('   ', '7890');
+  assert.equal(emptyHost.ok, false);
+  assert.equal(emptyHost.field, 'host');
+
+  const spacedHost = helpers.validateLocalProxyEndpoint('127.0.0.1 bad', '7890');
+  assert.equal(spacedHost.ok, false);
+  assert.equal(spacedHost.field, 'host');
+
+  for (const badPort of ['', '0', '-1', '65536', '99999', '78.9', 'abc']) {
+    const res = helpers.validateLocalProxyEndpoint('127.0.0.1', badPort);
+    assert.equal(res.ok, false, `expected port "${badPort}" to be rejected`);
+    assert.equal(res.field, 'port');
+  }
+
+  assert.equal(helpers.formatMixedEndpointSummary('127.0.0.1', 7890), '7890');
+  assert.equal(helpers.formatMixedEndpointSummary('0.0.0.0', 7890), '0.0.0.0:7890');
+  assert.equal(helpers.formatMixedEndpointSummary('192.168.1.5', 7891), '192.168.1.5:7891');
+});
+
+test('PC Parity: TUN MTU (1280-9000) & custom bypass rules preserve LAN defaults', () => {
+  assert.deepEqual(helpers.validateTunMtu('1280'), { ok: true, value: 1280 });
+  assert.deepEqual(helpers.validateTunMtu('1500'), { ok: true, value: 1500 });
+  assert.deepEqual(helpers.validateTunMtu(9000), { ok: true, value: 9000 });
+  for (const badMtu of ['', '576', '1279', '9001', '1500.5', 'abc']) {
+    const res = helpers.validateTunMtu(badMtu);
+    assert.equal(res.ok, false, `expected MTU "${badMtu}" to be rejected`);
+  }
+
+  const withLan = helpers.buildBypassConfigWithCustomRules(
+    true,
+    'corp.internal\n100.64.0.0/10\ncorp.internal\n  ',
+  );
+  assert.equal(withLan.localNetworks, true);
+  assert.equal(helpers.readTunBypassLanFromConfig(withLan), true);
+  assert.deepEqual(helpers.extractCustomBypassRules(withLan), ['corp.internal', '100.64.0.0/10']);
+  for (const entry of bypassDefaults) {
+    assert.ok(withLan.rules.includes(entry), `must preserve default LAN entry ${entry}`);
+  }
+
+  const withoutLan = helpers.buildBypassConfigWithCustomRules(false, 'corp.internal\n100.64.0.0/10');
+  assert.equal(withoutLan.localNetworks, false);
+  assert.deepEqual(withoutLan.rules, ['corp.internal', '100.64.0.0/10']);
+  assert.deepEqual(helpers.extractCustomBypassRules(withoutLan), ['corp.internal', '100.64.0.0/10']);
+});
+
+test('PC Parity & Plan A Contracts: UrlTestView, MixedPortView, SettingsView, TunDetailView, navigation, and state', () => {
+  const urlTestView = readFileSync('src/lib/components/mobile-v2/settings/UrlTestView.svelte', 'utf8');
+  const mixedPortView = readFileSync('src/lib/components/mobile-v2/settings/MixedPortView.svelte', 'utf8');
+  const settingsView = readFileSync('src/lib/components/mobile-v2/settings/SettingsView.svelte', 'utf8');
+  const tunDetailView = readFileSync('src/lib/components/mobile-v2/home/TunDetailView.svelte', 'utf8');
+  const navSrc = readFileSync('src/lib/features/mobile-v2/navigation.svelte.ts', 'utf8');
+  const shellSrc = readFileSync('src/lib/components/mobile-v2/MobileAppShell.svelte', 'utf8');
+
+  // Navigation & Shell route registration
+  assert.match(navSrc, /'url-test'/);
+  assert.match(shellSrc, /import UrlTestView from '\.\/settings\/UrlTestView\.svelte'/);
+  assert.match(shellSrc, /activeRoute\.page === 'url-test'/);
+
+  // State wiring with ProfileSettings + AppConfig
+  assert.match(stateSrc, /getProfileSettings\(\)/);
+  assert.match(stateSrc, /saveProfileSettings\(/);
+  assert.match(stateSrc, /restoreProfileSettings\(/);
+  assert.match(stateSrc, /isLocallyEdited\(/);
+  assert.match(stateSrc, /updateAppConfig\(\{\s*core:\s*\{\s*autoConnect:\s*enabled\s*\}\s*\}\)/);
+  assert.match(stateSrc, /async setAutoConnectEnabled\(/);
+  assert.match(stateSrc, /async saveUrlTestSettings\(/);
+  assert.match(stateSrc, /async restoreUrlTestSettings\(/);
+  assert.match(stateSrc, /async saveMixedEndpoint\(/);
+  assert.match(stateSrc, /async restoreMixedEndpoint\(/);
+
+  // UrlTestView contract (dropdown 测速源 with preset read-only URL + 自定义 editable input + conditional restore)
+  assert.match(urlTestView, /validateUrlTestUrl\(/);
+  assert.match(urlTestView, /validateUrlTestTolerance\(/);
+  assert.match(urlTestView, /URL_TEST_PRESETS/);
+  assert.match(urlTestView, /from '\$lib\/components\/ui\/select'/);
+  assert.match(urlTestView, /测速源/);
+  assert.match(urlTestView, /自定义/);
+  assert.doesNotMatch(urlTestView, /<select\b/);
+  assert.match(urlTestView, /INLINE_INPUT_CLASS/);
+  assert.match(urlTestView, /新节点比当前节点快出这个值才切换，0 表示总选最快。默认 50 ms。/);
+  assert.doesNotMatch(urlTestView, /来自配置 · 缺失项使用默认值/);
+  assert.match(urlTestView, /恢复配置值/);
+  assert.match(urlTestView, /mobileApp\.restoreUrlTestSettings\(\)/);
+  assert.match(urlTestView, /disabled:opacity-45/);
+  assert.match(urlTestView, /disabled:cursor-not-allowed/);
+
+  // MixedPortView contract (Kiro Opus 5.5 oil-ui single 本地入站 card + inline rows + conditional restore)
+  assert.match(mixedPortView, /本地入站/);
+  assert.match(mixedPortView, /INLINE_INPUT_CLASS/);
+  assert.match(mixedPortView, /允许局域网连接/);
+  assert.match(mixedPortView, /0\.0\.0\.0/);
+  assert.match(mixedPortView, /127\.0\.0\.1/);
+  assert.match(mixedPortView, /监听地址/);
+  assert.match(mixedPortView, />端口</);
+  assert.match(mixedPortView, /恢复配置值/);
+  assert.match(mixedPortView, /mobileApp\.saveMixedEndpoint\(/);
+  assert.match(mixedPortView, /mobileApp\.restoreMixedEndpoint\(\)/);
+
+  // SettingsView parity + Kiro Opus 5.5 Android-CJK typography & header spec + 代理设置 entry
+  assert.match(settingsView, /SlidersHorizontal/);
+  assert.match(settingsView, /mobileNav\.open\('tun-detail'\)/);
+  assert.match(settingsView, /代理设置/);
+  assert.match(settingsView, /设置手机上网怎么走代理/);
+  assert.match(settingsView, /TUN 已开启/);
+  assert.match(settingsView, /mobileApp\.systemProxyEnabled/);
+  assert.doesNotMatch(settingsView, /aria-label="IPv6"/);
+  assert.doesNotMatch(settingsView, /mobileApp\.ipv6Enabled/);
+  assert.match(settingsView, /mobileNav\.open\('url-test'\)/);
+  assert.match(settingsView, /测速设置/);
+  assert.match(settingsView, /设置怎么测哪个节点更快/);
+  assert.doesNotMatch(settingsView, /formatUrlTestHostSubtitle\(/);
+  assert.doesNotMatch(settingsView, /dnsSummary\.subtitle/);
+  assert.match(settingsView, /帮手机找网站地址的设置/);
+  assert.match(settingsView, /给本机或同网设备借用代理/);
+  assert.match(settingsView, /选哪些软件走代理、哪些不走/);
+  assert.match(settingsView, /formatMixedEndpointSummary\(/);
+  assert.match(settingsView, /启动后自动连接/);
+  assert.match(settingsView, /mobileApp\.autoConnectEnabled/);
+  assert.match(settingsView, /mobileApp\.setAutoConnectEnabled/);
+  assert.match(
+    settingsView,
+    /<header class="shrink-0 px-4 pt-4 pb-2">\s*<h1 class="text-\[22px\] leading-\[28px\] font-semibold tracking-normal text-m-text">设置<\/h1>\s*<\/header>/,
+  );
+  assert.match(settingsView, /\[&::-webkit-scrollbar\]:hidden \[scrollbar-width:none\]/);
+  assert.doesNotMatch(settingsView, /\bfont-bold\b/);
+  assert.doesNotMatch(settingsView, /\btracking-tight\b/);
+
+  // TunDetailView 代理设置 header + 系统代理, TUN 模式, 绕过局域网, IPv6 switches + MTU + collapsible custom bypass rules
+  assert.match(tunDetailView, /<MobileSubHeader title="代理设置" \/>/);
+  assert.match(tunDetailView, /aria-label="系统代理"/);
+  assert.match(tunDetailView, /mobileApp\.systemProxyEnabled/);
+  assert.match(tunDetailView, /mobileApp\.setSystemProxyEnabled/);
+  assert.match(tunDetailView, /mobileApp\.systemProxySubtitle/);
+  assert.match(tunDetailView, /aria-label="TUN 模式"/);
+  assert.match(tunDetailView, /aria-label="绕过局域网"/);
+  assert.match(tunDetailView, /aria-label="IPv6"/);
+  assert.match(tunDetailView, /mobileApp\.ipv6Enabled/);
+  assert.match(tunDetailView, /mobileApp\.setIpv6Enabled/);
+  assert.match(tunDetailView, /mobileApp\.tunSubtitle/);
+  assert.match(tunDetailView, /validateTunMtu\(/);
+  assert.match(stateSrc, /get systemProxySupported\(\): boolean/);
+  assert.match(stateSrc, /get systemProxyEnabled\(\): boolean/);
+  assert.match(stateSrc, /get systemProxySubtitle\(\): string/);
+  assert.match(stateSrc, /async setSystemProxyEnabled\(enabled: boolean\)/);
+
+  // Zero occurrences of "系统 VPN" / "系统VPN" anywhere under mobile-v2 components & features
+  const walkFiles = (dir) => {
+    const out = [];
+    for (const entry of readdirSync(dir)) {
+      const full = join(dir, entry);
+      if (statSync(full).isDirectory()) out.push(...walkFiles(full));
+      else out.push(full);
+    }
+    return out;
+  };
+  for (const dir of ['src/lib/components/mobile-v2', 'src/lib/features/mobile-v2']) {
+    for (const file of walkFiles(dir)) {
+      const text = readFileSync(file, 'utf8');
+      assert.doesNotMatch(text, /系统\s*VPN/, `${file} must not contain "系统 VPN" copy`);
+    }
+  }
+  assert.match(tunDetailView, /mobileApp\.saveTunMtu\(/);
+  assert.match(tunDetailView, /自定义绕过规则/);
+  assert.match(tunDetailView, /from '\$lib\/components\/ui\/textarea'/);
+  assert.match(tunDetailView, /恢复绕过配置/);
+  assert.match(tunDetailView, /mobileApp\.restoreTunBypassSettings\(\)/);
+  assert.match(tunDetailView, /mobileApp\.saveTunBypassRules\(/);
+
+  // Strict Plan A guard on all owned Svelte views
+  const clientUpdateView = readFileSync('src/lib/components/mobile-v2/settings/ClientUpdateView.svelte', 'utf8');
+  const profileDeleteSheet = readFileSync('src/lib/components/mobile-v2/profiles/ProfileDeleteSheet.svelte', 'utf8');
+  const closeAllSheet = readFileSync('src/lib/components/mobile-v2/connections/CloseAllConnectionsSheet.svelte', 'utf8');
+  const connDetailView = readFileSync('src/lib/components/mobile-v2/connections/ConnectionDetailView.svelte', 'utf8');
+  const connsView = readFileSync('src/lib/components/mobile-v2/connections/ConnectionsView.svelte', 'utf8');
+  const homeView = readFileSync('src/lib/components/mobile-v2/home/HomeView.svelte', 'utf8');
+  for (const [name, src] of [
+    ['UrlTestView', urlTestView],
+    ['MixedPortView', mixedPortView],
+    ['SettingsView', settingsView],
+    ['TunDetailView', tunDetailView],
+    ['ClientUpdateView', clientUpdateView],
+    ['ProfileDeleteSheet', profileDeleteSheet],
+    ['CloseAllConnectionsSheet', closeAllSheet],
+    ['ConnectionDetailView', connDetailView],
+    ['ConnectionsView', connsView],
+    ['HomeView', homeView],
+  ]) {
+    assert.doesNotMatch(src, /<style\b/, `${name} must not contain <style>`);
+    assert.doesNotMatch(src, /backdrop-filter|backdrop-blur/, `${name} must not use backdrop-filter`);
+    assert.doesNotMatch(src, /\bdemoMode\b/, `${name} must not branch on demoMode`);
+    assert.doesNotMatch(src, /<(?:input|textarea|select)\b/, `${name} must not use raw HTML form inputs`);
+  }
+});
+
+test('P0-1: Mobile DNS preserves desktop dispatch rules, extra servers, and policy from effective ClientSettings and guards concurrent edits', () => {
+  const effectiveDesktopDns = {
+    enabled: true,
+    dnsHijack: true,
+    config: {
+      servers: {
+        primary: {
+          type: 'doh',
+          host: 'cloudflare-dns.com',
+          port: 443,
+          path: '/dns-query',
+          bootstrap: ['1.1.1.1'],
+          detour: '$route_final',
+        },
+        alidns: {
+          type: 'doh',
+          host: 'dns.alidns.com',
+          port: 443,
+          path: '/dns-query',
+          bootstrap: ['223.5.5.5'],
+        },
+        corp_dns: {
+          type: 'udp',
+          host: '10.10.0.53',
+          port: 53,
+        },
+        backup_google: {
+          type: 'doh',
+          host: 'dns.google',
+          port: 443,
+          path: '/dns-query',
+          bootstrap: ['8.8.8.8'],
+        },
+      },
+      default_server: 'primary',
+      dispatch: [
+        { condition: { type: 'domain', values: ['corp.internal'] }, server: 'corp_dns' },
+        { condition: { type: 'rule_set', tag: 'geosite-cn' }, server: 'alidns' },
+      ],
+      cache: { max_entries: 4096, max_ttl_seconds: 900 },
+      reverse_mapping: { max_entries: 2048, max_domains_per_address: 8, max_ttl_seconds: 600 },
+      policy: {
+        timeout_ms: 3500,
+        server_timeout_ms: { corp_dns: 1500 },
+        fallback_servers: ['backup_google'],
+        node_server: 'alidns',
+        node_fallback_servers: ['corp_dns'],
+        direct_server: 'alidns',
+        direct_fallback_servers: ['corp_dns'],
+        address_family: 'prefer_ipv4',
+        reject_address_cidrs: ['127.0.0.0/8'],
+      },
+      answer: {
+        type: 'fake_ip',
+        cidr: '198.18.0.0/15',
+        ipv6_cidr: 'fd00::/96',
+        ttl_seconds: 86400,
+        exclude_domains: ['intranet.corp'],
+      },
+    },
+  };
+
+  // Saving a single mobile DNS field (address_family) preserves all desktop servers, dispatch rules, cache, and policy
+  const snap = helpers.readMobileDnsFromConfig(effectiveDesktopDns);
+  const patched = helpers.buildMobileDnsPatch(effectiveDesktopDns, {
+    mode: snap.mode,
+    dnsHijack: snap.dnsHijack,
+    defaultServer: snap.defaultServer,
+    directServer: snap.directServer,
+    nodeServer: snap.nodeServer,
+    addressFamily: 'prefer_ipv6',
+    fakeIpCidr: snap.fakeIpCidr,
+    fakeIpIpv6Cidr: snap.fakeIpIpv6Cidr,
+    fakeIpExcludeDomains: snap.fakeIpExcludeDomains,
+  });
+
+  assert.deepEqual(patched.config.servers, effectiveDesktopDns.config.servers);
+  assert.deepEqual(patched.config.dispatch, effectiveDesktopDns.config.dispatch);
+  assert.deepEqual(patched.config.cache, effectiveDesktopDns.config.cache);
+  assert.deepEqual(patched.config.reverse_mapping, effectiveDesktopDns.config.reverse_mapping);
+  assert.equal(patched.config.policy.timeout_ms, 3500);
+  assert.deepEqual(patched.config.policy.server_timeout_ms, { corp_dns: 1500 });
+  assert.deepEqual(patched.config.policy.fallback_servers, ['backup_google']);
+  assert.deepEqual(patched.config.policy.node_fallback_servers, ['corp_dns']);
+  assert.deepEqual(patched.config.policy.direct_fallback_servers, ['corp_dns']);
+  assert.deepEqual(patched.config.policy.reject_address_cidrs, ['127.0.0.0/8']);
+  assert.equal(patched.config.policy.address_family, 'prefer_ipv6');
+
+  // Concurrency guard: missing digest fails, matching digest passes, mutated effective config fails
+  const unloaded = helpers.checkDnsConcurrency(null, effectiveDesktopDns);
+  assert.equal(unloaded.ok, false);
+
+  const initialDigest = helpers.computeDnsSnapshotDigest(effectiveDesktopDns);
+  const matching = helpers.checkDnsConcurrency(initialDigest, effectiveDesktopDns);
+  assert.equal(matching.ok, true);
+
+  const concurrentlyEdited = JSON.parse(JSON.stringify(effectiveDesktopDns));
+  concurrentlyEdited.config.dispatch.push({
+    condition: { type: 'domain', values: ['extra.example'] },
+    server: 'corp_dns',
+  });
+  const conflict = helpers.checkDnsConcurrency(initialDigest, concurrentlyEdited);
+  assert.equal(conflict.ok, false);
+  assert.match(conflict.error, /已被其他页面修改/);
+
+  // Source contracts: effective DNS is read via getClientSettings / loadGlobalDnsSettings and never overwritten from raw app_config
+  const dnsView = readFileSync('src/lib/components/mobile-v2/settings/DnsView.svelte', 'utf8');
+  assert.match(stateSrc, /getClientSettings\(\)/);
+  assert.match(stateSrc, /loadGlobalDnsSettings\(\)/);
+  assert.match(stateSrc, /checkDnsConcurrency\(/);
+  assert.match(stateSrc, /this\.dnsLoadState !== 'loaded'/);
+  assert.doesNotMatch(stateSrc, /syncDnsStateFromConfig\(cfg\.dns\)/);
+  assert.match(dnsView, /mobileApp\.refreshEffectiveDns\(\)/);
+  assert.match(dnsView, /重新加载 DNS 配置/);
+  assert.match(dnsView, /expectedDigest:/);
+});
+
+test('P2-1: Editing default_server when referenced by dispatch rule or fallback_servers mints a fresh key without mutating shared target', () => {
+  const sharedByDispatch = {
+    enabled: true,
+    dnsHijack: true,
+    config: {
+      servers: {
+        shared_cf: {
+          type: 'doh',
+          host: 'cloudflare-dns.com',
+          port: 443,
+          path: '/dns-query',
+          bootstrap: ['1.1.1.1'],
+        },
+        alidns: {
+          type: 'udp',
+          host: '223.5.5.5',
+          port: 53,
+        },
+      },
+      default_server: 'shared_cf',
+      dispatch: [
+        { condition: { type: 'domain', values: ['github.com'] }, server: 'shared_cf' },
+      ],
+      policy: {
+        address_family: 'prefer_ipv4',
+      },
+      answer: { type: 'real' },
+    },
+  };
+
+  const dispatchPatched = helpers.buildMobileDnsPatch(sharedByDispatch, {
+    mode: 'real',
+    dnsHijack: true,
+    defaultServer: 'https://dns.google/dns-query',
+    directServer: '',
+    nodeServer: '',
+    addressFamily: 'prefer_ipv4',
+    fakeIpCidr: '198.18.0.0/15',
+    fakeIpIpv6Cidr: '',
+    fakeIpExcludeDomains: '',
+  });
+
+  // Original shared_cf server MUST NOT be mutated; dispatch rule keeps pointing at unmodified shared_cf
+  assert.deepEqual(dispatchPatched.config.servers.shared_cf, sharedByDispatch.config.servers.shared_cf);
+  assert.equal(dispatchPatched.config.dispatch[0].server, 'shared_cf');
+  assert.notEqual(dispatchPatched.config.default_server, 'shared_cf');
+  const mintedDispatchKey = dispatchPatched.config.default_server;
+  assert.equal(dispatchPatched.config.servers[mintedDispatchKey].host, 'dns.google');
+
+  // Also test when default_server is referenced by fallback_servers / direct_fallback_servers / node_fallback_servers
+  const sharedByFallback = {
+    enabled: true,
+    dnsHijack: false,
+    config: {
+      servers: {
+        remote: {
+          type: 'udp',
+          host: '1.1.1.1',
+          port: 53,
+        },
+        cn_primary: {
+          type: 'udp',
+          host: '223.5.5.5',
+          port: 53,
+        },
+      },
+      default_server: 'remote',
+      dispatch: [],
+      policy: {
+        direct_server: 'cn_primary',
+        direct_fallback_servers: ['remote'],
+        address_family: 'prefer_ipv4',
+      },
+      answer: { type: 'real' },
+    },
+  };
+
+  const fallbackPatched = helpers.buildMobileDnsPatch(sharedByFallback, {
+    mode: 'real',
+    dnsHijack: false,
+    defaultServer: '9.9.9.9',
+    directServer: '223.5.5.5',
+    nodeServer: '',
+    addressFamily: 'prefer_ipv4',
+    fakeIpCidr: '198.18.0.0/15',
+    fakeIpIpv6Cidr: '',
+    fakeIpExcludeDomains: '',
+  });
+
+  assert.deepEqual(fallbackPatched.config.servers.remote, sharedByFallback.config.servers.remote);
+  assert.deepEqual(fallbackPatched.config.policy.direct_fallback_servers, ['remote']);
+  assert.notEqual(fallbackPatched.config.default_server, 'remote');
+  assert.equal(fallbackPatched.config.servers[fallbackPatched.config.default_server].host, '9.9.9.9');
+});
+
+test('P1-2: Mobile connection close uses real flow-close client, checks receipts, and stays on detail view on failure', () => {
+  // Single close outcomes
+  const singleClosed = helpers.summarizeFlowCloseReceipt(
+    { planId: 'p1', state: 'finished', items: [{ flowId: '42', outcome: 'closed', reason: 'ok' }], counts: { closed: 1, ended: 0, rejected: 0, unknown: 0, stale: 0, notSubmitted: 0 } },
+    ['42'],
+  );
+  assert.equal(singleClosed.ok, true);
+  assert.equal(singleClosed.closed, 1);
+
+  const singleRejected = helpers.summarizeFlowCloseReceipt(
+    { planId: 'p2', state: 'finished', items: [{ flowId: '42', outcome: 'rejected', reason: '权限不足' }], counts: { closed: 0, ended: 0, rejected: 1, unknown: 0, stale: 0, notSubmitted: 0 } },
+    ['42'],
+  );
+  assert.equal(singleRejected.ok, false);
+  assert.equal(singleRejected.failed, 1);
+  assert.equal(singleRejected.message, '权限不足');
+
+  // Truncated bulk close reports truncated scope honestly
+  const bulkTruncated = helpers.summarizeFlowCloseReceipt(
+    {
+      planId: 'p3',
+      state: 'finished',
+      items: [
+        { flowId: '1', outcome: 'closed', reason: 'ok' },
+        { flowId: '2', outcome: 'ended', reason: 'already ended' },
+      ],
+      counts: { closed: 1, ended: 1, rejected: 0, unknown: 0, stale: 0, notSubmitted: 0 },
+    },
+    ['1', '2'],
+    { truncated: true, limit: 500 },
+  );
+  assert.equal(bulkTruncated.ok, true);
+  assert.match(bulkTruncated.message, /列表已截断/);
+  assert.doesNotMatch(bulkTruncated.message, /全部/);
+
+  assert.match(helpers.formatFlowCloseError({ code: 'unsupported' }), /未接入真实连接关闭能力/);
+  assert.match(helpers.formatFlowCloseError({ code: 'mode_restricted' }), /没有关闭连接的权限/);
+
+  const detailSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionDetailView.svelte', 'utf8');
+  const sheetSrc = readFileSync('src/lib/components/mobile-v2/connections/CloseAllConnectionsSheet.svelte', 'utf8');
+  const connsSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionsView.svelte', 'utf8');
+
+  assert.doesNotMatch(stateSrc, /\bguiCloseConnection\b/);
+  assert.doesNotMatch(stateSrc, /gui_close_connection/);
+  assert.match(stateSrc, /from '\$lib\/features\/flow-close\/client'/);
+  assert.match(stateSrc, /flowClosePorts\.inventory\(\)/);
+  assert.match(stateSrc, /flowClosePorts\.preview\(/);
+  assert.match(stateSrc, /flowClosePorts\.submit\(/);
+  assert.match(detailSrc, /if \(res\.ok\)/);
+  assert.match(detailSrc, /closeError/);
+  assert.match(sheetSrc, /inspectCloseConnectionsScope\(\)/);
+  assert.match(sheetSrc, /scope\.truncated/);
+  assert.doesNotMatch(sheetSrc, /关闭全部活动连接/);
+  assert.doesNotMatch(connsSrc, /关闭全部/);
+});
+
+test('P1-3: Profile deletion uses canonical RemovalSession supporting replacing or stopping the last active profile', () => {
+  const deleteSheetSrc = readFileSync('src/lib/components/mobile-v2/profiles/ProfileDeleteSheet.svelte', 'utf8');
+
+  assert.match(stateSrc, /from '\$lib\/features\/profile-removal\/client'/);
+  assert.match(stateSrc, /createProfileRemovalGateway\(\)/);
+  assert.match(stateSrc, /finalizeProfileRemoval\(/);
+  assert.doesNotMatch(stateSrc, /\bremoveProxyConfig\b/);
+  assert.doesNotMatch(stateSrc, /请先切换到其他配置再删除当前配置/);
+
+  assert.match(deleteSheetSrc, /from '\$lib\/features\/profile-removal\/session'/);
+  assert.match(deleteSheetSrc, /new RemovalSession\(/);
+  assert.match(deleteSheetSrc, /切换为其他配置并删除/);
+  assert.match(deleteSheetSrc, /停止代理并删除/);
+  assert.match(deleteSheetSrc, /session\.reconcile\(\)/);
+});
+
+test('P1-4: Android client update entry is reachable via Settings -> 检查更新 -> native Mobile v2 ClientUpdateView', () => {
+  const navSrc = readFileSync('src/lib/features/mobile-v2/navigation.svelte.ts', 'utf8');
+  const shellSrc = readFileSync('src/lib/components/mobile-v2/MobileAppShell.svelte', 'utf8');
+  const settingsSrc = readFileSync('src/lib/components/mobile-v2/settings/SettingsView.svelte', 'utf8');
+  const updateViewSrc = readFileSync('src/lib/components/mobile-v2/settings/ClientUpdateView.svelte', 'utf8');
+
+  assert.match(navSrc, /'client-update'/);
+  assert.match(shellSrc, /import ClientUpdateView from '\.\/settings\/ClientUpdateView\.svelte'/);
+  assert.match(shellSrc, /activeRoute\.page === 'client-update'/);
+  assert.match(settingsSrc, /mobileNav\.open\('client-update'\)/);
+  assert.match(settingsSrc, />检查更新</);
+  assert.match(settingsSrc, /看看软件和内核有没有新版/);
+  assert.doesNotMatch(settingsSrc, /客户端升级/);
+
+  // Native Mobile v2 ClientUpdateView structure & real backend services
+  assert.match(updateViewSrc, /<MobileSubHeader title="检查更新" \/>/);
+  assert.match(updateViewSrc, /MobileReleaseBrowser/);
+  assert.match(updateViewSrc, /MobileReleasePreferences/);
+  assert.match(updateViewSrc, /AndroidUpdateController/);
+  assert.match(updateViewSrc, /handleCheckUpdates/);
+  assert.match(updateViewSrc, /检查更新/);
+  assert.match(updateViewSrc, /下载并安装/);
+  assert.match(updateViewSrc, /更新偏好/);
+  assert.match(updateViewSrc, /更新渠道/);
+  assert.match(updateViewSrc, /稳定版/);
+  assert.match(updateViewSrc, /测试版/);
+  assert.match(updateViewSrc, /开发版/);
+  assert.match(updateViewSrc, /自动检查更新/);
+  assert.match(updateViewSrc, /打开应用时自动检查新版本/);
+  assert.match(updateViewSrc, /查看更新日志/);
+  assert.match(updateViewSrc, /Version \{appVersionDisplay\}/);
+  assert.doesNotMatch(updateViewSrc, /<div>Core \{coreVersionDisplay\}<\/div>/);
+  assert.match(updateViewSrc, /RotateCw/);
+  assert.doesNotMatch(updateViewSrc, /RefreshCw/);
+  assert.match(updateViewSrc, /操作/);
+  assert.match(updateViewSrc, /hasConditionalPrimaryAction/);
+  assert.doesNotMatch(updateViewSrc, /shortVersionLabel/);
+  assert.doesNotMatch(updateViewSrc, /'—'/);
+  assert.match(updateViewSrc, /saved-awaiting-confirm/);
+  assert.match(updateViewSrc, /reviewBinding/);
+  assert.match(updateViewSrc, /!preferenceState\.confirmAttempted/);
+  assert.match(updateViewSrc, /preferences\.confirm\(\)/);
+  assert.match(updateViewSrc, /关于内核/);
+  assert.match(updateViewSrc, /当前版本/);
+  assert.match(updateViewSrc, /最新版本/);
+  assert.match(updateViewSrc, /切换版本/);
+  assert.match(updateViewSrc, /aria-label="刷新最新内核版本"/);
+  assert.match(updateViewSrc, /void kernelBrowser\.check\(\)/);
+  assert.match(updateViewSrc, /aria-label="更新渠道"/);
+  assert.match(updateViewSrc, /from '\$lib\/components\/ui\/select'/);
+  assert.match(updateViewSrc, /new MobileReleaseBrowser\([\s\S]*?'kernel'/);
+  assert.doesNotMatch(updateViewSrc, /AppSegmentedControl/);
+  assert.doesNotMatch(updateViewSrc, /<select\b/);
+  assert.doesNotMatch(updateViewSrc, /<MobileVersions\b/);
+
+  // ZERO robotic / engineering jargon phrases
+  for (const banned of [
+    /待设备验收/,
+    /重新核对版本/,
+    /候选版对应 preview/,
+    /自动检查意图/,
+    /保存后由宿主在前台执行/,
+    /保存发行偏好/,
+    /放弃草稿并重新读取发行偏好/,
+    /此处为宿主实际状态/,
+    /\bfont-bold\b/,
+    /data-mobile-compact/,
+    /<style\b/,
+    /backdrop-filter|backdrop-blur/,
+    /\bdemoMode\b/,
+  ]) {
+    assert.doesNotMatch(updateViewSrc, banned, `ClientUpdateView must not contain ${banned}`);
+  }
+});
+
+test('P1-5 & P2-3: PowerOrb never blocks disconnecting when profiles list is empty, and BatteryView distinguishes OEM vs fallback target', () => {
+  // Connected with 0 profiles MUST still toggle power (disconnect), NEVER open import sheet
+  assert.equal(
+    helpers.resolvePowerOrbTapAction({ isConnected: true, isBusy: false, profileCount: 0 }),
+    'toggle-power',
+  );
+  // Connecting/busy with 0 profiles MUST NOT jump to import sheet
+  assert.equal(
+    helpers.resolvePowerOrbTapAction({ isConnected: false, isBusy: true, profileCount: 0 }),
+    'toggle-power',
+  );
+  // Disconnected, idle, and 0 profiles opens import sheet
+  assert.equal(
+    helpers.resolvePowerOrbTapAction({ isConnected: false, isBusy: false, profileCount: 0 }),
+    'open-import',
+  );
+  // Disconnected with profiles toggles power
+  assert.equal(
+    helpers.resolvePowerOrbTapAction({ isConnected: false, isBusy: false, profileCount: 1 }),
+    'toggle-power',
+  );
+
+  const homeSrc = readFileSync('src/lib/components/mobile-v2/home/HomeView.svelte', 'utf8');
+  const batterySrc = readFileSync('src/lib/components/mobile-v2/settings/BatteryView.svelte', 'utf8');
+
+  assert.match(homeSrc, /resolvePowerOrbTapAction\(/);
+  assert.match(homeSrc, /mobileNav\.openProfiles\(\{ openAdd: true \}\)/);
+  assert.match(stateSrc, /if \(!this\.isConnected && !this\.isConnecting && this\.profiles\.length === 0\)/);
+  assert.match(batterySrc, /lastBatterySettingsTarget === 'oem'/);
+  assert.match(batterySrc, /已打开系统电池\/应用设置，请手动设为无限制/);
+});
+
+function loadPureMobileThemeHelpers() {
+  const themeSrc = readFileSync('src/lib/features/mobile-v2/theme.svelte.ts', 'utf8');
+  const startMarker = "export const MOBILE_THEME_STORAGE_KEY = 'zero.mobile.theme';";
+  const endMarker = 'function readStoredMobileThemePref(): MobileThemePref {';
+  const start = themeSrc.indexOf(startMarker);
+  const end = themeSrc.indexOf(endMarker);
+  assert.ok(start >= 0 && end > start, 'pure mobile theme helper section must exist in theme.svelte.ts');
+  const tsSlice = themeSrc
+    .slice(start, end)
+    .replace(/\bexport\s+(?=(?:type|interface|function|const)\b)/g, '');
+  const jsSlice = stripTypeScriptTypes(tsSlice, { mode: 'strip' });
+  const factory = new Function(
+    `${jsSlice}\nreturn { MOBILE_THEME_STORAGE_KEY, MOBILE_THEME_BAR_STYLES, isMobileThemePref, resolveMobileTheme, getMobileSystemBarStyle, getMobileThemeLabel, getMobileThemeHelper, readNativeSystemDarkMode, readSystemThemeEventDark };`,
+  );
+  return factory();
+}
+
+test('Mobile v2 5-Theme System: pure helpers resolve system/light/dark/orange/pink/lavender, bar colors, labels, and helper copy', () => {
+  const theme = loadPureMobileThemeHelpers();
+  assert.equal(theme.MOBILE_THEME_STORAGE_KEY, 'zero.mobile.theme');
+
+  for (const valid of ['system', 'light', 'dark', 'orange', 'pink', 'lavender']) {
+    assert.equal(theme.isMobileThemePref(valid), true, `expected ${valid} to be valid`);
+  }
+  for (const invalid of ['', 'auto', 'blue', null, undefined, 42, {}]) {
+    assert.equal(theme.isMobileThemePref(invalid), false, `expected ${String(invalid)} to be invalid`);
+  }
+
+  assert.equal(theme.resolveMobileTheme('system', false), 'light');
+  assert.equal(theme.resolveMobileTheme('system', true), 'dark');
+  assert.equal(theme.resolveMobileTheme('light', true), 'light');
+  assert.equal(theme.resolveMobileTheme('dark', false), 'dark');
+  assert.equal(theme.resolveMobileTheme('orange', true), 'orange');
+  assert.equal(theme.resolveMobileTheme('pink', true), 'pink');
+  assert.equal(theme.resolveMobileTheme('pink', false), 'pink');
+  assert.equal(theme.resolveMobileTheme('lavender', true), 'lavender');
+  assert.equal(theme.resolveMobileTheme('lavender', false), 'lavender');
+
+  assert.deepEqual(theme.getMobileSystemBarStyle('light'), { dark: false, barColor: '#F2F2F7', navBarColor: '#FFFFFF' });
+  assert.deepEqual(theme.getMobileSystemBarStyle('dark'), { dark: true, barColor: '#0A0A0C', navBarColor: '#151518' });
+  assert.deepEqual(theme.getMobileSystemBarStyle('orange'), { dark: false, barColor: '#F3EFEA', navBarColor: '#FFFFFF' });
+  assert.deepEqual(theme.getMobileSystemBarStyle('pink'), { dark: false, barColor: '#FBF1F4', navBarColor: '#FFFFFF' });
+  assert.deepEqual(theme.getMobileSystemBarStyle('lavender'), { dark: false, barColor: '#F1EEF9', navBarColor: '#FFFFFF' });
+  assert.equal(theme.MOBILE_THEME_BAR_STYLES.pink.barColor, '#FBF1F4');
+  assert.equal(theme.MOBILE_THEME_BAR_STYLES.lavender.barColor, '#F1EEF9');
+  assert.equal(theme.MOBILE_THEME_BAR_STYLES.dark.navBarColor, '#151518');
+
+  assert.equal(theme.getMobileThemeLabel('system'), '跟随系统');
+  assert.equal(theme.getMobileThemeLabel('light'), '浅色');
+  assert.equal(theme.getMobileThemeLabel('dark'), '深色');
+  assert.equal(theme.getMobileThemeLabel('orange'), '暖橙');
+  assert.equal(theme.getMobileThemeLabel('pink'), '樱粉');
+  assert.equal(theme.getMobileThemeLabel('lavender'), '雾紫');
+
+  assert.equal(theme.getMobileThemeHelper('system', 'dark'), '跟随系统 · 当前深色');
+  assert.equal(theme.getMobileThemeHelper('system', 'light'), '跟随系统 · 当前浅色');
+  assert.ok(theme.getMobileThemeHelper('light', 'light').includes('浅色'));
+  assert.ok(theme.getMobileThemeHelper('dark', 'dark').includes('深色'));
+  assert.ok(theme.getMobileThemeHelper('orange', 'orange').includes('暖橙'));
+  assert.ok(theme.getMobileThemeHelper('pink', 'pink').includes('樱粉'));
+  assert.ok(theme.getMobileThemeHelper('lavender', 'lavender').includes('雾紫'));
+});
+
+test('Mobile v2 5-Theme System: ThemeSettingsView (Switch + 2+3 grid), SettingsView entry, anti-flash, CSS tokens, zero dark:, and Plan A compliance', () => {
+  const appHtml = readFileSync('src/app.html', 'utf8');
+  const appCss = readFileSync('src/app.css', 'utf8');
+  const themeStoreSrc = readFileSync('src/lib/features/mobile-v2/theme.svelte.ts', 'utf8');
+  const navSrc = readFileSync('src/lib/features/mobile-v2/navigation.svelte.ts', 'utf8');
+  const shellSrc = readFileSync('src/lib/components/mobile-v2/MobileAppShell.svelte', 'utf8');
+  const settingsSrc = readFileSync('src/lib/components/mobile-v2/settings/SettingsView.svelte', 'utf8');
+  const themeViewSrc = readFileSync('src/lib/components/mobile-v2/settings/ThemeSettingsView.svelte', 'utf8');
+  const powerOrbSrc = readFileSync('src/lib/components/mobile-v2/shared/PowerOrb.svelte', 'utf8');
+  const clientUpdateSrc = readFileSync('src/lib/components/mobile-v2/settings/ClientUpdateView.svelte', 'utf8');
+
+  // Anti-flash script in app.html
+  assert.match(appHtml, /localStorage\.getItem\('zero\.mobile\.theme'\)/);
+  assert.match(appHtml, /'pink'/);
+  assert.match(appHtml, /'lavender'/);
+  assert.match(appHtml, /document\.documentElement\.dataset\.mobileTheme/);
+
+  // CSS variants & exact palette tokens in app.css
+  assert.match(appCss, /@custom-variant m-dark/);
+  assert.match(appCss, /@custom-variant m-orange/);
+  assert.match(appCss, /@custom-variant m-pink/);
+  assert.match(appCss, /@custom-variant m-lavender/);
+  assert.match(appCss, /:root\[data-mobile-theme="dark"\]/);
+  assert.match(appCss, /--m-bg:\s*#0A0A0C;/);
+  assert.match(appCss, /--m-card:\s*#151518;/);
+  assert.match(appCss, /--m-blue:\s*#3D9BFF;/);
+  assert.match(appCss, /--m-accent-solid:\s*#1A6AE0;/);
+  assert.match(appCss, /:root\[data-mobile-theme="orange"\]/);
+  assert.match(appCss, /--m-bg:\s*#F3EFEA;/);
+  assert.match(appCss, /--m-blue:\s*#BF3F0A;/);
+  assert.match(appCss, /--m-accent-vivid:\s*#F2561D;/);
+  assert.match(appCss, /:root\[data-mobile-theme="pink"\]/);
+  assert.match(appCss, /--m-bg:\s*#FBF1F4;/);
+  assert.match(appCss, /--m-blue:\s*#B0245A;/);
+  assert.match(appCss, /--m-accent-solid:\s*#B0245A;/);
+  assert.match(appCss, /--m-accent-vivid:\s*#E9547F;/);
+  assert.match(appCss, /:root\[data-mobile-theme="lavender"\]/);
+  assert.match(appCss, /--m-bg:\s*#F1EEF9;/);
+  assert.match(appCss, /--m-blue:\s*#5242B8;/);
+  assert.match(appCss, /--m-accent-solid:\s*#5242B8;/);
+  assert.match(appCss, /--m-accent-vivid:\s*#7B6CE0;/);
+  assert.match(appCss, /::view-transition-old\(root\)/);
+  assert.match(appCss, /data-mobile-theme-switching/);
+
+  // Theme store wiring
+  assert.match(themeStoreSrc, /setMobileSystemBarStyle\(/);
+  assert.match(themeStoreSrc, /startViewTransition/);
+  assert.match(themeStoreSrc, /prefers-reduced-motion:\s*reduce/);
+  assert.match(themeStoreSrc, /prefers-color-scheme:\s*dark/);
+
+  // Navigation & shell wiring
+  assert.match(navSrc, /'theme-settings'/);
+  assert.match(shellSrc, /import ThemeSettingsView from '\.\/settings\/ThemeSettingsView\.svelte'/);
+  assert.match(shellSrc, /activeRoute\.page === 'theme-settings'/);
+  assert.match(shellSrc, /mobileTheme\.init\(\)/);
+
+  // SettingsView 外观 card: Row 1 主题设置 above Row 2 节点图标
+  const themeIdx = settingsSrc.indexOf('主题设置');
+  const iconIdx = settingsSrc.indexOf('节点图标');
+  assert.ok(themeIdx > 0 && iconIdx > themeIdx, '主题设置 must appear above 节点图标 in SettingsView');
+  assert.match(settingsSrc, /Palette/);
+  assert.match(settingsSrc, /bg-\[#AF52DE\]/);
+  assert.match(settingsSrc, /换一个你喜欢的界面颜色/);
+  assert.match(settingsSrc, /mobileTheme\.label/);
+  assert.match(settingsSrc, /mobileNav\.open\('theme-settings'\)/);
+
+  // ThemeSettingsView contract (跟随系统 Switch + 2+3 5-theme visual preview grid) & Plan A compliance
+  assert.match(themeViewSrc, /<MobileSubHeader title="主题设置" \/>/);
+  assert.match(themeViewSrc, /aria-label="跟随系统"/);
+  assert.match(themeViewSrc, /选择主题/);
+  assert.match(themeViewSrc, /grid-cols-6/);
+  assert.match(themeViewSrc, /RadioGroup\.Root/);
+  assert.match(themeViewSrc, /RadioGroup\.Item/);
+  assert.match(themeViewSrc, /跟随系统/);
+  assert.match(themeViewSrc, /浅色/);
+  assert.match(themeViewSrc, /深色/);
+  assert.match(themeViewSrc, /暖橙/);
+  assert.match(themeViewSrc, /樱粉/);
+  assert.match(themeViewSrc, /雾紫/);
+  assert.match(themeViewSrc, /当前效果预览/);
+  assert.doesNotMatch(themeViewSrc, /<style\b/);
+  assert.doesNotMatch(themeViewSrc, /backdrop-filter|backdrop-blur/);
+  assert.doesNotMatch(themeViewSrc, /\bdemoMode\b/);
+  assert.doesNotMatch(themeViewSrc, /<(?:input|textarea|select)\b/);
+  assert.doesNotMatch(themeViewSrc, /data-mobile-compact/);
+  assert.doesNotMatch(themeViewSrc, /\bfont-bold\b/);
+
+  // PowerOrb & native Mobile v2 ClientUpdateView theme adaptation
+  assert.match(powerOrbSrc, /DARK_CONNECTED/);
+  assert.match(powerOrbSrc, /DARK_OFF/);
+  assert.match(powerOrbSrc, /ORANGE_OFF/);
+  assert.match(powerOrbSrc, /PINK_OFF/);
+  assert.match(powerOrbSrc, /LAVENDER_OFF/);
+  assert.match(powerOrbSrc, /mobileTheme\.resolved/);
+  assert.match(clientUpdateSrc, /bg-m-accent-solid/);
+  assert.match(clientUpdateSrc, /m-dark:ring-1/);
+
+  // Zero Tailwind `dark:` utility anywhere under src/lib/components/mobile-v2/
+  const walkFiles = (dir) => {
+    const out = [];
+    for (const entry of readdirSync(dir)) {
+      const full = join(dir, entry);
+      if (statSync(full).isDirectory()) out.push(...walkFiles(full));
+      else out.push(full);
+    }
+    return out;
+  };
+  for (const file of walkFiles('src/lib/components/mobile-v2')) {
+    const text = readFileSync(file, 'utf8');
+    assert.doesNotMatch(text, /(?:^|[\s"'`])dark:/m, `${file} must never use Tailwind dark: utility (use --m-* or m-dark:)`);
+    assert.doesNotMatch(text, /<style\b/, `${file} must not contain <style>`);
+    assert.doesNotMatch(text, /backdrop-filter|backdrop-blur/, `${file} must not use backdrop-filter`);
+  }
+});
+
+test('AboutView: displays real repository/runtime metadata, refined 开源与支持 rows, MPL-2.0 only, and no redundant update card', () => {
+  const aboutSrc = readFileSync('src/lib/components/mobile-v2/settings/AboutView.svelte', 'utf8');
+
+  assert.match(aboutSrc, /from '@tauri-apps\/api\/app'/);
+  assert.match(aboutSrc, /getName\(\)/);
+  assert.match(aboutSrc, /getVersion\(\)/);
+  assert.match(aboutSrc, /from '\$lib\/services\/platform'/);
+  assert.match(aboutSrc, /openExternalUrl\(/);
+  assert.match(aboutSrc, /零域网络代理客户端/);
+  assert.match(aboutSrc, /官网地址/);
+  assert.match(aboutSrc, /zerodenet\.org/);
+  assert.doesNotMatch(aboutSrc, /构建标识/);
+  assert.doesNotMatch(aboutSrc, /org\.zerodenet\.znetsink/);
+  assert.match(aboutSrc, /zerodenet\/znet-sink/);
+  assert.match(aboutSrc, /zerodenet\/core/);
+  assert.match(aboutSrc, /支持/);
+  assert.match(aboutSrc, /觉得不错，Star 一下！/);
+  assert.doesNotMatch(aboutSrc, /支持开源/);
+  assert.match(aboutSrc, /项目源码/);
+  assert.match(aboutSrc, /内核源码/);
+  assert.match(aboutSrc, /开源许可/);
+  assert.match(aboutSrc, /MPL-2\.0/);
+  assert.match(aboutSrc, /ArrowUpRight/);
+  assert.match(aboutSrc, /ZeroDenet\. All rights reserved\./);
+  assert.doesNotMatch(aboutSrc, /mobileNav\.open\('client-update'\)/);
+  assert.doesNotMatch(aboutSrc, /检查更新/);
+  assert.doesNotMatch(aboutSrc, /支持一下/);
+  assert.doesNotMatch(aboutSrc, /去 Star/);
+  assert.doesNotMatch(aboutSrc, /bg-\[#FF9500\]/);
+  assert.doesNotMatch(aboutSrc, /Phosphor/);
+  assert.doesNotMatch(aboutSrc, /图标许可/);
+  assert.doesNotMatch(aboutSrc, /Mozilla Public License 2\.0/);
+  assert.doesNotMatch(aboutSrc, /\bfont-bold\b/);
+  assert.doesNotMatch(aboutSrc, /<style\b/);
+  assert.doesNotMatch(aboutSrc, /backdrop-filter|backdrop-blur/);
+  assert.doesNotMatch(aboutSrc, /data-mobile-compact/);
+  assert.match(aboutSrc, /<MobileSubHeader title="关于我们" \/>/);
+  assert.doesNotMatch(aboutSrc, /关于 ZNet Sink/);
+  assert.match(aboutSrc, /target="_blank"/);
+  assert.match(aboutSrc, /rel="noopener noreferrer"/);
+  assert.doesNotMatch(aboutSrc, /window\.open\(/);
+
+  const settingsSrc = readFileSync('src/lib/components/mobile-v2/settings/SettingsView.svelte', 'utf8');
+  assert.match(settingsSrc, />关于我们</);
+  assert.doesNotMatch(settingsSrc, /关于 ZNet Sink/);
+  assert.match(settingsSrc, /split\(\/\[\-\+\]\/\)/);
+  assert.match(settingsSrc, /\/\^\\d\/\.test\(stripped\)/);
+  assert.match(settingsSrc, /max-w-\[96px\]/);
+
+  // Option A Docked Bottom Nav + System Nav Bar Fusion contracts
+  const bottomNavSrc = readFileSync('src/lib/components/mobile-v2/shared/FloatingBottomNav.svelte', 'utf8');
+  const shellSrc = readFileSync('src/lib/components/mobile-v2/MobileAppShell.svelte', 'utf8');
+  const homeSrc = readFileSync('src/lib/components/mobile-v2/home/HomeView.svelte', 'utf8');
+  const nodesSrc = readFileSync('src/lib/components/mobile-v2/nodes/NodesView.svelte', 'utf8');
+  const connsSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionsView.svelte', 'utf8');
+  const runtimeSrc = readFileSync('src/lib/features/mobile/runtime.ts', 'utf8');
+
+  assert.match(bottomNavSrc, /border-t-\[0\.5px\] border-m-line bg-m-card/);
+  assert.match(bottomNavSrc, /\bh-14\b/);
+  assert.match(bottomNavSrc, /size=\{22\}/);
+  assert.match(bottomNavSrc, /text-m-sub/);
+  assert.doesNotMatch(bottomNavSrc, /\babsolute\b/);
+  assert.doesNotMatch(bottomNavSrc, /rounded-\[28px\]/);
+  assert.doesNotMatch(bottomNavSrc, /h-\[92px\]/);
+  assert.doesNotMatch(bottomNavSrc, /bg-m-nav-active/);
+
+  for (const [name, src] of [
+    ['HomeView', homeSrc],
+    ['NodesView', nodesSrc],
+    ['ConnectionsView', connsSrc],
+    ['SettingsView', settingsSrc],
+  ]) {
+    assert.match(src, /\bpb-6\b/, `${name} must use reclaimed pb-6 bottom padding`);
+    assert.doesNotMatch(src, /112px/, `${name} must not keep old 112px floating nav clearance`);
+  }
+
+  assert.match(shellSrc, /mobileTheme\.syncSystemBars\(/);
+  assert.match(shellSrc, /bottom-\[calc\(72px\+env\(safe-area-inset-bottom,0px\)\)\]/);
+  assert.match(runtimeSrc, /navBarColor/);
+});
+
+test('Re-verification Audit Fixes: DNS CAS conflict, strict batch-close planId, mobile flow-close gating, platform_unknown deletion, Android 10+ auto-start, native night mode, back guard, and desktop theme isolation', () => {
+  const theme = loadPureMobileThemeHelpers();
+  const themeStoreSrc = readFileSync('src/lib/features/mobile-v2/theme.svelte.ts', 'utf8');
+  const navSrc = readFileSync('src/lib/features/mobile-v2/navigation.svelte.ts', 'utf8');
+  const shellSrc = readFileSync('src/lib/components/mobile-v2/MobileAppShell.svelte', 'utf8');
+  const clientUpdateSrc = readFileSync('src/lib/components/mobile-v2/settings/ClientUpdateView.svelte', 'utf8');
+  const settingsSrc = readFileSync('src/lib/components/mobile-v2/settings/SettingsView.svelte', 'utf8');
+  const connsSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionsView.svelte', 'utf8');
+  const connDetailSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionDetailView.svelte', 'utf8');
+  const closeAllSrc = readFileSync('src/lib/components/mobile-v2/connections/CloseAllConnectionsSheet.svelte', 'utf8');
+  const profileDeleteSrc = readFileSync('src/lib/components/mobile-v2/profiles/ProfileDeleteSheet.svelte', 'utf8');
+  const appHtml = readFileSync('src/app.html', 'utf8');
+  const pageSvelte = readFileSync('src/routes/+page.svelte', 'utf8');
+
+  // 1. P0-1: DNS CAS conflict detection & atomic command wiring
+  assert.equal(helpers.isDnsConflictError('DNS_CONFLICT: stale digest'), true);
+  assert.equal(helpers.isDnsConflictError({ code: 'DNS_CONFLICT', message: 'stale' }), true);
+  assert.equal(helpers.isDnsConflictError(new Error('conflict detected')), true);
+  assert.equal(helpers.isDnsConflictError(new Error('network timeout')), false);
+  assert.equal(helpers.isDnsConflictError(null), false);
+  assert.match(stateSrc, /mobile_get_effective_dns_snapshot/);
+  assert.match(stateSrc, /mobile_save_effective_dns_cas/);
+  assert.match(stateSrc, /isDnsConflictError\(err\)/);
+
+  // 2. P1-2 + Batch Close Race: strict expectedPlanId validation (zero silent refetch) + mobile gating
+  assert.deepEqual(helpers.validateBatchCloseInventoryId('inv-1', 'inv-1'), { ok: true, inventoryId: 'inv-1' });
+  assert.equal(helpers.validateBatchCloseInventoryId('', 'inv-1').ok, false);
+  assert.equal(helpers.validateBatchCloseInventoryId(null, 'inv-1').ok, false);
+  assert.equal(helpers.validateBatchCloseInventoryId('inv-1', 'inv-2').ok, false);
+  assert.equal(helpers.validateBatchCloseInventoryId('inv-1', null).ok, false);
+  assert.match(helpers.validateBatchCloseInventoryId('inv-1', 'inv-2').message, /连接清单已过期，请重新核对后再关闭/);
+
+  const closeAllFnStart = stateSrc.indexOf('async closeAllConnections(');
+  const closeAllFnEnd = stateSrc.indexOf('private setDemoEditedSection(');
+  assert.ok(closeAllFnStart > 0 && closeAllFnEnd > closeAllFnStart);
+  const closeAllFnSlice = stateSrc.slice(closeAllFnStart, closeAllFnEnd);
+  assert.doesNotMatch(closeAllFnSlice, /flowClosePorts\.inventory\(/, 'closeAllConnections must never silently refetch inventory');
+  assert.match(closeAllFnSlice, /validateBatchCloseInventoryId\(/);
+  assert.match(stateSrc, /get flowCloseSupported\(\): boolean/);
+  assert.match(connsSrc, /!mobileApp\.flowCloseSupported/);
+  assert.match(connsSrc, /暂不支持手动断开连接/);
+  assert.match(connDetailSrc, /!mobileApp\.flowCloseSupported/);
+  assert.match(connDetailSrc, /暂不支持手动断开连接/);
+  assert.match(closeAllSrc, /let inspectSeq = 0;/);
+  assert.match(closeAllSrc, /!mounted \|\| seq !== inspectSeq/);
+  assert.match(closeAllSrc, /discardCloseConnectionsScope\(nextScope\.inventoryId\)/);
+
+  // 3. P1-3: Active-profile deletion on mobile (platform_unknown)
+  assert.match(profileDeleteSrc, /runtime\.state === 'platform_unknown'/);
+  assert.match(profileDeleteSrc, /请先切换到其他配置后再删除当前配置。/);
+  assert.match(profileDeleteSrc, /disabled=\{view\.busy \|\| stopActionBlocked\}/);
+  assert.match(stateSrc, /preview\.runtime\.state === 'platform_unknown'/);
+
+  // 4. P1-6 & P2-3: Android 10+ auto-start switch disable & openAutoStartSettings target feedback
+  assert.match(settingsSrc, /disabled=\{!autoStartSupported \|\| autoStartBackgroundLaunchRestricted\}/);
+  assert.match(stateSrc, /if \(this\.autoStartBackgroundLaunchRestricted\)/);
+  assert.match(stateSrc, /Android 10\+ 限制后台拉起界面，请使用系统自启动管理/);
+  assert.match(stateSrc, /res\.target === 'oem'/);
+  assert.match(stateSrc, /res\.target === 'app_details'/);
+  assert.match(stateSrc, /未检测到系统自启动直达页，已打开应用详情，请手动检查自启动权限/);
+
+  // 5. NEW P1: Real Android system night mode integration
+  assert.equal(theme.readNativeSystemDarkMode({ systemDarkMode: true }), true);
+  assert.equal(theme.readNativeSystemDarkMode({ systemDarkMode: false }), false);
+  assert.equal(theme.readNativeSystemDarkMode({}), null);
+  assert.equal(theme.readSystemThemeEventDark({ detail: { dark: true } }), true);
+  assert.equal(theme.readSystemThemeEventDark({ detail: { dark: false } }), false);
+  assert.equal(theme.readSystemThemeEventDark({ detail: {} }), null);
+  assert.match(themeStoreSrc, /mobile:system-theme-change/);
+  assert.match(themeStoreSrc, /getMobileSystemIntegrationStatus\(/);
+  assert.match(themeStoreSrc, /removeEventListener\('mobile:system-theme-change'/);
+
+  // 6. NEW P2: Unified leave-guard infrastructure for Android back & Escape, and immediate-save ClientUpdateView
+  assert.match(navSrc, /registerBackGuard\(/);
+  assert.match(navSrc, /runBackGuard\(/);
+  assert.match(shellSrc, /mobileNav\.runBackGuard\(\)/);
+  assert.doesNotMatch(clientUpdateSrc, /MobileSettingsDraftGuard/);
+
+  // 7. NEW P2: Exact 640px breakpoint match & wide desktop isolation for data-mobile-theme
+  assert.match(appHtml, /\(max-width: 640px\)/);
+  assert.doesNotMatch(appHtml, /window\.innerWidth <= 840/);
+  assert.match(pageSvelte, /delete document\.documentElement\.dataset\.mobileTheme/);
+  assert.match(pageSvelte, /delete document\.documentElement\.dataset\.mobileThemeSwitching/);
+
+  // Execute the actual inline mobile-theme script from src/app.html across viewports & platforms
+  const scriptMatches = [...appHtml.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+  const mobileThemeScript = scriptMatches.find((m) => m[1].includes('zero.mobile.theme'))?.[1];
+  assert.ok(mobileThemeScript, 'src/app.html must contain the mobile theme anti-flash inline script');
+
+  const runAntiFlashScript = ({ width, userAgent, platform = 'MacIntel', maxTouchPoints = 0, storedTheme = 'dark', prefersDark = true }) => {
+    const dataset = {};
+    const mockDocument = { documentElement: { dataset } };
+    const mockWindow = {
+      innerWidth: width,
+      matchMedia(query) {
+        if (query === '(max-width: 640px)') return { matches: width <= 640 };
+        if (query === '(prefers-color-scheme: dark)') return { matches: prefersDark };
+        return { matches: false };
+      },
+    };
+    const mockNavigator = { userAgent, platform, maxTouchPoints };
+    const mockStorage = {
+      getItem(key) {
+        return key === 'zero.mobile.theme' ? storedTheme : null;
+      },
+    };
+    new Function('window', 'navigator', 'document', 'localStorage', mobileThemeScript)(
+      mockWindow,
+      mockNavigator,
+      mockDocument,
+      mockStorage,
+    );
+    return dataset.mobileTheme;
+  };
+
+  // 768px desktop viewport MUST NOT get data-mobile-theme
+  assert.equal(
+    runAntiFlashScript({
+      width: 768,
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
+      platform: 'MacIntel',
+      maxTouchPoints: 0,
+      storedTheme: 'dark',
+    }),
+    undefined,
+  );
+  // 640px narrow viewport gets data-mobile-theme
+  assert.equal(
+    runAntiFlashScript({
+      width: 640,
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
+      platform: 'MacIntel',
+      maxTouchPoints: 0,
+      storedTheme: 'dark',
+    }),
+    'dark',
+  );
+  // iPadOS touch device at 768px gets data-mobile-theme
+  assert.equal(
+    runAntiFlashScript({
+      width: 768,
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/17.0 Safari/605.1.15',
+      platform: 'MacIntel',
+      maxTouchPoints: 5,
+      storedTheme: 'orange',
+    }),
+    'orange',
+  );
+  // Android tablet at 1024px gets data-mobile-theme
+  assert.equal(
+    runAntiFlashScript({
+      width: 1024,
+      userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel Tablet) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
+      platform: 'Linux armv8l',
+      maxTouchPoints: 5,
+      storedTheme: 'pink',
+    }),
+    'pink',
+  );
+
+  // 8. P0-1 Final Sliver: Same-read form snapshot + strict expectedDigest & baseDns validation
+  const sampleBaseDns = { enabled: true, dnsHijack: true, config: { default_server: 'cf', servers: {} } };
+  // Empty / null / undefined expectedDigest MUST be rejected and NEVER substitute storeDigest
+  for (const missingDigest of ['', '   ', null, undefined]) {
+    const res = helpers.validateDnsSavePreconditions({
+      dnsLoadState: 'loaded',
+      expectedDigest: missingDigest,
+      storeDigest: 'sha256:latest-store-digest',
+      baseDns: sampleBaseDns,
+    });
+    assert.equal(res.ok, false, `expected missing digest (${String(missingDigest)}) to be rejected`);
+    assert.equal(res.conflict, false);
+    assert.match(res.error, /快照版本/);
+  }
+  // Mismatched expectedDigest MUST be rejected as conflict and NEVER substitute storeDigest
+  const staleRes = helpers.validateDnsSavePreconditions({
+    dnsLoadState: 'loaded',
+    expectedDigest: 'sha256:stale-digest',
+    storeDigest: 'sha256:latest-store-digest',
+    baseDns: sampleBaseDns,
+  });
+  assert.equal(staleRes.ok, false);
+  assert.equal(staleRes.conflict, true);
+  assert.match(staleRes.error, /已被其他页面修改/);
+
+  // Missing baseDns MUST be rejected
+  const missingBaseRes = helpers.validateDnsSavePreconditions({
+    dnsLoadState: 'loaded',
+    expectedDigest: 'sha256:same-digest',
+    storeDigest: 'sha256:same-digest',
+    baseDns: undefined,
+  });
+  assert.equal(missingBaseRes.ok, false);
+
+  // Unloaded state MUST be rejected
+  const unloadedRes = helpers.validateDnsSavePreconditions({
+    dnsLoadState: 'loading',
+    expectedDigest: 'sha256:same-digest',
+    storeDigest: 'sha256:same-digest',
+    baseDns: sampleBaseDns,
+  });
+  assert.equal(unloadedRes.ok, false);
+
+  // Matching same-read snapshot passes
+  const validRes = helpers.validateDnsSavePreconditions({
+    dnsLoadState: 'loaded',
+    expectedDigest: 'sha256:same-digest',
+    storeDigest: 'sha256:same-digest',
+    baseDns: sampleBaseDns,
+  });
+  assert.equal(validRes.ok, true);
+  assert.equal(validRes.expectedDigest, 'sha256:same-digest');
+  assert.equal(validRes.baseDns, sampleBaseDns);
+
+  // Source contracts for DnsView.svelte & state.svelte.ts same-read snapshot discipline
+  const dnsViewSrc = readFileSync('src/lib/components/mobile-v2/settings/DnsView.svelte', 'utf8');
+  assert.match(dnsViewSrc, /initialReadDone/);
+  assert.match(dnsViewSrc, /loadedBaseDns/);
+  assert.match(dnsViewSrc, /hydrateFromSnapshot/);
+  assert.match(dnsViewSrc, /const formDisabled = \$derived\(!initialReadDone \|\| loadingEffectiveDns \|\| saving\)/);
+  assert.match(dnsViewSrc, /baseDns: baseBeforeSave/);
+  assert.match(dnsViewSrc, /expectedDigest: digestBeforeSave/);
+  assert.doesNotMatch(dnsViewSrc, /loadedDigest \?\? mobileApp\.dnsEffectiveDigest/);
+  assert.match(stateSrc, /validateDnsSavePreconditions\(/);
+  assert.doesNotMatch(stateSrc, /options\?\.expectedDigest \?\? this\.dnsEffectiveDigest/);
+});
+
+test('Subscription useProxy: payload persistence, Mobile v2 ProfileAddSheet / ProfileDetailView / ImportLinkView & PC SubscriptionEditor contracts, Plan A guards, zero dark:', () => {
+  // 1. Pure buildSubscriptionImportPayload persists explicit boolean useProxy and omits when unspecified
+  const withProxyOn = helpers.buildSubscriptionImportPayload('https://sub.example.com/a', 'Sub A', {
+    updateIntervalSecs: 43200,
+    useProxy: true,
+  });
+  assert.equal(withProxyOn.useProxy, true);
+  assert.equal(withProxyOn.updateIntervalSecs, 43200);
+
+  const withProxyOff = helpers.buildSubscriptionImportPayload('https://sub.example.com/b', 'Sub B', {
+    useProxy: false,
+  });
+  assert.equal(withProxyOff.useProxy, false);
+
+  const legacyOmitted = helpers.buildSubscriptionImportPayload('https://sub.example.com/c', 'Sub C');
+  assert.equal('useProxy' in legacyOmitted, false);
+
+  // 2. Domain & MobileProfileItem types
+  const domainSrc = readFileSync('src/lib/types/domain.ts', 'utf8');
+  const demoDataSrc = readFileSync('src/lib/features/mobile-v2/demo-data.ts', 'utf8');
+  assert.match(domainSrc, /useProxy\?:\s*boolean;/);
+  assert.match(demoDataSrc, /useProxy\?:\s*boolean;/);
+
+  // 3. Mobile state persistence across refreshAll, updateSubscriptionOptions, importSubscriptionLink, and updateProfileAutoUpdate
+  assert.match(stateSrc, /useProxy:\s*linkedSub\?\.useProxy/);
+  assert.match(stateSrc, /async updateSubscriptionOptions\(/);
+  assert.match(stateSrc, /useProxy:\s*typeof options\.useProxy === 'boolean' \? options\.useProxy : existingSub\.useProxy/);
+  assert.match(stateSrc, /useProxy:\s*existing\.useProxy/);
+
+  // 4. ProfileAddSheet.svelte contract: primary card Switch below 自动更新, default false, removed obsolete 更新通道
+  const addSheetSrc = readFileSync('src/lib/components/mobile-v2/profiles/ProfileAddSheet.svelte', 'utf8');
+  assert.match(addSheetSrc, /let useProxy = \$state\(false\);/);
+  assert.match(addSheetSrc, /aria-label="使用代理拉取订阅"/);
+  assert.match(addSheetSrc, /开启后优先通过本地或系统代理拉取，关闭则直连/);
+  assert.match(addSheetSrc, /<Switch[\s\S]*?size="ios"[\s\S]*?aria-label="使用代理拉取订阅"[\s\S]*?bind:checked=\{useProxy\}/);
+  assert.doesNotMatch(addSheetSrc, /更新通道/);
+  const autoUpdateIdx = addSheetSrc.indexOf('自动更新');
+  const useProxyIdx = addSheetSrc.indexOf('使用代理拉取订阅');
+  const advancedIdx = addSheetSrc.indexOf('高级选项');
+  assert.ok(
+    autoUpdateIdx > 0 && useProxyIdx > autoUpdateIdx && advancedIdx > useProxyIdx,
+    '使用代理拉取订阅 must sit right below 自动更新 and above 高级选项',
+  );
+
+  // 5. ProfileDetailView.svelte contract: synced with profile.useProxy ?? false, in hasDraftChanges, saved via renameProfile
+  const detailViewSrc = readFileSync('src/lib/components/mobile-v2/profiles/ProfileDetailView.svelte', 'utf8');
+  assert.match(detailViewSrc, /let draftUseProxy = \$state\(false\);/);
+  assert.match(detailViewSrc, /draftUseProxy = profile\.useProxy \?\? false;/);
+  assert.match(detailViewSrc, /draftUseProxy !== \(profile\.useProxy \?\? false\)/);
+  assert.match(detailViewSrc, /mobileApp\.updateSubscriptionOptions\(profile\.id,\s*\{[\s\S]*?useProxy:\s*draftUseProxy/);
+  assert.match(detailViewSrc, /aria-label="使用代理拉取订阅"/);
+  assert.match(detailViewSrc, /开启后优先通过本地或系统代理拉取，关闭则直连/);
+
+  // 6. ImportLinkView.svelte contract: Switch bound to useProxy and forwarded to importSubscriptionLink
+  const importLinkSrc = readFileSync('src/lib/components/mobile-v2/profiles/ImportLinkView.svelte', 'utf8');
+  assert.match(importLinkSrc, /let useProxy = \$state\(false\);/);
+  assert.match(importLinkSrc, /mobileApp\.importSubscriptionLink\(trimmed,\s*name\.trim\(\) \|\| undefined,\s*\{[\s\S]*?useProxy[\s\S]*?\}\)/);
+  assert.match(importLinkSrc, /aria-label="使用代理拉取订阅"/);
+  assert.match(importLinkSrc, /开启后优先通过本地或系统代理拉取，关闭则直连/);
+
+  // 7. Plan A + 4-theme guards across modified mobile-v2 profile components
+  for (const [name, src] of [
+    ['ProfileAddSheet.svelte', addSheetSrc],
+    ['ProfileDetailView.svelte', detailViewSrc],
+    ['ImportLinkView.svelte', importLinkSrc],
+  ]) {
+    assert.doesNotMatch(src, /<style\b/, `${name} must not contain <style>`);
+    assert.doesNotMatch(src, /backdrop-filter|backdrop-blur/, `${name} must not use backdrop-filter`);
+    assert.doesNotMatch(src, /(?:^|[\s"'`])dark:/m, `${name} must not use Tailwind dark:`);
+  }
+
+  // 8. PC parity in SubscriptionEditor.svelte
+  const pcEditorSrc = readFileSync('src/lib/components/configuration/SubscriptionEditor.svelte', 'utf8');
+  assert.match(pcEditorSrc, /let useProxy = \$state\(false\);/);
+  assert.match(pcEditorSrc, /useProxy = source\?\.useProxy \?\? false;/);
+  assert.match(pcEditorSrc, /<label class="flex gap-2"><Choice bind:checked=\{useProxy\} disabled=\{saving \|\| !!savedId\} \/>使用代理拉取订阅（关闭则直连）<\/label>/);
+});
+
+test('Re-audit P1 + P2 fixes: partial-field saves, initialLoaded gate, stale-route back guard, strict raw numeric validation, and API 24-25 nav bar contrast', () => {
+  // 1. P1: Partial localProxy & urlTest patches only emit edited fields
+  assert.deepEqual(helpers.buildLocalProxyPartialPatch({ port: '7891' }), {
+    ok: true,
+    patch: { port: 7891 },
+    empty: false,
+  });
+  assert.deepEqual(helpers.buildLocalProxyPartialPatch({ host: '0.0.0.0' }), {
+    ok: true,
+    patch: { host: '0.0.0.0' },
+    empty: false,
+  });
+  assert.deepEqual(helpers.buildLocalProxyPartialPatch({}), {
+    ok: true,
+    patch: {},
+    empty: true,
+  });
+
+  assert.deepEqual(helpers.buildUrlTestPartialPatch({ toleranceMs: '80' }), {
+    ok: true,
+    patch: { toleranceMs: 80 },
+    empty: false,
+  });
+  assert.deepEqual(
+    helpers.buildUrlTestPartialPatch({ url: 'https://cp.cloudflare.com/generate_204' }),
+    {
+      ok: true,
+      patch: { url: 'https://cp.cloudflare.com/generate_204' },
+      empty: false,
+    },
+  );
+  assert.deepEqual(helpers.buildUrlTestPartialPatch({}), {
+    ok: true,
+    patch: {},
+    empty: true,
+  });
+
+  // 2. P2-2: Strict raw numeric validation rejects -1, 12.5, abc, 99999 without silent stripping
+  for (const badPort of ['-1', '12.5', 'abc', '0', '65536', '99999', '7890a']) {
+    const res = helpers.buildLocalProxyPartialPatch({ port: badPort });
+    assert.equal(res.ok, false, `expected invalid port "${badPort}" to be rejected`);
+    assert.equal(res.field, 'port');
+  }
+  for (const badTol of ['-1', '12.5', 'abc', '50ms', '']) {
+    const res = helpers.buildUrlTestPartialPatch({ toleranceMs: badTol });
+    assert.equal(res.ok, false, `expected invalid tolerance "${badTol}" to be rejected`);
+    assert.equal(res.field, 'toleranceMs');
+  }
+
+  // 3. Source contracts on MixedPortView.svelte & UrlTestView.svelte
+  const mixedSrc = readFileSync('src/lib/components/mobile-v2/settings/MixedPortView.svelte', 'utf8');
+  const urlTestSrc = readFileSync('src/lib/components/mobile-v2/settings/UrlTestView.svelte', 'utf8');
+
+  // P1: initialLoaded gate + loadAuthoritativeProfileSettings + per-field dirty flags
+  assert.match(mixedSrc, /let initialLoaded = \$state\(false\);/);
+  assert.match(mixedSrc, /loadAuthoritativeProfileSettings\(\)/);
+  assert.match(mixedSrc, /const controlsDisabled = \$derived\(busy \|\| !initialLoaded\);/);
+  assert.match(mixedSrc, /let hostDirty = \$state\(false\);/);
+  assert.match(mixedSrc, /let portDirty = \$state\(false\);/);
+  assert.match(urlTestSrc, /let initialLoaded = \$state\(false\);/);
+  assert.match(urlTestSrc, /loadAuthoritativeProfileSettings\(\)/);
+  assert.match(urlTestSrc, /const controlsDisabled = \$derived\(busy \|\| !initialLoaded\);/);
+  assert.match(urlTestSrc, /let urlDirty = \$state\(false\);/);
+  assert.match(urlTestSrc, /let toleranceDirty = \$state\(false\);/);
+
+  // P2-1: activeInstance + currentRoute page guard before mobileNav.back()
+  assert.match(mixedSrc, /let activeInstance = true;/);
+  assert.match(mixedSrc, /if \(!activeInstance\) return;/);
+  assert.match(mixedSrc, /mobileNav\.currentRoute\?\.page === 'mixed-port'/);
+  assert.match(urlTestSrc, /let activeInstance = true;/);
+  assert.match(urlTestSrc, /if \(!activeInstance\) return;/);
+  assert.match(urlTestSrc, /mobileNav\.currentRoute\?\.page === 'url-test'/);
+
+  // P2-2: No silent numeric sanitizers stripping '-' or non-digits
+  assert.doesNotMatch(mixedSrc, /sanitizePortInput/);
+  assert.doesNotMatch(mixedSrc, /\.replace\(\/\\D\/g/);
+  assert.doesNotMatch(urlTestSrc, /sanitizeToleranceInput/);
+  assert.doesNotMatch(urlTestSrc, /\.replace\(\/\\D\/g/);
+
+  // P2-3: API 24-25 light-theme nav bar contrast guard in NativeSystemIntegration.kt
+  const nativeSysSrc = readFileSync(
+    'src-tauri/crates/native-io/android/src/main/java/org/zerodenet/znetsink/nativeio/NativeSystemIntegration.kt',
+    'utf8',
+  );
+  assert.match(nativeSysSrc, /fun resolveEffectiveNavBarColor\(/);
+  assert.match(nativeSysSrc, /Build\.VERSION_CODES\.O/);
+});
+
+test('Real-device Bug 1: strict localProxy host validation rejects -1/garbage/port-in-host and accepts IPv4, IPv6, bracketed IPv6, and localhost', () => {
+  const validCases = [
+    { raw: '127.0.0.1', normalized: '127.0.0.1' },
+    { raw: '0.0.0.0', normalized: '0.0.0.0' },
+    { raw: '::1', normalized: '::1' },
+    { raw: '::', normalized: '::' },
+    { raw: 'localhost', normalized: 'localhost' },
+    { raw: 'LOCALHOST', normalized: 'localhost' },
+    { raw: '[::1]', normalized: '::1' },
+    { raw: '[::]', normalized: '::' },
+    { raw: '192.168.1.5', normalized: '192.168.1.5' },
+    { raw: '2001:db8::1', normalized: '2001:db8::1' },
+  ];
+
+  for (const { raw, normalized } of validCases) {
+    assert.equal(helpers.isValidLocalProxyHost(raw), true, `expected host "${raw}" to be valid`);
+    assert.deepEqual(helpers.validateLocalProxyEndpoint(raw, '7890'), {
+      ok: true,
+      host: normalized,
+      port: 7890,
+    });
+    assert.deepEqual(helpers.buildLocalProxyPartialPatch({ host: raw }), {
+      ok: true,
+      patch: { host: normalized },
+      empty: false,
+    });
+  }
+
+  const invalidCases = [
+    '-1',
+    'abc',
+    '999.0.0.1',
+    '127.0.0.1:7890',
+    ':::',
+    '01.2.3.4',
+    '+1.2.3.4',
+    '[127.0.0.1]',
+    '[localhost]',
+    '[::1',
+    '::1]',
+    '[::1]:7890',
+  ];
+
+  for (const badHost of invalidCases) {
+    assert.equal(helpers.isValidLocalProxyHost(badHost), false, `expected host "${badHost}" to be invalid`);
+    const endpointRes = helpers.validateLocalProxyEndpoint(badHost, '7890');
+    assert.deepEqual(endpointRes, {
+      ok: false,
+      field: 'host',
+      error: '监听地址必须是有效的 IP 地址或 localhost',
+    });
+    const patchRes = helpers.buildLocalProxyPartialPatch({ host: badHost });
+    assert.deepEqual(patchRes, {
+      ok: false,
+      field: 'host',
+      error: '监听地址必须是有效的 IP 地址或 localhost',
+    });
+  }
+});
+
+test('Real-device Bug 2: consumer Mobile UI v2 uses clean formatMobileErrorMessage without [invalid_argument] prefix and supports no-profile state cleanly', () => {
+  // 1. Verify getAppErrorInfo from core.ts strips technical error codes while getAppErrorMessage prepends them
+  const { getAppErrorInfo, getAppErrorMessage } = coreErrorHelpers;
+  const backendErr = { code: 'invalid_argument', message: '尚未导入任何配置' };
+  assert.equal(getAppErrorInfo(backendErr, '读取设置失败，请重试').message, '尚未导入任何配置');
+  assert.doesNotMatch(getAppErrorInfo(backendErr, '读取设置失败，请重试').message, /\[invalid_argument\]/);
+  assert.match(getAppErrorMessage(backendErr, '读取设置失败，请重试'), /^\[invalid_argument\]/);
+
+  // 2. Verify all 5 settings methods in state.svelte.ts use formatMobileErrorMessage instead of getAppErrorMessage
+  assert.match(stateSrc, /\bgetAppErrorInfo,/);
+  assert.doesNotMatch(stateSrc, /\bgetAppErrorMessage\b/);
+  const sliceBetween = (startNeedle, endNeedle) => {
+    const s = stateSrc.indexOf(startNeedle);
+    const e = stateSrc.indexOf(endNeedle, s);
+    assert.ok(s >= 0 && e > s, `could not locate section ${startNeedle} .. ${endNeedle}`);
+    return stateSrc.slice(s, e);
+  };
+
+  const loadAuthSlice = sliceBetween('async loadAuthoritativeProfileSettings()', 'async refreshAll()');
+  assert.match(loadAuthSlice, /formatMobileErrorMessage\(err,\s*'读取设置失败，请重试'\)/);
+  assert.doesNotMatch(loadAuthSlice, /getAppErrorMessage\(/);
+
+  const localProxyAndUrlTestSlice = sliceBetween(
+    'async saveLocalProxySettings(',
+    'async setAutoConnectEnabled(',
+  );
+  assert.match(localProxyAndUrlTestSlice, /formatMobileErrorMessage\(err,\s*'保存代理端口配置失败'\)/);
+  assert.match(localProxyAndUrlTestSlice, /formatMobileErrorMessage\(err,\s*'保存测速设置失败'\)/);
+  assert.match(localProxyAndUrlTestSlice, /formatMobileErrorMessage\([\s\S]*?'恢复配置值失败'[\s\S]*?'恢复默认值失败'[\s\S]*?\)/);
+  assert.doesNotMatch(localProxyAndUrlTestSlice, /getAppErrorMessage\(/);
+
+  // 3. Verify syncFromProfileSettings & hasActiveProfile handle profileId === '' cleanly
+  const syncSlice = sliceBetween('private syncFromProfileSettings(', 'get dnsEffectiveSnapshot()');
+  assert.match(syncSlice, /profileId:\s*typeof snapshot\.profileId === 'string' \? snapshot\.profileId : ''/);
+  assert.match(syncSlice, /editedFields:\s*Array\.isArray\(snapshot\.editedFields\) \? snapshot\.editedFields : \[\]/);
+  assert.match(stateSrc, /get hasActiveProfile\(\): boolean/);
+  assert.match(stateSrc, /this\.profileSettingsSnapshot\.profileId\.trim\(\)\.length > 0/);
+
+  // 4. Verify UrlTestView & MixedPortView no-profile footnotes/buttons and strict Plan A guards
+  const urlTestSrc = readFileSync('src/lib/components/mobile-v2/settings/UrlTestView.svelte', 'utf8');
+  const mixedPortSrc = readFileSync('src/lib/components/mobile-v2/settings/MixedPortView.svelte', 'utf8');
+  for (const [name, src] of [
+    ['UrlTestView.svelte', urlTestSrc],
+    ['MixedPortView.svelte', mixedPortSrc],
+  ]) {
+    assert.match(src, /mobileApp\.hasActiveProfile/, `${name} must read mobileApp.hasActiveProfile`);
+    assert.match(src, /恢复默认值/, `${name} must offer 恢复默认值 when no profile is active`);
+    assert.match(src, /恢复配置值/, `${name} must offer 恢复配置值 when a profile is active`);
+    assert.match(src, /当前使用客户端默认值。/, `${name} must show honest default footnote when no profile is active`);
+    assert.match(src, /当前使用配置文件中的值。/, `${name} must show profile footnote when a profile is active`);
+    assert.doesNotMatch(src, /<style\b/, `${name} must not contain <style>`);
+    assert.doesNotMatch(src, /backdrop-filter|backdrop-blur/, `${name} must not use backdrop-filter`);
+    assert.doesNotMatch(src, /(?:^|[\s"'`])dark:/m, `${name} must not use dark:`);
+    assert.doesNotMatch(src, /\bfont-bold\b/, `${name} must not use font-bold`);
+    assert.doesNotMatch(src, /<(?:input|select)\b/, `${name} must not use raw <input>/<select>`);
+  }
+});
+
+test('Dual-audit fixes: multicast localProxy host rejection, bracketed IPv6 endpoint formatting, unified formatMobileErrorMessage, and ZERO getAppErrorMessage gate', () => {
+  // 1. Multicast IPv4, IPv6, and IPv4-mapped IPv6 (dotted & hex) MUST be rejected cleanly
+  const multicastCases = [
+    '224.0.0.1',
+    '239.255.255.250',
+    'ff00::',
+    'ff02::1',
+    '[ff02::1]',
+    'ffff::1',
+    '::ffff:224.0.0.1',
+    '::ffff:239.255.255.255',
+    '[::ffff:224.0.0.1]',
+    '::ffff:e000:0',
+    '::ffff:e000:1',
+    '::ffff:efff:ffff',
+    '0:0:0:0:0:ffff:224.0.0.1',
+    '::FFFF:E000:1',
+  ];
+
+  for (const host of multicastCases) {
+    assert.equal(helpers.isValidLocalProxyHost(host), false, `expected multicast host "${host}" to be rejected`);
+    assert.deepEqual(helpers.validateLocalProxyEndpoint(host, '7890'), {
+      ok: false,
+      field: 'host',
+      error: '监听地址不能使用组播地址',
+    });
+    assert.deepEqual(helpers.buildLocalProxyPartialPatch({ host }), {
+      ok: false,
+      field: 'host',
+      error: '监听地址不能使用组播地址',
+    });
+  }
+
+  // Non-multicast boundary IPs remain accepted
+  for (const { raw, normalized } of [
+    { raw: '223.255.255.255', normalized: '223.255.255.255' },
+    { raw: 'fe80::1', normalized: 'fe80::1' },
+    { raw: '[fe80::1]', normalized: 'fe80::1' },
+    { raw: '::ffff:127.0.0.1', normalized: '::ffff:127.0.0.1' },
+    { raw: '::ffff:dfff:ffff', normalized: '::ffff:dfff:ffff' },
+  ]) {
+    assert.equal(helpers.isValidLocalProxyHost(raw), true, `expected non-multicast host "${raw}" to be valid`);
+    assert.deepEqual(helpers.validateLocalProxyEndpoint(raw, '7890'), {
+      ok: true,
+      host: normalized,
+      port: 7890,
+    });
+  }
+
+  // 2. Bracketed IPv6 formatting in formatMixedEndpointSummary & formatLocalProxyEndpoint & saveLocalProxySettings
+  assert.equal(helpers.formatMixedEndpointSummary('::1', 7890), '[::1]:7890');
+  assert.equal(helpers.formatMixedEndpointSummary('::', 7890), '[::]:7890');
+  assert.equal(helpers.formatMixedEndpointSummary('[::1]', 7890), '[::1]:7890');
+  assert.equal(helpers.formatMixedEndpointSummary('2001:db8::1', 8080), '[2001:db8::1]:8080');
+  assert.equal(helpers.formatMixedEndpointSummary('127.0.0.1', 7890), '7890');
+  assert.equal(helpers.formatMixedEndpointSummary('0.0.0.0', 7890), '0.0.0.0:7890');
+
+  assert.equal(helpers.formatLocalProxyEndpoint('127.0.0.1', 7890), '127.0.0.1:7890');
+  assert.equal(helpers.formatLocalProxyEndpoint('::1', 7890), '[::1]:7890');
+  assert.equal(helpers.formatLocalProxyEndpoint('::', 7890), '[::]:7890');
+  assert.equal(helpers.formatLocalProxyEndpoint('[::1]', 7890), '[::1]:7890');
+
+  const saveProxyStart = stateSrc.indexOf('async saveLocalProxySettings(');
+  const saveProxyEnd = stateSrc.indexOf('async saveMixedEndpoint(', saveProxyStart);
+  assert.ok(saveProxyStart >= 0 && saveProxyEnd > saveProxyStart, 'saveLocalProxySettings must exist');
+  const saveProxySlice = stateSrc.slice(saveProxyStart, saveProxyEnd);
+  assert.match(saveProxySlice, /formatLocalProxyEndpoint\(this\.localProxyHost,\s*this\.mixedPort\)/);
+  assert.doesNotMatch(saveProxySlice, /\$\{this\.localProxyHost\}:\$\{this\.mixedPort\}/);
+
+  // 3. formatMobileErrorMessage handles Tauri AppError objects, Error instances, strings, and empty values without [code]
+  assert.equal(
+    helpers.formatMobileErrorMessage(
+      { code: 'invalid_argument', message: '监听地址不能是组播地址' },
+      '保存代理端口配置失败',
+    ),
+    '监听地址不能是组播地址',
+  );
+  assert.doesNotMatch(
+    helpers.formatMobileErrorMessage(
+      { code: 'invalid_argument', message: '监听地址不能是组播地址' },
+      '保存代理端口配置失败',
+    ),
+    /\[invalid_argument\]/,
+  );
+  assert.equal(
+    helpers.formatMobileErrorMessage(
+      { code: 'mode_restricted', message: '高级 DNS 配置' },
+      '操作失败',
+    ),
+    '该功能仅在专业模式下可用：高级 DNS 配置',
+  );
+  assert.equal(
+    helpers.formatMobileErrorMessage(
+      { code: 'ipc_error', details: { error: { code: 'bad_cfg', message: '内核校验未通过' } } },
+      '操作失败',
+    ),
+    '内核校验未通过',
+  );
+  assert.equal(
+    helpers.formatMobileErrorMessage({ code: 'invalid_argument', message: '   ' }, '保存失败'),
+    '保存失败',
+  );
+  assert.equal(
+    helpers.formatMobileErrorMessage(new Error('连接超时'), '操作失败'),
+    '连接超时',
+  );
+  assert.equal(
+    helpers.formatMobileErrorMessage(new Error('   '), '操作失败'),
+    '操作失败',
+  );
+  assert.equal(
+    helpers.formatMobileErrorMessage('远端返回 502', '更新失败'),
+    '远端返回 502',
+  );
+  assert.equal(helpers.formatMobileErrorMessage('', '默认兜底'), '默认兜底');
+  assert.equal(helpers.formatMobileErrorMessage('   ', '默认兜底'), '默认兜底');
+  assert.equal(helpers.formatMobileErrorMessage(null, '默认兜底'), '默认兜底');
+  assert.equal(helpers.formatMobileErrorMessage(undefined, '默认兜底'), '默认兜底');
+
+  // 4. Verify ProfileDeleteSheet and all formerly-leaky profile/settings catch blocks use formatMobileErrorMessage
+  const deleteSheetSrc = readFileSync(
+    'src/lib/components/mobile-v2/profiles/ProfileDeleteSheet.svelte',
+    'utf8',
+  );
+  assert.match(deleteSheetSrc, /formatMobileErrorMessage\(view\.error,\s*'删除预检或提交失败'\)/);
+  assert.doesNotMatch(deleteSheetSrc, /\bgetAppErrorMessage\b/);
+
+  for (const [startNeedle, endNeedle] of [
+    ['async selectProfile(', 'async updateProfileSubscription('],
+    ['async updateProfileSubscription(', 'async renameProfile('],
+    ['async updateSubscriptionOptions(', 'createProfileRemovalGateway('],
+    ['async createEmptyLocalProfile(', 'async updateProfileAutoUpdate('],
+  ]) {
+    const s = stateSrc.indexOf(startNeedle);
+    const e = stateSrc.indexOf(endNeedle, s);
+    assert.ok(s >= 0 && e > s, `could not locate ${startNeedle} .. ${endNeedle}`);
+    const slice = stateSrc.slice(s, e);
+    assert.match(slice, /formatMobileErrorMessage\(/, `${startNeedle} must use formatMobileErrorMessage`);
+    assert.doesNotMatch(slice, /err instanceof Error/, `${startNeedle} must not drop Tauri AppError with instanceof Error`);
+  }
+
+  // 5. Static gate: ZERO getAppErrorMessage usage across src/lib/components/mobile-v2/ and src/lib/features/mobile-v2/
+  const walkFiles = (dir) => {
+    const out = [];
+    for (const entry of readdirSync(dir)) {
+      const fullPath = join(dir, entry);
+      const st = statSync(fullPath);
+      if (st.isDirectory()) {
+        out.push(...walkFiles(fullPath));
+      } else {
+        out.push(fullPath);
+      }
+    }
+    return out;
+  };
+  const mobileV2Files = [
+    ...walkFiles('src/lib/components/mobile-v2'),
+    ...walkFiles('src/lib/features/mobile-v2'),
+  ];
+  assert.ok(mobileV2Files.length > 0, 'mobile-v2 directories must contain files');
+  for (const filePath of mobileV2Files) {
+    const content = readFileSync(filePath, 'utf8');
+    assert.doesNotMatch(
+      content,
+      /\bgetAppErrorMessage\b/,
+      `${filePath} must not reference getAppErrorMessage (use formatMobileErrorMessage instead)`,
+    );
+  }
+});
+
+test('DnsView Oil-UI Refactor: preset mapping, non-destructive custom fallback, plain copy, zero gray boxes, and Plan A contract', () => {
+  const dnsView = readFileSync('src/lib/components/mobile-v2/settings/DnsView.svelte', 'utf8');
+
+  // 1. Extract and execute pure preset mapping helpers from DnsView.svelte
+  const startMarker = "const CUSTOM_PRESET = '__custom__';";
+  const endMarker = 'const INLINE_INPUT_CLASS =';
+  const start = dnsView.indexOf(startMarker);
+  const end = dnsView.indexOf(endMarker);
+  assert.ok(start >= 0 && end > start, 'preset helper block must exist in DnsView.svelte');
+  const presetJs = stripTypeScriptTypes(dnsView.slice(start, end), { mode: 'strip' });
+  const presetHelpers = new Function(
+    `${presetJs}\nreturn { CUSTOM_PRESET, FOLLOW_DEFAULT_PRESET, DEFAULT_DNS_PRESETS, DIRECT_DNS_PRESETS, NODE_DNS_PRESETS, resolveDnsPresetChoice, resolveDnsPresetLabel, resolveDnsServerFromChoice };`,
+  )();
+
+  // Default DNS preset exact matches
+  assert.equal(
+    presetHelpers.resolveDnsPresetChoice('https://cloudflare-dns.com/dns-query', presetHelpers.DEFAULT_DNS_PRESETS),
+    'https://cloudflare-dns.com/dns-query',
+  );
+  assert.equal(
+    presetHelpers.resolveDnsPresetLabel('https://cloudflare-dns.com/dns-query', presetHelpers.DEFAULT_DNS_PRESETS),
+    'Cloudflare',
+  );
+  assert.equal(
+    presetHelpers.resolveDnsPresetChoice('https://dns.google/dns-query', presetHelpers.DEFAULT_DNS_PRESETS),
+    'https://dns.google/dns-query',
+  );
+  assert.equal(
+    presetHelpers.resolveDnsPresetChoice('https://dns.quad9.net/dns-query', presetHelpers.DEFAULT_DNS_PRESETS),
+    'https://dns.quad9.net/dns-query',
+  );
+  assert.equal(
+    presetHelpers.resolveDnsPresetChoice('system', presetHelpers.DEFAULT_DNS_PRESETS),
+    'system',
+  );
+
+  // Non-exact existing default DNS values (like https://1.1.1.1/dns-query or 8.8.8.8) MUST fall back to 自定义 without silent rewrite
+  for (const existingCustom of ['https://1.1.1.1/dns-query', '8.8.8.8', 'tls://1.1.1.1', '']) {
+    const choice = presetHelpers.resolveDnsPresetChoice(existingCustom, presetHelpers.DEFAULT_DNS_PRESETS);
+    assert.equal(choice, presetHelpers.CUSTOM_PRESET, `expected "${existingCustom}" to fall back to custom`);
+    assert.equal(presetHelpers.resolveDnsPresetLabel(choice, presetHelpers.DEFAULT_DNS_PRESETS), '自定义');
+    assert.equal(
+      presetHelpers.resolveDnsServerFromChoice(choice, existingCustom, existingCustom),
+      existingCustom,
+    );
+  }
+
+  // Direct DNS preset exact matches & 跟随默认 ("")
+  assert.equal(
+    presetHelpers.resolveDnsPresetChoice('', presetHelpers.DIRECT_DNS_PRESETS, true),
+    presetHelpers.FOLLOW_DEFAULT_PRESET,
+  );
+  assert.equal(
+    presetHelpers.resolveDnsPresetChoice('   ', presetHelpers.DIRECT_DNS_PRESETS, true),
+    presetHelpers.FOLLOW_DEFAULT_PRESET,
+  );
+  assert.equal(
+    presetHelpers.resolveDnsPresetLabel(presetHelpers.FOLLOW_DEFAULT_PRESET, presetHelpers.DIRECT_DNS_PRESETS),
+    '跟随默认',
+  );
+  assert.equal(
+    presetHelpers.resolveDnsServerFromChoice(presetHelpers.FOLLOW_DEFAULT_PRESET, '223.5.5.5', '223.5.5.5'),
+    '',
+  );
+  assert.equal(
+    presetHelpers.resolveDnsPresetChoice('https://dns.alidns.com/dns-query', presetHelpers.DIRECT_DNS_PRESETS, true),
+    'https://dns.alidns.com/dns-query',
+  );
+  assert.equal(
+    presetHelpers.resolveDnsPresetChoice('https://doh.pub/dns-query', presetHelpers.DIRECT_DNS_PRESETS, true),
+    'https://doh.pub/dns-query',
+  );
+  assert.equal(
+    presetHelpers.resolveDnsPresetChoice('system', presetHelpers.DIRECT_DNS_PRESETS, true),
+    'system',
+  );
+  assert.equal(
+    presetHelpers.resolveDnsPresetChoice('223.5.5.5', presetHelpers.DIRECT_DNS_PRESETS, true),
+    presetHelpers.CUSTOM_PRESET,
+  );
+
+  // Node DNS preset exact matches & custom fallback
+  assert.equal(
+    presetHelpers.resolveDnsPresetChoice('', presetHelpers.NODE_DNS_PRESETS, true),
+    presetHelpers.FOLLOW_DEFAULT_PRESET,
+  );
+  assert.equal(
+    presetHelpers.resolveDnsPresetChoice('223.5.5.5', presetHelpers.NODE_DNS_PRESETS, true),
+    '223.5.5.5',
+  );
+  assert.equal(
+    presetHelpers.resolveDnsPresetLabel('223.5.5.5', presetHelpers.NODE_DNS_PRESETS),
+    '阿里 DNS (223.5.5.5)',
+  );
+  assert.equal(
+    presetHelpers.resolveDnsPresetChoice('119.29.29.29', presetHelpers.NODE_DNS_PRESETS, true),
+    '119.29.29.29',
+  );
+  assert.equal(
+    presetHelpers.resolveDnsPresetLabel('119.29.29.29', presetHelpers.NODE_DNS_PRESETS),
+    '腾讯 DNSPod (119.29.29.29)',
+  );
+  assert.equal(
+    presetHelpers.resolveDnsPresetChoice('https://dns.alidns.com/dns-query', presetHelpers.NODE_DNS_PRESETS, true),
+    presetHelpers.CUSTOM_PRESET,
+  );
+
+  // 2. Oil-UI visual skeleton, plain-language copy, zero gray boxes, and Plan A contract
+  assert.match(dnsView, /INLINE_INPUT_CLASS/);
+  assert.match(dnsView, /Select\.Root/);
+  assert.match(dnsView, /Select\.Trigger/);
+  assert.match(dnsView, /Select\.Content/);
+  assert.match(dnsView, /Select\.Item/);
+  assert.match(dnsView, /连接更快、防污染更稳，推荐日常使用。/);
+  assert.match(dnsView, /先查出真实地址再连接，适合对虚拟地址敏感的联机游戏或应用。/);
+  assert.match(dnsView, /不使用内置 DNS，所有域名交由系统或节点默认处理。/);
+  assert.match(dnsView, /国内网站走直连 DNS，其余网站走默认 DNS。/);
+  assert.match(dnsView, /支持 IP、https:\/\/ \(DoH\)、tls:\/\/ \(DoT\)、quic:\/\/ \(DoQ\) 或 system。/);
+  assert.match(dnsView, /输入 IP 或 https:\/\/、tls:\/\/ 地址/);
+  assert.match(dnsView, /输入国内 DNS 地址/);
+  assert.match(dnsView, /aria-label="接管全局 DNS（53 端口）"/);
+  assert.match(dnsView, /Fake-IPv4 网段/);
+  assert.match(dnsView, /Fake-IPv6 网段/);
+  assert.match(dnsView, /Fake-IP 排除域名/);
+  assert.match(dnsView, /每行或逗号分隔，如 \*\.lan, local\.test/);
+  assert.match(dnsView, /修改以上参数不影响已保留的桌面端自定义 DNS 分流规则。/);
+  assert.match(dnsView, /syncPresetSelections\(\)/);
+  assert.match(dnsView, /\[&::-webkit-scrollbar\]:hidden \[scrollbar-width:none\]/);
+
+  // Banned legacy gray boxes, jargon previews, and Plan A violations
+  for (const banned of [
+    /bg-m-bg\/70/,
+    /节点解析与 Fake-IP/,
+    /节点解析与规则/,
+    /DNS 劫持/,
+    /DNS 应答地址族/,
+    /默认 \/ 远程 DNS/,
+    /直连 \/ 国内 DNS/,
+    /双栈 · IPv4 优先/,
+    /双栈 · IPv6 优先/,
+    /恢复推荐 DNS 配置/,
+    /<style\b/,
+    /backdrop-filter|backdrop-blur/,
+    /(?:^|[\s"'`])dark:/m,
+    /\bfont-bold\b/,
+    /<(?:input|select|textarea)\b/,
+  ]) {
+    assert.doesNotMatch(dnsView, banned, `DnsView.svelte must not contain ${banned}`);
+  }
+});
+
+test('Profiles UX polish: URL auto-fills empty name intelligently (<=32 chars) & NodesView 2A unified tree replaces ProfilesView', () => {
+  const helpersSrc = readFileSync('src/lib/features/mobile-v2/helpers.ts', 'utf8');
+  const bytesStart = helpersSrc.indexOf('export function formatMobileBytes(');
+  const bytesEnd = helpersSrc.indexOf('export function formatMobileBytesSplit(');
+  const start = helpersSrc.indexOf('export const MAX_PROFILE_NAME_LENGTH = 32;');
+  const end = helpersSrc.indexOf('export function maskSubscriptionUrl');
+  assert.ok(bytesStart >= 0 && bytesEnd > bytesStart, 'formatMobileBytes must exist in helpers.ts');
+  assert.ok(start >= 0 && end > start, 'profile helpers block must exist in helpers.ts');
+  const combinedTs = `${helpersSrc.slice(bytesStart, bytesEnd)}\n${helpersSrc.slice(start, end)}`;
+  const js = stripTypeScriptTypes(combinedTs, { mode: 'strip' }).replace(
+    /\bexport\s+(?=(?:function|const)\b)/g,
+    '',
+  );
+  const {
+    MAX_PROFILE_NAME_LENGTH,
+    clampProfileName,
+    getProfileAvatarSpec,
+    formatSubscriptionTraffic,
+    formatGroupKindLabel,
+    deriveSubscriptionNameFromUrl,
+  } = new Function(
+    `${js}\nreturn { MAX_PROFILE_NAME_LENGTH, clampProfileName, getProfileAvatarSpec, formatSubscriptionTraffic, formatGroupKindLabel, deriveSubscriptionNameFromUrl };`,
+  )();
+
+  assert.equal(MAX_PROFILE_NAME_LENGTH, 32);
+  assert.equal(clampProfileName('a'.repeat(40)).length, 32);
+
+  // Smart subscription name derivation + 32-char truncation
+  assert.equal(deriveSubscriptionNameFromUrl('https://sub.example.com/subscription/ipnWZrrboHl9wCoaFNEFv-_EBfrO7bLjRFGO9vHqJ_I'), 'sub.example.com');
+  assert.equal(deriveSubscriptionNameFromUrl('https://www.example.com/api/v1/client/subscribe?token=deadbeef'), 'example.com');
+  assert.equal(deriveSubscriptionNameFromUrl('https://example.com/sub#%E9%A6%99%E6%B8%AF%E4%B8%BB%E5%8A%9B'), '香港主力');
+  assert.equal(deriveSubscriptionNameFromUrl('https://example.com/sub?name=HK%20VIP.yaml'), 'HK VIP');
+  assert.equal(deriveSubscriptionNameFromUrl('https://example.com/configs/my-nodes.yaml'), 'my-nodes');
+  assert.equal(
+    Array.from(
+      deriveSubscriptionNameFromUrl(
+        'https://example.com/sub?name=' + encodeURIComponent('超长订阅名称测试一二三四五六七八九十一二三四五六七八九十零一二三四五'),
+      ),
+    ).length,
+    32,
+  );
+  assert.equal(deriveSubscriptionNameFromUrl('not-a-url'), '');
+  assert.equal(deriveSubscriptionNameFromUrl('ftp://example.com/file.yaml'), '');
+
+  // Deterministic profile avatar spec & zero dark:
+  const specA1 = getProfileAvatarSpec('profile-alpha');
+  const specA2 = getProfileAvatarSpec('profile-alpha');
+  assert.deepEqual(specA1, specA2);
+  assert.ok(['rocket', 'compass', 'globe', 'shield', 'zap', 'sparkles', 'cloud', 'radio'].includes(specA1.icon));
+  assert.doesNotMatch(`${specA1.bgClass} ${specA1.fgClass}`, /(?:^|\s)dark:/);
+
+  // formatSubscriptionTraffic: null when absent or local, exact thresholds (<70% blue, 70-90% amber, >90% red)
+  assert.equal(formatSubscriptionTraffic(null), null);
+  assert.equal(formatSubscriptionTraffic({ kind: 'local', usedBytes: 100, totalBytes: 200 }), null);
+  assert.equal(formatSubscriptionTraffic({ kind: 'subscription' }), null);
+  const lowTraffic = formatSubscriptionTraffic({
+    kind: 'subscription',
+    uploadBytes: 10_000_000_000,
+    downloadBytes: 40_000_000_000,
+    totalBytes: 100_000_000_000,
+    expireAtUnixMs: Date.UTC(2026, 11, 31, 12, 0, 0),
+  });
+  assert.equal(lowTraffic?.barColorClass, 'bg-m-blue');
+  assert.equal(lowTraffic?.usageLabel, '50.00 GB / 100.00 GB');
+  assert.equal(lowTraffic?.expireLabel, '2026/12/31');
+
+  const warnTraffic = formatSubscriptionTraffic({
+    kind: 'subscription',
+    usedBytes: 80_000_000_000,
+    totalBytes: 100_000_000_000,
+  });
+  assert.equal(warnTraffic?.barColorClass, 'bg-m-amber');
+
+  const dangerTraffic = formatSubscriptionTraffic({
+    kind: 'subscription',
+    usedBytes: 95_000_000_000,
+    totalBytes: 100_000_000_000,
+  });
+  assert.equal(dangerTraffic?.barColorClass, 'bg-m-red');
+
+  const usedOnlyTraffic = formatSubscriptionTraffic({
+    kind: 'subscription',
+    usedBytes: 12_500_000_000,
+  });
+  assert.equal(usedOnlyTraffic?.usageLabel, '已用 12.50 GB');
+  assert.equal(usedOnlyTraffic?.clampedPercent, null);
+
+  // Chinese group kind labels
+  assert.equal(formatGroupKindLabel('SELECTOR'), '手动选择');
+  assert.equal(formatGroupKindLabel('URLTEST'), '自动测速');
+  assert.equal(formatGroupKindLabel('FALLBACK'), '故障转移');
+
+  // Reactive auto-fill wiring in ProfileAddSheet & ImportLinkView
+  const addSheet = readFileSync('src/lib/components/mobile-v2/profiles/ProfileAddSheet.svelte', 'utf8');
+  const importLink = readFileSync('src/lib/components/mobile-v2/profiles/ImportLinkView.svelte', 'utf8');
+  assert.match(addSheet, /deriveSubscriptionNameFromUrl/);
+  assert.match(addSheet, /syncRemoteNameFromSource\(remoteSource\)/);
+  assert.match(addSheet, /lastAutoFilledRemoteName = ''/);
+  assert.match(importLink, /deriveSubscriptionNameFromUrl/);
+  assert.match(importLink, /syncNameFromSource\(source\)/);
+  assert.match(importLink, /lastAutoFilledName = ''/);
+
+  // Obsolete ProfilesView deleted & NodesView 2A unified tree contract
+  assert.equal(existsSync('src/lib/components/mobile-v2/profiles/ProfilesView.svelte'), false);
+  const nodesView = readFileSync('src/lib/components/mobile-v2/nodes/NodesView.svelte', 'utf8');
+  assert.match(nodesView, /activeTreeCollapsed/);
+  assert.match(nodesView, /border-m-blue\/45/);
+  assert.match(nodesView, /bg-m-blue-soft\/35/);
+  assert.match(nodesView, /ProfileAvatar/);
+  assert.match(nodesView, /RotateCw/);
+  assert.match(nodesView, /EllipsisVertical/);
+  assert.match(nodesView, /formatSubscriptionTraffic/);
+  assert.match(nodesView, /formatGroupKindLabel/);
+  assert.match(nodesView, /bg-m-bg p-1/);
+  assert.match(nodesView, /查看全部 \{allMembers\.length\} 个/);
+  assert.match(nodesView, /handleSelectProfile\(profile\.id\)/);
+  assert.match(nodesView, /mobileNav\.openProfileAddSheet\('remote'\)/);
+  assert.doesNotMatch(nodesView, /RefreshCw/);
+});
+
+test('DeepSeek QA fixes (#1, #2, #3, #4, #6, #7), AppBypassView segmented height, and NodeDetailView removal', () => {
+  // Task A: NodeDetailView completely removed
+  assert.equal(
+    existsSync('src/lib/components/mobile-v2/nodes/NodeDetailView.svelte'),
+    false,
+    'NodeDetailView.svelte must be deleted',
+  );
+  for (const file of [
+    'src/lib/features/mobile-v2/navigation.svelte.ts',
+    'src/lib/components/mobile-v2/MobileAppShell.svelte',
+    'src/lib/components/mobile-v2/nodes/NodesView.svelte',
+    'src/lib/components/mobile-v2/nodes/NodeSearchView.svelte',
+    'src/lib/components/mobile-v2/nodes/GroupDetailView.svelte',
+    'src/lib/components/mobile-v2/nodes/NodeProbeView.svelte',
+    'src/lib/components/mobile-v2/home/TrafficStatsView.svelte',
+  ]) {
+    const src = readFileSync(file, 'utf8');
+    assert.doesNotMatch(src, /node-detail/, `${file} must not reference node-detail route`);
+    assert.doesNotMatch(src, /NodeDetailView/, `${file} must not reference NodeDetailView`);
+  }
+  for (const file of [
+    'src/lib/components/mobile-v2/nodes/NodesView.svelte',
+    'src/lib/components/mobile-v2/nodes/NodeSearchView.svelte',
+    'src/lib/components/mobile-v2/nodes/GroupDetailView.svelte',
+  ]) {
+    const src = readFileSync(file, 'utf8');
+    assert.doesNotMatch(src, /<Info\b/, `${file} must not render redundant Info button`);
+  }
+
+  // #1: Eliminate String(e) -> "[object Object]" and harden mapLogEntries + formatRelativeTime
+  const coreEventsSrc = readFileSync('src/lib/services/core-events.svelte.ts', 'utf8');
+  const telemetrySrc = readFileSync('src/lib/services/telemetry.ts', 'utf8');
+  const storeSrc = readFileSync('src/lib/services/store.svelte.ts', 'utf8');
+  const updaterSrc = readFileSync('src/lib/services/updater.svelte.ts', 'utf8');
+  const nodeSelectorSrc = readFileSync('src/lib/components/NodeSelector.svelte', 'utf8');
+  assert.doesNotMatch(coreEventsSrc, /this\.lastError\s*=\s*String\(e\)/);
+  assert.doesNotMatch(telemetrySrc, /String\(event\.reason\)/);
+  assert.doesNotMatch(storeSrc, /String\(e\)/);
+  assert.doesNotMatch(updaterSrc, /String\(e\)/);
+  assert.doesNotMatch(nodeSelectorSrc, /String\(e\)/);
+
+  const helpersSrc = readFileSync('src/lib/features/mobile-v2/helpers.ts', 'utf8');
+  const relStart = helpersSrc.indexOf('export function formatRelativeTime(');
+  const relEnd = helpersSrc.indexOf('export function formatRelativeUpdated(');
+  assert.ok(relStart >= 0 && relEnd > relStart, 'formatRelativeTime must exist in helpers.ts');
+  const relJs = stripTypeScriptTypes(
+    helpersSrc.slice(relStart, relEnd).replace(/export function /g, 'function '),
+    { mode: 'strip' },
+  );
+  const { formatRelativeTime } = new Function(`${relJs}\nreturn { formatRelativeTime };`)();
+  const now = Date.now();
+  assert.equal(formatRelativeTime(now - 10_000), '刚刚');
+  assert.equal(formatRelativeTime(now - 5 * 60_000), '5 分钟前');
+  assert.equal(formatRelativeTime(now - 2 * 3600_000), '2 小时前');
+  assert.equal(formatRelativeTime(now - 25 * 3600_000), '昨天');
+  assert.equal(formatRelativeTime(now - 3 * 86400_000), '3 天前');
+  assert.doesNotMatch(formatRelativeTime(now - 60_000), /更新/);
+  assert.match(stateSrc, /timeLabel:\s*formatRelativeTime\(entry\.occurredAtUnixMs\)/);
+
+  const logStart = stateSrc.indexOf('function extractReadableLogFields(');
+  const logEnd = stateSrc.indexOf('export function formatMobileErrorMessage(');
+  assert.ok(logStart >= 0 && logEnd > logStart, 'formatMobileLogSummary must exist in state.svelte.ts');
+  const logJs = stripTypeScriptTypes(
+    stateSrc.slice(logStart, logEnd).replace(/export function /g, 'function '),
+    { mode: 'strip' },
+  );
+  const { formatMobileLogSummary } = new Function(`${logJs}\nreturn { formatMobileLogSummary };`)();
+  assert.equal(formatMobileLogSummary('正常日志消息'), '正常日志消息');
+  assert.equal(formatMobileLogSummary('[object Object]', { message: '网络超时' }), '网络超时');
+  assert.equal(formatMobileLogSummary('更新检查失败: [object Object]', { detail: '证书校验失败' }), '更新检查失败：证书校验失败');
+  assert.equal(formatMobileLogSummary({ message: '对象消息' }), '对象消息');
+  assert.equal(formatMobileLogSummary('[object Object]'), '无详细日志内容');
+  assert.doesNotMatch(formatMobileLogSummary({ code: 'E_NET' }), /\[object Object\]/);
+
+  // #2: Filter upstream Android cold-start about:blank notification permission rejection without weakening capabilities
+  const telHelperStart = telemetrySrc.indexOf('export function serializeRejectionFallback(');
+  const telHelperEnd = telemetrySrc.indexOf('let globalHandlersInstalled = false;');
+  assert.ok(telHelperStart >= 0 && telHelperEnd > telHelperStart, 'telemetry rejection helpers must exist');
+  const telJs = stripTypeScriptTypes(
+    telemetrySrc.slice(telHelperStart, telHelperEnd).replace(/export function /g, 'function '),
+    { mode: 'strip' },
+  );
+  const { serializeRejectionFallback, isKnownNotificationInitRace } = new Function(
+    `${telJs}\nreturn { serializeRejectionFallback, isKnownNotificationInitRace };`,
+  )();
+  assert.equal(
+    isKnownNotificationInitRace(
+      'notification.is_permission_granted not allowed. Permissions associated with this command: notification:default (URL: about:blank)',
+    ),
+    true,
+  );
+  assert.equal(
+    isKnownNotificationInitRace('notification.is_permission_granted not allowed (URL: http://tauri.localhost/)'),
+    false,
+  );
+  assert.equal(isKnownNotificationInitRace('TypeError: undefined is not a function'), false);
+  assert.equal(serializeRejectionFallback({ code: 'E', message: '具体错误' }), '具体错误');
+  assert.doesNotMatch(serializeRejectionFallback({ code: 'E_ONLY' }), /\[object Object\]/);
+  assert.match(telemetrySrc, /if \(isKnownNotificationInitRace\(message\)\)\s*\{\s*event\.preventDefault\(\);\s*return;\s*\}/);
+
+  // #3: ProfileDeleteSheet non-contradictory blocked state, plain-language copy, single close button
+  const deleteSheet = readFileSync('src/lib/components/mobile-v2/profiles/ProfileDeleteSheet.svelte', 'utf8');
+  assert.match(deleteSheet, /\{:else if view\.preview\?\.blockedReason\}[\s\S]*暂时无法直接删除/);
+  assert.match(deleteSheet, /当前配置正在使用中，请先切换到其他配置后再删除。/);
+  assert.match(deleteSheet, /\{#if view\.preview\?\.blockedReason\}[\s\S]*知道了[\s\S]*\{:else\}/);
+  assert.doesNotMatch(deleteSheet, /原生运行状态|原生停止状态/);
+
+  // #4: Wrap text-wrap: balance / pretty in @layer base so .truncate wins in Tailwind v4
+  const appCss = readFileSync('src/app.css', 'utf8');
+  assert.match(
+    appCss,
+    /@layer\s+base\s*\{\s*h1,\s*h2,\s*h3,\s*h4\s*\{\s*text-wrap:\s*balance;\s*\}\s*p\s*\{\s*text-wrap:\s*pretty;\s*\}\s*\}/,
+  );
+
+  // #6: Plain-language copy & AppBypassView segmented height
+  const appBypassView = readFileSync('src/lib/components/mobile-v2/settings/AppBypassView.svelte', 'utf8');
+  assert.doesNotMatch(appBypassView, /SegmentedControl\.Item[^>]*\bh-11\b/);
+  assert.match(appBypassView, /暂未获取到手机应用列表/);
+  assert.match(appBypassView, /分应用代理暂未开放，后续版本将支持按应用选择走代理或直连。/);
+  assert.match(appBypassView, /该功能暂未开放，当前选项仅保存在本机。/);
+  assert.doesNotMatch(appBypassView, /Android 原生应用列表桥接|待内核支持/);
+
+  const connsView = readFileSync('src/lib/components/mobile-v2/connections/ConnectionsView.svelte', 'utf8');
+  const connDetailView = readFileSync('src/lib/components/mobile-v2/connections/ConnectionDetailView.svelte', 'utf8');
+  for (const [name, src] of [
+    ['ConnectionsView', connsView],
+    ['ConnectionDetailView', connDetailView],
+    ['state.svelte.ts', stateSrc],
+  ]) {
+    assert.doesNotMatch(src, /Android 原生连接断开能力待内核接入/, `${name} must not contain dev jargon`);
+    assert.match(src, /暂不支持手动断开连接/, `${name} must use plain-language disconnect copy`);
+  }
+
+  // #7: ProfileDetailView local profile uses 导入 suffix & formatMobileErrorMessage
+  const profileDetailView = readFileSync('src/lib/components/mobile-v2/profiles/ProfileDetailView.svelte', 'utf8');
+  assert.match(profileDetailView, /formatProfileTimestamp\(profile\.updatedAtMs\)/);
+  assert.match(profileDetailView, /replace\(\/更新\$\/, '导入'\)/);
+  assert.match(profileDetailView, /formatMobileErrorMessage\(err,/);
+});
+
+test('Profile Advanced Options (9 remote + 2 local): payload forwarding, linkage, validation, zero pending placeholders, and Plan A compliance', () => {
+  // 1. Pure buildSubscriptionImportPayload forwards all 9 remote advanced options accurately
+  const allOptions = helpers.buildSubscriptionImportPayload(
+    '  https://sub.example.com/feed?token=xyz  ',
+    '  主力机场  ',
+    {
+      updateIntervalSecs: 43200,
+      userAgent: 'Zero/0.0.3',
+      useProxy: true,
+      nodeFilter: '  香港|日本,!过期  ',
+      websiteUrl: '  https://portal.example.com  ',
+      decryptPassword: 's3cr3t-password',
+      reloadAfterUpdate: true,
+      probeAfterUpdate: true,
+      removeFailedNodesAfterProbe: true,
+      sendDeviceId: true,
+      preserveRules: false,
+      preferProfileDns: true,
+    },
+  );
+  assert.deepEqual(allOptions, {
+    name: '主力机场',
+    url: 'https://sub.example.com/feed?token=xyz',
+    enabled: true,
+    updateIntervalSecs: 43200,
+    userAgent: 'Zero/0.0.3',
+    useProxy: true,
+    nodeFilter: '香港|日本,!过期',
+    websiteUrl: 'https://portal.example.com',
+    decryptPassword: 's3cr3t-password',
+    reloadAfterUpdate: true,
+    probeAfterUpdate: true,
+    removeFailedNodesAfterProbe: true,
+    sendDeviceId: true,
+    preserveRules: false,
+    preferProfileDns: true,
+  });
+
+  // Linkage invariant: enabling removeFailedNodesAfterProbe implies probeAfterUpdate; disabling probeAfterUpdate forces removeFailedNodesAfterProbe=false
+  const impliedProbe = helpers.buildSubscriptionImportPayload('https://sub.example.com/a', 'A', {
+    removeFailedNodesAfterProbe: true,
+  });
+  assert.equal(impliedProbe.probeAfterUpdate, true);
+  assert.equal(impliedProbe.removeFailedNodesAfterProbe, true);
+
+  const probeOffOverridesRemove = helpers.buildSubscriptionImportPayload('https://sub.example.com/b', 'B', {
+    probeAfterUpdate: false,
+    removeFailedNodesAfterProbe: true,
+  });
+  assert.equal(probeOffOverridesRemove.probeAfterUpdate, false);
+  assert.equal(probeOffOverridesRemove.removeFailedNodesAfterProbe, false);
+
+  // Blank optional strings are omitted cleanly
+  const blankStrings = helpers.buildSubscriptionImportPayload('https://sub.example.com/c', 'C', {
+    nodeFilter: '   ',
+    websiteUrl: '   ',
+    decryptPassword: '   ',
+  });
+  assert.equal('nodeFilter' in blankStrings, false);
+  assert.equal('websiteUrl' in blankStrings, false);
+  assert.equal('decryptPassword' in blankStrings, false);
+
+  // 2. validateProfileWebsiteUrl accepts empty, http://, https:// and rejects non-HTTP schemes
+  assert.deepEqual(helpers.validateProfileWebsiteUrl(''), { ok: true, normalized: undefined });
+  assert.deepEqual(helpers.validateProfileWebsiteUrl('   '), { ok: true, normalized: undefined });
+  assert.deepEqual(helpers.validateProfileWebsiteUrl('  https://example.com/panel  '), {
+    ok: true,
+    normalized: 'https://example.com/panel',
+  });
+  assert.deepEqual(helpers.validateProfileWebsiteUrl('http://192.168.1.1:8080'), {
+    ok: true,
+    normalized: 'http://192.168.1.1:8080',
+  });
+  for (const badUrl of ['example.com', 'ftp://example.com', 'javascript:alert(1)', 'https://bad url']) {
+    const res = helpers.validateProfileWebsiteUrl(badUrl);
+    assert.equal(res.ok, false, `expected websiteUrl "${badUrl}" to be rejected`);
+  }
+
+  // 3. Domain & MobileProfileItem types include all 9 remote + 2 local camelCase fields
+  const domainSrc = readFileSync('src/lib/types/domain.ts', 'utf8');
+  const demoDataSrc = readFileSync('src/lib/features/mobile-v2/demo-data.ts', 'utf8');
+  for (const field of [
+    'nodeFilter?: string;',
+    'websiteUrl?: string;',
+    'hasDecryptPassword?: boolean;',
+    'reloadAfterUpdate?: boolean;',
+    'probeAfterUpdate?: boolean;',
+    'removeFailedNodesAfterProbe?: boolean;',
+    'sendDeviceId?: boolean;',
+    'preserveRules?: boolean;',
+    'preferProfileDns?: boolean;',
+  ]) {
+    assert.ok(domainSrc.includes(field), `domain.ts must declare ${field}`);
+    assert.ok(demoDataSrc.includes(field), `demo-data.ts MobileProfileItem must declare ${field}`);
+  }
+  assert.ok(domainSrc.includes('decryptPassword?: string;'), 'domain.ts SubscriptionUpsert must declare decryptPassword');
+  assert.ok(domainSrc.includes('clearDecryptPassword?: boolean;'), 'domain.ts SubscriptionUpsert must declare clearDecryptPassword');
+
+  // 4. state.svelte.ts maps and forwards all 9 remote + 2 local fields
+  for (const token of [
+    'nodeFilter: linkedSub?.nodeFilter',
+    'websiteUrl: linkedSub?.websiteUrl',
+    'hasDecryptPassword: linkedSub?.hasDecryptPassword',
+    'reloadAfterUpdate: linkedSub?.reloadAfterUpdate',
+    'probeAfterUpdate: linkedSub?.probeAfterUpdate',
+    'removeFailedNodesAfterProbe: linkedSub?.removeFailedNodesAfterProbe',
+    'sendDeviceId: linkedSub?.sendDeviceId',
+    'preserveRules: linkedSub ? linkedSub.preserveRules : p.preserveRules',
+    'preferProfileDns: linkedSub ? linkedSub.preferProfileDns : p.preferProfileDns',
+    'clearDecryptPassword',
+  ]) {
+    assert.ok(stateSrc.includes(token), `state.svelte.ts must include ${token}`);
+  }
+
+  // 5. ProfileAddSheet.svelte & ProfileDetailView.svelte: ZERO 待客户端支持 placeholders + all 9 remote & 2 local real controls + Plan A guards
+  const addSheetSrc = readFileSync('src/lib/components/mobile-v2/profiles/ProfileAddSheet.svelte', 'utf8');
+  const detailViewSrc = readFileSync('src/lib/components/mobile-v2/profiles/ProfileDetailView.svelte', 'utf8');
+
+  for (const [name, src] of [
+    ['ProfileAddSheet.svelte', addSheetSrc],
+    ['ProfileDetailView.svelte', detailViewSrc],
+  ]) {
+    assert.doesNotMatch(src, /待客户端支持/, `${name} must have ZERO 待客户端支持 placeholders`);
+    assert.doesNotMatch(src, /UNSUPPORTED_ADVANCED_ROWS|UNSUPPORTED_ADVANCED_SWITCHES/, `${name} must remove legacy unsupported arrays`);
+    assert.doesNotMatch(src, /<style\b/, `${name} must not contain <style>`);
+    assert.doesNotMatch(src, /backdrop-filter|backdrop-blur/, `${name} must not use backdrop-filter`);
+    assert.doesNotMatch(src, /(?:^|[\s"'`])dark:/m, `${name} must not use Tailwind dark:`);
+    assert.doesNotMatch(src, /\bfont-bold\b/, `${name} must not use font-bold`);
+    assert.doesNotMatch(src, /<(?:input|select|textarea)\b/, `${name} must not use raw <input>/<select>/<textarea>`);
+
+    // All 9 remote controls + 2 local controls present
+    for (const label of [
+      '节点过滤',
+      '官网',
+      '解密密码',
+      '更新后重新加载',
+      '更新后测延迟',
+      '自动移除延迟失败的节点',
+      '发送设备标识',
+      '保留订阅自带分流规则',
+      '优先使用配置自带 DNS',
+      '保留配置自带分流规则',
+    ]) {
+      assert.ok(src.includes(label), `${name} must render real control for "${label}"`);
+    }
+    assert.match(src, /type="password"[\s\S]*?autocomplete="new-password"/, `${name} must use type="password" + autocomplete="new-password"`);
+    assert.match(src, /handleProbeAfterUpdateChange/, `${name} must wire probeAfterUpdate linkage handler`);
+    assert.match(src, /handleRemoveFailedNodesChange/, `${name} must wire removeFailedNodesAfterProbe linkage handler`);
+  }
+
+  // ProfileAddSheet specific checks: local options forwarded to importLocalConfig, URL auto-fill & formatMobileErrorMessage preserved
+  assert.match(addSheetSrc, /importLocalConfig\(pickedFile\.content,\s*name,\s*\{[\s\S]*?preserveRules:\s*localPreserveRules[\s\S]*?preferProfileDns:\s*localPreferProfileDns/);
+  assert.match(addSheetSrc, /formatMobileErrorMessage\(/);
+
+  // ProfileDetailView specific checks: clickable 官网 row using openExternalUrl, password keep/clear UX, collapsible 高级选项
+  assert.match(detailViewSrc, /import \{ openExternalUrl \} from '\$lib\/services\/platform'/);
+  assert.match(detailViewSrc, /await openExternalUrl\(url\)/);
+  assert.match(detailViewSrc, /已设置，留空保持不变/);
+  assert.match(detailViewSrc, /清除密码/);
+  assert.match(detailViewSrc, /clearDecryptPassword/);
+  assert.match(detailViewSrc, /let advancedOpen = \$state\(false\);/);
+});
+
+test('Merged 2A, Site ICO, 32-char limit, sing-box UpdateView, and Dual-Audit Frontend Fixes (B-03/B-04/B-08 + GPT #9)', () => {
+  // 1. Dead 'profiles' route & ProfilesView fully removed; openProfiles routes to 'nodes' tab root
+  const navSrc = readFileSync('src/lib/features/mobile-v2/navigation.svelte.ts', 'utf8');
+  const shellSrc = readFileSync('src/lib/components/mobile-v2/MobileAppShell.svelte', 'utf8');
+  const homeSrc = readFileSync('src/lib/components/mobile-v2/home/HomeView.svelte', 'utf8');
+  const qrSrc = readFileSync('src/lib/components/mobile-v2/profiles/ImportQrView.svelte', 'utf8');
+  const switchSheetSrc = readFileSync('src/lib/components/mobile-v2/home/ProfileSwitchSheet.svelte', 'utf8');
+  assert.equal(existsSync('src/lib/components/mobile-v2/profiles/ProfilesView.svelte'), false);
+  assert.doesNotMatch(navSrc, /'profiles'/);
+  assert.match(navSrc, /openProfiles\([\s\S]*?this\.activeTab = 'nodes';[\s\S]*?this\.syncHistory\(prevDepth\);/);
+  assert.doesNotMatch(shellSrc, /ProfilesView|'profiles'/);
+  assert.doesNotMatch(homeSrc, /open\('profiles'\)/);
+  assert.match(homeSrc, /mobileNav\.openProfiles\(\)/);
+  assert.doesNotMatch(qrSrc, /replace\('profiles'/);
+  assert.match(qrSrc, /mobileNav\.openProfiles\(\{ openAdd: true, tab: 'remote' \}\)/);
+  assert.doesNotMatch(switchSheetSrc, /open\('profiles'\)/);
+  assert.match(switchSheetSrc, /mobileNav\.openProfiles\(\)/);
+
+  // 2. Site ICO switch, 32-char limit, traffic card, and RotateCw in profile forms
+  const domainSrc = readFileSync('src/lib/types/domain.ts', 'utf8');
+  const demoSrc = readFileSync('src/lib/features/mobile-v2/demo-data.ts', 'utf8');
+  const addSheetSrc = readFileSync('src/lib/components/mobile-v2/profiles/ProfileAddSheet.svelte', 'utf8');
+  const detailViewSrc = readFileSync('src/lib/components/mobile-v2/profiles/ProfileDetailView.svelte', 'utf8');
+  const importLinkSrc = readFileSync('src/lib/components/mobile-v2/profiles/ImportLinkView.svelte', 'utf8');
+  const avatarSrc = readFileSync('src/lib/components/mobile-v2/shared/ProfileAvatar.svelte', 'utf8');
+
+  assert.ok(domainSrc.includes('fetchSiteIcon?: boolean;'));
+  assert.ok(domainSrc.includes('siteIconDataUrl?: string | null;'));
+  assert.ok(demoSrc.includes('fetchSiteIcon?: boolean;'));
+  assert.ok(demoSrc.includes('siteIconDataUrl?: string | null;'));
+  assert.ok(demoSrc.includes('totalBytes?: number;'));
+  assert.ok(demoSrc.includes('expireAtUnixMs?: number;'));
+  assert.match(avatarSrc, /startsWith\('data:image\/'\)/);
+  assert.match(avatarSrc, /onerror/);
+
+  for (const [name, src] of [
+    ['ProfileAddSheet', addSheetSrc],
+    ['ProfileDetailView', detailViewSrc],
+    ['ImportLinkView', importLinkSrc],
+  ]) {
+    assert.match(src, /maxlength=\{MAX_PROFILE_NAME_LENGTH\}/, `${name} must enforce maxlength=32`);
+    assert.match(src, /\/ \{MAX_PROFILE_NAME_LENGTH\}/, `${name} must display live char counter`);
+  }
+  for (const [name, src] of [
+    ['ProfileAddSheet', addSheetSrc],
+    ['ProfileDetailView', detailViewSrc],
+  ]) {
+    assert.match(src, /获取网站图标/, `${name} must include fetchSiteIcon switch`);
+    assert.match(src, /开启后自动获取订阅网站图标，失败时使用默认图标/, `${name} must show fetchSiteIcon helper copy`);
+  }
+  assert.match(detailViewSrc, /订阅流量/);
+  assert.match(detailViewSrc, /formatSubscriptionTraffic\(profile\)/);
+  assert.match(detailViewSrc, /RotateCw/);
+  assert.doesNotMatch(detailViewSrc, /RefreshCw/);
+
+  // 3. validateProfileWebsiteUrl rejects credentials and >2048 chars
+  assert.equal(helpers.validateProfileWebsiteUrl('https://user:pass@example.com').ok, false);
+  assert.equal(helpers.validateProfileWebsiteUrl('https://user@example.com/panel').ok, false);
+  assert.equal(
+    helpers.validateProfileWebsiteUrl(`https://example.com/${'a'.repeat(2050)}`).ok,
+    false,
+  );
+  assert.equal(helpers.validateProfileWebsiteUrl('https://example.com/panel').ok, true);
+
+  // 4. buildSubscriptionImportPayload forwards fetchSiteIcon & existingSubscriptionId and clamps name <= 32
+  const withIcon = helpers.buildSubscriptionImportPayload(
+    'https://sub.example.com/feed',
+    '一二三四五六七八九十一二三四五六七八九十一二三四五六七八九十一二三四五',
+    { fetchSiteIcon: true, existingSubscriptionId: 'sub-retry-1' },
+  );
+  assert.equal(withIcon.fetchSiteIcon, true);
+  assert.equal(withIcon.id, 'sub-retry-1');
+  assert.equal(Array.from(withIcon.name).length, 32);
+
+  // 5. state.svelte.ts: explicit "" clearing, no stale existingCfg.preferProfileDns, retry dedup, honest lastProbeAtMs
+  assert.match(stateSrc, /const explicitNodeFilter =\s*options\.nodeFilter !== undefined \? options\.nodeFilter\.trim\(\) : undefined;/);
+  assert.match(stateSrc, /const explicitWebsiteUrl =\s*options\.websiteUrl !== undefined \? \(normalizedWebsiteUrl \?\? ''\) : undefined;/);
+  assert.doesNotMatch(stateSrc, /preferProfileDns:\s*existingCfg\.preferProfileDns,\s*\}\);\s*\}\s*\} else \{/);
+  assert.match(stateSrc, /pendingImportSubscriptionByUrl/);
+  assert.match(stateSrc, /existingSubscriptionId:\s*createdSubscriptionId/);
+  assert.match(stateSrc, /lastProbeAtMs:\s*previousGroupByName\.get\(g\.name\)\?\.lastProbeAtMs \?\? 0/);
+  assert.doesNotMatch(stateSrc, /lastProbeAtMs:\s*Date\.now\(\),\s*members,/);
+
+  // 6. +page.svelte: desktop-only initializeRuntime / coreEvents & store.loadError fallback
+  const pageSrc = readFileSync('src/routes/+page.svelte', 'utf8');
+  assert.match(pageSrc, /const isDesktopRuntime = mobilePlatform\.runtimePlatform === 'desktop';/);
+  assert.match(pageSrc, /if \(isDesktopRuntime\) \{\s*void initializeRuntime\(abortController\.signal\);/);
+  assert.match(pageSrc, /\{#if mobilePlatform\.isMobileLayout\}[\s\S]*?store\.loadError/);
+
+  // 7. Portless connections: never render trailing colon when port is absent or <= 0
+  const connsSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionsView.svelte', 'utf8');
+  const connDetailSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionDetailView.svelte', 'utf8');
+  const ruleDetailSrc = readFileSync('src/lib/components/mobile-v2/rules/RuleDetailView.svelte', 'utf8');
+  for (const [name, src] of [
+    ['ConnectionsView', connsSrc],
+    ['ConnectionDetailView', connDetailSrc],
+    ['RuleDetailView', ruleDetailSrc],
+  ]) {
+    assert.match(src, /typeof [^&]+port === 'number' && [^}]+port > 0/, `${name} must guard port > 0 before rendering colon`);
+  }
+
+  // 8. Import subviews & ProfileAddSheet local mode polish
+  const importFileSrc = readFileSync('src/lib/components/mobile-v2/profiles/ImportFileView.svelte', 'utf8');
+  const importClipSrc = readFileSync('src/lib/components/mobile-v2/profiles/ImportClipboardView.svelte', 'utf8');
+  assert.match(addSheetSrc, /const isRemoteUrlMode = \$derived\(!detected \|\| detected\.kind === 'url'\);/);
+  assert.match(addSheetSrc, /\{#if isRemoteUrlMode\}[\s\S]*?节点过滤/);
+  assert.match(addSheetSrc, /mobileNav\.open\('import-clipboard',\s*\{\s*preserveRules:/);
+  assert.match(importFileSrc, /保留配置自带分流规则/);
+  assert.match(importFileSrc, /优先使用配置自带 DNS/);
+  assert.match(importFileSrc, /importLocalConfig\(content,\s*selectedFile\.name,\s*\{\s*preserveRules,\s*preferProfileDns/);
+  assert.match(importClipSrc, /保留配置自带分流规则/);
+  assert.match(importClipSrc, /优先使用配置自带 DNS/);
+  assert.match(importClipSrc, /detectMobileImportSourceFormat/);
+
+  // 9. Desktop 'uri' format & anti-overwrite preservation
+  const catalogSrc = readFileSync('src/lib/features/configuration/catalog.ts', 'utf8');
+  const subEditorSrc = readFileSync('src/lib/components/configuration/SubscriptionEditor.svelte', 'utf8');
+  const subSourcesSrc = readFileSync('src/lib/components/configuration/SubscriptionSources.svelte', 'utf8');
+  assert.match(catalogSrc, /'uri'/);
+  assert.match(subEditorSrc, /value:\s*'uri'/);
+  assert.match(subEditorSrc, /nodeFilter:\s*source\?\.nodeFilter/);
+  assert.match(subEditorSrc, /websiteUrl:\s*source\?\.websiteUrl/);
+  assert.match(subEditorSrc, /fetchSiteIcon:\s*source\?\.fetchSiteIcon/);
+  assert.match(subSourcesSrc, /value:\s*'uri'/);
+  assert.match(subSourcesSrc, /nodeFilter:\s*sub\.nodeFilter/);
+  assert.match(subSourcesSrc, /nodeFilter:\s*existing\?\.nodeFilter/);
+  assert.match(subSourcesSrc, /useProxy:\s*existing\?\.useProxy/);
+
+  // 10. Global ui/progress and ui/sheet primitives default to desktop tokens and support variant="mobile"
+  const progressSrc = readFileSync('src/lib/components/ui/progress/progress.svelte', 'utf8');
+  const sheetContentSrc = readFileSync('src/lib/components/ui/sheet/sheet-content.svelte', 'utf8');
+  assert.match(progressSrc, /variant = "default"/);
+  assert.match(progressSrc, /bg-secondary/);
+  assert.match(progressSrc, /bg-primary/);
+  assert.match(progressSrc, /variant === "mobile" \? "bg-m-fill" : "bg-secondary"/);
+  assert.match(sheetContentSrc, /variant = "default"/);
+  assert.match(sheetContentSrc, /bg-background/);
+  assert.match(sheetContentSrc, /border-border/);
+  assert.match(sheetContentSrc, /variant === "mobile" \? "bg-m-scrim"/);
+
+  for (const sheetCaller of [
+    'src/lib/components/mobile-v2/home/ErrorSheet.svelte',
+    'src/lib/components/mobile-v2/home/ProfileSwitchSheet.svelte',
+    'src/lib/components/mobile-v2/nodes/NodeSortSheet.svelte',
+    'src/lib/components/mobile-v2/connections/ConnectionFilterSheet.svelte',
+    'src/lib/components/mobile-v2/connections/CloseAllConnectionsSheet.svelte',
+    'src/lib/components/mobile-v2/profiles/ProfileAddSheet.svelte',
+    'src/lib/components/mobile-v2/profiles/ProfileMoreSheet.svelte',
+    'src/lib/components/mobile-v2/profiles/ProfileDeleteSheet.svelte',
+  ]) {
+    assert.match(readFileSync(sheetCaller, 'utf8'), /<Sheet\.Content[^>]*variant="mobile"/, `${sheetCaller} must pass variant="mobile"`);
+  }
+  for (const progressCaller of [
+    'src/lib/components/mobile-v2/nodes/NodeProbeView.svelte',
+    'src/lib/components/mobile-v2/home/TrafficStatsView.svelte',
+  ]) {
+    assert.match(readFileSync(progressCaller, 'utf8'), /<Progress[^>]*variant="mobile"/, `${progressCaller} must pass variant="mobile"`);
+  }
+});
+
+test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Proxy Prototype, and Mainstream UA Presets', async () => {
+  // 1. Pure leak-check.ts logic
+  const leakCheck = await import('../src/lib/features/mobile-v2/leak-check.ts');
+  assert.equal(leakCheck.BROWSERLEAKS_URLS.dns, 'https://browserleaks.com/dns');
+  assert.equal(leakCheck.BROWSERLEAKS_URLS.webrtc, 'https://browserleaks.com/webrtc');
+  assert.equal(leakCheck.BROWSERLEAKS_URLS.ip, 'https://browserleaks.com/ip');
+
+  const healthyDns = leakCheck.evaluateDnsLeakAudit({
+    isConnected: true,
+    tunEnabled: true,
+    systemProxyEnabled: false,
+    dnsMode: 'fake_ip',
+    dnsHijack: true,
+    remoteDns: 'https://cloudflare-dns.com/dns-query',
+    directDns: 'https://dns.alidns.com/dns-query',
+  });
+  assert.equal(healthyDns.overallTone, 'ok');
+  assert.equal(healthyDns.headline, '配置检查：防泄漏项已就绪');
+  assert.equal(healthyDns.needsDnsSettings, false);
+  assert.equal(healthyDns.risks.length, 0);
+  assert.ok(healthyDns.rows.every((r) => r.tone === 'neutral'));
+
+  const healthyProxy = leakCheck.evaluateProxyLeakAudit({
+    isConnected: true,
+    proxyMode: 'rule',
+    tunEnabled: true,
+    systemProxyEnabled: false,
+    excludedBypassCount: 0,
+  });
+  assert.equal(healthyProxy.overallTone, 'ok');
+  assert.equal(healthyProxy.headline, '配置检查：代理接管已就绪');
+  assert.ok(!healthyProxy.headline.includes('WebRTC'));
+  assert.ok(healthyProxy.rows.every((r) => r.tone === 'neutral'));
+
+  const disabledDns = leakCheck.evaluateDnsLeakAudit({
+    isConnected: true,
+    tunEnabled: true,
+    systemProxyEnabled: false,
+    dnsMode: 'disabled',
+    dnsHijack: false,
+    remoteDns: 'https://cloudflare-dns.com/dns-query',
+    directDns: '',
+  });
+  assert.equal(disabledDns.overallTone, 'risk');
+  assert.equal(disabledDns.needsDnsSettings, true);
+  assert.ok(disabledDns.risks.some((r) => r.includes('内置 DNS 已关闭')));
+
+  const tunWithoutHijack = leakCheck.evaluateDnsLeakAudit({
+    isConnected: true,
+    tunEnabled: true,
+    systemProxyEnabled: false,
+    dnsMode: 'real',
+    dnsHijack: false,
+    remoteDns: 'https://cloudflare-dns.com/dns-query',
+    directDns: '',
+  });
+  assert.equal(tunWithoutHijack.overallTone, 'risk');
+  assert.equal(tunWithoutHijack.needsDnsSettings, true);
+  assert.ok(tunWithoutHijack.risks.some((r) => r.includes('未开启 DNS 劫持')));
+
+  const disconnectedProxy = leakCheck.evaluateProxyLeakAudit({
+    isConnected: false,
+    proxyMode: 'rule',
+    tunEnabled: false,
+    systemProxyEnabled: false,
+    excludedBypassCount: 2,
+  });
+  assert.equal(disconnectedProxy.overallTone, 'risk');
+  assert.ok(disconnectedProxy.risks.some((r) => r.includes('2 个分应用绕过项')));
+
+  // DNS lookup extraction & Fake-IP detection
+  assert.equal(leakCheck.isFakeIpAddress('198.18.0.12'), true);
+  assert.equal(leakCheck.isFakeIpAddress('198.19.255.1'), true);
+  assert.equal(leakCheck.isFakeIpAddress('fd00::1234'), true);
+  assert.equal(leakCheck.isFakeIpAddress('203.0.113.53'), false);
+
+  const lookupSummary = leakCheck.summarizeDnsLookupResult('example.com', '海外代表域名', {
+    resolved_addresses: ['198.18.0.12'],
+    attempts: [{ server_tag: 'cloudflare', outbound: 'proxy', success: true }],
+    elapsedMs: 18,
+  });
+  assert.equal(lookupSummary.status, 'ok');
+  assert.equal(lookupSummary.hasFakeIp, true);
+  assert.equal(lookupSummary.resolverLabel, 'cloudflare');
+  assert.equal(lookupSummary.outboundLabel, 'proxy');
+
+  // WebRTC ICE parsing & classification
+  const mdnsCand = leakCheck.parseIceCandidateLine(
+    'candidate:1 1 udp 2122260223 abcdef12-3456.local 54321 typ host generation 0',
+  );
+  assert.equal(mdnsCand?.kind, 'mdns');
+  assert.equal(mdnsCand?.candidateType, 'host');
+
+  const privCand = leakCheck.parseIceCandidateLine(
+    'candidate:2 1 udp 2122260223 192.168.1.42 54322 typ host generation 0',
+  );
+  assert.equal(privCand?.kind, 'private');
+
+  const pubCand = leakCheck.parseIceCandidateLine(
+    'candidate:3 1 udp 1686052607 198.51.100.99 54323 typ srflx raddr 0.0.0.0 rport 0',
+  );
+  assert.equal(pubCand?.kind, 'public');
+  assert.equal(pubCand?.candidateType, 'srflx');
+
+  const mismatchWebRtc = leakCheck.summarizeWebRtcCandidates([mdnsCand, privCand, pubCand], '203.0.113.10', {
+    isProxyConnected: true,
+    captureVerified: true,
+  });
+  assert.equal(mismatchWebRtc.tone, 'risk');
+  assert.deepEqual(mismatchWebRtc.mdnsHosts, ['abcdef12-3456.local']);
+  assert.deepEqual(mismatchWebRtc.privateIps, ['192.168.1.42']);
+  assert.deepEqual(mismatchWebRtc.publicIps, ['198.51.100.99']);
+
+  const matchedWebRtc = leakCheck.summarizeWebRtcCandidates([mdnsCand, pubCand], '198.51.100.99', {
+    isProxyConnected: true,
+    captureVerified: true,
+  });
+  assert.equal(matchedWebRtc.tone, 'ok');
+
+  const emptyWebRtc = leakCheck.summarizeWebRtcCandidates([], null);
+  assert.equal(emptyWebRtc.tone, 'neutral');
+  assert.equal(emptyWebRtc.headline, '未获取到 ICE 候选');
+  assert.match(emptyWebRtc.detail, /可能已被系统或代理策略阻止/);
+  assert.match(emptyWebRtc.detail, /当前环境未返回候选/);
+
+  const mdnsOnlyWebRtc = leakCheck.summarizeWebRtcCandidates([mdnsCand], null, {
+    isProxyConnected: true,
+    captureVerified: true,
+  });
+  assert.equal(mdnsOnlyWebRtc.tone, 'ok');
+
+  // 2. Pure static-exit-draft.svelte.ts logic
+  const staticExitSrc = readFileSync('src/lib/features/mobile-v2/static-exit-draft.svelte.ts', 'utf8');
+  const seStart = staticExitSrc.indexOf("export const STATIC_EXIT_DRAFT_STORAGE_KEY = 'zero.mobile.staticExitDraft.v1';");
+  const seEnd = staticExitSrc.indexOf('function readStoredStaticExitDraft(): StaticExitDraft {');
+  assert.ok(seStart >= 0 && seEnd > seStart, 'pure static exit helpers must exist');
+  const seJs = stripTypeScriptTypes(
+    staticExitSrc.slice(seStart, seEnd).replace(/\bexport\s+(?=(?:type|interface|function|const)\b)/g, ''),
+    { mode: 'strip' },
+  );
+  const se = new Function(
+    `${seJs}\nreturn { STATIC_EXIT_DRAFT_STORAGE_KEY, STATIC_EXIT_PROTOCOLS, STATIC_EXIT_SAMPLES, createDefaultStaticExitDraft, parseStaticExitDraftJson, formatStaticExitSummary, buildStaticExitChainPreview, validateStaticExitDraft };`,
+  )();
+
+  assert.equal(se.STATIC_EXIT_DRAFT_STORAGE_KEY, 'zero.mobile.staticExitDraft.v1');
+  assert.equal(se.STATIC_EXIT_SAMPLES.length, 2);
+  assert.deepEqual(
+    se.STATIC_EXIT_SAMPLES.map((s) => s.buttonLabel),
+    ['美国住宅', '日本家宽'],
+  );
+  assert.ok(se.STATIC_EXIT_SAMPLES[0].patch.host.startsWith('198.51.100.'));
+  assert.ok(se.STATIC_EXIT_SAMPLES[1].patch.host.startsWith('203.0.113.'));
+
+  const defDraft = se.createDefaultStaticExitDraft();
+  assert.equal(defDraft.enabled, false);
+  assert.equal(defDraft.scope, 'ai-only');
+  assert.equal(se.formatStaticExitSummary(defDraft), '未启用');
+  assert.equal(se.formatStaticExitSummary({ ...defDraft, enabled: true, mode: 'chained' }), '链式 · 原型');
+  assert.equal(se.formatStaticExitSummary({ ...defDraft, enabled: true, mode: 'direct' }), '直连 · 原型');
+
+  assert.deepEqual(
+    se.buildStaticExitChainPreview({ ...defDraft, mode: 'chained', relayStrategy: 'auto-fastest', name: '🇺🇸 美国住宅 SOCKS5' }),
+    ['本机', '中转节点（自动优选）', '🇺🇸 美国住宅 SOCKS5'],
+  );
+  assert.deepEqual(
+    se.buildStaticExitChainPreview({ ...defDraft, mode: 'direct', name: '🇯🇵 日本家宽 HTTP' }),
+    ['本机', '🇯🇵 日本家宽 HTTP'],
+  );
+  assert.equal(se.parseStaticExitDraftJson('{broken json').enabled, false);
+  assert.equal(se.validateStaticExitDraft({ ...defDraft, port: '1080' }).ok, true);
+  assert.equal(se.validateStaticExitDraft({ ...defDraft, port: '99999' }).ok, false);
+
+  // 3. Shared mainstream User-Agent presets & custom UA preservation
+  const helpersSrc = readFileSync('src/lib/features/mobile-v2/helpers.ts', 'utf8');
+  const uaStart = helpersSrc.indexOf('export interface SubscriptionUserAgentPreset {');
+  const uaEnd = helpersSrc.indexOf('export function clampProfileName(');
+  assert.ok(uaStart >= 0 && uaEnd > uaStart, 'SUBSCRIPTION_USER_AGENT_PRESETS must exist in helpers.ts');
+  const uaJs = stripTypeScriptTypes(
+    helpersSrc.slice(uaStart, uaEnd).replace(/\bexport\s+(?=(?:type|interface|function|const)\b)/g, ''),
+    { mode: 'strip' },
+  );
+  const ua = new Function(
+    `${uaJs}\nreturn { SUBSCRIPTION_USER_AGENT_PRESETS, isSubscriptionUserAgentPreset, formatSubscriptionUserAgentLabel };`,
+  )();
+
+  assert.deepEqual(
+    ua.SUBSCRIPTION_USER_AGENT_PRESETS.map((p) => [p.value, p.label]),
+    [
+      ['', '自动（智能识别主流客户端）'],
+      ['Clash.Meta', 'Clash Meta / Mihomo'],
+      ['mihomo/1.19.28', 'Mihomo (1.19)'],
+      ['clash-verge/v2.2.3', 'Clash Verge'],
+      ['sing-box/1.11.0', 'sing-box'],
+      ['v2rayN/7.0', 'v2rayN'],
+      ['Shadowrocket/2099', 'Shadowrocket'],
+      ['Zero/0.0.3', 'Zero/0.0.3'],
+    ],
+  );
+  assert.equal(ua.formatSubscriptionUserAgentLabel(''), '自动（智能识别主流客户端）');
+  assert.equal(ua.formatSubscriptionUserAgentLabel('Clash.Meta'), 'Clash Meta / Mihomo');
+  assert.equal(ua.formatSubscriptionUserAgentLabel('mihomo/1.19.28'), 'Mihomo (1.19)');
+  assert.equal(ua.isSubscriptionUserAgentPreset('mihomo/1.19.28'), true);
+  assert.equal(ua.formatSubscriptionUserAgentLabel('CustomClient/9.9'), 'CustomClient/9.9');
+  assert.equal(ua.isSubscriptionUserAgentPreset('CustomClient/9.9'), false);
+
+  // 4. Component & Routing Contracts + 5-Theme / Zero dark: / Plan A Guards
+  const navSrc = readFileSync('src/lib/features/mobile-v2/navigation.svelte.ts', 'utf8');
+  const shellSrc = readFileSync('src/lib/components/mobile-v2/MobileAppShell.svelte', 'utf8');
+  const settingsSrc = readFileSync('src/lib/components/mobile-v2/settings/SettingsView.svelte', 'utf8');
+  const leakViewSrc = readFileSync('src/lib/components/mobile-v2/settings/LeakCheckView.svelte', 'utf8');
+  const staticExitViewSrc = readFileSync('src/lib/components/mobile-v2/settings/StaticExitProxyView.svelte', 'utf8');
+  const addSheetSrc = readFileSync('src/lib/components/mobile-v2/profiles/ProfileAddSheet.svelte', 'utf8');
+  const detailViewSrc = readFileSync('src/lib/components/mobile-v2/profiles/ProfileDetailView.svelte', 'utf8');
+  const importLinkSrc = readFileSync('src/lib/components/mobile-v2/profiles/ImportLinkView.svelte', 'utf8');
+
+  // Navigation & Shell registration
+  assert.match(navSrc, /'leak-check'/);
+  assert.match(navSrc, /'static-exit-proxy'/);
+  assert.match(shellSrc, /import LeakCheckView from '\.\/settings\/LeakCheckView\.svelte'/);
+  assert.match(shellSrc, /import StaticExitProxyView from '\.\/settings\/StaticExitProxyView\.svelte'/);
+  assert.match(shellSrc, /activeRoute\.page === 'leak-check'/);
+  assert.match(shellSrc, /activeRoute\.page === 'static-exit-proxy'/);
+
+  // SettingsView entries
+  assert.match(settingsSrc, /静态出口代理/);
+  assert.match(settingsSrc, /为 AI 等场景固定出口/);
+  assert.match(settingsSrc, /mobileNav\.open\('static-exit-proxy'\)/);
+  assert.match(settingsSrc, /staticExitDraftStore\.summary/);
+  assert.match(settingsSrc, /<!-- 工具 -->/);
+  assert.match(settingsSrc, /DNS 泄漏检测/);
+  assert.match(settingsSrc, /mobileNav\.open\('leak-check', \{ tab: 'dns' \}\)/);
+  assert.match(settingsSrc, /代理泄漏检测/);
+  assert.match(settingsSrc, /mobileNav\.open\('leak-check', \{ tab: 'proxy' \}\)/);
+
+  // LeakCheckView honesty, single trigger, unified reading order, real probes, WebRTC cleanup, BrowserLeaks external verification
+  assert.match(leakViewSrc, /<MobileSubHeader title="泄漏检测" \/>/);
+  assert.doesNotMatch(leakViewSrc, /全部检测|retestBtn/);
+  assert.match(leakViewSrc, /演示模式 · 当前为 RFC 5737 示例数据/);
+  assert.doesNotMatch(leakViewSrc, /演示模式模拟数据|非真实内核解析/);
+  assert.match(leakViewSrc, /当前为演示数据，接入内核并连接后才能执行真实核对/);
+  assert.match(leakViewSrc, /whitespace-nowrap[^>]*>出口：\{item\.outboundLabel\}/);
+  assert.match(leakViewSrc, /isStackedDetailRow/);
+  assert.doesNotMatch(leakViewSrc, /\bfont-mono\b/);
+  // Unified reading order on both tabs: 状态摘要 -> 实测证据 -> 配置明细 -> 第三方深度复验
+  const dnsBranchStart = leakViewSrc.indexOf("{#if activeTab === 'dns'}");
+  const proxyBranchStart = leakViewSrc.indexOf('<!-- PROXY TAB:', dnsBranchStart);
+  assert.ok(dnsBranchStart > 0 && proxyBranchStart > dnsBranchStart);
+  const dnsBranch = leakViewSrc.slice(dnsBranchStart, proxyBranchStart);
+  const proxyBranch = leakViewSrc.slice(proxyBranchStart);
+  assert.ok(
+    dnsBranch.indexOf('状态摘要') < dnsBranch.indexOf('域名解析探测') &&
+      dnsBranch.indexOf('域名解析探测') < dnsBranch.indexOf('配置明细') &&
+      dnsBranch.indexOf('配置明细') < dnsBranch.indexOf('第三方深度复验'),
+    'DNS tab must follow unified order: 状态摘要 -> 域名解析探测 -> 配置明细 -> 第三方深度复验',
+  );
+  assert.ok(
+    proxyBranch.indexOf('状态摘要') < proxyBranch.indexOf('出口 IP 探测') &&
+      proxyBranch.indexOf('出口 IP 探测') < proxyBranch.indexOf('WebRTC ICE 探测') &&
+      proxyBranch.indexOf('WebRTC ICE 探测') < proxyBranch.indexOf('配置明细') &&
+      proxyBranch.indexOf('配置明细') < proxyBranch.indexOf('第三方深度复验'),
+    'Proxy tab must follow unified order: 状态摘要 -> 出口 IP 探测 -> WebRTC ICE 探测 -> 配置明细 -> 第三方深度复验',
+  );
+  assert.match(leakViewSrc, /guiDnsLookup/);
+  assert.match(leakViewSrc, /guiNetworkProbe/);
+  assert.match(leakViewSrc, /getGuiDiagnostics/);
+  assert.match(leakViewSrc, /RTCPeerConnection/);
+  assert.match(leakViewSrc, /pc\.close\(\)/);
+  assert.match(leakViewSrc, /finally\s*\{[\s\S]*?pc\.close\(\)/);
+  assert.match(leakViewSrc, /需连接代理后执行实时解析探测/);
+  assert.match(leakViewSrc, /当前 WebView 不支持 WebRTC 探测/);
+  assert.match(leakViewSrc, /去 DNS 设置/);
+  assert.match(leakViewSrc, /第三方深度复验/);
+  assert.match(leakViewSrc, /openExternalUrl/);
+  assert.match(leakViewSrc, /前往 BrowserLeaks DNS 检测/);
+  assert.match(leakViewSrc, /前往 BrowserLeaks WebRTC 检测/);
+  assert.match(leakViewSrc, /前往 BrowserLeaks IP 检测/);
+
+  // StaticExitProxyView prototype honesty & interactive sections
+  assert.match(staticExitViewSrc, /<MobileSubHeader title="静态出口代理" \/>/);
+  assert.match(staticExitViewSrc, /界面原型 · 方案确认后接入内核生效/);
+  assert.match(staticExitViewSrc, /链路预览（\{chainHops\.length\} 跳）/);
+  assert.doesNotMatch(staticExitViewSrc, /实时链路预览|链式 · 原型|直连 · 原型/);
+  assert.doesNotMatch(staticExitViewSrc, /\bfont-mono\b/);
+  assert.match(staticExitViewSrc, /ArrowDown/);
+  assert.match(staticExitViewSrc, /启用静态出口代理/);
+  assert.match(staticExitViewSrc, /链式出口/);
+  assert.match(staticExitViewSrc, /直连出口/);
+  assert.match(staticExitViewSrc, /静态落地节点/);
+  assert.match(staticExitViewSrc, /前置中转节点/);
+  assert.match(staticExitViewSrc, /mobileApp\.groups/);
+  assert.match(staticExitViewSrc, /仅 AI 服务/);
+  assert.match(staticExitViewSrc, /保存原型草稿/);
+  assert.match(staticExitViewSrc, /草稿已保存（不含密码）/);
+  assert.match(staticExitViewSrc, /本地存储不可用，当前仅本次会话保留/);
+  assert.match(staticExitViewSrc, /密码仅本次会话保留，不会写入本地草稿/);
+
+  // UA presets shared across all 3 profile views
+  for (const [name, src] of [
+    ['ProfileAddSheet', addSheetSrc],
+    ['ProfileDetailView', detailViewSrc],
+    ['ImportLinkView', importLinkSrc],
+  ]) {
+    assert.match(src, /SUBSCRIPTION_USER_AGENT_PRESETS/, `${name} must reuse SUBSCRIPTION_USER_AGENT_PRESETS`);
+    assert.match(src, /formatSubscriptionUserAgentLabel/, `${name} must reuse formatSubscriptionUserAgentLabel`);
+  }
+  assert.match(detailViewSrc, /isSubscriptionUserAgentPreset/);
+  assert.match(detailViewSrc, /当前自定义：/);
+
+  // 5-theme zero dark:, zero <style>, zero backdrop-blur, zero font-bold, zero demoMode, zero raw controls
+  for (const [name, src] of [
+    ['LeakCheckView', leakViewSrc],
+    ['StaticExitProxyView', staticExitViewSrc],
+    ['SettingsView', settingsSrc],
+    ['ProfileAddSheet', addSheetSrc],
+    ['ProfileDetailView', detailViewSrc],
+    ['ImportLinkView', importLinkSrc],
+  ]) {
+    assert.doesNotMatch(src, /(?:^|[\s"'`])dark:/m, `${name} must never use Tailwind dark:`);
+    assert.doesNotMatch(src, /<style\b/, `${name} must not contain <style>`);
+    assert.doesNotMatch(src, /backdrop-filter|backdrop-blur/, `${name} must not use backdrop-filter`);
+    assert.doesNotMatch(src, /\bfont-bold\b/, `${name} must not use font-bold`);
+    assert.doesNotMatch(src, /\bdemoMode\b/, `${name} must not branch on demoMode`);
+    assert.doesNotMatch(src, /<(?:input|select|textarea)\b/, `${name} must not use raw form elements`);
+    assert.doesNotMatch(src, /data-mobile-compact/, `${name} must not use data-mobile-compact`);
+  }
+  assert.match(leakViewSrc, /m-lavender:/);
+  assert.match(staticExitViewSrc, /m-lavender:/);
+});
+
+test('A-10 / A-12 / A-13 Frontend Blockers & Dual-Mode QR Scanner Integration', async () => {
+  // ── A-10: Atomic history transitions & seq/kind/depth verification ──────────
+  const switchSheetSrc = readFileSync('src/lib/components/mobile-v2/home/ProfileSwitchSheet.svelte', 'utf8');
+  const navSrc = readFileSync('src/lib/features/mobile-v2/navigation.svelte.ts', 'utf8');
+  const shellSrc = readFileSync('src/lib/components/mobile-v2/MobileAppShell.svelte', 'utf8');
+  const settingsSrc = readFileSync('src/lib/components/mobile-v2/settings/SettingsView.svelte', 'utf8');
+
+  // ProfileSwitchSheet must NEVER call closeSheet() before open('import')
+  assert.doesNotMatch(
+    switchSheetSrc,
+    /mobileNav\.closeSheet\(\)\s*;\s*mobileNav\.open\(/,
+    'ProfileSwitchSheet must not call closeSheet() immediately before open()',
+  );
+  assert.match(switchSheetSrc, /mobileNav\.open\('import'\)/);
+
+  // navigation.svelte.ts atomic history synchronization (push / replace / pop)
+  assert.match(navSrc, /onReplaceHistory:\s*\(\(meta: MobileHistoryEntryMeta\) => void\) \| null/);
+  assert.match(navSrc, /private syncHistory\(prevDepth: number\)/);
+  assert.match(navSrc, /dismissSheetAndBack\(ifPage\?: MobileV2Page\)/);
+  assert.doesNotMatch(
+    navSrc,
+    /openProfiles\([\s\S]*?this\.popToRoot\('nodes'\)[\s\S]*?this\.selectTab\('nodes'\)/,
+    'openProfiles must not chain multiple separate pop/select/push calls',
+  );
+  assert.doesNotMatch(
+    settingsSrc,
+    /mobileNav\.popToRoot\('home'\)\s*;\s*mobileNav\.selectTab\('home'\)/,
+    'SettingsView must use atomic selectTab with resetStack instead of chained popToRoot + selectTab',
+  );
+  assert.match(settingsSrc, /mobileNav\.selectTab\('home', \{ resetStack: true \}\)/);
+  assert.match(stateSrc, /mobileNav\.dismissSheetAndBack\('profile-detail'\)/);
+  assert.doesNotMatch(
+    stateSrc,
+    /mobileNav\.closeSheet\(\)\s*;\s*if \(mobileNav\.currentRoute\?\.page === 'profile-detail'\) mobileNav\.back\(\)/,
+  );
+
+  // MobileAppShell + history-sync tags history.state with full snapshots (mobileNavSeq / kind / depth / tab / stack / sheet)
+  const historySyncSrc = readFileSync('src/lib/features/mobile-v2/history-sync.ts', 'utf8');
+  assert.match(historySyncSrc, /mobileNavSeq:\s*meta\.mobileNavSeq/);
+  assert.match(historySyncSrc, /mobileNavKind:\s*meta\.kind/);
+  assert.match(historySyncSrc, /mobileNavDepth:\s*meta\.depth/);
+  assert.match(shellSrc, /window\.history\.replaceState\(/);
+  assert.match(shellSrc, /mobileNav\.onReplaceHistory\s*=/);
+  assert.match(shellSrc, /createMobileHistorySync\(mobileNav,/);
+  assert.match(shellSrc, /historySync\.handlePopState\(event\.state \?\? window\.history\.state\)/);
+
+  // ── A-12: LeakCheckView demo STUN guard, honest WebRTC phases, safe settle ──
+  const leakCheck = await import('../src/lib/features/mobile-v2/leak-check.ts');
+  const leakViewSrc = readFileSync('src/lib/components/mobile-v2/settings/LeakCheckView.svelte', 'utf8');
+
+  const pubCand = leakCheck.parseIceCandidateLine(
+    'candidate:3 1 udp 1686052607 198.51.100.99 54323 typ srflx raddr 0.0.0.0 rport 0',
+  );
+  const disconnectedWebRtc = leakCheck.summarizeWebRtcCandidates([pubCand], '198.51.100.99', {
+    isProxyConnected: false,
+  });
+  assert.equal(disconnectedWebRtc.tone, 'neutral');
+  assert.equal(disconnectedWebRtc.sampledWhileConnected, false);
+  assert.equal(disconnectedWebRtc.headline, '应用代理未连接（当前系统网络路径）');
+  assert.match(disconnectedWebRtc.detail, /应用代理未连接；结果反映当前系统网络路径/);
+  assert.doesNotMatch(disconnectedWebRtc.detail, /本机直连/);
+
+  const timedOutEmptyWebRtc = leakCheck.summarizeWebRtcCandidates([], null, {
+    isProxyConnected: true,
+    timedOut: true,
+  });
+  assert.equal(timedOutEmptyWebRtc.tone, 'neutral');
+  assert.equal(timedOutEmptyWebRtc.headline, '探测超时');
+  assert.match(timedOutEmptyWebRtc.detail, /不代表未暴露/);
+
+  // Demo guard MUST run before RTCPeerConnection construction inside runWebRtcProbe
+  const runWebRtcStart = leakViewSrc.indexOf('async function runWebRtcProbe(');
+  const runWebRtcEnd = leakViewSrc.indexOf('async function runProxyProbes(');
+  assert.ok(runWebRtcStart > 0 && runWebRtcEnd > runWebRtcStart);
+  const runWebRtcBody = leakViewSrc.slice(runWebRtcStart, runWebRtcEnd);
+  const demoCheckIdx = runWebRtcBody.indexOf('if (isDemoPreview)');
+  const rtcCreateIdx = runWebRtcBody.indexOf('new window.RTCPeerConnection');
+  assert.ok(demoCheckIdx > 0 && rtcCreateIdx > demoCheckIdx, 'isDemoPreview must short-circuit before RTCPeerConnection');
+
+  // WebRTC phases, honest labels, disconnected proxy label, and unmount settlement
+  for (const token of [
+    "'demo'",
+    "'sampled'",
+    "'empty'",
+    "'timeout'",
+    '演示模式未发起真实 STUN 探测',
+    '探测超时',
+    '探测失败',
+    '应用代理未连接；结果反映当前系统网络路径',
+    'sampledWhileConnected',
+    'activeWebRtcSettle',
+    'cancelActiveWebRtcProbe()',
+  ]) {
+    assert.ok(leakViewSrc.includes(token), `LeakCheckView must include ${token}`);
+  }
+  assert.match(leakViewSrc, /onDestroy\(\(\) => \{\s*mounted = false;\s*cancelActiveWebRtcProbe\(\);\s*\}\);/);
+
+  // ── A-13: StaticExitProxy never persists password & handles save failures ───
+  const staticExitSrc = readFileSync('src/lib/features/mobile-v2/static-exit-draft.svelte.ts', 'utf8');
+  const staticExitViewSrc = readFileSync('src/lib/components/mobile-v2/settings/StaticExitProxyView.svelte', 'utf8');
+  const seStart = staticExitSrc.indexOf("export const STATIC_EXIT_DRAFT_STORAGE_KEY = 'zero.mobile.staticExitDraft.v1';");
+  const seEnd = staticExitSrc.indexOf('function readStoredStaticExitDraft(): StaticExitDraft {');
+  const seJs = stripTypeScriptTypes(
+    staticExitSrc.slice(seStart, seEnd).replace(/\bexport\s+(?=(?:type|interface|function|const)\b)/g, ''),
+    { mode: 'strip' },
+  );
+  const se = new Function(
+    `${seJs}\nreturn { createDefaultStaticExitDraft, stripStaticExitDraftSecrets, serializeStaticExitDraftForStorage, parseStaticExitDraftJson };`,
+  )();
+
+  const draftWithSecret = {
+    ...se.createDefaultStaticExitDraft(),
+    enabled: true,
+    host: '198.51.100.24',
+    username: 'res_user',
+    password: 'super-secret-password-999',
+  };
+  const persistedObj = se.stripStaticExitDraftSecrets(draftWithSecret);
+  assert.equal('password' in persistedObj, false, 'stripStaticExitDraftSecrets must omit password');
+  const serialized = se.serializeStaticExitDraftForStorage(draftWithSecret);
+  assert.equal(serialized.includes('password'), false, 'serialized localStorage draft must not contain password key');
+  assert.equal(serialized.includes('super-secret-password-999'), false, 'serialized localStorage draft must not contain password value');
+
+  const legacyHydrated = se.parseStaticExitDraftJson(
+    JSON.stringify({ enabled: true, host: '198.51.100.24', password: 'leaked-old-password' }),
+  );
+  assert.equal(legacyHydrated.password, '', 'parseStaticExitDraftJson must always strip legacy persisted password');
+
+  assert.match(staticExitSrc, /serializeStaticExitDraftForStorage\(clean\)/);
+  assert.doesNotMatch(staticExitSrc, /localStorage\.setItem\(STATIC_EXIT_DRAFT_STORAGE_KEY,\s*JSON\.stringify\(clean\)\)/);
+  assert.match(staticExitViewSrc, /const saved = staticExitDraftStore\.save\(currentDraft\);/);
+  assert.match(staticExitViewSrc, /if \(saved\) \{\s*mobileApp\.showToast\('草稿已保存（不含密码）'\);/);
+  assert.match(staticExitViewSrc, /本地存储不可用，当前仅本次会话保留/);
+  assert.match(staticExitViewSrc, /密码仅本次会话保留，不会写入本地草稿/);
+
+  // ── Dual-Mode QR Scanner & Enhanced Format Detection ────────────────────────
+  const qrScanner = await import('../src/lib/features/mobile-v2/qr-scanner.ts');
+  assert.equal(typeof qrScanner.isBarcodeDetectorSupported(), 'boolean');
+  assert.equal(qrScanner.hasNativeQrScannerBridge(), false);
+  const nativeUnavailable = await qrScanner.invokeNativeQrScanner();
+  assert.equal(nativeUnavailable.ok, false);
+
+  // sanitizeDecodedQrText trims, bounds size <= 256 KiB, rejects empty
+  assert.equal(qrScanner.sanitizeDecodedQrText('   ').ok, false);
+  assert.equal(qrScanner.sanitizeDecodedQrText('x'.repeat(qrScanner.MAX_QR_TEXT_BYTES + 1)).ok, false);
+  assert.deepEqual(
+    qrScanner.sanitizeDecodedQrText('  https://sub.example.com/feed?token=1  '),
+    { ok: true, text: 'https://sub.example.com/feed?token=1' },
+  );
+
+  // decodeQrFromImageFile validates size / MIME / BarcodeDetector availability honestly
+  const emptyFile = new File([], 'empty.png', { type: 'image/png' });
+  assert.equal((await qrScanner.decodeQrFromImageFile(emptyFile)).ok, false);
+  const wrongMime = new File(['hello'], 'notes.txt', { type: 'text/plain' });
+  assert.equal((await qrScanner.decodeQrFromImageFile(wrongMime)).ok, false);
+  const samplePng = new File([new Uint8Array([137, 80, 78, 71])], 'qr.png', { type: 'image/png' });
+  const noDetectorRes = await qrScanner.decodeQrFromImageFile(samplePng);
+  assert.equal(noDetectorRes.ok, false);
+  assert.match(noDetectorRes.error, /不支持本地二维码解码/);
+
+  // detectMobileImportSourceFormat supports URL, Clash YAML, sing-box JSON, Zero JSON, Surge INI, URIs, Base64
+  assert.equal(qrScanner.detectMobileImportSourceFormat('https://sub.example.com/api')?.kind, 'url');
+  const singboxFmt = qrScanner.detectMobileImportSourceFormat(
+    JSON.stringify({ outbounds: [{ type: 'vless', tag: 'hk', server: '198.51.100.1', server_port: 443 }] }),
+  );
+  assert.equal(singboxFmt?.kind, 'singbox');
+  assert.equal(singboxFmt?.valid, true);
+  assert.match(singboxFmt?.label ?? '', /sing-box JSON/);
+
+  const zeroJsonFmt = qrScanner.detectMobileImportSourceFormat(
+    JSON.stringify({ outbound_groups: [], outbounds: [{ tag: 'hk', protocol: { type: 'vless' } }] }),
+  );
+  assert.equal(zeroJsonFmt?.kind, 'json');
+  assert.equal(zeroJsonFmt?.valid, true);
+
+  const surgeFmt = qrScanner.detectMobileImportSourceFormat(
+    '[General]\nloglevel = notify\n\n[Proxy]\nHK = ss, 198.51.100.2, 8388, encrypt-method=aes-256-gcm, password=demo\n',
+  );
+  assert.equal(surgeFmt?.kind, 'surge');
+  assert.equal(surgeFmt?.valid, true);
+  assert.match(surgeFmt?.label ?? '', /Surge 配置 · 1 个节点/);
+
+  const uriFmt = qrScanner.detectMobileImportSourceFormat(
+    'vless://11111111-1111-1111-1111-111111111111@198.51.100.1:443#HK\ntrojan://pass@198.51.100.2:443#JP',
+  );
+  assert.equal(uriFmt?.kind, 'uri');
+  assert.equal(uriFmt?.valid, true);
+
+  const base64Fmt = qrScanner.detectMobileImportSourceFormat(
+    Buffer.from('ss://YWVzLTI1Ni1nY206cGFzcw@198.51.100.5:8388#SG\n', 'utf8').toString('base64'),
+  );
+  assert.equal(base64Fmt?.kind, 'base64');
+  assert.equal(base64Fmt?.valid, true);
+
+  // Component wiring & cleanup contracts for QrScanSheet, ProfileAddSheet, ImportLinkView
+  const qrSheetSrc = readFileSync('src/lib/components/mobile-v2/profiles/QrScanSheet.svelte', 'utf8');
+  const addSheetSrc = readFileSync('src/lib/components/mobile-v2/profiles/ProfileAddSheet.svelte', 'utf8');
+  const importLinkSrc = readFileSync('src/lib/components/mobile-v2/profiles/ImportLinkView.svelte', 'utf8');
+
+  assert.match(qrSheetSrc, /<Sheet\.Content[^>]*variant="mobile"/);
+  assert.match(qrSheetSrc, /facingMode:\s*\{\s*ideal:\s*'environment'\s*\}/);
+  assert.match(qrSheetSrc, /track\.stop\(\)/);
+  assert.match(qrSheetSrc, /cancelAnimationFrame\(/);
+  assert.match(qrSheetSrc, /clearTimeout\(/);
+  assert.match(qrSheetSrc, /onDestroy\(\(\) => \{\s*mounted = false;\s*invalidateSheetSession\(\);\s*\}\);/);
+  assert.match(qrSheetSrc, /从相册识别二维码/);
+  assert.match(qrSheetSrc, /accept="image\/\*"/);
+  assert.match(qrSheetSrc, /已识别二维码/);
+  assert.doesNotMatch(qrSheetSrc, /(?:^|[\s"'`])dark:/m);
+  assert.doesNotMatch(qrSheetSrc, /<style\b/);
+  assert.doesNotMatch(qrSheetSrc, /backdrop-filter|backdrop-blur/);
+  assert.doesNotMatch(qrSheetSrc, /\bfont-bold\b/);
+  assert.doesNotMatch(qrSheetSrc, /<(?:input|select|textarea)\b/);
+
+  for (const [name, src] of [
+    ['ProfileAddSheet', addSheetSrc],
+    ['ImportLinkView', importLinkSrc],
+  ]) {
+    assert.match(src, /import QrScanSheet from '\.\/QrScanSheet\.svelte'/, `${name} must import QrScanSheet`);
+    assert.match(src, /aria-label="扫码添加订阅"/, `${name} must render accessible QR scan button`);
+    assert.match(src, /<ScanLine\b/, `${name} must use ScanLine icon for QR scan button`);
+    assert.match(src, /<QrScanSheet\b[^>]*onDetected=\{handleQrDetected\}/, `${name} must mount QrScanSheet with onDetected`);
+  }
+  assert.match(addSheetSrc, /支持订阅链接、Clash YAML、sing-box、Surge、节点链接与 Base64/);
+});
+
+test('Round-2 Dual-Review Blockers: QR-1/QR-2/QR-3, Carbon B-01..B-03, A-10 Forward/Back History Sync, and A-12 Honest Snapshot', async () => {
+  // ── 1. QR-1 & QR-2 & QR-3 (B-01): QrScanSheet effect isolation, play() cleanup, session guard, honest unsupported degradation, ImportHub/ImportQr wiring ──
+  const qrSheetSrc = readFileSync('src/lib/components/mobile-v2/profiles/QrScanSheet.svelte', 'utf8');
+  const importHubSrc = readFileSync('src/lib/components/mobile-v2/profiles/ImportHubView.svelte', 'utf8');
+  const importQrSrc = readFileSync('src/lib/components/mobile-v2/profiles/ImportQrView.svelte', 'utf8');
+
+  // QR-1: videoEl must NOT be $state, $effect must isolate startCameraScan via untrack, video.play() rejection must stop tracks and set error state
+  assert.doesNotMatch(qrSheetSrc, /let videoEl = \$state/);
+  assert.match(qrSheetSrc, /let videoEl:\s*HTMLVideoElement \| null = null;/);
+  assert.match(qrSheetSrc, /\$effect\(\(\) => \{\s*const isOpen = open;/);
+  assert.match(qrSheetSrc, /untrack\(\(\) => \{[\s\S]*?startCameraScan\(activeSheetSession, activeCamSession\)/);
+  assert.match(qrSheetSrc, /await tick\(\);/);
+  assert.match(
+    qrSheetSrc,
+    /await Promise\.resolve\(videoEl\.play\(\)\);\s*\}\s*catch\s*\{[\s\S]*?stopMediaStream\(stream\);[\s\S]*?stopCameraResources\(false\);[\s\S]*?cameraState = 'error';/,
+  );
+
+  // QR-2: separated sheetSessionId / cameraSessionId / galleryTaskId / nativeTaskId checked across camera, gallery, native bridge, and handleScanSuccess
+  assert.match(qrSheetSrc, /let sheetSessionId = 0;/);
+  assert.match(qrSheetSrc, /let cameraSessionId = 0;/);
+  assert.match(qrSheetSrc, /let galleryTaskId = 0;/);
+  assert.match(qrSheetSrc, /let nativeTaskId = 0;/);
+  assert.match(qrSheetSrc, /function isSheetSessionActive\(session: number\): boolean \{\s*return mounted && open && session === sheetSessionId;/);
+  assert.match(qrSheetSrc, /function handleScanSuccess\(text: string, sheetSession: number\) \{\s*if \(!isSheetSessionActive\(sheetSession\)\) return;/);
+  assert.match(
+    qrSheetSrc,
+    /async function handleImageFileChange[\s\S]*?const sheetSession = sheetSessionId;[\s\S]*?const taskId = \+\+galleryTaskId;[\s\S]*?await decodeQrFromImageFile\(file\);[\s\S]*?if \(!isSheetSessionActive\(sheetSession\) \|\| taskId !== galleryTaskId\) return;/,
+  );
+  assert.match(
+    qrSheetSrc,
+    /async function handleNativeBridgeScan[\s\S]*?const sheetSession = sheetSessionId;[\s\S]*?const taskId = \+\+nativeTaskId;[\s\S]*?await invokeNativeQrScanner\(\);[\s\S]*?if \(!isSheetSessionActive\(sheetSession\) \|\| taskId !== nativeTaskId\) return;/,
+  );
+
+  // QR-3 / Carbon B-01: showCameraFallbackPrimary excludes 'unsupported'; gallery button only enabled/shown when BarcodeDetector is available
+  const fallbackMatch = qrSheetSrc.match(/const showCameraFallbackPrimary = \$derived\(([\s\S]*?)\);/);
+  assert.ok(fallbackMatch, 'showCameraFallbackPrimary must exist in QrScanSheet');
+  assert.doesNotMatch(fallbackMatch[1], /'unsupported'/, "showCameraFallbackPrimary must not include 'unsupported'");
+  assert.match(qrSheetSrc, /const canUseGalleryDecode = \$derived\(localDecoderAvailable === true\);/);
+  assert.match(qrSheetSrc, /\{#if canUseGalleryDecode\}[\s\S]*?disabled=\{decodingImage \|\| !canUseGalleryDecode\}[\s\S]*?从相册识别二维码/);
+  assert.match(qrSheetSrc, /当前环境不支持本地二维码解码/);
+
+  // QR-3: ImportHubView & ImportQrView eliminate placeholder copy and wire directly to QrScanSheet + detectMobileImportSourceFormat
+  for (const [name, src] of [
+    ['ImportHubView', importHubSrc],
+    ['ImportQrView', importQrSrc],
+  ]) {
+    assert.doesNotMatch(src, /待客户端接入|原生相机扫码暂未接入/, `${name} must not contain placeholder QR copy`);
+    assert.match(src, /import QrScanSheet from '\.\/QrScanSheet\.svelte'/, `${name} must import QrScanSheet`);
+    assert.match(src, /detectMobileImportSourceFormat/, `${name} must route detected QR content via detectMobileImportSourceFormat`);
+    assert.match(src, /importSubscriptionLink/, `${name} must import URL QR payloads as subscriptions`);
+    assert.match(src, /importLocalConfig/, `${name} must import non-URL valid QR payloads as local config`);
+    assert.match(src, /<QrScanSheet\b/, `${name} must mount QrScanSheet`);
+  }
+
+  // ── 2. Carbon B-02: ImportLinkView <Textarea> + multi-format routing + demoMode HTTP(S) validation ──
+  const importLinkSrc = readFileSync('src/lib/components/mobile-v2/profiles/ImportLinkView.svelte', 'utf8');
+  assert.match(importLinkSrc, /import \{ Textarea \} from '\$lib\/components\/ui\/textarea'/);
+  assert.match(importLinkSrc, /<Textarea[\s\S]*?id="mobile-import-sub-url"/);
+  assert.doesNotMatch(importLinkSrc, /<Input[\s\S]*?id="mobile-import-sub-url"[\s\S]*?type="url"/);
+  assert.match(importLinkSrc, /detectMobileImportSourceFormat\(source\)/);
+  assert.match(importLinkSrc, /if \(detected\.kind === 'url'\) \{[\s\S]*?importSubscriptionLink/);
+  assert.match(importLinkSrc, /\} else \{[\s\S]*?importLocalConfig/);
+  assert.match(importLinkSrc, /onclick=\{\(\) => void handleSubmit\(\)\}/);
+  assert.match(importLinkSrc, /onsubmit=\{handleSubmit\}/);
+
+  // validateSubscriptionHttpUrl & state.svelte.ts enforcement BEFORE demoMode
+  assert.equal(helpers.validateSubscriptionHttpUrl('https://sub.example.com/feed?token=abc').ok, true);
+  assert.equal(helpers.validateSubscriptionHttpUrl('http://198.51.100.10:8080/sub').ok, true);
+  for (const badUrl of [
+    '',
+    '   ',
+    'vless://11111111-1111-1111-1111-111111111111@198.51.100.1:443#HK',
+    'vmess://eyJhZGQiOiIxOTguNTEuMTAwLjEifQ==',
+    'ftp://example.com/sub.yaml',
+    'not-a-url-at-all',
+    'https://example.com/sub\nvless://abc@1.1.1.1:443',
+    'https://exa mple.com/sub',
+  ]) {
+    const res = helpers.validateSubscriptionHttpUrl(badUrl);
+    assert.equal(res.ok, false, `validateSubscriptionHttpUrl must reject "${badUrl}"`);
+  }
+
+  const importSubStart = stateSrc.indexOf('async importSubscriptionLink(');
+  const importSubEnd = stateSrc.indexOf('async importLocalConfig(', importSubStart);
+  assert.ok(importSubStart > 0 && importSubEnd > importSubStart);
+  const importSubBody = stateSrc.slice(importSubStart, importSubEnd);
+  const validateIdx = importSubBody.indexOf('validateSubscriptionHttpUrl(url)');
+  const demoIdx = importSubBody.indexOf('if (this.demoMode)');
+  assert.ok(
+    validateIdx > 0 && demoIdx > validateIdx,
+    'importSubscriptionLink must validate HTTP(S) URL BEFORE branching into demoMode',
+  );
+
+  // ── 3. Carbon B-03: detectMobileImportSourceFormat Base64 Zero JSON / sing-box / Clash YAML / Surge / line-wrapped MIME Base64 / UTF-8 ──
+  const qrScanner = await import('../src/lib/features/mobile-v2/qr-scanner.ts');
+  const wrapMimeBase64 = (text, width = 64) => {
+    const b64 = Buffer.from(text, 'utf8').toString('base64');
+    const chunks = [];
+    for (let i = 0; i < b64.length; i += width) {
+      chunks.push(b64.slice(i, i + width));
+    }
+    return chunks.join('\r\n');
+  };
+
+  // Base64 Zero JSON (wrapped at 64 cols + UTF-8 tag)
+  const b64ZeroJson = qrScanner.detectMobileImportSourceFormat(
+    wrapMimeBase64(
+      JSON.stringify({
+        outbound_groups: [{ tag: 'Proxy', type: 'selector', outbounds: ['香港节点'] }],
+        outbounds: [{ tag: '香港节点', protocol: { type: 'vless', server: '198.51.100.1', port: 443 } }],
+      }),
+      64,
+    ),
+  );
+  assert.equal(b64ZeroJson?.kind, 'json');
+  assert.equal(b64ZeroJson?.valid, true);
+  assert.match(b64ZeroJson?.label ?? '', /Base64 · Zero JSON · 1 个节点/);
+
+  // Base64 sing-box JSON (wrapped at 76 cols)
+  const b64Singbox = qrScanner.detectMobileImportSourceFormat(
+    wrapMimeBase64(
+      JSON.stringify({
+        outbounds: [
+          { type: 'vless', tag: '日本节点', server: '198.51.100.2', server_port: 443 },
+          { type: 'trojan', tag: '新加坡节点', server: '198.51.100.3', server_port: 443 },
+        ],
+      }),
+      76,
+    ),
+  );
+  assert.equal(b64Singbox?.kind, 'singbox');
+  assert.equal(b64Singbox?.valid, true);
+  assert.match(b64Singbox?.label ?? '', /Base64 · sing-box JSON · 2 个出站/);
+
+  // Base64 Clash YAML (wrapped at 64 cols + UTF-8 names)
+  const b64Clash = qrScanner.detectMobileImportSourceFormat(
+    wrapMimeBase64(
+      'proxies:\n  - name: "香港专线 01"\n    type: vless\n    server: 198.51.100.4\n    port: 443\n  - name: "美国专线 02"\n    type: trojan\n    server: 198.51.100.5\n    port: 443\n',
+      64,
+    ),
+  );
+  assert.equal(b64Clash?.kind, 'yaml');
+  assert.equal(b64Clash?.valid, true);
+  assert.match(b64Clash?.label ?? '', /Base64 · Clash YAML · 2 个节点/);
+
+  // Base64 Surge INI (wrapped at 76 cols)
+  const b64Surge = qrScanner.detectMobileImportSourceFormat(
+    wrapMimeBase64(
+      '[General]\nloglevel = notify\n\n[Proxy]\n香港 01 = ss, 198.51.100.6, 8388, encrypt-method=aes-256-gcm, password=demo\n',
+      76,
+    ),
+  );
+  assert.equal(b64Surge?.kind, 'surge');
+  assert.equal(b64Surge?.valid, true);
+  assert.match(b64Surge?.label ?? '', /Base64 · Surge 配置 · 1 个节点/);
+
+  // Base64 URI list (wrapped at 64 cols + UTF-8 fragment)
+  const b64UriWrapped = qrScanner.detectMobileImportSourceFormat(
+    wrapMimeBase64(
+      'vless://11111111-1111-1111-1111-111111111111@198.51.100.7:443#香港节点\ntrojan://secret@198.51.100.8:443#日本节点\n',
+      64,
+    ),
+  );
+  assert.equal(b64UriWrapped?.kind, 'base64');
+  assert.equal(b64UriWrapped?.valid, true);
+  assert.match(b64UriWrapped?.label ?? '', /Base64 订阅 · 2 个节点/);
+
+  // Invalid non-UTF-8 binary Base64 must be rejected (fatal UTF-8 decoder)
+  const invalidBinaryB64 = Buffer.from([0xff, 0xfe, 0xfd, 0x80, 0x81, 0x90, 0xa0, 0xb0, 0xc0, 0xc1, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa, 0xfb, 0xfc]).toString('base64');
+  const binaryRes = qrScanner.detectMobileImportSourceFormat(invalidBinaryB64);
+  assert.equal(binaryRes?.valid, false);
+  assert.equal(binaryRes?.kind, 'unknown');
+
+  // ImportClipboardView reuses detectMobileImportSourceFormat
+  const importClipSrc = readFileSync('src/lib/components/mobile-v2/profiles/ImportClipboardView.svelte', 'utf8');
+  assert.match(importClipSrc, /import \{ detectMobileImportSourceFormat \} from '\$lib\/features\/mobile-v2\/qr-scanner'/);
+  assert.match(importClipSrc, /const detected = \$derived\(detectMobileImportSourceFormat\(clipText\)\);/);
+
+  // ── 4. A-10: Simulated History Forward/Back Closed Loop (切换配置 -> 导入 -> 后退 -> 前进) ──
+  const historySyncMod = await import('../src/lib/features/mobile-v2/history-sync.ts');
+  const navSrc = readFileSync('src/lib/features/mobile-v2/navigation.svelte.ts', 'utf8');
+  assert.match(navSrc, /restoreFromHistorySnapshot\(snapshot: MobileHistorySnapshot\)/);
+
+  // Build an in-memory simulated browser History + NavStore mirroring navigation.svelte.ts
+  class SimulatedNav {
+    activeTab = 'home';
+    stacks = { home: [], nodes: [], connections: [], settings: [] };
+    sheet = null;
+    seq = 0;
+    historySeq = 0;
+    onPushHistory = null;
+    onReplaceHistory = null;
+    onPopHistory = null;
+
+    get currentStack() { return this.stacks[this.activeTab]; }
+    get isAtRoot() { return this.stacks[this.activeTab].length === 0; }
+    get currentDepth() { return this.stacks[this.activeTab].length + (this.sheet !== null ? 1 : 0); }
+
+    buildHistoryMeta(advanceSeq = true) {
+      return this.buildHistoryMetaAtDepth(this.currentDepth, advanceSeq);
+    }
+
+    buildHistoryMetaAtDepth(depth, advanceSeq = true) {
+      const activeStack = this.stacks[this.activeTab];
+      const clamped = Math.max(0, Math.min(depth, activeStack.length + (this.sheet !== null ? 1 : 0)));
+      const includeSheet = this.sheet !== null && clamped > activeStack.length;
+      const stack = activeStack
+        .slice(0, includeSheet ? activeStack.length : clamped)
+        .map((r) => historySyncMod.cloneRouteSnapshot(r));
+      const sheet = includeSheet ? historySyncMod.cloneSheetSnapshot(this.sheet) : null;
+      return {
+        mobileNavSeq: advanceSeq ? ++this.historySeq : this.historySeq,
+        kind: sheet !== null ? 'sheet' : stack.length > 0 ? 'page' : 'root',
+        depth: stack.length + (sheet !== null ? 1 : 0),
+        tab: this.activeTab,
+        stack,
+        sheet,
+        page: stack.at(-1)?.page,
+        sheetKind: sheet?.kind,
+      };
+    }
+
+    restoreFromHistorySnapshot(snapshot) {
+      this.activeTab = snapshot.tab;
+      this.stacks[snapshot.tab] = snapshot.stack.map((item) => ({
+        key: ++this.seq,
+        page: item.page,
+        ...(item.params ? { params: { ...item.params } } : {}),
+      }));
+      this.sheet = historySyncMod.cloneSheetSnapshot(snapshot.sheet);
+      if (snapshot.mobileNavSeq > this.historySeq) {
+        this.historySeq = snapshot.mobileNavSeq;
+      }
+    }
+
+    syncHistory(prevDepth) {
+      const nextDepth = this.currentDepth;
+      if (nextDepth > prevDepth) {
+        for (let d = prevDepth + 1; d <= nextDepth; d += 1) {
+          this.onPushHistory?.(this.buildHistoryMetaAtDepth(d, true));
+        }
+        return;
+      }
+      const meta = this.buildHistoryMeta(true);
+      if (nextDepth < prevDepth) {
+        this.onPopHistory?.(prevDepth - nextDepth, meta);
+        return;
+      }
+      this.onReplaceHistory?.(meta);
+    }
+
+    openSheet(sheet) {
+      const prevDepth = this.currentDepth;
+      this.sheet = sheet;
+      this.syncHistory(prevDepth);
+    }
+
+    open(page, params) {
+      const prevDepth = this.currentDepth;
+      this.sheet = null;
+      this.stacks[this.activeTab] = [...this.stacks[this.activeTab], { key: ++this.seq, page, params }];
+      this.syncHistory(prevDepth);
+    }
+
+    selectTab(tab, options) {
+      const prevDepth = this.currentDepth;
+      this.sheet = null;
+      if (options?.resetStack) {
+        this.stacks[this.activeTab] = [];
+        this.stacks[tab] = [];
+      }
+      this.activeTab = tab;
+      this.syncHistory(prevDepth);
+    }
+
+    back(options) {
+      const prevDepth = this.currentDepth;
+      if (this.sheet) {
+        this.sheet = null;
+        if (!options?.fromPopState) this.syncHistory(prevDepth);
+        return true;
+      }
+      const list = this.stacks[this.activeTab];
+      if (list.length === 0) return false;
+      this.stacks[this.activeTab] = list.slice(0, -1);
+      if (!options?.fromPopState) this.syncHistory(prevDepth);
+      return true;
+    }
+  }
+
+  const browserEntries = [null];
+  let browserIdx = 0;
+  let controller;
+
+  const host = {
+    getState: () => browserEntries[browserIdx],
+    pushState: (state) => {
+      // Structured-clone check: throws if any non-cloneable callback (e.g. onRetry) leaks into state
+      const cloned = structuredClone(state);
+      browserEntries.splice(browserIdx + 1);
+      browserEntries.push(cloned);
+      browserIdx = browserEntries.length - 1;
+    },
+    replaceState: (state) => {
+      browserEntries[browserIdx] = structuredClone(state);
+    },
+    back: () => {
+      assert.ok(browserIdx > 0, 'history.back() must not underflow');
+      browserIdx -= 1;
+      controller.handlePopState(browserEntries[browserIdx]);
+    },
+    go: (delta) => {
+      const next = browserIdx + delta;
+      assert.ok(next >= 0 && next < browserEntries.length, `history.go(${delta}) out of bounds`);
+      browserIdx = next;
+      controller.handlePopState(browserEntries[browserIdx]);
+    },
+  };
+
+  const nav = new SimulatedNav();
+  controller = historySyncMod.createMobileHistorySync(nav, host);
+  nav.onPushHistory = (meta) => controller.handlePush(meta);
+  nav.onReplaceHistory = (meta) => controller.handleReplace(meta);
+  nav.onPopHistory = (count, nextMeta) => controller.handlePop(count, nextMeta);
+  controller.init();
+
+  // Closed loop: home root -> 切换配置 -> 导入 -> 订阅链接 -> 浏览器后退 x2 -> 浏览器前进 x2 -> 应用内返回 -> 浏览器前进
+  nav.openSheet({ kind: 'profile-switch' });
+  assert.equal(browserIdx, 1);
+  assert.equal(nav.sheet?.kind, 'profile-switch');
+
+  nav.open('import');
+  assert.equal(browserIdx, 1, 'replacing sheet with import page keeps depth 1');
+  assert.equal(nav.sheet, null);
+  assert.deepEqual(nav.currentStack.map((r) => r.page), ['import']);
+
+  nav.open('import-link', { draftId: 'draft-round2-test' });
+  assert.equal(browserIdx, 2);
+  assert.deepEqual(nav.currentStack.map((r) => r.page), ['import', 'import-link']);
+
+  // User clicks Browser Back #1 -> import
+  browserIdx -= 1;
+  assert.equal(controller.handlePopState(browserEntries[browserIdx]), 'restored');
+  assert.equal(nav.activeTab, 'home');
+  assert.deepEqual(nav.currentStack.map((r) => r.page), ['import']);
+  assert.equal(nav.sheet, null);
+
+  // User clicks Browser Back #2 -> home root
+  browserIdx -= 1;
+  assert.equal(controller.handlePopState(browserEntries[browserIdx]), 'restored');
+  assert.equal(nav.activeTab, 'home');
+  assert.deepEqual(nav.currentStack, []);
+  assert.equal(nav.sheet, null);
+
+  // User clicks Browser Forward #1 -> import (previously broken!)
+  browserIdx += 1;
+  assert.equal(controller.handlePopState(browserEntries[browserIdx]), 'restored');
+  assert.equal(nav.activeTab, 'home');
+  assert.deepEqual(nav.currentStack.map((r) => r.page), ['import']);
+  assert.equal(nav.sheet, null);
+
+  // User clicks Browser Forward #2 -> import-link with preserved opaque draftId param
+  browserIdx += 1;
+  assert.equal(controller.handlePopState(browserEntries[browserIdx]), 'restored');
+  assert.equal(nav.activeTab, 'home');
+  assert.deepEqual(nav.currentStack.map((r) => r.page), ['import', 'import-link']);
+  assert.equal(nav.currentStack[1].params?.draftId, 'draft-round2-test');
+
+  // Programmatic in-app back consumes matching mobileNavSeq without breaking forward entry
+  nav.back();
+  assert.equal(browserIdx, 1);
+  assert.deepEqual(nav.currentStack.map((r) => r.page), ['import']);
+
+  // User clicks Browser Forward after programmatic back -> import-link restored again
+  browserIdx += 1;
+  assert.equal(controller.handlePopState(browserEntries[browserIdx]), 'restored');
+  assert.deepEqual(nav.currentStack.map((r) => r.page), ['import', 'import-link']);
+
+  // Error sheet with non-cloneable onRetry callback must serialize cleanly without DataCloneError
+  nav.openSheet({
+    kind: 'error',
+    title: '导入失败',
+    message: '网络异常',
+    onRetry: () => Promise.resolve(),
+  });
+  assert.equal(browserIdx, 3);
+  assert.equal(browserEntries[3].sheet?.kind, 'error');
+  assert.equal('onRetry' in browserEntries[3].sheet, false);
+
+  // Multi-step programmatic pop via selectTab(resetStack: true) -> settings root at index 0
+  nav.selectTab('settings', { resetStack: true });
+  assert.equal(browserIdx, 0);
+  assert.equal(nav.activeTab, 'settings');
+  assert.deepEqual(nav.currentStack, []);
+  assert.equal(nav.sheet, null);
+  assert.equal(browserEntries[0].tab, 'settings');
+
+  // ── 5. A-12: LeakCheckView & leak-check.ts honest disconnected system network path + sampledWhileConnected snapshot ──
+  const leakCheckSrc = readFileSync('src/lib/features/mobile-v2/leak-check.ts', 'utf8');
+  const leakViewSrc = readFileSync('src/lib/components/mobile-v2/settings/LeakCheckView.svelte', 'utf8');
+  const leakCheckMod = await import('../src/lib/features/mobile-v2/leak-check.ts');
+
+  assert.doesNotMatch(leakCheckSrc, /本机直连/, 'leak-check.ts must never claim 本机直连');
+  assert.doesNotMatch(leakViewSrc, /本机直连/, 'LeakCheckView.svelte must never claim 本机直连');
+  assert.match(leakCheckSrc, /应用代理未连接；结果反映当前系统网络路径/);
+  assert.match(leakViewSrc, /应用代理未连接；结果反映当前系统网络路径/);
+
+  // Verify snapshot fields exist and LeakCheckView never relabels old samples from live mobileApp.isConnected
+  assert.doesNotMatch(leakViewSrc, /const isDisconnectedLiveProxy\b/);
+  assert.match(leakViewSrc, /interface ExitIpProbeSample \{[\s\S]*?sampledWhileConnected: boolean;/);
+  assert.match(leakViewSrc, /interface WebRtcProbeSample \{[\s\S]*?sampledWhileConnected: boolean;/);
+  assert.match(leakViewSrc, /const ipSampledWhileDisconnected = \$derived\([\s\S]*?!ipProbeResult\.sampledWhileConnected/);
+  assert.match(leakViewSrc, /isProxyConnected:\s*webrtcSample\?\.sampledWhileConnected \?\? false/);
+
+  // Pure leak-check summary preserves sampledWhileConnected snapshot independently
+  const sampleCand = leakCheckMod.parseIceCandidateLine(
+    'candidate:3 1 udp 1686052607 198.51.100.99 54323 typ srflx raddr 0.0.0.0 rport 0',
+  );
+  const disconnectedSummary = leakCheckMod.summarizeWebRtcCandidates([sampleCand], '198.51.100.99', {
+    isProxyConnected: false,
+  });
+  const connectedSummary = leakCheckMod.summarizeWebRtcCandidates([sampleCand], '198.51.100.99', {
+    isProxyConnected: true,
+    captureVerified: true,
+  });
+  assert.equal(disconnectedSummary.sampledWhileConnected, false);
+  assert.equal(connectedSummary.sampledWhileConnected, true);
+  assert.equal(connectedSummary.captureVerified, true);
+  assert.match(disconnectedSummary.detail, /应用代理未连接；结果反映当前系统网络路径/);
+  assert.equal(connectedSummary.tone, 'ok');
+
+  // ── 6. 5-theme zero dark:, zero <style>, zero backdrop-blur, zero font-bold, zero raw controls across all touched components ──
+  for (const [name, src] of [
+    ['QrScanSheet', qrSheetSrc],
+    ['ImportHubView', importHubSrc],
+    ['ImportQrView', importQrSrc],
+    ['ImportLinkView', importLinkSrc],
+    ['ImportClipboardView', importClipSrc],
+    ['LeakCheckView', leakViewSrc],
+  ]) {
+    assert.doesNotMatch(src, /(?:^|[\s"'`])dark:/m, `${name} must never use Tailwind dark:`);
+    assert.doesNotMatch(src, /<style\b/, `${name} must not contain <style>`);
+    assert.doesNotMatch(src, /backdrop-filter|backdrop-blur/, `${name} must not use backdrop-filter`);
+    assert.doesNotMatch(src, /\bfont-bold\b/, `${name} must not use font-bold`);
+    assert.doesNotMatch(src, /<(?:input|select|textarea)\b/, `${name} must not use raw form elements`);
+  }
+});
+
+test('Round-3 Final Polish (5 Boundary Fixes): QR-2 busy reset, QR-3 file input gating, A-10(a) async back queue, A-10(b) in-memory import draft, and A-12 capture-verified leak check', async () => {
+  // ── 1. QR-2: Separated sheetSessionId / cameraSessionId & guaranteed busy reset across camera retry ──
+  const qrSheetSrc = readFileSync('src/lib/components/mobile-v2/profiles/QrScanSheet.svelte', 'utf8');
+  assert.doesNotMatch(qrSheetSrc, /\bscanSessionId\b/, 'QrScanSheet must split scanSessionId into sheetSessionId and cameraSessionId');
+  assert.match(qrSheetSrc, /let sheetSessionId = 0;/);
+  assert.match(qrSheetSrc, /let cameraSessionId = 0;/);
+  assert.match(qrSheetSrc, /let galleryTaskId = 0;/);
+  assert.match(qrSheetSrc, /let nativeTaskId = 0;/);
+
+  // stopCameraResources must ONLY bump cameraSessionId (never sheetSessionId/galleryTaskId/nativeTaskId)
+  const stopCamStart = qrSheetSrc.indexOf('function stopCameraResources(');
+  const stopCamEnd = qrSheetSrc.indexOf('function invalidateSheetSession(', stopCamStart);
+  assert.ok(stopCamStart > 0 && stopCamEnd > stopCamStart);
+  const stopCamBody = qrSheetSrc.slice(stopCamStart, stopCamEnd);
+  assert.match(stopCamBody, /cameraSessionId \+= 1;/);
+  assert.doesNotMatch(stopCamBody, /sheetSessionId|galleryTaskId|nativeTaskId/);
+
+  // Camera retry button calls startCameraScan() which only bumps cameraSessionId; gallery/native finally checks taskId
+  assert.match(qrSheetSrc, /function invalidateSheetSession\(\) \{[\s\S]*?sheetSessionId \+= 1;[\s\S]*?galleryTaskId \+= 1;[\s\S]*?nativeTaskId \+= 1;[\s\S]*?decodingImage = false;[\s\S]*?nativeScanning = false;/);
+  assert.match(qrSheetSrc, /finally\s*\{\s*if \(taskId === galleryTaskId\)\s*\{\s*decodingImage = false;\s*\}/);
+  assert.match(qrSheetSrc, /finally\s*\{\s*if \(taskId === nativeTaskId\)\s*\{\s*nativeScanning = false;\s*\}/);
+
+  // ── 2. QR-3 / B-01: <Input type="file"> must live strictly inside {#if canUseGalleryDecode} ──
+  const galleryBlockStart = qrSheetSrc.indexOf('{#if canUseGalleryDecode}');
+  const galleryBlockEnd = qrSheetSrc.indexOf('{/if}', galleryBlockStart);
+  assert.ok(galleryBlockStart > 0 && galleryBlockEnd > galleryBlockStart);
+  const beforeGalleryBlock = qrSheetSrc.slice(0, galleryBlockStart);
+  const insideGalleryBlock = qrSheetSrc.slice(galleryBlockStart, galleryBlockEnd);
+  assert.doesNotMatch(beforeGalleryBlock, /type="file"/, 'File input must NOT exist outside {#if canUseGalleryDecode}');
+  assert.match(insideGalleryBlock, /<Input[\s\S]*?type="file"[\s\S]*?accept="image\/\*"/);
+  assert.match(insideGalleryBlock, /从相册识别二维码/);
+
+  // ── 3. A-10(a): Async programmatic back queues subsequent push/replace/pop so late popstate never overwrites new page ──
+  const historySyncMod = await import('../src/lib/features/mobile-v2/history-sync.ts');
+
+  class AsyncSimulatedNav {
+    activeTab = 'home';
+    stacks = { home: [], nodes: [], connections: [], settings: [] };
+    sheet = null;
+    seq = 0;
+    historySeq = 0;
+    onPushHistory = null;
+    onReplaceHistory = null;
+    onPopHistory = null;
+
+    get currentStack() { return this.stacks[this.activeTab]; }
+    get isAtRoot() { return this.stacks[this.activeTab].length === 0; }
+    get currentDepth() { return this.stacks[this.activeTab].length + (this.sheet !== null ? 1 : 0); }
+
+    buildHistoryMeta(advanceSeq = true) {
+      const stack = this.stacks[this.activeTab].map((r) => historySyncMod.cloneRouteSnapshot(r));
+      const sheet = historySyncMod.cloneSheetSnapshot(this.sheet);
+      return {
+        mobileNavSeq: advanceSeq ? ++this.historySeq : this.historySeq,
+        kind: sheet !== null ? 'sheet' : stack.length > 0 ? 'page' : 'root',
+        depth: stack.length + (sheet !== null ? 1 : 0),
+        tab: this.activeTab,
+        stack,
+        sheet,
+        page: stack.at(-1)?.page,
+        sheetKind: sheet?.kind,
+      };
+    }
+
+    restoreFromHistorySnapshot(snapshot) {
+      this.activeTab = snapshot.tab;
+      this.stacks[snapshot.tab] = snapshot.stack.map((item) => ({
+        key: ++this.seq,
+        page: item.page,
+        ...(item.params ? { params: { ...item.params } } : {}),
+      }));
+      this.sheet = historySyncMod.cloneSheetSnapshot(snapshot.sheet);
+      if (snapshot.mobileNavSeq > this.historySeq) {
+        this.historySeq = snapshot.mobileNavSeq;
+      }
+    }
+
+    syncHistory(prevDepth) {
+      const nextDepth = this.currentDepth;
+      const meta = this.buildHistoryMeta(true);
+      if (nextDepth > prevDepth) {
+        this.onPushHistory?.(meta);
+        return;
+      }
+      if (nextDepth < prevDepth) {
+        this.onPopHistory?.(prevDepth - nextDepth, meta);
+        return;
+      }
+      this.onReplaceHistory?.(meta);
+    }
+
+    open(page, params) {
+      const prevDepth = this.currentDepth;
+      this.sheet = null;
+      this.stacks[this.activeTab] = [...this.stacks[this.activeTab], { key: ++this.seq, page, params }];
+      this.syncHistory(prevDepth);
+    }
+
+    replace(page, params) {
+      const prevDepth = this.currentDepth;
+      const list = this.stacks[this.activeTab];
+      const next = { key: ++this.seq, page, params };
+      this.stacks[this.activeTab] = list.length > 0 ? [...list.slice(0, -1), next] : [next];
+      this.syncHistory(prevDepth);
+    }
+
+    back(options) {
+      const prevDepth = this.currentDepth;
+      const list = this.stacks[this.activeTab];
+      if (list.length === 0) return false;
+      this.stacks[this.activeTab] = list.slice(0, -1);
+      if (!options?.fromPopState) this.syncHistory(prevDepth);
+      return true;
+    }
+  }
+
+  const asyncEntries = [null];
+  let asyncIdx = 0;
+  const deferredPopStates = [];
+  let asyncController;
+
+  const asyncHost = {
+    getState: () => asyncEntries[asyncIdx],
+    pushState: (state) => {
+      const cloned = structuredClone(state);
+      asyncEntries.splice(asyncIdx + 1);
+      asyncEntries.push(cloned);
+      asyncIdx = asyncEntries.length - 1;
+    },
+    replaceState: (state) => {
+      asyncEntries[asyncIdx] = structuredClone(state);
+    },
+    back: () => {
+      assert.ok(asyncIdx > 0);
+      asyncIdx -= 1;
+      const stateAtTarget = asyncEntries[asyncIdx];
+      deferredPopStates.push(() => asyncController.handlePopState(stateAtTarget));
+    },
+    go: (delta) => {
+      const next = asyncIdx + delta;
+      assert.ok(next >= 0 && next < asyncEntries.length);
+      asyncIdx = next;
+      const stateAtTarget = asyncEntries[asyncIdx];
+      deferredPopStates.push(() => asyncController.handlePopState(stateAtTarget));
+    },
+  };
+
+  const asyncNav = new AsyncSimulatedNav();
+  asyncController = historySyncMod.createMobileHistorySync(asyncNav, asyncHost, {
+    programmaticPopTimeoutMs: 500,
+  });
+  asyncNav.onPushHistory = (meta) => asyncController.handlePush(meta);
+  asyncNav.onReplaceHistory = (meta) => asyncController.handleReplace(meta);
+  asyncNav.onPopHistory = (count, nextMeta) => asyncController.handlePop(count, nextMeta);
+  asyncController.init();
+
+  // Navigate: home -> import -> import-link
+  asyncNav.open('import');
+  asyncNav.open('import-link');
+  assert.equal(asyncIdx, 2);
+  assert.deepEqual(asyncNav.currentStack.map((r) => r.page), ['import', 'import-link']);
+
+  // Trigger in-app Back from import-link (async history.back() has NOT fired popstate yet)
+  asyncNav.back();
+  assert.equal(deferredPopStates.length, 1);
+  assert.equal(asyncController.getPendingPopCount(), 1);
+  assert.deepEqual(asyncNav.currentStack.map((r) => r.page), ['import']);
+
+  // Immediately open import-file BEFORE the delayed popstate arrives
+  asyncNav.open('import-file');
+  assert.equal(asyncController.getPendingPopCount(), 1);
+  assert.equal(asyncController.getQueuedOpCount(), 1);
+  assert.deepEqual(asyncNav.currentStack.map((r) => r.page), ['import', 'import-file']);
+  // Browser history must NOT have been pushed out of order yet
+  assert.equal(asyncIdx, 1);
+
+  // Now the delayed popstate from the earlier back() arrives
+  const popOutcome = deferredPopStates.shift()();
+  assert.equal(popOutcome, 'programmatic');
+  assert.equal(asyncController.getPendingPopCount(), 0);
+  assert.equal(asyncController.getQueuedOpCount(), 0);
+  // Critical assertion: late popstate MUST NOT overwrite import-file back to import!
+  assert.deepEqual(asyncNav.currentStack.map((r) => r.page), ['import', 'import-file']);
+  assert.equal(asyncIdx, 2);
+  assert.equal(asyncEntries[2]?.mobileNavPage, 'import-file');
+  assert.equal(asyncEntries[1]?.mobileNavPage, 'import');
+
+  // Verify subsequent Browser Back -> import, Browser Forward -> import-file work cleanly
+  asyncIdx -= 1;
+  assert.equal(asyncController.handlePopState(asyncEntries[asyncIdx]), 'restored');
+  assert.deepEqual(asyncNav.currentStack.map((r) => r.page), ['import']);
+  asyncIdx += 1;
+  assert.equal(asyncController.handlePopState(asyncEntries[asyncIdx]), 'restored');
+  assert.deepEqual(asyncNav.currentStack.map((r) => r.page), ['import', 'import-file']);
+  asyncController.dispose();
+
+  // Fallback timeout test: if a non-browser host never fires popstate, queued push still flushes cleanly
+  const silentEntries = [null];
+  let silentIdx = 0;
+  const silentNav = new AsyncSimulatedNav();
+  const silentHost = {
+    getState: () => silentEntries[silentIdx],
+    pushState: (state) => {
+      silentEntries.splice(silentIdx + 1);
+      silentEntries.push(structuredClone(state));
+      silentIdx = silentEntries.length - 1;
+    },
+    replaceState: (state) => {
+      silentEntries[silentIdx] = structuredClone(state);
+    },
+    back: () => {
+      silentIdx = Math.max(0, silentIdx - 1);
+      // Intentionally never fires popstate
+    },
+    go: (delta) => {
+      silentIdx = Math.max(0, Math.min(silentEntries.length - 1, silentIdx + delta));
+    },
+  };
+  const silentController = historySyncMod.createMobileHistorySync(silentNav, silentHost, {
+    programmaticPopTimeoutMs: 25,
+  });
+  silentNav.onPushHistory = (meta) => silentController.handlePush(meta);
+  silentNav.onReplaceHistory = (meta) => silentController.handleReplace(meta);
+  silentNav.onPopHistory = (count, nextMeta) => silentController.handlePop(count, nextMeta);
+  silentController.init();
+  silentNav.open('import');
+  silentNav.open('import-link');
+  silentNav.back();
+  silentNav.open('import-file');
+  assert.equal(silentController.getPendingPopCount(), 1);
+  assert.equal(silentController.getQueuedOpCount(), 1);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(silentController.getPendingPopCount(), 0);
+  assert.equal(silentController.getQueuedOpCount(), 0);
+  assert.equal(silentEntries[silentIdx]?.mobileNavPage, 'import-file');
+  silentController.dispose();
+
+  // ── 4. A-10(b): Raw QR fallback text stays in memory (draftId only in params & history.state; source stripped) ──
+  const importDraftMod = await import('../src/lib/features/mobile-v2/import-draft.ts');
+  importDraftMod.clearPendingImportDrafts();
+  const secretQrText = 'https://user:super-secret-token@sub.example.com/feed?key=xyz123';
+  const draftId = importDraftMod.setPendingImportDraft(secretQrText);
+  assert.ok(draftId && typeof draftId === 'string');
+  assert.equal(draftId.includes('super-secret-token'), false);
+  assert.equal(draftId.includes('sub.example.com'), false);
+  assert.equal(importDraftMod.takePendingImportDraft(draftId), secretQrText);
+  assert.equal(importDraftMod.takePendingImportDraft(draftId), null, 'draft must be consumed once');
+  assert.equal(importDraftMod.takePendingImportDraft('nonexistent'), null);
+
+  // history-sync explicitly strips `source` from route params AND existing history state
+  const sanitizedRoute = historySyncMod.cloneRouteSnapshot({
+    page: 'import-link',
+    params: { draftId: 'draft-42', source: secretQrText },
+  });
+  assert.deepEqual(sanitizedRoute, { page: 'import-link', params: { draftId: 'draft-42' } });
+  const sanitizedPayload = historySyncMod.buildHistoryStatePayload(
+    { source: secretQrText, customMarker: 'keep' },
+    {
+      mobileNavSeq: 7,
+      kind: 'page',
+      depth: 1,
+      tab: 'home',
+      stack: [{ page: 'import-link', params: { draftId: 'draft-42', source: secretQrText } }],
+      sheet: null,
+    },
+  );
+  const serializedPayload = JSON.stringify(sanitizedPayload);
+  assert.equal(serializedPayload.includes('super-secret-token'), false);
+  assert.equal('source' in sanitizedPayload, false);
+  assert.equal(sanitizedPayload.stack[0].params?.draftId, 'draft-42');
+  assert.equal('source' in (sanitizedPayload.stack[0].params ?? {}), false);
+
+  const importHubSrc = readFileSync('src/lib/components/mobile-v2/profiles/ImportHubView.svelte', 'utf8');
+  const importQrSrc = readFileSync('src/lib/components/mobile-v2/profiles/ImportQrView.svelte', 'utf8');
+  const importLinkSrc = readFileSync('src/lib/components/mobile-v2/profiles/ImportLinkView.svelte', 'utf8');
+  const shellSrc = readFileSync('src/lib/components/mobile-v2/MobileAppShell.svelte', 'utf8');
+  assert.match(importHubSrc, /setPendingImportDraft\(trimmed\)/);
+  assert.match(importHubSrc, /mobileNav\.open\('import-link', \{ draftId \}\)/);
+  assert.doesNotMatch(importHubSrc, /mobileNav\.open\('import-link', \{ source:/);
+  assert.match(importQrSrc, /setPendingImportDraft\(trimmed\)/);
+  assert.match(importQrSrc, /mobileNav\.replace\('import-link', \{ draftId \}\)/);
+  assert.doesNotMatch(importQrSrc, /mobileNav\.replace\('import-link', \{ source:/);
+  assert.match(importLinkSrc, /takePendingImportDraft\(mobileNav\.currentRoute\?\.params\?\.draftId\)/);
+  assert.doesNotMatch(importLinkSrc, /params\?\.source/);
+  assert.match(shellSrc, /historySync\.dispose\(\)/);
+  assert.match(shellSrc, /clearPendingImportDrafts\(\)/);
+
+  // ── 5. A-12: Runtime snapshot, mid-probe invalidation, and unverified-capture honesty ──
+  const leakCheckMod = await import('../src/lib/features/mobile-v2/leak-check.ts');
+  const leakViewSrc = readFileSync('src/lib/components/mobile-v2/settings/LeakCheckView.svelte', 'utf8');
+
+  const verifiedCtx = leakCheckMod.buildProxyProbeRuntimeContext({
+    isLiveBackend: true,
+    isConnected: true,
+    proxyMode: 'rule',
+    tunActiveConfirmed: true,
+    tunEnabled: true,
+    systemProxyEnabled: false,
+    processPid: 4242,
+    startedAtUnixMs: 1700000000000,
+    networkGeneration: 3,
+    activeProfileId: 'prof-1',
+  });
+  assert.equal(verifiedCtx.startedConnected, true);
+  assert.equal(verifiedCtx.captureVerified, true);
+
+  // Connected with system proxy only (TUN NOT confirmed active) MUST NOT be captureVerified
+  const unverifiedSysProxyCtx = leakCheckMod.buildProxyProbeRuntimeContext({
+    isLiveBackend: true,
+    isConnected: true,
+    proxyMode: 'rule',
+    tunActiveConfirmed: false,
+    tunEnabled: false,
+    systemProxyEnabled: true,
+    processPid: 4242,
+    startedAtUnixMs: 1700000000000,
+    networkGeneration: 3,
+    activeProfileId: 'prof-1',
+  });
+  assert.equal(unverifiedSysProxyCtx.startedConnected, true);
+  assert.equal(unverifiedSysProxyCtx.captureVerified, false);
+  assert.equal(leakCheckMod.isProxyProbeRuntimeConsistent(verifiedCtx, unverifiedSysProxyCtx), false);
+
+  // Direct mode MUST NOT be captureVerified even when TUN is active
+  const directModeCtx = leakCheckMod.buildProxyProbeRuntimeContext({
+    isLiveBackend: true,
+    isConnected: true,
+    proxyMode: 'direct',
+    tunActiveConfirmed: true,
+    tunEnabled: true,
+    systemProxyEnabled: false,
+  });
+  assert.equal(directModeCtx.captureVerified, false);
+
+  // Disconnecting mid-probe invalidates runtime consistency
+  const disconnectedCtx = leakCheckMod.buildProxyProbeRuntimeContext({
+    isLiveBackend: true,
+    isConnected: false,
+    proxyMode: 'rule',
+    tunActiveConfirmed: false,
+    tunEnabled: true,
+    systemProxyEnabled: false,
+    processPid: null,
+    startedAtUnixMs: null,
+    networkGeneration: 3,
+    activeProfileId: 'prof-1',
+  });
+  assert.equal(leakCheckMod.isProxyProbeRuntimeConsistent(verifiedCtx, disconnectedCtx), false);
+
+  // Unverified capture with identical HTTP & STUN public IPs MUST NOT claim green pass / 与代理出口一致 / 未发现绕过
+  const pubCand = leakCheckMod.parseIceCandidateLine(
+    'candidate:3 1 udp 1686052607 198.51.100.99 54323 typ srflx raddr 0.0.0.0 rport 0',
+  );
+  const unverifiedSameIp = leakCheckMod.summarizeWebRtcCandidates([pubCand], '198.51.100.99', {
+    isProxyConnected: true,
+    captureVerified: false,
+  });
+  assert.notEqual(unverifiedSameIp.tone, 'ok');
+  assert.equal(unverifiedSameIp.captureVerified, false);
+  assert.equal(unverifiedSameIp.headline, '系统网络路径出口对比（未确认由应用代理接管）');
+  assert.doesNotMatch(unverifiedSameIp.headline, /与代理出口一致|未发现绕过/);
+  assert.doesNotMatch(unverifiedSameIp.detail, /与代理出口一致|未发现绕过/);
+
+  // Fail-closed default when captureVerified option is omitted
+  const omittedCaptureFlag = leakCheckMod.summarizeWebRtcCandidates([pubCand], '198.51.100.99', {
+    isProxyConnected: true,
+  });
+  assert.notEqual(omittedCaptureFlag.tone, 'ok');
+  assert.equal(omittedCaptureFlag.captureVerified, false);
+  assert.equal(omittedCaptureFlag.headline, '系统网络路径出口对比（未确认由应用代理接管）');
+
+  // Mid-probe state change invalidates the round cleanly
+  const invalidatedSummary = leakCheckMod.summarizeWebRtcCandidates([pubCand], '198.51.100.99', {
+    isProxyConnected: true,
+    captureVerified: true,
+    invalidatedByStateChange: true,
+  });
+  assert.equal(invalidatedSummary.tone, 'warn');
+  assert.equal(invalidatedSummary.invalidatedByStateChange, true);
+  assert.equal(invalidatedSummary.headline, '探测期间连接状态已变化，请重新检测');
+  assert.doesNotMatch(invalidatedSummary.headline, /与代理出口一致|未发现绕过/);
+
+  // LeakCheckView source contracts: snapshot before probe, consistency check on finish, never relabel with post-await mobileApp.isConnected
+  assert.match(leakViewSrc, /const startedContext = captureProxyRuntimeContext\(\);/);
+  assert.match(leakViewSrc, /isProxyProbeRuntimeConsistent\(startedContext, finishedContext\)/);
+  assert.match(leakViewSrc, /markProxyRunInvalidated\(seq\)/);
+  assert.match(leakViewSrc, /探测期间连接状态已变化，请重新检测/);
+  assert.match(leakViewSrc, /系统网络路径公网 IP（未确认由应用代理接管）/);
+  assert.doesNotMatch(leakViewSrc, /const sampledWhileConnected = mobileApp\.isConnected;/);
+});
+
+test('Round-4 Final Closure (2 Edge Fixes): A-10(a) late popstate after timeout ignored without rollback & A-12 latched A->B->A runtime invalidation', async () => {
+  // ── 1. A-10(a): Back -> queued open('import-file') -> timeout commits import-file -> late old import popstate is ignored; subsequent physical Back still works ──
+  const historySyncMod = await import('../src/lib/features/mobile-v2/history-sync.ts');
+
+  class Round4SimulatedNav {
+    activeTab = 'home';
+    stacks = { home: [], nodes: [], connections: [], settings: [] };
+    sheet = null;
+    seq = 0;
+    historySeq = 0;
+    onPushHistory = null;
+    onReplaceHistory = null;
+    onPopHistory = null;
+
+    get currentStack() { return this.stacks[this.activeTab]; }
+    get isAtRoot() { return this.stacks[this.activeTab].length === 0; }
+    get currentDepth() { return this.stacks[this.activeTab].length + (this.sheet !== null ? 1 : 0); }
+
+    buildHistoryMeta(advanceSeq = true) {
+      const stack = this.stacks[this.activeTab].map((r) => historySyncMod.cloneRouteSnapshot(r));
+      const sheet = historySyncMod.cloneSheetSnapshot(this.sheet);
+      return {
+        mobileNavSeq: advanceSeq ? ++this.historySeq : this.historySeq,
+        kind: sheet !== null ? 'sheet' : stack.length > 0 ? 'page' : 'root',
+        depth: stack.length + (sheet !== null ? 1 : 0),
+        tab: this.activeTab,
+        stack,
+        sheet,
+        page: stack.at(-1)?.page,
+        sheetKind: sheet?.kind,
+      };
+    }
+
+    restoreFromHistorySnapshot(snapshot) {
+      this.activeTab = snapshot.tab;
+      this.stacks[snapshot.tab] = snapshot.stack.map((item) => ({
+        key: ++this.seq,
+        page: item.page,
+        ...(item.params ? { params: { ...item.params } } : {}),
+      }));
+      this.sheet = historySyncMod.cloneSheetSnapshot(snapshot.sheet);
+      if (snapshot.mobileNavSeq > this.historySeq) {
+        this.historySeq = snapshot.mobileNavSeq;
+      }
+    }
+
+    syncHistory(prevDepth, includeNextMeta = true) {
+      const nextDepth = this.currentDepth;
+      const meta = this.buildHistoryMeta(true);
+      if (nextDepth > prevDepth) {
+        this.onPushHistory?.(meta);
+        return;
+      }
+      if (nextDepth < prevDepth) {
+        this.onPopHistory?.(prevDepth - nextDepth, includeNextMeta ? meta : undefined);
+        return;
+      }
+      this.onReplaceHistory?.(meta);
+    }
+
+    open(page, params) {
+      const prevDepth = this.currentDepth;
+      this.sheet = null;
+      this.stacks[this.activeTab] = [...this.stacks[this.activeTab], { key: ++this.seq, page, params }];
+      this.syncHistory(prevDepth);
+    }
+
+    back(options) {
+      const prevDepth = this.currentDepth;
+      const list = this.stacks[this.activeTab];
+      if (list.length === 0) return false;
+      this.stacks[this.activeTab] = list.slice(0, -1);
+      if (!options?.fromPopState) this.syncHistory(prevDepth, options?.includeNextMeta ?? true);
+      return true;
+    }
+  }
+
+  const entries = [null];
+  let idx = 0;
+  const deferredPopStates = [];
+  let controller;
+
+  const host = {
+    getState: () => entries[idx],
+    pushState: (state) => {
+      entries.splice(idx + 1);
+      entries.push(structuredClone(state));
+      idx = entries.length - 1;
+    },
+    replaceState: (state) => {
+      entries[idx] = structuredClone(state);
+    },
+    back: () => {
+      assert.ok(idx > 0);
+      idx -= 1;
+      const staleSnapshotAtPopTime = structuredClone(entries[idx]);
+      deferredPopStates.push(() => controller.handlePopState(staleSnapshotAtPopTime));
+    },
+    go: (delta) => {
+      const next = idx + delta;
+      assert.ok(next >= 0 && next < entries.length);
+      idx = next;
+      const staleSnapshotAtPopTime = structuredClone(entries[idx]);
+      deferredPopStates.push(() => controller.handlePopState(staleSnapshotAtPopTime));
+    },
+  };
+
+  const nav = new Round4SimulatedNav();
+  controller = historySyncMod.createMobileHistorySync(nav, host, {
+    programmaticPopTimeoutMs: 25,
+  });
+  nav.onPushHistory = (meta) => controller.handlePush(meta);
+  nav.onReplaceHistory = (meta) => controller.handleReplace(meta);
+  nav.onPopHistory = (count, nextMeta) => controller.handlePop(count, nextMeta);
+  controller.init();
+
+  // Navigate: home -> import (S1) -> import-link
+  nav.open('import');
+  const importSeqS1 = entries[idx]?.mobileNavSeq;
+  nav.open('import-link');
+  assert.equal(idx, 2);
+
+  // Programmatic Back (expects import/S1), then immediately queue open('import-file') (S2)
+  nav.back();
+  nav.open('import-file');
+  assert.equal(deferredPopStates.length, 1);
+  assert.equal(controller.getPendingPopCount(), 1);
+  assert.equal(controller.getQueuedOpCount(), 1);
+
+  // Wait for programmaticPopTimeoutMs so queued import-file (S2) is committed
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(controller.getPendingPopCount(), 0);
+  assert.equal(controller.getQueuedOpCount(), 0);
+  assert.equal(controller.getTimedOutPopCount(), 1);
+  assert.equal(idx, 2);
+  assert.equal(entries[idx]?.mobileNavPage, 'import-file');
+  const importFileSeqS2 = entries[idx]?.mobileNavSeq;
+  assert.ok(importFileSeqS2 > importSeqS1);
+  assert.deepEqual(nav.currentStack.map((r) => r.page), ['import', 'import-file']);
+
+  // Late stale popstate carrying old import/S1 arrives AFTER timeout committed import-file/S2
+  const lateOutcome = deferredPopStates.shift()();
+  assert.equal(lateOutcome, 'ignored', 'late stale popstate after timeout must be ignored');
+  assert.equal(controller.getTimedOutPopCount(), 0);
+  // Critical: UI and browser history must both stay on import-file (never rolled back to import)
+  assert.deepEqual(nav.currentStack.map((r) => r.page), ['import', 'import-file']);
+  assert.equal(idx, 2);
+  assert.equal(entries[idx]?.mobileNavPage, 'import-file');
+  assert.equal(entries[idx]?.mobileNavSeq, importFileSeqS2);
+
+  // Subsequent genuine physical user Back still restores import cleanly, and Forward restores import-file
+  idx -= 1;
+  assert.equal(controller.handlePopState(entries[idx]), 'restored');
+  assert.deepEqual(nav.currentStack.map((r) => r.page), ['import']);
+  idx += 1;
+  assert.equal(controller.handlePopState(entries[idx]), 'restored');
+  assert.deepEqual(nav.currentStack.map((r) => r.page), ['import', 'import-file']);
+  controller.dispose();
+
+  // Also verify: if late popstate NEVER arrives (even without replaceMeta so entry 1 still holds S1),
+  // a subsequent genuine physical user Back (host.getState() actually moves to S1) still restores import.
+  const noLateEntries = [null];
+  let noLateIdx = 0;
+  const noLateNav = new Round4SimulatedNav();
+  const noLateHost = {
+    getState: () => noLateEntries[noLateIdx],
+    pushState: (state) => {
+      noLateEntries.splice(noLateIdx + 1);
+      noLateEntries.push(structuredClone(state));
+      noLateIdx = noLateEntries.length - 1;
+    },
+    replaceState: (state) => {
+      noLateEntries[noLateIdx] = structuredClone(state);
+    },
+    back: () => {
+      noLateIdx = Math.max(0, noLateIdx - 1);
+      // Never delivers popstate
+    },
+    go: (delta) => {
+      noLateIdx = Math.max(0, Math.min(noLateEntries.length - 1, noLateIdx + delta));
+    },
+  };
+  const noLateController = historySyncMod.createMobileHistorySync(noLateNav, noLateHost, {
+    programmaticPopTimeoutMs: 25,
+  });
+  noLateNav.onPushHistory = (meta) => noLateController.handlePush(meta);
+  noLateNav.onReplaceHistory = (meta) => noLateController.handleReplace(meta);
+  noLateNav.onPopHistory = (count, nextMeta) => noLateController.handlePop(count, nextMeta);
+  noLateController.init();
+  noLateNav.open('import');
+  noLateNav.open('import-link');
+  noLateNav.back({ includeNextMeta: false });
+  noLateNav.open('import-file');
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(noLateController.getTimedOutPopCount(), 1);
+  assert.equal(noLateEntries[noLateIdx]?.mobileNavPage, 'import-file');
+  // Genuine user physical Back moves browser history back to entry 1 (same S1 seq)
+  noLateIdx -= 1;
+  assert.equal(noLateController.handlePopState(noLateEntries[noLateIdx]), 'restored');
+  assert.deepEqual(noLateNav.currentStack.map((r) => r.page), ['import']);
+  assert.equal(noLateController.getTimedOutPopCount(), 0);
+  noLateController.dispose();
+
+  // ── 2. A-12: Real-time reactive subscription in LeakCheckView latches first drift (A -> B -> A) and cancels WebRTC immediately ──
+  const leakCheckMod = await import('../src/lib/features/mobile-v2/leak-check.ts');
+  const leakViewSrc = readFileSync('src/lib/components/mobile-v2/settings/LeakCheckView.svelte', 'utf8');
+
+  // Verify LeakCheckView reactive $effect, latch state, immediate WebRTC cancellation, and reset-only-on-new-run
+  assert.match(leakViewSrc, /import \{ onDestroy, onMount, untrack \} from 'svelte';/);
+  assert.match(leakViewSrc, /let activeProxyRunContext = \$state(?:\.raw)?<ProxyProbeRuntimeContext \| null>\(null\);/);
+  assert.match(leakViewSrc, /const exitIpLoading = \$derived\(ipProbePhase === 'running'\);/);
+  assert.match(leakViewSrc, /const webRtcLoading = \$derived\(webrtcPhase === 'running'\);/);
+  assert.match(
+    leakViewSrc,
+    /\$effect\(\(\) => \{[\s\S]*?const runSeq = activeProxyRunSeq;[\s\S]*?const startedContext = activeProxyRunContext;[\s\S]*?if \(runSeq <= 0 \|\| !startedContext \|\| !\(exitIpLoading \|\| webRtcLoading\)\)[\s\S]*?const currentContext = captureProxyRuntimeContext\(\);[\s\S]*?if \(!isProxyProbeRuntimeConsistent\(startedContext, currentContext\)\) \{[\s\S]*?untrack\(\(\) => \{[\s\S]*?invalidatedProxyRunSeq = runSeq;[\s\S]*?markProxyRunInvalidated\(runSeq\);[\s\S]*?cancelActiveWebRtcProbe\(\);[\s\S]*?\}\);/,
+  );
+  // invalidatedProxyRunSeq is only reset to null inside runProxyProbes() when starting a new round
+  const resetMatches = leakViewSrc.match(/invalidatedProxyRunSeq\s*=\s*null;/g) ?? [];
+  assert.equal(resetMatches.length, 1, 'invalidatedProxyRunSeq must only reset to null when starting a brand new proxy probe run');
+  assert.match(
+    leakViewSrc,
+    /async function runProxyProbes\(\) \{[\s\S]*?activeProxyRunSeq = seq;[\s\S]*?activeProxyRunContext = startedContext;[\s\S]*?invalidatedProxyRunSeq = null;/,
+  );
+  // 5-theme / zero dark: guard
+  assert.doesNotMatch(leakViewSrc, /(?:^|[\s"'`])dark:/m);
+
+  // Behavioral A -> B -> A round-trip regression: mid-probe drift latches invalidation irreversibly even when end snapshot equals start snapshot
+  const stateA = {
+    isLiveBackend: true,
+    isConnected: true,
+    proxyMode: 'rule',
+    tunActiveConfirmed: true,
+    tunEnabled: true,
+    systemProxyEnabled: false,
+    processPid: 4242,
+    startedAtUnixMs: 1700000000000,
+    networkGeneration: 3,
+    activeProfileId: 'prof-1',
+  };
+  const stateB = {
+    ...stateA,
+    proxyMode: 'direct',
+  };
+
+  let currentRuntime = stateA;
+  let simActiveRunSeq = 0;
+  let simActiveRunContext = null;
+  let simInvalidatedRunSeq = null;
+  let simExitIpLoading = false;
+  let simWebRtcLoading = false;
+  let simIpPhase = 'idle';
+  let simWebRtcPhase = 'idle';
+  let webRtcClosedCount = 0;
+
+  const observeReactiveEffect = () => {
+    const runSeq = simActiveRunSeq;
+    const startedContext = simActiveRunContext;
+    if (runSeq <= 0 || !startedContext || !(simExitIpLoading || simWebRtcLoading)) return;
+    const currentContext = leakCheckMod.buildProxyProbeRuntimeContext(currentRuntime);
+    if (simInvalidatedRunSeq === runSeq) return;
+    if (!leakCheckMod.isProxyProbeRuntimeConsistent(startedContext, currentContext)) {
+      simInvalidatedRunSeq = runSeq;
+      simIpPhase = 'invalidated';
+      simWebRtcPhase = 'invalidated';
+      simExitIpLoading = false;
+      simWebRtcLoading = false;
+      webRtcClosedCount += 1;
+    }
+  };
+
+  // Start round 1 at state A
+  simActiveRunSeq = 1;
+  simActiveRunContext = leakCheckMod.buildProxyProbeRuntimeContext(currentRuntime);
+  simInvalidatedRunSeq = null;
+  simExitIpLoading = true;
+  simWebRtcLoading = true;
+  simIpPhase = 'running';
+  simWebRtcPhase = 'running';
+  observeReactiveEffect();
+  assert.equal(simInvalidatedRunSeq, null);
+  assert.equal(webRtcClosedCount, 0);
+
+  // Mid-probe transition A -> B triggers immediate latch and closes WebRTC handle
+  currentRuntime = stateB;
+  observeReactiveEffect();
+  assert.equal(simInvalidatedRunSeq, 1, 'first drift A -> B must latch invalidatedProxyRunSeq immediately');
+  assert.equal(webRtcClosedCount, 1, 'active RTCPeerConnection must be cancelled immediately on first drift');
+  assert.equal(simIpPhase, 'invalidated');
+  assert.equal(simWebRtcPhase, 'invalidated');
+
+  // Mid-probe transition B -> A restores identical runtime state before async HTTP probe resolves
+  currentRuntime = stateA;
+  observeReactiveEffect();
+  const finishedCtxAfterRoundTrip = leakCheckMod.buildProxyProbeRuntimeContext(currentRuntime);
+  // Start and end snapshots look identical, proving naive start/end comparison would fail without latch!
+  assert.equal(
+    leakCheckMod.isProxyProbeRuntimeConsistent(simActiveRunContext, finishedCtxAfterRoundTrip),
+    true,
+  );
+  // Latched invalidation stays sticky and prevents green pass!
+  assert.equal(simInvalidatedRunSeq, 1, 'B -> A recovery must NOT clear latched invalidation');
+  const pubCand = leakCheckMod.parseIceCandidateLine(
+    'candidate:3 1 udp 1686052607 198.51.100.99 54323 typ srflx raddr 0.0.0.0 rport 0',
+  );
+  const roundTripSummary = leakCheckMod.summarizeWebRtcCandidates([pubCand], '198.51.100.99', {
+    isProxyConnected: simActiveRunContext.startedConnected,
+    captureVerified: simActiveRunContext.captureVerified,
+    invalidatedByStateChange: simInvalidatedRunSeq === simActiveRunSeq || simWebRtcPhase === 'invalidated',
+  });
+  assert.notEqual(roundTripSummary.tone, 'ok', 'A -> B -> A round-trip must NEVER produce green ok verdict');
+  assert.equal(roundTripSummary.tone, 'warn');
+  assert.equal(roundTripSummary.invalidatedByStateChange, true);
+  assert.equal(roundTripSummary.headline, '探测期间连接状态已变化，请重新检测');
+  assert.doesNotMatch(roundTripSummary.headline, /与代理出口一致|未发现绕过/);
+  assert.doesNotMatch(roundTripSummary.detail, /与代理出口一致|未发现绕过/);
+
+  // Starting a brand new round (run 2) resets latch and succeeds when runtime remains stable at A
+  simActiveRunSeq = 2;
+  simActiveRunContext = leakCheckMod.buildProxyProbeRuntimeContext(currentRuntime);
+  simInvalidatedRunSeq = null;
+  simExitIpLoading = true;
+  simWebRtcLoading = true;
+  observeReactiveEffect();
+  assert.equal(simInvalidatedRunSeq, null);
+  const cleanRound2Summary = leakCheckMod.summarizeWebRtcCandidates([pubCand], '198.51.100.99', {
+    isProxyConnected: simActiveRunContext.startedConnected,
+    captureVerified: simActiveRunContext.captureVerified,
+    invalidatedByStateChange: simInvalidatedRunSeq === simActiveRunSeq,
+  });
+  assert.equal(cleanRound2Summary.tone, 'ok');
+});
+
+test('Phase 1 Round 5: A-10(a) delayed host back+popstate reconciliation and A-12 same-batch Svelte A->B->A revision guard', async () => {
+  // ── 1. A-10(a): Real browser async traversal where BOTH host pointer move AND popstate arrive after timeout ──
+  const historySyncMod = await import('../src/lib/features/mobile-v2/history-sync.ts');
+
+  class Round5SimulatedNav {
+    activeTab = 'home';
+    stacks = { home: [], nodes: [], connections: [], settings: [] };
+    sheet = null;
+    seq = 0;
+    historySeq = 0;
+    onPushHistory = null;
+    onReplaceHistory = null;
+    onPopHistory = null;
+
+    get currentStack() { return this.stacks[this.activeTab]; }
+    get isAtRoot() { return this.stacks[this.activeTab].length === 0; }
+    get currentDepth() { return this.stacks[this.activeTab].length + (this.sheet !== null ? 1 : 0); }
+
+    buildHistoryMeta(advanceSeq = true) {
+      const stack = this.stacks[this.activeTab].map((r) => historySyncMod.cloneRouteSnapshot(r));
+      const sheet = historySyncMod.cloneSheetSnapshot(this.sheet);
+      return {
+        mobileNavSeq: advanceSeq ? ++this.historySeq : this.historySeq,
+        kind: sheet !== null ? 'sheet' : stack.length > 0 ? 'page' : 'root',
+        depth: stack.length + (sheet !== null ? 1 : 0),
+        tab: this.activeTab,
+        stack,
+        sheet,
+        page: stack.at(-1)?.page,
+        sheetKind: sheet?.kind,
+      };
+    }
+
+    restoreFromHistorySnapshot(snapshot) {
+      this.activeTab = snapshot.tab;
+      this.stacks[snapshot.tab] = snapshot.stack.map((item) => ({
+        key: ++this.seq,
+        page: item.page,
+        ...(item.params ? { params: { ...item.params } } : {}),
+      }));
+      this.sheet = historySyncMod.cloneSheetSnapshot(snapshot.sheet);
+      if (snapshot.mobileNavSeq > this.historySeq) {
+        this.historySeq = snapshot.mobileNavSeq;
+      }
+    }
+
+    syncHistory(prevDepth, includeNextMeta = true) {
+      const nextDepth = this.currentDepth;
+      const meta = this.buildHistoryMeta(true);
+      if (nextDepth > prevDepth) {
+        this.onPushHistory?.(meta);
+        return;
+      }
+      if (nextDepth < prevDepth) {
+        this.onPopHistory?.(prevDepth - nextDepth, includeNextMeta ? meta : undefined);
+        return;
+      }
+      this.onReplaceHistory?.(meta);
+    }
+
+    open(page, params) {
+      const prevDepth = this.currentDepth;
+      this.sheet = null;
+      this.stacks[this.activeTab] = [...this.stacks[this.activeTab], { key: ++this.seq, page, params }];
+      this.syncHistory(prevDepth);
+    }
+
+    back(options) {
+      const prevDepth = this.currentDepth;
+      const list = this.stacks[this.activeTab];
+      if (list.length === 0) return false;
+      this.stacks[this.activeTab] = list.slice(0, -1);
+      if (!options?.fromPopState) this.syncHistory(prevDepth, options?.includeNextMeta ?? true);
+      return true;
+    }
+  }
+
+  // Model A: Delayed host traversal jumps browser pointer back to target entry `import` AND dispatches popstate(import)
+  // AFTER programmaticPopTimeoutMs has already flushed and committed `import-file`.
+  // At delivery time, host.getState() === event.state (both are `import`).
+  const asyncEntries = [null];
+  let asyncIdx = 0;
+  const deferredHostTraversals = [];
+  let controller;
+
+  const delayedBrowserHost = {
+    getState: () => asyncEntries[asyncIdx],
+    pushState: (state) => {
+      asyncEntries.splice(asyncIdx + 1);
+      asyncEntries.push(structuredClone(state));
+      asyncIdx = asyncEntries.length - 1;
+    },
+    replaceState: (state) => {
+      asyncEntries[asyncIdx] = structuredClone(state);
+    },
+    back: () => {
+      // Real browser async model: do NOT move asyncIdx synchronously!
+      const targetIdxAtRequest = Math.max(0, asyncIdx - 1);
+      deferredHostTraversals.push(() => {
+        asyncIdx = targetIdxAtRequest;
+        return controller.handlePopState(structuredClone(asyncEntries[asyncIdx]));
+      });
+    },
+    go: (delta) => {
+      const targetIdxAtRequest = Math.max(0, Math.min(asyncEntries.length - 1, asyncIdx + delta));
+      deferredHostTraversals.push(() => {
+        asyncIdx = targetIdxAtRequest;
+        return controller.handlePopState(structuredClone(asyncEntries[asyncIdx]));
+      });
+    },
+  };
+
+  const nav = new Round5SimulatedNav();
+  controller = historySyncMod.createMobileHistorySync(nav, delayedBrowserHost, {
+    programmaticPopTimeoutMs: 25,
+  });
+  nav.onPushHistory = (meta) => controller.handlePush(meta);
+  nav.onReplaceHistory = (meta) => controller.handleReplace(meta);
+  nav.onPopHistory = (count, nextMeta) => controller.handlePop(count, nextMeta);
+  controller.init();
+
+  // Navigate: home -> import -> import-link
+  nav.open('import');
+  nav.open('import-link');
+  assert.equal(asyncIdx, 2);
+  assert.equal(delayedBrowserHost.getState()?.mobileNavPage, 'import-link');
+
+  // Programmatic back() (host has NOT moved pointer yet!), then immediately open import-file
+  nav.back();
+  nav.open('import-file');
+  assert.equal(asyncIdx, 2, 'real async browser must not move pointer synchronously on back()');
+  assert.equal(deferredHostTraversals.length, 1);
+  assert.equal(controller.getPendingPopCount(), 1);
+  assert.equal(controller.getQueuedOpCount(), 1);
+
+  // Wait for timeout so queued import-file is committed while browser still hasn't executed back()
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(controller.getPendingPopCount(), 0);
+  assert.equal(controller.getQueuedOpCount(), 0);
+  assert.equal(controller.getTimedOutPopCount(), 1);
+  assert.equal(delayedBrowserHost.getState()?.mobileNavPage, 'import-file');
+  assert.deepEqual(nav.currentStack.map((r) => r.page), ['import', 'import-file']);
+
+  // Now the delayed host back() executes: pointer moves back to `import` AND popstate(import) fires
+  // (host.getState() === event.state === import!).
+  const delayedOutcome = deferredHostTraversals.shift()();
+  assert.equal(
+    delayedOutcome,
+    'ignored',
+    'delayed host back() + popstate arriving after timeout commit must be ignored, not restored',
+  );
+  assert.equal(controller.getTimedOutPopCount(), 0);
+  // Both UI AND browser history must stay reconciled on `import-file`!
+  assert.deepEqual(nav.currentStack.map((r) => r.page), ['import', 'import-file']);
+  assert.equal(delayedBrowserHost.getState()?.mobileNavPage, 'import-file');
+  assert.equal(asyncIdx, 2);
+  assert.equal(asyncEntries[1]?.mobileNavPage, 'import');
+
+  // Subsequent real user physical Back -> import, and Forward -> import-file must work cleanly!
+  asyncIdx -= 1;
+  assert.equal(controller.handlePopState(asyncEntries[asyncIdx]), 'restored');
+  assert.deepEqual(nav.currentStack.map((r) => r.page), ['import']);
+  asyncIdx += 1;
+  assert.equal(controller.handlePopState(asyncEntries[asyncIdx]), 'restored');
+  assert.deepEqual(nav.currentStack.map((r) => r.page), ['import', 'import-file']);
+  controller.dispose();
+
+  // Model B: Delayed relative delta (-1) host traversal (moves pointer from import-file to previous entry)
+  const relEntries = [null];
+  let relIdx = 0;
+  const relDeferred = [];
+  let relController;
+  const relHost = {
+    getState: () => relEntries[relIdx],
+    pushState: (state) => {
+      relEntries.splice(relIdx + 1);
+      relEntries.push(structuredClone(state));
+      relIdx = relEntries.length - 1;
+    },
+    replaceState: (state) => {
+      relEntries[relIdx] = structuredClone(state);
+    },
+    back: () => {
+      relDeferred.push(() => {
+        relIdx = Math.max(0, relIdx - 1);
+        return relController.handlePopState(structuredClone(relEntries[relIdx]));
+      });
+    },
+    go: (delta) => {
+      relDeferred.push(() => {
+        relIdx = Math.max(0, Math.min(relEntries.length - 1, relIdx + delta));
+        return relController.handlePopState(structuredClone(relEntries[relIdx]));
+      });
+    },
+  };
+  const relNav = new Round5SimulatedNav();
+  relController = historySyncMod.createMobileHistorySync(relNav, relHost, {
+    programmaticPopTimeoutMs: 25,
+  });
+  relNav.onPushHistory = (meta) => relController.handlePush(meta);
+  relNav.onReplaceHistory = (meta) => relController.handleReplace(meta);
+  relNav.onPopHistory = (count, nextMeta) => relController.handlePop(count, nextMeta);
+  relController.init();
+  relNav.open('import');
+  relNav.open('import-link');
+  relNav.back({ includeNextMeta: false });
+  relNav.open('import-file');
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(relHost.getState()?.mobileNavPage, 'import-file');
+  assert.equal(relDeferred.shift()(), 'ignored');
+  assert.deepEqual(relNav.currentStack.map((r) => r.page), ['import', 'import-file']);
+  assert.equal(relHost.getState()?.mobileNavPage, 'import-file');
+  relController.dispose();
+
+  // ── 2. A-12: Real Svelte 5 compiled same-batch A -> B -> A oscillation cannot evade runtimeContextRevision ──
+  const { compileModule } = await import('svelte/compiler');
+  const leakCheckMod = await import('../src/lib/features/mobile-v2/leak-check.ts');
+
+  // Verify source-level wiring across state.svelte.ts, gui-state.svelte.ts, leak-check.ts, LeakCheckView.svelte
+  const stateSrc = readFileSync('src/lib/features/mobile-v2/state.svelte.ts', 'utf8');
+  const guiStateSrc = readFileSync('src/lib/services/gui-state.svelte.ts', 'utf8');
+  const leakCheckSrc = readFileSync('src/lib/features/mobile-v2/leak-check.ts', 'utf8');
+  const leakViewSrc = readFileSync('src/lib/components/mobile-v2/settings/LeakCheckView.svelte', 'utf8');
+  assert.match(stateSrc, /get runtimeContextRevision\(\): number/);
+  assert.match(stateSrc, /subscribeRuntimeContextChange\(/);
+  assert.match(stateSrc, /guiState\.subscribeRuntimeMutation\(/);
+  assert.match(guiStateSrc, /subscribeRuntimeMutation\(/);
+  assert.match(leakCheckSrc, /runtimeContextRevision\?: number \| null/);
+  assert.match(leakCheckSrc, /started\.runtimeContextRevision === current\.runtimeContextRevision/);
+  assert.match(leakViewSrc, /runtimeContextRevision = mobileApp\.runtimeContextRevision/);
+  assert.match(leakViewSrc, /mobileApp\.subscribeRuntimeContextChange\(/);
+  assert.doesNotMatch(leakViewSrc, /(?:^|[\s"'`])dark:/m);
+
+  // Compile and execute a REAL Svelte 5 runes module with $state + $derived + $effect.root + flushSync
+  // to verify same-batch synchronous A -> B -> A oscillation is 100% caught by both the monotonic
+  // revision inside Svelte's batched $effect AND the synchronous listener!
+  const svelteHarnessSource = `
+    import { flushSync, untrack } from 'svelte';
+    import {
+      buildProxyProbeRuntimeContext,
+      isProxyProbeRuntimeConsistent,
+    } from '${new URL('../src/lib/features/mobile-v2/leak-check.ts', import.meta.url).href}';
+
+    export function runSameBatchAbaHarness() {
+      let _proxyMode = $state('rule');
+      let _connected = $state(true);
+      let _tunConfirmed = $state(true);
+      let _runtimeContextRevision = $state(0);
+      let lastFingerprint = '';
+      const listeners = new Set();
+
+      const fingerprint = () =>
+        [_connected ? '1' : '0', _tunConfirmed ? '1' : '0', _proxyMode].join('|');
+      lastFingerprint = fingerprint();
+
+      const syncRevision = () => {
+        const next = fingerprint();
+        if (next === lastFingerprint) return;
+        lastFingerprint = next;
+        _runtimeContextRevision += 1;
+        for (const fn of listeners) fn(_runtimeContextRevision);
+      };
+
+      const store = {
+        get proxyMode() { return _proxyMode; },
+        set proxyMode(v) { _proxyMode = v; syncRevision(); },
+        get connected() { return _connected; },
+        set connected(v) { _connected = v; syncRevision(); },
+        get runtimeContextRevision() { return _runtimeContextRevision; },
+        subscribe(fn) {
+          listeners.add(fn);
+          return () => listeners.delete(fn);
+        },
+      };
+
+      const capture = () => buildProxyProbeRuntimeContext({
+        isLiveBackend: true,
+        isConnected: store.connected,
+        proxyMode: store.proxyMode,
+        tunActiveConfirmed: _tunConfirmed,
+        tunEnabled: true,
+        systemProxyEnabled: false,
+        processPid: 4242,
+        startedAtUnixMs: 1700000000000,
+        networkGeneration: 3,
+        activeProfileId: 'prof-1',
+        runtimeContextRevision: store.runtimeContextRevision,
+      });
+
+      // Part A: Pure Svelte $effect batching test (WITHOUT synchronous listener!) proving
+      // runtimeContextRevision alone defeats same-batch A -> B -> A!
+      let activeProxyRunSeq = $state(0);
+      let activeProxyRunContext = $state.raw(null);
+      let invalidatedProxyRunSeq = $state(null);
+      let ipProbePhase = $state('idle');
+      let webrtcPhase = $state('idle');
+      const exitIpLoading = $derived(ipProbePhase === 'running');
+      const webRtcLoading = $derived(webrtcPhase === 'running');
+      let effectWebRtcCancelCount = 0;
+
+      const cleanupEffectOnly = $effect.root(() => {
+        $effect(() => {
+          const runSeq = activeProxyRunSeq;
+          const startedContext = activeProxyRunContext;
+          if (runSeq <= 0 || !startedContext || !(exitIpLoading || webRtcLoading)) {
+            return;
+          }
+          const currentContext = capture();
+          if (invalidatedProxyRunSeq === runSeq) return;
+          if (!isProxyProbeRuntimeConsistent(startedContext, currentContext)) {
+            untrack(() => {
+              invalidatedProxyRunSeq = runSeq;
+              ipProbePhase = 'invalidated';
+              webrtcPhase = 'invalidated';
+              effectWebRtcCancelCount += 1;
+            });
+          }
+        });
+      });
+
+      // Start probe run 1 at state A (proxyMode='rule', revision=0)
+      const startedRun1 = capture();
+      activeProxyRunSeq = 1;
+      activeProxyRunContext = startedRun1;
+      invalidatedProxyRunSeq = null;
+      ipProbePhase = 'running';
+      webrtcPhase = 'running';
+      flushSync();
+
+      // Re-assigning identical state A -> A (simulating healthy polling) must NOT bump revision or invalidate!
+      store.proxyMode = 'rule';
+      flushSync();
+      const revAfterNoopPoll = store.runtimeContextRevision;
+      const invalidatedAfterNoopPoll = invalidatedProxyRunSeq;
+
+      // Same Svelte batch synchronous A -> B -> A BEFORE flushSync()!
+      store.proxyMode = 'direct';
+      store.proxyMode = 'rule';
+      flushSync();
+
+      const revAfterBatchAba = store.runtimeContextRevision;
+      const finishedRun1 = capture();
+      const run1ConsistentAtEnd = isProxyProbeRuntimeConsistent(startedRun1, finishedRun1);
+      const run1InvalidatedSeq = invalidatedProxyRunSeq;
+      const run1IpPhase = ipProbePhase;
+      const run1WebRtcPhase = webrtcPhase;
+      cleanupEffectOnly();
+
+      // Part B: Synchronous listener cancels WebRTC at the exact synchronous instant B occurs (before B -> A)
+      let syncCancelledAtRev = null;
+      let syncCancelCount = 0;
+      const startedRun2 = capture();
+      const unsub = store.subscribe((rev) => {
+        if (syncCancelCount === 0 && !isProxyProbeRuntimeConsistent(startedRun2, capture())) {
+          syncCancelledAtRev = rev;
+          syncCancelCount += 1;
+        }
+      });
+      store.proxyMode = 'direct'; // synchronous B
+      const cancelledImmediatelyAtB = syncCancelCount === 1;
+      store.proxyMode = 'rule';   // synchronous return to A in same tick
+      unsub();
+
+      return {
+        revAfterNoopPoll,
+        invalidatedAfterNoopPoll,
+        revAfterBatchAba,
+        run1ConsistentAtEnd,
+        run1InvalidatedSeq,
+        run1IpPhase,
+        run1WebRtcPhase,
+        effectWebRtcCancelCount,
+        cancelledImmediatelyAtB,
+        syncCancelledAtRev,
+        syncCancelCount,
+        startedRun1,
+      };
+    }
+  `;
+
+  const compiled = compileModule(svelteHarnessSource, {
+    filename: 'round5-aba-harness.svelte.js',
+    generate: 'client',
+  });
+  const svelteClientUrl = import.meta.resolve('svelte/internal/client');
+  const sveltePublicUrl = svelteClientUrl.replace('/internal/client/index.js', '/index-client.js');
+  const rewrittenCode = compiled.js.code
+    .replaceAll("'svelte/internal/client'", JSON.stringify(svelteClientUrl))
+    .replaceAll('"svelte/internal/client"', JSON.stringify(svelteClientUrl))
+    .replaceAll("'svelte'", JSON.stringify(sveltePublicUrl))
+    .replaceAll('"svelte"', JSON.stringify(sveltePublicUrl));
+
+  const harnessMod = await import(`data:text/javascript;base64,${Buffer.from(rewrittenCode).toString('base64')}`);
+  const result = harnessMod.runSameBatchAbaHarness();
+
+  // Healthy identical poll A -> A keeps revision 0 and does not invalidate
+  assert.equal(result.revAfterNoopPoll, 0);
+  assert.equal(result.invalidatedAfterNoopPoll, null);
+
+  // Same-batch synchronous A -> B -> A advances revision 0 -> 1 -> 2, triggers Svelte $effect,
+  // cancels WebRTC, latches invalidatedProxyRunSeq = 1, and fails end-of-probe consistency check!
+  assert.equal(result.revAfterBatchAba, 2, 'same-batch A -> B -> A must advance monotonic revision twice (0 -> 1 -> 2)');
+  assert.equal(result.run1ConsistentAtEnd, false, 'end snapshot must NOT match start snapshot after same-batch A -> B -> A');
+  assert.equal(result.run1InvalidatedSeq, 1, 'Svelte batched $effect must latch invalidatedProxyRunSeq on same-batch A -> B -> A');
+  assert.equal(result.effectWebRtcCancelCount, 1, 'Svelte batched $effect must cancel WebRTC on same-batch A -> B -> A');
+  assert.equal(result.run1IpPhase, 'invalidated');
+  assert.equal(result.run1WebRtcPhase, 'invalidated');
+
+  // Synchronous subscription cancels WebRTC immediately at B (before return to A)
+  assert.equal(result.cancelledImmediatelyAtB, true);
+  assert.equal(result.syncCancelledAtRev, 3);
+  assert.equal(result.syncCancelCount, 1);
+
+  // Never emits green ok verdict after same-batch A -> B -> A
+  const pubCand = leakCheckMod.parseIceCandidateLine(
+    'candidate:9 1 udp 1686052607 198.51.100.99 54329 typ srflx raddr 0.0.0.0 rport 0',
+  );
+  const summary = leakCheckMod.summarizeWebRtcCandidates([pubCand], '198.51.100.99', {
+    isProxyConnected: result.startedRun1.startedConnected,
+    captureVerified: result.startedRun1.captureVerified,
+    invalidatedByStateChange: result.run1InvalidatedSeq === 1 || result.run1WebRtcPhase === 'invalidated',
+  });
+  assert.notEqual(summary.tone, 'ok', 'same-batch A -> B -> A must NEVER emit green ok verdict');
+  assert.equal(summary.tone, 'warn');
+  assert.equal(summary.invalidatedByStateChange, true);
+});
+
+test('Phase 1 Round 6: A-10(a) real navigation.svelte.ts store maintains strict controller/browser invariant across Model A & Model B', async () => {
+  const { compileModule } = await import('svelte/compiler');
+  const historySyncMod = await import('../src/lib/features/mobile-v2/history-sync.ts');
+  const historySyncUrl = new URL('../src/lib/features/mobile-v2/history-sync.ts', import.meta.url).href;
+  const svelteClientUrl = import.meta.resolve('svelte/internal/client');
+
+  const navTsSource = readFileSync('src/lib/features/mobile-v2/navigation.svelte.ts', 'utf8');
+  const navJsSource = stripTypeScriptTypes(navTsSource, { mode: 'strip' });
+  const compiledNav = compileModule(navJsSource, {
+    filename: 'navigation.svelte.js',
+    generate: 'client',
+  });
+  const rewrittenNavCode = compiledNav.js.code
+    .replaceAll("'./history-sync'", JSON.stringify(historySyncUrl))
+    .replaceAll('"./history-sync"', JSON.stringify(historySyncUrl))
+    .replaceAll("'svelte/internal/client'", JSON.stringify(svelteClientUrl))
+    .replaceAll('"svelte/internal/client"', JSON.stringify(svelteClientUrl));
+
+  let storeNonce = 0;
+  const loadRealMobileNav = async () => {
+    storeNonce += 1;
+    const mod = await import(
+      `data:text/javascript;base64,${Buffer.from(`${rewrittenNavCode}\n// instance-${storeNonce}`).toString('base64')}`
+    );
+    return mod.mobileNav;
+  };
+
+  // ── 1. Model A (target-index delayed traversal) with REAL navigation.svelte.ts (replaceMeta enabled) ──
+  {
+    const mobileNav = await loadRealMobileNav();
+    const browserEntries = [null];
+    let browserIdx = 0;
+    const deferredTraversals = [];
+    let controller;
+
+    const host = {
+      getState: () => browserEntries[browserIdx],
+      pushState: (state) => {
+        browserEntries.splice(browserIdx + 1);
+        browserEntries.push(structuredClone(state));
+        browserIdx = browserEntries.length - 1;
+      },
+      replaceState: (state) => {
+        browserEntries[browserIdx] = structuredClone(state);
+      },
+      back: () => {
+        const targetIdx = Math.max(0, browserIdx - 1);
+        deferredTraversals.push(() => {
+          browserIdx = targetIdx;
+          return controller.handlePopState(structuredClone(browserEntries[browserIdx]));
+        });
+      },
+      go: (delta) => {
+        const targetIdx = Math.max(0, Math.min(browserEntries.length - 1, browserIdx + delta));
+        deferredTraversals.push(() => {
+          browserIdx = targetIdx;
+          return controller.handlePopState(structuredClone(browserEntries[browserIdx]));
+        });
+      },
+    };
+
+    controller = historySyncMod.createMobileHistorySync(mobileNav, host, {
+      programmaticPopTimeoutMs: 25,
+    });
+    mobileNav.onPushHistory = (meta) => controller.handlePush(meta);
+    mobileNav.onReplaceHistory = (meta) => controller.handleReplace(meta);
+    mobileNav.onPopHistory = (count, nextMeta) => controller.handlePop(count, nextMeta);
+    controller.init();
+
+    // home -> import -> import-link
+    mobileNav.open('import');
+    mobileNav.open('import-link');
+    assert.equal(browserIdx, 2);
+    assert.equal(controller.getCursor(), 2);
+
+    // Real mobileNav.back() (emits replaceMeta!) + mobileNav.open('import-file')
+    mobileNav.back();
+    mobileNav.open('import-file');
+    assert.equal(deferredTraversals.length, 1);
+
+    // Timeout fires while browser is still at index 2 (hostTraversalPending === true)
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(controller.getPendingPopCount(), 0);
+    assert.equal(controller.getQueuedOpCount(), 0);
+    assert.equal(controller.getTimedOutPopCount(), 1);
+    assert.equal(browserIdx, 2);
+    assert.equal(controller.getCursor(), 2);
+    assert.deepEqual(
+      controller.getEntries().slice(0, controller.getCursor() + 1),
+      browserEntries.slice(0, browserIdx + 1).map((e) => e?.mobileNavSeq),
+      'timeout commit must preserve strict entries[0..=cursor] === browser[0..=idx] invariant',
+    );
+    assert.deepEqual(
+      browserEntries.slice(0, browserIdx + 1).map((e) => e?.mobileNavPage),
+      [null, 'import', 'import-file'],
+    );
+
+    // Delayed Model A popstate(import) arrives -> ignored & reconciled back onto import-file without cursor drift!
+    assert.equal(deferredTraversals.shift()(), 'ignored');
+    assert.equal(controller.getTimedOutPopCount(), 0);
+    assert.deepEqual(mobileNav.currentStack.map((r) => r.page), ['import', 'import-file']);
+    assert.equal(browserIdx, 2);
+    assert.equal(controller.getCursor(), 2, 'Model A recovery must NOT drift cursor by +1');
+    assert.deepEqual(
+      controller.getEntries().slice(0, controller.getCursor() + 1),
+      browserEntries.slice(0, browserIdx + 1).map((e) => e?.mobileNavSeq),
+    );
+
+    // Immediately run a NORMAL (non-timeout) back() + open('import-qr')!
+    mobileNav.back();
+    mobileNav.open('import-qr');
+    assert.equal(deferredTraversals.length, 1);
+    assert.equal(deferredTraversals.shift()(), 'programmatic', 'normal back() after Model A recovery must match expectedSeq cleanly');
+    assert.deepEqual(
+      mobileNav.currentStack.map((r) => r.page),
+      ['import', 'import-qr'],
+      'normal back() + open(import-qr) after Model A recovery must stay on [import, import-qr] without rollback',
+    );
+    assert.equal(browserIdx, 2);
+    assert.equal(controller.getCursor(), 2);
+    assert.equal(host.getState()?.mobileNavPage, 'import-qr');
+
+    // 2 consecutive physical Back presses -> ['import'] -> [] (home)
+    browserIdx -= 1;
+    assert.equal(controller.handlePopState(structuredClone(browserEntries[browserIdx])), 'restored');
+    assert.deepEqual(mobileNav.currentStack.map((r) => r.page), ['import']);
+    browserIdx -= 1;
+    assert.equal(controller.handlePopState(structuredClone(browserEntries[browserIdx])), 'restored');
+    assert.deepEqual(mobileNav.currentStack.map((r) => r.page), []);
+    assert.equal(mobileNav.activeTab, 'home');
+    controller.dispose();
+  }
+
+  // ── 2. Model B (relative -1 delayed traversal) with REAL navigation.svelte.ts (replaceMeta enabled) ──
+  {
+    const mobileNav = await loadRealMobileNav();
+    const browserEntries = [null];
+    let browserIdx = 0;
+    const deferredTraversals = [];
+    let controller;
+
+    const host = {
+      getState: () => browserEntries[browserIdx],
+      pushState: (state) => {
+        browserEntries.splice(browserIdx + 1);
+        browserEntries.push(structuredClone(state));
+        browserIdx = browserEntries.length - 1;
+      },
+      replaceState: (state) => {
+        browserEntries[browserIdx] = structuredClone(state);
+      },
+      back: () => {
+        deferredTraversals.push(() => {
+          browserIdx = Math.max(0, browserIdx - 1);
+          return controller.handlePopState(structuredClone(browserEntries[browserIdx]));
+        });
+      },
+      go: (delta) => {
+        deferredTraversals.push(() => {
+          browserIdx = Math.max(0, Math.min(browserEntries.length - 1, browserIdx + delta));
+          return controller.handlePopState(structuredClone(browserEntries[browserIdx]));
+        });
+      },
+    };
+
+    controller = historySyncMod.createMobileHistorySync(mobileNav, host, {
+      programmaticPopTimeoutMs: 25,
+    });
+    mobileNav.onPushHistory = (meta) => controller.handlePush(meta);
+    mobileNav.onReplaceHistory = (meta) => controller.handleReplace(meta);
+    mobileNav.onPopHistory = (count, nextMeta) => controller.handlePop(count, nextMeta);
+    controller.init();
+
+    // home -> import -> import-link
+    mobileNav.open('import');
+    mobileNav.open('import-link');
+    assert.equal(browserIdx, 2);
+
+    // Real mobileNav.back() (emits replaceMeta!) + mobileNav.open('import-file')
+    mobileNav.back();
+    mobileNav.open('import-file');
+
+    // Wait for timeout while relative back(-1) has not executed yet
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(controller.getTimedOutPopCount(), 1);
+    assert.deepEqual(
+      browserEntries.slice(0, browserIdx + 1).map((e) => e?.mobileNavPage),
+      [null, 'import', 'import-file'],
+      'Model B timeout commit must replace slot 2 in place with zero duplicate import or import-link',
+    );
+
+    // Delayed relative back(-1) executes -> lands on index 1 (import), ignored & reconciled onto import-file!
+    assert.equal(deferredTraversals.shift()(), 'ignored');
+    assert.equal(controller.getTimedOutPopCount(), 0);
+    assert.deepEqual(mobileNav.currentStack.map((r) => r.page), ['import', 'import-file']);
+    assert.equal(browserIdx, 2);
+    assert.equal(controller.getCursor(), 2);
+
+    // Host history stack must have ZERO duplicate `import` and ZERO `import-link`!
+    const activePages = browserEntries.slice(0, browserIdx + 1).map((e) => e?.mobileNavPage);
+    assert.deepEqual(activePages, [null, 'import', 'import-file']);
+    assert.equal(activePages.filter((p) => p === 'import').length, 1);
+    assert.equal(activePages.includes('import-link'), false);
+    assert.deepEqual(
+      controller.getEntries().slice(0, controller.getCursor() + 1),
+      browserEntries.slice(0, browserIdx + 1).map((e) => e?.mobileNavSeq),
+    );
+
+    // 2 consecutive physical Back presses -> 1st reaches ['import'], 2nd goes directly to [] ('home')!
+    browserIdx -= 1;
+    assert.equal(controller.handlePopState(structuredClone(browserEntries[browserIdx])), 'restored');
+    assert.deepEqual(mobileNav.currentStack.map((r) => r.page), ['import']);
+    browserIdx -= 1;
+    assert.equal(controller.handlePopState(structuredClone(browserEntries[browserIdx])), 'restored');
+    assert.deepEqual(mobileNav.currentStack.map((r) => r.page), []);
+    assert.equal(mobileNav.activeTab, 'home');
+    controller.dispose();
+  }
+
+  // ── 3. No-queued-push delayed back() with REAL navigation.svelte.ts: stays on import, 1 Back to home ──
+  {
+    const mobileNav = await loadRealMobileNav();
+    const browserEntries = [null];
+    let browserIdx = 0;
+    const deferredTraversals = [];
+    let controller;
+
+    const host = {
+      getState: () => browserEntries[browserIdx],
+      pushState: (state) => {
+        browserEntries.splice(browserIdx + 1);
+        browserEntries.push(structuredClone(state));
+        browserIdx = browserEntries.length - 1;
+      },
+      replaceState: (state) => {
+        browserEntries[browserIdx] = structuredClone(state);
+      },
+      back: () => {
+        deferredTraversals.push(() => {
+          browserIdx = Math.max(0, browserIdx - 1);
+          return controller.handlePopState(structuredClone(browserEntries[browserIdx]));
+        });
+      },
+      go: (delta) => {
+        deferredTraversals.push(() => {
+          browserIdx = Math.max(0, Math.min(browserEntries.length - 1, browserIdx + delta));
+          return controller.handlePopState(structuredClone(browserEntries[browserIdx]));
+        });
+      },
+    };
+
+    controller = historySyncMod.createMobileHistorySync(mobileNav, host, {
+      programmaticPopTimeoutMs: 25,
+    });
+    mobileNav.onPushHistory = (meta) => controller.handlePush(meta);
+    mobileNav.onReplaceHistory = (meta) => controller.handleReplace(meta);
+    mobileNav.onPopHistory = (count, nextMeta) => controller.handlePop(count, nextMeta);
+    controller.init();
+
+    mobileNav.open('import');
+    mobileNav.open('import-link');
+    mobileNav.back();
+
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(browserIdx, 2);
+    assert.equal(controller.getCursor(), 2);
+
+    // Delayed back() lands on index 1 (`import`) while UI is already on `import` -> ignored, NO push, cursor=1!
+    assert.equal(deferredTraversals.shift()(), 'ignored');
+    assert.equal(browserIdx, 1);
+    assert.equal(controller.getCursor(), 1);
+    assert.deepEqual(
+      controller.getEntries(),
+      browserEntries.slice(0, 2).map((e) => e?.mobileNavSeq),
+    );
+    assert.deepEqual(mobileNav.currentStack.map((r) => r.page), ['import']);
+
+    // Single physical Back returns straight to home!
+    browserIdx -= 1;
+    assert.equal(controller.handlePopState(structuredClone(browserEntries[browserIdx])), 'restored');
+    assert.deepEqual(mobileNav.currentStack.map((r) => r.page), []);
+    assert.equal(mobileNav.activeTab, 'home');
+    controller.dispose();
+  }
+});

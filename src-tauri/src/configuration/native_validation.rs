@@ -36,7 +36,7 @@ pub(crate) fn validate_text(text: &str) -> AppResult<Value> {
             None,
         ));
     }
-    // At pinned zero-config e74561f, these are the complete filesystem-read
+    // At pinned zero-config 0ed9863, these are the complete filesystem-read
     // sources reachable from RuntimeConfig::parse. TLS, env credentials,
     // mutable output files and compiled protocol support are runtime concerns;
     // acceptance here deliberately makes no claim about them.

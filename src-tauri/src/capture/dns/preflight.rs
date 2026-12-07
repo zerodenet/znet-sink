@@ -4,10 +4,21 @@ pub(super) fn effective_dns(
     app: &crate::models::app_config::AppConfig,
     source: &serde_json::Value,
 ) -> AppResult<serde_json::Value> {
+    effective_dns_with_preference(app, source, false)
+}
+
+pub(super) fn effective_dns_with_preference(
+    app: &crate::models::app_config::AppConfig,
+    source: &serde_json::Value,
+    prefer_profile_dns: bool,
+) -> AppResult<serde_json::Value> {
     let mut config = source.clone();
-    if app.overrides.dns || config.pointer("/runtime/dns").is_none() {
-        crate::configuration::dns::apply_global_dns(&mut config, &app.dns)?;
-    }
+    crate::configuration::composition::apply_profile_dns_preference(
+        &mut config,
+        source,
+        app,
+        prefer_profile_dns,
+    )?;
     config
         .pointer("/runtime/dns")
         .cloned()

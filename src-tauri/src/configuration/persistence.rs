@@ -44,8 +44,47 @@ pub(crate) fn commit_relational(
     state: &AppState,
     previous_profiles: &[ProxyConfigProfile],
     previous_subscriptions: &[SubscriptionProfile],
+    next_profiles: Vec<ProxyConfigProfile>,
+    next_subscriptions: Vec<SubscriptionProfile>,
+) -> AppResult<()> {
+    commit_relational_inner(
+        state,
+        previous_profiles,
+        previous_subscriptions,
+        next_profiles,
+        next_subscriptions,
+        true,
+    )
+}
+
+/// Persist proxy configurations and subscriptions without advancing the running
+/// kernel's `config_revision` or invalidating `runtime_bridge` (used when
+/// `reload_after_update == Some(false)` while the kernel continues running the
+/// previous configuration).
+pub(crate) fn commit_relational_preserving_runtime(
+    state: &AppState,
+    previous_profiles: &[ProxyConfigProfile],
+    previous_subscriptions: &[SubscriptionProfile],
+    next_profiles: Vec<ProxyConfigProfile>,
+    next_subscriptions: Vec<SubscriptionProfile>,
+) -> AppResult<()> {
+    commit_relational_inner(
+        state,
+        previous_profiles,
+        previous_subscriptions,
+        next_profiles,
+        next_subscriptions,
+        false,
+    )
+}
+
+fn commit_relational_inner(
+    state: &AppState,
+    previous_profiles: &[ProxyConfigProfile],
+    previous_subscriptions: &[SubscriptionProfile],
     mut next_profiles: Vec<ProxyConfigProfile>,
     next_subscriptions: Vec<SubscriptionProfile>,
+    notify_runtime_commit: bool,
 ) -> AppResult<()> {
     crate::services::policy_selection::inherit_legacy_selections(
         &mut next_profiles,
@@ -60,13 +99,17 @@ pub(crate) fn commit_relational(
                 || previous.format != next.format
                 || previous.path != next.path
                 || previous.content != next.content
+                || previous.prefer_profile_dns != next.prefer_profile_dns
+                || previous.preserve_rules != next.preserve_rules
         }
         (None, None) => false,
         _ => true,
     };
     let next_active_profile = next_active.cloned();
-    if let Some(active) = next_active {
-        ensure_managed_system_proxy_compatible(active.content.as_ref())?;
+    if notify_runtime_commit {
+        if let Some(active) = next_active {
+            ensure_managed_system_proxy_compatible(active.content.as_ref())?;
+        }
     }
 
     let transaction = LocalPublication {
@@ -83,7 +126,7 @@ pub(crate) fn commit_relational(
     *subscriptions_guard = next_subscriptions;
     drop(profiles_guard);
     drop(subscriptions_guard);
-    if active_config_changed {
+    if notify_runtime_commit && active_config_changed {
         state.client_core_configuration_committed(next_active_profile.as_ref());
     }
     Ok(())

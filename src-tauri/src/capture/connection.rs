@@ -27,7 +27,7 @@ pub async fn connect(
     state: State<'_, AppState>,
 ) -> AppResult<GuiConnectionStatus> {
     let _operation = state.proxy_config_operation().lock().await;
-    let active_proxy_config_id = active_proxy_config_id(state.inner())?;
+    let active_proxy_config_id = Some(require_active_proxy_config_id(state.inner())?);
 
     let managed_running =
         core_process::refresh_status(state.inner())?.state == CoreProcessState::Running;
@@ -64,7 +64,12 @@ pub async fn connect(
         return Err(AppError::internal("core health check reported unhealthy"));
     }
 
-    let (host, port, bypass) = crate::configuration::preferences::proxy_settings(state.inner())?;
+    let (configured_host, configured_port, bypass) =
+        crate::configuration::preferences::proxy_settings(state.inner())?;
+    let (host, port) = state
+        .runtime_host()
+        .running_local_proxy_endpoint()
+        .unwrap_or((configured_host, configured_port));
     if let Err(error) = tauri::async_runtime::spawn_blocking({
         let host = host.clone();
         move || local_proxy::wait_until_listening(&host, port)
@@ -264,6 +269,24 @@ async fn wait_for_health(state: &AppState) -> AppResult<GuiCoreHealth> {
     Err(last_error.unwrap_or_else(|| AppError::internal("core health check timed out")))
 }
 
+fn require_active_proxy_config_id(state: &AppState) -> AppResult<String> {
+    lock(state.proxy_configs(), "proxy_config")?
+        .iter()
+        .find(|profile| {
+            profile.active
+                && profile
+                    .content
+                    .as_ref()
+                    .is_some_and(|content| content.is_object())
+        })
+        .map(|profile| profile.id.clone())
+        .ok_or_else(|| {
+            AppError::invalid_argument(
+                "no active proxy config; import or sync a config before enabling system proxy",
+            )
+        })
+}
+
 fn active_proxy_config_id(state: &AppState) -> AppResult<Option<String>> {
     Ok(lock(state.proxy_configs(), "proxy_config")?
         .iter()
@@ -272,7 +295,14 @@ fn active_proxy_config_id(state: &AppState) -> AppResult<Option<String>> {
 }
 
 fn local_proxy_endpoint(state: &AppState) -> AppResult<(String, u16)> {
-    crate::configuration::preferences::endpoint(state)
+    if let Some(running) = state.runtime_host().running_local_proxy_endpoint() {
+        return Ok(running);
+    }
+    let (app, source) = crate::configuration::preferences::current_for_read(state)?;
+    Ok(
+        crate::configuration::preferences::endpoint_for(&app, &source)
+            .unwrap_or_else(|_| (String::new(), 0)),
+    )
 }
 
 fn default_ipc_opts(state: &AppState) -> crate::models::core::CoreIpcOptions {

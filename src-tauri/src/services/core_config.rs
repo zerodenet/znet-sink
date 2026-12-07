@@ -98,11 +98,22 @@ pub(crate) fn runtime_candidate(state: &AppState) -> AppResult<Option<serde_json
 pub(crate) async fn apply_active_runtime(
     state: &AppState,
     options: CoreIpcOptions,
-) -> AppResult<()> {
+) -> AppResult<
+    Option<(
+        serde_json::Value,
+        crate::kernel::zero::queries::KernelRuntimeIdentity,
+    )>,
+> {
     if let Some(candidate) = runtime_candidate(state)? {
-        crate::configuration::apply::apply(state.capabilities(), candidate, options).await?;
+        let identity = crate::configuration::apply::apply_with_identity(
+            state.capabilities(),
+            candidate.clone(),
+            options,
+        )
+        .await?;
+        return Ok(Some((candidate, identity)));
     }
-    Ok(())
+    Ok(None)
 }
 
 pub fn ipc_options_from_app_config(config: &AppCoreConfig) -> CoreIpcOptions {

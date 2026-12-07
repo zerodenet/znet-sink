@@ -72,6 +72,8 @@ fn stop_then_database_reload_then_inactive_edit_does_not_resurrect_first() {
     let (edited, _) = crate::services::proxy_config::build_upsert_profiles(
         &loaded,
         crate::models::proxy_config::ProxyConfigUpsert {
+            preserve_rules: None,
+            prefer_profile_dns: None,
             id: Some("first".into()),
             name: "edited".into(),
             kernel: None,

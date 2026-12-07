@@ -4,12 +4,13 @@ mod original;
 #[cfg(test)]
 pub(crate) use original::build_upsert_profiles;
 pub use original::{
-    activate_runtime, analyze_capabilities, extract_local_proxy, get, import, import_runtime, list,
-    parse_config_content, remove, remove_runtime, set_active, update_active_content, upsert,
-    LocalProxyEndpoint,
+    activate_runtime, analyze_capabilities, extract_local_http_proxy, extract_local_proxy, get,
+    import, import_runtime, list, parse_config_content, remove, remove_runtime, set_active,
+    update_active_content, upsert, LocalProxyEndpoint,
 };
 pub(crate) use original::{
-    ensure_managed_system_proxy_compatible, remove_managed_runtime, upsert_runtime_locked,
+    ensure_managed_system_proxy_compatible, parse_config_content_with_options,
+    remove_managed_runtime, upsert_runtime_locked,
 };
 
 use serde_json::{json, Value};
@@ -61,8 +62,13 @@ fn local_inbound_is_usable(inbound: &Value) -> bool {
     original::extract_local_proxy(&json!({ "inbounds": [inbound.clone()] })).is_some()
 }
 
+fn safe_local_proxy_host(raw: &str) -> String {
+    crate::services::app_config::validate_local_proxy_host(raw)
+        .unwrap_or_else(|_| "127.0.0.1".to_string())
+}
+
 fn resolve_managed_endpoint(config: &AppLocalProxyConfig) -> (String, u16) {
-    (config.host.clone(), config.port)
+    (safe_local_proxy_host(&config.host), config.port)
 }
 
 #[cfg(test)]
@@ -78,12 +84,16 @@ pub(crate) fn project_endpoint(
     settings: &AppLocalProxyConfig,
     force: bool,
 ) -> AppResult<()> {
+    let host = safe_local_proxy_host(&settings.host);
     let root = content
         .as_object_mut()
         .ok_or_else(|| AppError::invalid_argument("config must be an object"))?;
     if !root.contains_key("inbounds") {
+        if root.is_empty() {
+            return Ok(());
+        }
         root.insert("inbounds".into(), json!([{
-            "tag": MANAGED_MIXED_TAG, "listen": {"address": settings.host, "port": settings.port},
+            "tag": MANAGED_MIXED_TAG, "listen": {"address": host, "port": settings.port},
             "protocol": {"type": "mixed"}
         }]));
         return Ok(());
@@ -103,7 +113,7 @@ pub(crate) fn project_endpoint(
             .as_object_mut()
             .ok_or_else(|| AppError::invalid_argument("listen must be an object"))?;
         for (key, value) in [
-            ("address", json!(settings.host)),
+            ("address", json!(host)),
             ("port", json!(settings.port)),
         ] {
             if force || !listen.contains_key(key) {
@@ -487,5 +497,40 @@ mod wrapper_tests {
 
         assert!(!managed);
         assert_eq!(content["inbounds"][0]["listen"]["port"], 9988);
+    }
+
+    #[test]
+    fn project_endpoint_and_managed_endpoint_sanitize_invalid_top_level_hosts() {
+        let mut invalid = AppLocalProxyConfig::default();
+        invalid.host = "224.0.0.1".to_string();
+        invalid.port = 8899;
+        assert_eq!(
+            resolve_managed_endpoint(&invalid),
+            ("127.0.0.1".to_string(), 8899)
+        );
+
+        let mut missing_inbounds = json!({ "outbounds": [] });
+        super::project_endpoint(&mut missing_inbounds, &invalid, false).unwrap();
+        assert_eq!(
+            missing_inbounds["inbounds"][0]["listen"]["address"],
+            "127.0.0.1"
+        );
+
+        let mut bracketed_v4 = AppLocalProxyConfig::default();
+        bracketed_v4.host = "[127.0.0.1]".to_string();
+        let mut existing = json!({
+            "inbounds": [{
+                "tag": MANAGED_MIXED_TAG,
+                "protocol": { "type": "mixed" },
+                "listen": { "address": "127.0.0.2", "port": 7890 }
+            }]
+        });
+        super::project_endpoint(&mut existing, &bracketed_v4, true).unwrap();
+        assert_eq!(existing["inbounds"][0]["listen"]["address"], "127.0.0.1");
+
+        let mut bracketed_v6 = AppLocalProxyConfig::default();
+        bracketed_v6.host = " [::1] ".to_string();
+        super::project_endpoint(&mut existing, &bracketed_v6, true).unwrap();
+        assert_eq!(existing["inbounds"][0]["listen"]["address"], "::1");
     }
 }

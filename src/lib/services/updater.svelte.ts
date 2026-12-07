@@ -123,7 +123,7 @@ class UpdaterService {
         return false;
       }
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
+      const msg = updaterErrorMessage(e, '更新检查失败');
 
       this.lastError = isManifestUnavailable(msg)
         ? `更新清单不可用，无法确认是否有新版本：${msg}`
@@ -410,11 +410,35 @@ function isManifestUnavailable(message: string): boolean {
 }
 
 function updaterErrorMessage(error: unknown, fallback: string): string {
-  if (error instanceof Error && error.message.trim()) return error.message;
-  if (typeof error === 'string' && error.trim()) return error;
+  if (error instanceof Error && error.message.trim() && error.message.trim() !== '[object Object]') {
+    return error.message.trim();
+  }
+  if (typeof error === 'string' && error.trim() && error.trim() !== '[object Object]') {
+    return error.trim();
+  }
   if (error && typeof error === 'object') {
-    const message = (error as { message?: unknown }).message;
-    if (typeof message === 'string' && message.trim()) return message;
+    const obj = error as Record<string, unknown>;
+    if (typeof obj.message === 'string' && obj.message.trim() && obj.message.trim() !== '[object Object]') {
+      return obj.message.trim();
+    }
+    const details = obj.details;
+    if (details && typeof details === 'object') {
+      const nestedError = (details as Record<string, unknown>).error;
+      if (nestedError && typeof nestedError === 'object') {
+        const nestedMessage = (nestedError as Record<string, unknown>).message;
+        if (typeof nestedMessage === 'string' && nestedMessage.trim() && nestedMessage.trim() !== '[object Object]') {
+          return nestedMessage.trim();
+        }
+      }
+    }
+    try {
+      const serialized = JSON.stringify(error);
+      if (serialized && serialized !== '{}' && serialized !== '[]') {
+        return serialized;
+      }
+    } catch {
+      // Ignore circular or non-serializable objects.
+    }
   }
   return fallback;
 }

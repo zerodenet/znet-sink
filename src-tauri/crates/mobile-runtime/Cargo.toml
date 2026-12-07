@@ -25,10 +25,10 @@ wireguard = ["zero-proxy/wireguard"]
 
 [dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "macros"] }
-zero-api = { git = "https://github.com/zerodenet/core.git", rev = "e74561f99acca941bfadf0d33e35a5ef08f34086", default-features = false }
-zero-config = { git = "https://github.com/zerodenet/core.git", rev = "e74561f99acca941bfadf0d33e35a5ef08f34086", default-features = false }
-zero-engine = { git = "https://github.com/zerodenet/core.git", rev = "e74561f99acca941bfadf0d33e35a5ef08f34086", default-features = false }
-zero-proxy = { git = "https://github.com/zerodenet/core.git", rev = "e74561f99acca941bfadf0d33e35a5ef08f34086", default-features = false }
+zero-api = { git = "https://github.com/zerodenet/core.git", rev = "0ed986312a56651a0f2d165451da8d0fa6ff30f8", default-features = false }
+zero-config = { git = "https://github.com/zerodenet/core.git", rev = "0ed986312a56651a0f2d165451da8d0fa6ff30f8", default-features = false }
+zero-engine = { git = "https://github.com/zerodenet/core.git", rev = "0ed986312a56651a0f2d165451da8d0fa6ff30f8", default-features = false }
+zero-proxy = { git = "https://github.com/zerodenet/core.git", rev = "0ed986312a56651a0f2d165451da8d0fa6ff30f8", default-features = false }
 
 [dev-dependencies]
 serde_json = "1"
@@ -36,11 +36,8 @@ serde_json = "1"
 # Git dependencies do not inherit the core workspace vendor patches.
 # Select the same immutable fork packages used by that revision.
 [patch.crates-io]
-gotatun = { git = "https://github.com/zerodenet/core.git", rev = "e74561f99acca941bfadf0d33e35a5ef08f34086" }
-h2 = { git = "https://github.com/zerodenet/core.git", rev = "e74561f99acca941bfadf0d33e35a5ef08f34086" }
-hyper = { git = "https://github.com/zerodenet/core.git", rev = "e74561f99acca941bfadf0d33e35a5ef08f34086" }
-rustls = { git = "https://github.com/zerodenet/core.git", rev = "e74561f99acca941bfadf0d33e35a5ef08f34086" }
-openssl-sys = { git = "https://github.com/zerodenet/core.git", rev = "e74561f99acca941bfadf0d33e35a5ef08f34086" }
-blake3 = { git = "https://github.com/zerodenet/core.git", rev = "e74561f99acca941bfadf0d33e35a5ef08f34086" }
-quinn-proto = { git = "https://github.com/zerodenet/core.git", rev = "e74561f99acca941bfadf0d33e35a5ef08f34086" }
-h3-quinn = { git = "https://github.com/zerodenet/core.git", rev = "e74561f99acca941bfadf0d33e35a5ef08f34086" }
+h2 = { git = "https://github.com/zerodenet/core.git", rev = "0ed986312a56651a0f2d165451da8d0fa6ff30f8" }
+rustls = { git = "https://github.com/zerodenet/core.git", rev = "0ed986312a56651a0f2d165451da8d0fa6ff30f8" }
+openssl-sys = { git = "https://github.com/zerodenet/core.git", rev = "0ed986312a56651a0f2d165451da8d0fa6ff30f8" }
+quinn = { git = "https://github.com/zerodenet/core.git", rev = "0ed986312a56651a0f2d165451da8d0fa6ff30f8" }
+quinn-proto = { git = "https://github.com/zerodenet/core.git", rev = "0ed986312a56651a0f2d165451da8d0fa6ff30f8" }

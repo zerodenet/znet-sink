@@ -5,8 +5,23 @@ use crate::services::{bypass, common::lock, proxy_config};
 use crate::state::app_state::AppState;
 use serde_json::{json, Value};
 
+fn bootstrap_empty_source() -> Value {
+    // Bootstrap kernel runs with `inbounds: []` and no active proxy profile.
+    json!({ "inbounds": [] })
+}
+
+pub(crate) fn has_active_content(state: &AppState) -> AppResult<bool> {
+    Ok(lock(state.proxy_configs(), "proxy_config")?
+        .iter()
+        .any(|p| p.active && p.content.as_ref().is_some_and(Value::is_object)))
+}
+
 pub(crate) fn source(state: &AppState) -> AppResult<Value> {
     Ok(current(state)?.1)
+}
+
+pub(crate) fn source_for_read(state: &AppState) -> AppResult<Value> {
+    Ok(current_for_read(state)?.1)
 }
 
 pub(crate) fn current(state: &AppState) -> AppResult<(AppConfig, Value)> {
@@ -15,11 +30,29 @@ pub(crate) fn current(state: &AppState) -> AppResult<(AppConfig, Value)> {
         .iter()
         .find(|p| p.active)
         .cloned();
-    let base = profile
+    let active_with_content = profile.filter(|p| p.content.as_ref().is_some_and(Value::is_object));
+    let id = active_with_content.as_ref().map(|p| p.id.as_str());
+    let base = active_with_content
         .as_ref()
         .and_then(|p| p.content.clone())
-        .unwrap_or_else(|| json!({}));
-    super::local_edits::resolve(&app, profile.as_ref().map(|p| p.id.as_str()), &base)
+        .unwrap_or_else(bootstrap_empty_source);
+    super::local_edits::resolve(&app, id, &base)
+}
+
+pub(crate) fn current_for_read(state: &AppState) -> AppResult<(AppConfig, Value)> {
+    let app = lock(state.app_config(), "app_config")?.clone();
+    let profile = lock(state.proxy_configs(), "proxy_config")?
+        .iter()
+        .find(|p| p.active)
+        .cloned();
+    let active_with_content = profile.filter(|p| p.content.as_ref().is_some_and(Value::is_object));
+    let id = active_with_content.as_ref().map(|p| p.id.as_str());
+    let base = active_with_content
+        .as_ref()
+        .and_then(|p| p.content.clone())
+        .unwrap_or_else(bootstrap_empty_source);
+    let cleaned = super::local_edits::sanitize_for_read_with_source(&app, id, Some(&base));
+    super::local_edits::resolve(&cleaned, id, &base)
 }
 
 /// A hot config apply cannot silently retain an old command-owned TUN plan.
@@ -64,9 +97,75 @@ pub(crate) fn endpoint(state: &AppState) -> AppResult<(String, u16)> {
     endpoint_for(&app, &source)
 }
 
+pub(crate) fn endpoint_for_read(state: &AppState) -> AppResult<(String, u16)> {
+    let (app, source) = current_for_read(state)?;
+    endpoint_for(&app, &source)
+}
+
+/// Resolve the HTTP proxy URL for plugin network requests.
+/// Prefers the live listener owned by the running managed kernel (avoiding stale
+/// or un-reloaded ports when `reload_after_update == false`), and falls back to
+/// sanitized read-only preferences only when no managed child is running.
+pub(crate) fn plugin_network_proxy_url(state: &AppState) -> Option<String> {
+    if let Some((host, port)) = state.runtime_host().running_http_proxy_endpoint() {
+        return Some(crate::services::system_proxy::format_http_proxy_url(
+            &host, port,
+        ));
+    }
+    if state.runtime_host().owned_endpoint().is_some() {
+        return None;
+    }
+    endpoint_for_read(state)
+        .ok()
+        .map(|(host, port)| crate::services::system_proxy::format_http_proxy_url(&host, port))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LocalHttpProxyEndpoint {
+    Http { host: String, port: u16 },
+    Socks5Only,
+    Unavailable,
+}
+
+pub(crate) fn http_endpoint_from_config(config: &Value) -> LocalHttpProxyEndpoint {
+    if let Some(endpoint) = proxy_config::extract_local_http_proxy(config) {
+        return LocalHttpProxyEndpoint::Http {
+            host: endpoint.host,
+            port: endpoint.port,
+        };
+    }
+    if proxy_config::extract_local_proxy(config).is_some() {
+        return LocalHttpProxyEndpoint::Socks5Only;
+    }
+    LocalHttpProxyEndpoint::Unavailable
+}
+
+#[cfg(test)]
+pub(crate) fn http_endpoint(state: &AppState) -> AppResult<LocalHttpProxyEndpoint> {
+    let (app, source) = current(state)?;
+    let mut effective = source.clone();
+    proxy_config::project_endpoint(&mut effective, &app.local_proxy, app.overrides.listener)?;
+    Ok(http_endpoint_from_config(&effective))
+}
+
 pub(crate) fn proxy_settings(state: &AppState) -> AppResult<(String, u16, Vec<String>)> {
     let app = lock(state.app_config(), "app_config")?.clone();
     proxy_settings_for(state, &app)
+}
+
+pub(crate) fn proxy_settings_for_read(state: &AppState) -> AppResult<(String, u16, Vec<String>)> {
+    let (app, source) = current_for_read(state)?;
+    let (host, port) = state
+        .runtime_host()
+        .running_local_proxy_endpoint()
+        .map(Ok)
+        .unwrap_or_else(|| endpoint_for(&app, &source))?;
+    let native = if !app.overrides.bypass && source.pointer("/route/bypass").is_some() {
+        vec![]
+    } else {
+        app.local_proxy.bypass.clone()
+    };
+    Ok((host, port, native))
 }
 
 pub(crate) fn proxy_settings_for(
@@ -77,12 +176,13 @@ pub(crate) fn proxy_settings_for(
         .iter()
         .find(|p| p.active)
         .cloned();
-    let base = profile
+    let active_with_content = profile.filter(|p| p.content.as_ref().is_some_and(Value::is_object));
+    let id = active_with_content.as_ref().map(|p| p.id.as_str());
+    let base = active_with_content
         .as_ref()
         .and_then(|p| p.content.clone())
-        .unwrap_or_else(|| json!({}));
-    let (app, source) =
-        super::local_edits::resolve(app, profile.as_ref().map(|p| p.id.as_str()), &base)?;
+        .unwrap_or_else(bootstrap_empty_source);
+    let (app, source) = super::local_edits::resolve(app, id, &base)?;
     let (host, port) = endpoint_for(&app, &source)?;
     // Arbitrary source bypass expressions remain enforced by Zero. Native
     // exceptions must never bypass a source policy using unrelated app defaults.

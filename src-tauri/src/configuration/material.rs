@@ -2,7 +2,7 @@
 //! Protected sources must not publish into the serializable ordinary profile model.
 use crate::{
     errors::{AppError, AppResult},
-    services::proxy_config::parse_config_content,
+    services::proxy_config::parse_config_content_with_options,
 };
 use serde_json::Value;
 use std::{
@@ -19,10 +19,20 @@ pub(crate) fn import(
     content: Option<String>,
     path: Option<String>,
 ) -> AppResult<Value> {
+    import_with_options(manager, content, path, true)
+}
+
+pub(crate) fn import_with_options(
+    manager: &Manager,
+    content: Option<String>,
+    path: Option<String>,
+    preserve_rules: bool,
+) -> AppResult<Value> {
     import_for_platform(
         manager,
         content,
         path,
+        preserve_rules,
         cfg!(any(target_os = "android", target_os = "ios")),
     )
 }
@@ -31,6 +41,7 @@ fn import_for_platform(
     manager: &Manager,
     content: Option<String>,
     path: Option<String>,
+    preserve_rules: bool,
     native_mobile: bool,
 ) -> AppResult<Value> {
     if native_mobile && content.is_none() && path.is_some() {
@@ -94,7 +105,7 @@ fn import_for_platform(
             if content.len() > MAX_BYTES {
                 return Err(znet_client_core::capability::Error::BudgetExceeded);
             }
-            let value = parse_config_content(&content).map_err(|error| {
+            let value = parse_config_content_with_options(&content, preserve_rules).map_err(|error| {
                 parse_error = Some(error);
                 znet_client_core::capability::Error::InvalidRequest
             })?;

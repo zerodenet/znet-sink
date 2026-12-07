@@ -1,12 +1,16 @@
 #[path = "subscription.rs"]
 mod original;
 
-pub(crate) use original::scheduled;
 #[cfg(test)]
 pub(crate) use original::{
-    apply_managed_to_acceptance_store, complete_managed_sync_in_acceptance_store,
-    remove_managed_from_acceptance_store, should_publish_sync_error,
-    update_managed_metadata_in_acceptance_store,
+    apply_managed_to_acceptance_store, build_subscription_route_resolver_with_probes,
+    complete_managed_sync_in_acceptance_store, remove_managed_from_acceptance_store,
+    should_publish_sync_error, update_managed_metadata_in_acceptance_store,
+};
+pub(crate) use original::{
+    advanced, convert_singbox_config, looks_like_singbox_config, looks_like_surge_config,
+    parse_base64_third_party_config_if_applicable, parse_surge_config_value,
+    parse_uri_list_if_applicable, scheduled, RouteResolver,
 };
 pub use original::{
     reset_conditional_cache, ConditionalCacheReset, ParsedSubscriptionConfig, SyncAllOutcome,
@@ -54,6 +58,27 @@ fn is_clash_alias(value: &str) -> bool {
     )
 }
 
+fn is_uri_alias(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "uri" | "uri-list" | "base64-uri" | "base64-uri-list" | "v2ray" | "v2rayn"
+    )
+}
+
+fn is_singbox_alias(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "sing-box" | "singbox" | "sing-box-json" | "singbox-json"
+    )
+}
+
+fn is_surge_alias(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "surge" | "surge-ini" | "shadowrocket"
+    )
+}
+
 fn storage_format(value: Option<&str>) -> String {
     let value = value.unwrap_or_default().trim().to_ascii_lowercase();
     match value.as_str() {
@@ -61,6 +86,9 @@ fn storage_format(value: Option<&str>) -> String {
         value if is_zero_alias(value) => "zero-base64-json".to_string(),
         "clash-base64-yaml" | "base64-yaml" => "clash-base64-yaml".to_string(),
         value if is_clash_alias(value) => "clash-yaml".to_string(),
+        value if is_singbox_alias(value) => "sing-box".to_string(),
+        value if is_surge_alias(value) => "surge".to_string(),
+        value if is_uri_alias(value) => "base64-uri-list".to_string(),
         value => value.to_string(),
     }
 }
@@ -73,14 +101,15 @@ fn public_format(value: &str) -> String {
         "zero".to_string()
     } else if is_clash_alias(&value) {
         "clash".to_string()
+    } else if is_singbox_alias(&value) {
+        "sing-box".to_string()
+    } else if is_surge_alias(&value) {
+        "surge".to_string()
+    } else if is_uri_alias(&value) {
+        "uri".to_string()
     } else {
         value
     }
-}
-
-fn is_default_user_agent(value: &str) -> bool {
-    let value = value.trim().to_ascii_lowercase();
-    value.split_whitespace().count() == 1 && value.starts_with(CLIENT_USER_AGENT_PREFIX)
 }
 
 fn strip_legacy_appended_client_identity(value: &str) -> String {
@@ -97,42 +126,42 @@ fn strip_legacy_appended_client_identity(value: &str) -> String {
     tokens.join(" ")
 }
 
-fn effective_user_agent(value: Option<&str>) -> String {
+fn normalized_manual_user_agent(value: Option<&str>) -> Option<String> {
     let value = value.unwrap_or_default().trim();
     if value.is_empty() {
-        CLIENT_USER_AGENT.to_string()
+        None
     } else {
-        value.to_string()
+        Some(value.to_string())
     }
 }
 
-fn normalize_stored_user_agent(value: Option<&str>) -> String {
+fn normalize_stored_user_agent(value: Option<&str>) -> Option<String> {
     let value = value.unwrap_or_default().trim();
-    if value.is_empty() || is_default_user_agent(value) {
-        CLIENT_USER_AGENT.to_string()
+    if value.is_empty() {
+        None
     } else {
-        strip_legacy_appended_client_identity(value)
+        let cleaned = strip_legacy_appended_client_identity(value);
+        if cleaned.is_empty() {
+            None
+        } else {
+            Some(cleaned)
+        }
     }
 }
 
 fn public_user_agent(value: Option<&str>) -> Option<String> {
-    let value = value.unwrap_or_default().trim();
-    if value.is_empty() || is_default_user_agent(value) {
-        None
-    } else {
-        Some(strip_legacy_appended_client_identity(value))
-    }
+    normalize_stored_user_agent(value)
 }
 
 fn present_profile(mut profile: SubscriptionProfile) -> SubscriptionProfile {
     profile.format = public_format(&profile.format);
     profile.user_agent = public_user_agent(profile.user_agent.as_deref());
-    profile
+    profile.redacted_for_ui()
 }
 
 fn normalize_upsert(mut input: SubscriptionUpsert) -> SubscriptionUpsert {
     input.format = Some(storage_format(input.format.as_deref()));
-    input.user_agent = Some(effective_user_agent(input.user_agent.as_deref()));
+    input.user_agent = normalized_manual_user_agent(input.user_agent.as_deref());
     input
 }
 
@@ -155,8 +184,8 @@ fn migrate_profiles(state: &AppState) -> AppResult<()> {
             profile.format = next_format;
             changed = true;
         }
-        if profile.user_agent.as_deref() != Some(next_user_agent.as_str()) {
-            profile.user_agent = Some(next_user_agent);
+        if profile.user_agent != next_user_agent {
+            profile.user_agent = next_user_agent;
             changed = true;
         }
     }
@@ -380,30 +409,66 @@ pub fn parse_subscription_content(
     content: &str,
     format: &str,
 ) -> AppResult<ParsedSubscriptionConfig> {
+    parse_subscription_content_with_options(content, format, true)
+}
+
+pub(crate) fn parse_subscription_content_with_options(
+    content: &str,
+    format: &str,
+    preserve_rules: bool,
+) -> AppResult<ParsedSubscriptionConfig> {
     let format = public_format(format);
     let mut parsed = match format.as_str() {
-        "zero" => original::parse_subscription_content(content, "zero-base64-json"),
-        "clash" => original::parse_subscription_content(content, "clash-yaml")
-            .or_else(|_| original::parse_subscription_content(content, "clash-base64-yaml")),
+        "zero" => original::parse_subscription_content_with_options(
+            content,
+            "zero-base64-json",
+            preserve_rules,
+        ),
+        "clash" => original::parse_subscription_content_with_options(
+            content,
+            "clash-yaml",
+            preserve_rules,
+        )
+        .or_else(|_| {
+            original::parse_subscription_content_with_options(
+                content,
+                "clash-base64-yaml",
+                preserve_rules,
+            )
+        }),
+        "uri" => original::parse_subscription_content_with_options(
+            content,
+            "base64-uri-list",
+            preserve_rules,
+        ),
         "auto" => {
             if let Ok(value) = serde_json::from_str::<Value>(content.trim()) {
-                if looks_like_zero_config(&value) {
+                if !original::looks_like_singbox_config(&value) && looks_like_zero_config(&value) {
                     return Err(AppError::invalid_argument(
                         "明文 Zero JSON 订阅已不再支持，请使用 Base64 编码的 Zero JSON（格式：zero）",
                     ));
                 }
             }
-            original::parse_subscription_content(content, "auto")
+            original::parse_subscription_content_with_options(content, "auto", preserve_rules)
         }
-        other => original::parse_subscription_content(content, other),
+        other => original::parse_subscription_content_with_options(content, other, preserve_rules),
     }?;
 
     let source_is_clash = parsed.format.contains("clash");
+    let source_is_singbox = parsed.format.contains("sing-box");
+    let source_is_surge = parsed.format.contains("surge");
+    let source_is_uri = parsed.format.contains("uri");
     if source_is_clash {
         apply_clash_urltest_tolerances(content, &mut parsed.content);
     }
     parsed.format = if source_is_clash {
         "clash".to_string()
+    } else if source_is_singbox {
+        "sing-box".to_string()
+    } else if source_is_surge {
+        "surge".to_string()
+    } else if source_is_uri {
+        "uri".to_string()
     } else {
         "zero".to_string()
     };
@@ -523,16 +588,30 @@ mod wrapper_tests {
 
     #[test]
     fn user_agent_defaults_when_blank_and_custom_values_override() {
-        assert_eq!(effective_user_agent(None), CLIENT_USER_AGENT);
+        assert_eq!(normalized_manual_user_agent(None), None);
+        assert_eq!(normalized_manual_user_agent(Some("   ")), None);
         assert_eq!(
-            effective_user_agent(Some("CustomClient/1.0")),
-            "CustomClient/1.0"
+            normalized_manual_user_agent(Some("CustomClient/1.0")),
+            Some("CustomClient/1.0".to_string())
         );
-        assert_eq!(public_user_agent(Some(CLIENT_USER_AGENT)), None);
-        assert_eq!(public_user_agent(Some("ZNet-Sink/0.0.1")), None);
+        // Explicitly entered `ZNet-Sink/<ver>` MUST remain preserved as manual UA (never collapsed to Auto).
+        assert_eq!(
+            normalized_manual_user_agent(Some(CLIENT_USER_AGENT)),
+            Some(CLIENT_USER_AGENT.to_string())
+        );
+        assert_eq!(
+            public_user_agent(Some(CLIENT_USER_AGENT)),
+            Some(CLIENT_USER_AGENT.to_string())
+        );
+        assert_eq!(
+            public_user_agent(Some("ZNet-Sink/0.0.3")),
+            Some("ZNet-Sink/0.0.3".to_string())
+        );
+        assert_eq!(public_user_agent(None), None);
+        assert_eq!(public_user_agent(Some("")), None);
         assert_eq!(
             normalize_stored_user_agent(Some("CustomClient/1.0 ZNet-Sink/0.0.1")),
-            "CustomClient/1.0"
+            Some("CustomClient/1.0".to_string())
         );
         assert_eq!(
             public_user_agent(Some("CustomClient/1.0")),
@@ -597,5 +676,52 @@ proxy-groups:
 
         let auto = parse_subscription_content(&encoded, "auto").unwrap();
         assert_eq!(auto.content["outbound_groups"][0]["tolerance_ms"], 75);
+    }
+
+    #[test]
+    fn wrapper_canonicalizes_and_detects_base64_uri_list_subscriptions() {
+        assert_eq!(storage_format(Some("uri")), "base64-uri-list");
+        assert_eq!(storage_format(Some("v2rayn")), "base64-uri-list");
+        assert_eq!(public_format("base64-uri-list"), "uri");
+
+        let raw = "trojan://secret@example.com:443?sni=example.com#HK\n";
+        let encoded = general_purpose::STANDARD.encode(raw.as_bytes());
+
+        let auto = parse_subscription_content(&encoded, "auto").unwrap();
+        assert_eq!(auto.format, "uri");
+        assert_eq!(auto.content["outbound_groups"][0]["tag"], "Proxy");
+
+        let explicit = parse_subscription_content(&encoded, "uri").unwrap();
+        assert_eq!(explicit.format, "uri");
+        assert_eq!(explicit.content, auto.content);
+    }
+
+    #[test]
+    fn wrapper_auto_and_explicit_support_singbox_and_surge_while_rejecting_plaintext_zero() {
+        let sb = r#"{
+            "outbounds": [
+                { "type": "direct", "tag": "direct" },
+                { "type": "trojan", "tag": "HK-1", "server": "edge.example.com", "server_port": 443, "password": "secret", "tls": { "enabled": true, "server_name": "edge.example.com" } },
+                { "type": "selector", "tag": "Proxy", "outbounds": ["HK-1", "direct"] }
+            ],
+            "route": { "final": "Proxy" }
+        }"#;
+        let sb_auto = parse_subscription_content(sb, "auto").unwrap();
+        assert_eq!(sb_auto.format, "sing-box");
+        let sb_explicit = parse_subscription_content(sb, "singbox").unwrap();
+        assert_eq!(sb_explicit.format, "sing-box");
+        assert_eq!(sb_explicit.content, sb_auto.content);
+
+        let surge = "[Proxy]\nHK-1 = trojan, edge.example.com, 443, password=secret, sni=edge.example.com\n[Proxy Group]\nProxy = select, HK-1, DIRECT\n";
+        let surge_auto = parse_subscription_content(surge, "auto").unwrap();
+        assert_eq!(surge_auto.format, "surge");
+        let surge_explicit = parse_subscription_content(surge, "surge").unwrap();
+        assert_eq!(surge_explicit.format, "surge");
+        assert_eq!(surge_explicit.content, surge_auto.content);
+
+        // Plaintext Zero JSON is still rejected through the wrapper.
+        let zero_raw = r#"{"outbounds":[{"tag":"direct","protocol":{"type":"direct"}}]}"#;
+        let err = parse_subscription_content(zero_raw, "auto").unwrap_err();
+        assert!(err.message.contains("明文 Zero JSON"));
     }
 }

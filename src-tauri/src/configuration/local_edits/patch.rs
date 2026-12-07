@@ -1,4 +1,4 @@
-use super::{migrate_legacy, settings, validate_client_edits};
+use super::{migrate_legacy, prune_invalid_client_edits, settings, validate_client_edits, Edits};
 use crate::errors::{AppError, AppResult};
 use crate::models::app_config::{AppConfig, AppConfigPatch};
 use crate::services::app_config;
@@ -35,7 +35,9 @@ pub(crate) fn prepare_patch(
         || patch.routing.is_some()
         || patch.runtime.is_some();
     if !network {
-        return app_config::prepare_update(&saved, patch);
+        let mut next = app_config::prepare_update(&saved, patch)?;
+        prune_invalid_client_edits(&mut next);
+        return Ok(next);
     }
     let effective: AppConfig = serde_json::from_value(settings(&saved, id, source)?)
         .map_err(|error| AppError::invalid_argument(error.to_string()))?;
@@ -53,11 +55,11 @@ pub(crate) fn prepare_patch(
     next.runtime = saved.runtime.clone();
     next.routing = saved.routing.clone();
     next.bypass = saved.bypass.clone();
-    let edits = next.client_edits.as_mut().unwrap();
+    let mut incoming = Edits::new();
     macro_rules! field {
         ($section:literal, $key:literal, $present:expr) => {
             if $present {
-                edits.insert(
+                incoming.insert(
                     concat!($section, ".", $key).into(),
                     values[$section][$key].clone(),
                 );
@@ -105,7 +107,7 @@ pub(crate) fn prepare_patch(
         );
     }
     if patch.dns.is_some() {
-        edits.insert("dns".into(), values["dns"].clone());
+        incoming.insert("dns".into(), values["dns"].clone());
     }
     let legacy_bypass = patch
         .local_proxy
@@ -116,9 +118,22 @@ pub(crate) fn prepare_patch(
             .as_ref()
             .is_some_and(|p| p.exclude_cidrs.is_some());
     if patch.bypass.is_some() || legacy_bypass {
-        edits.insert("bypass".into(), values["bypass"].clone());
+        incoming.insert("bypass".into(), values["bypass"].clone());
     }
+    validate_client_edits(&next, &incoming)?;
+    for key in ["tun.addr", "tun.secondaryAddr"] {
+        if let Some(value) = incoming.get_mut(key) {
+            if let Some(raw) = value.as_str() {
+                *value = json!(raw.trim());
+            }
+        }
+    }
+    prune_invalid_client_edits(&mut next);
+    next.client_edits.as_mut().unwrap().extend(incoming);
     validate_client_edits(&next, next.client_edits.as_ref().unwrap())?;
+    if tun_parameters || patch.dns.is_some() {
+        super::validate_combined_tun_and_dns(&next, id, source)?;
+    }
     Ok(next)
 }
 

@@ -56,7 +56,13 @@ fn explicit_source_capabilities_survive_defaults_and_empty_values() {
 fn missing_entry_is_filled_but_explicit_empty_or_zero_is_not() {
     let mut app = AppConfig::default();
     app.dns.enabled = false;
-    assert_eq!(endpoint_for(&app, &json!({})).unwrap().1, 7890);
+    // Empty `{}` (bootstrap/no-active) must NEVER receive a phantom 127.0.0.1:7890 listener.
+    assert!(endpoint_for(&app, &json!({})).is_err());
+    // A real profile omitting `inbounds` gets filled with the client's managed mixed listener.
+    assert_eq!(
+        endpoint_for(&app, &json!({"route":{"final":{"type":"direct"}}})).unwrap().1,
+        7890
+    );
     let empty = compose(&json!({"inbounds":[]}), app.clone());
     assert_eq!(empty["inbounds"], json!([]));
     assert!(endpoint_for(&app, &empty).is_err());
@@ -145,6 +151,8 @@ fn manual_probe_uses_profile_public_url_and_native_proxy_does_not_add_client_exc
     let mut app = AppConfig::default();
     app.url_test.url = "https://client.test/204".into();
     let profile = crate::models::proxy_config::ProxyConfigProfile {
+        preserve_rules: None,
+        prefer_profile_dns: None,
         policy_selections: Default::default(),
         id: "source".into(),
         name: "source".into(),

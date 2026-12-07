@@ -196,13 +196,7 @@ const KEYS: [&str; 4] = [
 fn edited<'a>(app: &'a AppConfig, key: &str) -> Option<&'a Value> {
     app.client_edits.as_ref().and_then(|v| v.get(key))
 }
-fn exposure(host: &str) -> AppResult<&'static str> {
-    let mut ip: std::net::IpAddr = host.parse().map_err(|_| {
-        failure(
-            "runtime_network_validation",
-            "监听地址必须是有效 IP 地址；不会解析主机名或检查网络",
-        )
-    })?;
+fn exposure_from_ip(mut ip: std::net::IpAddr) -> AppResult<&'static str> {
     if let std::net::IpAddr::V6(v6) = ip {
         if let Some(v4) = v6.to_ipv4_mapped() {
             ip = v4.into();
@@ -221,6 +215,40 @@ fn exposure(host: &str) -> AppResult<&'static str> {
     } else {
         "specific-address"
     })
+}
+fn exposure(host: &str) -> AppResult<&'static str> {
+    let ip: std::net::IpAddr = host.parse().map_err(|_| {
+        failure(
+            "runtime_network_validation",
+            "监听地址必须是有效 IP 地址；不会解析主机名或检查网络",
+        )
+    })?;
+    exposure_from_ip(ip)
+}
+fn read_exposure(host: &str) -> AppResult<&'static str> {
+    let trimmed = host.trim();
+    if trimmed.eq_ignore_ascii_case("localhost") {
+        return Ok("loopback");
+    }
+    if trimmed.starts_with('[') || trimmed.ends_with(']') {
+        let bracketed = trimmed
+            .strip_prefix('[')
+            .and_then(|value| value.strip_suffix(']'))
+            .ok_or_else(|| {
+                failure(
+                    "runtime_network_validation",
+                    "监听地址必须是有效 IP 地址；不会解析主机名或检查网络",
+                )
+            })?;
+        let ipv6: std::net::Ipv6Addr = bracketed.parse().map_err(|_| {
+            failure(
+                "runtime_network_validation",
+                "监听地址必须是有效 IP 地址；不会解析主机名或检查网络",
+            )
+        })?;
+        return exposure_from_ip(std::net::IpAddr::V6(ipv6));
+    }
+    exposure(trimmed)
 }
 fn values(app: &AppConfig, source: &Value) -> AppResult<Values> {
     let native = source_guard(source)?;
@@ -284,7 +312,7 @@ fn values(app: &AppConfig, source: &Value) -> AppResult<Values> {
             Ok(Listener {
                 tag: v.tag.clone(),
                 protocol: protocol.into(),
-                exposure: exposure(&host)?,
+                exposure: read_exposure(&host)?,
                 host,
                 port,
             })
@@ -335,13 +363,14 @@ fn snapshot_from(current: Context) -> AppResult<Snapshot> {
             "出口数量超出此页面预算；请使用工作区",
         ));
     }
+    let readable = super::local_edits::sanitize_for_read(&current.app, Some(&current.profile.id));
     Ok(Snapshot {
         profile_id: Some(current.profile.id.clone()),
         profile_name: Some(current.profile.name.clone()),
         source_updated_at_unix_ms: Some(current.profile.updated_at_unix_ms.to_string()),
         binding: Some(token(&current)?),
         read_only_reason: None,
-        values: Some(values(&current.app, source)?),
+        values: Some(values(&readable, source)?),
         edited_fields: KEYS
             .iter()
             .filter(|k| edited(&current.app, k).is_some())
@@ -402,7 +431,11 @@ fn random_id() -> AppResult<String> {
     getrandom::fill(&mut bytes).map_err(|_| storage())?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
-fn normalize(current: &Context, input: &PreviewInput) -> AppResult<AppConfig> {
+fn normalize(
+    current: &Context,
+    readable: &AppConfig,
+    input: &PreviewInput,
+) -> AppResult<AppConfig> {
     if input.changes.len() > 4
         || input.reset.len() > 4
         || input.changes.is_empty() && input.reset.is_empty()
@@ -420,7 +453,7 @@ fn normalize(current: &Context, input: &PreviewInput) -> AppResult<AppConfig> {
         }
     }
     let original = values(
-        &current.app,
+        readable,
         current.profile.content.as_ref().ok_or_else(readonly)?,
     )?;
     if original.listener.is_none()
@@ -504,9 +537,12 @@ pub(crate) fn preview(state: &AppState, input: PreviewInput) -> AppResult<Plan> 
         return Err(conflict());
     }
     let source = current.profile.content.as_ref().ok_or_else(readonly)?;
-    let before = values(&current.app, source)?;
-    let next = normalize(&current, &input)?;
-    let after = values(&next, source)?;
+    let readable_before =
+        super::local_edits::sanitize_for_read(&current.app, Some(&current.profile.id));
+    let before = values(&readable_before, source)?;
+    let next = normalize(&current, &readable_before, &input)?;
+    let readable_after = super::local_edits::sanitize_for_read(&next, Some(&current.profile.id));
+    let after = values(&readable_after, source)?;
     if token(&context(state, &input.profile_id)?)? != input.binding {
         return Err(conflict());
     }

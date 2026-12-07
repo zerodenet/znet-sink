@@ -1,0 +1,984 @@
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import { getVersion } from '@tauri-apps/api/app';
+	import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+	import { CheckCircle2, Download, ExternalLink, RotateCw, Sparkles } from '@lucide/svelte';
+	import { Card } from '$lib/components/ui/card';
+	import * as Select from '$lib/components/ui/select';
+	import { Switch } from '$lib/components/ui/switch';
+	import { getMobilePlatformSnapshot, type MobilePlatformSnapshot } from '$lib/features/mobile/runtime';
+	import {
+		AndroidUpdateController,
+		type AndroidUpdateView,
+	} from '$lib/features/mobile/android-update';
+	import {
+		MobileReleaseBrowser,
+		releaseComparison,
+		type ReleaseBrowserState,
+	} from '$lib/features/mobile/release-browser';
+	import {
+		MobileReleasePreferences,
+		type ReleasePreferenceState,
+	} from '$lib/features/mobile/release-preferences';
+	import {
+		MobileReleaseSchedule,
+		type ReleaseScheduleState,
+	} from '$lib/features/mobile/release-schedule';
+	import { formatMobileBytes } from '$lib/features/mobile-v2/helpers';
+	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
+	import { androidUpdateGateway, mobileReleaseGateway } from '$lib/services/mobile-release';
+	import { openExternalUrl } from '$lib/services/platform';
+	import type {
+		AndroidReleaseAsset,
+		AndroidUpdateState,
+		MobileRelease,
+		MobileReleaseChannel,
+		ReleasePreferences,
+	} from '$lib/types/mobile-release';
+	import MobileSubHeader from '../shared/MobileSubHeader.svelte';
+
+	const RELEASES_URL = 'https://github.com/zerodenet/znet-sink/releases';
+	const CORE_RELEASES_URL = 'https://github.com/zerodenet/core/releases';
+	const ALLOWED_RELEASE_URL_RE = /^https:\/\/github\.com\/zerodenet\/(?:znet-sink|core)\/releases(?:\/|$)/;
+	const SELECT_TRIGGER_CLASS =
+		'flex h-11 w-auto min-w-0 max-w-[64%] items-center justify-end gap-1.5 rounded-[10px] border-0 bg-transparent px-1 text-right text-[16px] leading-[22px] font-normal text-m-blue shadow-none focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue [&_svg]:text-m-dim';
+	const SELECT_CONTENT_CLASS =
+		'rounded-[14px] border border-m-line bg-m-card p-1 text-m-text shadow-lg';
+	const SELECT_ITEM_CLASS =
+		'min-h-[44px] rounded-[10px] py-2 pr-9 pl-3 font-num tnum text-[14px] leading-[20px] text-m-text data-highlighted:bg-m-fill data-highlighted:text-m-text';
+	const CHANNELS: ReadonlyArray<{ value: MobileReleaseChannel; label: string }> = [
+		{ value: 'stable', label: '稳定版' },
+		{ value: 'preview', label: '测试版' },
+		{ value: 'test', label: '开发版' },
+	];
+
+	const isTauriRuntime =
+		typeof window !== 'undefined' &&
+		Boolean((window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
+
+	const browser = new MobileReleaseBrowser(
+		mobileReleaseGateway,
+		(value) => {
+			catalogState = value;
+		},
+		'client',
+	);
+	let catalogState = $state<ReleaseBrowserState>(browser.state);
+
+	const kernelBrowser = new MobileReleaseBrowser(
+		mobileReleaseGateway,
+		(value) => {
+			kernelCatalogState = value;
+		},
+		'kernel',
+	);
+	let kernelCatalogState = $state<ReleaseBrowserState>(kernelBrowser.state);
+	let selectedKernelTag = $state('');
+
+	const preferences = new MobileReleasePreferences(mobileReleaseGateway, (value) => {
+		preferenceState = value;
+	});
+	let preferenceState = $state<ReleasePreferenceState>(preferences.state);
+
+	const schedule = new MobileReleaseSchedule(mobileReleaseGateway, (value) => {
+		scheduleState = value;
+	});
+	let scheduleState = $state<ReleaseScheduleState>(schedule.state);
+
+	const androidOwner = new AndroidUpdateController(androidUpdateGateway, (value) => {
+		androidView = value;
+	});
+	let androidView = $state<AndroidUpdateView>(androidOwner.state);
+
+	let runtimeVersion = $state<string | null>(null);
+	let platform = $state<MobilePlatformSnapshot | null>(null);
+	let fallbackChannel = $state<MobileReleaseChannel>('stable');
+	let fallbackAutoCheck = $state(false);
+	let destroyed = false;
+
+	const currentVersionRaw = $derived((runtimeVersion ?? mobileApp.appVersion ?? '').trim() || null);
+	const appVersionDisplay = $derived.by(() => {
+		if (!currentVersionRaw) return null;
+		const stripped = currentVersionRaw.replace(/^v/i, '').trim();
+		return stripped || null;
+	});
+	const coreVersionDisplay = $derived.by(() => {
+		const raw = mobileApp.coreVersion?.trim();
+		if (!raw || raw === '未知' || raw === '内核未接入') return '未接入';
+		const stripped = raw.replace(/^v/i, '').trim();
+		return stripped || '未接入';
+	});
+
+	const activeChannel = $derived<MobileReleaseChannel>(
+		isTauriRuntime ? preferenceState.draft.clientChannel : fallbackChannel,
+	);
+	const activeKernelChannel = $derived<MobileReleaseChannel>(
+		isTauriRuntime ? preferenceState.draft.kernelChannel : fallbackChannel,
+	);
+	const autoCheckEnabled = $derived(
+		isTauriRuntime ? preferenceState.draft.clientAutoCheck : fallbackAutoCheck,
+	);
+	const preferenceBusy = $derived(
+		isTauriRuntime &&
+			(preferenceState.phase === 'loading' ||
+				preferenceState.phase === 'saving' ||
+				preferenceState.phase === 'confirming' ||
+				preferenceState.phase === 'checking'),
+	);
+	const canConfirmPreferenceReceipt = $derived(
+		isTauriRuntime &&
+			preferenceState.phase === 'unknown' &&
+			!preferenceState.confirmAttempted &&
+			preferenceState.operation?.state === 'saved-awaiting-confirm' &&
+			Boolean(preferenceState.operation?.reviewBinding),
+	);
+
+	const checking = $derived(catalogState.phase === 'checking');
+	const kernelChecking = $derived(kernelCatalogState.phase === 'checking');
+	const kernelCatalog = $derived(kernelCatalogState.catalog);
+	const kernelReleases = $derived(kernelCatalog?.releases ?? []);
+	const latestKernelRelease = $derived(kernelReleases[0] ?? null);
+	const latestKernelVersionLabel = $derived.by(() => {
+		if (kernelChecking && !latestKernelRelease) return '获取中…';
+		const raw = latestKernelRelease?.version?.trim() || latestKernelRelease?.tagName?.trim();
+		if (!raw) return kernelCatalogState.phase === 'error' ? '获取失败' : '暂无';
+		return raw.startsWith('v') ? raw : `v${raw}`;
+	});
+	const activeChannelLabel = $derived(
+		CHANNELS.find((item) => item.value === activeChannel)?.label ?? '稳定版',
+	);
+	const selectedKernelRelease = $derived(
+		kernelReleases.find((release) => release.tagName === selectedKernelTag) ?? null,
+	);
+	const selectedKernelTriggerLabel = $derived.by(() => {
+		if (kernelChecking) return '检查中…';
+		if (selectedKernelRelease) {
+			const idx = kernelReleases.findIndex((r) => r.tagName === selectedKernelRelease.tagName);
+			return formatKernelOptionLabel(selectedKernelRelease, idx >= 0 ? idx : 0);
+		}
+		return '暂无版本';
+	});
+	const selectedKernelReleaseUrl = $derived.by(() => {
+		const trimmed = selectedKernelRelease?.releaseUrl?.trim();
+		if (trimmed && ALLOWED_RELEASE_URL_RE.test(trimmed)) return trimmed;
+		return null;
+	});
+	const comparison = $derived(releaseComparison(catalogState.catalog, currentVersionRaw));
+	const latestRelease = $derived(catalogState.catalog?.releases[0] ?? null);
+	const latestVersionLabel = $derived.by(() => {
+		const raw = latestRelease?.version?.trim();
+		if (!raw) return null;
+		return raw.startsWith('v') ? raw : `v${raw}`;
+	});
+	const publishedDateLabel = $derived.by(() => {
+		const raw = latestRelease?.publishedAt?.trim();
+		if (!raw) return null;
+		const parsed = Date.parse(raw);
+		if (!Number.isFinite(parsed)) return null;
+		const d = new Date(parsed);
+		const pad = (n: number) => String(n).padStart(2, '0');
+		return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+	});
+
+	const isAndroid = $derived(platform?.platform === 'android');
+	const kernelFootnote = $derived.by(() => {
+		if (kernelCatalogState.phase === 'error') {
+			return { isError: true, text: '内核版本检查失败，请检查网络后重试' };
+		}
+		if (kernelCatalogState.phase === 'ready' && kernelReleases.length === 0) {
+			return {
+				isError: false,
+				text:
+					isAndroid || kernelCatalog?.targetStatus === 'bundled-via-client'
+						? 'Android 内核随客户端更新，当前渠道暂无可用版本'
+						: '当前渠道暂无可用内核版本',
+			};
+		}
+		if (isAndroid || kernelCatalog?.targetStatus === 'bundled-via-client') {
+			return { isError: false, text: 'Android 内核随客户端更新' };
+		}
+		if (selectedKernelRelease) {
+			return { isError: false, text: '点击右侧「发布页」可查看内核变更说明' };
+		}
+		return null;
+	});
+	const androidSnapshot = $derived(isAndroid ? androidView.snapshot : null);
+	const androidReady = $derived(androidView.phase === 'ready');
+	const androidActive = $derived(
+		Boolean(
+			androidSnapshot &&
+				!['idle', 'cancelled', 'failed', 'installed-confirmed', 'store-managed'].includes(
+					androidSnapshot.state,
+				),
+		),
+	);
+	const androidCanDownload = $derived(
+		Boolean(
+			isAndroid &&
+				androidReady &&
+				androidSnapshot &&
+				['idle', 'cancelled', 'failed', 'installed-confirmed'].includes(androidSnapshot.state),
+		),
+	);
+	const latestApkAsset = $derived.by<AndroidReleaseAsset | null>(() => {
+		const assets = latestRelease?.androidAssets;
+		if (!assets || assets.length === 0) return null;
+		return assets.find((a) => /arm64|universal/i.test(a.name)) ?? assets[0] ?? null;
+	});
+	const downloadProgress = $derived.by(() => {
+		if (!androidSnapshot?.sizeBytes) return null;
+		const total = Number(androidSnapshot.sizeBytes);
+		const done = Number(androidSnapshot.downloadedBytes);
+		if (!Number.isFinite(total) || total <= 0 || !Number.isFinite(done)) return null;
+		const pct = Math.max(0, Math.min(100, Math.round((done / total) * 100)));
+		return {
+			pct,
+			label: `${formatMobileBytes(done)} / ${formatMobileBytes(total)}`,
+		};
+	});
+
+	const androidStatusText = $derived.by(() => {
+		if (!androidSnapshot) return null;
+		const labels: Record<AndroidUpdateState, string | null> = {
+			idle: null,
+			queued: '正在准备下载…',
+			downloading: '正在下载新版本…',
+			paused: '下载已暂停，等待网络恢复',
+			verifying: '正在校验安装包…',
+			ready: '安装包已就绪，点击安装',
+			'preparing-install': '正在启动系统安装…',
+			'awaiting-user': '请在系统弹窗中确认安装',
+			installing: '正在安装更新…',
+			'installed-confirmed': '更新已安装完成',
+			cancelled: '已取消下载',
+			failed: humanizeAndroidError(androidSnapshot.reason),
+			unknown: '更新状态待刷新，请重新检查',
+			'store-managed': '当前版本由应用商店管理更新',
+		};
+		return labels[androidSnapshot.state];
+	});
+
+	const statusSummary = $derived.by(() => {
+		if (checking) return { tone: 'muted' as const, text: '正在检查更新…' };
+		if (androidStatusText && androidSnapshot?.state !== 'idle' && androidSnapshot?.state !== 'cancelled') {
+			const tone =
+				androidSnapshot?.state === 'failed'
+					? ('error' as const)
+					: androidSnapshot?.state === 'installed-confirmed'
+						? ('success' as const)
+						: ('accent' as const);
+			return { tone, text: androidStatusText };
+		}
+		if (catalogState.phase === 'error') {
+			return { tone: 'error' as const, text: '检查更新失败，请检查网络后重试' };
+		}
+		if (catalogState.phase === 'ready' && catalogState.catalogCurrent) {
+			if (comparison === 'available' && latestVersionLabel) {
+				return { tone: 'accent' as const, text: `发现新版本 ${latestVersionLabel}` };
+			}
+			if (comparison === 'no-update') {
+				return { tone: 'success' as const, text: '当前已是最新版本' };
+			}
+			if (comparison === 'no-release') {
+				return { tone: 'muted' as const, text: '当前渠道暂无新版本' };
+			}
+		}
+		return { tone: 'muted' as const, text: '点击下方「检查更新」获取最新版本' };
+	});
+
+	const hasConditionalPrimaryAction = $derived(
+		androidSnapshot?.state === 'ready' ||
+			androidSnapshot?.state === 'awaiting-user' ||
+			androidSnapshot?.state === 'store-managed' ||
+			androidActive ||
+			(comparison === 'available' && Boolean(latestRelease)),
+	);
+
+	function humanizeAndroidError(reason: string | null): string {
+		if (!reason) return '下载或安装失败，请重试';
+		const map: Record<string, string> = {
+			'package-mismatch': '安装包与当前应用不匹配',
+			'version-not-newer': '安装包版本不高于当前版本',
+			'sdk-incompatible': '安装包不支持当前系统版本',
+			'abi-incompatible': '安装包不兼容当前设备架构',
+			'signer-mismatch': '安装包签名不一致，已取消安装',
+			'digest-mismatch': '安装包校验失败，请重新下载',
+			'unknown-source-permission-required': '请先在系统设置中允许安装应用',
+			'system-user-cancelled-or-verification-aborted': '已取消安装',
+			'system-install-blocked': '系统阻止了此次安装',
+			'system-storage-unavailable': '设备存储空间不足',
+			'storage-budget-unavailable': '设备存储空间不足',
+			'download-network-interrupted': '网络中断，请稍后重试',
+		};
+		return map[reason] ?? '下载或安装失败，请重试';
+	}
+
+	function createOperationId(): string {
+		if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+			return crypto.randomUUID();
+		}
+		const bytes = crypto.getRandomValues(new Uint8Array(16));
+		bytes[6] = (bytes[6] & 15) | 64;
+		bytes[8] = (bytes[8] & 63) | 128;
+		const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+		return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+	}
+
+	function formatKernelOptionLabel(release: MobileRelease, index: number): string {
+		const raw = release.version.trim();
+		const normalized = raw.startsWith('v') ? raw : /^\d/.test(raw) ? `v${raw}` : raw;
+		return index === 0 ? `${normalized} · 最新` : normalized;
+	}
+
+	function safeReleaseUrl(url: string | null | undefined, fallback: string): string {
+		const trimmed = url?.trim();
+		if (trimmed && ALLOWED_RELEASE_URL_RE.test(trimmed)) return trimmed;
+		return fallback;
+	}
+
+	$effect(() => {
+		browser.select('client', activeChannel);
+	});
+
+	$effect(() => {
+		kernelBrowser.select('kernel', activeKernelChannel);
+	});
+
+	$effect(() => {
+		if (kernelReleases.length === 0) {
+			selectedKernelTag = '';
+			return;
+		}
+		if (!selectedKernelTag || !kernelReleases.some((r) => r.tagName === selectedKernelTag)) {
+			selectedKernelTag = kernelReleases[0].tagName;
+		}
+	});
+
+	$effect(() => {
+		const saved = scheduleState.snapshot;
+		if (scheduleState.phase === 'ready' && saved && saved.clientChannel === activeChannel) {
+			browser.acceptCached(saved.cachedCatalog, saved.cacheCurrent);
+		}
+	});
+
+	async function handleCheckUpdates() {
+		if (checking) return;
+		if (!isTauriRuntime) {
+			mobileApp.showToast('当前为浏览器预览，请在客户端内检查更新');
+			return;
+		}
+		await browser.check();
+		if (destroyed) return;
+		void schedule.read();
+		if (isAndroid) {
+			void androidOwner.read();
+		}
+	}
+
+	async function handleCheckKernelUpdates() {
+		if (kernelChecking) return;
+		if (!isTauriRuntime) {
+			mobileApp.showToast('请在客户端内检查内核版本');
+			return;
+		}
+		await kernelBrowser.check();
+	}
+
+	async function persistPreference(
+		patch: Partial<Pick<ReleasePreferences, 'clientChannel' | 'kernelChannel' | 'clientAutoCheck'>>,
+	) {
+		if (preferenceBusy) return;
+		if (!isTauriRuntime) {
+			if (patch.clientChannel) fallbackChannel = patch.clientChannel;
+			if (typeof patch.clientAutoCheck === 'boolean') fallbackAutoCheck = patch.clientAutoCheck;
+			return;
+		}
+		if (preferenceState.phase !== 'ready' || !preferenceState.snapshot) {
+			mobileApp.showToast('正在加载更新设置，请稍后再试');
+			return;
+		}
+		const prev = preferenceState.snapshot.preferences;
+		const next: ReleasePreferences = { ...prev, ...patch };
+		if (
+			next.clientChannel === prev.clientChannel &&
+			next.kernelChannel === prev.kernelChannel &&
+			next.clientAutoCheck === prev.clientAutoCheck
+		) {
+			return;
+		}
+		preferences.edit(next);
+		await preferences.save();
+		if (destroyed) return;
+		if (preferenceState.phase === 'ready' && !preferenceState.error) {
+			if (patch.clientChannel) {
+				browser.select('client', patch.clientChannel);
+			}
+			if (patch.kernelChannel) {
+				kernelBrowser.select('kernel', patch.kernelChannel);
+				selectedKernelTag = '';
+			}
+			void schedule.read();
+			mobileApp.showToast('更新设置已保存');
+		} else {
+			if (preferenceState.phase === 'ready') {
+				preferences.discardDraft();
+			}
+			mobileApp.showToast('保存设置失败，请稍后重试');
+		}
+	}
+
+	function handleChannelChange(value: string) {
+		if (value !== 'stable' && value !== 'preview' && value !== 'test') return;
+		void persistPreference({ clientChannel: value, kernelChannel: value });
+	}
+
+	function handleAutoCheckChange(checked: boolean) {
+		void persistPreference({ clientAutoCheck: checked });
+	}
+
+	async function handleConfirmPreferenceReceipt() {
+		if (!canConfirmPreferenceReceipt) return;
+		await preferences.confirm();
+		if (destroyed) return;
+		if (preferenceState.phase === 'ready' && !preferenceState.error) {
+			browser.select('client', preferenceState.draft.clientChannel);
+			kernelBrowser.select('kernel', preferenceState.draft.kernelChannel);
+			void schedule.read();
+			mobileApp.showToast('更新设置已保存');
+		}
+	}
+
+	async function handleDownloadApk() {
+		if (!latestRelease || !latestApkAsset || !androidCanDownload || !catalogState.catalogCurrent) {
+			return;
+		}
+		await androidOwner.download(activeChannel, latestRelease.tagName, latestApkAsset, createOperationId());
+	}
+
+	async function handleInstallApk() {
+		const opId = androidSnapshot?.operationId;
+		if (!opId || !androidReady || androidSnapshot?.state !== 'ready') return;
+		await androidOwner.action('install', opId);
+	}
+
+	async function handleOpenReleasePage(
+		url = latestRelease?.releaseUrl || RELEASES_URL,
+		fallback = RELEASES_URL,
+	) {
+		const target = safeReleaseUrl(url, fallback);
+		try {
+			await openExternalUrl(target);
+		} catch {
+			mobileApp.showToast('无法打开外部链接，请在浏览器中访问');
+		}
+	}
+
+	onMount(() => {
+		let unlisten: UnlistenFn | null = null;
+		let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+		if (isTauriRuntime) {
+			void Promise.allSettled([getVersion(), getMobilePlatformSnapshot()]).then(([verRes, platRes]) => {
+				if (destroyed) return;
+				if (verRes.status === 'fulfilled' && verRes.value.trim()) {
+					runtimeVersion = verRes.value.trim();
+				}
+				if (platRes.status === 'fulfilled') {
+					platform = platRes.value;
+					if (platRes.value.platform === 'android') {
+						void androidOwner.read();
+					}
+				}
+			});
+			void preferences.read();
+			void schedule.read();
+			void kernelBrowser.check();
+
+			void listen('mobile-release:schedule-updated', () => {
+				if (!destroyed) void schedule.read();
+			})
+				.then((stop) => {
+					if (destroyed) stop();
+					else unlisten = stop;
+				})
+				.catch(() => {});
+
+			pollTimer = setInterval(() => {
+				if (
+					!destroyed &&
+					document.visibilityState === 'visible' &&
+					isAndroid &&
+					androidView.phase === 'ready' &&
+					androidActive
+				) {
+					void androidOwner.read();
+				}
+			}, 2000);
+		}
+
+		const handleVisibility = () => {
+			if (destroyed || !isTauriRuntime || document.visibilityState !== 'visible') return;
+			void schedule.read();
+			void preferences.read();
+			if (isAndroid) void androidOwner.read();
+		};
+		document.addEventListener('visibilitychange', handleVisibility);
+
+		return () => {
+			destroyed = true;
+			if (pollTimer !== null) clearInterval(pollTimer);
+			document.removeEventListener('visibilitychange', handleVisibility);
+			unlisten?.();
+			browser.destroy();
+			kernelBrowser.destroy();
+			preferences.destroy();
+			schedule.destroy();
+			androidOwner.destroy();
+		};
+	});
+</script>
+
+<div class="flex min-h-0 flex-1 flex-col overflow-hidden bg-m-bg">
+	<MobileSubHeader title="检查更新" />
+
+	<div class="flex min-h-0 flex-1 flex-col overflow-y-auto pb-[max(32px,env(safe-area-inset-bottom,0px))] [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
+		<!-- Card 1: Clean sing-box Style Top Hero -->
+		<Card variant="mobile" class="mx-4 mt-2 mb-0 px-5 py-6">
+			<div class="flex flex-col items-center text-center">
+				<img
+					src="/app-icon-bg.png"
+					alt="ZNet Sink"
+					class="size-14 rounded-full object-contain m-dark:ring-1 m-dark:ring-white/10"
+				/>
+				<div class="mt-3 text-[17px] leading-[22px] font-semibold tracking-normal text-m-text">
+					ZNet Sink
+				</div>
+				<div class="mt-1 font-num tnum text-[13px] leading-[18px] font-normal text-m-muted">
+					{#if appVersionDisplay}
+						<div>Version {appVersionDisplay}</div>
+					{:else if !isTauriRuntime}
+						<div>Version 未获取</div>
+					{/if}
+				</div>
+
+				<div
+					role="status"
+					class="mt-2.5 flex items-center justify-center gap-1.5 text-[14px] leading-[20px] {statusSummary.tone === 'error'
+						? 'font-medium text-m-red'
+						: statusSummary.tone === 'success'
+							? 'font-medium text-m-green'
+							: statusSummary.tone === 'accent'
+								? 'font-medium text-m-blue'
+								: 'font-normal text-m-muted'}"
+				>
+					{#if statusSummary.tone === 'success'}
+						<CheckCircle2 size={15} strokeWidth={1.75} class="flex-none" aria-hidden="true" />
+					{:else if statusSummary.tone === 'accent' && !androidActive}
+						<Sparkles size={15} strokeWidth={1.75} class="flex-none" aria-hidden="true" />
+					{/if}
+					<span>{statusSummary.text}</span>
+				</div>
+
+				{#if androidActive && downloadProgress}
+					<div class="mt-3.5 w-full">
+						<div class="h-1.5 w-full overflow-hidden rounded-full bg-m-fill">
+							<div
+								class="h-full rounded-full bg-m-accent-solid transition-[width] duration-200"
+								style="width: {downloadProgress.pct}%"
+							></div>
+						</div>
+						<div class="mt-1.5 flex items-center justify-between font-num tnum text-[12px] leading-[16px] text-m-muted">
+							<span>{downloadProgress.label}</span>
+							<span>{downloadProgress.pct}%</span>
+						</div>
+					</div>
+				{/if}
+			</div>
+		</Card>
+
+		<!-- 操作 Section: Standalone 52px Single-Row 检查更新 Card + Conditional Primary Action -->
+		<div class="shrink-0 px-7 pt-4 pb-1.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+			操作
+		</div>
+		<Card variant="mobile" class="mx-4 mb-0">
+			<button
+				data-slot="surface-button"
+				type="button"
+				disabled={checking}
+				class="flex min-h-[52px] w-full items-center gap-3 px-4 py-2.5 text-left text-[16px] leading-[22px] font-normal tracking-normal text-m-blue transition-colors duration-150 active:bg-m-bg/60 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+				onclick={() => void handleCheckUpdates()}
+			>
+				<RotateCw
+					size={18}
+					strokeWidth={1.8}
+					class="flex-none {checking ? 'animate-spin' : ''}"
+					aria-hidden="true"
+				/>
+				<span>{checking ? '正在检查更新…' : '检查更新'}</span>
+			</button>
+		</Card>
+
+		{#if hasConditionalPrimaryAction}
+			<div class="mx-4 mt-2.5 flex flex-col gap-2">
+				{#if androidSnapshot?.state === 'ready'}
+					{#if androidSnapshot.installPermission === 'blocked'}
+						<button
+							data-slot="surface-button"
+							type="button"
+							disabled={!androidReady}
+							class="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[14px] bg-m-accent-solid px-4 text-[15px] leading-[20px] font-medium text-white transition-opacity duration-150 active:opacity-80 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+							onclick={() => void androidOwner.action('settings')}
+						>
+							<span>前往系统设置允许安装</span>
+						</button>
+					{:else}
+						<button
+							data-slot="surface-button"
+							type="button"
+							disabled={!androidReady || !androidSnapshot.operationId}
+							class="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[14px] bg-m-accent-solid px-4 text-[15px] leading-[20px] font-medium text-white transition-opacity duration-150 active:opacity-80 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+							onclick={() => void handleInstallApk()}
+						>
+							<Download size={16} strokeWidth={1.75} aria-hidden="true" />
+							<span>立即安装</span>
+						</button>
+					{/if}
+				{:else if androidSnapshot?.state === 'awaiting-user'}
+					<button
+						data-slot="surface-button"
+						type="button"
+						disabled={!androidReady || !androidSnapshot.confirmationAvailable}
+						class="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[14px] bg-m-accent-solid px-4 text-[15px] leading-[20px] font-medium text-white transition-opacity duration-150 active:opacity-80 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						onclick={() => void androidOwner.action('confirm')}
+					>
+						<span>打开系统安装确认</span>
+					</button>
+				{:else if androidSnapshot?.state === 'store-managed'}
+					<button
+						data-slot="surface-button"
+						type="button"
+						disabled={!androidReady}
+						class="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[14px] bg-m-accent-solid px-4 text-[15px] leading-[20px] font-medium text-white transition-opacity duration-150 active:opacity-80 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						onclick={() => void androidOwner.action('store')}
+					>
+						<span>前往应用商店更新</span>
+					</button>
+				{:else if androidActive}
+					<button
+						data-slot="surface-button"
+						type="button"
+						disabled={!androidReady}
+						class="inline-flex min-h-[48px] w-full items-center justify-center rounded-[14px] bg-m-card px-4 text-[15px] leading-[20px] font-medium text-m-red shadow-(--m-card-shadow) transition-opacity duration-150 active:opacity-70 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						onclick={() => void androidOwner.action('cancel')}
+					>
+						取消下载
+					</button>
+				{:else if comparison === 'available' && latestRelease}
+					{#if isAndroid && latestApkAsset && androidCanDownload && catalogState.catalogCurrent}
+						<button
+							data-slot="surface-button"
+							type="button"
+							class="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[14px] bg-m-accent-solid px-4 text-[15px] leading-[20px] font-medium text-white transition-opacity duration-150 active:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+							onclick={() => void handleDownloadApk()}
+						>
+							<Download size={16} strokeWidth={1.75} aria-hidden="true" />
+							<span>下载并安装</span>
+						</button>
+					{:else if isTauriRuntime}
+						<button
+							data-slot="surface-button"
+							type="button"
+							class="inline-flex min-h-[48px] w-full items-center justify-center gap-1.5 rounded-[14px] bg-m-blue-soft px-4 text-[15px] leading-[20px] font-medium text-m-blue transition-opacity duration-150 active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+							onclick={() => void handleOpenReleasePage(latestRelease.releaseUrl)}
+						>
+							<span>前往发布页</span>
+							<ExternalLink size={14} strokeWidth={1.75} aria-hidden="true" />
+						</button>
+					{:else}
+						<a
+							href={latestRelease.releaseUrl || RELEASES_URL}
+							target="_blank"
+							rel="noopener noreferrer"
+							class="inline-flex min-h-[48px] w-full items-center justify-center gap-1.5 rounded-[14px] bg-m-blue-soft px-4 text-[15px] leading-[20px] font-medium text-m-blue transition-opacity duration-150 active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						>
+							<span>前往发布页</span>
+							<ExternalLink size={14} strokeWidth={1.75} aria-hidden="true" />
+						</a>
+					{/if}
+				{/if}
+			</div>
+		{/if}
+
+		<!-- Card 2: 关于内核 -->
+		<div class="shrink-0 px-7 pt-4 pb-1.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+			关于内核
+		</div>
+		<Card variant="mobile" class="mx-4 mb-0">
+			<!-- 第 1 行：当前版本 -->
+			<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4">
+				<span class="flex-none text-[16px] leading-[22px] font-normal tracking-normal text-m-text">
+					当前版本
+				</span>
+				<span class="min-w-0 truncate text-right font-num tnum text-[15px] leading-[20px] font-normal text-m-muted">
+					{coreVersionDisplay}
+				</span>
+			</div>
+
+			<!-- 第 2 行：最新版本 + 右侧拉取刷新按钮 -->
+			<div class="flex min-h-[52px] items-center justify-between gap-2 border-b-[0.5px] border-m-line pr-1.5 pl-4">
+				<span class="flex-none text-[16px] leading-[22px] font-normal tracking-normal text-m-text">
+					最新版本
+				</span>
+				<div class="flex min-w-0 items-center gap-0.5">
+					<span
+						class="min-w-0 truncate text-right font-num tnum text-[15px] leading-[20px] font-normal {kernelCatalogState.phase === 'error'
+							? 'text-m-red'
+							: 'text-m-muted'}"
+					>
+						{latestKernelVersionLabel}
+					</span>
+					<button
+						data-slot="surface-button"
+						type="button"
+						disabled={kernelChecking}
+						aria-label="刷新最新内核版本"
+						class="grid size-11 flex-none place-items-center rounded-full text-m-blue transition-opacity duration-150 active:bg-m-blue-soft/60 active:opacity-70 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+						onclick={() => void handleCheckKernelUpdates()}
+					>
+						<RotateCw
+							size={16}
+							strokeWidth={1.75}
+							class={kernelChecking ? 'animate-spin' : ''}
+							aria-hidden="true"
+						/>
+					</button>
+				</div>
+			</div>
+
+			<!-- 第 3 行：切换版本（无框透明内联 Select） -->
+			<div class="flex min-h-[52px] items-center justify-between gap-3 px-4">
+				<span class="flex-none text-[16px] leading-[22px] font-normal tracking-normal text-m-text">
+					切换版本
+				</span>
+				<Select.Root
+					type="single"
+					bind:value={selectedKernelTag}
+					onOpenChange={(open) => {
+						if (open && !kernelCatalog && !kernelChecking && isTauriRuntime) {
+							void handleCheckKernelUpdates();
+						}
+					}}
+				>
+					<Select.Trigger aria-label="切换版本" class={SELECT_TRIGGER_CLASS}>
+						<span class="truncate font-num tnum {selectedKernelRelease ? '' : 'text-m-muted'}">
+							{selectedKernelTriggerLabel}
+						</span>
+					</Select.Trigger>
+					<Select.Content class={SELECT_CONTENT_CLASS}>
+						{#if kernelReleases.length > 0}
+							{#each kernelReleases as release, index (release.tagName)}
+								<Select.Item
+									value={release.tagName}
+									label={formatKernelOptionLabel(release, index)}
+									class={SELECT_ITEM_CLASS}
+								/>
+							{/each}
+						{:else}
+							<Select.Item
+								value="__empty"
+								disabled
+								label={kernelChecking
+									? '正在获取内核版本…'
+									: kernelCatalogState.phase === 'error'
+										? '获取失败，请点上方刷新重试'
+										: '暂无可选内核版本'}
+								class="min-h-[44px] rounded-[10px] py-2 pr-9 pl-3 text-[13px] leading-[18px] text-m-muted"
+							/>
+						{/if}
+					</Select.Content>
+				</Select.Root>
+			</div>
+		</Card>
+		{#if kernelFootnote || selectedKernelReleaseUrl}
+			<div class="flex shrink-0 items-center justify-between gap-3 px-7 pt-1.5">
+				<p
+					role={kernelFootnote?.isError ? 'alert' : undefined}
+					class="min-w-0 flex-1 text-[13px] leading-[18px] font-normal {kernelFootnote?.isError
+						? 'text-m-red'
+						: 'text-m-muted'}"
+				>
+					{kernelFootnote?.text ?? 'Android 内核随客户端更新'}
+				</p>
+				{#if selectedKernelReleaseUrl}
+					{#if isTauriRuntime}
+						<button
+							data-slot="surface-button"
+							type="button"
+							class="inline-flex min-h-[32px] flex-none items-center gap-1 rounded-[8px] px-1 text-[13px] leading-[18px] font-normal text-m-blue transition-opacity duration-150 active:opacity-65 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+							onclick={() => void handleOpenReleasePage(selectedKernelReleaseUrl, CORE_RELEASES_URL)}
+						>
+							<span>发布页</span>
+							<ExternalLink size={12} strokeWidth={1.75} aria-hidden="true" />
+						</button>
+					{:else}
+						<a
+							href={safeReleaseUrl(selectedKernelReleaseUrl, CORE_RELEASES_URL)}
+							target="_blank"
+							rel="noopener noreferrer"
+							class="inline-flex min-h-[32px] flex-none items-center gap-1 rounded-[8px] px-1 text-[13px] leading-[18px] font-normal text-m-blue transition-opacity duration-150 active:opacity-65 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						>
+							<span>发布页</span>
+							<ExternalLink size={12} strokeWidth={1.75} aria-hidden="true" />
+						</a>
+					{/if}
+				{/if}
+			</div>
+		{/if}
+
+		<!-- Card 3: Clean 更新偏好 (2 simple rows) -->
+		<div class="shrink-0 px-7 pt-5 pb-1.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+			更新偏好
+		</div>
+		<Card variant="mobile" class="mx-4 mb-0">
+			<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4">
+				<span class="flex-none text-[16px] leading-[22px] font-normal tracking-normal text-m-text">
+					更新渠道
+				</span>
+				<Select.Root
+					type="single"
+					value={activeChannel}
+					disabled={preferenceBusy}
+					onValueChange={(next) => {
+						if (next) handleChannelChange(next);
+					}}
+				>
+					<Select.Trigger aria-label="更新渠道" class={SELECT_TRIGGER_CLASS}>
+						<span class="truncate">
+							{preferenceBusy ? '同步中…' : activeChannelLabel}
+						</span>
+					</Select.Trigger>
+					<Select.Content class={SELECT_CONTENT_CLASS}>
+						{#each CHANNELS as item (item.value)}
+							<Select.Item
+								value={item.value}
+								label={item.label}
+								class={SELECT_ITEM_CLASS}
+							/>
+						{/each}
+					</Select.Content>
+				</Select.Root>
+			</div>
+
+			<div class="flex min-h-[56px] items-center justify-between gap-3 px-4 py-2.5">
+				<div class="min-w-0 flex-1">
+					<div class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">
+						自动检查更新
+					</div>
+					<div class="mt-0.5 truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+						打开应用时自动检查新版本
+					</div>
+				</div>
+				<Switch
+					size="ios"
+					aria-label="自动检查更新"
+					disabled={preferenceBusy}
+					checked={autoCheckEnabled}
+					onCheckedChange={handleAutoCheckChange}
+				/>
+			</div>
+		</Card>
+
+		{#if isTauriRuntime && (preferenceState.phase === 'error' || preferenceState.phase === 'unknown')}
+			{#if canConfirmPreferenceReceipt}
+				<div class="mx-4 mt-2.5 flex items-center justify-between gap-2 rounded-xl bg-m-blue-soft px-3.5 py-2">
+					<span class="min-w-0 flex-1 text-[13px] leading-[18px] font-normal text-m-blue">
+						更新设置已写入，请确认生效
+					</span>
+					<div class="flex flex-none items-center gap-1">
+						<button
+							data-slot="surface-button"
+							type="button"
+							class="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[8px] px-2.5 text-[13px] font-medium text-m-blue active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+							onclick={() => void handleConfirmPreferenceReceipt()}
+						>
+							确认
+						</button>
+						<button
+							data-slot="surface-button"
+							type="button"
+							class="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[8px] px-2.5 text-[13px] font-normal text-m-sub active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+							onclick={() => void preferences.checkOperation()}
+						>
+							核对
+						</button>
+					</div>
+				</div>
+			{:else}
+				<div class="mx-4 mt-2.5 flex items-center justify-between gap-3 rounded-xl bg-m-red-soft px-3.5 py-2">
+					<span class="text-[13px] leading-[18px] font-normal text-m-red">
+						{preferenceState.phase === 'unknown' ? '更新设置状态未确认' : '更新设置读取失败'}
+					</span>
+					<button
+						data-slot="surface-button"
+						type="button"
+						class="inline-flex min-h-[44px] min-w-[44px] flex-none items-center justify-center rounded-[8px] px-2.5 text-[13px] font-medium text-m-red active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						onclick={() =>
+							void (preferenceState.phase === 'unknown'
+								? preferences.checkOperation()
+								: preferences.read())}
+					>
+						刷新
+					</button>
+				</div>
+			{/if}
+		{/if}
+
+		<!-- Card 3: Release notes (ONLY shown when a release is found) -->
+		{#if latestRelease}
+			<div class="shrink-0 px-7 pt-4 pb-1.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+				版本说明
+			</div>
+			<Card variant="mobile" class="mx-4 mb-0">
+				<div class="border-b-[0.5px] border-m-line px-4 py-3">
+					<div class="flex items-center justify-between gap-2">
+						<span class="font-num tnum text-[15px] leading-[20px] font-semibold text-m-text">
+							{latestVersionLabel}
+						</span>
+						{#if publishedDateLabel}
+							<span class="font-num tnum text-[12px] leading-[16px] font-normal text-m-muted">
+								{publishedDateLabel}
+							</span>
+						{/if}
+					</div>
+					{#if latestRelease.notes?.trim()}
+						<p class="mt-2 max-h-[200px] overflow-y-auto whitespace-pre-wrap break-words text-[14px] leading-[21px] font-normal text-m-body">
+							{latestRelease.notes.trim()}
+						</p>
+					{/if}
+				</div>
+
+				{#if isTauriRuntime}
+					<button
+						data-slot="surface-button"
+						type="button"
+						class="flex min-h-[48px] w-full items-center justify-between gap-2 px-4 py-2.5 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+						onclick={() => void handleOpenReleasePage(latestRelease.releaseUrl || RELEASES_URL)}
+					>
+						<span class="text-[15px] leading-[20px] font-normal text-m-blue">查看更新日志</span>
+						<ExternalLink size={15} strokeWidth={1.75} class="flex-none text-m-blue" aria-hidden="true" />
+					</button>
+				{:else}
+					<a
+						href={latestRelease.releaseUrl || RELEASES_URL}
+						target="_blank"
+						rel="noopener noreferrer"
+						class="flex min-h-[48px] w-full items-center justify-between gap-2 px-4 py-2.5 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+					>
+						<span class="text-[15px] leading-[20px] font-normal text-m-blue">查看更新日志</span>
+						<ExternalLink size={15} strokeWidth={1.75} class="flex-none text-m-blue" aria-hidden="true" />
+					</a>
+				{/if}
+			</Card>
+		{/if}
+	</div>
+</div>

@@ -1,0 +1,5034 @@
+import { browser } from '$app/environment';
+import { invoke } from '@tauri-apps/api/core';
+import bypassDefaults from '$lib/constants/bypass-defaults.json';
+import { guiState } from '$lib/services/gui-state.svelte';
+import { overviewData } from '$lib/services/overview-data.svelte';
+import {
+  getAppConfig,
+  getAppErrorInfo,
+  getClientSettings,
+  getGuiConnections,
+  getLogs,
+  getProfileSettings,
+  guiApplyDnsConfig,
+  guiSelectPolicy,
+  updateAppConfig,
+} from '$lib/services/core';
+import {
+  isLocallyEdited,
+  restoreProfileSettings,
+  saveProfileSettings,
+  type ProfileSettings,
+} from '$lib/services/profile-settings';
+import {
+  getProxyConfig,
+  getSubscription,
+  importProxyConfig,
+  listProxyConfigs,
+  listRuleSets,
+  listSubscriptions,
+  setActiveProxyConfig,
+  syncSubscription,
+  upsertProxyConfig,
+  upsertSubscription,
+} from '$lib/services/config';
+import { cancelProbeJob, getProbeJob, startProbeJob } from '$lib/features/node-probes/client';
+import { flowClosePorts } from '$lib/features/flow-close/client';
+import type {
+  FlowCloseInventory,
+  FlowCloseOutcome,
+  FlowCloseResult,
+} from '$lib/features/flow-close/types';
+import { profileRemovalGateway } from '$lib/features/profile-removal/client';
+import type {
+  RemovalAction,
+  RemovalGateway,
+  RemovalPreview,
+  RemovalResult,
+} from '$lib/features/profile-removal/types';
+import {
+  getMobilePlatformSnapshot,
+  getMobileSystemIntegrationStatus,
+  openNativeAutoStartSettings,
+  openNativeBatteryOptimizationSettings,
+  openNativeOemBatterySettings,
+  setNativeAutoStartEnabled,
+  type MobilePlatformSnapshot,
+} from '$lib/features/mobile/runtime';
+import { mobileAboutGateway } from '$lib/services/mobile-about';
+import {
+  createRecommendedDnsConfig,
+  getDnsAddressFamilyPolicy,
+  loadGlobalDnsSettings,
+  projectDnsSettings,
+  readDnsSettings,
+  setDnsAddressFamilyPolicy,
+  setDnsMode,
+  validateDnsDraft,
+} from '$lib/services/dns-config';
+import type {
+  AppBypassConfig,
+  AppConfig,
+  AppDnsConfig,
+  AppDnsConfigPatch,
+} from '$lib/types/app-config';
+import type {
+  DnsAddressFamilyPolicy,
+  DnsConfig,
+  DnsDraftIssue,
+  DnsMode,
+  DnsServerConfig,
+  DnsSettingsDraft,
+  DnsSettingsInput,
+} from '$lib/types/dns';
+import type { GuiConnectionItem, ProbeJobSnapshot, ProxyMode } from '$lib/types/gui-api';
+import type {
+  MobileBypassAppItem,
+  MobileConnectionItem,
+  MobileLogItem,
+  MobileNodeItem,
+  MobilePolicyGroup,
+  MobileProfileItem,
+  MobileRuleItem,
+} from './demo-data';
+import { mobileNav } from './navigation.svelte';
+import { formatRelativeTime } from './helpers';
+
+const PREF_NODE_ICON_KEY = 'zero.mobile.nodeIconStyle';
+const PREF_BYPASS_MODE_KEY = 'zero.mobile.appBypassMode';
+const PREF_BYPASS_APPS_KEY = 'zero.mobile.appBypassExcluded';
+const PREF_DEMO_KEY = 'zero.mobile.demoMode';
+
+export type NodeIconStyle = 'letter' | 'flag';
+export type NodeSortBy = 'latency' | 'name' | 'protocol';
+export type ConnProtocolFilter = 'all' | 'tcp' | 'udp' | 'dns';
+export type ConnectionVisualState = 'disconnected' | 'connecting' | 'connected';
+
+export interface MobileToast {
+  id: number;
+  message: string;
+  highlight?: string;
+}
+
+export interface MobileProbeState {
+  running: boolean;
+  aborted: boolean;
+  groupName: string;
+  done: number;
+  total: number;
+  activeJobId: number | null;
+  statusByTag: Record<string, 'waiting' | 'running' | 'done'>;
+}
+
+export type RemoteDnsValidationResult =
+  | { ok: true; normalized: string; server: DnsServerConfig }
+  | { ok: false; error: string };
+
+export type OptionalDnsValidationResult =
+  | { ok: true; empty: true; normalized: ''; server: undefined }
+  | { ok: true; empty: false; normalized: string; server: DnsServerConfig }
+  | { ok: false; error: string };
+
+export interface MobileDnsSnapshot {
+  mode: DnsMode;
+  dnsHijack: boolean;
+  defaultServer: string;
+  directServer: string;
+  nodeServer: string;
+  addressFamily: DnsAddressFamilyPolicy;
+  fakeIpCidr: string;
+  fakeIpIpv6Cidr: string;
+  fakeIpExcludeDomains: string[];
+  dispatchCount: number;
+}
+
+export interface MobileDnsDraftInput {
+  mode: DnsMode;
+  dnsHijack: boolean;
+  defaultServer: string;
+  directServer: string;
+  nodeServer: string;
+  addressFamily: DnsAddressFamilyPolicy;
+  fakeIpCidr: string;
+  fakeIpIpv6Cidr: string;
+  fakeIpExcludeDomains: string | readonly string[];
+}
+
+export type MobileDnsDraftBuildResult =
+  | {
+      ok: true;
+      draft: DnsSettingsDraft;
+      issues: DnsDraftIssue[];
+      projected: DnsSettingsInput;
+      patch: AppDnsConfigPatch;
+    }
+  | {
+      ok: false;
+      error: string;
+      issues: DnsDraftIssue[];
+    };
+
+function isValidIpv4(host: string): boolean {
+  const parts = host.split('.');
+  if (parts.length !== 4) return false;
+  return parts.every((part) => {
+    if (!/^\d{1,3}$/.test(part)) return false;
+    const num = Number(part);
+    return Number.isInteger(num) && num >= 0 && num <= 255;
+  });
+}
+
+function isValidIpv6(host: string): boolean {
+  const unbracketed = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+  if (!unbracketed.includes(':') || !/^[0-9a-fA-F:]+$/.test(unbracketed)) return false;
+  try {
+    const parsed = new URL(`http://[${unbracketed}]`);
+    return Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function isValidDnsHostname(host: string): boolean {
+  if (!host || host.length > 253) return false;
+  if (isValidIpv4(host) || isValidIpv6(host)) return true;
+  const labels = host.split('.');
+  if (labels.length < 2) return false;
+  const last = labels[labels.length - 1];
+  if (/^\d+$/.test(last)) return false;
+  return labels.every(
+    (label) =>
+      label.length >= 1 &&
+      label.length <= 63 &&
+      /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label),
+  );
+}
+
+function parsePort(rawPort: string | undefined, fallback: number): number | null {
+  if (!rawPort) return fallback;
+  if (!/^\d{1,5}$/.test(rawPort)) return null;
+  const port = Number(rawPort);
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null;
+}
+
+export function validateRemoteDnsInput(raw: string): RemoteDnsValidationResult {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      error: '请输入 DNS 地址（支持 IP、https://、tls://、quic:// 或 system）',
+    };
+  }
+  if (/\s/.test(trimmed)) {
+    return { ok: false, error: 'DNS 地址不能包含空格' };
+  }
+  if (trimmed.toLowerCase() === 'system') {
+    return { ok: true, normalized: 'system', server: { type: 'system' } };
+  }
+
+  const schemeMatch = /^([a-z][a-z0-9+.-]*):\/\//i.exec(trimmed);
+  if (schemeMatch) {
+    const scheme = schemeMatch[1].toLowerCase();
+    if (scheme !== 'https' && scheme !== 'tls' && scheme !== 'quic' && scheme !== 'udp') {
+      return {
+        ok: false,
+        error: '仅支持 IP、https://（DoH）、tls://（DoT）、quic://（DoQ）、udp:// 或 system',
+      };
+    }
+    let parsedUrl: URL;
+    try {
+      const rest = trimmed.slice(schemeMatch[0].length);
+      parsedUrl = new URL(`https://${rest}`);
+    } catch {
+      return { ok: false, error: 'DNS 地址格式无效，请检查协议与主机名' };
+    }
+    const rawHost = parsedUrl.hostname;
+    const host = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost;
+    if (!isValidDnsHostname(host)) {
+      return { ok: false, error: 'DNS 服务器主机名或 IP 无效' };
+    }
+    const defaultPort = scheme === 'https' ? 443 : scheme === 'udp' ? 53 : 853;
+    const port = parsePort(parsedUrl.port || undefined, defaultPort);
+    if (port === null) {
+      return { ok: false, error: 'DNS 端口必须在 1–65535 之间' };
+    }
+
+    if (scheme === 'https') {
+      const path =
+        parsedUrl.pathname && parsedUrl.pathname !== '/'
+          ? `${parsedUrl.pathname}${parsedUrl.search}`
+          : '/dns-query';
+      const server: DnsServerConfig = { type: 'doh', host, port, path };
+      return { ok: true, normalized: formatDnsServerToRemoteDns(server) ?? trimmed, server };
+    }
+    if (scheme === 'tls' || scheme === 'quic') {
+      const server: DnsServerConfig = {
+        type: scheme === 'tls' ? 'dot' : 'doq',
+        host,
+        port,
+      };
+      return { ok: true, normalized: formatDnsServerToRemoteDns(server) ?? trimmed, server };
+    }
+    const server: DnsServerConfig = { type: 'udp', host, port };
+    return { ok: true, normalized: formatDnsServerToRemoteDns(server) ?? trimmed, server };
+  }
+
+  // Bracketed IPv6 with optional :port, e.g. [2606:4700:4700::1111]:53
+  if (trimmed.startsWith('[')) {
+    const match = /^\[([^\]]+)\](?::(\d+))?$/.exec(trimmed);
+    if (!match || !isValidIpv6(match[1])) {
+      return { ok: false, error: 'IPv6 DNS 地址格式无效' };
+    }
+    const port = parsePort(match[2], 53);
+    if (port === null) return { ok: false, error: 'DNS 端口必须在 1–65535 之间' };
+    const server: DnsServerConfig = { type: 'udp', host: match[1], port };
+    return { ok: true, normalized: formatDnsServerToRemoteDns(server) ?? trimmed, server };
+  }
+
+  // Bare IPv6 address (multiple colons)
+  if ((trimmed.match(/:/g)?.length ?? 0) >= 2) {
+    if (!isValidIpv6(trimmed)) {
+      return { ok: false, error: 'IPv6 DNS 地址格式无效' };
+    }
+    const server: DnsServerConfig = { type: 'udp', host: trimmed, port: 53 };
+    return { ok: true, normalized: formatDnsServerToRemoteDns(server) ?? trimmed, server };
+  }
+
+  // Bare IPv4 with optional :port
+  const ipv4Match = /^([^:]+)(?::([^:]+))?$/.exec(trimmed);
+  if (ipv4Match && isValidIpv4(ipv4Match[1])) {
+    const port = parsePort(ipv4Match[2], 53);
+    if (port === null) return { ok: false, error: 'DNS 端口必须在 1–65535 之间' };
+    const server: DnsServerConfig = { type: 'udp', host: ipv4Match[1], port };
+    return { ok: true, normalized: formatDnsServerToRemoteDns(server) ?? trimmed, server };
+  }
+
+  return {
+    ok: false,
+    error: 'DNS 地址格式无效，请输入有效 IP（如 1.1.1.1）、DoH（https://...）、DoT（tls://...）、DoQ（quic://...）或 system',
+  };
+}
+
+export function validateOptionalDnsInput(raw: string): OptionalDnsValidationResult {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: true, empty: true, normalized: '', server: undefined };
+  }
+  const parsed = validateRemoteDnsInput(trimmed);
+  if (!parsed.ok) return parsed;
+  return { ok: true, empty: false, normalized: parsed.normalized, server: parsed.server };
+}
+
+export function formatDnsServerToRemoteDns(server: DnsServerConfig | undefined): string | null {
+  if (!server) return null;
+  if (server.type === 'system') return 'system';
+  const rawHost = typeof server.host === 'string' ? server.host.trim() : '';
+  if (!rawHost) {
+    const legacyAddr = typeof server.address === 'string' ? server.address.trim() : '';
+    return legacyAddr || null;
+  }
+  const hostPart = rawHost.includes(':') && !rawHost.startsWith('[') ? `[${rawHost}]` : rawHost;
+  if (server.type === 'doh') {
+    const portPart = server.port && server.port !== 443 ? `:${server.port}` : '';
+    const path = server.path && server.path.startsWith('/') ? server.path : '/dns-query';
+    return `https://${hostPart}${portPart}${path}`;
+  }
+  if (server.type === 'dot') {
+    const portPart = server.port && server.port !== 853 ? `:${server.port}` : '';
+    return `tls://${hostPart}${portPart}`;
+  }
+  if (server.type === 'doq') {
+    const portPart = server.port && server.port !== 853 ? `:${server.port}` : '';
+    return `quic://${hostPart}${portPart}`;
+  }
+  const portPart = server.port && server.port !== 53 ? `:${server.port}` : '';
+  return `${hostPart}${portPart}`;
+}
+
+export function parseDnsExcludeDomains(input: string | readonly string[]): string[] {
+  const items = Array.isArray(input) ? input : String(input).split(/[\r\n,，]+/);
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of items) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(trimmed);
+  }
+  return result;
+}
+
+function compactDnsDisplay(address: string): string {
+  const trimmed = address.trim();
+  if (!trimmed) return '';
+  if (trimmed.toLowerCase() === 'system') return 'system';
+  const match = /^(?:https|tls|quic|udp):\/\/([^/?#]+)/i.exec(trimmed);
+  return match ? match[1] : trimmed;
+}
+
+export function formatMobileDnsSummary(
+  mode: DnsMode,
+  remoteDns: string,
+  directDns = '',
+): { modeLabel: string; subtitle: string } {
+  if (mode === 'disabled') {
+    return {
+      modeLabel: '已停用',
+      subtitle: '跟随系统解析',
+    };
+  }
+  const modeLabel = mode === 'fake_ip' ? 'Fake-IP' : '真实 IP';
+  const remote = remoteDns.trim() || 'system';
+  const direct = directDns.trim();
+  if (direct) {
+    return {
+      modeLabel,
+      subtitle: `远程 ${compactDnsDisplay(remote)} · 直连 ${compactDnsDisplay(direct)}`,
+    };
+  }
+  return {
+    modeLabel,
+    subtitle: `远程 ${remote}`,
+  };
+}
+
+export function readMobileDnsFromConfig(dns: AppDnsConfig | undefined): MobileDnsSnapshot {
+  const draft = readDnsSettings(dns, dns?.dnsHijack ?? false);
+  const servers = draft.dns.servers;
+  const defaultKey = draft.dns.default_server;
+  const directKey = draft.dns.policy?.direct_server;
+  const nodeKey = draft.dns.policy?.node_server;
+
+  const defaultServer =
+    formatDnsServerToRemoteDns(servers[defaultKey]) ??
+    formatDnsServerToRemoteDns(Object.values(servers)[0]) ??
+    'system';
+  const directServer = directKey ? (formatDnsServerToRemoteDns(servers[directKey]) ?? '') : '';
+  const nodeServer = nodeKey ? (formatDnsServerToRemoteDns(servers[nodeKey]) ?? '') : '';
+  const fakeIpAnswer = draft.dns.answer.type === 'fake_ip' ? draft.dns.answer : undefined;
+
+  return {
+    mode: draft.mode,
+    dnsHijack: draft.mode !== 'disabled' && draft.dnsHijack,
+    defaultServer,
+    directServer,
+    nodeServer,
+    addressFamily: getDnsAddressFamilyPolicy(draft.dns),
+    fakeIpCidr: fakeIpAnswer?.cidr ?? '198.18.0.0/15',
+    fakeIpIpv6Cidr: fakeIpAnswer?.ipv6_cidr ?? '',
+    fakeIpExcludeDomains: fakeIpAnswer ? [...fakeIpAnswer.exclude_domains] : [],
+    dispatchCount: draft.dns.dispatch.length,
+  };
+}
+
+export function createRecommendedMobileDnsDraft(
+  mode: Exclude<DnsMode, 'disabled'> = 'fake_ip',
+): { baseConfig: AppDnsConfig; snapshot: MobileDnsSnapshot } {
+  const config = createRecommendedDnsConfig(mode);
+  const baseConfig: AppDnsConfig = {
+    enabled: true,
+    config,
+    dnsHijack: mode === 'fake_ip',
+  };
+  return {
+    baseConfig,
+    snapshot: readMobileDnsFromConfig(baseConfig),
+  };
+}
+
+function dnsServersMatch(
+  existing: DnsServerConfig | undefined,
+  parsed: DnsServerConfig,
+  normalized: string,
+): boolean {
+  if (!existing || existing.type !== parsed.type) return false;
+  return formatDnsServerToRemoteDns(existing) === normalized;
+}
+
+function isKeyReferencedOutsideRole(
+  dns: DnsConfig,
+  key: string,
+  role: 'default' | 'direct' | 'node',
+): boolean {
+  if (role !== 'default' && dns.default_server === key) return true;
+  if (role !== 'direct' && dns.policy?.direct_server === key) return true;
+  if (role !== 'node' && dns.policy?.node_server === key) return true;
+  if (dns.dispatch.some((rule) => rule.server === key)) return true;
+  if (dns.policy?.fallback_servers?.includes(key)) return true;
+  if (dns.policy?.direct_fallback_servers?.includes(key)) return true;
+  if (dns.policy?.node_fallback_servers?.includes(key)) return true;
+  return false;
+}
+
+function allocateServerKey(dns: DnsConfig, preferred: string, fallbackPrefix: string): string {
+  if (!Object.hasOwn(dns.servers, preferred)) return preferred;
+  let index = 1;
+  let candidate = fallbackPrefix;
+  while (Object.hasOwn(dns.servers, candidate)) {
+    candidate = `${fallbackPrefix}_${++index}`;
+  }
+  return candidate;
+}
+
+function mergeServerMetadata(
+  prevServer: DnsServerConfig | undefined,
+  parsedServer: DnsServerConfig,
+  preserveDetour: boolean,
+): DnsServerConfig {
+  if (parsedServer.type === 'system') return { type: 'system' };
+  const nextServer: DnsServerConfig = { ...parsedServer };
+  if (prevServer && prevServer.type === parsedServer.type && prevServer.host === parsedServer.host) {
+    if (prevServer.bootstrap?.length) nextServer.bootstrap = [...prevServer.bootstrap];
+    if (prevServer.server_name) nextServer.server_name = prevServer.server_name;
+    if (preserveDetour && prevServer.detour && nextServer.type !== 'doq') {
+      nextServer.detour = prevServer.detour;
+    }
+  } else if (preserveDetour && prevServer?.detour && nextServer.type !== 'doq') {
+    nextServer.detour = prevServer.detour;
+  }
+  return nextServer;
+}
+
+function ensureSystemServerKey(dns: DnsConfig): string {
+  const existingEntry = Object.entries(dns.servers).find(([, server]) => server.type === 'system');
+  if (existingEntry) return existingEntry[0];
+  const key = allocateServerKey(dns, 'system', 'mobile_system');
+  dns.servers[key] = { type: 'system' };
+  return key;
+}
+
+function applyDefaultDnsServer(
+  dns: DnsConfig,
+  parsed: Extract<RemoteDnsValidationResult, { ok: true }>,
+): void {
+  const currentKey =
+    dns.default_server && Object.hasOwn(dns.servers, dns.default_server)
+      ? dns.default_server
+      : 'remote';
+  const prevServer = dns.servers[currentKey];
+  if (dnsServersMatch(prevServer, parsed.server, parsed.normalized)) {
+    return;
+  }
+  if (parsed.server.type === 'system') {
+    const sysKey = ensureSystemServerKey(dns);
+    dns.default_server = sysKey;
+    if (dns.policy?.fallback_servers?.includes(sysKey)) {
+      dns.policy.fallback_servers = dns.policy.fallback_servers.filter((name) => name !== sysKey);
+    }
+    return;
+  }
+  const canUpdateInPlace =
+    prevServer?.type !== 'system' &&
+    !isKeyReferencedOutsideRole(dns, currentKey, 'default');
+  const targetKey = canUpdateInPlace
+    ? currentKey
+    : allocateServerKey(dns, 'remote', 'mobile_remote');
+  dns.servers[targetKey] = mergeServerMetadata(
+    canUpdateInPlace ? prevServer : undefined,
+    parsed.server,
+    true,
+  );
+  dns.default_server = targetKey;
+  if (dns.policy?.fallback_servers?.includes(targetKey)) {
+    dns.policy.fallback_servers = dns.policy.fallback_servers.filter((name) => name !== targetKey);
+  }
+}
+
+function applyPolicyRoleServer(
+  dns: DnsConfig,
+  role: 'direct' | 'node',
+  parsed: Extract<OptionalDnsValidationResult, { ok: true }>,
+): void {
+  const field = role === 'direct' ? 'direct_server' : 'node_server';
+  const fallbackField = role === 'direct' ? 'direct_fallback_servers' : 'node_fallback_servers';
+
+  if (parsed.empty) {
+    if (dns.policy) {
+      delete dns.policy[field];
+      delete dns.policy[fallbackField];
+    }
+    return;
+  }
+
+  dns.policy ??= {};
+  const existingKey = dns.policy[field];
+  const existingServer = existingKey ? dns.servers[existingKey] : undefined;
+  const existingDetourInvalid = role === 'node' && Boolean(existingServer?.detour);
+
+  if (existingKey && !existingDetourInvalid && dnsServersMatch(existingServer, parsed.server, parsed.normalized)) {
+    return;
+  }
+
+  if (parsed.server.type === 'system') {
+    const sysKey = ensureSystemServerKey(dns);
+    dns.policy[field] = sysKey;
+    if (dns.policy[fallbackField]?.includes(sysKey)) {
+      dns.policy[fallbackField] = dns.policy[fallbackField]?.filter((name) => name !== sysKey);
+    }
+    return;
+  }
+
+  const canUpdateInPlace =
+    Boolean(existingKey && existingServer && existingServer.type !== 'system' && !existingDetourInvalid) &&
+    !isKeyReferencedOutsideRole(dns, existingKey!, role);
+
+  const preferredKey = role === 'direct' ? 'direct' : 'node';
+  const targetKey = canUpdateInPlace
+    ? existingKey!
+    : allocateServerKey(dns, preferredKey, `mobile_${role}`);
+
+  dns.servers[targetKey] = mergeServerMetadata(
+    canUpdateInPlace ? existingServer : undefined,
+    parsed.server,
+    false,
+  );
+  dns.policy[field] = targetKey;
+  if (dns.policy[fallbackField]?.includes(targetKey)) {
+    dns.policy[fallbackField] = dns.policy[fallbackField]?.filter((name) => name !== targetKey);
+  }
+}
+
+export function buildMobileDnsDraft(
+  existing: AppDnsConfig | undefined,
+  input: MobileDnsDraftInput,
+): MobileDnsDraftBuildResult {
+  const source: DnsSettingsInput = {
+    enabled: existing?.enabled === true,
+    config: existing?.config,
+    dnsHijack: existing?.dnsHijack === true,
+  };
+  let draft = readDnsSettings(source, source.dnsHijack);
+
+  const defaultValidation = validateRemoteDnsInput(input.defaultServer);
+  const directValidation = validateOptionalDnsInput(input.directServer);
+  const nodeValidation = validateOptionalDnsInput(input.nodeServer);
+
+  if (input.mode === 'disabled') {
+    if (defaultValidation.ok) applyDefaultDnsServer(draft.dns, defaultValidation);
+    if (directValidation.ok) applyPolicyRoleServer(draft.dns, 'direct', directValidation);
+    if (nodeValidation.ok) applyPolicyRoleServer(draft.dns, 'node', nodeValidation);
+    draft.dns = setDnsAddressFamilyPolicy(draft.dns, input.addressFamily);
+    draft = setDnsMode(draft, 'disabled');
+    const projected = projectDnsSettings(source, draft);
+    return {
+      ok: true,
+      draft,
+      issues: [],
+      projected,
+      patch: {
+        enabled: projected.enabled,
+        config: projected.config ?? null,
+        dnsHijack: projected.dnsHijack,
+      },
+    };
+  }
+
+  const fieldIssues: DnsDraftIssue[] = [];
+  if (!defaultValidation.ok) {
+    fieldIssues.push({ field: 'default_server', message: defaultValidation.error, severity: 'error' });
+  }
+  if (!directValidation.ok) {
+    fieldIssues.push({ field: 'policy.direct_server', message: directValidation.error, severity: 'error' });
+  }
+  if (!nodeValidation.ok) {
+    fieldIssues.push({ field: 'policy.node_server', message: nodeValidation.error, severity: 'error' });
+  }
+  if (fieldIssues.length > 0) {
+    return {
+      ok: false,
+      error: fieldIssues.map((issue) => issue.message).join('；'),
+      issues: fieldIssues,
+    };
+  }
+
+  draft = setDnsMode(draft, input.mode);
+  draft.dnsHijack = Boolean(input.dnsHijack);
+  draft.dns = setDnsAddressFamilyPolicy(draft.dns, input.addressFamily);
+
+  if (defaultValidation.ok) applyDefaultDnsServer(draft.dns, defaultValidation);
+  if (directValidation.ok) applyPolicyRoleServer(draft.dns, 'direct', directValidation);
+  if (nodeValidation.ok) applyPolicyRoleServer(draft.dns, 'node', nodeValidation);
+
+  if (input.mode === 'fake_ip' && draft.dns.answer.type === 'fake_ip') {
+    draft.dns.answer.cidr = input.fakeIpCidr.trim();
+    const ipv6 = input.fakeIpIpv6Cidr.trim();
+    draft.dns.answer.ipv6_cidr = ipv6 || undefined;
+    draft.dns.answer.exclude_domains = parseDnsExcludeDomains(input.fakeIpExcludeDomains);
+  }
+
+  const issues = validateDnsDraft(draft);
+  const errors = issues.filter((issue) => issue.severity === 'error');
+  if (errors.length > 0) {
+    return {
+      ok: false,
+      error: errors.map((issue) => issue.message).join('；'),
+      issues,
+    };
+  }
+
+  const projected = projectDnsSettings(source, draft);
+  return {
+    ok: true,
+    draft,
+    issues,
+    projected,
+    patch: {
+      enabled: projected.enabled,
+      config: projected.config ?? null,
+      dnsHijack: projected.dnsHijack,
+    },
+  };
+}
+
+function stableJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => stableJsonValue(item));
+  }
+  if (value && typeof value === 'object') {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      const next = (value as Record<string, unknown>)[key];
+      if (next !== undefined) {
+        sorted[key] = stableJsonValue(next);
+      }
+    }
+    return sorted;
+  }
+  return value;
+}
+
+export function computeDnsSnapshotDigest(dns: AppDnsConfig | undefined): string {
+  const normalized = {
+    enabled: dns?.enabled === true,
+    dnsHijack: dns?.dnsHijack === true,
+    config: dns?.config ?? null,
+  };
+  return JSON.stringify(stableJsonValue(normalized));
+}
+
+export type DnsConcurrencyCheckResult =
+  | { ok: true; latestDigest: string }
+  | { ok: false; error: string; latestDigest: string };
+
+export function checkDnsConcurrency(
+  expectedDigest: string | null,
+  latestEffective: AppDnsConfig | undefined,
+): DnsConcurrencyCheckResult {
+  const latestDigest = computeDnsSnapshotDigest(latestEffective);
+  if (!expectedDigest) {
+    return {
+      ok: false,
+      error: '当前有效 DNS 配置尚未加载完成，请先重新加载后再保存',
+      latestDigest,
+    };
+  }
+  if (latestDigest !== expectedDigest) {
+    return {
+      ok: false,
+      error: '检测到 DNS 配置已被其他页面修改，已刷新为最新有效配置，请核对后重新保存',
+      latestDigest,
+    };
+  }
+  return { ok: true, latestDigest };
+}
+
+export function buildMobileDnsPatch(
+  existing: AppDnsConfig | undefined,
+  input: MobileDnsDraftInput,
+): AppDnsConfigPatch {
+  const result = buildMobileDnsDraft(existing, input);
+  if (!result.ok) {
+    throw new Error(result.error);
+  }
+  return result.patch;
+}
+
+export function readTunBypassLanFromConfig(
+  bypass: AppBypassConfig | null | undefined,
+  defaults: readonly string[] = bypassDefaults,
+): boolean {
+  if (!bypass) return true;
+  if (bypass.localNetworks) return true;
+  if (defaults.length === 0) return false;
+  const ruleSet = new Set(
+    (bypass.rules ?? []).map((rule) => rule.trim().toLowerCase()).filter(Boolean),
+  );
+  return defaults.every((entry) => ruleSet.has(entry.trim().toLowerCase()));
+}
+
+export function mergeBypassLanRules(
+  existing: AppBypassConfig | null | undefined,
+  enabled: boolean,
+  defaults: readonly string[] = bypassDefaults,
+): AppBypassConfig {
+  const defaultSet = new Set(defaults.map((entry) => entry.trim().toLowerCase()).filter(Boolean));
+  const combinedExisting = [
+    ...(existing?.localNetworks ? defaults : []),
+    ...(existing?.rules ?? []),
+  ];
+  const seen = new Set<string>();
+  const customRules: string[] = [];
+  for (const raw of combinedExisting) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (defaultSet.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    customRules.push(trimmed);
+  }
+  return {
+    localNetworks: enabled,
+    rules: enabled ? [...defaults, ...customRules] : customRules,
+  };
+}
+
+export const DEFAULT_URL_TEST_URL = 'https://cp.cloudflare.com/generate_204';
+export const DEFAULT_URL_TEST_TOLERANCE_MS = 50;
+export const DEFAULT_LOCAL_PROXY_HOST = '127.0.0.1';
+export const DEFAULT_LOCAL_PROXY_PORT = 7890;
+export const DEFAULT_TUN_MTU = 1500;
+export const MIN_TUN_MTU = 1280;
+export const MAX_TUN_MTU = 9000;
+
+export interface UrlTestPreset {
+  label: string;
+  url: string;
+}
+
+export const URL_TEST_PRESETS: readonly UrlTestPreset[] = [
+  { label: 'Cloudflare', url: 'https://cp.cloudflare.com/generate_204' },
+  { label: 'Google', url: 'http://www.gstatic.com/generate_204' },
+  { label: 'Apple', url: 'http://captive.apple.com/hotspot-detect.html' },
+];
+
+export type UrlTestUrlValidationResult =
+  | { ok: true; normalized: string }
+  | { ok: false; error: string };
+
+export type UrlTestToleranceValidationResult =
+  | { ok: true; value: number }
+  | { ok: false; error: string };
+
+export type LocalProxyEndpointValidationResult =
+  | { ok: true; host: string; port: number }
+  | { ok: false; field: 'host' | 'port'; error: string };
+
+export type TunMtuValidationResult =
+  | { ok: true; value: number }
+  | { ok: false; error: string };
+
+export function validateUrlTestUrl(raw: string): UrlTestUrlValidationResult {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: false, error: '公共测速地址必须是完整的 HTTP(S) URL，不能包含账号密码或片段' };
+  }
+  try {
+    const normalizedUrl = new URL(trimmed);
+    if (
+      !['http:', 'https:'].includes(normalizedUrl.protocol) ||
+      !normalizedUrl.hostname ||
+      normalizedUrl.username ||
+      normalizedUrl.password ||
+      normalizedUrl.hash
+    ) {
+      return { ok: false, error: '公共测速地址必须是完整的 HTTP(S) URL，不能包含账号密码或片段' };
+    }
+    return { ok: true, normalized: normalizedUrl.toString() };
+  } catch {
+    return { ok: false, error: '公共测速地址必须是完整的 HTTP(S) URL，不能包含账号密码或片段' };
+  }
+}
+
+export function validateUrlTestTolerance(raw: string | number): UrlTestToleranceValidationResult {
+  const text = String(raw).trim();
+  if (!text || !/^\d+$/.test(text)) {
+    return { ok: false, error: '延迟容差必须是大于或等于 0 的整数毫秒值' };
+  }
+  const normalized = Number(text);
+  if (!Number.isSafeInteger(normalized) || normalized < 0) {
+    return { ok: false, error: '延迟容差必须是大于或等于 0 的整数毫秒值' };
+  }
+  return { ok: true, value: normalized };
+}
+
+export function formatUrlTestHostSubtitle(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return 'cp.cloudflare.com/generate_204';
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.host.replace(/^www\./i, '');
+    const path = parsed.pathname === '/' ? '' : parsed.pathname;
+    return `${host}${path}${parsed.search}`;
+  } catch {
+    return trimmed;
+  }
+}
+
+const STRICT_IPV4_RE = /^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/;
+
+function parseStrictIpv4Octets(host: string): [number, number, number, number] | null {
+  if (!STRICT_IPV4_RE.test(host)) return null;
+  const parts = host.split('.').map(Number);
+  if (parts.length !== 4 || parts.some((part) => part > 255)) return null;
+  return [parts[0], parts[1], parts[2], parts[3]];
+}
+
+function isStrictIpv4(host: string): boolean {
+  return parseStrictIpv4Octets(host) !== null;
+}
+
+function parseStrictIpv6Hextets(host: string): number[] | null {
+  if (!host.includes(':') || !/^[0-9a-fA-F:.]+$/.test(host)) return null;
+  let candidate = host;
+  if (candidate.includes('.')) {
+    const lastColon = candidate.lastIndexOf(':');
+    if (lastColon < 0) return null;
+    const ipv4Tail = candidate.slice(lastColon + 1);
+    const tailOctets = parseStrictIpv4Octets(ipv4Tail);
+    if (!tailOctets) return null;
+    const hi = ((tailOctets[0] << 8) | tailOctets[1]).toString(16);
+    const lo = ((tailOctets[2] << 8) | tailOctets[3]).toString(16);
+    candidate = `${candidate.slice(0, lastColon)}:${hi}:${lo}`;
+  }
+  const halves = candidate.split('::');
+  if (halves.length > 2) return null;
+  const isHextet = (part: string) => /^[0-9a-fA-F]{1,4}$/.test(part);
+  if (halves.length === 1) {
+    const groups = halves[0].split(':');
+    if (groups.length !== 8 || !groups.every(isHextet)) return null;
+    return groups.map((part) => parseInt(part, 16));
+  }
+  const left = halves[0] === '' ? [] : halves[0].split(':');
+  const right = halves[1] === '' ? [] : halves[1].split(':');
+  const missing = 8 - (left.length + right.length);
+  if (missing < 1 || !left.every(isHextet) || !right.every(isHextet)) return null;
+  return [
+    ...left.map((part) => parseInt(part, 16)),
+    ...Array<number>(missing).fill(0),
+    ...right.map((part) => parseInt(part, 16)),
+  ];
+}
+
+function isStrictIpv6(host: string): boolean {
+  return parseStrictIpv6Hextets(host) !== null;
+}
+
+function isMulticastIpv4Octets(octets: readonly [number, number, number, number]): boolean {
+  return octets[0] >= 224 && octets[0] <= 239;
+}
+
+function isMulticastIpv6Hextets(hextets: readonly number[]): boolean {
+  if (hextets.length !== 8) return false;
+  if ((hextets[0] & 0xff00) === 0xff00) return true;
+  const isIpv4Mapped =
+    hextets[0] === 0 &&
+    hextets[1] === 0 &&
+    hextets[2] === 0 &&
+    hextets[3] === 0 &&
+    hextets[4] === 0 &&
+    hextets[5] === 0xffff;
+  if (isIpv4Mapped) {
+    const firstOctet = (hextets[6] >> 8) & 0xff;
+    return firstOctet >= 224 && firstOctet <= 239;
+  }
+  return false;
+}
+
+function isMulticastIp(host: string): boolean {
+  const ipv4 = parseStrictIpv4Octets(host);
+  if (ipv4) return isMulticastIpv4Octets(ipv4);
+  const ipv6 = parseStrictIpv6Hextets(host);
+  if (ipv6) return isMulticastIpv6Hextets(ipv6);
+  return false;
+}
+
+function unwrapLocalProxyHostCandidate(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || /\s/.test(trimmed)) return null;
+  if (trimmed.toLowerCase() === 'localhost') return 'localhost';
+  if (trimmed.startsWith('[') || trimmed.endsWith(']')) {
+    if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) return null;
+    const inner = trimmed.slice(1, -1);
+    return isStrictIpv6(inner) ? inner : null;
+  }
+  if (isStrictIpv4(trimmed)) return trimmed;
+  if (isStrictIpv6(trimmed)) return trimmed;
+  return null;
+}
+
+function normalizeLocalProxyHost(raw: string): string | null {
+  const candidate = unwrapLocalProxyHostCandidate(raw);
+  if (!candidate) return null;
+  if (candidate !== 'localhost' && isMulticastIp(candidate)) return null;
+  return candidate;
+}
+
+export function isValidLocalProxyHost(raw: string): boolean {
+  return normalizeLocalProxyHost(raw) !== null;
+}
+
+export function validateLocalProxyEndpoint(
+  hostRaw: string,
+  portRaw: string | number,
+): LocalProxyEndpointValidationResult {
+  const trimmedHost = hostRaw.trim();
+  if (!trimmedHost) {
+    return { ok: false, field: 'host', error: '监听地址不能为空' };
+  }
+  if (/\s/.test(trimmedHost)) {
+    return { ok: false, field: 'host', error: '监听地址不能包含空格' };
+  }
+  const candidateHost = unwrapLocalProxyHostCandidate(trimmedHost);
+  if (!candidateHost) {
+    return { ok: false, field: 'host', error: '监听地址必须是有效的 IP 地址或 localhost' };
+  }
+  if (candidateHost !== 'localhost' && isMulticastIp(candidateHost)) {
+    return { ok: false, field: 'host', error: '监听地址不能使用组播地址' };
+  }
+  const normalizedHost = candidateHost;
+  const portText = String(portRaw).trim();
+  if (!portText || !/^\d{1,5}$/.test(portText)) {
+    return { ok: false, field: 'port', error: '监听端口必须在 1 到 65535 之间' };
+  }
+  const normalizedPort = Number(portText);
+  if (!Number.isInteger(normalizedPort) || normalizedPort < 1 || normalizedPort > 65535) {
+    return { ok: false, field: 'port', error: '监听端口必须在 1 到 65535 之间' };
+  }
+  return { ok: true, host: normalizedHost, port: normalizedPort };
+}
+
+export type LocalProxyPartialPatchResult =
+  | { ok: true; patch: { host?: string; port?: number }; empty: boolean }
+  | { ok: false; field: 'host' | 'port'; error: string };
+
+export function buildLocalProxyPartialPatch(input: {
+  host?: string;
+  port?: number | string;
+}): LocalProxyPartialPatchResult {
+  const patch: { host?: string; port?: number } = {};
+  if (input.host !== undefined) {
+    const res = validateLocalProxyEndpoint(input.host, DEFAULT_LOCAL_PROXY_PORT);
+    if (!res.ok) return res;
+    patch.host = res.host;
+  }
+  if (input.port !== undefined) {
+    const res = validateLocalProxyEndpoint(DEFAULT_LOCAL_PROXY_HOST, input.port);
+    if (!res.ok) return res;
+    patch.port = res.port;
+  }
+  return { ok: true, patch, empty: Object.keys(patch).length === 0 };
+}
+
+export type UrlTestPartialPatchResult =
+  | { ok: true; patch: { url?: string; toleranceMs?: number }; empty: boolean }
+  | { ok: false; field: 'url' | 'toleranceMs'; error: string };
+
+export function buildUrlTestPartialPatch(input: {
+  url?: string;
+  toleranceMs?: number | string;
+}): UrlTestPartialPatchResult {
+  const patch: { url?: string; toleranceMs?: number } = {};
+  if (input.url !== undefined) {
+    const res = validateUrlTestUrl(input.url);
+    if (!res.ok) return { ok: false, field: 'url', error: res.error };
+    patch.url = res.normalized;
+  }
+  if (input.toleranceMs !== undefined) {
+    const res = validateUrlTestTolerance(input.toleranceMs);
+    if (!res.ok) return { ok: false, field: 'toleranceMs', error: res.error };
+    patch.toleranceMs = res.value;
+  }
+  return { ok: true, patch, empty: Object.keys(patch).length === 0 };
+}
+
+export function formatLocalProxyEndpoint(host: string, port: number): string {
+  const normalizedHost = host.trim();
+  const formattedHost =
+    normalizedHost.includes(':') && !normalizedHost.startsWith('[')
+      ? `[${normalizedHost}]`
+      : normalizedHost;
+  return `${formattedHost}:${port}`;
+}
+
+export function formatMixedEndpointSummary(host: string, port: number): string {
+  const normalizedHost = host.trim();
+  if (!normalizedHost || normalizedHost === DEFAULT_LOCAL_PROXY_HOST) {
+    return String(port);
+  }
+  return formatLocalProxyEndpoint(normalizedHost, port);
+}
+
+export function validateTunMtu(raw: string | number): TunMtuValidationResult {
+  const text = String(raw).trim();
+  if (!text || !/^\d+$/.test(text)) {
+    return { ok: false, error: `MTU 必须在 ${MIN_TUN_MTU} 到 ${MAX_TUN_MTU} 之间` };
+  }
+  const value = Number(text);
+  if (!Number.isInteger(value) || value < MIN_TUN_MTU || value > MAX_TUN_MTU) {
+    return { ok: false, error: `MTU 必须在 ${MIN_TUN_MTU} 到 ${MAX_TUN_MTU} 之间` };
+  }
+  return { ok: true, value };
+}
+
+export function parseCustomBypassRules(input: string | readonly string[]): string[] {
+  const items = Array.isArray(input) ? input : String(input).split(/\r?\n/);
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of items) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(trimmed);
+  }
+  return result;
+}
+
+export function extractCustomBypassRules(
+  bypass: AppBypassConfig | null | undefined,
+  defaults: readonly string[] = bypassDefaults,
+): string[] {
+  if (!bypass) return [];
+  const defaultSet = new Set(defaults.map((entry) => entry.trim().toLowerCase()).filter(Boolean));
+  const seen = new Set<string>();
+  const customRules: string[] = [];
+  for (const raw of bypass.rules ?? []) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (defaultSet.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    customRules.push(trimmed);
+  }
+  return customRules;
+}
+
+export function buildBypassConfigWithCustomRules(
+  bypassLanEnabled: boolean,
+  customRulesInput: string | readonly string[],
+  defaults: readonly string[] = bypassDefaults,
+): AppBypassConfig {
+  const defaultSet = new Set(defaults.map((entry) => entry.trim().toLowerCase()).filter(Boolean));
+  const customRules = parseCustomBypassRules(customRulesInput).filter(
+    (entry) => !defaultSet.has(entry.toLowerCase()),
+  );
+  return {
+    localNetworks: bypassLanEnabled,
+    rules: bypassLanEnabled ? [...defaults, ...customRules] : customRules,
+  };
+}
+
+export const OVERVIEW_MBPS_TO_BPS = 1_000_000;
+
+export function overviewRateMbToBps(rateMbPerSec: number | undefined | null): number {
+  if (typeof rateMbPerSec !== 'number' || !Number.isFinite(rateMbPerSec) || rateMbPerSec <= 0) {
+    return 0;
+  }
+  return rateMbPerSec * OVERVIEW_MBPS_TO_BPS;
+}
+
+export function extractMobileSpeedSeries(
+  history: ReadonlyArray<{ down: number; up: number }>,
+  direction: 'down' | 'up',
+  windowSize = 60,
+): number[] {
+  return history.slice(-windowSize).map((sample) => overviewRateMbToBps(sample[direction]));
+}
+
+export interface ImportSubscriptionOptions {
+  existingSubscriptionId?: string;
+  updateIntervalSecs?: number;
+  userAgent?: string;
+  useProxy?: boolean;
+  nodeFilter?: string;
+  websiteUrl?: string;
+  decryptPassword?: string;
+  reloadAfterUpdate?: boolean;
+  probeAfterUpdate?: boolean;
+  removeFailedNodesAfterProbe?: boolean;
+  sendDeviceId?: boolean;
+  preserveRules?: boolean;
+  preferProfileDns?: boolean;
+  fetchSiteIcon?: boolean;
+}
+
+export interface ImportLocalConfigOptions {
+  preserveRules?: boolean;
+  preferProfileDns?: boolean;
+}
+
+export interface UpdateSubscriptionOptionsInput {
+  name?: string;
+  url?: string;
+  userAgent?: string;
+  useProxy?: boolean;
+  nodeFilter?: string;
+  websiteUrl?: string;
+  decryptPassword?: string;
+  clearDecryptPassword?: boolean;
+  reloadAfterUpdate?: boolean;
+  probeAfterUpdate?: boolean;
+  removeFailedNodesAfterProbe?: boolean;
+  sendDeviceId?: boolean;
+  preserveRules?: boolean;
+  preferProfileDns?: boolean;
+  fetchSiteIcon?: boolean;
+}
+
+export type ProfileWebsiteUrlValidationResult =
+  | { ok: true; normalized?: string }
+  | { ok: false; error: string };
+
+export const MAX_WEBSITE_URL_LENGTH = 2048;
+
+export function validateProfileWebsiteUrl(raw: string): ProfileWebsiteUrlValidationResult {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: true, normalized: undefined };
+  }
+  if (trimmed.length > MAX_WEBSITE_URL_LENGTH) {
+    return { ok: false, error: '官网地址长度不能超过 2048 个字符' };
+  }
+  if (!/^https?:\/\/\S+$/i.test(trimmed)) {
+    return { ok: false, error: '官网地址必须以 http:// 或 https:// 开头' };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { ok: false, error: '官网地址必须以 http:// 或 https:// 开头' };
+    }
+    if (parsed.username || parsed.password) {
+      return { ok: false, error: '官网地址不能包含用户名或密码' };
+    }
+    return { ok: true, normalized: trimmed };
+  } catch {
+    return { ok: false, error: '官网地址格式无效，请检查链接' };
+  }
+}
+
+export type SubscriptionUrlValidationResult =
+  | { ok: true; normalized: string }
+  | { ok: false; error: string };
+
+export function validateSubscriptionHttpUrl(rawUrl: string): SubscriptionUrlValidationResult {
+  const trimmedUrl = rawUrl.trim();
+  if (!trimmedUrl) {
+    return { ok: false, error: '请输入有效的 HTTP/HTTPS 订阅链接' };
+  }
+  if (!/^https?:\/\/\S+$/i.test(trimmedUrl)) {
+    return {
+      ok: false,
+      error: '订阅链接仅支持单行 http:// 或 https:// 地址，节点链接或配置请按本地配置导入',
+    };
+  }
+  try {
+    const parsed = new URL(trimmedUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { ok: false, error: '订阅链接仅支持 http:// 或 https:// 协议' };
+    }
+    if (!parsed.hostname) {
+      return { ok: false, error: '订阅链接缺少有效域名，请检查地址' };
+    }
+    return { ok: true, normalized: trimmedUrl };
+  } catch {
+    return { ok: false, error: '订阅链接格式有误，请检查地址后重试' };
+  }
+}
+
+export function buildSubscriptionImportPayload(
+  url: string,
+  name: string | undefined,
+  options?: ImportSubscriptionOptions,
+): {
+  id?: string;
+  name: string;
+  url: string;
+  enabled: true;
+  updateIntervalSecs?: number;
+  userAgent?: string;
+  useProxy?: boolean;
+  nodeFilter?: string;
+  websiteUrl?: string;
+  decryptPassword?: string;
+  reloadAfterUpdate?: boolean;
+  probeAfterUpdate?: boolean;
+  removeFailedNodesAfterProbe?: boolean;
+  sendDeviceId?: boolean;
+  preserveRules?: boolean;
+  preferProfileDns?: boolean;
+  fetchSiteIcon?: boolean;
+} {
+  const cleanUrl = url.trim();
+  const rawDisplayName =
+    name?.trim() ||
+    (() => {
+      try {
+        return new URL(cleanUrl).hostname.split('.')[0] || '新订阅';
+      } catch {
+        return '新订阅';
+      }
+    })();
+  const displayNameChars = Array.from(rawDisplayName);
+  const displayName =
+    displayNameChars.length > 32 ? displayNameChars.slice(0, 32).join('') : rawDisplayName;
+  const existingId = options?.existingSubscriptionId?.trim() || undefined;
+  const interval =
+    typeof options?.updateIntervalSecs === 'number' &&
+    Number.isFinite(options.updateIntervalSecs) &&
+    options.updateIntervalSecs > 0
+      ? Math.round(options.updateIntervalSecs)
+      : undefined;
+  const userAgent = options?.userAgent?.trim() || undefined;
+  const useProxy = typeof options?.useProxy === 'boolean' ? options.useProxy : undefined;
+  const nodeFilter = options?.nodeFilter?.trim() || undefined;
+  const websiteUrl = options?.websiteUrl?.trim() || undefined;
+  const decryptPassword =
+    typeof options?.decryptPassword === 'string' && options.decryptPassword.trim().length > 0
+      ? options.decryptPassword
+      : undefined;
+  const reloadAfterUpdate =
+    typeof options?.reloadAfterUpdate === 'boolean' ? options.reloadAfterUpdate : undefined;
+  let probeAfterUpdate =
+    typeof options?.probeAfterUpdate === 'boolean' ? options.probeAfterUpdate : undefined;
+  let removeFailedNodesAfterProbe =
+    typeof options?.removeFailedNodesAfterProbe === 'boolean'
+      ? options.removeFailedNodesAfterProbe
+      : undefined;
+  if (probeAfterUpdate === false && removeFailedNodesAfterProbe === true) {
+    removeFailedNodesAfterProbe = false;
+  } else if (removeFailedNodesAfterProbe === true && probeAfterUpdate === undefined) {
+    probeAfterUpdate = true;
+  }
+  const sendDeviceId =
+    typeof options?.sendDeviceId === 'boolean' ? options.sendDeviceId : undefined;
+  const preserveRules =
+    typeof options?.preserveRules === 'boolean' ? options.preserveRules : undefined;
+  const preferProfileDns =
+    typeof options?.preferProfileDns === 'boolean' ? options.preferProfileDns : undefined;
+  const fetchSiteIcon =
+    typeof options?.fetchSiteIcon === 'boolean' ? options.fetchSiteIcon : undefined;
+  return {
+    ...(existingId !== undefined ? { id: existingId } : {}),
+    name: displayName,
+    url: cleanUrl,
+    enabled: true,
+    ...(interval !== undefined ? { updateIntervalSecs: interval } : {}),
+    ...(userAgent !== undefined ? { userAgent } : {}),
+    ...(useProxy !== undefined ? { useProxy } : {}),
+    ...(nodeFilter !== undefined ? { nodeFilter } : {}),
+    ...(websiteUrl !== undefined ? { websiteUrl } : {}),
+    ...(decryptPassword !== undefined ? { decryptPassword } : {}),
+    ...(reloadAfterUpdate !== undefined ? { reloadAfterUpdate } : {}),
+    ...(probeAfterUpdate !== undefined ? { probeAfterUpdate } : {}),
+    ...(removeFailedNodesAfterProbe !== undefined ? { removeFailedNodesAfterProbe } : {}),
+    ...(sendDeviceId !== undefined ? { sendDeviceId } : {}),
+    ...(preserveRules !== undefined ? { preserveRules } : {}),
+    ...(preferProfileDns !== undefined ? { preferProfileDns } : {}),
+    ...(fetchSiteIcon !== undefined ? { fetchSiteIcon } : {}),
+  };
+}
+
+export interface MobileFlowCloseResult {
+  ok: boolean;
+  message: string;
+  closed: number;
+  ended: number;
+  failed: number;
+  truncated?: boolean;
+  inspectedCount?: number;
+}
+
+export interface MobileFlowCloseScope {
+  ok: boolean;
+  inventoryId: string | null;
+  totalInspected: number;
+  closableCount: number;
+  unclosableCount: number;
+  limit: number;
+  truncated: boolean;
+  notice: string;
+  error?: string;
+}
+
+export function formatFlowCloseError(
+  error: unknown,
+  fallback = '无法完成连接关闭核对，请稍后重试',
+): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  if (code === 'unsupported') return '当前平台或内核未接入真实连接关闭能力';
+  if (code === 'permission_denied' || code === 'mode_restricted') {
+    return '当前模式没有关闭连接的权限，原连接状态未改变';
+  }
+  if (code === 'expired') return '连接关闭预览已过期，请重新核对后重试';
+  if (code === 'busy') return '宿主仍在处理上一次连接关闭操作，请稍后再试';
+  if (error instanceof Error && error.message.trim()) return error.message.trim();
+  if (error && typeof error === 'object' && 'message' in error) {
+    const msg = (error as { message?: unknown }).message;
+    if (typeof msg === 'string' && msg.trim()) return msg.trim();
+  }
+  return fallback;
+}
+
+export function summarizeFlowCloseReceipt(
+  result: FlowCloseResult | null | undefined,
+  targetFlowIds: readonly string[],
+  options?: { truncated?: boolean; limit?: number },
+): MobileFlowCloseResult {
+  const expectedIds = [...new Set(targetFlowIds)];
+  if (!result || result.state !== 'finished' || !Array.isArray(result.items)) {
+    return {
+      ok: false,
+      closed: 0,
+      ended: 0,
+      failed: expectedIds.length || 1,
+      truncated: options?.truncated,
+      inspectedCount: expectedIds.length,
+      message: '关闭回执未确认，请刷新连接列表核对',
+    };
+  }
+
+  let closed = 0;
+  let ended = 0;
+  let failed = 0;
+  let firstFailureReason = '';
+
+  const validOutcomes = new Set<FlowCloseOutcome>([
+    'closed',
+    'ended',
+    'rejected',
+    'unknown',
+    'stale',
+    'not_submitted',
+  ]);
+
+  for (const flowId of expectedIds) {
+    const matches = result.items.filter((item) => item.flowId === flowId);
+    const item = matches.length === 1 ? matches[0] : null;
+    if (!item || !validOutcomes.has(item.outcome)) {
+      failed += 1;
+      if (!firstFailureReason) firstFailureReason = '回执缺少该连接确认，请刷新核对';
+      continue;
+    }
+    if (item.outcome === 'closed') {
+      closed += 1;
+    } else if (item.outcome === 'ended') {
+      ended += 1;
+    } else {
+      failed += 1;
+      if (!firstFailureReason) {
+        const reason = typeof item.reason === 'string' ? item.reason.trim() : '';
+        firstFailureReason =
+          reason ||
+          (item.outcome === 'rejected'
+            ? '内核拒绝关闭该连接'
+            : item.outcome === 'stale'
+              ? '连接实例已变化，未执行关闭'
+              : item.outcome === 'not_submitted'
+                ? '连接关闭请求未提交'
+                : '连接关闭结果未确认');
+      }
+    }
+  }
+
+  if (expectedIds.length === 1) {
+    if (closed === 1) {
+      return { ok: true, closed, ended, failed, message: '已断开该连接' };
+    }
+    if (ended === 1) {
+      return { ok: true, closed, ended, failed, message: '该连接已结束' };
+    }
+    return {
+      ok: false,
+      closed,
+      ended,
+      failed: failed || 1,
+      message: firstFailureReason || '断开连接失败',
+    };
+  }
+
+  if (failed === 0) {
+    const totalDone = closed + ended;
+    const message = options?.truncated
+      ? `已处理当前核对的 ${totalDone} 条连接（列表已截断，窗口外连接未受影响）`
+      : closed === 0 && ended > 0
+        ? `当前核对的 ${ended} 条连接均已结束`
+        : ended > 0
+          ? `已关闭 ${closed} 条连接，另有 ${ended} 条已结束`
+          : `已关闭当前核对的 ${closed} 条连接`;
+    return {
+      ok: true,
+      closed,
+      ended,
+      failed,
+      truncated: options?.truncated,
+      inspectedCount: expectedIds.length,
+      message,
+    };
+  }
+
+  return {
+    ok: false,
+    closed,
+    ended,
+    failed,
+    truncated: options?.truncated,
+    inspectedCount: expectedIds.length,
+    message:
+      closed + ended > 0
+        ? `已处理 ${closed + ended} 条，${failed} 条未确认或断开失败`
+        : firstFailureReason || `${failed} 条连接断开失败`,
+  };
+}
+
+export function resolvePowerOrbTapAction(state: {
+  isConnected: boolean;
+  isBusy: boolean;
+  profileCount: number;
+}): 'toggle-power' | 'open-import' {
+  if (!state.isConnected && !state.isBusy && state.profileCount === 0) {
+    return 'open-import';
+  }
+  return 'toggle-power';
+}
+
+export function summarizeCloseConnectionsOutcome(
+  results: ReadonlyArray<PromiseSettledResult<unknown>>,
+): { closed: number; failed: number; message: string } {
+  let closed = 0;
+  let failed = 0;
+  for (const res of results) {
+    if (
+      res.status === 'fulfilled' &&
+      !(
+        res.value &&
+        typeof res.value === 'object' &&
+        'closed' in res.value &&
+        (res.value as { closed?: unknown }).closed === false
+      )
+    ) {
+      closed += 1;
+    } else {
+      failed += 1;
+    }
+  }
+  if (failed === 0) {
+    return { closed, failed, message: '已关闭全部活动连接' };
+  }
+  return {
+    closed,
+    failed,
+    message: `已关闭 ${closed} 条，${failed} 条断开失败`,
+  };
+}
+
+export function isDnsConflictError(err: unknown): boolean {
+  if (!err) return false;
+  if (typeof err === 'string') {
+    const lower = err.toLowerCase();
+    return (
+      lower.includes('dns_conflict') ||
+      lower.includes('conflict') ||
+      err.includes('已被其他页面修改') ||
+      err.includes('已发生变化')
+    );
+  }
+  if (err instanceof Error) {
+    return isDnsConflictError(err.message);
+  }
+  if (typeof err === 'object') {
+    const rec = err as Record<string, unknown>;
+    const code = typeof rec.code === 'string' ? rec.code.toLowerCase() : '';
+    if (code === 'dns_conflict' || code === 'conflict') return true;
+    if (typeof rec.message === 'string' && isDnsConflictError(rec.message)) return true;
+    if (typeof rec.error === 'string' && isDnsConflictError(rec.error)) return true;
+  }
+  return false;
+}
+
+export type DnsSavePreconditionResult =
+  | { ok: true; expectedDigest: string; baseDns: AppDnsConfig }
+  | { ok: false; conflict: boolean; error: string };
+
+export function validateDnsSavePreconditions(params: {
+  dnsLoadState: 'idle' | 'loading' | 'loaded' | 'error';
+  expectedDigest: string | null | undefined;
+  storeDigest: string | null | undefined;
+  baseDns: AppDnsConfig | null | undefined;
+  dnsLoadError?: string | null;
+}): DnsSavePreconditionResult {
+  if (params.dnsLoadState !== 'loaded') {
+    return {
+      ok: false,
+      conflict: false,
+      error: params.dnsLoadError || '当前有效 DNS 配置尚未加载成功，请先重新加载后再保存',
+    };
+  }
+  const callerDigest = typeof params.expectedDigest === 'string' ? params.expectedDigest.trim() : '';
+  if (!callerDigest) {
+    return {
+      ok: false,
+      conflict: false,
+      error: '缺少当前 DNS 快照版本，请重新加载后再保存',
+    };
+  }
+  const currentStoreDigest = typeof params.storeDigest === 'string' ? params.storeDigest.trim() : '';
+  if (!currentStoreDigest || callerDigest !== currentStoreDigest) {
+    return {
+      ok: false,
+      conflict: true,
+      error: 'DNS 配置已被其他页面修改，请重新加载后再保存',
+    };
+  }
+  if (!params.baseDns || typeof params.baseDns !== 'object') {
+    return {
+      ok: false,
+      conflict: false,
+      error: '当前有效 DNS 基准配置缺失，请重新加载后再保存',
+    };
+  }
+  return {
+    ok: true,
+    expectedDigest: callerDigest,
+    baseDns: params.baseDns,
+  };
+}
+
+export function validateBatchCloseInventoryId(
+  expectedInventoryId: string | null | undefined,
+  pendingInventoryId: string | null | undefined,
+): { ok: true; inventoryId: string } | { ok: false; message: string } {
+  const expected = typeof expectedInventoryId === 'string' ? expectedInventoryId.trim() : '';
+  const pending = typeof pendingInventoryId === 'string' ? pendingInventoryId.trim() : '';
+  if (!expected || !pending || expected !== pending) {
+    return {
+      ok: false,
+      message: '连接清单已过期，请重新核对后再关闭',
+    };
+  }
+  return { ok: true, inventoryId: expected };
+}
+
+const NON_PROXY_OUTBOUND_TYPES = new Set([
+  'direct',
+  'block',
+  'reject',
+  'dns',
+  'selector',
+  'select',
+  'urltest',
+  'url_test',
+  'url-test',
+  'fallback',
+  'loadbalance',
+  'load_balance',
+  'load-balance',
+  'relay',
+]);
+
+const NON_PROXY_OUTBOUND_TAGS = new Set(['direct', 'block', 'reject', 'dns']);
+
+function isNonProxyOutbound(tag: string, protocol?: string | null): boolean {
+  const normTag = tag.trim().toLowerCase();
+  if (NON_PROXY_OUTBOUND_TAGS.has(normTag)) return true;
+  const normProto = (protocol ?? '').trim().toLowerCase();
+  return Boolean(normProto) && NON_PROXY_OUTBOUND_TYPES.has(normProto);
+}
+
+function countProfileProxyNodes(content: unknown): number | undefined {
+  if (!content || typeof content !== 'object') return undefined;
+  const record = content as Record<string, unknown>;
+  const list = Array.isArray(record.outbounds)
+    ? record.outbounds
+    : Array.isArray(record.proxies)
+      ? record.proxies
+      : null;
+  if (!list) return undefined;
+  let count = 0;
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const tag = String(obj.tag ?? obj.name ?? '');
+    const protoObj = obj.protocol;
+    const proto =
+      protoObj && typeof protoObj === 'object'
+        ? String((protoObj as Record<string, unknown>).type ?? '')
+        : String(obj.type ?? protoObj ?? '');
+    if (!isNonProxyOutbound(tag, proto)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function extractReadableLogFields(value: unknown): string | null {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed && trimmed !== '[object Object]' ? trimmed : null;
+  }
+  if (!value || typeof value !== 'object') return null;
+  const obj = value as Record<string, unknown>;
+  for (const key of ['message', 'error', 'reason', 'detail', 'summary']) {
+    const candidate = obj[key];
+    if (typeof candidate === 'string' && candidate.trim() && candidate.trim() !== '[object Object]') {
+      return candidate.trim();
+    }
+    if (candidate && typeof candidate === 'object') {
+      const nested = extractReadableLogFields(candidate);
+      if (nested) return nested;
+    }
+  }
+  if (obj.context && typeof obj.context === 'object') {
+    const fromContext = extractReadableLogFields(obj.context);
+    if (fromContext) return fromContext;
+  }
+  try {
+    const serialized = JSON.stringify(obj);
+    if (serialized && serialized !== '{}' && serialized !== '[]') {
+      return serialized.length > 240 ? `${serialized.slice(0, 240)}…` : serialized;
+    }
+  } catch {
+    // Ignore circular or non-serializable fields.
+  }
+  return null;
+}
+
+export function formatMobileLogSummary(message: unknown, fields?: unknown): string {
+  if (typeof message === 'string') {
+    const trimmed = message.trim();
+    if (trimmed && trimmed !== '[object Object]' && !trimmed.includes('[object Object]')) {
+      return trimmed;
+    }
+    const detail = extractReadableLogFields(fields);
+    if (trimmed.includes('[object Object]') && trimmed !== '[object Object]') {
+      const prefix = trimmed.replace(/\s*[:：]?\s*\[object Object\]\s*$/u, '').trim();
+      if (prefix && detail) return `${prefix}：${detail}`;
+      if (prefix) return prefix;
+    }
+    if (detail) return detail;
+    return '无详细日志内容';
+  }
+  if (message && typeof message === 'object') {
+    const extracted = extractReadableLogFields(message);
+    if (extracted) return extracted;
+  }
+  const fromFields = extractReadableLogFields(fields);
+  if (fromFields) return fromFields;
+  return '无详细日志内容';
+}
+
+export function formatMobileErrorMessage(err: unknown, fallback: string): string {
+  if (typeof err === 'string') {
+    const trimmed = err.trim();
+    return trimmed || fallback;
+  }
+  if (!err || typeof err !== 'object') {
+    return fallback;
+  }
+  const info = getAppErrorInfo(err, fallback);
+  const message = typeof info.message === 'string' ? info.message.trim() : '';
+  return message || fallback;
+}
+
+function hasTauriBackend(): boolean {
+  if (!browser) return false;
+  return '__TAURI_INTERNALS__' in window;
+}
+
+interface MobileEffectiveDnsSnapshotResponse {
+  dns: AppDnsConfig;
+  digest: string;
+}
+
+async function invokeMobileEffectiveDnsSnapshot(): Promise<MobileEffectiveDnsSnapshotResponse> {
+  const res = await invoke<MobileEffectiveDnsSnapshotResponse>('mobile_get_effective_dns_snapshot');
+  if (!res || typeof res !== 'object' || typeof res.digest !== 'string' || !res.digest.trim()) {
+    throw new Error('后端未返回有效的 DNS 快照摘要');
+  }
+  return res;
+}
+
+async function invokeMobileSaveEffectiveDnsCas(
+  dns: AppDnsConfig,
+  expectedDigest: string,
+): Promise<MobileEffectiveDnsSnapshotResponse> {
+  return invoke<MobileEffectiveDnsSnapshotResponse>('mobile_save_effective_dns_cas', {
+    dns,
+    expectedDigest,
+  });
+}
+
+const DEV_DEMO_ALLOWED = import.meta.env.DEV;
+
+class MobileV2AppStore {
+  readonly canToggleDemo = DEV_DEMO_ALLOWED;
+  readonly sniffingSupported = false;
+
+  // Demo / preview state (compiled & available ONLY in DEV builds; store-layer only)
+  private _demoMode = $state(false);
+  get demoMode(): boolean {
+    return this._demoMode;
+  }
+  set demoMode(value: boolean) {
+    this._demoMode = value;
+    this.syncRuntimeContextRevision();
+  }
+  platform = $state<MobilePlatformSnapshot | null>(null);
+  initialized = $state(false);
+  loading = $state(false);
+  inlineStatusHint = $state<string | null>(null);
+  lastActionError = $state<string | null>(null);
+
+  // Monotonic runtime context revision (immune to same-batch A -> B -> A oscillation)
+  private _runtimeContextRevision = $state(0);
+  private runtimeContextTrackingReady = false;
+  private lastRuntimeContextFingerprint = '';
+  private runtimeContextListeners = new Set<(revision: number) => void>();
+
+  get runtimeContextRevision(): number {
+    return this._runtimeContextRevision;
+  }
+
+  subscribeRuntimeContextChange(listener: (revision: number) => void): () => void {
+    this.runtimeContextListeners.add(listener);
+    return () => {
+      this.runtimeContextListeners.delete(listener);
+    };
+  }
+
+  private computeRuntimeContextFingerprint(): string {
+    const isLiveBackend = !this._demoMode;
+    const isConnected = this.isConnected;
+    const proxyMode = this.proxyMode;
+    const tunEnabled = this.tunEnabled;
+    const systemProxyEnabled = this.systemProxyEnabled;
+    const connection = guiState.connection;
+    const connectionError = guiState.connectionError;
+    const tunStatus = guiState.tunStatus;
+    const tunStatusError = guiState.tunStatusError;
+    const hostDnsState = tunStatus?.hostDns?.state;
+    const activeProfileId = this.activeProfile?.id ?? null;
+    const tunActiveConfirmed = Boolean(
+      isLiveBackend &&
+        !connectionError &&
+        !tunStatusError &&
+        connection?.coreAvailable === true &&
+        tunStatus?.enabled === true &&
+        tunStatus.healthy === true &&
+        tunStatus.autoRoute === true &&
+        hostDnsState !== 'error',
+    );
+    return [
+      isLiveBackend ? 'live' : 'demo',
+      this.connectionState,
+      isConnected ? 'connected' : 'disconnected',
+      tunActiveConfirmed ? 'tun-confirmed' : 'tun-unconfirmed',
+      `mode:${proxyMode}`,
+      `tun:${tunEnabled ? 'on' : 'off'}`,
+      `sysproxy:${systemProxyEnabled ? 'on' : 'off'}`,
+      `core:${connection?.coreAvailable ? 'ok' : 'no'}:${connection?.processState ?? 'none'}`,
+      `connErr:${connectionError ? '1' : '0'}`,
+      `tunErr:${tunStatusError ? '1' : '0'}`,
+      `pid:${connection?.processPid ?? 'none'}`,
+      `started:${connection?.startedAtUnixMs ?? 'none'}`,
+      `netgen:${tunStatus?.networkGeneration ?? 'none'}`,
+      `profile:${activeProfileId ?? 'none'}`,
+    ].join('|');
+  }
+
+  private syncRuntimeContextRevision(): void {
+    if (!this.runtimeContextTrackingReady) return;
+    const nextFingerprint = this.computeRuntimeContextFingerprint();
+    if (nextFingerprint === this.lastRuntimeContextFingerprint) {
+      return;
+    }
+    this.lastRuntimeContextFingerprint = nextFingerprint;
+    const nextRevision = this._runtimeContextRevision + 1;
+    this._runtimeContextRevision = nextRevision;
+    for (const listener of this.runtimeContextListeners) {
+      try {
+        listener(nextRevision);
+      } catch {
+        // Keep runtime context listeners isolated
+      }
+    }
+  }
+
+  // Android native system integration state
+  autoStartSupported = $state(false);
+  autoStartBackgroundLaunchRestricted = $state(false);
+  batteryOptimizationSupported = $state(false);
+  ignoringBatteryOptimizations = $state(false);
+  oemAutoStartSettingsSupported = $state(false);
+  oemBatterySettingsSupported = $state(false);
+  oemLabel = $state<string | null>(null);
+  lastBatterySettingsTarget = $state<'oem' | 'system_battery' | 'app_details' | null>(null);
+
+  // Connection & runtime state
+  private _demoConnState = $state<ConnectionVisualState>('connected');
+  get demoConnState(): ConnectionVisualState {
+    return this._demoConnState;
+  }
+  set demoConnState(value: ConnectionVisualState) {
+    this._demoConnState = value;
+    this.syncRuntimeContextRevision();
+  }
+  demoUptimeSec = $state(2 * 3600 + 13 * 60 + 57);
+  private _demoProxyMode = $state<ProxyMode>('rule');
+  get demoProxyMode(): ProxyMode {
+    return this._demoProxyMode;
+  }
+  set demoProxyMode(value: ProxyMode) {
+    this._demoProxyMode = value;
+    this.syncRuntimeContextRevision();
+  }
+  private _demoSystemProxyEnabled = $state(false);
+  get demoSystemProxyEnabled(): boolean {
+    return this._demoSystemProxyEnabled;
+  }
+  set demoSystemProxyEnabled(value: boolean) {
+    this._demoSystemProxyEnabled = value;
+    this.syncRuntimeContextRevision();
+  }
+  private _demoTunEnabled = $state(true);
+  get demoTunEnabled(): boolean {
+    return this._demoTunEnabled;
+  }
+  set demoTunEnabled(value: boolean) {
+    this._demoTunEnabled = value;
+    this.syncRuntimeContextRevision();
+  }
+
+  // Local settings state (synced to AppConfig / ProfileSettings when backend is present)
+  profileSettingsSnapshot = $state<ProfileSettings | null>(null);
+  private demoEditedSections = $state<string[]>([]);
+  localProxyHost = $state(DEFAULT_LOCAL_PROXY_HOST);
+  mixedPort = $state(DEFAULT_LOCAL_PROXY_PORT);
+  urlTestUrl = $state(DEFAULT_URL_TEST_URL);
+  urlTestToleranceMs = $state(DEFAULT_URL_TEST_TOLERANCE_MS);
+  autoConnectEnabled = $state(false);
+  tunMtu = $state(DEFAULT_TUN_MTU);
+  tunCustomBypassRules = $state<string[]>([]);
+  dnsMode = $state<DnsMode>('fake_ip');
+  dnsHijack = $state(true);
+  remoteDns = $state('https://cloudflare-dns.com/dns-query');
+  directDns = $state('');
+  nodeDns = $state('https://dns.alidns.com/dns-query');
+  dnsAddressFamily = $state<DnsAddressFamilyPolicy>('prefer_ipv4');
+  dnsFakeIpCidr = $state('198.18.0.0/15');
+  dnsFakeIpIpv6Cidr = $state('');
+  dnsFakeIpExcludeDomains = $state<string[]>([]);
+  dnsDispatchCount = $state(0);
+  dnsLoadState = $state<'idle' | 'loading' | 'loaded' | 'error'>('idle');
+  dnsLoadError = $state<string | null>(null);
+  dnsEffectiveDigest = $state<string | null>(null);
+  dnsAppConfig = $state<AppDnsConfig | undefined>(undefined);
+  ipv6Enabled = $state(false);
+  sniffEnabled = $state(false);
+  tunBypassLan = $state(true);
+  autoStartEnabled = $state(false);
+  nodeIconStyle = $state<NodeIconStyle>('letter');
+  nodeSort = $state<NodeSortBy>('latency');
+  connProtocolFilter = $state<ConnProtocolFilter>('all');
+  appBypassMode = $state<'whitelist' | 'blacklist'>('blacklist');
+  bypassApps = $state<MobileBypassAppItem[]>([]);
+
+  // Domain collections (backed by real Tauri commands or demoMode)
+  private _profiles = $state<MobileProfileItem[]>([]);
+  get profiles(): MobileProfileItem[] {
+    return this._profiles;
+  }
+  set profiles(value: MobileProfileItem[]) {
+    this._profiles = value;
+    this.syncRuntimeContextRevision();
+  }
+  nodes = $state<MobileNodeItem[]>([]);
+  groups = $state<MobilePolicyGroup[]>([]);
+  rules = $state<MobileRuleItem[]>([]);
+  connections = $state<MobileConnectionItem[]>([]);
+  logs = $state<MobileLogItem[]>([]);
+  activeGroupName = $state('自动选择');
+
+  // Traffic history (bytes/s)
+  demoDownSeries = $state<number[]>([]);
+  demoUpSeries = $state<number[]>([]);
+  demoSessionDownBytes = $state(8_600_000_000);
+  demoSessionUpBytes = $state(1_200_000_000);
+  demoTodayDownBytes = $state(12_400_000_000);
+  demoTodayUpBytes = $state(2_100_000_000);
+  private demoInitialConnectionCount = 0;
+  private demoBaseConnections: MobileConnectionItem[] = [];
+  private demoConnectionCountsFn:
+    | ((
+        mode: ProxyMode,
+        remainingCount?: number,
+        initialCount?: number,
+      ) => { total: number; proxy: number; direct: number })
+    | null = null;
+  private demoConnectionsForModeFn:
+    | ((mode: ProxyMode, base?: MobileConnectionItem[]) => MobileConnectionItem[])
+    | null = null;
+  private savedExcludedBypassApps: Set<string> | null = null;
+
+  // Probe state
+  probe = $state<MobileProbeState>({
+    running: false,
+    aborted: false,
+    groupName: '自动选择',
+    done: 0,
+    total: 0,
+    activeJobId: null,
+    statusByTag: {},
+  });
+
+  // Top floating toast
+  toast = $state<MobileToast | null>(null);
+  appVersion = $state<string | null>(null);
+  private lastAppConfig: AppConfig | null = null;
+  private pendingFlowCloseInventory: FlowCloseInventory | null = null;
+  private lastErrorAction: (() => void | Promise<unknown>) | null = null;
+  private toastTimer: number | null = null;
+  private toastSeq = 0;
+  private probeTimer: number | null = null;
+  private probeRunSeq = 0;
+  private systemStatusSeq = 0;
+  private uptimeTimer: number | null = null;
+  private realUptimeSec = $state(0);
+  private pendingImportSubscriptionByUrl = new Map<string, string>();
+  private lastCreatedImportSubscriptionId: string | null = null;
+  private selectedFlatNodeTag = $state<string | null>(null);
+
+  constructor() {
+    if (browser) {
+      this.hydratePrefs();
+      if (DEV_DEMO_ALLOWED) {
+        const params = new URLSearchParams(window.location.search);
+        const urlDemo = params.get('demo');
+        if (urlDemo === '1' || urlDemo === 'true') {
+          this.demoMode = true;
+        } else if (urlDemo === '0' || urlDemo === 'false') {
+          this.demoMode = false;
+        } else if (!hasTauriBackend()) {
+          this.demoMode = true;
+        } else {
+          this.demoMode = localStorage.getItem(PREF_DEMO_KEY) === '1';
+        }
+        if (params.get('state') === 'off') this.demoConnState = 'disconnected';
+        if (params.get('state') === 'connecting') this.demoConnState = 'connecting';
+        if (this.demoMode) this.seedDemoData();
+      }
+    }
+    this.lastRuntimeContextFingerprint = this.computeRuntimeContextFingerprint();
+    this.runtimeContextTrackingReady = true;
+    guiState.subscribeRuntimeMutation(() => {
+      this.syncRuntimeContextRevision();
+    });
+  }
+
+  private hydratePrefs() {
+    try {
+      const icon = localStorage.getItem(PREF_NODE_ICON_KEY);
+      if (icon === 'letter' || icon === 'flag') this.nodeIconStyle = icon;
+      const bm = localStorage.getItem(PREF_BYPASS_MODE_KEY);
+      if (bm === 'whitelist' || bm === 'blacklist') this.appBypassMode = bm;
+      const savedApps = localStorage.getItem(PREF_BYPASS_APPS_KEY);
+      if (savedApps && DEV_DEMO_ALLOWED) {
+        this.savedExcludedBypassApps = new Set<string>(JSON.parse(savedApps));
+      }
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  seedDemoData() {
+    if (!import.meta.env.DEV) return;
+    this.syncEffectiveDns({
+      enabled: true,
+      config: createRecommendedDnsConfig('fake_ip'),
+      dnsHijack: true,
+    });
+    void import('./demo-data').then((demo) => {
+      if (!this.demoMode) return;
+      this.demoConnectionCountsFn = demo.getDemoConnectionCounts;
+      this.demoConnectionsForModeFn = demo.getDemoConnectionsForMode;
+      this.profiles = demo.DEMO_PROFILES.map((p) => ({ ...p }));
+      this.nodes = demo.DEMO_NODES.map((n) => ({
+        ...n,
+        groups: [...n.groups],
+        latencyHistory: [...n.latencyHistory],
+      }));
+      this.groups = demo.DEMO_GROUPS.map((g) => ({ ...g, members: [...g.members] }));
+      this.rules = demo.DEMO_RULES.map((r) => ({ ...r }));
+      this.demoBaseConnections = demo.DEMO_CONNECTIONS.map((c) => ({ ...c }));
+      this.connections = demo.getDemoConnectionsForMode(
+        this.demoProxyMode,
+        this.demoBaseConnections,
+      );
+      this.demoInitialConnectionCount = demo.DEMO_CONNECTIONS.length;
+      this.logs = demo.DEMO_LOGS.map((l) => ({ ...l }));
+      this.demoDownSeries = demo.DEMO_SPEED_DOWN.map((v) => v * OVERVIEW_MBPS_TO_BPS);
+      this.demoUpSeries = demo.DEMO_SPEED_UP.map((v) => v * OVERVIEW_MBPS_TO_BPS);
+      this.bypassApps = demo.DEMO_BYPASS_APPS.map((a) => ({
+        ...a,
+        excluded: this.savedExcludedBypassApps ? this.savedExcludedBypassApps.has(a.id) : a.excluded,
+      }));
+      this.activeGroupName = this.groups[0]?.name ?? '自动选择';
+    });
+  }
+
+  setDemoMode(enabled: boolean) {
+    if (!DEV_DEMO_ALLOWED) return;
+    this.demoMode = enabled;
+    this.inlineStatusHint = null;
+    if (browser) {
+      try {
+        localStorage.setItem(PREF_DEMO_KEY, enabled ? '1' : '0');
+      } catch {}
+    }
+    if (enabled) {
+      this.seedDemoData();
+      this.showToast('已切换为交互演示数据');
+    } else {
+      this.profiles = [];
+      this.nodes = [];
+      this.groups = [];
+      this.rules = [];
+      this.connections = [];
+      this.logs = [];
+      this.dnsAppConfig = undefined;
+      this.dnsLoadState = 'idle';
+      this.dnsLoadError = null;
+      this.dnsEffectiveDigest = null;
+      void this.refreshAll();
+      this.showToast('已切回真实后端数据');
+    }
+  }
+
+  // ── Derived View State ───────────────────────────────────────────────
+
+  get connectionState(): ConnectionVisualState {
+    if (this.demoMode) return this.demoConnState;
+    if (guiState.isConnecting) return 'connecting';
+    if (guiState.isConnected || guiState.connection?.state === 'connected') return 'connected';
+    return 'disconnected';
+  }
+
+  get isConnected(): boolean {
+    return this.connectionState === 'connected';
+  }
+
+  get isConnecting(): boolean {
+    return this.connectionState === 'connecting';
+  }
+
+  get isBusy(): boolean {
+    return this.isConnecting || this.loading;
+  }
+
+  get uptimeSeconds(): number {
+    if (this.demoMode) return this.demoUptimeSec;
+    if (!this.isConnected) return 0;
+    if (guiState.connection?.uptimeMs) return Math.floor(guiState.connection.uptimeMs / 1000);
+    return this.realUptimeSec;
+  }
+
+  get proxyMode(): ProxyMode {
+    if (this.demoMode) return this.demoProxyMode;
+    return guiState.proxyMode?.currentMode ?? 'rule';
+  }
+
+  get systemProxySupported(): boolean {
+    if (this.demoMode) return true;
+    return !this.platform?.mobile;
+  }
+
+  get systemProxyEnabled(): boolean {
+    if (this.demoMode) return this.demoSystemProxyEnabled;
+    return Boolean(guiState.isSystemProxyEnabled);
+  }
+
+  get systemProxySubtitle(): string {
+    if (!this.systemProxySupported) {
+      return '当前平台不支持系统代理';
+    }
+    if (this.systemProxyEnabled) {
+      return '已开启 · 指向本地混合端口';
+    }
+    return '未开启';
+  }
+
+  get tunEnabled(): boolean {
+    if (this.demoMode) return this.demoTunEnabled;
+    return Boolean(guiState.tunStatus?.enabled || guiState.savedTunEnabled);
+  }
+
+  get vpnSupported(): boolean {
+    if (this.demoMode) return true;
+    return Boolean(this.platform?.vpnSupported);
+  }
+
+  get tunSubtitle(): string {
+    if (this.platform?.mobile && !this.vpnSupported) {
+      return '待内核支持，当前设置暂不生效';
+    }
+    if (!this.tunEnabled) {
+      return '已关闭 · 仅使用本地代理端口';
+    }
+    if (!this.isConnected) {
+      return '已开启 · 连接后接管系统流量';
+    }
+    return '已开启 · TUN 接管全部流量';
+  }
+
+  get activeProfile(): MobileProfileItem | undefined {
+    return this.profiles.find((p) => p.active) ?? this.profiles[0];
+  }
+
+  get currentNode(): MobileNodeItem | undefined {
+    const nodeByTag = new Map(this.nodes.map((n) => [n.tag, n]));
+    const groupByName = new Map(this.groups.map((g) => [g.name, g]));
+    const resolveFromGroup = (
+      group: MobilePolicyGroup | undefined,
+      visited: Set<string>,
+    ): MobileNodeItem | undefined => {
+      if (!group || visited.has(group.name)) return undefined;
+      visited.add(group.name);
+      if (group.selected) {
+        const directHit = nodeByTag.get(group.selected);
+        if (directHit) return directHit;
+        const nested = groupByName.get(group.selected);
+        if (nested) {
+          const nestedHit = resolveFromGroup(nested, visited);
+          if (nestedHit) return nestedHit;
+        }
+      }
+      for (const memberTag of group.members) {
+        const hit = nodeByTag.get(memberTag);
+        if (hit) return hit;
+      }
+      for (const memberTag of group.members) {
+        const nested = groupByName.get(memberTag);
+        if (nested) {
+          const nestedHit = resolveFromGroup(nested, visited);
+          if (nestedHit) return nestedHit;
+        }
+      }
+      return undefined;
+    };
+    if (this.groups.length === 0) {
+      if (this.selectedFlatNodeTag) {
+        const flatHit = nodeByTag.get(this.selectedFlatNodeTag);
+        if (flatHit) return flatHit;
+      }
+      return this.nodes[0];
+    }
+    const primaryGroup = this.groups.find((g) => g.name === this.activeGroupName) ?? this.groups[0];
+    return resolveFromGroup(primaryGroup, new Set()) ?? this.nodes[0];
+  }
+
+  get downloadBps(): number {
+    if (!this.isConnected) return 0;
+    if (this.demoMode) return this.demoDownSeries.at(-1) ?? 0;
+    return overviewRateMbToBps(overviewData.speedHistory.at(-1)?.down);
+  }
+
+  get uploadBps(): number {
+    if (!this.isConnected) return 0;
+    if (this.demoMode) return this.demoUpSeries.at(-1) ?? 0;
+    return overviewRateMbToBps(overviewData.speedHistory.at(-1)?.up);
+  }
+
+  get downHistory(): number[] {
+    if (!this.isConnected) return Array.from({ length: 60 }, () => 0);
+    if (this.demoMode) return this.demoDownSeries;
+    return extractMobileSpeedSeries(overviewData.speedHistory, 'down', 60);
+  }
+
+  get upHistory(): number[] {
+    if (!this.isConnected) return Array.from({ length: 60 }, () => 0);
+    if (this.demoMode) return this.demoUpSeries;
+    return extractMobileSpeedSeries(overviewData.speedHistory, 'up', 60);
+  }
+
+  get sessionDownloadBytes(): number {
+    if (this.demoMode) return this.isConnected ? this.demoSessionDownBytes : 0;
+    return overviewData.captureSessionDownBytes;
+  }
+
+  get sessionUploadBytes(): number {
+    if (this.demoMode) return this.isConnected ? this.demoSessionUpBytes : 0;
+    return overviewData.captureSessionUpBytes;
+  }
+
+  get todayDownloadBytes(): number {
+    if (this.demoMode) return this.demoTodayDownBytes;
+    return overviewData.totalDownBytes;
+  }
+
+  get todayUploadBytes(): number {
+    if (this.demoMode) return this.demoTodayUpBytes;
+    return overviewData.totalUpBytes;
+  }
+
+  get activeConnectionCounts(): { total: number; proxy: number; direct: number } {
+    if (!this.isConnected) return { total: 0, proxy: 0, direct: 0 };
+    if (DEV_DEMO_ALLOWED && this.demoMode) {
+      if (this.demoConnectionCountsFn) {
+        return this.demoConnectionCountsFn(
+          this.demoProxyMode,
+          this.connections.length,
+          this.demoInitialConnectionCount,
+        );
+      }
+      if (this.connections.length === 0) return { total: 0, proxy: 0, direct: 0 };
+      const closed = Math.max(0, this.demoInitialConnectionCount - this.connections.length);
+      const baseProxy = this.demoProxyMode === 'global' ? 42 : this.demoProxyMode === 'direct' ? 0 : 28;
+      const baseDirect = this.demoProxyMode === 'global' ? 0 : this.demoProxyMode === 'direct' ? 42 : 14;
+      const proxy = Math.max(0, baseProxy - Math.min(baseProxy, closed));
+      const direct = Math.max(0, baseDirect - Math.max(0, closed - baseProxy));
+      return { total: proxy + direct, proxy, direct };
+    }
+    const direct = this.connections.filter((c) => c.isDirect).length;
+    const total = this.connections.length;
+    return { total, proxy: Math.max(0, total - direct), direct };
+  }
+
+  get ruleCounts(): { total: number; auto: number; direct: number; reject: number } {
+    let auto = 0;
+    let direct = 0;
+    let reject = 0;
+    for (const r of this.rules) {
+      if (r.policy === 'direct') direct++;
+      else if (r.policy === 'reject') reject++;
+      else auto++;
+    }
+    return { total: this.rules.length, auto, direct, reject };
+  }
+
+  get excludedBypassCount(): number {
+    return this.bypassApps.filter((a) => a.excluded).length;
+  }
+
+  get coreVersion(): string {
+    return guiState.coreOverview?.version?.trim() || '内核未接入';
+  }
+
+  get probeAborted(): boolean {
+    return this.probe.aborted;
+  }
+
+  get hasActiveProfile(): boolean {
+    if (this.demoMode) return this.profiles.length > 0;
+    if (this.profileSettingsSnapshot !== null) {
+      return this.profileSettingsSnapshot.profileId.trim().length > 0;
+    }
+    return this.profiles.length > 0;
+  }
+
+  get urlTestLocallyEdited(): boolean {
+    if (this.demoMode) return this.demoEditedSections.includes('urlTest');
+    return isLocallyEdited(this.profileSettingsSnapshot, 'urlTest');
+  }
+
+  get localProxyLocallyEdited(): boolean {
+    if (this.demoMode) return this.demoEditedSections.includes('localProxy');
+    return isLocallyEdited(this.profileSettingsSnapshot, 'localProxy');
+  }
+
+  get tunLocallyEdited(): boolean {
+    if (this.demoMode) return this.demoEditedSections.includes('tun');
+    return isLocallyEdited(this.profileSettingsSnapshot, 'tun');
+  }
+
+  get bypassLocallyEdited(): boolean {
+    if (this.demoMode) return this.demoEditedSections.includes('bypass');
+    return isLocallyEdited(this.profileSettingsSnapshot, 'bypass');
+  }
+
+  get urlTestGroupTolerances(): number[] {
+    return this.profileSettingsSnapshot?.groupTolerances ?? [];
+  }
+
+  // ── Lifecycle ────────────────────────────────────────────────────────
+
+  start(): () => void {
+    void this.loadAppVersion();
+    void this.refreshAll();
+    const onSystemResume = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void this.refreshMobileSystemStatus();
+    };
+    if (browser) {
+      window.addEventListener('focus', onSystemResume);
+      document.addEventListener('visibilitychange', onSystemResume);
+    }
+    this.uptimeTimer = window.setInterval(() => {
+      if (this.demoMode && this.demoConnState === 'connected') {
+        this.demoUptimeSec += 1;
+      } else if (!this.demoMode && this.isConnected) {
+        this.realUptimeSec += 1;
+      }
+    }, 1000);
+    return () => {
+      if (browser) {
+        window.removeEventListener('focus', onSystemResume);
+        document.removeEventListener('visibilitychange', onSystemResume);
+      }
+      if (this.uptimeTimer != null) window.clearInterval(this.uptimeTimer);
+      if (this.probeTimer != null) window.clearInterval(this.probeTimer);
+      if (this.toastTimer != null) window.clearTimeout(this.toastTimer);
+    };
+  }
+
+  async refreshMobileSystemStatus(): Promise<void> {
+    if (!hasTauriBackend()) return;
+    const seq = ++this.systemStatusSeq;
+    try {
+      const status = await getMobileSystemIntegrationStatus();
+      if (seq !== this.systemStatusSeq) return;
+      const extStatus = status as typeof status & {
+        autoStartBackgroundLaunchRestricted?: boolean;
+      };
+      this.autoStartSupported = Boolean(status.autoStartSupported);
+      this.autoStartBackgroundLaunchRestricted = Boolean(
+        extStatus.autoStartBackgroundLaunchRestricted,
+      );
+      this.autoStartEnabled = Boolean(status.autoStartSupported && status.autoStartEnabled);
+      this.batteryOptimizationSupported = Boolean(status.batteryOptimizationSupported);
+      this.ignoringBatteryOptimizations = Boolean(
+        status.batteryOptimizationSupported && status.ignoringBatteryOptimizations,
+      );
+      this.oemAutoStartSettingsSupported = Boolean(status.oemAutoStartSettingsSupported);
+      this.oemBatterySettingsSupported = Boolean(status.oemBatterySettingsSupported);
+      this.oemLabel = typeof status.oemLabel === 'string' && status.oemLabel.trim() ? status.oemLabel.trim() : null;
+    } catch {
+      // Preserve last known state on transient IPC failure.
+    }
+  }
+
+  private async loadAppVersion() {
+    if (this.appVersion) return;
+    try {
+      const version = (await mobileAboutGateway.version())?.trim();
+      if (version) this.appVersion = version;
+    } catch {
+      // Ignore outside Tauri host runtime
+    }
+  }
+
+  private syncFromAppConfig(cfg: AppConfig) {
+    this.lastAppConfig = cfg;
+    this.localProxyHost = cfg.localProxy?.host?.trim() || DEFAULT_LOCAL_PROXY_HOST;
+    this.mixedPort = cfg.localProxy?.port || DEFAULT_LOCAL_PROXY_PORT;
+    this.urlTestUrl = cfg.urlTest?.url?.trim() || DEFAULT_URL_TEST_URL;
+    this.urlTestToleranceMs =
+      typeof cfg.urlTest?.toleranceMs === 'number' &&
+      Number.isSafeInteger(cfg.urlTest.toleranceMs) &&
+      cfg.urlTest.toleranceMs >= 0
+        ? cfg.urlTest.toleranceMs
+        : DEFAULT_URL_TEST_TOLERANCE_MS;
+    this.autoConnectEnabled = Boolean(cfg.core?.autoConnect);
+    this.ipv6Enabled = Boolean(cfg.tun?.dualStack);
+    this.tunMtu =
+      typeof cfg.tun?.mtu === 'number' && Number.isInteger(cfg.tun.mtu) && cfg.tun.mtu > 0
+        ? cfg.tun.mtu
+        : DEFAULT_TUN_MTU;
+    this.tunBypassLan = readTunBypassLanFromConfig(cfg.bypass);
+    this.tunCustomBypassRules = extractCustomBypassRules(cfg.bypass);
+  }
+
+  private syncFromProfileSettings(snapshot: ProfileSettings) {
+    const normalizedSnapshot: ProfileSettings = {
+      ...snapshot,
+      profileId: typeof snapshot.profileId === 'string' ? snapshot.profileId : '',
+      editedFields: Array.isArray(snapshot.editedFields) ? snapshot.editedFields : [],
+    };
+    this.profileSettingsSnapshot = normalizedSnapshot;
+    const settings = normalizedSnapshot.settings;
+    const rawHost = settings.localProxy?.host?.trim() ?? '';
+    this.localProxyHost = normalizeLocalProxyHost(rawHost) ?? (rawHost || DEFAULT_LOCAL_PROXY_HOST);
+    this.mixedPort =
+      typeof settings.localProxy?.port === 'number' &&
+      Number.isInteger(settings.localProxy.port) &&
+      settings.localProxy.port >= 1 &&
+      settings.localProxy.port <= 65535
+        ? settings.localProxy.port
+        : DEFAULT_LOCAL_PROXY_PORT;
+    this.urlTestUrl = settings.urlTest?.url?.trim() || DEFAULT_URL_TEST_URL;
+    this.urlTestToleranceMs =
+      typeof settings.urlTest?.toleranceMs === 'number' &&
+      Number.isSafeInteger(settings.urlTest.toleranceMs) &&
+      settings.urlTest.toleranceMs >= 0
+        ? settings.urlTest.toleranceMs
+        : DEFAULT_URL_TEST_TOLERANCE_MS;
+    this.tunMtu =
+      typeof settings.tun?.mtu === 'number' && Number.isInteger(settings.tun.mtu) && settings.tun.mtu > 0
+        ? settings.tun.mtu
+        : DEFAULT_TUN_MTU;
+    this.tunBypassLan = readTunBypassLanFromConfig(settings.bypass);
+    this.tunCustomBypassRules = extractCustomBypassRules(settings.bypass);
+    if (!hasTauriBackend()) {
+      this.syncEffectiveDns(settings.dns);
+    }
+  }
+
+  get dnsEffectiveSnapshot(): { dns: AppDnsConfig; digest: string } | null {
+    if (this.dnsLoadState !== 'loaded' || !this.dnsAppConfig || !this.dnsEffectiveDigest) {
+      return null;
+    }
+    return {
+      dns: JSON.parse(JSON.stringify(this.dnsAppConfig)) as AppDnsConfig,
+      digest: this.dnsEffectiveDigest,
+    };
+  }
+
+  async refreshEffectiveDns(): Promise<{ dns: AppDnsConfig; digest: string } | null> {
+    if (this.demoMode) {
+      if (!this.dnsAppConfig) {
+        this.syncEffectiveDns({
+          enabled: true,
+          config: createRecommendedDnsConfig('fake_ip'),
+          dnsHijack: true,
+        });
+      }
+      return this.dnsEffectiveSnapshot;
+    }
+    this.dnsLoadState = 'loading';
+    this.dnsLoadError = null;
+    try {
+      if (hasTauriBackend()) {
+        const snapshot = await invokeMobileEffectiveDnsSnapshot();
+        const effectiveDns: AppDnsConfig = {
+          enabled: snapshot.dns.enabled,
+          config: snapshot.dns.config,
+          dnsHijack: snapshot.dns.dnsHijack,
+        };
+        const digest = typeof snapshot.digest === 'string' ? snapshot.digest.trim() : '';
+        if (!digest) {
+          throw new Error('后端未返回有效的 DNS 快照版本');
+        }
+        this.syncEffectiveDns(effectiveDns, digest);
+        return {
+          dns: JSON.parse(JSON.stringify(effectiveDns)) as AppDnsConfig,
+          digest,
+        };
+      }
+      const loaded = await loadGlobalDnsSettings();
+      const effectiveDns: AppDnsConfig = {
+        enabled: loaded.source.enabled,
+        config: loaded.source.config,
+        dnsHijack: loaded.source.dnsHijack,
+      };
+      this.syncEffectiveDns(effectiveDns);
+      return this.dnsEffectiveSnapshot;
+    } catch (err) {
+      this.dnsLoadState = 'error';
+      this.dnsLoadError = formatMobileErrorMessage(err, '读取当前有效 DNS 配置失败，请重新加载后再试');
+      this.dnsEffectiveDigest = null;
+      return null;
+    }
+  }
+
+  async refreshProfileSettings(): Promise<ProfileSettings | null> {
+    if (this.demoMode) return null;
+    try {
+      const snapshot = await getProfileSettings();
+      this.syncFromProfileSettings(snapshot);
+      return snapshot;
+    } catch {
+      return this.profileSettingsSnapshot;
+    }
+  }
+
+  async loadAuthoritativeProfileSettings(): Promise<
+    { ok: true; snapshot: ProfileSettings | null } | { ok: false; error: string }
+  > {
+    if (this.demoMode || !hasTauriBackend()) {
+      return { ok: true, snapshot: this.profileSettingsSnapshot };
+    }
+    try {
+      const snapshot = await getProfileSettings();
+      this.syncFromProfileSettings(snapshot);
+      return { ok: true, snapshot };
+    } catch (err) {
+      return { ok: false, error: formatMobileErrorMessage(err, '读取设置失败，请重试') };
+    }
+  }
+
+  async refreshAll() {
+    if (this.demoMode) {
+      this.initialized = true;
+      return;
+    }
+    this.loading = true;
+    try {
+      const [
+        platRes,
+        cfgRes,
+        clientSettingsRes,
+        profileSettingsRes,
+        profRes,
+        subRes,
+        ruleRes,
+        connRes,
+        logRes,
+      ] = await Promise.allSettled([
+        getMobilePlatformSnapshot(),
+        getAppConfig(),
+        hasTauriBackend()
+          ? invokeMobileEffectiveDnsSnapshot().then((snap) => ({
+              dns: snap.dns,
+              digest: snap.digest,
+            }))
+          : getClientSettings().then((settings) => ({
+              dns: settings.dns,
+              digest: null as string | null,
+            })),
+        getProfileSettings(),
+        listProxyConfigs(),
+        listSubscriptions(),
+        listRuleSets(),
+        getGuiConnections({ limit: 80 }),
+        getLogs({ limit: 60 }),
+        guiState.refreshConfigNodes(),
+        guiState.refreshConfigPolicyGroups(),
+        this.refreshMobileSystemStatus(),
+      ]);
+
+      if (platRes.status === 'fulfilled') this.platform = platRes.value;
+      if (cfgRes.status === 'fulfilled') {
+        this.syncFromAppConfig(cfgRes.value);
+      }
+      if (profileSettingsRes.status === 'fulfilled') {
+        this.syncFromProfileSettings(profileSettingsRes.value);
+      }
+      if (clientSettingsRes.status === 'fulfilled') {
+        this.syncEffectiveDns(clientSettingsRes.value.dns, clientSettingsRes.value.digest);
+      } else if (hasTauriBackend() || profileSettingsRes.status !== 'fulfilled') {
+        this.dnsLoadState = 'error';
+        this.dnsLoadError = formatMobileErrorMessage(
+          clientSettingsRes.reason,
+          '读取当前有效 DNS 配置失败，请重新加载后再试',
+        );
+        this.dnsEffectiveDigest = null;
+      }
+
+      const subs = subRes.status === 'fulfilled' ? subRes.value : [];
+      if (profRes.status === 'fulfilled') {
+        this.profiles = profRes.value.map((p) => {
+          const linkedSub = subs.find((s) => s.targetProxyConfigId === p.id);
+          return {
+            id: p.id,
+            name: p.name,
+            kind: linkedSub ? 'subscription' : 'local',
+            url: linkedSub?.url,
+            nodeCount:
+              linkedSub?.nodeCount ??
+              countProfileProxyNodes(p.content) ??
+              (p.active ? this.nodes.length : 0),
+            autoUpdateHours: linkedSub?.updateIntervalSecs ? Math.round(linkedSub.updateIntervalSecs / 3600) : undefined,
+            userAgent: linkedSub?.userAgent,
+            useProxy: linkedSub?.useProxy,
+            nodeFilter: linkedSub?.nodeFilter,
+            websiteUrl: linkedSub?.websiteUrl,
+            hasDecryptPassword: linkedSub?.hasDecryptPassword,
+            reloadAfterUpdate: linkedSub?.reloadAfterUpdate,
+            probeAfterUpdate: linkedSub?.probeAfterUpdate,
+            removeFailedNodesAfterProbe: linkedSub?.removeFailedNodesAfterProbe,
+            sendDeviceId: linkedSub?.sendDeviceId,
+            preserveRules: linkedSub ? linkedSub.preserveRules : p.preserveRules,
+            preferProfileDns: linkedSub ? linkedSub.preferProfileDns : p.preferProfileDns,
+            fetchSiteIcon: linkedSub?.fetchSiteIcon,
+            siteIconDataUrl: linkedSub?.siteIconDataUrl ?? null,
+            uploadBytes: linkedSub?.uploadBytes,
+            downloadBytes: linkedSub?.downloadBytes,
+            usedBytes: linkedSub?.usedBytes,
+            totalBytes: linkedSub?.totalBytes,
+            expireAtUnixMs: linkedSub?.expireAtUnixMs,
+            updatedAtMs: p.updatedAtUnixMs,
+            active: p.active,
+            subscriptionId: linkedSub?.id,
+          };
+        });
+      }
+
+      // Sync nodes & groups from guiState
+      this.syncNodesFromGuiState();
+
+      if (ruleRes.status === 'fulfilled') {
+        this.rules = ruleRes.value.slice(0, 60).map((rs) => {
+          const action = rs.commonBinding?.action;
+          const policy: 'auto' | 'direct' | 'reject' =
+            action === 'direct' ? 'direct' : action === 'reject' ? 'reject' : 'auto';
+          return {
+            id: rs.id,
+            type: 'RULE-SET',
+            match: rs.name,
+            outbound: policy === 'direct' ? '直连' : policy === 'reject' ? '拒绝' : '自动选择',
+            policy,
+            hitCount: rs.editableRuleCount ?? 0,
+          };
+        });
+      }
+
+      if (connRes.status === 'fulfilled') {
+        this.connections = this.mapGuiConnections(connRes.value.items);
+      }
+
+      if (logRes.status === 'fulfilled') {
+        this.logs = this.mapLogEntries(logRes.value.items);
+      }
+    } finally {
+      this.loading = false;
+      this.initialized = true;
+    }
+  }
+
+  private mapGuiConnections(items: GuiConnectionItem[]): MobileConnectionItem[] {
+    return items.map((item) => {
+      const dest = item.targetHost || item.destination || '未知目标';
+      const port =
+        typeof item.targetPort === 'number' && Number.isFinite(item.targetPort) && item.targetPort > 0
+          ? item.targetPort
+          : undefined;
+      const net = (item.network || 'tcp').toUpperCase();
+      const protocol: 'TCP' | 'UDP' | 'DNS' =
+        port === 53 ? 'DNS' : net === 'UDP' ? 'UDP' : 'TCP';
+      const outbound = item.outboundTag || '直连';
+      const isDirect = outbound.toLowerCase() === 'direct' || outbound === '直连';
+      return {
+        flowId: item.flowId,
+        host: dest,
+        port,
+        protocol,
+        matchedRule: item.matchedRule || item.routeAction || '默认规则',
+        outboundNode: isDirect ? '直连' : outbound,
+        outboundGroup: item.policyTag || (isDirect ? '直连' : '自动选择'),
+        isDirect,
+        durationSec: Math.max(0, Math.round((item.durationMs ?? 0) / 1000)),
+        downloadBytes: item.bytesDown ?? 0,
+        uploadBytes: item.bytesUp ?? 0,
+      };
+    });
+  }
+
+  private mapLogEntries(
+    items: Awaited<ReturnType<typeof getLogs>>['items'],
+  ): MobileLogItem[] {
+    return items.slice(0, 50).map((entry) => {
+      const lvl = entry.level.toLowerCase();
+      const level: 'error' | 'warn' | 'info' =
+        lvl.includes('err') ? 'error' : lvl.includes('warn') ? 'warn' : 'info';
+      return {
+        id: String(entry.id),
+        level,
+        title:
+          entry.source === 'core'
+            ? '内核事件'
+            : entry.source === 'plugin'
+              ? '扩展事件'
+              : level === 'error'
+                ? '运行错误'
+                : level === 'warn'
+                  ? '运行警告'
+                  : '系统事件',
+        summary: formatMobileLogSummary(entry.message, entry.fields),
+        timeLabel: formatRelativeTime(entry.occurredAtUnixMs),
+        timestampMs: entry.occurredAtUnixMs,
+      };
+    });
+  }
+
+  async refreshLiveConnections(): Promise<void> {
+    if (this.demoMode) return;
+    try {
+      const res = await getGuiConnections({ limit: 80 });
+      this.connections = this.mapGuiConnections(res.items);
+    } catch {
+      // Preserve last known connection snapshot on transient IPC failure.
+    }
+  }
+
+  async syncLogsFromGuiState(): Promise<void> {
+    if (this.demoMode) return;
+    try {
+      const res = await getLogs({ limit: 60 });
+      this.logs = this.mapLogEntries(res.items);
+    } catch {
+      // Preserve last known logs on transient IPC failure.
+    }
+  }
+
+  syncNodesFromGuiState() {
+    if (this.demoMode) return;
+    const rawGroups = guiState.policyGroups.length > 0 ? guiState.policyGroups : guiState.configPolicyGroups;
+    const groupNameSet = new Set(rawGroups.map((g) => g.name));
+    const previousGroupByName = new Map(this.groups.map((g) => [g.name, g]));
+    const previousByTag = new Map(this.nodes.map((n) => [n.tag, n]));
+    const nodeMap = new Map<string, MobileNodeItem>();
+
+    for (const cfgNode of guiState.configNodes) {
+      if (cfgNode.isSelector) continue;
+      if (groupNameSet.has(cfgNode.tag)) continue;
+      if (isNonProxyOutbound(cfgNode.tag, cfgNode.protocol)) continue;
+      const prev = previousByTag.get(cfgNode.tag);
+      nodeMap.set(cfgNode.tag, {
+        id: cfgNode.tag,
+        tag: cfgNode.tag,
+        protocol: cfgNode.protocol || 'VLESS',
+        transport: (cfgNode.network || 'TCP').toUpperCase(),
+        security: cfgNode.tls ? 'TLS' : '',
+        delayMs: prev?.delayMs ?? null,
+        alive: prev?.alive ?? true,
+        groups: [],
+        sessionUploadBytes: prev?.sessionUploadBytes ?? 0,
+        sessionDownloadBytes: prev?.sessionDownloadBytes ?? 0,
+        todayUploadBytes: prev?.todayUploadBytes ?? 0,
+        todayDownloadBytes: prev?.todayDownloadBytes ?? 0,
+        latencyHistory: prev ? [...prev.latencyHistory] : [],
+      });
+    }
+
+    this.groups = rawGroups.map((g) => {
+      const k = (g.kind ?? '').toLowerCase();
+      const kind: 'URLTEST' | 'SELECTOR' | 'FALLBACK' =
+        k.includes('url') ? 'URLTEST' : k.includes('fallback') ? 'FALLBACK' : 'SELECTOR';
+      const members: string[] = [];
+      for (const m of g.outbounds) {
+        members.push(m.tag);
+        if (groupNameSet.has(m.tag) || isNonProxyOutbound(m.tag, m.type)) {
+          continue;
+        }
+        const existing = nodeMap.get(m.tag);
+        if (existing) {
+          if (!existing.groups.includes(g.name)) existing.groups.push(g.name);
+          if (typeof m.delayMs === 'number') existing.delayMs = m.delayMs;
+          if (typeof m.alive === 'boolean') existing.alive = m.alive;
+        } else {
+          const prev = previousByTag.get(m.tag);
+          nodeMap.set(m.tag, {
+            id: m.tag,
+            tag: m.tag,
+            protocol: m.type || 'VLESS',
+            transport: 'TCP',
+            security: 'TLS',
+            delayMs: m.delayMs ?? prev?.delayMs ?? null,
+            alive: m.alive ?? prev?.alive ?? true,
+            groups: [g.name],
+            sessionUploadBytes: prev?.sessionUploadBytes ?? 0,
+            sessionDownloadBytes: prev?.sessionDownloadBytes ?? 0,
+            todayUploadBytes: prev?.todayUploadBytes ?? 0,
+            todayDownloadBytes: prev?.todayDownloadBytes ?? 0,
+            latencyHistory: m.delayMs ? [m.delayMs] : prev ? [...prev.latencyHistory] : [],
+          });
+        }
+      }
+      return {
+        name: g.name,
+        kind,
+        selected: g.selected || members[0] || '',
+        lastProbeAtMs: previousGroupByName.get(g.name)?.lastProbeAtMs ?? 0,
+        members,
+      };
+    });
+
+    this.nodes = [...nodeMap.values()];
+    if (this.nodes.length > 0 && this.profiles.some((p) => p.active && p.nodeCount === 0)) {
+      this.profiles = this.profiles.map((p) =>
+        p.active && p.nodeCount === 0 ? { ...p, nodeCount: this.nodes.length } : p,
+      );
+    }
+    if (this.groups.length > 0 && !this.groups.some((g) => g.name === this.activeGroupName)) {
+      this.activeGroupName = this.groups[0].name;
+    }
+  }
+
+  // ── User Actions ─────────────────────────────────────────────────────
+
+  showToast(message: string, highlight?: string) {
+    this.toast = { id: ++this.toastSeq, message, highlight };
+    if (this.toastTimer != null) window.clearTimeout(this.toastTimer);
+    this.toastTimer = window.setTimeout(() => {
+      this.toast = null;
+      this.toastTimer = null;
+    }, 3200);
+  }
+
+  clearToast() {
+    if (this.toastTimer != null) {
+      window.clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+    this.toast = null;
+  }
+
+  dismissToast() {
+    this.clearToast();
+  }
+
+  async retryLastErrorAction(): Promise<void> {
+    if (this.lastErrorAction) {
+      await this.lastErrorAction();
+      return;
+    }
+    await this.togglePower();
+  }
+
+  private openErrorSheet(options: {
+    title: string;
+    message: string;
+    detail?: string;
+    retryLabel?: string;
+    onRetry?: () => void | Promise<unknown>;
+  }) {
+    this.lastErrorAction = options.onRetry ?? null;
+    mobileNav.openSheet({
+      kind: 'error',
+      ...options,
+    });
+  }
+
+  private isImportSubpage(): boolean {
+    const page = mobileNav.currentRoute?.page;
+    return (
+      page === 'import-link' ||
+      page === 'import-file' ||
+      page === 'import-clipboard' ||
+      page === 'import-qr'
+    );
+  }
+
+  async toggleConnection(): Promise<boolean> {
+    return this.togglePower();
+  }
+
+  async togglePower(): Promise<boolean> {
+    this.inlineStatusHint = null;
+    this.lastActionError = null;
+
+    if (!this.isConnected && !this.isConnecting && this.profiles.length === 0) {
+      this.showToast('请先导入配置文件');
+      return false;
+    }
+
+    if (DEV_DEMO_ALLOWED && this.demoMode) {
+      if (this.demoConnState === 'connected' || this.demoConnState === 'connecting') {
+        this.demoConnState = 'disconnected';
+        return true;
+      }
+      this.demoConnState = 'connecting';
+      window.setTimeout(() => {
+        if (this.demoConnState === 'connecting') {
+          this.demoConnState = 'connected';
+        }
+      }, 950);
+      return true;
+    }
+
+    if (this.platform?.mobile && !this.vpnSupported) {
+      this.inlineStatusHint = '安卓内核尚未接入';
+      return false;
+    }
+
+    if (this.isConnected || this.isConnecting) {
+      await guiState.disconnect();
+      return !this.isConnected;
+    }
+
+    if (!guiState.canConnect) {
+      if (guiState.selfTest && !guiState.selfTest.activeProxyConfigId) {
+        this.showToast('请先导入配置文件');
+        return false;
+      }
+      if (guiState.connection?.coreAvailable === false) {
+        this.inlineStatusHint = this.platform?.mobile ? '安卓内核尚未接入' : '内核尚未就绪';
+        return false;
+      }
+      const reason =
+        guiState.blockingIssues[0] ||
+        guiState.connectionError ||
+        guiState.tunStatusError ||
+        guiState.connection?.message;
+      if (reason) {
+        this.lastActionError = reason;
+        this.openErrorSheet({
+          title: '无法建立连接',
+          message: reason,
+          detail: reason,
+          onRetry: () => this.togglePower(),
+        });
+      } else {
+        this.inlineStatusHint = this.platform?.mobile ? '安卓内核尚未接入' : '内核尚未就绪';
+      }
+      return false;
+    }
+
+    await guiState.connect();
+    if (!this.isConnected) {
+      const actualError =
+        guiState.liteConnectError ||
+        guiState.connectionError ||
+        guiState.tunStatusError ||
+        guiState.connection?.message;
+      if (!actualError && guiState.connection?.coreAvailable === false) {
+        this.inlineStatusHint = this.platform?.mobile ? '安卓内核尚未接入' : '内核尚未就绪';
+        return false;
+      }
+      const message = actualError || '未能建立代理连接，请检查配置与网络状态后重试。';
+      this.lastActionError = message;
+      this.openErrorSheet({
+        title: '连接失败',
+        message,
+        detail: actualError || undefined,
+        onRetry: () => this.togglePower(),
+      });
+      return false;
+    }
+    return true;
+  }
+
+  async setProxyMode(mode: ProxyMode): Promise<boolean> {
+    this.lastActionError = null;
+    if (this.demoMode) {
+      this.demoProxyMode = mode;
+      if (this.demoConnectionsForModeFn && this.demoBaseConnections.length > 0) {
+        this.connections = this.demoConnectionsForModeFn(mode, this.demoBaseConnections);
+      }
+      return true;
+    }
+    const res = await guiState.setProxyMode(mode, { notify: false });
+    if (!res.ok) {
+      const msg = res.message || '模式切换未确认，请检查内核状态';
+      this.lastActionError = msg;
+      this.showToast(msg);
+      return false;
+    }
+    return true;
+  }
+
+  async setSystemProxyEnabled(enabled: boolean) {
+    if (this.demoMode) {
+      this.demoSystemProxyEnabled = enabled;
+      return;
+    }
+    if (!this.systemProxySupported) {
+      this.showToast('当前平台暂不支持系统代理');
+      return;
+    }
+    const res = enabled
+      ? await guiState.enableSystemProxy({ notify: false })
+      : await guiState.disableSystemProxy({ notify: false });
+    if (!res.ok) {
+      this.showToast(res.message || '系统代理切换失败');
+    }
+  }
+
+  async setTunEnabled(enabled: boolean) {
+    if (this.demoMode) {
+      this.demoTunEnabled = enabled;
+      return;
+    }
+    if (this.platform?.mobile && !this.vpnSupported) {
+      this.showToast('Android TUN 接管能力尚未接入');
+      return;
+    }
+    const res = enabled
+      ? await guiState.enableTun({ notify: false })
+      : await guiState.disableTun({ notify: false });
+    if (!res.ok) {
+      this.showToast(res.message || 'TUN 切换失败');
+    }
+  }
+
+  async selectProfile(profileId: string) {
+    if (this.demoMode) {
+      this.profiles = this.profiles.map((p) => ({ ...p, active: p.id === profileId }));
+      const target = this.profiles.find((p) => p.id === profileId);
+      mobileNav.closeSheet();
+      if (target) this.showToast('已切换配置为', target.name);
+      return;
+    }
+    try {
+      await setActiveProxyConfig(profileId);
+      await this.refreshAll();
+      mobileNav.closeSheet();
+      const target = this.profiles.find((p) => p.id === profileId);
+      if (target) this.showToast('已切换配置为', target.name);
+    } catch (err) {
+      this.openErrorSheet({
+        title: '切换配置失败',
+        message: '应用所选配置时出现问题，已保留原有配置。',
+        detail: formatMobileErrorMessage(err, '请检查配置格式是否完整'),
+        onRetry: () => this.selectProfile(profileId),
+      });
+    }
+  }
+
+  async updateProfileSubscription(profileId: string) {
+    const profile = this.profiles.find((p) => p.id === profileId);
+    if (!profile) return;
+    if (profile.kind !== 'subscription') {
+      this.showToast('本地配置不支持远程更新');
+      return;
+    }
+    if (DEV_DEMO_ALLOWED && this.demoMode) {
+      if (profile.name === '自建落地') {
+        this.openErrorSheet({
+          title: '订阅更新失败',
+          message: '无法从服务器获取配置，已保留上次成功的版本。',
+          detail: '远端订阅服务器在 3 秒内没有响应，请稍后重试或检查网络连接。',
+          onRetry: () => this.updateProfileSubscription(profileId),
+        });
+        return;
+      }
+      this.profiles = this.profiles.map((p) =>
+        p.id === profileId ? { ...p, updatedAtMs: Date.now() } : p,
+      );
+      this.showToast('订阅已更新', profile.name);
+      return;
+    }
+    try {
+      if (profile.subscriptionId) {
+        await syncSubscription(profile.subscriptionId);
+        await this.refreshAll();
+        this.showToast('订阅已更新', profile.name);
+      }
+    } catch (err) {
+      this.openErrorSheet({
+        title: '订阅更新失败',
+        message: '无法从服务器获取配置，已保留上次成功的版本。',
+        detail: formatMobileErrorMessage(err, '请检查订阅链接与网络连通性'),
+        onRetry: () => this.updateProfileSubscription(profileId),
+      });
+    }
+  }
+
+  async renameProfile(id: string, name: string, url?: string): Promise<boolean> {
+    return this.updateSubscriptionOptions(id, { name, url });
+  }
+
+  async updateSubscriptionOptions(
+    id: string,
+    options: UpdateSubscriptionOptionsInput,
+  ): Promise<boolean> {
+    this.lastActionError = null;
+    const profile = this.profiles.find((p) => p.id === id);
+    if (!profile) {
+      this.lastActionError = '未找到目标配置';
+      return false;
+    }
+    const trimmedName = options.name !== undefined ? options.name.trim() : profile.name;
+    if (!trimmedName) {
+      this.lastActionError = '配置名称不能为空';
+      this.showToast(this.lastActionError);
+      return false;
+    }
+    const trimmedUrl = options.url !== undefined ? options.url.trim() : undefined;
+    if (profile.kind === 'subscription' && trimmedUrl !== undefined && !trimmedUrl) {
+      this.lastActionError = '订阅链接不能为空';
+      this.showToast(this.lastActionError);
+      return false;
+    }
+    let normalizedWebsiteUrl: string | undefined;
+    if (profile.kind === 'subscription' && options.websiteUrl !== undefined) {
+      const websiteCheck = validateProfileWebsiteUrl(options.websiteUrl);
+      if (!websiteCheck.ok) {
+        this.lastActionError = websiteCheck.error;
+        this.showToast(websiteCheck.error);
+        return false;
+      }
+      normalizedWebsiteUrl = websiteCheck.normalized;
+    }
+
+    const normalizedUserAgent =
+      options.userAgent !== undefined ? options.userAgent.trim() || undefined : undefined;
+    const explicitNodeFilter =
+      options.nodeFilter !== undefined ? options.nodeFilter.trim() : undefined;
+    const normalizedNodeFilter = explicitNodeFilter || undefined;
+    const explicitWebsiteUrl =
+      options.websiteUrl !== undefined ? (normalizedWebsiteUrl ?? '') : undefined;
+    const clearDecryptPassword = options.clearDecryptPassword === true;
+    const nextDecryptPassword =
+      !clearDecryptPassword &&
+      typeof options.decryptPassword === 'string' &&
+      options.decryptPassword.trim().length > 0
+        ? options.decryptPassword
+        : undefined;
+
+    if (this.demoMode) {
+      this.profiles = this.profiles.map((p) => {
+        if (p.id !== id) return p;
+        if (p.kind === 'subscription') {
+          let nextProbe =
+            typeof options.probeAfterUpdate === 'boolean'
+              ? options.probeAfterUpdate
+              : p.probeAfterUpdate;
+          let nextRemove =
+            typeof options.removeFailedNodesAfterProbe === 'boolean'
+              ? options.removeFailedNodesAfterProbe
+              : p.removeFailedNodesAfterProbe;
+          if (nextRemove === true && options.probeAfterUpdate === undefined) {
+            nextProbe = true;
+          }
+          if (nextProbe === false) {
+            nextRemove = false;
+          }
+          return {
+            ...p,
+            name: trimmedName,
+            ...(trimmedUrl !== undefined ? { url: trimmedUrl } : {}),
+            ...(options.userAgent !== undefined ? { userAgent: normalizedUserAgent } : {}),
+            ...(typeof options.useProxy === 'boolean' ? { useProxy: options.useProxy } : {}),
+            ...(options.nodeFilter !== undefined ? { nodeFilter: normalizedNodeFilter } : {}),
+            ...(options.websiteUrl !== undefined ? { websiteUrl: normalizedWebsiteUrl } : {}),
+            ...(clearDecryptPassword
+              ? { hasDecryptPassword: false }
+              : nextDecryptPassword !== undefined
+                ? { hasDecryptPassword: true }
+                : {}),
+            ...(typeof options.reloadAfterUpdate === 'boolean'
+              ? { reloadAfterUpdate: options.reloadAfterUpdate }
+              : {}),
+            ...(nextProbe !== undefined ? { probeAfterUpdate: nextProbe } : {}),
+            ...(nextRemove !== undefined ? { removeFailedNodesAfterProbe: nextRemove } : {}),
+            ...(typeof options.sendDeviceId === 'boolean'
+              ? { sendDeviceId: options.sendDeviceId }
+              : {}),
+            ...(typeof options.preserveRules === 'boolean'
+              ? { preserveRules: options.preserveRules }
+              : {}),
+            ...(typeof options.preferProfileDns === 'boolean'
+              ? { preferProfileDns: options.preferProfileDns }
+              : {}),
+            ...(typeof options.fetchSiteIcon === 'boolean'
+              ? {
+                  fetchSiteIcon: options.fetchSiteIcon,
+                  ...(options.fetchSiteIcon ? {} : { siteIconDataUrl: null }),
+                }
+              : {}),
+          };
+        }
+        return {
+          ...p,
+          name: trimmedName,
+          ...(typeof options.preserveRules === 'boolean'
+            ? { preserveRules: options.preserveRules }
+            : {}),
+          ...(typeof options.preferProfileDns === 'boolean'
+            ? { preferProfileDns: options.preferProfileDns }
+            : {}),
+        };
+      });
+      this.showToast('已保存配置修改', trimmedName);
+      return true;
+    }
+
+    try {
+      if (profile.subscriptionId) {
+        const existingSub = await getSubscription(profile.subscriptionId);
+        let nextProbe =
+          typeof options.probeAfterUpdate === 'boolean'
+            ? options.probeAfterUpdate
+            : existingSub.probeAfterUpdate;
+        let nextRemove =
+          typeof options.removeFailedNodesAfterProbe === 'boolean'
+            ? options.removeFailedNodesAfterProbe
+            : existingSub.removeFailedNodesAfterProbe;
+        if (options.removeFailedNodesAfterProbe === true && options.probeAfterUpdate === undefined) {
+          nextProbe = true;
+        }
+        if (nextProbe === false) {
+          nextRemove = false;
+        }
+        const nextPreserveRules =
+          typeof options.preserveRules === 'boolean'
+            ? options.preserveRules
+            : existingSub.preserveRules;
+        const nextPreferProfileDns =
+          typeof options.preferProfileDns === 'boolean'
+            ? options.preferProfileDns
+            : existingSub.preferProfileDns;
+        const nextFetchSiteIcon =
+          typeof options.fetchSiteIcon === 'boolean'
+            ? options.fetchSiteIcon
+            : existingSub.fetchSiteIcon;
+
+        await upsertSubscription({
+          id: existingSub.id,
+          name: trimmedName,
+          url: trimmedUrl ?? existingSub.url,
+          enabled: existingSub.enabled,
+          kernel: existingSub.kernel,
+          format: existingSub.format,
+          targetProxyConfigId: existingSub.targetProxyConfigId ?? profile.id,
+          updateIntervalSecs: existingSub.updateIntervalSecs,
+          userAgent: options.userAgent !== undefined ? normalizedUserAgent : existingSub.userAgent,
+          useProxy:
+            typeof options.useProxy === 'boolean' ? options.useProxy : existingSub.useProxy,
+          nodeFilter:
+            options.nodeFilter !== undefined ? explicitNodeFilter : existingSub.nodeFilter,
+          websiteUrl:
+            options.websiteUrl !== undefined ? explicitWebsiteUrl : existingSub.websiteUrl,
+          ...(nextDecryptPassword !== undefined ? { decryptPassword: nextDecryptPassword } : {}),
+          ...(clearDecryptPassword ? { clearDecryptPassword: true } : {}),
+          reloadAfterUpdate:
+            typeof options.reloadAfterUpdate === 'boolean'
+              ? options.reloadAfterUpdate
+              : existingSub.reloadAfterUpdate,
+          probeAfterUpdate: nextProbe,
+          removeFailedNodesAfterProbe: nextRemove,
+          sendDeviceId:
+            typeof options.sendDeviceId === 'boolean'
+              ? options.sendDeviceId
+              : existingSub.sendDeviceId,
+          preserveRules: nextPreserveRules,
+          preferProfileDns: nextPreferProfileDns,
+          fetchSiteIcon: nextFetchSiteIcon,
+        });
+        const existingCfg = await getProxyConfig(profile.id).catch(() => null);
+        const nameChanged = Boolean(existingCfg && existingCfg.name !== trimmedName);
+        const preferDnsChanged = Boolean(
+          existingCfg &&
+            typeof options.preferProfileDns === 'boolean' &&
+            existingCfg.preferProfileDns !== nextPreferProfileDns,
+        );
+        if (existingCfg && (nameChanged || preferDnsChanged)) {
+          await upsertProxyConfig({
+            id: existingCfg.id,
+            name: trimmedName,
+            kernel: existingCfg.kernel,
+            format: existingCfg.format,
+            path: existingCfg.path,
+            content: existingCfg.content,
+            active: existingCfg.active,
+            preserveRules: nextPreserveRules,
+            preferProfileDns: nextPreferProfileDns,
+          });
+        }
+      } else {
+        const existingCfg = await getProxyConfig(profile.id);
+        await upsertProxyConfig({
+          id: existingCfg.id,
+          name: trimmedName,
+          kernel: existingCfg.kernel,
+          format: existingCfg.format,
+          path: existingCfg.path,
+          content: existingCfg.content,
+          active: existingCfg.active,
+          preserveRules:
+            typeof options.preserveRules === 'boolean'
+              ? options.preserveRules
+              : existingCfg.preserveRules,
+          preferProfileDns:
+            typeof options.preferProfileDns === 'boolean'
+              ? options.preferProfileDns
+              : existingCfg.preferProfileDns,
+        });
+      }
+      await this.refreshAll();
+      this.showToast('已保存配置修改', trimmedName);
+      return true;
+    } catch (err) {
+      this.lastActionError = formatMobileErrorMessage(err, '保存配置修改失败');
+      this.showToast('保存配置修改失败');
+      return false;
+    }
+  }
+
+  createProfileRemovalGateway(): RemovalGateway {
+    if (!this.demoMode) {
+      return profileRemovalGateway;
+    }
+    return {
+      preview: async (id: string): Promise<RemovalPreview> => {
+        const target = this.profiles.find((p) => p.id === id);
+        if (!target) {
+          throw { code: 'not_found', message: '未找到目标配置，可能已被移除' };
+        }
+        return {
+          targetId: target.id,
+          targetName: target.name,
+          targetVersion: String(target.updatedAtMs ?? 1),
+          active: target.active,
+          sourceType: target.kind === 'subscription' ? 'subscription' : 'local',
+          guard: `demo-guard:${target.id}:${target.updatedAtMs ?? 1}`,
+          subscriptions: target.subscriptionId
+            ? [{ id: target.subscriptionId, name: target.name }]
+            : [],
+          replacements: this.profiles
+            .filter((p) => p.id !== target.id)
+            .map((p) => ({ id: p.id, name: p.name, reason: null })),
+          runtime: {
+            state: this.isConnected ? 'running' : 'offline',
+            coreInstanceId: this.isConnected ? 'demo-core' : null,
+            configRevision: '1',
+            managedPid: null,
+          },
+          blockedReason: null,
+          pending: false,
+          overrideCount: 0,
+        };
+      },
+      commit: async (input): Promise<RemovalResult> => {
+        const target = this.profiles.find((p) => p.id === input.targetId);
+        if (!target) {
+          throw { code: 'not_found', message: '未找到目标配置，可能已被移除' };
+        }
+        if (input.action.kind === 'replace') {
+          const replacementId = input.action.replacementId;
+          this.profiles = this.profiles
+            .filter((p) => p.id !== input.targetId)
+            .map((p) => ({ ...p, active: p.id === replacementId }));
+          return {
+            status: 'confirmed',
+            message: `已切换配置并删除「${target.name}」`,
+            removedId: target.id,
+            replacementId,
+            runtimeStopped: false,
+          };
+        }
+        if (input.action.kind === 'stop') {
+          this.demoConnState = 'disconnected';
+          this.profiles = this.profiles.filter((p) => p.id !== input.targetId);
+          return {
+            status: 'confirmed',
+            message: `已停止代理并删除「${target.name}」`,
+            removedId: target.id,
+            replacementId: null,
+            runtimeStopped: true,
+          };
+        }
+        this.profiles = this.profiles.filter((p) => p.id !== input.targetId);
+        return {
+          status: 'confirmed',
+          message: `已删除配置「${target.name}」`,
+          removedId: target.id,
+          replacementId: null,
+          runtimeStopped: false,
+        };
+      },
+      reconcile: async (id: string): Promise<RemovalResult> => {
+        const stillPresent = this.profiles.some((p) => p.id === id);
+        return stillPresent
+          ? {
+              status: 'not_deleted',
+              message: '目标配置仍在列表中，尚未删除',
+              removedId: null,
+              replacementId: null,
+              runtimeStopped: false,
+            }
+          : {
+              status: 'confirmed',
+              message: '已确认配置已删除',
+              removedId: id,
+              replacementId: null,
+              runtimeStopped: false,
+            };
+      },
+    };
+  }
+
+  async finalizeProfileRemoval(result: RemovalResult, fallbackName?: string): Promise<void> {
+    if (!this.demoMode) {
+      if (result.runtimeStopped) {
+        await guiState.refreshConnectionStatus().catch(() => {});
+      }
+      await this.refreshAll();
+    }
+    mobileNav.dismissSheetAndBack('profile-detail');
+    if (result.message?.trim()) {
+      this.showToast(result.message.trim());
+    } else if (fallbackName) {
+      this.showToast('已删除配置', fallbackName);
+    } else {
+      this.showToast('已删除配置');
+    }
+  }
+
+  async deleteProfile(profileId: string, action?: RemovalAction): Promise<boolean> {
+    this.lastActionError = null;
+    const target = this.profiles.find((p) => p.id === profileId);
+    if (!target) return false;
+    const gateway = this.createProfileRemovalGateway();
+    try {
+      const preview = await gateway.preview(profileId);
+      if (preview.blockedReason) {
+        this.lastActionError = preview.blockedReason;
+        this.showToast(preview.blockedReason);
+        return false;
+      }
+      const resolvedAction: RemovalAction =
+        action ??
+        (!preview.active
+          ? { kind: 'inactive' }
+          : { kind: 'stop' });
+      if (
+        preview.active &&
+        preview.runtime.state === 'platform_unknown' &&
+        resolvedAction.kind === 'stop'
+      ) {
+        const msg = '当前配置正在使用中，请先切换到其他配置后再删除。';
+        this.lastActionError = msg;
+        this.showToast(msg);
+        return false;
+      }
+      const result = await gateway.commit({
+        targetId: preview.targetId,
+        guard: preview.guard,
+        action: resolvedAction,
+      });
+      if (result.status !== 'confirmed' || result.removedId !== preview.targetId) {
+        const msg = result.message || '删除结果未确认，请重新核对配置状态';
+        this.lastActionError = msg;
+        this.showToast(msg);
+        return false;
+      }
+      await this.finalizeProfileRemoval(result, target.name);
+      return true;
+    } catch (err) {
+      const detail = formatMobileErrorMessage(err, '未能删除所选配置，请稍后重试。');
+      this.lastActionError = detail;
+      this.openErrorSheet({
+        title: '删除配置失败',
+        message: '未能删除所选配置，请稍后重试。',
+        detail,
+        onRetry: () => this.deleteProfile(profileId, action),
+      });
+      return false;
+    }
+  }
+
+  getPendingImportSubscriptionId(url?: string): string | undefined {
+    const cleanUrl = url?.trim();
+    if (cleanUrl && this.pendingImportSubscriptionByUrl.has(cleanUrl)) {
+      return this.pendingImportSubscriptionByUrl.get(cleanUrl);
+    }
+    return this.lastCreatedImportSubscriptionId ?? undefined;
+  }
+
+  clearPendingImportSubscription(url?: string) {
+    if (url?.trim()) {
+      this.pendingImportSubscriptionByUrl.delete(url.trim());
+    } else {
+      this.pendingImportSubscriptionByUrl.clear();
+      this.lastCreatedImportSubscriptionId = null;
+    }
+  }
+
+  async importSubscriptionLink(
+    url: string,
+    name?: string,
+    options?: ImportSubscriptionOptions,
+  ): Promise<boolean> {
+    this.lastActionError = null;
+    if (options?.websiteUrl !== undefined) {
+      const websiteCheck = validateProfileWebsiteUrl(options.websiteUrl);
+      if (!websiteCheck.ok) {
+        this.lastActionError = websiteCheck.error;
+        this.showToast(websiteCheck.error);
+        return false;
+      }
+    }
+    const urlCheck = validateSubscriptionHttpUrl(url);
+    if (!urlCheck.ok) {
+      this.lastActionError = urlCheck.error;
+      this.showToast(urlCheck.error);
+      return false;
+    }
+    const cleanUrl = urlCheck.normalized;
+    const reusedSubscriptionId =
+      options?.existingSubscriptionId?.trim() ||
+      this.pendingImportSubscriptionByUrl.get(cleanUrl) ||
+      undefined;
+    const payload = buildSubscriptionImportPayload(cleanUrl, name, {
+      ...options,
+      existingSubscriptionId: reusedSubscriptionId,
+    });
+    if (!payload.url) {
+      this.lastActionError = '请输入有效的订阅链接';
+      return false;
+    }
+    const inProfileAddSheet = mobileNav.sheet?.kind === 'profile-add';
+
+    if (this.demoMode) {
+      const autoUpdateHours =
+        payload.updateIntervalSecs !== undefined
+          ? Math.max(1, Math.round(payload.updateIntervalSecs / 3600))
+          : options && 'updateIntervalSecs' in options
+            ? undefined
+            : 6;
+      const created: MobileProfileItem = {
+        id: `demo-sub-${Date.now()}`,
+        name: payload.name,
+        kind: 'subscription',
+        url: payload.url,
+        nodeCount: 16,
+        autoUpdateHours,
+        userAgent: payload.userAgent,
+        useProxy: payload.useProxy,
+        nodeFilter: payload.nodeFilter,
+        websiteUrl: payload.websiteUrl,
+        hasDecryptPassword: Boolean(payload.decryptPassword),
+        reloadAfterUpdate: payload.reloadAfterUpdate,
+        probeAfterUpdate: payload.probeAfterUpdate,
+        removeFailedNodesAfterProbe: payload.removeFailedNodesAfterProbe,
+        sendDeviceId: payload.sendDeviceId,
+        preserveRules: payload.preserveRules,
+        preferProfileDns: payload.preferProfileDns,
+        fetchSiteIcon: payload.fetchSiteIcon,
+        updatedAtMs: Date.now(),
+        active: true,
+      };
+      this.profiles = [created, ...this.profiles.map((p) => ({ ...p, active: false }))];
+      if (!inProfileAddSheet && this.isImportSubpage()) {
+        mobileNav.back();
+      }
+      this.showToast('已导入并应用配置', payload.name);
+      return true;
+    }
+    let createdSubscriptionId = reusedSubscriptionId;
+    try {
+      const sub = await upsertSubscription(payload);
+      createdSubscriptionId = sub.id;
+      this.pendingImportSubscriptionByUrl.set(payload.url, sub.id);
+      this.lastCreatedImportSubscriptionId = sub.id;
+      await syncSubscription(sub.id);
+      this.pendingImportSubscriptionByUrl.delete(payload.url);
+      if (this.lastCreatedImportSubscriptionId === sub.id) {
+        this.lastCreatedImportSubscriptionId = null;
+      }
+      await this.refreshAll();
+      if (!inProfileAddSheet && this.isImportSubpage()) {
+        mobileNav.back();
+      }
+      this.showToast('已导入订阅', payload.name);
+      return true;
+    } catch (err) {
+      if (createdSubscriptionId) {
+        this.pendingImportSubscriptionByUrl.set(payload.url, createdSubscriptionId);
+        this.lastCreatedImportSubscriptionId = createdSubscriptionId;
+      }
+      const detail = formatMobileErrorMessage(err, '无法拉取或校验该订阅链接，请确认链接有效。');
+      this.lastActionError = detail;
+      if (!inProfileAddSheet) {
+        this.openErrorSheet({
+          title: '导入订阅失败',
+          message: '无法拉取或校验该订阅链接，请确认链接有效。',
+          detail,
+          onRetry: () =>
+            this.importSubscriptionLink(url, name, {
+              ...options,
+              existingSubscriptionId: createdSubscriptionId,
+            }),
+        });
+      } else {
+        this.showToast('导入订阅失败');
+      }
+      return false;
+    }
+  }
+
+  async importLocalConfig(
+    content: string,
+    name?: string,
+    options?: ImportLocalConfigOptions,
+  ): Promise<boolean> {
+    this.lastActionError = null;
+    const trimmedContent = content.trim();
+    if (!trimmedContent) {
+      this.lastActionError = '配置内容不能为空';
+      return false;
+    }
+    const displayName =
+      (name ?? '本地配置').replace(/\.(yaml|yml|json|txt)$/i, '').trim() || '本地配置';
+    const inProfileAddSheet = mobileNav.sheet?.kind === 'profile-add';
+    const preserveRules =
+      typeof options?.preserveRules === 'boolean' ? options.preserveRules : undefined;
+    const preferProfileDns =
+      typeof options?.preferProfileDns === 'boolean' ? options.preferProfileDns : undefined;
+
+    if (this.demoMode) {
+      const created: MobileProfileItem = {
+        id: `demo-file-${Date.now()}`,
+        name: displayName,
+        kind: 'local',
+        nodeCount: 12,
+        preserveRules,
+        preferProfileDns,
+        updatedAtMs: Date.now(),
+        active: true,
+      };
+      this.profiles = [created, ...this.profiles.map((p) => ({ ...p, active: false }))];
+      if (!inProfileAddSheet && this.isImportSubpage()) {
+        mobileNav.back();
+      }
+      this.showToast('已导入本地配置', displayName);
+      return true;
+    }
+    try {
+      await importProxyConfig({
+        name: displayName,
+        content: trimmedContent,
+        active: true,
+        ...(preserveRules !== undefined ? { preserveRules } : {}),
+        ...(preferProfileDns !== undefined ? { preferProfileDns } : {}),
+      });
+      await this.refreshAll();
+      if (!inProfileAddSheet && this.isImportSubpage()) {
+        mobileNav.back();
+      }
+      this.showToast('已导入配置', displayName);
+      return true;
+    } catch (err) {
+      const detail = formatMobileErrorMessage(err, '配置校验未通过，请确认文件内容符合格式要求。');
+      this.lastActionError = detail;
+      if (!inProfileAddSheet) {
+        this.openErrorSheet({
+          title: '导入文件失败',
+          message: '配置校验未通过，请确认文件内容符合格式要求。',
+          detail,
+          onRetry: () => this.importLocalConfig(content, name, options),
+        });
+      } else {
+        this.showToast('导入本地配置失败');
+      }
+      return false;
+    }
+  }
+
+  async importRawConfig(
+    name: string,
+    content: string,
+    options?: ImportLocalConfigOptions,
+  ): Promise<boolean> {
+    return this.importLocalConfig(content, name, options);
+  }
+
+  async createEmptyLocalProfile(
+    name: string,
+    options?: ImportLocalConfigOptions,
+  ): Promise<boolean> {
+    this.lastActionError = null;
+    const displayName = name.trim() || '新建本地配置';
+    const shouldActivate = !this.isConnected;
+    const inProfileAddSheet = mobileNav.sheet?.kind === 'profile-add';
+    const preserveRules =
+      typeof options?.preserveRules === 'boolean' ? options.preserveRules : undefined;
+    const preferProfileDns =
+      typeof options?.preferProfileDns === 'boolean' ? options.preferProfileDns : undefined;
+
+    if (this.demoMode) {
+      const created: MobileProfileItem = {
+        id: `demo-local-${Date.now()}`,
+        name: displayName,
+        kind: 'local',
+        nodeCount: 0,
+        preserveRules,
+        preferProfileDns,
+        updatedAtMs: Date.now(),
+        active: shouldActivate,
+      };
+      this.profiles = shouldActivate
+        ? [created, ...this.profiles.map((p) => ({ ...p, active: false }))]
+        : [...this.profiles, created];
+      if (shouldActivate) {
+        this.showToast('已创建本地配置', displayName);
+      } else {
+        this.showToast('已创建空配置，可在配置页切换启用');
+      }
+      return true;
+    }
+    try {
+      await upsertProxyConfig({
+        name: displayName,
+        format: 'json',
+        content: {
+          inbounds: [],
+          outbounds: [{ tag: 'direct', protocol: { type: 'direct' } }],
+          route: { rules: [], final: { type: 'direct' } },
+        },
+        active: shouldActivate,
+        ...(preserveRules !== undefined ? { preserveRules } : {}),
+        ...(preferProfileDns !== undefined ? { preferProfileDns } : {}),
+      });
+      await this.refreshAll();
+      if (shouldActivate) {
+        this.showToast('已创建本地配置', displayName);
+      } else {
+        this.showToast('已创建空配置，可在配置页切换启用');
+      }
+      return true;
+    } catch (err) {
+      const detail = formatMobileErrorMessage(err, '未能保存新建的空白本地配置，请稍后重试。');
+      this.lastActionError = detail;
+      if (!inProfileAddSheet) {
+        this.openErrorSheet({
+          title: '创建本地配置失败',
+          message: '未能保存新建的空白本地配置，请稍后重试。',
+          detail,
+          onRetry: () => this.createEmptyLocalProfile(name, options),
+        });
+      } else {
+        this.showToast('创建本地配置失败');
+      }
+      return false;
+    }
+  }
+
+  async updateProfileAutoUpdate(id: string, hours: number): Promise<boolean> {
+    const profile = this.profiles.find((p) => p.id === id);
+    if (!profile) return false;
+    const normalizedHours = Number.isFinite(hours) && hours > 0 ? Math.round(hours) : 0;
+    const label = normalizedHours > 0 ? `自动更新已设为每 ${normalizedHours} 小时` : '已关闭自动更新';
+
+    if (this.demoMode) {
+      this.profiles = this.profiles.map((p) =>
+        p.id === id ? { ...p, autoUpdateHours: normalizedHours > 0 ? normalizedHours : undefined } : p,
+      );
+      this.showToast(label);
+      return true;
+    }
+    if (!profile.subscriptionId) {
+      this.showToast('本地配置不支持自动更新');
+      return false;
+    }
+    try {
+      const existing = await getSubscription(profile.subscriptionId);
+      await upsertSubscription({
+        id: existing.id,
+        name: existing.name,
+        url: existing.url,
+        enabled: existing.enabled,
+        kernel: existing.kernel,
+        format: existing.format,
+        targetProxyConfigId: existing.targetProxyConfigId ?? profile.id,
+        userAgent: existing.userAgent,
+        useProxy: existing.useProxy,
+        nodeFilter: existing.nodeFilter,
+        websiteUrl: existing.websiteUrl,
+        reloadAfterUpdate: existing.reloadAfterUpdate,
+        probeAfterUpdate: existing.probeAfterUpdate,
+        removeFailedNodesAfterProbe: existing.removeFailedNodesAfterProbe,
+        sendDeviceId: existing.sendDeviceId,
+        preserveRules: existing.preserveRules,
+        preferProfileDns: existing.preferProfileDns,
+        fetchSiteIcon: existing.fetchSiteIcon,
+        updateIntervalSecs: normalizedHours > 0 ? normalizedHours * 3600 : undefined,
+      });
+      await this.refreshAll();
+      this.showToast(label);
+      return true;
+    } catch {
+      this.showToast('更新自动刷新间隔失败');
+      return false;
+    }
+  }
+
+  async selectNodeInGroup(groupName: string, nodeTag: string): Promise<boolean> {
+    if (this.demoMode) {
+      this.activeGroupName = groupName;
+      if (this.groups.length === 0) {
+        this.selectedFlatNodeTag = nodeTag;
+      } else {
+        this.groups = this.groups.map((g) => (g.name === groupName ? { ...g, selected: nodeTag } : g));
+      }
+      this.showToast('已切换到节点', nodeTag);
+      return true;
+    }
+    try {
+      const res = await guiSelectPolicy(groupName, nodeTag);
+      if (res && res.accepted === false) {
+        this.showToast(res.message || '切换节点未确认，请检查内核状态');
+        return false;
+      }
+      this.activeGroupName = groupName;
+      if (this.groups.length === 0) {
+        this.selectedFlatNodeTag = nodeTag;
+      } else {
+        this.groups = this.groups.map((g) => (g.name === groupName ? { ...g, selected: nodeTag } : g));
+      }
+      this.showToast('已切换到节点', nodeTag);
+      return true;
+    } catch {
+      this.showToast('切换节点失败，请检查内核状态');
+      return false;
+    }
+  }
+
+  private applyRealProbeSnapshot(job: ProbeJobSnapshot, members: string[], runSeq: number) {
+    if (this.probeRunSeq !== runSeq) return;
+
+    const resultsByTag = new Map(job.results.map((r) => [r.targetTag, r]));
+    const nextStatus: Record<string, 'waiting' | 'running' | 'done'> = {};
+    let runningMarked = 0;
+
+    for (const tag of members) {
+      if (resultsByTag.has(tag)) {
+        nextStatus[tag] = 'done';
+      } else if (job.state === 'running' && runningMarked < 2) {
+        nextStatus[tag] = 'running';
+        runningMarked += 1;
+      } else {
+        nextStatus[tag] = 'waiting';
+      }
+    }
+
+    if (resultsByTag.size > 0) {
+      this.nodes = this.nodes.map((node) => {
+        const res = resultsByTag.get(node.tag);
+        if (!res) return node;
+        if (
+          res.reachable &&
+          typeof res.latencyMs === 'number' &&
+          Number.isFinite(res.latencyMs) &&
+          res.latencyMs > 0
+        ) {
+          const rounded = Math.round(res.latencyMs);
+          const nextHistory = [...node.latencyHistory, rounded].slice(-12);
+          return {
+            ...node,
+            delayMs: rounded,
+            alive: true,
+            latencyHistory: nextHistory,
+          };
+        }
+        return {
+          ...node,
+          delayMs: -1,
+          alive: false,
+        };
+      });
+    }
+
+    const done = Math.min(members.length, Math.max(job.completed ?? 0, resultsByTag.size));
+
+    if (job.state === 'running') {
+      this.probe = {
+        ...this.probe,
+        running: true,
+        aborted: false,
+        activeJobId: job.id,
+        done,
+        statusByTag: nextStatus,
+      };
+      return;
+    }
+
+    // Terminal probe job state
+    if (this.probeTimer != null) {
+      window.clearInterval(this.probeTimer);
+      this.probeTimer = null;
+    }
+    const isCompleted = job.state === 'completed' || job.state === 'partially_failed';
+    this.probe = {
+      ...this.probe,
+      running: false,
+      aborted: !isCompleted,
+      activeJobId: null,
+      done,
+      statusByTag: nextStatus,
+    };
+
+    if (isCompleted) {
+      this.groups = this.groups.map((g) => ({ ...g, lastProbeAtMs: Date.now() }));
+      this.showToast(
+        job.state === 'partially_failed'
+          ? `测速完成（${job.succeeded} 可用，${job.failed} 超时）`
+          : '测速完成',
+      );
+    } else if (job.state === 'timed_out') {
+      this.showToast('测速超时');
+    } else if (job.state === 'failed') {
+      this.showToast('测速失败');
+    } else if (
+      job.state === 'invalidated_by_config_change' ||
+      job.state === 'invalidated_by_core_restart'
+    ) {
+      this.showToast('配置或内核变更，测速已中断');
+    }
+
+    void guiState.refreshPolicyGroups().then(() => {
+      this.syncNodesFromGuiState();
+    });
+  }
+
+  startNodeProbe(groupName?: string) {
+    const targetGroup = groupName ?? this.groups[0]?.name ?? '自动选择';
+    const members = groupName
+      ? (this.groups.find((g) => g.name === groupName)?.members ?? [])
+      : this.nodes.map((n) => n.tag);
+    if (members.length === 0) return;
+
+    this.stopNodeProbe(false, false);
+    const runSeq = ++this.probeRunSeq;
+    const statusByTag: Record<string, 'waiting' | 'running' | 'done'> = {};
+    for (const tag of members) statusByTag[tag] = 'waiting';
+    if (members[0]) statusByTag[members[0]] = 'running';
+
+    this.probe = {
+      running: true,
+      aborted: false,
+      groupName: targetGroup,
+      done: 0,
+      total: members.length,
+      activeJobId: null,
+      statusByTag,
+    };
+
+    if (!this.demoMode) {
+      void startProbeJob({ kind: 'manual_policy', targetTags: members })
+        .then((job) => {
+          if (this.probeRunSeq !== runSeq) {
+            void cancelProbeJob(job.id).catch(() => {});
+            return;
+          }
+          this.applyRealProbeSnapshot(job, members, runSeq);
+          if (job.state !== 'running') return;
+
+          let inFlight = false;
+          let consecutiveErrors = 0;
+          this.probeTimer = window.setInterval(() => {
+            if (this.probeRunSeq !== runSeq || !this.probe.running) {
+              if (this.probeTimer != null) {
+                window.clearInterval(this.probeTimer);
+                this.probeTimer = null;
+              }
+              return;
+            }
+            if (inFlight) return;
+            inFlight = true;
+            void getProbeJob(job.id)
+              .then((snapshot) => {
+                consecutiveErrors = 0;
+                this.applyRealProbeSnapshot(snapshot, members, runSeq);
+              })
+              .catch(() => {
+                consecutiveErrors += 1;
+                if (consecutiveErrors >= 3 && this.probeRunSeq === runSeq) {
+                  this.stopNodeProbe(false, true);
+                  this.showToast('获取测速进度失败');
+                }
+              })
+              .finally(() => {
+                inFlight = false;
+              });
+          }, 500);
+        })
+        .catch(() => {
+          if (this.probeRunSeq !== runSeq) return;
+          this.stopNodeProbe(false, true);
+          this.showToast('当前内核不可用，无法执行测速');
+        });
+      return;
+    }
+
+    let cursor = 0;
+    this.probeTimer = window.setInterval(() => {
+      if (this.probeRunSeq !== runSeq || !this.probe.running) return;
+      const doneTag = members[cursor];
+      if (doneTag) {
+        const nextStatus = { ...this.probe.statusByTag, [doneTag]: 'done' as const };
+        cursor += 1;
+        if (members[cursor]) nextStatus[members[cursor]] = 'running';
+        if (members[cursor + 1]) nextStatus[members[cursor + 1]] = 'running';
+        this.probe = {
+          ...this.probe,
+          done: cursor,
+          statusByTag: nextStatus,
+        };
+      }
+      if (cursor >= members.length) {
+        this.stopNodeProbe(false, false);
+        this.groups = this.groups.map((g) => ({ ...g, lastProbeAtMs: Date.now() }));
+        this.showToast('测速完成');
+      }
+    }, 450);
+  }
+
+  stopNodeProbe(notify = true, aborted?: boolean) {
+    this.probeRunSeq += 1;
+    if (this.probeTimer != null) {
+      window.clearInterval(this.probeTimer);
+      this.probeTimer = null;
+    }
+    if (this.probe.activeJobId != null) {
+      void cancelProbeJob(this.probe.activeJobId).catch(() => {});
+    }
+    const wasRunning = this.probe.running;
+    const isAborted =
+      aborted ?? (notify && wasRunning && this.probe.done < this.probe.total);
+    this.probe = { ...this.probe, running: false, aborted: isAborted, activeJobId: null };
+    if (notify && wasRunning) this.showToast('已停止测速');
+  }
+
+  get flowCloseSupported(): boolean {
+    if (this.demoMode) return true;
+    return !Boolean(this.platform?.mobile);
+  }
+
+  async closeConnection(flowId: string): Promise<MobileFlowCloseResult> {
+    this.lastActionError = null;
+    if (this.demoMode) {
+      this.demoBaseConnections = this.demoBaseConnections.filter((c) => c.flowId !== flowId);
+      this.connections = this.connections.filter((c) => c.flowId !== flowId);
+      this.showToast('已断开该连接');
+      return { ok: true, closed: 1, ended: 0, failed: 0, message: '已断开该连接' };
+    }
+    if (!this.flowCloseSupported) {
+      const message = '暂不支持手动断开连接';
+      this.lastActionError = message;
+      this.showToast(message);
+      return { ok: false, closed: 0, ended: 0, failed: 1, message };
+    }
+    let inventory: FlowCloseInventory | null = null;
+    try {
+      inventory = await flowClosePorts.inventory();
+    } catch (err) {
+      const message = formatFlowCloseError(err, '读取真实连接列表失败');
+      this.lastActionError = message;
+      this.showToast(message);
+      return { ok: false, closed: 0, ended: 0, failed: 1, message };
+    }
+
+    const target = inventory.targets.find((item) => item.flowId === flowId);
+    if (!target) {
+      void flowClosePorts.discard(inventory.inventoryId).catch(() => {});
+      await this.refreshLiveConnections();
+      if (inventory.truncated) {
+        const message = '该连接不在本次核对窗口内，请刷新连接列表后重试';
+        this.lastActionError = message;
+        this.showToast(message);
+        return { ok: false, closed: 0, ended: 0, failed: 1, truncated: true, message };
+      }
+      this.showToast('该连接已结束');
+      return { ok: true, closed: 0, ended: 1, failed: 0, message: '该连接已结束' };
+    }
+
+    if (!target.canClose) {
+      void flowClosePorts.discard(inventory.inventoryId).catch(() => {});
+      const message = target.reason?.trim() || '该连接当前不可关闭';
+      this.lastActionError = message;
+      this.showToast(message);
+      return { ok: false, closed: 0, ended: 0, failed: 1, message };
+    }
+
+    let planId: string | null = null;
+    try {
+      const plan = await flowClosePorts.preview({
+        inventoryId: inventory.inventoryId,
+        targets: [{ flowId: target.flowId, targetKey: target.targetKey }],
+      });
+      planId = plan.planId;
+      const receipt = await flowClosePorts.submit(plan.planId);
+      const outcome = summarizeFlowCloseReceipt(receipt, [target.flowId]);
+      if (outcome.ok) {
+        this.connections = this.connections.filter((c) => c.flowId !== flowId);
+      } else {
+        this.lastActionError = outcome.message;
+      }
+      await this.refreshLiveConnections();
+      this.showToast(outcome.message);
+      return outcome;
+    } catch (err) {
+      if (planId) {
+        try {
+          const status = await flowClosePorts.status(planId);
+          if (status.state === 'finished' && status.result) {
+            const outcome = summarizeFlowCloseReceipt(status.result, [target.flowId]);
+            if (outcome.ok) {
+              this.connections = this.connections.filter((c) => c.flowId !== flowId);
+            } else {
+              this.lastActionError = outcome.message;
+            }
+            await this.refreshLiveConnections();
+            this.showToast(outcome.message);
+            return outcome;
+          }
+        } catch {
+          // Preserve unconfirmed state without replaying close.
+        }
+        await this.refreshLiveConnections();
+        const message = '关闭回执未确认，请刷新连接列表核对';
+        this.lastActionError = message;
+        this.showToast(message);
+        return { ok: false, closed: 0, ended: 0, failed: 1, message };
+      }
+      void flowClosePorts.discard(inventory.inventoryId).catch(() => {});
+      const message = formatFlowCloseError(err, '断开连接失败');
+      this.lastActionError = message;
+      this.showToast(message);
+      return { ok: false, closed: 0, ended: 0, failed: 1, message };
+    }
+  }
+
+  discardCloseConnectionsScope(targetInventoryId?: string | null): void {
+    const stale = this.pendingFlowCloseInventory;
+    if (targetInventoryId) {
+      if (stale?.inventoryId === targetInventoryId) {
+        this.pendingFlowCloseInventory = null;
+      }
+      if (!this.demoMode) {
+        void flowClosePorts.discard(targetInventoryId).catch(() => {});
+      }
+      return;
+    }
+    this.pendingFlowCloseInventory = null;
+    if (stale && !this.demoMode) {
+      void flowClosePorts.discard(stale.inventoryId).catch(() => {});
+    }
+  }
+
+  async inspectCloseConnectionsScope(): Promise<MobileFlowCloseScope> {
+    this.lastActionError = null;
+    this.discardCloseConnectionsScope();
+    if (this.demoMode) {
+      const count = this.connections.length;
+      return {
+        ok: true,
+        inventoryId: 'demo-inventory',
+        totalInspected: count,
+        closableCount: count,
+        unclosableCount: 0,
+        limit: 500,
+        truncated: false,
+        notice: '',
+      };
+    }
+    if (!this.flowCloseSupported) {
+      const error = '暂不支持手动断开连接';
+      this.lastActionError = error;
+      return {
+        ok: false,
+        inventoryId: null,
+        totalInspected: 0,
+        closableCount: 0,
+        unclosableCount: 0,
+        limit: 500,
+        truncated: false,
+        notice: '',
+        error,
+      };
+    }
+    try {
+      const inv = await flowClosePorts.inventory();
+      this.pendingFlowCloseInventory = inv;
+      const closableCount = inv.targets.filter((t) => t.canClose).length;
+      const unclosableCount = Math.max(0, inv.targets.length - closableCount);
+      return {
+        ok: true,
+        inventoryId: inv.inventoryId,
+        totalInspected: inv.targets.length,
+        closableCount,
+        unclosableCount,
+        limit: inv.limit,
+        truncated: inv.truncated,
+        notice: inv.notice,
+      };
+    } catch (err) {
+      const error = formatFlowCloseError(err, '读取真实连接列表失败');
+      this.lastActionError = error;
+      return {
+        ok: false,
+        inventoryId: null,
+        totalInspected: 0,
+        closableCount: 0,
+        unclosableCount: 0,
+        limit: 500,
+        truncated: false,
+        notice: '',
+        error,
+      };
+    }
+  }
+
+  async closeAllConnections(expectedPlanId?: string | null): Promise<MobileFlowCloseResult> {
+    this.lastActionError = null;
+    if (this.demoMode) {
+      const count = this.connections.length;
+      this.demoBaseConnections = [];
+      this.connections = [];
+      const message = count > 0 ? `已关闭当前核对的 ${count} 条连接` : '当前没有活动连接';
+      this.showToast(message);
+      return { ok: true, closed: count, ended: 0, failed: 0, truncated: false, inspectedCount: count, message };
+    }
+    if (!this.flowCloseSupported) {
+      const message = '暂不支持手动断开连接';
+      this.lastActionError = message;
+      this.showToast(message);
+      return { ok: false, closed: 0, ended: 0, failed: 0, message };
+    }
+
+    const validated = validateBatchCloseInventoryId(
+      expectedPlanId,
+      this.pendingFlowCloseInventory?.inventoryId,
+    );
+    if (!validated.ok || !this.pendingFlowCloseInventory) {
+      this.discardCloseConnectionsScope();
+      const message = validated.ok ? '连接清单已过期，请重新核对后再关闭' : validated.message;
+      this.lastActionError = message;
+      this.showToast(message);
+      return { ok: false, closed: 0, ended: 0, failed: 0, message };
+    }
+
+    const inventory = this.pendingFlowCloseInventory;
+    this.pendingFlowCloseInventory = null;
+
+    const closable = inventory.targets.filter((t) => t.canClose);
+    if (closable.length === 0) {
+      void flowClosePorts.discard(inventory.inventoryId).catch(() => {});
+      await this.refreshLiveConnections();
+      const message =
+        inventory.targets.length === 0 ? '当前没有活动连接' : '本次核对的连接当前均不可关闭';
+      this.showToast(message);
+      return {
+        ok: inventory.targets.length === 0,
+        closed: 0,
+        ended: 0,
+        failed: inventory.targets.length,
+        truncated: inventory.truncated,
+        inspectedCount: inventory.targets.length,
+        message,
+      };
+    }
+
+    const expectedFlowIds = closable.map((t) => t.flowId);
+    let planId: string | null = null;
+    try {
+      const plan = await flowClosePorts.preview({
+        inventoryId: inventory.inventoryId,
+        targets: closable.map((t) => ({ flowId: t.flowId, targetKey: t.targetKey })),
+      });
+      planId = plan.planId;
+      const receipt = await flowClosePorts.submit(plan.planId);
+      const outcome = summarizeFlowCloseReceipt(receipt, expectedFlowIds, {
+        truncated: inventory.truncated,
+        limit: inventory.limit,
+      });
+      if (!outcome.ok) {
+        this.lastActionError = outcome.message;
+      }
+      await this.refreshLiveConnections();
+      this.showToast(outcome.message);
+      return outcome;
+    } catch (err) {
+      if (planId) {
+        try {
+          const status = await flowClosePorts.status(planId);
+          if (status.state === 'finished' && status.result) {
+            const outcome = summarizeFlowCloseReceipt(status.result, expectedFlowIds, {
+              truncated: inventory.truncated,
+              limit: inventory.limit,
+            });
+            if (!outcome.ok) this.lastActionError = outcome.message;
+            await this.refreshLiveConnections();
+            this.showToast(outcome.message);
+            return outcome;
+          }
+        } catch {
+          // Never replay a submitted plan.
+        }
+        await this.refreshLiveConnections();
+        const message = '批量关闭回执未确认，请刷新连接列表核对';
+        this.lastActionError = message;
+        this.showToast(message);
+        return {
+          ok: false,
+          closed: 0,
+          ended: 0,
+          failed: expectedFlowIds.length,
+          truncated: inventory.truncated,
+          inspectedCount: expectedFlowIds.length,
+          message,
+        };
+      }
+      void flowClosePorts.discard(inventory.inventoryId).catch(() => {});
+      const message = formatFlowCloseError(err, '批量关闭连接失败');
+      this.lastActionError = message;
+      this.showToast(message);
+      return {
+        ok: false,
+        closed: 0,
+        ended: 0,
+        failed: expectedFlowIds.length,
+        truncated: inventory.truncated,
+        inspectedCount: expectedFlowIds.length,
+        message,
+      };
+    }
+  }
+
+  private setDemoEditedSection(section: string, edited: boolean) {
+    if (edited) {
+      if (!this.demoEditedSections.includes(section)) {
+        this.demoEditedSections = [...this.demoEditedSections, section];
+      }
+    } else {
+      this.demoEditedSections = this.demoEditedSections.filter((item) => item !== section);
+    }
+  }
+
+  async saveLocalProxySettings(input: {
+    host?: string;
+    port?: number | string;
+  }): Promise<boolean> {
+    this.lastActionError = null;
+    const built = buildLocalProxyPartialPatch(input);
+    if (!built.ok) {
+      this.lastActionError = built.error;
+      this.showToast(built.error);
+      return false;
+    }
+    if (built.empty) {
+      return true;
+    }
+    const prevHost = this.localProxyHost;
+    const prevPort = this.mixedPort;
+    if (this.demoMode) {
+      if (built.patch.host !== undefined) this.localProxyHost = built.patch.host;
+      if (built.patch.port !== undefined) this.mixedPort = built.patch.port;
+      this.setDemoEditedSection('localProxy', true);
+      this.showToast(
+        `代理监听已保存为 ${formatLocalProxyEndpoint(this.localProxyHost, this.mixedPort)}`,
+      );
+      return true;
+    }
+    try {
+      const snapshot = this.profileSettingsSnapshot ?? (await getProfileSettings());
+      const next = await saveProfileSettings(snapshot, {
+        localProxy: built.patch,
+      });
+      this.syncFromProfileSettings(next);
+      const endpointLabel = formatLocalProxyEndpoint(this.localProxyHost, this.mixedPort);
+      this.showToast(
+        next.applied === false
+          ? `代理监听已保存为 ${endpointLabel}，启动后生效`
+          : `代理监听已应用为 ${endpointLabel}`,
+      );
+      return true;
+    } catch (err) {
+      this.localProxyHost = prevHost;
+      this.mixedPort = prevPort;
+      const msg = formatMobileErrorMessage(err, '保存代理端口配置失败');
+      this.lastActionError = msg;
+      this.showToast(msg);
+      return false;
+    }
+  }
+
+  async saveMixedEndpoint(
+    hostOrPatch: string | { host?: string; port?: number | string },
+    port?: number | string,
+  ): Promise<boolean> {
+    if (typeof hostOrPatch === 'object' && hostOrPatch !== null) {
+      return this.saveLocalProxySettings(hostOrPatch);
+    }
+    return this.saveLocalProxySettings({ host: hostOrPatch, port });
+  }
+
+  async restoreMixedEndpoint(): Promise<boolean> {
+    this.lastActionError = null;
+    if (this.demoMode) {
+      this.localProxyHost = DEFAULT_LOCAL_PROXY_HOST;
+      this.mixedPort = DEFAULT_LOCAL_PROXY_PORT;
+      this.setDemoEditedSection('localProxy', false);
+      this.showToast(this.hasActiveProfile ? '已恢复代理监听配置值' : '已恢复代理监听默认值');
+      return true;
+    }
+    try {
+      const snapshot = this.profileSettingsSnapshot ?? (await getProfileSettings());
+      const next = await restoreProfileSettings(snapshot, 'localProxy');
+      this.syncFromProfileSettings(next);
+      this.showToast(this.hasActiveProfile ? '已恢复代理监听配置值' : '已恢复代理监听默认值');
+      return true;
+    } catch (err) {
+      const msg = formatMobileErrorMessage(
+        err,
+        this.hasActiveProfile ? '恢复配置值失败' : '恢复默认值失败',
+      );
+      this.lastActionError = msg;
+      this.showToast(msg);
+      return false;
+    }
+  }
+
+  async saveMixedPort(port: number): Promise<boolean> {
+    return this.saveLocalProxySettings({ port });
+  }
+
+  async saveUrlTestSettings(
+    urlOrPatch: string | { url?: string; toleranceMs?: number | string },
+    toleranceMs?: number | string,
+  ): Promise<boolean> {
+    this.lastActionError = null;
+    const input =
+      typeof urlOrPatch === 'object' && urlOrPatch !== null
+        ? urlOrPatch
+        : { url: urlOrPatch, toleranceMs };
+    const built = buildUrlTestPartialPatch(input);
+    if (!built.ok) {
+      this.lastActionError = built.error;
+      this.showToast(built.error);
+      return false;
+    }
+    if (built.empty) {
+      return true;
+    }
+    if (this.demoMode) {
+      if (built.patch.url !== undefined) this.urlTestUrl = built.patch.url;
+      if (built.patch.toleranceMs !== undefined) this.urlTestToleranceMs = built.patch.toleranceMs;
+      this.setDemoEditedSection('urlTest', true);
+      this.showToast('测速设置已保存');
+      return true;
+    }
+    try {
+      const snapshot = this.profileSettingsSnapshot ?? (await getProfileSettings());
+      const next = await saveProfileSettings(snapshot, {
+        urlTest: built.patch,
+      });
+      this.syncFromProfileSettings(next);
+      this.showToast(next.applied === false ? '测速设置已保存，启动后生效' : '测速设置已应用');
+      return true;
+    } catch (err) {
+      const msg = formatMobileErrorMessage(err, '保存测速设置失败');
+      this.lastActionError = msg;
+      this.showToast(msg);
+      return false;
+    }
+  }
+
+  async restoreUrlTestSettings(): Promise<boolean> {
+    this.lastActionError = null;
+    if (this.demoMode) {
+      this.urlTestUrl = DEFAULT_URL_TEST_URL;
+      this.urlTestToleranceMs = DEFAULT_URL_TEST_TOLERANCE_MS;
+      this.setDemoEditedSection('urlTest', false);
+      this.showToast(this.hasActiveProfile ? '已恢复测速配置值' : '已恢复测速默认值');
+      return true;
+    }
+    try {
+      const snapshot = this.profileSettingsSnapshot ?? (await getProfileSettings());
+      const next = await restoreProfileSettings(snapshot, 'urlTest');
+      this.syncFromProfileSettings(next);
+      this.showToast(this.hasActiveProfile ? '已恢复测速配置值' : '已恢复测速默认值');
+      return true;
+    } catch (err) {
+      const msg = formatMobileErrorMessage(
+        err,
+        this.hasActiveProfile ? '恢复配置值失败' : '恢复默认值失败',
+      );
+      this.lastActionError = msg;
+      this.showToast(msg);
+      return false;
+    }
+  }
+
+  async setAutoConnectEnabled(enabled: boolean): Promise<boolean> {
+    this.lastActionError = null;
+    const prev = this.autoConnectEnabled;
+    this.autoConnectEnabled = enabled;
+    if (!this.demoMode) {
+      try {
+        const updated = await updateAppConfig({ core: { autoConnect: enabled } });
+        this.lastAppConfig = updated;
+        this.autoConnectEnabled = Boolean(updated.core?.autoConnect);
+      } catch (err) {
+        this.autoConnectEnabled = prev;
+        const msg = formatMobileErrorMessage(err, '保存自动连接设置失败');
+        this.lastActionError = msg;
+        this.showToast(msg);
+        return false;
+      }
+    }
+    this.showToast(this.autoConnectEnabled ? '已开启启动后自动连接' : '已关闭启动后自动连接');
+    return true;
+  }
+
+  async saveTunMtu(mtu: number | string): Promise<boolean> {
+    this.lastActionError = null;
+    const validation = validateTunMtu(mtu);
+    if (!validation.ok) {
+      this.lastActionError = validation.error;
+      this.showToast(validation.error);
+      return false;
+    }
+    if (this.demoMode) {
+      this.tunMtu = validation.value;
+      this.setDemoEditedSection('tun', true);
+      this.showToast(`TUN MTU 已保存为 ${validation.value}`);
+      return true;
+    }
+    try {
+      const snapshot = this.profileSettingsSnapshot ?? (await getProfileSettings());
+      const next = await saveProfileSettings(snapshot, {
+        tun: { mtu: validation.value },
+      });
+      this.syncFromProfileSettings(next);
+      this.showToast(
+        next.applied === false
+          ? `MTU 已保存为 ${this.tunMtu}，启动后生效`
+          : `MTU 已应用为 ${this.tunMtu}`,
+      );
+      return true;
+    } catch (err) {
+      const msg = formatMobileErrorMessage(err, '保存 TUN MTU 失败');
+      this.lastActionError = msg;
+      this.showToast(msg);
+      return false;
+    }
+  }
+
+  async saveTunBypassRules(customRulesText: string): Promise<boolean> {
+    this.lastActionError = null;
+    const nextBypass = buildBypassConfigWithCustomRules(this.tunBypassLan, customRulesText);
+    if (this.demoMode) {
+      this.tunBypassLan = readTunBypassLanFromConfig(nextBypass);
+      this.tunCustomBypassRules = extractCustomBypassRules(nextBypass);
+      this.setDemoEditedSection('bypass', true);
+      this.showToast('绕过规则已保存');
+      return true;
+    }
+    try {
+      const snapshot = this.profileSettingsSnapshot ?? (await getProfileSettings());
+      const next = await saveProfileSettings(snapshot, { bypass: nextBypass });
+      this.syncFromProfileSettings(next);
+      this.showToast(next.applied === false ? '绕过规则已保存，启动后生效' : '绕过规则已应用');
+      return true;
+    } catch (err) {
+      const msg = formatMobileErrorMessage(err, '保存绕过规则失败');
+      this.lastActionError = msg;
+      this.showToast(msg);
+      return false;
+    }
+  }
+
+  async restoreTunBypassSettings(): Promise<boolean> {
+    this.lastActionError = null;
+    if (this.demoMode) {
+      this.tunBypassLan = true;
+      this.tunCustomBypassRules = [];
+      this.setDemoEditedSection('bypass', false);
+      this.showToast('已恢复绕过配置');
+      return true;
+    }
+    try {
+      const snapshot = this.profileSettingsSnapshot ?? (await getProfileSettings());
+      const next = await restoreProfileSettings(snapshot, 'bypass');
+      this.syncFromProfileSettings(next);
+      this.showToast('已恢复绕过配置');
+      return true;
+    } catch (err) {
+      const msg = formatMobileErrorMessage(err, '恢复绕过配置失败');
+      this.lastActionError = msg;
+      this.showToast(msg);
+      return false;
+    }
+  }
+
+  private syncEffectiveDns(dns: AppDnsConfig | undefined, explicitDigest?: string | null) {
+    const cloned = dns ? (JSON.parse(JSON.stringify(dns)) as AppDnsConfig) : undefined;
+    this.dnsAppConfig = cloned;
+    this.dnsLoadState = 'loaded';
+    this.dnsLoadError = null;
+    this.dnsEffectiveDigest =
+      typeof explicitDigest === 'string' && explicitDigest.trim()
+        ? explicitDigest.trim()
+        : computeDnsSnapshotDigest(cloned);
+    const view = readMobileDnsFromConfig(cloned);
+    this.dnsMode = view.mode;
+    this.dnsHijack = view.dnsHijack;
+    this.remoteDns = view.defaultServer;
+    this.directDns = view.directServer;
+    this.nodeDns = view.nodeServer;
+    this.dnsAddressFamily = view.addressFamily;
+    this.dnsFakeIpCidr = view.fakeIpCidr;
+    this.dnsFakeIpIpv6Cidr = view.fakeIpIpv6Cidr;
+    this.dnsFakeIpExcludeDomains = [...view.fakeIpExcludeDomains];
+    this.dnsDispatchCount = view.dispatchCount;
+  }
+
+  async saveDnsSettings(
+    input: MobileDnsDraftInput,
+    options?: { baseDns?: AppDnsConfig; baseConfig?: AppDnsConfig; expectedDigest?: string | null },
+  ): Promise<boolean> {
+    this.lastActionError = null;
+    const callerBaseDns = options?.baseDns ?? options?.baseConfig;
+
+    if (this.demoMode) {
+      const baseDns = callerBaseDns ?? this.dnsAppConfig;
+      const built = buildMobileDnsDraft(baseDns, input);
+      if (!built.ok) {
+        this.lastActionError = built.error;
+        this.showToast(built.error);
+        return false;
+      }
+      const nextAppDns: AppDnsConfig = {
+        enabled: built.projected.enabled,
+        config: built.projected.config,
+        dnsHijack: built.projected.dnsHijack,
+      };
+      this.syncEffectiveDns(nextAppDns);
+      this.showToast('DNS 设置已更新');
+      return true;
+    }
+
+    if (this.dnsLoadState !== 'loaded') {
+      const msg =
+        this.dnsLoadError || '当前有效 DNS 配置尚未加载成功，请先重新加载后再保存';
+      this.lastActionError = msg;
+      this.showToast(msg);
+      return false;
+    }
+
+    const pre = validateDnsSavePreconditions({
+      dnsLoadState: this.dnsLoadState,
+      expectedDigest: options?.expectedDigest,
+      storeDigest: this.dnsEffectiveDigest,
+      baseDns: callerBaseDns,
+      dnsLoadError: this.dnsLoadError,
+    });
+    if (!pre.ok) {
+      this.lastActionError = pre.error;
+      this.showToast(pre.error);
+      return false;
+    }
+
+    const expectedDigest = pre.expectedDigest;
+    const baseDns = pre.baseDns;
+
+    if (hasTauriBackend()) {
+      const built = buildMobileDnsDraft(baseDns, input);
+      if (!built.ok) {
+        this.lastActionError = built.error;
+        this.showToast(built.error);
+        return false;
+      }
+
+      const nextDns: AppDnsConfig = {
+        enabled: built.projected.enabled,
+        config: built.projected.config,
+        dnsHijack: built.projected.dnsHijack,
+      };
+
+      try {
+        const saved = await invokeMobileSaveEffectiveDnsCas(nextDns, expectedDigest);
+        if (saved && saved.dns && typeof saved.digest === 'string' && saved.digest.trim()) {
+          this.syncEffectiveDns(saved.dns, saved.digest);
+        } else {
+          await this.refreshEffectiveDns();
+        }
+        void this.refreshProfileSettings();
+        this.showToast('DNS 设置已更新');
+        return true;
+      } catch (err) {
+        if (isDnsConflictError(err)) {
+          await this.refreshEffectiveDns();
+          const msg = 'DNS 配置已被其他页面修改，已刷新为最新配置，请确认后重新保存';
+          this.lastActionError = msg;
+          this.showToast(msg);
+          return false;
+        }
+        const msg = formatMobileErrorMessage(err, '保存 DNS 设置失败');
+        this.lastActionError = msg;
+        this.showToast(msg);
+        return false;
+      }
+    }
+
+    let latestEffectiveDns: AppDnsConfig;
+    try {
+      const latestLoaded = await loadGlobalDnsSettings();
+      latestEffectiveDns = {
+        enabled: latestLoaded.source.enabled,
+        config: latestLoaded.source.config,
+        dnsHijack: latestLoaded.source.dnsHijack,
+      };
+    } catch (err) {
+      const msg = formatMobileErrorMessage(
+        err,
+        '保存前核对最新有效 DNS 配置失败，已中止保存以避免覆盖桌面端配置',
+      );
+      this.lastActionError = msg;
+      this.showToast(msg);
+      return false;
+    }
+
+    const concurrency = checkDnsConcurrency(expectedDigest, latestEffectiveDns);
+    if (!concurrency.ok) {
+      this.syncEffectiveDns(latestEffectiveDns);
+      this.lastActionError = concurrency.error;
+      this.showToast(concurrency.error);
+      return false;
+    }
+
+    const built = buildMobileDnsDraft(baseDns, input);
+    if (!built.ok) {
+      this.lastActionError = built.error;
+      this.showToast(built.error);
+      return false;
+    }
+
+    const nextAppDns: AppDnsConfig = {
+      enabled: built.projected.enabled,
+      config: built.projected.config,
+      dnsHijack: built.projected.dnsHijack,
+    };
+
+    try {
+      const dnsPatch = buildMobileDnsPatch(baseDns, input);
+      if (this.isConnected) {
+        const result = (await guiApplyDnsConfig({
+          enabled: Boolean(dnsPatch.enabled),
+          config: dnsPatch.config ?? undefined,
+          dnsHijack: Boolean(dnsPatch.dnsHijack),
+        })) as Record<string, unknown> | null | undefined;
+        if (result && result.ok === false) {
+          const errObj = result.error as Record<string, unknown> | undefined;
+          const reason =
+            errObj && typeof errObj.message === 'string' && errObj.message.trim()
+              ? errObj.message.trim()
+              : '内核拒绝了 DNS 配置';
+          throw new Error(reason);
+        }
+      } else {
+        const updated = await updateAppConfig({ dns: dnsPatch });
+        this.lastAppConfig = updated;
+      }
+
+      const refreshed = await loadGlobalDnsSettings().catch(() => null);
+      if (refreshed) {
+        this.syncEffectiveDns({
+          enabled: refreshed.source.enabled,
+          config: refreshed.source.config,
+          dnsHijack: refreshed.source.dnsHijack,
+        });
+      } else {
+        this.syncEffectiveDns(nextAppDns);
+      }
+      void this.refreshProfileSettings();
+      this.showToast('DNS 设置已更新');
+      return true;
+    } catch (err) {
+      const msg = formatMobileErrorMessage(err, '保存 DNS 设置失败');
+      this.lastActionError = msg;
+      this.showToast(msg);
+      return false;
+    }
+  }
+
+  async setIpv6Enabled(enabled: boolean) {
+    const prev = this.ipv6Enabled;
+    this.ipv6Enabled = enabled;
+    if (!this.demoMode) {
+      try {
+        const updated = await updateAppConfig({ tun: { dualStack: enabled } });
+        this.lastAppConfig = updated;
+      } catch {
+        this.ipv6Enabled = prev;
+        this.showToast('保存 IPv6 设置失败');
+      }
+    }
+  }
+
+  async setTunBypassLan(enabled: boolean) {
+    const prev = this.tunBypassLan;
+    this.tunBypassLan = enabled;
+    if (!this.demoMode) {
+      try {
+        const snapshot = this.profileSettingsSnapshot ?? (await getProfileSettings().catch(() => null));
+        const currentBypass = snapshot?.settings.bypass ?? this.lastAppConfig?.bypass;
+        const nextBypass = mergeBypassLanRules(currentBypass, enabled);
+        if (snapshot) {
+          const next = await saveProfileSettings(snapshot, { bypass: nextBypass });
+          this.syncFromProfileSettings(next);
+        } else {
+          const updated = await updateAppConfig({ bypass: nextBypass });
+          this.lastAppConfig = updated;
+          this.tunBypassLan = readTunBypassLanFromConfig(updated.bypass);
+          this.tunCustomBypassRules = extractCustomBypassRules(updated.bypass);
+        }
+      } catch {
+        this.tunBypassLan = prev;
+        this.showToast('保存绕过局域网设置失败');
+      }
+    }
+  }
+
+  setSniffEnabled(enabled: boolean) {
+    if (!this.sniffingSupported) {
+      this.sniffEnabled = false;
+      this.showToast('流量嗅探待内核支持');
+      return;
+    }
+    this.sniffEnabled = enabled;
+  }
+
+  async setAutoStartEnabled(enabled: boolean): Promise<boolean> {
+    this.lastActionError = null;
+    if (!this.autoStartSupported) {
+      this.autoStartEnabled = false;
+      this.showToast('开机自启仅 Android 设备支持');
+      return false;
+    }
+    if (this.autoStartBackgroundLaunchRestricted) {
+      this.autoStartEnabled = false;
+      const msg = 'Android 10+ 限制后台拉起界面，请使用系统自启动管理';
+      this.lastActionError = msg;
+      this.showToast(msg);
+      return false;
+    }
+    const prev = this.autoStartEnabled;
+    this.autoStartEnabled = enabled;
+    try {
+      const result = await setNativeAutoStartEnabled(enabled);
+      this.autoStartEnabled = Boolean(result.enabled);
+      this.showToast(this.autoStartEnabled ? '已开启开机自启' : '已关闭开机自启');
+      return true;
+    } catch (err) {
+      this.autoStartEnabled = prev;
+      const msg = formatMobileErrorMessage(err, '保存开机自启设置失败');
+      this.lastActionError = msg;
+      this.showToast(msg);
+      return false;
+    }
+  }
+
+  async openBatteryOptimizationSettings(): Promise<boolean> {
+    this.lastActionError = null;
+    if (!this.batteryOptimizationSupported) {
+      const msg = '当前设备不支持直接打开电池优化设置';
+      this.lastActionError = msg;
+      this.showToast(msg);
+      return false;
+    }
+    try {
+      const result = await openNativeBatteryOptimizationSettings();
+      const extResult = result as typeof result & {
+        target?: 'oem' | 'system_battery' | 'app_details';
+      };
+      this.lastBatterySettingsTarget = extResult.target ?? null;
+      this.ignoringBatteryOptimizations = Boolean(result.ignoring);
+      return Boolean(result.opened);
+    } catch (err) {
+      this.lastBatterySettingsTarget = null;
+      const msg = formatMobileErrorMessage(err, '无法打开系统电池优化设置，请按下方步骤手动设置');
+      this.lastActionError = msg;
+      this.showToast(msg);
+      return false;
+    }
+  }
+
+  async openOemBatterySettings(): Promise<boolean> {
+    this.lastActionError = null;
+    if (!this.oemBatterySettingsSupported) {
+      const msg = '当前设备不支持厂商省电策略直达，请使用系统电池设置';
+      this.lastActionError = msg;
+      this.showToast(msg);
+      return false;
+    }
+    try {
+      const result = await openNativeOemBatterySettings();
+      const extResult = result as typeof result & {
+        target?: 'oem' | 'system_battery' | 'app_details';
+      };
+      this.lastBatterySettingsTarget = extResult.target ?? null;
+      this.ignoringBatteryOptimizations = Boolean(result.ignoring);
+      return Boolean(result.opened);
+    } catch (err) {
+      this.lastBatterySettingsTarget = null;
+      const msg = formatMobileErrorMessage(err, '无法打开厂商省电策略页面，请按下方步骤手动设置');
+      this.lastActionError = msg;
+      this.showToast(msg);
+      return false;
+    }
+  }
+
+  async openAutoStartSettings(): Promise<boolean> {
+    this.lastActionError = null;
+    if (!this.oemAutoStartSettingsSupported) {
+      const msg = '当前设备不支持厂商自启动管理直达';
+      this.lastActionError = msg;
+      this.showToast(msg);
+      return false;
+    }
+    try {
+      const res = (await openNativeAutoStartSettings()) as { opened?: boolean; target?: string };
+      if (res.opened) {
+        if (res.target === 'oem') {
+          this.showToast(`已打开 ${this.oemLabel ?? '系统'} 自启动管理`);
+        } else if (res.target === 'app_details') {
+          this.showToast('未检测到系统自启动直达页，已打开应用详情，请手动检查自启动权限');
+        }
+      }
+      return Boolean(res.opened);
+    } catch (err) {
+      const msg = formatMobileErrorMessage(err, '无法打开系统自启动管理页面');
+      this.lastActionError = msg;
+      this.showToast(msg);
+      return false;
+    }
+  }
+
+  setNodeIconStyle(style: NodeIconStyle) {
+    this.nodeIconStyle = style;
+    if (browser) {
+      try { localStorage.setItem(PREF_NODE_ICON_KEY, style); } catch {}
+    }
+  }
+
+  setAppBypassMode(mode: 'whitelist' | 'blacklist') {
+    this.appBypassMode = mode;
+    if (browser) {
+      try { localStorage.setItem(PREF_BYPASS_MODE_KEY, mode); } catch {}
+    }
+  }
+
+  toggleBypassApp(appId: string) {
+    this.bypassApps = this.bypassApps.map((a) =>
+      a.id === appId ? { ...a, excluded: !a.excluded } : a,
+    );
+    if (browser) {
+      try {
+        const excluded = this.bypassApps.filter((a) => a.excluded).map((a) => a.id);
+        localStorage.setItem(PREF_BYPASS_APPS_KEY, JSON.stringify(excluded));
+      } catch {}
+    }
+  }
+
+  setNodeSort(sort: NodeSortBy) {
+    this.nodeSort = sort;
+    mobileNav.closeSheet();
+  }
+
+  get devDemoEnabled(): boolean {
+    return DEV_DEMO_ALLOWED && this.demoMode;
+  }
+
+  get isLiveBackend(): boolean {
+    return !this.demoMode;
+  }
+
+  get clipboardSample(): string {
+    return DEV_DEMO_ALLOWED && this.demoMode
+      ? 'https://sub.example.net/s/alpha8921?token=secret9981'
+      : '';
+  }
+
+  get importableFiles(): Array<{ name: string; meta: string }> {
+    return DEV_DEMO_ALLOWED && this.demoMode
+      ? [
+          { name: 'get-gate-pro.yaml', meta: '128 KB · 今天' },
+          { name: 'landing.yaml', meta: '36 KB · 昨天' },
+          { name: 'backup.txt', meta: '18 KB · 3 天前' },
+        ]
+      : [];
+  }
+
+  setConnProtocolFilter(filter: ConnProtocolFilter) {
+    this.connProtocolFilter = filter;
+    mobileNav.closeSheet();
+  }
+}
+
+export const mobileApp = new MobileV2AppStore();

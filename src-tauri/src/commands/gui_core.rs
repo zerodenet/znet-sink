@@ -329,6 +329,11 @@ pub async fn gui_tun_enable(
         "enable",
         Duration::from_secs(60),
         async {
+            if !crate::configuration::preferences::has_active_content(state.inner())? {
+                return Err(AppError::invalid_argument(
+                    "当前没有可用的活动配置；请先导入或激活配置后再开启 TUN",
+                ));
+            }
             ensure_core_ready(app_handle.clone(), state.clone()).await?;
             let tun = { common::lock(state.app_config(), "app_config")?.tun.clone() };
             let opts = default_opts(state.inner());

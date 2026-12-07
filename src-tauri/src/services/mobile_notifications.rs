@@ -126,4 +126,36 @@ mod tests {
         assert!(candidate(&changed, &digest, true).is_err());
         assert!(!changed.mobile_notifications_enabled);
     }
+
+    #[test]
+    fn capability_files_allow_readonly_notification_check_without_webview_send_or_prompt() {
+        for relative in ["capabilities/mobile.json", "capabilities/default.json"] {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
+            let raw = std::fs::read_to_string(&path).expect("capability file should exist");
+            let doc: serde_json::Value =
+                serde_json::from_str(&raw).expect("capability file must be valid JSON");
+            let permissions = doc["permissions"]
+                .as_array()
+                .expect("permissions must be an array");
+            let names: Vec<&str> = permissions
+                .iter()
+                .filter_map(|entry| entry.as_str())
+                .collect();
+            assert!(
+                names.contains(&"notification:allow-is-permission-granted"),
+                "{relative} must allow tauri-plugin-notification init script read-only check"
+            );
+            for forbidden in [
+                "notification:default",
+                "notification:allow-notify",
+                "notification:allow-show",
+                "notification:allow-request-permission",
+            ] {
+                assert!(
+                    !names.contains(&forbidden),
+                    "{relative} must keep {forbidden} host-owned, not webview-callable"
+                );
+            }
+        }
+    }
 }

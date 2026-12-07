@@ -39,6 +39,11 @@ pub(crate) async fn restore_app_tun_after_core_transition_with_desired(
     if !should_enable {
         return Ok(());
     }
+    if !crate::configuration::preferences::has_active_content(state)? {
+        return Err(crate::errors::AppError::invalid_argument(
+            "当前没有可用的活动配置，拒绝恢复 TUN",
+        ));
+    }
 
     let options = core_config::ipc_options_from_app_config(&app_config.core);
     let timeout = restoration_timeout(&options)?;

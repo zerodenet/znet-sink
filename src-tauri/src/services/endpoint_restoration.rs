@@ -616,15 +616,38 @@ impl Backend for Live<'_> {
             return Err(conflict("配置提交前内核身份已变化"));
         }
         self.guard_files(record, previous)?;
-        let identity = crate::configuration::apply::apply_with_identity(
+        let endpoint = crate::kernel::protocol::endpoint_from_options(Some(&self.options))?;
+        let _config_apply_guard = self.state.runtime_host().lock_config_apply().await;
+        let suspended = self
+            .state
+            .runtime_host()
+            .suspend_managed_http_proxy_if_changing(Some(endpoint.path.as_str()), config);
+        let identity = match crate::configuration::apply::apply_with_identity(
             self.state.capabilities(),
             config.clone(),
             self.options.clone(),
         )
-        .await?;
+        .await
+        {
+            Ok(identity) => identity,
+            Err(error) => {
+                self.state
+                    .runtime_host()
+                    .restore_suspended_managed_http_proxy(suspended, &error);
+                return Err(error);
+            }
+        };
         if identity.core_instance_id != current.core_instance_id {
             return Err(conflict("配置应用期间内核实例已变化"));
         }
+        self.state
+            .runtime_host()
+            .update_managed_http_proxy_for_endpoint(
+                &endpoint.path,
+                Some(identity.core_instance_id.as_str()),
+                None,
+                config,
+            );
         Ok(RuntimeReceipt {
             core_instance_id: identity.core_instance_id,
             config_revision: identity.config_revision.to_string(),

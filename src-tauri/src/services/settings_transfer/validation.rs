@@ -42,7 +42,12 @@ pub fn validate_field(key: &str, value: &Value, current: &AppConfig) -> AppResul
     .map_err(|_| invalid(key))?;
     match key {
         "urlTest.url" => portable_url(value.as_str().ok_or_else(|| invalid(key))?, key)?,
-        "localProxy.host" => host(value.as_str().ok_or_else(|| invalid(key))?, key)?,
+        "localProxy.host" => {
+            crate::services::app_config::validate_local_proxy_host(
+                value.as_str().ok_or_else(|| invalid(key))?,
+            )
+            .map_err(|_| invalid(key))?;
+        }
         "tun.addr" | "tun.secondaryAddr" => {
             if !value.is_null() || key == "tun.addr" {
                 crate::services::kernel_settings::validate_cidr(

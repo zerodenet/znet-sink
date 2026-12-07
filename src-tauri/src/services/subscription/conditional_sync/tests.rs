@@ -6,6 +6,8 @@ use std::{
 fn fixture() -> (SubscriptionProfile, ProxyConfigProfile) {
     let sub = serde_json::from_value(json!({"id":"ordinary","name":"Source","url":"https://example.invalid/sub?token=secret-canary","enabled":true,"kernel":"zero","format":"auto","userAgent":"custom-canary","targetProxyConfigId":"material","updatedAtUnixMs":10,"lastSyncAtUnixMs":10,"lastError":null,"nodeCount":1,"uploadBytes":5,"policySelections":{"group":"direct"}})).unwrap();
     let profile = ProxyConfigProfile {
+        preserve_rules: None,
+        prefer_profile_dns: None,
         policy_selections: Default::default(),
         id: "material".into(),
         name: "material".into(),
@@ -73,6 +75,37 @@ fn exact_identity_rejects_source_material_and_unknown_result_changes() {
     let mut changed = sub.clone();
     changed.enabled = false;
     assert!(cache.matches(&changed, "custom", &profile));
+
+    // Advanced options & decrypt password changes must invalidate 304 cache,
+    // and plaintext decrypt password must never appear in serialized cache bytes.
+    for adv_field in [
+        "node_filter",
+        "preserve_rules",
+        "prefer_profile_dns",
+        "send_device_id",
+        "fetch_site_icon",
+        "decrypt_password",
+    ] {
+        let mut changed = sub.clone();
+        match adv_field {
+            "node_filter" => changed.node_filter = Some("HK|JP".into()),
+            "preserve_rules" => changed.preserve_rules = Some(false),
+            "prefer_profile_dns" => changed.prefer_profile_dns = Some(true),
+            "send_device_id" => changed.send_device_id = Some(true),
+            "fetch_site_icon" => changed.fetch_site_icon = Some(true),
+            _ => changed.decrypt_password = Some("top-secret-password-canary".into()),
+        }
+        assert!(!cache.matches(&changed, "custom", &profile), "{adv_field}");
+    }
+    let mut with_pw = sub.clone();
+    with_pw.decrypt_password = Some("top-secret-password-canary".into());
+    let pw_cache = Cache::confirmed(&with_pw, "custom", &profile, &validators()).unwrap();
+    let encoded = String::from_utf8(serde_json::to_vec(&pw_cache).unwrap()).unwrap();
+    assert!(!encoded.contains("top-secret-password-canary"));
+    assert!(pw_cache.matches(&with_pw, "custom", &profile));
+    let mut different_pw = with_pw.clone();
+    different_pw.decrypt_password = Some("another-password".into());
+    assert!(!pw_cache.matches(&different_pw, "custom", &profile));
 }
 #[test]
 fn private_cache_survives_reopen_and_uses_revision_cas_without_source_secrets() {

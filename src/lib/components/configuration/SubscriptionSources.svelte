@@ -57,6 +57,7 @@
     { value: 'auto', label: '自动检测' },
     { value: 'zero', label: 'Zero' },
     { value: 'clash', label: 'Clash' },
+    { value: 'uri', label: '节点链接 (URI)' },
   ];
 
   const INTERVAL_OPTIONS = [
@@ -245,6 +246,16 @@
         kernel: sub.kernel || 'zero',
         updateIntervalSecs: sub.updateIntervalSecs,
         userAgent: sub.userAgent,
+        useProxy: sub.useProxy,
+        nodeFilter: sub.nodeFilter,
+        websiteUrl: sub.websiteUrl,
+        reloadAfterUpdate: sub.reloadAfterUpdate,
+        probeAfterUpdate: sub.probeAfterUpdate,
+        removeFailedNodesAfterProbe: sub.removeFailedNodesAfterProbe,
+        sendDeviceId: sub.sendDeviceId,
+        preserveRules: sub.preserveRules,
+        preferProfileDns: sub.preferProfileDns,
+        fetchSiteIcon: sub.fetchSiteIcon,
         targetProxyConfigId: sub.targetProxyConfigId,
       });
       await refresh(false);
@@ -348,6 +359,7 @@
     saving = true;
     formError = null;
     try {
+      const existing = editingId ? subscriptions.find((item) => item.id === editingId) : undefined;
       const interval = Number(form.updateIntervalSecs);
       const input: SubscriptionUpsert = {
         id: editingId ?? undefined,
@@ -357,6 +369,16 @@
         kernel: form.kernel || undefined,
         updateIntervalSecs: interval > 0 ? interval : undefined,
         userAgent: form.userAgent.trim() || undefined,
+        useProxy: existing?.useProxy,
+        nodeFilter: existing?.nodeFilter,
+        websiteUrl: existing?.websiteUrl,
+        reloadAfterUpdate: existing?.reloadAfterUpdate,
+        probeAfterUpdate: existing?.probeAfterUpdate,
+        removeFailedNodesAfterProbe: existing?.removeFailedNodesAfterProbe,
+        sendDeviceId: existing?.sendDeviceId,
+        preserveRules: existing?.preserveRules,
+        preferProfileDns: existing?.preferProfileDns,
+        fetchSiteIcon: existing?.fetchSiteIcon,
         targetProxyConfigId:
           form.targetProxyConfigId === AUTO_CONFIG_VALUE ? undefined : form.targetProxyConfigId,
         enabled: form.enabled,
@@ -421,6 +443,14 @@
     ) return 'zero';
     if (normalized.includes('clash') || normalized === 'yaml' || normalized === 'base64-yaml') {
       return 'clash';
+    }
+    if (
+      normalized === 'uri' ||
+      normalized === 'uri-list' ||
+      normalized === 'base64-uri' ||
+      normalized === 'nodes'
+    ) {
+      return 'uri';
     }
     return normalized;
   }

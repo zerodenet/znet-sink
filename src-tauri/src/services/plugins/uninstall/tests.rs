@@ -31,6 +31,8 @@ fn fixture(active: bool) -> Fixture {
     let sub = format!("managed-{}", &h[..32]);
     let profile = format!("managed-config-{}", &h[..32]);
     let p = ProxyConfigProfile {
+        preserve_rules: None,
+        prefer_profile_dns: None,
         policy_selections: Default::default(),
         id: profile.clone(),
         name: "Owned config".into(),

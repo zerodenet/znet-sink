@@ -11,13 +11,14 @@
   let { source = null, onsaved, onclose }: {
     source?: SubscriptionProfile | null; onsaved: () => Promise<void>; onclose: () => void;
   } = $props();
-  const formats = [{ value: 'auto', label: '自动检测' }, { value: 'zero', label: 'Zero' }, { value: 'clash', label: 'Clash' }];
+  const formats = [{ value: 'auto', label: '自动检测' }, { value: 'zero', label: 'Zero' }, { value: 'clash', label: 'Clash' }, { value: 'uri', label: '节点链接 (URI)' }];
   let name = $state(''); let url = $state(''); let format = $state('auto');
-  let interval = $state<number | undefined>(undefined); let userAgent = $state(''); let enabled = $state(true);
+  let interval = $state<number | undefined>(undefined); let userAgent = $state(''); let enabled = $state(true); let useProxy = $state(false); let useProxyTouched = $state(false);
   let saving = $state(false); let error = $state(''); let savedId = $state<string | null>(null);
   $effect(() => {
     name = source?.name ?? ''; url = source?.url ?? ''; format = canonicalSubscriptionFormat(source?.format ?? 'auto');
     interval = source?.updateIntervalSecs ?? 0; userAgent = source?.userAgent ?? ''; enabled = source?.enabled ?? true;
+    useProxy = source?.useProxy ?? false; useProxyTouched = false;
   });
   async function save() {
     if (saving || source?.managedSource || savedId) return;
@@ -25,9 +26,20 @@
     try {
       if (!name.trim() || !url.trim()) throw new Error('请输入名称和订阅地址');
       if (interval != null && (!Number.isInteger(interval) || (interval !== 0 && interval < 60))) throw new Error('更新间隔为 0（手动）或至少 60 秒');
+      const resolvedUseProxy = !source || source.useProxy !== undefined || useProxyTouched ? useProxy : undefined;
       const saved = await upsertSubscription({ id: source?.id, name: name.trim(), url: url.trim(), format,
         enabled, kernel: source?.kernel ?? 'zero', updateIntervalSecs: interval || undefined,
         userAgent: userAgent.trim() || undefined,
+        useProxy: resolvedUseProxy,
+        nodeFilter: source?.nodeFilter,
+        websiteUrl: source?.websiteUrl,
+        reloadAfterUpdate: source?.reloadAfterUpdate,
+        probeAfterUpdate: source?.probeAfterUpdate,
+        removeFailedNodesAfterProbe: source?.removeFailedNodesAfterProbe,
+        sendDeviceId: source?.sendDeviceId,
+        preserveRules: source?.preserveRules,
+        preferProfileDns: source?.preferProfileDns,
+        fetchSiteIcon: source?.fetchSiteIcon,
         // The source remains part of its original configuration; no relinking UI.
         targetProxyConfigId: source?.targetProxyConfigId });
       savedId = saved.id;
@@ -53,6 +65,9 @@
       <FieldSelect bind:value={format} options={formats} disabled={saving || !!savedId} aria-label="订阅格式" />
       <label class="grid gap-2">自动更新间隔（秒，0 为手动）<Input type="number" min={0} step={1} bind:value={interval} disabled={saving || !!savedId} /></label>
       <label class="flex gap-2"><Choice bind:checked={enabled} disabled={saving || !!savedId} />参与自动更新（关闭后仍可手动更新）</label>
+      <div class="contents" onchange={() => { useProxyTouched = true; }}>
+        <label class="flex gap-2"><Choice bind:checked={useProxy} disabled={saving || !!savedId} />使用代理拉取订阅（关闭则直连）</label>
+      </div>
       <label class="grid gap-2">User-Agent<Input bind:value={userAgent} disabled={saving || !!savedId} aria-describedby="source-user-agent-help" /></label><p id="source-user-agent-help" class="text-muted-foreground text-xs">填写后完全覆盖默认 User-Agent</p>
       {#if source}<p class="text-muted-foreground text-xs">保存后，在配置列表点击更新以获取新内容。</p>{/if}
       {#if error}<p role="alert" class="text-destructive">{error}</p>{/if}

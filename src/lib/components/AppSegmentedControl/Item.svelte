@@ -3,29 +3,47 @@
   import type { Snippet } from 'svelte';
   import { cn } from '$lib/utils';
 
-  type Size = 'default' | 'icon' | 'comfortable';
+  type Size = 'default' | 'icon' | 'comfortable' | 'mobile' | 'mobile-compact';
 
   type Props = Omit<ToggleGroup.ItemProps, 'children' | 'child'> & {
     size?: Size;
+    activeTextClass?: string;
     children?: Snippet;
   };
 
   let {
     value,
     size = 'default',
+    activeTextClass,
     class: className,
     children,
     ...restProps
   }: Props = $props();
+
+  const isMobile = $derived(size === 'mobile' || size === 'mobile-compact');
+  const mobileActiveText = $derived(activeTextClass ?? 'data-[state=on]:text-m-blue');
 </script>
 
 <ToggleGroup.Item
   {value}
   data-slot="segmented-item"
+  data-mobile-compact={isMobile ? '' : undefined}
   class={cn(
-    'znet-segmented-item',
-    size === 'icon' && 'znet-segmented-item-icon',
-    size === 'comfortable' && 'znet-segmented-item-comfortable',
+    size === 'mobile'
+      ? [
+          'relative inline-flex h-[35px] min-w-0 flex-1 items-center justify-center rounded-[9px] px-2 text-[14px] font-medium text-m-body whitespace-nowrap transition-[background-color,color,box-shadow] duration-150 outline-none after:absolute after:-inset-y-1.5 after:inset-x-0 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-m-blue disabled:pointer-events-none disabled:opacity-45 data-[state=on]:bg-m-seg-active data-[state=on]:font-semibold data-[state=on]:shadow-[0_1px_3px_rgba(0,0,0,0.12)] m-dark:data-[state=on]:shadow-[0_1px_3px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.08)]',
+          mobileActiveText,
+        ]
+      : size === 'mobile-compact'
+        ? [
+            'relative inline-flex h-[28px] min-w-[44px] items-center justify-center rounded-[7px] px-3 text-[13px] font-medium text-m-body whitespace-nowrap transition-[background-color,color,box-shadow] duration-150 outline-none after:absolute after:-inset-y-2 after:inset-x-0 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-m-blue disabled:pointer-events-none disabled:opacity-45 data-[state=on]:bg-m-seg-active data-[state=on]:font-semibold data-[state=on]:shadow-[0_1px_2px_rgba(0,0,0,0.12)] m-dark:data-[state=on]:shadow-[0_1px_2px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.08)]',
+            mobileActiveText,
+          ]
+        : [
+            'znet-segmented-item',
+            size === 'icon' && 'znet-segmented-item-icon',
+            size === 'comfortable' && 'znet-segmented-item-comfortable',
+          ],
     className,
   )}
   {...restProps}

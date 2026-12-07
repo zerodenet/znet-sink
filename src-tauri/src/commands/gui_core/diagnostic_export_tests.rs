@@ -146,6 +146,8 @@ fn discarded_previews_release_shared_capacity_but_cannot_undo_delivery() {
 
 fn temporary_profile() -> crate::models::proxy_config::ProxyConfigProfile {
     crate::models::proxy_config::ProxyConfigProfile {
+        preserve_rules: None,
+        prefer_profile_dns: None,
         policy_selections: Default::default(),
         id: "transient-profile".into(),
         name: "test fixture".into(),

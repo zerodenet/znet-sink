@@ -98,6 +98,8 @@ fn profile_input(
         path: profile.path,
         content: profile.content,
         active: Some(profile.active),
+        preserve_rules: profile.preserve_rules,
+        prefer_profile_dns: profile.prefer_profile_dns,
     }
 }
 

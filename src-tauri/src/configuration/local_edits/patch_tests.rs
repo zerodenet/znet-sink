@@ -163,3 +163,49 @@ fn capture_intent_and_unrelated_ui_updates_do_not_copy_source_network_fields() {
     assert_eq!(disabled.tun.enabled, Some(false));
     assert_eq!(disabled.client_edits, enabled.client_edits);
 }
+
+#[test]
+fn prepare_patch_heals_untouched_corrupt_edits_and_rejects_invalid_new_cidr_or_host() {
+    let a = source(7891, 1500, "source-a");
+    let mut corrupt = AppConfig::default();
+    corrupt.client_edits = Some(std::collections::BTreeMap::from([
+        ("localProxy.host".into(), json!("224.0.0.1")),
+        ("tun.addr".into(), json!("not-a-cidr")),
+        ("urlTest.toleranceMs".into(), json!(85)),
+    ]));
+
+    // Non-network update self-heals untouched corrupt client_edits.
+    let ui_healed = prepare_patch(&corrupt, Some("a"), &a, patch(json!({"ui":{"theme":"dark"}})))
+        .unwrap();
+    let ui_edits = ui_healed.client_edits.as_ref().unwrap();
+    assert!(!ui_edits.contains_key("localProxy.host"));
+    assert!(!ui_edits.contains_key("tun.addr"));
+    assert_eq!(ui_edits["urlTest.toleranceMs"], json!(85));
+    local_edits::validate_client_edits(&ui_healed, ui_edits).unwrap();
+
+    // Unrelated network patch self-heals untouched corrupt client_edits.
+    let dns_healed = prepare_patch(
+        &corrupt,
+        Some("a"),
+        &a,
+        patch(json!({"dns":{"enabled":false,"config":null}})),
+    )
+    .unwrap();
+    let dns_edits = dns_healed.client_edits.as_ref().unwrap();
+    assert!(!dns_edits.contains_key("localProxy.host"));
+    assert!(!dns_edits.contains_key("tun.addr"));
+    local_edits::validate_client_edits(&dns_healed, dns_edits).unwrap();
+
+    // Invalid incoming patch fields must still be rejected.
+    for bad_patch in [
+        json!({"tun":{"addr":"not-a-cidr"}}),
+        json!({"tun":{"secondaryAddr":"bad-cidr"}}),
+        json!({"localProxy":{"host":"224.0.0.1"}}),
+        json!({"ui":{"theme":"neon"}}),
+    ] {
+        assert!(
+            prepare_patch(&corrupt, Some("a"), &a, patch(bad_patch.clone())).is_err(),
+            "expected rejection for {bad_patch}"
+        );
+    }
+}

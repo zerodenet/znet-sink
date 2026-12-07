@@ -558,6 +558,8 @@ mod tests {
     }
     fn transient_profile() -> crate::models::proxy_config::ProxyConfigProfile {
         crate::models::proxy_config::ProxyConfigProfile {
+            preserve_rules: None,
+            prefer_profile_dns: None,
             policy_selections: Default::default(),
             id: "transient".into(),
             name: "fixture".into(),

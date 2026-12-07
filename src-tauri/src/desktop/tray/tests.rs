@@ -1,7 +1,11 @@
 use super::badge_icon::{
     render_badged_rgba, resolve_badge_visual, TrayBadgeIconState, TrayIconBase,
 };
-use super::environment::{proxy_environment_command, proxy_environment_no_proxy};
+use super::environment::{
+    proxy_environment_command, proxy_environment_command_powershell,
+    proxy_environment_command_posix, proxy_environment_no_proxy, quote_posix_single,
+    quote_powershell_single,
+};
 use super::presentation::{format_tray_status_summary, tray_presentation};
 use super::rate::{
     compute_stacked_layout, format_single_line_rate_title, format_tray_menu_rate, format_tray_rate,
@@ -38,6 +42,67 @@ fn terminal_no_proxy_converts_windows_lan_wildcards_to_cidr() {
         proxy_environment_no_proxy(&bypass),
         "localhost,127.0.0.0/8,::1,172.16.0.0/16,192.168.0.0/16,intranet.example"
     );
+}
+
+#[test]
+fn copied_proxy_environment_brackets_ipv6_hosts_for_posix_and_powershell() {
+    let posix = proxy_environment_command_posix("::1", 7890, &["localhost".to_string()]);
+    assert!(posix.contains("HTTP_PROXY='http://[::1]:7890'"));
+    assert!(posix.contains("ALL_PROXY='socks5h://[::1]:7890'"));
+
+    let ps = proxy_environment_command_powershell("::1", 7890, &["localhost".to_string()]);
+    assert!(ps.contains("$env:HTTP_PROXY='http://[::1]:7890'"));
+    assert!(ps.contains("$env:ALL_PROXY='socks5h://[::1]:7890'"));
+}
+
+#[test]
+fn copied_proxy_environment_strictly_escapes_posix_and_powershell_values() {
+    assert_eq!(
+        quote_posix_single("a'b\r\nc\0d"),
+        "'a'\\''bcd'"
+    );
+    assert_eq!(
+        quote_powershell_single("a'b\u{2018}c\u{2019}d\u{201A}e\u{201B}f\r\ng\0h"),
+        "'a''b\u{2018}\u{2018}c\u{2019}\u{2019}d\u{201A}\u{201A}e\u{201B}\u{201B}fgh'"
+    );
+
+    let malicious_host = "127.0.0.1';touch /tmp/pwn\n#";
+    let malicious_bypass = vec![
+        "ok.test".to_string(),
+        "evil'$(id)`uname`;rm -rf /\r\n\0".to_string(),
+        "curly\u{2018}\u{2019}\u{201A}\u{201B};Start-Process calc".to_string(),
+    ];
+
+    let posix = proxy_environment_command_posix(malicious_host, 7890, &malicious_bypass);
+    assert!(!posix.contains('\n') && !posix.contains('\r') && !posix.contains('\0'));
+    assert!(posix.contains("'http://127.0.0.1'\\'';touch /tmp/pwn#:7890'"));
+
+    #[cfg(unix)]
+    {
+        let script = format!(
+            "{posix}; printf '%s\\n%s\\n%s' \"$HTTP_PROXY\" \"$ALL_PROXY\" \"$NO_PROXY\""
+        );
+        let output = std::process::Command::new("sh")
+            .args(["-c", &script])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output.stderr);
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let lines: Vec<&str> = stdout.split('\n').collect();
+        assert_eq!(lines[0], "http://127.0.0.1';touch /tmp/pwn#:7890");
+        assert_eq!(lines[1], "socks5h://127.0.0.1';touch /tmp/pwn#:7890");
+        assert_eq!(
+            lines[2],
+            "ok.test,evil'$(id)`uname`;rm -rf /,curly\u{2018}\u{2019}\u{201A}\u{201B};Start-Process calc"
+        );
+    }
+
+    let ps = proxy_environment_command_powershell(malicious_host, 7890, &malicious_bypass);
+    assert!(!ps.contains('\n') && !ps.contains('\r') && !ps.contains('\0'));
+    assert!(ps.contains("$env:HTTP_PROXY='http://127.0.0.1'';touch /tmp/pwn#:7890'"));
+    assert!(ps.contains(
+        "curly\u{2018}\u{2018}\u{2019}\u{2019}\u{201A}\u{201A}\u{201B}\u{201B};Start-Process calc"
+    ));
 }
 
 #[test]

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { store } from '$lib/services/store.svelte';
   import type { ProxyNode } from '$lib/types/protocol';
-  import { selectPolicy } from '$lib/services/core';
+  import { getAppErrorInfo, selectPolicy } from '$lib/services/core';
 
   const { nodes, initialSelected = '' }: { nodes: ProxyNode[]; initialSelected?: string } = $props();
 
@@ -28,7 +28,13 @@
         selected = node.id;
       }
     } catch (e) {
-      lastError = String(e);
+      if (typeof e === 'string' && e.trim() && e.trim() !== '[object Object]') {
+        lastError = e.trim();
+      } else if (e && typeof e === 'object') {
+        lastError = getAppErrorInfo(e, '切换节点失败').message;
+      } else {
+        lastError = '切换节点失败';
+      }
     } finally {
       switching = null;
     }

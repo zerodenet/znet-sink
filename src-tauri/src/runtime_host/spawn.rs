@@ -125,57 +125,88 @@ pub(super) fn spawn_core_child(
 
     // Running means the IPC endpoint is healthy and belongs to this exact
     // child, including when starting after an upgrade or watchdog recovery.
-    let ready = readiness::wait_for_ready(&mut child, &snapshot.endpoint).and_then(|()| {
-        crate::kernel::connection::reset_endpoint(&snapshot.endpoint);
-        tauri::async_runtime::block_on(crate::services::core_config::apply_active_runtime(
-            state,
-            crate::models::core::CoreIpcOptions {
-                socket: Some(snapshot.endpoint.path.clone()),
-                timeout_ms: Some(5000),
-            },
-        ))
-    });
-    if let Err(readiness_error) = ready {
-        let _ = child.kill();
-        let exit_status = child.wait().ok();
-        let _ = stderr_handle.join();
-        let exit_code = exit_status.and_then(|status| status.code());
-        let message = format!(
-            "core process failed startup readiness: {} (code={})",
-            readiness_error.message,
-            exit_code
-                .map(|code| code.to_string())
-                .unwrap_or_else(|| "unknown".to_string())
-        );
-        {
-            let mut process = lock(state.runtime_host().process(), "core_process")?;
-            process.status.state = CoreProcessState::Failed;
-            process.status.pid = None;
-            process.status.executable_path = snapshot.executable_path.clone();
-            process.status.working_dir = snapshot.working_dir.clone();
-            process.status.config_path = snapshot.config_path.clone();
-            process.status.endpoint_path = snapshot.endpoint.path.clone();
-            process.status.exited_at_unix_ms = Some(crate::services::common::now_unix_ms());
-            process.status.exit_code = exit_code;
-            process.status.exit_reason = Some(CoreProcessExitReason::Exited);
-            process.status.last_error = Some(message.clone());
+    let ready = readiness::wait_for_ready_with_instance_id(&mut child, &snapshot.endpoint)
+        .and_then(|ready_instance_id| {
+            crate::kernel::connection::reset_endpoint(&snapshot.endpoint);
+            let applied =
+                tauri::async_runtime::block_on(crate::services::core_config::apply_active_runtime(
+                    state,
+                    crate::models::core::CoreIpcOptions {
+                        socket: Some(snapshot.endpoint.path.clone()),
+                        timeout_ms: Some(5000),
+                    },
+                ))?;
+            if let (Some(expected_id), Some((_, applied_identity))) =
+                (ready_instance_id.as_deref(), applied.as_ref())
+            {
+                if expected_id != applied_identity.core_instance_id {
+                    return Err(AppError::internal(
+                        "core IPC instance changed between readiness check and initial config apply",
+                    ));
+                }
+            }
+            let confirmed_instance_id = applied
+                .as_ref()
+                .map(|(_, identity)| identity.core_instance_id.clone())
+                .or(ready_instance_id);
+            Ok((
+                applied.map(|(config, _)| config),
+                confirmed_instance_id,
+            ))
+        });
+    let (applied_config, core_instance_id) = match ready {
+        Ok(result) => result,
+        Err(readiness_error) => {
+            let _ = child.kill();
+            let exit_status = child.wait().ok();
+            let _ = stderr_handle.join();
+            let exit_code = exit_status.and_then(|status| status.code());
+            let message = format!(
+                "core process failed startup readiness: {} (code={})",
+                readiness_error.message,
+                exit_code
+                    .map(|code| code.to_string())
+                    .unwrap_or_else(|| "unknown".to_string())
+            );
+            {
+                let mut process = lock(state.runtime_host().process(), "core_process")?;
+                process.invalidate_managed_http_proxy();
+                process.status.state = CoreProcessState::Failed;
+                process.status.pid = None;
+                process.status.executable_path = snapshot.executable_path.clone();
+                process.status.working_dir = snapshot.working_dir.clone();
+                process.status.config_path = snapshot.config_path.clone();
+                process.status.endpoint_path = snapshot.endpoint.path.clone();
+                process.status.exited_at_unix_ms = Some(crate::services::common::now_unix_ms());
+                process.status.exit_code = exit_code;
+                process.status.exit_reason = Some(CoreProcessExitReason::Exited);
+                process.status.last_error = Some(message.clone());
+            }
+            let _ = logs::append_host_entry(
+                state,
+                HostEvent::Process(ProcessEvent::ReadinessFailed),
+                LogLevel::Error,
+                message.clone(),
+                Some(json!({
+                    "pid": pid,
+                    "exitCode": exit_code,
+                    "configPath": snapshot.config_path,
+                    "endpoint": snapshot.endpoint,
+                    "readinessError": readiness_error,
+                })),
+            );
+            return Err(AppError::internal(message));
         }
-        let _ = logs::append_host_entry(
-            state,
-            HostEvent::Process(ProcessEvent::ReadinessFailed),
-            LogLevel::Error,
-            message.clone(),
-            Some(json!({
-                "pid": pid,
-                "exitCode": exit_code,
-                "configPath": snapshot.config_path,
-                "endpoint": snapshot.endpoint,
-                "readinessError": readiness_error,
-            })),
-        );
-        return Err(AppError::internal(message));
-    }
+    };
 
+    let managed_http_proxy = applied_config
+        .as_ref()
+        .map(crate::configuration::preferences::http_endpoint_from_config)
+        .or_else(|| Some(crate::configuration::preferences::LocalHttpProxyEndpoint::Unavailable));
+    let managed_local_proxy = applied_config
+        .as_ref()
+        .and_then(crate::services::proxy_config::extract_local_proxy)
+        .map(|endpoint| (endpoint.host, endpoint.port));
     let (status, executable_path_for_log) = {
         let mut process = lock(state.runtime_host().process(), "core_process")?;
         process.status = CoreProcessStatus {
@@ -193,6 +224,15 @@ pub(super) fn spawn_core_child(
             last_error: None,
         };
         process.endpoint = Some(snapshot.endpoint.clone());
+        process.core_instance_id = core_instance_id;
+        if let Some(endpoint) = managed_http_proxy {
+            process.record_active_managed_http_proxy(endpoint);
+        } else {
+            process.managed_http_proxy = None;
+        }
+        process.managed_local_proxy = managed_local_proxy;
+        process.proxy_alive = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        process.dial_gate = super::DialGate::new_open();
         process.child = Some(child);
         process.stderr_handle = Some(stderr_handle);
         (

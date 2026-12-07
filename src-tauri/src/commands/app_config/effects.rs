@@ -2,8 +2,19 @@ use crate::models::app_config::AppConfig;
 
 pub(super) struct Effects {
     pub restart: bool,
+    pub core_restart: bool,
     pub recompose: bool,
     pub retarget_proxy: bool,
+}
+
+impl Effects {
+    pub(super) fn runtime_action(&self, has_active_profile: bool) -> (bool, bool) {
+        if has_active_profile {
+            (self.restart, self.recompose)
+        } else {
+            (self.core_restart, false)
+        }
+    }
 }
 
 pub(super) fn between(old: &AppConfig, next: &AppConfig) -> Effects {
@@ -42,15 +53,17 @@ pub(super) fn between(old: &AppConfig, next: &AppConfig) -> Effects {
     let capture_changed = changed("tun.") || changed("dns") || changed("bypass");
     let proxy_changed = changed("localProxy.") || changed("bypass");
     let precedence = old.overrides != next.overrides;
+    let core_restart = old.core.executable_path != next.core.executable_path
+        || old.core.socket != next.core.socket
+        || old.core.working_dir != next.core.working_dir
+        || old.core.config_path != next.core.config_path;
     Effects {
         restart: capture_changed
             || precedence
-            || old.core.executable_path != next.core.executable_path
-            || old.core.socket != next.core.socket
-            || old.core.working_dir != next.core.working_dir
-            || old.core.config_path != next.core.config_path
+            || core_restart
             || (old.bypass != next.bypass
                 && crate::services::bypass::network_rules_changed(old, next)),
+        core_restart,
         recompose: local
             || endpoint
             || old.url_test != next.url_test

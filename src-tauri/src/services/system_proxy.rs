@@ -5,8 +5,8 @@ mod unsupported;
 pub(crate) use owned_cleanup::clear_matching;
 #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
 use unsupported::{
-    capture_backup_platform, local_bypass_configured_platform, restore_platform,
-    set_proxy_platform, status_platform,
+    capture_backup_platform, http_proxy_for_url_platform, local_bypass_configured_platform,
+    restore_platform, set_proxy_platform, status_platform,
 };
 static STATUS_CACHE: cache::StatusCache<SystemProxyStatus> = cache::StatusCache::new();
 
@@ -88,7 +88,7 @@ pub fn enable_with_bypass(
     port: u16,
     bypass: &[String],
 ) -> AppResult<SystemProxyStatus> {
-    let host = host.trim();
+    let host = strip_ipv6_brackets(host);
     if host.is_empty() {
         return Err(AppError::invalid_argument("proxy host must not be empty"));
     }
@@ -169,7 +169,236 @@ pub fn restore(backup: &ProxyBackup) -> AppResult<()> {
     mutate_proxy(|| restore_platform(backup))
 }
 
+/// Resolve an explicit HTTP(S) system proxy URL matching `target_url`'s scheme
+/// (`http` or `https`) while respecting both `NO_PROXY`/`no_proxy` and OS-level
+/// bypass rules. Never returns a SOCKS-only proxy or falls back from `https` to
+/// an `http`-only endpoint.
+pub(crate) fn http_proxy_for_url(target_url: &str) -> Option<String> {
+    http_proxy_for_url_with_env(target_url, |key| std::env::var(key).ok())
+}
+
+fn http_proxy_for_url_with_env(
+    target_url: &str,
+    env_lookup: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let target = parse_http_target_url(target_url)?;
+    if url_matches_no_proxy_env(&target, &env_lookup) {
+        return None;
+    }
+    http_proxy_for_url_platform(&target)
+}
+
+pub(crate) fn parse_http_target_url(target_url: &str) -> Option<reqwest::Url> {
+    let parsed = reqwest::Url::parse(target_url).ok()?;
+    if !matches!(
+        parsed.scheme().to_ascii_lowercase().as_str(),
+        "http" | "https"
+    ) || parsed.host_str().is_none()
+    {
+        return None;
+    }
+    Some(parsed)
+}
+
+pub(crate) fn strip_ipv6_brackets(host: &str) -> &str {
+    let trimmed = host.trim();
+    if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        if inner.parse::<std::net::Ipv6Addr>().is_ok() {
+            return inner;
+        }
+    }
+    trimmed
+}
+
+pub(crate) fn format_host_port(host: &str, port: u16) -> String {
+    let trimmed = strip_ipv6_brackets(host);
+    if trimmed.contains(':') && !trimmed.starts_with('[') {
+        format!("[{trimmed}]:{port}")
+    } else {
+        format!("{trimmed}:{port}")
+    }
+}
+
+pub(crate) fn format_proxy_url(scheme: &str, host: &str, port: u16) -> String {
+    format!("{scheme}://{}", format_host_port(host, port))
+}
+
+pub(crate) fn format_http_proxy_url(host: &str, port: u16) -> String {
+    let trimmed = host.trim();
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        if let Ok(mut parsed) = reqwest::Url::parse(trimmed) {
+            if parsed.port().is_none() {
+                let _ = parsed.set_port(Some(port));
+            }
+            return parsed.to_string().trim_end_matches('/').to_string();
+        }
+    }
+    format_proxy_url("http", trimmed, port)
+}
+
+pub(crate) fn normalize_concrete_http_proxy_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    };
+    let parsed = reqwest::Url::parse(&candidate).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || parsed.host_str().is_none()
+        || parsed.port() == Some(0)
+    {
+        return None;
+    }
+    Some(parsed.to_string().trim_end_matches('/').to_string())
+}
+
+fn ip_in_cidr(ip: std::net::IpAddr, cidr: &str) -> bool {
+    let Some((net_str, prefix_str)) = cidr.split_once('/') else {
+        return false;
+    };
+    let Ok(net_ip) = net_str.trim().parse::<std::net::IpAddr>() else {
+        return false;
+    };
+    let Ok(prefix) = prefix_str.trim().parse::<u32>() else {
+        return false;
+    };
+    match (ip, net_ip) {
+        (std::net::IpAddr::V4(addr), std::net::IpAddr::V4(net)) if prefix <= 32 => {
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u32::MAX << (32 - prefix)
+            };
+            (u32::from(addr) & mask) == (u32::from(net) & mask)
+        }
+        (std::net::IpAddr::V6(addr), std::net::IpAddr::V6(net)) if prefix <= 128 => {
+            let mask = if prefix == 0 {
+                0
+            } else {
+                u128::MAX << (128 - prefix)
+            };
+            (u128::from(addr) & mask) == (u128::from(net) & mask)
+        }
+        _ => false,
+    }
+}
+
+fn ipv4_wildcard_to_cidr(pattern: &str) -> Option<String> {
+    let prefix = pattern.strip_suffix(".*")?;
+    let parts: Vec<&str> = prefix.split('.').collect();
+    if parts.is_empty() || parts.len() > 3 {
+        return None;
+    }
+    let mut octets = [0u8; 4];
+    for (index, part) in parts.iter().enumerate() {
+        octets[index] = part.parse::<u8>().ok()?;
+    }
+    Some(format!(
+        "{}/{}",
+        std::net::Ipv4Addr::from(octets),
+        parts.len() * 8
+    ))
+}
+
+fn split_bypass_host_port(entry: &str) -> (&str, Option<u16>) {
+    if let Some(rest) = entry.strip_prefix('[') {
+        if let Some((host, tail)) = rest.split_once(']') {
+            let port = tail
+                .strip_prefix(':')
+                .and_then(|value| value.parse::<u16>().ok());
+            return (host, port);
+        }
+    }
+    if let Some((host, port_str)) = entry.rsplit_once(':') {
+        if !host.contains(':') {
+            if let Ok(port) = port_str.parse::<u16>() {
+                return (host, Some(port));
+            }
+        }
+    }
+    (entry, None)
+}
+
+pub(crate) fn url_matches_bypass_entry(target: &reqwest::Url, raw_entry: &str) -> bool {
+    let entry = raw_entry.trim();
+    if entry.is_empty() {
+        return false;
+    }
+    if entry == "*" {
+        return true;
+    }
+    let Some(raw_host) = target.host_str() else {
+        return false;
+    };
+    let target_host = raw_host
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
+    let target_port = target.port_or_known_default();
+    let target_ip = target_host.parse::<std::net::IpAddr>().ok();
+
+    if entry.eq_ignore_ascii_case("<local>") {
+        if target_host == "localhost" {
+            return true;
+        }
+        if let Some(ip) = target_ip {
+            return ip.is_loopback();
+        }
+        return !target_host.contains('.');
+    }
+    if entry.contains('/') {
+        return target_ip.is_some_and(|ip| ip_in_cidr(ip, entry));
+    }
+    if let Some(cidr) = ipv4_wildcard_to_cidr(entry) {
+        return target_ip.is_some_and(|ip| ip_in_cidr(ip, &cidr));
+    }
+    let (entry_host_raw, entry_port) = split_bypass_host_port(entry);
+    if let Some(expected_port) = entry_port {
+        if target_port != Some(expected_port) {
+            return false;
+        }
+    }
+    let entry_host = entry_host_raw
+        .trim_matches(|c| c == '[' || c == ']')
+        .to_ascii_lowercase();
+    if entry_host.is_empty() {
+        return false;
+    }
+    if let Some(suffix) = entry_host.strip_prefix("*.") {
+        return !suffix.is_empty() && target_host.ends_with(&format!(".{suffix}"));
+    }
+    if let Some(suffix) = entry_host.strip_prefix('.') {
+        return !suffix.is_empty() && (target_host == suffix || target_host.ends_with(&entry_host));
+    }
+    if let (Some(t_ip), Ok(e_ip)) = (target_ip, entry_host.parse::<std::net::IpAddr>()) {
+        return t_ip == e_ip;
+    }
+    target_host == entry_host || target_host.ends_with(&format!(".{entry_host}"))
+}
+
+pub(crate) fn url_matches_no_proxy_env(
+    target: &reqwest::Url,
+    env_lookup: &(impl Fn(&str) -> Option<String> + ?Sized),
+) -> bool {
+    for key in ["NO_PROXY", "no_proxy"] {
+        let Some(raw_list) = env_lookup(key) else {
+            continue;
+        };
+        if raw_list
+            .split(',')
+            .any(|entry| url_matches_bypass_entry(target, entry))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 fn supports_socks5(host: &str, port: u16) -> bool {
+    let host = strip_ipv6_brackets(host);
     let timeout = Duration::from_millis(250);
     let Ok(addresses) = (host, port).to_socket_addrs() else {
         return false;
@@ -193,7 +422,7 @@ fn supports_socks5(host: &str, port: u16) -> bool {
 
 #[cfg(any(target_os = "windows", test))]
 fn windows_proxy_server(host: &str, port: u16) -> String {
-    format!("{host}:{port}")
+    format_host_port(host, port)
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -210,15 +439,9 @@ fn windows_restore_server(backup: &ProxyBackup) -> Option<String> {
         return None;
     }
     if backup.socks_enabled {
-        Some(format!(
-            "http={}:{};https={}:{};socks={}:{}",
-            backup.host,
-            backup.port,
-            backup.host,
-            backup.port,
-            backup.socks_host,
-            backup.socks_port
-        ))
+        let http = format_host_port(&backup.host, backup.port);
+        let socks = format_host_port(&backup.socks_host, backup.socks_port);
+        Some(format!("http={http};https={http};socks={socks}"))
     } else {
         Some(windows_proxy_server(&backup.host, backup.port))
     }
@@ -466,6 +689,69 @@ fn restore_platform(backup: &ProxyBackup) -> AppResult<()> {
 
 #[cfg(target_os = "macos")]
 fn local_bypass_configured_platform() -> Option<bool> {
+    None
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_macos_http_proxy_output(output: &str) -> Option<String> {
+    if extract_prop(output, "Enabled:") != Some("Yes") {
+        return None;
+    }
+    let server = extract_prop(output, "Server:")?.trim();
+    if server.is_empty() {
+        return None;
+    }
+    let port = extract_prop(output, "Port:")?.parse::<u16>().ok()?;
+    if port == 0 {
+        return None;
+    }
+    normalize_concrete_http_proxy_url(&format_http_proxy_url(server, port))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn resolve_macos_service_http_proxy(
+    target: &reqwest::Url,
+    bypass_output: &str,
+    web_proxy_output: Option<&str>,
+    secure_web_proxy_output: Option<&str>,
+) -> Option<String> {
+    let bypass_domains = macos_bypass::parse(bypass_output);
+    if bypass_domains
+        .iter()
+        .any(|entry| url_matches_bypass_entry(target, entry))
+    {
+        return None;
+    }
+    match target.scheme().to_ascii_lowercase().as_str() {
+        "http" => web_proxy_output.and_then(parse_macos_http_proxy_output),
+        "https" => secure_web_proxy_output.and_then(parse_macos_http_proxy_output),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn http_proxy_for_url_platform(target: &reqwest::Url) -> Option<String> {
+    let scheme = target.scheme().to_ascii_lowercase();
+    for service in active_network_services().ok()? {
+        let bypass =
+            run_networksetup_output(&["-getproxybypassdomains", &service]).unwrap_or_default();
+        let (web, secure) = match scheme.as_str() {
+            "http" => (
+                run_networksetup_output(&["-getwebproxy", &service]).ok(),
+                None,
+            ),
+            "https" => (
+                None,
+                run_networksetup_output(&["-getsecurewebproxy", &service]).ok(),
+            ),
+            _ => return None,
+        };
+        if let Some(proxy) =
+            resolve_macos_service_http_proxy(target, &bypass, web.as_deref(), secure.as_deref())
+        {
+            return Some(proxy);
+        }
+    }
     None
 }
 
@@ -820,6 +1106,75 @@ fn local_bypass_configured_platform() -> Option<bool> {
     Some(bypass.contains("<local>") && bypass.contains("localhost") && bypass.contains("127.*"))
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn normalize_windows_http_proxy_entry(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains("://") {
+        return normalize_concrete_http_proxy_url(trimmed);
+    }
+    if let Some(url) = normalize_concrete_http_proxy_url(trimmed) {
+        return Some(url);
+    }
+    let (host, port) = split_windows_host_port(trimmed);
+    if host.is_empty() || port == 0 {
+        return None;
+    }
+    normalize_concrete_http_proxy_url(&format_http_proxy_url(&host, port))
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn resolve_windows_http_proxy(
+    target: &reqwest::Url,
+    proxy_enable: bool,
+    proxy_server: Option<&str>,
+    proxy_override: Option<&str>,
+) -> Option<String> {
+    if !proxy_enable {
+        return None;
+    }
+    let server = proxy_server?.trim();
+    if server.is_empty() {
+        return None;
+    }
+    if let Some(overrides) = proxy_override {
+        if overrides
+            .split(';')
+            .any(|entry| url_matches_bypass_entry(target, entry))
+        {
+            return None;
+        }
+    }
+    let target_scheme = target.scheme().to_ascii_lowercase();
+    if !matches!(target_scheme.as_str(), "http" | "https") {
+        return None;
+    }
+    if server.contains('=') {
+        for item in server.split(';') {
+            let Some((key, value)) = item.split_once('=') else {
+                continue;
+            };
+            if key.trim().eq_ignore_ascii_case(&target_scheme) {
+                return normalize_windows_http_proxy_entry(value.trim());
+            }
+        }
+        return None;
+    }
+    normalize_windows_http_proxy_entry(server)
+}
+
+#[cfg(target_os = "windows")]
+fn http_proxy_for_url_platform(target: &reqwest::Url) -> Option<String> {
+    let enabled = query_internet_setting("ProxyEnable")
+        .map(|v| v.trim() == "0x1")
+        .unwrap_or(false);
+    let server = query_internet_setting("ProxyServer");
+    let overrides = query_internet_setting("ProxyOverride");
+    resolve_windows_http_proxy(target, enabled, server.as_deref(), overrides.as_deref())
+}
+
 #[cfg(target_os = "windows")]
 fn write_internet_setting_dword(value_name: &str, value: u32) -> AppResult<()> {
     let output = common::background_command("reg")
@@ -905,28 +1260,45 @@ fn notify_settings_changed() {
     }
 }
 
-#[cfg(target_os = "windows")]
-fn parse_server(server: &str) -> (String, u16) {
-    if let Some((_, value)) = server.split(';').find_map(|item| item.split_once('=')) {
-        return value
-            .split_once(':')
-            .map(|(h, p)| (h.to_string(), p.parse::<u16>().unwrap_or(0)))
-            .unwrap_or_default();
+#[cfg(any(target_os = "windows", test))]
+fn split_windows_host_port(value: &str) -> (String, u16) {
+    let value = value.trim();
+    if value.is_empty() {
+        return (String::new(), 0);
     }
-    server
-        .split_once(':')
-        .map(|(h, p)| (h.to_string(), p.parse::<u16>().unwrap_or(0)))
-        .unwrap_or_default()
+    if let Some(rest) = value.strip_prefix('[') {
+        if let Some((host, tail)) = rest.split_once(']') {
+            let port = tail
+                .strip_prefix(':')
+                .and_then(|p| p.parse::<u16>().ok())
+                .unwrap_or(0);
+            return (host.to_string(), port);
+        }
+    }
+    if let Some((host, port_str)) = value.rsplit_once(':') {
+        if host.contains(':') && host.parse::<std::net::Ipv6Addr>().is_err() {
+            return (value.to_string(), 0);
+        }
+        return (host.to_string(), port_str.parse::<u16>().unwrap_or(0));
+    }
+    (String::new(), 0)
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
+fn parse_server(server: &str) -> (String, u16) {
+    if let Some((_, value)) = server.split(';').find_map(|item| item.split_once('=')) {
+        return split_windows_host_port(value);
+    }
+    split_windows_host_port(server)
+}
+
+#[cfg(any(target_os = "windows", test))]
 fn parse_named_server(server: &str, name: &str) -> (String, u16) {
     server
         .split(';')
         .filter_map(|item| item.split_once('='))
         .find(|(key, _)| key.eq_ignore_ascii_case(name))
-        .and_then(|(_, value)| value.split_once(':'))
-        .map(|(host, port)| (host.to_string(), port.parse().unwrap_or(0)))
+        .map(|(_, value)| split_windows_host_port(value))
         .unwrap_or_default()
 }
 
@@ -1178,12 +1550,84 @@ fn local_bypass_configured_platform() -> Option<bool> {
     }))
 }
 
+#[cfg(any(target_os = "linux", test))]
+fn resolve_linux_http_proxy(
+    target: &reqwest::Url,
+    mode: &str,
+    ignore_hosts_literal: Option<&str>,
+    http_host: Option<&str>,
+    http_port: Option<u16>,
+    https_host: Option<&str>,
+    https_port: Option<u16>,
+) -> Option<String> {
+    if mode.trim_matches('\'') != "manual" {
+        return None;
+    }
+    if let Some(literal) = ignore_hosts_literal {
+        if let Ok(entries) = parse_linux_bypass_literal(literal) {
+            if entries
+                .iter()
+                .any(|entry| url_matches_bypass_entry(target, entry))
+            {
+                return None;
+            }
+        }
+    }
+    let (host, port) = match target.scheme().to_ascii_lowercase().as_str() {
+        "http" => (http_host?, http_port?),
+        "https" => (https_host?, https_port?),
+        _ => return None,
+    };
+    let host = host.trim_matches('\'').trim();
+    if host.is_empty() || port == 0 {
+        return None;
+    }
+    normalize_concrete_http_proxy_url(&format_http_proxy_url(host, port))
+}
+
+#[cfg(target_os = "linux")]
+fn http_proxy_for_url_platform(target: &reqwest::Url) -> Option<String> {
+    let mode = gsettings_get("org.gnome.system.proxy", "mode").ok()?;
+    let ignore_hosts = gsettings_get("org.gnome.system.proxy", "ignore-hosts").ok();
+    let (http_host, http_port, https_host, https_port) =
+        match target.scheme().to_ascii_lowercase().as_str() {
+            "http" => (
+                gsettings_get("org.gnome.system.proxy.http", "host").ok(),
+                gsettings_get("org.gnome.system.proxy.http", "port")
+                    .ok()
+                    .and_then(|v| v.parse::<u16>().ok()),
+                None,
+                None,
+            ),
+            "https" => (
+                None,
+                None,
+                gsettings_get("org.gnome.system.proxy.https", "host").ok(),
+                gsettings_get("org.gnome.system.proxy.https", "port")
+                    .ok()
+                    .and_then(|v| v.parse::<u16>().ok()),
+            ),
+            _ => return None,
+        };
+    resolve_linux_http_proxy(
+        target,
+        &mode,
+        ignore_hosts.as_deref(),
+        http_host.as_deref(),
+        http_port,
+        https_host.as_deref(),
+        https_port,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        checked_gsettings_output, linux_bypass_literal, linux_bypass_values, macos_proxy_commands,
-        networksetup_requires_admin, parse_linux_bypass_literal, parse_network_services,
-        windows_bypass_equal, windows_proxy_server, windows_restore_server, ProxyBackup,
+        checked_gsettings_output, format_host_port, format_http_proxy_url, format_proxy_url,
+        linux_bypass_literal, linux_bypass_values, macos_proxy_commands,
+        networksetup_requires_admin, parse_linux_bypass_literal, parse_named_server,
+        parse_network_services, parse_server, windows_bypass_equal, windows_proxy_server,
+        windows_restore_server, ProxyBackup,
     };
 
     #[test]
@@ -1221,6 +1665,37 @@ mod tests {
     #[test]
     fn windows_manual_proxy_uses_settings_compatible_endpoint() {
         assert_eq!(windows_proxy_server("127.0.0.1", 7890), "127.0.0.1:7890");
+        assert_eq!(windows_proxy_server("::1", 7890), "[::1]:7890");
+        assert_eq!(windows_proxy_server("[::1]", 7890), "[::1]:7890");
+        assert_eq!(format_host_port("2001:db8::1", 8080), "[2001:db8::1]:8080");
+        assert_eq!(format_proxy_url("socks5h", "::1", 7890), "socks5h://[::1]:7890");
+        assert_eq!(format_http_proxy_url("::1", 7890), "http://[::1]:7890");
+        assert_eq!(parse_server("[::1]:7890"), ("::1".to_string(), 7890));
+        assert_eq!(parse_server("127.0.0.1:7890"), ("127.0.0.1".to_string(), 7890));
+    }
+
+    #[test]
+    fn windows_restore_brackets_bare_ipv6_hosts_and_round_trips_parser() {
+        let backup = ProxyBackup {
+            enabled: true,
+            host: "::1".to_string(),
+            port: 7890,
+            socks_enabled: true,
+            socks_host: "2001:db8::1".to_string(),
+            socks_port: 1080,
+            ..ProxyBackup::default()
+        };
+
+        let restored = windows_restore_server(&backup).unwrap();
+        assert_eq!(
+            restored,
+            "http=[::1]:7890;https=[::1]:7890;socks=[2001:db8::1]:1080"
+        );
+        assert_eq!(parse_server(&restored), ("::1".to_string(), 7890));
+        assert_eq!(
+            parse_named_server(&restored, "socks"),
+            ("2001:db8::1".to_string(), 1080)
+        );
     }
 
     #[test]
@@ -1328,6 +1803,338 @@ mod tests {
             .output()
             .unwrap();
         assert!(checked_gsettings_output("set", "org.gnome.system.proxy", "mode", output).is_err());
+    }
+
+    #[test]
+    fn macos_http_proxy_resolver_is_scheme_bypass_and_socks_aware() {
+        use super::{
+            parse_http_target_url, resolve_macos_service_http_proxy, url_matches_no_proxy_env,
+        };
+
+        let web_on =
+            "Enabled: Yes\nServer: 127.0.0.1\nPort: 8080\nAuthenticated Proxy Enabled: 0\n";
+        let secure_on =
+            "Enabled: Yes\nServer: 127.0.0.1\nPort: 8443\nAuthenticated Proxy Enabled: 0\n";
+        let disabled = "Enabled: No\nServer: \nPort: 0\nAuthenticated Proxy Enabled: 0\n";
+        let no_bypass = "There aren't any bypass domains set on Wi-Fi.\n";
+
+        let http_target = parse_http_target_url("http://sub.provider.net/feed").unwrap();
+        let https_target = parse_http_target_url("https://sub.provider.net/feed").unwrap();
+
+        // Distinct HTTP (8080) vs HTTPS (8443) endpoints
+        assert_eq!(
+            resolve_macos_service_http_proxy(
+                &http_target,
+                no_bypass,
+                Some(web_on),
+                Some(secure_on)
+            )
+            .as_deref(),
+            Some("http://127.0.0.1:8080")
+        );
+        assert_eq!(
+            resolve_macos_service_http_proxy(
+                &https_target,
+                no_bypass,
+                Some(web_on),
+                Some(secure_on)
+            )
+            .as_deref(),
+            Some("http://127.0.0.1:8443")
+        );
+
+        // HTTP-only configured: HTTPS must NOT fall back to HTTP proxy
+        assert_eq!(
+            resolve_macos_service_http_proxy(
+                &https_target,
+                no_bypass,
+                Some(web_on),
+                Some(disabled)
+            ),
+            None
+        );
+
+        // SOCKS-only (both web and secureweb disabled): neither HTTP nor HTTPS matches
+        assert_eq!(
+            resolve_macos_service_http_proxy(
+                &http_target,
+                no_bypass,
+                Some(disabled),
+                Some(disabled)
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_macos_service_http_proxy(
+                &https_target,
+                no_bypass,
+                Some(disabled),
+                Some(disabled)
+            ),
+            None
+        );
+
+        // Bypass domains (*.example.com, 127.0.0.1, 192.168.*, CIDR) exclude matching targets
+        let bypass = "*.example.com\n127.0.0.1\n192.168.*\n10.0.0.0/8\n";
+        for bypassed_url in [
+            "https://sub.example.com/feed",
+            "http://127.0.0.1:9000/feed",
+            "https://192.168.1.50/feed",
+            "https://10.20.30.40/feed",
+        ] {
+            let target = parse_http_target_url(bypassed_url).unwrap();
+            assert_eq!(
+                resolve_macos_service_http_proxy(&target, bypass, Some(web_on), Some(secure_on)),
+                None,
+                "expected {bypassed_url} to be bypassed"
+            );
+        }
+        // Non-bypassed host still resolves
+        assert_eq!(
+            resolve_macos_service_http_proxy(&https_target, bypass, Some(web_on), Some(secure_on))
+                .as_deref(),
+            Some("http://127.0.0.1:8443")
+        );
+
+        // NO_PROXY env exclusion
+        let env_lookup = |key: &str| match key {
+            "NO_PROXY" => Some("provider.net,127.0.0.0/8".to_string()),
+            _ => None,
+        };
+        assert!(url_matches_no_proxy_env(&https_target, &env_lookup));
+    }
+
+    #[test]
+    fn windows_http_proxy_resolver_handles_protocol_maps_socks_only_and_overrides() {
+        use super::{parse_http_target_url, resolve_windows_http_proxy};
+
+        let http_target = parse_http_target_url("http://sub.example.org/feed").unwrap();
+        let https_target = parse_http_target_url("https://sub.example.org/feed").unwrap();
+        let map = "http=127.0.0.1:8080;https=127.0.0.1:8443;socks=127.0.0.1:1080";
+
+        assert_eq!(
+            resolve_windows_http_proxy(&http_target, true, Some(map), None).as_deref(),
+            Some("http://127.0.0.1:8080")
+        );
+        assert_eq!(
+            resolve_windows_http_proxy(&https_target, true, Some(map), None).as_deref(),
+            Some("http://127.0.0.1:8443")
+        );
+
+        // Protocol map with only http=... must NOT satisfy https://
+        assert_eq!(
+            resolve_windows_http_proxy(&https_target, true, Some("http=127.0.0.1:8080"), None),
+            None
+        );
+
+        // SOCKS-only map or socks5:// global server must NEVER be wrapped as http://
+        assert_eq!(
+            resolve_windows_http_proxy(&http_target, true, Some("socks=127.0.0.1:1080"), None),
+            None
+        );
+        assert_eq!(
+            resolve_windows_http_proxy(&https_target, true, Some("socks=127.0.0.1:1080"), None),
+            None
+        );
+        assert_eq!(
+            resolve_windows_http_proxy(&https_target, true, Some("socks5://127.0.0.1:1080"), None),
+            None
+        );
+
+        // Plain host:port applies to both http and https
+        assert_eq!(
+            resolve_windows_http_proxy(&https_target, true, Some("127.0.0.1:7890"), None)
+                .as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+
+        // ProxyOverride (<local>;*.corp.test) excludes local and matching domains
+        let overrides = Some("<local>;*.corp.test");
+        let local_target = parse_http_target_url("http://intranet/sub").unwrap();
+        let corp_target = parse_http_target_url("https://api.corp.test/sub").unwrap();
+        assert_eq!(
+            resolve_windows_http_proxy(&local_target, true, Some(map), overrides),
+            None
+        );
+        assert_eq!(
+            resolve_windows_http_proxy(&corp_target, true, Some(map), overrides),
+            None
+        );
+        assert_eq!(
+            resolve_windows_http_proxy(&https_target, true, Some(map), overrides).as_deref(),
+            Some("http://127.0.0.1:8443")
+        );
+        // ProxyEnable=0 returns None
+        assert_eq!(
+            resolve_windows_http_proxy(&https_target, false, Some(map), None),
+            None
+        );
+    }
+
+    #[test]
+    fn strip_ipv6_brackets_normalizes_valid_ipv6_and_supports_socks5_probe() {
+        use super::{strip_ipv6_brackets, supports_socks5};
+        use std::io::{Read, Write};
+
+        assert_eq!(strip_ipv6_brackets("[::1]"), "::1");
+        assert_eq!(strip_ipv6_brackets(" [::1] "), "::1");
+        assert_eq!(strip_ipv6_brackets("[::]"), "::");
+        assert_eq!(strip_ipv6_brackets("[2001:db8::1]"), "2001:db8::1");
+        assert_eq!(strip_ipv6_brackets("::1"), "::1");
+        assert_eq!(strip_ipv6_brackets("127.0.0.1"), "127.0.0.1");
+        assert_eq!(strip_ipv6_brackets("[127.0.0.1]"), "[127.0.0.1]");
+        assert_eq!(strip_ipv6_brackets("[localhost]"), "[localhost]");
+        assert_eq!(strip_ipv6_brackets("[]"), "[]");
+        assert_eq!(strip_ipv6_brackets("[[::1]]"), "[[::1]]");
+        assert_eq!(format_host_port("[::1]", 7890), "[::1]:7890");
+        assert_eq!(format_host_port("::1", 7890), "[::1]:7890");
+
+        if let Ok(listener) = std::net::TcpListener::bind(("::1", 0)) {
+            let port = listener.local_addr().unwrap().port();
+            let server = std::thread::spawn(move || {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut buf = [0u8; 3];
+                    let _ = stream.read_exact(&mut buf);
+                    let _ = stream.write_all(&[0x05, 0x00]);
+                }
+            });
+            assert!(supports_socks5("[::1]", port));
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn windows_http_proxy_resolver_supports_legacy_bare_ipv6_entries() {
+        use super::{parse_http_target_url, resolve_windows_http_proxy};
+
+        let http_target = parse_http_target_url("http://sub.example.org/feed").unwrap();
+        let https_target = parse_http_target_url("https://sub.example.org/feed").unwrap();
+
+        // Single bare IPv6 host:port values (legacy Windows format)
+        assert_eq!(
+            resolve_windows_http_proxy(&http_target, true, Some("::1:7890"), None).as_deref(),
+            Some("http://[::1]:7890")
+        );
+        assert_eq!(
+            resolve_windows_http_proxy(&https_target, true, Some("::1:7890"), None).as_deref(),
+            Some("http://[::1]:7890")
+        );
+        assert_eq!(
+            resolve_windows_http_proxy(&https_target, true, Some("2001:db8::1:8443"), None)
+                .as_deref(),
+            Some("http://[2001:db8::1]:8443")
+        );
+
+        // Protocol map with bare IPv6 host:port values
+        let bare_map = "http=::1:8080;https=2001:db8::1:8443;socks=::1:1080";
+        assert_eq!(
+            resolve_windows_http_proxy(&http_target, true, Some(bare_map), None).as_deref(),
+            Some("http://[::1]:8080")
+        );
+        assert_eq!(
+            resolve_windows_http_proxy(&https_target, true, Some(bare_map), None).as_deref(),
+            Some("http://[2001:db8::1]:8443")
+        );
+
+        // Bracketed IPv6 single value and protocol map remain supported
+        assert_eq!(
+            resolve_windows_http_proxy(&https_target, true, Some("[::1]:7890"), None).as_deref(),
+            Some("http://[::1]:7890")
+        );
+        assert_eq!(
+            resolve_windows_http_proxy(
+                &https_target,
+                true,
+                Some("http=[::1]:8080;https=[::1]:8443"),
+                None
+            )
+            .as_deref(),
+            Some("http://[::1]:8443")
+        );
+
+        // Portless bare IPv6, zero port, and SOCKS-only entries are rejected
+        for rejected in ["::1", "2001:db8::1", "::1:0", "socks=::1:1080", "socks5://[::1]:1080"] {
+            assert_eq!(
+                resolve_windows_http_proxy(&https_target, true, Some(rejected), None),
+                None,
+                "expected rejection for {rejected}"
+            );
+        }
+
+        // Direct unit check on split_windows_host_port: bare portless IPv6 must never split a bogus port.
+        assert_eq!(super::split_windows_host_port("::1"), ("::1".to_string(), 0));
+        assert_eq!(
+            super::split_windows_host_port("2001:db8::1"),
+            ("2001:db8::1".to_string(), 0)
+        );
+        assert_eq!(
+            super::split_windows_host_port("::1:7890"),
+            ("::1".to_string(), 7890)
+        );
+        assert_eq!(
+            super::split_windows_host_port("[::1]:7890"),
+            ("::1".to_string(), 7890)
+        );
+    }
+
+    #[test]
+    fn linux_http_proxy_resolver_is_scheme_and_ignore_hosts_aware() {
+        use super::{parse_http_target_url, resolve_linux_http_proxy};
+
+        let http_target = parse_http_target_url("http://sub.example.org/feed").unwrap();
+        let https_target = parse_http_target_url("https://sub.example.org/feed").unwrap();
+        let ignore = Some("['localhost', '127.0.0.0/8', '*.internal.test']");
+
+        assert_eq!(
+            resolve_linux_http_proxy(
+                &http_target,
+                "'manual'",
+                ignore,
+                Some("'127.0.0.1'"),
+                Some(8080),
+                Some("'127.0.0.1'"),
+                Some(8443),
+            )
+            .as_deref(),
+            Some("http://127.0.0.1:8080")
+        );
+        assert_eq!(
+            resolve_linux_http_proxy(
+                &https_target,
+                "'manual'",
+                ignore,
+                Some("'127.0.0.1'"),
+                Some(8080),
+                Some("'127.0.0.1'"),
+                Some(8443),
+            )
+            .as_deref(),
+            Some("http://127.0.0.1:8443")
+        );
+        assert_eq!(
+            resolve_linux_http_proxy(
+                &parse_http_target_url("https://svc.internal.test/sub").unwrap(),
+                "'manual'",
+                ignore,
+                Some("'127.0.0.1'"),
+                Some(8080),
+                Some("'127.0.0.1'"),
+                Some(8443),
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_linux_http_proxy(
+                &https_target,
+                "'none'",
+                ignore,
+                Some("'127.0.0.1'"),
+                Some(8080),
+                Some("'127.0.0.1'"),
+                Some(8443),
+            ),
+            None
+        );
     }
 }
 

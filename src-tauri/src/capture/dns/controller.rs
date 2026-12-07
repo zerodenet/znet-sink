@@ -1,4 +1,4 @@
-use super::preflight::{effective_dns, explicit_upstreams, probe};
+use super::preflight::{effective_dns_with_preference, explicit_upstreams, probe};
 use super::*;
 
 async fn reconcile(
@@ -23,8 +23,13 @@ async fn reconcile(
             .map_err(|e| AppError::internal(e.to_string()))?;
     };
     let validation = (|| {
-        let (app, source) = crate::configuration::preferences::current(state)?;
-        let dns = effective_dns(&app, &source)?;
+        let (app, source) = crate::configuration::preferences::current_for_read(state)?;
+        let prefer_profile_dns = crate::configuration::composition::resolve_prefer_profile_dns(
+            state,
+            None,
+            Some(&source),
+        )?;
+        let dns = effective_dns_with_preference(&app, &source, prefer_profile_dns)?;
         explicit_upstreams(&dns, &next.server)?;
         Ok::<_, AppError>(())
     })();

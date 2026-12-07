@@ -59,7 +59,7 @@ fn project(
                 .as_ref()
                 .is_some_and(|id| Some(id) == source.target_proxy_config_id.as_ref())
         }) {
-            entry.sources.push(source.clone());
+            entry.sources.push(source.redacted_for_ui());
         } else {
             // Keep unsynced and dangling historical subscriptions accessible.
             // Do not silently attach them to a similarly named configuration.
@@ -73,7 +73,7 @@ fn project(
                 path: None,
                 updated_at_unix_ms: source.updated_at_unix_ms,
                 managed_source: source.managed_source.clone(),
-                sources: vec![source.clone()],
+                sources: vec![source.redacted_for_ui()],
                 missing_profile: source.target_proxy_config_id.is_some(),
             });
         }
