@@ -747,17 +747,30 @@
   .console-cache-pane {
     flex: 1;
     min-height: 0;
-    padding: 12px 14px;
-    overflow-y: auto;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
   }
 
   .cache-inline-form {
     align-items: center;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border);
+    background: color-mix(in srgb, var(--muted) 25%, transparent);
+    flex-shrink: 0;
+  }
+
+  .cache-facts {
+    flex: 1;
+    min-height: 0;
+    padding: 12px 14px;
+    overflow-y: auto;
   }
 
   :global(.cache-limit-input) {
-    width: 84px;
-    flex: 0 0 84px;
+    width: 76px;
+    flex: 0 0 76px;
   }
 
   .cache-status-line {
@@ -808,13 +821,14 @@
   }
 
   .console-empty {
-    padding: 28px 16px;
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 40px 20px;
     text-align: center;
     font-size: 12px;
     color: var(--muted-foreground);
-    border: 1px dashed var(--border);
-    border-radius: 9px;
-    background: var(--surface);
   }
 
   .fake-summary {

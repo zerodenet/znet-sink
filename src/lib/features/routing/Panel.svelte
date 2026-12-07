@@ -411,13 +411,14 @@
   }
 
   .console-empty {
-    padding: 28px 16px;
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 40px 20px;
     text-align: center;
     font-size: 12px;
     color: var(--muted-foreground);
-    border: 1px dashed var(--border);
-    border-radius: 9px;
-    background: var(--surface);
   }
 
   .error {
