@@ -11,6 +11,7 @@ const profilesTab = read('src/lib/components/tabs/ProfilesTab.svelte');
 const configEditor = read('src/lib/services/config-workspace.svelte.ts');
 const guiConnection = read('src-tauri/src/capture/connection.rs');
 const coreProcessCommand = read('src-tauri/src/commands/core_process.rs') + read('src-tauri/src/capture/tun.rs');
+const watchdogCapture = read('src-tauri/src/runtime_host/monitor/recovery.rs');
 const appConfigCommand = read('src-tauri/src/commands/app_config.rs');
 const guiState = read('src/lib/services/gui-state.svelte.ts');
 const appStore = read('src/lib/services/store.svelte.ts');
@@ -196,12 +197,14 @@ assert.ok(
 assert.ok(
   coreProcessCommand.includes('restore_app_tun_after_core_transition')
     && coreProcessCommand.includes('desired_enabled.unwrap_or(app_config.tun.enabled == Some(true))')
-    && coreProcessCommand.includes('if !should_enable')
+    && coreProcessCommand.includes('if !desired')
     && !coreProcessCommand.includes('active_profile_defines_tun')
     && coreProcessCommand.includes('tun_restore::restore(')
-    && coreProcessCommand.includes('crate::configuration::preferences::tun_params(state, app_config.tun.clone())?')
-    && coreProcessCommand.includes('zero::runtime::enable_tun_params(params.clone(), Some(options.clone()))'),
-  'managed Core start/restart must replay persisted app-owned TUN through resolved client preferences',
+    && coreProcessCommand.includes('crate::configuration::preferences::tun_params(state, tun)?')
+    && coreProcessCommand.includes('zero::runtime::enable_tun_params(params.clone(), Some(options.clone()))')
+    && watchdogCapture.includes('tun::restore_app_tun(state, config, true, options)')
+    && watchdogCapture.includes('socket: Some(instance.endpoint_path.clone())'),
+  'manual and automatic Core restart must share TUN restoration and bind watchdog recovery to the new instance',
 );
 
 assert.ok(
