@@ -167,16 +167,25 @@ pub fn apply(config: &mut Value, app: &AppConfig) -> AppResult<()> {
             }
         }
     }
+    let tun_dns_hijack = app.tun.dns_hijack
+        || app.dns.dns_hijack
+        || root
+            .get("runtime")
+            .and_then(|v| v.get("tun"))
+            .and_then(|v| v.get("dns_hijack"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
     apply_dns(
         root.get_mut("runtime").and_then(|v| v.get_mut("dns")),
         &entries(&app),
+        tun_dns_hijack,
     )?;
     Ok(())
 }
 
 // Keep domain exceptions on native DNS while retaining Fake-IP ownership or
 // real-IP reverse mappings used to recover the hostname for TUN routing.
-fn apply_dns(dns: Option<&mut Value>, entries: &[String]) -> AppResult<()> {
+fn apply_dns(dns: Option<&mut Value>, entries: &[String], tun_dns_hijack: bool) -> AppResult<()> {
     let Some(dns) = dns.and_then(Value::as_object_mut) else {
         return Ok(());
     };
@@ -196,14 +205,28 @@ fn apply_dns(dns: Option<&mut Value>, entries: &[String]) -> AppResult<()> {
         .iter()
         .find(|(_, v)| v.get("type").and_then(Value::as_str) == Some("system"))
     {
-        name.clone()
+        Some(name.clone())
+    } else if tun_dns_hijack {
+        // When host DNS capture is active, injecting a `type: "system"` server
+        // would send queries straight back into TUN in an infinite loop. Prefer
+        // an existing direct (non-detour) explicit upstream if available.
+        servers
+            .iter()
+            .find(|(_, v)| {
+                v.get("type").and_then(Value::as_str) != Some("system") && v.get("detour").is_none()
+            })
+            .map(|(name, _)| name.clone())
     } else {
         let mut name = "znet-bypass-system".to_string();
         while servers.contains_key(&name) {
             name.push('-');
         }
         servers.insert(name.clone(), json!({"type":"system"}));
-        name
+        Some(name)
+    };
+    let Some(server) = server else {
+        dns.entry("reverse_mapping").or_insert_with(|| json!({}));
+        return Ok(());
     };
     let dispatch = dns
         .entry("dispatch")

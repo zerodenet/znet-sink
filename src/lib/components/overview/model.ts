@@ -148,7 +148,7 @@ export function buildOverview(input: OverviewInput) {
   const tone = findings.some((f) => f.severity === 'error') ? 'error' : findings.length ? 'warning' : groupsPending ? 'neutral' : ready ? 'good' : 'neutral';
   const title = tone === 'error' ? '需要处理运行异常' : tone === 'warning' ? '有待确认的运行状态' : groupsPending ? '策略状态正在更新' : ready ? '内核控制面就绪' : c?.processState === 'starting' ? '内核正在启动' : '内核已停止';
   const proxy = stale ? '状态待确认' : proxyEnabled ? '已开启' : '未开启';
-  const tunLabel = input.tunError || stale ? '状态待确认' : !ready ? '内核未就绪' : !tun ? '尚未取得' : !tun.supported ? '不支持' : tun.enabled ? tun.healthy && !egress.issue ? '已开启 · 健康' : '已开启 · 异常' : tun.lastError ? '已停止 · 待处理' : '未开启';
+  const tunLabel = input.tunError || stale ? '状态待确认' : !ready ? '内核未就绪' : !tun ? '尚未取得' : !tun.supported ? '不支持' : tun.enabled ? tun.healthy && !egress.issue ? tun.hostDns?.state === 'error' ? '已开启 · DNS 异常' : '已开启 · 健康' : '已开启 · 异常' : tun.lastError || tun.hostDns?.state === 'error' ? '已停止 · 待处理' : '未开启';
   const endpoint = c?.localProxyHost && c.localProxyPort ? `${c.localProxyHost.includes(':') ? `[${c.localProxyHost}]` : c.localProxyHost}:${c.localProxyPort}` : '尚未取得';
   const family = (key: 'ipv4Egress' | 'ipv6Egress') => {
     if (!ready || input.tunError || !tun?.enabled) return '—';

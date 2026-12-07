@@ -155,6 +155,14 @@ export function evaluateTunDnsHijackReadiness(
       features,
     };
   }
+  if (usesSystemDns) {
+    return {
+      state: 'blocked',
+      code: 'tun_dns_hijack_requires_explicit_dns',
+      message: '宿主 DNS 接管要求显式网络 DNS 上游，不能包含 system 类型服务器（否则会回环到 TUN）。请改用 DoH/DoT/UDP 上游或关闭 DNS 劫持。',
+      features,
+    };
+  }
   if (!features || features.tunDnsHijack.state === 'unknown'
     || (usesSystemDns && features.tunDnsSystemAuto.state === 'unknown')) {
     return {
@@ -291,7 +299,7 @@ export async function disableGuiTun(): Promise<GuiManagedTunStatus> {
   }
   await updateAppConfig({ tun: { enabled: false } });
 
-  if (!current || current.enabled) {
+  if (!current || current.enabled || current.hostDns?.state === 'error') {
     try {
       await invoke('gui_tun_disable');
     } catch (error) {
@@ -302,6 +310,12 @@ export async function disableGuiTun(): Promise<GuiManagedTunStatus> {
     }
   }
   const confirmed = await getGuiTunStatus();
-  if (confirmed.enabled || confirmed.lastError) throw { code: 'tun_stop_unconfirmed', message: confirmed.lastError ? `TUN 关闭未完成：${confirmed.lastError}；已取消自动恢复` : 'Zero 未确认 TUN 已关闭；已取消自动恢复' };
+  if (confirmed.enabled || confirmed.lastError || confirmed.hostDns?.state === 'error') {
+    const detail = confirmed.lastError ?? confirmed.hostDns?.error;
+    throw {
+      code: 'tun_stop_unconfirmed',
+      message: detail ? `TUN 关闭未完成：${detail}；已取消自动恢复` : 'Zero 未确认 TUN 已关闭；已取消自动恢复',
+    };
+  }
   return confirmed;
 }

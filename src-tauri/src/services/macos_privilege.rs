@@ -200,10 +200,10 @@ fn update_tun_dns(
     }
     let stream = dns_helper(&mut slot, may_authorize, launch_authorized_helper)?;
     stream
-        .set_read_timeout(Some(Duration::from_secs(3)))
+        .set_read_timeout(Some(Duration::from_secs(8)))
         .map_err(|error| AppError::internal(error.to_string()))?;
     stream
-        .set_write_timeout(Some(Duration::from_secs(3)))
+        .set_write_timeout(Some(Duration::from_secs(8)))
         .map_err(|error| AppError::internal(error.to_string()))?;
     let result = (|| -> io::Result<HelperResponse> {
         serde_json::to_writer(
@@ -227,6 +227,15 @@ fn update_tun_dns(
         Ok(response) => response_result(response),
         Err(error) => {
             slot.take();
+            if interface.is_none() && helper_connection_lost(&error) {
+                // On macOS, the helper stores TUN DNS in a session-scoped
+                // SCDynamicStore key; when the helper exits, configd cleans it
+                // automatically, so release should not fail on a closed pipe.
+                crate::services::file_logger::line(&format!(
+                    "TUN DNS release: macOS helper already exited ({error}); SCDynamicStore session key auto-cleaned"
+                ));
+                return Ok(());
+            }
             Err(AppError::internal(format!("TUN DNS helper: {error}")))
         }
     }

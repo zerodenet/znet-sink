@@ -26,7 +26,7 @@ pub(crate) fn clear_saved_tun_intent(
 pub(crate) async fn stop_owned_tun(pid: u32, endpoint: String) -> AppResult<()> {
     let control = BoundControl::connect(CoreIpcOptions {
         socket: Some(endpoint),
-        timeout_ms: Some(3_000),
+        timeout_ms: Some(8_000),
     })
     .await?;
     let runtime = control

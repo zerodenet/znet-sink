@@ -77,7 +77,9 @@ pub(crate) fn prepare_bootstrap(state: &AppState) -> AppResult<()> {
     app_config_store::save(&app_config_store::default_config_path()?, &app)
 }
 
-pub(crate) fn runtime_candidate(state: &AppState) -> AppResult<Option<serde_json::Value>> {
+fn runtime_candidate_with_meta(
+    state: &AppState,
+) -> AppResult<Option<(String, String, serde_json::Value)>> {
     let active = lock(state.proxy_configs(), "proxy_config")?
         .iter()
         .find(|p| p.active)
@@ -90,17 +92,42 @@ pub(crate) fn runtime_candidate(state: &AppState) -> AppResult<Option<serde_json
         .as_ref()
         .ok_or_else(|| AppError::invalid_argument("active configuration has no material"))?;
     let effective = rule_overlay::compose_effective_config(state, content)?;
+    let effective_digest = crate::configuration::workspace::digest(&effective)?;
     let mut candidate = strip_gui_only_fields(&effective);
     inject_managed_core_log(&mut candidate)?;
-    Ok(Some(candidate))
+    Ok(Some((active.id, effective_digest, candidate)))
+}
+
+pub(crate) fn runtime_candidate(state: &AppState) -> AppResult<Option<serde_json::Value>> {
+    Ok(runtime_candidate_with_meta(state)?.map(|(_, _, candidate)| candidate))
 }
 
 pub(crate) async fn apply_active_runtime(
     state: &AppState,
     options: CoreIpcOptions,
 ) -> AppResult<()> {
-    if let Some(candidate) = runtime_candidate(state)? {
-        crate::configuration::apply::apply(state.capabilities(), candidate, options).await?;
+    let started_at_unix_ms = crate::services::common::now_unix_ms();
+    if let Some((profile_id, effective_digest, candidate)) = runtime_candidate_with_meta(state)? {
+        let identity = crate::configuration::apply::apply_with_identity(
+            state.capabilities(),
+            candidate,
+            options,
+        )
+        .await?;
+        let completed_at_unix_ms = crate::services::common::now_unix_ms();
+        let transaction_id = state.configuration().next_transaction_id();
+        state.configuration().record_transaction(
+            crate::models::config_workspace::ConfigTransactionReceipt {
+                transaction_id,
+                profile_id,
+                strategy: crate::models::config_workspace::ConfigApplyStrategy::Restart,
+                state: "confirmed",
+                effective_digest,
+                started_at_unix_ms,
+                completed_at_unix_ms,
+                runtime_identity: identity.into(),
+            },
+        );
     }
     Ok(())
 }

@@ -75,6 +75,6 @@ pub(crate) mod local_edits;
 pub(crate) mod material;
 pub(crate) mod workspace;
 
-mod endpoint_dns;
+pub(crate) mod endpoint_dns;
 pub(crate) mod endpoints;
 pub(crate) mod user_endpoints;

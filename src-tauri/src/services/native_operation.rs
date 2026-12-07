@@ -51,5 +51,13 @@ pub async fn execute_async<T>(
 }
 
 fn capability_error(error: znet_client_core::capability::Error) -> AppError {
-    AppError::internal(format!("客户端操作被能力策略拒绝：{error}"))
+    match error {
+        znet_client_core::capability::Error::Deadline
+        | znet_client_core::capability::Error::Expired => AppError {
+            code: "timeout",
+            message: format!("客户端操作超时：{error}"),
+            details: None,
+        },
+        _ => AppError::internal(format!("客户端操作被能力策略拒绝：{error}")),
+    }
 }

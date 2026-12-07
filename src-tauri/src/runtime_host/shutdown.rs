@@ -66,10 +66,20 @@ pub async fn shutdown_managed_runtime(app_handle: AppHandle) {
                     .zip(process.endpoint.as_ref())
                     .map(|(child, endpoint)| (child.id(), endpoint.path.clone()))
             };
+            // Always restore host DNS BEFORE stopping TUN so resolver cleanup
+            // happens while the TUN route is still alive and also runs even if
+            // the kernel already exited.
+            if let Err(error) = crate::capture::dns::release() {
+                state.runtime_host().record_error(error.message.clone());
+                crate::services::file_logger::line(&format!(
+                    "shutdown: host DNS release failed ({}); continuing TUN cleanup",
+                    error.message
+                ));
+            }
             if let Some((pid, endpoint)) = owned {
                 let cleanup = tauri::async_runtime::block_on(async {
                     tokio::time::timeout(
-                        std::time::Duration::from_secs(4),
+                        std::time::Duration::from_secs(10),
                         crate::capture::shutdown::stop_owned_tun(pid, endpoint),
                     )
                     .await

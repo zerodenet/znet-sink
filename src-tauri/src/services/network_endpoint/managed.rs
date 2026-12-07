@@ -184,17 +184,41 @@ pub async fn control(
     let current = super::get(&input.endpoint_id, options.clone()).await?;
     let previous = lock(state.app_config(), "app_config")?.clone();
     crate::configuration::user_endpoints::merge(&mut source, &previous.user_endpoints)?;
+    let has_user_endpoint_dns = current
+        .get("tag")
+        .and_then(Value::as_str)
+        .is_some_and(|tag| {
+            previous
+                .user_endpoints
+                .iter()
+                .any(|row| row["tag"].as_str() == Some(tag) && row.get("dns").is_some())
+        });
     let (input, next, revision) = prepare(input, &profile, &source, &current, &previous)?;
     let changed = !matches!(input.action, Action::Restart {} | Action::ClearOverrides {});
     super::control_params(&input, &current, &caps)?;
-    let result = super::direction_transition::apply(input, current, &caps, options, revision).await;
-    publish_confirmed(result, || {
+    let result =
+        super::direction_transition::apply(input, current, &caps, options.clone(), revision).await;
+    let confirmed = publish_confirmed(result, || {
         if changed {
             endpoints::store(state, next)
         } else {
             Ok(())
         }
-    })
+    })?;
+    // When a user-imported endpoint carries a `dns` block, toggling its enabled
+    // state or outbound direction changes the projected `runtime.dns` servers
+    // and default_server. Re-apply runtime config immediately so DNS does not
+    // blackhole on a stopped endpoint until the next kernel restart.
+    if changed && has_user_endpoint_dns {
+        if let Err(error) = crate::services::core_config::apply_active_runtime(state, options).await
+        {
+            crate::services::file_logger::line(&format!(
+                "endpoint control: endpoint DNS sync warning after toggle: {}",
+                error.message
+            ));
+        }
+    }
+    Ok(confirmed)
 }
 
 #[cfg(test)]

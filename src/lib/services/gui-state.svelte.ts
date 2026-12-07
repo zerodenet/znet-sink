@@ -209,9 +209,13 @@ class GuiStateStore {
       if (!gate.canApply(request)) return;
       this.selfTest = snapshot;
       this.selfTestUpdatedAt = Date.now();
-      const internetSharingWarning = snapshot.checks.some(
-        (check) => check.key === 'internetSharing' && check.status === 'warn',
-      );
+      const internetSharingWarning = snapshot.checks.some((check) => {
+        if (check.key !== 'internetSharing' || check.status !== 'warn') {
+          return false;
+        }
+        const details = check.details as { active?: unknown } | null | undefined;
+        return details?.active === true;
+      });
       if (internetSharingWarning && !this.internetSharingWarningShown) {
         toastWarning('检测到 Windows 热点或网络共享；其他设备不会自动使用本机系统代理。');
       }
@@ -743,7 +747,8 @@ class GuiStateStore {
   }
 
   get canConnect(): boolean {
-    if (!this.connection || !this.selfTest || !this.tunStatus) return false;
+    if (!this.connection || !this.selfTest) return false;
+    if (this.isProcessRunning && !this.tunStatus) return false;
     const selfTestBlocking = this.selfTest !== null && !this.selfTest.ready;
     const missingProxyConfig = this.selfTest !== null && !this.selfTest.activeProxyConfigId;
     return (!selfTestBlocking || this.isProcessRunning)
@@ -755,7 +760,7 @@ class GuiStateStore {
   }
 
   get canDisconnect(): boolean {
-    if (!this.connection || !this.tunStatus) return false;
+    if (!this.connection) return false;
     return !this.isConnecting
       && !this.isDisconnecting
       && !this.isSwitchingTun

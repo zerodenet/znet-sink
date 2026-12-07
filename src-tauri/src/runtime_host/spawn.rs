@@ -133,7 +133,7 @@ pub(super) fn spawn_core_child(
                 state,
                 crate::models::core::CoreIpcOptions {
                     socket: Some(snapshot.endpoint.path.clone()),
-                    timeout_ms: Some(5000),
+                    timeout_ms: Some(25_000),
                 },
             ))
             .map_err(|error| {

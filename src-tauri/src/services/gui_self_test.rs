@@ -56,7 +56,10 @@ pub async fn snapshot(state: State<'_, AppState>) -> AppResult<GuiSelfTestSnapsh
             ));
         }
     }
-    if let Some(check) = check_internet_sharing(&connection) {
+    let connection_for_ics = connection.clone();
+    if let Ok(Some(check)) =
+        tokio::task::spawn_blocking(move || check_internet_sharing(&connection_for_ics)).await
+    {
         checks.push(check);
     }
     checks.push(check_core_health(state.inner()).await);

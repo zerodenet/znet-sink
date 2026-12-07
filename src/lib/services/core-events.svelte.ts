@@ -150,6 +150,7 @@ class CoreEventsService {
             }
             void guiState.probeNetwork();
             void guiState.refreshSelfTest();
+            void guiState.refreshTunStatus?.();
           },
         );
       }
@@ -494,6 +495,7 @@ class CoreEventsService {
       const msg = this.tunStateMessage ?? 'TUN interface error';
       showWarningToast(`TUN: ${msg}`, 5000);
     }
+    void guiState.refreshTunStatus?.();
   }
 
   private _handleTunError(data: unknown) {
@@ -501,6 +503,7 @@ class CoreEventsService {
     this.tunState = 'error';
     this.tunStateMessage = typeof obj['message'] === 'string' ? obj['message'] : 'TUN interface error';
     showWarningToast(`TUN 错误: ${this.tunStateMessage}`, 6000);
+    void guiState.refreshTunStatus?.();
   }
 
   // ── 内核进程退出（崩溃监控线程通知）──

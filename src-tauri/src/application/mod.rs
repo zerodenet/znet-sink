@@ -215,6 +215,10 @@ pub fn run() {
                 tauri::async_runtime::spawn(async move {
                     let state = app_handle.state::<AppState>();
                     let _operation = state.proxy_config_operation().lock().await;
+                    let _ = tauri::async_runtime::spawn_blocking(
+                        crate::capture::dns::cleanup_orphans_on_startup,
+                    )
+                    .await;
                     let core_config = state
                         .app_config()
                         .lock()

@@ -104,8 +104,21 @@ pub(crate) fn prepare_patch(
             p.inject_common_rules.is_some()
         );
     }
-    if patch.dns.is_some() {
+    if let Some(p) = &patch.dns {
         edits.insert("dns".into(), values["dns"].clone());
+        // `BTreeMap` applies `"dns"` before `"tun.dnsHijack"`; clear any stale
+        // `tun.dnsHijack` entry when DNS settings explicitly update `dnsHijack`
+        // so the older TUN key cannot silently shadow the new DNS choice.
+        if p.dns_hijack.is_some() && !patch.tun.as_ref().is_some_and(|t| t.dns_hijack.is_some()) {
+            edits.remove("tun.dnsHijack");
+        }
+    }
+    if let Some(p) = &patch.tun {
+        if p.dns_hijack.is_some() {
+            if let Some(dns_edit) = edits.get_mut("dns").and_then(Value::as_object_mut) {
+                dns_edit.insert("dnsHijack".into(), values["tun"]["dnsHijack"].clone());
+            }
+        }
     }
     let legacy_bypass = patch
         .local_proxy

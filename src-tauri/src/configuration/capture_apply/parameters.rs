@@ -12,12 +12,25 @@ pub(super) fn matches_plan(tun: &GuiTunStatus, params: &Value) -> bool {
             .zip(crate::services::kernel_settings::validate_cidr(b, "TUN").ok())
             .is_some_and(|(a, b)| a == b)
     };
+    let normalize_cidr =
+        |value: &str| crate::services::kernel_settings::validate_cidr(value, "TUN").ok();
     let routes = |actual: Option<&[String]>, key: &str| {
         actual.zip(params[key].as_array()).is_some_and(|(a, b)| {
-            a.len() == b.len()
-                && a.iter()
-                    .zip(b)
-                    .all(|(a, b)| b.as_str().is_some_and(|b| cidr(a, b)))
+            let mut actual_set = std::collections::BTreeSet::new();
+            for item in a {
+                let Some(norm) = normalize_cidr(item) else {
+                    return false;
+                };
+                actual_set.insert(norm);
+            }
+            let mut expected_set = std::collections::BTreeSet::new();
+            for item in b {
+                let Some(norm) = item.as_str().and_then(normalize_cidr) else {
+                    return false;
+                };
+                expected_set.insert(norm);
+            }
+            actual_set == expected_set
         })
     };
     tun.enabled

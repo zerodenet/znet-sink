@@ -14,16 +14,76 @@ async fn owned_runtime(
     queries::parse_runtime_identity(&runtime)
 }
 
+async fn verify_probe_with_retry(
+    state: &crate::state::app_state::AppState,
+    tun: &GuiTunStatus,
+    next: &Target,
+    pid: u32,
+    options: &CoreIpcOptions,
+) -> AppResult<()> {
+    const MAX_ATTEMPTS: usize = 3;
+    let mut last_error = None;
+    let mut baseline_queries = tun.dns_hijacked_queries;
+    for attempt in 0..MAX_ATTEMPTS {
+        if state.is_shutting_down() {
+            return Err(AppError::internal("应用正在退出，已取消 DNS 接管探测"));
+        }
+        if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            if state.is_shutting_down() {
+                return Err(AppError::internal("应用正在退出，已取消 DNS 接管探测"));
+            }
+            if let Ok(fresh) = observe_tun_once(options.clone()).await {
+                baseline_queries = fresh.dns_hijacked_queries;
+            }
+        }
+        let attempt_result = async {
+            let before = owned_runtime(pid, options.clone()).await?;
+            let peer = next.server.clone();
+            tokio::task::spawn_blocking(move || probe(&peer))
+                .await
+                .map_err(|e| AppError::internal(e.to_string()))??;
+            let after = observe_tun_once(options.clone()).await?;
+            if owned_runtime(pid, options.clone()).await? != before {
+                return Err(AppError::internal(
+                    "DNS 探测期间内核运行配置已变化，未修改系统 DNS",
+                ));
+            }
+            if after.name != tun.name
+                || !after.enabled
+                || !after.healthy
+                || after.dns_hijacked_queries <= baseline_queries
+            {
+                return Err(AppError::internal(
+                    "DNS 探测未被当前 TUN 内核确认拦截，未修改系统 DNS",
+                ));
+            }
+            Ok(())
+        }
+        .await;
+        match attempt_result {
+            Ok(()) => return Ok(()),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| AppError::internal("DNS 探测失败，未修改系统 DNS")))
+}
+
 async fn reconcile(
     state: &crate::state::app_state::AppState,
     tun: GuiTunStatus,
     pid: u32,
     options: CoreIpcOptions,
+    probe_retries: &mut Option<(Target, std::time::Instant, u8)>,
 ) -> AppResult<()> {
+    if state.is_shutting_down() {
+        return Ok(());
+    }
     let candidate = target(&tun, pid);
     let Some(next) = (match candidate {
         Ok(next) => next,
         Err(error) => {
+            *probe_retries = None;
             let message = error.message.clone();
             tokio::task::spawn_blocking(move || record_failure(&tun, pid, message))
                 .await
@@ -31,6 +91,7 @@ async fn reconcile(
             return Err(error);
         }
     }) else {
+        *probe_retries = None;
         return tokio::task::spawn_blocking(release)
             .await
             .map_err(|e| AppError::internal(e.to_string()))?;
@@ -42,11 +103,25 @@ async fn reconcile(
         Ok::<_, AppError>(())
     })();
     if let Err(error) = validation {
+        *probe_retries = None;
         let message = error.message.clone();
         tokio::task::spawn_blocking(move || record_failure(&tun, pid, message))
             .await
             .map_err(|e| AppError::internal(e.to_string()))??;
         return Err(error);
+    }
+    // Allow automatic backoff recovery for transient preflight probe failures
+    // (e.g. OS route table or wake-from-sleep settle delay) without ever
+    // re-prompting OS authorization for failed Guard::install() calls.
+    if let Some((failed_target, failed_at, count)) = probe_retries.as_ref() {
+        if failed_target == &next
+            && *count < 3
+            && failed_at.elapsed() >= std::time::Duration::from_secs(10)
+        {
+            let _ = tokio::task::spawn_blocking(retry_failed).await;
+        } else if failed_target != &next {
+            *probe_retries = None;
+        }
     }
     let existing = STATE
         .lock()
@@ -55,31 +130,13 @@ async fn reconcile(
         .as_ref()
         == Some(&next);
     if !existing {
-        let result = async {
-            let before = owned_runtime(pid, options.clone()).await?;
-            let peer = next.server.clone();
-            tokio::task::spawn_blocking(move || probe(&peer))
-                .await
-                .map_err(|e| AppError::internal(e.to_string()))??;
-            let after = observe_tun_once(options.clone()).await?;
-            if owned_runtime(pid, options).await? != before {
-                return Err(AppError::internal(
-                    "DNS 探测期间内核运行配置已变化，未修改系统 DNS",
-                ));
-            }
-            if after.name != tun.name
-                || !after.enabled
-                || !after.healthy
-                || after.dns_hijacked_queries <= tun.dns_hijacked_queries
-            {
-                return Err(AppError::internal(
-                    "DNS 探测未被当前 TUN 内核确认拦截，未修改系统 DNS",
-                ));
-            }
-            Ok(())
-        }
-        .await;
+        let result = verify_probe_with_retry(state, &tun, &next, pid, &options).await;
         if let Err(error) = result {
+            let next_count = match probe_retries.as_ref() {
+                Some((t, _, count)) if t == &next => count.saturating_add(1),
+                _ => 1,
+            };
+            *probe_retries = Some((next.clone(), std::time::Instant::now(), next_count));
             let message = error.message.clone();
             tokio::task::spawn_blocking(move || {
                 let mut current = STATE
@@ -88,12 +145,17 @@ async fn reconcile(
                 stop(&mut current)?;
                 current.target = Some(next);
                 current.error = Some(message);
+                sync_snapshot(&current);
                 Ok::<_, AppError>(())
             })
             .await
             .map_err(|e| AppError::internal(e.to_string()))??;
             return Err(error);
         }
+        *probe_retries = None;
+    }
+    if state.is_shutting_down() {
+        return Ok(());
     }
     tokio::task::spawn_blocking(move || ensure(&tun, pid))
         .await
@@ -106,6 +168,7 @@ pub(crate) fn spawn(app: tauri::AppHandle) {
     use tauri::Manager;
     tauri::async_runtime::spawn(async move {
         let mut last_error = None;
+        let mut probe_retries: Option<(Target, std::time::Instant, u8)> = None;
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             let state = app.state::<crate::state::app_state::AppState>();
@@ -115,6 +178,9 @@ pub(crate) fn spawn(app: tauri::AppHandle) {
             let Ok(_operation) = state.proxy_config_operation().try_lock() else {
                 continue;
             };
+            if state.is_shutting_down() {
+                break;
+            }
             let owned = state.runtime_host().owned_endpoint();
             OWNED.store(owned.is_some(), std::sync::atomic::Ordering::Relaxed);
             let result = if let Some((pid, socket)) = owned {
@@ -123,11 +189,14 @@ pub(crate) fn spawn(app: tauri::AppHandle) {
                     timeout_ms: Some(2000),
                 };
                 match observe_tun_once(options.clone()).await {
-                    Ok(tun) => reconcile(state.inner(), tun, pid, options).await,
+                    Ok(tun) => {
+                        reconcile(state.inner(), tun, pid, options, &mut probe_retries).await
+                    }
                     // An IPC timeout is unknown, not permission to rewrite DNS.
                     Err(error) => Err(error),
                 }
             } else {
+                probe_retries = None;
                 tokio::task::spawn_blocking(release)
                     .await
                     .unwrap_or_else(|e| Err(AppError::internal(e.to_string())))

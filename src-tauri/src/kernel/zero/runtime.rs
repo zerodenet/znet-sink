@@ -61,9 +61,17 @@ pub(crate) async fn prepare_tun_runtime() -> AppResult<()> {
 }
 
 pub async fn recover_tun(options: Option<CoreIpcOptions>) -> AppResult<GuiTunStatus> {
-    tokio::task::spawn_blocking(crate::capture::dns::retry_failed)
+    let dns_retry_error = tokio::task::spawn_blocking(crate::capture::dns::retry_failed)
         .await
-        .map_err(|e| AppError::internal(e.to_string()))??;
+        .map_err(|e| AppError::internal(e.to_string()))
+        .and_then(|r| r)
+        .err();
+    if let Some(error) = &dns_retry_error {
+        crate::services::file_logger::line(&format!(
+            "TUN recover: host DNS reset warning (continuing tun.recover): {}",
+            error.message
+        ));
+    }
     commands::run_command("tun.recover", json!({}), options.clone()).await?;
     tun_status(options).await
 }
@@ -74,16 +82,29 @@ pub async fn disable_tun(options: Option<CoreIpcOptions>) -> AppResult<GuiTunSta
             tokio::task::spawn_blocking(crate::capture::dns::release)
                 .await
                 .map_err(|e| AppError::internal(e.to_string()))??;
-            return Ok(status);
+            return tun_status(options).await.or(Ok(status));
         }
     }
 
-    // Restore the host resolver while its TUN destination is still alive.
-    tokio::task::spawn_blocking(crate::capture::dns::release)
+    // Restore the host resolver while its TUN destination is still alive, but
+    // never let a host DNS cleanup error strand TUN enabled in the kernel.
+    let dns_release_error = tokio::task::spawn_blocking(crate::capture::dns::release)
         .await
-        .map_err(|e| AppError::internal(e.to_string()))??;
+        .map_err(|e| AppError::internal(e.to_string()))
+        .and_then(|r| r)
+        .err();
+    if let Some(error) = &dns_release_error {
+        crate::services::file_logger::line(&format!(
+            "TUN disable: host DNS release failed (continuing tun.stop): {}",
+            error.message
+        ));
+    }
     commands::run_command("tun.stop", json!({}), options.clone()).await?;
-    tun_status(options).await
+    let status = tun_status(options).await?;
+    if let Some(error) = dns_release_error {
+        return Err(error);
+    }
+    Ok(status)
 }
 
 pub(crate) fn build_tun_start_params(tun: AppTunConfig) -> Value {

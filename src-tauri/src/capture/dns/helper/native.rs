@@ -122,6 +122,7 @@ impl Resolver {
             let result = (|| {
                 execute("resolvectl", &["dns", interface, server])?;
                 execute("resolvectl", &["domain", interface, "~."])?;
+                let _ = execute("resolvectl", &["flush-caches"]);
                 Ok(())
             })();
             if let Err(error) = result {
@@ -142,8 +143,12 @@ $existing=@(Get-DnsClientNrptRule | Where-Object {{ $_.Comment -like "$prefix;*"
 foreach ($rule in $existing) {{
  if (@($rule.Namespace).Count -ne 1 -or $rule.Namespace[0] -ne '.' -or $rule.DisplayName -ne 'ZNet Sink TUN DNS') {{ throw 'managed DNS rule was changed externally; inspect it before retrying' }}
  if ($rule.Comment -match '^ZNet Sink TUN DNS v1;pid=(\d+);start=(\d+);') {{
-  $owner=Get-Process -Id ([int]$Matches[1]) -ErrorAction SilentlyContinue;
-  if ($owner -and $owner.StartTime.ToUniversalTime().Ticks -eq ([long]$Matches[2])) {{ throw 'another TUN DNS guardian is active' }}
+  $ownerAlive=$false;
+  try {{
+   $owner=Get-Process -Id ([int]$Matches[1]) -ErrorAction SilentlyContinue;
+   if ($owner -and $owner.StartTime.ToUniversalTime().Ticks -eq ([long]$Matches[2])) {{ $ownerAlive=$true }}
+  }} catch {{}}
+  if ($ownerAlive) {{ throw 'another TUN DNS guardian is active' }}
   Remove-DnsClientNrptRule -Name $rule.Name -Force;
  }} else {{ throw 'unrecognized managed DNS rule; inspect it before retrying' }}
 }}
@@ -156,19 +161,27 @@ $rule=$null;
 try {{
  $rule=Add-DnsClientNrptRule -Namespace '.' -NameServers '{server}' -Comment $comment -DisplayName 'ZNet Sink TUN DNS' -PassThru;
  Clear-DnsClientCache;
- $rule.Name
+ Write-Output ("ZNET_NRPT_NAME=" + $rule.Name)
 }} catch {{
  if ($rule) {{ Remove-DnsClientNrptRule -Name $rule.Name -Force }}
  throw
 }}
 "#
             );
-            let name = powershell(&script)?;
+            let output = powershell(&script)?;
+            let name = output
+                .lines()
+                .rev()
+                .find_map(|line| line.trim().strip_prefix("ZNET_NRPT_NAME="))
+                .unwrap_or("")
+                .trim()
+                .to_owned();
             if name.is_empty()
                 || !name
                     .bytes()
                     .all(|c| c.is_ascii_hexdigit() || b"-{}".contains(&c))
             {
+                let _ = cleanup_target(interface, server);
                 return Err(io::Error::other("DNS rule identity was not returned"));
             }
             Ok(Self {
@@ -189,6 +202,7 @@ try {{
                 .join(&self.interface)
                 .exists()
             {
+                let _ = execute("resolvectl", &["flush-caches"]);
                 self.removed = true;
                 return Ok(());
             }
@@ -203,6 +217,7 @@ try {{
                 // Leave the link's other resolved settings unchanged.
                 execute("resolvectl", &["dns", &self.interface, ""])?;
                 execute("resolvectl", &["domain", &self.interface, ""])?;
+                let _ = execute("resolvectl", &["flush-caches"]);
             } else if servers.contains(&self.server.as_str()) {
                 return Err(io::Error::other(
                     "TUN DNS 配置被外部修改，未撤销其他设置；请检查此接口",
@@ -223,5 +238,88 @@ try {{
 impl Drop for Resolver {
     fn drop(&mut self) {
         let _ = self.remove();
+    }
+}
+
+pub(super) fn cleanup_target(interface: &str, server: &str) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        if !std::path::Path::new("/sys/class/net")
+            .join(interface)
+            .exists()
+        {
+            let _ = execute("resolvectl", &["flush-caches"]);
+            return Ok(());
+        }
+        let dns = execute("resolvectl", &["dns", interface])?;
+        let domain = execute("resolvectl", &["domain", interface])?;
+        let servers = link_values(&dns);
+        let domains = link_values(&domain);
+        if (servers.is_empty() || servers == [server]) && (domains.is_empty() || domains == ["~."])
+        {
+            let _ = execute("resolvectl", &["dns", interface, ""]);
+            let _ = execute("resolvectl", &["domain", interface, ""]);
+            let _ = execute("resolvectl", &["flush-caches"]);
+            Ok(())
+        } else if servers.contains(&server) {
+            Err(io::Error::other(
+                "TUN DNS 配置被外部修改，未撤销其他设置；请检查此接口",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+    #[cfg(windows)]
+    {
+        powershell(&format!(
+            r#"
+$rules=@(Get-DnsClientNrptRule -ErrorAction SilentlyContinue | Where-Object {{
+ $_.Comment -like "ZNet Sink TUN DNS v1;*;interface={interface}" -and
+ @($_.Namespace).Count -eq 1 -and $_.Namespace[0] -eq '.' -and
+ @($_.NameServers).Count -eq 1 -and $_.NameServers[0] -eq '{server}' -and
+ $_.DisplayName -eq 'ZNet Sink TUN DNS'
+}});
+$removed=$false;
+foreach ($rule in $rules) {{
+ Remove-DnsClientNrptRule -Name $rule.Name -Force;
+ $removed=$true;
+}}
+if ($removed) {{ Clear-DnsClientCache }}
+"#
+        ))?;
+        Ok(())
+    }
+}
+
+pub(super) fn cleanup_orphans_on_startup() -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        powershell(
+            r#"
+$prefix='ZNet Sink TUN DNS v1';
+$existing=@(Get-DnsClientNrptRule -ErrorAction SilentlyContinue | Where-Object { $_.Comment -like "$prefix;*" });
+$removed=$false;
+foreach ($rule in $existing) {
+ if (@($rule.Namespace).Count -ne 1 -or $rule.Namespace[0] -ne '.' -or $rule.DisplayName -ne 'ZNet Sink TUN DNS') { continue }
+ if ($rule.Comment -match '^ZNet Sink TUN DNS v1;pid=(\d+);start=(\d+);') {
+  $ownerAlive=$false;
+  try {
+   $owner=Get-Process -Id ([int]$Matches[1]) -ErrorAction SilentlyContinue;
+   if ($owner -and $owner.StartTime.ToUniversalTime().Ticks -eq ([long]$Matches[2])) { $ownerAlive=$true }
+  } catch {}
+  if (-not $ownerAlive) {
+   Remove-DnsClientNrptRule -Name $rule.Name -Force;
+   $removed=$true;
+  }
+ }
+}
+if ($removed) { Clear-DnsClientCache }
+"#,
+        )?;
+        Ok(())
     }
 }

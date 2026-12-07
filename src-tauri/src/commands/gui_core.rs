@@ -327,7 +327,7 @@ pub async fn gui_tun_enable(
         state.inner(),
         "system.tun",
         "enable",
-        Duration::from_secs(60),
+        Duration::from_secs(90),
         async {
             ensure_core_ready(app_handle.clone(), state.clone()).await?;
             let tun = { common::lock(state.app_config(), "app_config")?.tun.clone() };
@@ -357,7 +357,7 @@ pub async fn gui_tun_recover(
         state.inner(),
         "system.tun",
         "recover",
-        Duration::from_secs(60),
+        Duration::from_secs(90),
         zero::runtime::recover_tun(Some(default_opts(state.inner()))),
     )
     .await;
@@ -379,7 +379,7 @@ pub async fn gui_tun_disable(
         state.inner(),
         "system.tun",
         "disable",
-        Duration::from_secs(60),
+        Duration::from_secs(90),
         zero::runtime::disable_tun(Some(opts)),
     )
     .await;
