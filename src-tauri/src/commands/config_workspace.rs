@@ -205,6 +205,17 @@ pub fn gui_config_workspace_discard(
     host(&window)?;
     workspace::discard(state.inner(), &plan_id)
 }
+#[tauri::command]
+pub async fn gui_config_workspace_abandon_recovery(
+    state: State<'_, AppState>,
+    window: Window,
+    plan_id: String,
+) -> AppResult<ConfigWorkspaceSnapshot> {
+    host(&window)?;
+    let _operation = state.proxy_config_operation().lock().await;
+    workspace::recovery::abandon(state.inner(), &plan_id)?;
+    snapshot(state.inner()).await
+}
 async fn snapshot(state: &AppState) -> AppResult<ConfigWorkspaceSnapshot> {
     let mut snapshot = workspace::local_snapshot(state)?;
     if snapshot.read_only_reason.is_some() {

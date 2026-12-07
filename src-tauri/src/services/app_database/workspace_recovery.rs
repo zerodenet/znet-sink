@@ -468,6 +468,24 @@ pub(crate) fn rejected(dir: &Path, id: &str, version: i64) -> AppResult<Record> 
         },
     )
 }
+/// Explicitly dismiss a pending recovery barrier chosen by the user so the
+/// workspace can resume normal editing without replaying the old operation.
+pub(crate) fn abandon(dir: &Path, id: &str) -> AppResult<Record> {
+    let mut c = open(dir).map_err(|_| fail())?;
+    let tx = immediate_transaction(&mut c).map_err(|_| fail())?;
+    let mut r = read(&tx, id, false)?.ok_or_else(changed)?;
+    if matches!(r.meta.stage, Stage::Complete | Stage::Rejected) {
+        return Ok(r);
+    }
+    r.meta.stage = Stage::Rejected;
+    r.meta.receipt = None;
+    r.meta.epoch = epoch(&tx)?;
+    r.meta.version = next_version(&tx)?;
+    r.candidate = None;
+    write(&tx, &r, false)?;
+    commit_and_restrict(tx, dir).map_err(|_| fail())?;
+    Ok(r)
+}
 /// Persist authoritative historical evidence even if unrelated local writers
 /// advanced the domain epoch. Every local publication still rejects that drift.
 pub(crate) fn confirm(dir: &Path, id: &str, version: i64, evidence: Evidence) -> AppResult<Record> {

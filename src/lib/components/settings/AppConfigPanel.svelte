@@ -498,36 +498,29 @@
       </div>
 
       <div class="proxy-bypass-editor">
-        <p class="text-xs text-muted-foreground">{isLocallyEdited(networkSnapshot, 'bypass') ? '客户端设置 · 全局生效' : '来自配置 · 下方表单用于设置本地替换规则'}</p>
+        <div class="config-row-label">
+          <label class="label-text" for="custom-bypass-rules">绕过规则（直连地址与域名）</label>
+          <span class="label-desc">每行一个 IP、CIDR 或域名，系统代理与 TUN 共用。{isLocallyEdited(networkSnapshot, 'bypass') ? '当前为自定义规则。' : '当前使用配置默认值。'}</span>
+        </div>
         {#if networkSnapshot?.sourceBypass && !isLocallyEdited(networkSnapshot, 'bypass')}
-          <details><summary>当前配置中的绕过规则</summary><pre class="text-xs whitespace-pre-wrap break-all">{JSON.stringify(networkSnapshot.sourceBypass, null, 2)}</pre></details>
+          <details><summary>查看原配置中的绕过规则</summary><pre class="text-xs whitespace-pre-wrap break-all">{JSON.stringify(networkSnapshot.sourceBypass, null, 2)}</pre></details>
         {/if}
-        <div class="config-row-label">
-          <span class="label-text">绕过规则</span>
-          <span class="label-desc">保存后覆盖所有配置的绕过规则；恢复配置值会移除全局覆盖。</span>
-        </div>
-        <div class="config-row-label">
-          <label class="label-text" for="custom-bypass-rules">绕过地址与域名</label>
-          <span class="label-desc">默认规则也列在下方，可逐条编辑或删除。每行填写一个 IP、CIDR 或域名；清空并保存后，不再添加客户端默认绕过规则。</span>
-        </div>
         <Textarea
           id="custom-bypass-rules"
           class="font-mono"
           bind:value={proxyBypassDraft}
           disabled={loading}
-          rows={12}
+          rows={7}
           spellcheck="false"
-          placeholder="没有客户端绕过规则"
+          placeholder="每行填写一个 IP、CIDR 或域名"
         ></Textarea>
-        <p class="label-desc">恢复默认会将本机、私有网络、链路本地地址及本地域名填入列表；点击保存并应用后生效。</p>
         <div class="bypass-actions">
           <Button variant="outline" size="sm" onclick={restoreBypass} disabled={loading || !isLocallyEdited(networkSnapshot, 'bypass')}>恢复配置值</Button>
           <Button variant="outline" size="sm"
-
             onclick={() => { proxyBypassDraft = bypassDefaults.join('\n'); }}
             disabled={loading}
-          >恢复默认</Button>
-          <Button variant="default" size="sm"  onclick={saveProxyBypass} disabled={loading}>保存并应用</Button>
+          >填入默认内网</Button>
+          <Button variant="default" size="sm" onclick={saveProxyBypass} disabled={loading}>保存并应用</Button>
         </div>
       </div>
     {/if}

@@ -125,6 +125,30 @@ pub(crate) fn rejected(state: &AppState, id: &str) -> AppResult<()> {
     }
     Ok(())
 }
+pub(crate) fn abandon(state: &AppState, id: &str) -> AppResult<()> {
+    let profile_id = metadata(state, id)?.map(|m| m.profile_id);
+    db::abandon(&directory(state)?, id)?;
+    if let Ok(mut plans) = lock(&state.configuration().plans.0, "workspace_plans") {
+        plans.remove(id);
+        if let Some(pid) = profile_id.as_deref() {
+            plans.retain(|_, p| {
+                !(p.binding
+                    .scope
+                    .profile_id
+                    .as_ref()
+                    .is_some_and(|scope_pid| scope_pid.0 == pid)
+                    && matches!(
+                        p.operation.state,
+                        "submitted_unknown" | "runtime_confirmed_pending_local"
+                    ))
+            });
+        }
+    }
+    if let Ok(mut reviews) = lock(&state.configuration().plans.2, "workspace_recovery_reviews") {
+        reviews.retain(|_, review| review.operation_id != id);
+    }
+    Ok(())
+}
 pub(crate) fn confirmed(
     state: &AppState,
     id: &str,

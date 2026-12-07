@@ -134,3 +134,11 @@ test('source reconciliation cannot remove the navigation submit guard while the 
 test('an existing source conflict rejects inspection without becoming permanently busy or granting a new review',async()=>{
  const f=recovered();await f.editor.load();f.editor.updateDraft(text+' preserved');f.set(snapshot('replacement'));await f.editor.reconcileExternalSource();assert.equal(f.editor.conflict,true);assert.equal(await f.editor.reviewRecovery(),false);assert.equal(await f.editor.checkOperation(),false);assert.equal(f.editor.busy,false);assert.equal(f.editor.recoveryReview,null);assert.equal(f.editor.draftJson,text+' preserved');assert.equal(f.calls.filter(c=>['review','complete','operation'].includes(c[0])).length,0);
 });
+test('explicitly abandoning an unconfirmed recovery record unlocks editing without replaying apply',async()=>{
+ const f=fixture();f.set({...snapshot('source-a'),pendingOperation:{planId:'stuck-1',state:'submitted_unknown'}});
+ f.ports.abandon=async id=>{f.calls.push(['abandon',id]);return snapshot('source-a');};
+ await f.editor.load();assert.equal(f.editor.operationId,'stuck-1');assert.equal(f.editor.writable,false);
+ assert.equal(await f.editor.abandonOperation(),true);
+ assert.equal(f.editor.operationId,null);assert.equal(f.editor.writable,true);assert.equal(f.editor.phase,'loaded');
+ assert.deepEqual(f.calls.filter(c=>['abandon','apply','plan'].includes(c[0])),[['abandon','stuck-1']]);
+});

@@ -468,5 +468,50 @@ pub(crate) fn validate_token(token: &HistoryToken) -> AppResult<()> {
     }
 }
 
+/// On startup (before any live writer exists), safely clear a leftover
+/// `pending` intent when on-disk bytes match either the pre-write `observed`
+/// snapshot (crash before write) or `intent.expected` (crash after write).
+/// A genuinely partial/corrupted write keeps its barrier intact.
+pub(crate) fn reconcile_stale_pending_on_startup(path: &Path, domain: Domain) {
+    let Ok(mut guard) = acquire(path, domain) else {
+        return;
+    };
+    let Some(intent) = guard.meta.pending.clone() else {
+        return;
+    };
+    let Ok(actual) = snapshot(&guard.path, guard.meta.domain) else {
+        return;
+    };
+    let healed = if actual == intent.expected {
+        let mut clean = guard.meta.clone();
+        clean.observed = intent.expected;
+        clean.last_write = Some(intent.receipt);
+        clean.pending = None;
+        Some(clean)
+    } else if actual == guard.meta.observed {
+        let mut clean = guard.meta.clone();
+        clean.token = intent.receipt.before;
+        clean.pending = None;
+        Some(clean)
+    } else {
+        None
+    };
+    if let Some(clean) = healed {
+        if let Err(error) = guard.persist(&clean) {
+            crate::services::file_logger::line(&format!(
+                "startup: failed to clear stale file_history pending barrier ({}): {}",
+                path.display(),
+                error.message
+            ));
+        } else {
+            guard.meta = clean;
+            crate::services::file_logger::line(&format!(
+                "startup: reconciled stale file_history pending barrier ({})",
+                path.display()
+            ));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

@@ -185,7 +185,7 @@
     <div class="config-row">
       <div class="config-row-label">
         <span class="label-text">网卡名称</span>
-        <span class="label-desc">传递给当前内核的 TUN interface name；留空时由内核选择默认名称。</span>
+        <span class="label-desc">留空由系统自动分配。</span>
       </div>
       <div class="field-control">
         <Input
@@ -202,7 +202,7 @@
     <div class="config-row">
       <div class="config-row-label">
         <span class="label-text">入站标签</span>
-        <span class="label-desc">作为 TUN 流量进入当前内核后使用的 inbound tag。</span>
+        <span class="label-desc">供路由规则引用的 TUN 入站标识。</span>
       </div>
       <div class="field-control">
         <Input
@@ -229,7 +229,7 @@
     <div class="config-row">
       <div class="config-row-label">
         <span class="label-text">主地址</span>
-        <span class="label-desc">TUN 主接口地址，使用 CIDR 表示。修改的参数对所有配置生效。</span>
+        <span class="label-desc">虚拟网卡 CIDR 地址（全局生效）。</span>
       </div>
       <div class="field-control">
         <Input
@@ -247,7 +247,7 @@
     <div class="config-row">
       <div class="config-row-label">
         <span class="label-text">第二地址</span>
-        <span class="label-desc">双栈时可指定另一地址族的 CIDR；关闭双栈时保留该值但不会传给内核。</span>
+        <span class="label-desc">开启双栈时的另一地址族 CIDR，留空自动分配。</span>
       </div>
       <div class="field-control">
         <Input
@@ -266,7 +266,7 @@
     <div class="config-row">
       <div class="config-row-label">
         <span class="label-text">MTU</span>
-        <span class="label-desc">传递给当前内核的 TUN MTU，允许范围为 576–65535。</span>
+        <span class="label-desc">最大传输单元，范围 576–65535。</span>
       </div>
       <div class="field-control narrow">
         <Input
@@ -297,7 +297,7 @@
     <div class="config-row">
       <div class="config-row-label">
         <span class="label-text">双栈接管</span>
-        <span class="label-desc">让当前内核同时准备 IPv4 与 IPv6 的 TUN 接口地址和路由。</span>
+        <span class="label-desc">同时接管 IPv4 与 IPv6 流量。</span>
       </div>
       <Switch
         checked={dualStack}
@@ -313,7 +313,7 @@
     <div class="config-row config-row-editor">
       <div class="config-row-label">
         <span class="label-text">TUN 接管网段</span>
-        <span class="label-desc">每行一个 CIDR。留空表示接管全部地址；填写后只为这些目标安装 TUN 路由。</span>
+        <span class="label-desc">每行一个 CIDR，留空表示接管全部流量。</span>
       </div>
       <Textarea
         class="font-mono"
@@ -338,7 +338,7 @@
     <div class="config-row">
       <div class="config-row-label">
         <span class="label-text">DNS 劫持</span>
-        <span class="label-desc">TUN 可独立使用系统 DNS。开启劫持需先保存 Real DNS 或 Fake-IP，再接管 53 端口查询；应用自带的 DoH/DoT/DoQ 与 ECH 不在此范围内。</span>
+        <span class="label-desc">接管系统 53 端口 DNS 查询交由内核解析（需先在「域名解析」配置独立上游）。</span>
       </div>
       <Switch
         checked={dnsHijack}

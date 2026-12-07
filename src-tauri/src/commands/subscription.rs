@@ -135,6 +135,21 @@ pub async fn subscription_recover_confirmed_local(
     )
     .await
 }
+#[tauri::command]
+pub async fn subscription_abandon_recovery(
+    app_handle: AppHandle,
+    window: Window,
+    id: String,
+) -> AppResult<SubscriptionProfile> {
+    crate::services::native_documents::require_host(window.label())?;
+    let id = crate::services::common::normalize_required(id, "id")?;
+    let state = app_handle.state::<AppState>();
+    let _claim =
+        crate::services::common::begin_in_flight(state.subscription_syncs(), "subscription", &id)?;
+    let _operation = state.proxy_config_operation().lock().await;
+    crate::services::ordinary_subscription_recovery::abandon_for_subscription(state.inner(), &id)
+}
+
 fn parse_reconciliation_version(value: &str) -> AppResult<u64> {
     let version = value
         .parse::<u64>()

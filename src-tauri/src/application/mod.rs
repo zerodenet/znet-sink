@@ -215,9 +215,19 @@ pub fn run() {
                 tauri::async_runtime::spawn(async move {
                     let state = app_handle.state::<AppState>();
                     let _operation = state.proxy_config_operation().lock().await;
-                    let _ = tauri::async_runtime::spawn_blocking(
-                        crate::capture::dns::cleanup_orphans_on_startup,
-                    )
+                    let _ = tauri::async_runtime::spawn_blocking(|| {
+                        crate::capture::dns::cleanup_orphans_on_startup();
+                        if let Ok(dir) = crate::services::data_dir() {
+                            crate::services::file_history::reconcile_stale_pending_on_startup(
+                                &dir.join("app-config.json"),
+                                crate::services::file_history::Domain::AppConfig,
+                            );
+                            crate::services::file_history::reconcile_stale_pending_on_startup(
+                                &dir.join("rule-sets.json"),
+                                crate::services::file_history::Domain::RuleSets,
+                            );
+                        }
+                    })
                     .await;
                     let core_config = state
                         .app_config()

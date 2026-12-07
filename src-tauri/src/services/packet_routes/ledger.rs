@@ -261,6 +261,9 @@ impl CloseLedger {
             AppError::invalid_argument("Packet 身份材料超过持久预算，未发出关闭命令")
         })?;
         let mut next = state.rows.clone();
+        // Evict barriers left behind by dead previous kernel instances so a
+        // restarted core never permanently leaks capacity slots.
+        next.retain(|target_key, _| target_key.core_instance_id == target.core_instance_id);
         next.insert(key, record.clone());
         if let Err(error) = self.save(&path, &next) {
             state.rows = next;

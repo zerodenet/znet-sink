@@ -175,7 +175,11 @@ impl BundleTransaction {
 
     pub fn commit(&mut self) -> AppResult<()> {
         self.receipt.state = "committed".into();
-        write_receipt(&self.backup, &self.receipt)
+        write_receipt(&self.backup, &self.receipt)?;
+        if let Some(backup_root) = self.backup.parent() {
+            prune_old_backups(backup_root, &self.backup);
+        }
+        Ok(())
     }
 
     /// Cancel preparation before any install/stop mutation. Never rewrite a
@@ -282,6 +286,37 @@ fn write_receipt(backup: &Path, receipt: &Receipt) -> AppResult<()> {
     let content = serde_json::to_vec_pretty(receipt)
         .map_err(|error| AppError::internal(error.to_string()))?;
     atomic_file::write(&backup.join("receipt.json"), &content).map_err(storage_error)
+}
+
+fn prune_old_backups(backup_root: &Path, keep: &Path) {
+    let Ok(entries) = fs::read_dir(backup_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path == keep {
+            continue;
+        }
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with("upgrade-") {
+            continue;
+        }
+        if active()
+            .lock()
+            .map(|set| set.contains(&path))
+            .unwrap_or(true)
+        {
+            continue;
+        }
+        let receipt_path = path.join("receipt.json");
+        let terminal = fs::read(&receipt_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Receipt>(&bytes).ok())
+            .is_some_and(|r| matches!(r.state.as_str(), "committed" | "rolled_back" | "cancelled"));
+        if terminal {
+            let _ = fs::remove_dir_all(&path);
+        }
+    }
 }
 
 fn storage_error(error: std::io::Error) -> AppError {

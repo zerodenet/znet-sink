@@ -538,13 +538,16 @@ fn extract_archive(archive: &Path, dest: &Path) -> AppResult<()> {
             .args(["-xzf", &archive_str, "-C", &dest_str])
             .status()
     } else {
+        let archive_lit = archive_str.replace('\'', "''");
+        let dest_lit = dest_str.replace('\'', "''");
         common::background_command("powershell")
             .args([
                 "-NoProfile",
+                "-NonInteractive",
                 "-Command",
                 &format!(
-                    "Expand-Archive -Path '{}' -DestinationPath '{}' -Force",
-                    archive_str, dest_str
+                    "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+                    archive_lit, dest_lit
                 ),
             ])
             .status()

@@ -21,14 +21,14 @@
     }).then(unlisten => { if (alive) stop = unlisten; else unlisten(); }).catch(() => session.invalidate());
     return () => { alive = false; stop?.(); session.dispose(); };
   });
-  const title = $derived(kind === 'workspace' ? '工作区存储只读检查' : 'Packet 账本只读检查');
+  const title = $derived(kind === 'workspace' ? '配置恢复记录检查' : '连接记录检查');
   const yes = (value: boolean|null) => value === null ? '未确认' : value ? '是' : '否';
   const markerLabels = {'not-read':'未读取',absent:'无标记',empty:'空标记',initialized:'已初始化',untrusted:'无法校验'};
   const lockLabels = {'not-checked':'未检查','not-present':'无协调文件',acquired:'检查期间已取得',busy:'被占用',unsupported:'平台不支持',unavailable:'无法确认'};
 </script>
 <section class="storage-inspection" aria-label={title}>
-  <div class="inspection-heading"><h3>{title}</h3><Button variant="outline" disabled={view.busy} onclick={() => session.inspect()}>查看本地恢复记录</Button></div>
-  <p>仅检查本地存储元资料，不读取候选正文，不清账、不归档、不重放操作；原屏障保持。元资料可读不代表配置生效或会话结束。</p>
+  <div class="inspection-heading"><h3>{title}</h3><Button variant="outline" size="sm" disabled={view.busy} onclick={() => session.inspect()}>检查本地记录</Button></div>
+  <p>仅查看本地恢复状态摘要，不会修改配置或触发重放。</p>
   {#if view.busy}<p role="status">正在只读检查本地存储…</p>{/if}
   {#if view.error}<p role="alert">{view.error}</p>{/if}
   {#if view.result}
@@ -64,7 +64,7 @@
       </dl>
       <p>此检查不授予恢复或关闭权限；继续使用原操作的独立核对流程。</p>
     </div>
-  {:else if !view.busy && !view.error}<p>尚未检查。仅在点击后读取本地元资料。</p>{/if}
+  {:else if !view.busy && !view.error}<p>点击「检查本地记录」查看当前状态。</p>{/if}
 </section>
 <style>
   .storage-inspection { min-width:0; display:grid; gap:10px; border:1px solid var(--border); border-radius:12px; padding:12px; }
@@ -74,5 +74,5 @@
   .inspection-result {display:grid;gap:10px;min-width:0;}
   dl {display:grid;grid-template-columns:minmax(70px,100px) minmax(0,1fr);gap:6px 10px;font-size:12px;}
   dt {color:var(--muted-foreground);} dd {min-width:0;overflow-wrap:anywhere;word-break:break-word;}
-  .storage-inspection :global(button) {min-height:44px;white-space:normal;}
+  .storage-inspection :global(button) {min-height:30px;white-space:normal;}
 </style>

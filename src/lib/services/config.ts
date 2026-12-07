@@ -237,6 +237,13 @@ export async function recoverConfirmedSubscriptionLocal(
   return result;
 }
 
+export async function abandonSubscriptionRecovery(id: string): Promise<SubscriptionProfile> {
+  const result = await invoke<SubscriptionProfile>('subscription_abandon_recovery', { id });
+  proxyConfigSignal.markChanged(true);
+  ruleSetSignal.markChanged();
+  return result;
+}
+
 export async function syncAllSubscriptions(): Promise<SubscriptionSyncAllOutcome> {
   const outcome = await invoke<SubscriptionSyncAllOutcome>('subscription_sync_all');
   proxyConfigSignal.markChanged(true);

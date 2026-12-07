@@ -125,124 +125,120 @@
   <!-- Header -->
   <div class="header">
     <div class="heading">
-      <div class="title">内核配置编辑</div>
-      <div class="desc">
-        对照来源、客户端覆盖与最终配置；可独立保存本地，运行应用需真实预检和回执。
+      <div class="title-row">
+        <span class="title">内核配置编辑</span>
+        {#if configEditor.profileName}
+          <span class="profile-chip">{configEditor.profileName}</span>
+        {/if}
+        {#if configEditor.runtime}
+          <span class="runtime-pill" class:confirmed={configEditor.runtime.confirmed}>
+            {configEditor.runtime.confirmed ? '已同步内核' : configEditor.runtime.running === false ? '内核未运行' : '待应用'}
+            {#if configEditor.runtime.identity}
+              · rev {configEditor.runtime.identity.configRevision}
+            {/if}
+          </span>
+        {/if}
       </div>
+      <div class="desc">直接编辑当前配置的原始 JSON，保存后可一键应用到内核。</div>
     </div>
     <div class="actions">
-      <Button variant="ghost" size="icon-sm" onclick={handleLoad} disabled={isLoading} aria-label="刷新配置来源">
+      <Button variant="ghost" size="icon-sm" onclick={handleLoad} disabled={isLoading} aria-label="刷新配置" title="刷新配置">
         <RefreshCcw class="h-3.5 w-3.5" />
       </Button>
     </div>
   </div>
 
-  <StorageInspectionPanel kind="workspace" scopeKey={JSON.stringify([configEditor.profileName, configEditor.readOnlyReason, configEditor.conflict])} />
-
   {#if confirmRefresh}
-    <div role="alertdialog" aria-label="刷新来源确认" class="error-panel">
-      <p>刷新会放弃当前未保存草稿；外部来源不会自动覆盖输入。</p>
-      <Button variant="destructive" onclick={async () => { confirmRefresh = false; await configEditor.load(true); }}>放弃草稿并刷新</Button>
-      <Button variant="outline" onclick={() => confirmRefresh = false}>继续编辑</Button>
+    <div role="alertdialog" aria-label="刷新来源确认" class="notice-banner warning">
+      <p>刷新会放弃当前未保存的修改，是否继续？</p>
+      <div class="banner-actions">
+        <Button size="sm" variant="destructive" onclick={async () => { confirmRefresh = false; await configEditor.load(true); }}>放弃修改并刷新</Button>
+        <Button size="sm" variant="outline" onclick={() => confirmRefresh = false}>继续编辑</Button>
+      </div>
     </div>
   {/if}
-  {#if configEditor.readOnlyReason}<div role="status" class="error-panel">{configEditor.readOnlyReason}；来源、覆盖及最终正文均未提供。</div>{/if}
-  {#if configEditor.conflict}<div role="alert" class="error-panel">来源已变化，原草稿保留。旧预检已失效，请明确刷新后重新预检。</div>{/if}
-  {#if configEditor.pendingApply}<p role="status">{configEditor.phase === 'saved' ? '已保存，待应用' : '本地材料已保存，运行待应用或核对'}；保存不等于内核或 VPN 生效。</p>{/if}
+  {#if configEditor.readOnlyReason}
+    <div role="status" class="notice-banner muted">{configEditor.readOnlyReason}</div>
+  {/if}
+  {#if configEditor.conflict}
+    <div role="alert" class="notice-banner warning">
+      <p>配置来源已更新，你当前的修改已保留。请刷新后再保存或应用。</p>
+      <div class="banner-actions">
+        <Button size="sm" variant="outline" disabled={isLoading} onclick={() => configEditor.load(true)}>放弃草稿并刷新</Button>
+      </div>
+    </div>
+  {/if}
   {#if configEditor.operationId}
-    <section aria-label="原工作区操作恢复" class="error-panel">
-      <p role="status">原事务结果未确认；只核对原操作，不会重新提交。</p>
-      <p class="operation-id">原操作：{configEditor.operationId}</p>
-      <p>{configEditor.operation?.state === 'runtime_confirmed_pending_local' ? '原运行操作已有确认回执，本地发布尚未完成；不代表当前运行态仍有效。' : '原操作的运行结果未确认；恢复元资料不代表运行成功，不会自动重放。'}</p>
-      {#if configEditor.operation?.reason}<p>{configEditor.operation.reason}</p>{/if}
-      <Button variant="outline" disabled={isLoading} onclick={() => configEditor.checkOperation()}>核对原事务</Button>
-      <Button variant="outline" disabled={isLoading} onclick={() => configEditor.reviewRecovery()}>检查原操作恢复</Button>
+    <section aria-label="上次应用未确认" class="error-panel">
+      <div class="error-title">
+        <AlertTriangle class="h-3.5 w-3.5" />
+        <span>上次配置应用未确认完成</span>
+      </div>
+      <p class="recovery-desc">
+        {configEditor.operation?.state === 'runtime_confirmed_pending_local'
+          ? '内核已收到上次配置，但本地文件尚未保存完成。你可以核对并完成保存，或直接忽略记录以继续编辑。'
+          : '上次应用可能因超时或内核重启中断，当前编辑已暂停以防误覆盖。你可以核对结果，或直接忽略旧记录并继续编辑。'}
+      </p>
+      <div class="banner-actions">
+        <Button size="sm" variant="default" disabled={isLoading} onclick={() => configEditor.abandonOperation()}>忽略并解锁编辑</Button>
+        <Button size="sm" variant="outline" disabled={isLoading} onclick={() => configEditor.checkOperation()}>核对状态</Button>
+        <Button size="sm" variant="outline" disabled={isLoading} onclick={() => configEditor.reviewRecovery()}>检查恢复</Button>
+      </div>
       {#if configEditor.recoveryReview}
-        <p role="status">{configEditor.recoveryReview.reason}</p>
-        {#if configEditor.recoveryReview.expiresAtUnixMs}<p>{recoveryDeadline(configEditor.recoveryReview.expiresAtUnixMs)}</p>{/if}
+        <p role="status" class="recovery-meta">{configEditor.recoveryReview.reason}</p>
+        {#if configEditor.recoveryReview.expiresAtUnixMs}
+          <p class="recovery-meta">{recoveryDeadline(configEditor.recoveryReview.expiresAtUnixMs)}</p>
+        {/if}
         {#if configEditor.recoveryReview.canCompleteLocal}
-          <p>仅完成此原操作的本地发布，不发送新的配置应用或 TUN 命令。</p>
-          {#if configEditor.dirty}<p>未保存草稿仍保留；先明确放弃草稿，再重新检查原操作。</p>{/if}
-          <Button disabled={!configEditor.canCompleteLocal} onclick={() => { reviewedToken = configEditor.recoveryReview?.reviewId ?? null; reviewedPlanId = configEditor.recoveryReview?.planId ?? null; recoveryConfirm = true; }}>完成原本地发布</Button>
+          {#if configEditor.dirty}<p class="recovery-meta">请先重置或放弃当前草稿，再完成上次保存。</p>{/if}
+          <div class="banner-actions">
+            <Button size="sm" disabled={!configEditor.canCompleteLocal} onclick={() => { reviewedToken = configEditor.recoveryReview?.reviewId ?? null; reviewedPlanId = configEditor.recoveryReview?.planId ?? null; recoveryConfirm = true; }}>完成上次保存</Button>
+          </div>
         {/if}
       {/if}
     </section>
-  {:else if configEditor.operation}
-    <p role="status" class="operation-id">原操作历史：{configEditor.operation.planId} · {configEditor.operation.state === 'confirmed' ? '原事务已完成' : '原事务已拒绝'}。历史回执不代表当前运行态。</p>
-  {/if}
-  {#if configEditor.runtime}
-    <div class="runtime-card" class:confirmed={configEditor.runtime.confirmed}>
-      <div class="runtime-main">
-        <span class="runtime-state">{configEditor.runtime.confirmed ? '运行态已确认' : '运行态待确认'}</span>
-        <span>{configEditor.runtime.reason}</span>
-      </div>
-      {#if configEditor.runtime.identity}
-        <code>{configEditor.runtime.identity.coreInstanceId.slice(0, 8)} · rev {configEditor.runtime.identity.configRevision}</code>
-      {/if}
-    </div>
   {/if}
 
   <!-- Status bar -->
   <div class="status-bar">
     <div class="status-left">
-      {#if configEditor.phase === 'idle' || configEditor.phase === 'loaded'}
-        <span class="status-badge {configEditor.phase === 'loaded' ? 'ready' : ''}">
-          {configEditor.phase === 'loaded' ? '已加载' : '未加载'}
-        </span>
-      {:else if configEditor.phase === 'editing'}
-        <span class="status-badge editing">编辑中</span>
-      {:else if configEditor.phase === 'validating'}
-        <span class="status-badge loading">
-          <Loader2 class="h-3 w-3 animate-spin" />
-          校验中
-        </span>
-      {:else if configEditor.phase === 'planning'}
-        <span class="status-badge loading">
-          <Loader2 class="h-3 w-3 animate-spin" />
-          预检中
-        </span>
-      {:else if configEditor.phase === 'planned'}
-        <span class="status-badge planned">
-          <ScanSearch class="h-3 w-3" />
-          {hasRestartImpact ? '部分需重启' : '可热加载'}
-        </span>
-      {:else if configEditor.phase === 'applying'}
-        <span class="status-badge loading">
-          <Loader2 class="h-3 w-3 animate-spin" />
-          应用中
-        </span>
-      {:else if configEditor.phase === 'saved'}<span class="status-badge">已保存，待应用</span>
-      {:else if configEditor.phase === 'saving'}<span class="status-badge">本地保存中</span>
-      {:else if configEditor.phase === 'checking'}<span class="status-badge">原操作检查中</span>
-      {:else if configEditor.phase === 'completing'}<span class="status-badge">原本地发布提交中</span>
-      {:else if configEditor.phase === 'unknown'}<span class="status-badge error">结果未确认</span>
-      {:else if configEditor.phase === 'applied'}
-        <span class="status-badge success">
-          <Check class="h-3 w-3" />
-          已应用
-        </span>
-      {:else if configEditor.phase === 'error'}
-        <span class="status-badge error">
-          <AlertTriangle class="h-3 w-3" />
-          错误
-        </span>
-      {/if}
+      <div class="workspace-tabs" role="tablist" aria-label="配置层级">
+        <button data-slot="surface-button" class:active={workspaceView === 'source'} onclick={() => workspaceView = 'source'}>原始配置</button>
+        <button data-slot="surface-button" class:active={workspaceView === 'overrides'} onclick={() => workspaceView = 'overrides'}>本地覆盖</button>
+        <button data-slot="surface-button" class:active={workspaceView === 'effective'} onclick={() => workspaceView = 'effective'}>最终生效</button>
+      </div>
 
       {#if configEditor.dirty}
         <span class="dirty-badge">未保存</span>
-      {/if}
-
-      {#if configEditor.lastAppliedAt}
-        <span class="applied-time">
-          上次应用: {new Date(configEditor.lastAppliedAt).toLocaleTimeString('zh-CN', { hour12: false })}
+      {:else if configEditor.phase === 'validating'}
+        <span class="status-badge loading"><Loader2 class="h-3 w-3 animate-spin" />校验中</span>
+      {:else if configEditor.phase === 'planning'}
+        <span class="status-badge loading"><Loader2 class="h-3 w-3 animate-spin" />预检中</span>
+      {:else if configEditor.phase === 'applying'}
+        <span class="status-badge loading"><Loader2 class="h-3 w-3 animate-spin" />应用中</span>
+      {:else if configEditor.phase === 'saving'}
+        <span class="status-badge loading"><Loader2 class="h-3 w-3 animate-spin" />保存中</span>
+      {:else if configEditor.phase === 'checking' || configEditor.phase === 'completing'}
+        <span class="status-badge loading"><Loader2 class="h-3 w-3 animate-spin" />处理中</span>
+      {:else if configEditor.phase === 'planned'}
+        <span class="status-badge planned">
+          <ScanSearch class="h-3 w-3" />
+          {hasRestartImpact ? '需重启内核' : '支持热更新'}
         </span>
+      {:else if configEditor.phase === 'saved'}
+        <span class="status-badge">已保存</span>
+      {:else if configEditor.phase === 'applied'}
+        <span class="status-badge success"><Check class="h-3 w-3" />已应用</span>
+      {:else if configEditor.phase === 'unknown'}
+        <span class="status-badge error">已暂停</span>
+      {:else if configEditor.phase === 'error'}
+        <span class="status-badge error"><AlertTriangle class="h-3 w-3" />失败</span>
       {/if}
     </div>
 
     <div class="actions-bar">
-      <Button variant="outline" size="sm" disabled={!configEditor.writable || isLoading} onclick={() => configEditor.saveLocal()}>保存本地</Button>
       <Button
-        variant="outline"
+        variant="ghost"
         size="sm"
         onclick={formatJson}
         disabled={!configEditor.draftJson || isLoading || !!configEditor.readOnlyReason}
@@ -250,22 +246,23 @@
       >
         格式化
       </Button>
+      {#if canReset}
+        <Button
+          variant="ghost"
+          size="sm"
+          onclick={handleReset}
+          title="撤销未保存的修改"
+        >
+          <RotateCcw class="h-3.5 w-3.5" />
+          撤销
+        </Button>
+      {/if}
       <Button
-        variant="outline"
-        size="sm"
-        onclick={handleReset}
-        disabled={!canReset}
-        title="放弃修改，恢复已读取的本地来源文本；不改变运行态"
-      >
-        <RotateCcw class="h-3.5 w-3.5" />
-        重置
-      </Button>
-      <Button
-        variant="outline"
+        variant="ghost"
         size="sm"
         onclick={handleValidate}
         disabled={!canValidate || isLoading}
-        title="校验配置，不应用到内核"
+        title="仅校验配置语法，不应用到内核"
       >
         {#if configEditor.phase === 'validating'}
           <Loader2 class="h-3.5 w-3.5 animate-spin" />
@@ -276,28 +273,29 @@
       </Button>
       {#if configEditor.supportsPlanApply}
         <Button
-          variant="outline"
+          variant="ghost"
           size="sm"
           onclick={handlePlanApply}
           disabled={!canPlanApply || isLoading}
-          title="预检配置变更的影响范围（可热加载 vs 需重启）"
+          title="查看本次修改对运行中内核的影响"
         >
           {#if configEditor.phase === 'planning'}
             <Loader2 class="h-3.5 w-3.5 animate-spin" />
           {:else}
             <ScanSearch class="h-3.5 w-3.5" />
           {/if}
-          预检
+          影响分析
         </Button>
       {/if}
+      <Button variant="outline" size="sm" disabled={!configEditor.writable || isLoading} onclick={() => configEditor.saveLocal()}>保存</Button>
       <Button
         size="sm"
         variant={needsConfirmApply ? 'destructive' : 'default'}
         onclick={handleApply}
         disabled={!canApply || isLoading || needsConfirmApply}
         title={needsConfirmApply
-          ? '当前客户端安全启动及固定材料通道未适配；保留影响，可保存本地待应用'
-          : '校验、预检并热加载到运行中的内核'}
+          ? '此修改需要重启内核，请先保存本地再重启内核'
+          : '保存并热更新到运行中的内核'}
       >
         {#if configEditor.phase === 'applying'}
           <Loader2 class="h-3.5 w-3.5 animate-spin" />
@@ -306,7 +304,7 @@
         {:else}
           <Send class="h-3.5 w-3.5" />
         {/if}
-        {needsConfirmApply ? '重启并应用' : '应用'}
+        {needsConfirmApply ? '需重启内核' : '应用'}
       </Button>
     </div>
   </div>
@@ -413,27 +411,13 @@
     </div>
   {/if}
 
-  {#if configEditor.compositionLayers.length > 0}
-    <div class="composition-strip">
-      <span class="composition-title">客户端组合层</span>
-      {#each configEditor.compositionLayers as layer (layer.source)}
-        <span class:changed={layer.changedPaths.length > 0} class="layer-chip">
-          {layer.source}{layer.changedPaths.length > 0 ? ` · ${layer.changedPaths.length}` : ''}
-        </span>
-      {/each}
-    </div>
-  {/if}
-
-  <div class="workspace-tabs" role="tablist" aria-label="配置层级">
-    <button data-slot="surface-button" class:active={workspaceView === 'source'} onclick={() => workspaceView = 'source'}>来源编辑</button>
-    <button data-slot="surface-button" class:active={workspaceView === 'overrides'} onclick={() => workspaceView = 'overrides'}>客户端覆盖</button>
-    <button data-slot="surface-button" class:active={workspaceView === 'effective'} onclick={() => workspaceView = 'effective'}>最终生效</button>
-  </div>
-
   <!-- Workspace views -->
   {#if configEditor.phase !== 'idle'}
-    {#if configEditor.readOnlyReason}<p>来源正文只读且未提供，请使用来源管理入口。</p>
-      {#if configEditor.dirty}<p>此前普通来源的未保存草稿仍保留，当前不可提交：</p><Textarea aria-label="此前普通来源草稿" readonly value={configEditor.draftJson} />{/if}
+    {#if configEditor.readOnlyReason}
+      <div class="empty-editor">
+        <span class="empty-text">当前配置为只读托管来源，请在来源插件中管理。</span>
+      </div>
+      {#if configEditor.dirty}<Textarea aria-label="未保存的草稿" readonly value={configEditor.draftJson} />{/if}
     {:else if workspaceView === 'source'}
       <div class="editor-container">
         <div class="line-numbers">
@@ -443,7 +427,7 @@
         </div>
         <Textarea
           bind:ref={textareaRef}
-          class="font-mono flex-1 resize-none whitespace-pre border-0 rounded-none bg-transparent py-2.5 px-3 text-[10.5px] leading-[1.55] [tab-size:2]"
+          class="font-mono flex-1 resize-none whitespace-pre border-0 rounded-none bg-transparent py-2.5 px-3 text-[11px] leading-[1.55] [tab-size:2]"
           spellcheck="false"
           aria-label="来源配置 JSON"
           value={configEditor.draftJson}
@@ -455,29 +439,36 @@
       </div>
     {:else if workspaceView === 'overrides'}
       <div class="read-view">
-        <div class="view-note">网络设置全局生效，端点偏好属于当前配置；不会写回订阅来源。</div>
+        <div class="view-note">客户端本地设置（网络、DNS、端点等）会叠加在原始配置之上，不会修改订阅源文件。</div>
         <pre>{configEditor.localEditsJson}</pre>
       </div>
     {:else}
       <div class="read-view effective-view">
-        <div class="view-note">{configEditor.runtime?.confirmed ? '此合成版本已通过运行身份与事务回执确认。' : '这是本地合成候选，尚未确认运行生效；不是已提交成功的运行配置。'}</div>
+        <div class="view-note">{configEditor.runtime?.confirmed ? '这是当前运行中内核生效的最终配置。' : '这是合并后的预览配置，点击「应用」后生效。'}</div>
         <pre>{configEditor.effectiveJson}</pre>
       </div>
     {/if}
   {:else}
     <div class="empty-editor">
-      <span class="empty-text">点击刷新按钮加载当前活动配置</span>
+      <span class="empty-text">点击右上角刷新按钮加载当前配置</span>
     </div>
   {/if}
 
   <KernelSettingsTransfer />
+
+  <details class="diagnostics-drawer">
+    <summary>高级诊断：本地恢复记录（只读）</summary>
+    <div class="diagnostics-body">
+      <StorageInspectionPanel kind="workspace" scopeKey={JSON.stringify([configEditor.profileName, configEditor.readOnlyReason, configEditor.conflict])} />
+    </div>
+  </details>
 </div>
 
 <Dialog.Root bind:open={recoveryConfirm}>
   <Dialog.Content class="workspace-recovery-confirm">
-    <Dialog.Header><Dialog.Title>完成原操作的本地发布？</Dialog.Title><Dialog.Description>只使用已检查的原操作及其冻结候选；不会重新预检、重新应用运行配置或重建 TUN。取消保留草稿与原屏障。</Dialog.Description></Dialog.Header>
-    <Dialog.Body><p class="operation-id">{reviewedPlanId}</p><p>来源、覆盖、规则或运行身份变化后，原检查失效，需重新核对。</p></Dialog.Body>
-    <Dialog.Footer><Button variant="outline" onclick={() => { recoveryConfirm = false; reviewedToken = null; reviewedPlanId = null; }}>取消</Button><Button disabled={!configEditor.canCompleteLocal || !reviewedToken || reviewedToken !== configEditor.recoveryReview?.reviewId || reviewedPlanId !== configEditor.recoveryReview?.planId} onclick={() => { const token = reviewedToken; recoveryConfirm = false; reviewedToken = null; reviewedPlanId = null; if (token) void configEditor.completeLocal(token); }}>确认完成本地发布</Button></Dialog.Footer>
+    <Dialog.Header><Dialog.Title>完成上次配置的本地保存？</Dialog.Title><Dialog.Description>仅将上次已生效的配置写入本地记录，不会重新提交到内核或重建 TUN。</Dialog.Description></Dialog.Header>
+    <Dialog.Body><p class="operation-id">操作编号：{reviewedPlanId}</p></Dialog.Body>
+    <Dialog.Footer><Button variant="outline" onclick={() => { recoveryConfirm = false; reviewedToken = null; reviewedPlanId = null; }}>取消</Button><Button disabled={!configEditor.canCompleteLocal || !reviewedToken || reviewedToken !== configEditor.recoveryReview?.reviewId || reviewedPlanId !== configEditor.recoveryReview?.planId} onclick={() => { const token = reviewedToken; recoveryConfirm = false; reviewedToken = null; reviewedPlanId = null; if (token) void configEditor.completeLocal(token); }}>确认保存</Button></Dialog.Footer>
   </Dialog.Content>
 </Dialog.Root>
 
@@ -504,10 +495,99 @@
     min-width: 0;
   }
 
+  .title-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
   .title {
     font-size: 13px;
     font-weight: 700;
     color: var(--foreground);
+  }
+
+  .profile-chip {
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--muted);
+    color: var(--foreground);
+    font-size: 10.5px;
+    font-weight: 500;
+  }
+
+  .runtime-pill {
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--warning, #f59e0b) 30%, var(--border));
+    color: var(--muted-foreground);
+    font-size: 10.5px;
+    font-family: var(--font-mono);
+  }
+
+  .runtime-pill.confirmed {
+    border-color: color-mix(in srgb, var(--success, #22c55e) 35%, var(--border));
+    color: var(--success, #16a34a);
+  }
+
+  .notice-banner {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    font-size: 11.5px;
+    line-height: 1.5;
+  }
+
+  .notice-banner.warning {
+    border-color: color-mix(in srgb, var(--warning, #f59e0b) 35%, var(--border));
+    background: color-mix(in srgb, var(--warning, #f59e0b) 6%, transparent);
+    color: var(--foreground);
+  }
+
+  .notice-banner.muted {
+    background: var(--muted);
+    color: var(--muted-foreground);
+  }
+
+  .notice-banner p,
+  .recovery-desc,
+  .recovery-meta {
+    margin: 0;
+    font-size: 11.5px;
+    line-height: 1.5;
+    color: var(--muted-foreground);
+  }
+
+  .banner-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 2px;
+  }
+
+  .diagnostics-drawer {
+    margin-top: 2px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    padding: 8px 12px;
+  }
+
+  .diagnostics-drawer summary {
+    cursor: pointer;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+    user-select: none;
+  }
+
+  .diagnostics-body {
+    margin-top: 10px;
   }
 
   .desc {
@@ -810,27 +890,30 @@
   }
 
   .workspace-tabs {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    padding: 3px;
-    border-radius: var(--radius-lg);
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: var(--radius-md);
     background: var(--muted);
   }
 
   .workspace-tabs button {
-    min-height: 44px;
+    min-height: 26px;
+    padding: 0 9px;
     border: 0;
-    border-radius: var(--radius-md);
+    border-radius: calc(var(--radius-md) - 2px);
     background: transparent;
     color: var(--muted-foreground);
-    font-size: 10.5px;
+    font-size: 11px;
     cursor: pointer;
+    white-space: nowrap;
   }
 
   .workspace-tabs button.active {
     background: var(--card);
     color: var(--foreground);
-    font-weight: 650;
+    font-weight: 600;
     box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
   }
 

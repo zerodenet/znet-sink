@@ -912,6 +912,36 @@ pub(crate) fn complete(dir: &Path, id: &str, expected: i64) -> AppResult<Record>
     Ok(record)
 }
 
+/// Explicitly clear a stuck pending recovery record for a subscription so the
+/// user can re-sync or delete the subscription instead of being locked forever.
+pub(crate) fn abandon_for_subscription(dir: &Path, subscription_id: &str) -> AppResult<bool> {
+    let mut connection = db_open(dir)?;
+    let tx = immediate_transaction(&mut connection).map_err(|_| failure())?;
+    let deleted = safe(tx.execute(
+        "DELETE FROM ordinary_subscription_recovery WHERE subscription_id=?1 AND stage!='complete'",
+        [subscription_id],
+    ))?;
+    if deleted > 0 {
+        let mut graph = load_graph(&tx)?;
+        if let Some(sub) = graph
+            .subscriptions
+            .iter_mut()
+            .find(|s| s.id == subscription_id)
+        {
+            if sub.last_error.as_deref()
+                == Some(crate::services::subscription_reconciliation::UNKNOWN_APPLY_MESSAGE)
+            {
+                sub.last_error = None;
+            }
+            replace_subscriptions(&tx, &graph.subscriptions).map_err(|_| failure())?;
+        }
+        finish_tx(tx, dir)?;
+        return Ok(true);
+    }
+    drop(tx);
+    Ok(false)
+}
+
 #[cfg(test)]
 #[path = "ordinary_recovery/tests.rs"]
 mod tests;

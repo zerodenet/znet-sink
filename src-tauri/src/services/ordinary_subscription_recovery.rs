@@ -588,6 +588,28 @@ fn publish_at_with_delivery_gate(
     })
 }
 
+pub(crate) fn abandon_for_subscription(
+    state: &AppState,
+    id: &str,
+) -> AppResult<SubscriptionProfile> {
+    let dir = super::data_dir()?;
+    let removed_ledger = ledger::abandon_for_subscription(&dir, id)?;
+    let mut subscriptions = lock(state.subscriptions(), "subscription")?;
+    let Some(index) = subscriptions.iter().position(|item| item.id == id) else {
+        return Err(AppError::not_found("subscription", id));
+    };
+    let cleared_error = subscriptions[index].last_error.as_deref()
+        == Some(crate::services::subscription_reconciliation::UNKNOWN_APPLY_MESSAGE);
+    if cleared_error {
+        subscriptions[index].last_error = None;
+        subscriptions[index].updated_at_unix_ms = crate::services::common::now_unix_ms();
+        if !removed_ledger {
+            super::domain_store::save_subscriptions(&subscriptions)?;
+        }
+    }
+    Ok(subscriptions[index].clone())
+}
+
 #[cfg(test)]
 #[path = "ordinary_subscription_recovery_tests.rs"]
 pub(crate) mod tests;

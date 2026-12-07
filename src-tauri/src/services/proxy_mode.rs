@@ -46,6 +46,43 @@ pub async fn set(
         &input.mode,
         common::normalize_optional(input.global_outbound).as_deref(),
     )?;
+    // `mode` changes do not alter `/route/rules` or `/route/rule_sets`. Keep
+    // any routeRules / ruleSetReferences overlay bound to the previous source
+    // aligned with the updated mode digest so switching modes does not brick
+    // composition.
+    if let (Some(prev_content), Some(next_content)) =
+        (previous.content.as_ref(), candidate.content.as_ref())
+    {
+        if let (Ok(old_digest), Ok(new_digest)) = (
+            crate::configuration::route_rules::source_digest(prev_content),
+            crate::configuration::route_rules::source_digest(next_content),
+        ) {
+            if old_digest != new_digest {
+                let mut app = common::lock(state.app_config(), "app_config")?.clone();
+                let mut updated_overlay = false;
+                if let Some(edits) = app.profile_edits.get_mut(&previous.id) {
+                    for key in ["routeRules", "ruleSetReferences"] {
+                        if let Some(obj) = edits.get_mut(key).and_then(Value::as_object_mut) {
+                            if obj.get("sourceDigest").and_then(Value::as_str)
+                                == Some(old_digest.as_str())
+                            {
+                                obj.insert(
+                                    "sourceDigest".into(),
+                                    Value::String(new_digest.clone()),
+                                );
+                                updated_overlay = true;
+                            }
+                        }
+                    }
+                }
+                if updated_overlay {
+                    let config_path = crate::services::app_config_store::default_config_path()?;
+                    crate::services::app_config_store::save(&config_path, &app)?;
+                    *common::lock(state.app_config(), "app_config")? = app;
+                }
+            }
+        }
+    }
     // The same confirmed apply-and-persist path owns profile edits, subscription
     // updates and mode changes. A rejected/timed-out apply never implies restart.
     proxy_config::upsert_runtime_locked(app_handle.clone(), profile_input(candidate)).await?;

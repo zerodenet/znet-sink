@@ -1,4 +1,4 @@
-import { applyConfigWorkspace, getConfigWorkspaceSnapshot, planConfigWorkspace, saveConfigWorkspaceLocal, formatConfigWorkspace, validateConfigWorkspace, inspectConfigWorkspaceOperation, discardConfigWorkspacePlan, reviewConfigWorkspaceRecovery, completeConfigWorkspaceLocal } from '$lib/services/core';
+import { applyConfigWorkspace, getConfigWorkspaceSnapshot, planConfigWorkspace, saveConfigWorkspaceLocal, formatConfigWorkspace, validateConfigWorkspace, inspectConfigWorkspaceOperation, discardConfigWorkspacePlan, reviewConfigWorkspaceRecovery, completeConfigWorkspaceLocal, abandonConfigWorkspaceRecovery } from '$lib/services/core';
 import { proxyConfigSignal } from '$lib/services/proxy-config-signal.svelte';
 import { normalizeConfigValidationError } from '$lib/services/config-validation';
 import { success, warning } from '$lib/services/toast.svelte';
@@ -17,8 +17,9 @@ export interface WorkspacePorts {
   discard(planId: string): Promise<void>;
   review(planId: string): Promise<ConfigWorkspaceRecoveryReview>;
   complete(input: { planId: string; reviewId: string }): Promise<ConfigWorkspaceOperation>;
+  abandon?(planId: string): Promise<ConfigWorkspaceSnapshot>;
 }
-const defaultPorts: WorkspacePorts = { snapshot: getConfigWorkspaceSnapshot, plan: planConfigWorkspace, validate: validateConfigWorkspace, format: formatConfigWorkspace, save: saveConfigWorkspaceLocal, apply: applyConfigWorkspace, operation: inspectConfigWorkspaceOperation, discard: discardConfigWorkspacePlan, review: reviewConfigWorkspaceRecovery, complete: completeConfigWorkspaceLocal };
+const defaultPorts: WorkspacePorts = { snapshot: getConfigWorkspaceSnapshot, plan: planConfigWorkspace, validate: validateConfigWorkspace, format: formatConfigWorkspace, save: saveConfigWorkspaceLocal, apply: applyConfigWorkspace, operation: inspectConfigWorkspaceOperation, discard: discardConfigWorkspacePlan, review: reviewConfigWorkspaceRecovery, complete: completeConfigWorkspaceLocal, abandon: abandonConfigWorkspaceRecovery };
 const message = (error: unknown, fallback: string): string => {
   // Workspace backend errors use fixed public messages; do not stringify arbitrary error objects.
   return error && typeof error === 'object' && 'message' in error && typeof error.message === 'string' ? error.message : fallback;
@@ -261,6 +262,27 @@ export class ConfigWorkspaceService {
       }
     } catch { if (edit !== this.editVersion || this.conflict || this.operationId !== null) return false; this.conflict = true; this.phase = 'loaded'; this.lastError = '原事务回执已保存为历史，工作区刷新失败；保留草稿，请手动核对当前状态'; }
     return true;
+  }
+  async abandonOperation(): Promise<boolean> {
+    const id = this.operationId;
+    if (!id || this.busy || !this.ports.abandon) return false;
+    this.recoveryReview = null;
+    this.recoveryVersion = -1;
+    this.phase = 'checking';
+    this.lastError = null;
+    try {
+      const snapshot = await this.tracked(() => this.ports.abandon!(id));
+      this.acceptSnapshot(snapshot);
+      this.phase = this.operationId ? 'unknown' : 'loaded';
+      if (!this.operationId) {
+        success('已清除未确认记录，可以继续编辑配置');
+      }
+      return !this.operationId;
+    } catch (error) {
+      this.phase = this.operationId ? 'unknown' : 'error';
+      this.lastError = message(error, '解除锁定失败，请重试');
+      return false;
+    }
   }
   reset(): void { this.updateDraft(this.sourceJson); this.lastError = null; }
 }

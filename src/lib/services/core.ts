@@ -520,6 +520,9 @@ export async function reviewConfigWorkspaceRecovery(planId: string): Promise<imp
 export async function completeConfigWorkspaceLocal(input: { planId: string; reviewId: string }): Promise<ConfigWorkspaceOperation> {
   return invoke('gui_config_workspace_complete_local', { input });
 }
+export async function abandonConfigWorkspaceRecovery(planId: string): Promise<ConfigWorkspaceSnapshot> {
+  return invoke('gui_config_workspace_abandon_recovery', { planId });
+}
 
 // Mode hot-switch
 

@@ -3,6 +3,7 @@
   import * as Dialog from '$lib/components/ui/dialog';
   import { Button } from '$lib/components/ui/button';
   import {
+    abandonSubscriptionRecovery,
     reconcileUnknownSubscription,
     recoverConfirmedSubscriptionLocal,
     type SubscriptionReconciliation,
@@ -21,6 +22,7 @@
     result = $state<SubscriptionReconciliation | null>(null),
     failure = $state<string | null>(null);
   let saving = $state(false),
+    abandoning = $state(false),
     attempted = $state(false),
     saved = $state(false);
   let alive = true,
@@ -36,6 +38,7 @@
     generation++;
     checking = false;
     saving = false;
+    abandoning = false;
     attempted = false;
     saved = false;
     result = null;
@@ -112,6 +115,24 @@
           '本地保存未确认，原核对记录保留。不会重新下载或提交运行配置；请重新核对后再决定是否保存。';
     } finally {
       if (alive && generation === current) saving = false;
+    }
+  }
+  async function abandon() {
+    if (checking || saving || abandoning || saved) return;
+    const current = ++generation;
+    abandoning = true;
+    failure = null;
+    try {
+      await abandonSubscriptionRecovery(target.id);
+      if (!alive || generation !== current) return;
+      saved = true;
+      await onRecovered?.();
+      onClose();
+    } catch {
+      if (alive && generation === current)
+        failure = '未能放弃未确认记录，请刷新后重试。';
+    } finally {
+      if (alive && generation === current) abandoning = false;
     }
   }
 </script>
@@ -208,8 +229,13 @@
           onclick={inspect}
           >{result || failure ? '重新核对' : '读取核对状态'}</Button
         >{/if}
+      {#if !saved && (failure || (result && !result.canResolve))}<Button
+          variant="outline"
+          disabled={checking || saving || abandoning}
+          onclick={abandon}>{abandoning ? '解锁中…' : '放弃未确认记录并解锁'}</Button
+        >{/if}
       {#if result?.canResolve && !saved}<Button
-          disabled={checking || saving || attempted}
+          disabled={checking || saving || abandoning || attempted}
           onclick={recover}>完成本地保存</Button
         >{/if}
     </Dialog.Footer>

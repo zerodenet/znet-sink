@@ -92,9 +92,7 @@
     <div class="config-row">
       <div class="config-row-label">
         <span class="label-text">代理监听</span>
-        <span class="label-desc">
-          切换配置后仍使用此设置，系统代理跟随实际端口。恢复后采用当前配置值。
-        </span>
+        <span class="label-desc">本地代理监听地址与端口，系统代理自动跟随。</span>
       </div>
 
       <div class="endpoint-editor">

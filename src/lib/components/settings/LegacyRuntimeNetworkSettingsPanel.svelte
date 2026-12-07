@@ -95,7 +95,7 @@
     <div class="config-row">
       <div class="config-row-label">
         <span class="label-text">UDP 上游空闲时间</span>
-        <span class="label-desc">上游 UDP 会话在没有收发数据达到该时长后回收。值太小会让间歇通信频繁重建，值太大会让闲置会话占用更久。</span>
+        <span class="label-desc">无数据收发达到该时长后回收上游 UDP 会话。</span>
       </div>
       <div class="editor">
         <div class="field"><Input type="number" min="1" step="1" class="w-24 font-mono" aria-label="UDP 上游空闲时间" bind:value={udpIdleSeconds} oninput={() => (saved = false)} disabled={saving} /><span>秒</span></div>
