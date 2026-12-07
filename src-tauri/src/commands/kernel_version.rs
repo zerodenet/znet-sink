@@ -28,7 +28,6 @@ pub async fn kernel_install_version(
     install_dir: Option<String>,
     app: tauri::AppHandle,
 ) -> AppResult<KernelInstallResult> {
-    let _operation = state.proxy_config_operation().lock().await;
     kernel_manager::report_install_stage(
         &app,
         &version,
@@ -50,6 +49,9 @@ pub async fn kernel_install_version(
     .await
     .map_err(|e| crate::errors::AppError::internal(format!("install thread panicked: {e}")))??;
 
+    // Only serialize the actual binary swap and runtime restart; never hold the
+    // global operation lock across the multi-minute HTTP download and extract.
+    let _operation = state.proxy_config_operation().lock().await;
     upgrade::apply(app, state.inner(), outcome).await
 }
 

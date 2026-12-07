@@ -239,30 +239,31 @@ fn cleanup_failed_connect(state: State<'_, AppState>) {
 
 async fn wait_for_health(state: &AppState) -> AppResult<GuiCoreHealth> {
     // Give the core a moment to create its IPC pipe before we start hammering it.
-    let _ = tauri::async_runtime::spawn_blocking(|| {
-        std::thread::sleep(HEALTH_WAIT_INITIAL_DELAY);
-    })
-    .await;
+    tokio::time::sleep(HEALTH_WAIT_INITIAL_DELAY).await;
 
     let started = Instant::now();
     let mut last_error = None;
+    let mut last_unhealthy = None;
 
     let adapter = ZeroAdapter::new();
     while started.elapsed() < HEALTH_WAIT_TIMEOUT {
         let opts = default_ipc_opts(state);
         match adapter.readiness_health(opts).await {
             Ok(health) if health.healthy => return Ok(health),
-            Ok(health) => return Ok(health),
+            Ok(health) => {
+                last_unhealthy = Some(health);
+                tokio::time::sleep(HEALTH_WAIT_INTERVAL).await;
+            }
             Err(error) => {
                 last_error = Some(error);
-                let _ = tauri::async_runtime::spawn_blocking(|| {
-                    std::thread::sleep(HEALTH_WAIT_INTERVAL);
-                })
-                .await;
+                tokio::time::sleep(HEALTH_WAIT_INTERVAL).await;
             }
         }
     }
 
+    if let Some(health) = last_unhealthy {
+        return Ok(health);
+    }
     Err(last_error.unwrap_or_else(|| AppError::internal("core health check timed out")))
 }
 

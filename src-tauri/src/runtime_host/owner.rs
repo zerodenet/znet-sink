@@ -33,7 +33,7 @@ impl Drop for ManagedCoreProcess {
                 }
             }
         }
-        self.stderr_handle.take().map(|h| h.join());
+        drop(self.stderr_handle.take());
     }
 }
 

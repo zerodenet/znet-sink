@@ -431,7 +431,7 @@ async fn apply(
         }
         return Ok(confirmed);
     }
-    if !matches(&before.tun, previous) {
+    if !matches_plan(&before.tun, previous) {
         return Err(conflict());
     }
     let mut expected = before.identity;

@@ -155,10 +155,17 @@ fn subscribe_and_forward_events(
                             None,
                         );
                         receiver = conn.subscribe_events();
-                        let snapshot = resync_snapshot(&app, subscription, &observer)?;
-                        runtime = snapshot.get("runtime").cloned().unwrap_or_default();
-                        emit_status(&app, generation, "subscribed", None, Some(snapshot));
-                        continue;
+                        match resync_snapshot(&app, subscription, &observer) {
+                            Ok(snapshot) => {
+                                runtime = snapshot.get("runtime").cloned().unwrap_or_default();
+                                emit_status(&app, generation, "subscribed", None, Some(snapshot));
+                                continue;
+                            }
+                            Err(_) => {
+                                closed = true;
+                                break;
+                            }
+                        }
                     }
                     if !event_matches_runtime(&source_event, &runtime) {
                         // A peer can replace its runtime without closing IPC.

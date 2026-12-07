@@ -245,13 +245,13 @@ pub async fn gui_select_policy(
     target_tag: String,
     expected_scope: Option<ClientScope>,
 ) -> AppResult<GuiPolicySelectionResult> {
-    let _operation = state.proxy_config_operation().lock().await;
     state.ensure_client_scope(expected_scope.as_ref())?;
     let opts = default_opts(state.inner());
     let result = ZeroAdapter::new()
         .select_policy(policy_tag.clone(), target_tag.clone(), opts)
         .await?;
     if result.accepted {
+        state.ensure_client_scope(expected_scope.as_ref())?;
         let selected = result.selected.as_deref().unwrap_or(&target_tag);
         crate::services::policy_selection::record_active_configuration_selection(
             state.inner(),

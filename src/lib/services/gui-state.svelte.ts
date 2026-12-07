@@ -222,7 +222,8 @@ class GuiStateStore {
       this.internetSharingWarningShown = internetSharingWarning;
     } catch {
       if (!gate.canApply(request)) return;
-      this.selfTest = null;
+      // Preserve the last trusted self-test snapshot through transient IPC
+      // errors so primary connect/core/TUN controls do not permanently lock out.
     }
   }
 
@@ -327,6 +328,7 @@ class GuiStateStore {
       this.refreshPolicyGroups(),
       this.refreshTunStatus(),
       this.refreshCapabilities(),
+      ...(this.selfTest === null ? [this.refreshSelfTest()] : []),
     ]);
   }
 

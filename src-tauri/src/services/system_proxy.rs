@@ -374,8 +374,10 @@ fn set_proxy_platform(
     if enable {
         let bypass: Vec<_> = bypass
             .iter()
-            .filter(|value| value.as_str() != "<local>")
+            .map(|value| value.trim())
+            .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("<local>"))
             .map(|value| value.trim_matches(['[', ']']).to_string())
+            .filter(|value| !value.is_empty())
             .collect();
         for service in &services {
             commands.push(macos_bypass::command(service, &bypass));
@@ -450,10 +452,12 @@ fn capture_backup_platform() -> AppResult<ProxyBackup> {
 #[cfg(target_os = "macos")]
 fn restore_platform(backup: &ProxyBackup) -> AppResult<()> {
     let services = active_network_services()?;
-    let web = backup
-        .enabled
+    let web = (backup.enabled && !backup.host.is_empty() && backup.port > 0)
         .then_some((backup.host.as_str(), backup.port));
-    let socks = (backup.enabled && backup.socks_enabled)
+    let socks = (backup.enabled
+        && backup.socks_enabled
+        && !backup.socks_host.is_empty()
+        && backup.socks_port > 0)
         .then_some((backup.socks_host.as_str(), backup.socks_port));
     let mut commands = macos_proxy_commands(&services, web, socks);
     for service in &services {
@@ -807,8 +811,10 @@ fn query_internet_setting(value_name: &str) -> Option<String> {
             continue;
         };
         let rest = rest.trim_start();
-        // rest = "REG_SZ    <value>" — skip the type token to get the value.
-        let kind_end = rest.find(' ')?;
+        // rest = "REG_SZ    <value>" or "REG_SZ" when empty — skip the type token.
+        let Some(kind_end) = rest.find(char::is_whitespace) else {
+            return Some(String::new());
+        };
         return Some(rest[kind_end..].trim().to_string());
     }
     None
@@ -906,17 +912,31 @@ fn notify_settings_changed() {
 }
 
 #[cfg(target_os = "windows")]
-fn parse_server(server: &str) -> (String, u16) {
-    if let Some((_, value)) = server.split(';').find_map(|item| item.split_once('=')) {
-        return value
-            .split_once(':')
-            .map(|(h, p)| (h.to_string(), p.parse::<u16>().unwrap_or(0)))
+fn parse_host_port(raw: &str) -> (String, u16) {
+    let trimmed = raw.trim();
+    let without_scheme = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(trimmed);
+    let authority = without_scheme.split('/').next().unwrap_or(without_scheme);
+    if let Some(rest) = authority.strip_prefix('[') {
+        return rest
+            .split_once("]:")
+            .map(|(h, p)| (h.trim().to_string(), p.trim().parse::<u16>().unwrap_or(0)))
             .unwrap_or_default();
     }
-    server
-        .split_once(':')
-        .map(|(h, p)| (h.to_string(), p.parse::<u16>().unwrap_or(0)))
+    authority
+        .rsplit_once(':')
+        .map(|(h, p)| (h.trim().to_string(), p.trim().parse::<u16>().unwrap_or(0)))
         .unwrap_or_default()
+}
+
+#[cfg(target_os = "windows")]
+fn parse_server(server: &str) -> (String, u16) {
+    if let Some((_, value)) = server.split(';').find_map(|item| item.split_once('=')) {
+        return parse_host_port(value);
+    }
+    parse_host_port(server)
 }
 
 #[cfg(target_os = "windows")]
@@ -924,9 +944,8 @@ fn parse_named_server(server: &str, name: &str) -> (String, u16) {
     server
         .split(';')
         .filter_map(|item| item.split_once('='))
-        .find(|(key, _)| key.eq_ignore_ascii_case(name))
-        .and_then(|(_, value)| value.split_once(':'))
-        .map(|(host, port)| (host.to_string(), port.parse().unwrap_or(0)))
+        .find(|(key, _)| key.trim().eq_ignore_ascii_case(name))
+        .map(|(_, value)| parse_host_port(value))
         .unwrap_or_default()
 }
 
@@ -1355,8 +1374,10 @@ pub fn bypass_matches(bypass: &[String]) -> AppResult<bool> {
     {
         let expected: std::collections::BTreeSet<_> = bypass
             .iter()
-            .filter(|v| v.as_str() != "<local>")
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("<local>"))
             .map(|v| v.trim_matches(['[', ']']).to_ascii_lowercase())
+            .filter(|v| !v.is_empty())
             .collect();
         for service in active_network_services()? {
             let output = run_networksetup_output(&["-getproxybypassdomains", &service])?;

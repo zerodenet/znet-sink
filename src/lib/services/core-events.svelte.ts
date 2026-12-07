@@ -73,13 +73,23 @@ class CoreEventsService {
   private _unlistenTrafficRate: UnlistenFn | null = null;
   private _activeGeneration: number | null = null;
   private _lifecycle = new EventLifecycleQueue();
+  private _retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private _retryAttempts = 0;
 
   private _stopped = true;
+  private _clearRetryTimer() {
+    if (this._retryTimer !== null) {
+      clearTimeout(this._retryTimer);
+      this._retryTimer = null;
+    }
+  }
   start(events?: string[]): Promise<void> {
+    this._clearRetryTimer();
     return this._lifecycle.enqueue(() => this._start(events));
   }
 
   private async _start(events?: string[]) {
+    this._clearRetryTimer();
     // The app lifecycle owns this stream. Repeated calls must not rotate the
     // backend generation because an older async start can otherwise overwrite
     // the active generation selected by a newer call.
@@ -167,17 +177,32 @@ class CoreEventsService {
       const sub = await startGuiEvents(events);
       if (this._startOverflow) throw new Error('Observation startup event buffer overflow; retry subscription');
       this._activeGeneration = sub.generation;
+      this._retryAttempts = 0;
       const pending = this._starting;
       this._starting = null;
       for (const incoming of pending ?? []) this._receive(incoming);
     } catch (e) {
+      const overflow = this._startOverflow;
       await this._stop();
       this.status = 'error';
       this.lastError = String(e);
+      if (!overflow && this._retryAttempts < 5) {
+        const delayMs = Math.min(15_000, 2_000 * (this._retryAttempts + 1));
+        this._retryAttempts += 1;
+        this._retryTimer = setTimeout(() => {
+          this._retryTimer = null;
+          void this.start(events);
+        }, delayMs);
+        if (typeof this._retryTimer === 'object' && this._retryTimer && 'unref' in this._retryTimer) {
+          (this._retryTimer as { unref?: () => void }).unref?.();
+        }
+      }
     }
   }
 
   stop(): Promise<void> {
+    this._clearRetryTimer();
+    this._retryAttempts = 0;
     return this._lifecycle.enqueue(() => this._stop());
   }
 

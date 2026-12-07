@@ -49,7 +49,12 @@ pub async fn shutdown_managed_runtime(app_handle: AppHandle) {
         }
     }
     state.capabilities().shutdown();
-    let _operation = state.proxy_config_operation().lock().await;
+    let _operation = tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        state.proxy_config_operation().lock(),
+    )
+    .await
+    .ok();
     let stop_app = app_handle.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let state = stop_app.state::<AppState>();

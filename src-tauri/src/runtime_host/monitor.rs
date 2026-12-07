@@ -152,9 +152,7 @@ pub(super) fn spawn_monitor(
                 let legacy_tun_enabled = process.legacy_tun_enabled;
                 drop(process);
                 let capture_intent = CaptureIntent::suspend(state.inner(), legacy_tun_enabled);
-                if let Some(handle) = stderr_handle {
-                    let _ = handle.join();
-                }
+                drop(stderr_handle);
 
                 state.client_core_instance_lost();
                 let _ = app_handle.emit(
@@ -247,9 +245,16 @@ pub(super) fn spawn_monitor(
                 let Some(mut operation) =
                     state.runtime_host().monitor_operation(monitor_generation)
                 else {
+                    restart_budget = restart_budget.saturating_sub(1);
                     continue;
                 };
-                let result = spawn_core_child(state.inner(), &snapshot, &app_handle);
+                let launch_snapshot =
+                    crate::services::common::lock(state.app_config(), "app_config")
+                        .and_then(|cfg| {
+                            crate::services::core_config::snapshot_from_config(&cfg.core)
+                        })
+                        .unwrap_or_else(|_| snapshot.clone());
+                let result = spawn_core_child(state.inner(), &launch_snapshot, &app_handle);
                 operation.finish(&result);
                 drop(operation);
                 drop(_configuration_operation);

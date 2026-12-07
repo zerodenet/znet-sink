@@ -147,7 +147,7 @@ pub(super) fn spawn_core_child(
     if let Err((event, phase, error)) = ready {
         let _ = child.kill();
         let exit_status = child.wait().ok();
-        let _ = stderr_handle.join();
+        drop(stderr_handle);
         let exit_code = exit_status.and_then(|status| status.code());
         let message = format!(
             "core process failed {phase}: {} (code={})",

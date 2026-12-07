@@ -110,13 +110,19 @@ async fn reconcile(
             .map_err(|e| AppError::internal(e.to_string()))??;
         return Err(error);
     }
-    // Allow automatic backoff recovery for transient preflight probe failures
-    // (e.g. OS route table or wake-from-sleep settle delay) without ever
-    // re-prompting OS authorization for failed Guard::install() calls.
+    // Allow automatic backoff recovery for transient preflight probe or
+    // guardian-exit failures (e.g. OS route table or wake-from-sleep settle
+    // delay) without ever re-prompting OS authorization for failed install().
     if let Some((failed_target, failed_at, count)) = probe_retries.as_ref() {
+        let backoff_secs = match *count {
+            0 | 1 => 10,
+            2 => 15,
+            3 => 20,
+            _ => 30,
+        };
         if failed_target == &next
-            && *count < 3
-            && failed_at.elapsed() >= std::time::Duration::from_secs(10)
+            && *count < 6
+            && failed_at.elapsed() >= std::time::Duration::from_secs(backoff_secs)
         {
             let _ = tokio::task::spawn_blocking(retry_failed).await;
         } else if failed_target != &next {
@@ -157,9 +163,22 @@ async fn reconcile(
     if state.is_shutting_down() {
         return Ok(());
     }
-    tokio::task::spawn_blocking(move || ensure(&tun, pid))
+    let ensure_result = tokio::task::spawn_blocking(move || ensure(&tun, pid))
         .await
-        .map_err(|e| AppError::internal(e.to_string()))?
+        .map_err(|e| AppError::internal(e.to_string()))?;
+    if let Err(error) = &ensure_result {
+        // If an already-installed guardian exited unexpectedly on Windows/Linux
+        // (existing == true), schedule automatic backoff recovery rather than
+        // staying permanently latched in error.
+        if existing && error.message.contains("guardian exited") {
+            let next_count = match probe_retries.as_ref() {
+                Some((t, _, count)) if t == &next => count.saturating_add(1),
+                _ => 1,
+            };
+            *probe_retries = Some((next, std::time::Instant::now(), next_count));
+        }
+    }
+    ensure_result
 }
 
 /// Reconcile profile-owned and command-owned TUN with the same operation lock.

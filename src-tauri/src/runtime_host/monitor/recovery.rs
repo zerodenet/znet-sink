@@ -48,24 +48,26 @@ impl CaptureIntent {
     }
 
     pub(super) fn restore(
-        self,
+        mut self,
         state: &AppState,
         generation: u64,
         instance: &CoreProcessStatus,
     ) -> CaptureRecovery {
-        let tun_restore_error = self
-            .restore_tun(state, generation, instance, |config, options| {
-                tauri::async_runtime::block_on(tun::restore_app_tun(state, config, true, options))
-            })
-            .err();
+        // Restore system proxy first so a slow or failing TUN restore cannot
+        // leave the user offline for the entire TUN timeout window.
         let system_proxy_restore_error = self
-            .restore_proxy(
+            .restore_proxy_ref(
                 state,
                 generation,
                 instance,
                 local_proxy::wait_until_listening,
                 restart::SuspendedProxy::restore,
             )
+            .err();
+        let tun_restore_error = self
+            .restore_tun(state, generation, instance, |config, options| {
+                tauri::async_runtime::block_on(tun::restore_app_tun(state, config, true, options))
+            })
             .err();
         if let Some(error) = &tun_restore_error {
             log_error(state, "tun.restore", error);
@@ -110,15 +112,27 @@ impl CaptureIntent {
         apply(tun, options)
     }
 
+    #[cfg(all(test, unix))]
     fn restore_proxy(
-        self,
+        mut self,
         state: &AppState,
         generation: u64,
         instance: &CoreProcessStatus,
         wait: impl FnOnce(&str, u16) -> AppResult<()>,
         apply: impl FnOnce(restart::SuspendedProxy) -> AppResult<()>,
     ) -> AppResult<()> {
-        let Some(proxy) = self.proxy? else {
+        self.restore_proxy_ref(state, generation, instance, wait, apply)
+    }
+
+    fn restore_proxy_ref(
+        &mut self,
+        state: &AppState,
+        generation: u64,
+        instance: &CoreProcessStatus,
+        wait: impl FnOnce(&str, u16) -> AppResult<()>,
+        apply: impl FnOnce(restart::SuspendedProxy) -> AppResult<()>,
+    ) -> AppResult<()> {
+        let Some(proxy) = std::mem::replace(&mut self.proxy, Ok(None))? else {
             return Ok(());
         };
         let host = state.runtime_host();

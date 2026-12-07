@@ -143,7 +143,8 @@ struct Inner {
     next_pending_nonce: AtomicU64,
     event_tx: broadcast::Sender<Value>,
     alive: AtomicBool,
-    last_received_at_ms: AtomicU64,
+    started_at: Instant,
+    last_received_offset_ms: AtomicU64,
     /// Set during `connect()` so the reader can signal when the subscribe
     /// acknowledgement arrives.  Taken by the reader on first response
     /// frame whose `id` matches [`SUBSCRIBE_FRAME_ID`], then read by
@@ -202,7 +203,8 @@ impl MultiplexedConnection {
             next_pending_nonce: AtomicU64::new(1),
             event_tx,
             alive: AtomicBool::new(true),
-            last_received_at_ms: AtomicU64::new(crate::services::common::now_unix_ms()),
+            started_at: Instant::now(),
+            last_received_offset_ms: AtomicU64::new(0),
             subscribe_ack_tx: Mutex::new(Some(subscribe_ack_tx)),
         });
 
@@ -395,6 +397,8 @@ impl MultiplexedConnection {
                 )));
             }
             Err(_) => {
+                self.inner.remove_pending(&request_id);
+                self.retire();
                 let error = AppError {
                     code: "timeout",
                     message: "IPC request write result is unconfirmed; the in-flight write was not cancelled".into(),
@@ -483,8 +487,8 @@ impl MultiplexedConnection {
     }
 
     pub(crate) fn received_within(&self, window: Duration) -> bool {
-        let now = crate::services::common::now_unix_ms();
-        let last = self.inner.last_received_at_ms.load(Ordering::Acquire);
+        let now = self.inner.started_at.elapsed().as_millis() as u64;
+        let last = self.inner.last_received_offset_ms.load(Ordering::Acquire);
         now.saturating_sub(last) <= window.as_millis() as u64
     }
 
@@ -540,9 +544,10 @@ fn reader_loop(reader: KernelReader, inner: Arc<Inner>) {
             }
         };
 
-        inner
-            .last_received_at_ms
-            .store(crate::services::common::now_unix_ms(), Ordering::Release);
+        inner.last_received_offset_ms.store(
+            inner.started_at.elapsed().as_millis() as u64,
+            Ordering::Release,
+        );
 
         let is_response = frame
             .as_object()

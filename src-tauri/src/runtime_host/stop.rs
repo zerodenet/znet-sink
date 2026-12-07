@@ -76,7 +76,7 @@ fn stop_with_cleanup(
         super::cleanup::release_capture(cleanup_system_proxy, crate::capture::dns::release, || {
             system_proxy_guard::clear_on_exit(owned_listener)
         });
-    let (child, mut stderr_handle) = {
+    let (child, stderr_handle) = {
         let mut process = lock(state.runtime_host().process(), "core_process")?;
         refresh_locked_status(&mut process, state.inner())?;
         if process.child.is_some() {
@@ -107,15 +107,12 @@ fn stop_with_cleanup(
     let pid = child.id();
     let wait_result = stop_owned_child(&mut child, Duration::from_secs(5));
 
-    if wait_result.is_ok() {
-        if let Some(handle) = stderr_handle.take() {
-            let _ = handle.join();
-        }
-    }
-
     let mut process = lock(state.runtime_host().process(), "core_process")?;
     match wait_result {
         Ok(status) => {
+            // Detach stderr reader instead of blocking indefinitely if a
+            // grandchild inherited the pipe handle.
+            drop(stderr_handle);
             process.endpoint = None;
             process.status.state = CoreProcessState::Exited;
             process.status.pid = None;
