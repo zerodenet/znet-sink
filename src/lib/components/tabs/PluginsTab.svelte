@@ -264,9 +264,7 @@
       }
       const installed = await pluginApi.install(path);
       if (!alive) return;
-      snapshot = installed;
-      installOpen = false;
-      message = '插件已安装';
+      installationFinished(installed, review);
       toast.success('插件已安装');
     } catch (reason) {
       if (!alive) return;
@@ -449,10 +447,23 @@
     } finally { if (alive) { runningKey = null; await reload(true).catch(() => {}); } }
   }
   async function stop(component: PluginComponent) {
-    if (!component.review) return;
+    if (busy || !component.review) return;
     ++runGeneration;
-    try { snapshot = await pluginApi.stop(component.review.key, component.review); clearResult(); message = '组件已停用；已批准权限仍然保留'; error = ''; }
-    catch (reason) { error = getAppErrorInfo(reason, '停用失败').message; }
+    busy = true;
+    error = '';
+    message = '';
+    try {
+      snapshot = await pluginApi.stop(component.review.key, component.review);
+      if (!alive) return;
+      clearResult();
+      message = '组件已停用；已批准权限仍然保留';
+    } catch (reason) {
+      if (!alive) return;
+      error = getAppErrorInfo(reason, '停用失败').message;
+      await reload(true).catch(() => {});
+    } finally {
+      if (alive) busy = false;
+    }
   }
   async function revokePermissions(component: PluginComponent) {
     if (!component.review) return;
@@ -584,7 +595,7 @@
                   <div class="plugin-section-actions"><Button size="sm" disabled={busy || !configurationValid(component, configurationDrafts[componentKey(component)] ?? {})} onclick={() => saveConfiguration(component)}>保存配置</Button><Button size="sm" variant="outline" disabled={busy} onclick={() => loadConfigurationDraft(component)}>放弃草稿并重新载入</Button></div>
                 </div>
               {/if}
-              <details class="plugin-diagnostics"><summary>开发诊断</summary><div class="plugin-section-actions">{#if component.enabled}<Button size="sm" variant="outline" onclick={() => stop(component)}><Square size={14} />停用组件</Button>{/if}<Button size="sm" disabled={busy || runningKey !== null || !component.enabled || !!component.blocked} onclick={() => run(component)}><Play size={14} />运行诊断</Button></div>{#if result}<div class="plugins-result" role="status"><strong>{resultTitle}</strong><p>{resultDescription}</p><details><summary>查看技术结果</summary><pre>{result}</pre></details></div>{/if}</details>
+              <details class="plugin-diagnostics"><summary>开发诊断</summary><div class="plugin-section-actions">{#if component.enabled}<Button size="sm" variant="outline" disabled={busy} onclick={() => stop(component)}><Square size={14} />停用组件</Button>{/if}<Button size="sm" disabled={busy || runningKey !== null || !component.enabled || !!component.blocked} onclick={() => run(component)}><Play size={14} />运行诊断</Button></div>{#if result}<div class="plugins-result" role="status"><strong>{resultTitle}</strong><p>{resultDescription}</p><details><summary>查看技术结果</summary><pre>{result}</pre></details></div>{/if}</details>
             </section>
           {/each}
         {/if}
@@ -610,7 +621,7 @@
                 <label class="permission-row"><Choice checked={(permissionSelections[componentKey(component)] ?? []).includes(permissionKey(permission.request))} onchange={(event) => changePermission(component, permissionKey(permission.request), event.currentTarget.checked)} disabled={!permission.supported || component.enabled} /><span>{permissionLabel(permission.request.capability)}{permission.required ? '（必需）' : '（可选）'}<small>{permission.request.scope === 'self' ? '仅此插件的身份信息' : permission.request.scope}{permission.supported ? '' : ` · ${permission.unsupported_reason ?? '暂不可用'}`}</small></span></label>
               {/each}
               {#if component.permissions.length === 0}<p class="plugin-muted-block">此组件没有申请宿主访问权限。</p>{/if}
-              <div class="plugin-section-actions">{#if component.permissions.some(permission => permission.granted)}<Button size="sm" variant="ghost" disabled={busy} onclick={() => revokePermissions(component)}>撤销已批准权限</Button>{/if}{#if component.enabled}<Button size="sm" variant="outline" onclick={() => stop(component)}><Square size={14} />停用组件</Button>{:else}<Button size="sm" disabled={busy || !canApprove(component, permissionSelections[componentKey(component)] ?? [])} onclick={() => approve(component)}><ShieldCheck size={14} />允许并启用</Button>{/if}</div>
+              <div class="plugin-section-actions">{#if component.permissions.some(permission => permission.granted)}<Button size="sm" variant="ghost" disabled={busy} onclick={() => revokePermissions(component)}>撤销已批准权限</Button>{/if}{#if component.enabled}<Button size="sm" variant="outline" disabled={busy} onclick={() => stop(component)}><Square size={14} />停用组件</Button>{:else}<Button size="sm" disabled={busy || !canApprove(component, permissionSelections[componentKey(component)] ?? [])} onclick={() => approve(component)}><ShieldCheck size={14} />允许并启用</Button>{/if}</div>
             </div>
           {/each}
         </section>

@@ -89,7 +89,11 @@
   function editLocal(entry?: ConfigurationEntry) { editingProfileId = entry?.profileId ?? null; showLocal = true; }
   function update(source: SubscriptionProfile) {
     if (!canEdit || source.managedSource || subscriptionFailureSummary(source.lastError)?.unknown) return;
-    void run(source.id, async () => { await syncSubscription(source.id); toast.success('配置来源已更新'); });
+    void run(source.id, async () => {
+      await syncSubscription(source.id);
+      await guiState.refreshNodeStateAfterConfigChange();
+      toast.success('配置来源已更新');
+    });
   }
   function activate(entry: ConfigurationEntry) {
     if (!entry.profileId || !entry.hasContent || !canEdit) return;
@@ -128,6 +132,7 @@
     <div class="toolbar-actions">
       <Button size="icon" variant="ghost" aria-label="更新全部来源" title="更新全部来源" disabled={busy || !canEdit || unresolved || !entries.some(entry => entry.sources.some(source => source.enabled && !source.managedSource))} onclick={() => run('all', async () => {
         const result = await syncAllSubscriptions();
+        await guiState.refreshNodeStateAfterConfigChange();
         if (result.failed) toast.warning(`更新完成：成功 ${result.succeeded}/${result.total}，失败 ${result.failed}`);
         else toast.success(`已更新 ${result.succeeded} 个来源`);
       })}><CloudSync class="size-4" /></Button>

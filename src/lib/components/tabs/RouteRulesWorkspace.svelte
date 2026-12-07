@@ -274,6 +274,16 @@
     });
   }
 
+  let detailValuesRaw = $state('');
+  let detailValuesSyncKey = '';
+  $effect(() => {
+    const syncKey = `${selectedEntry?.row.id ?? ''}:${selectedEntry?.summary.simple?.conditionKind ?? ''}`;
+    if (syncKey !== detailValuesSyncKey) {
+      detailValuesSyncKey = syncKey;
+      detailValuesRaw = selectedEntry?.summary.simple?.valuesText ?? '';
+    }
+  });
+
   function openAddDialog() {
     if (!writable || view.rows.length >= 1000) return;
     const defaultRoute = view.snapshot?.targets.find((t) => t.kind === 'route' && t.tag);
@@ -496,9 +506,11 @@
               <label class="field-label" for="route-detail-values">匹配值</label>
               <Input
                 id="route-detail-values"
-                value={draft.valuesText}
-                oninput={(event) =>
-                  applySimplePatch({ valuesText: event.currentTarget.value })}
+                value={detailValuesRaw}
+                oninput={(event) => {
+                  detailValuesRaw = event.currentTarget.value;
+                  applySimplePatch({ valuesText: detailValuesRaw });
+                }}
                 placeholder={conditionPlaceholder(draft.conditionKind)}
                 disabled={!writable}
                 aria-label="匹配值"

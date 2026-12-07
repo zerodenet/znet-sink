@@ -701,10 +701,17 @@
       onSearchQueryChange={(value) => (searchQuery = value)}
       onViewModeChange={setViewMode}
       onProbeAll={probeJobs ? handleProbeAll : undefined}
-      onStopProbes={probeJobs && probingAll ? () => handleStopProbes(batchProbeJobs) : undefined}
+      onStopProbes={probeJobs && activeProbeJobs.length > 0 ? () => handleStopProbes(activeProbeJobs) : undefined}
       {stoppingProbes}
     />
-    {#if lastError}<p role="alert" class="node-action-error">{lastError}</p>{/if}
+    {#if lastError ?? screen.error}
+      <div role="alert" class="node-action-error">
+        <span>{lastError ?? screen.error}</span>
+        {#if screen.error && !lastError}
+          <Button variant="link" size="sm" onclick={() => void refreshNodeScreen('manual')}>重试</Button>
+        {/if}
+      </div>
+    {/if}
     {#if viewingGlobal}
       <p class="endpoint-note">当前全局出口：{guiState.proxyMode?.globalOutbound ?? '未确认'}。选择节点或非 selector 组作为统一出口；手动选择组在左侧管理，循环引用的组不可选。</p>
     {:else if nodeView === 'all'}
@@ -738,7 +745,8 @@
           </span>
           <Button variant="link" size="sm"  onclick={() => (store.activeTab = 'profiles')}>前往代理配置页</Button>
         {:else}
-          <span class="empty-text">暂无节点数据</span>
+          <span class="empty-text">当前筛选隐藏了全部节点</span>
+          <span class="empty-hint">可能已开启「隐藏超时节点」，或当前分组暂无可用节点。</span>
         {/if}
       </div>
     {:else}

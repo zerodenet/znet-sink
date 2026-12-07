@@ -93,7 +93,7 @@
   let historySyncTimer: ReturnType<typeof setTimeout> | null = null;
 
   let selectedKey = $state<string | null>(null);
-  let closeWorkspace = $state<{begin:(from?:'list'|'legacy-row')=>void}>();
+  let closeWorkspace = $state<{prefill:(initialSearch:string)=>void;begin:(from?:'list'|'legacy-row')=>void}>();
   let clearHistoryConfirm = $state(false);
   let clearingHistory = $state(false);
   let now = $state(Date.now());
@@ -565,8 +565,8 @@
   }
 
   function requestSingleTerminate(connection: DisplayConnection) {
-    void connection;
     selectedKey = null;
+    closeWorkspace?.prefill(String(connection.flowId ?? connection.destination ?? ''));
     closeWorkspace?.begin('legacy-row');
   }
 

@@ -140,6 +140,12 @@
   </header>
   <div class="endpoint-content desk-card">
     {#if view.busy}<p role="status" class="sr-only">正在等待内核确认</p>{/if}
+    {#if panelError}
+      <div role="alert" class="panel-error-banner">
+        <span>{panelError}</span>
+        <Button variant="outline" size="sm" disabled={view.loading || !!view.busy} onclick={() => refreshHostAndDirectory()}>重试</Button>
+      </div>
+    {/if}
     {#if view.catalog && !catalogSupported(view.catalog)}
       <p class="empty">当前内核未声明兼容的端点目录能力。普通节点仍可在策略组和全部节点中使用；升级至支持端点目录的内核后可管理端点。</p>
     {:else if view.catalog}
@@ -153,7 +159,13 @@
             restoration={view.restoration?.target.endpointId === endpoint.endpoint_id && view.restoration.target.profileId === view.catalog?.profileId ? view.restoration : null} />
         {:else}<p class="empty">{query ? '无匹配端点' : '当前内核配置没有声明端点'}</p>{/each}
       </div>
-    {:else if view.loading}<p class="empty">正在读取内核端点目录…</p>{/if}
+    {:else if view.loading}<p class="empty">正在读取内核端点目录…</p>
+    {:else}
+      <div class="empty-error">
+        <p class="empty">{panelError ?? '无法获取端点目录，请确认内核已启动后重试。'}</p>
+        <Button variant="outline" size="sm" disabled={view.loading} onclick={() => refreshHostAndDirectory()}>重新加载</Button>
+      </div>
+    {/if}
   </div>
 </section>
 <style>
@@ -167,4 +179,7 @@
   .endpoint-content { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 12px; }
   .heading,.toolbar,.panel-status { display:flex; align-items:center; gap:8px; } .count { font-size:11px; color:var(--muted-foreground); background:var(--muted); border-radius:5px; padding:2px 6px; } .panel-status { width:8em; font-size:11px; white-space:nowrap; color:var(--muted-foreground); } .panel-status i { width:6px; height:6px; border-radius:50%; background:currentColor; flex-shrink:0; } .panel-status.failed { color:var(--destructive); } .panel-status.confirmed { color:var(--success,#16a34a); } .search { position:relative; color:var(--muted-foreground); } .search > :global(svg) { position:absolute; left:10px; pointer-events:none; }
   .endpoint-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr)); gap:10px; } .empty { padding:24px 0; }
+  .panel-error-banner { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px; padding:8px 10px; border:1px solid color-mix(in srgb,var(--destructive) 28%,transparent); border-radius:8px; background:color-mix(in srgb,var(--destructive) 6%,transparent); color:var(--destructive); font-size:12px; }
+  .empty-error { display:flex; flex-direction:column; align-items:center; gap:8px; padding:24px 0; }
+  .empty-error .empty { padding:0; }
 </style>

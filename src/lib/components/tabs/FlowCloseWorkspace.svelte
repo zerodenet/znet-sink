@@ -12,7 +12,9 @@
  const busy=$derived(['loading','previewing','submitting'].includes(view.phase)||view.checking);
  const targets=$derived(view.inventory?.targets.filter(t=>[t.destination,t.flowId,t.network].join(' ').toLowerCase().includes(search.toLowerCase().trim()))??[]);
  const expired=$derived(!view.plan || BigInt(view.plan.expiresAtUnixMs)<=BigInt(now));
- export function begin(from:'list'|'legacy-row'='list'){fromOldRow=from==='legacy-row';search='';open=true;void session.start();}
+ let pendingSearch = '';
+ export function prefill(initialSearch: string){pendingSearch=initialSearch;}
+ export function begin(from:'list'|'legacy-row'='list'){fromOldRow=from==='legacy-row';search=pendingSearch;pendingSearch='';open=true;void session.start();}
  function close(){if(busy)return;session.cancel();open=false;}
  onMount(()=>{const unsubscribe=session.subscribe(value=>view=value);const timer=setInterval(()=>now=Date.now(),1000);return()=>{unsubscribe();clearInterval(timer);};});
 </script>

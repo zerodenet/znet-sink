@@ -149,7 +149,7 @@
   const isPowerBusy = $derived(recovering || guiState.isInitializing || guiState.isCoreBusy || guiState.isConnecting || guiState.isDisconnecting || guiState.isSwitchingTun || guiState.isSwitchingSystemProxy || guiState.isSwitchingMode || guiState.isSelectingPolicy);
   const capture = $derived(capturePresentation(model, systemProxyEnabled, guiState.isTunEnabled, guiState.isTunDesiredEnabled, isPowerBusy));
   const liteConnected = $derived(capture.healthy);
-  const powerOn = $derived(capture.powerOn);
+  const powerOn = $derived(capture.powerOn && !guiState.hasUnmanagedSystemProxy);
   const hasConfig = $derived(guiState.configNodes.length > 0 || guiState.proxyMode != null);
   const hasNodes = $derived(guiState.policyGroups.length > 0 || guiState.configNodes.length > 0);
   const activeEntry = $derived(configurations.find(entry => entry.active) ?? null);
@@ -172,6 +172,7 @@
       activeContent = activated;
       await Promise.allSettled([
         refreshLiteSource(),
+        guiState.refreshNodeStateAfterConfigChange(),
         guiState.refreshAll(),
       ]);
       toast.success(`已切换到 ${activated.name}`);
@@ -272,7 +273,7 @@
         class="lite-power-orbit"
         class:on={liteConnected}
         class:idle={!liteConnected}
-        class:partial={capture.warning && powerOn}
+        class:partial={capture.warning && capture.powerOn}
         class:unsupported={!!trafficUnavailable}
       >
         <div
@@ -313,13 +314,13 @@
           class="lite-power"
           data-desktop-guide-target="connect"
           class:on={liteConnected}
-          class:partial={capture.warning && powerOn}
+          class:partial={capture.warning && capture.powerOn}
           class:failed={capture.failed}
           class:connecting={isPowerBusy}
           onclick={() => powerOn ? guiState.disconnect() : guiState.connect()}
-          disabled={isPowerBusy || (powerOn ? !guiState.canDisconnect : model.stale || !guiState.canConnect)}
-          aria-label={powerOn ? '关闭代理' : '开启代理'}
-          title={powerOn ? '关闭系统代理与 TUN，并取消自动恢复' : '开启系统代理与 TUN'}
+          disabled={isPowerBusy || (powerOn ? !guiState.canDisconnect : (model.stale || !guiState.canConnect))}
+          aria-label={powerOn ? '关闭代理' : (guiState.hasUnmanagedSystemProxy ? '接管系统代理' : '开启代理')}
+          title={powerOn ? '关闭系统代理与 TUN，并取消自动恢复' : (guiState.hasUnmanagedSystemProxy ? '接管外部系统代理并开启 TUN' : (guiState.blockingIssues[0] ?? '开启系统代理与 TUN'))}
         >
           {#if isPowerBusy}
             <span class="lite-power-spin">⟳</span>

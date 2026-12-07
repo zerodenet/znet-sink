@@ -369,14 +369,16 @@
     }
   }
 
+  let pageNotice = $state('');
   async function updateBuiltins() {
     if (busy) return;
     updatingBuiltins = true;
     pageError = '';
+    pageNotice = '';
     try {
       const outcome = await updateBuiltinRuleSets();
       await load(false);
-      if (outcome.updated === 0) pageError = '内置规则已是最新版本';
+      if (outcome.updated === 0) pageNotice = '内置规则已是最新版本';
     } catch (cause) {
       pageError = getAppErrorMessage(cause, '更新内置规则失败，已继续使用当前版本');
     } finally {
@@ -467,6 +469,12 @@ ${commonStatusCopy()}`}>公共规则</span>
       </Button>
     </div>
   </div>
+
+  {#if pageNotice}
+    <div class="notice-banner" role="status">
+      <span>{pageNotice}</span>
+    </div>
+  {/if}
 
   {#if pageError}
     <div class="error-banner" role="alert">
@@ -897,6 +905,18 @@ ${commonStatusCopy()}`}>公共规则</span>
   .row-actions { flex-shrink: 0; }
   .common-injection { flex: none; font-size: 12px; }
   .summary-counts { font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+
+  .notice-banner {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--border);
+    background: color-mix(in srgb, var(--primary) 7%, transparent);
+    color: var(--foreground);
+    font-size: 11px;
+    flex-shrink: 0;
+  }
 
   .error-banner {
     display: flex;

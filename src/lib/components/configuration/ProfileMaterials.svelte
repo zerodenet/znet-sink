@@ -115,7 +115,7 @@
   });}
   async function handleSave(){if(!canSave)return;if(await editor.save()){localNotice=null;await refresh();await onsaved?.();}}
   function openWorkspace(){if(saving)return;if(showEditor && dirty){pendingNavigation=openWorkspace;discardEditor=true;return;}showEditor=false;editor.close();if(mobileNavigation)mobileNavigation.open('workspace');else{store.settingsSection='config';store.activeTab='settings';}}
-  function openSource(){if(saving)return;showEditor=false;editor.close();const page=selectedProfile?.managedSource?'plugins':'subscriptions';if(mobileNavigation)mobileNavigation.open(page);else store.activeTab=page;}
+  function openSource(){if(saving)return;showEditor=false;editor.close();onclosed?.();const page=selectedProfile?.managedSource?'plugins':'subscriptions';if(mobileNavigation)mobileNavigation.open(page);else store.openTab(page);}
   async function requestRemove(profile:ProxyConfigProfile){if(!canRemove || busy || !await ensureLocated())return;deleteTarget=profile;deleteOpen=true;}
   async function profileRemoved(){if(deleteTarget?.id===editingId){showEditor=false;editor.close();}deleteTarget=null;deleteOpen=false;await refresh();await guiState.refreshNodeStateAfterConfigChange();}
   async function handleSetActive(id:string){if(!canEdit || busy || !await ensureLocated())return;activatingId=id;try{await setActiveProxyConfig(id);await refresh();await guiState.refreshNodeStateAfterConfigChange();}catch(error){handleAppError(error,'切换当前代理配置失败');}finally{activatingId=null;}}

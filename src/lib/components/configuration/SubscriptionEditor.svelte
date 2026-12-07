@@ -27,12 +27,12 @@
     userAgent = source?.userAgent ?? ''; enabled = source?.enabled ?? true;
   });
   async function save() {
-    if (saving || source?.managedSource || savedId) return;
+    if (saving || source?.managedSource) return;
     saving = true; error = '';
     try {
       if (!name.trim() || !url.trim()) throw new Error('请输入名称和订阅地址');
       if (intervalUnit !== '0' && (!Number.isSafeInteger(interval) || interval < 60)) throw new Error('更新间隔至少为 1 分钟');
-      const saved = await upsertSubscription({ id: source?.id, name: name.trim(), url: url.trim(), format,
+      const saved = await upsertSubscription({ id: source?.id ?? savedId ?? undefined, name: name.trim(), url: url.trim(), format,
         enabled, kernel: source?.kernel ?? 'zero', updateIntervalSecs: interval || undefined,
         userAgent: userAgent.trim() || undefined,
         // The source remains part of its original configuration; no relinking UI.
@@ -41,8 +41,9 @@
       if (!source) {
         try { await syncSubscription(saved.id); }
         catch (cause) {
-          // Creation succeeded. Keep the pending source visible; never create a duplicate on retry.
-          error = `订阅来源已保存，首次更新失败：${getAppErrorMessage(cause, '更新失败')}。可关闭此窗口，在配置列表重试。`;
+          // Creation succeeded; keep inputs editable so the user can fix a typo
+          // and retry against the same subscription ID without creating duplicates.
+          error = `订阅来源已保存，首次更新失败：${getAppErrorMessage(cause, '更新失败')}。可直接修改地址后重试，或关闭此窗口稍后更新。`;
           await onsaved(); return;
         }
       }
@@ -55,22 +56,22 @@
   <Dialog.Content>
     <Dialog.Header><Dialog.Title>{source ? '编辑订阅来源' : '添加订阅配置'}</Dialog.Title><Dialog.Description>更新内容会保留此配置的策略选择和客户端全局设置。</Dialog.Description></Dialog.Header>
     <Dialog.Body class="grid gap-[15px]">
-      <label class="grid gap-2">名称<Input bind:value={name} disabled={saving || !!savedId} /></label>
-      <label class="grid gap-2">订阅地址<Input bind:value={url} type="url" disabled={saving || !!savedId} /></label>
-      <FieldSelect bind:value={format} options={formats} disabled={saving || !!savedId} aria-label="订阅格式" />
+      <label class="grid gap-2">名称<Input bind:value={name} disabled={saving} /></label>
+      <label class="grid gap-2">订阅地址<Input bind:value={url} type="url" disabled={saving} /></label>
+      <FieldSelect bind:value={format} options={formats} disabled={saving} aria-label="订阅格式" />
       <div class="grid gap-2">
         <span>更新间隔</span>
         <div class="grid grid-cols-[minmax(0,1fr)_7rem] gap-2">
           <Input aria-label="更新间隔" type="number" min={intervalUnit === '1' ? 60 : 1} step={1}
-            bind:value={intervalAmount} disabled={saving || !!savedId || intervalUnit === '0'} />
-          <FieldSelect aria-label="更新间隔单位" bind:value={intervalUnit} options={subscriptionIntervalUnits} disabled={saving || !!savedId} />
+            bind:value={intervalAmount} disabled={saving || intervalUnit === '0'} />
+          <FieldSelect aria-label="更新间隔单位" bind:value={intervalUnit} options={subscriptionIntervalUnits} disabled={saving} />
         </div>
       </div>
-      <label class="flex gap-2"><Choice bind:checked={enabled} disabled={saving || !!savedId} />参与自动更新（关闭后仍可手动更新）</label>
-      <label class="grid gap-2">User-Agent<Input bind:value={userAgent} disabled={saving || !!savedId} aria-describedby="source-user-agent-help" /></label><p id="source-user-agent-help" class="text-muted-foreground text-xs">填写后完全覆盖默认 User-Agent</p>
+      <label class="flex gap-2"><Choice bind:checked={enabled} disabled={saving} />参与自动更新（关闭后仍可手动更新）</label>
+      <label class="grid gap-2">User-Agent<Input bind:value={userAgent} disabled={saving} aria-describedby="source-user-agent-help" /></label><p id="source-user-agent-help" class="text-muted-foreground text-xs">填写后完全覆盖默认 User-Agent</p>
       {#if source}<p class="text-muted-foreground text-xs">保存后，在配置列表点击更新以获取新内容。</p>{/if}
       {#if error}<p role="alert" class="text-destructive">{error}</p>{/if}
     </Dialog.Body>
-    <Dialog.Footer><Button variant="outline" disabled={saving} onclick={onclose}>{savedId ? '关闭' : '取消'}</Button><Button disabled={saving || !!savedId} onclick={save}>{saving ? '保存中…' : source ? '保存来源' : '保存并更新'}</Button></Dialog.Footer>
+    <Dialog.Footer><Button variant="outline" disabled={saving} onclick={onclose}>{savedId ? '关闭' : '取消'}</Button><Button disabled={saving} onclick={save}>{saving ? '保存中…' : savedId ? '保存并重试更新' : source ? '保存来源' : '保存并更新'}</Button></Dialog.Footer>
   </Dialog.Content>
 </Dialog.Root>

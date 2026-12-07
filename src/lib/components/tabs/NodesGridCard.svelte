@@ -94,27 +94,29 @@
       </div>
     </div>
 
-    <div
-      class="grid-card-footer"
-      role="presentation"
-      onmouseenter={(event) => onShowPopover(event, node)}
-      onmouseleave={() => onHidePopover()}
-    >
-      {#if node.lastProbeAt}
-        <span class="grid-probe-time" style="color: {probeTimeState.color};">{probeTimeState.label}</span>
-      {/if}
-      <div class="grid-card-result">
-        {#if isSwitching}
-          <span class="grid-spin">⟳</span>
-        {:else}
-          <span class="grid-delay" style="color: {delayState.color};">
-            {formatDelay(node.delay)}{#if node.delay > 0 && node.delay < 1000}<span class="grid-delay-unit">ms</span>{/if}
-            {#if delayState.grade && delayState.grade !== '—'}<span class="grid-delay-grade">{delayState.grade}</span>{/if}
-          </span>
-        {/if}
-      </div>
-    </div>
+    <div class="grid-card-footer-spacer" aria-hidden="true"></div>
   </button>
+
+  <div
+    class="grid-history-trigger"
+    role="presentation"
+    onmouseenter={(event) => onShowPopover(event, node)}
+    onmouseleave={() => onHidePopover()}
+  >
+    {#if node.lastProbeAt}
+      <span class="grid-probe-time" style="color: {probeTimeState.color};">{probeTimeState.label}</span>
+    {/if}
+    <div class="grid-card-result">
+      {#if isSwitching}
+        <span class="grid-spin">⟳</span>
+      {:else}
+        <span class="grid-delay" style="color: {delayState.color};">
+          {formatDelay(node.delay)}{#if node.delay > 0 && node.delay < 1000}<span class="grid-delay-unit">ms</span>{/if}
+          {#if delayState.grade && delayState.grade !== '—'}<span class="grid-delay-grade">{delayState.grade}</span>{/if}
+        </span>
+      {/if}
+    </div>
+  </div>
 
   {#if onProbeNode}
     <Button
@@ -195,7 +197,25 @@
   }
 
   .has-probe .grid-card-header {
-    padding-right: 22px;
+    padding-right: 20px;
+  }
+
+  .grid-card-footer-spacer {
+    height: 18px;
+    flex-shrink: 0;
+  }
+
+  .grid-history-trigger {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    left: 11px;
+    right: 11px;
+    bottom: 9px;
+    z-index: 1;
+    pointer-events: auto;
   }
 
   .grid-card-name {
@@ -325,13 +345,6 @@
 
   :global(.dark) .attr-chip.tone-warning {
     color: #fbbf24;
-  }
-
-  .grid-card-footer {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
   }
 
   .grid-card-result {
