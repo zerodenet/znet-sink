@@ -217,6 +217,33 @@ pub(crate) fn candidate_capture_parameters(
     super::preferences::tun_params_for(&next_app, &next_source, next_app.tun.clone())
 }
 
+pub(crate) fn is_proven_pre_side_effect(error: &AppError) -> bool {
+    error.code == "capture_preflight_rejected"
+        || error
+            .details
+            .as_ref()
+            .is_some_and(|d| d["preSideEffect"] == true)
+}
+
+pub(crate) fn is_proven_unapplied(error: &AppError) -> bool {
+    is_proven_pre_side_effect(error)
+        || error
+            .details
+            .as_ref()
+            .is_some_and(|d| d["captureRollback"]["succeeded"] == true)
+}
+
+fn pre_side_effect(mut error: AppError) -> AppError {
+    error.details = Some(match error.details.take() {
+        Some(Value::Object(mut map)) => {
+            map.insert("preSideEffect".into(), json!(true));
+            Value::Object(map)
+        }
+        other => json!({"preSideEffect": true, "cause": other}),
+    });
+    error
+}
+
 pub(crate) async fn apply_profile(
     state: &AppState,
     source: &Value,
@@ -238,7 +265,9 @@ pub(crate) async fn apply_profile_expected(
     expected: &KernelRuntimeIdentity,
     expected_capture: &Value,
 ) -> AppResult<Receipt> {
-    let control = BoundControl::connect(options.clone()).await?;
+    let control = BoundControl::connect(options.clone())
+        .await
+        .map_err(pre_side_effect)?;
     apply_profile_inner(
         state,
         source,
@@ -262,19 +291,26 @@ async fn apply_profile_inner(
     options: CoreIpcOptions,
     pinned: Option<Pinned>,
 ) -> AppResult<Receipt> {
-    let app = crate::services::common::lock(state.app_config(), "app_config")?.clone();
-    let (previous_app, previous_source) = super::preferences::current(state)?;
+    let app = crate::services::common::lock(state.app_config(), "app_config")
+        .map_err(pre_side_effect)?
+        .clone();
+    let (previous_app, previous_source) =
+        super::preferences::current(state).map_err(pre_side_effect)?;
     let previous_params = super::preferences::tun_params_for(
         &previous_app,
         &previous_source,
         previous_app.tun.clone(),
-    )?;
+    )
+    .map_err(pre_side_effect)?;
     let (next_app, next_source) =
-        super::local_edits::resolve_for_state(state, &app, profile, source)?;
+        super::local_edits::resolve_for_state(state, &app, profile, source)
+            .map_err(pre_side_effect)?;
     let next_params =
-        super::preferences::tun_params_for(&next_app, &next_source, next_app.tun.clone())?;
+        super::preferences::tun_params_for(&next_app, &next_source, next_app.tun.clone())
+            .map_err(pre_side_effect)?;
     ensure_capture_plan(pinned.as_ref().map(|p| &p.capture), &next_params)?;
-    let previous_id = crate::services::common::lock(state.proxy_configs(), "proxy_config")?
+    let previous_id = crate::services::common::lock(state.proxy_configs(), "proxy_config")
+        .map_err(pre_side_effect)?
         .iter()
         .find(|p| p.active)
         .map(|p| p.id.clone());
@@ -282,7 +318,8 @@ async fn apply_profile_inner(
         state,
         &previous_source,
         previous_id.as_deref(),
-    )?;
+    )
+    .map_err(pre_side_effect)?;
     let identity = Box::pin(apply(
         &Live {
             state,
@@ -400,7 +437,7 @@ async fn apply(
     previous: &Value,
     candidate: &Value,
 ) -> AppResult<KernelRuntimeIdentity> {
-    let before = backend.snapshot().await?;
+    let before = backend.snapshot().await.map_err(pre_side_effect)?;
     if !before.tun.enabled || before.tun.managed_by_config {
         return backend.apply(next).await;
     }
@@ -408,7 +445,7 @@ async fn apply(
     // device. In particular, the route-only fast path must not confirm stored
     // candidate parameters when the actual command-owned TUN has an override.
     if !backend.can_restore_previous() && !matches(&before.tun, previous) {
-        return Err(conflict());
+        return Err(pre_side_effect(conflict()));
     }
     // Rule-only edits can use live reload. Rebuild capture when its plan,
     // DNS bootstrap, execution resources or outbound carriers change.
@@ -432,7 +469,7 @@ async fn apply(
         return Ok(confirmed);
     }
     if !matches_plan(&before.tun, previous) {
-        return Err(conflict());
+        return Err(pre_side_effect(conflict()));
     }
     let mut expected = before.identity;
     let mut applied = false;

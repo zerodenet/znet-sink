@@ -912,9 +912,46 @@ pub(crate) fn complete(dir: &Path, id: &str, expected: i64) -> AppResult<Record>
     Ok(record)
 }
 
+/// Revert an unapplied recovery record when the runtime transaction is proven
+/// to have had no effect (pre-side-effect rejection or verified rollback).
+pub(crate) fn abort_unapplied(
+    dir: &Path,
+    recovery_id: &str,
+    expected_version: i64,
+    error_message: &str,
+    now_unix_ms: u64,
+) -> AppResult<bool> {
+    let mut connection = db_open(dir)?;
+    let tx = immediate_transaction(&mut connection).map_err(|_| failure())?;
+    let record = require_version(&tx, recovery_id, expected_version)?;
+    if !matches!(record.stage, Stage::Prepared | Stage::ApplyPending) {
+        return Ok(false);
+    }
+    safe(tx.execute(
+        "DELETE FROM ordinary_subscription_recovery WHERE recovery_id=?1 AND version=?2",
+        rusqlite::params![recovery_id, expected_version],
+    ))?;
+    let mut graph = load_graph(&tx)?;
+    if let Some(sub) = graph
+        .subscriptions
+        .iter_mut()
+        .find(|s| s.id == record.subscription_id)
+    {
+        sub.last_error = Some(error_message.to_string());
+        sub.updated_at_unix_ms = sub.updated_at_unix_ms.max(now_unix_ms);
+        replace_subscriptions(&tx, &graph.subscriptions).map_err(|_| failure())?;
+    }
+    finish_tx(tx, dir)?;
+    Ok(true)
+}
+
 /// Explicitly clear a stuck pending recovery record for a subscription so the
 /// user can re-sync or delete the subscription instead of being locked forever.
-pub(crate) fn abandon_for_subscription(dir: &Path, subscription_id: &str) -> AppResult<bool> {
+pub(crate) fn abandon_for_subscription(
+    dir: &Path,
+    subscription_id: &str,
+    now_unix_ms: u64,
+) -> AppResult<bool> {
     let mut connection = db_open(dir)?;
     let tx = immediate_transaction(&mut connection).map_err(|_| failure())?;
     let deleted = safe(tx.execute(
@@ -928,11 +965,8 @@ pub(crate) fn abandon_for_subscription(dir: &Path, subscription_id: &str) -> App
             .iter_mut()
             .find(|s| s.id == subscription_id)
         {
-            if sub.last_error.as_deref()
-                == Some(crate::services::subscription_reconciliation::UNKNOWN_APPLY_MESSAGE)
-            {
-                sub.last_error = None;
-            }
+            sub.last_error = None;
+            sub.updated_at_unix_ms = sub.updated_at_unix_ms.max(now_unix_ms);
             replace_subscriptions(&tx, &graph.subscriptions).map_err(|_| failure())?;
         }
         finish_tx(tx, dir)?;

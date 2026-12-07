@@ -13,7 +13,7 @@
   import { listConfigurations, type ConfigurationEntry } from '$lib/services/configuration-catalog';
   import { configurationKind, filterConfigurations, pluginLabel } from '$lib/features/configuration/catalog';
   import { setActiveProxyConfig, syncSubscription, syncAllSubscriptions,
-    removeSubscription, getSubscriptionRemovalPreview } from '$lib/services/config';
+    removeSubscription, getSubscriptionRemovalPreview, abandonSubscriptionRecovery } from '$lib/services/config';
   import { getAppErrorMessage } from '$lib/services/core';
   import * as toast from '$lib/services/toast.svelte';
   import type { SubscriptionProfile, SubscriptionRemovalPreview } from '$lib/types/domain';
@@ -87,6 +87,13 @@
     return `${Number((value / 1024 ** index).toFixed(1))} ${units[index]}`;
   }
   function editLocal(entry?: ConfigurationEntry) { editingProfileId = entry?.profileId ?? null; showLocal = true; }
+  function abandonUnknown(source: SubscriptionProfile) {
+    if (!canEdit || source.managedSource) return;
+    void run(source.id, async () => {
+      await abandonSubscriptionRecovery(source.id);
+      toast.success('已解锁订阅，现在可以重新更新');
+    });
+  }
   function update(source: SubscriptionProfile) {
     if (!canEdit || source.managedSource || subscriptionFailureSummary(source.lastError)?.unknown) return;
     void run(source.id, async () => {
@@ -209,8 +216,14 @@
           {#if entry.missingProfile}<p class="error row-notice">原关联配置已缺失；更新来源仍保留。</p>{/if}
           {#each entry.sources as source (source.id)}
             {@const failure = subscriptionFailureSummary(source.lastError)}
-            {#if failure}<div class="error row-notice" role="alert">{entry.sources.length > 1 ? source.name + '：' : ''}{failure.message}
-              <Button size="sm" variant="outline" onclick={() => managingSource = source.id}>{failure.unknown ? '结果待核对' : '查看来源状态'}</Button>
+            {#if failure}<div class="error row-notice" role="alert">
+              <span>{entry.sources.length > 1 ? source.name + '：' : ''}{failure.unknown ? '上次同步结果未确认，可先解锁后重新更新。' : failure.message}</span>
+              <div class="row-notice-actions">
+                {#if failure.unknown && !source.managedSource && canEdit}
+                  <Button size="sm" variant="default" disabled={busy} onclick={() => abandonUnknown(source)}>忽略并解锁</Button>
+                {/if}
+                <Button size="sm" variant="outline" onclick={() => managingSource = source.id}>{failure.unknown ? '核对详情' : '查看来源状态'}</Button>
+              </div>
             </div>{/if}
           {/each}
         </article>
@@ -239,6 +252,7 @@
         {/if}
         {#each detail.sources as source (source.id)}
           <ConfigurationSource {source} {canRemove} {canOpenPlugin} busy={busy || !canEdit} onupdate={() => update(source)}
+            onabandon={() => { detailId = null; abandonUnknown(source); }}
             onedit={() => { detailId = null; editingSource = source; showSource = true; }}
             onremove={() => { detailId = null; requestSourceRemoval(source); }}
             onplugin={() => { detailId = null; store.openTab('plugins'); }}
@@ -291,7 +305,7 @@
     });
   }}>{sourceDelete?.pendingOnly ? '确认删除' : '确认移除'}</Button></Dialog.Footer>
 </Dialog.Content></Dialog.Root>
-<DraggableModal title="来源管理与结果核对" open={managingSource !== null} onClose={() => managingSource = null} width="min(780px, 94vw)">
+<DraggableModal title="订阅来源管理" open={managingSource !== null} onClose={() => managingSource = null} width="min(560px, 94vw)">
   {#if managingSource}<SubscriptionSources sourceId={managingSource} />{/if}
 </DraggableModal>
 {/if}
@@ -324,7 +338,8 @@
   .dates { gap:4px 16px; flex-wrap:wrap; } .dates span { gap:4px; }
   .card-actions { margin-top:auto; border-top:1px solid var(--border); padding-top:4px; flex-wrap:wrap; }
   .tools { gap:2px; }
-  .row-notice { padding-bottom:8px; }
+  .row-notice { display:flex; flex-direction:column; gap:6px; padding-bottom:8px; }
+  .row-notice-actions { display:flex; flex-wrap:wrap; gap:6px; }
   .error { color:var(--destructive); font-size:12px; overflow-wrap:anywhere; }
   .empty { padding:40px 10px; color:var(--muted-foreground); text-align:center; }
   footer { flex: none; text-align: center; padding: 6px 8px; border-top: 1px solid var(--border); }

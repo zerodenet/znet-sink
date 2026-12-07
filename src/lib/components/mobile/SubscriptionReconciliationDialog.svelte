@@ -154,10 +154,10 @@
     }}
   >
     <Dialog.Header>
-      <Dialog.Title>核对订阅的未知结果</Dialog.Title>
-      <Dialog.Description
-        >固定核对 {target.name} 的本地材料与当前运行身份；读取不下载、不应用，也不清除未知结果屏障。</Dialog.Description
-      >
+      <Dialog.Title>核对订阅状态</Dialog.Title>
+      <Dialog.Description>
+        上次同步 {target.name} 时中途中断。你可以先读取核对状态，或直接放弃未确认记录并解锁以恢复正常同步。
+      </Dialog.Description>
     </Dialog.Header>
     <div class="inspection-body">
       {#if checking}<p role="status">正在读取本地材料与运行身份…</p>{/if}
@@ -216,21 +216,20 @@
           </p>{/if}
       {:else if !checking && !failure}
         <p>
-          读取操作不会重试原提交。缺少持久候选或权威回执时，当前内核可读也不能解除未知状态。
+          点击「读取核对状态」可检查本地已保存配置和当前内核版本；如果不需要继续核对，直接点击「放弃未确认记录并解锁」即可恢复同步和删除。
         </p>
       {/if}
     </div>
     <Dialog.Footer>
-      <Button variant="outline" disabled={saving} onclick={onClose}>返回</Button
-      >
+      <Button variant="outline" disabled={saving || abandoning} onclick={onClose}>返回</Button>
       {#if !saved}<Button
           variant="outline"
-          disabled={checking || saving}
+          disabled={checking || saving || abandoning}
           onclick={inspect}
           >{result || failure ? '重新核对' : '读取核对状态'}</Button
         >{/if}
-      {#if !saved && (failure || (result && !result.canResolve))}<Button
-          variant="outline"
+      {#if !saved}<Button
+          variant={result?.canResolve ? 'outline' : 'default'}
           disabled={checking || saving || abandoning}
           onclick={abandon}>{abandoning ? '解锁中…' : '放弃未确认记录并解锁'}</Button
         >{/if}

@@ -21,6 +21,7 @@
     listProxyConfigs,
     syncAllSubscriptions,
     resetSubscriptionConditionalCache,
+    abandonSubscriptionRecovery,
   } from '$lib/services/config';
   import { guiState } from '$lib/services/gui-state.svelte';
   import * as toast from '$lib/services/toast.svelte';
@@ -47,6 +48,20 @@
   const cacheResetAvailable=(sub:SubscriptionProfile)=>!sub.managedSource&&/条件请求记录|本地存储/.test(sub.lastError??'');
   function previewCacheReset(sub:SubscriptionProfile){cacheResetTarget=structuredClone($state.snapshot(sub));cacheResetSubmitted=false;cacheResetMessage=null;}
   let reconciliationTarget=$state.raw<SubscriptionProfile|null>(null);
+  let abandoningId = $state<string | null>(null);
+  async function handleAbandonRecovery(sub: SubscriptionProfile) {
+    if (busy || abandoningId !== null) return;
+    abandoningId = sub.id;
+    try {
+      await abandonSubscriptionRecovery(sub.id);
+      await refresh(false);
+      toast.success('已解除未知状态，现在可以重新同步或删除');
+    } catch (error) {
+      handleAppError(error, '解锁订阅失败');
+    } finally {
+      abandoningId = null;
+    }
+  }
   async function resetConditionalCache(){
     const target=cacheResetTarget;if(!target||cacheResetBusy||cacheResetSubmitted)return;cacheResetBusy=true;cacheResetSubmitted=true;
     try{const result=await resetSubscriptionConditionalCache(target.id,target.updatedAtUnixMs);cacheResetMessage=result.cleared?'该订阅条件记录已清理，配置材料保留。':'该订阅没有条件记录，配置材料保留。';}
@@ -480,13 +495,13 @@
 </script>
 
 <div class="desk-card flex-1 overflow-hidden flex flex-col animate-fade-in">
+  {#if !sourceId}
   <div class="panel-header">
     <div class="panel-title-group">
       <span class="panel-title">订阅管理</span>
       <span class="panel-subtitle">管理订阅、同步与关联配置</span>
     </div>
     <div class="header-actions">
-      {#if !sourceId}
       {#if subscriptions.length > 0}
         <SegmentedControl.Root
           value={viewMode}
@@ -525,9 +540,9 @@
         </svg>
         新增
       </Button>
-      {/if}
     </div>
   </div>
+  {/if}
 
   {#if loading}
     <div class="panel-empty">加载中...</div>
@@ -551,7 +566,7 @@
       </div>
     </div>
   {:else}
-    <div class="list-scroll" class:card-view={viewMode === 'card'}>
+    <div class="list-scroll" class:card-view={viewMode === 'card'} class:single-source={!!sourceId}>
       {#if sourceId && !filtered.length}<p role="status">原来源已移除或暂不可读取；不会改为管理其它来源。</p>{/if}
       {#if filtered.length === 0 && searchQuery}
         <div class="panel-empty">无匹配结果</div>
@@ -645,13 +660,19 @@
                   {#if usage.overQuota}<span class="expire-warn">已超过来源总量</span>{/if}
                 </span>
               </div>
-              {#if usage.invalid}<p class="row-meta-line">来源数值无法确认，未用超出安全范围或格式错误的数据计算额度。</p>{/if}
-              <p class="row-meta-line">来源最近提供的用量缓存；额度采样时间未提供，检查时间不等于额度采样时间。</p>
+              {#if usage.invalid}<p class="row-meta-line">来源返回的流量数值格式异常，暂未计入用量。</p>{/if}
 
             {#if failure}
-              <span class="row-error" role="status">{failure.message}</span>
+              <span class="row-error" role="status">{failure.unknown ? '上次同步中断，状态未确认。你可以直接忽略并解锁以重新同步，或先核对详情。' : failure.message}</span>
             {/if}
-            {#if !sub.managedSource && subscriptionFailureSummary(sub.lastError)?.unknown}<Button variant="outline" onclick={()=>reconciliationTarget=structuredClone($state.snapshot(sub))}>核对未知结果</Button>{/if}
+            {#if !sub.managedSource && subscriptionFailureSummary(sub.lastError)?.unknown}
+              <div class="unknown-actions">
+                <Button size="sm" disabled={busy || abandoningId !== null} onclick={() => handleAbandonRecovery(sub)}>
+                  {abandoningId === sub.id ? '解锁中…' : '忽略并解锁'}
+                </Button>
+                <Button size="sm" variant="outline" disabled={busy || abandoningId !== null} onclick={()=>reconciliationTarget=structuredClone($state.snapshot(sub))}>核对未知结果</Button>
+              </div>
+            {/if}
             {#if cacheResetAvailable(sub)}<Button variant="outline" disabled={busy||cacheResetBusy} onclick={()=>previewCacheReset(sub)}>重置条件请求记录</Button>{/if}
           </div>
 
@@ -923,6 +944,7 @@
 
   .list-scroll { flex: 1; overflow-y: auto; padding: 5px; display: flex; flex-direction: column; gap: 1px; min-height: 0; }
   .list-scroll.card-view { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); align-content: start; gap: 10px; padding: 10px; }
+  .list-scroll.card-view.single-source { grid-template-columns: 1fr; padding: 4px; }
   .list-row { display: flex; align-items: flex-start; gap: 8px; padding: 10px 11px; border-radius: 8px; border: 1px solid transparent; transition: background 0.12s ease, border-color 0.12s ease; }
   .list-row:hover { background: var(--muted); border-color: var(--border); }
   .card-view .list-row { min-height: 210px; padding: 13px; flex-direction: column; align-items: stretch; border-color: var(--border); background: color-mix(in srgb, var(--card) 94%, var(--muted)); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04); }
@@ -957,7 +979,8 @@
   .traffic-bar-fill.warn { background: var(--destructive); }
   .traffic-label { font-size: 10px; color: var(--muted-foreground); font-family: var(--font-mono); white-space: nowrap; }
   .traffic-percent { margin-left: 6px; }
-  .row-error { font-size: 10.5px; color: var(--destructive); opacity: 0.85; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row-error { font-size: 11px; line-height: 1.5; color: var(--destructive); opacity: 0.92; overflow-wrap: anywhere; }
+  .unknown-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
   .row-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; opacity: 0.35; transition: opacity 0.12s ease; }
   .list-row:hover .row-actions, .list-row:focus-within .row-actions { opacity: 1; }
 

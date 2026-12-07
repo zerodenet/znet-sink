@@ -246,15 +246,29 @@ pub(crate) async fn upsert_ordinary_subscription_runtime(
         record,
     )?;
     // A dispatched request or confirmation persistence failure leaves the
-    // durable barrier. Never compensate/replay this ordinary journal path.
-    let receipt = crate::configuration::capture_apply::apply_profile(
+    // durable barrier. Only proven pre-side-effect rejections or verified
+    // rollbacks revert the unapplied journal row cleanly.
+    let receipt = match crate::configuration::capture_apply::apply_profile(
         state.inner(),
         &source,
         Some(&active.id),
         effective,
         options,
     )
-    .await?;
+    .await
+    {
+        Ok(receipt) => receipt,
+        Err(error) => {
+            if crate::configuration::capture_apply::is_proven_unapplied(&error) {
+                let _ = crate::services::ordinary_subscription_recovery::abort_unapplied_locked(
+                    state.inner(),
+                    &record,
+                    &error.message,
+                );
+            }
+            return Err(error);
+        }
+    };
     let confirmed = crate::services::ordinary_subscription_recovery::confirm_locked(
         state.inner(),
         &record,

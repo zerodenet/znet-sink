@@ -588,21 +588,48 @@ fn publish_at_with_delivery_gate(
     })
 }
 
+pub(crate) fn abort_unapplied_locked(
+    state: &AppState,
+    record: &Record,
+    error_message: &str,
+) -> AppResult<bool> {
+    let dir = super::data_dir()?;
+    let now = crate::services::common::now_unix_ms();
+    let reverted = ledger::abort_unapplied(
+        &dir,
+        &record.recovery_id,
+        record.version,
+        error_message,
+        now,
+    )?;
+    if reverted {
+        let mut subscriptions = lock(state.subscriptions(), "subscription")?;
+        if let Some(sub) = subscriptions
+            .iter_mut()
+            .find(|item| item.id == record.subscription_id)
+        {
+            sub.last_error = Some(error_message.to_string());
+            sub.updated_at_unix_ms = sub.updated_at_unix_ms.max(now);
+        }
+    }
+    Ok(reverted)
+}
+
 pub(crate) fn abandon_for_subscription(
     state: &AppState,
     id: &str,
 ) -> AppResult<SubscriptionProfile> {
     let dir = super::data_dir()?;
-    let removed_ledger = ledger::abandon_for_subscription(&dir, id)?;
+    let now = crate::services::common::now_unix_ms();
+    let removed_ledger = ledger::abandon_for_subscription(&dir, id, now)?;
     let mut subscriptions = lock(state.subscriptions(), "subscription")?;
     let Some(index) = subscriptions.iter().position(|item| item.id == id) else {
         return Err(AppError::not_found("subscription", id));
     };
-    let cleared_error = subscriptions[index].last_error.as_deref()
-        == Some(crate::services::subscription_reconciliation::UNKNOWN_APPLY_MESSAGE);
-    if cleared_error {
+    let had_error = subscriptions[index].last_error.is_some();
+    if removed_ledger || had_error {
         subscriptions[index].last_error = None;
-        subscriptions[index].updated_at_unix_ms = crate::services::common::now_unix_ms();
+        subscriptions[index].updated_at_unix_ms = subscriptions[index].updated_at_unix_ms.max(now);
         if !removed_ledger {
             super::domain_store::save_subscriptions(&subscriptions)?;
         }

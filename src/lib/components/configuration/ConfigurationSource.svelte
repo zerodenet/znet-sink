@@ -4,9 +4,9 @@
   import { describeSubscriptionInterval } from '$lib/features/configuration/subscription-interval';
   import { subscriptionUsage, subscriptionFailureSummary } from '$lib/features/mobile/subscription-usage';
   import { Button } from '$lib/components/ui/button';
-  let { source, busy, canRemove, canOpenPlugin, onupdate, onedit, onremove, onplugin, onmanage }: {
+  let { source, busy, canRemove, canOpenPlugin, onupdate, onabandon, onedit, onremove, onplugin, onmanage }: {
     source: SubscriptionProfile; busy: boolean; canRemove: boolean; canOpenPlugin: boolean;
-    onupdate: () => void; onedit: () => void; onremove: () => void; onplugin: () => void; onmanage: () => void;
+    onupdate: () => void; onabandon?: () => void; onedit: () => void; onremove: () => void; onplugin: () => void; onmanage: () => void;
   } = $props();
   const usage = $derived(subscriptionUsage(source));
   const used = $derived(usage.used);
@@ -35,6 +35,9 @@
   <div class="source-actions">
     {#if source.managedSource}<Button size="sm" variant="outline" disabled={!canOpenPlugin} onclick={onplugin}>前往来源插件</Button>
     {:else}
+      {#if failure?.unknown && onabandon}
+        <Button size="sm" disabled={busy} onclick={onabandon}>忽略并解锁</Button>
+      {/if}
       <Button size="sm" variant="outline" disabled={busy || failure?.unknown} onclick={onupdate}>更新来源</Button>
       <Button size="sm" variant="ghost" disabled={busy} onclick={onedit}>编辑来源设置</Button>
       <Button size="sm" variant="ghost" disabled={busy || !canRemove} onclick={onremove}>移除来源</Button>

@@ -156,6 +156,28 @@ pub(crate) fn parse_tun_status(value: &Value) -> AppResult<GuiTunStatus> {
     }
     .to_string();
 
+    // Zero's TunStatusSnapshot uses `skip_serializing_if = "Vec::is_empty"` on
+    // `include_cidrs` and `exclude_cidrs`, so a structured runtime snapshot that
+    // omits either key represents an explicit empty list `[]`, whereas a bare
+    // legacy stub like `{"running": true}` omits all route metadata and stays `None`.
+    let has_route_snapshot_schema = value.get("include_cidrs").is_some()
+        || value.get("includeCidrs").is_some()
+        || value.get("exclude_cidrs").is_some()
+        || value.get("excludeCidrs").is_some()
+        || value.get("auto_route").is_some()
+        || value.get("autoRoute").is_some()
+        || value.get("strict_route").is_some()
+        || value.get("strictRoute").is_some()
+        || value.get("lifecycle_phase").is_some()
+        || value.get("lifecyclePhase").is_some();
+    let parse_route_cidrs = |snake: &str, camel: &str| {
+        value
+            .get(snake)
+            .or_else(|| value.get(camel))
+            .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
+            .or_else(|| has_route_snapshot_schema.then(Vec::new))
+    };
+
     let mut status = GuiTunStatus {
         key: "tun".to_string(),
         supported,
@@ -169,14 +191,8 @@ pub(crate) fn parse_tun_status(value: &Value) -> AppResult<GuiTunStatus> {
         tag: parsing::string_at(value, &["tag"]),
         healthy,
         auto_route: bool_at(value, &["auto_route", "autoRoute"]).unwrap_or(false),
-        include_cidrs: value
-            .get("include_cidrs")
-            .or_else(|| value.get("includeCidrs"))
-            .and_then(|value| serde_json::from_value(value.clone()).ok()),
-        exclude_cidrs: value
-            .get("exclude_cidrs")
-            .or_else(|| value.get("excludeCidrs"))
-            .and_then(|value| serde_json::from_value(value.clone()).ok()),
+        include_cidrs: parse_route_cidrs("include_cidrs", "includeCidrs"),
+        exclude_cidrs: parse_route_cidrs("exclude_cidrs", "excludeCidrs"),
         dual_stack: bool_at(value, &["dual_stack", "dualStack"]).unwrap_or(false),
         strict_route: bool_at(value, &["strict_route", "strictRoute"]).unwrap_or(false),
         dns_hijack: bool_at(value, &["dns_hijack", "dnsHijack"]).unwrap_or(false),
@@ -391,5 +407,24 @@ mod tests {
         let status = parse_tun_status(&json!({"running": true})).unwrap();
         assert!(status.include_cidrs.is_none());
         assert!(status.exclude_cidrs.is_none());
+    }
+
+    #[test]
+    fn structured_zero_snapshot_treats_omitted_empty_route_lists_as_empty() {
+        let status = parse_tun_status(&json!({
+            "running": true,
+            "healthy": true,
+            "addr": "198.18.0.1/15",
+            "mtu": 1500,
+            "tag": "tun-in",
+            "auto_route": true,
+            "strict_route": true,
+            "dual_stack": true,
+            "dns_hijack": false,
+            "exclude_cidrs": ["10.0.0.0/8"]
+        }))
+        .unwrap();
+        assert_eq!(status.include_cidrs, Some(vec![]));
+        assert_eq!(status.exclude_cidrs, Some(vec!["10.0.0.0/8".to_string()]));
     }
 }

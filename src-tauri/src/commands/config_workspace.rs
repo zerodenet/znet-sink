@@ -474,12 +474,12 @@ async fn apply_locked(
     .await;
     if result
         .as_ref()
-        .is_err_and(|error| error.code == "capture_preflight_rejected")
+        .is_err_and(crate::configuration::capture_apply::is_proven_pre_side_effect)
     {
         workspace::reject_without_runtime_mutation(state, &input.plan_id)?;
         return Err(AppError {
             code: "workspace_preflight_rejected",
-            message: "冻结接管参数在副作用前已变化；未发送运行变更，草稿保留，请重新预检".into(),
+            message: "副作用前状态或接管参数已变化；未发送运行变更，草稿保留，请重新预检".into(),
             details: None,
         });
     }

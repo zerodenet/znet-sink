@@ -12,8 +12,28 @@ pub(super) fn matches_plan(tun: &GuiTunStatus, params: &Value) -> bool {
             .zip(crate::services::kernel_settings::validate_cidr(b, "TUN").ok())
             .is_some_and(|(a, b)| a == b)
     };
-    let normalize_cidr =
-        |value: &str| crate::services::kernel_settings::validate_cidr(value, "TUN").ok();
+    let normalize_cidr = |value: &str| {
+        let (addr, prefix) = crate::services::kernel_settings::validate_cidr(value, "TUN").ok()?;
+        let masked = match addr {
+            std::net::IpAddr::V4(v4) => {
+                let mask = if prefix == 0 {
+                    0
+                } else {
+                    !0u32 << (32 - prefix)
+                };
+                std::net::IpAddr::V4(std::net::Ipv4Addr::from(u32::from(v4) & mask))
+            }
+            std::net::IpAddr::V6(v6) => {
+                let mask = if prefix == 0 {
+                    0
+                } else {
+                    !0u128 << (128 - prefix)
+                };
+                std::net::IpAddr::V6(std::net::Ipv6Addr::from(u128::from(v6) & mask))
+            }
+        };
+        Some((masked, prefix))
+    };
     let routes = |actual: Option<&[String]>, key: &str| {
         actual.zip(params[key].as_array()).is_some_and(|(a, b)| {
             let mut actual_set = std::collections::BTreeSet::new();

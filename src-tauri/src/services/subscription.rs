@@ -1039,14 +1039,16 @@ where
 }
 
 fn sanitized_apply_error(error: AppError) -> AppError {
+    let proven_unapplied = crate::configuration::capture_apply::is_proven_unapplied(&error);
     AppError {
         code: error.code,
         message: match error.code {
-            "unconfirmed"
-            | "internal"
-            | "config_apply_uncertain"
-            | "subscription_local_recovery_pending" => UNKNOWN_APPLY_MESSAGE,
-            "conflict" => "订阅来源或配置版本已变化，未确认新的运行状态；请刷新后核对",
+            "unconfirmed" | "config_apply_uncertain" | "subscription_local_recovery_pending" => {
+                UNKNOWN_APPLY_MESSAGE
+            }
+            "internal" if !proven_unapplied => UNKNOWN_APPLY_MESSAGE,
+            "internal" => "订阅配置应用失败，已保留原配置；请检查当前配置或 TUN 状态后重试",
+            "conflict" => "订阅来源或配置版本已变化，请刷新后重试",
             "invalid_argument" => "订阅配置或规则依赖校验失败，旧确认材料已保留",
             _ => "订阅材料准备或运行提交失败；请核对材料与运行状态",
         }
