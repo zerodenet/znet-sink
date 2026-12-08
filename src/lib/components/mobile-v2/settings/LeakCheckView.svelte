@@ -13,7 +13,6 @@
 		SlidersHorizontal,
 	} from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
-	import * as SegmentedControl from '$lib/components/AppSegmentedControl';
 	import { guiDnsLookup } from '$lib/features/dns/client';
 	import {
 		getGuiDiagnostics,
@@ -58,16 +57,9 @@
 		return raw === 'proxy' ? 'proxy' : 'dns';
 	}
 
-	let activeTab = $state<LeakCheckTab>('dns');
-	let lastInitialTabProp = $state<string | undefined>(undefined);
+	const activeTab = $derived<LeakCheckTab>(normalizeTab(initialTab));
 	let bodyScrolled = $state(false);
-
-	$effect(() => {
-		if (initialTab !== lastInitialTabProp) {
-			lastInitialTabProp = initialTab;
-			activeTab = normalizeTab(initialTab);
-		}
-	});
+	let initializedTab: LeakCheckTab | null = null;
 
 	const isDemoPreview = $derived(!mobileApp.isLiveBackend);
 
@@ -813,6 +805,30 @@
 		return parts.length > 0 ? parts.join(' · ') : '未返回地区信息';
 	}
 
+	function triggerInitialProbeForTab(tab: LeakCheckTab) {
+		if (tab === 'proxy') {
+			if (ipProbePhase === 'idle' && webrtcPhase === 'idle') {
+				void runProxyProbes();
+			}
+		} else if (dnsProbePhase === 'idle') {
+			if (isDemoPreview || mobileApp.isConnected) {
+				void runDnsProbe();
+			} else {
+				dnsProbePhase = 'blocked';
+			}
+		}
+	}
+
+	$effect(() => {
+		const tab = activeTab;
+		if (initializedTab !== null && tab !== initializedTab) {
+			initializedTab = tab;
+			untrack(() => {
+				triggerInitialProbeForTab(tab);
+			});
+		}
+	});
+
 	onMount(() => {
 		const unsubscribeRuntimeContext = mobileApp.subscribeRuntimeContextChange(() => {
 			const runSeq = activeProxyRunSeq;
@@ -832,13 +848,8 @@
 				cancelActiveWebRtcProbe();
 			}
 		});
-		if (activeTab === 'proxy') {
-			void runProxyProbes();
-		} else if (isDemoPreview || mobileApp.isConnected) {
-			void runDnsProbe();
-		} else {
-			dnsProbePhase = 'blocked';
-		}
+		initializedTab = activeTab;
+		triggerInitialProbeForTab(activeTab);
 		return () => {
 			unsubscribeRuntimeContext();
 		};
@@ -851,45 +862,26 @@
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col overflow-hidden bg-m-bg">
-	<MobileSubHeader title="泄漏检测" scrolled={bodyScrolled} />
-
-	<!-- Full-width segmented tab bar + single check trigger -->
-	<div class="shrink-0 bg-m-bg px-4 pt-1 pb-2.5">
-		<SegmentedControl.Root
-			variant="mobile"
-			value={activeTab}
-			onValueChange={(v) => {
-				if (v === 'dns' || v === 'proxy') {
-					activeTab = v;
-					if (v === 'proxy' && ipProbePhase === 'idle' && webrtcPhase === 'idle') {
-						void runProxyProbes();
-					} else if (v === 'dns' && dnsProbePhase === 'idle') {
-						void runDnsProbe();
-					}
-				}
-			}}
-			aria-label="泄漏检测类型"
-		>
-			<SegmentedControl.Item size="mobile" value="dns">DNS 泄漏</SegmentedControl.Item>
-			<SegmentedControl.Item size="mobile" value="proxy">代理泄漏</SegmentedControl.Item>
-		</SegmentedControl.Root>
-
+	{#snippet probeActionBtn()}
 		<button
 			data-slot="surface-button"
 			type="button"
 			disabled={isBusy}
-			class="mt-2.5 flex min-h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-accent-solid px-4 text-[16px] leading-[22px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+			aria-busy={isBusy}
+			class="inline-flex min-h-[44px] items-center justify-end gap-1 rounded-[8px] pr-1 pl-2 text-[15px] leading-[20px] font-medium whitespace-nowrap text-m-blue-text transition-opacity duration-150 active:opacity-60 disabled:cursor-not-allowed disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 			onclick={() => void runCurrentTabProbe()}
 		>
 			<RotateCw
-				size={18}
+				size={16}
 				strokeWidth={1.75}
-				class={isBusy ? 'animate-spin' : ''}
+				class="flex-none {isBusy ? 'animate-spin' : ''}"
 				aria-hidden="true"
 			/>
 			<span>{currentTabTriggerLabel}</span>
 		</button>
-	</div>
+	{/snippet}
+
+	<MobileSubHeader title="泄漏检测" right={probeActionBtn} scrolled={bodyScrolled} />
 
 	<div
 		class="flex min-h-0 flex-1 flex-col overflow-y-auto pb-[max(28px,env(safe-area-inset-bottom,0px))] [&::-webkit-scrollbar]:hidden [scrollbar-width:none]"
@@ -978,7 +970,7 @@
 									需连接代理后执行实时解析探测
 								</div>
 								<p class="mt-1 text-[13px] leading-[19px] font-normal text-m-sub">
-									当前未建立代理连接，无法通过内核查询真实 DNS 解析路径。连接代理后点击上方「重新检测」即可开始。
+									当前未建立代理连接，无法通过内核查询真实 DNS 解析路径。连接代理后点击「重新检测」即可开始。
 								</p>
 							</div>
 						</div>
@@ -991,7 +983,7 @@
 				{:else if dnsProbePhase === 'error'}
 					<div class="px-4 py-4">
 						<p role="alert" class="text-[13px] leading-[19px] font-normal text-m-red-text">
-							{dnsProbeError || '内核域名解析探测失败，请确认内核已运行后点击上方重新检测。'}
+							{dnsProbeError || '内核域名解析探测失败，请确认内核已运行后点击重新检测。'}
 						</p>
 					</div>
 				{:else if dnsProbePhase === 'done' && dnsProbeResults.length > 0}
@@ -1060,7 +1052,7 @@
 					{/if}
 				{:else}
 					<div class="px-4 py-3.5 text-[13px] text-m-muted">
-						点击上方「开始检测」执行内核域名解析探测。
+						点击「开始检测」执行内核域名解析探测。
 					</div>
 				{/if}
 			</Card>
@@ -1182,7 +1174,7 @@
 				{:else if ipProbePhase === 'error'}
 					<div class="px-4 py-4">
 						<p role="alert" class="text-[13px] leading-[19px] text-m-red-text">
-							{ipProbeError || '出口 IP 探测失败，请检查网络后点击上方重新检测。'}
+							{ipProbeError || '出口 IP 探测失败，请检查网络后点击重新检测。'}
 						</p>
 					</div>
 				{:else if ipProbePhase === 'invalidated'}
@@ -1248,7 +1240,7 @@
 					{/if}
 				{:else}
 					<div class="px-4 py-3.5 text-[13px] text-m-muted">
-						点击上方「开始检测」探测当前出口公网 IP 与归属地。
+						点击「开始检测」探测当前出口公网 IP 与归属地。
 					</div>
 				{/if}
 			</Card>
@@ -1327,7 +1319,7 @@
 								{/if}
 							</div>
 							<p role="alert" class="mt-0.5 text-[13px] leading-[19px] text-m-red-text">
-								{webrtcError || 'WebRTC 探测失败，请点击上方重新检测。'}
+								{webrtcError || 'WebRTC 探测失败，请点击重新检测。'}
 							</p>
 						</div>
 					</div>
@@ -1504,7 +1496,7 @@
 					</div>
 				{:else}
 					<div class="px-4 py-3.5 text-[13px] text-m-muted">
-						点击上方「开始检测」采集本机 WebRTC ICE 候选地址。
+						点击「开始检测」采集本机 WebRTC ICE 候选地址。
 					</div>
 				{/if}
 			</Card>
