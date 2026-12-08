@@ -282,6 +282,21 @@ impl RuntimeOwner {
         self.control().notify_network_changed().await
     }
 
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub async fn attach_external_tun(
+        &self,
+        protector: Arc<dyn SocketProtector>,
+        external_tun: ExternalTunSpec,
+    ) -> Result<RuntimeEvidenceSnapshot, Error> {
+        self.control()
+            .attach_external_tun(protector, external_tun)
+            .await
+    }
+
+    pub async fn detach_external_tun(&self) -> Result<RuntimeEvidenceSnapshot, Error> {
+        self.control().detach_external_tun().await
+    }
+
     pub async fn shutdown(&mut self) -> Result<Status, Error> {
         let mut status = self.shared.status.subscribe();
         if matches!(status.borrow().phase, Phase::Starting | Phase::Spawned) {
@@ -466,7 +481,7 @@ async fn run(
         strip_desktop_tun: _,
         wait_ready,
     } = options;
-    let protector_active = protector.is_some();
+    let mut protector_active = protector.is_some();
 
     if protector_active && config_uses_system_dns(&config) {
         drop(protector);
@@ -692,6 +707,130 @@ async fn run(
                         let generation = handle.notify_network_changed();
                         shared.network_generation.store(generation, Ordering::Release);
                         let _ = reply.send(generation);
+                    }
+                    #[cfg(any(target_os = "linux", target_os = "android"))]
+                    Operation::AttachExternalTun {
+                        protector,
+                        external_tun,
+                        reply,
+                    } => {
+                        if shared.external_tun_attached.load(Ordering::Acquire) {
+                            drop(external_tun);
+                            drop(protector);
+                            let _ = reply.send(Err(Error::Busy));
+                            continue;
+                        }
+                        if config_uses_system_dns(&proxy.engine().config()) {
+                            drop(external_tun);
+                            drop(protector);
+                            shared.set_last_error(Some(ERR_RUNTIME_SYSTEM_DNS_DISALLOWED.into()));
+                            let _ = reply.send(Err(Error::SystemDnsDisallowed));
+                            continue;
+                        }
+                        if handle.set_socket_protector(Some(protector)).is_err() {
+                            drop(external_tun);
+                            shared.set_last_error(Some(ERR_RUNTIME_PROTECTOR_FAILED.into()));
+                            let _ = reply.send(Err(Error::CoreFailure));
+                            continue;
+                        }
+                        protector_active = true;
+                        shared.protected_egress.store(true, Ordering::Release);
+                        shared
+                            .network_generation
+                            .store(handle.network_generation(), Ordering::Release);
+
+                        let has_dns_servers = proxy
+                            .engine()
+                            .config()
+                            .runtime
+                            .dns
+                            .as_ref()
+                            .is_some_and(|dns| !dns.servers.is_empty());
+                        let tun_dns_hijack = external_tun.dns_hijack && has_dns_servers;
+                        let interface = zero_proxy::TunInterfaceOptions {
+                            name: Some("tun0"),
+                            addr: &external_tun.addr,
+                            mask: &external_tun.mask,
+                            secondary_addr: external_tun.secondary_addr.as_deref(),
+                        };
+                        let tun_options = zero_proxy::TunRuntimeOptions {
+                            auto_route: false,
+                            include_cidrs: Vec::new(),
+                            exclude_cidrs: Vec::new(),
+                            dual_stack: external_tun.dual_stack,
+                            strict_route: false,
+                            dns_hijack: tun_dns_hijack,
+                        };
+                        if handle
+                            .start_tun_with_fd(
+                                external_tun.fd,
+                                interface,
+                                external_tun.mtu,
+                                &external_tun.tag,
+                                tun_options,
+                            )
+                            .await
+                            .is_err()
+                        {
+                            if shared.protected_egress.swap(false, Ordering::AcqRel) {
+                                let _ = handle.set_socket_protector(None);
+                            }
+                            protector_active = false;
+                            shared
+                                .network_generation
+                                .store(handle.network_generation(), Ordering::Release);
+                            shared.set_last_error(Some(ERR_RUNTIME_TUN_FAILED.into()));
+                            let _ = reply.send(Err(Error::CoreFailure));
+                            continue;
+                        }
+                        shared.external_tun_attached.store(true, Ordering::Release);
+                        requested_tun_dns_hijack = Some(tun_dns_hijack);
+                        dns_configured =
+                            has_explicit_protected_dns(&proxy.engine().config(), true);
+                        let (next_hijack, next_confirmed) = confirm_runtime_dns(
+                            &handle,
+                            dns_configured,
+                            requested_tun_dns_hijack,
+                        );
+                        shared.dns_hijack.store(next_hijack, Ordering::Release);
+                        shared.dns_confirmed.store(next_confirmed, Ordering::Release);
+                        shared.set_last_error(None);
+                        shared
+                            .network_generation
+                            .store(handle.network_generation(), Ordering::Release);
+                        let _ = reply.send(Ok(shared.evidence_snapshot()));
+                    }
+                    Operation::DetachExternalTun { reply } => {
+                        let mut stop_tun_failed = false;
+                        if shared.external_tun_attached.swap(false, Ordering::AcqRel)
+                            && handle.stop_tun().await.is_err()
+                        {
+                            shared.set_last_error(Some(ERR_RUNTIME_TUN_STOP_FAILED.into()));
+                            stop_tun_failed = true;
+                        }
+                        requested_tun_dns_hijack = None;
+                        shared.dns_hijack.store(false, Ordering::Release);
+                        shared.dns_confirmed.store(false, Ordering::Release);
+                        if !stop_tun_failed
+                            && shared.protected_egress.swap(false, Ordering::AcqRel)
+                        {
+                            if handle.set_socket_protector(None).is_err() {
+                                shared.protected_egress.store(true, Ordering::Release);
+                                shared.set_last_error(Some(ERR_RUNTIME_TUN_STOP_FAILED.into()));
+                                stop_tun_failed = true;
+                            } else {
+                                protector_active = false;
+                            }
+                        }
+                        shared
+                            .network_generation
+                            .store(handle.network_generation(), Ordering::Release);
+                        if stop_tun_failed {
+                            let _ = reply.send(Err(Error::CoreFailure));
+                        } else {
+                            shared.set_last_error(None);
+                            let _ = reply.send(Ok(shared.evidence_snapshot()));
+                        }
                     }
                 }
             }

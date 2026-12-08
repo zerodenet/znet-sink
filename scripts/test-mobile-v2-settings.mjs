@@ -6219,3 +6219,106 @@ test('Audit-sol fixes #3-#8: focus ring, WCAG contrast tokens, disabled children
     'ConnectionsView unsupported disconnect notice must be placed below </header> and above scroll container',
   );
 });
+
+test('HomeView plain side-by-side System Proxy + TUN toggles and independent power/capture lifecycle', () => {
+  const homeSrc = readFileSync('src/lib/components/mobile-v2/home/HomeView.svelte', 'utf8');
+  const stateSrc = readFileSync('src/lib/features/mobile-v2/state.svelte.ts', 'utf8');
+  const androidVpnSrc = readFileSync('src-tauri/src/mobile_host/android_vpn.rs', 'utf8');
+  const vpnServiceSrc = readFileSync(
+    'src-tauri/crates/native-io/android/src/main/java/org/zerodenet/znetsink/nativeio/ZNetVpnService.kt',
+    'utf8',
+  );
+
+  // 1. Plain no-icon side-by-side pair: left = 系统代理, right = TUN 模式
+  assert.doesNotMatch(homeSrc, /\bShield\b/, 'HomeView must not render the old Shield icon tile');
+  assert.doesNotMatch(homeSrc, /bg-m-tile-/, 'HomeView capture cards must not render colored icon blocks');
+  const pairStart = homeSrc.indexOf('grid-cols-2');
+  const trafficStart = homeSrc.indexOf('<!-- Live Traffic Card');
+  assert.ok(pairStart > 0 && trafficStart > pairStart, 'HomeView must render 2-column toggle grid above Live Traffic');
+  const pairSection = homeSrc.slice(pairStart, trafficStart);
+  const sysIdx = pairSection.indexOf('系统代理');
+  const tunIdx = pairSection.indexOf('TUN 模式');
+  assert.ok(sysIdx > 0 && tunIdx > sysIdx, '系统代理 card must be on the left and TUN 模式 card on the right');
+  assert.match(pairSection, /mobileApp\.systemProxyEnabled/);
+  assert.match(pairSection, /mobileApp\.setSystemProxyEnabled/);
+  assert.match(pairSection, /mobileApp\.tunEnabled/);
+  assert.match(pairSection, /mobileApp\.setTunEnabled/);
+  assert.match(pairSection, /disabled=\{systemProxyUnsupported\}/);
+  assert.match(pairSection, /disabled=\{vpnUnsupported\}/);
+  assert.match(homeSrc, /systemProxyUnsupported \? '暂不支持'/);
+  assert.doesNotMatch(pairSection, /ChevronRight/, 'plain capture cards must not show chevrons');
+
+  // 2. Frontend independence: tunEnabled reflects runtime only; togglePower never calls desktop Lite guiState.connect/disconnect
+  assert.match(
+    stateSrc,
+    /get tunEnabled\(\): boolean \{\s*if \(this\.demoMode\) return this\.demoTunEnabled;\s*return Boolean\(guiState\.tunStatus\?\.enabled\);\s*\}/,
+    'mobileApp.tunEnabled must not merge savedTunEnabled',
+  );
+  assert.doesNotMatch(
+    stateSrc,
+    /\bguiState\.(connect|disconnect)\(/,
+    'mobileApp.togglePower must never invoke desktop Lite combined-capture guiState.connect()/disconnect()',
+  );
+  assert.match(stateSrc, /await stopCoreProcess\(\)/, 'non-Android togglePower OFF must stop core process cleanly');
+  assert.match(stateSrc, /await guiState\.startCore\(\)/, 'non-Android togglePower ON must start proxy core only');
+  assert.match(stateSrc, /await enableAndroidTun\(\)/, 'Android setTunEnabled(true) must call native gui_tun_enable directly');
+  assert.match(stateSrc, /await disableAndroidTun\(\)/, 'Android setTunEnabled(false) must call native gui_tun_disable directly');
+
+  // 3. Visual connection state tracks proxy runtime independently of TUN/VPN takeover
+  assert.equal(
+    helpers.resolveMobileConnectionVisualState({
+      demoMode: false,
+      demoConnState: 'disconnected',
+      mobileConnecting: false,
+      guiIsConnecting: false,
+      guiIsConnected: false,
+      guiConnectionState: 'connected',
+      platform: { mobile: true, vpnSupported: true, kernelState: 'ready', vpnState: 'off' },
+    }),
+    'connected',
+  );
+  assert.equal(
+    helpers.resolveMobileConnectionVisualState({
+      demoMode: false,
+      demoConnState: 'disconnected',
+      mobileConnecting: false,
+      guiIsConnecting: false,
+      guiIsConnected: false,
+      guiConnectionState: 'connected',
+      platform: { mobile: true, vpnSupported: true, kernelState: 'ready', vpnState: 'not-authorized' },
+    }),
+    'connected',
+  );
+  assert.equal(
+    helpers.resolveMobileConnectionVisualState({
+      demoMode: false,
+      demoConnState: 'disconnected',
+      mobileConnecting: false,
+      guiIsConnecting: false,
+      guiIsConnected: false,
+      guiConnectionState: 'disconnected',
+      platform: { mobile: true, vpnSupported: true, kernelState: 'unavailable', vpnState: 'off' },
+    }),
+    'disconnected',
+  );
+  assert.equal(
+    helpers.resolveMobileConnectionVisualState({
+      demoMode: false,
+      demoConnState: 'disconnected',
+      mobileConnecting: false,
+      guiIsConnecting: false,
+      guiIsConnected: false,
+      guiProcessRunning: true,
+      guiConnectionState: 'disconnected',
+      platform: { mobile: false, vpnSupported: false, vpnState: 'off' },
+    }),
+    'connected',
+  );
+
+  // 4. Android native layer independence
+  assert.match(androidVpnSrc, /\.vpn_start_proxy\(&start_request\)/, 'android_vpn::connect must start proxy-only runtime');
+  assert.match(androidVpnSrc, /\.vpn_detach_tun\(\)/, 'android_vpn::tun_disable must detach TUN without stopping proxy');
+  assert.match(vpnServiceSrc, /fun requestStartProxy\(/, 'ZNetVpnService must support proxy-only startup');
+  assert.match(vpnServiceSrc, /fun requestDetachTun\(/, 'ZNetVpnService must support TUN-only detach');
+  assert.match(vpnServiceSrc, /override fun onRevoke\(\)[\s\S]*?detachTunnelOnly\(revoked = true\)/, 'onRevoke must only detach TUN');
+});

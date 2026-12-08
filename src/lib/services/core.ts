@@ -84,6 +84,10 @@ export async function startCoreProcess(): Promise<import('$lib/types/core').Core
   return invoke('core_process_start');
 }
 
+export async function stopCoreProcess(): Promise<CoreProcessStatus> {
+  return invoke('core_process_stop');
+}
+
 export async function restartCoreProcess(): Promise<import('$lib/types/core').CoreProcessTransitionResult> {
   return invoke('core_process_restart');
 }

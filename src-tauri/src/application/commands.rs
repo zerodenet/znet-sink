@@ -176,6 +176,7 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         core_config_commands::core_config_get,
         core_process_commands::core_process_status,
         core_process_commands::core_process_start,
+        core_process_commands::core_process_stop,
         core_process_commands::core_process_restart,
         core_config_commands::core_config_export_active,
         config_workspace_commands::gui_config_workspace_snapshot,

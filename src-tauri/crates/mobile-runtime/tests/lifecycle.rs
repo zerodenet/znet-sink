@@ -374,3 +374,43 @@ async fn acknowledged_round_trips_publish_identity_and_keep_exact_dispatch_preco
     }
     owner.shutdown().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn proxy_only_start_keeps_external_tun_detached_and_detach_leaves_proxy_alive() {
+    let echo = Echo::start();
+    let proxy_port = port();
+    let mut owner = RuntimeOwner::start_with_options(
+        config(proxy_port, echo.port),
+        znet_mobile_runtime::StartOptions {
+            protector: None,
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            external_tun: None,
+            strip_desktop_tun: true,
+            wait_ready: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    let evidence = owner.evidence();
+    assert!(evidence.proxy_running);
+    assert!(!evidence.external_tun_attached);
+    assert!(!evidence.protected_egress);
+
+    // Detaching TUN when none is attached succeeds cleanly and keeps proxy running.
+    let detached = owner.detach_external_tun().await.unwrap();
+    assert!(detached.proxy_running);
+    assert!(!detached.external_tun_attached);
+    assert!(!detached.protected_egress);
+
+    // Proxy forwarding still works after detach_external_tun.
+    let mut socket = connect(proxy_port);
+    let payload = b"independent-proxy-only";
+    socket.write_all(payload).unwrap();
+    let mut received = vec![0u8; payload.len()];
+    socket.read_exact(&mut received).unwrap();
+    assert_eq!(&received, payload);
+    drop(socket);
+
+    owner.shutdown().await.unwrap();
+}

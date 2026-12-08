@@ -324,6 +324,85 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     @Command
+    fun vpnStartProxy(invoke: Invoke) {
+        if (destroyed.get() || activity.isFinishing || activity.isDestroyed) {
+            invoke.resolve(JSObject().put("ok", false).put("reason", "activity-unavailable"))
+            return
+        }
+        val spec = try {
+            parseVpnStartArgs(invoke.getArgs())
+        } catch (error: IllegalArgumentException) {
+            invoke.resolve(
+                JSObject()
+                    .put("ok", false)
+                    .put(
+                        "reason",
+                        NativeVpnPolicy.sanitizeVpnStartReason(
+                            error.message,
+                            "invalid-vpn-start-request",
+                        ),
+                    ),
+            )
+            return
+        } catch (_: Exception) {
+            invoke.resolve(JSObject().put("ok", false).put("reason", "invalid-vpn-start-request"))
+            return
+        }
+
+        val planValidation = NativeVpnPolicy.buildBuilderPlan(spec)
+        if (planValidation.isFailure) {
+            invoke.resolve(
+                JSObject()
+                    .put("ok", false)
+                    .put(
+                        "reason",
+                        NativeVpnPolicy.sanitizeVpnStartReason(
+                            planValidation.exceptionOrNull()?.message,
+                            "invalid-vpn-spec",
+                        ),
+                    ),
+            )
+            return
+        }
+
+        if (!NativeVpnRuntime.isAvailable()) {
+            invoke.resolve(
+                JSObject()
+                    .put("ok", false)
+                    .put("reason", "bundled-kernel-unavailable")
+                    .put("message", "内置 Zero Core 动态库不可用"),
+            )
+            return
+        }
+
+        try {
+            vpnWorker.execute {
+                val outcome = ZNetVpnService.requestStartProxy(spec)
+                val response = JSObject().apply {
+                    put("ok", outcome.ok)
+                    if (outcome.reason != null) put("reason", outcome.reason)
+                    if (outcome.message != null) put("message", outcome.message)
+                    if (outcome.rawReceipt != null) {
+                        try {
+                            val parsed = org.json.JSONObject(outcome.rawReceipt)
+                            val keys = parsed.keys()
+                            while (keys.hasNext()) {
+                                val key = keys.next()
+                                if (key != "ok") put(key, parsed.get(key))
+                            }
+                        } catch (_: Exception) {
+                            put("rawReceipt", outcome.rawReceipt)
+                        }
+                    }
+                }
+                invoke.resolve(response)
+            }
+        } catch (_: RejectedExecutionException) {
+            invoke.resolve(JSObject().put("ok", false).put("reason", "activity-recreated"))
+        }
+    }
+
+    @Command
     fun vpnPrepareAndStart(invoke: Invoke) {
         if (destroyed.get() || activity.isFinishing || activity.isDestroyed) {
             invoke.resolve(JSObject().put("ok", false).put("reason", "activity-unavailable"))
@@ -527,6 +606,33 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
             }
         } catch (_: RejectedExecutionException) {
             invoke.resolve(JSObject().put("ok", false).put("reason", "activity-recreated"))
+        }
+    }
+
+    @Command
+    fun vpnDetachTun(invoke: Invoke) {
+        if (invoke.getArgs().length() != 0 || destroyed.get()) {
+            invoke.reject("invalid-vpn-stop-request")
+            return
+        }
+        pendingVpnPrepare.get()?.let { pending ->
+            cancelPendingVpnPrepare(
+                pending,
+                "vpn-prepare-cancelled",
+                "VPN 授权请求已被关闭操作取消",
+            )
+        }
+        try {
+            vpnWorker.execute {
+                val raw = ZNetVpnService.requestDetachTun(activity.applicationContext)
+                try {
+                    invoke.resolve(JSObject(raw))
+                } catch (_: Exception) {
+                    invoke.resolve(JSObject().put("ok", false).put("stopped", false).put("wasRunning", false))
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            invoke.reject("vpn-stop-unavailable")
         }
     }
 

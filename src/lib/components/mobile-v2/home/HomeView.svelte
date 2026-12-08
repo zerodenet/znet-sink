@@ -7,7 +7,6 @@
 		Layers,
 		List,
 		Plus,
-		Shield,
 	} from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
 	import { Switch } from '$lib/components/ui/switch';
@@ -36,15 +35,14 @@
 		Boolean(mobileApp.platform?.mobile && !(mobileApp.vpnSupported ?? mobileApp.platform.vpnSupported)),
 	);
 
-	const tunSubtitle = $derived(
-		mobileApp.tunSubtitle ??
-			(vpnUnsupported
-				? '待内核支持，当前设置暂不生效'
-				: !mobileApp.tunEnabled
-					? '已关闭 · 仅使用本地代理端口'
-					: !mobileApp.isConnected
-						? '已开启 · 连接后接管系统流量'
-						: '系统代理接管全部流量'),
+	const systemProxyUnsupported = $derived(!mobileApp.systemProxySupported);
+
+	const systemProxyStatusText = $derived(
+		systemProxyUnsupported ? '暂不支持' : mobileApp.systemProxyEnabled ? '已开启' : '未开启',
+	);
+
+	const tunStatusText = $derived(
+		vpnUnsupported ? '暂不支持' : mobileApp.tunEnabled ? '已开启' : '未开启',
 	);
 
 	function handlePowerToggle() {
@@ -248,37 +246,54 @@
 		{/if}
 	</div>
 
-	<!-- TUN Mode Card (STRICTLY #007AFF + trailing chevron & truthful status copy) -->
-	<Card variant="mobile" class="mx-4 mb-3 flex-none flex-row items-center gap-3 px-4 py-2.5">
-		<button
-			data-slot="surface-button"
-			type="button"
-			onclick={() => mobileNav.open('tun-detail')}
-			class="flex min-h-[44px] min-w-0 flex-1 items-center gap-3 rounded-lg text-left transition-colors active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+	<!-- Capture Mode Toggles: Left = System Proxy, Right = TUN Mode (plain, no icon blocks) -->
+	<div class="mx-4 mb-3 grid flex-none grid-cols-2 gap-2.5">
+		<Card
+			variant="mobile"
+			class="min-w-0 px-3.5 py-3 {systemProxyUnsupported ? 'opacity-65' : ''}"
 		>
-			<span
-				class="grid size-[30px] flex-none place-items-center rounded-[8px] bg-m-tile-blue text-m-tile-fg"
-				aria-hidden="true"
-			>
-				<Shield size={18} strokeWidth={1.75} />
+			<div class="flex items-center justify-between gap-2">
+				<span class="min-w-0 truncate text-[15px] leading-[20px] font-medium tracking-normal text-m-text">
+					系统代理
+				</span>
+				<Switch
+					size="ios"
+					aria-label="切换系统代理"
+					disabled={systemProxyUnsupported}
+					bind:checked={
+						() => mobileApp.systemProxyEnabled,
+						(v) => void mobileApp.setSystemProxyEnabled(v)
+					}
+				/>
+			</div>
+			<span class="mt-1.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+				{systemProxyStatusText}
 			</span>
-			<span class="min-w-0 flex-1">
-				<span class="block truncate text-[16px] leading-[22px] font-normal tracking-normal text-m-text">
+		</Card>
+
+		<Card
+			variant="mobile"
+			class="min-w-0 px-3.5 py-3 {vpnUnsupported ? 'opacity-65' : ''}"
+		>
+			<div class="flex items-center justify-between gap-2">
+				<span class="min-w-0 truncate text-[15px] leading-[20px] font-medium tracking-normal text-m-text">
 					TUN 模式
 				</span>
-				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
-					{tunSubtitle}
-				</span>
+				<Switch
+					size="ios"
+					aria-label="切换 TUN 模式"
+					disabled={vpnUnsupported}
+					bind:checked={
+						() => mobileApp.tunEnabled,
+						(v) => void mobileApp.setTunEnabled(v)
+					}
+				/>
+			</div>
+			<span class="mt-1.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+				{tunStatusText}
 			</span>
-			<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
-		</button>
-		<div class="h-6 w-[0.5px] flex-none bg-m-line" aria-hidden="true"></div>
-		<Switch
-			size="ios"
-			aria-label="切换 TUN 模式"
-			bind:checked={() => mobileApp.tunEnabled, (v) => void mobileApp.setTunEnabled(v)}
-		/>
-	</Card>
+		</Card>
+	</div>
 
 	<!-- Live Traffic Card (STRICTLY #007AFF download & #34C759 upload + navigable chevron) -->
 	<Card variant="mobile" class="mx-4 mb-3 flex-none">

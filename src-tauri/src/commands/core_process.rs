@@ -99,6 +99,27 @@ pub async fn core_process_start(app_handle: AppHandle) -> AppResult<CoreProcessT
 }
 
 #[tauri::command]
+pub async fn core_process_stop(app_handle: AppHandle) -> AppResult<CoreProcessStatus> {
+    let state = app_handle.state::<AppState>();
+    let _operation = state.proxy_config_operation().lock().await;
+    if app_tun_runtime_enabled(state.inner()).await.unwrap_or(false) {
+        let options = {
+            let config = common::lock(state.app_config(), "app_config")?;
+            crate::services::core_config::ipc_options_from_app_config(&config.core)
+        };
+        let _ = crate::kernel::zero::runtime::disable_tun(Some(options)).await;
+    }
+    core_process::persist_exit_tun_intent(&app_handle);
+    let stop_app = app_handle.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = stop_app.state::<AppState>();
+        core_process::stop(stop_app.clone(), state)
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("core stop task failed: {e}")))?
+}
+
+#[tauri::command]
 pub async fn core_process_restart(
     app_handle: AppHandle,
 ) -> AppResult<CoreProcessTransitionResponse> {

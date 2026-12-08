@@ -18,8 +18,8 @@ object NativeVpnRuntime {
 
     @JvmStatic external fun nativeCoreVersion(): String
     @JvmStatic external fun nativeStart(
-        vpnService: VpnService,
-        tunPfd: ParcelFileDescriptor,
+        vpnService: VpnService?,
+        tunPfd: ParcelFileDescriptor?,
         profileId: String,
         configJson: String,
         tunMtu: Int,
@@ -27,6 +27,15 @@ object NativeVpnRuntime {
         tunIpv6: String?,
         dnsHijack: Int,
     ): String
+    @JvmStatic external fun nativeAttachTun(
+        vpnService: VpnService,
+        tunPfd: ParcelFileDescriptor,
+        tunMtu: Int,
+        tunIpv4: String,
+        tunIpv6: String?,
+        dnsHijack: Int,
+    ): String
+    @JvmStatic external fun nativeDetachTun(): String
     @JvmStatic external fun nativeStop(): String
     @JvmStatic external fun nativeNotifyNetworkChanged(): Long
     @JvmStatic external fun nativeSnapshot(): String
@@ -87,6 +96,17 @@ object NativeVpnRuntime {
             nativeStop()
         } catch (error: Throwable) {
             """{"ok":false,"stopped":false,"wasRunning":false,"error":"native-stop-failed"}"""
+        }
+    }
+
+    fun safeDetachTun(): String {
+        if (!ensureLoaded()) {
+            return """{"ok":true,"stopped":true,"wasRunning":false}"""
+        }
+        return try {
+            nativeDetachTun()
+        } catch (_: Throwable) {
+            """{"ok":false,"stopped":false,"wasRunning":false,"error":"native-detach-tun-failed"}"""
         }
     }
 

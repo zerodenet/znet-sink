@@ -131,7 +131,7 @@ class ZNetVpnService : VpnService() {
         }
         cancelPendingStart("vpn-revoked", "系统已回收 VPN 授权")
         vpnExecutor.execute {
-            stopTunnelAndCore(revoked = true)
+            detachTunnelOnly(revoked = true)
             if (lifecycleGate.isEpochCurrent(revokeEpoch)) {
                 stopForegroundCompat()
                 stopSelf()
@@ -142,6 +142,8 @@ class ZNetVpnService : VpnService() {
 
     override fun onDestroy() {
         // Never block the Android main thread waiting on native teardown.
+        // Only detach the VPN TUN interface owned by this service; an independently
+        // started local proxy runtime remains alive until explicit disconnect.
         val destroyEpoch = lifecycleGate.invalidateForDestroy {
             starting.set(false)
             activeIdentity.set(null)
@@ -152,7 +154,7 @@ class ZNetVpnService : VpnService() {
         stopForegroundCompat()
         vpnExecutor.execute {
             if (lifecycleGate.isEpochCurrent(destroyEpoch)) {
-                NativeVpnRuntime.safeStop()
+                NativeVpnRuntime.safeDetachTun()
             }
         }
         super.onDestroy()
@@ -160,6 +162,7 @@ class ZNetVpnService : VpnService() {
 
     private fun handleStartRequest(request: PendingStart) {
         val expectedEpoch = request.epoch
+        var reuseRunningProxy = false
         try {
             if (!lifecycleGate.isStartCurrent(expectedEpoch)) {
                 abortStaleStart(request, expectedEpoch)
@@ -180,11 +183,28 @@ class ZNetVpnService : VpnService() {
                 return
             }
 
-            // Cleanly stop any prior tunnel & core before establishing a fresh TUN descriptor.
+            // Inspect whether the embedded proxy runtime is already running without
+            // an attached TUN for the same profile so TUN can be attached independently
+            // without restarting Zero Core.
+            val currentSnap = try {
+                NativeVpnRuntime.safeSnapshot()?.let { JSONObject(it) }
+            } catch (_: Exception) {
+                null
+            }
+            val existingProxyRunning = currentSnap?.optBoolean("proxyRunning", false) ?: false
+            val existingExternalTun = currentSnap?.optBoolean("externalTunAttached", false) ?: false
+            val existingProfileId = currentSnap?.optString("profileId")?.takeIf { it.isNotEmpty() }
+            reuseRunningProxy = existingProxyRunning && !existingExternalTun && existingProfileId == request.spec.profileId
+
+            // Cleanly detach any prior tunnel before establishing a fresh TUN descriptor.
             unregisterPhysicalNetworkCallback()
             if (lifecycleGate.isEstablished()) {
                 lifecycleGate.clearEstablished()
-                val priorStop = NativeVpnRuntime.safeStop()
+                val priorStop = if (reuseRunningProxy) {
+                    NativeVpnRuntime.safeDetachTun()
+                } else {
+                    NativeVpnRuntime.safeStop()
+                }
                 val parsedStop = NativeVpnPolicy.parseStopReceipt(priorStop).getOrNull()
                 if (parsedStop == null || !parsedStop.ok || !parsedStop.stopped) {
                     val safePriorError = NativeVpnPolicy.sanitizeSnapshotLastError(parsedStop?.error)
@@ -271,39 +291,58 @@ class ZNetVpnService : VpnService() {
                         abortStaleStart(request, expectedEpoch)
                         return
                     }
-                    NativeVpnRuntime.nativeStart(
-                        this,
-                        pfd,
-                        request.spec.profileId,
-                        request.spec.configJson,
-                        plan.mtu,
-                        plan.ipv4.cidr,
-                        plan.ipv6?.cidr,
-                        NativeVpnPolicy.encodeDnsHijackFlag(request.spec.dnsHijack),
-                    )
+                    if (reuseRunningProxy) {
+                        NativeVpnRuntime.nativeAttachTun(
+                            this,
+                            pfd,
+                            plan.mtu,
+                            plan.ipv4.cidr,
+                            plan.ipv6?.cidr,
+                            NativeVpnPolicy.encodeDnsHijackFlag(request.spec.dnsHijack),
+                        )
+                    } else {
+                        NativeVpnRuntime.nativeStart(
+                            this,
+                            pfd,
+                            request.spec.profileId,
+                            request.spec.configJson,
+                            plan.mtu,
+                            plan.ipv4.cidr,
+                            plan.ipv6?.cidr,
+                            NativeVpnPolicy.encodeDnsHijackFlag(request.spec.dnsHijack),
+                        )
+                    }
                 }
             } catch (_: Throwable) {
                 failStart(request, expectedEpoch, "native-start-exception", "Zero Core 启动异常")
                 return
             }
 
-            // Check epoch & revocation IMMEDIATELY after nativeStart returns: if stopped
-            // or revoked while nativeStart was running, roll back without touching `revoked`
-            // or setting `tunnelEstablished = true`.
+            val rollbackNative = {
+                if (reuseRunningProxy) {
+                    NativeVpnRuntime.safeDetachTun()
+                } else {
+                    NativeVpnRuntime.safeStop()
+                }
+            }
+
+            // Check epoch & revocation IMMEDIATELY after native call returns: if stopped
+            // or revoked while nativeStart/nativeAttachTun was running, roll back without
+            // touching `revoked` or setting `tunnelEstablished = true`.
             if (!lifecycleGate.isStartCurrent(expectedEpoch)) {
-                NativeVpnRuntime.safeStop()
+                rollbackNative()
                 abortStaleStart(request, expectedEpoch)
                 return
             }
 
             val parsed = NativeVpnPolicy.parseStartReceipt(rawReceipt).getOrElse {
-                NativeVpnRuntime.safeStop()
+                rollbackNative()
                 failStart(request, expectedEpoch, "invalid-start-receipt", "Zero Core 返回了无效的启动回执")
                 return
             }
 
             if (!parsed.ok || !parsed.externalTunAttached || !parsed.protectedEgress || parsed.coreInstanceId.isNullOrBlank()) {
-                NativeVpnRuntime.safeStop()
+                rollbackNative()
                 failStart(
                     request,
                     expectedEpoch,
@@ -344,7 +383,7 @@ class ZNetVpnService : VpnService() {
                 },
                 onRollback = { status ->
                     unregisterPhysicalNetworkCallback()
-                    NativeVpnRuntime.safeStop()
+                    rollbackNative()
                     when (status) {
                         NativeVpnPolicy.StartFinalizeStatus.STALE_OR_REVOKED -> {
                             abortStaleStart(request, expectedEpoch)
@@ -371,7 +410,11 @@ class ZNetVpnService : VpnService() {
             )
         } catch (_: Throwable) {
             unregisterPhysicalNetworkCallback()
-            NativeVpnRuntime.safeStop()
+            if (reuseRunningProxy) {
+                NativeVpnRuntime.safeDetachTun()
+            } else {
+                NativeVpnRuntime.safeStop()
+            }
             failStart(request, expectedEpoch, "vpn-start-failed", "启动 VPN 服务失败")
         } finally {
             if (lifecycleGate.isEpochCurrent(expectedEpoch)) {
@@ -423,6 +466,17 @@ class ZNetVpnService : VpnService() {
         starting.set(false)
         activeIdentity.set(null)
         return NativeVpnRuntime.safeStop()
+    }
+
+    private fun detachTunnelOnly(revoked: Boolean): String {
+        unregisterPhysicalNetworkCallback()
+        if (revoked) {
+            authorized.set(false)
+        }
+        lifecycleGate.clearEstablished()
+        starting.set(false)
+        activeIdentity.set(null)
+        return NativeVpnRuntime.safeDetachTun()
     }
 
     private fun registerPhysicalNetworkCallback(): Boolean {
@@ -566,7 +620,7 @@ class ZNetVpnService : VpnService() {
         stopSelf()
         vpnExecutor.execute {
             if (lifecycleGate.isEpochCurrent(stopEpoch)) {
-                NativeVpnRuntime.safeStop()
+                NativeVpnRuntime.safeDetachTun()
             }
         }
     }
@@ -615,6 +669,7 @@ class ZNetVpnService : VpnService() {
             Thread(runnable, "znet-vpn-service").apply { isDaemon = true }
         }
         private val lifecycleGate = NativeVpnPolicy.VpnLifecycleGate()
+        private val proxyOpEpoch = AtomicLong(0L)
         private val activeService = AtomicReference<ZNetVpnService?>(null)
         private val pendingStart = AtomicReference<PendingStart?>(null)
         private val pendingStop = AtomicReference<CompletableFuture<String>?>(null)
@@ -635,7 +690,169 @@ class ZNetVpnService : VpnService() {
             )
         }
 
+        /**
+         * Start ONLY the embedded Zero Core proxy runtime (local mixed port, routing,
+         * policy groups, stats) WITHOUT requesting Android VPN permission or creating
+         * a TUN interface.
+         */
+        internal fun requestStartProxy(spec: NativeVpnPolicy.VpnStartSpec): StartOutcome {
+            if (!NativeVpnRuntime.isAvailable()) {
+                return StartOutcome(
+                    ok = false,
+                    reason = "bundled-kernel-unavailable",
+                    message = "内置 Zero Core 动态库不可用",
+                    rawReceipt = null,
+                )
+            }
+            val plan = NativeVpnPolicy.buildBuilderPlan(spec).getOrElse { error ->
+                return StartOutcome(
+                    ok = false,
+                    reason = NativeVpnPolicy.sanitizeVpnStartReason(error.message, "invalid-vpn-spec"),
+                    message = "代理启动参数无效",
+                    rawReceipt = null,
+                )
+            }
+            val opEpoch = proxyOpEpoch.incrementAndGet()
+            val future = CompletableFuture<StartOutcome>()
+            vpnExecutor.execute {
+                try {
+                    if (proxyOpEpoch.get() != opEpoch) {
+                        future.complete(
+                            StartOutcome(
+                                ok = false,
+                                reason = "cancelled-by-stop",
+                                message = "代理启动已被停止请求取消",
+                                rawReceipt = null,
+                            ),
+                        )
+                        return@execute
+                    }
+                    // If a previous VPN tunnel was somehow active, tear down its tunnel bookkeeping
+                    // before replacing the runtime with a fresh proxy-only instance.
+                    if (lifecycleGate.isEstablished()) {
+                        val svc = activeService.get()
+                        if (svc != null) {
+                            svc.stopTunnelAndCore(revoked = false)
+                            svc.stopForegroundCompat()
+                            svc.stopSelf()
+                        } else {
+                            lifecycleGate.clearEstablished()
+                            starting.set(false)
+                            activeIdentity.set(null)
+                            NativeVpnRuntime.safeStop()
+                        }
+                    }
+                    if (proxyOpEpoch.get() != opEpoch) {
+                        future.complete(
+                            StartOutcome(
+                                ok = false,
+                                reason = "cancelled-by-stop",
+                                message = "代理启动已被停止请求取消",
+                                rawReceipt = null,
+                            ),
+                        )
+                        return@execute
+                    }
+                    val rawReceipt = try {
+                        NativeVpnRuntime.nativeStart(
+                            null,
+                            null,
+                            spec.profileId,
+                            spec.configJson,
+                            plan.mtu,
+                            plan.ipv4.cidr,
+                            plan.ipv6?.cidr,
+                            NativeVpnPolicy.encodeDnsHijackFlag(spec.dnsHijack),
+                        )
+                    } catch (_: Throwable) {
+                        future.complete(
+                            StartOutcome(
+                                ok = false,
+                                reason = "native-start-exception",
+                                message = "Zero Core 启动异常",
+                                rawReceipt = null,
+                            ),
+                        )
+                        return@execute
+                    }
+                    if (proxyOpEpoch.get() != opEpoch) {
+                        NativeVpnRuntime.safeStop()
+                        future.complete(
+                            StartOutcome(
+                                ok = false,
+                                reason = "cancelled-by-stop",
+                                message = "代理启动已被停止请求取消",
+                                rawReceipt = null,
+                            ),
+                        )
+                        return@execute
+                    }
+                    val parsed = NativeVpnPolicy.parseStartReceipt(rawReceipt).getOrElse {
+                        NativeVpnRuntime.safeStop()
+                        future.complete(
+                            StartOutcome(
+                                ok = false,
+                                reason = "invalid-start-receipt",
+                                message = "Zero Core 返回了无效的启动回执",
+                                rawReceipt = null,
+                            ),
+                        )
+                        return@execute
+                    }
+                    if (!parsed.ok || parsed.coreInstanceId.isNullOrBlank()) {
+                        NativeVpnRuntime.safeStop()
+                        future.complete(
+                            StartOutcome(
+                                ok = false,
+                                reason = "core-start-failed",
+                                message = parsed.error ?: "Zero Core 启动失败",
+                                rawReceipt = null,
+                            ),
+                        )
+                        return@execute
+                    }
+                    future.complete(
+                        StartOutcome(
+                            ok = true,
+                            reason = null,
+                            message = null,
+                            rawReceipt = rawReceipt,
+                        ),
+                    )
+                } catch (_: Throwable) {
+                    NativeVpnRuntime.safeStop()
+                    future.complete(
+                        StartOutcome(
+                            ok = false,
+                            reason = "core-start-failed",
+                            message = "启动代理内核失败",
+                            rawReceipt = null,
+                        ),
+                    )
+                }
+            }
+            return try {
+                future.get(START_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            } catch (_: Exception) {
+                val rollbackEpoch = proxyOpEpoch.incrementAndGet()
+                vpnExecutor.execute {
+                    if (proxyOpEpoch.get() == rollbackEpoch) {
+                        NativeVpnRuntime.safeStop()
+                    }
+                }
+                StartOutcome(
+                    ok = false,
+                    reason = "vpn-start-timeout",
+                    message = "等待代理内核启动超时",
+                    rawReceipt = null,
+                )
+            }
+        }
+
         internal fun requestStart(context: Context, spec: NativeVpnPolicy.VpnStartSpec): StartOutcome {
+            val hadProxyBeforeStart = runCatching {
+                NativeVpnRuntime.safeSnapshot()?.let { JSONObject(it).optBoolean("proxyRunning", false) } ?: false
+            }.getOrDefault(false)
             val future = CompletableFuture<StartOutcome>()
             val epoch = lifecycleGate.beginStart { reason, message ->
                 future.complete(
@@ -682,14 +899,22 @@ class ZNetVpnService : VpnService() {
                     if (lifecycleGate.isEpochCurrent(rollbackEpoch)) {
                         val svc = activeService.get()
                         if (svc != null) {
-                            svc.stopTunnelAndCore(revoked = false)
+                            if (hadProxyBeforeStart) {
+                                svc.detachTunnelOnly(revoked = false)
+                            } else {
+                                svc.stopTunnelAndCore(revoked = false)
+                            }
                             svc.stopForegroundCompat()
                             svc.stopSelf()
                         } else {
                             lifecycleGate.clearEstablished()
                             starting.set(false)
                             activeIdentity.set(null)
-                            NativeVpnRuntime.safeStop()
+                            if (hadProxyBeforeStart) {
+                                NativeVpnRuntime.safeDetachTun()
+                            } else {
+                                NativeVpnRuntime.safeStop()
+                            }
                         }
                     }
                 }
@@ -702,9 +927,46 @@ class ZNetVpnService : VpnService() {
             }
         }
 
+        /**
+         * Detach ONLY the Android VPN TUN interface and stop `ZNetVpnService` while
+         * leaving the embedded Zero Core proxy runtime running.
+         */
+        fun requestDetachTun(context: Context): String {
+            val stopEpoch = lifecycleGate.invalidateForStop()
+            cancelPendingStart("cancelled-by-stop", "VPN TUN 启动已被关闭请求取消")
+            val future = CompletableFuture<String>()
+            pendingStop.getAndSet(future)?.complete(
+                """{"ok":false,"stopped":false,"wasRunning":true,"error":"superseded-by-newer-stop"}""",
+            )
+            vpnExecutor.execute {
+                val svc = activeService.get()
+                val detachJson = if (svc != null) {
+                    svc.detachTunnelOnly(revoked = false)
+                } else {
+                    lifecycleGate.clearEstablished()
+                    starting.set(false)
+                    activeIdentity.set(null)
+                    NativeVpnRuntime.safeDetachTun()
+                }
+                if (lifecycleGate.isEpochCurrent(stopEpoch)) {
+                    svc?.stopForegroundCompat()
+                    svc?.stopSelf()
+                }
+                pendingStop.compareAndSet(future, null)
+                future.complete(detachJson)
+            }
+            return try {
+                future.get(STOP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            } catch (_: Exception) {
+                pendingStop.compareAndSet(future, null)
+                """{"ok":false,"stopped":false,"wasRunning":true,"error":"vpn-stop-timeout"}"""
+            }
+        }
+
         fun requestStop(context: Context): String {
             // Always advance epoch, cancel any pending start, and serialize stop onto
             // vpnExecutor (never bypass vpnExecutor even when tunnelEstablished is false).
+            proxyOpEpoch.incrementAndGet()
             val stopEpoch = lifecycleGate.invalidateForStop()
             cancelPendingStart("cancelled-by-stop", "VPN 启动已被停止请求取消")
             val future = CompletableFuture<String>()

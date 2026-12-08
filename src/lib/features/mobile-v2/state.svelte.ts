@@ -16,8 +16,10 @@ import {
   guiDisconnect,
   guiSelectPolicy,
   applyTunSettings,
+  stopCoreProcess,
   updateAppConfig,
 } from '$lib/services/core';
+import { enableAndroidTun, disableAndroidTun } from '$lib/services/tun';
 import {
   isLocallyEdited,
   restoreProfileSettings,
@@ -1822,18 +1824,25 @@ export function resolveMobileConnectionVisualState(input: {
   mobileConnecting: boolean;
   guiIsConnecting: boolean;
   guiIsConnected: boolean;
+  guiProcessRunning?: boolean;
   guiConnectionState: string | null | undefined;
-  platform: Pick<MobilePlatformSnapshot, 'mobile' | 'vpnSupported' | 'vpnState'> | null;
+  platform:
+    | (Pick<MobilePlatformSnapshot, 'mobile' | 'vpnSupported' | 'vpnState'> &
+        Partial<Pick<MobilePlatformSnapshot, 'kernelState'>>)
+    | null;
 }): ConnectionVisualState {
   if (input.demoMode) return input.demoConnState;
   if (input.mobileConnecting || input.guiIsConnecting) return 'connecting';
   if (input.platform?.mobile && input.platform.vpnSupported) {
-    // Distinguish service possession from active takeover: if the platform
-    // snapshot is no longer `taken-over` (e.g. `not-authorized` / `off` after
-    // system revocation) OR the refreshed authoritative connection status is
-    // already non-connected, immediately return `disconnected` so stale cached
-    // platform state can never override an authoritative disconnect.
-    if (input.platform.vpnState !== 'taken-over') {
+    // Power connection tracks the embedded Zero Core proxy runtime (`kernelState === 'ready'`)
+    // independently of Android VPN/TUN takeover (`vpnState`), so turning power ON does not
+    // require TUN and disabling/revoking TUN leaves an active proxy connected.
+    // Callers/tests omitting `kernelState` retain the legacy `vpnState` check.
+    if (input.platform.kernelState !== undefined) {
+      if (input.platform.kernelState !== 'ready') {
+        return 'disconnected';
+      }
+    } else if (input.platform.vpnState !== 'taken-over') {
       return 'disconnected';
     }
     if (
@@ -1846,7 +1855,7 @@ export function resolveMobileConnectionVisualState(input: {
     }
     return 'connected';
   }
-  if (input.guiIsConnected || input.guiConnectionState === 'connected') {
+  if (input.guiProcessRunning || input.guiIsConnected || input.guiConnectionState === 'connected') {
     return 'connected';
   }
   return 'disconnected';
@@ -2332,8 +2341,9 @@ class MobileV2AppStore {
       demoMode: this.demoMode,
       demoConnState: this.demoConnState,
       mobileConnecting: this.mobileConnecting,
-      guiIsConnecting: guiState.isConnecting,
+      guiIsConnecting: guiState.isConnecting || guiState.isStartingCore || guiState.isStoppingCore,
       guiIsConnected: guiState.isConnected,
+      guiProcessRunning: guiState.isProcessRunning,
       guiConnectionState: guiState.connection?.state,
       platform: this.platform,
     });
@@ -2409,7 +2419,7 @@ class MobileV2AppStore {
 
   get tunEnabled(): boolean {
     if (this.demoMode) return this.demoTunEnabled;
-    return Boolean(guiState.tunStatus?.enabled || guiState.savedTunEnabled);
+    return Boolean(guiState.tunStatus?.enabled);
   }
 
   get vpnSupported(): boolean {
@@ -3078,6 +3088,7 @@ class MobileV2AppStore {
       const [platRes] = await Promise.allSettled([
         getMobilePlatformSnapshot(),
         guiState.refreshConnectionStatus(),
+        guiState.refreshTunStatus(),
       ]);
       if (platRes.status === 'fulfilled') {
         if (!this.commitPlatformSnapshot(platRes.value, epoch, platformSeq)) {
@@ -3504,28 +3515,48 @@ class MobileV2AppStore {
     }
 
     if (this.isConnected || this.isConnecting) {
-      await guiState.disconnect();
-      return !this.isConnected;
-    }
-
-    if (!guiState.canConnect) {
-      if (guiState.selfTest && !guiState.selfTest.activeProxyConfigId) {
-        this.showToast('请先导入配置文件');
+      this.bumpLiveSessionEpoch();
+      try {
+        await stopCoreProcess();
+        await Promise.allSettled([guiState.refreshAll(), this.refreshAll()]);
+        if (!this.isConnected) {
+          this.resetLiveSessionTelemetry();
+          if (mobileNav.sheet?.kind === 'error') {
+            mobileNav.closeSheet();
+          }
+        }
+        return !this.isConnected;
+      } catch (err) {
+        await Promise.allSettled([guiState.refreshConnectionStatus(), this.refreshAll()]);
+        const message = formatMobileErrorMessage(err, '停止代理内核失败，请重试');
+        this.lastActionError = message;
+        this.openErrorSheet({
+          title: '断开失败',
+          message,
+          detail: message,
+          onRetry: () => this.togglePower(),
+        });
         return false;
       }
-      if (guiState.connection?.coreAvailable === false) {
-        this.inlineStatusHint = this.platform?.mobile ? '安卓内核尚未接入' : '内核尚未就绪';
-        return false;
+    }
+
+    if (guiState.selfTest && !guiState.selfTest.activeProxyConfigId) {
+      this.showToast('请先导入配置文件');
+      return false;
+    }
+
+    if (!guiState.canStartCore) {
+      if (guiState.isProcessRunning) {
+        return true;
       }
       const reason =
         guiState.blockingIssues[0] ||
         guiState.connectionError ||
-        guiState.tunStatusError ||
         guiState.connection?.message;
       if (reason) {
         this.lastActionError = reason;
         this.openErrorSheet({
-          title: '无法建立连接',
+          title: '无法启动内核',
           message: reason,
           detail: reason,
           onRetry: () => this.togglePower(),
@@ -3536,18 +3567,22 @@ class MobileV2AppStore {
       return false;
     }
 
-    await guiState.connect();
+    // Power ON must start ONLY the proxy core without auto-restoring TUN or enabling system proxy.
+    if (guiState.savedTunEnabled === true && !guiState.isTunEnabled) {
+      await updateAppConfig({ tun: { enabled: false } }).catch(() => undefined);
+    }
+
+    await guiState.startCore();
+    await Promise.allSettled([guiState.refreshAll(), this.refreshAll()]);
     if (!this.isConnected) {
       const actualError =
-        guiState.liteConnectError ||
         guiState.connectionError ||
-        guiState.tunStatusError ||
         guiState.connection?.message;
       if (!actualError && guiState.connection?.coreAvailable === false) {
         this.inlineStatusHint = this.platform?.mobile ? '安卓内核尚未接入' : '内核尚未就绪';
         return false;
       }
-      const message = actualError || '未能建立代理连接，请检查配置与网络状态后重试。';
+      const message = actualError || '未能启动代理内核，请检查配置与运行环境后重试。';
       this.lastActionError = message;
       this.openErrorSheet({
         title: '连接失败',
@@ -3556,6 +3591,9 @@ class MobileV2AppStore {
         onRetry: () => this.togglePower(),
       });
       return false;
+    }
+    if (mobileNav.sheet?.kind === 'error') {
+      mobileNav.closeSheet();
     }
     return true;
   }
@@ -3603,6 +3641,39 @@ class MobileV2AppStore {
     }
     if (this.platform?.mobile && !this.vpnSupported) {
       this.showToast('Android TUN 接管能力尚未接入');
+      return;
+    }
+    if (this.platform?.mobile && this.vpnSupported) {
+      if (guiState.isSwitchingTun) {
+        return;
+      }
+      if (enabled && !this.hasActiveProfile) {
+        this.showToast('请先导入配置文件');
+        return;
+      }
+      guiState.isSwitchingTun = true;
+      try {
+        if (enabled) {
+          await enableAndroidTun();
+        } else {
+          await disableAndroidTun();
+        }
+        await Promise.allSettled([guiState.refreshAll(), this.refreshAll()]);
+        if (this.tunEnabled !== enabled) {
+          const message =
+            guiState.tunStatus?.lastError ||
+            guiState.tunStatusError ||
+            (enabled ? '未能确认 TUN 已开启，请重试' : '未能确认 TUN 已关闭，请重试');
+          this.showToast(message);
+        }
+      } catch (err) {
+        await Promise.allSettled([guiState.refreshTunStatus(), this.refreshAll()]);
+        this.showToast(
+          formatMobileErrorMessage(err, enabled ? '开启 TUN 失败' : '关闭 TUN 失败'),
+        );
+      } finally {
+        guiState.isSwitchingTun = false;
+      }
       return;
     }
     const res = enabled

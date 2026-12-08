@@ -313,15 +313,22 @@ fn start_inner<'local>(
     tun_ipv6: JString<'local>,
     explicit_dns_hijack: Option<bool>,
 ) -> StartReceipt {
-    // Detach and immediately wrap in `OwnedFd` right after entering `catch_unwind`
-    // so every early return or panic closes the descriptor strictly once.
-    let fd = match detach_tun_fd(env, &tun_pfd) {
-        Ok(fd) => fd,
-        Err(error) => return StartReceipt::err(error),
+    // Proxy-only mode passes both `vpn_service` and `tun_pfd` as null so the
+    // embedded Zero Core proxy can run independently without attaching Android VPN/TUN.
+    let proxy_only = vpn_service.is_null() && tun_pfd.is_null();
+    let fd = if proxy_only {
+        None
+    } else {
+        if vpn_service.is_null() {
+            return StartReceipt::err("vpnService must not be null");
+        }
+        // Detach and immediately wrap in `OwnedFd` right after entering `catch_unwind`
+        // so every early return or panic closes the descriptor strictly once.
+        match detach_tun_fd(env, &tun_pfd) {
+            Ok(fd) => Some(fd),
+            Err(error) => return StartReceipt::err(error),
+        }
     };
-    if vpn_service.is_null() {
-        return StartReceipt::err("vpnService must not be null");
-    }
     let profile_id = match read_jstring(env, profile_id) {
         Ok(value) if !value.trim().is_empty() => value.trim().to_owned(),
         Ok(_) => return StartReceipt::err("profileId must not be empty"),
@@ -349,20 +356,24 @@ fn start_inner<'local>(
         Err(error) => return StartReceipt::err(error),
     };
 
-    let vm = match env.get_java_vm() {
-        Ok(vm) => vm,
-        Err(error) => return StartReceipt::err(format!("failed to get JavaVM: {error}")),
+    let protector: Option<Arc<dyn SocketProtector>> = if proxy_only {
+        None
+    } else {
+        let vm = match env.get_java_vm() {
+            Ok(vm) => vm,
+            Err(error) => return StartReceipt::err(format!("failed to get JavaVM: {error}")),
+        };
+        let vpn_service_ref = match env.new_global_ref(vpn_service) {
+            Ok(reference) => reference,
+            Err(error) => {
+                return StartReceipt::err(format!("failed to retain VpnService GlobalRef: {error}"))
+            }
+        };
+        Some(Arc::new(JniSocketProtector {
+            vm,
+            vpn_service: vpn_service_ref,
+        }))
     };
-    let vpn_service_ref = match env.new_global_ref(vpn_service) {
-        Ok(reference) => reference,
-        Err(error) => {
-            return StartReceipt::err(format!("failed to retain VpnService GlobalRef: {error}"))
-        }
-    };
-    let protector: Arc<dyn SocketProtector> = Arc::new(JniSocketProtector {
-        vm,
-        vpn_service: vpn_service_ref,
-    });
 
     let rt = match bridge_runtime() {
         Ok(rt) => rt,
@@ -395,8 +406,8 @@ fn start_inner<'local>(
 
     let dual_stack = ipv6.is_some();
     let options = StartOptions {
-        protector: Some(protector),
-        external_tun: Some(ExternalTunSpec {
+        protector,
+        external_tun: fd.map(|fd| ExternalTunSpec {
             fd,
             addr: ipv4,
             mask: String::new(),
@@ -430,7 +441,12 @@ fn start_inner<'local>(
     };
 
     let evidence = owner.evidence();
-    if !evidence.proxy_running || !evidence.external_tun_attached || !evidence.protected_egress {
+    let start_verified = if proxy_only {
+        evidence.proxy_running
+    } else {
+        evidence.proxy_running && evidence.external_tun_attached && evidence.protected_egress
+    };
+    if !start_verified {
         let detail = sanitize_last_error(evidence.last_error.as_deref())
             .unwrap_or_else(|| "runtime_start_failed".to_owned());
         let id = evidence.identity;
@@ -472,6 +488,257 @@ fn start_inner<'local>(
         return StartReceipt::err("runtime start superseded before commit");
     }
     receipt
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeAttachTun<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    vpn_service: JObject<'local>,
+    tun_pfd: JObject<'local>,
+    tun_mtu: jint,
+    tun_ipv4: JString<'local>,
+    tun_ipv6: JString<'local>,
+    dns_hijack: jint,
+) -> jstring {
+    jni_string_guard(
+        &mut env,
+        || {
+            serde_json::to_string(&StartReceipt::err("native panic in nativeAttachTun"))
+                .unwrap_or_else(|_| {
+                    r#"{"ok":false,"error":"native panic in nativeAttachTun"}"#.to_owned()
+                })
+        },
+        |env| {
+            let explicit_dns_hijack = dns_hijack != 0;
+            let receipt = attach_tun_inner(
+                env,
+                vpn_service,
+                tun_pfd,
+                tun_mtu,
+                tun_ipv4,
+                tun_ipv6,
+                explicit_dns_hijack,
+            );
+            serde_json::to_string(&receipt).unwrap_or_else(|_| {
+                r#"{"ok":false,"error":"failed to serialize attach receipt"}"#.to_owned()
+            })
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn attach_tun_inner<'local>(
+    env: &mut JNIEnv<'local>,
+    vpn_service: JObject<'local>,
+    tun_pfd: JObject<'local>,
+    tun_mtu: jint,
+    tun_ipv4: JString<'local>,
+    tun_ipv6: JString<'local>,
+    dns_hijack: bool,
+) -> StartReceipt {
+    if vpn_service.is_null() {
+        return StartReceipt::err("vpnService must not be null");
+    }
+    let fd = match detach_tun_fd(env, &tun_pfd) {
+        Ok(fd) => fd,
+        Err(error) => return StartReceipt::err(error),
+    };
+    let tun_ipv4 = match read_jstring(env, tun_ipv4) {
+        Ok(value) => value,
+        Err(error) => return StartReceipt::err(error),
+    };
+    let tun_ipv6 = match read_optional_jstring(env, tun_ipv6) {
+        Ok(value) => value,
+        Err(error) => return StartReceipt::err(error),
+    };
+    let (mtu, ipv4, ipv6) = match validate_tun_params(tun_mtu, &tun_ipv4, tun_ipv6.as_deref()) {
+        Ok(validated) => validated,
+        Err(error) => return StartReceipt::err(error),
+    };
+    let vm = match env.get_java_vm() {
+        Ok(vm) => vm,
+        Err(error) => return StartReceipt::err(format!("failed to get JavaVM: {error}")),
+    };
+    let vpn_service_ref = match env.new_global_ref(vpn_service) {
+        Ok(reference) => reference,
+        Err(error) => {
+            return StartReceipt::err(format!("failed to retain VpnService GlobalRef: {error}"))
+        }
+    };
+    let protector: Arc<dyn SocketProtector> = Arc::new(JniSocketProtector {
+        vm,
+        vpn_service: vpn_service_ref,
+    });
+    let rt = match bridge_runtime() {
+        Ok(rt) => rt,
+        Err(error) => return StartReceipt::err(error),
+    };
+    let running = active_slot().with_state(|state| match state {
+        RuntimeSlotState::Running { runtime, .. } => Ok((
+            runtime.control.clone(),
+            runtime.profile_id.clone(),
+            runtime.managed_http_proxy_port,
+        )),
+        RuntimeSlotState::Starting { .. } => Err("runtime_start_in_progress"),
+        RuntimeSlotState::Stopping(_) => Err("previous_runtime_stop_in_progress"),
+        RuntimeSlotState::Idle => Err("not_running"),
+    });
+    let (control, profile_id, managed_http_proxy_port) = match running {
+        Ok(info) => info,
+        Err(code) => return StartReceipt::err(code),
+    };
+    let dual_stack = ipv6.is_some();
+    let spec = ExternalTunSpec {
+        fd,
+        addr: ipv4,
+        mask: String::new(),
+        secondary_addr: ipv6,
+        mtu,
+        tag: DEFAULT_TUN_TAG.to_owned(),
+        dual_stack,
+        dns_hijack,
+    };
+    match rt.block_on(async {
+        tokio::time::timeout(
+            BRIDGE_CALL_TIMEOUT,
+            control.attach_external_tun(protector, spec),
+        )
+        .await
+    }) {
+        Ok(Ok(evidence))
+            if evidence.proxy_running
+                && evidence.external_tun_attached
+                && evidence.protected_egress =>
+        {
+            StartReceipt::ok(profile_id, &evidence, managed_http_proxy_port)
+        }
+        Ok(Ok(evidence)) => StartReceipt::err(
+            sanitize_last_error(evidence.last_error.as_deref())
+                .unwrap_or_else(|| "runtime_tun_failed".to_owned()),
+        ),
+        Ok(Err(error)) => StartReceipt::err(runtime_error_code(&error)),
+        Err(_) => StartReceipt::err(START_TIMEOUT_IN_PROGRESS),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeDetachTun<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jstring {
+    jni_string_guard(
+        &mut env,
+        || {
+            r#"{"ok":false,"stopped":false,"wasRunning":false,"error":"native panic in nativeDetachTun"}"#
+                .to_owned()
+        },
+        |_env| {
+            let receipt = detach_tun_inner();
+            serde_json::to_string(&receipt).unwrap_or_else(|_| {
+                r#"{"ok":false,"stopped":false,"wasRunning":false}"#.to_owned()
+            })
+        },
+    )
+}
+
+fn detach_tun_inner() -> StopReceipt {
+    let rt = match bridge_runtime() {
+        Ok(rt) => rt,
+        Err(error) => {
+            return StopReceipt {
+                ok: false,
+                stopped: false,
+                was_running: false,
+                core_instance_id: None,
+                config_revision: None,
+                error: Some(error),
+            };
+        }
+    };
+    let target = active_slot().with_state(|state| match state {
+        RuntimeSlotState::Idle => Ok(None),
+        RuntimeSlotState::Running { runtime, .. } => {
+            let evidence = runtime.owner.evidence();
+            let id = evidence.identity.clone();
+            Ok(Some((
+                runtime.control.clone(),
+                evidence.external_tun_attached,
+                id.as_ref().map(|i| i.core_instance_id.clone()),
+                id.as_ref().map(|i| i.config_revision.to_string()),
+            )))
+        }
+        RuntimeSlotState::Starting { .. } => Err(("runtime_start_in_progress", None, None)),
+        RuntimeSlotState::Stopping(stopping) => Err((
+            STOP_TIMEOUT_IN_PROGRESS,
+            stopping.core_instance_id.clone(),
+            stopping.config_revision.clone(),
+        )),
+    });
+    let (control, had_tun, core_instance_id, config_revision) = match target {
+        Ok(None) => {
+            return StopReceipt {
+                ok: true,
+                stopped: true,
+                was_running: false,
+                core_instance_id: None,
+                config_revision: None,
+                error: None,
+            };
+        }
+        Ok(Some(info)) => info,
+        Err((code, core_instance_id, config_revision)) => {
+            return StopReceipt {
+                ok: false,
+                stopped: false,
+                was_running: true,
+                core_instance_id,
+                config_revision,
+                error: Some(code.to_owned()),
+            };
+        }
+    };
+    match rt.block_on(async {
+        tokio::time::timeout(SHUTDOWN_TIMEOUT, control.detach_external_tun()).await
+    }) {
+        Ok(Ok(evidence)) => {
+            let id = evidence.identity;
+            StopReceipt {
+                ok: true,
+                stopped: !evidence.external_tun_attached,
+                was_running: had_tun,
+                core_instance_id: id
+                    .as_ref()
+                    .map(|i| i.core_instance_id.clone())
+                    .or(core_instance_id),
+                config_revision: id
+                    .as_ref()
+                    .map(|i| i.config_revision.to_string())
+                    .or(config_revision),
+                error: None,
+            }
+        }
+        Ok(Err(error)) => StopReceipt {
+            ok: false,
+            stopped: false,
+            was_running: had_tun,
+            core_instance_id,
+            config_revision,
+            error: Some(runtime_error_code(&error).to_owned()),
+        },
+        Err(_) => StopReceipt {
+            ok: false,
+            stopped: false,
+            was_running: had_tun,
+            core_instance_id,
+            config_revision,
+            error: Some(STOP_TIMEOUT_IN_PROGRESS.to_owned()),
+        },
+    }
 }
 
 #[no_mangle]

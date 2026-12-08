@@ -31,7 +31,6 @@ mod platform {
     use serde_json::{json, Value};
     use tauri::{AppHandle, Manager, State};
     use tauri_plugin_znet_native_io::{NativeIoExt, VpnCoreVersionReceipt, VpnNativeSnapshot};
-    use znet_client_core::mobile::VpnState;
 
     use crate::errors::{AppError, AppResult};
     use crate::kernel::adapter::KernelAdapter;
@@ -333,13 +332,42 @@ mod platform {
         CoreCallResult::from_core_result(endpoint, Some(request_id), parsed)
     }
 
+    fn map_start_receipt_error(
+        receipt: tauri_plugin_znet_native_io::VpnStartReceipt,
+        fallback_prefix: &str,
+    ) -> AppError {
+        let reason = receipt.reason.as_deref().unwrap_or("vpn-start-failed");
+        let message = receipt
+            .message
+            .or(receipt.error)
+            .unwrap_or_else(|| match reason {
+                "vpn-not-authorized" => "未授予系统 VPN 权限，无法建立隧道".to_string(),
+                "vpn-prepare-timeout" => "等待系统 VPN 授权超时，请重新点击开启".to_string(),
+                "vpn-prepare-dialog-still-active" => {
+                    "系统 VPN 授权对话框仍在等待处理，请先完成或关闭系统弹窗后再重试".to_string()
+                }
+                "bundled-kernel-unavailable" => "内置 Zero Core 动态库不可用".to_string(),
+                _ => format!("{fallback_prefix}（{reason}）"),
+            });
+        let code = if reason == "vpn-not-authorized" {
+            "permission_denied"
+        } else {
+            "internal"
+        };
+        AppError {
+            code,
+            message,
+            details: Some(json!({ "reason": reason })),
+        }
+    }
+
     pub(crate) async fn connect(
         app_handle: AppHandle,
         state: State<'_, AppState>,
     ) -> AppResult<GuiConnectionStatus> {
-        // Serialize Android VPN connect/disconnect with a dedicated lifecycle lock rather
-        // than holding `proxy_config_operation` across the interactive OS VPN permission
-        // dialog, which would otherwise deadlock global configuration or stop commands.
+        // Power ON starts ONLY the embedded Zero Core proxy runtime (local mixed port,
+        // routing, policy groups, stats). Android VPN/TUN takeover stays independent and
+        // is controlled strictly via `tun_enable` / `tun_disable`.
         let _vpn_lifecycle = vpn_lifecycle_lock().lock().await;
         let (_profile_id, start_request) = {
             let _operation = state.proxy_config_operation().lock().await;
@@ -349,39 +377,16 @@ mod platform {
         let receipt = tauri::async_runtime::spawn_blocking(move || {
             app_clone
                 .native_io()
-                .vpn_prepare_and_start(&start_request)
-                .map_err(|error| AppError::internal(format!("Android VPN start failed: {error}")))
+                .vpn_start_proxy(&start_request)
+                .map_err(|error| AppError::internal(format!("Android proxy start failed: {error}")))
         })
         .await
         .map_err(|error| {
-            AppError::internal(format!("Android VPN start task panicked: {error}"))
+            AppError::internal(format!("Android proxy start task panicked: {error}"))
         })??;
 
         if !receipt.ok {
-            let reason = receipt.reason.as_deref().unwrap_or("vpn-start-failed");
-            let message = receipt
-                .message
-                .or(receipt.error)
-                .unwrap_or_else(|| match reason {
-                    "vpn-not-authorized" => "未授予系统 VPN 权限，无法建立隧道".to_string(),
-                    "vpn-prepare-timeout" => "等待系统 VPN 授权超时，请重新点击连接".to_string(),
-                    "vpn-prepare-dialog-still-active" => {
-                        "系统 VPN 授权对话框仍在等待处理，请先完成或关闭系统弹窗后再重试"
-                            .to_string()
-                    }
-                    "bundled-kernel-unavailable" => "内置 Zero Core 动态库不可用".to_string(),
-                    _ => format!("启动 Android VPN 失败（{reason}）"),
-                });
-            let code = if reason == "vpn-not-authorized" {
-                "permission_denied"
-            } else {
-                "internal"
-            };
-            return Err(AppError {
-                code,
-                message,
-                details: Some(json!({ "reason": reason })),
-            });
+            return Err(map_start_receipt_error(receipt, "启动 Android 代理内核失败"));
         }
 
         state.set_unconfirmed_runtime_mode(None);
@@ -443,7 +448,7 @@ mod platform {
             .map_err(|error| AppError::internal(format!("vpn snapshot task failed: {error}")))??;
         let _ = sync_owned_proxy_slot(&native);
         let platform = reconcile_native_snapshot(&native);
-        let connected = platform.vpn_state == VpnState::TakenOver;
+        let (connected, stage) = super::derive_android_connection_state(&native, &platform);
 
         let active_proxy_config_id = lock(state.proxy_configs(), "proxy_config")?
             .iter()
@@ -500,16 +505,6 @@ mod platform {
             exit_code: None,
             exit_reason: None,
             last_error: native.last_error.clone(),
-        };
-
-        let stage = if connected {
-            "connected"
-        } else if native.phase == "stopping" || native.phase == "disposing" {
-            "stopping"
-        } else if native.proxy_running {
-            "recovering"
-        } else {
-            "disconnected"
         };
 
         Ok(GuiConnectionStatus {
@@ -613,6 +608,7 @@ mod platform {
             if let Ok(mut live) = crate::kernel::zero::runtime::tun_status(None).await {
                 live.supported = native.bundled_kernel_available;
                 live.enabled = native.external_tun_attached && native.tunnel_established;
+                live.healthy = live.enabled && live.healthy;
                 live.state = if live.enabled {
                     "running".to_string()
                 } else {
@@ -628,16 +624,74 @@ mod platform {
         app_handle: AppHandle,
         state: State<'_, AppState>,
     ) -> AppResult<GuiTunStatus> {
-        let _ = connect(app_handle, state.clone()).await?;
-        tun_status(state.inner()).await
+        let _vpn_lifecycle = vpn_lifecycle_lock().lock().await;
+        let (_profile_id, start_request) = {
+            let _operation = state.proxy_config_operation().lock().await;
+            prepare_android_start_request(state.inner())?
+        };
+        let app_clone = app_handle.clone();
+        let receipt = tauri::async_runtime::spawn_blocking(move || {
+            app_clone
+                .native_io()
+                .vpn_prepare_and_start(&start_request)
+                .map_err(|error| AppError::internal(format!("Android TUN enable failed: {error}")))
+        })
+        .await
+        .map_err(|error| {
+            AppError::internal(format!("Android TUN enable task panicked: {error}"))
+        })??;
+
+        if !receipt.ok {
+            return Err(map_start_receipt_error(receipt, "开启 Android TUN 失败"));
+        }
+
+        state.set_unconfirmed_runtime_mode(None);
+        let status = tun_status(state.inner()).await?;
+        network_probe::emit_host_network_changed(&app_handle, "android_tun.enabled");
+        Ok(status)
     }
 
     pub(crate) async fn tun_disable(
         app_handle: AppHandle,
         state: State<'_, AppState>,
     ) -> AppResult<GuiTunStatus> {
-        let _ = disconnect(app_handle, state.clone()).await?;
-        tun_status(state.inner()).await
+        let mut initial_stop: Option<AppResult<tauri_plugin_znet_native_io::VpnStopReceipt>> = None;
+        let _vpn_lifecycle = match vpn_lifecycle_lock().try_lock() {
+            Ok(guard) => guard,
+            Err(_) => {
+                let app_cancel = app_handle.clone();
+                let first = tauri::async_runtime::spawn_blocking(move || {
+                    app_cancel.native_io().vpn_detach_tun().map_err(|error| {
+                        AppError::internal(format!("Android TUN disable failed: {error}"))
+                    })
+                })
+                .await
+                .map_err(|error| {
+                    AppError::internal(format!("Android TUN disable task panicked: {error}"))
+                })
+                .and_then(|res| res);
+                initial_stop = Some(first);
+                vpn_lifecycle_lock().lock().await
+            }
+        };
+        let app_clone = app_handle.clone();
+        let second_stop = tauri::async_runtime::spawn_blocking(move || {
+            app_clone
+                .native_io()
+                .vpn_detach_tun()
+                .map_err(|error| AppError::internal(format!("Android TUN disable failed: {error}")))
+        })
+        .await
+        .map_err(|error| {
+            AppError::internal(format!("Android TUN disable task panicked: {error}"))
+        })
+        .and_then(|res| res);
+
+        super::reconcile_disconnect_stop_results(initial_stop, second_stop)?;
+
+        let status = tun_status(state.inner()).await?;
+        network_probe::emit_host_network_changed(&app_handle, "android_tun.disabled");
+        Ok(status)
     }
 }
 
@@ -780,6 +834,28 @@ pub(crate) fn reconcile_native_snapshot(native: &VpnNativeSnapshot) -> MobilePla
         config_revision,
         unsupported_capabilities: Vec::new(),
     }
+}
+
+/// Derive Android GUI power connection state strictly from whether the embedded
+/// Zero Core proxy runtime is running, independent of whether Android VPN/TUN
+/// takeover is attached.
+pub(crate) fn derive_android_connection_state(
+    native: &VpnNativeSnapshot,
+    platform: &MobilePlatformSnapshot,
+) -> (bool, &'static str) {
+    let connected = native.proxy_running;
+    let stage = if native.phase == "stopping" || native.phase == "disposing" {
+        "stopping"
+    } else if connected {
+        if native.tunnel_established && platform.vpn_state == VpnState::Recovering {
+            "recovering"
+        } else {
+            "connected"
+        }
+    } else {
+        "disconnected"
+    };
+    (connected, stage)
 }
 
 /// Fail-closed validation of an Android `vpn_stop` receipt: BOTH `ok` and
@@ -1713,5 +1789,74 @@ mod tests {
         });
         sanitize_android_candidate_config(&mut ruled_with_direct_final).unwrap();
         assert!(ruled_with_direct_final.get("mode").is_none());
+    }
+
+    #[test]
+    fn android_connection_state_tracks_proxy_runtime_independently_of_tun() {
+        // Proxy running without VPN/TUN (and even before VPN authorization is granted):
+        // Power MUST be connected while TUN stays off and vpn_state stays not-authorized/off.
+        let proxy_only = VpnNativeSnapshot {
+            bundled_kernel_available: true,
+            core_version: Some("0.0.3".into()),
+            authorized: false,
+            tunnel_established: false,
+            physical_network_available: true,
+            proxy_running: true,
+            external_tun_attached: false,
+            protected_egress: false,
+            dns_hijack: false,
+            dns_confirmed: false,
+            network_generation: 1,
+            phase: "spawned".into(),
+            managed_http_proxy_port: Some(7890),
+            core_instance_id: Some("inst-proxy-only".into()),
+            profile_id: Some("prof-1".into()),
+            config_revision: Some("1".into()),
+            platform_core_instance_id: None,
+            platform_profile_id: None,
+            platform_config_revision: None,
+            last_error: None,
+        };
+        let platform = reconcile_native_snapshot(&proxy_only);
+        assert_eq!(platform.kernel_state, KernelState::Ready);
+        assert_eq!(platform.vpn_state, VpnState::NotAuthorized);
+        assert_eq!(
+            derive_android_connection_state(&proxy_only, &platform),
+            (true, "connected")
+        );
+
+        let state = AppState::with_domain_data(
+            crate::models::app_config::AppConfig::default(),
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        );
+        let tun = build_fallback_tun_status(&state, &proxy_only).unwrap();
+        assert!(!tun.enabled);
+        assert_eq!(tun.state, "stopped");
+
+        // Detached TUN after previously authorized VPN leaves proxy connected & TUN off.
+        let mut tun_detached = proxy_only.clone();
+        tun_detached.authorized = true;
+        let platform_detached = reconcile_native_snapshot(&tun_detached);
+        assert_eq!(platform_detached.kernel_state, KernelState::Ready);
+        assert_eq!(platform_detached.vpn_state, VpnState::Off);
+        assert_eq!(
+            derive_android_connection_state(&tun_detached, &platform_detached),
+            (true, "connected")
+        );
+
+        // Stopped proxy yields disconnected.
+        let mut stopped = tun_detached;
+        stopped.proxy_running = false;
+        stopped.phase = "stopped".into();
+        stopped.core_instance_id = None;
+        let platform_stopped = reconcile_native_snapshot(&stopped);
+        assert_eq!(platform_stopped.kernel_state, KernelState::Unavailable);
+        assert_eq!(
+            derive_android_connection_state(&stopped, &platform_stopped),
+            (false, "disconnected")
+        );
     }
 }

@@ -291,6 +291,19 @@ impl<R: Runtime> NativeIo<R> {
         #[cfg(not(target_os = "android"))]
         Err(Error::Unavailable)
     }
+    pub fn vpn_start_proxy(&self, request: &VpnStartRequest) -> Result<VpnStartReceipt> {
+        if !request.valid() {
+            return Err(Error::InvalidRequest("invalid_vpn_start_request"));
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.handle
+                .run_mobile_plugin("vpnStartProxy", request)
+                .map_err(|_| Error::BridgeResultUnknown)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
     pub fn vpn_prepare_and_start(&self, request: &VpnStartRequest) -> Result<VpnStartReceipt> {
         if !request.valid() {
             return Err(Error::InvalidRequest("invalid_vpn_start_request"));
@@ -299,6 +312,19 @@ impl<R: Runtime> NativeIo<R> {
         {
             self.handle
                 .run_mobile_plugin("vpnPrepareAndStart", request)
+                .map_err(|_| Error::BridgeResultUnknown)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn vpn_detach_tun(&self) -> Result<VpnStopReceipt> {
+        #[cfg(target_os = "android")]
+        {
+            self.handle
+                .run_mobile_plugin(
+                    "vpnDetachTun",
+                    std::collections::BTreeMap::<String, String>::new(),
+                )
                 .map_err(|_| Error::BridgeResultUnknown)
         }
         #[cfg(not(target_os = "android"))]
