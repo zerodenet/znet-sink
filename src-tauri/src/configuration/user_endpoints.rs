@@ -141,7 +141,7 @@ pub(crate) fn merge(source: &mut Value, rows: &[Value]) -> AppResult<()> {
     }
     Ok(())
 }
-fn same_definition(left: &Value, right: &Value) -> bool {
+pub(crate) fn same_definition(left: &Value, right: &Value) -> bool {
     let strip = |v: &Value| {
         let mut v = v.clone();
         if let Some(v) = v.as_object_mut() {

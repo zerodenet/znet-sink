@@ -171,7 +171,7 @@ pub fn build_tun_params(app: &AppConfig) -> AppResult<Value> {
     Ok(Value::Object(params))
 }
 
-fn apply_endpoint_preferences(
+pub(crate) fn apply_endpoint_preferences(
     config: &mut Value,
     prefs: &BTreeMap<String, EndpointPreference>,
 ) -> AppResult<()> {

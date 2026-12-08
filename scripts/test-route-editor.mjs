@@ -134,3 +134,31 @@ test('rule summary inspects simple, compound, and u64 native rules without JSON.
   const broken = summarizeRuleJson('{bad');
   assert.equal(broken.valid, false);
 });
+
+test('C2 unified target metadata preserves direct/reject semantics, local endpoints, inbound-only status, conflicts, and route.final edits', async () => {
+  const f = fixture();
+  f.ports.snapshot = async () =>
+    snap({
+      targets: [
+        { kind: 'direct', tag: 'direct', label: '直连 (direct)', targetType: 'builtin', source: 'builtin', enabled: true, directions: { inbound: false, outbound: true }, outboundUsable: true, inboundUsable: false, availability: 'available', reason: null },
+        { kind: 'reject', tag: 'reject', label: '拒绝 (reject)', targetType: 'builtin', source: 'builtin', enabled: true, directions: { inbound: false, outbound: true }, outboundUsable: true, inboundUsable: false, availability: 'available', reason: null },
+        { kind: 'route', tag: 'Starters', label: '端点 · Starters（本地）', targetType: 'endpoint', source: 'local_endpoint', protocol: 'wireguard', enabled: true, directions: { inbound: false, outbound: true }, outboundUsable: true, inboundUsable: false, availability: 'available', reason: null },
+        { kind: 'route', tag: 'Listen-only', label: '端点 · Listen-only（本地 · 仅入站）', targetType: 'endpoint', source: 'local_endpoint', protocol: 'wireguard', enabled: true, directions: { inbound: true, outbound: false }, outboundUsable: false, inboundUsable: true, availability: 'inbound_only', reason: '仅入站端点不可作为出口' },
+      ],
+      targetConflicts: [{ tag: 'Dup', sources: ['local_endpoint', 'proxy_config'], message: '名称冲突' }],
+    });
+  await f.editor.load('main');
+  assert.equal(f.editor.view.snapshot.targets[0].kind, 'direct');
+  assert.equal(f.editor.view.snapshot.targets[1].kind, 'reject');
+  assert.equal(f.editor.view.snapshot.targets[2].source, 'local_endpoint');
+  assert.equal(f.editor.view.snapshot.targets[2].outboundUsable, true);
+  assert.equal(f.editor.view.snapshot.targets[3].outboundUsable, false);
+  assert.equal(f.editor.view.snapshot.targets[3].availability, 'inbound_only');
+  assert.equal(f.editor.view.snapshot.targetConflicts.length, 1);
+
+  f.editor.setFinalAction({ type: 'route', outbound: 'Starters' });
+  assert.equal(f.editor.view.dirty, true);
+  await f.editor.save();
+  const saveCall = f.calls.find((c) => c[0] === 'save')[1];
+  assert.deepEqual(saveCall.finalAction, { type: 'route', outbound: 'Starters' });
+});

@@ -8,7 +8,9 @@ import type {
   AddSubscriptionInput,
   ApplyOutcome,
   BuiltinRuleSet,
+  ConfigTargetCatalog,
   CreateProxyConfigInput,
+  EndpointImpactReport,
   ImportProxyConfigInput,
   ProxyConfig,
   RemoveProxyConfigInput,
@@ -188,4 +190,15 @@ export async function saveRouteEditor(input: SaveRoutesInput): Promise<SaveRoute
   ruleSetSignal.markChanged();
   checkApply(outcome.applyOutcome);
   return outcome;
+}
+
+export async function getConfigTargetCatalog(
+  configId?: string | null,
+): Promise<ConfigTargetCatalog> {
+  void proxyConfigSignal.revision;
+  return invoke('gui_config_target_catalog', { configId: configId ?? null });
+}
+
+export async function inspectEndpointImpact(tag: string): Promise<EndpointImpactReport> {
+  return invoke('gui_inspect_endpoint_impact', { tag });
 }

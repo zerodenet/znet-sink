@@ -4,16 +4,17 @@
 //! and `sourceDigest`. Route display, editing, persistence, and runtime
 //! execution all read from the exact same `ProxyConfig.content.route` object.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
+use zero_config::RouteActionConfig;
 
-use crate::configuration::route_integrity;
 use crate::configuration::runtime_apply::{self, ApplyTrigger};
+use crate::configuration::{route_integrity, targets};
 use crate::errors::{AppError, AppResult};
 use crate::models::proxy_config::{ProxyRuleSet, ProxyRuleSetSource};
 use crate::models::route_editor::{
-    RouteEditorSnapshot, RouteRuleRow, RouteTargetOption, SaveRoutesInput, SaveRoutesOutcome,
+    RouteEditorSnapshot, RouteRuleRow, SaveRoutesInput, SaveRoutesOutcome,
 };
 use crate::services::common::now_unix_ms;
 use crate::services::{rule_artifact, subscription_parser};
@@ -21,8 +22,10 @@ use crate::state::app_state::AppState;
 
 const MAX_ROUTE_RULES: usize = 2000;
 
-/// Build a route-editor snapshot directly from `ProxyConfig.content.route`.
+/// Build a route-editor snapshot directly from `ProxyConfig.content.route`
+/// paired with the unified target catalog for that exact `config_id`.
 pub fn snapshot(state: &AppState, config_id: &str) -> AppResult<RouteEditorSnapshot> {
+    let app = state.get_app_config()?;
     let config = state
         .get_proxy_config(config_id)?
         .ok_or_else(|| AppError::not_found("proxy_config", config_id.to_string()))?;
@@ -42,7 +45,7 @@ pub fn snapshot(state: &AppState, config_id: &str) -> AppResult<RouteEditorSnaps
         .and_then(|c| c.pointer("/route/final"))
         .cloned()
         .unwrap_or_else(|| json!({ "type": "direct" }));
-    let targets = extract_targets(content);
+    let catalog = targets::catalog_for_config(&app, Some(&config));
 
     Ok(RouteEditorSnapshot {
         config_id: config.id,
@@ -51,7 +54,8 @@ pub fn snapshot(state: &AppState, config_id: &str) -> AppResult<RouteEditorSnaps
         read_only_reason,
         rules,
         final_action,
-        targets,
+        targets: catalog.targets,
+        target_conflicts: catalog.conflicts,
         rule_sets: config.rule_sets,
         builtin_rule_sets: builtins,
     })
@@ -114,8 +118,10 @@ pub async fn save(state: &AppState, input: SaveRoutesInput) -> AppResult<SaveRou
         }
     }
 
-    validate_route_rows(&input.rules)?;
-    validate_final_action(&input.final_action)?;
+    let app = state.get_app_config()?;
+    let catalog = targets::catalog_for_config(&app, Some(&config));
+    validate_route_rows(&input.rules, &catalog)?;
+    validate_final_action(&input.final_action, &catalog)?;
 
     // Write rules directly into `content.route`.
     let root = content
@@ -261,88 +267,274 @@ fn extract_route_rows(content: Option<&Value>) -> Vec<RouteRuleRow> {
         .collect()
 }
 
-fn extract_targets(content: Option<&Value>) -> Vec<RouteTargetOption> {
-    let mut targets = vec![
-        RouteTargetOption {
-            kind: "builtin".into(),
-            tag: "direct".into(),
-            label: "直连 (direct)".into(),
-        },
-        RouteTargetOption {
-            kind: "builtin".into(),
-            tag: "block".into(),
-            label: "拦截 (block)".into(),
-        },
-    ];
-    let Some(root) = content.and_then(Value::as_object) else {
-        return targets;
-    };
-    let mut seen = BTreeSet::from(["direct".to_string(), "block".to_string()]);
-    for (section, kind) in [
-        ("outbound_groups", "group"),
-        ("outbounds", "outbound"),
-        ("endpoints", "endpoint"),
-    ] {
-        if let Some(items) = root.get(section).and_then(Value::as_array) {
-            for item in items {
-                if let Some(tag) = item.get("tag").and_then(Value::as_str) {
-                    let trimmed = tag.trim();
-                    if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
-                        targets.push(RouteTargetOption {
-                            kind: kind.into(),
-                            tag: trimmed.to_string(),
-                            label: trimmed.to_string(),
-                        });
-                    }
-                }
-            }
-        }
-    }
-    targets
-}
-
-fn validate_route_rows(rows: &[RouteRuleRow]) -> AppResult<()> {
-    for (idx, row) in rows.iter().enumerate() {
-        let obj = row.rule.as_object().ok_or_else(|| {
-            AppError::invalid_argument(format!("route rule #{} must be a JSON object", idx + 1))
-        })?;
-        if obj.get("condition").is_none() {
+fn parse_route_action(action: &Value, context: &str) -> AppResult<RouteActionConfig> {
+    let parsed: RouteActionConfig = serde_json::from_value(action.clone()).map_err(|error| {
+        AppError::invalid_argument(format!(
+            "{context} 必须是合法的 Zero RouteActionConfig（direct / reject / route）：{error}"
+        ))
+    })?;
+    if let RouteActionConfig::Route { outbound } = &parsed {
+        if outbound.trim().is_empty() {
             return Err(AppError::invalid_argument(format!(
-                "route rule #{} is missing 'condition'",
-                idx + 1
+                "{context} 的 route 动作必须指定非空出站目标"
             )));
         }
-        if obj.get("action").is_none() {
+    }
+    Ok(parsed)
+}
+
+fn validate_action_target(
+    action: &RouteActionConfig,
+    catalog: &targets::ConfigTargetCatalog,
+    context: &str,
+) -> AppResult<()> {
+    let RouteActionConfig::Route { outbound } = action else {
+        return Ok(());
+    };
+    let outbound = outbound.trim();
+    let by_tag: BTreeMap<&str, &targets::UnifiedTargetEntry> = catalog
+        .targets
+        .iter()
+        .map(|entry| (entry.tag.as_str(), entry))
+        .collect();
+    if let Some(entry) = by_tag.get(outbound) {
+        if entry.availability == "inbound_only" {
             return Err(AppError::invalid_argument(format!(
-                "route rule #{} is missing 'action'",
-                idx + 1
+                "{context} 指向仅入站端点「{outbound}」，仅入站端点不可作为路由出口目标"
+            )));
+        }
+        if entry.availability == "conflict" {
+            return Err(AppError::invalid_argument(format!(
+                "{context} 指向存在名称冲突的目标「{outbound}」，请先重命名解决冲突"
             )));
         }
     }
     Ok(())
 }
 
-fn validate_final_action(action: &Value) -> AppResult<()> {
-    let obj: &Map<String, Value> = action
-        .as_object()
-        .ok_or_else(|| AppError::invalid_argument("route.final must be a JSON object"))?;
-    match obj.get("type").and_then(Value::as_str) {
-        Some("direct") | Some("block") | Some("reject") => Ok(()),
-        Some("route") => {
-            let outbound = obj
-                .get("outbound")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .unwrap_or("");
-            if outbound.is_empty() {
-                return Err(AppError::invalid_argument(
-                    "route.final of type 'route' requires a non-empty outbound",
-                ));
-            }
-            Ok(())
+fn validate_route_rows(
+    rows: &[RouteRuleRow],
+    catalog: &targets::ConfigTargetCatalog,
+) -> AppResult<()> {
+    for (idx, row) in rows.iter().enumerate() {
+        let context = format!("路由规则 #{}", idx + 1);
+        let obj = row
+            .rule
+            .as_object()
+            .ok_or_else(|| AppError::invalid_argument(format!("{context} 必须是 JSON 对象")))?;
+        if obj.get("condition").is_none() {
+            return Err(AppError::invalid_argument(format!(
+                "{context} 缺少 condition 字段"
+            )));
         }
-        _ => Err(AppError::invalid_argument(
-            "route.final must specify a valid action type ('direct', 'block', or 'route')",
-        )),
+        let action_value = obj
+            .get("action")
+            .ok_or_else(|| AppError::invalid_argument(format!("{context} 缺少 action 字段")))?;
+        let action = parse_route_action(action_value, &context)?;
+        if row.enabled {
+            validate_action_target(&action, catalog, &context)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_final_action(action: &Value, catalog: &targets::ConfigTargetCatalog) -> AppResult<()> {
+    let parsed = parse_route_action(action, "route.final")?;
+    validate_action_target(&parsed, catalog, "route.final")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::app_config::AppConfig;
+    use crate::models::proxy_config::ProxyConfig;
+    use crate::services::app_database::AppDatabase;
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    fn wg(tag: &str, enabled: bool, inbound: bool, outbound: bool, byte: u8) -> Value {
+        let mut obj = json!({
+            "tag": tag,
+            "enabled": enabled,
+            "directions": { "inbound": inbound, "outbound": outbound },
+            "protocol": {
+                "type": "wireguard",
+                "private_key": STANDARD.encode([byte; 32]),
+                "addresses": ["10.9.0.2/32"],
+                "peers": [{
+                    "public_key": STANDARD.encode([byte + 1; 32]),
+                    "endpoint": "198.51.100.10:51820",
+                    "allowed_ips": ["192.168.1.0/24"]
+                }]
+            }
+        });
+        if inbound {
+            obj["listen"] = json!({ "address": "0.0.0.0", "port": 51820 });
+        }
+        obj
+    }
+
+    #[test]
+    fn route_action_config_round_trip_accepts_direct_reject_route_and_rejects_block() {
+        assert_eq!(
+            parse_route_action(&json!({"type": "direct"}), "test").unwrap(),
+            RouteActionConfig::Direct
+        );
+        assert_eq!(
+            parse_route_action(&json!({"type": "reject"}), "test").unwrap(),
+            RouteActionConfig::Reject
+        );
+        assert_eq!(
+            parse_route_action(&json!({"type": "route", "outbound": "Starters"}), "test").unwrap(),
+            RouteActionConfig::Route {
+                outbound: "Starters".to_string()
+            }
+        );
+        assert!(parse_route_action(&json!({"type": "block"}), "test").is_err());
+    }
+
+    #[tokio::test]
+    async fn dog_sub_snapshot_exposes_local_starters_rejects_inbound_only_and_never_copies_endpoint_definition(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = AppDatabase::open_in(dir.path()).unwrap();
+
+        let mut dog_sub = ProxyConfig {
+            id: "dog-sub".to_string(),
+            name: "dog-sub".to_string(),
+            position: 0,
+            content: Some(json!({
+                "outbounds": [
+                    { "tag": "direct", "protocol": { "type": "direct" } },
+                    { "tag": "hk-1", "protocol": { "type": "socks5", "server": "1.2.3.4", "port": 1080 } }
+                ],
+                "outbound_groups": [
+                    { "tag": "Proxy", "type": "selector", "outbounds": ["hk-1"] }
+                ],
+                "route": {
+                    "rule_sets": [],
+                    "rules": [],
+                    "final": { "type": "route", "outbound": "Proxy" }
+                }
+            })),
+            subscription: None,
+            selections: BTreeMap::new(),
+            rule_sets: Vec::new(),
+            endpoint_preferences: BTreeMap::new(),
+            managed_source: None,
+            revision: 1,
+            created_at_unix_ms: 1,
+            updated_at_unix_ms: 1,
+            capabilities: Default::default(),
+        };
+        db.upsert_proxy_config(&mut dog_sub, None, false).unwrap();
+
+        let mut app = AppConfig::default();
+        app.active_proxy_config_id = Some("dog-sub".to_string());
+        app.user_endpoints = vec![
+            wg("Starters", true, false, true, 11),
+            wg("Listen-only", true, true, false, 12),
+        ];
+        db.save_app_config(&app).unwrap();
+        drop(db);
+
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+        let snap = snapshot(&state, "dog-sub").unwrap();
+
+        let starters = snap.targets.iter().find(|t| t.tag == "Starters").unwrap();
+        assert_eq!(starters.source, "local_endpoint");
+        assert!(starters.outbound_usable);
+
+        let listen = snap
+            .targets
+            .iter()
+            .find(|t| t.tag == "Listen-only")
+            .unwrap();
+        assert!(!listen.outbound_usable);
+        assert_eq!(listen.availability, "inbound_only");
+
+        // Reject saving an enabled rule targeting inbound-only Listen-only
+        let bad = save(
+            &state,
+            SaveRoutesInput {
+                config_id: "dog-sub".to_string(),
+                expected_revision: snap.revision,
+                rules: vec![RouteRuleRow {
+                    id: "new-1".to_string(),
+                    enabled: true,
+                    rule: json!({
+                        "condition": { "type": "domain", "values": ["corp.internal"] },
+                        "action": { "type": "route", "outbound": "Listen-only" }
+                    }),
+                }],
+                final_action: json!({ "type": "route", "outbound": "Proxy" }),
+                attach_builtin_rule_set_ids: Vec::new(),
+            },
+        )
+        .await;
+        assert!(bad.is_err());
+
+        // Save rule targeting local endpoint Starters -> succeeds & re-opens identically
+        let saved = save(
+            &state,
+            SaveRoutesInput {
+                config_id: "dog-sub".to_string(),
+                expected_revision: snap.revision,
+                rules: vec![RouteRuleRow {
+                    id: "new-1".to_string(),
+                    enabled: true,
+                    rule: json!({
+                        "condition": { "type": "domain", "values": ["corp.internal"] },
+                        "action": { "type": "route", "outbound": "Starters" }
+                    }),
+                }],
+                final_action: json!({ "type": "route", "outbound": "Proxy" }),
+                attach_builtin_rule_set_ids: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.revision, snap.revision + 1);
+
+        // Persisted ProxyConfig must keep native outbound tag and NOT copy local endpoint definition
+        let reloaded_cfg = state.get_proxy_config("dog-sub").unwrap().unwrap();
+        assert!(reloaded_cfg
+            .content
+            .as_ref()
+            .unwrap()
+            .get("endpoints")
+            .is_none());
+
+        let reopened = snapshot(&state, "dog-sub").unwrap();
+        assert_eq!(reopened.rules.len(), 1);
+        assert_eq!(
+            reopened.rules[0]
+                .rule
+                .pointer("/action/outbound")
+                .and_then(Value::as_str),
+            Some("Starters")
+        );
+
+        // Composing final runtime config merges Starters and keeps the route pointing to Starters
+        let bundle = crate::configuration::compose::build_runtime_config(
+            &app,
+            &reloaded_cfg,
+            dir.path(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            bundle
+                .kernel_config
+                .pointer("/route/rules/0/action/outbound")
+                .and_then(Value::as_str),
+            Some("Starters")
+        );
+        assert!(bundle
+            .kernel_config
+            .pointer("/endpoints")
+            .and_then(Value::as_array)
+            .unwrap()
+            .iter()
+            .any(|ep| ep["tag"] == "Starters"));
     }
 }

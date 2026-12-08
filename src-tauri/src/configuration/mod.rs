@@ -13,6 +13,7 @@ mod report;
 pub mod route_editor;
 pub(crate) mod route_integrity;
 pub(crate) mod runtime_apply;
+pub mod targets;
 pub(crate) mod user_endpoints;
 
 pub use report::{CompositionReport, LayerReport};

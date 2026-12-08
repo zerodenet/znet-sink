@@ -235,6 +235,45 @@ export const detachSubscriptionConfig = async (id: string): Promise<ProxyConfig>
   cfg.subscription = null;
   return cfg;
 };
+export const getConfigTargetCatalog = async (configId?: string | null) => {
+  const app = await getAppConfig();
+  const nodes = await getConfigProxyNodes().catch(() => null);
+  const groups = await getConfigPolicyGroups().catch(() => null);
+  if (nodes === null && groups === null) throw new Error('Target catalog unavailable');
+  const targets: import('../../src/lib/types/domain').RouteTargetOption[] = [
+    { kind: 'direct', tag: 'direct', label: '直连 (direct)', targetType: 'builtin', source: 'builtin', enabled: true, directions: { inbound: false, outbound: true }, outboundUsable: true, inboundUsable: false, availability: 'available' },
+    { kind: 'reject', tag: 'reject', label: '拒绝 (reject)', targetType: 'builtin', source: 'builtin', enabled: true, directions: { inbound: false, outbound: true }, outboundUsable: true, inboundUsable: false, availability: 'available' },
+  ];
+  for (const ep of (app as { userEndpoints?: Array<Record<string, unknown>> }).userEndpoints ?? []) {
+    const tag = typeof ep.tag === 'string' ? ep.tag : '';
+    if (!tag) continue;
+    const dirs = (ep.directions as { inbound?: boolean; outbound?: boolean } | undefined) ?? { inbound: false, outbound: true };
+    const enabled = ep.enabled !== false;
+    const inboundOnly = dirs.outbound === false;
+    targets.push({
+      kind: 'route',
+      tag,
+      label: `端点 · ${tag}${!enabled ? '（已停用）' : inboundOnly ? '（仅入站）' : ''}`,
+      targetType: 'endpoint',
+      source: 'local_endpoint',
+      protocol: 'wireguard',
+      enabled,
+      directions: { inbound: Boolean(dirs.inbound), outbound: dirs.outbound !== false },
+      outboundUsable: enabled && !inboundOnly,
+      inboundUsable: enabled && Boolean(dirs.inbound),
+      availability: !enabled ? 'disabled' : inboundOnly ? 'inbound_only' : 'available',
+    });
+  }
+  for (const g of groups ?? []) {
+    targets.push({ kind: 'route', tag: g.name, label: `策略组 · ${g.name}`, targetType: 'group', source: 'proxy_config', enabled: true, directions: { inbound: false, outbound: true }, outboundUsable: true, inboundUsable: false, availability: 'available' });
+  }
+  for (const n of nodes ?? []) {
+    if (n.tag === 'direct' || n.tag === 'block') continue;
+    targets.push({ kind: 'route', tag: n.tag, label: `出站 · ${n.tag} (${n.protocol})`, targetType: 'outbound', source: 'proxy_config', protocol: n.protocol, enabled: true, directions: { inbound: false, outbound: true }, outboundUsable: true, inboundUsable: false, availability: 'available' });
+  }
+  return { configId: configId ?? activeProxyConfigId, configName: 'fixture', targets, conflicts: [] };
+};
+export const inspectEndpointImpact = async (tag: string) => ({ tag, references: [] });
 
 export const guiLogPaths = async () => ({ logFile: '/fixture/logs/gui.log.jsonl', coreLogFile: '/fixture/logs/core.log.jsonl', logsDir: '/fixture/logs', dataDir: '/fixture' });
 export const appendLog = async (_input: unknown) => {};

@@ -37,6 +37,8 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         crate::commands::flow_close::gui_flow_close_discard,
         crate::commands::route_editor::gui_route_editor_snapshot,
         crate::commands::route_editor::gui_route_editor_save,
+        crate::commands::route_editor::gui_config_target_catalog,
+        crate::commands::route_editor::gui_inspect_endpoint_impact,
         crate::commands::mobile_location::gui_mobile_location_snapshot,
         crate::commands::endpoint_restoration::gui_endpoint_restoration_preview,
         crate::commands::endpoint_restoration::gui_endpoint_restoration_apply,

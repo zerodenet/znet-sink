@@ -45,10 +45,14 @@ export const routeEditorPorts: RoutePorts = {
       rules: structuredClone(currentRows),
       finalAction: { type: 'route', outbound: 'proxy' },
       targets: [
-        { kind: 'direct', tag: 'direct', label: '直连' },
-        { kind: 'reject', tag: 'reject', label: '拒绝' },
-        { kind: 'route', tag: 'proxy', label: 'proxy' },
+        { kind: 'direct', tag: 'direct', label: '直连 (direct)', targetType: 'builtin', source: 'builtin', enabled: true, directions: { inbound: false, outbound: true }, outboundUsable: true, inboundUsable: false, availability: 'available', reason: null },
+        { kind: 'reject', tag: 'reject', label: '拒绝 (reject)', targetType: 'builtin', source: 'builtin', enabled: true, directions: { inbound: false, outbound: true }, outboundUsable: true, inboundUsable: false, availability: 'available', reason: null },
+        { kind: 'route', tag: 'Starters', label: '端点 · Starters（本地）', targetType: 'endpoint', source: 'local_endpoint', protocol: 'wireguard', enabled: true, directions: { inbound: false, outbound: true }, outboundUsable: true, inboundUsable: false, availability: 'available', reason: null },
+        { kind: 'route', tag: 'Listen-only', label: '端点 · Listen-only（本地 · 仅入站）', targetType: 'endpoint', source: 'local_endpoint', protocol: 'wireguard', enabled: true, directions: { inbound: true, outbound: false }, outboundUsable: false, inboundUsable: true, availability: 'inbound_only', reason: '仅入站端点不可作为路由出口目标' },
+        { kind: 'route', tag: 'Cfg-disabled', label: '端点 · Cfg-disabled（配置 · 已停用）', targetType: 'endpoint', source: 'proxy_config', protocol: 'wireguard', enabled: false, directions: { inbound: false, outbound: true }, outboundUsable: false, inboundUsable: false, availability: 'disabled', reason: '端点已停用；已有引用会保留并标注' },
+        { kind: 'route', tag: 'proxy', label: '策略组 · proxy', targetType: 'group', source: 'proxy_config', protocol: 'selector', enabled: true, directions: { inbound: false, outbound: true }, outboundUsable: true, inboundUsable: false, availability: 'available', reason: null },
       ],
+      targetConflicts: [],
       ruleSets: [],
       builtinRuleSets: [],
     };

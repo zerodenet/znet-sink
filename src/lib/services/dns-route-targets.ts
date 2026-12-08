@@ -1,9 +1,58 @@
+import type { ConfigTargetCatalog } from '$lib/types/domain';
 import type { ConfigProxyNode, PolicyGroup } from '$lib/types/gui-api';
 import { DNS_DETOUR_ROUTE_FINAL } from './dns-config';
 
 export interface DnsRouteTargetOption {
   tag: string;
   label: string;
+  source?: string;
+  targetType?: string;
+  availability?: string;
+  outboundUsable?: boolean;
+  reason?: string | null;
+}
+
+/**
+ * Project the host-owned unified target catalog into DNS detour options.
+ * Preserves local/config endpoint ordering before groups and nodes, excludes
+ * inbound-only endpoints from selectable detours, and keeps disabled/conflicted
+ * metadata for existing-reference annotations.
+ */
+export function dnsTargetsFromCatalog(catalog: ConfigTargetCatalog): {
+  selectable: DnsRouteTargetOption[];
+  allByTag: Map<string, DnsRouteTargetOption>;
+} {
+  const selectable: DnsRouteTargetOption[] = [
+    { tag: 'direct', label: '直接连接', source: 'builtin', targetType: 'builtin', availability: 'available', outboundUsable: true },
+  ];
+  const allByTag = new Map<string, DnsRouteTargetOption>([
+    ['direct', selectable[0]],
+    ['block', { tag: 'block', label: '阻断', source: 'builtin', targetType: 'builtin', availability: 'available', outboundUsable: true }],
+  ]);
+
+  for (const entry of catalog.targets) {
+    if (entry.kind === 'direct' || entry.kind === 'reject') continue;
+    if (!entry.tag || entry.tag === 'direct' || entry.tag === 'block') continue;
+    const option: DnsRouteTargetOption = {
+      tag: entry.tag,
+      label: entry.label,
+      source: entry.source,
+      targetType: entry.targetType,
+      availability: entry.availability,
+      outboundUsable: entry.outboundUsable,
+      reason: entry.reason,
+    };
+    allByTag.set(entry.tag, option);
+    // Keep outbound-capable endpoints (including disabled ones with explicit label)
+    // and outbound groups/nodes selectable, while excluding inbound-only and conflicted entries.
+    const inboundOnly = entry.availability === 'inbound_only' || entry.directions?.outbound === false;
+    const conflicted = entry.availability === 'conflict';
+    if (!inboundOnly && !conflicted) {
+      selectable.push(option);
+    }
+  }
+  selectable.push(allByTag.get('block')!);
+  return { selectable, allByTag };
 }
 
 // Match Zero's outbound projection. Never retain endpoint protocol data in the picker.

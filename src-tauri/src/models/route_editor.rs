@@ -6,6 +6,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use crate::configuration::targets::{
+    ConfigTargetCatalog, EndpointImpactReport, TargetConflict, TargetDirections,
+    UnifiedTargetEntry as RouteTargetOption,
+};
 use crate::models::proxy_config::ProxyRuleSet;
 use crate::models::rule_set::BuiltinRuleSet;
 
@@ -15,14 +19,6 @@ pub struct RouteRuleRow {
     pub id: String,
     pub enabled: bool,
     pub rule: Value,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct RouteTargetOption {
-    pub kind: String,
-    pub tag: String,
-    pub label: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -35,6 +31,8 @@ pub struct RouteEditorSnapshot {
     pub rules: Vec<RouteRuleRow>,
     pub final_action: Value,
     pub targets: Vec<RouteTargetOption>,
+    #[serde(default)]
+    pub target_conflicts: Vec<TargetConflict>,
     pub rule_sets: Vec<ProxyRuleSet>,
     pub builtin_rule_sets: Vec<BuiltinRuleSet>,
 }

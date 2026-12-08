@@ -112,24 +112,74 @@
   const effectiveDetailMode = $derived<'visual' | 'json'>(
     selectedEntry?.summary.simple ? detailMode : 'json',
   );
-  const targetOptions = $derived.by(() => {
+  const targetConflicts = $derived(view.snapshot?.targetConflicts ?? []);
+  const targetsByTag = $derived.by(() => {
+    const map = new Map<string, (NonNullable<typeof view.snapshot>['targets'])[number]>();
+    for (const target of view.snapshot?.targets ?? []) {
+      if (target.kind === 'route' && target.tag) {
+        map.set(target.tag, target);
+      }
+    }
+    return map;
+  });
+  const selectableTargetOptions = $derived.by(() => {
     const targets = view.snapshot?.targets ?? [];
     const seen = new Set<string>();
     const options: { value: string; label: string }[] = [];
     for (const target of targets) {
+      if (!target.outboundUsable) continue;
       const value = target.kind === 'route' ? `route:${target.tag ?? ''}` : target.kind;
       if (seen.has(value)) continue;
       seen.add(value);
       options.push({
         value,
-        label: target.kind === 'route' ? target.label : target.label,
+        label: target.label,
       });
     }
     if (options.length === 0) {
-      options.push({ value: 'direct', label: '直连' }, { value: 'reject', label: '拒绝' });
+      options.push({ value: 'direct', label: '直连 (direct)' }, { value: 'reject', label: '拒绝 (reject)' });
     }
     return options;
   });
+
+  function targetOptionsFor(currentValue?: string): { value: string; label: string }[] {
+    if (!currentValue || selectableTargetOptions.some((opt) => opt.value === currentValue)) {
+      return selectableTargetOptions;
+    }
+    if (currentValue.startsWith('route:')) {
+      const tag = currentValue.slice('route:'.length);
+      const known = targetsByTag.get(tag);
+      const label = known ? known.label : `${tag}（未在当前配置中找到）`;
+      return [...selectableTargetOptions, { value: currentValue, label }];
+    }
+    return selectableTargetOptions;
+  }
+
+  function targetNoticeFor(outbound: string): string | null {
+    const tag = outbound.trim();
+    if (!tag) return null;
+    const known = targetsByTag.get(tag);
+    if (!known) return `目标「${tag}」未在当前配置的可用出口清单中找到；保存前请确认是否已改名或移除。`;
+    return known.reason;
+  }
+
+  function finalActionValue(action: Record<string, unknown>): string {
+    if (action.type === 'direct') return 'direct';
+    if (action.type === 'reject') return 'reject';
+    if (action.type === 'route' && typeof action.outbound === 'string' && action.outbound.trim()) {
+      return `route:${action.outbound.trim()}`;
+    }
+    return 'direct';
+  }
+
+  function setFinalActionValue(value: string) {
+    if (value === 'direct') editor.setFinalAction({ type: 'direct' });
+    else if (value === 'reject') editor.setFinalAction({ type: 'reject' });
+    else if (value.startsWith('route:')) {
+      const outbound = value.slice('route:'.length).trim();
+      if (outbound) editor.setFinalAction({ type: 'route', outbound });
+    }
+  }
   async function loadCurrent() {
     const version = ++loadVersion;
     profileError = null;
@@ -238,7 +288,7 @@
 
   function openAddDialog() {
     if (!writable || view.rows.length >= 1000) return;
-    const defaultRoute = view.snapshot?.targets.find((t) => t.kind === 'route' && t.tag);
+    const defaultRoute = view.snapshot?.targets.find((t) => t.kind === 'route' && t.outboundUsable && t.tag);
     addInsertPosition = view.rows.length > 0 ? 'top' : 'bottom';
     addDraft = {
       conditionKind: 'domain',
@@ -258,7 +308,7 @@
       next.ruleSetTag = availableRuleSets[0];
     }
     if (next.actionKind === 'route' && !next.outbound) {
-      const firstRoute = view.snapshot?.targets.find((t) => t.kind === 'route' && t.tag);
+      const firstRoute = view.snapshot?.targets.find((t) => t.kind === 'route' && t.outboundUsable && t.tag);
       next.outbound = firstRoute?.tag ?? 'direct';
     }
     addDraft = next;
@@ -340,7 +390,7 @@
       next.ruleSetTag = availableRuleSets[0];
     }
     if (next.actionKind === 'route' && !next.outbound) {
-      const firstRoute = view.snapshot?.targets.find((t) => t.kind === 'route' && t.tag);
+      const firstRoute = view.snapshot?.targets.find((t) => t.kind === 'route' && t.outboundUsable && t.tag);
       next.outbound = firstRoute?.tag ?? 'direct';
     }
     editor.update(current.row.id, formatSimpleRuleJson(next));
@@ -479,8 +529,14 @@
               onValueChange={setTargetFromValue}
               disabled={!writable}
               aria-label="路由目标"
-              options={targetOptions}
+              options={targetOptionsFor(selectedTargetValue(draft))}
             />
+            {#if draft.actionKind === 'route'}
+              {@const notice = targetNoticeFor(draft.outbound)}
+              {#if notice}
+                <span class="field-hint target-warning" role="status">{notice}</span>
+              {/if}
+            {/if}
           </div>
 
           <div class="field-group">
@@ -650,6 +706,19 @@
       {/if}
 
       <div class="header-actions">
+        {#if view.snapshot && !view.snapshot.readOnlyReason}
+          <div class="final-action-picker">
+            <span class="final-label">默认出口</span>
+            <FieldSelect
+              value={finalActionValue(view.finalAction)}
+              onValueChange={setFinalActionValue}
+              disabled={!writable}
+              size="sm"
+              aria-label="默认出口 (route.final)"
+              options={targetOptionsFor(finalActionValue(view.finalAction))}
+            />
+          </div>
+        {/if}
         {#if view.snapshot && !view.snapshot.readOnlyReason && !hasConflict}
           <Button variant={view.dirty ? 'outline' : 'default'} size="sm" disabled={!writable || view.rows.length >= 1000} onclick={openAddDialog}>
             <Plus class="h-3.5 w-3.5" />
@@ -661,6 +730,15 @@
         </Button>
       </div>
     </div>
+
+    {#if targetConflicts.length > 0}
+      <div class="notice-bar warning" role="alert">
+        <div class="notice-copy">
+          <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
+          <span>目标名称冲突：{targetConflicts.map((c) => c.message).join('；')}</span>
+        </div>
+      </div>
+    {/if}
 
     {#if profileError}
       <div class="notice-bar error" role="alert">
@@ -941,7 +1019,7 @@
               value={selectedTargetValue(addDraft)}
               onValueChange={setAddTargetValue}
               aria-label="新建规则路由目标"
-              options={targetOptions}
+              options={targetOptionsFor(selectedTargetValue(addDraft))}
             />
           </div>
           <div class="field-group">
@@ -1388,6 +1466,23 @@
     font-size: 11px;
     line-height: 1.45;
     color: var(--muted-foreground);
+  }
+
+  .target-warning {
+    color: var(--warning);
+  }
+
+  .final-action-picker {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 240px;
+  }
+
+  .final-label {
+    font-size: 11px;
+    color: var(--muted-foreground);
+    white-space: nowrap;
   }
 
   .add-error {

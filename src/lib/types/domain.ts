@@ -236,10 +236,50 @@ export interface RouteRuleRow {
   rule: Record<string, unknown>;
 }
 
+export interface TargetDirections {
+  inbound: boolean;
+  outbound: boolean;
+}
+
 export interface RouteTargetOption {
   kind: string;
   tag: string;
   label: string;
+  targetType?: 'builtin' | 'endpoint' | 'group' | 'outbound' | 'inbound' | string;
+  source?: 'builtin' | 'local_endpoint' | 'proxy_config' | string;
+  protocol?: string | null;
+  enabled?: boolean;
+  directions?: TargetDirections;
+  outboundUsable?: boolean;
+  inboundUsable?: boolean;
+  availability?: 'available' | 'disabled' | 'inbound_only' | 'conflict' | string;
+  reason?: string | null;
+}
+
+export interface TargetConflict {
+  tag: string;
+  sources: string[];
+  message: string;
+}
+
+export interface ConfigTargetCatalog {
+  configId?: string | null;
+  configName?: string | null;
+  targets: RouteTargetOption[];
+  conflicts: TargetConflict[];
+}
+
+export interface EndpointReferenceImpact {
+  scope: 'app_config' | 'proxy_config' | string;
+  configId?: string | null;
+  configName: string;
+  location: string;
+  summary: string;
+}
+
+export interface EndpointImpactReport {
+  tag: string;
+  references: EndpointReferenceImpact[];
 }
 
 export interface RouteEditorSnapshot {
@@ -250,6 +290,7 @@ export interface RouteEditorSnapshot {
   rules: RouteRuleRow[];
   finalAction: Record<string, unknown>;
   targets: RouteTargetOption[];
+  targetConflicts?: TargetConflict[];
   ruleSets: ProxyRuleSet[];
   builtinRuleSets: BuiltinRuleSet[];
 }

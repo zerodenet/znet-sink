@@ -6,16 +6,49 @@ const initial = (): RouteView => ({
   snapshot: null,
   rows: [],
   originalRows: [],
+  finalAction: { type: 'direct' },
+  originalFinalAction: { type: 'direct' },
   dirty: false,
   conflict: false,
   message: null,
 });
 
 const clone = (rows: RouteRow[]) => rows.map((row) => ({ ...row }));
+const cloneAction = (action: Record<string, unknown>) => JSON.parse(JSON.stringify(action)) as Record<string, unknown>;
 
 export const equalRows = (a: RouteRow[], b: RouteRow[]) =>
   a.length === b.length &&
   a.every((r, i) => r.id === b[i].id && r.enabled === b[i].enabled && r.ruleJson === b[i].ruleJson);
+
+function normalizeRouteTarget(target: RouteEditorSnapshot['targets'][number]): RouteTarget {
+  const isDirect = target.kind === 'direct' || (target.kind === 'builtin' && target.tag === 'direct');
+  const isReject =
+    target.kind === 'reject' ||
+    (target.kind === 'builtin' && (target.tag === 'reject' || target.tag === 'block'));
+  const kind: RouteTarget['kind'] = isDirect ? 'direct' : isReject ? 'reject' : 'route';
+  const targetType = target.targetType ?? (isDirect || isReject ? 'builtin' : target.kind === 'route' ? 'outbound' : target.kind);
+  const source = target.source ?? (isDirect || isReject ? 'builtin' : 'proxy_config');
+  const enabled = target.enabled ?? true;
+  const directions = target.directions ?? { inbound: false, outbound: true };
+  const availability = target.availability ?? (enabled ? (directions.outbound ? 'available' : 'inbound_only') : 'disabled');
+  const outboundUsable = target.outboundUsable ?? (availability === 'available' && enabled && directions.outbound);
+  const inboundUsable = target.inboundUsable ?? (availability !== 'conflict' && enabled && directions.inbound);
+
+  return {
+    kind,
+    tag: kind === 'route' ? target.tag : null,
+    label: target.label,
+    targetType,
+    source,
+    protocol: target.protocol ?? null,
+    enabled,
+    directions,
+    outboundUsable,
+    inboundUsable,
+    availability,
+    reason: target.reason ?? null,
+  };
+}
 
 function toSnapshotView(raw: RouteEditorSnapshot): RouteSnapshotView {
   const rows: RouteRow[] = (raw.rules ?? []).map((row) => ({
@@ -23,11 +56,7 @@ function toSnapshotView(raw: RouteEditorSnapshot): RouteSnapshotView {
     enabled: row.enabled,
     ruleJson: JSON.stringify(row.rule, null, 2),
   }));
-  const targets: RouteTarget[] = (raw.targets ?? []).map((target) => ({
-    kind: target.kind === 'direct' || target.kind === 'reject' ? target.kind : 'route',
-    tag: target.kind === 'direct' || target.kind === 'reject' ? null : target.tag,
-    label: target.label,
-  }));
+  const targets: RouteTarget[] = (raw.targets ?? []).map(normalizeRouteTarget);
   const availableRuleSets = Array.from(
     new Set([
       ...(raw.ruleSets ?? []).map((rs) => rs.tag),
@@ -42,6 +71,7 @@ function toSnapshotView(raw: RouteEditorSnapshot): RouteSnapshotView {
     rows,
     finalAction: raw.finalAction ?? { type: 'direct' },
     targets,
+    targetConflicts: raw.targetConflicts ?? [],
     availableRuleSets,
     ruleSets: raw.ruleSets ?? [],
     builtinRuleSets: raw.builtinRuleSets ?? [],
@@ -115,6 +145,8 @@ export class RouteEditor {
         snapshot,
         rows: clone(snapshot.rows),
         originalRows: clone(snapshot.rows),
+        finalAction: cloneAction(snapshot.finalAction),
+        originalFinalAction: cloneAction(snapshot.finalAction),
       };
       this.emit();
       return true;
@@ -137,9 +169,17 @@ export class RouteEditor {
 
   private changed() {
     this.view.phase = 'editing';
-    this.view.dirty = !equalRows(this.view.rows, this.view.originalRows);
+    this.view.dirty =
+      !equalRows(this.view.rows, this.view.originalRows) ||
+      JSON.stringify(this.view.finalAction) !== JSON.stringify(this.view.originalFinalAction);
     this.view.message = null;
     this.emit();
+  }
+
+  setFinalAction(action: Record<string, unknown>) {
+    if (!this.writable) return;
+    this.view.finalAction = cloneAction(action);
+    this.changed();
   }
 
   update(id: string, ruleJson: string) {
@@ -196,6 +236,7 @@ export class RouteEditor {
   resetDraft() {
     if (this.busy) return;
     this.view.rows = clone(this.view.originalRows);
+    this.view.finalAction = cloneAction(this.view.originalFinalAction);
     this.view.dirty = false;
     this.view.phase = 'editing';
     this.view.message = null;
@@ -246,7 +287,7 @@ export class RouteEditor {
         configId: snapshot.configId,
         expectedRevision: snapshot.revision,
         rules: parsedRules,
-        finalAction: snapshot.finalAction,
+        finalAction: cloneAction(this.view.finalAction),
         attachBuiltinRuleSetIds,
       });
       if (epoch !== this.epoch) return false;
@@ -257,6 +298,8 @@ export class RouteEditor {
         snapshot: fresh,
         rows: clone(fresh.rows),
         originalRows: clone(fresh.rows),
+        finalAction: cloneAction(fresh.finalAction),
+        originalFinalAction: cloneAction(fresh.finalAction),
         message: outcome.applied
           ? '路由规则已直接保存到代理配置并应用到运行内核。'
           : '路由规则已直接保存到代理配置。',

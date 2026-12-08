@@ -250,3 +250,32 @@ test('desktop route rules read-only state hides editing controls and sticky save
     animations: 'disabled',
   });
 });
+
+test('C2 route editor selects local Starters endpoint, excludes inbound-only endpoint, and persists across reopen', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1200, height: 800 });
+  const workspace = await openDesktopRouteRules(page, 'light');
+
+  // Add a rule targeting local endpoint Starters
+  await workspace.getByRole('button', { name: '添加规则', exact: true }).click();
+  const addDialog = page.getByRole('dialog', { name: '添加路由规则' });
+  await addDialog.getByLabel('新建规则匹配值').fill('office.internal.test');
+  await addDialog.getByRole('button', { name: '新建规则路由目标' }).click();
+  await expect(page.getByRole('option', { name: '端点 · Starters（本地）', exact: true })).toBeVisible();
+  await expect(page.getByRole('option', { name: /Listen-only/ })).toHaveCount(0);
+  await expect(page.getByRole('option', { name: /Cfg-disabled/ })).toHaveCount(0);
+  await page.getByRole('option', { name: '端点 · Starters（本地）', exact: true }).click();
+  await addDialog.getByRole('button', { name: '添加到列表', exact: true }).click();
+
+  await expect(workspace.getByRole('listitem').first()).toContainText('office.internal.test');
+  await expect(workspace.getByRole('listitem').first()).toContainText('Starters');
+
+  // Save directly and re-verify persisted target after refresh
+  await workspace.locator('.workspace-footer').getByRole('button', { name: '保存并应用', exact: true }).click();
+  await expect(workspace.locator('.workspace-footer')).toContainText('已直接保存');
+
+  await workspace.getByRole('button', { name: '刷新路由规则', exact: true }).click();
+  await expect(workspace.getByRole('listitem').first()).toContainText('office.internal.test');
+  await expect(workspace.getByRole('listitem').first()).toContainText('Starters');
+});
