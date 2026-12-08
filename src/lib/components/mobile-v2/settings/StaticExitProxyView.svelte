@@ -45,6 +45,9 @@
 		'rounded-[16px] border border-m-line bg-m-card p-1 text-m-text shadow-lg';
 	const SELECT_ITEM_CLASS =
 		'min-h-[44px] rounded-[10px] py-2 pr-9 pl-3 text-[15px] leading-[20px] text-m-text data-highlighted:bg-m-fill data-highlighted:text-m-text [&_svg]:text-m-blue-text';
+	const PROTOCOL_SELECT_CONTENT_CLASS = `${SELECT_CONTENT_CLASS} max-h-[min(calc(100dvh-1rem),var(--bits-floating-available-height,calc(100dvh-1rem)))]`;
+	const PROTOCOL_SELECT_VIEWPORT_CLASS = 'max-h-[none] scroll-my-0 overscroll-contain touch-pan-y';
+	const PROTOCOL_SELECT_ITEM_CLASS = `${SELECT_ITEM_CLASS} whitespace-nowrap`;
 
 	const initial = staticExitDraftStore.draft;
 	let enabled = $state(initial.enabled);
@@ -327,7 +330,7 @@
 						<Select.Trigger aria-label="出口模式" class={SELECT_TRIGGER_CLASS}>
 							<span class="truncate">{formatStaticExitModeLabel(mode)}</span>
 						</Select.Trigger>
-						<Select.Content class={SELECT_CONTENT_CLASS}>
+						<Select.Content align="end" class={SELECT_CONTENT_CLASS}>
 							{#each STATIC_EXIT_MODES as option (option.value)}
 								<Select.Item value={option.value} label={option.label} class={SELECT_ITEM_CLASS}>
 									{#snippet children({ selected })}
@@ -423,9 +426,21 @@
 					<Select.Trigger aria-label="静态代理协议" class={SELECT_TRIGGER_CLASS}>
 						<span class="truncate">{selectedProtocolLabel}</span>
 					</Select.Trigger>
-					<Select.Content class={SELECT_CONTENT_CLASS}>
+					<Select.Content
+						side="top"
+						align="end"
+						sideOffset={4}
+						collisionPadding={8}
+						showScrollButtons={false}
+						class={PROTOCOL_SELECT_CONTENT_CLASS}
+						viewportClass={PROTOCOL_SELECT_VIEWPORT_CLASS}
+					>
 						{#each STATIC_EXIT_PROTOCOLS as option (option.value)}
-							<Select.Item value={option.value} label={option.label} class={SELECT_ITEM_CLASS}>
+							<Select.Item
+								value={option.value}
+								label={option.label}
+								class={PROTOCOL_SELECT_ITEM_CLASS}
+							>
 								{#snippet children({ selected })}
 									<span class={selected ? 'font-medium text-m-blue-text' : 'text-m-text'}>
 										{option.label}
@@ -568,7 +583,7 @@
 							<Select.Trigger aria-label="前置中转" class={SELECT_TRIGGER_CLASS}>
 								<span class="truncate">{formatStaticExitRelayLabel(relayStrategy)}</span>
 							</Select.Trigger>
-							<Select.Content class={SELECT_CONTENT_CLASS}>
+							<Select.Content align="end" class={SELECT_CONTENT_CLASS}>
 								{#each STATIC_EXIT_RELAY_STRATEGIES as option (option.value)}
 									<Select.Item value={option.value} label={option.label} class={SELECT_ITEM_CLASS}>
 										{#snippet children({ selected })}
@@ -601,7 +616,7 @@
 									<Select.Trigger aria-label="选择前置中转分组" class={SELECT_TRIGGER_CLASS}>
 										<span class="truncate">{relayGroup || availableGroups[0]}</span>
 									</Select.Trigger>
-									<Select.Content class={SELECT_CONTENT_CLASS}>
+									<Select.Content align="end" class={SELECT_CONTENT_CLASS}>
 										{#each availableGroups as groupName (groupName)}
 											<Select.Item value={groupName} label={groupName} class={SELECT_ITEM_CLASS}>
 												{#snippet children({ selected })}
@@ -638,7 +653,7 @@
 						<Select.Trigger aria-label="生效范围" class={SELECT_TRIGGER_CLASS}>
 							<span class="truncate">{formatStaticExitScopeLabel(scope)}</span>
 						</Select.Trigger>
-						<Select.Content class={SELECT_CONTENT_CLASS}>
+						<Select.Content align="end" class={SELECT_CONTENT_CLASS}>
 							{#each STATIC_EXIT_SCOPES as option (option.value)}
 								<Select.Item value={option.value} label={option.label} class={SELECT_ITEM_CLASS}>
 									{#snippet children({ selected })}

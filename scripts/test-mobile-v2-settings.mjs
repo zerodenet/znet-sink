@@ -3351,6 +3351,15 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   assert.match(staticExitViewSrc, /静态代理/);
   assert.match(staticExitViewSrc, /添加代理/);
   assert.match(staticExitViewSrc, /STATIC_EXIT_PROTOCOLS/);
+  // Protocol dropdown hangs above the protocol row without 320px/288px cap or scroll arrows; shared select defaults stay intact for DNS
+  const selectContentSrc = readFileSync('src/lib/components/ui/select/select-content.svelte', 'utf8');
+  assert.match(selectContentSrc, /showScrollButtons\s*=\s*true/);
+  assert.match(selectContentSrc, /max-h-72/);
+  assert.match(staticExitViewSrc, /side="top"/);
+  assert.match(staticExitViewSrc, /showScrollButtons=\{false\}/);
+  assert.match(staticExitViewSrc, /max-h-\[none\]/);
+  assert.doesNotMatch(staticExitViewSrc, /side="bottom"/);
+  assert.doesNotMatch(staticExitViewSrc, /max-h-\[220px\]/);
   assert.match(staticExitViewSrc, /前置中转/);
   assert.match(staticExitViewSrc, /\{#if mode === 'chained'\}/);
   assert.match(staticExitViewSrc, /mobileApp\.groups/);
