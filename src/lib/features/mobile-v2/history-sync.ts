@@ -85,6 +85,7 @@ const VALID_PAGES = new Set<MobileV2Page>([
 	'rules',
 	'rule-detail',
 	'connection-app-requests',
+	'connection-rule-requests',
 	'connection-detail',
 	'profile-detail',
 	'import',

@@ -3,6 +3,7 @@
 	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
 	import { formatMobileBytes } from '$lib/features/mobile-v2/helpers';
 	import {
+		formatConnectionActivityTime,
 		formatConnectionNodeLabel,
 		formatConnectionRateBps,
 		formatConnectionRuleLabel,
@@ -27,6 +28,7 @@
 	const identity = $derived(resolveConnectionAppIdentity(conn));
 	const hops = $derived(resolveConnectionHops(conn));
 	const ruleLabel = $derived(formatConnectionRuleLabel(conn));
+	const activityTime = $derived(formatConnectionActivityTime(conn.startedAtUnixMs));
 	const connDownRate = $derived(formatConnectionRateBps(conn.throughputDownBps));
 	const connUpRate = $derived(formatConnectionRateBps(conn.throughputUpBps));
 	const hasRate = $derived(connDownRate !== null || connUpRate !== null);
@@ -49,15 +51,19 @@
 			<div class="truncate text-[14px] leading-[18px] font-medium text-m-text">
 				{conn.host}{#if typeof conn.port === 'number' && conn.port > 0 && conn.port !== 443 && conn.port !== 80}<span class="font-num tnum text-[12px] font-normal text-m-muted">:{conn.port}</span>{/if}
 			</div>
-			<div class="mt-[1px] truncate text-[11px] leading-[14px] text-m-sub">
+			<div class="font-num tnum mt-[1px] truncate text-[11px] leading-[14px] text-m-sub">
 				{#if identity.processLabel}
 					<span>{identity.processLabel}</span>
 					<span class="mx-1">·</span>
 				{/if}
 				<span>{conn.protocol}</span>
+				{#if activityTime}
+					<span class="mx-1">·</span>
+					<span data-activity-time="">{activityTime}</span>
+				{/if}
 				{#if !hasRate}
 					<span class="mx-1">·</span>
-					<span class="font-num tnum">{formatMobileBytes(conn.downloadBytes + conn.uploadBytes)}</span>
+					<span>{formatMobileBytes(conn.downloadBytes + conn.uploadBytes)}</span>
 				{/if}
 			</div>
 		</div>

@@ -5583,6 +5583,17 @@ test('LIVE-BUG-4: mobile live polling runs only when connected and foregrounded,
     { traffic: false, connections: true, nodes: false },
   );
 
+  assert.deepEqual(
+    helpers.resolveMobileLivePollingScope({
+      isLiveBackend: true,
+      isConnected: true,
+      pageVisible: true,
+      activeTab: 'connections',
+      activeRoutePage: 'connection-rule-requests',
+    }),
+    { traffic: false, connections: true, nodes: false },
+  );
+
   // Stops completely when backgrounded, disconnected, or in demo mode.
   for (const stoppedCase of [
     { isLiveBackend: true, isConnected: true, pageVisible: false, activeTab: 'home', activeRoutePage: null },
@@ -6580,10 +6591,12 @@ test('HomeView profile info card, inline refresh beside name, conditional traffi
   assert.doesNotMatch(homeSrc, /Clash|Karing/i, 'HomeView must not contain Clash or Karing branding');
 });
 
-test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 flows, static/chained/mixed-hop scenes, and Settings 连接动画', async () => {
+test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 flows, sorting, activity time, static/chained/mixed-hop scenes, and Settings 连接动画', async () => {
   const connsViewSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionsView.svelte', 'utf8');
   const reqCardSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionRequestCard.svelte', 'utf8');
   const appReqsSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionAppRequestsView.svelte', 'utf8');
+  const ruleReqsSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionRuleRequestsView.svelte', 'utf8');
+  const sortBarSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionSortBar.svelte', 'utf8');
   const dogStageSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionDogStage.svelte', 'utf8');
   const appIconSrc = readFileSync('src/lib/components/mobile-v2/connections/AppServiceIcon.svelte', 'utf8');
   const connDetailSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionDetailView.svelte', 'utf8');
@@ -6598,6 +6611,8 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
     ['ConnectionsView', connsViewSrc],
     ['ConnectionRequestCard', reqCardSrc],
     ['ConnectionAppRequestsView', appReqsSrc],
+    ['ConnectionRuleRequestsView', ruleReqsSrc],
+    ['ConnectionSortBar', sortBarSrc],
     ['ConnectionDogStage', dogStageSrc],
     ['ConnectionDetailView', connDetailSrc],
   ]) {
@@ -6606,7 +6621,7 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
     assert.doesNotMatch(src, /\bdemoMode\b/, `${name} must not branch on demoMode`);
   }
 
-  // 1. ConnectionsView keeps centered 48px "连接" header, blinking live dot only when connected, 按应用/按规则/按请求 tabs (no 按节点)
+  // 1. ConnectionsView keeps centered 48px "连接" header, blinking live dot only when connected, 按应用/按规则/按请求 tabs (no 按节点), and sort bar
   assert.match(connsViewSrc, /<div class="relative flex h-\[48px\] items-center justify-center">/);
   assert.match(
     connsViewSrc,
@@ -6622,13 +6637,33 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.match(connsViewSrc, /id: 'app', label: '按应用'/);
   assert.match(connsViewSrc, /id: 'rule', label: '按规则'/);
   assert.match(connsViewSrc, /id: 'request', label: '按请求'/);
+  assert.match(connsViewSrc, /<ConnectionSortBar/);
+  assert.match(connsViewSrc, /data-app-aggregate-card=""/);
+  assert.match(connsViewSrc, /data-rule-aggregate-card=""/);
   assert.match(connsViewSrc, /mobileNav\.open\('connection-app-requests'/);
+  assert.match(connsViewSrc, /mobileNav\.open\('connection-rule-requests'/);
   assert.match(connsViewSrc, /mobileNav\.open\('connection-detail', \{ flowId: conn\.flowId \}\)/);
   assert.match(connsViewSrc, /<ConnectionDogStage/);
+  assert.match(appReqsSrc, /<ConnectionSortBar/);
   assert.match(appReqsSrc, /mobileNav\.open\('connection-detail', \{ flowId: item\.flowId \}\)/);
+  assert.match(ruleReqsSrc, /<ConnectionSortBar/);
+  assert.match(ruleReqsSrc, /filterConnectionsByRuleKey\(/);
+  assert.match(ruleReqsSrc, /mobileNav\.open\('connection-detail', \{ flowId: item\.flowId \}\)/);
   assert.match(shellSrc, /activeRoute\.page === 'connection-app-requests'/);
+  assert.match(shellSrc, /activeRoute\.page === 'connection-rule-requests'/);
   assert.match(navSrc, /'connection-app-requests'/);
+  assert.match(navSrc, /'connection-rule-requests'/);
   assert.match(historySyncSrc, /'connection-app-requests'/);
+  assert.match(historySyncSrc, /'connection-rule-requests'/);
+
+  // 1a. Sort bar contract: 排序 + 最新请求 / 连接数 / 流量 (hidden double-click toggles ↓/↑, no 最少 button)
+  assert.match(sortBarSrc, />排序</);
+  assert.match(sortBarSrc, /id: 'latest', label: '最新请求'/);
+  assert.match(sortBarSrc, /id: 'count', label: '连接数'/);
+  assert.match(sortBarSrc, /id: 'traffic', label: '流量'/);
+  assert.match(sortBarSrc, /ondblclick=\{opt\.id === 'traffic' \? handleTrafficDblClick : undefined\}/);
+  assert.match(sortBarSrc, /trafficDirection === 'asc' \? '↑' : '↓'/);
+  assert.doesNotMatch(sortBarSrc, /最少/);
 
   // 1b. Deplastic live-blink animation & 5-theme semantic tokens
   assert.match(appCss, /@keyframes m-live-blink\s*\{\s*0%, 100% \{\s*opacity: 1;\s*\}\s*50% \{\s*opacity: 0\.22;\s*\}\s*\}/);
@@ -6640,7 +6675,7 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.equal((appCss.match(/--m-live-dot:/g) ?? []).length, 5, 'all 5 themes must define --m-live-dot');
   assert.equal((appCss.match(/--m-stage-active-border:/g) ?? []).length, 5, 'all 5 themes must define --m-stage-active-border');
 
-  // 2. ConnectionDogStage keeps both dogs untouched, removes pink/purple halos & redundant rule/relay subtitles
+  // 2. ConnectionDogStage keeps both dogs untouched, removes pink/purple halos & redundant rule/relay subtitles, and renders count on all chained landing cards (including direct)
   assert.match(dogStageSrc, /data-dog-style=\{dogStyle\}/);
   assert.match(dogStageSrc, /data-dog-meat=""/);
   assert.match(dogStageSrc, /znet-bone-pure-grad/);
@@ -6652,15 +6687,26 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.doesNotMatch(dogStageSrc, /rgba\(255,45,85,|rgba\(88,86,214,|rgba\(255,0,51,|stroke-opacity="0\.18"/);
   assert.doesNotMatch(dogStageSrc, />规则<\/span>/, 'rule stage card must not repeat "规则" inside the box');
   assert.doesNotMatch(dogStageSrc, />中转<\/span>/, 'relay stage card must not repeat "中转" below node name');
+  assert.doesNotMatch(dogStageSrc, /isChainedDirectCard/, 'chained direct landing card must use unified landing template with count');
   assert.doesNotMatch(dogStageSrc, /Clash|Karing|示例数据|演示数据|Zero 枢纽|条\b|AnyTLS|TUIC/);
   assert.match(appIconSrc, /icons\/youtube\.svg/);
 
-  // 3. ConnectionDetailView removes disconnect button & unsupported notice while keeping ended return button
+  // 3. ConnectionDetailView removes disconnect button & unsupported notice, places 活动时间 directly above 持续时长 (only when timestamp exists)
   assert.doesNotMatch(connDetailSrc, /mobileApp\.closeConnection/);
   assert.doesNotMatch(connDetailSrc, /断开此连接/);
   assert.doesNotMatch(connDetailSrc, /暂不支持手动断开连接/);
   assert.match(connDetailSrc, /返回连接列表/);
   assert.match(connDetailSrc, /<MobileSubHeader title="连接详情" \/>/);
+  assert.match(connDetailSrc, /formatConnectionActivityTime\(conn\?\.startedAtUnixMs\)/);
+  assert.match(connDetailSrc, /\{#if activityTime\}[\s\S]*?>活动时间<[\s\S]*?\{\/if\}/);
+  const detailActIdx = connDetailSrc.indexOf('>活动时间<');
+  const detailDurIdx = connDetailSrc.indexOf('>持续时长<');
+  assert.ok(detailActIdx > 0 && detailDurIdx > detailActIdx, '活动时间 must appear directly above 持续时长 in ConnectionDetailView');
+  assert.match(reqCardSrc, /formatConnectionActivityTime\(conn\.startedAtUnixMs\)/);
+  assert.match(stateSrc, /startedAtUnixMs,/);
+  assert.match(stateSrc, /deriveSampledConnectionRates\(/);
+  assert.match(stateSrc, /connectionsSortMode = \$state<ConnectionSortMode>\('latest'\);/);
+  assert.match(stateSrc, /connectionsTrafficSortDir = \$state<ConnectionTrafficDirection>\('desc'\);/);
 
   // 4. SettingsView places 连接动画 directly below 节点图标 under 外观 with 小黄狗 / 小黑狗 persisted via localStorage
   const iconIdx = settingsSrc.indexOf('节点图标');
@@ -6699,6 +6745,45 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.equal(unknown.stageIconId, null);
   assert.equal(unknown.cardIconId, null);
 
+  // Activity time formatting: HH:MM:SS for valid start timestamp; null when absent/invalid (never fabricated)
+  const localTimeSample = new Date(2026, 11, 9, 23, 24, 12).getTime();
+  assert.equal(stageMod.formatConnectionActivityTime(localTimeSample), '23:24:12');
+  assert.equal(stageMod.formatConnectionActivityTime(undefined), null);
+  assert.equal(stageMod.formatConnectionActivityTime(0), null);
+  assert.equal(stageMod.formatConnectionActivityTime(Number.NaN), null);
+
+  // Per-connection ~1s delta rate sampling: never fabricates on first poll, derives delta/interval on next poll, preserves explicit backend rates
+  const firstPoll = stageMod.deriveSampledConnectionRates(
+    [
+      { flowId: 's1', bytesDown: 100_000, bytesUp: 10_000, startedAtUnixMs: 1_700_000_000_000 },
+      { flowId: 's2', bytesDown: 500_000, bytesUp: 20_000, throughputDownBps: 250_000, throughputUpBps: 12_000, startedAtUnixMs: 1_700_000_000_000 },
+    ],
+    new Map(),
+    10_000,
+  );
+  assert.equal(firstPoll.rates.get('s1')?.downBps, undefined, 'first sample without explicit rate must not fabricate from cumulative bytes');
+  assert.equal(firstPoll.rates.get('s2')?.downBps, 250_000, 'explicit backend throughput must be preserved');
+
+  const secondPoll = stageMod.deriveSampledConnectionRates(
+    [
+      { flowId: 's1', bytesDown: 300_000, bytesUp: 25_000, startedAtUnixMs: 1_700_000_000_000 },
+      { flowId: 's2', bytesDown: 700_000, bytesUp: 30_000, throughputDownBps: 180_000, throughputUpBps: 9_000, startedAtUnixMs: 1_700_000_000_000 },
+    ],
+    firstPoll.nextSamples,
+    11_000,
+  );
+  assert.equal(secondPoll.rates.get('s1')?.downBps, 200_000);
+  assert.equal(secondPoll.rates.get('s1')?.upBps, 15_000);
+  assert.equal(secondPoll.rates.get('s2')?.downBps, 180_000);
+
+  // Reused flowId with a different startedAtUnixMs must not diff against prior lifetime
+  const reusedPoll = stageMod.deriveSampledConnectionRates(
+    [{ flowId: 's1', bytesDown: 400_000, bytesUp: 40_000, startedAtUnixMs: 1_700_000_099_000 }],
+    secondPoll.nextSamples,
+    12_000,
+  );
+  assert.equal(reusedPoll.rates.get('s1')?.downBps, undefined);
+
   // Honest rate summarization: prefer real throughputDownBps/throughputUpBps; never fabricate when absent
   const noRates = stageMod.summarizeConnectionRates(
     [{ flowId: '1', host: 'a.test', protocol: 'TCP', matchedRule: 'route', outboundNode: '香港 01', outboundGroup: '自动选择', isDirect: false, durationSec: 10, downloadBytes: 1000, uploadBytes: 200 }],
@@ -6708,32 +6793,84 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   );
   assert.deepEqual(noRates, { downBps: null, upBps: null });
 
+  const t12 = new Date(2026, 11, 9, 23, 24, 12).getTime();
+  const t07 = new Date(2026, 11, 9, 23, 24, 7).getTime();
+  const t51 = new Date(2026, 11, 9, 23, 23, 51).getTime();
+  const t40 = new Date(2026, 11, 9, 23, 23, 40).getTime();
+
   const sampleFlows = [
-    { flowId: 'f1', host: 'youtube.com', protocol: 'TCP', processName: 'YouTube', matchedRule: '流媒体', outboundNode: '香港 01', outboundGroup: '流媒体', isDirect: false, durationSec: 42, downloadBytes: 8_200_000, uploadBytes: 312_000, throughputDownBps: 1_200_000, throughputUpBps: 30_000 },
-    { flowId: 'f2', host: 'quic.googlevideo.com', protocol: 'UDP', processName: 'YouTube', matchedRule: '流媒体', outboundNode: '日本 02', outboundGroup: '流媒体', isDirect: false, durationSec: 25, downloadBytes: 5_000_000, uploadBytes: 120_000, throughputDownBps: 600_000, throughputUpBps: 16_000 },
-    { flowId: 'f3', host: 'instagram.com', protocol: 'TCP', processName: 'Instagram', matchedRule: '流媒体', outboundNode: '日本 02', outboundGroup: '流媒体', isDirect: false, durationSec: 15, downloadBytes: 1_500_000, uploadBytes: 40_000, throughputDownBps: 860_000, throughputUpBps: 32_000 },
-    { flowId: 'f4', host: 'api.github.com', protocol: 'TCP', processName: 'Chrome', matchedRule: '自动选择', outboundNode: '新加坡 01', outboundGroup: '自动选择', isDirect: false, durationSec: 10, downloadBytes: 300_000, uploadBytes: 20_000, throughputDownBps: 124_000, throughputUpBps: 18_000 },
+    // YouTube: 2 conns, latest 23:24:12, down rate sum 1_800_000 (lower cumulative bytes than Chrome!)
+    { flowId: 'f1', host: 'youtube.com', protocol: 'TCP', processName: 'YouTube', matchedRule: '流媒体', outboundNode: '香港 01', outboundGroup: '流媒体', isDirect: false, durationSec: 42, downloadBytes: 2_200_000, uploadBytes: 312_000, throughputDownBps: 1_200_000, throughputUpBps: 30_000, startedAtUnixMs: t12 },
+    { flowId: 'f2', host: 'quic.googlevideo.com', protocol: 'UDP', processName: 'YouTube', matchedRule: '流媒体', outboundNode: '日本 02', outboundGroup: '流媒体', isDirect: false, durationSec: 25, downloadBytes: 1_000_000, uploadBytes: 120_000, throughputDownBps: 600_000, throughputUpBps: 16_000, startedAtUnixMs: t07 },
+    // Instagram: 1 conn, latest 23:24:07, down rate 860_000
+    { flowId: 'f3', host: 'instagram.com', protocol: 'TCP', processName: 'Instagram', matchedRule: '流媒体', outboundNode: '日本 02', outboundGroup: '流媒体', isDirect: false, durationSec: 15, downloadBytes: 1_500_000, uploadBytes: 40_000, throughputDownBps: 860_000, throughputUpBps: 32_000, startedAtUnixMs: t07 },
+    // Chrome: 3 conns (highest count & HUGE cumulative bytes, lowest current download rate 124_000!)
+    { flowId: 'f4', host: 'api.github.com', protocol: 'TCP', processName: 'Chrome', matchedRule: '自动选择', outboundNode: '新加坡 01', outboundGroup: '自动选择', isDirect: false, durationSec: 10, downloadBytes: 80_000_000, uploadBytes: 20_000, throughputDownBps: 64_000, throughputUpBps: 10_000, startedAtUnixMs: t51 },
+    { flowId: 'f5', host: 'docs.example.com', protocol: 'TCP', processName: 'Chrome', matchedRule: '自动选择', outboundNode: '新加坡 01', outboundGroup: '自动选择', isDirect: false, durationSec: 12, downloadBytes: 40_000_000, uploadBytes: 10_000, throughputDownBps: 40_000, throughputUpBps: 5_000, startedAtUnixMs: t40 },
+    { flowId: 'f6', host: 'static.example.com', protocol: 'TCP', processName: 'Chrome', matchedRule: '自动选择', outboundNode: '新加坡 01', outboundGroup: '自动选择', isDirect: false, durationSec: 20, downloadBytes: 30_000_000, uploadBytes: 5_000, throughputDownBps: 20_000, throughputUpBps: 3_000, startedAtUnixMs: t40 },
+    // Telegram: 1 conn, NO startedAtUnixMs, down rate 210_000 (higher rate than Chrome's 124_000!)
+    { flowId: 'f7', host: 'web.telegram.org', protocol: 'TCP', processName: 'Telegram', matchedRule: 'direct', outboundNode: '直连', outboundGroup: '直连', isDirect: true, durationSec: 18, downloadBytes: 400_000, uploadBytes: 16_000, throughputDownBps: 210_000, throughputUpBps: 16_000 },
   ];
 
-  // App aggregation sums real rates and counts per app; filterConnectionsByAppKey returns exact single requests
-  const appSums = stageMod.buildAppConnectionSummaries(sampleFlows);
-  assert.equal(appSums.length, 3);
-  assert.equal(appSums[0].label, 'YouTube');
-  assert.equal(appSums[0].count, 2);
-  assert.equal(appSums[0].downBps, 1_800_000);
-  assert.equal(appSums[0].upBps, 46_000);
-  const ytReqs = stageMod.filterConnectionsByAppKey(sampleFlows, appSums[0].groupKey);
+  // App aggregation: default latest (groups with start time first, newest first; Telegram without time last)
+  const appLatest = stageMod.buildAppConnectionSummaries(sampleFlows, 'latest');
+  assert.deepEqual(appLatest.map((g) => g.label), ['YouTube', 'Instagram', 'Chrome', 'Telegram']);
+  assert.equal(appLatest[0].count, 2);
+  assert.equal(appLatest[0].downBps, 1_800_000);
+  assert.equal(appLatest[0].upBps, 46_000);
+  assert.equal(appLatest[0].latestStartedAtUnixMs, t12);
+  assert.equal(appLatest[3].latestStartedAtUnixMs, null);
+
+  // App aggregation: sort by connection count (desc: Chrome 3, YouTube 2, Instagram 1, Telegram 1)
+  const appByCount = stageMod.buildAppConnectionSummaries(sampleFlows, 'count');
+  assert.deepEqual(appByCount.map((g) => g.label), ['Chrome', 'YouTube', 'Instagram', 'Telegram']);
+
+  // App aggregation: sort by traffic uses current download rate sum (NOT cumulative downloadBytes!)
+  const appTrafficDesc = stageMod.buildAppConnectionSummaries(sampleFlows, 'traffic', 'desc');
+  assert.deepEqual(appTrafficDesc.map((g) => g.label), ['YouTube', 'Instagram', 'Telegram', 'Chrome']);
+  const appTrafficAsc = stageMod.buildAppConnectionSummaries(sampleFlows, 'traffic', 'asc');
+  assert.deepEqual(appTrafficAsc.map((g) => g.label), ['Chrome', 'Telegram', 'Instagram', 'YouTube']);
+
+  // App isolation: filterConnectionsByAppKey returns strictly only that app's requests
+  const ytReqs = stageMod.filterConnectionsByAppKey(sampleFlows, appLatest[0].groupKey, 'latest');
   assert.deepEqual(ytReqs.map((c) => c.flowId), ['f1', 'f2']);
+  assert.ok(ytReqs.every((c) => c.processName === 'YouTube'));
 
-  // By-rule keeps single-request flat ordering (NOT rule aggregation); by-request keeps unaggregated activity ordering
-  const byRule = stageMod.buildConnectionsByRule(sampleFlows);
-  assert.equal(byRule.length, 4);
-  assert.deepEqual(byRule.slice(0, 3).map((c) => c.matchedRule), ['流媒体', '流媒体', '流媒体']);
-  assert.equal(byRule[3].matchedRule, '自动选择');
+  // Rule aggregation: same structure as app aggregation, grouped by normalized rule label
+  const ruleLatest = stageMod.buildRuleConnectionSummaries(sampleFlows, 'latest');
+  assert.deepEqual(ruleLatest.map((g) => g.label), ['流媒体', '自动选择', '直连']);
+  assert.equal(ruleLatest[0].count, 3);
+  assert.equal(ruleLatest[0].downBps, 2_660_000);
+  assert.equal(ruleLatest[0].latestStartedAtUnixMs, t12);
+  assert.equal(ruleLatest[1].count, 3);
+  assert.equal(ruleLatest[1].downBps, 124_000);
+  assert.equal(ruleLatest[2].count, 1);
+  assert.equal(ruleLatest[2].downBps, 210_000);
+  assert.equal(ruleLatest[2].latestStartedAtUnixMs, null);
 
-  const byReq = stageMod.buildConnectionsByRequest(sampleFlows);
-  assert.equal(byReq.length, 4);
-  assert.equal(byReq[0].flowId, 'f1');
+  // Rule aggregation: traffic desc (流媒体 2.66M > 直连 210K > 自动选择 124K) & asc reversed
+  const ruleTrafficDesc = stageMod.buildRuleConnectionSummaries(sampleFlows, 'traffic', 'desc');
+  assert.deepEqual(ruleTrafficDesc.map((g) => g.label), ['流媒体', '直连', '自动选择']);
+  const ruleTrafficAsc = stageMod.buildRuleConnectionSummaries(sampleFlows, 'traffic', 'asc');
+  assert.deepEqual(ruleTrafficAsc.map((g) => g.label), ['自动选择', '直连', '流媒体']);
+
+  // Rule subpage filter returns strictly that rule's requests and supports traffic asc/desc
+  const mediaRuleReqs = stageMod.filterConnectionsByRuleKey(sampleFlows, ruleLatest[0].ruleKey, 'latest');
+  assert.deepEqual(mediaRuleReqs.map((c) => c.flowId), ['f1', 'f3', 'f2']);
+  const mediaRuleTrafficAsc = stageMod.filterConnectionsByRuleKey(sampleFlows, ruleLatest[0].ruleKey, 'traffic', 'asc');
+  assert.deepEqual(mediaRuleTrafficAsc.map((c) => c.flowId), ['f2', 'f3', 'f1']);
+
+  // Unaggregated by-request list: latest, count (does not fabricate counts), traffic desc & asc (uses current downBps, not cumulative bytes)
+  const byReqLatest = stageMod.buildConnectionsByRequest(sampleFlows, 'latest');
+  assert.equal(byReqLatest.length, 7);
+  assert.equal(byReqLatest[0].flowId, 'f1');
+  assert.equal(byReqLatest[byReqLatest.length - 1].flowId, 'f7');
+  const byReqCount = stageMod.buildConnectionsByRequest(sampleFlows, 'count');
+  assert.deepEqual(byReqCount.map((c) => c.flowId), byReqLatest.map((c) => c.flowId));
+  const byReqTrafficDesc = stageMod.buildConnectionsByRequest(sampleFlows, 'traffic', 'desc');
+  assert.deepEqual(byReqTrafficDesc.map((c) => c.flowId), ['f1', 'f3', 'f2', 'f7', 'f4', 'f5', 'f6']);
+  const byReqTrafficAsc = stageMod.buildConnectionsByRequest(sampleFlows, 'traffic', 'asc');
+  assert.deepEqual(byReqTrafficAsc.map((c) => c.flowId), ['f6', 'f5', 'f4', 'f7', 'f2', 'f3', 'f1']);
 
   // 3-column normal layout
   const normalModel = stageMod.buildConnectionsStageModel([
@@ -6745,11 +6882,11 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.deepEqual(normalModel.columnCaptions.map((c) => c.label), ['应用', '规则', '节点']);
   assert.equal(normalModel.activeSegments.length, 2);
 
-  // 4-column chained layout with static exit landing + mixed-hop node (香港 01 as BOTH relay and direct exit)
+  // 4-column chained layout with static exit landing + mixed-hop node (香港 01 as BOTH relay and direct exit) + direct landing with count
   const mixedChainFlows = [
-    { flowId: 'c1', host: 'chat.openai.com', protocol: 'TCP', processName: 'Chrome', matchedRule: 'AI 服务', outboundNode: '新加坡 静态出口', outboundGroup: 'AI 服务', isDirect: false, durationSec: 30, downloadBytes: 6_000_000, uploadBytes: 200_000, throughputDownBps: 1_500_000, throughputUpBps: 50_000, relayChain: ['香港 01', '新加坡 静态出口'] },
-    { flowId: 'c2', host: 'google.com', protocol: 'TCP', processName: 'Chrome', matchedRule: '自动选择', outboundNode: '香港 01', outboundGroup: '自动选择', isDirect: false, durationSec: 20, downloadBytes: 2_000_000, uploadBytes: 80_000, throughputDownBps: 600_000, throughputUpBps: 20_000 },
-    { flowId: 'c3', host: 'cdn.example.net', protocol: 'TCP', matchedRule: 'direct', outboundNode: '直连', outboundGroup: '直连', isDirect: true, durationSec: 12, downloadBytes: 500_000, uploadBytes: 20_000 },
+    { flowId: 'c1', host: 'chat.openai.com', protocol: 'TCP', processName: 'Chrome', matchedRule: 'AI 服务', outboundNode: '新加坡 静态出口', outboundGroup: 'AI 服务', isDirect: false, durationSec: 30, downloadBytes: 6_000_000, uploadBytes: 200_000, throughputDownBps: 1_500_000, throughputUpBps: 50_000, relayChain: ['香港 01', '新加坡 静态出口'], startedAtUnixMs: t12 },
+    { flowId: 'c2', host: 'google.com', protocol: 'TCP', processName: 'Chrome', matchedRule: '自动选择', outboundNode: '香港 01', outboundGroup: '自动选择', isDirect: false, durationSec: 20, downloadBytes: 2_000_000, uploadBytes: 80_000, throughputDownBps: 600_000, throughputUpBps: 20_000, startedAtUnixMs: t07 },
+    { flowId: 'c3', host: 'cdn.example.net', protocol: 'TCP', matchedRule: 'direct', outboundNode: '直连', outboundGroup: '直连', isDirect: true, durationSec: 12, downloadBytes: 500_000, uploadBytes: 20_000, startedAtUnixMs: t51 },
   ];
   const chainedModel = stageMod.buildConnectionsStageModel(mixedChainFlows, { stageWidth: 374 });
   assert.equal(chainedModel.isChainedLayout, true);
@@ -6760,11 +6897,16 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   // Same node 香港 01 appears in BOTH relays (for GPT) and nodes (for Google), never dropped or merged
   const staticLanding = chainedModel.nodes.find((n) => n.isStaticExit);
   const directExitHk = chainedModel.nodes.find((n) => !n.isStaticExit && !n.isDirect && n.label === '香港 01');
+  const directLanding = chainedModel.nodes.find((n) => n.isDirect);
   assert.ok(staticLanding, 'static exit landing card must be present');
   assert.equal(staticLanding.label, '静态出口');
   assert.equal(staticLanding.count, 1);
   assert.ok(staticLanding.width > chainedModel.relays[0].width && staticLanding.height > chainedModel.relays[0].height, 'landing card must be larger than relay card');
   assert.ok(directExitHk, 'HK node acting as non-chained exit must remain in landing/exit column');
+  assert.ok(directLanding, 'direct landing card must be present in landing column');
+  assert.equal(directLanding.count, 1);
+  assert.equal(directLanding.countLabel, '1 个连接');
+  assert.equal(directLanding.width, staticLanding.width, 'chained direct landing card aligns with landing column width');
   assert.equal(chainedModel.activeSegments.length, 3);
 
   // Focusing the non-chained Google flow through 香港 01 routes rule -> node directly (2 segments, no fake relay)

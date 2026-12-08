@@ -8,17 +8,21 @@
 	import {
 		buildAppConnectionSummaries,
 		buildConnectionsByRequest,
-		buildConnectionsByRule,
 		buildConnectionsStageModel,
+		buildRuleConnectionSummaries,
+		formatConnectionActivityTime,
 		formatConnectionRateBps,
 		summarizeConnectionRates,
 		type ConnectionFilterMode,
+		type ConnectionSortMode,
+		type ConnectionTrafficDirection,
 		type StageFocusTarget,
 		type StaticExitStageContext,
 	} from '$lib/features/mobile-v2/connections-stage';
 	import AppServiceIcon from './AppServiceIcon.svelte';
 	import ConnectionDogStage from './ConnectionDogStage.svelte';
 	import ConnectionRequestCard from './ConnectionRequestCard.svelte';
+	import ConnectionSortBar from './ConnectionSortBar.svelte';
 
 	const FILTER_TABS: ReadonlyArray<{ id: ConnectionFilterMode; label: string }> = [
 		{ id: 'app', label: '按应用' },
@@ -32,6 +36,8 @@
 
 	const visibleConnections = $derived(mobileApp.isConnected ? mobileApp.connections : []);
 	const filterMode = $derived(mobileApp.connectionsFilterMode);
+	const sortMode = $derived(mobileApp.connectionsSortMode);
+	const trafficDirection = $derived(mobileApp.connectionsTrafficSortDir);
 
 	const staticExitContext = $derived<StaticExitStageContext>({
 		enabled: staticExitDraftStore.draft.enabled,
@@ -59,9 +65,15 @@
 		}),
 	);
 
-	const appSummaries = $derived(buildAppConnectionSummaries(visibleConnections));
-	const ruleRequests = $derived(buildConnectionsByRule(visibleConnections));
-	const allRequests = $derived(buildConnectionsByRequest(visibleConnections));
+	const appSummaries = $derived(
+		buildAppConnectionSummaries(visibleConnections, sortMode, trafficDirection),
+	);
+	const ruleSummaries = $derived(
+		buildRuleConnectionSummaries(visibleConnections, sortMode, trafficDirection),
+	);
+	const allRequests = $derived(
+		buildConnectionsByRequest(visibleConnections, sortMode, trafficDirection),
+	);
 
 	function handleStageFocus(target: StageFocusTarget) {
 		stageFocus = target;
@@ -69,6 +81,11 @@
 
 	function selectFilterMode(mode: ConnectionFilterMode) {
 		mobileApp.connectionsFilterMode = mode;
+	}
+
+	function handleSortChange(mode: ConnectionSortMode, dir: ConnectionTrafficDirection) {
+		mobileApp.connectionsSortMode = mode;
+		mobileApp.connectionsTrafficSortDir = dir;
 	}
 
 	function openConnectionDetail(conn: MobileConnectionItem) {
@@ -163,11 +180,19 @@
 				</div>
 			</div>
 
+			<!-- Sort bar: 最新请求 / 连接数 / 流量 (double-click 流量 toggles ↓/↑) -->
+			<ConnectionSortBar
+				{sortMode}
+				{trafficDirection}
+				onChange={handleSortChange}
+			/>
+
 			{#if filterMode === 'app'}
 				<div class="mx-3 flex flex-col gap-[6px]">
 					{#each appSummaries as group (group.groupKey)}
 						{@const downLabel = formatConnectionRateBps(group.downBps)}
 						{@const upLabel = formatConnectionRateBps(group.upBps)}
+						{@const activityTime = formatConnectionActivityTime(group.latestStartedAtUnixMs)}
 						<button
 							data-slot="surface-button"
 							data-app-aggregate-card=""
@@ -190,7 +215,7 @@
 										{group.label}
 									</div>
 									<div class="font-num tnum mt-[1px] truncate text-[11px] leading-[14px] text-m-sub">
-										{group.count} 个连接
+										{group.count} 个连接{#if activityTime}<span class="mx-1">·</span><span data-activity-time="">{activityTime}</span>{/if}
 									</div>
 								</div>
 								<div class="font-num tnum flex-none text-right text-[12px] leading-[16px] font-medium text-m-text">
@@ -215,12 +240,48 @@
 				</div>
 			{:else if filterMode === 'rule'}
 				<div class="mx-3 flex flex-col gap-[6px]">
-					{#each ruleRequests as conn (conn.flowId)}
-						<ConnectionRequestCard
-							{conn}
-							staticExit={staticExitContext}
-							onSelect={openConnectionDetail}
-						/>
+					{#each ruleSummaries as group (group.ruleKey)}
+						{@const downLabel = formatConnectionRateBps(group.downBps)}
+						{@const upLabel = formatConnectionRateBps(group.upBps)}
+						{@const activityTime = formatConnectionActivityTime(group.latestStartedAtUnixMs)}
+						<button
+							data-slot="surface-button"
+							data-rule-aggregate-card=""
+							type="button"
+							onclick={() =>
+								mobileNav.open('connection-rule-requests', {
+									ruleKey: group.ruleKey,
+									ruleLabel: group.label,
+								})}
+							class="block w-full rounded-[16px] bg-m-card px-3 py-[10px] text-left shadow-[var(--m-conn-card-shadow)] transition-opacity duration-150 active:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+						>
+							<div class="flex items-center gap-2">
+								<div class="min-w-0 flex-1">
+									<div class="truncate text-[14px] leading-[18px] font-semibold text-m-text">
+										{group.label}
+									</div>
+									<div class="font-num tnum mt-[1px] truncate text-[11px] leading-[14px] text-m-sub">
+										{group.count} 个连接{#if activityTime}<span class="mx-1">·</span><span data-activity-time="">{activityTime}</span>{/if}
+									</div>
+								</div>
+								<div class="font-num tnum flex-none text-right text-[12px] leading-[16px] font-medium text-m-text">
+									<div class="flex items-center justify-end gap-[3px]">
+										<span class="font-semibold text-[var(--m-rate-down)]" aria-hidden="true">↓</span>
+										<span>{downLabel ?? '—'}</span>
+									</div>
+									<div class="flex items-center justify-end gap-[3px]">
+										<span class="font-semibold text-[var(--m-rate-up)]" aria-hidden="true">↑</span>
+										<span>{upLabel ?? '—'}</span>
+									</div>
+								</div>
+								<ChevronRight
+									size={16}
+									strokeWidth={2}
+									class="flex-none text-[var(--m-path-arrow)]"
+									aria-hidden="true"
+								/>
+							</div>
+						</button>
 					{/each}
 				</div>
 			{:else}

@@ -34,6 +34,7 @@
 	import RuleDetailView from './rules/RuleDetailView.svelte';
 	import ConnectionsView from './connections/ConnectionsView.svelte';
 	import ConnectionAppRequestsView from './connections/ConnectionAppRequestsView.svelte';
+	import ConnectionRuleRequestsView from './connections/ConnectionRuleRequestsView.svelte';
 	import ConnectionDetailView from './connections/ConnectionDetailView.svelte';
 	import ConnectionFilterSheet from './connections/ConnectionFilterSheet.svelte';
 
@@ -257,10 +258,12 @@
 		});
 
 		let tickCount = 0;
+		const pollIntervalMs = scope.connections ? 1000 : 1500;
+		const nodeEveryTicks = scope.connections ? 6 : 4;
 		const timer = window.setInterval(() => {
 			tickCount += 1;
-			pollTick(tickCount % 4 === 0);
-		}, 1500);
+			pollTick(tickCount % nodeEveryTicks === 0);
+		}, pollIntervalMs);
 		return () => {
 			window.clearInterval(timer);
 		};
@@ -416,6 +419,11 @@
 					<ConnectionAppRequestsView
 						appKey={activeRoute.params?.appKey}
 						appLabel={activeRoute.params?.appLabel}
+					/>
+				{:else if activeRoute.page === 'connection-rule-requests'}
+					<ConnectionRuleRequestsView
+						ruleKey={activeRoute.params?.ruleKey}
+						ruleLabel={activeRoute.params?.ruleLabel}
 					/>
 				{:else if activeRoute.page === 'connection-detail'}
 					<ConnectionDetailView flowId={activeRoute.params?.flowId} />

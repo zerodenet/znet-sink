@@ -4,6 +4,7 @@
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
 	import { staticExitDraftStore } from '$lib/features/mobile-v2/static-exit-draft.svelte';
 	import {
+		formatConnectionActivityTime,
 		formatConnectionNodeLabel,
 		resolveConnectionHops,
 		type StaticExitStageContext,
@@ -20,6 +21,7 @@
 		flowId ? mobileApp.connections.find((c) => c.flowId === flowId) : undefined,
 	);
 	const hops = $derived(conn ? resolveConnectionHops(conn) : null);
+	const activityTime = $derived(formatConnectionActivityTime(conn?.startedAtUnixMs));
 	const staticExitContext = $derived<StaticExitStageContext>({
 		enabled: staticExitDraftStore.draft.enabled,
 		mode: staticExitDraftStore.draft.mode,
@@ -110,6 +112,17 @@
 						{formatOutboundGroup(conn.outboundGroup)}
 					</span>
 				</div>
+				{#if activityTime}
+					<div
+						data-detail-activity-time=""
+						class="m-divider-row flex min-h-[48px] items-center justify-between gap-4 px-4 py-3"
+					>
+						<span class="flex-none text-[16px] leading-[22px] font-normal tracking-normal text-m-text">活动时间</span>
+						<span class="font-num tnum text-right text-[15px] leading-[20px] font-normal tracking-normal text-m-sub">
+							{activityTime}
+						</span>
+					</div>
+				{/if}
 				<div class="m-divider-row flex min-h-[48px] items-center justify-between gap-4 px-4 py-3">
 					<span class="flex-none text-[16px] leading-[22px] font-normal tracking-normal text-m-text">持续时长</span>
 					<span class="font-num tnum text-right text-[15px] leading-[20px] font-normal tracking-normal text-m-sub">

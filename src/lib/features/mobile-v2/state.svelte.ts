@@ -100,6 +100,12 @@ import type {
 } from './demo-data';
 import { mobileNav } from './navigation.svelte';
 import { formatRelativeTime, isManagedProfileSource } from './helpers';
+import {
+  deriveSampledConnectionRates,
+  type ConnectionSortMode,
+  type ConnectionThroughputSample,
+  type ConnectionTrafficDirection,
+} from './connections-stage';
 
 const PREF_NODE_ICON_KEY = 'zero.mobile.nodeIconStyle';
 const PREF_CONNECTION_DOG_KEY = 'zero.mobile.connectionDogStyle';
@@ -1803,6 +1809,7 @@ export function resolveMobileLivePollingScope(input: {
   const connections =
     route === 'connection-detail' ||
     route === 'connection-app-requests' ||
+    route === 'connection-rule-requests' ||
     (!route &&
       (input.activeTab === 'home' ||
         input.activeTab === 'connections' ||
@@ -2360,6 +2367,9 @@ class MobileV2AppStore {
   nodeIconStyle = $state<NodeIconStyle>('letter');
   connectionDogStyle = $state<ConnectionDogStyle>('yellow');
   connectionsFilterMode = $state<'app' | 'rule' | 'request'>('app');
+  connectionsSortMode = $state<ConnectionSortMode>('latest');
+  connectionsTrafficSortDir = $state<ConnectionTrafficDirection>('desc');
+  private prevConnectionSamples = new Map<string, ConnectionThroughputSample>();
   nodeSort = $state<NodeSortBy>('latency');
   connProtocolFilter = $state<ConnProtocolFilter>('all');
   appBypassMode = $state<'whitelist' | 'blacklist'>('blacklist');
@@ -3188,6 +3198,14 @@ class MobileV2AppStore {
   }
 
   private mapGuiConnections(items: GuiConnectionItem[]): MobileConnectionItem[] {
+    const nowMs = Date.now();
+    const { rates, nextSamples } = deriveSampledConnectionRates(
+      items,
+      this.prevConnectionSamples,
+      nowMs,
+    );
+    this.prevConnectionSamples = nextSamples;
+
     return items.map((item) => {
       const dest = item.targetHost || item.destination || '未知目标';
       const port =
@@ -3213,18 +3231,19 @@ class MobileV2AppStore {
       const selectionChain = Array.isArray(item.selectionChain)
         ? item.selectionChain.map((entry) => entry.trim()).filter(Boolean)
         : [];
-      const throughputDownBps =
-        typeof item.throughputDownBps === 'number' &&
-        Number.isFinite(item.throughputDownBps) &&
-        item.throughputDownBps >= 0
-          ? item.throughputDownBps
+      const startedAtUnixMs =
+        typeof item.startedAtUnixMs === 'number' &&
+        Number.isFinite(item.startedAtUnixMs) &&
+        item.startedAtUnixMs > 0
+          ? item.startedAtUnixMs
           : undefined;
-      const throughputUpBps =
-        typeof item.throughputUpBps === 'number' &&
-        Number.isFinite(item.throughputUpBps) &&
-        item.throughputUpBps >= 0
-          ? item.throughputUpBps
-          : undefined;
+      const durationMs =
+        typeof item.durationMs === 'number' && Number.isFinite(item.durationMs) && item.durationMs >= 0
+          ? item.durationMs
+          : startedAtUnixMs !== undefined
+            ? Math.max(0, nowMs - startedAtUnixMs)
+            : 0;
+      const sampledRate = rates.get(item.flowId);
       return {
         flowId: item.flowId,
         host: dest,
@@ -3234,15 +3253,16 @@ class MobileV2AppStore {
         outboundNode: isDirect ? '直连' : outbound,
         outboundGroup: item.policyTag || (isDirect ? '直连' : '自动选择'),
         isDirect,
-        durationSec: Math.max(0, Math.round((item.durationMs ?? 0) / 1000)),
+        durationSec: Math.max(0, Math.round(durationMs / 1000)),
         downloadBytes: item.bytesDown ?? 0,
         uploadBytes: item.bytesUp ?? 0,
         processName,
         processPath,
         relayChain: relayChain.length > 0 ? relayChain : undefined,
         selectionChain: selectionChain.length > 0 ? selectionChain : undefined,
-        throughputDownBps,
-        throughputUpBps,
+        throughputDownBps: sampledRate?.downBps,
+        throughputUpBps: sampledRate?.upBps,
+        startedAtUnixMs,
       };
     });
   }
@@ -3425,6 +3445,7 @@ class MobileV2AppStore {
     if (this.demoMode) return;
     this.bumpLiveSessionEpoch();
     this.connections = [];
+    this.prevConnectionSamples.clear();
     this.realUptimeSec = 0;
     if (overviewData.captureSessionActive) {
       overviewData.endCaptureSession();

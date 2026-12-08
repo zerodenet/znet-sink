@@ -1,6 +1,7 @@
 import type { MobileConnectionItem } from './demo-data';
 import type { CubicSegment } from './dog-kinematics';
 import { cleanNodeDisplayName, extractNodeRegion } from '$lib/features/mobile-v2/helpers';
+import type { GuiConnectionItem } from '$lib/types/gui-api';
 import type { NodeIconStyle } from './state.svelte';
 import type { StaticExitMode } from './static-exit-draft.svelte';
 
@@ -16,6 +17,20 @@ export type AppIconId =
   | 'whatsapp';
 
 export type ConnectionFilterMode = 'app' | 'rule' | 'request';
+export type ConnectionSortMode = 'latest' | 'count' | 'traffic';
+export type ConnectionTrafficDirection = 'desc' | 'asc';
+
+export interface ConnectionThroughputSample {
+  bytesDown: number;
+  bytesUp: number;
+  sampledAtMs: number;
+  startedAtUnixMs?: number;
+}
+
+export interface ConnectionRuleIdentity {
+  ruleKey: string;
+  label: string;
+}
 
 export interface StaticExitStageContext {
   enabled: boolean;
@@ -107,6 +122,18 @@ export interface ConnectionAppSummary {
   downBps: number | null;
   upBps: number | null;
   totalBytes: number;
+  latestStartedAtUnixMs: number | null;
+  items: MobileConnectionItem[];
+}
+
+export interface ConnectionRuleSummary {
+  ruleKey: string;
+  label: string;
+  count: number;
+  downBps: number | null;
+  upBps: number | null;
+  totalBytes: number;
+  latestStartedAtUnixMs: number | null;
   items: MobileConnectionItem[];
 }
 
@@ -375,6 +402,102 @@ export function resolveConnectionHops(
     exitNode: exitCandidate,
     hops: [exitCandidate],
   };
+}
+
+export function formatConnectionActivityTime(startedAtUnixMs?: number | null): string | null {
+  if (typeof startedAtUnixMs !== 'number' || !Number.isFinite(startedAtUnixMs) || startedAtUnixMs <= 0) {
+    return null;
+  }
+  const date = new Date(startedAtUnixMs);
+  if (Number.isNaN(date.getTime())) {
+    return null;
+  }
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  const ss = String(date.getSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
+export function resolveConnectionRuleIdentity(
+  conn: Pick<MobileConnectionItem, 'matchedRule' | 'outboundGroup' | 'isDirect'>,
+): ConnectionRuleIdentity {
+  const label = formatConnectionRuleLabel(conn);
+  return {
+    ruleKey: `rule:${label}`,
+    label,
+  };
+}
+
+function validTimestampMs(value: number | undefined | null): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function validRateBps(value: number | undefined | null): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+/**
+ * Derive recent per-connection throughput (bytes/sec) from explicit backend fields
+ * or, when absent, from byte deltas divided by actual elapsed sample interval (~1s).
+ * Never fabricates rates from cumulative lifetime bytes on a first sample.
+ */
+export function deriveSampledConnectionRates(
+  items: readonly Pick<
+    GuiConnectionItem,
+    'flowId' | 'bytesDown' | 'bytesUp' | 'throughputDownBps' | 'throughputUpBps' | 'startedAtUnixMs'
+  >[],
+  prevSamples: ReadonlyMap<string, ConnectionThroughputSample>,
+  nowMs: number,
+): {
+  rates: Map<string, { downBps?: number; upBps?: number }>;
+  nextSamples: Map<string, ConnectionThroughputSample>;
+} {
+  const rates = new Map<string, { downBps?: number; upBps?: number }>();
+  const nextSamples = new Map<string, ConnectionThroughputSample>();
+
+  for (const item of items) {
+    const bytesDown =
+      typeof item.bytesDown === 'number' && Number.isFinite(item.bytesDown) && item.bytesDown >= 0
+        ? item.bytesDown
+        : 0;
+    const bytesUp =
+      typeof item.bytesUp === 'number' && Number.isFinite(item.bytesUp) && item.bytesUp >= 0
+        ? item.bytesUp
+        : 0;
+    const startedAtUnixMs = validTimestampMs(item.startedAtUnixMs) ?? undefined;
+    const explicitDown = validRateBps(item.throughputDownBps) ?? undefined;
+    const explicitUp = validRateBps(item.throughputUpBps) ?? undefined;
+
+    const prev = prevSamples.get(item.flowId);
+    const sameLifetime =
+      prev !== undefined &&
+      (prev.startedAtUnixMs === undefined ||
+        startedAtUnixMs === undefined ||
+        prev.startedAtUnixMs === startedAtUnixMs);
+    const dtMs = prev ? nowMs - prev.sampledAtMs : 0;
+
+    let downBps = explicitDown;
+    let upBps = explicitUp;
+
+    if (sameLifetime && dtMs > 0) {
+      if (downBps === undefined && bytesDown >= prev.bytesDown) {
+        downBps = Math.round(((bytesDown - prev.bytesDown) * 1000) / dtMs);
+      }
+      if (upBps === undefined && bytesUp >= prev.bytesUp) {
+        upBps = Math.round(((bytesUp - prev.bytesUp) * 1000) / dtMs);
+      }
+    }
+
+    rates.set(item.flowId, { downBps, upBps });
+    nextSamples.set(item.flowId, {
+      bytesDown,
+      bytesUp,
+      sampledAtMs: nowMs,
+      startedAtUnixMs,
+    });
+  }
+
+  return { rates, nextSamples };
 }
 
 export function formatConnectionRateBps(bps: number | undefined | null): string | null {
@@ -914,8 +1037,8 @@ export function buildConnectionsStageModel(
   // Compute right-column (nodes / exits / landing) boxes cleanly without overlap
   const desiredNodeHeights = topNodes.map((entry) => {
     if (isChainedLayout) {
-      if (entry.isDirect) return 54;
-      return topNodes.length <= 2 ? 84 : topNodes.length === 3 ? 72 : 58;
+      if (topNodes.length <= 2) return entry.isDirect ? 76 : 84;
+      return topNodes.length === 3 ? 72 : 60;
     }
     if (entry.isStaticExit) {
       return topNodes.length <= 3 ? 78 : 66;
@@ -924,7 +1047,14 @@ export function buildConnectionsStageModel(
   });
 
   let nodeBoxes: Array<{ y: number; height: number; centerY: number }>;
-  if (topNodes.length === 2 && topNodes[1].isDirect && (isChainedLayout || hasStaticExit)) {
+  if (topNodes.length === 2 && topNodes[1].isDirect && isChainedLayout) {
+    const h0 = desiredNodeHeights[0];
+    const h1 = desiredNodeHeights[1];
+    nodeBoxes = [
+      { y: 36, height: h0, centerY: 36 + h0 / 2 },
+      { y: 218, height: h1, centerY: 218 + h1 / 2 },
+    ];
+  } else if (topNodes.length === 2 && topNodes[1].isDirect && hasStaticExit) {
     const h0 = desiredNodeHeights[0];
     const h1 = desiredNodeHeights[1];
     nodeBoxes = [
@@ -946,23 +1076,15 @@ export function buildConnectionsStageModel(
     nodeBoxes = computeNonOverlappingVerticalBoxes(desiredNodeHeights, 32, 296);
   }
 
-  const canUseWideChainedDirect =
-    isChainedLayout && topRelays.length <= 2 && topNodes.length <= 2;
-
   const nodes: StageColumnCard[] = topNodes.map((entry, idx) => {
     const box = nodeBoxes[idx];
     const isChainedDirectCard = Boolean(isChainedLayout && entry.isDirect);
-    const cardW = isChainedDirectCard && canUseWideChainedDirect ? Math.round(85 * scale) : nodeW;
-    const cardX =
-      isChainedDirectCard && canUseWideChainedDirect
-        ? Math.min(width - 3 - cardW, Math.round(278 * scale))
-        : nodeX;
+    const cardW = nodeW;
+    const cardX = nodeX;
 
     let secondaryLabel: string | undefined;
     if (!isChainedLayout && entry.isStaticExit) {
       secondaryLabel = entry.staticExitMode === 'direct-cn' ? '直接落地' : '直接转发';
-    } else if (isChainedDirectCard) {
-      secondaryLabel = '本地';
     }
 
     const countLabel =
@@ -1179,8 +1301,112 @@ export function buildConnectionsStageModel(
   };
 }
 
+function compareTimestampsDesc(a: number | null, b: number | null): number {
+  if (a !== null && b !== null) {
+    if (b !== a) return b - a;
+    return 0;
+  }
+  if (a !== null) return -1;
+  if (b !== null) return 1;
+  return 0;
+}
+
+function compareDownRates(
+  a: number | null,
+  b: number | null,
+  direction: ConnectionTrafficDirection,
+): number {
+  if (a !== null && b !== null) {
+    if (a !== b) return direction === 'asc' ? a - b : b - a;
+    return 0;
+  }
+  if (a !== null) return -1;
+  if (b !== null) return 1;
+  return 0;
+}
+
+function compareConnectionLatest(a: MobileConnectionItem, b: MobileConnectionItem): number {
+  const timeCmp = compareTimestampsDesc(
+    validTimestampMs(a.startedAtUnixMs),
+    validTimestampMs(b.startedAtUnixMs),
+  );
+  if (timeCmp !== 0) return timeCmp;
+  if (a.durationSec !== b.durationSec) return a.durationSec - b.durationSec;
+  const scoreDiff = connectionActivityScore(b) - connectionActivityScore(a);
+  if (scoreDiff !== 0) return scoreDiff;
+  return a.flowId.localeCompare(b.flowId);
+}
+
+/**
+ * Sort individual connection requests.
+ * - latest: newest start timestamp first (fallback shorter duration when timestamps absent)
+ * - count: every row represents 1 connection; never fabricates differing counts
+ * - traffic: current download throughput Bps (desc or asc), never cumulative downloadBytes
+ */
+export function sortConnectionItems(
+  connections: readonly MobileConnectionItem[],
+  sortMode: ConnectionSortMode = 'latest',
+  trafficDirection: ConnectionTrafficDirection = 'desc',
+): MobileConnectionItem[] {
+  const list = [...connections];
+  if (sortMode === 'traffic') {
+    return list.sort((a, b) => {
+      const rateCmp = compareDownRates(
+        validRateBps(a.throughputDownBps),
+        validRateBps(b.throughputDownBps),
+        trafficDirection,
+      );
+      if (rateCmp !== 0) return rateCmp;
+      return compareConnectionLatest(a, b);
+    });
+  }
+  return list.sort(compareConnectionLatest);
+}
+
+interface SortableAggregateMetrics {
+  label: string;
+  count: number;
+  downBps: number | null;
+  latestStartedAtUnixMs: number | null;
+  minDurationSec: number;
+}
+
+function compareAggregates(
+  a: SortableAggregateMetrics,
+  b: SortableAggregateMetrics,
+  sortMode: ConnectionSortMode,
+  trafficDirection: ConnectionTrafficDirection,
+): number {
+  if (sortMode === 'count') {
+    if (b.count !== a.count) return b.count - a.count;
+    const timeCmp = compareTimestampsDesc(a.latestStartedAtUnixMs, b.latestStartedAtUnixMs);
+    if (timeCmp !== 0) return timeCmp;
+    const rateCmp = compareDownRates(a.downBps, b.downBps, 'desc');
+    if (rateCmp !== 0) return rateCmp;
+    return a.label.localeCompare(b.label);
+  }
+  if (sortMode === 'traffic') {
+    const rateCmp = compareDownRates(a.downBps, b.downBps, trafficDirection);
+    if (rateCmp !== 0) return rateCmp;
+    const timeCmp = compareTimestampsDesc(a.latestStartedAtUnixMs, b.latestStartedAtUnixMs);
+    if (timeCmp !== 0) return timeCmp;
+    if (b.count !== a.count) return b.count - a.count;
+    return a.label.localeCompare(b.label);
+  }
+  // Default: 'latest'
+  const timeCmp = compareTimestampsDesc(a.latestStartedAtUnixMs, b.latestStartedAtUnixMs);
+  if (timeCmp !== 0) return timeCmp;
+  if (a.minDurationSec !== b.minDurationSec) return a.minDurationSec - b.minDurationSec;
+  if (b.count !== a.count) return b.count - a.count;
+  const rateCmp = compareDownRates(a.downBps, b.downBps, 'desc');
+  if (rateCmp !== 0) return rateCmp;
+  return a.label.localeCompare(b.label);
+}
+
 export function buildAppConnectionSummaries(
   connections: readonly MobileConnectionItem[],
+  sortMode: ConnectionSortMode = 'latest',
+  trafficDirection: ConnectionTrafficDirection = 'desc',
 ): ConnectionAppSummary[] {
   interface MutableSummary {
     groupKey: string;
@@ -1188,12 +1414,13 @@ export function buildAppConnectionSummaries(
     iconId: AppIconId | null;
     hasProcessName: boolean;
     hosts: Set<string>;
-    score: number;
     downSum: number;
     upSum: number;
     hasDown: boolean;
     hasUp: boolean;
     totalBytes: number;
+    latestStartedAtUnixMs: number | null;
+    minDurationSec: number;
     items: MobileConnectionItem[];
   }
 
@@ -1201,8 +1428,8 @@ export function buildAppConnectionSummaries(
 
   for (const conn of connections) {
     const identity = resolveConnectionAppIdentity(conn);
-    const score = connectionActivityScore(conn);
     const cleanHost = conn.host.trim();
+    const startedAt = validTimestampMs(conn.startedAtUnixMs);
     let entry = map.get(identity.groupKey);
     if (!entry) {
       entry = {
@@ -1211,38 +1438,38 @@ export function buildAppConnectionSummaries(
         iconId: identity.stageIconId ?? identity.cardIconId ?? null,
         hasProcessName: Boolean(identity.processLabel),
         hosts: new Set(),
-        score: 0,
         downSum: 0,
         upSum: 0,
         hasDown: false,
         hasUp: false,
         totalBytes: 0,
+        latestStartedAtUnixMs: null,
+        minDurationSec: Number.POSITIVE_INFINITY,
         items: [],
       };
       map.set(identity.groupKey, entry);
     }
 
     entry.items.push(conn);
-    entry.score += score;
     entry.totalBytes += (conn.downloadBytes || 0) + (conn.uploadBytes || 0);
+    if (conn.durationSec < entry.minDurationSec) {
+      entry.minDurationSec = conn.durationSec;
+    }
+    if (startedAt !== null && (entry.latestStartedAtUnixMs === null || startedAt > entry.latestStartedAtUnixMs)) {
+      entry.latestStartedAtUnixMs = startedAt;
+    }
     if (!entry.iconId && (identity.stageIconId || identity.cardIconId)) {
       entry.iconId = identity.stageIconId ?? identity.cardIconId;
     }
     if (cleanHost) entry.hosts.add(cleanHost);
-    if (
-      typeof conn.throughputDownBps === 'number' &&
-      Number.isFinite(conn.throughputDownBps) &&
-      conn.throughputDownBps >= 0
-    ) {
-      entry.downSum += conn.throughputDownBps;
+    const downRate = validRateBps(conn.throughputDownBps);
+    if (downRate !== null) {
+      entry.downSum += downRate;
       entry.hasDown = true;
     }
-    if (
-      typeof conn.throughputUpBps === 'number' &&
-      Number.isFinite(conn.throughputUpBps) &&
-      conn.throughputUpBps >= 0
-    ) {
-      entry.upSum += conn.throughputUpBps;
+    const upRate = validRateBps(conn.throughputUpBps);
+    if (upRate !== null) {
+      entry.upSum += upRate;
       entry.hasUp = true;
     }
   }
@@ -1255,11 +1482,6 @@ export function buildAppConnectionSummaries(
   }
 
   return Array.from(map.values())
-    .sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
-      if (b.items.length !== a.items.length) return b.items.length - a.items.length;
-      return a.label.localeCompare(b.label);
-    })
     .map((entry) => ({
       groupKey: entry.groupKey,
       label: entry.label,
@@ -1268,59 +1490,127 @@ export function buildAppConnectionSummaries(
       downBps: entry.hasDown ? entry.downSum : null,
       upBps: entry.hasUp ? entry.upSum : null,
       totalBytes: entry.totalBytes,
-      items: [...entry.items].sort((a, b) => connectionActivityScore(b) - connectionActivityScore(a)),
-    }));
+      latestStartedAtUnixMs: entry.latestStartedAtUnixMs,
+      minDurationSec: entry.minDurationSec,
+      items: sortConnectionItems(entry.items, sortMode, trafficDirection),
+    }))
+    .sort((a, b) => compareAggregates(a, b, sortMode, trafficDirection))
+    .map(({ minDurationSec: _minDurationSec, ...summary }) => summary);
+}
+
+export function buildRuleConnectionSummaries(
+  connections: readonly MobileConnectionItem[],
+  sortMode: ConnectionSortMode = 'latest',
+  trafficDirection: ConnectionTrafficDirection = 'desc',
+): ConnectionRuleSummary[] {
+  interface MutableRuleSummary {
+    ruleKey: string;
+    label: string;
+    downSum: number;
+    upSum: number;
+    hasDown: boolean;
+    hasUp: boolean;
+    totalBytes: number;
+    latestStartedAtUnixMs: number | null;
+    minDurationSec: number;
+    items: MobileConnectionItem[];
+  }
+
+  const map = new Map<string, MutableRuleSummary>();
+
+  for (const conn of connections) {
+    const { ruleKey, label } = resolveConnectionRuleIdentity(conn);
+    const startedAt = validTimestampMs(conn.startedAtUnixMs);
+    let entry = map.get(ruleKey);
+    if (!entry) {
+      entry = {
+        ruleKey,
+        label,
+        downSum: 0,
+        upSum: 0,
+        hasDown: false,
+        hasUp: false,
+        totalBytes: 0,
+        latestStartedAtUnixMs: null,
+        minDurationSec: Number.POSITIVE_INFINITY,
+        items: [],
+      };
+      map.set(ruleKey, entry);
+    }
+
+    entry.items.push(conn);
+    entry.totalBytes += (conn.downloadBytes || 0) + (conn.uploadBytes || 0);
+    if (conn.durationSec < entry.minDurationSec) {
+      entry.minDurationSec = conn.durationSec;
+    }
+    if (startedAt !== null && (entry.latestStartedAtUnixMs === null || startedAt > entry.latestStartedAtUnixMs)) {
+      entry.latestStartedAtUnixMs = startedAt;
+    }
+    const downRate = validRateBps(conn.throughputDownBps);
+    if (downRate !== null) {
+      entry.downSum += downRate;
+      entry.hasDown = true;
+    }
+    const upRate = validRateBps(conn.throughputUpBps);
+    if (upRate !== null) {
+      entry.upSum += upRate;
+      entry.hasUp = true;
+    }
+  }
+
+  return Array.from(map.values())
+    .map((entry) => ({
+      ruleKey: entry.ruleKey,
+      label: entry.label,
+      count: entry.items.length,
+      downBps: entry.hasDown ? entry.downSum : null,
+      upBps: entry.hasUp ? entry.upSum : null,
+      totalBytes: entry.totalBytes,
+      latestStartedAtUnixMs: entry.latestStartedAtUnixMs,
+      minDurationSec: entry.minDurationSec,
+      items: sortConnectionItems(entry.items, sortMode, trafficDirection),
+    }))
+    .sort((a, b) => compareAggregates(a, b, sortMode, trafficDirection))
+    .map(({ minDurationSec: _minDurationSec, ...summary }) => summary);
 }
 
 export function filterConnectionsByAppKey(
   connections: readonly MobileConnectionItem[],
   appKey: string,
+  sortMode: ConnectionSortMode = 'latest',
+  trafficDirection: ConnectionTrafficDirection = 'desc',
 ): MobileConnectionItem[] {
   const target = appKey.trim();
   if (!target) return [];
-  return connections
-    .filter((conn) => resolveConnectionAppIdentity(conn).groupKey === target)
-    .sort((a, b) => connectionActivityScore(b) - connectionActivityScore(a));
+  return sortConnectionItems(
+    connections.filter((conn) => resolveConnectionAppIdentity(conn).groupKey === target),
+    sortMode,
+    trafficDirection,
+  );
 }
 
-/**
- * Single-request list ordered by matched rule bucket (never rule-aggregated, per user spec).
- */
-export function buildConnectionsByRule(
+export function filterConnectionsByRuleKey(
   connections: readonly MobileConnectionItem[],
+  ruleKey: string,
+  sortMode: ConnectionSortMode = 'latest',
+  trafficDirection: ConnectionTrafficDirection = 'desc',
 ): MobileConnectionItem[] {
-  const buckets = new Map<string, { label: string; score: number; items: MobileConnectionItem[] }>();
-  for (const conn of connections) {
-    const label = formatConnectionRuleLabel(conn);
-    const score = connectionActivityScore(conn);
-    const existing = buckets.get(label);
-    if (existing) {
-      existing.items.push(conn);
-      existing.score += score;
-    } else {
-      buckets.set(label, { label, score, items: [conn] });
-    }
-  }
-  return Array.from(buckets.values())
-    .sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
-      if (b.items.length !== a.items.length) return b.items.length - a.items.length;
-      return a.label.localeCompare(b.label);
-    })
-    .flatMap((bucket) =>
-      [...bucket.items].sort((a, b) => connectionActivityScore(b) - connectionActivityScore(a)),
-    );
+  const target = ruleKey.trim();
+  if (!target) return [];
+  return sortConnectionItems(
+    connections.filter((conn) => resolveConnectionRuleIdentity(conn).ruleKey === target),
+    sortMode,
+    trafficDirection,
+  );
 }
 
 /**
- * Unaggregated single-request list ordered by activity.
+ * Unaggregated single-request list ordered by the selected sort mode.
  */
 export function buildConnectionsByRequest(
   connections: readonly MobileConnectionItem[],
+  sortMode: ConnectionSortMode = 'latest',
+  trafficDirection: ConnectionTrafficDirection = 'desc',
 ): MobileConnectionItem[] {
-  return [...connections].sort((a, b) => {
-    const diff = connectionActivityScore(b) - connectionActivityScore(a);
-    if (diff !== 0) return diff;
-    return a.durationSec - b.durationSec;
-  });
+  return sortConnectionItems(connections, sortMode, trafficDirection);
 }

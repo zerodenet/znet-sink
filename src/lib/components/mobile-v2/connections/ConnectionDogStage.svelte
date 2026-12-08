@@ -719,53 +719,29 @@
 	<!-- Right column: Nodes / Static Exits / Landing Exits -->
 	{#each model.nodes as card (card.id)}
 		{#if model.isChainedLayout}
-			{#if card.isChainedDirectCard}
-				<button
-					use:registerStationCard={card.id}
-					data-slot="surface-button"
-					data-mobile-compact=""
-					data-stage-card="node"
-					data-active={card.active ? 'true' : 'false'}
-					type="button"
-					onclick={() => onSelectFocus?.({ column: 'node', id: card.id })}
-					style="left: {card.x}px; top: {card.y}px; width: {card.width}px; height: {card.height}px;"
-					class="absolute z-[3] flex items-center gap-[5px] overflow-hidden rounded-[15px] border-[0.5px] bg-[var(--m-stage-card)] px-[5px] text-left transition-shadow focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-m-blue {card.active
-						? 'border-[var(--m-stage-active-border)] shadow-[var(--m-stage-active-shadow)]'
-						: 'border-[var(--m-stage-card-border)] shadow-[var(--m-stage-card-shadow)]'}"
-				>
-					<RegionBadge name="直连" size={card.width < 78 ? 'relay' : 'stage'} />
-					<span class="min-w-0 flex-1 overflow-hidden">
-						<span class="block truncate text-[11.5px] leading-[15px] font-semibold text-m-text">
-							{card.label}
-						</span>
-						<span class="mt-[1px] block truncate text-[10px] leading-[13px] text-m-muted">
-							{card.secondaryLabel ?? '本地'}
-						</span>
-					</span>
-				</button>
-			{:else}
-				<button
-					use:registerStationCard={card.id}
-					data-slot="surface-button"
-					data-mobile-compact=""
-					data-stage-card="node"
-					data-active={card.active ? 'true' : 'false'}
-					type="button"
-					onclick={() => onSelectFocus?.({ column: 'node', id: card.id })}
-					style="left: {card.x}px; top: {card.y}px; width: {card.width}px; height: {card.height}px;"
-					class="absolute z-[3] flex flex-col items-center justify-center gap-[3px] overflow-hidden rounded-[14px] border-[0.5px] bg-[var(--m-stage-card)] px-[3px] py-[5px] text-center transition-shadow focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-m-blue {card.active
-						? 'border-[var(--m-stage-active-border)] shadow-[var(--m-stage-active-shadow)]'
-						: 'border-[var(--m-stage-card-border)] shadow-[var(--m-stage-app-shadow)]'}"
-				>
-					<RegionBadge name={card.isDirect ? '直连' : (card.rawNodeName ?? card.label)} size="land" />
-					<span class="max-w-full truncate text-[11px] leading-[14px] font-semibold text-m-text">
-						{card.label}
-					</span>
-					<span class="font-num tnum max-w-full truncate text-[9px] leading-[12px] text-m-muted">
-						{card.count} 个连接
-					</span>
-				</button>
-			{/if}
+			<button
+				use:registerStationCard={card.id}
+				data-slot="surface-button"
+				data-mobile-compact=""
+				data-stage-card="node"
+				data-active={card.active ? 'true' : 'false'}
+				type="button"
+				onclick={() => onSelectFocus?.({ column: 'node', id: card.id })}
+				style="left: {card.x}px; top: {card.y}px; width: {card.width}px; height: {card.height}px;"
+				class="absolute z-[3] flex flex-col items-center justify-center overflow-hidden rounded-[14px] border-[0.5px] bg-[var(--m-stage-card)] px-[3px] text-center transition-shadow focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-m-blue {card.height <= 64
+					? 'gap-[1px] py-[3px]'
+					: 'gap-[3px] py-[5px]'} {card.active
+					? 'border-[var(--m-stage-active-border)] shadow-[var(--m-stage-active-shadow)]'
+					: 'border-[var(--m-stage-card-border)] shadow-[var(--m-stage-app-shadow)]'}"
+			>
+				<RegionBadge name={card.isDirect ? '直连' : (card.rawNodeName ?? card.label)} size="land" />
+				<span class="max-w-full truncate text-[11px] leading-[14px] font-semibold text-m-text">
+					{card.label}
+				</span>
+				<span class="font-num tnum max-w-full truncate text-[9px] leading-[12px] text-m-muted">
+					{card.count} 个连接
+				</span>
+			</button>
 		{:else}
 			<button
 				use:registerStationCard={card.id}

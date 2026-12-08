@@ -6,10 +6,13 @@
 	import {
 		filterConnectionsByAppKey,
 		resolveConnectionAppIdentity,
+		type ConnectionSortMode,
+		type ConnectionTrafficDirection,
 		type StaticExitStageContext,
 	} from '$lib/features/mobile-v2/connections-stage';
 	import MobileSubHeader from '../shared/MobileSubHeader.svelte';
 	import ConnectionRequestCard from './ConnectionRequestCard.svelte';
+	import ConnectionSortBar from './ConnectionSortBar.svelte';
 
 	let {
 		appKey = '',
@@ -19,8 +22,13 @@
 		appLabel?: string;
 	} = $props();
 
+	let sortMode = $state<ConnectionSortMode>('latest');
+	let trafficDirection = $state<ConnectionTrafficDirection>('desc');
+
 	const visibleConnections = $derived(mobileApp.isConnected ? mobileApp.connections : []);
-	const appConnections = $derived(filterConnectionsByAppKey(visibleConnections, appKey));
+	const appConnections = $derived(
+		filterConnectionsByAppKey(visibleConnections, appKey, sortMode, trafficDirection),
+	);
 
 	const staticExitContext = $derived<StaticExitStageContext>({
 		enabled: staticExitDraftStore.draft.enabled,
@@ -35,6 +43,11 @@
 		if (first) return resolveConnectionAppIdentity(first).stageLabel;
 		return '应用请求';
 	});
+
+	function handleSortChange(mode: ConnectionSortMode, dir: ConnectionTrafficDirection) {
+		sortMode = mode;
+		trafficDirection = dir;
+	}
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col overflow-hidden bg-m-bg">
@@ -64,6 +77,12 @@
 				</button>
 			</div>
 		{:else}
+			<ConnectionSortBar
+				{sortMode}
+				{trafficDirection}
+				onChange={handleSortChange}
+			/>
+
 			<div class="mx-3 flex flex-col gap-[6px]">
 				{#each appConnections as conn (conn.flowId)}
 					<ConnectionRequestCard

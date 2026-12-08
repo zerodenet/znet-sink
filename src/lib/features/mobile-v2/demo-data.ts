@@ -84,6 +84,7 @@ export interface MobileConnectionItem {
   selectionChain?: string[];
   throughputDownBps?: number;
   throughputUpBps?: number;
+  startedAtUnixMs?: number;
   staticExitMode?: 'proxy' | 'direct-cn' | 'chained';
 }
 
