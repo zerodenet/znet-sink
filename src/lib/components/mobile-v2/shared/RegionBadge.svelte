@@ -8,6 +8,9 @@
 		base: 'grid flex-none place-items-center overflow-hidden font-semibold tracking-[0.02em]',
 		variants: {
 			size: {
+				mini: 'w-[18px] h-[18px] rounded-[6px] text-[8px] font-bold leading-none',
+				relay: 'w-[24px] h-[24px] rounded-[7px] text-[9px] font-bold leading-none',
+				stage: 'w-[28px] h-[28px] rounded-[9px] text-[10.5px] font-bold leading-none',
 				xs: 'h-[24px] min-w-[26px] px-1 rounded-[7px] text-[11px] leading-none',
 				sm: 'w-[34px] h-[34px] rounded-[10px] text-[11px] leading-none',
 				md: 'w-[40px] h-[40px] rounded-[12px] text-[13px] leading-none',
@@ -26,6 +29,21 @@
 			},
 		},
 		compoundVariants: [
+			{
+				size: 'mini',
+				tone: 'flag',
+				class: 'w-[20px] h-[15px] rounded-[3px]',
+			},
+			{
+				size: 'relay',
+				tone: 'flag',
+				class: 'w-[24px] h-[18px] rounded-[4px]',
+			},
+			{
+				size: 'stage',
+				tone: 'flag',
+				class: 'w-[28px] h-[21px] rounded-[4px]',
+			},
 			{
 				size: 'xs',
 				tone: 'flag',
@@ -49,7 +67,7 @@
 		size = 'md',
 	}: {
 		name: string;
-		size?: 'xs' | 'sm' | 'md';
+		size?: 'mini' | 'relay' | 'stage' | 'xs' | 'sm' | 'md';
 	} = $props();
 
 	const region = $derived(extractNodeRegion(name));
@@ -69,6 +87,19 @@
 	{:else if region.code}
 		{region.code}
 	{:else}
-		<Globe size={size === 'xs' ? 13 : size === 'sm' ? 16 : 18} strokeWidth={size === 'md' ? 1.75 : 2} />
+		<Globe
+			size={size === 'mini'
+				? 11
+				: size === 'relay'
+					? 13
+					: size === 'stage'
+						? 14
+						: size === 'xs'
+							? 13
+							: size === 'sm'
+								? 16
+								: 18}
+			strokeWidth={size === 'md' ? 1.75 : 2}
+		/>
 	{/if}
 </span>

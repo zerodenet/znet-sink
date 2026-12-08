@@ -1204,8 +1204,8 @@ test('P1-2: Mobile connection close uses real flow-close client, checks receipts
   assert.match(stateSrc, /flowClosePorts\.inventory\(\)/);
   assert.match(stateSrc, /flowClosePorts\.preview\(/);
   assert.match(stateSrc, /flowClosePorts\.submit\(/);
-  assert.match(detailSrc, /if \(res\.ok\)/);
-  assert.match(detailSrc, /closeError/);
+  assert.doesNotMatch(detailSrc, /断开此连接|暂不支持手动断开连接/);
+  assert.match(detailSrc, /返回连接列表/);
   assert.doesNotMatch(connsSrc, /关闭全部|批量关闭|connections-close-all/);
 });
 
@@ -1630,8 +1630,8 @@ test('Re-verification Audit Fixes: DNS CAS conflict, strict batch-close planId, 
   assert.match(closeAllFnSlice, /validateBatchCloseInventoryId\(/);
   assert.match(stateSrc, /get flowCloseSupported\(\): boolean/);
   assert.doesNotMatch(connsSrc, /批量关闭|connections-close-all|暂不支持手动断开连接/);
-  assert.match(connDetailSrc, /!mobileApp\.flowCloseSupported/);
-  assert.match(connDetailSrc, /暂不支持手动断开连接/);
+  assert.doesNotMatch(connDetailSrc, /断开此连接|暂不支持手动断开连接/);
+  assert.match(connDetailSrc, /返回连接列表/);
 
   // 3. P1-3: Active-profile deletion on mobile (platform_unknown)
   assert.match(profileDeleteSrc, /runtime\.state === 'platform_unknown'/);
@@ -2663,13 +2663,9 @@ test('DeepSeek QA fixes (#1, #2, #3, #4, #6, #7), AppBypassView segmented height
   const connsView = readFileSync('src/lib/components/mobile-v2/connections/ConnectionsView.svelte', 'utf8');
   const connDetailView = readFileSync('src/lib/components/mobile-v2/connections/ConnectionDetailView.svelte', 'utf8');
   assert.doesNotMatch(connsView, /Android 原生连接断开能力待内核接入/, 'ConnectionsView must not contain dev jargon');
-  for (const [name, src] of [
-    ['ConnectionDetailView', connDetailView],
-    ['state.svelte.ts', stateSrc],
-  ]) {
-    assert.doesNotMatch(src, /Android 原生连接断开能力待内核接入/, `${name} must not contain dev jargon`);
-    assert.match(src, /暂不支持手动断开连接/, `${name} must use plain-language disconnect copy`);
-  }
+  assert.doesNotMatch(connDetailView, /Android 原生连接断开能力待内核接入|断开此连接|暂不支持手动断开连接/);
+  assert.doesNotMatch(stateSrc, /Android 原生连接断开能力待内核接入/, 'state.svelte.ts must not contain dev jargon');
+  assert.match(stateSrc, /暂不支持手动断开连接/, 'state.svelte.ts must use plain-language disconnect copy');
 
   // #7: ProfileDetailView local profile uses 导入 suffix & formatMobileErrorMessage
   const profileDetailView = readFileSync('src/lib/components/mobile-v2/profiles/ProfileDetailView.svelte', 'utf8');
@@ -5551,7 +5547,7 @@ test('LIVE-BUG-4: mobile live polling runs only when connected and foregrounded,
       activeTab: 'connections',
       activeRoutePage: null,
     }),
-    { traffic: false, connections: true, nodes: false },
+    { traffic: true, connections: true, nodes: false },
   );
 
   assert.deepEqual(
@@ -6272,14 +6268,10 @@ test('Audit-sol fixes #3-#8: focus ring, WCAG contrast tokens, disabled children
 
   // #6: Compact filter chips prevent wrapped pseudo-element vertical overlap (6px + 6px <= 12px gap-y-3)
   assert.match(logsViewSrc, /flex-wrap gap-x-2 gap-y-3 px-4 pt-1\.5 pb-3/);
-  assert.match(connsViewSrc, /flex-wrap items-center gap-x-2 gap-y-3 px-4 pt-2 pb-2\.5/);
   assert.match(rulesViewSrc, /flex-wrap items-center gap-x-1\.5 gap-y-3 px-4 pt-2 pb-2\.5/);
 
-  // #7: ConnectionsView deduplicates by raw outbound identity, not formatted display label
-  assert.match(connsViewSrc, /function outboundIdentity\(raw: string\): string/);
-  assert.match(connsViewSrc, /outboundIdentity\(conn\.outboundNode\) !== outboundIdentity\(conn\.outboundGroup\)/);
-  assert.doesNotMatch(connsViewSrc, /nodeLabel && nodeLabel !== groupLabel/);
-  assert.match(connsViewSrc, /extractNodeRegion\(trimmed\)\.code \|\| trimmed/);
+  // #7: ConnectionsView uses real stage/hop resolution and ConnectionDetailView preserves region fallback
+  assert.match(connsViewSrc, /resolveConnectionHops\(conn\)/);
   assert.match(connDetailSrc, /extractNodeRegion\(trimmed\)\.code \|\| trimmed/);
 
   // #8: Save error & unsupported disconnect notice appear above scroll containers near header actions
@@ -6574,34 +6566,148 @@ test('HomeView profile info card, inline refresh beside name, conditional traffi
   assert.doesNotMatch(homeSrc, /Clash|Karing/i, 'HomeView must not contain Clash or Karing branding');
 });
 
-test('ConnectionsView drops batch close entry while keeping centered 48px header and single-connection disconnect', () => {
+test('ConnectionsView dog path stage, 按应用/按规则/按节点 filters, and ConnectionDetailView disconnect removal', async () => {
   const connsViewSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionsView.svelte', 'utf8');
+  const dogStageSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionDogStage.svelte', 'utf8');
+  const appIconSrc = readFileSync('src/lib/components/mobile-v2/connections/AppServiceIcon.svelte', 'utf8');
   const connDetailSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionDetailView.svelte', 'utf8');
+  const settingsSrc = readFileSync('src/lib/components/mobile-v2/settings/SettingsView.svelte', 'utf8');
   const shellSrc = readFileSync('src/lib/components/mobile-v2/MobileAppShell.svelte', 'utf8');
   const navSrc = readFileSync('src/lib/features/mobile-v2/navigation.svelte.ts', 'utf8');
   const historySyncSrc = readFileSync('src/lib/features/mobile-v2/history-sync.ts', 'utf8');
 
-  // 1. ConnectionsView keeps centered 48px "连接" header with no batch-close action
+  // 1. ConnectionsView keeps centered 48px "连接" header, removes old filter bar & batch-close, opens detail on tap
   assert.match(connsViewSrc, /<div class="relative flex h-\[48px\] items-center justify-center">/);
   assert.match(
     connsViewSrc,
     /<h1 class="truncate text-center text-\[17px\] leading-\[22px\] font-semibold tracking-\[-0\.015em\] text-m-text">连接<\/h1>/,
   );
-  assert.doesNotMatch(connsViewSrc, /批量关闭/);
-  assert.doesNotMatch(connsViewSrc, /connections-close-all/);
-  assert.doesNotMatch(connsViewSrc, /CloseAllConnectionsSheet/);
-  assert.doesNotMatch(connsViewSrc, /closeAllConnections/);
-  assert.doesNotMatch(connsViewSrc, /暂不支持手动断开连接/);
-  assert.match(connsViewSrc, /mobileNav\.openSheet\(\{ kind: 'connection-filter' \}\)/);
+  assert.doesNotMatch(connsViewSrc, /批量关闭|connections-close-all|CloseAllConnectionsSheet|closeAllConnections|暂不支持手动断开连接/);
+  assert.doesNotMatch(connsViewSrc, /connection-filter|按请求|按会话|按密钥|Clash|Karing|示例数据|演示数据/);
+  assert.doesNotMatch(connsViewSrc, /条活动连接|\} 条\b/);
+  assert.match(connsViewSrc, /个活动连接/);
+  assert.match(connsViewSrc, /数据信息/);
+  assert.match(connsViewSrc, /按应用/);
+  assert.match(connsViewSrc, /按规则/);
+  assert.match(connsViewSrc, /按节点/);
   assert.match(connsViewSrc, /mobileNav\.open\('connection-detail', \{ flowId: conn\.flowId \}\)/);
+  assert.match(connsViewSrc, /<ConnectionDogStage/);
 
-  // 2. Single-connection disconnect in ConnectionDetailView remains intact
-  assert.match(connDetailSrc, /mobileApp\.closeConnection\(conn\.flowId\)/);
-  assert.match(connDetailSrc, /断开此连接/);
-  assert.match(connDetailSrc, /!mobileApp\.flowCloseSupported/);
-  assert.match(connDetailSrc, /暂不支持手动断开连接/);
+  // 2. ConnectionDogStage keeps both yellow-white & black-white dogs, white bone outbound & meat chunk returning, no Zero hub
+  assert.match(dogStageSrc, /data-dog-style=\{dogStyle\}/);
+  assert.match(dogStageSrc, /data-dog-meat=""/);
+  assert.match(dogStageSrc, /znet-bone-pure-grad/);
+  assert.match(dogStageSrc, /znet-meat-rich-grad/);
+  assert.match(dogStageSrc, /#E3A154/); // yellow-white crown
+  assert.match(dogStageSrc, /#343C4D/); // black-white skull mask
+  assert.match(dogStageSrc, /个连接/);
+  assert.doesNotMatch(dogStageSrc, /Clash|Karing|示例数据|演示数据|Zero 枢纽|条\b/);
+  assert.match(appIconSrc, /icons\/youtube\.svg/);
 
-  // 3. Unused connections-close-all sheet entry and component are removed
+  // 3. ConnectionDetailView removes disconnect button & unsupported notice while keeping ended return button
+  assert.doesNotMatch(connDetailSrc, /mobileApp\.closeConnection/);
+  assert.doesNotMatch(connDetailSrc, /断开此连接/);
+  assert.doesNotMatch(connDetailSrc, /暂不支持手动断开连接/);
+  assert.match(connDetailSrc, /返回连接列表/);
+  assert.match(connDetailSrc, /<MobileSubHeader title="连接详情" \/>/);
+
+  // 4. SettingsView places 连接页小狗 directly below 节点图标 under 外观 with 小黄狗 / 黑白狗 persisted via localStorage
+  const iconIdx = settingsSrc.indexOf('节点图标');
+  const dogIdx = settingsSrc.indexOf('连接页小狗');
+  const aboutIdx = settingsSrc.indexOf('<!-- 关于 -->');
+  assert.ok(iconIdx > 0 && dogIdx > iconIdx && dogIdx < aboutIdx, '连接页小狗 must appear directly below 节点图标 inside 外观');
+  assert.match(settingsSrc, /mobileApp\.connectionDogStyle/);
+  assert.match(settingsSrc, /mobileApp\.setConnectionDogStyle/);
+  assert.match(settingsSrc, /value="yellow"[^>]*>小黄狗</);
+  assert.match(settingsSrc, /value="black"[^>]*>黑白狗</);
+  assert.match(stateSrc, /const PREF_CONNECTION_DOG_KEY = 'zero\.mobile\.connectionDogStyle';/);
+  assert.match(stateSrc, /connectionDogStyle = \$state<ConnectionDogStyle>\('yellow'\);/);
+  assert.match(stateSrc, /setConnectionDogStyle\(style: ConnectionDogStyle\)/);
+
+  // 5. Pure connections-stage & dog-kinematics unit tests
+  const stageMod = await import('../src/lib/features/mobile-v2/connections-stage.ts');
+  const kinMod = await import('../src/lib/features/mobile-v2/dog-kinematics.ts');
+
+  // Never fabricate app name when processName is absent; recognize YouTube icon from host
+  const ytNoProc = stageMod.resolveConnectionAppIdentity({ host: 'youtube.com' });
+  assert.equal(ytNoProc.processLabel, null);
+  assert.equal(ytNoProc.stageLabel, 'youtube.com');
+  assert.equal(ytNoProc.stageIconId, 'youtube');
+  assert.equal(ytNoProc.cardIconId, 'youtube');
+
+  // Preserve real processName when present
+  const ytWithProc = stageMod.resolveConnectionAppIdentity({ host: 'youtube.com', processName: 'com.google.android.youtube' });
+  assert.equal(ytWithProc.processLabel, 'YouTube');
+  assert.equal(ytWithProc.stageIconId, 'youtube');
+
+  // Unknown host without processName has no icon and shows real address
+  const unknown = stageMod.resolveConnectionAppIdentity({ host: 'cdn.example.net' });
+  assert.equal(unknown.processLabel, null);
+  assert.equal(unknown.stageIconId, null);
+  assert.equal(unknown.cardIconId, null);
+
+  // Honest rate summarization: prefer real throughputDownBps/throughputUpBps; never fabricate when absent
+  const noRates = stageMod.summarizeConnectionRates(
+    [{ flowId: '1', host: 'a.test', protocol: 'TCP', matchedRule: 'route', outboundNode: '香港 01', outboundGroup: '自动选择', isDirect: false, durationSec: 10, downloadBytes: 1000, uploadBytes: 200 }],
+    0,
+    0,
+    false,
+  );
+  assert.deepEqual(noRates, { downBps: null, upBps: null });
+
+  const realRates = stageMod.summarizeConnectionRates(
+    [
+      { flowId: '1', host: 'youtube.com', protocol: 'TCP', matchedRule: '流媒体', outboundNode: '香港 01', outboundGroup: '流媒体', isDirect: false, durationSec: 10, downloadBytes: 1000, uploadBytes: 200, throughputDownBps: 1_800_000, throughputUpBps: 46_000 },
+      { flowId: '2', host: 'instagram.com', protocol: 'TCP', matchedRule: '流媒体', outboundNode: '日本 02', outboundGroup: '流媒体', isDirect: false, durationSec: 5, downloadBytes: 500, uploadBytes: 100, throughputDownBps: 600_000, throughputUpBps: 24_000 },
+    ],
+    9_999_999,
+    9_999_999,
+    true,
+  );
+  assert.deepEqual(realRates, { downBps: 2_400_000, upBps: 70_000 });
+  assert.equal(stageMod.formatConnectionRateBps(realRates.downBps), '2.4 MB/s');
+  assert.equal(stageMod.formatConnectionRateBps(realRates.upBps), '70 KB/s');
+  assert.equal(stageMod.formatConnectionRateBps(undefined), null);
+
+  // 3-column normal layout vs 4-column chained relay+landing layout
+  const normalModel = stageMod.buildConnectionsStageModel([
+    { flowId: 'n1', host: 'youtube.com', protocol: 'TCP', matchedRule: '流媒体', outboundNode: '香港 01', outboundGroup: '流媒体', isDirect: false, durationSec: 20, downloadBytes: 4_000_000, uploadBytes: 100_000, throughputDownBps: 1_200_000, throughputUpBps: 30_000 },
+    { flowId: 'n2', host: 'cdn.example.net', protocol: 'TCP', matchedRule: 'direct', outboundNode: '直连', outboundGroup: '直连', isDirect: true, durationSec: 12, downloadBytes: 500_000, uploadBytes: 20_000 },
+  ]);
+  assert.equal(normalModel.isChainedLayout, false);
+  assert.deepEqual(normalModel.columnCaptions.map((c) => c.label), ['应用', '规则', '节点']);
+  assert.equal(normalModel.activeSegments.length, 2);
+
+  const chainedModel = stageMod.buildConnectionsStageModel([
+    { flowId: 'c1', host: 'youtube.com', protocol: 'TCP', matchedRule: '流媒体', outboundNode: '静态出口', outboundGroup: '流媒体', isDirect: false, durationSec: 20, downloadBytes: 4_000_000, uploadBytes: 100_000, relayChain: ['日本 02', '静态出口'] },
+    { flowId: 'c2', host: 'cdn.example.net', protocol: 'TCP', matchedRule: 'direct', outboundNode: '直连', outboundGroup: '直连', isDirect: true, durationSec: 12, downloadBytes: 500_000, uploadBytes: 20_000 },
+  ]);
+  assert.equal(chainedModel.isChainedLayout, true);
+  assert.deepEqual(chainedModel.columnCaptions.map((c) => c.label), ['应用', '规则', '中转', '落地']);
+  assert.equal(chainedModel.relays.length, 1);
+  assert.equal(chainedModel.relays[0].label, '日本 02');
+  assert.equal(chainedModel.activeSegments.length, 3);
+
+  // Dog kinematics: outbound carries white bone (hasMeat=false, facing=1), return carries meat bone (hasMeat=true, facing=-1), articulated legs & distinct ear anchors
+  const outYellow = kinMod.computeDogChoreography(normalModel.activeSegments, 0.105, 'yellow');
+  assert.equal(outYellow.showDog, true);
+  assert.equal(outYellow.facing, 1);
+  assert.equal(outYellow.hasMeat, false);
+  assert.ok(outYellow.stride?.legs.ff.fill.startsWith('M '));
+  assert.ok(outYellow.stride?.legs.fh.fill.startsWith('M '));
+  assert.match(outYellow.stride?.earTransform ?? '', /^translate\(2\.5, /);
+
+  const retBlack = kinMod.computeDogChoreography(normalModel.activeSegments, 0.605, 'black');
+  assert.equal(retBlack.showDog, true);
+  assert.equal(retBlack.facing, -1);
+  assert.equal(retBlack.hasMeat, true);
+  assert.match(retBlack.stride?.earTransform ?? '', /^translate\(2\.4, /);
+
+  const chainReturn = kinMod.computeDogChoreography(chainedModel.activeSegments, 0.85, 'yellow');
+  assert.equal(chainReturn.facing, -1);
+  assert.equal(chainReturn.hasMeat, true);
+
+  // 6. Unused connections-close-all sheet entry and component remain removed
   assert.equal(existsSync('src/lib/components/mobile-v2/connections/CloseAllConnectionsSheet.svelte'), false);
   assert.doesNotMatch(shellSrc, /CloseAllConnectionsSheet|connections-close-all/);
   assert.doesNotMatch(navSrc, /connections-close-all/);

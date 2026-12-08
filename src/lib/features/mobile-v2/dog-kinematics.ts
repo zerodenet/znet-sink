@@ -1,0 +1,562 @@
+import type { ConnectionDogStyle } from './state.svelte';
+
+export interface Point2D {
+  x: number;
+  y: number;
+}
+
+export type CubicSegment = readonly [Point2D, Point2D, Point2D, Point2D];
+
+export interface SkinnedLegPaths {
+  fill: string;
+  stroke: string;
+  crease: string;
+  toe: string;
+  maxY: number;
+}
+
+export interface DogStrideFrame {
+  legs: {
+    ff: SkinnedLegPaths;
+    bf: SkinnedLegPaths;
+    fh: SkinnedLegPaths;
+    bh: SkinnedLegPaths;
+  };
+  bodyTransform: string;
+  headTransform: string;
+  earTransform: string;
+  tailTransform: string;
+  shadowRx: string;
+  shadowOpacity: string;
+}
+
+export interface DogChoreographyFrame {
+  dashOffset: string;
+  showDog: boolean;
+  hasMeat: boolean;
+  actorTransform: string;
+  facing: 1 | -1;
+  slopeDir: number;
+  stride: DogStrideFrame | null;
+  stationGlows: number[];
+}
+
+interface Normal2D {
+  x: number;
+  y: number;
+  tx: number;
+  ty: number;
+}
+
+type JoinResult =
+  | { outer: true; p1: Point2D; ctrl: Point2D; p2: Point2D }
+  | { outer: false; mid: Point2D };
+
+const DEG2RAD = Math.PI / 180;
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function f(n: number): string {
+  return n.toFixed(2);
+}
+
+// Gait keyframe tables (verbatim from accepted connections-dog-braid-joints-xhigh preview):
+// u=0 touch-down/reach, 0.25 mid-stance/support, 0.50 push-off, 0.75 mid-swing/folded lift
+// Front leg: [a1 (shoulder), elbowBend (>0 forward), wristFlex (>0 bends paw backward), pawTilt]
+const FRONT_FLAT: readonly (readonly [number, number, number, number])[] = [
+  [18, 22, 10, -8],
+  [-16, 28, 8, 0],
+  [-38, 28, 36, 30],
+  [14, 50, 72, 46],
+];
+
+const FRONT_UP: readonly (readonly [number, number, number, number])[] = [
+  [28, 36, 24, -6],
+  [-18, 46, 14, 0],
+  [-44, 34, 40, 34],
+  [22, 56, 78, 52],
+];
+
+const FRONT_DOWN: readonly (readonly [number, number, number, number])[] = [
+  [30, 22, 10, -4],
+  [-16, 48, 16, 0],
+  [-28, 36, 44, 26],
+  [18, 50, 68, 44],
+];
+
+// Hind leg: [a1 (thigh), kneeBend (>0 backward), hockBend (>0 forward), pawTilt]
+const HIND_FLAT: readonly (readonly [number, number, number, number])[] = [
+  [42, 82, 58, -6],
+  [18, 66, 48, 0],
+  [-24, 34, 28, 34],
+  [48, 92, 76, 24],
+];
+
+const HIND_UP: readonly (readonly [number, number, number, number])[] = [
+  [50, 92, 66, -6],
+  [22, 80, 62, 0],
+  [-32, 28, 24, 38],
+  [54, 98, 80, 24],
+];
+
+const HIND_DOWN: readonly (readonly [number, number, number, number])[] = [
+  [50, 92, 66, -6],
+  [32, 88, 66, 0],
+  [0, 64, 52, 20],
+  [52, 96, 78, 22],
+];
+
+export function evalCubic(seg: CubicSegment, u: number): { x: number; y: number; deg: number } {
+  const [p0, p1, p2, p3] = seg;
+  const mu = 1 - u;
+  const x =
+    mu * mu * mu * p0.x + 3 * mu * mu * u * p1.x + 3 * mu * u * u * p2.x + u * u * u * p3.x;
+  const y =
+    mu * mu * mu * p0.y + 3 * mu * mu * u * p1.y + 3 * mu * u * u * p2.y + u * u * u * p3.y;
+  const dx = 3 * mu * mu * (p1.x - p0.x) + 6 * mu * u * (p2.x - p1.x) + 3 * u * u * (p3.x - p2.x);
+  const dy = 3 * mu * mu * (p1.y - p0.y) + 6 * mu * u * (p2.y - p1.y) + 3 * u * u * (p3.y - p2.y);
+  return { x, y, deg: (Math.atan2(dy, dx) * 180) / Math.PI };
+}
+
+export function evalExtended(seg: CubicSegment, s: number): Point2D {
+  const extSpan = Math.max(24, Math.abs(seg[3].x - seg[0].x));
+  if (s <= 0) {
+    const p0 = seg[0];
+    return { x: p0.x + s * extSpan, y: p0.y };
+  }
+  if (s >= 1) {
+    const p3 = seg[3];
+    return { x: p3.x + (s - 1) * extSpan, y: p3.y };
+  }
+  const p = evalCubic(seg, s);
+  return { x: p.x, y: p.y };
+}
+
+/**
+ * Two-point wheelbase terrain sampling so front & hind paws track the sloped wire accurately.
+ */
+export function sampleSeg(
+  seg: CubicSegment,
+  s: number,
+  facing: 1 | -1,
+): { x: number; y: number; deg: number; slopeDir: number } {
+  const segLen = Math.max(20, Math.hypot(seg[3].x - seg[0].x, seg[3].y - seg[0].y));
+  const halfBase = clamp(6.1 / segLen, 0.08, 0.22);
+  const pLeft = evalExtended(seg, s - halfBase);
+  const pRight = evalExtended(seg, s + halfBase);
+  const pMid = evalExtended(seg, s);
+  const chordDeg = (Math.atan2(pRight.y - pLeft.y, pRight.x - pLeft.x) * 180) / Math.PI;
+  const x = pMid.x;
+  const y = pMid.y * 0.6 + (pLeft.y + pRight.y) * 0.5 * 0.4;
+  const actorDeg = clamp(chordDeg * 0.92, -33, 33);
+  const slopeDir = -chordDeg * facing;
+  return { x, y, deg: actorDeg, slopeDir };
+}
+
+function sampleCycle(
+  keys: readonly (readonly [number, number, number, number])[],
+  uRaw: number,
+): [number, number, number, number] {
+  const u = ((uRaw % 1) + 1) % 1;
+  const n = keys.length;
+  const scaled = u * n;
+  const i1 = Math.floor(scaled) % n;
+  const t = scaled - Math.floor(scaled);
+  const i0 = (i1 + n - 1) % n;
+  const i2 = (i1 + 1) % n;
+  const i3 = (i1 + 2) % n;
+  const t2 = t * t;
+  const t3 = t2 * t;
+  const out: [number, number, number, number] = [0, 0, 0, 0];
+  for (let k = 0; k < 4; k += 1) {
+    const v0 = keys[i0][k];
+    const v1 = keys[i1][k];
+    const v2 = keys[i2][k];
+    const v3 = keys[i3][k];
+    out[k] =
+      0.5 *
+      (2 * v1 +
+        (-v0 + v2) * t +
+        (2 * v0 - 5 * v1 + 4 * v2 - v3) * t2 +
+        (-v0 + 3 * v1 - 3 * v2 + v3) * t3);
+  }
+  return out;
+}
+
+function blendPose(
+  flatKeys: readonly (readonly [number, number, number, number])[],
+  upKeys: readonly (readonly [number, number, number, number])[],
+  downKeys: readonly (readonly [number, number, number, number])[],
+  slopeNorm: number,
+  u: number,
+): [number, number, number, number] {
+  const pFlat = sampleCycle(flatKeys, u);
+  if (slopeNorm >= 0) {
+    const pUp = sampleCycle(upKeys, u);
+    return [
+      lerp(pFlat[0], pUp[0], slopeNorm),
+      lerp(pFlat[1], pUp[1], slopeNorm),
+      lerp(pFlat[2], pUp[2], slopeNorm),
+      lerp(pFlat[3], pUp[3], slopeNorm),
+    ];
+  }
+  const pDown = sampleCycle(downKeys, u);
+  return [
+    lerp(pFlat[0], pDown[0], -slopeNorm),
+    lerp(pFlat[1], pDown[1], -slopeNorm),
+    lerp(pFlat[2], pDown[2], -slopeNorm),
+    lerp(pFlat[3], pDown[3], -slopeNorm),
+  ];
+}
+
+function segNormal(a: Point2D, b: Point2D): Normal2D {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.hypot(dx, dy) || 1;
+  return { x: dy / len, y: -dx / len, tx: dx / len, ty: dy / len };
+}
+
+function offsetPoint(p: Point2D, n: Point2D, dist: number): Point2D {
+  return { x: p.x + n.x * dist, y: p.y + n.y * dist };
+}
+
+function joinOffset(p: Point2D, n1: Normal2D, n2: Normal2D, r: number, sideSign: 1 | -1): JoinResult {
+  const a = { x: n1.x * sideSign, y: n1.y * sideSign };
+  const b = { x: n2.x * sideSign, y: n2.y * sideSign };
+  const p1 = offsetPoint(p, a, r);
+  const p2 = offsetPoint(p, b, r);
+  const cross = n1.tx * n2.ty - n1.ty * n2.tx;
+  const isOuter = cross * sideSign > 0;
+  const bx = a.x + b.x;
+  const by = a.y + b.y;
+  const blen = Math.hypot(bx, by) || 1;
+  const bis = { x: bx / blen, y: by / blen };
+  const dot = clamp(bis.x * a.x + bis.y * a.y, 0.45, 1.0);
+  if (isOuter) {
+    const miter = clamp(r / dot, r, r * 1.38);
+    return {
+      outer: true,
+      p1,
+      ctrl: offsetPoint(p, bis, miter),
+      p2,
+    };
+  }
+  const innerDist = clamp(r / Math.max(0.7, dot), r * 0.85, r * 1.15);
+  return {
+    outer: false,
+    mid: offsetPoint(p, bis, innerDist),
+  };
+}
+
+function skinLeg(
+  P0: Point2D,
+  P1: Point2D,
+  P2: Point2D,
+  P3: Point2D,
+  widths: readonly [number, number, number, number, number, number, number, number],
+  pawTiltDeg: number,
+  isHind: boolean,
+): SkinnedLegPaths {
+  const n01 = segNormal(P0, P1);
+  const n12 = segNormal(P1, P2);
+  const n23 = segNormal(P2, P3);
+
+  const f0 = offsetPoint(P0, n01, widths[0]);
+  const b0 = offsetPoint(P0, n01, -widths[1]);
+
+  const jf1 = joinOffset(P1, n01, n12, widths[2], 1);
+  const jb1 = joinOffset(P1, n01, n12, widths[3], -1);
+
+  const jf2 = joinOffset(P2, n12, n23, widths[4], 1);
+  const jb2 = joinOffset(P2, n12, n23, widths[5], -1);
+
+  const f3 = offsetPoint(P3, n23, widths[6]);
+  const b3 = offsetPoint(P3, n23, -widths[7]);
+
+  const pRad = pawTiltDeg * DEG2RAD;
+  const ux = Math.cos(pRad);
+  const uy = Math.sin(pRad);
+  const vx = -uy;
+  const vy = ux;
+  const pawPt = (lx: number, ly: number): Point2D => ({
+    x: P3.x + lx * ux + ly * vx,
+    y: P3.y + lx * uy + ly * vy,
+  });
+
+  const pawToeTop = pawPt(2.85, -0.45);
+  const pawToeFront = pawPt(4.05, 0.5);
+  const pawSoleFront = pawPt(3.6, 1.65);
+  const pawSoleMid = pawPt(1.05, 1.74);
+  const pawSoleBack = pawPt(-0.85, 1.66);
+  const pawHeel = pawPt(-1.6, 1.48);
+  const pawHeelBack = pawPt(-1.9, 0.35);
+
+  const f1Anchor = jf1.outer ? jf1.p1 : jf1.mid;
+  const b1Anchor = jb1.outer ? jb1.p1 : jb1.mid;
+  const fStart = { x: lerp(f0.x, f1Anchor.x, 0.34), y: lerp(f0.y, f1Anchor.y, 0.34) };
+  const bEnd = { x: lerp(b0.x, b1Anchor.x, 0.34), y: lerp(b0.y, b1Anchor.y, 0.34) };
+
+  let dFrontBody = '';
+  if (jf1.outer) {
+    dFrontBody += ` L ${f(jf1.p1.x)} ${f(jf1.p1.y)} Q ${f(jf1.ctrl.x)} ${f(jf1.ctrl.y)}, ${f(jf1.p2.x)} ${f(jf1.p2.y)}`;
+  } else {
+    dFrontBody += ` L ${f(jf1.mid.x)} ${f(jf1.mid.y)}`;
+  }
+  if (jf2.outer) {
+    dFrontBody += ` L ${f(jf2.p1.x)} ${f(jf2.p1.y)} Q ${f(jf2.ctrl.x)} ${f(jf2.ctrl.y)}, ${f(jf2.p2.x)} ${f(jf2.p2.y)}`;
+  } else {
+    dFrontBody += ` L ${f(jf2.mid.x)} ${f(jf2.mid.y)}`;
+  }
+  dFrontBody += ` L ${f(f3.x)} ${f(f3.y)}`;
+
+  const dPaw = ` C ${f(pawToeTop.x)} ${f(pawToeTop.y)}, ${f(pawToeFront.x)} ${f(pawToeFront.y)}, ${f(pawSoleFront.x)} ${f(pawSoleFront.y)} C ${f(pawSoleMid.x)} ${f(pawSoleMid.y)}, ${f(pawSoleBack.x)} ${f(pawSoleBack.y)}, ${f(pawHeel.x)} ${f(pawHeel.y)} C ${f(pawHeelBack.x)} ${f(pawHeelBack.y)}, ${f(b3.x)} ${f(b3.y + 0.25)}, ${f(b3.x)} ${f(b3.y)}`;
+
+  let dBackBody = '';
+  if (jb2.outer) {
+    dBackBody += ` L ${f(jb2.p2.x)} ${f(jb2.p2.y)} Q ${f(jb2.ctrl.x)} ${f(jb2.ctrl.y)}, ${f(jb2.p1.x)} ${f(jb2.p1.y)}`;
+  } else {
+    dBackBody += ` L ${f(jb2.mid.x)} ${f(jb2.mid.y)}`;
+  }
+  if (jb1.outer) {
+    dBackBody += ` L ${f(jb1.p2.x)} ${f(jb1.p2.y)} Q ${f(jb1.ctrl.x)} ${f(jb1.ctrl.y)}, ${f(jb1.p1.x)} ${f(jb1.p1.y)}`;
+  } else {
+    dBackBody += ` L ${f(jb1.mid.x)} ${f(jb1.mid.y)}`;
+  }
+
+  const fill = `M ${f(f0.x)} ${f(f0.y)}${dFrontBody}${dPaw}${dBackBody} L ${f(b0.x)} ${f(b0.y)} Z`;
+  const stroke = `M ${f(fStart.x)} ${f(fStart.y)}${dFrontBody}${dPaw}${dBackBody} L ${f(bEnd.x)} ${f(bEnd.y)}`;
+
+  const c1 = isHind ? jb1 : jf1;
+  const c2 = isHind ? jf2 : jb2;
+  let crease = '';
+  if (!c1.outer) {
+    const m = c1.mid;
+    const inDir = { x: (P1.x - m.x) * 0.42, y: (P1.y - m.y) * 0.42 };
+    crease += `M ${f(m.x)} ${f(m.y)} L ${f(m.x + inDir.x)} ${f(m.y + inDir.y)}`;
+  }
+  if (!c2.outer) {
+    const m = c2.mid;
+    const inDir = { x: (P2.x - m.x) * 0.36, y: (P2.y - m.y) * 0.36 };
+    crease += ` M ${f(m.x)} ${f(m.y)} L ${f(m.x + inDir.x)} ${f(m.y + inDir.y)}`;
+  }
+
+  const toeA = pawPt(2.35, 0.55);
+  const toeB = pawPt(2.55, 1.5);
+  const toe = `M ${f(toeA.x)} ${f(toeA.y)} L ${f(toeB.x)} ${f(toeB.y)}`;
+
+  return {
+    fill,
+    stroke,
+    crease: crease.trim(),
+    toe,
+    maxY: Math.max(pawSoleFront.y, pawHeel.y),
+  };
+}
+
+function solveFrontLeg(
+  P0: Point2D,
+  pose: readonly [number, number, number, number],
+  isFar: boolean,
+): SkinnedLegPaths {
+  const [a1Deg, elbowBend, wristFlex, pawTilt] = pose;
+  const a1 = a1Deg * DEG2RAD;
+  const a2 = (a1Deg + elbowBend) * DEG2RAD;
+  const a3 = (a1Deg + elbowBend - wristFlex) * DEG2RAD;
+
+  const L1 = isFar ? 6.3 : 6.6;
+  const L2 = isFar ? 7.1 : 7.4;
+  const L3 = isFar ? 2.5 : 2.6;
+
+  const P1 = { x: P0.x + L1 * Math.sin(a1), y: P0.y + L1 * Math.cos(a1) };
+  const P2 = { x: P1.x + L2 * Math.sin(a2), y: P1.y + L2 * Math.cos(a2) };
+  const P3 = { x: P2.x + L3 * Math.sin(a3), y: P2.y + L3 * Math.cos(a3) };
+
+  const w: readonly [number, number, number, number, number, number, number, number] = isFar
+    ? [2.25, 2.35, 1.62, 1.82, 1.38, 1.42, 1.32, 1.36]
+    : [2.45, 2.55, 1.74, 1.98, 1.48, 1.54, 1.42, 1.46];
+  return skinLeg(P0, P1, P2, P3, w, pawTilt, false);
+}
+
+function solveHindLeg(
+  P0: Point2D,
+  pose: readonly [number, number, number, number],
+  isFar: boolean,
+): SkinnedLegPaths {
+  const [a1Deg, kneeBend, hockBend, pawTilt] = pose;
+  const a1 = a1Deg * DEG2RAD;
+  const a2 = (a1Deg - kneeBend) * DEG2RAD;
+  const a3 = (a1Deg - kneeBend + hockBend) * DEG2RAD;
+
+  const L1 = isFar ? 6.3 : 6.6;
+  const L2 = isFar ? 6.5 : 6.8;
+  const L3 = isFar ? 5.1 : 5.3;
+
+  const P1 = { x: P0.x + L1 * Math.sin(a1), y: P0.y + L1 * Math.cos(a1) };
+  const P2 = { x: P1.x + L2 * Math.sin(a2), y: P1.y + L2 * Math.cos(a2) };
+  const P3 = { x: P2.x + L3 * Math.sin(a3), y: P2.y + L3 * Math.cos(a3) };
+
+  const w: readonly [number, number, number, number, number, number, number, number] = isFar
+    ? [2.65, 3.05, 1.98, 1.88, 1.36, 1.62, 1.28, 1.34]
+    : [2.95, 3.35, 2.15, 2.02, 1.46, 1.76, 1.38, 1.42];
+  return skinLeg(P0, P1, P2, P3, w, pawTilt, true);
+}
+
+export function computeStrideFrame(
+  phaseRad: number,
+  slopeDirDeg = 0,
+  dogStyle: ConnectionDogStyle = 'yellow',
+): DogStrideFrame {
+  const slopeNorm = clamp(slopeDirDeg / 32, -1, 1);
+  const uBase = (((phaseRad / (Math.PI * 2)) % 1) + 1) % 1;
+
+  const uFF = uBase;
+  const uBF = (uBase + 0.44) % 1;
+  const uFH = (uBase + 0.62) % 1;
+  const uBH = (uBase + 0.16) % 1;
+
+  const poseFF = blendPose(FRONT_FLAT, FRONT_UP, FRONT_DOWN, slopeNorm, uFF);
+  const poseBF = blendPose(FRONT_FLAT, FRONT_UP, FRONT_DOWN, slopeNorm, uBF);
+  const poseFH = blendPose(HIND_FLAT, HIND_UP, HIND_DOWN, slopeNorm, uFH);
+  const poseBH = blendPose(HIND_FLAT, HIND_UP, HIND_DOWN, slopeNorm, uBH);
+
+  const ff = solveFrontLeg({ x: 29.2, y: 25.0 }, poseFF, false);
+  const bf = solveFrontLeg({ x: 31.2, y: 24.8 }, poseBF, true);
+  const fh = solveHindLeg({ x: 14.4, y: 24.2 }, poseFH, false);
+  const bh = solveHindLeg({ x: 17.0, y: 24.0 }, poseBH, true);
+
+  const lowestPawY = Math.max(ff.maxY, bf.maxY, fh.maxY, bh.maxY);
+  const groundAlign = 41.5 - lowestPawY;
+  const bounceWave = -1.25 * Math.sin(2 * phaseRad + 0.35) - 0.3;
+  const bounceY = groundAlign * 0.72 + bounceWave;
+
+  const pitchDeg = 3.2 * Math.sin(phaseRad) - 1.8 * slopeNorm;
+  const headDeg =
+    -2.2 * Math.sin(phaseRad - 0.4) + (slopeNorm >= 0 ? 11.5 * slopeNorm : 13.5 * slopeNorm);
+
+  const earWave = Math.sin(2 * phaseRad - 1.05);
+  const earAsym = Math.sin(phaseRad - 0.45);
+  const earSlopeGrav = 3.2 * slopeNorm;
+  const earDeg = 1.2 + 7.2 * earWave + 1.4 * earAsym + earSlopeGrav;
+  const earDy = -0.35 * earWave;
+  const earScaleY = 1.0 - 0.04 * earWave;
+
+  const tailSlopeLift = slopeNorm >= 0 ? 28.0 * slopeNorm : 8.0 * slopeNorm;
+  const tailDeg = 10.5 * Math.sin(2 * phaseRad + 0.35) + tailSlopeLift;
+
+  const earX = dogStyle === 'black' ? 2.4 : 2.5;
+  const earBaseY = dogStyle === 'black' ? -11.7 : -11.6;
+
+  const shadowScale = clamp(1.0 - 0.12 * Math.max(0, -bounceWave / 1.8), 0.78, 1.05);
+
+  return {
+    legs: { ff, bf, fh, bh },
+    bodyTransform: `translate(0, ${f(bounceY)}) rotate(${f(pitchDeg)}, 22, 23)`,
+    headTransform: `translate(30.2, 20.0) rotate(${f(headDeg)})`,
+    earTransform: `translate(${earX}, ${f(earBaseY + earDy)}) rotate(${f(earDeg)}) scale(1, ${earScaleY.toFixed(3)})`,
+    tailTransform: `translate(12.4, 20.8) rotate(${f(tailDeg)})`,
+    shadowRx: (11.5 * shadowScale).toFixed(2),
+    shadowOpacity: (0.1 * shadowScale).toFixed(3),
+  };
+}
+
+export function getDogLoopDurationMs(segmentCount: number): number {
+  const n = Math.max(1, Math.floor(segmentCount));
+  return Math.round(2400 * n);
+}
+
+/**
+ * Compute a complete choreography frame along N active cubic segments (N=2 for 3-col, N=3 for 4-col chain).
+ * Outbound (t in [0, 0.5)): runs left-to-right carrying clean white bone.
+ * Return (t in [0.5, 1)): runs right-to-left carrying bone with meat chunk.
+ */
+export function computeDogChoreography(
+  segments: readonly CubicSegment[],
+  tNorm: number,
+  dogStyle: ConnectionDogStyle = 'yellow',
+): DogChoreographyFrame {
+  const n = segments.length;
+  const stationCount = n + 1;
+  const stationGlows = Array.from({ length: stationCount }, () => 0);
+
+  if (n === 0) {
+    return {
+      dashOffset: '0.00',
+      showDog: false,
+      hasMeat: false,
+      actorTransform: 'translate(0, 0)',
+      facing: 1,
+      slopeDir: 0,
+      stride: null,
+      stationGlows,
+    };
+  }
+
+  const t = ((tNorm % 1) + 1) % 1;
+  const dashSpan = 6.8 * 3 * n;
+  const dashOffset =
+    t < 0.5 ? -(t / 0.5) * dashSpan : -dashSpan + ((t - 0.5) / 0.5) * dashSpan;
+
+  const strideFreq = 6 * n;
+  const phaseRad = t * Math.PI * 2 * strideFreq;
+
+  const isReturn = t >= 0.5;
+  const halfT = isReturn ? (t - 0.5) * 2 : t * 2; // [0, 1)
+  const slotScaled = halfT * n;
+  const slotIdx = Math.min(n - 1, Math.floor(slotScaled));
+  const uSlot = slotScaled - slotIdx; // [0, 1)
+
+  const runRatio = 0.84; // 0.21 / 0.25 exact match for N=2
+  const segIdx = isReturn ? n - 1 - slotIdx : slotIdx;
+  const fromStation = isReturn ? segIdx + 1 : segIdx;
+  const toStation = isReturn ? segIdx : segIdx + 1;
+  const facing: 1 | -1 = isReturn ? -1 : 1;
+  const hasMeat = isReturn;
+
+  let showDog = false;
+  let actorTransform = 'translate(0, 0)';
+  let slopeDir = 0;
+  let stride: DogStrideFrame | null = null;
+
+  if (uSlot < runRatio) {
+    const local = uSlot / runRatio;
+    const s = isReturn ? 1.46 - local * 1.92 : -0.46 + local * 1.92;
+    const pos = sampleSeg(segments[segIdx], s, facing);
+    showDog = true;
+    slopeDir = pos.slopeDir;
+    actorTransform = `translate(${pos.x.toFixed(2)}, ${pos.y.toFixed(2)}) rotate(${pos.deg.toFixed(2)}) scale(${facing}, 1)`;
+    stride = computeStrideFrame(phaseRad, pos.slopeDir, dogStyle);
+
+    if (slotIdx === 0 && !isReturn && local < 0.18) {
+      stationGlows[fromStation] = Math.sin((local / 0.18) * Math.PI);
+    } else if (slotIdx === 0 && isReturn && local < 0.16) {
+      stationGlows[fromStation] = (1 - local / 0.16) * 0.45;
+    } else if (local < 0.14) {
+      stationGlows[fromStation] = (1 - local / 0.14) * 0.35;
+    }
+
+    if (local > 0.82) {
+      stationGlows[toStation] = Math.sin(((local - 0.82) / 0.18) * Math.PI * 0.5);
+    }
+  } else {
+    const pauseLocal = (uSlot - runRatio) / (1 - runRatio);
+    const isTerminal = slotIdx === n - 1;
+    stationGlows[toStation] = Math.sin(pauseLocal * Math.PI) * (isTerminal ? 0.75 : 0.65) + 0.35;
+  }
+
+  return {
+    dashOffset: dashOffset.toFixed(2),
+    showDog,
+    hasMeat,
+    actorTransform,
+    facing,
+    slopeDir,
+    stride,
+    stationGlows,
+  };
+}

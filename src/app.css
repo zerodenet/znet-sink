@@ -202,6 +202,15 @@
   --m-switch-off: #E9E9EB;
   --m-sheet: #F2F2F7;
   --m-scrim: rgba(0, 0, 0, 0.35);
+  --m-stage-bg: #F6F6F8;
+  --m-stage-card: #FFFFFF;
+  --m-wire-muted: #C7C7CC;
+  --m-wire-strong: #8E8E93;
+  --m-wire-rose-soft: #E3A0AB;
+  --m-wire-app: #FF5A76;
+  --m-wire-relay: #5856D6;
+  --m-bar-track: #EEEFF3;
+  --m-app-active-ct: #D7003A;
 
   /* Mobile v2 colorful icon tiles */
   --m-tile-blue: #007AFF;
@@ -306,6 +315,15 @@
   --m-tile-cyan: #64D2FF;
   --m-tile-gray: #8E8E93;
   --m-tile-fg: #FFFFFF;
+  --m-stage-bg: #111115;
+  --m-stage-card: #1C1C22;
+  --m-wire-muted: #3A3A44;
+  --m-wire-strong: #6A6A76;
+  --m-wire-rose-soft: #7A3B4A;
+  --m-wire-app: #FF6B85;
+  --m-wire-relay: #8D8BFF;
+  --m-bar-track: #2B2B33;
+  --m-app-active-ct: #FF6B85;
 }
 
 :root[data-mobile-theme="orange"] {
@@ -350,6 +368,15 @@
   --m-switch-off: #DDD4CA;
   --m-sheet: #F3EFEA;
   --m-scrim: rgba(40, 24, 12, 0.32);
+  --m-stage-bg: #F8F5F1;
+  --m-stage-card: #FFFFFF;
+  --m-wire-muted: #D2C8BC;
+  --m-wire-strong: #9B8F83;
+  --m-wire-rose-soft: #E5A69E;
+  --m-wire-app: #E8564A;
+  --m-wire-relay: #BF3F0A;
+  --m-bar-track: #EFE9E2;
+  --m-app-active-ct: #BF3F0A;
 }
 
 :root[data-mobile-theme="pink"] {
@@ -394,6 +421,15 @@
   --m-switch-off: #EAD8E0;
   --m-sheet: #FBF1F4;
   --m-scrim: rgba(42, 15, 25, 0.32);
+  --m-stage-bg: #FDF7F9;
+  --m-stage-card: #FFFFFF;
+  --m-wire-muted: #DEC9D1;
+  --m-wire-strong: #A68692;
+  --m-wire-rose-soft: #E9A0B6;
+  --m-wire-app: #E54572;
+  --m-wire-relay: #B0245A;
+  --m-bar-track: #F5E7EC;
+  --m-app-active-ct: #B0245A;
 }
 
 :root[data-mobile-theme="lavender"] {
@@ -438,6 +474,15 @@
   --m-switch-off: #E1DCEE;
   --m-sheet: #F1EEF9;
   --m-scrim: rgba(30, 26, 46, 0.32);
+  --m-stage-bg: #F7F5FC;
+  --m-stage-card: #FFFFFF;
+  --m-wire-muted: #CFC9E0;
+  --m-wire-strong: #8E86A8;
+  --m-wire-rose-soft: #DFA1B8;
+  --m-wire-app: #E95578;
+  --m-wire-relay: #6A5ACD;
+  --m-bar-track: #ECE8F6;
+  --m-app-active-ct: #D12C5A;
 }
 
 /* Bridge shared desktop-token subviews hosted inside Mobile v2 (e.g. ClientUpdateView -> MobileVersions) */

@@ -12,9 +12,6 @@
 
 	let { flowId }: { flowId?: string } = $props();
 
-	let closing = $state(false);
-	let closeError = $state<string | null>(null);
-
 	const conn = $derived(
 		flowId ? mobileApp.connections.find((c) => c.flowId === flowId) : undefined,
 	);
@@ -56,22 +53,6 @@
 		const stripped = stripFlagEmojis(cleanNodeDisplayName(trimmed));
 		if (stripped) return stripped;
 		return extractNodeRegion(trimmed).code || trimmed;
-	}
-
-	async function handleDisconnect() {
-		if (!conn || closing || !mobileApp.flowCloseSupported) return;
-		closing = true;
-		closeError = null;
-		try {
-			const res = await mobileApp.closeConnection(conn.flowId);
-			if (res.ok) {
-				mobileNav.back();
-			} else {
-				closeError = res.message || '断开连接失败，请稍后重试。';
-			}
-		} finally {
-			closing = false;
-		}
 	}
 </script>
 
@@ -144,31 +125,6 @@
 					</span>
 				</div>
 			</Card>
-
-			<div class="px-4">
-				<button
-					data-slot="surface-button"
-					type="button"
-					disabled={closing || !mobileApp.flowCloseSupported}
-					onclick={() => void handleDisconnect()}
-					class="flex h-[50px] w-full items-center justify-center rounded-[var(--m-r-cta)] bg-m-card text-[16px] leading-[22px] font-normal tracking-normal text-m-red-text shadow-(--m-card-shadow) active:bg-m-fill disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg disabled:shadow-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
-				>
-					{closing ? '正在断开…' : '断开此连接'}
-				</button>
-				{#if !mobileApp.flowCloseSupported}
-					<p class="mt-2 text-center text-[12px] leading-[17px] font-normal text-m-muted">
-						暂不支持手动断开连接
-					</p>
-				{/if}
-				{#if closeError}
-					<p
-						role="alert"
-						class="mt-2.5 rounded-xl bg-m-red-soft px-3.5 py-2.5 text-[12px] leading-[17px] font-medium text-m-red-text"
-					>
-						{closeError}
-					</p>
-				{/if}
-			</div>
 		{/if}
 	</div>
 </div>

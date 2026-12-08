@@ -6,6 +6,7 @@
 		ChevronRight,
 		CirclePlay,
 		Compass,
+		Dog,
 		Download,
 		FileText,
 		Flag,
@@ -29,6 +30,7 @@
 		formatMixedEndpointSummary,
 		formatMobileDnsSummary,
 		mobileApp,
+		type ConnectionDogStyle,
 		type NodeIconStyle,
 	} from '$lib/features/mobile-v2/state.svelte';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
@@ -119,7 +121,7 @@
 				</span>
 			</span>
 			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">
-				{mobileApp.activeConnectionCounts.total} 条
+				{mobileApp.activeConnectionCounts.total} 个连接
 			</span>
 			<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
 		</button>
@@ -532,6 +534,28 @@
 			>
 				<SegmentedControl.Item size="mobile-compact" value="letter">字母</SegmentedControl.Item>
 				<SegmentedControl.Item size="mobile-compact" value="flag">国旗</SegmentedControl.Item>
+			</SegmentedControl.Root>
+		</div>
+
+		<div class="m-divider-row flex min-h-[60px] items-center gap-3 px-4 py-2.5">
+			<span class="grid size-[30px] flex-none place-items-center rounded-[var(--m-r-tile)] bg-m-tile-orange text-m-tile-fg" aria-hidden="true">
+				<Dog size={18} strokeWidth={1.75} />
+			</span>
+			<div class="min-w-0 flex-1">
+				<div class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">连接页小狗</div>
+				<div class="truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+					小黄狗或黑白狗
+				</div>
+			</div>
+			<SegmentedControl.Root
+				variant="mobile"
+				compact={true}
+				value={mobileApp.connectionDogStyle}
+				onValueChange={(v) => mobileApp.setConnectionDogStyle(v as ConnectionDogStyle)}
+				aria-label="连接页小狗"
+			>
+				<SegmentedControl.Item size="mobile-compact" value="yellow" class="px-2.5">小黄狗</SegmentedControl.Item>
+				<SegmentedControl.Item size="mobile-compact" value="black" class="px-2.5">黑白狗</SegmentedControl.Item>
 			</SegmentedControl.Root>
 		</div>
 	</Card>

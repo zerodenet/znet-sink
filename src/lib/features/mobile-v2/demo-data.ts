@@ -78,6 +78,12 @@ export interface MobileConnectionItem {
   durationSec: number;
   downloadBytes: number;
   uploadBytes: number;
+  processName?: string;
+  processPath?: string;
+  relayChain?: string[];
+  selectionChain?: string[];
+  throughputDownBps?: number;
+  throughputUpBps?: number;
 }
 
 export interface MobileLogItem {

@@ -102,11 +102,13 @@ import { mobileNav } from './navigation.svelte';
 import { formatRelativeTime, isManagedProfileSource } from './helpers';
 
 const PREF_NODE_ICON_KEY = 'zero.mobile.nodeIconStyle';
+const PREF_CONNECTION_DOG_KEY = 'zero.mobile.connectionDogStyle';
 const PREF_BYPASS_MODE_KEY = 'zero.mobile.appBypassMode';
 const PREF_BYPASS_APPS_KEY = 'zero.mobile.appBypassExcluded';
 const PREF_DEMO_KEY = 'zero.mobile.demoMode';
 
 export type NodeIconStyle = 'letter' | 'flag';
+export type ConnectionDogStyle = 'yellow' | 'black';
 export type NodeSortBy = 'latency' | 'name' | 'protocol';
 export type ConnProtocolFilter = 'all' | 'tcp' | 'udp' | 'dns';
 export type ConnectionVisualState = 'disconnected' | 'connecting' | 'connected';
@@ -1794,7 +1796,10 @@ export function resolveMobileLivePollingScope(input: {
   const route = input.activeRoutePage;
   const traffic =
     route === 'traffic-stats' ||
-    (!route && (input.activeTab === 'home' || input.activeTab === 'settings'));
+    (!route &&
+      (input.activeTab === 'home' ||
+        input.activeTab === 'connections' ||
+        input.activeTab === 'settings'));
   const connections =
     route === 'connection-detail' ||
     (!route &&
@@ -2352,6 +2357,7 @@ class MobileV2AppStore {
   tunBypassLan = $state(true);
   autoStartEnabled = $state(false);
   nodeIconStyle = $state<NodeIconStyle>('letter');
+  connectionDogStyle = $state<ConnectionDogStyle>('yellow');
   nodeSort = $state<NodeSortBy>('latency');
   connProtocolFilter = $state<ConnProtocolFilter>('all');
   appBypassMode = $state<'whitelist' | 'blacklist'>('blacklist');
@@ -2467,6 +2473,8 @@ class MobileV2AppStore {
     try {
       const icon = localStorage.getItem(PREF_NODE_ICON_KEY);
       if (icon === 'letter' || icon === 'flag') this.nodeIconStyle = icon;
+      const dog = localStorage.getItem(PREF_CONNECTION_DOG_KEY);
+      if (dog === 'yellow' || dog === 'black') this.connectionDogStyle = dog;
       const bm = localStorage.getItem(PREF_BYPASS_MODE_KEY);
       if (bm === 'whitelist' || bm === 'blacklist') this.appBypassMode = bm;
       const savedApps = localStorage.getItem(PREF_BYPASS_APPS_KEY);
@@ -2692,6 +2700,12 @@ class MobileV2AppStore {
     }
     const primaryGroup = this.groups.find((g) => g.name === this.activeGroupName) ?? this.groups[0];
     return resolveFromGroup(primaryGroup, new Set()) ?? this.nodes[0];
+  }
+
+  get hasLiveTrafficRate(): boolean {
+    if (!this.isConnected) return false;
+    if (this.demoMode) return this.demoDownSeries.length > 0 || this.demoUpSeries.length > 0;
+    return overviewData.speedHistory.length > 0;
   }
 
   get downloadBps(): number {
@@ -3183,6 +3197,32 @@ class MobileV2AppStore {
         port === 53 ? 'DNS' : net === 'UDP' ? 'UDP' : 'TCP';
       const outbound = item.outboundTag || '直连';
       const isDirect = outbound.toLowerCase() === 'direct' || outbound === '直连';
+      const processName =
+        typeof item.processName === 'string' && item.processName.trim().length > 0
+          ? item.processName.trim()
+          : undefined;
+      const processPath =
+        typeof item.processPath === 'string' && item.processPath.trim().length > 0
+          ? item.processPath.trim()
+          : undefined;
+      const relayChain = Array.isArray(item.relayChain)
+        ? item.relayChain.map((entry) => entry.trim()).filter(Boolean)
+        : [];
+      const selectionChain = Array.isArray(item.selectionChain)
+        ? item.selectionChain.map((entry) => entry.trim()).filter(Boolean)
+        : [];
+      const throughputDownBps =
+        typeof item.throughputDownBps === 'number' &&
+        Number.isFinite(item.throughputDownBps) &&
+        item.throughputDownBps >= 0
+          ? item.throughputDownBps
+          : undefined;
+      const throughputUpBps =
+        typeof item.throughputUpBps === 'number' &&
+        Number.isFinite(item.throughputUpBps) &&
+        item.throughputUpBps >= 0
+          ? item.throughputUpBps
+          : undefined;
       return {
         flowId: item.flowId,
         host: dest,
@@ -3195,6 +3235,12 @@ class MobileV2AppStore {
         durationSec: Math.max(0, Math.round((item.durationMs ?? 0) / 1000)),
         downloadBytes: item.bytesDown ?? 0,
         uploadBytes: item.bytesUp ?? 0,
+        processName,
+        processPath,
+        relayChain: relayChain.length > 0 ? relayChain : undefined,
+        selectionChain: selectionChain.length > 0 ? selectionChain : undefined,
+        throughputDownBps,
+        throughputUpBps,
       };
     });
   }
@@ -5887,6 +5933,14 @@ class MobileV2AppStore {
     this.nodeIconStyle = style;
     if (browser) {
       try { localStorage.setItem(PREF_NODE_ICON_KEY, style); } catch {}
+    }
+  }
+
+  setConnectionDogStyle(style: ConnectionDogStyle) {
+    if (style !== 'yellow' && style !== 'black') return;
+    this.connectionDogStyle = style;
+    if (browser) {
+      try { localStorage.setItem(PREF_CONNECTION_DOG_KEY, style); } catch {}
     }
   }
 
