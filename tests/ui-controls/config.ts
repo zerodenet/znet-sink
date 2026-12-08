@@ -162,7 +162,7 @@ export const getProxyConfig = async (id: string): Promise<ProxyConfig> => {
   const profile = structuredClone(profiles.find((profile) => profile.id === id) ?? profiles[0]);
   if (dnsEndpointFixture()) {
     profile.name = 'dog-sub';
-    profile.content = {runtime:{dns:{servers:{alidns:{type:'udp',host:'223.5.5.5'}},default_server:'alidns'}}};
+    profile.content = {runtime:{dns:{servers:{alidns:{type:'udp',host:'223.5.5.5',port:53}},default_server:'alidns'}}};
   }
   if (new URLSearchParams(location.search).get('mode') === 'client-dns-rules') {
     profile.ruleSets = [
@@ -274,6 +274,21 @@ export const getConfigTargetCatalog = async (configId?: string | null) => {
   return { configId: configId ?? activeProxyConfigId, configName: 'fixture', targets, conflicts: [] };
 };
 export const inspectEndpointImpact = async (tag: string) => ({ tag, references: [] });
+export const saveProxyConfigDns = async (input: { configId: string; expectedRevision: number; dns: unknown | null }) => {
+  window.dispatchEvent(new CustomEvent('fixture-save', { detail: { proxyDnsSave: input } }));
+  const cfg = await getProxyConfig(input.configId);
+  const content = (cfg.content ?? {}) as Record<string, unknown>;
+  const runtime = ((content.runtime ?? {}) as Record<string, unknown>);
+  if (input.dns === null) {
+    delete runtime.dns;
+  } else {
+    runtime.dns = input.dns;
+  }
+  content.runtime = runtime;
+  cfg.content = content;
+  cfg.revision = input.expectedRevision + 1;
+  return [cfg, { status: 'succeeded', trigger: 'config-edited', profileId: cfg.id }];
+};
 
 export const guiLogPaths = async () => ({ logFile: '/fixture/logs/gui.log.jsonl', coreLogFile: '/fixture/logs/core.log.jsonl', logsDir: '/fixture/logs', dataDir: '/fixture' });
 export const appendLog = async (_input: unknown) => {};
@@ -334,6 +349,13 @@ export const getConfigProxyNodes = async () => {
   return [{ tag: 'wg-a', protocol: 'wireguard', udp: true }, { tag: 'node-a', protocol: 'socks5' }];
 };
 export const guiInspectDnsEffectiveConfig = async () => { throw new Error('No kernel in UI fixture'); };
+export const guiDnsLookup = async (hostname: string) => ({
+  hostname,
+  addresses: hostname.endsWith('.internal') ? ['192.168.1.50'] : ['110.242.68.66'],
+  server: hostname.endsWith('.internal') ? 'office' : 'alidns',
+  egress: hostname.endsWith('.internal') ? 'Starters' : 'direct',
+  cached: false,
+});
 export const getGuiZeroCapabilities = async () => {
   if (isCapabilitiesPanel()) return capabilityFixture();
   const params = new URLSearchParams(location.search);

@@ -5,16 +5,21 @@ import { projectClientKernelFeatures } from '../src/lib/services/kernel-capabili
 import { dnsEndpointOptions, dnsRouteTargetOptions } from '../src/lib/services/dns-route-targets.ts';
 import {
   DNS_DETOUR_ROUTE_FINAL,
+  checkWireGuardDnsReachability,
   classifyDnsLimitations,
+  collectDnsServerReferences,
   createDefaultDnsConfig,
   createRecommendedDnsConfig,
   describeDnsLimitation,
+  extractEndpointDnsInjections,
   formatDnsLimitationsDiagnostic,
   parseDnsConfig,
   projectDnsSettings,
   readDnsSettings,
   recommendedDnsAddressFamily,
+  removeDnsServerAtomically,
   setDnsMode,
+  simulateDnsDispatch,
   validateDnsDraft,
 } from '../src/lib/services/dns-config.ts';
 
@@ -432,5 +437,67 @@ assert.equal(
   describeDnsLimitation('dns_doq_detour_unsupported').known,
   true,
 );
+
+// C3: Atomic server removal with reference listing, dry-run simulation, WireGuard reachability
+const c3Dns = {
+  servers: {
+    alidns: { type: 'udp', host: '223.5.5.5', port: 53 },
+    office: { type: 'udp', host: '192.168.1.180', port: 53, detour: 'Starters' },
+  },
+  default_server: 'alidns',
+  dispatch: [{ condition: { type: 'domain', values: ['corp.internal'] }, server: 'office' }],
+  answer: { type: 'real' },
+  policy: {
+    node_server: 'alidns',
+    fallback_servers: ['office'],
+    server_timeout_ms: { office: 3000 },
+  },
+};
+
+const refs = collectDnsServerReferences(c3Dns, 'office');
+assert.equal(refs.length, 3);
+assert.ok(refs.some((r) => r.kind === 'dispatch'));
+assert.ok(refs.some((r) => r.kind === 'fallback_servers'));
+assert.ok(refs.some((r) => r.kind === 'server_timeout_ms'));
+
+// Removing referenced server without replacement fails and keeps input immutable
+assert.throws(() => removeDnsServerAtomically(c3Dns, 'office'));
+assert.equal(Object.hasOwn(c3Dns.servers, 'office'), true);
+
+// Atomic replacement updates dispatch, cleans duplicate fallback against default, and drops timeout
+const afterRemove = removeDnsServerAtomically(c3Dns, 'office', 'alidns');
+assert.equal(Object.hasOwn(afterRemove.servers, 'office'), false);
+assert.equal(afterRemove.dispatch.length, 1);
+assert.equal(afterRemove.dispatch[0].server, 'alidns');
+assert.deepEqual(afterRemove.policy.fallback_servers, []);
+assert.equal(afterRemove.policy.server_timeout_ms.office, undefined);
+
+// Dry-run domain dispatch distinguishes internal (via Starters) vs external (alidns)
+const internalDryRun = simulateDnsDispatch(c3Dns, 'git.corp.internal');
+assert.equal(internalDryRun.kind, 'dry_run');
+assert.equal(internalDryRun.serverName, 'office');
+assert.equal(internalDryRun.egress, '经由 Starters');
+const externalDryRun = simulateDnsDispatch(c3Dns, 'www.baidu.com');
+assert.equal(externalDryRun.serverName, 'alidns');
+assert.equal(externalDryRun.egress, '直接连接');
+
+// WireGuard allowed_ips reachability check
+const wgEndpoints = [
+  {
+    tag: 'Starters',
+    enabled: true,
+    directions: { inbound: false, outbound: true },
+    protocol: { type: 'wireguard', peers: [{ allowed_ips: ['192.168.1.0/24'] }] },
+    dns: { servers: ['192.168.1.180'], search_domains: ['corp.internal'], use_as_default: false },
+  },
+];
+assert.equal(checkWireGuardDnsReachability(c3Dns.servers.office, wgEndpoints), null);
+assert.match(
+  checkWireGuardDnsReachability({ type: 'udp', host: '10.99.0.53', port: 53, detour: 'Starters' }, wgEndpoints),
+  /不在 WireGuard 端点「Starters」的 allowed_ips/,
+);
+const injections = extractEndpointDnsInjections(wgEndpoints);
+assert.equal(injections.length, 1);
+assert.equal(injections[0].useAsDefault, false);
 
 console.log('dns-config: ok');

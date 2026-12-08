@@ -201,7 +201,7 @@
       {/if}
     </span>
     <div class="header-actions">
-      <Button variant="outline" size="sm" onclick={() => store.openSettings('dns')}>DNS 分流</Button>
+      <Button variant="outline" size="sm" onclick={() => store.openSettings('dns', { dnsScope: 'proxy' })}>DNS 分流</Button>
       {#if activeConfig && remoteRuleSets.length > 0}
         <Button variant="outline" size="sm" onclick={updateAll} disabled={busy}>
           <RefreshCw class={`h-3.5 w-3.5 ${updatingAll ? 'spin' : ''}`} />

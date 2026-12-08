@@ -808,3 +808,331 @@ export async function applyGlobalDnsSettings(
 
   return next;
 }
+
+export interface DnsServerReference {
+  kind:
+    | 'default_server'
+    | 'dispatch'
+    | 'node_server'
+    | 'direct_server'
+    | 'fallback_servers'
+    | 'node_fallback_servers'
+    | 'direct_fallback_servers'
+    | 'server_timeout_ms';
+  label: string;
+  index?: number;
+}
+
+/** Collect every reference to `serverName` across default, dispatch, policy, and timeouts. */
+export function collectDnsServerReferences(
+  dns: DnsConfig,
+  serverName: string,
+): DnsServerReference[] {
+  const refs: DnsServerReference[] = [];
+  if (dns.default_server === serverName) {
+    refs.push({ kind: 'default_server', label: '默认 DNS 服务器' });
+  }
+  dns.dispatch.forEach((rule, index) => {
+    if (rule.server === serverName) {
+      refs.push({ kind: 'dispatch', index, label: `分流规则 #${index + 1}` });
+    }
+  });
+  const policy = dns.policy;
+  if (policy) {
+    if (policy.node_server === serverName) {
+      refs.push({ kind: 'node_server', label: '节点解析主服务器' });
+    }
+    if (policy.direct_server === serverName) {
+      refs.push({ kind: 'direct_server', label: '直连解析主服务器' });
+    }
+    if (policy.fallback_servers?.includes(serverName)) {
+      refs.push({ kind: 'fallback_servers', label: '通用回退链' });
+    }
+    if (policy.node_fallback_servers?.includes(serverName)) {
+      refs.push({ kind: 'node_fallback_servers', label: '节点解析回退链' });
+    }
+    if (policy.direct_fallback_servers?.includes(serverName)) {
+      refs.push({ kind: 'direct_fallback_servers', label: '直连解析回退链' });
+    }
+    if (policy.server_timeout_ms && Object.hasOwn(policy.server_timeout_ms, serverName)) {
+      refs.push({ kind: 'server_timeout_ms', label: '单独查询超时' });
+    }
+  }
+  return refs;
+}
+
+/**
+ * Atomically remove a DNS server after explicit user confirmation.
+ * Rebinds default, dispatch, policy primaries, and fallbacks (deduplicating
+ * against the primary) instead of silently deleting dispatch rules.
+ */
+export function removeDnsServerAtomically(
+  dns: DnsConfig,
+  serverName: string,
+  replacement?: string,
+): DnsConfig {
+  const remaining = Object.keys(dns.servers).filter((key) => key !== serverName);
+  if (remaining.length === 0) {
+    throw new Error('至少保留一个 DNS 服务器');
+  }
+  const refs = collectDnsServerReferences(dns, serverName);
+  const needsReplacement = refs.some((r) => r.kind === 'default_server' || r.kind === 'dispatch');
+  const nextTarget = replacement?.trim();
+  if (needsReplacement && (!nextTarget || !remaining.includes(nextTarget))) {
+    throw new Error('请为默认服务器及关联分流选择有效的替换 DNS 服务器');
+  }
+
+  const next = clone(dns);
+  delete next.servers[serverName];
+
+  const replaceList = (values: string[] | undefined, primary: string | undefined, allowDetour: boolean) => {
+    if (!values) return values;
+    const out: string[] = [];
+    for (const item of values) {
+      const candidate = item === serverName
+        ? (nextTarget && (allowDetour || !next.servers[nextTarget]?.detour) ? nextTarget : undefined)
+        : item;
+      if (!candidate || candidate === primary || out.includes(candidate)) continue;
+      out.push(candidate);
+    }
+    return out;
+  };
+
+  if (next.default_server === serverName) {
+    next.default_server = nextTarget!;
+  }
+  next.dispatch = next.dispatch.map((rule) =>
+    rule.server === serverName ? { ...rule, server: nextTarget! } : rule,
+  );
+  if (next.policy) {
+    const replacementDirect = nextTarget && !next.servers[nextTarget]?.detour ? nextTarget : undefined;
+    if (next.policy.node_server === serverName) {
+      next.policy.node_server = replacementDirect;
+    }
+    if (next.policy.direct_server === serverName) {
+      next.policy.direct_server = nextTarget || undefined;
+    }
+    if (next.policy.fallback_servers) {
+      next.policy.fallback_servers = replaceList(
+        next.policy.fallback_servers,
+        next.default_server,
+        true,
+      );
+    }
+    if (next.policy.node_fallback_servers) {
+      next.policy.node_fallback_servers = next.policy.node_server
+        ? replaceList(next.policy.node_fallback_servers, next.policy.node_server, false)
+        : [];
+    }
+    if (next.policy.direct_fallback_servers) {
+      next.policy.direct_fallback_servers = next.policy.direct_server
+        ? replaceList(next.policy.direct_fallback_servers, next.policy.direct_server, true)
+        : [];
+    }
+    if (next.policy.server_timeout_ms) {
+      delete next.policy.server_timeout_ms[serverName];
+    }
+  }
+  return next;
+}
+
+export interface DnsDryRunResult {
+  kind: 'dry_run';
+  hostname: string;
+  matchedRuleIndex: number | null;
+  matchedReason: string;
+  skippedRuleSets: string[];
+  serverName: string;
+  serverSummary: string;
+  egress: string;
+  fallbackChain: string[];
+}
+
+function matchesDomainSuffix(hostname: string, pattern: string): boolean {
+  const h = hostname.toLowerCase().replace(/\.$/, '');
+  const p = pattern.trim().toLowerCase().replace(/^\.+/, '').replace(/\.$/, '');
+  if (!p) return false;
+  return h === p || h.endsWith(`.${p}`);
+}
+
+/**
+ * Pure local dry-run of ordered DNS dispatch rules against a hostname.
+ * Clearly distinct from live kernel queries and kernel DNS cache.
+ */
+export function simulateDnsDispatch(dns: DnsConfig, rawHostname: string): DnsDryRunResult {
+  const hostname = rawHostname.trim().toLowerCase().replace(/\.$/, '');
+  const skippedRuleSets: string[] = [];
+  let matchedRuleIndex: number | null = null;
+  let matchedReason = '未命中显式分流规则，走默认服务器';
+  let serverName = dns.default_server;
+
+  for (let i = 0; i < dns.dispatch.length; i++) {
+    const rule = dns.dispatch[i];
+    const cond = rule.condition;
+    if (!isObject(cond)) continue;
+    const type = typeof cond.type === 'string' ? cond.type : '';
+    const values = Array.isArray(cond.values)
+      ? cond.values.filter((v): v is string => typeof v === 'string')
+      : [];
+
+    if (type === 'domain' && values.some((v) => matchesDomainSuffix(hostname, v))) {
+      matchedRuleIndex = i;
+      matchedReason = `命中分流规则 #${i + 1}（域名：${values.join('、')}）`;
+      serverName = rule.server;
+      break;
+    }
+    if (type === 'domain_keyword' && values.some((v) => v.trim() && hostname.includes(v.trim().toLowerCase()))) {
+      matchedRuleIndex = i;
+      matchedReason = `命中分流规则 #${i + 1}（域名关键字：${values.join('、')}）`;
+      serverName = rule.server;
+      break;
+    }
+    if (type === 'domain_regex') {
+      const hit = values.some((pattern) => {
+        try {
+          return new RegExp(pattern, 'i').test(hostname);
+        } catch {
+          return false;
+        }
+      });
+      if (hit) {
+        matchedRuleIndex = i;
+        matchedReason = `命中分流规则 #${i + 1}（域名正则）`;
+        serverName = rule.server;
+        break;
+      }
+    }
+    if (type === 'rule_set' || typeof cond.rule_set === 'string') {
+      const tag = String(cond.tag ?? cond.rule_set ?? '').trim();
+      if (tag) skippedRuleSets.push(tag);
+    }
+  }
+
+  const server = dns.servers[serverName];
+  const serverSummary = !server
+    ? `${serverName}（服务器未定义）`
+    : server.type === 'system'
+      ? 'system（操作系统解析器）'
+      : `${server.type.toUpperCase()} ${server.host ?? ''}${server.port ? `:${server.port}` : ''}`;
+  const egress = !server
+    ? '未知'
+    : server.type === 'system'
+      ? '由操作系统决定出口'
+      : !server.detour
+        ? '直接连接'
+        : server.detour === DNS_DETOUR_ROUTE_FINAL
+          ? '跟随 route.final 默认出站'
+          : `经由 ${server.detour}`;
+
+  return {
+    kind: 'dry_run',
+    hostname,
+    matchedRuleIndex,
+    matchedReason,
+    skippedRuleSets,
+    serverName,
+    serverSummary,
+    egress,
+    fallbackChain: [...(dns.policy?.fallback_servers ?? [])],
+  };
+}
+
+function parseIpv4ToInt(ip: string): number | null {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  let value = 0;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const n = Number(part);
+    if (n < 0 || n > 255) return null;
+    value = (value * 256) + n;
+  }
+  return value >>> 0;
+}
+
+function ipv4InCidr(ip: string, cidr: string): boolean {
+  const [net, prefixStr] = cidr.split('/');
+  if (!net || !prefixStr) return false;
+  const ipNum = parseIpv4ToInt(ip);
+  const netNum = parseIpv4ToInt(net);
+  const prefix = Number(prefixStr);
+  if (ipNum === null || netNum === null || !Number.isInteger(prefix) || prefix < 0 || prefix > 32) {
+    return false;
+  }
+  if (prefix === 0) return true;
+  const mask = (0xffffffff << (32 - prefix)) >>> 0;
+  return (ipNum & mask) === (netNum & mask);
+}
+
+/**
+ * Check whether a literal IP DNS server using a WireGuard endpoint detour falls
+ * within that endpoint's declared `allowed_ips`. Returns a Chinese warning if
+ * unreachable so the user knows it will not silently fall back to direct.
+ */
+export function checkWireGuardDnsReachability(
+  server: DnsServerConfig,
+  userEndpoints: readonly unknown[],
+): string | null {
+  if (server.type === 'system') return null;
+  const detour = server.detour?.trim();
+  const host = server.host?.trim();
+  if (!detour || !host || parseIpv4ToInt(host) === null) return null;
+
+  const endpoint = userEndpoints.find(
+    (row): row is Record<string, unknown> => isObject(row) && row.tag === detour,
+  );
+  if (!endpoint) return null;
+  const protocol = isObject(endpoint.protocol) ? endpoint.protocol : null;
+  if (!protocol || protocol.type !== 'wireguard') return null;
+  if (endpoint.enabled === false) {
+    return `端点「${detour}」当前已停用；经由它查询 ${host} 将失败，且不会静默回退到公共直连 DNS。`;
+  }
+  const peers = Array.isArray(protocol.peers) ? protocol.peers : [];
+  const allowedCidrs: string[] = [];
+  for (const peer of peers) {
+    if (isObject(peer) && Array.isArray(peer.allowed_ips)) {
+      for (const cidr of peer.allowed_ips) {
+        if (typeof cidr === 'string') allowedCidrs.push(cidr.trim());
+      }
+    }
+  }
+  if (allowedCidrs.length === 0) return null;
+  const reachable = allowedCidrs.some((cidr) => ipv4InCidr(host, cidr));
+  if (!reachable) {
+    return `DNS 地址 ${host} 不在 WireGuard 端点「${detour}」的 allowed_ips（${allowedCidrs.join(', ')}）可达范围内；查询将会失败，客户端不会静默改为直连。`;
+  }
+  return null;
+}
+
+export interface EndpointDnsProjectionSummary {
+  endpointTag: string;
+  active: boolean;
+  servers: string[];
+  searchDomains: string[];
+  useAsDefault: boolean;
+}
+
+export function extractEndpointDnsInjections(
+  userEndpoints: readonly unknown[],
+): EndpointDnsProjectionSummary[] {
+  const items: EndpointDnsProjectionSummary[] = [];
+  for (const row of userEndpoints) {
+    if (!isObject(row) || typeof row.tag !== 'string' || !isObject(row.dns)) continue;
+    const dirs = isObject(row.directions) ? row.directions : null;
+    const active = row.enabled !== false && (dirs ? dirs.outbound !== false : true);
+    const servers = Array.isArray(row.dns.servers)
+      ? row.dns.servers.filter((s): s is string => typeof s === 'string')
+      : [];
+    const searchDomains = Array.isArray(row.dns.search_domains)
+      ? row.dns.search_domains.filter((s): s is string => typeof s === 'string')
+      : [];
+    items.push({
+      endpointTag: row.tag,
+      active,
+      servers,
+      searchDomains,
+      useAsDefault: row.dns.use_as_default === true,
+    });
+  }
+  return items;
+}

@@ -29,6 +29,7 @@ class AppStateStore {
   isSwitchingUiMode = $state(false);
   activeTab = $state('overview');
   settingsSection = $state<SettingsSection>('general');
+  preferredDnsScope = $state<'proxy' | 'client' | null>(null);
   private returnLocation: { tab: string; section: SettingsSection } | null = null;
   selectedNodeId = $state('node-1');
   selectedTheme = $state<ThemeMode>('system');
@@ -130,7 +131,10 @@ class AppStateStore {
     this.isInitialized = true;
   }
 
-  openSettings(section: SettingsSection = 'core') {
+  openSettings(section: SettingsSection = 'core', options?: { dnsScope?: 'proxy' | 'client' }) {
+    if (section === 'dns') {
+      this.preferredDnsScope = options?.dnsScope ?? null;
+    }
     this.openTab('settings');
     this.settingsSection = section;
   }

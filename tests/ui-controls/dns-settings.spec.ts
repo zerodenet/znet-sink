@@ -157,3 +157,72 @@ test('C4 DNS capability limitations are collapsed as notes, include Chinese fall
   await expect(dialog).toContainText('当前内核不支持 DoQ 经指定出口转发');
   await dialog.getByRole('button', { name: '取消', exact: true }).click();
 });
+
+test('C3 proxy-scoped DNS editing, dry-run/live query, safe server removal, and protocol switch prompt', async ({ page }) => {
+  // 1. Open in proxy scope for dog-sub (which has its own alidns)
+  await page.goto('/?panel=dns&dns-endpoints&scope=proxy', { waitUntil: 'domcontentloaded' });
+  const scopeGroup = page.getByRole('group', { name: 'DNS 配置作用域' });
+  await expect(scopeGroup.getByRole('button', { name: '当前代理配置「dog-sub」', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByText('TUN DNS 劫持（全局应用开关）')).toBeVisible();
+  await expect(page.getByRole('button', { name: '恢复继承客户端默认', exact: true })).toBeVisible();
+
+  // Add internal server office -> 192.168.1.180:53 via Starters
+  await page.getByRole('button', { name: '新增', exact: true }).first().click();
+  const serverDialog = page.getByRole('dialog');
+  await serverDialog.getByLabel('服务器名称', { exact: true }).fill('office');
+  await serverDialog.getByLabel('Host', { exact: true }).fill('192.168.1.180');
+  await serverDialog.getByRole('button', { name: 'DNS 上游经由出站' }).click();
+  await page.getByRole('option', { name: '端点 · Starters', exact: true }).click();
+
+  // Protocol switch to DoQ with detour prompts before dropping detour; keeping keeps detour intact
+  await serverDialog.getByRole('button', { name: 'DNS 服务器协议' }).click();
+  await page.getByRole('option', { name: 'DoQ', exact: true }).click();
+  await expect(serverDialog.getByTestId('dns-type-switch-confirm')).toBeVisible();
+  await serverDialog.getByRole('button', { name: '保持原协议', exact: true }).click();
+  await expect(serverDialog.getByTestId('dns-type-switch-confirm')).toHaveCount(0);
+  await serverDialog.getByRole('button', { name: '添加服务器', exact: true }).click();
+
+  // Add split dispatch rule: corp.internal -> office
+  await page.getByRole('button', { name: '新增 DNS 分流', exact: true }).click();
+  const dispatchDialog = page.getByRole('dialog');
+  await dispatchDialog.locator('textarea').fill('corp.internal');
+  await dispatchDialog.getByRole('button', { name: '分流 DNS 服务器' }).click();
+  await page.getByRole('option', { name: 'office', exact: true }).click();
+  await dispatchDialog.getByRole('button', { name: '添加分流', exact: true }).click();
+
+  // Dry-run test: internal domain hits office via Starters; external hits alidns direct
+  const tester = page.getByTestId('dns-query-tester');
+  await tester.getByLabel('试算或查询域名').fill('git.corp.internal');
+  await tester.getByRole('button', { name: '本地试算', exact: true }).click();
+  await expect(tester.getByTestId('dns-dry-run-result')).toContainText('草稿试算');
+  await expect(tester.getByTestId('dns-dry-run-result')).toContainText('office');
+  await expect(tester.getByTestId('dns-dry-run-result')).toContainText('经由 Starters');
+
+  await tester.getByLabel('试算或查询域名').fill('www.baidu.com');
+  await tester.getByRole('button', { name: '本地试算', exact: true }).click();
+  await expect(tester.getByTestId('dns-dry-run-result')).toContainText('alidns');
+  await expect(tester.getByTestId('dns-dry-run-result')).toContainText('直接连接');
+
+  // Safe server removal: shows references, cancel keeps original draft intact
+  await page.getByRole('button', { name: '删除 office', exact: true }).click();
+  const removeDialog = page.getByRole('dialog', { name: '删除 DNS 服务器「office」？' });
+  await expect(removeDialog).toBeVisible();
+  await expect(removeDialog).toContainText('分流规则 #1');
+  await removeDialog.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(page.getByRole('button', { name: '删除 office', exact: true })).toBeVisible();
+
+  // Adding a detoured server automatically expands Advanced Options and requires a direct node_server
+  await expect(page.getByText(/存在通过出站转发的 DNS 上游，必须选择一个直连的节点解析服务器/)).toBeVisible();
+  await page.getByRole('button', { name: '节点解析服务器' }).click();
+  await page.getByRole('option', { name: 'alidns', exact: true }).click();
+
+  // Save proxy DNS (must write proxyDnsSave with expectedRevision and NOT global tun hijack)
+  await page.getByRole('button', { name: '保存当前配置 DNS 并应用', exact: true }).click();
+  const saved = page.getByLabel('保存结果');
+  await expect(saved).toContainText('"proxyDnsSave"');
+  const payload = JSON.parse((await saved.textContent())!);
+  expect(payload.proxyDnsSave.configId).toBe('main');
+  expect(payload.proxyDnsSave.expectedRevision).toBe(1);
+  expect(payload.proxyDnsSave.dns.servers.office).toMatchObject({ host: '192.168.1.180', port: 53, detour: 'Starters' });
+  expect(payload.systemProxy).toBeUndefined();
+});

@@ -202,3 +202,20 @@ export async function getConfigTargetCatalog(
 export async function inspectEndpointImpact(tag: string): Promise<EndpointImpactReport> {
   return invoke('gui_inspect_endpoint_impact', { tag });
 }
+
+export interface SaveProxyDnsInput {
+  configId: string;
+  expectedRevision: number;
+  dns: import('$lib/types/dns').DnsConfig | null;
+}
+
+export async function saveProxyConfigDns(
+  input: SaveProxyDnsInput,
+): Promise<[ProxyConfig, ApplyOutcome | null]> {
+  const result = await invoke<[ProxyConfig, ApplyOutcome | null]>('gui_save_proxy_dns', { input });
+  const applied = result[1]?.status === 'succeeded';
+  proxyConfigSignal.markChanged(applied);
+  ruleSetSignal.markChanged();
+  if (checkApply(result[1])) await reconcileTunAfterConfigMutation('proxy config dns update');
+  return result;
+}

@@ -489,18 +489,42 @@ export interface EffectiveConfigSource {
   count?: number;
 }
 
+export interface DnsEndpointInjectionInfo {
+  endpointTag: string;
+  active: boolean;
+  servers: string[];
+  searchDomains: string[];
+  useAsDefault: boolean;
+  overridesDefault: boolean;
+  previousDefault?: string | null;
+  effectiveDefault?: string | null;
+}
+
 export interface DnsEffectiveConfigInspection {
-  activeProfileName?: string;
+  activeProfileName?: string | null;
   baseConfig?: Record<string, unknown>;
   effectiveConfig?: Record<string, unknown>;
   sources: EffectiveConfigSource[];
+  baseDnsOwner?: 'proxy_config' | 'client_default' | string;
+  effectiveDefaultServer?: string | null;
+  effectiveNodeServer?: string | null;
+  effectiveFallbackServers?: string[];
+  endpointInjections?: DnsEndpointInjectionInfo[];
   reason?: string;
 }
 
 export async function guiInspectDnsEffectiveConfig(
-  input: DnsSettingsInput,
+  input: DnsSettingsInput & {
+    configId?: string | null;
+    scope?: 'proxy' | 'client';
+    restoreInherit?: boolean;
+  },
 ): Promise<DnsEffectiveConfigInspection> {
   return invoke('gui_inspect_dns_effective_config', { input });
+}
+
+export async function guiDnsLookup(hostname: string): Promise<Record<string, unknown>> {
+  return invoke('gui_dns_lookup', { hostname });
 }
 
 // Mode hot-switch
