@@ -6486,3 +6486,76 @@ test('Kubai top status toast: tone inference, 3s lifecycle, top-center visual co
   assert.match(stateSrc, /formatMobileErrorMessage\(err, enabled \? '开启 TUN 失败' : '关闭 TUN 失败'\)/);
   assert.match(stateSrc, /MOBILE_TOAST_DURATION_MS/);
 });
+
+test('HomeView profile info card, inline refresh beside name, conditional traffic bar, and under-power compact node summary', () => {
+  const homeSrc = readFileSync('src/lib/components/mobile-v2/home/HomeView.svelte', 'utf8');
+  const helpersSrc = readFileSync('src/lib/features/mobile-v2/helpers.ts', 'utf8');
+  const regionBadgeSrc = readFileSync('src/lib/components/mobile-v2/shared/RegionBadge.svelte', 'utf8');
+  const avatarSrc = readFileSync('src/lib/components/mobile-v2/shared/ProfileAvatar.svelte', 'utf8');
+
+  // 1. formatProfileTimestamp helper distinguishes remote subscriptions vs local configs
+  const tsStart = helpersSrc.indexOf('export function formatRelativeUpdated(');
+  const tsEnd = helpersSrc.indexOf('export const MAX_PROFILE_NAME_LENGTH');
+  assert.ok(tsStart >= 0 && tsEnd > tsStart, 'formatRelativeUpdated + formatProfileTimestamp block must exist');
+  const tsJs = stripTypeScriptTypes(helpersSrc.slice(tsStart, tsEnd), { mode: 'strip' }).replace(
+    /\bexport\s+(?=(?:function|const)\b)/g,
+    '',
+  );
+  const { formatProfileTimestamp } = new Function(`${tsJs}\nreturn { formatProfileTimestamp };`)();
+  const twoMinAgo = Date.now() - 2 * 60 * 1000;
+  assert.equal(formatProfileTimestamp({ kind: 'subscription', updatedAtMs: twoMinAgo }), '2 分钟前更新');
+  assert.equal(formatProfileTimestamp({ kind: 'subscription', updatedAtMs: null }), '未更新');
+  assert.equal(formatProfileTimestamp({ kind: 'local', updatedAtMs: twoMinAgo }), '2 分钟前导入');
+  assert.equal(formatProfileTimestamp({ kind: 'local', updatedAtMs: null }), '本地导入');
+
+  // 2. Compact node basic info sits under PowerOrb and ABOVE the profile card, with old node row removed from profile card
+  const powerIdx = homeSrc.indexOf('<PowerOrb');
+  const nodeSummaryIdx = homeSrc.indexOf('data-home-node-summary');
+  const profileCardIdx = homeSrc.indexOf('data-tour-target="profile"');
+  const modeIdx = homeSrc.indexOf('data-tour-target="mode"');
+  assert.ok(
+    powerIdx > 0 && nodeSummaryIdx > powerIdx && profileCardIdx > nodeSummaryIdx && modeIdx > profileCardIdx,
+    'HomeView order must be PowerOrb -> compact node summary -> profile info card -> proxy mode',
+  );
+  const nodeSummarySection = homeSrc.slice(nodeSummaryIdx, profileCardIdx);
+  const profileCardSection = homeSrc.slice(profileCardIdx, modeIdx);
+
+  assert.match(nodeSummarySection, /<RegionBadge\s+name=\{currentNode\.tag\}\s+size="xs"\s*\/>/);
+  assert.match(nodeSummarySection, /\{currentNodeName\} · \{currentNodeProto\}/);
+  assert.match(nodeSummarySection, /\{Math\.round\(currentNode\.delayMs\)\} ms/);
+  assert.doesNotMatch(nodeSummarySection, /\b(server|host|port|address)\b/i, 'node summary must not show server address or port');
+
+  assert.doesNotMatch(profileCardSection, /<RegionBadge\b/, 'profile card must not keep the old node row below config');
+  assert.doesNotMatch(profileCardSection, /上次延迟/, 'profile card must not keep old latency row');
+
+  // 3. Profile info card: avatar, name + blue RotateCw refresh beside name, remote/local + nodeCount + timestamp, only ChevronRight on right
+  assert.match(profileCardSection, /<ProfileAvatar[\s\S]*?seed=\{activeProfile\.id\}[\s\S]*?size="lg"/);
+  assert.match(
+    profileCardSection,
+    /\{activeProfile\.name\}[\s\S]*?\{#if isActiveSubscription\}[\s\S]*?data-home-profile-refresh[\s\S]*?text-m-blue[\s\S]*?<RotateCw/,
+    'blue RotateCw refresh button must sit right beside activeProfile.name and only render for remote subscriptions',
+  );
+  assert.match(homeSrc, /activeProfile\.kind === 'subscription' \? '远程' : '本地'/);
+  assert.match(homeSrc, /formatProfileTimestamp\(activeProfile\)/);
+  assert.match(profileCardSection, /<ChevronRight\b/);
+  assert.doesNotMatch(homeSrc, /\b(ChevronDown|ChevronUp|Ellipsis|RefreshCw)\b/, 'HomeView must not render dropdown chevrons, three-dot menus, or RefreshCw');
+
+  // 4. Separate click targets: card jump opens profiles/nodes; refresh button stops propagation and calls updateProfileSubscription without faking local refresh
+  assert.match(profileCardSection, /data-home-profile-jump[\s\S]*?onclick=\{\(\) => mobileNav\.openProfiles\(\)\}/);
+  assert.match(profileCardSection, /e\.stopPropagation\(\);\s*void handleUpdateActiveProfile\(activeProfile\);/);
+  assert.match(homeSrc, /if \(profile\.kind !== 'subscription' \|\| updatingProfileId === profile\.id\) return;/);
+  assert.match(homeSrc, /await mobileApp\.updateProfileSubscription\(profile\.id\);/);
+
+  // 5. Traffic usage / expiry / progress bar strictly conditional on activeProfileTraffic (hidden when no traffic info)
+  assert.match(homeSrc, /formatSubscriptionTraffic\(activeProfile\)/);
+  assert.match(
+    profileCardSection,
+    /\{#if activeProfileTraffic\}[\s\S]*?activeProfileTraffic\.usageLabel[\s\S]*?activeProfileTraffic\.expireLabel[\s\S]*?activeProfileTraffic\.clampedPercent !== null[\s\S]*?activeProfileTraffic\.barColorClass/,
+  );
+
+  // 6. Shared badge/avatar size variants + zero forbidden branding / dark: / <style>
+  assert.match(regionBadgeSrc, /\bxs:\s*'h-\[24px\]/);
+  assert.match(avatarSrc, /size === 'lg'/);
+  assert.doesNotMatch(homeSrc, /(?:^|\s)dark:/, 'HomeView must use m-dark: tokens, never dark:');
+  assert.doesNotMatch(homeSrc, /Clash|Karing/i, 'HomeView must not contain Clash or Karing branding');
+});

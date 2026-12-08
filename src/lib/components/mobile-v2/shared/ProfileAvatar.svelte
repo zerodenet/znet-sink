@@ -10,7 +10,7 @@
 	}: {
 		seed: string;
 		siteIconDataUrl?: string | null;
-		size?: 'sm' | 'md';
+		size?: 'sm' | 'md' | 'lg';
 		active?: boolean;
 	} = $props();
 
@@ -24,8 +24,14 @@
 		return raw;
 	});
 
-	const boxClass = $derived(size === 'sm' ? 'size-8 rounded-[10px]' : 'size-9 rounded-[11px]');
-	const iconSize = $derived(size === 'sm' ? 16 : 18);
+	const boxClass = $derived(
+		size === 'sm'
+			? 'size-8 rounded-[10px]'
+			: size === 'lg'
+				? 'size-10 rounded-[11px]'
+				: 'size-9 rounded-[11px]',
+	);
+	const iconSize = $derived(size === 'sm' ? 16 : size === 'lg' ? 20 : 18);
 	const iconStroke = $derived(size === 'sm' ? 2 : 1.75);
 	const surfaceClass = $derived(
 		active === true

@@ -175,6 +175,18 @@ export function formatRelativeUpdated(timestampMs?: number | null): string {
   return `${days} 天前更新`;
 }
 
+export function formatProfileTimestamp(profile: {
+  kind: 'subscription' | 'local';
+  updatedAtMs?: number | null;
+}): string {
+  const base = formatRelativeUpdated(profile.updatedAtMs);
+  if (profile.kind === 'local') {
+    if (base === '未更新') return '本地导入';
+    return base.replace(/更新$/, '导入');
+  }
+  return base;
+}
+
 export const MAX_PROFILE_NAME_LENGTH = 32;
 
 export interface SubscriptionUserAgentPreset {

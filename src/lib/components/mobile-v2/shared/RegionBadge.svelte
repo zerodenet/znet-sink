@@ -8,6 +8,7 @@
 		base: 'grid flex-none place-items-center overflow-hidden font-semibold tracking-[0.02em]',
 		variants: {
 			size: {
+				xs: 'h-[24px] min-w-[26px] px-1 rounded-[7px] text-[11px] leading-none',
 				sm: 'w-[34px] h-[34px] rounded-[10px] text-[11px] leading-none',
 				md: 'w-[40px] h-[40px] rounded-[12px] text-[13px] leading-none',
 			},
@@ -26,6 +27,11 @@
 		},
 		compoundVariants: [
 			{
+				size: 'xs',
+				tone: 'flag',
+				class: 'w-[26px] h-[20px] min-w-0 px-0 rounded-[5px]',
+			},
+			{
 				size: 'sm',
 				tone: 'flag',
 				class: 'w-[34px] h-[26px] rounded-[6px]',
@@ -43,7 +49,7 @@
 		size = 'md',
 	}: {
 		name: string;
-		size?: 'sm' | 'md';
+		size?: 'xs' | 'sm' | 'md';
 	} = $props();
 
 	const region = $derived(extractNodeRegion(name));
@@ -63,6 +69,6 @@
 	{:else if region.code}
 		{region.code}
 	{:else}
-		<Globe size={size === 'sm' ? 16 : 18} strokeWidth={size === 'sm' ? 2 : 1.75} />
+		<Globe size={size === 'xs' ? 13 : size === 'sm' ? 16 : 18} strokeWidth={size === 'md' ? 1.75 : 2} />
 	{/if}
 </span>
