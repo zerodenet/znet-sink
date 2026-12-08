@@ -10,7 +10,7 @@ use crate::state::app_state::AppState;
 pub(crate) use menu::install;
 use presentation::{format_tray_status_summary, tray_presentation};
 use rate::{apply_live_diff, update_style, TrayLiveState};
-pub(crate) use rate::{clear_rate, set_rate_display_enabled, update_rate};
+pub(crate) use rate::{clear_rate, update_rate};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Mutex,
@@ -95,16 +95,14 @@ pub(crate) fn tray_update_status(
     proxy_mode: Option<String>,
 ) {
     let ui_mode = domain
-        .app_config()
-        .lock()
-        .map(|config| config.ui.ui_mode.clone())
+        .get_app_config()
+        .map(|config| config.ui.ui_mode)
         .unwrap_or_else(|_| "lite".to_string());
-    let profile_name = domain.proxy_configs().lock().ok().and_then(|profiles| {
-        profiles
-            .iter()
-            .find(|profile| profile.active)
-            .map(|profile| profile.name.clone())
-    });
+    let profile_name = domain
+        .get_active_proxy_config()
+        .ok()
+        .flatten()
+        .map(|profile| profile.name);
     let presentation = tray_presentation(
         &ui_mode,
         running,

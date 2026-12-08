@@ -556,17 +556,19 @@ mod tests {
         assert_eq!(take(&state, "fixed").unwrap(), b"original");
         assert!(take(&state, "fixed").is_err());
     }
-    fn transient_profile() -> crate::models::proxy_config::ProxyConfigProfile {
-        crate::models::proxy_config::ProxyConfigProfile {
-            policy_selections: Default::default(),
+    fn transient_profile() -> crate::models::proxy_config::ProxyConfig {
+        crate::models::proxy_config::ProxyConfig {
             id: "transient".into(),
             name: "fixture".into(),
-            kernel: "zero".into(),
-            format: "json".into(),
-            path: None,
+            position: 0,
             content: Some(json!({"outbounds": []})),
-            active: true,
+            subscription: None,
+            selections: Default::default(),
+            rule_sets: Vec::new(),
+            endpoint_preferences: Default::default(),
             managed_source: None,
+            revision: 1,
+            created_at_unix_ms: 1,
             updated_at_unix_ms: 1,
             capabilities: Default::default(),
         }
@@ -713,7 +715,7 @@ mod tests {
             json!({"ok":true,"result":{"config":{"rx_bytes":87654321}}}),
             json!({"ok":true,"result":{"diagnostics":{"count":87654321}}}),
             json!({"ok":true,"result":{"stats":{"rx_bytes":87654321}},"method":"stats","telemetry":"query_stats"}),
-            json!({"schema_id":"zero.event.v1","event_type":"stats.sampled","payload":{"rx_bytes":87654321}}),
+            json!({"schema_id":zero_api::EVENT_SCHEMA_ID,"event_type":"stats.sampled","payload":{"rx_bytes":87654321}}),
         ] {
             let entry = telemetry_frame(payload);
             let exported = frame(&entry);

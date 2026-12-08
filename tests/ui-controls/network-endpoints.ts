@@ -7,7 +7,7 @@ const base = (tag: string, protocol: string): NetworkEndpoint => ({
   endpoint_id:`resource:${tag}`,tag,protocol,inbound_tags:[`endpoint/${tag}`],outbound_tags:[tag],
   supported:{directions:{inbound:true,outbound:true},operations:['list','get','details','set_state','set_directions','restart','clear_overrides'],packet:true,stream:false,datagram:false,derived_stream:true,derived_datagram:true},
   enabled:true,allowed:{inbound:true,outbound:true},effective:{inbound:true,outbound:true},state:'running',health:'unknown',state_source:'config',
-  core_instance_id:'core-1',config_revision:1,intent_revision:7,generation:1,observed_at_unix_ms:Date.now(),started_at_unix_ms:Date.now()-180000,
+  core_instance_id:'core-1',generation:1,observed_at_unix_ms:Date.now(),started_at_unix_ms:Date.now()-180000,
   counters:{inner_rx_bytes:null,inner_tx_bytes:null,outer_rx_bytes:null,outer_tx_bytes:null,active_packet_routes:null,active_stream_flows:0,active_datagram_flows:2},last_error:null,
 });
 let endpoints=[base('wg-a','wireguard'),base('mesh-b','future_mesh')];
@@ -61,7 +61,7 @@ window.addEventListener('fixture-reload-config', () => {
     row.allowed={...(preference?.directions ?? {inbound:true,outbound:true})};
     row.state=row.enabled?'running':'stopped';
     row.effective=row.enabled?{...row.allowed}:{inbound:false,outbound:false};
-    row.config_revision++;row.intent_revision++;row.generation=(row.generation??0)+1;
+    row.generation=(row.generation??0)+1;
     row.state_source='config';
   });
 });
@@ -86,23 +86,22 @@ export const endpointGateway: EndpointGateway = {
     if (params().has('conflict')) throw {code:'conflict',message:'端点意图已变化，请刷新后重试'};
     if (params().has('delayed')) await new Promise(resolve=>setTimeout(resolve,700));
     const row=endpoints.find(row=>row.endpoint_id===input.endpointId)!;
-    if (input.profileId!=='profile-a' || input.configRevision!==row.config_revision || input.expectedIntentRevision!==row.intent_revision) throw {message:'配置已变化'};
+    if (input.profileId!=='profile-a') throw {message:'配置已变化'};
     const action=input.action;
     const restartRequired=action.operation==='set_directions' && row.state==='running' &&
       ((row.allowed.outbound && !action.directions.outbound) || (params().has('old-control') && row.allowed.inbound && !action.directions.inbound));
     if(restartRequired && action.operation==='set_directions') {
       const original=structuredClone(row);
-      row.enabled=false;row.state='stopped';row.intent_revision++;
-      row.allowed={...action.directions};row.intent_revision++;
+      row.enabled=false;row.state='stopped';
+      row.allowed={...action.directions};
       if(params().has('restart-failure')) {
-        row.allowed={...original.allowed};row.enabled=original.enabled;row.state=original.state;row.intent_revision+=2;
+        row.allowed={...original.allowed};row.enabled=original.enabled;row.state=original.state;
         throw {code:'internal',message:'方向切换失败，已恢复原状态：端点启用失败'};
       }
-      row.enabled=original.enabled;row.state=original.state;row.intent_revision++;
+      row.enabled=original.enabled;row.state=original.state;
     } else {
       if(action.operation==='set_state') row.enabled=action.enabled;
       if(action.operation==='set_directions') row.allowed={...action.directions};
-      if(action.operation!=='restart') row.intent_revision++;
     }
     if(action.operation==='set_state') (localOverrides[row.endpoint_id] ??= {}).enabled=action.enabled;
     if(action.operation==='set_directions') (localOverrides[row.endpoint_id] ??= {}).directions={...action.directions};

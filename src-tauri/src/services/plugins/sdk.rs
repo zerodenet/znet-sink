@@ -375,6 +375,19 @@ struct SubscriptionApplyArgs {
     format: String,
     #[serde(default)]
     revision: Option<String>,
+    #[serde(default)]
+    sealed: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ManagedUsageArgs {
+    #[serde(default)]
+    used_bytes: Option<u64>,
+    #[serde(default)]
+    total_bytes: Option<u64>,
+    #[serde(default)]
+    expire_at_unix_ms: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -382,7 +395,7 @@ struct SubscriptionApplyArgs {
 struct SubscriptionMetadataUpdateArgs {
     provider_id: String,
     remote_subscription_id: String,
-    usage: crate::models::subscription::ManagedSubscriptionUsage,
+    usage: ManagedUsageArgs,
 }
 
 #[derive(Deserialize)]
@@ -398,21 +411,22 @@ struct SubscriptionSyncCompleteArgs {
 struct SubscriptionRemoveArgs {
     subscription_id: String,
     #[serde(default)]
+    #[allow(dead_code)]
     remove_associated_config: bool,
 }
 
 pub(crate) struct PreparedManagedSubscription {
-    input: crate::models::subscription::ManagedSubscriptionApply,
+    input: crate::models::proxy_config::ManagedConfigApplyInput,
     authorization: ManagedSubscriptionAuthorization,
 }
 
 pub(crate) struct PreparedManagedSubscriptionMetadataUpdate {
-    pub(crate) input: crate::models::subscription::ManagedSubscriptionMetadataUpdate,
+    pub(crate) input: crate::models::proxy_config::ManagedConfigMetadataUpdate,
     pub(crate) authorization: ManagedSubscriptionAuthorization,
 }
 
 pub(crate) struct PreparedManagedSubscriptionSyncComplete {
-    pub(crate) input: crate::models::subscription::ManagedSubscriptionSyncComplete,
+    pub(crate) input: crate::models::proxy_config::ManagedConfigSyncComplete,
     pub(crate) authorization: ManagedSubscriptionAuthorization,
 }
 
@@ -420,7 +434,7 @@ impl PreparedManagedSubscription {
     pub(crate) fn into_parts(
         self,
     ) -> (
-        crate::models::subscription::ManagedSubscriptionApply,
+        crate::models::proxy_config::ManagedConfigApplyInput,
         ManagedSubscriptionAuthorization,
     ) {
         (self.input, self.authorization)
@@ -501,7 +515,7 @@ impl Host {
         lease: &znet_plugin_sandbox::policy::Lease,
         call: Call,
     ) -> AppResult<(
-        crate::models::subscription::ManagedSubscriptionApply,
+        crate::models::proxy_config::ManagedConfigApplyInput,
         Request,
     )> {
         if !call.validate()
@@ -516,15 +530,20 @@ impl Host {
         let request = call.request;
         let args: SubscriptionApplyArgs = decode(call.arguments)?;
         Ok((
-            crate::models::subscription::ManagedSubscriptionApply {
+            crate::models::proxy_config::ManagedConfigApplyInput {
                 plugin_id: plugin_id.to_owned(),
+                url: args.provider_id.clone(),
                 provider_id: args.provider_id,
                 remote_subscription_id: args.remote_subscription_id,
-                source_name: args.source_name,
-                subscription_name: args.subscription_name,
+                name: args.subscription_name,
+                source_name: Some(args.source_name),
                 content: args.content,
                 format: args.format,
                 revision: args.revision,
+                sealed: args.sealed,
+                used_bytes: None,
+                total_bytes: None,
+                expire_at_unix_ms: None,
             },
             request,
         ))
@@ -555,7 +574,7 @@ impl Host {
         lease: &znet_plugin_sandbox::policy::Lease,
         call: Call,
     ) -> AppResult<(
-        crate::models::subscription::ManagedSubscriptionMetadataUpdate,
+        crate::models::proxy_config::ManagedConfigMetadataUpdate,
         Request,
     )> {
         if !call.validate()
@@ -570,11 +589,13 @@ impl Host {
         let request = call.request;
         let args: SubscriptionMetadataUpdateArgs = decode(call.arguments)?;
         Ok((
-            crate::models::subscription::ManagedSubscriptionMetadataUpdate {
+            crate::models::proxy_config::ManagedConfigMetadataUpdate {
                 plugin_id: plugin_id.to_owned(),
                 provider_id: args.provider_id,
                 remote_subscription_id: args.remote_subscription_id,
-                usage: args.usage,
+                used_bytes: args.usage.used_bytes,
+                total_bytes: args.usage.total_bytes,
+                expire_at_unix_ms: args.usage.expire_at_unix_ms,
             },
             request,
         ))
@@ -586,7 +607,7 @@ impl Host {
         lease: &znet_plugin_sandbox::policy::Lease,
         call: Call,
     ) -> AppResult<(
-        crate::models::subscription::ManagedSubscriptionSyncComplete,
+        crate::models::proxy_config::ManagedConfigSyncComplete,
         Request,
     )> {
         if !call.validate()
@@ -601,11 +622,11 @@ impl Host {
         let request = call.request;
         let args: SubscriptionSyncCompleteArgs = decode(call.arguments)?;
         Ok((
-            crate::models::subscription::ManagedSubscriptionSyncComplete {
+            crate::models::proxy_config::ManagedConfigSyncComplete {
                 plugin_id: plugin_id.to_owned(),
                 provider_id: args.provider_id,
                 remote_subscription_id: args.remote_subscription_id,
-                revision: args.revision,
+                revision: Some(args.revision),
             },
             request,
         ))
@@ -638,15 +659,20 @@ impl Host {
             .map_err(invocation_failure)?;
         let args: SubscriptionApplyArgs = decode(call.arguments)?;
         Ok(PreparedManagedSubscription {
-            input: crate::models::subscription::ManagedSubscriptionApply {
+            input: crate::models::proxy_config::ManagedConfigApplyInput {
                 plugin_id: plugin_id.to_owned(),
+                url: args.provider_id.clone(),
                 provider_id: args.provider_id,
                 remote_subscription_id: args.remote_subscription_id,
-                source_name: args.source_name,
-                subscription_name: args.subscription_name,
+                name: args.subscription_name,
+                source_name: Some(args.source_name),
                 content: args.content,
                 format: args.format,
                 revision: args.revision,
+                sealed: args.sealed,
+                used_bytes: None,
+                total_bytes: None,
+                expire_at_unix_ms: None,
             },
             authorization: ManagedSubscriptionAuthorization {
                 _activity: self.activity_checked(manager, plugin_id)?,
@@ -720,11 +746,13 @@ impl Host {
             .map_err(invocation_failure)?;
         let args: SubscriptionMetadataUpdateArgs = decode(call.arguments)?;
         Ok(PreparedManagedSubscriptionMetadataUpdate {
-            input: crate::models::subscription::ManagedSubscriptionMetadataUpdate {
+            input: crate::models::proxy_config::ManagedConfigMetadataUpdate {
                 plugin_id: plugin_id.to_owned(),
                 provider_id: args.provider_id,
                 remote_subscription_id: args.remote_subscription_id,
-                usage: args.usage,
+                used_bytes: args.usage.used_bytes,
+                total_bytes: args.usage.total_bytes,
+                expire_at_unix_ms: args.usage.expire_at_unix_ms,
             },
             authorization: ManagedSubscriptionAuthorization {
                 _activity: self.activity_checked(manager, plugin_id)?,
@@ -761,11 +789,11 @@ impl Host {
             .map_err(invocation_failure)?;
         let args: SubscriptionSyncCompleteArgs = decode(call.arguments)?;
         Ok(PreparedManagedSubscriptionSyncComplete {
-            input: crate::models::subscription::ManagedSubscriptionSyncComplete {
+            input: crate::models::proxy_config::ManagedConfigSyncComplete {
                 plugin_id: plugin_id.to_owned(),
                 provider_id: args.provider_id,
                 remote_subscription_id: args.remote_subscription_id,
-                revision: args.revision,
+                revision: Some(args.revision),
             },
             authorization: ManagedSubscriptionAuthorization {
                 _activity: self.activity_checked(manager, plugin_id)?,

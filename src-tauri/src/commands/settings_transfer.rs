@@ -26,7 +26,7 @@ pub fn settings_transfer_export(
     window: Window,
 ) -> AppResult<TransferExport> {
     require_host(state.inner(), &window)?;
-    let current = crate::services::common::lock(state.app_config(), "app_config")?.clone();
+    let current = state.get_app_config()?;
     settings_transfer::export(&current)
 }
 #[tauri::command]

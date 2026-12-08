@@ -89,7 +89,7 @@ fn ack(stream: &mut UnixStream) {
     writeln!(
         stream,
         "{}",
-        json!({"id":SUBSCRIBE_FRAME_ID,"ok":true,"api_id":"zero.api.v1","result":"subscribed"})
+        json!({"id":SUBSCRIBE_FRAME_ID,"ok":true,"api_id":zero_api::API_ID,"result":"subscribed"})
     )
     .unwrap();
 }
@@ -123,7 +123,7 @@ async fn cold_first_eof_second_ack_publishes_only_success_and_sends_business_onc
         ack(&mut stream);
         while let Some(frame) = read_frame(&mut reader, &frames) {
             assert_eq!(frame["type"], "query");
-            if writeln!(stream,"{}",json!({"id":frame["id"],"ok":true,"api_id":"zero.api.v1","result":{"runtime":{"core_instance_id":"fixed-peer","config_revision":1}}})).is_err(){break;}
+            if writeln!(stream,"{}",json!({"id":frame["id"],"ok":true,"api_id":zero_api::API_ID,"result":{"runtime":{"core_instance_id":"fixed-peer"}}})).is_err(){break;}
         }
     });
     let connection = get_or_connect(peer.endpoint.clone(), Duration::from_secs(3)).unwrap();
@@ -197,7 +197,7 @@ fn retry_ack_wait_uses_original_deadline_instead_of_a_fresh_budget() {
         let _ = writeln!(
             stream,
             "{}",
-            json!({"id":SUBSCRIBE_FRAME_ID,"ok":true,"api_id":"zero.api.v1","result":"subscribed"})
+            json!({"id":SUBSCRIBE_FRAME_ID,"ok":true,"api_id":zero_api::API_ID,"result":"subscribed"})
         );
         assert!(read_frame(&mut reader, &frames).is_none());
     });
@@ -239,7 +239,7 @@ fn rejection_invalid_ack_and_reader_decode_errors_are_terminal_without_reconnect
                     json!({"id":SUBSCRIBE_FRAME_ID,"ok":true,"api_id":"other.api","result":"subscribed"})
                 }
                 _ => {
-                    json!({"id":SUBSCRIBE_FRAME_ID,"ok":true,"api_id":"zero.api.v1","result":"not-subscribed"})
+                    json!({"id":SUBSCRIBE_FRAME_ID,"ok":true,"api_id":zero_api::API_ID,"result":"not-subscribed"})
                 }
             };
             writeln!(stream, "{frame}").unwrap();

@@ -1,12 +1,13 @@
+pub mod android_app_update;
 pub mod app_config;
-pub mod app_config_store;
-pub(crate) mod app_database;
+pub mod app_database;
 pub(crate) mod atomic_file;
 pub mod builtin_rules;
+pub mod bypass;
 pub mod capability;
+pub mod capture_recovery;
 pub(crate) mod common;
-pub(crate) use crate::configuration::apply as config_apply;
-pub mod configuration_catalog;
+pub(crate) mod connection_export;
 pub mod connection_history_store;
 pub mod core_config;
 pub mod core_events;
@@ -14,10 +15,10 @@ pub mod core_process;
 pub mod debug_store;
 pub mod diagnostic_storage;
 pub(crate) mod diagnostics;
-pub mod domain_store;
 pub(crate) mod download;
-pub(crate) mod file_history;
+pub mod endpoint_restoration;
 pub mod file_logger;
+pub(crate) mod flow_close;
 pub(crate) mod flow_observation;
 pub mod gui_connection;
 pub mod gui_events;
@@ -28,31 +29,35 @@ pub mod ipc_observability;
 pub(crate) mod kernel_command;
 pub mod kernel_manager;
 pub mod kernel_settings;
+pub mod local_data;
 pub mod local_proxy;
 pub mod log_export;
 pub mod log_store;
 pub mod logs;
 #[cfg(target_os = "macos")]
 pub mod macos_privilege;
+pub(crate) mod mobile_notifications;
+pub mod mobile_release;
+pub(crate) mod mobile_release_scheduler;
+pub mod native_documents;
 pub(crate) mod native_operation;
+pub mod network_endpoint;
 pub mod network_probe;
 pub mod node_screen;
-pub(crate) mod ordinary_subscription_recovery;
-pub mod policy_selection;
+pub mod packet_routes;
+pub mod plugins;
 pub mod probe;
 pub mod probe_history;
 #[cfg(feature = "tool-node-probe")]
 pub(crate) mod probe_job_store;
 pub(crate) mod profile_switch;
-#[path = "proxy_config_wrapper.rs"]
 pub mod proxy_config;
 pub mod proxy_mode;
-pub(crate) use crate::configuration::route_integrity;
-pub mod rule_overlay;
-pub mod rule_set;
-#[path = "subscription_wrapper.rs"]
-pub mod subscription;
-pub(crate) mod subscription_reconciliation;
+pub mod rule_artifact;
+pub(crate) mod runtime_bridge;
+pub(crate) mod schedule_store;
+pub mod settings_transfer;
+pub mod subscription_parser;
 pub mod system_proxy;
 pub mod system_proxy_guard;
 pub(crate) mod text_encoding;
@@ -60,11 +65,9 @@ pub(crate) mod text_encoding;
 pub(crate) mod tool_job_store;
 #[cfg(any(feature = "tool-dns", feature = "tool-route"))]
 pub mod tool_jobs;
+pub mod traffic_observation;
 pub mod traffic_sampler;
 pub mod url_test;
-
-#[cfg(test)]
-mod proxy_mode_tests;
 
 use crate::errors::{AppError, AppResult};
 use std::path::PathBuf;
@@ -79,10 +82,6 @@ use std::path::PathBuf;
 ///    - Windows: `%APPDATA%/ZNet Sink`
 ///    - macOS:   `~/.config/znet-sink`
 ///    - Linux:   `$XDG_CONFIG_HOME/znet-sink` or `~/.config/znet-sink`
-///
-/// There is NO `current_dir()` fallback — that leaks dev config into
-/// production installs. If none of the above paths resolve, this returns
-/// an error so callers can decide how to handle the missing directory.
 pub(crate) fn data_dir() -> AppResult<PathBuf> {
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
@@ -116,20 +115,10 @@ pub(crate) fn data_dir() -> AppResult<PathBuf> {
         }
 
         Err(AppError::internal(
-        "cannot determine data directory: set ZNET_SINK_DATA_DIR or ensure APPDATA/HOME is available",
-    ))
+            "cannot determine data directory: set ZNET_SINK_DATA_DIR or ensure APPDATA/HOME is available",
+        ))
     }
 }
-
-pub mod bypass;
-
-pub mod plugins;
-
-pub(crate) mod schedule_store;
-
-pub mod network_endpoint;
-
-pub mod traffic_observation;
 
 #[cfg(any(target_os = "android", target_os = "ios"))]
 static MOBILE_DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -145,8 +134,6 @@ pub(crate) fn install_mobile_data_dir(path: PathBuf) -> AppResult<()> {
     let path = path
         .canonicalize()
         .map_err(|_| AppError::internal("native app container is unavailable"))?;
-    // UI and a cold JobService may initialize concurrently. The same private
-    // directory is idempotent; a different container is always rejected.
     let existing = MOBILE_DATA_DIR.get_or_init(|| path.clone());
     if existing == &path {
         Ok(())
@@ -154,21 +141,3 @@ pub(crate) fn install_mobile_data_dir(path: PathBuf) -> AppResult<()> {
         Err(AppError::internal("native app container identity changed"))
     }
 }
-
-pub mod capture_recovery;
-pub(crate) mod connection_export;
-pub mod endpoint_restoration;
-pub(crate) mod flow_close;
-pub mod local_data;
-pub(crate) mod mobile_notifications;
-pub mod mobile_release;
-pub(crate) mod mobile_release_scheduler;
-pub(crate) mod mobile_subscription_scheduler;
-pub mod native_documents;
-pub mod packet_routes;
-pub mod profile_removal;
-pub(crate) mod rule_migration_artifact;
-pub(crate) mod runtime_bridge;
-pub mod settings_transfer;
-
-pub mod android_app_update;

@@ -1,12 +1,14 @@
 use serde_json::{Map, Value};
 use tauri::{AppHandle, State};
 
+use crate::configuration::runtime_apply::{self, ApplyTrigger};
 use crate::errors::{AppError, AppResult};
 use crate::models::{
     core_process::CoreProcessState,
     gui_core::{GuiProxyMode, GuiProxyModeStatus, GuiSetProxyModeInput},
+    proxy_config::ProxyConfig,
 };
-use crate::services::{common, core_process, proxy_config, system_proxy};
+use crate::services::{common, core_process, system_proxy};
 use crate::state::app_state::AppState;
 
 mod target;
@@ -31,7 +33,7 @@ pub async fn set(
     state: State<'_, AppState>,
     input: GuiSetProxyModeInput,
 ) -> AppResult<GuiProxyModeStatus> {
-    let _operation = state.proxy_config_operation().lock().await;
+    let _operation = state.runtime_apply_lock().lock().await;
     state.ensure_client_scope(input.expected_scope.as_ref())?;
     let core_was_running =
         core_process::refresh_status(state.inner())?.state == CoreProcessState::Running;
@@ -46,72 +48,18 @@ pub async fn set(
         &input.mode,
         common::normalize_optional(input.global_outbound).as_deref(),
     )?;
-    // `mode` changes do not alter `/route/rules` or `/route/rule_sets`. Keep
-    // any routeRules / ruleSetReferences overlay bound to the previous source
-    // aligned with the updated mode digest so switching modes does not brick
-    // composition.
-    if let (Some(prev_content), Some(next_content)) =
-        (previous.content.as_ref(), candidate.content.as_ref())
-    {
-        if let (Ok(old_digest), Ok(new_digest)) = (
-            crate::configuration::route_rules::source_digest(prev_content),
-            crate::configuration::route_rules::source_digest(next_content),
-        ) {
-            if old_digest != new_digest {
-                let mut app = common::lock(state.app_config(), "app_config")?.clone();
-                let mut updated_overlay = false;
-                if let Some(edits) = app.profile_edits.get_mut(&previous.id) {
-                    for key in ["routeRules", "ruleSetReferences"] {
-                        if let Some(obj) = edits.get_mut(key).and_then(Value::as_object_mut) {
-                            if obj.get("sourceDigest").and_then(Value::as_str)
-                                == Some(old_digest.as_str())
-                            {
-                                obj.insert(
-                                    "sourceDigest".into(),
-                                    Value::String(new_digest.clone()),
-                                );
-                                updated_overlay = true;
-                            }
-                        }
-                    }
-                }
-                if updated_overlay {
-                    let config_path = crate::services::app_config_store::default_config_path()?;
-                    crate::services::app_config_store::save(&config_path, &app)?;
-                    *common::lock(state.app_config(), "app_config")? = app;
-                }
-            }
-        }
-    }
-    // The same confirmed apply-and-persist path owns profile edits, subscription
-    // updates and mode changes. A rejected/timed-out apply never implies restart.
-    proxy_config::upsert_runtime_locked(app_handle.clone(), profile_input(candidate)).await?;
+    candidate.updated_at_unix_ms = common::now_unix_ms();
+    state
+        .db()
+        .upsert_proxy_config(&mut candidate, Some(previous.revision), false)?;
+    state.sync_memory_from_db()?;
+
+    let _ = runtime_apply::apply_active_locked(state.inner(), ApplyTrigger::RouteEdited).await?;
     let restart = core_was_running && input.restart_core.unwrap_or(false);
     if restart {
-        let result = crate::commands::core_process::restart_managed(app_handle.clone())
+        crate::commands::core_process::restart_managed(app_handle.clone())
             .await
-            .and_then(|result| result.require_restored());
-        if let Err(mut error) = result {
-            match proxy_config::upsert_runtime_locked(app_handle.clone(), profile_input(previous))
-                .await
-            {
-                Err(rollback) => error
-                    .message
-                    .push_str(&format!("; mode rollback failed: {}", rollback.message)),
-                Ok(_) => {
-                    if let Err(rollback) =
-                        crate::commands::core_process::restart_managed(app_handle.clone())
-                            .await
-                            .and_then(|result| result.require_restored())
-                    {
-                        error
-                            .message
-                            .push_str(&format!("; runtime rollback failed: {}", rollback.message));
-                    }
-                }
-            }
-            return Err(error);
-        }
+            .and_then(|result| result.require_restored())?;
     }
     Ok(build_status_from_active(
         active_proxy_config(state.inner())?.as_ref(),
@@ -124,31 +72,12 @@ pub async fn set(
     .await)
 }
 
-fn profile_input(
-    profile: crate::models::proxy_config::ProxyConfigProfile,
-) -> crate::models::proxy_config::ProxyConfigUpsert {
-    crate::models::proxy_config::ProxyConfigUpsert {
-        id: Some(profile.id),
-        name: profile.name,
-        kernel: Some(profile.kernel),
-        format: Some(profile.format),
-        path: profile.path,
-        content: profile.content,
-        active: Some(profile.active),
-    }
-}
-
-fn active_proxy_config(
-    state: &AppState,
-) -> AppResult<Option<crate::models::proxy_config::ProxyConfigProfile>> {
-    Ok(common::lock(state.proxy_configs(), "proxy_config")?
-        .iter()
-        .find(|profile| profile.active)
-        .cloned())
+fn active_proxy_config(state: &AppState) -> AppResult<Option<ProxyConfig>> {
+    state.get_active_proxy_config()
 }
 
 async fn build_status_from_active(
-    active: Option<&crate::models::proxy_config::ProxyConfigProfile>,
+    active: Option<&ProxyConfig>,
     exported: bool,
     core_running: bool,
     restarted_core: bool,

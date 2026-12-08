@@ -22,17 +22,13 @@ const PROTOCOLS: &[ProtocolAdapter] = &[ProtocolAdapter {
 }];
 /// Read the static node sources, including the client-owned definitions.
 pub(crate) fn active_source(state: &crate::state::app_state::AppState) -> AppResult<Option<Value>> {
-    use crate::services::common::lock;
-    let active = lock(state.proxy_configs(), "proxy_config")?
-        .iter()
-        .find(|profile| profile.active)
-        .and_then(|profile| profile.content.clone());
+    let active = state
+        .get_active_proxy_config()?
+        .and_then(|profile| profile.content);
+    let user_endpoints = state.get_app_config()?.user_endpoints;
     active
         .map(|mut source| {
-            merge(
-                &mut source,
-                &lock(state.app_config(), "app_config")?.user_endpoints,
-            )?;
+            merge(&mut source, &user_endpoints)?;
             Ok(source)
         })
         .transpose()

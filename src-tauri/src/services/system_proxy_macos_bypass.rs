@@ -1,5 +1,3 @@
-use super::*;
-
 pub(super) fn parse(output: &str) -> Vec<String> {
     output
         .lines()

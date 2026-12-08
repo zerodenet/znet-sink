@@ -19,16 +19,15 @@ const service = readFileSync('src/lib/services/dns-config.ts', 'utf8');
 const panel = readFileSync('src/lib/components/settings/DnsSettingsPanel.svelte', 'utf8');
 const selectContent = readFileSync('src/lib/components/ui/select/select-content.svelte', 'utf8');
 const runtime = readFileSync('src-tauri/src/kernel/zero/runtime.rs', 'utf8');
+const compose = readFileSync('src-tauri/src/configuration/compose.rs', 'utf8');
 const parsing = readFileSync('src-tauri/src/kernel/zero/parsing.rs', 'utf8');
 const guiCore = readFileSync('src-tauri/src/commands/gui_core.rs', 'utf8');
-const dnsTransaction = readFileSync('src-tauri/src/commands/gui_core/dns_transaction.rs', 'utf8');
 const tunPanel = readFileSync('src/lib/components/settings/TunSettingsPanel.svelte', 'utf8');
 const recoveryActions = readFileSync('src/lib/components/core/ErrorRecoveryActions.svelte', 'utf8');
 const configService = readFileSync('src/lib/services/config.ts', 'utf8');
 const ruleOverlay = readFileSync('src-tauri/src/configuration/dns.rs', 'utf8');
-const proxyConfig = readFileSync('src-tauri/src/services/proxy_config.rs', 'utf8');
+const runtimeApply = readFileSync('src-tauri/src/configuration/runtime_apply.rs', 'utf8');
 
-assert.match(service, /enabled: draft\.mode !== 'disabled'/);
 assert.match(service, /config: clone\(draft\.dns\)/);
 assert.match(service, /export function setDnsMode\(/);
 assert.match(service, /rule\.server === oldName \? name : rule\.server/);
@@ -77,7 +76,7 @@ assert.match(panel, /单独超时/);
 assert.match(panel, /getConfigProxyNodes/);
 assert.match(panel, /getConfigPolicyGroups/);
 assert.match(panel, /Promise\.all\(\[getConfigProxyNodes\(\), getConfigPolicyGroups\(\)\]\)/);
-assert.match(panel, /dnsRouteTargetOptions\(\.\.\.configTargets\)/);
+assert.match(panel, /dnsRouteTargetOptions\(configTargets\[0\], configTargets\[1\]\)/);
 assert.match(panel, /aria-label="真实地址映射"/);
 assert.match(panel, /changeReverseMapping\('max_domains_per_address'/);
 assert.match(panel, /getGuiTunStatus/);
@@ -94,7 +93,7 @@ assert.match(panel, /function openAddDispatch\(\)/);
 assert.match(panel, /function openEditDispatch\(index: number\)/);
 assert.match(panel, /class="dispatch-dialog-form"/);
 assert.match(panel, /function buildDispatchConditionFromForm\(\): Record<string, unknown>/);
-assert.match(panel, /getEffectiveRuleSetOptions/);
+assert.match(panel, /loadEffectiveRuleSetOptions/);
 assert.match(panel, /aria-label="DNS 分流规则集"/);
 assert.match(panel, /可选活动配置和客户端管理的已就绪规则集/);
 assert.match(panel, /<SegmentedControl\.Root value=\{dispatchEditorMode\}[\s\S]*?aria-label="DNS 分流条件编辑方式"/);
@@ -120,32 +119,25 @@ assert.match(recoveryActions, /store\.openSettings\('about'\)/);
 assert.match(recoveryActions, /预览诊断导出/);
 assert.doesNotMatch(recoveryActions, /guiExportDiagnostics/);
 assert.match(guiCore, /pub fn gui_inspect_dns_effective_config/);
-assert.match(guiCore, /compose_effective_config_with_dns/);
 assert.match(guiCore, /dns_apply::apply/);
-assert.match(dnsTransaction, /dnsRollback/);
-assert.match(dnsTransaction, /restored_last_known_good/);
-// DNS/TUN/storage failure behavior is exercised by the Rust transaction tests.
 assert.match(configService, /ruleSetSignal\.markChanged\(\)/);
-assert.match(runtime, /json!\(tun\.dns_hijack\)/);
+assert.match(compose, /json!\(tun\.dns_hijack\)/);
+assert.match(runtime, /assert_eq!\(params\["dns_hijack"\], true\)/);
 assert.match(parsing, /"original_ip", "originalIp"/);
 assert.match(parsing, /"fake_ip_reverse_status", "fakeIpReverseStatus"/);
 assert.match(parsing, /"connection_attempts"/);
 assert.match(parsing, /"retired_addresses"/);
-assert.match(ruleOverlay, /resolve_dns_detours\(config, &mut dns\)\?/);
+assert.match(ruleOverlay, /resolve_dns_detours\(config, &mut resolved\)\?/);
 assert.match(ruleOverlay, /route_final_dns_detour/);
 assert.match(ruleOverlay, /HashSet::from\(\["direct"\.to_owned\(\), "block"\.to_owned\(\)\]\)/);
 assert.ok(selectContent.includes('max-h-[min(20rem,calc(100dvh-1rem),var(--bits-floating-available-height,20rem))]'));
 assert.ok(selectContent.includes('min-h-0') && selectContent.includes('max-h-72'));
 assert.doesNotMatch(selectContent, /--bits-select-/);
-const activation = proxyConfig.slice(proxyConfig.indexOf('pub async fn activate_runtime'));
-const validateIndex = activation.indexOf('validate_config(content.clone(), options.clone())');
-const applyIndex = activation.indexOf('match crate::configuration::capture_apply::apply_profile(');
 assert.ok(
-  validateIndex >= 0 && applyIndex >= 0 && validateIndex < applyIndex,
-  'profile activation must validate the composed target config before confirmed hot apply',
+  runtimeApply.includes('compose::build_runtime_config(') &&
+    runtimeApply.includes('ApplyStatus::Succeeded'),
+  'runtime apply must compose target config through the single deterministic generator',
 );
-
-assert.doesNotMatch(activation, /Err\(_\)\s*=>/);
 
 const features = projectClientKernelFeatures({
   available: true,
@@ -244,13 +236,12 @@ const literalAliDns = {
   answer: { type: 'fake_ip', cidr: '198.18.0.0/15', ttl_seconds: 86400, exclude_domains: [] },
   policy: { address_family: 'prefer_ipv4' },
 };
-const literalAliDraft = readDnsSettings({ enabled: true, dnsHijack: true, config: literalAliDns });
+const literalAliDraft = readDnsSettings({ dnsHijack: true, config: literalAliDns });
 assert.deepEqual(JSON.parse(JSON.stringify(literalAliDraft.dns)), literalAliDns,
   'custom literal DoH must not be replaced with a template');
 assert.equal(validateDnsDraft(literalAliDraft).some((issue) => issue.severity === 'error'), false);
 
 const repeatedPrimaryFallback = readDnsSettings({
-  enabled: true,
   dnsHijack: false,
   config: {
     ...recommendedDns,
@@ -265,7 +256,6 @@ assert.equal(
 );
 
 const sourceWithCnameTarget = {
-  enabled: true,
   dnsHijack: true,
   config: {
     ...capableFakeIp,
@@ -283,7 +273,6 @@ assert.deepEqual(projectDnsSettings(sourceWithCnameTarget, loaded), sourceWithCn
 assert.deepEqual(parseDnsConfig(sourceWithCnameTarget.config), sourceWithCnameTarget.config);
 
 const followRouteFinalDraft = readDnsSettings({
-  enabled: true,
   dnsHijack: false,
   config: {
     ...capableFakeIp,
@@ -315,14 +304,14 @@ const detourTargets = dnsRouteTargetOptions([
 const targetTags = new Set(detourTargets.map(target => target.tag));
 assert.deepEqual([...targetTags].sort(), ['Proxy', 'block', 'direct', 'multi-peer', 'node-a', 'wg-a'].sort());
 for (const detour of ['wg-a', 'multi-peer', 'node-a', 'Proxy', 'direct', 'block']) {
-  const candidate = readDnsSettings({enabled: true, dnsHijack: false, config: {
+  const candidate = readDnsSettings({dnsHijack: false, config: {
     servers: {system: {type: 'system'}, private: {type: 'udp', host: '192.168.1.180', detour}},
     default_server: 'system', policy: {node_server: 'system'},
     dispatch: [{condition: {type: 'domain', values: ['office.internal.test']}, server: 'private'}],
   }});
   assert.equal(validateDnsDraft(candidate, {routeTargetTags: targetTags})
     .some(issue => issue.field === 'servers.private.detour'), false, detour);
-  assert.equal(projectDnsSettings({enabled: true, dnsHijack: false, config: candidate.dns}, candidate)
+  assert.equal(projectDnsSettings({dnsHijack: false, config: candidate.dns}, candidate)
     .config.servers.private.detour, detour);
   candidate.dns.servers.private.detour = 'removed-wireguard';
   assert.equal(validateDnsDraft(candidate, {routeTargetTags: targetTags})
@@ -338,12 +327,6 @@ const realMode = setDnsMode(loaded, 'real', {
 assert.equal(realMode.dns.answer.type, 'real');
 assert.equal(realMode.dnsHijack, true);
 assert.deepEqual(realMode.dns.dispatch, sourceWithCnameTarget.config.dispatch);
-
-const disabledMode = setDnsMode(loaded, 'disabled', { features: fullFeatures });
-const disabledProjection = projectDnsSettings(sourceWithCnameTarget, disabledMode);
-assert.equal(disabledProjection.enabled, false);
-assert.equal(disabledProjection.dnsHijack, false);
-assert.deepEqual(disabledProjection.config, sourceWithCnameTarget.config);
 
 const restoredFakeIp = setDnsMode(realMode, 'fake_ip', {
   features: fullFeatures,

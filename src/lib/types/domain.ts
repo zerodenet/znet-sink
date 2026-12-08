@@ -1,45 +1,79 @@
-// Mirror of Rust models::proxy_config, subscription, rule_set
+// Mirror of Rust v2 unified models::proxy_config, rule_set, route_editor, runtime_apply
 
-export interface ProxyConfigProfile {
-  id: string;
-  name: string;
-  kernel: string;
-  format: string;
-  path?: string;
-  content?: unknown;
-  active: boolean;
-  policySelections?: Record<string, string>;
-  managedSource?: ManagedSubscriptionSource;
-  updatedAtUnixMs: number;
-  capabilities: ProxyConfigCapabilities;
+export type SubscriptionFormat = 'auto' | 'zero-base64-json' | 'clash-yaml';
+
+export interface SubscriptionOptions {
+  url: string;
+  enabled: boolean;
+  updateIntervalSecs: number;
+  format: SubscriptionFormat;
+  userAgent?: string | null;
+
+  etag?: string | null;
+  lastModified?: string | null;
+  contentSha256?: string | null;
+
+  lastUpdatedAtUnixMs?: number | null;
+  lastCheckedAtUnixMs?: number | null;
+  lastError?: string | null;
+
+  nodeCount?: number | null;
+  uploadBytes?: number | null;
+  downloadBytes?: number | null;
+  usedBytes?: number | null;
+  totalBytes?: number | null;
+  expireAtUnixMs?: number | null;
 }
 
-export interface ManagedSubscriptionSource {
+export interface ManagedSource {
   pluginId: string;
   providerId: string;
   remoteSubscriptionId: string;
-  revision?: string;
-  sourceName?: string;
+  revision?: string | null;
+  sourceName?: string | null;
+  sealed: boolean;
 }
 
-export interface ProxyConfigUpsert {
-  id?: string;
+export type ProxyRuleSetSource =
+  | {
+      kind: 'remote';
+      url: string;
+      format: string;
+      updateIntervalSecs?: number | null;
+      userAgent?: string | null;
+    }
+  | {
+      kind: 'builtin';
+      id: string;
+    }
+  | {
+      kind: 'local';
+    };
+
+export interface ProxyRuleSet {
+  tag: string;
   name: string;
-  kernel?: string;
-  format?: string;
-  path?: string;
-  content?: unknown;
-  active?: boolean;
+  source: ProxyRuleSetSource;
+  readOnly: boolean;
+  etag?: string | null;
+  lastModified?: string | null;
+  rawSha256?: string | null;
+  artifactSha256?: string | null;
+  entryCount?: number | null;
+  lastCheckedAtUnixMs?: number | null;
+  lastUpdatedAtUnixMs?: number | null;
+  lastError?: string | null;
 }
 
-export interface ProxyConfigImport {
-  id?: string;
-  name: string;
-  kernel?: string;
-  format?: string;
-  path?: string;
-  content?: string;
-  active?: boolean;
+export interface EndpointDirections {
+  inbound?: boolean;
+  outbound?: boolean;
+}
+
+export interface EndpointPreference {
+  protocol: string;
+  enabled?: boolean;
+  directions?: EndpointDirections;
 }
 
 export interface ProxyConfigCapabilities {
@@ -52,102 +86,121 @@ export interface ProxyConfigCapabilities {
   featureKeys: string[];
 }
 
-export interface SubscriptionProfile {
+/** Minimum independent proxy configuration unit. Subscriptions are an optional attribute. */
+export interface ProxyConfig {
   id: string;
   name: string;
-  url: string;
-  enabled: boolean;
-  kernel: string;
-  format: string;
-  targetProxyConfigId?: string;
-  managedSource?: ManagedSubscriptionSource;
-  /** Persisted selector choices keyed by policy-group tag. */
-  policySelections: Record<string, string>;
-  /** Auto-sync interval in seconds. When set and enabled, the
-   * background scheduler re-syncs this subscription. */
-  updateIntervalSecs?: number;
-  /** Custom User-Agent used when fetching this subscription. */
-  userAgent?: string;
-  /** Number of proxy nodes detected during the last sync. */
-  nodeCount?: number;
-  uploadBytes?: number;
-  downloadBytes?: number;
-  /** Provider-reported aggregate use for a managed subscription. */
-  usedBytes?: number;
-  totalBytes?: number;
-  /** Subscription expiry (ms since epoch). */
-  expireAtUnixMs?: number;
+  position: number;
+  content?: unknown;
+  subscription?: SubscriptionOptions | null;
+  selections: Record<string, string>;
+  ruleSets: ProxyRuleSet[];
+  endpointPreferences?: Record<string, EndpointPreference>;
+  managedSource?: ManagedSource | null;
+  revision: number;
+  createdAtUnixMs: number;
   updatedAtUnixMs: number;
-  lastSyncAtUnixMs?: number;
-  lastError?: string;
+  capabilities: ProxyConfigCapabilities;
 }
 
-export interface SubscriptionUpsert {
-  id?: string;
+export interface CreateProxyConfigInput {
+  name: string;
+  content: unknown;
+  activate?: boolean;
+}
+
+export interface ImportProxyConfigInput {
+  name: string;
+  content?: string | null;
+  path?: string | null;
+  activate?: boolean;
+}
+
+export interface SubscriptionOptionsPatch {
+  url?: string;
+  enabled?: boolean;
+  updateIntervalSecs?: number;
+  format?: string;
+  userAgent?: string | null;
+}
+
+export interface UpdateProxyConfigInput {
+  id: string;
+  expectedRevision?: number;
+  name?: string;
+  content?: unknown;
+  subscription?: SubscriptionOptionsPatch;
+}
+
+export interface AddSubscriptionInput {
   name: string;
   url: string;
   enabled?: boolean;
-  kernel?: string;
-  format?: string;
-  targetProxyConfigId?: string;
   updateIntervalSecs?: number;
-  userAgent?: string;
+  format?: string;
+  userAgent?: string | null;
+  activate?: boolean;
 }
 
-export interface SubscriptionSyncAllOutcome {
+export interface RemoveProxyConfigInput {
+  id: string;
+  replacementId?: string | null;
+}
+
+export interface RemoveProxyConfigOutcome {
+  removedId: string;
+  wasActive: boolean;
+  nextActiveId?: string | null;
+  stoppedRuntime: boolean;
+}
+
+export type ApplyStatus =
+  | 'not-submitted'
+  | 'in-progress'
+  | 'succeeded'
+  | 'failed'
+  | 'unknown';
+
+export type ApplyTrigger =
+  | 'switch-config'
+  | 'config-edited'
+  | 'subscription-updated'
+  | 'rule-set-updated'
+  | 'app-settings-changed'
+  | 'protected-load'
+  | 'core-startup';
+
+export interface ApplyOutcome {
+  status: ApplyStatus;
+  trigger: ApplyTrigger;
+  proxyConfigId?: string | null;
+  effectiveDigest?: string | null;
+  reloadedHot: boolean;
+  restartedCore: boolean;
+  message?: string | null;
+}
+
+export interface SyncProxyConfigOutcome {
+  config: ProxyConfig;
+  contentUpdated: boolean;
+  ruleSetsUpdated: number;
+  applyOutcome?: ApplyOutcome | null;
+}
+
+export interface SyncFailureItem {
+  id: string;
+  name: string;
+  message: string;
+}
+
+export interface SyncAllOutcome {
   total: number;
   succeeded: number;
   failed: number;
+  errors: SyncFailureItem[];
 }
 
-export interface SubscriptionRemovalPreview {
-  subscriptionId: string;
-  targetProxyConfig?: {
-    id: string;
-    name: string;
-    active: boolean;
-    sharedBySubscriptionCount: number;
-  };
-  managedRuleSetCount: number;
-}
-
-export interface SubscriptionRemovalOutcome {
-  removedProxyConfig: boolean;
-  removedManagedRuleSetCount: number;
-}
-
-export interface RuleSetProfile {
-  id: string;
-  name: string;
-  enabled: boolean;
-  builtIn: boolean;
-  provenance?: RuleSetProvenance;
-  managedBySubscriptionId?: string;
-  commonBinding?: CommonRuleBinding;
-  semanticIr: ZeroRuleIr;
-  source?: RuleSetSource;
-  sourceState: RuleSetSourceState;
-  artifact?: ZrsArtifact;
-  updatedAtUnixMs: number;
-  lastSyncAtUnixMs?: number;
-  lastError?: string;
-}
-
-export interface RuleSetSummary {
-  id: string;
-  name: string;
-  enabled: boolean;
-  builtIn: boolean;
-  provenance?: RuleSetProvenance;
-  commonBinding?: CommonRuleBinding;
-  editableRuleCount: number;
-  source?: RuleSetSource;
-  sourceState: RuleSetSourceState;
-  artifact?: ZrsArtifact;
-  updatedAtUnixMs: number;
-  lastSyncAtUnixMs?: number;
-  lastError?: string;
-}
+// ── Built-in read-only rule-set library ──
 
 export interface RuleSetProvenance {
   repository: string;
@@ -158,60 +211,60 @@ export interface RuleSetProvenance {
   irSha256: string;
 }
 
-export type CommonRuleAction = 'final' | 'proxy' | 'direct' | 'reject';
-export interface CommonRuleBinding { enabled: boolean; action: CommonRuleAction; order: number; }
-export interface CommonRuleBindingInput { ruleSetId: string; enabled: boolean; action: CommonRuleAction; order: number; }
-export interface CommonRuleInjectionStatus {
-  enabled: boolean;
-  effective: boolean;
-  mode?: 'global' | 'rule' | 'direct';
-  eligibleCount: number;
-  injectedCount: number;
-  reason?: string;
-}
-
-export type ZeroRuleType = 'domain_exact' | 'domain_suffix' | 'domain_keyword' | 'ipv4_cidr' | 'ipv6_cidr';
-export interface ZeroRule { type: ZeroRuleType; value: string; }
-export interface ZeroRuleIr { version: 1; name?: string; rules: ZeroRule[]; }
-export interface RuleSetKernelPayload { id: string; name: string; zrsPath: string; checksum: number; }
-export interface EffectiveRuleSetOption { tag: string; name: string; source: 'builtin' | 'subscription' | 'remote' | 'local' | 'profile'; }
-
-export interface RuleSetSource {
-  url: string;
-  format: 'auto' | 'zero-rule-ir-v1' | 'clash-classical-yaml';
-  updateIntervalSecs?: number;
-  userAgent?: string;
-}
-
-export interface RuleSetSourceState {
-  etag?: string;
-  lastModified?: string;
-  contentSha256?: string;
-  contentBytes?: number;
-  lastCheckedAtUnixMs?: number;
-}
-
-export interface ZrsArtifact {
-  path: string;
-  majorVersion: number;
-  minorVersion: number;
-  checksum: number;
-  fileSize: number;
-  entryCount: number;
-  builtAtUnixMs: number;
-}
-
-export interface RuleSetUpsert {
-  id?: string;
+export interface BuiltinRuleSet {
+  id: string;
+  tag: string;
   name: string;
-  enabled?: boolean;
-  semanticIr?: ZeroRuleIr;
-  source?: RuleSetSource;
+  artifactSha256: string;
+  entryCount: number;
+  provenance: RuleSetProvenance;
 }
 
-export interface RuleSetSyncAllOutcome {
+export interface RuleSetUpdateSummary {
   total: number;
   updated: number;
   unchanged: number;
   failed: number;
+  errors: SyncFailureItem[];
+}
+
+// ── Direct Route Editor ──
+
+export interface RouteRuleRow {
+  id: string;
+  enabled: boolean;
+  rule: Record<string, unknown>;
+}
+
+export interface RouteTargetOption {
+  kind: string;
+  tag: string;
+  label: string;
+}
+
+export interface RouteEditorSnapshot {
+  configId: string;
+  configName: string;
+  revision: number;
+  readOnlyReason?: string | null;
+  rules: RouteRuleRow[];
+  finalAction: Record<string, unknown>;
+  targets: RouteTargetOption[];
+  ruleSets: ProxyRuleSet[];
+  builtinRuleSets: BuiltinRuleSet[];
+}
+
+export interface SaveRoutesInput {
+  configId: string;
+  expectedRevision: number;
+  rules: RouteRuleRow[];
+  finalAction: Record<string, unknown>;
+  attachBuiltinRuleSetIds?: string[];
+}
+
+export interface SaveRoutesOutcome {
+  configId: string;
+  revision: number;
+  applied: boolean;
+  applyOutcome?: ApplyOutcome | null;
 }

@@ -1,40 +1,60 @@
 <script lang="ts">
-  import DnsServerMigrationDialog from './DnsServerMigrationDialog.svelte';
-  import type { DnsMigrationMode } from '$lib/features/dns-migration/types';
-  import { migrationFailure } from '$lib/features/dns-migration/state';
   import { optionalMobileNavigation } from '$lib/features/mobile/context';
   import { untrack } from 'svelte';
-  const dnsNavigation=untrack(()=>optionalMobileNavigation());
-  let migrationMode=$state<DnsMigrationMode>('delete'),migrationSavedMode=$state<DnsMigrationMode>('delete');
-  let migrationOpen=$state(false),migrationRequestedName=$state<string|null>(null),migrationBusy=$state(false),migrationUnknown=$state(false),migrationPending=$state(false),migrationNeedsReload=$state(false);
-  function migrationState(value:{busy:boolean;unknown:boolean;mode:DnsMigrationMode}){migrationBusy=value.busy;migrationUnknown=value.unknown;if(value.unknown)migrationMode=value.mode;}
-  async function migrationSaved(mode:DnsMigrationMode){migrationSavedMode=mode;migrationPending=true;migrationNeedsReload=true;const loaded=await load();if(alive){migrationNeedsReload=!loaded;saved=false;savedPending=true;}}
-  async function rereadMigration(){const loaded=await load();if(alive)migrationNeedsReload=!loaded;}
-  async function discardForMigration(){discardDraft();await load();}
-  function migrationWorkspace(){if(saving||migrationBusy||migrationUnknown)return;if(dnsNavigation)dnsNavigation.open('workspace');else{store.settingsSection='config';store.activeTab='settings';}}
+  const dnsNavigation = untrack(() => optionalMobileNavigation());
 
-  import {saveProfileSettings, restoreProfileSettings, isLocallyEdited, type ProfileSettings} from '$lib/services/profile-settings';
-  let profileSnapshot = $state<ProfileSettings | null>(null);
+  interface EffectiveRuleSetOption {
+    tag: string;
+    name: string;
+    source: 'builtin' | 'remote' | 'local';
+  }
+
+  async function loadEffectiveRuleSetOptions(): Promise<EffectiveRuleSetOption[]> {
+    const [appConfig, builtins] = await Promise.all([getAppConfig(), listBuiltinRuleSets()]);
+    const result: EffectiveRuleSetOption[] = [];
+    const seen = new Set<string>();
+    if (appConfig.activeProxyConfigId) {
+      const active = await getProxyConfig(appConfig.activeProxyConfigId).catch(() => null);
+      for (const rs of active?.ruleSets ?? []) {
+        if (seen.has(rs.tag)) continue;
+        seen.add(rs.tag);
+        result.push({
+          tag: rs.tag,
+          name: rs.name,
+          source: rs.source.kind === 'builtin' ? 'builtin' : rs.source.kind === 'remote' ? 'remote' : 'local',
+        });
+      }
+    }
+    for (const b of builtins) {
+      if (seen.has(b.tag)) continue;
+      seen.add(b.tag);
+      result.push({ tag: b.tag, name: b.name, source: 'builtin' });
+    }
+    return result;
+  }
+
   async function loadGlobalDnsSettings() {
-    const profile = await getProfileSettings();
-    const source = profile.settings.dns;
-    return {profile, source, draft: readDnsSettings(source)};
+    const appConfig = await getAppConfig();
+    const source: DnsSettingsInput = {
+      config: appConfig.dns,
+      dnsHijack: appConfig.systemProxy.tun.dnsHijack,
+    };
+    return { source, draft: readDnsSettings(source) };
   }
-  async function applyGlobalDnsSettings(source: DnsSettingsInput, draft: DnsSettingsDraft) {
-    if (!profileSnapshot) throw new Error('请先读取当前配置');
-    const issues = validateDnsDraft(draft).filter(issue => issue.severity === 'error');
-    if (issues.length) throw new Error(issues.map(issue => issue.message).join('；'));
-    const next = projectDnsSettings(source, draft);
-    profileSnapshot = await saveProfileSettings(profileSnapshot, {dns: next});
-    savedPending = profileSnapshot.applied === false;
-    return profileSnapshot.settings.dns;
-  }
-  async function restoreDnsSource() {
-    if (!profileSnapshot || saving) return;
-    saving = true;
-    try { const next = await restoreProfileSettings(profileSnapshot, 'dns'); if (alive) { profileSnapshot = next; source = next.settings.dns; acceptDraft(readDnsSettings(source)); } }
-    catch (cause) {error = getAppErrorMessage(cause, '恢复 DNS 配置失败');}
-    finally {saving = false;}
+
+  async function applyGlobalDnsSettings(currentSource: DnsSettingsInput, nextDraft: DnsSettingsDraft) {
+    const issues = validateDnsDraft(nextDraft).filter((issue) => issue.severity === 'error');
+    if (issues.length) throw new Error(issues.map((issue) => issue.message).join('；'));
+    const next = projectDnsSettings(currentSource, nextDraft);
+    const [updated, outcome] = await updateAppConfigWithOutcome({
+      dns: next.config,
+      ...(next.dnsHijack !== undefined ? { systemProxy: { tun: { dnsHijack: next.dnsHijack } } } : {}),
+    });
+    savedPending = outcome == null || outcome.status !== 'succeeded';
+    return {
+      config: updated.dns,
+      dnsHijack: updated.systemProxy.tun.dnsHijack,
+    };
   }
 
   import * as SegmentedControl from '$lib/components/AppSegmentedControl';
@@ -65,15 +85,16 @@
     setDnsMode,
     validateDnsDraft,
   } from '$lib/services/dns-config';
-  import { getEffectiveRuleSetOptions } from '$lib/services/config';
+  import { getProxyConfig, listBuiltinRuleSets } from '$lib/services/config';
   import { dnsRouteTargetOptions, type DnsRouteTargetOption } from '$lib/services/dns-route-targets';
   import {
-    getProfileSettings,
+    getAppConfig,
     getAppErrorInfo,
     getAppErrorMessage,
     getConfigPolicyGroups,
     getConfigProxyNodes,
     guiInspectDnsEffectiveConfig,
+    updateAppConfigWithOutcome,
     type DnsEffectiveConfigInspection,
   } from '$lib/services/core';
   import { compactConfigValue, effectiveConfigDiff } from '$lib/services/config-diff';
@@ -82,7 +103,6 @@
   import { store } from '$lib/services/store.svelte';
   import type { DnsKernelCompatibility } from '$lib/services/dns-config';
   import type { DnsAddressFamilyPolicy, DnsDispatchConfig, DnsMode, DnsPolicyConfig, DnsServerConfig, DnsServerType, DnsSettingsDraft, DnsSettingsInput } from '$lib/types/dns';
-  import type { EffectiveRuleSetOption } from '$lib/types/domain';
 
   let loading = $state(true);
   let saving = $state(false);
@@ -337,10 +357,8 @@
   function ruleSetSourceLabel(ruleSetSource: EffectiveRuleSetOption['source']): string {
     return ({
       builtin: '内置',
-      subscription: '订阅',
-      remote: '外部来源',
+      remote: '远端',
       local: '本地',
-      profile: '活动配置',
     } as const)[ruleSetSource];
   }
 
@@ -425,7 +443,6 @@
       return;
     }
     draft = readDnsSettings({
-      enabled: draft.mode !== 'disabled',
       config,
       dnsHijack: draft.dnsHijack,
     });
@@ -450,9 +467,9 @@
         loadGlobalDnsSettings(),
         getDnsKernelCompatibility(),
         getGuiTunStatus().catch(() => null),
-        getEffectiveRuleSetOptions().then(
-          options => ({ options, error: '' }),
-          cause => ({ options: null, error: getAppErrorMessage(cause, '读取规则集引用失败') }),
+        loadEffectiveRuleSetOptions().then(
+          (options) => ({ options, error: '' }),
+          (cause) => ({ options: null, error: getAppErrorMessage(cause, '读取规则集引用失败') }),
         ),
         Promise.all([getConfigProxyNodes(), getConfigPolicyGroups()]).catch(() => null),
       ]);
@@ -474,7 +491,6 @@
               { features: kernelCompatibility.features, addressFamily: automaticAddressFamilyPolicy },
             ),
           };
-      profileSnapshot = result.profile;
       source = result.source;
       acceptDraft(nextDraft);
       compatibility = kernelCompatibility;
@@ -483,7 +499,7 @@
       ruleSetReferenceError = ruleGeneration === ruleSetReadGeneration
         ? effectiveRuleSets.error : '读取期间规则集或来源已变化，请重新核对引用。';
       routeTargetsKnown = configTargets !== null;
-      routeTargetOptions = configTargets ? dnsRouteTargetOptions(...configTargets) : [];
+      routeTargetOptions = configTargets ? dnsRouteTargetOptions(configTargets[0], configTargets[1]) : [];
       jsonDialogOpen = false;
       nativeJson = JSON.stringify(result.source.config ?? nextDraft.dns, null, 2);
       nativeError = '';
@@ -520,12 +536,10 @@
 
   async function refreshRuleSetReferences() {
     const generation = readGeneration;
-    const profile = profileSnapshot;
     const request = ++ruleSetReadGeneration;
-    const current = () => alive && generation === readGeneration
-      && profile === profileSnapshot && request === ruleSetReadGeneration;
+    const current = () => alive && generation === readGeneration && request === ruleSetReadGeneration;
     try {
-      const options = await getEffectiveRuleSetOptions();
+      const options = await loadEffectiveRuleSetOptions();
       if (!current()) return;
       ruleSetOptions = options;
       ruleSetReferencesKnown = true;
@@ -534,7 +548,6 @@
       if (!current()) return;
       ruleSetReferencesKnown = false;
       ruleSetReferenceError = getAppErrorMessage(cause, '读取规则集引用失败');
-      // Cached options stay visible as history; a failed read cannot prove deletion.
     }
   }
 
@@ -576,9 +589,8 @@
     effectiveInspection = null;
     try {
       const input = JSON.parse(JSON.stringify({
-        enabled: draft.mode !== 'disabled',
         config: draft.dns,
-        dnsHijack: draft.mode !== 'disabled' && draft.dnsHijack,
+        dnsHijack: draft.dnsHijack,
       })) as DnsSettingsInput;
       effectiveInspection = await guiInspectDnsEffectiveConfig(input);
     } catch (cause) {
@@ -783,17 +795,38 @@
   }
 
   function removeServer(name: string) {
-    if (!draft || saving || migrationBusy) return;
-    migrationRequestedName = name;
-    migrationMode = 'delete';
-    migrationOpen = true;
+    if (!draft || saving) return;
+    const remaining = Object.keys(draft.dns.servers).filter((key) => key !== name);
+    if (remaining.length === 0) {
+      error = '至少保留一个 DNS 服务器';
+      return;
+    }
+    delete draft.dns.servers[name];
+    if (draft.dns.default_server === name) {
+      draft.dns.default_server = remaining[0];
+    }
+    draft.dns.dispatch = draft.dns.dispatch.filter((rule) => rule.server !== name);
+    if (draft.dns.policy) {
+      if (draft.dns.policy.node_server === name) draft.dns.policy.node_server = undefined;
+      if (draft.dns.policy.direct_server === name) draft.dns.policy.direct_server = undefined;
+      if (draft.dns.policy.fallback_servers) {
+        draft.dns.policy.fallback_servers = draft.dns.policy.fallback_servers.filter((s) => s !== name);
+      }
+      if (draft.dns.policy.node_fallback_servers) {
+        draft.dns.policy.node_fallback_servers = draft.dns.policy.node_fallback_servers.filter((s) => s !== name);
+      }
+      if (draft.dns.policy.direct_fallback_servers) {
+        draft.dns.policy.direct_fallback_servers = draft.dns.policy.direct_fallback_servers.filter((s) => s !== name);
+      }
+      if (draft.dns.policy.server_timeout_ms) {
+        delete draft.dns.policy.server_timeout_ms[name];
+      }
+    }
+    touch();
   }
 
   function renameServer(name: string) {
-    if (!draft || saving || migrationBusy) return;
-    migrationRequestedName = name;
-    migrationMode = 'rename';
-    migrationOpen = true;
+    openEditServer(name);
   }
 
   function openAddDispatch() {
@@ -876,7 +909,7 @@
   }
 
   async function save() {
-    if (!draft || !source || saving || loading || migrationBusy || migrationUnknown || migrationNeedsReload) return;
+    if (!draft || !source || saving || loading) return;
     saving = true;
     saved = false;
     savedPending = false;
@@ -888,7 +921,6 @@
       const nextDraft = cloneDnsValue(draft);
       if (nextDraft.mode === 'fake_ip' && compatibility.status === 'unsupported') {
         throw new Error("当前内核不支持此 DNS 设置，请先更新内核后再应用");
-
       } else {
         source = await applyGlobalDnsSettings(source, nextDraft);
       }
@@ -900,7 +932,7 @@
     } catch (cause) {
       const info = getAppErrorInfo(cause, '保存 DNS 配置失败，已保留上次可用配置');
       errorCode = info.code;
-      error = info.code === 'dns_migration_preview_required' ? migrationFailure(cause) : getAppErrorMessage(cause, info.message);
+      error = getAppErrorMessage(cause, info.message);
     } finally {
       saving = false;
     }
@@ -911,16 +943,11 @@
     return ruleSetSignal.onChanged(() => void refreshRuleSetReferences());
   });
 </script>
-<MobileSettingsDraftGuard {dirty} busy={saving||migrationBusy} label="DNS 设置" onDiscard={discardDraft} />
+<MobileSettingsDraftGuard {dirty} busy={saving} label="DNS 设置" onDiscard={discardDraft} />
 {#if readNotice}<p role="status">{readNotice}</p>{/if}
-<DnsServerMigrationDialog open={migrationOpen} profileId={profileSnapshot?.profileId??null} requestedName={migrationRequestedName} requestedMode={migrationMode} {dirty} onClose={()=>migrationOpen=false} onDiscard={discardForMigration} onSaved={mode=>void migrationSaved(mode)} onStateChange={migrationState}/>
-{#if migrationUnknown}<p role="status">原 DNS 迁移保存结果未确认；当前编辑与普通保存已暂停，不能创建新计划或重放。</p><Button variant="outline" onclick={()=>migrationOpen=true}>{migrationMode==='rename'?'核对原 DNS 重命名迁移':'核对原 DNS 删除迁移'}</Button>{/if}
-{#if migrationPending}<p role="status">{migrationSavedMode==='rename'?'DNS 重命名及全部引用迁移已保存本地，待应用；全局客户端覆盖影响全部配置，运行状态尚未确认。':'DNS 删除及引用迁移已保存本地，待应用；全局客户端覆盖影响全部配置，运行状态尚未确认。'}</p><Button variant="outline" disabled={saving||migrationBusy||migrationUnknown} onclick={migrationWorkspace}>前往工作区预检/应用 DNS 变更</Button>{/if}
-{#if migrationNeedsReload}<p role="status">迁移已保存本地，但 DNS 表单尚未完成重新读取；原展示不恢复普通保存权限。</p><Button variant="outline" disabled={loading||saving||migrationBusy||migrationUnknown} onclick={()=>void rereadMigration()}>重新读取 DNS 本地结果</Button>{/if}
-<fieldset class="dns-editor" disabled={saving||migrationBusy||migrationUnknown||migrationNeedsReload}>
+<fieldset class="dns-editor" disabled={saving}>
 <div class="flex items-center justify-between gap-3 mb-3 text-xs text-muted-foreground">
-  <span>{isLocallyEdited(profileSnapshot, 'dns') ? '客户端设置 · 全局生效' : '来自配置 · 缺失项使用默认值'}</span>
-  <Button variant="outline" size="sm" onclick={restoreDnsSource} disabled={saving || !isLocallyEdited(profileSnapshot, 'dns')}>恢复配置值</Button>
+  <span>客户端默认 DNS（当代理配置未自带 DNS 时自动使用；代理配置自带 DNS 时优先使用代理配置）</span>
 </div>
 
 <div class="panel-head">
@@ -963,7 +990,6 @@
     </div>
     <SegmentedControl.Root value={draft.mode} onValueChange={(value) => changeMode(value as DnsMode)} aria-label="DNS 基础模式">
       {#each [
-        ['disabled', '系统 DNS'],
         ['real', 'Real DNS'],
         ['fake_ip', 'Fake-IP'],
       ] as item}
@@ -972,14 +998,10 @@
     </SegmentedControl.Root>
   </section>
 
-  {#if draft.mode === 'disabled'}
-    <div class="disabled-note">保存并应用后将停用 Zero DNS，同时关闭 DNS 劫持，保留原有 DNS 设置。若客户端托管的 TUN 正在运行，会自动重建并改用系统 DNS，期间网络可能短暂中断。</div>
-  {:else}
-    <section class="section row-section">
-      <div><strong>DNS 劫持</strong><span>让 TUN 的 53 端口查询交给 Zero DNS。关闭劫持时，TUN 仍可使用系统 DNS。</span></div>
-      <Switch checked={draft.dnsHijack} onCheckedChange={(checked) => { if (draft) { draft.dnsHijack = checked; touch(); } }} disabled={compatibility.features?.tunDnsHijack.state === 'unsupported'} aria-label="DNS 劫持" />
-    </section>
-  {/if}
+  <section class="section row-section">
+    <div><strong>DNS 劫持</strong><span>让 TUN 的 53 端口查询交给 Zero DNS。关闭劫持时，TUN 仍可使用系统 DNS。</span></div>
+    <Switch checked={draft.dnsHijack} onCheckedChange={(checked) => { if (draft) { draft.dnsHijack = checked; touch(); } }} disabled={compatibility.features?.tunDnsHijack.state === 'unsupported'} aria-label="DNS 劫持" />
+  </section>
 
   {#if draft.dnsHijack && usesSystemDns && compatibility.features?.tunDnsSystemAuto.state === 'unsupported'}
     <div class="issues error" role="alert">
@@ -1276,7 +1298,7 @@
       <ErrorRecoveryActions code={errorCode} context="dns" onretry={save} />
     </div>
   {/if}
-  <p class="state compact">DNS 设置对所有配置生效，订阅原文不变。恢复配置值后采用当前配置的 DNS。</p>
+  <p class="state compact">此处为客户端默认 DNS 设置；当代理配置自带 DNS 时自动以代理配置为准，不冲突。</p>
   <div class="actions"><Button onclick={save} disabled={saving || errors.length > 0}><Save />{saving ? '保存并应用中…' : saved ? savedPending ? '已保存，待内核' : '已保存' : '保存并应用'}</Button></div>
 {/if}
 
@@ -1299,7 +1321,6 @@
           <label>
             <span>服务器名称</span>
             <Input bind:value={serverNameDraft} placeholder="例如 cloudflare" autofocus />
-            {#if editingServerName && serverNameDraft.trim() !== editingServerName}<span role="status">名称变更仅保留为草稿。删除或重命名需专用预览，原材料保留；请取消本编辑窗口后，使用服务器行的“重命名”入口核对全部引用。普通保存会明确拒绝此改名。</span>{/if}
           </label>
           <label>
             <span>协议</span>
@@ -1714,17 +1735,6 @@
 
   .mode-copy p {
     margin: 0;
-    color: var(--muted-foreground);
-    font-size: 11.5px;
-    line-height: 1.45;
-  }
-
-  .disabled-note {
-    margin: 0 0 2px;
-    padding: 10px 12px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--muted) 28%, transparent);
     color: var(--muted-foreground);
     font-size: 11.5px;
     line-height: 1.45;

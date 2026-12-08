@@ -24,7 +24,7 @@ fn start_inner(app_handle: AppHandle, state: State<'_, AppState>) -> AppResult<C
     // configuration is applied over the bound control connection after readiness.
     core_config::prepare_bootstrap(state.inner())?;
 
-    let config = { lock(state.app_config(), "app_config")?.core.clone() };
+    let config = state.get_app_config()?.core;
     let snapshot = core_config::snapshot_from_config(&config)?;
     if snapshot.config_path.is_none() || snapshot.config_exists != Some(true) {
         return Err(AppError {
@@ -89,7 +89,12 @@ fn start_inner(app_handle: AppHandle, state: State<'_, AppState>) -> AppResult<C
     // already occupies it (another proxy, a stale process), the kernel
     // will fail to bind and die immediately — which previously cascaded
     // into a destructive system-proxy disable. Surface the conflict now.
-    let endpoint = crate::configuration::preferences::endpoint(state.inner());
+    let endpoint = state.get_app_config().map(|cfg| {
+        (
+            cfg.system_proxy.local_proxy.host,
+            cfg.system_proxy.local_proxy.port,
+        )
+    });
     let port_check = endpoint
         .as_ref()
         .map(|(host, port)| local_proxy::check_port_available(host, *port));

@@ -250,10 +250,10 @@ pub fn prepare_version(
     let executable_path = dir.join(executable_name);
     let state = app.state::<crate::state::app_state::AppState>();
     let (current_executable_path, current_config_path) = {
-        let app_config = common::lock(state.app_config(), "app_config")?;
+        let app_config = state.get_app_config()?;
         (
             core_config::resolve_executable_path(&app_config.core),
-            app_config.core.config_path.clone().map(PathBuf::from),
+            core_config::default_export_path().ok(),
         )
     };
     let default_install_dir = data_dir()?.join("core");

@@ -11,7 +11,7 @@ use crate::kernel::adapter::KernelAdapter;
 use crate::kernel::zero::ZeroAdapter;
 use crate::models::gui_core::{ConfigProxyNode, GuiPolicyGroup, GuiPolicyMember};
 use crate::models::logs::LogLevel;
-use crate::services::{common, core_config, logs};
+use crate::services::{core_config, logs};
 use crate::state::app_state::AppState;
 
 pub async fn snapshot(state: &AppState, reason: Option<&str>) -> AppResult<NodeScreenSnapshot> {
@@ -55,10 +55,7 @@ pub async fn snapshot(state: &AppState, reason: Option<&str>) -> AppResult<NodeS
         .transpose()?
         .unwrap_or_default();
 
-    let options = {
-        let config = common::lock(state.app_config(), "app_config")?;
-        core_config::ipc_options_from_app_config(&config.core)
-    };
+    let options = core_config::ipc_options_from_app_config(&state.get_app_config()?.core);
     let (runtime_groups, runtime_available, runtime_error_code, runtime_error_message) =
         match if cfg!(any(target_os = "android", target_os = "ios")) {
             Err(crate::mobile_host::unavailable("gui_policy_groups"))

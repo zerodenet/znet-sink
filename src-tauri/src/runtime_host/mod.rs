@@ -17,7 +17,7 @@ pub use shutdown::shutdown_managed_runtime;
 pub use start::{restart, start};
 pub(crate) use status::refresh_status;
 pub use stop::stop;
-pub(crate) use stop::stop_preserving_system_proxy;
+pub(crate) use stop::{stop_managed_child_headless, stop_preserving_system_proxy};
 pub fn status(
     state: tauri::State<'_, crate::state::app_state::AppState>,
 ) -> crate::errors::AppResult<crate::models::core_process::CoreProcessStatus> {

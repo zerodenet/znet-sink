@@ -4,7 +4,7 @@
 //! Zero-specific route/interface metadata does not get flattened into a
 //! boolean capability flag.
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 use crate::errors::{AppError, AppResult};
 use crate::models::app_config::AppTunConfig;
@@ -108,35 +108,9 @@ pub async fn disable_tun(options: Option<CoreIpcOptions>) -> AppResult<GuiTunSta
 }
 
 pub(crate) fn build_tun_start_params(tun: AppTunConfig) -> Value {
-    let mut params = Map::new();
-    if let Some(name) = tun.name {
-        params.insert("name".to_string(), json!(name));
-    }
-    params.insert("addr".to_string(), json!(tun.addr));
-    params.insert("mask".to_string(), json!(tun.mask));
-    if tun.dual_stack {
-        if let Some(secondary_addr) = tun.secondary_addr {
-            params.insert("secondary_addr".to_string(), json!(secondary_addr));
-        }
-    }
-    params.insert("tag".to_string(), json!(tun.tag));
-    params.insert("mtu".to_string(), json!(tun.mtu));
-    params.insert("include_cidrs".to_string(), json!(tun.include_cidrs));
-    params.insert("exclude_cidrs".to_string(), json!(tun.exclude_cidrs));
-
-    // ZNet-Sink's command-managed TUN mode means full system capture. These
-    // are Zero runtime parameters, but they are client policy rather than user
-    // preferences: route installation must be attempted and failure must roll
-    // the activation back instead of leaving a half-captured session.
-    params.insert("auto_route".to_string(), json!(true));
-    params.insert("strict_route".to_string(), json!(true));
-    params.insert("dual_stack".to_string(), json!(tun.dual_stack));
-
-    // DNS hijack is only user-selectable after the DNS configuration surface
-    // has validated and persisted runtime.dns. The frontend guards the
-    // precondition and Zero remains the final authority at tun.start.
-    params.insert("dns_hijack".to_string(), json!(tun.dns_hijack));
-    Value::Object(params)
+    let mut app = crate::models::app_config::AppConfig::default();
+    app.system_proxy.tun = tun;
+    crate::configuration::compose::build_tun_params(&app).unwrap_or_else(|_| json!({}))
 }
 
 pub(crate) fn parse_tun_status(value: &Value) -> AppResult<GuiTunStatus> {
@@ -300,15 +274,13 @@ mod tests {
     #[test]
     fn tun_start_uses_full_capture_policy_and_persisted_interface_values() {
         let tun = AppTunConfig {
-            enabled: Some(true),
+            enabled: true,
             name: Some("CustomTun".to_string()),
             addr: "10.88.0.1/24".to_string(),
-            mask: "255.255.255.0".to_string(),
             secondary_addr: Some("fd88::1/64".to_string()),
             tag: "tun-in".to_string(),
             mtu: 1400,
             include_cidrs: vec!["0.0.0.0/0".to_string()],
-            exclude_cidrs: vec!["16.0.0.0/8".to_string()],
             dual_stack: true,
             dns_hijack: true,
         };
@@ -316,11 +288,11 @@ mod tests {
         let params = build_tun_start_params(tun);
         assert_eq!(params["name"], "CustomTun");
         assert_eq!(params["addr"], "10.88.0.1/24");
+        assert_eq!(params["mask"], "255.255.255.0");
         assert_eq!(params["secondary_addr"], "fd88::1/64");
         assert_eq!(params["tag"], "tun-in");
         assert_eq!(params["mtu"], 1400);
         assert_eq!(params["include_cidrs"], json!(["0.0.0.0/0"]));
-        assert_eq!(params["exclude_cidrs"], json!(["16.0.0.0/8"]));
         assert_eq!(params["auto_route"], true);
         assert_eq!(params["strict_route"], true);
         assert_eq!(params["dual_stack"], true);

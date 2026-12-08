@@ -26,7 +26,7 @@ function harness(surfaceQuery, listConfigurations = async () => []) {
     './gui-state.svelte': { guiState: gui },
     './toast.svelte': { error: message => errors.push(message) },
     './onboarding': onboarding,
-    './configuration-catalog': { listConfigurations },
+    './config': { listProxyConfigs: listConfigurations },
   };
   const outputText = compile('../src/lib/services/store.svelte.ts');
   const exports = {};

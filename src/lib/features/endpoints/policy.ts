@@ -3,7 +3,7 @@ import type { EndpointAction, EndpointCatalog, NetworkEndpoint, RestorationRecei
 
 function compatibleControl(catalog: EndpointCatalog | null): boolean {
   const contract = catalog?.capabilities.contracts?.controlApi;
-  return !!contract && contract.minimumSupported === 1 && contract.current >= 1;
+  return !!contract && contract.minimumSupported <= 2 && contract.current >= 2;
 }
 export function catalogSupported(catalog: EndpointCatalog | null): boolean {
   return compatibleControl(catalog) && kernelFeatureSupport(catalog?.capabilities, 'network_endpoint_catalog_v1').state === 'supported';
@@ -11,9 +11,7 @@ export function catalogSupported(catalog: EndpointCatalog | null): boolean {
 export function operationReason(catalog: EndpointCatalog | null, endpoint: NetworkEndpoint, action: EndpointAction): string | null {
   if (!compatibleControl(catalog) || kernelFeatureSupport(catalog?.capabilities, 'network_endpoint_control_v1').state !== 'supported') return '当前内核未声明端点控制能力';
   if (!catalog?.profileId || !catalog.editableEndpointIds.includes(endpoint.endpoint_id)) return '此端点没有关联到当前配置的端点声明，仅可观测';
-  if (!Number.isSafeInteger(endpoint.config_revision)) return '配置版本超过客户端可安全处理的范围';
   if (!endpoint.supported.operations.includes(action.operation)) return '此端点未注册该操作';
-  if (!Number.isSafeInteger(endpoint.intent_revision)) return '端点版本超过客户端可安全处理的范围';
   if (endpoint.state === 'starting' || endpoint.state === 'stopping') return '端点正在协调，请等待完成';
   if (action.operation === 'clear_overrides') {
     if (kernelFeatureSupport(catalog?.capabilities, 'network_endpoint_control_preconditions_v1').state !== 'supported') return '当前内核缺少安全恢复所需的实例前置条件';

@@ -2,10 +2,7 @@
   import { Input } from '$lib/components/ui/input';
   import { onMount } from 'svelte';
   import { Button } from '$lib/components/ui/button';
-  import { getProfileSettings, getAppErrorMessage } from '$lib/services/core';
-
-  import {saveProfileSettings, restoreProfileSettings, isLocallyEdited, type ProfileSettings} from '$lib/services/profile-settings';
-  let snapshot = $state<ProfileSettings | null>(null);
+  import { getAppConfig, getAppErrorMessage, updateAppConfigWithOutcome } from '$lib/services/core';
 
   const DEFAULT_HOST = '127.0.0.1';
   const DEFAULT_PORT = 7890;
@@ -16,23 +13,22 @@
   let saving = $state(false);
   let error = $state<string | null>(null);
   let saved = $state(false);
+  let appliedLive = $state<boolean | null>(null);
 
   async function resetDefault() {
-    if (!snapshot || saving) return;
-    saving = true; error = null; saved = false;
-    try { snapshot = await restoreProfileSettings(snapshot, 'localProxy'); await loadEndpoint(); }
-    catch (cause) { error = getAppErrorMessage(cause, '恢复配置值失败'); }
-    finally { saving = false; }
+    host = DEFAULT_HOST;
+    port = String(DEFAULT_PORT);
+    saved = false;
+    await saveEndpoint();
   }
 
   async function loadEndpoint() {
     loading = true;
     error = null;
     try {
-      snapshot = await getProfileSettings();
-      const config = snapshot.settings;
-      host = config.localProxy.host || DEFAULT_HOST;
-      port = String(config.localProxy.port || DEFAULT_PORT);
+      const config = await getAppConfig();
+      host = config.systemProxy.localProxy.host || DEFAULT_HOST;
+      port = String(config.systemProxy.localProxy.port || DEFAULT_PORT);
     } catch (cause) {
       error = getAppErrorMessage(cause, '加载代理端口配置失败');
     } finally {
@@ -58,16 +54,17 @@
 
     saving = true;
     try {
-      if (!snapshot) return;
-      snapshot = await saveProfileSettings(snapshot, {
-        localProxy: {
-          host: normalizedHost,
-          port: normalizedPort,
+      const [config, outcome] = await updateAppConfigWithOutcome({
+        systemProxy: {
+          localProxy: {
+            host: normalizedHost,
+            port: normalizedPort,
+          },
         },
       });
-      const config = snapshot.settings;
-      host = config.localProxy.host;
-      port = String(config.localProxy.port);
+      host = config.systemProxy.localProxy.host;
+      port = String(config.systemProxy.localProxy.port);
+      appliedLive = outcome?.status === 'succeeded';
       saved = true;
     } catch (cause) {
       error = getAppErrorMessage(cause, '保存代理端口配置失败');
@@ -84,7 +81,7 @@
 <div class="config-section">
   <div class="config-section-title">代理端口</div>
 
-  <p class="text-xs text-muted-foreground">{isLocallyEdited(snapshot, 'localProxy') ? '客户端设置 · 全局生效' : '来自配置 · 缺失项使用默认值'}</p>
+  <p class="text-xs text-muted-foreground">客户端全局设置 · 所有代理配置共用</p>
 
   {#if loading}
     <div class="config-loading">加载配置中...</div>
@@ -119,11 +116,11 @@
         </div>
 
         <div class="endpoint-actions">
-          <Button variant="outline" size="sm" onclick={resetDefault} disabled={saving || !isLocallyEdited(snapshot, 'localProxy')}>
-            恢复配置值
+          <Button variant="outline" size="sm" onclick={resetDefault} disabled={saving}>
+            恢复默认
           </Button>
           <Button size="sm" onclick={saveEndpoint} disabled={saving}>
-            {saving ? '保存中...' : saved ? snapshot?.applied === false ? '已保存，启动后生效' : '已应用' : '应用'}
+            {saving ? '保存中...' : saved ? (appliedLive === false ? '已保存，启动后生效' : '已应用') : '应用'}
           </Button>
         </div>
       </div>
@@ -138,112 +135,21 @@
 <div class="config-separator"></div>
 
 <style>
-  .config-section {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .config-section-title {
-    padding: 0 0 8px;
-    color: var(--muted-foreground);
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.07em;
-    text-transform: uppercase;
-    opacity: 0.7;
-  }
-
-  .config-separator {
-    height: 1px;
-    margin: 16px 0;
-    background: var(--border);
-  }
-
-  .config-loading {
-    padding: 14px 0;
-    color: var(--muted-foreground);
-    font-size: 12px;
-    text-align: center;
-    opacity: 0.6;
-  }
-
-  .config-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 10px 0;
-  }
-
-  .config-row-label {
-    display: flex;
-    min-width: 0;
-    flex: 1;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .label-text {
-    color: var(--foreground);
-    font-size: 13px;
-    font-weight: 500;
-  }
-
-  .label-desc {
-    color: var(--muted-foreground);
-    font-size: 11.5px;
-    line-height: 1.5;
-    opacity: 0.8;
-  }
-
-  .endpoint-editor {
-    display: flex;
-    flex-shrink: 0;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .endpoint-fields,
-  .endpoint-actions {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .endpoint-colon {
-    color: var(--muted-foreground);
-    font-family: var(--font-mono);
-    font-size: 12px;
-  }
-
-  .settings-error {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    margin: 10px 0;
-    padding: 8px 10px;
-    border: 1px solid rgba(239, 68, 68, 0.22);
-    border-radius: 8px;
-    background: rgba(239, 68, 68, 0.07);
-    color: var(--destructive);
-    font-size: 11.5px;
-  }
-
+  .config-section { display: flex; flex-direction: column; gap: 2px; }
+  .config-section-title { padding: 0 0 8px; color: var(--muted-foreground); font-size: 11px; font-weight: 700; letter-spacing: 0.07em; text-transform: uppercase; opacity: 0.7; }
+  .config-separator { height: 1px; margin: 16px 0; background: var(--border); }
+  .config-loading { padding: 14px 0; color: var(--muted-foreground); font-size: 12px; text-align: center; opacity: 0.6; }
+  .config-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; }
+  .config-row-label { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 2px; }
+  .label-text { color: var(--foreground); font-size: 13px; font-weight: 500; }
+  .label-desc { color: var(--muted-foreground); font-size: 11.5px; line-height: 1.5; opacity: 0.8; }
+  .endpoint-editor { display: flex; flex-shrink: 0; align-items: center; gap: 8px; }
+  .endpoint-fields, .endpoint-actions { display: flex; align-items: center; gap: 6px; }
+  .endpoint-colon { color: var(--muted-foreground); font-family: var(--font-mono); font-size: 12px; }
+  .settings-error { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 10px 0; padding: 8px 10px; border: 1px solid rgba(239, 68, 68, 0.22); border-radius: 8px; background: rgba(239, 68, 68, 0.07); color: var(--destructive); font-size: 11.5px; }
   @media (max-width: 720px) {
-    .config-row,
-    .endpoint-editor {
-      align-items: stretch;
-      flex-direction: column;
-    }
-
-    .endpoint-editor {
-      width: 100%;
-    }
-
-    .endpoint-actions {
-      justify-content: flex-end;
-    }
+    .config-row, .endpoint-editor { align-items: stretch; flex-direction: column; }
+    .endpoint-editor { width: 100%; }
+    .endpoint-actions { justify-content: flex-end; }
   }
 </style>

@@ -5,14 +5,14 @@ export type TrafficScope = { kind:'global' } | { kind:'inbound'; tag:string } | 
 export type Plane = 'flow'|'inner'|'outer'|'host'| (string & {});
 export interface PlaneSnapshot { plane:Plane; accounting_basis:string; source_roles:string[]; counters:Record<string,U64|null>; available_metrics:string[]; resettable_metrics:string[] }
 export interface TrafficSnapshot {
-  scope:TrafficScope; core_instance_id:string; config_revision:U64; generation:U64|null;
+  scope:TrafficScope; core_instance_id:string; generation:U64|null;
   stats_epoch:string; epoch_started_at_unix_ms:U64; capture_started_at_unix_ms:U64;
   sampled_at_monotonic_ns:U64; sampled_at_unix_ms:U64;
   source_sampled_at_monotonic_ns?:U64|null; source_sampled_at_unix_ms?:U64|null;
   planes:PlaneSnapshot[]; activity:Record<string,U64|null>; reset_policy:string;
 }
-export interface TrafficPage { core_instance_id:string; config_revision:U64; registry_revision:U64; sampled_at_unix_ms:U64; scopes:TrafficSnapshot[]; total:number; next_offset:number|null }
-export interface TrafficQuery { offset:number; limit:number; scopes?:TrafficScope[]; include_host_interfaces?:boolean; expected_core_instance_id?:string; expected_config_revision?:U64; expected_registry_revision?:U64 }
+export interface TrafficPage { core_instance_id:string; registry_revision:U64; sampled_at_unix_ms:U64; scopes:TrafficSnapshot[]; total:number; next_offset:number|null }
+export interface TrafficQuery { offset:number; limit:number; scopes?:TrafficScope[]; include_host_interfaces?:boolean; expected_core_instance_id?:string; expected_registry_revision?:U64 }
 export interface ResetTarget { scope:TrafficScope; expected_stats_epoch:string; expected_generation?:U64 }
 export interface ResetInput { expected_core_instance_id:string; operation_id:string; targets:ResetTarget[] }
 export interface ResetSnapshot { operation_id:string; core_instance_id:string; snapshots:TrafficSnapshot[] }

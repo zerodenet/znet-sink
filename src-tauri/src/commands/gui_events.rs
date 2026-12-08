@@ -2,7 +2,6 @@ use tauri::{AppHandle, State};
 
 use crate::errors::AppResult;
 use crate::models::{core::CoreIpcOptions, gui_core::GuiEventSubscription};
-use crate::services::common::lock;
 use crate::services::{core_config, gui_events};
 use crate::state::app_state::AppState;
 
@@ -50,6 +49,6 @@ fn resolve_options(
 }
 
 fn default_options(state: &State<'_, AppState>) -> AppResult<CoreIpcOptions> {
-    let config = lock(state.app_config(), "app_config")?.core.clone();
+    let config = state.get_app_config()?.core;
     Ok(core_config::ipc_options_from_app_config(&config))
 }

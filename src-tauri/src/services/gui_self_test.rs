@@ -11,16 +11,12 @@ use crate::models::{
     },
 };
 use crate::services::{
-    common::lock, core_config, core_process, gui_connection, internet_sharing, proxy_mode,
-    system_proxy,
+    core_config, core_process, gui_connection, internet_sharing, proxy_mode, system_proxy,
 };
 use crate::state::app_state::AppState;
 
 pub async fn snapshot(state: State<'_, AppState>) -> AppResult<GuiSelfTestSnapshot> {
-    let active = lock(state.proxy_configs(), "proxy_config")?
-        .iter()
-        .find(|profile| profile.active)
-        .cloned();
+    let active = state.get_active_proxy_config()?;
     let core_config = core_config::snapshot(state.clone())?;
     let proxy_mode = proxy_mode::status(state.inner()).await?;
     let connection = gui_connection::status(state.inner()).await?;
@@ -33,10 +29,7 @@ pub async fn snapshot(state: State<'_, AppState>) -> AppResult<GuiSelfTestSnapsh
     checks.push(check_core_config(&core_config));
     checks.push(check_local_proxy(&connection));
     let tun = if connection.core_available {
-        let options = {
-            let config = lock(state.app_config(), "app_config")?;
-            core_config::ipc_options_from_app_config(&config.core)
-        };
+        let options = core_config::ipc_options_from_app_config(&state.get_app_config()?.core);
         Some(crate::kernel::zero::runtime::tun_status(Some(options)).await)
     } else {
         None
@@ -97,7 +90,7 @@ pub async fn snapshot(state: State<'_, AppState>) -> AppResult<GuiSelfTestSnapsh
 }
 
 fn check_active_proxy_config(
-    active: Option<&crate::models::proxy_config::ProxyConfigProfile>,
+    active: Option<&crate::models::proxy_config::ProxyConfig>,
 ) -> GuiSelfTestCheck {
     match active {
         Some(profile) => pass(
@@ -106,8 +99,7 @@ fn check_active_proxy_config(
             Some(json!({
                 "id": profile.id,
                 "name": profile.name,
-                "kernel": profile.kernel,
-                "format": profile.format,
+                "isSubscription": profile.subscription.is_some(),
             })),
         ),
         None => fail(
@@ -119,7 +111,7 @@ fn check_active_proxy_config(
 }
 
 fn check_active_proxy_content(
-    active: Option<&crate::models::proxy_config::ProxyConfigProfile>,
+    active: Option<&crate::models::proxy_config::ProxyConfig>,
 ) -> GuiSelfTestCheck {
     let Some(profile) = active else {
         return fail(
@@ -343,9 +335,7 @@ async fn check_core_health(state: &AppState) -> GuiSelfTestCheck {
     }
 
     let opts = core_config::ipc_options_from_app_config(
-        &lock(state.app_config(), "app_config")
-            .map(|c| c.core.clone())
-            .unwrap_or_default(),
+        &state.get_app_config().map(|c| c.core).unwrap_or_default(),
     );
     let adapter = ZeroAdapter::new();
 

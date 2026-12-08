@@ -4,7 +4,7 @@ export function supported(discovery:TrafficDiscovery|null):boolean {
   const cap=discovery?.capabilities.trafficStatistics;
   const contract=discovery?.capabilities.contracts?.controlApi;
   return !!discovery?.supported && kernelFeatureSupport(discovery.capabilities,'traffic_observation_v1').state==='supported'
-    && contract?.minimumSupported===1 && contract.current>=1 && cap?.contract_version===1 && Array.isArray(cap.queries) && cap.queries.includes('traffic_stats');
+    && !!contract && contract.minimumSupported<=2 && contract.current>=2 && cap?.contract_version===1 && Array.isArray(cap.queries) && cap.queries.includes('traffic_stats');
 }
 export function samplingSupported(d:TrafficDiscovery|null):boolean {
   const cap=d?.capabilities.trafficStatistics;

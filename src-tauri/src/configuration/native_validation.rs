@@ -8,7 +8,7 @@
 //! and lossless u64 values; never export the normalized/materialized schema.
 use crate::{
     errors::{AppError, AppResult},
-    models::rule_set::RuleSetProfile,
+    models::rule_set::RuleArtifactMeta,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -29,11 +29,18 @@ pub(crate) fn normalize_rule_set_path_key(path: &str) -> String {
     }
 }
 
-pub(crate) fn authorized_rule_set_paths(rule_sets: &[RuleSetProfile]) -> BTreeSet<String> {
-    rule_sets
+pub(crate) fn authorized_rule_set_paths(
+    data_dir: &std::path::Path,
+    artifacts: &[RuleArtifactMeta],
+) -> BTreeSet<String> {
+    artifacts
         .iter()
-        .filter_map(|profile| profile.artifact.as_ref())
-        .map(|artifact| normalize_rule_set_path_key(&artifact.path))
+        .map(|artifact| {
+            normalize_rule_set_path_key(
+                &crate::services::rule_artifact::artifact_path(data_dir, &artifact.sha256)
+                    .to_string_lossy(),
+            )
+        })
         .filter(|path| !path.is_empty())
         .collect()
 }

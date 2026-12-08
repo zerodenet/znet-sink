@@ -88,7 +88,7 @@ test('generic endpoint management renders actual facts and only confirmed change
   await expect(wg.getByText('运行中',{exact:true})).toBeVisible();
   await expect(wg.getByText('已停止',{exact:true})).toBeVisible();
   await expect(mesh.getByText('运行中',{exact:true})).toBeVisible();
-  await expect(page.getByLabel('保存结果')).toContainText('"expectedIntentRevision":7');
+  await expect(page.getByLabel('保存结果')).toContainText('"coreInstanceId":"core-1"');
   await wg.getByRole('switch',{name:'启用端点',exact:true}).click();
   await expect(wg.getByText('运行中',{exact:true})).toBeVisible();
   await menu(wg, '协议详情');

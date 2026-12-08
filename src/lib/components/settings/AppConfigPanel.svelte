@@ -1,19 +1,9 @@
 <script lang="ts">
-  import {saveProfileSettings, restoreProfileSettings, isLocallyEdited, type ProfileSettings} from '$lib/services/profile-settings';
-  let networkSnapshot = $state<ProfileSettings | null>(null);
-  async function restoreBypass() {
-    if (!networkSnapshot) return;
-    loading = true;
-    try {networkSnapshot = await restoreProfileSettings(networkSnapshot, 'bypass'); await refreshConfig();}
-    catch (cause) {updateError = getAppErrorMessage(cause, '恢复绕过配置失败');}
-    finally {loading = false;}
-  }
-
   import bypassDefaults from '$lib/constants/bypass-defaults.json';
   import { Check } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import { Textarea } from '$lib/components/ui/textarea';
-  import { appendLog, getAppErrorMessage, getAppConfig, getProfileSettings, updateAppConfig, guiLogPaths, type GuiLogPaths } from '$lib/services/core';
+  import { appendLog, getAppErrorMessage, getAppConfig, updateAppConfig, guiLogPaths, type GuiLogPaths } from '$lib/services/core';
   import { copyTextToClipboard } from '$lib/services/clipboard';
   import { store } from '$lib/services/store.svelte';
   import { setTheme, type ThemeMode } from '$lib/services/theme.svelte';
@@ -68,8 +58,7 @@
     configError = null;
     updateError = null;
     try {
-      let next = await getAppConfig();
-      if (scope === "network") { networkSnapshot = await getProfileSettings(); next = networkSnapshot.settings; }
+      const next = await getAppConfig();
       if (generation !== configRequestGeneration) return;
       config = next;
       proxyBypassDraft = visibleBypassRules(next).join('\n');
@@ -82,16 +71,32 @@
     }
   }
 
-  async function toggleCoreSetting(key: 'autoStart' | 'autoConnect' | 'cleanupProxyOnExit') {
+  async function toggleStartupSetting(key: 'autoStart' | 'autoConnect') {
     if (!config) return;
     loading = true;
     updateError = null;
     try {
-      const current = config.core[key];
-      const updated = await updateAppConfig({ core: { [key]: !current } });
+      const current = config.startup[key];
+      const updated = await updateAppConfig({ startup: { [key]: !current } });
       config = updated;
     } catch (error) {
-      updateError = getAppErrorMessage(error, '更新应用设置失败');
+      updateError = getAppErrorMessage(error, '更新启动设置失败');
+    } finally {
+      loading = false;
+    }
+  }
+
+  async function toggleCleanupProxyOnExit() {
+    if (!config) return;
+    loading = true;
+    updateError = null;
+    try {
+      const updated = await updateAppConfig({
+        systemProxy: { cleanupProxyOnExit: !config.systemProxy.cleanupProxyOnExit },
+      });
+      config = updated;
+    } catch (error) {
+      updateError = getAppErrorMessage(error, '更新系统代理设置失败');
     } finally {
       loading = false;
     }
@@ -121,10 +126,7 @@
   }
 
   function visibleBypassRules(value: AppConfig): string[] {
-    return [...new Set([
-      ...(value.bypass?.localNetworks ? bypassDefaults : []),
-      ...(value.bypass?.rules ?? []),
-    ])];
+    return [...new Set(value.systemProxy.bypassRules ?? [])];
   }
 
   function parseProxyBypass(value: string): string[] {
@@ -136,15 +138,13 @@
     loading = true;
     updateError = null;
     try {
-      if (!networkSnapshot) return;
-      networkSnapshot = await saveProfileSettings(networkSnapshot, {
-        bypass: { localNetworks: false, rules: parseProxyBypass(proxyBypassDraft) },
+      const updated = await updateAppConfig({
+        systemProxy: { bypassRules: parseProxyBypass(proxyBypassDraft) },
       });
-      const updated = networkSnapshot.settings;
       config = updated;
       proxyBypassDraft = visibleBypassRules(updated).join('\n');
     } catch (error) {
-      updateError = getAppErrorMessage(error, '更新本地地址绕过配置失败');
+      updateError = getAppErrorMessage(error, '更新绕过规则失败');
     } finally {
       loading = false;
     }
@@ -429,8 +429,8 @@
           <span class="label-desc">打开 ZNet Sink 后自动启动当前配置的内核。</span>
         </div>
         <Switch
-          checked={config.core.autoStart}
-          onCheckedChange={() => toggleCoreSetting('autoStart')}
+          checked={config.startup.autoStart}
+          onCheckedChange={() => toggleStartupSetting('autoStart')}
           disabled={loading}
           aria-label="启动应用时启动内核"
         />
@@ -442,8 +442,8 @@
           <span class="label-desc">内核可用后，自动启用由 ZNet Sink 管理的系统代理。</span>
         </div>
         <Switch
-          checked={config.core.autoConnect}
-          onCheckedChange={() => toggleCoreSetting('autoConnect')}
+          checked={config.startup.autoConnect}
+          onCheckedChange={() => toggleStartupSetting('autoConnect')}
           disabled={loading}
           aria-label="内核就绪后自动连接"
         />
@@ -490,8 +490,8 @@
           <span class="label-desc">退出时关闭 TUN 和内核，并清理本应用的系统代理。关闭窗口会继续后台运行。</span>
         </div>
         <Switch
-          checked={config.core.cleanupProxyOnExit}
-          onCheckedChange={() => toggleCoreSetting('cleanupProxyOnExit')}
+          checked={config.systemProxy.cleanupProxyOnExit}
+          onCheckedChange={toggleCleanupProxyOnExit}
           disabled={loading}
           aria-label="退出时清理系统代理"
         />
@@ -500,11 +500,8 @@
       <div class="proxy-bypass-editor">
         <div class="config-row-label">
           <label class="label-text" for="custom-bypass-rules">绕过规则（直连地址与域名）</label>
-          <span class="label-desc">每行一个 IP、CIDR 或域名，系统代理与 TUN 共用。{isLocallyEdited(networkSnapshot, 'bypass') ? '当前为自定义规则。' : '当前使用配置默认值。'}</span>
+          <span class="label-desc">每行一个 IP、CIDR 或域名，系统代理与 TUN 共用同一份全局权威规则。</span>
         </div>
-        {#if networkSnapshot?.sourceBypass && !isLocallyEdited(networkSnapshot, 'bypass')}
-          <details><summary>查看原配置中的绕过规则</summary><pre class="text-xs whitespace-pre-wrap break-all">{JSON.stringify(networkSnapshot.sourceBypass, null, 2)}</pre></details>
-        {/if}
         <Textarea
           id="custom-bypass-rules"
           class="font-mono"
@@ -515,7 +512,6 @@
           placeholder="每行填写一个 IP、CIDR 或域名"
         ></Textarea>
         <div class="bypass-actions">
-          <Button variant="outline" size="sm" onclick={restoreBypass} disabled={loading || !isLocallyEdited(networkSnapshot, 'bypass')}>恢复配置值</Button>
           <Button variant="outline" size="sm"
             onclick={() => { proxyBypassDraft = bypassDefaults.join('\n'); }}
             disabled={loading}

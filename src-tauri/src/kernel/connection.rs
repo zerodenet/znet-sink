@@ -674,7 +674,7 @@ fn validate_subscribe_ack(frame: &Value) -> AppResult<()> {
     if frame.get("ok").and_then(Value::as_bool) != Some(true) {
         return Err(AppError::core_response(frame.clone()));
     }
-    if frame.get("api_id").and_then(Value::as_str) != Some("zero.api.v1") {
+    if frame.get("api_id").and_then(Value::as_str) != Some(zero_api::API_ID) {
         return Err(AppError {
             code: "invalid_response",
             message: "core IPC subscribe acknowledgement has an invalid api_id".to_string(),
@@ -805,7 +805,8 @@ mod tests {
     #[test]
     fn subscribe_ack_requires_the_documented_success_envelope() {
         validate_subscribe_ack(&json!({
-            "api_id": "zero.api.v1",
+            "api_id": zero_api::API_ID,
+            "version": zero_api::KERNEL_VERSION,
             "ok": true,
             "id": "znet-sink-subscribe",
             "result": "subscribed"
@@ -816,7 +817,7 @@ mod tests {
     #[test]
     fn subscribe_ack_preserves_kernel_rejection() {
         let error = validate_subscribe_ack(&json!({
-            "api_id": "zero.api.v1",
+            "api_id": zero_api::API_ID,
             "ok": false,
             "id": "znet-sink-subscribe",
             "error": { "code": "permission_denied", "message": "denied" }
@@ -830,7 +831,8 @@ mod tests {
     fn subscribe_ack_rejects_wrong_api_or_result() {
         for frame in [
             json!({"api_id":"other", "ok":true, "result":"subscribed"}),
-            json!({"api_id":"zero.api.v1", "ok":true, "result":"unexpected"}),
+            json!({"api_id":"zero.api.v1", "ok":true, "result":"subscribed"}),
+            json!({"api_id":zero_api::API_ID, "ok":true, "result":"unexpected"}),
         ] {
             assert_eq!(
                 validate_subscribe_ack(&frame).unwrap_err().code,

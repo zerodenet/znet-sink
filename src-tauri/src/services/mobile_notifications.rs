@@ -31,16 +31,16 @@ fn candidate(current: &AppConfig, expected: &str, enabled: bool) -> AppResult<Ap
         ));
     }
     let mut next = current.clone();
-    next.mobile_notifications_enabled = enabled;
+    next.startup.mobile_notifications_enabled = enabled;
     Ok(next)
 }
 
 pub(crate) fn status(app: &AppHandle, request: bool) -> AppResult<NotificationSnapshot> {
     let state = app.state::<AppState>();
-    let config = super::common::lock(state.app_config(), "app_config")?.clone();
+    let config = state.get_app_config()?;
     let (permission, reason) = platform_permission(app, request);
     Ok(NotificationSnapshot {
-        enabled: config.mobile_notifications_enabled,
+        enabled: config.startup.mobile_notifications_enabled,
         expected_revision: revision(&config)?,
         permission,
         reason,
@@ -53,9 +53,9 @@ pub(crate) fn save(
     enabled: bool,
 ) -> AppResult<NotificationSnapshot> {
     let state = app.state::<AppState>();
-    let current = super::common::lock(state.app_config(), "app_config")?.clone();
+    let current = state.get_app_config()?;
     let next = candidate(&current, expected, enabled)?;
-    super::app_config::compare_and_replace_local(state.inner(), &current, next)?;
+    super::app_config::replace(state.inner(), next)?;
     // Read system state without requesting a permission or posting a notification.
     status(app, false)
 }
@@ -105,13 +105,13 @@ mod tests {
     #[test]
     fn old_preferences_never_grant_system_permission() {
         let config: AppConfig = serde_json::from_value(serde_json::json!({})).unwrap();
-        assert!(!config.mobile_notifications_enabled);
+        assert!(!config.startup.mobile_notifications_enabled);
     }
     #[test]
     fn only_optional_preference_changes() {
         let current = AppConfig::default();
         let mut expected = current.clone();
-        expected.mobile_notifications_enabled = true;
+        expected.startup.mobile_notifications_enabled = true;
         assert_eq!(
             candidate(&current, &revision(&current).unwrap(), true).unwrap(),
             expected
@@ -124,6 +124,6 @@ mod tests {
         let mut changed = current.clone();
         changed.ui.theme = "dark".into();
         assert!(candidate(&changed, &digest, true).is_err());
-        assert!(!changed.mobile_notifications_enabled);
+        assert!(!changed.startup.mobile_notifications_enabled);
     }
 }

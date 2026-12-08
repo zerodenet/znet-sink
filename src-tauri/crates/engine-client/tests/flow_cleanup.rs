@@ -18,7 +18,6 @@ impl FlowControl for Control {
             .unwrap()
             .map(|id| RuntimeIdentity {
                 core_instance_id: id.into(),
-                config_revision: 1,
             })
     }
     async fn close(&self, id: &str) -> Result<(), Self::Error> {

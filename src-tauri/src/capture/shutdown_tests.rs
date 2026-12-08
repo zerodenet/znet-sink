@@ -118,7 +118,7 @@ async fn shutdown_checks_owned_peer_does_not_replay_and_confirms_stopped_state()
                 if writeln!(
                     writer,
                     "{}",
-                    json!({"api_id":"zero.api.v1","id":request["id"],"ok":true,"result":result})
+                    json!({"api_id":zero_api::API_ID,"id":request["id"],"ok":true,"result":result})
                 )
                 .is_err()
                 {

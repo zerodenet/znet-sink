@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 use crate::errors::{AppError, AppResult};
 
 #[cfg(windows)]
-use crate::services::{app_config_store, common, core_config};
+use crate::services::{app_database::AppDatabase, common, core_config};
 
 #[cfg(any(windows, test))]
 const WINTUN_VERSION: &str = "0.14.1";
@@ -71,8 +71,8 @@ pub async fn ensure_for_current_runtime() -> AppResult<()> {
 
 #[cfg(windows)]
 fn ensure_for_current_runtime_blocking() -> AppResult<()> {
-    let config_path = app_config_store::default_config_path()?;
-    let app_config = app_config_store::load_or_default(&config_path)?;
+    let data_dir = crate::services::data_dir()?;
+    let app_config = AppDatabase::open_in(&data_dir)?.load_all()?.app_config;
     let executable = core_config::resolve_executable_path(&app_config.core).ok_or_else(|| {
         AppError::invalid_argument(
             "Zero supports TUN, but its executable path cannot be resolved; configure a managed Zero runtime or provide wintun.dll next to the external zero.exe",

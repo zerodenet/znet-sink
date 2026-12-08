@@ -82,7 +82,6 @@ async fn supplied_zero_accepts_the_production_observation_contract() {
         .as_str()
         .unwrap()
         .is_empty());
-    assert!(baseline["runtime"]["config_revision"].is_u64());
     assert!(baseline["connections"]["items"]
         .as_array()
         .unwrap()

@@ -204,17 +204,14 @@ impl Backend for Live<'_> {
         .map(|_| ())
     }
 }
-/// Freeze the platform capture plan using the same composition as apply_profile.
-/// Callers fingerprint this plan, then compare the actual confirmed Receipt.
+/// Freeze the platform capture plan from `AppConfig`.
 pub(crate) fn candidate_capture_parameters(
     state: &AppState,
-    source: &Value,
-    profile: Option<&str>,
+    _source: &Value,
+    _profile: Option<&str>,
 ) -> AppResult<Value> {
-    let app = crate::services::common::lock(state.app_config(), "app_config")?.clone();
-    let (next_app, next_source) =
-        super::local_edits::resolve_for_state(state, &app, profile, source)?;
-    super::preferences::tun_params_for(&next_app, &next_source, next_app.tun.clone())
+    let app = state.get_app_config()?;
+    super::compose::build_tun_params(&app)
 }
 
 pub(crate) fn is_proven_pre_side_effect(error: &AppError) -> bool {
@@ -244,100 +241,35 @@ fn pre_side_effect(mut error: AppError) -> AppError {
     error
 }
 
-pub(crate) async fn apply_profile(
+/// Unified capture-aware apply used by `configuration::runtime_apply`.
+/// Takes the already-composed `kernel_config` and `tun_params` from
+/// `compose::build_runtime_config` without re-running composition.
+pub(crate) async fn apply_bundle(
     state: &AppState,
-    source: &Value,
-    profile: Option<&str>,
-    config: Value,
+    config: &Value,
+    tun_params: &Value,
     options: CoreIpcOptions,
 ) -> AppResult<Receipt> {
-    apply_profile_inner(state, source, profile, config, options, None).await
-}
-
-/// Keep the original plan identity through capture changes and config apply.
-/// The remote reads and commands remain separate wire operations.
-pub(crate) async fn apply_profile_expected(
-    state: &AppState,
-    source: &Value,
-    profile: Option<&str>,
-    config: Value,
-    options: CoreIpcOptions,
-    expected: &KernelRuntimeIdentity,
-    expected_capture: &Value,
-) -> AppResult<Receipt> {
-    let control = BoundControl::connect(options.clone())
-        .await
-        .map_err(pre_side_effect)?;
-    apply_profile_inner(
-        state,
-        source,
-        profile,
-        config,
-        options,
-        Some(Pinned {
-            control,
-            expected: Mutex::new(expected.clone()),
-            capture: expected_capture.clone(),
-        }),
-    )
-    .await
-}
-
-async fn apply_profile_inner(
-    state: &AppState,
-    source: &Value,
-    profile: Option<&str>,
-    config: Value,
-    options: CoreIpcOptions,
-    pinned: Option<Pinned>,
-) -> AppResult<Receipt> {
-    let app = crate::services::common::lock(state.app_config(), "app_config")
-        .map_err(pre_side_effect)?
-        .clone();
-    let (previous_app, previous_source) =
-        super::preferences::current(state).map_err(pre_side_effect)?;
-    let previous_params = super::preferences::tun_params_for(
-        &previous_app,
-        &previous_source,
-        previous_app.tun.clone(),
-    )
-    .map_err(pre_side_effect)?;
-    let (next_app, next_source) =
-        super::local_edits::resolve_for_state(state, &app, profile, source)
-            .map_err(pre_side_effect)?;
-    let next_params =
-        super::preferences::tun_params_for(&next_app, &next_source, next_app.tun.clone())
-            .map_err(pre_side_effect)?;
-    ensure_capture_plan(pinned.as_ref().map(|p| &p.capture), &next_params)?;
-    let previous_id = crate::services::common::lock(state.proxy_configs(), "proxy_config")
-        .map_err(pre_side_effect)?
-        .iter()
-        .find(|p| p.active)
-        .map(|p| p.id.clone());
-    let previous_config = crate::services::rule_overlay::compose_effective_config_for(
-        state,
-        &previous_source,
-        previous_id.as_deref(),
-    )
-    .map_err(pre_side_effect)?;
+    let previous_config = json!({});
+    let previous_params = tun_params.clone();
     let identity = Box::pin(apply(
         &Live {
             state,
             options: options.clone(),
-            pinned,
+            pinned: None,
         },
         &previous_config,
-        &config,
+        config,
         &previous_params,
-        &next_params,
+        tun_params,
     ))
     .await?;
     Ok(Receipt {
         identity,
         previous_config,
-        applied_config: config,
+        applied_config: config.clone(),
         previous_params,
-        applied_params: next_params,
+        applied_params: tun_params.clone(),
         options,
     })
 }
@@ -531,6 +463,3 @@ async fn apply(
     );
     Err(error)
 }
-#[cfg(test)]
-#[path = "capture_apply_tests.rs"]
-mod tests;

@@ -33,8 +33,8 @@ pub fn supports_tolerance(state: &AppState) -> bool {
         }
     }
 
-    let core = match common::lock(state.app_config(), "app_config") {
-        Ok(config) => config.core.clone(),
+    let core = match state.get_app_config() {
+        Ok(config) => config.core,
         Err(_) => return false,
     };
     kernel_manager::detect_installed_version(&core)
@@ -116,16 +116,15 @@ pub fn normalize_url(raw: &str) -> AppResult<String> {
 
 #[cfg(feature = "tool-node-probe")]
 pub fn configured_url(state: &AppState) -> AppResult<String> {
-    let config = common::lock(state.app_config(), "app_config")?.clone();
-    let source = crate::configuration::preferences::source(state)?;
-    if !config.overrides.url_test {
+    let config = state.get_app_config()?;
+    if let Some(source) = state.get_active_proxy_config()?.and_then(|p| p.content) {
         if let Some(value) = source.pointer("/runtime/latency_test_url") {
             return normalize_url(value.as_str().ok_or_else(|| {
                 AppError::invalid_argument("runtime.latency_test_url must be a URL string")
             })?);
         }
     }
-    normalize_url(&config.url_test.url)
+    normalize_url(&config.core.url_test.url)
 }
 
 pub fn apply_url(config: &mut Value, url: &str) -> AppResult<()> {

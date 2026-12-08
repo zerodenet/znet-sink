@@ -1,15 +1,58 @@
-import type {RoutePorts,RouteSnapshot,RoutePlan,RouteStatus} from '../../src/lib/features/route-editor/types';
-export const originalRule='{ "condition": {"type":"and","items":[{"type":"domain","values":["example.com"]},{"type":"inbound","values":["mixed"]}]}, "action":{"type":"route","outbound":"proxy"}, "mode":"packet" }';
-const control={calls:[] as {kind:string;input?:unknown}[],mode:'normal',readOnly:false,stale:false,holdPreview:false,holdSave:false,releasePreview:()=>{},releaseSave:()=>{},sourceVersion:1,restored:false};
-let currentRows=[{id:'source-1',enabled:true,ruleJson:originalRule},{id:'source-2',enabled:true,ruleJson:'{"condition":{"type":"ip","values":["192.0.2.0/24"]},"action":{"type":"reject"}}'}];
-let sequence=0;const plans=new Map<string,RoutePlan>();
-function snapshot(id:string,fromSource=false):RouteSnapshot{return{profileId:id,profileName:'日常网络配置',binding:control.readOnly||control.stale&&!fromSource?null:`binding-${control.sourceVersion}`,readOnlyReason:control.readOnly?'此来源由插件托管或含未授权规则依赖；此入口不读取正文':null,staleReason:control.stale&&!fromSource?'来源已更新，旧覆盖仅供历史核对':null,hasLocalOverlay:control.stale||control.calls.some(c=>c.kind==='save'),rows:control.readOnly?[]:structuredClone(fromSource?[{id:'fresh-source-1',enabled:true,ruleJson:originalRule}]:currentRows),targets:control.readOnly?[]:[{kind:'direct',tag:null,label:'直连'},{kind:'reject',tag:null,label:'拒绝'},{kind:'route',tag:'proxy',label:'策略组 proxy'}],sourceUpdatedAtUnixMs:String(control.sourceVersion),validationScope:'仅测试宿主的原生规则事实；不是设备验收',pendingApply:control.calls.some(c=>c.kind==='save')};}
-function status(planId:string):RouteStatus{const plan=plans.get(planId)!;return{planId,profileId:plan.profileId,state:control.mode==='unknown'?'submitted_unknown':'saved_pending_apply',reason:'测试固定事实',snapshot:control.mode==='unknown'?null:snapshot(plan.profileId)};}
-export const routeEditorPorts:RoutePorts={
- snapshot:async(id,fromSource)=>{control.calls.push({kind:'snapshot',input:{id,fromSource}});return snapshot(id,fromSource);},
- preview:async input=>{control.calls.push({kind:'preview',input:structuredClone(input)});if(control.holdPreview)await new Promise<void>(r=>control.releasePreview=r);if(control.mode==='invalid'||input.rows.some(r=>r.ruleJson.includes('18446744073709551615')))throw{code:'native_validation_failed',message:'SECRET_ROUTE_CANARY'};if(input.binding!==`binding-${control.sourceVersion}`)throw{code:'route_editor_conflict'};const plan:RoutePlan={planId:`route-plan-${++sequence}`,profileId:input.profileId,rows:structuredClone(input.rows),mode:input.mode,expiresAtUnixMs:String(Date.now()+300000),state:'prepared',notice:'只保存本地'};plans.set(plan.planId,plan);return plan;},
- save:async planId=>{control.calls.push({kind:'save',input:planId});if(control.holdSave)await new Promise<void>(r=>control.releaseSave=r);const plan=plans.get(planId)!;if(control.mode==='unknown')throw{code:'io_error',message:'SECRET_ROUTE_CANARY'};if(control.mode==='rejected')return{planId,profileId:plan.profileId,state:'rejected',reason:'固定拒绝',snapshot:null};currentRows=structuredClone(plan.mode==='restore_source'?[{id:'fresh-source-1',enabled:true,ruleJson:originalRule}]:plan.rows);control.stale=false;control.restored=plan.mode==='restore_source';return status(planId);},
- status:async planId=>{control.calls.push({kind:'status',input:planId});return status(planId);},
- discard:async planId=>{control.calls.push({kind:'discard',input:planId});},
+import type { RoutePorts } from '../../src/lib/features/route-editor/types';
+import type { RouteEditorSnapshot, RouteRuleRow, SaveRoutesInput, SaveRoutesOutcome } from '../../src/lib/types/domain';
+
+export const originalRule = {
+  condition: {
+    type: 'and',
+    items: [
+      { type: 'domain', values: ['example.com'] },
+      { type: 'inbound', values: ['mixed'] },
+    ],
+  },
+  action: { type: 'route', outbound: 'proxy' },
+  mode: 'packet',
 };
-Object.assign(window,{routeEditorFixture:control});
+
+let revision = 1;
+let currentRows: RouteRuleRow[] = [{ id: 'rule-1', enabled: true, rule: structuredClone(originalRule) }];
+const control = {
+  calls: [] as { kind: string; input: unknown }[],
+  readonly: false,
+};
+
+export const routeEditorPorts: RoutePorts = {
+  snapshot: async (configId: string): Promise<RouteEditorSnapshot> => {
+    control.calls.push({ kind: 'snapshot', input: { configId } });
+    return {
+      configId,
+      configName: '测试代理配置',
+      revision,
+      readOnlyReason: control.readonly ? '密封托管配置不可编辑' : null,
+      rules: structuredClone(currentRows),
+      finalAction: { type: 'route', outbound: 'proxy' },
+      targets: [
+        { kind: 'direct', tag: 'direct', label: '直连' },
+        { kind: 'reject', tag: 'reject', label: '拒绝' },
+        { kind: 'route', tag: 'proxy', label: 'proxy' },
+      ],
+      ruleSets: [],
+      builtinRuleSets: [],
+    };
+  },
+  save: async (input: SaveRoutesInput): Promise<SaveRoutesOutcome> => {
+    control.calls.push({ kind: 'save', input: structuredClone(input) });
+    if (input.expectedRevision !== revision) {
+      throw { code: 'route_editor_conflict', message: 'revision conflict' };
+    }
+    currentRows = structuredClone(input.rules);
+    revision += 1;
+    return {
+      configId: input.configId,
+      revision,
+      applied: true,
+      applyOutcome: null,
+    };
+  },
+};
+
+Object.assign(window, { routeEditorFixture: control });

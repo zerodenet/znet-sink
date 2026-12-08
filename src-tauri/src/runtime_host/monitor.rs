@@ -248,12 +248,10 @@ pub(super) fn spawn_monitor(
                     restart_budget = restart_budget.saturating_sub(1);
                     continue;
                 };
-                let launch_snapshot =
-                    crate::services::common::lock(state.app_config(), "app_config")
-                        .and_then(|cfg| {
-                            crate::services::core_config::snapshot_from_config(&cfg.core)
-                        })
-                        .unwrap_or_else(|_| snapshot.clone());
+                let launch_snapshot = state
+                    .get_app_config()
+                    .and_then(|cfg| crate::services::core_config::snapshot_from_config(&cfg.core))
+                    .unwrap_or_else(|_| snapshot.clone());
                 let result = spawn_core_child(state.inner(), &launch_snapshot, &app_handle);
                 operation.finish(&result);
                 drop(operation);
@@ -321,7 +319,10 @@ fn remember_legacy_tun(
     endpoint: &crate::models::core::CoreEndpoint,
     timeout: Duration,
 ) {
-    if !lock(state.app_config(), "app_config").is_ok_and(|config| config.tun.enabled.is_none()) {
+    if !state
+        .get_app_config()
+        .is_ok_and(|config| !config.system_proxy.tun.enabled)
+    {
         return;
     }
     if let Ok(status) = tauri::async_runtime::block_on(

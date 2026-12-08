@@ -6,7 +6,7 @@ use crate::errors::{AppError, AppResult};
 use crate::models::core::CoreIpcOptions;
 use crate::models::core_process::CoreProcessStatus;
 use crate::models::logs::{HostDiagnosticEvent, LogLevel, ProcessEvent};
-use crate::services::{common::lock, local_proxy, logs};
+use crate::services::{local_proxy, logs};
 use crate::state::app_state::AppState;
 
 pub(super) struct CaptureIntent {
@@ -28,8 +28,9 @@ impl CaptureIntent {
     /// system capture owned by the retired child.
     pub(super) fn suspend(state: &AppState, legacy_tun_enabled: bool) -> Self {
         let host = state.runtime_host();
-        let tun_enabled = lock(state.app_config(), "app_config")
-            .map(|config| config.tun.enabled.unwrap_or(legacy_tun_enabled));
+        let tun_enabled = state
+            .get_app_config()
+            .map(|config| config.system_proxy.tun.enabled || legacy_tun_enabled);
         let tun_disable_revision = host.tun_disable_revision();
         let proxy_revision = host.proxy_intent_revision();
         if let Err(error) = crate::capture::dns::release() {
@@ -97,11 +98,8 @@ impl CaptureIntent {
         {
             return Ok(());
         }
-        let tun = lock(state.app_config(), "app_config")?.tun.clone();
-        let desired = match tun.enabled {
-            Some(enabled) => enabled,
-            None => *self.tun_enabled.as_ref().map_err(Clone::clone)?,
-        };
+        let tun = state.get_app_config()?.system_proxy.tun;
+        let desired = tun.enabled || *self.tun_enabled.as_ref().map_err(Clone::clone)?;
         if !desired {
             return Ok(());
         }
@@ -150,7 +148,11 @@ impl CaptureIntent {
             return Ok(());
         }
         crate::capture::connection::ensure_active_proxy_config(state)?;
-        let (host, port) = crate::configuration::preferences::endpoint(state)?;
+        let app = state.get_app_config()?;
+        let (host, port) = (
+            app.system_proxy.local_proxy.host,
+            app.system_proxy.local_proxy.port,
+        );
         if host != proxy.host || port != proxy.port {
             return Err(AppError::internal("本地代理监听地址在自动重启期间已更改"));
         }

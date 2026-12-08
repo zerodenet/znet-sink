@@ -5,9 +5,7 @@ pub(super) fn effective_dns(
     source: &serde_json::Value,
 ) -> AppResult<serde_json::Value> {
     let mut config = source.clone();
-    if app.overrides.dns || config.pointer("/runtime/dns").is_none() {
-        crate::configuration::dns::apply_global_dns(&mut config, &app.dns)?;
-    }
+    crate::configuration::dns::reconcile_dns(&mut config, &app.dns)?;
     crate::configuration::endpoint_dns::apply(&mut config, &app.user_endpoints)?;
     config
         .pointer("/runtime/dns")

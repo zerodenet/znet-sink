@@ -8,7 +8,7 @@ function read(path) {
 const configService = read('src/lib/services/config.ts');
 const configSignal = read('src/lib/services/proxy-config-signal.svelte.ts');
 const profilesTab = read('src/lib/components/tabs/ProfilesTab.svelte');
-const configEditor = read('src/lib/services/config-workspace.svelte.ts');
+const configEditor = read('src/lib/components/settings/ConfigEditorPanel.svelte');
 const guiConnection = read('src-tauri/src/capture/connection.rs');
 const coreProcessCommand = read('src-tauri/src/commands/core_process.rs') + read('src-tauri/src/capture/tun.rs');
 const watchdogCapture = read('src-tauri/src/runtime_host/monitor/recovery.rs');
@@ -22,7 +22,7 @@ const zeroCommands = read('src-tauri/src/kernel/zero/commands.rs');
 const ipcProtocol = read('src-tauri/src/kernel/protocol.rs');
 const guiCoreCommand = read('src-tauri/src/commands/gui_core.rs');
 const tunService = read('src/lib/services/tun.ts');
-const ruleOverlay = read('src-tauri/src/services/rule_overlay.rs');
+const compose = read('src-tauri/src/configuration/compose.rs');
 const appConfigModel = read('src-tauri/src/models/app_config.rs');
 
 assert.ok(
@@ -34,39 +34,26 @@ assert.ok(
 
 assert.ok(
   configService.includes('void proxyConfigSignal.revision')
-    && configService.includes("invoke<ProxyConfigProfile>('proxy_config_set_active'")
+    && configService.includes("invoke<ApplyOutcome>('proxy_config_set_active'")
     && configService.includes('proxyConfigSignal.markChanged(true)')
-    && configService.includes("invoke<SubscriptionProfile>('subscription_sync'")
-    && configService.includes("invoke<SubscriptionSyncAllOutcome>('subscription_sync_all'")
-    && configService.includes("reconcileTunAfterConfigMutation('profile activation')")
+    && configService.includes("invoke<SyncProxyConfigOutcome>('proxy_config_sync_subscription'")
+    && configService.includes("invoke<SyncAllOutcome>('proxy_config_sync_all_subscriptions'")
+    && configService.includes("reconcileTunAfterConfigMutation('proxy config activation')")
     && !configService.includes('prepareGuiTunForProfileSwitch'),
   'profile activation/subscription updates must invalidate config-backed surfaces while profile activation retains its capture coordination',
-);
-
-const subscriptionSync = configService.slice(configService.indexOf('export async function syncSubscription('), configService.indexOf('export async function resetSubscriptionConditionalCache('));
-const subscriptionSyncAll = configService.slice(configService.indexOf('export async function syncAllSubscriptions('), configService.indexOf('export async function getSubscriptionRemovalPreview('));
-assert.ok(
-  subscriptionSync.includes("invoke<SubscriptionProfile>('subscription_sync'")
-    && subscriptionSyncAll.includes("invoke<SubscriptionSyncAllOutcome>('subscription_sync_all'")
-    && !subscriptionSync.includes('reconcileTunAfterConfigMutation(')
-    && !subscriptionSyncAll.includes('reconcileTunAfterConfigMutation('),
-  'subscription sync must retain backend-owned capture preservation without another frontend TUN reconcile',
 );
 
 assert.ok(
   profilesTab.includes('$effect(() => {')
     && profilesTab.includes('proxyConfigSignal.revision')
-    && profilesTab.includes('listConfigurations()'),
+    && profilesTab.includes('listProxyConfigs()'),
   'the unified configuration list should observe the shared revision in both layouts',
 );
 
 assert.ok(
   configEditor.includes("import { proxyConfigSignal } from '$lib/services/proxy-config-signal.svelte'")
-    && configEditor.includes('proxyConfigSignal.onActiveChanged')
-    && configEditor.includes('reconcileExternalSource()'),
-  // Dirty drafts, opaque binding changes and late results are exercised by
-  // test-config-workspace.mjs; this check only owns cross-mode signal wiring.
-  'the singleton Pro config workspace must subscribe to active-source changes after Lite switches',
+    && configEditor.includes('proxyConfigSignal.onActiveChanged'),
+  'the Pro config editor must subscribe to active-source changes after Lite switches',
 );
 
 assert.ok(
@@ -147,21 +134,20 @@ assert.ok(
 );
 
 assert.ok(
-  appConfigModel.includes('pub enabled: Option<bool>')
-    && !ruleOverlay.includes('apply_tun_default(')
-    && !ruleOverlay.includes('runtime.insert("tun".to_string()')
+  appConfigModel.includes('pub enabled: bool')
+    && !compose.includes('apply_tun_default(')
+    && !compose.includes('runtime.insert("tun".to_string()')
     && !appConfigCommand.includes('tun_defaults_changed')
     && !appConfigCommand.includes('tun_patch_requested'),
-  'persisted local TUN desired state must stay outside the effective Zero configuration and app-config updates must not trigger TUN config.apply',
+  'persisted local TUN desired state must stay outside the effective Zero configuration',
 );
 
 assert.ok(
-  tunService.includes("updateAppConfig({ tun: { enabled: true } })")
-    && tunService.includes("updateAppConfig({ tun: { enabled: false } })")
+  tunService.includes('updateAppConfig({ systemProxy: { tun: { enabled: true } } })')
+    && tunService.includes('updateAppConfig({ systemProxy: { tun: { enabled: false } } })')
     && tunService.includes("await invoke('gui_tun_enable')")
     && tunService.includes("await invoke('gui_tun_disable')")
     && tunService.includes('export async function reconcileGuiTunRuntime()')
-    && tunService.includes('if (desired === undefined)')
     && !tunService.includes('profileManaged'),
   'GUI TUN actions must persist desired state while controlling app-owned TUN through tun.start/tun.stop without allowing profile declarations to override client intent',
 );
@@ -175,12 +161,12 @@ assert.ok(
 );
 
 assert.ok(
-  tunService.includes('async function validateAppDnsHijackPrecondition(policy: TunPolicy): Promise<void>')
-    && tunService.includes('const readiness = await inspectTunDnsHijackReadiness(policy.appConfig.dns);')
+  tunService.includes('async function validateAppDnsHijackPrecondition(settings: AppConfig): Promise<void>')
+    && tunService.includes('const readiness = await inspectTunDnsHijackReadiness(settings.dns);')
     && tunService.includes("features?.tunDnsSystemAuto.state === 'unsupported'")
     && tunService.includes("code: 'tun_dns_hijack_requires_dns'")
-    && tunService.includes('Object.keys(dns.config.servers).length === 0')
-    && tunRuntime.includes('params.insert("dns_hijack".to_string(), json!(tun.dns_hijack));')
+    && tunService.includes('Object.keys(dns.servers).length === 0')
+    && compose.includes('params.insert("dns_hijack".into(), json!(tun.dns_hijack));')
     && tunRuntime.includes('assert_eq!(params["dns_hijack"], true);'),
   'app-owned DNS hijack must require a saved DNS profile and pass the explicit value to tun.start',
 );
@@ -196,11 +182,10 @@ assert.ok(
 
 assert.ok(
   coreProcessCommand.includes('restore_app_tun_after_core_transition')
-    && coreProcessCommand.includes('desired_enabled.unwrap_or(app_config.tun.enabled == Some(true))')
+    && coreProcessCommand.includes('desired_enabled.unwrap_or(app_config.system_proxy.tun.enabled)')
     && coreProcessCommand.includes('if !desired')
     && !coreProcessCommand.includes('active_profile_defines_tun')
     && coreProcessCommand.includes('tun_restore::restore(')
-    && coreProcessCommand.includes('crate::configuration::preferences::tun_params(state, tun)?')
     && coreProcessCommand.includes('zero::runtime::enable_tun_params(params.clone(), Some(options.clone()))')
     && watchdogCapture.includes('tun::restore_app_tun(state, config, true, options)')
     && watchdogCapture.includes('socket: Some(instance.endpoint_path.clone())'),

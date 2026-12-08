@@ -1,89 +1,49 @@
-// Mirror of Rust models::app_config
+// Mirror of Rust models::app_config (v2 singleton AppConfig)
 
 import type { DnsConfig } from './dns';
-
-export interface ConfigOverrides { listener: boolean; dns: boolean; tun: boolean; urlTest: boolean; bypass: boolean; rules: boolean; }
+import type { ReleasePreferences } from './mobile-release';
 
 export interface AppConfig {
-  releasePreferences?: import('./mobile-release').ReleasePreferences;
-  clientEdits?: Record<string, unknown> | null;
-  resolved?: { key: keyof ConfigOverrides; label: string; source: string; value: string }[];
-  overrides?: ConfigOverrides;
-  schemaVersion: string;
+  schemaVersion: number;
+  activeProxyConfigId: string | null;
+  ui: AppUiConfig;
+  startup: AppStartupConfig;
   core: AppCoreConfig;
   logs: AppLogConfig;
-  ui: AppUiConfig;
-  localProxy: AppLocalProxyConfig;
-  tun: AppTunConfig;
-  dns: AppDnsConfig;
-  routing: AppRoutingConfig;
-  urlTest: AppUrlTestConfig;
-  runtime: AppRuntimeConfig;
-  bypass?: AppBypassConfig | null;
-}
-
-export interface AppCoreConfig {
-  kernel: string;
-  autoConnect: boolean;
-  autoStart: boolean;
-  cleanupProxyOnExit: boolean;
-  executablePath?: string;
-  downloadUrl?: string;
-  configPath?: string;
-  workingDir?: string;
-  socket?: string;
-  networkProbeUrls: string[];
-}
-
-export interface AppLogConfig {
-  level: string;
-  maxEntries: number;
+  update: ReleasePreferences;
+  systemProxy: AppSystemProxyConfig;
+  dns: DnsConfig;
+  userEndpoints: unknown[];
 }
 
 export interface AppUiConfig {
   theme: string;        // "light" | "dark" | "system"
   uiMode: string;       // "lite" | "pro"
+  language: string;
   sidebarCollapsed: boolean;
   hiddenMenuKeys: string[];
   /** Unset follows endpoint declarations in the active profile. */
   endpointsMenuVisible?: boolean | null;
   trafficBallEnabled: boolean;
-  trayRateEnabled?: boolean;
-  defaultRoute?: string;
+  trayRateEnabled: boolean;
+  defaultRoute?: string | null;
 }
 
-export interface AppLocalProxyConfig {
-  host: string;
-  port: number;
-  sourceProxyConfigId?: string;
-  bypass: string[];
+export interface AppStartupConfig {
+  autoStart: boolean;
+  autoConnect: boolean;
+  mobileNotificationsEnabled: boolean;
 }
 
-export interface AppTunConfig {
-  /** Explicit local desired state. Undefined preserves legacy Lite auto-connect until first toggle. */
-  enabled?: boolean;
-  name?: string;
-  addr: string;
-  mask: string;
-  secondaryAddr?: string;
-  tag: string;
-  mtu: number;
-  /** Destination CIDRs captured by automatic TUN routes. Empty means full capture. */
-  includeCidrs: string[];
-  /** Destination CIDRs left on the host routing table instead of entering TUN. */
-  excludeCidrs: string[];
-  dualStack: boolean;
-  dnsHijack: boolean;
-}
-
-export interface AppDnsConfig {
-  enabled: boolean;
-  config?: DnsConfig;
-  dnsHijack: boolean;
-}
-
-export interface AppRoutingConfig {
-  injectCommonRules: boolean;
+export interface AppCoreConfig {
+  kernel: string;
+  executablePath?: string | null;
+  downloadUrl?: string | null;
+  workingDir?: string | null;
+  socket?: string | null;
+  networkProbeUrls: string[];
+  urlTest: AppUrlTestConfig;
+  udpUpstreamIdleTimeoutSeconds: number;
 }
 
 export interface AppUrlTestConfig {
@@ -91,8 +51,34 @@ export interface AppUrlTestConfig {
   toleranceMs: number;
 }
 
-export interface AppRuntimeConfig {
-  udpUpstreamIdleTimeoutSeconds: number;
+export interface AppLogConfig {
+  level: string;
+  maxEntries: number;
+}
+
+export interface AppSystemProxyConfig {
+  localProxy: AppLocalProxyConfig;
+  cleanupProxyOnExit: boolean;
+  bypassRules: string[];
+  tun: AppTunConfig;
+}
+
+export interface AppLocalProxyConfig {
+  host: string;
+  port: number;
+}
+
+export interface AppTunConfig {
+  enabled: boolean;
+  name?: string | null;
+  tag: string;
+  addr: string;
+  secondaryAddr?: string | null;
+  mtu: number;
+  /** Destination CIDRs captured by automatic TUN routes. Empty means full capture. */
+  includeCidrs: string[];
+  dualStack: boolean;
+  dnsHijack: boolean;
 }
 
 export interface KernelSettingsExportResult {
@@ -100,80 +86,44 @@ export interface KernelSettingsExportResult {
   schemaVersion: string;
 }
 
-// Patch types for partial updates
+// ── Patch DTOs for partial updates ──
 
 export interface AppConfigPatch {
-  overrides?: ConfigOverrides;
+  ui?: AppUiConfigPatch;
+  startup?: AppStartupConfigPatch;
   core?: AppCoreConfigPatch;
   logs?: AppLogConfigPatch;
-  ui?: AppUiConfigPatch;
-  localProxy?: AppLocalProxyConfigPatch;
-  tun?: AppTunConfigPatch;
-  dns?: AppDnsConfigPatch;
-  routing?: AppRoutingConfigPatch;
-  urlTest?: AppUrlTestConfigPatch;
-  runtime?: AppRuntimeConfigPatch;
-  bypass?: AppBypassConfig;
-}
-
-export interface AppCoreConfigPatch {
-  kernel?: string;
-  autoConnect?: boolean;
-  autoStart?: boolean;
-  cleanupProxyOnExit?: boolean;
-  executablePath?: string | null;
-  downloadUrl?: string | null;
-  configPath?: string | null;
-  workingDir?: string | null;
-  socket?: string | null;
-  networkProbeUrls?: string[];
-}
-
-export interface AppLogConfigPatch {
-  level?: string;
-  maxEntries?: number;
+  update?: ReleasePreferences;
+  systemProxy?: AppSystemProxyConfigPatch;
+  dns?: DnsConfig;
 }
 
 export interface AppUiConfigPatch {
   theme?: string;
   uiMode?: string;
+  language?: string;
   sidebarCollapsed?: boolean;
   hiddenMenuKeys?: string[];
-  endpointsMenuVisible?: boolean;
+  endpointsMenuVisible?: boolean | null;
   trafficBallEnabled?: boolean;
   trayRateEnabled?: boolean;
   defaultRoute?: string | null;
 }
 
-export interface AppLocalProxyConfigPatch {
-  host?: string;
-  port?: number;
-  sourceProxyConfigId?: string | null;
-  bypass?: string[];
+export interface AppStartupConfigPatch {
+  autoStart?: boolean;
+  autoConnect?: boolean;
+  mobileNotificationsEnabled?: boolean;
 }
 
-export interface AppTunConfigPatch {
-  enabled?: boolean;
-  name?: string | null;
-  addr?: string;
-  mask?: string;
-  secondaryAddr?: string | null;
-  tag?: string;
-  mtu?: number;
-  includeCidrs?: string[];
-  excludeCidrs?: string[];
-  dualStack?: boolean;
-  dnsHijack?: boolean;
-}
-
-export interface AppDnsConfigPatch {
-  enabled?: boolean;
-  config?: DnsConfig | null;
-  dnsHijack?: boolean;
-}
-
-export interface AppRoutingConfigPatch {
-  injectCommonRules?: boolean;
+export interface AppCoreConfigPatch {
+  executablePath?: string | null;
+  downloadUrl?: string | null;
+  workingDir?: string | null;
+  socket?: string | null;
+  networkProbeUrls?: string[];
+  urlTest?: AppUrlTestConfigPatch;
+  udpUpstreamIdleTimeoutSeconds?: number;
 }
 
 export interface AppUrlTestConfigPatch {
@@ -181,11 +131,31 @@ export interface AppUrlTestConfigPatch {
   toleranceMs?: number;
 }
 
-export interface AppRuntimeConfigPatch {
-  udpUpstreamIdleTimeoutSeconds?: number;
+export interface AppLogConfigPatch {
+  level?: string;
+  maxEntries?: number;
 }
 
-export interface AppBypassConfig {
-  localNetworks: boolean;
-  rules: string[];
+export interface AppSystemProxyConfigPatch {
+  localProxy?: AppLocalProxyConfigPatch;
+  cleanupProxyOnExit?: boolean;
+  bypassRules?: string[];
+  tun?: AppTunConfigPatch;
+}
+
+export interface AppLocalProxyConfigPatch {
+  host?: string;
+  port?: number;
+}
+
+export interface AppTunConfigPatch {
+  enabled?: boolean;
+  name?: string | null;
+  tag?: string;
+  addr?: string;
+  secondaryAddr?: string | null;
+  mtu?: number;
+  includeCidrs?: string[];
+  dualStack?: boolean;
+  dnsHijack?: boolean;
 }

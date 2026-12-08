@@ -22,14 +22,15 @@ function loadService(file, dependencies) {
 
 function tunService({
   status, stop, start = () => {}, recover = () => {}, profile = {},
-  settings = { tun: { enabled: true } }, readEffective = () => settings,
+  settings = { systemProxy: { tun: { enabled: true } }, dns: { servers: { upstream: { type: 'udp', host: '1.1.1.1' } } } },
+  readEffective = () => settings,
 }) {
   const config = settings;
   const calls = [];
   const service = loadService('tun.ts', {
     '@tauri-apps/api/core': {
       async invoke(command) {
-        if (command === 'proxy_config_list') return [{ active: true, content: profile }];
+        if (command === 'proxy_config_list') return [{ id: 'active', content: profile }];
         if (command === 'gui_tun_status') return status();
         if (command === 'gui_tun_recover') { calls.push('recover'); return recover(); }
         if (command === 'gui_tun_enable') { calls.push('start'); return start(); }
@@ -43,7 +44,7 @@ function tunService({
       async getGuiZeroCapabilities() { return null; },
       async getGuiConnectionStatus() { return { coreAvailable: true }; },
       async getGuiCoreHealth() { return { healthy: true }; },
-      async updateAppConfig(patch) { calls.push(`save:${patch.tun.enabled}`); Object.assign(config.tun, patch.tun); },
+      async updateAppConfig(patch) { calls.push(`save:${patch.systemProxy.tun.enabled}`); Object.assign(config.systemProxy.tun, patch.systemProxy.tun); },
     },
     '$lib/services/kernel-capabilities': { projectClientKernelFeatures: () => ({
       tunDnsHijack: { state: 'supported' }, tunDnsSystemAuto: { state: 'supported' },
@@ -57,9 +58,10 @@ const snapshot = (enabled, desiredEnabled = enabled) => ({ enabled, desiredEnabl
 test('TUN readiness and enable use effective DNS settings instead of raw fallback defaults', async () => {
   const { service, calls } = tunService({
     status: () => ({ ...snapshot(true), healthy: true }),
-    settings: { tun: { enabled: true, dnsHijack: true }, dns: {
-      enabled: true, config: { servers: { upstream: { type: 'udp', host: '1.1.1.1' } } },
-    } },
+    settings: {
+      systemProxy: { tun: { enabled: true, dnsHijack: true } },
+      dns: { servers: { upstream: { type: 'udp', host: '1.1.1.1' } } },
+    },
   });
   assert.equal((await service.inspectTunDnsHijackReadiness()).state, 'ready');
   assert.equal((await service.enableGuiTun()).healthy, true);
@@ -91,7 +93,7 @@ test('unreachable runtime: explicit OFF persists before stop and survives failur
     status: () => Promise.reject(failure), stop: () => Promise.reject(failure),
   });
   await assert.rejects(service.disableGuiTun(), (error) => error === failure);
-  assert.equal(config.tun.enabled, false);
+  assert.equal(config.systemProxy.tun.enabled, false);
   assert.deepEqual(calls, ['save:false', 'stop']);
 });
 
@@ -108,14 +110,14 @@ test('lost stop reply succeeds only after a stopped runtime is observed', async 
 test('successful stop acknowledgement with running status remains an error', async () => {
   const { service, config } = tunService({ status: () => snapshot(true), stop: () => snapshot(true) });
   await assert.rejects(service.disableGuiTun(), { code: 'tun_stop_unconfirmed' });
-  assert.equal(config.tun.enabled, false);
+  assert.equal(config.systemProxy.tun.enabled, false);
 });
 
 test('source TUN declarations do not block cancelling client intent', async () => {
   for (const tun of [null, { name: 'profile-tun' }]) {
     const { service, config, calls } = tunService({ status: () => snapshot(false), profile: { runtime: { tun } } });
     await service.disableGuiTun();
-    assert.equal(config.tun.enabled, false);
+    assert.equal(config.systemProxy.tun.enabled, false);
     assert.deepEqual(calls, ['save:false']);
   }
 });
@@ -123,7 +125,7 @@ test('source TUN declarations do not block cancelling client intent', async () =
 function storeHarness({ status, desired = true, restart = async () => ({}) }) {
   const notifications = [];
   const { guiState } = loadService('gui-state.svelte.ts', {
-    './core': { getAppConfig: async () => ({ tun: { enabled: desired } }), restartCoreProcess: restart, trayUpdateStatus: async () => {} },
+    './core': { getAppConfig: async () => ({ systemProxy: { tun: { enabled: desired } } }), restartCoreProcess: restart, trayUpdateStatus: async () => {} },
     './tun': { getGuiTunStatus: status },
     './toast.svelte': Object.fromEntries(['error', 'success', 'warning'].map((level) => [level, (message) => notifications.push({ level, message })])),
     './telemetry': { tracedOperation: async (_area, _operation, operation) => operation() },
@@ -219,7 +221,7 @@ test('stopped TUN with a cleanup error must not be reported as successfully disa
     status: () => ({ ...snapshot(false), lastError: 'route cleanup failed' }), stop: () => {},
   });
   await assert.rejects(service.disableGuiTun(), error => error.code === 'tun_stop_unconfirmed');
-  assert.equal(config.tun.enabled, false);
+  assert.equal(config.systemProxy.tun.enabled, false);
 });
 
 test('manual recovery waits for the command and preserves desired TUN state', async () => {
@@ -234,7 +236,7 @@ test('manual recovery waits for the command and preserves desired TUN state', as
   assert.equal(completed, false);
   release();
   assert.equal((await result).healthy, true);
-  assert.equal(config.tun.enabled, true);
+  assert.equal(config.systemProxy.tun.enabled, true);
   assert.deepEqual(calls, ['recover']);
 });
 

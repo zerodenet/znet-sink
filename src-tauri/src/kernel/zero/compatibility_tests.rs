@@ -95,10 +95,10 @@ fn real_kernel_version_matrix() {
         assert_eq!(health.engine_version.as_deref(), value["version"].as_str());
         let capabilities = parse_capabilities(&value["capabilities"], None);
         assert!(capabilities.available);
-        assert_eq!(capabilities.api_version.as_deref(), Some("zero.api.v1"));
+        assert_eq!(capabilities.api_version.as_deref(), Some(zero_api::API_ID));
         assert_eq!(
             capabilities.contracts.as_ref().unwrap().control_api.current,
-            1
+            u64::from(zero_api::CONTROL_API_VERSION)
         );
         for protocol in &capabilities.protocols {
             let raw = value["capabilities"]["protocols"]

@@ -1,67 +1,61 @@
-use serde::{Deserialize, Serialize};
+//! Direct route-editor DTOs backed by `ProxyConfig.content.route`.
+//!
+//! No `AppConfig.profile_edits` overlay, no `sourceDigest` re-binding:
+//! every route edit reads from and writes directly into the target `ProxyConfig`.
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Row {
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::models::proxy_config::ProxyRuleSet;
+use crate::models::rule_set::BuiltinRuleSet;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteRuleRow {
     pub id: String,
     pub enabled: bool,
-    pub rule_json: String,
+    pub rule: Value,
 }
-#[derive(Clone, Debug, Serialize)]
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct Target {
-    pub kind: &'static str,
-    pub tag: Option<String>,
+pub struct RouteTargetOption {
+    pub kind: String,
+    pub tag: String,
     pub label: String,
 }
-#[derive(Clone, Debug, Serialize)]
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Snapshot {
-    pub profile_id: String,
-    pub profile_name: String,
-    pub binding: Option<String>,
+pub struct RouteEditorSnapshot {
+    pub config_id: String,
+    pub config_name: String,
+    pub revision: u64,
     pub read_only_reason: Option<String>,
-    pub stale_reason: Option<String>,
-    pub has_local_overlay: bool,
-    pub rows: Vec<Row>,
-    pub targets: Vec<Target>,
+    pub rules: Vec<RouteRuleRow>,
+    pub final_action: Value,
+    pub targets: Vec<RouteTargetOption>,
+    pub rule_sets: Vec<ProxyRuleSet>,
+    pub builtin_rule_sets: Vec<BuiltinRuleSet>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveRoutesInput {
+    pub config_id: String,
+    pub expected_revision: u64,
+    pub rules: Vec<RouteRuleRow>,
+    pub final_action: Value,
+    /// Optional built-in rule-set IDs newly referenced by the edited rules.
     #[serde(default)]
-    pub available_rule_sets: Vec<String>,
-    pub source_updated_at_unix_ms: String,
-    pub validation_scope: String,
-    pub pending_apply: bool,
+    pub attach_builtin_rule_set_ids: Vec<String>,
 }
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum Mode {
-    Replace,
-    RestoreSource,
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PreviewInput {
-    pub profile_id: String,
-    pub binding: String,
-    pub mode: Mode,
-    pub rows: Vec<Row>,
-}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Plan {
-    pub plan_id: String,
-    pub profile_id: String,
-    pub mode: Mode,
-    pub rows: Vec<Row>,
-    pub expires_at_unix_ms: String,
-    pub state: &'static str,
-    pub notice: String,
-}
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Status {
-    pub plan_id: String,
-    pub profile_id: String,
-    pub state: &'static str,
-    pub reason: String,
-    pub snapshot: Option<Snapshot>,
+pub struct SaveRoutesOutcome {
+    pub config_id: String,
+    pub revision: u64,
+    pub applied: bool,
+    pub apply_outcome: Option<crate::configuration::runtime_apply::ApplyOutcome>,
 }

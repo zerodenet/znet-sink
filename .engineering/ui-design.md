@@ -72,7 +72,7 @@ Use a 4 px spacing grid: 4, 8, 12, 16, 24, 32. Default to 24 px page padding, 16
 
 Use the shared app shell and a shared page template. The shell owns window navigation, page headers, content gutters, and the main scroll region. Pages fill slots for titles, actions, filters, content, and details. Do not build a second header, gutter system, or primary scroll region per page. Add a reusable template variant when the existing template cannot express a new structure.
 
-Use the same alignment, title hierarchy, action placement, and narrow-window behavior for equivalent pages. Nodes, Subscriptions, and Connections use the same header, primary-action, and filter order, as well as consistent detail entry and return behavior. Task and overview pages may have different structures within the same shell. Follow platform window-control and keyboard conventions.
+Use the same alignment, title hierarchy, action placement, and narrow-window behavior for equivalent pages. Nodes, Configurations (including subscribed configurations), and Connections use the same header, primary-action, and filter order, as well as consistent detail entry and return behavior. Task and overview pages may have different structures within the same shell. Follow platform window-control and keyboard conventions.
 
 | Template | Required structure | Narrow-window behavior |
 | --- | --- | --- |
@@ -105,7 +105,7 @@ Use these rules for behavior that spans features. Subscription retry eligibility
 | Interaction | Rule |
 | --- | --- |
 | Primary action | Use one primary action at a time. Use a verb and object, such as “Save subscription” or “Apply configuration.” Use switches only for clear, immediately reversible binary settings. For multi-stage connection operations, show the user's intent separately from the confirmed outcome. |
-| Settings, configuration, and drafts | Distinguish unsaved, saved but not applied, applying, effective, rejected, and unconfirmed states. Identify whether a change affects the current profile or all profiles before submission. Preserve inputs on rejection. Reconcile an unknown outcome before retrying; do not automatically resubmit. |
+| Settings, configuration, and drafts | Distinguish unsaved, saved but not applied, applying, effective, failed, and unknown states. Identify whether a change affects global client settings (`AppConfig`) or a single proxy configuration (`ProxyConfig`) before submission. Preserve inputs on rejection. Reconcile an unknown outcome before retrying; do not automatically resubmit. |
 | Connection and recovery | Distinguish requested, in progress, traffic capture confirmed, connectivity verified, failed, and unknown. A running kernel, enabled switch, or confirmed capture alone does not prove connectivity. Put a useful next step next to a failure; a transient notification is not sufficient. |
 | Dialogs, details, and return | Use a dialog for a focused decision and a detail panel for ordinary browsing. Name dialogs, contain focus while open, and restore it to the trigger on closing. Apply the same draft policy to Escape and Cancel. Preserve filters and selection on return to a list. |
 | Feedback, confirmation, and availability | Distinguish loading, no data, no search results, failure, and unsupported states. Ask for confirmation when proceeding would discard edits, delete data, or materially affect networking; state the consequence. Explain why an action is unavailable, rather than describing Lite as a permission restriction. |

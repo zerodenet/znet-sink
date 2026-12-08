@@ -495,7 +495,7 @@ mod tests {
     #[test]
     fn unknown_gui_event_secret_canaries_are_removed_before_ui_delivery_without_hiding_metadata() {
         let source = json!({"event_type":"future.public-event","event_id":"https://example.test/path?token=event-id-canary",
-            "core_instance_id":"actual-current-instance","config_revision":1,"sequence":u64::MAX,
+            "core_instance_id":"actual-current-instance","sequence":u64::MAX,
             "payload":{"config":{"password":"body-config-canary"},"credentials":"body-credentials-canary",
                 "private_key":"body-private-key-canary","url":"https://example.test/?token=body-url-canary",
                 "message":"request failed https://example.test/?token=message-url-canary","public_count":5}});

@@ -1,37 +1,26 @@
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 
-const parser = fs.readFileSync('src-tauri/src/services/subscription.rs', 'utf8');
-const wrapper = fs.readFileSync('src-tauri/src/services/subscription_wrapper.rs', 'utf8');
+const parser = fs.readFileSync('src-tauri/src/services/subscription_parser.rs', 'utf8');
+const proxyConfigService = fs.readFileSync('src-tauri/src/services/proxy_config.rs', 'utf8');
 const editor = fs.readFileSync('src/lib/components/configuration/SubscriptionEditor.svelte', 'utf8');
+const sourceCard = fs.readFileSync('src/lib/components/configuration/ConfigurationSource.svelte', 'utf8');
 
 assert.match(parser, /plaintext Zero JSON subscriptions are not supported/);
-assert.match(parser, /"zero" \| "zero-base64-json" \| "base64-json" \| "znet-sink"/);
-assert.doesNotMatch(parser, /return Ok\(ParsedSubscriptionConfig \{\s*content: value,\s*format: "zero-json"/s);
-
-assert.match(wrapper, /"auto" =>/);
-assert.match(wrapper, /"zero" => original::parse_subscription_content\(content, "zero-base64-json"\)/);
-assert.match(wrapper, /CLIENT_USER_AGENT/);
-assert.match(wrapper, /CLIENT_USER_AGENT_PREFIX/);
-assert.match(wrapper, /fn effective_user_agent/);
-assert.doesNotMatch(wrapper, /format\s*=\s*Some\("zero-json"/);
+assert.match(parser, /SubscriptionFormat::ZeroBase64Json => parse_base64_json\(trimmed\)\?/);
+assert.match(proxyConfigService, /const DEFAULT_USER_AGENT: &str/);
+assert.match(proxyConfigService, /\.unwrap_or\(DEFAULT_USER_AGENT\)/);
 
 assert.match(editor, /\{ value: 'auto', label: '自动检测' \}/);
-assert.match(editor, /\{ value: 'zero', label: 'Zero' \}/);
-assert.match(editor, /\{ value: 'clash', label: 'Clash' \}/);
+assert.match(editor, /\{ value: 'zero-base64-json', label: 'Zero' \}/);
+assert.match(editor, /\{ value: 'clash-yaml', label: 'Clash' \}/);
 assert.doesNotMatch(editor, /value: 'zero-json'/);
 assert.doesNotMatch(editor, /DraggableModal/);
 assert.match(editor, /\$lib\/components\/ui\/dialog/);
 assert.match(editor, /填写后完全覆盖默认 User-Agent/);
 assert.match(editor, /<Dialog\.Body class="grid gap-\[15px\]">/);
-const sourceManager = fs.readFileSync('src/lib/components/configuration/SubscriptionSources.svelte', 'utf8');
-assert.match(sourceManager, /subscriptionUsage\(sub\)/);
-assert.doesNotMatch(sourceManager, /sub\.(?:uploadBytes|downloadBytes) \?\? 0/);
-assert.match(sourceManager, /\{#if usage\.percent!==null\}/);
-assert.match(sourceManager, /来源已用 \{formatBytes\(usage\.used\)\} \/ 总量/);
-assert.doesNotMatch(sourceManager, /disabled=\{busy \|\| !sub\.enabled \|\| Boolean\(sub\.managedSource\)\}/);
-assert.doesNotMatch(sourceManager, /title=\{sub\.lastError\}/);
+
+assert.match(sourceCard, /subscriptionUsage\(sub\)/);
+assert.doesNotMatch(sourceCard, /sub\.(?:uploadBytes|downloadBytes) \?\? 0/);
 
 console.log('subscription contract checks passed');
-
-assert.doesNotMatch(wrapper, /format!\("\{value\} \{CLIENT_USER_AGENT\}"\)/);

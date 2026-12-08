@@ -72,7 +72,7 @@ export class EndpointSession {
       if (!this.current(epoch)) return;
       const old = this.view.catalog?.endpoints[0];
       const first = catalog.endpoints[0];
-      const changedScope = old && first && (old.core_instance_id !== first.core_instance_id || old.config_revision !== first.config_revision);
+      const changedScope = old && first && old.core_instance_id !== first.core_instance_id;
       if (changedScope) this.selectedDetailId = null;
       const selected = catalog.endpoints.find(row => row.endpoint_id === this.selectedDetailId);
       const previousDetails = this.view.details;
@@ -107,7 +107,6 @@ export class EndpointSession {
   private isCurrentEndpoint(endpoint: NetworkEndpoint): boolean {
     const current = this.view.catalog?.endpoints.find(row => row.endpoint_id === endpoint.endpoint_id);
     return !!current && current.core_instance_id === endpoint.core_instance_id
-      && current.config_revision === endpoint.config_revision && current.intent_revision === endpoint.intent_revision
       && current.generation === endpoint.generation;
   }
   async act(endpoint: NetworkEndpoint, action: EndpointAction) {
@@ -122,8 +121,8 @@ export class EndpointSession {
     this.publish({ busy: endpoint.endpoint_id, stale: true, loading: false, error: null,
       refreshError: null, result: null, details: null, detailsLoading: false, detailsError: null });
     try {
-      const updated = await this.gateway.control({ profileId: this.view.catalog!.profileId!, configRevision: endpoint.config_revision, endpointId: endpoint.endpoint_id,
-        coreInstanceId: endpoint.core_instance_id, expectedIntentRevision: endpoint.intent_revision, action });
+      const updated = await this.gateway.control({ profileId: this.view.catalog!.profileId!, endpointId: endpoint.endpoint_id,
+        coreInstanceId: endpoint.core_instance_id, action });
       if (this.current(epoch)) this.publish({
         catalog: { ...this.view.catalog!, endpoints: this.view.catalog!.endpoints.map(row => row.endpoint_id === updated.endpoint_id ? updated : row) },
         result: `${endpoint.tag}：内核已确认操作完成`,

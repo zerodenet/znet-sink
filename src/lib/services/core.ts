@@ -4,7 +4,8 @@ import type { CoreProcessStatus, CoreCallResult, CoreEndpoint, CoreEventSubscrip
 import type { AppConfig, AppConfigPatch, KernelSettingsExportResult } from '$lib/types/app-config';
 import type { LogEntry, LogAppend, LogPage, LogQuery } from '$lib/types/logs';
 import type { GuiCapabilitySnapshot, InteractionSurfaceSnapshot } from '$lib/types/capability';
-import type { ClientCoreSnapshot, ClientScope, NodeScreenSnapshot, ConfigProxyNode, SelfTestSnapshot, ConnectionStatus, ProxyModeStatus, CoreOverview, TrafficStats, PolicyGroup, PolicyOutbound, ProxyMode, GuiCoreHealth, GuiZeroCapabilities, GuiFeatureStatus, GuiPolicySelectionResult, GuiConnectionList, GuiConnectionItem, GuiConnectionCloseResult, ConfigWorkspaceApplyInput, ConfigWorkspaceDraftInput, ConfigWorkspaceOperation, ConfigWorkspaceSaveResult, ConfigWorkspacePlan, ConfigWorkspaceSnapshot, ConfigTransactionReceipt } from '$lib/types/gui-api';
+import type { ClientCoreSnapshot, ClientScope, NodeScreenSnapshot, ConfigProxyNode, SelfTestSnapshot, ConnectionStatus, ProxyModeStatus, CoreOverview, TrafficStats, PolicyGroup, PolicyOutbound, ProxyMode, GuiCoreHealth, GuiZeroCapabilities, GuiFeatureStatus, GuiPolicySelectionResult, GuiConnectionList, GuiConnectionItem, GuiConnectionCloseResult } from '$lib/types/gui-api';
+import type { ApplyOutcome } from '$lib/types/domain';
 import type { DnsSettingsInput } from '$lib/types/dns';
 
 export type { CoreProcessStatus, CoreCallResult, CoreEndpoint, CoreEventSubscription, CoreConfigSnapshot, CoreConfigExportResult, CoreIpcOptions, AppError, CoreKernelInfo, GuiCapabilitySnapshot, InteractionSurfaceSnapshot };
@@ -258,17 +259,25 @@ export async function getAppConfig(): Promise<AppConfig> {
   return invoke('app_config_get');
 }
 
-/** Current source resolved with explicit global settings and fallback defaults. */
 export async function getClientSettings(): Promise<AppConfig> {
-  return invoke('client_settings_get');
+  return getAppConfig();
 }
 
-export async function updateAppConfig(patch: AppConfigPatch): Promise<AppConfig> {
+export async function updateAppConfigWithOutcome(
+  patch: AppConfigPatch,
+): Promise<[AppConfig, ApplyOutcome | null]> {
   return invoke('app_config_update', { patch });
 }
 
-export async function applyTunSettings(tun: NonNullable<AppConfigPatch['tun']>): Promise<AppConfig> {
-  return invoke('app_config_apply_tun', { tun });
+export async function updateAppConfig(patch: AppConfigPatch): Promise<AppConfig> {
+  const [config] = await updateAppConfigWithOutcome(patch);
+  return config;
+}
+
+export async function applyTunSettings(
+  tun: NonNullable<NonNullable<AppConfigPatch['systemProxy']>['tun']>,
+): Promise<AppConfig> {
+  return updateAppConfig({ systemProxy: { tun } });
 }
 
 export async function exportClientKernelSettings(path: string): Promise<KernelSettingsExportResult> {
@@ -276,7 +285,8 @@ export async function exportClientKernelSettings(path: string): Promise<KernelSe
 }
 
 export async function importClientKernelSettings(path: string): Promise<AppConfig> {
-  return invoke('app_config_import_kernel_settings', { path });
+  const [config] = await invoke<[AppConfig, ApplyOutcome | null]>('app_config_import_kernel_settings', { path });
+  return config;
 }
 
 // Logs
@@ -487,41 +497,6 @@ export async function guiInspectDnsEffectiveConfig(
   input: DnsSettingsInput,
 ): Promise<DnsEffectiveConfigInspection> {
   return invoke('gui_inspect_dns_effective_config', { input });
-}
-
-export async function getConfigWorkspaceSnapshot(): Promise<ConfigWorkspaceSnapshot> {
-  return invoke('gui_config_workspace_snapshot');
-}
-
-export async function planConfigWorkspace(input: ConfigWorkspaceDraftInput): Promise<ConfigWorkspacePlan> {
-  return invoke('gui_config_workspace_plan', { input });
-}
-export async function saveConfigWorkspaceLocal(input: ConfigWorkspaceDraftInput): Promise<ConfigWorkspaceSaveResult> {
-  return invoke('gui_config_workspace_save_local', { input });
-}
-export async function formatConfigWorkspace(sourceJson: string): Promise<string> {
-  return invoke('gui_config_workspace_format', { sourceJson });
-}
-export async function validateConfigWorkspace(input: ConfigWorkspaceDraftInput): Promise<{sourceJson: string; effectiveJson: string}> {
-  return invoke('gui_config_workspace_validate', { input });
-}
-export async function applyConfigWorkspace(input: ConfigWorkspaceApplyInput): Promise<ConfigWorkspaceOperation> {
-  return invoke('gui_config_workspace_apply', { input });
-}
-export async function inspectConfigWorkspaceOperation(planId: string): Promise<ConfigWorkspaceOperation> {
-  return invoke('gui_config_workspace_operation', { planId });
-}
-export async function discardConfigWorkspacePlan(planId: string): Promise<void> {
-  return invoke('gui_config_workspace_discard', { planId });
-}
-export async function reviewConfigWorkspaceRecovery(planId: string): Promise<import('$lib/types/gui-api').ConfigWorkspaceRecoveryReview> {
-  return invoke('gui_config_workspace_recovery_review', { planId });
-}
-export async function completeConfigWorkspaceLocal(input: { planId: string; reviewId: string }): Promise<ConfigWorkspaceOperation> {
-  return invoke('gui_config_workspace_complete_local', { input });
-}
-export async function abandonConfigWorkspaceRecovery(planId: string): Promise<ConfigWorkspaceSnapshot> {
-  return invoke('gui_config_workspace_abandon_recovery', { planId });
 }
 
 // Mode hot-switch
@@ -858,31 +833,11 @@ function stageToState(stage: string): ConnectionStatus['state'] {
   }
 }
 
-export interface ProfileSettings {
-  applied?: boolean;
-  profileId: string;
-  settings: AppConfig;
-  editedFields: string[];
-  sourceEndpoint?: [string, number];
-  sourceBypass?: unknown;
-  groupTolerances?: number[];
-}
-export async function getProfileSettings(): Promise<ProfileSettings> {
-  return invoke('profile_settings_get');
-}
-export async function applyProfileSettings(profileId: string, changes: Record<string, unknown>, reset: string[] = []): Promise<ProfileSettings> {
-  return invoke('profile_settings_apply', {profileId, changes, reset});
-}
-
 export type DebugCaptureStatus = { detailed: boolean; expiresAtMs: number };
 export async function setDebugCapture(enabled?: boolean): Promise<DebugCaptureStatus> {
   return invoke('gui_debug_capture', { enabled });
 }
 
-/** Explicit local metadata reads; never query/apply runtime or grant control. */
-export async function inspectWorkspaceStorage(): Promise<import('$lib/features/storage-inspection/model').WorkspaceStorageInspection> {
-  return invoke('gui_workspace_storage_inspect');
-}
 export async function inspectPacketLedger(): Promise<import('$lib/features/storage-inspection/model').PacketLedgerInspection> {
   return invoke('gui_packet_ledger_inspect');
 }

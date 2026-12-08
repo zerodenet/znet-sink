@@ -62,11 +62,11 @@ async function testProfileSwitchRotatesTheRuntimeEventGeneration() {
     readFile(new URL('../src-tauri/src/services/gui_events.rs', import.meta.url), 'utf8'),
     readFile(new URL('../src-tauri/src/kernel/connection.rs', import.meta.url), 'utf8'),
   ]);
-  const switchStart = configService.indexOf('const profileActivation');
+  const switchStart = configService.indexOf('export async function setActiveProxyConfig');
   const switchEnd = configService.indexOf('export async function removeProxyConfig', switchStart);
   const switchBody = configService.slice(switchStart, switchEnd);
 
-  const activateIndex = switchBody.indexOf("invoke<ProxyConfigProfile>('proxy_config_set_active'");
+  const activateIndex = switchBody.indexOf("invoke<ApplyOutcome>('proxy_config_set_active'");
   const stopIndex = switchBody.indexOf('await coreEvents.stop()');
   const startIndex = switchBody.indexOf('await coreEvents.start()');
   const signalIndex = switchBody.indexOf('proxyConfigSignal.markChanged(true)');

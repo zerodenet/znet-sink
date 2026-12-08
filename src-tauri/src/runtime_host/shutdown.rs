@@ -3,13 +3,7 @@ use tauri::{AppHandle, Manager};
 
 pub(crate) fn persist_exit_tun_intent(app_handle: &AppHandle) {
     let state = app_handle.state::<AppState>();
-    let saved_intent = (|| {
-        let mut config = lock(state.app_config(), "app_config")?;
-        crate::capture::shutdown::clear_saved_tun_intent(
-            &mut config,
-            &crate::services::app_config_store::default_config_path()?,
-        )
-    })();
+    let saved_intent = crate::capture::shutdown::clear_saved_tun_intent(state.inner());
     if let Err(error) = saved_intent {
         state.runtime_host().record_error(error.message.clone());
         crate::services::file_logger::line(&format!(
@@ -101,8 +95,9 @@ pub async fn shutdown_managed_runtime(app_handle: AppHandle) {
                     ));
                 }
             }
-            let cleanup_proxy = lock(state.app_config(), "app_config")
-                .map(|config| config.core.cleanup_proxy_on_exit)
+            let cleanup_proxy = state
+                .get_app_config()
+                .map(|config| config.system_proxy.cleanup_proxy_on_exit)
                 .unwrap_or(true);
             super::stop::stop_for_exit(stop_app.clone(), state.clone(), cleanup_proxy)
         })

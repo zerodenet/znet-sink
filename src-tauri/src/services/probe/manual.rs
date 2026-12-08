@@ -43,10 +43,9 @@ pub fn normalize_start_request(
         return Ok(request);
     }
 
-    let active_content = common::lock(state.proxy_configs(), "proxy_config")?
-        .iter()
-        .find(|profile| profile.active)
-        .and_then(|profile| profile.content.clone());
+    let active_content = state
+        .get_active_proxy_config()?
+        .and_then(|profile| profile.content);
     let adapter = ZeroAdapter::new();
     let groups = active_content
         .as_ref()
@@ -597,7 +596,7 @@ fn expire_job(app: &AppHandle, job_id: ProbeJobId) {
 fn default_ipc_options(
     state: &AppState,
 ) -> Result<Option<crate::models::core::CoreIpcOptions>, AppError> {
-    let config = common::lock(state.app_config(), "app_config")?.core.clone();
+    let config = state.get_app_config()?.core;
     Ok(Some(core_config::ipc_options_from_app_config(&config)))
 }
 

@@ -4,7 +4,7 @@ use serde_json::Value;
 mod diagnostic;
 pub(crate) use diagnostic::{
     HostDiagnosticEvent, HostOutcome, NodeSnapshotEvent, PluginAction, ProbeEvent, ProcessEvent,
-    RuleDependencyEvent, ScheduleEvent,
+    ScheduleEvent,
 };
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

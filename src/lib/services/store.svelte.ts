@@ -8,7 +8,7 @@ import {
   shouldStartDesktopGuide,
   resetOnboarding as resetOnboardingStorage,
 } from './onboarding';
-import { listConfigurations } from './configuration-catalog';
+import { listProxyConfigs } from './config';
 import type { InteractionSurfaceItem } from '$lib/types/capability';
 
 export type UIMode = 'lite' | 'pro';
@@ -92,7 +92,7 @@ class AppStateStore {
       this.desktopRuntime = desktop;
       if (desktop && this.onboardingRequired && !this.isInitialized && this.uiMode === 'lite') {
         // A failed catalog read is unknown, not an empty upgrade.
-        const count = await listConfigurations().then(entries => entries.length, () => null);
+        const count = await listProxyConfigs().then(entries => entries.length, () => null);
         this.desktopGuideOpen = shouldStartDesktopGuide(this.onboardingRequired, this.uiMode, count);
         this.deferDesktopAutoConnect = this.desktopGuideOpen;
       }

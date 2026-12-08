@@ -2,7 +2,7 @@
 //! Protected sources must not publish into the serializable ordinary profile model.
 use crate::{
     errors::{AppError, AppResult},
-    services::proxy_config::parse_config_content,
+    services::proxy_config::parse_imported_config_text as parse_config_content,
 };
 use serde_json::Value;
 use std::{

@@ -7,18 +7,13 @@ use serde_json::json;
 
 /// Exit ends the capture session. Keep its network parameters, but do not
 /// restore the previous ON switch when the client starts again.
-pub(crate) fn clear_saved_tun_intent(
-    config: &mut crate::models::app_config::AppConfig,
-    path: &std::path::Path,
-) -> AppResult<()> {
-    if config.tun.enabled == Some(false) {
+pub(crate) fn clear_saved_tun_intent(state: &crate::state::app_state::AppState) -> AppResult<()> {
+    let mut config = state.get_app_config()?;
+    if !config.system_proxy.tun.enabled {
         return Ok(());
     }
-    let mut next = config.clone();
-    next.tun.enabled = Some(false);
-    crate::services::app_config_store::save(path, &next)?;
-    *config = next;
-    Ok(())
+    config.system_proxy.tun.enabled = false;
+    crate::services::app_config::replace(state, config)
 }
 
 /// Called only with a child PID and endpoint captured from the runtime owner.

@@ -9,8 +9,7 @@ use crate::models::{
     gui_core::{GuiConnectionStatus, GuiCoreHealth},
 };
 use crate::services::{
-    common::lock, core_config, core_process, local_proxy, network_probe, system_proxy,
-    system_proxy_guard,
+    core_config, core_process, local_proxy, network_probe, system_proxy, system_proxy_guard,
 };
 use crate::state::app_state::AppState;
 
@@ -65,7 +64,10 @@ pub async fn connect(
         return Err(AppError::internal("core health check reported unhealthy"));
     }
 
-    let (host, port, bypass) = crate::configuration::preferences::proxy_settings(state.inner())?;
+    let app_cfg = state.get_app_config()?;
+    let host = app_cfg.system_proxy.local_proxy.host.clone();
+    let port = app_cfg.system_proxy.local_proxy.port;
+    let bypass = crate::services::bypass::system_proxy_bypass(&app_cfg)?;
     if let Err(error) = tauri::async_runtime::spawn_blocking({
         let host = host.clone();
         move || local_proxy::wait_until_listening(&host, port)
@@ -268,16 +270,10 @@ async fn wait_for_health(state: &AppState) -> AppResult<GuiCoreHealth> {
 }
 
 pub(crate) fn ensure_active_proxy_config(state: &AppState) -> AppResult<()> {
-    let has_active_proxy_config =
-        lock(state.proxy_configs(), "proxy_config")?
-            .iter()
-            .any(|profile| {
-                profile.active
-                    && profile
-                        .content
-                        .as_ref()
-                        .is_some_and(|content| content.is_object())
-            });
+    let has_active_proxy_config = state
+        .get_active_proxy_config()?
+        .and_then(|profile| profile.content)
+        .is_some_and(|content| content.is_object());
     if has_active_proxy_config {
         Ok(())
     } else {
@@ -288,20 +284,19 @@ pub(crate) fn ensure_active_proxy_config(state: &AppState) -> AppResult<()> {
 }
 
 fn active_proxy_config_id(state: &AppState) -> AppResult<Option<String>> {
-    Ok(lock(state.proxy_configs(), "proxy_config")?
-        .iter()
-        .find(|profile| profile.active)
-        .map(|profile| profile.id.clone()))
+    Ok(state.get_app_config()?.active_proxy_config_id)
 }
 
 fn local_proxy_endpoint(state: &AppState) -> AppResult<(String, u16)> {
-    crate::configuration::preferences::endpoint(state)
+    let app = state.get_app_config()?;
+    Ok((
+        app.system_proxy.local_proxy.host,
+        app.system_proxy.local_proxy.port,
+    ))
 }
 
 fn default_ipc_opts(state: &AppState) -> crate::models::core::CoreIpcOptions {
     core_config::ipc_options_from_app_config(
-        &lock(state.app_config(), "app_config")
-            .map(|c| c.core.clone())
-            .unwrap_or_default(),
+        &state.get_app_config().map(|c| c.core).unwrap_or_default(),
     )
 }

@@ -1,24 +1,26 @@
-use crate::errors::{AppError, AppResult};
-use crate::models::{app_config::AppDnsConfig, dns_config::CLIENT_DNS_DETOUR_ROUTE_FINAL};
-use serde_json::{Map, Value};
+//! DNS reconciliation and detour resolution for final runtime config composition.
+
 use std::collections::HashSet;
 
-/// DNS/Fake-IP is a client-owned runtime concern rather than part of a proxy
-/// profile. Remove any legacy profile-owned value and inject the persisted
-/// global setting into the effective config sent to Zero.
-pub(crate) fn apply_global_dns(config: &mut Value, app_dns: &AppDnsConfig) -> AppResult<()> {
-    let resolved_dns = if app_dns.enabled {
-        let dns = app_dns.config.as_ref().ok_or_else(|| {
-            AppError::invalid_argument("global DNS is enabled without a DNS configuration")
-        })?;
-        let mut dns = serde_json::to_value(dns).map_err(|error| {
-            AppError::internal(format!("failed to serialize global DNS config: {error}"))
-        })?;
-        resolve_dns_detours(config, &mut dns)?;
-        Some(dns)
-    } else {
-        None
+use serde_json::{Map, Value};
+
+use crate::errors::{AppError, AppResult};
+use crate::models::dns_config::{ClientDnsConfig, CLIENT_DNS_DETOUR_ROUTE_FINAL};
+
+/// Ensure `/runtime/dns` is populated without conflict:
+/// - If the proxy configuration already declares `/runtime/dns`, preserve it
+///   and resolve any `detour: "__route_final__"` placeholders.
+/// - Otherwise inject the client's `AppConfig.dns` and resolve detours.
+pub(crate) fn reconcile_dns(config: &mut Value, client_dns: &ClientDnsConfig) -> AppResult<()> {
+    let existing = config.pointer("/runtime/dns").cloned();
+    let mut resolved = match existing {
+        Some(dns) if !dns.is_null() => dns,
+        _ => serde_json::to_value(client_dns).map_err(|error| {
+            AppError::internal(format!("failed to serialize client DNS config: {error}"))
+        })?,
     };
+    resolve_dns_detours(config, &mut resolved)?;
+
     let root = config
         .as_object_mut()
         .ok_or_else(|| AppError::invalid_argument("proxy config must be a JSON object"))?;
@@ -28,13 +30,7 @@ pub(crate) fn apply_global_dns(config: &mut Value, app_dns: &AppDnsConfig) -> Ap
     let runtime = runtime
         .as_object_mut()
         .ok_or_else(|| AppError::invalid_argument("runtime must be a JSON object"))?;
-    runtime.remove("dns");
-
-    if let Some(dns) = resolved_dns {
-        runtime.insert("dns".to_string(), dns);
-    } else if runtime.is_empty() {
-        root.remove("runtime");
-    }
+    runtime.insert("dns".to_string(), resolved);
     Ok(())
 }
 
@@ -49,7 +45,7 @@ pub(crate) fn resolve_dns_detours(config: &Value, dns: &mut Value) -> AppResult<
     let servers = dns
         .get_mut("servers")
         .and_then(Value::as_object_mut)
-        .ok_or_else(|| AppError::invalid_argument("global DNS servers must be a JSON object"))?;
+        .ok_or_else(|| AppError::invalid_argument("DNS servers must be a JSON object"))?;
     let follows_route_final = servers.values().any(|server| {
         server.get("detour").and_then(Value::as_str) == Some(CLIENT_DNS_DETOUR_ROUTE_FINAL)
     });
@@ -60,7 +56,7 @@ pub(crate) fn resolve_dns_detours(config: &Value, dns: &mut Value) -> AppResult<
     for (name, server) in servers {
         let Some(server) = server.as_object_mut() else {
             return Err(AppError::invalid_argument(format!(
-                "global DNS server `{name}` must be a JSON object"
+                "DNS server `{name}` must be a JSON object"
             )));
         };
         let Some(detour) = server
@@ -73,7 +69,7 @@ pub(crate) fn resolve_dns_detours(config: &Value, dns: &mut Value) -> AppResult<
         };
         if detour.is_empty() {
             return Err(AppError::invalid_argument(format!(
-                "global DNS server `{name}` has an empty detour"
+                "DNS server `{name}` has an empty detour"
             )));
         }
         if detour == CLIENT_DNS_DETOUR_ROUTE_FINAL {
@@ -87,7 +83,7 @@ pub(crate) fn resolve_dns_detours(config: &Value, dns: &mut Value) -> AppResult<
             }
         } else if !route_targets.contains(&detour) {
             return Err(AppError::invalid_argument(format!(
-                "global DNS server `{name}` references undefined detour `{detour}` in the target proxy config"
+                "DNS server `{name}` references undefined detour `{detour}` in the target proxy config"
             )));
         }
     }
@@ -133,7 +129,7 @@ fn route_final_dns_detour(
         .and_then(Value::as_object)
         .ok_or_else(|| {
             AppError::invalid_argument(
-                "global DNS detour follows route.final, but the target proxy config has no route.final",
+                "DNS detour follows route.final, but the target proxy config has no route.final",
             )
         })?;
     match final_route.get("type").and_then(Value::as_str) {
@@ -157,7 +153,7 @@ fn route_final_dns_detour(
             Ok(RouteFinalDnsDetour::Outbound(outbound.to_owned()))
         }
         Some(kind) => Err(AppError::invalid_argument(format!(
-            "global DNS detour cannot follow target proxy config route.final of type `{kind}`"
+            "DNS detour cannot follow target proxy config route.final of type `{kind}`"
         ))),
         None => Err(AppError::invalid_argument(
             "target proxy config route.final requires a type",

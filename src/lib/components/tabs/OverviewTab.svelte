@@ -4,10 +4,10 @@
   import { overviewData } from '$lib/services/overview-data.svelte';
   import { overviewTrafficTotals, formatOverviewBytes as formatBytes, formatOverviewSpeed as formatSpeed } from '$lib/services/overview-traffic';
   import { guiState } from '$lib/services/gui-state.svelte';
-  import { getAppErrorMessage } from '$lib/services/core';
-  import type { ProxyConfigProfile } from '$lib/types/domain';
-  import { listConfigurations, activeConfigurationContent, activateConfiguration, type ConfigurationEntry } from '$lib/services/configuration-catalog';
-  import { configurationOptions, acceptActivatedConfiguration } from '$lib/features/configuration/catalog';
+  import { getAppConfig, getAppErrorMessage } from '$lib/services/core';
+  import { listProxyConfigs, setActiveProxyConfig } from '$lib/services/config';
+  import type { ProxyConfig } from '$lib/types/domain';
+  import { configurationOptions } from '$lib/features/configuration/catalog';
   import { parseNodeName } from '$lib/services/node-utils';
   import { resolveEffectiveNodeSelection } from '$lib/components/tabs/nodes-view-model';
   import * as toast from '$lib/services/toast.svelte';
@@ -68,8 +68,8 @@
     return typeof outbound === 'string' && outbound.trim() ? outbound : null;
   }
 
-  let configurations = $state<ConfigurationEntry[]>([]);
-  let activeContent = $state<ProxyConfigProfile | null>(null);
+  let configurations = $state<ProxyConfig[]>([]);
+  let activeConfigId = $state<string | null>(null);
   let sourceLoading = $state(true);
   let sourceError = $state<string | null>(null);
   let modeError = $state<string | null>(null);
@@ -108,10 +108,11 @@
     const request = ++sourceRequest;
     sourceLoading = true;
     try {
-      const result = await listConfigurations();
-      const content = await activeConfigurationContent(result);
+      const [result, appConfig] = await Promise.all([listProxyConfigs(), getAppConfig()]);
       if (request !== sourceRequest) return;
-      configurations = result; activeContent = content; sourceError = null;
+      configurations = result;
+      activeConfigId = appConfig.activeProxyConfigId;
+      sourceError = null;
     } catch (cause) {
       if (request !== sourceRequest) return;
       sourceError = getAppErrorMessage(cause, '读取配置来源失败');
@@ -152,9 +153,9 @@
   const powerOn = $derived(capture.powerOn && !guiState.hasUnmanagedSystemProxy);
   const hasConfig = $derived(guiState.configNodes.length > 0 || guiState.proxyMode != null);
   const hasNodes = $derived(guiState.policyGroups.length > 0 || guiState.configNodes.length > 0);
-  const activeEntry = $derived(configurations.find(entry => entry.active) ?? null);
-  const activeProxyConfig = $derived(activeContent);
-  const activeSubscription = $derived(activeEntry?.sources[0] ?? null);
+  const activeEntry = $derived(configurations.find(entry => entry.id === activeConfigId) ?? null);
+  const activeProxyConfig = $derived(activeEntry);
+  const activeSubscription = $derived(activeEntry?.subscription ?? null);
   const sourceOptions = $derived(configurationOptions(configurations));
   const activeSourceValue = $derived(activeEntry?.id ?? '');
 
@@ -167,15 +168,14 @@
     try {
       const entry = configurations.find(item => item.id === id);
       if (!entry) throw new Error('配置列表已变化，请刷新后重试');
-      const activated = await activateConfiguration(entry);
-      configurations = acceptActivatedConfiguration(configurations, id, activated);
-      activeContent = activated;
+      await setActiveProxyConfig(id);
+      activeConfigId = id;
       await Promise.allSettled([
         refreshLiteSource(),
         guiState.refreshNodeStateAfterConfigChange(),
         guiState.refreshAll(),
       ]);
-      toast.success(`已切换到 ${activated.name}`);
+      toast.success(`已切换到 ${entry.name}`);
     } catch (error) {
       toast.error(getAppErrorMessage(error, '切换配置失败'));
     } finally {
@@ -240,20 +240,19 @@
     if (sourceLoading) return '正在加载…';
     if (sourceError) return '配置来源待确认';
     if (activeProxyConfig) return activeProxyConfig.name;
-    if (activeSubscription) return activeSubscription.name;
     return configurations.length > 0 ? '选择配置' : '添加配置';
   });
   const sourceMeta = $derived.by(() => {
     if (sourceLoading) return '正在读取当前配置来源';
     if (sourceError) return sourceError;
-    if (activeSubscription) {
+    if (activeProxyConfig && activeSubscription) {
       const nodeCount = activeSubscription.nodeCount != null ? `${activeSubscription.nodeCount} 个节点` : '节点数未知';
-      return `${formatSubscriptionFormat(activeSubscription.format)} · ${nodeCount} · ${formatRelativeTime(activeSubscription.lastSyncAtUnixMs)}`;
+      return `${formatSubscriptionFormat(activeSubscription.format)} · ${nodeCount} · ${formatRelativeTime(activeSubscription.lastUpdatedAtUnixMs ?? undefined)}`;
     }
     if (activeProxyConfig) {
       const origin = activeProxyConfig.managedSource?.sourceName
-        ?? (activeProxyConfig.managedSource ? '插件订阅' : activeProxyConfig.path ? '配置文件' : '本地配置');
-      return `${formatSubscriptionFormat(activeProxyConfig.format)} · ${origin}`;
+        ?? (activeProxyConfig.managedSource ? '插件订阅' : '本地配置');
+      return origin;
     }
     if (configurations.length > 0) return `${configurations.length} 份配置 · 请选择当前使用配置`;
     return '暂无配置';

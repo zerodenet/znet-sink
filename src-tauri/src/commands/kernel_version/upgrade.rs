@@ -8,8 +8,7 @@ use crate::models::core_process::CoreProcessState;
 use crate::models::kernel_version::KernelInstallResult;
 use crate::models::kernel_version::KernelInstallStage;
 use crate::services::{
-    app_config, common, core_process, file_logger, kernel_manager, network_probe,
-    system_proxy_guard,
+    app_config, core_process, file_logger, kernel_manager, network_probe, system_proxy_guard,
 };
 use crate::state::app_state::AppState;
 
@@ -18,16 +17,11 @@ pub(super) async fn apply(
     state: &AppState,
     prepared: kernel_manager::PreparedKernelInstall,
 ) -> AppResult<KernelInstallResult> {
-    let previous = common::lock(state.app_config(), "app_config")?.clone();
+    let previous = state.get_app_config()?;
     let was_running = core_process::refresh_status(state)?.state == CoreProcessState::Running;
     let proxy_owned = system_proxy_guard::is_enabled_by_guard()?;
     let tun_enabled = if was_running {
-        // Preserve explicit saved intent; for legacy settings, preserve the
-        // observed app-owned state. Never guess OFF after a failed query.
-        match previous.tun.enabled {
-            Some(value) => value,
-            None => crate::commands::core_process::app_tun_runtime_enabled(state).await?,
-        }
+        previous.system_proxy.tun.enabled
     } else {
         false
     };
@@ -60,7 +54,7 @@ pub(super) async fn apply(
         );
         let installer = Arc::clone(&prepared);
         blocking(move || installer.install()).await?;
-        let mut candidate = common::lock(state.app_config(), "app_config")?.clone();
+        let mut candidate = state.get_app_config()?;
         candidate.core.executable_path = Some(prepared.result.executable_path.clone());
         app_config::replace(state, candidate)?;
         if was_running {
@@ -167,8 +161,9 @@ async fn restore_runtime(
     )
     .await?;
     if proxy {
-        let (host, port, bypass) =
-            crate::configuration::preferences::proxy_settings_for(state, previous)?;
+        let host = previous.system_proxy.local_proxy.host.clone();
+        let port = previous.system_proxy.local_proxy.port;
+        let bypass = crate::services::bypass::system_proxy_bypass(previous)?;
         blocking(move || {
             crate::services::local_proxy::wait_until_listening(&host, port)?;
             system_proxy_guard::enable_with_guard_and_bypass(&host, port, &bypass)

@@ -250,19 +250,18 @@ export function readDnsSettings(
   appDnsHijack = false,
 ): DnsSettingsDraft {
   const root = isObject(content) ? content : {};
-  const enabled = root.enabled === true;
-  const dns = parseDnsConfig(root.config);
+  const dns = parseDnsConfig(root.config ?? content);
   if (!dns) {
     return {
-      mode: enabled ? 'real' : 'disabled',
+      mode: 'real',
       dns: createRecommendedDnsConfig('real'),
       dnsHijack: root.dnsHijack === true || appDnsHijack,
-      advanced: enabled,
+      advanced: false,
     };
   }
   const mode: DnsMode = dns.answer.type === 'fake_ip' ? 'fake_ip' : 'real';
   return {
-    mode: enabled ? mode : 'disabled',
+    mode,
     dns,
     dnsHijack: root.dnsHijack === true || appDnsHijack,
     advanced: dns.dispatch.length > 0 || Object.keys(dns.servers).length > 1 || Boolean(dns.cache),
@@ -298,7 +297,6 @@ export function setDnsMode(
     }
     next.dnsHijack = true;
   }
-  if (mode === 'disabled') next.dnsHijack = false;
   return next;
 }
 
@@ -307,12 +305,8 @@ export function projectDnsSettings(
   draft: DnsSettingsDraft,
 ): DnsSettingsInput {
   return {
-    enabled: draft.mode !== 'disabled',
-    // Keep the edited object while disabled so a user can prepare DNS and
-    // routing policy before enabling it. The effective config still omits
-    // runtime.dns until enabled is true.
     config: clone(draft.dns),
-    dnsHijack: draft.mode !== 'disabled' && draft.dnsHijack,
+    dnsHijack: draft.dnsHijack,
   };
 }
 
@@ -363,7 +357,6 @@ export function validateDnsDraft(
   draft: DnsSettingsDraft,
   context: DnsValidationContext = {},
 ): DnsDraftIssue[] {
-  if (draft.mode === 'disabled') return [];
   const issues: DnsDraftIssue[] = [];
   const addressFamily = draft.dns.policy?.address_family;
   if (addressFamily !== undefined
@@ -580,14 +573,13 @@ export async function loadGlobalDnsSettings(): Promise<{
   draft: DnsSettingsDraft;
 }> {
   const appConfig = await getClientSettings();
-  const source = {
-    enabled: appConfig.dns.enabled,
-    config: appConfig.dns.config,
-    dnsHijack: appConfig.dns.dnsHijack,
+  const source: DnsSettingsInput = {
+    config: appConfig.dns,
+    dnsHijack: appConfig.systemProxy.tun.dnsHijack,
   };
   return {
     source,
-    draft: readDnsSettings(source),
+    draft: readDnsSettings(source, appConfig.systemProxy.tun.dnsHijack),
   };
 }
 
@@ -690,11 +682,8 @@ export async function persistGlobalDnsSettings(
   if (errors.length) throw new Error(errors.map((issue) => issue.message).join('；'));
   const next = projectDnsSettings(source, draft);
   await updateAppConfig({
-    dns: {
-      enabled: next.enabled,
-      config: next.config ?? null,
-      dnsHijack: next.dnsHijack,
-    },
+    dns: next.config,
+    ...(next.dnsHijack !== undefined ? { systemProxy: { tun: { dnsHijack: next.dnsHijack } } } : {}),
   });
   return next;
 }

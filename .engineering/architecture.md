@@ -15,17 +15,17 @@ For desktop application settings, configurable pages, independent proxy configur
 | State | Authority | Rule |
 | --- | --- | --- |
 | Local UI preferences | The user on this client | Subscription and imported network data cannot set layout, mode, navigation or tool visibility. |
-| Source material | Subscription, local file or authorized plugin | Treat it as network input. Validate it at the existing boundary. Keep source material separate from local edits. |
-| Local network edits | Client-wide or profile-scoped, as defined by the setting | Store changes in the appropriate scope. Do not turn a profile edit into a global override. |
-| Effective runtime state | The host and the relevant Zero instance | Saving or dispatching a candidate does not prove application. Only report confirmed effects after authoritative acknowledgment. Distinguish failure from an unknown outcome. |
+| Proxy configuration (`ProxyConfig`) | Independent per-config unit (ordinary, subscription-backed, or plugin-managed) | Validate at the import/sync boundary. Each `ProxyConfig` directly owns its content, route rules, rule-set declarations, selections, and optional `subscription` attribute; subscription refresh replaces content directly without an extra route overlay layer. |
+| Application settings (`AppConfig`) | Global singleton on this client | Owns only client-level settings (`ui`, `startup`, `core`, `logs`, `update`, `system_proxy`, default `dns`, `user_endpoints`) and `active_proxy_config_id`. Never stores per-profile business data or route overlays. |
+| Effective runtime state | The host (`compose` + `runtime_apply`) and the relevant Zero instance | Generated purely and deterministically from `AppConfig` + active `ProxyConfig` + verified SHA-256 rule-set artifacts without mutating persisted sources. Saving or dispatching a candidate does not prove application. Distinguish `NotSubmitted`, `InProgress`, `Succeeded`, `Failed`, and `Unknown`. |
 
 Lite and Pro use the same application commands and runtime state. Changing their presentation must not restart the proxy or modify network configuration. Preserve already working settings after a rejected candidate; for an uncertain result, reconcile instead of declaring success or retrying a side effect blindly.
 
-## Configuration, import, and migration
+## Configuration, import, and schema ownership
 
-- Validate and normalize subscriptions and imported files at the import boundary. Keep original input, local edits, candidate configuration, and effective runtime state distinguishable. Imported data must not alter local UI preferences or acquire capabilities.
-- Define defaults and precedence at the configuration owner. For each changed setting, name its scope, what happens when it is missing, and what happens when two sources disagree. Do not reinterpret defaults in the UI or silently widen a profile-scoped change.
-- Verify an older persisted example and rejected or partially invalid input. A failed migration must leave the previous readable state intact. Make a migration safe to retry, or make it explicit how to detect that it already completed.
+- Validate and normalize subscriptions and imported files at the import boundary before persisting into `ProxyConfig`. Keep persisted `ProxyConfig`, singleton `AppConfig`, and deterministically generated runtime configuration cleanly separated. Imported data must not alter local UI preferences or acquire capabilities.
+- Define defaults and precedence at the configuration owner (`AppConfig` vs. `ProxyConfig`). For DNS, `AppConfig.dns` provides the client default and `ProxyConfig.content.runtime.dns` takes precedence when declared on the active configuration. For remote rule sets, downloaded artifacts are read-only and content-addressed by SHA-256 under `<data_dir>/rule-artifacts/`.
+- The main application binary persists and reads only the current v2 schema (`znet-sink-v2.db`) without legacy fallback fields or runtime auto-migration branches. Legacy data conversion is handled exclusively by an external migration tool; development and testing must always run against an isolated data directory.
 
 ## Application and kernel contracts
 

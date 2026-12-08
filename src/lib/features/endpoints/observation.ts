@@ -16,7 +16,6 @@ export function endpointObservation(endpoint: NetworkEndpoint, rows: Record<stri
   }
   const key = scopeKey(scope), row = rows[key];
   const valid = row && row.snapshot.core_instance_id === endpoint.core_instance_id
-    && row.snapshot.config_revision === String(endpoint.config_revision)
     && scopeKey(row.snapshot.scope) === key
     && (scope.kind !== 'endpoint' || row.snapshot.generation === (endpoint.generation === null ? null : String(endpoint.generation)));
   return { key, observation: valid ? row : undefined };

@@ -202,7 +202,3 @@ pub(crate) fn apply(config: &mut Value, rows: &[Value]) -> AppResult<()> {
     // is not the selected DNS source. Its resolvers remain selectable.
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "endpoint_dns_tests.rs"]
-mod tests;

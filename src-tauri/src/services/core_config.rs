@@ -5,6 +5,7 @@ use std::time::SystemTime;
 use tauri::State;
 
 use super::data_dir;
+use crate::configuration::{compose, runtime_apply};
 use crate::errors::{AppError, AppResult};
 use crate::kernel::transport;
 use crate::models::{
@@ -12,55 +13,32 @@ use crate::models::{
     core::{CoreEndpoint, CoreIpcOptions},
     core_config::{CoreConfigExportResult, CoreConfigSnapshot, CoreKernelInfo},
 };
-use crate::services::common::{lock, normalize_optional};
-use crate::services::{app_config_store, rule_overlay};
+use crate::services::common::normalize_optional;
 use crate::state::app_state::AppState;
 
 const EXPORTED_CORE_CONFIG_FILE: &str = "zero-active-config.json";
 const MANAGED_CORE_LOG_FILE: &str = "core.log.jsonl";
 
 pub fn snapshot(state: State<'_, AppState>) -> AppResult<CoreConfigSnapshot> {
-    let config = lock(state.app_config(), "app_config")?.core.clone();
-    snapshot_from_config(&config)
+    let app = state.get_app_config()?;
+    snapshot_from_app(&app)
 }
 
 pub fn inspect(state: State<'_, AppState>) -> AppResult<CoreKernelInfo> {
-    let config = lock(state.app_config(), "app_config")?.core.clone();
-    let has_active_config = lock(state.proxy_configs(), "proxy_config")?
-        .iter()
-        .any(|p| p.active);
-    inspect_from_config(&config, has_active_config)
+    let app = state.get_app_config()?;
+    let has_active_config = app.active_proxy_config_id.is_some();
+    inspect_from_config(&app.core, has_active_config)
 }
 
 pub fn export_active(state: State<'_, AppState>) -> AppResult<CoreConfigExportResult> {
-    let active = lock(state.proxy_configs(), "proxy_config")?
-        .iter()
-        .find(|profile| profile.active)
-        .cloned()
-        .ok_or_else(|| AppError::invalid_argument("no active proxy config"))?;
-    let content = active.content.as_ref().ok_or_else(|| {
-        AppError::invalid_argument("active proxy config does not contain JSON content")
-    })?;
-    if !content.is_object() {
-        return Err(AppError::invalid_argument(
-            "active proxy config content must be a JSON object",
-        ));
-    }
-
+    let (app, active) = state.snapshot_app_and_active()?;
+    let active = active.ok_or_else(|| AppError::invalid_argument("no active proxy config"))?;
     let path = default_export_path()?;
-    // Strip GUI-only fields the core engine doesn't understand, then inject
-    // a managed file sink so kernel runtime logs survive GUI restarts/crashes.
-    let effective = rule_overlay::compose_effective_config(state.inner(), content)?;
-    let mut export_content = strip_gui_only_fields(&effective);
-    inject_managed_core_log(&mut export_content)?;
-    write_core_config(&path, &export_content)?;
-
-    let snapshot = {
-        let mut app_config = lock(state.app_config(), "app_config")?;
-        app_config.core.config_path = Some(path_to_string(&path));
-        app_config_store::save(&app_config_store::default_config_path()?, &app_config)?;
-        snapshot_from_config(&app_config.core)?
-    };
+    let log_path = managed_core_log_path().ok();
+    let bundle =
+        compose::build_runtime_config(&app, &active, state.db().data_dir(), log_path.as_deref())?;
+    write_core_config(&path, &bundle.kernel_config)?;
+    let snapshot = snapshot_from_app(&app)?;
 
     Ok(CoreConfigExportResult {
         proxy_config_id: active.id,
@@ -70,64 +48,37 @@ pub fn export_active(state: State<'_, AppState>) -> AppResult<CoreConfigExportRe
 }
 
 /// Persistent management-only bootstrap; never contains profile content.
-pub(crate) fn prepare_bootstrap(state: &AppState) -> AppResult<()> {
-    let path = write_minimal_temp_config()?;
-    let mut app = lock(state.app_config(), "app_config")?;
-    app.core.config_path = Some(path_to_string(&path));
-    app_config_store::save(&app_config_store::default_config_path()?, &app)
-}
-
-fn runtime_candidate_with_meta(
-    state: &AppState,
-) -> AppResult<Option<(String, String, serde_json::Value)>> {
-    let active = lock(state.proxy_configs(), "proxy_config")?
-        .iter()
-        .find(|p| p.active)
-        .cloned();
-    let Some(active) = active else {
-        return Ok(None);
-    };
-    let content = active
-        .content
-        .as_ref()
-        .ok_or_else(|| AppError::invalid_argument("active configuration has no material"))?;
-    let effective = rule_overlay::compose_effective_config(state, content)?;
-    let effective_digest = crate::configuration::workspace::digest(&effective)?;
-    let mut candidate = strip_gui_only_fields(&effective);
-    inject_managed_core_log(&mut candidate)?;
-    Ok(Some((active.id, effective_digest, candidate)))
+pub(crate) fn prepare_bootstrap(_state: &AppState) -> AppResult<()> {
+    let _ = write_minimal_temp_config()?;
+    Ok(())
 }
 
 pub(crate) fn runtime_candidate(state: &AppState) -> AppResult<Option<serde_json::Value>> {
-    Ok(runtime_candidate_with_meta(state)?.map(|(_, _, candidate)| candidate))
+    let (app, active) = state.snapshot_app_and_active()?;
+    let Some(active) = active else {
+        return Ok(None);
+    };
+    if active.content.is_none() {
+        return Ok(None);
+    }
+    let log_path = managed_core_log_path().ok();
+    let bundle =
+        compose::build_runtime_config(&app, &active, state.db().data_dir(), log_path.as_deref())?;
+    Ok(Some(bundle.kernel_config))
 }
 
 pub(crate) async fn apply_active_runtime(
     state: &AppState,
-    options: CoreIpcOptions,
+    _options: CoreIpcOptions,
 ) -> AppResult<()> {
-    let started_at_unix_ms = crate::services::common::now_unix_ms();
-    if let Some((profile_id, effective_digest, candidate)) = runtime_candidate_with_meta(state)? {
-        let identity = crate::configuration::apply::apply_with_identity(
-            state.capabilities(),
-            candidate,
-            options,
-        )
-        .await?;
-        let completed_at_unix_ms = crate::services::common::now_unix_ms();
-        let transaction_id = state.configuration().next_transaction_id();
-        state.configuration().record_transaction(
-            crate::models::config_workspace::ConfigTransactionReceipt {
-                transaction_id,
-                profile_id,
-                strategy: crate::models::config_workspace::ConfigApplyStrategy::Restart,
-                state: "confirmed",
-                effective_digest,
-                started_at_unix_ms,
-                completed_at_unix_ms,
-                runtime_identity: identity.into(),
-            },
-        );
+    let outcome =
+        runtime_apply::apply_active_locked(state, runtime_apply::ApplyTrigger::Startup).await?;
+    if outcome.status == runtime_apply::ApplyStatus::Failed
+        || outcome.status == runtime_apply::ApplyStatus::Unknown
+    {
+        return Err(AppError::internal(outcome.message.unwrap_or_else(|| {
+            "failed to apply active runtime configuration".to_string()
+        })));
     }
     Ok(())
 }
@@ -139,30 +90,30 @@ pub fn ipc_options_from_app_config(config: &AppCoreConfig) -> CoreIpcOptions {
     }
 }
 
-pub fn snapshot_from_config(config: &AppCoreConfig) -> AppResult<CoreConfigSnapshot> {
+pub fn snapshot_from_app(
+    app: &crate::models::app_config::AppConfig,
+) -> AppResult<CoreConfigSnapshot> {
+    let config = &app.core;
     let executable_path = resolve_executable_path(config);
     let executable_exists = executable_path.as_ref().is_some_and(|path| path.is_file());
     let working_dir = resolve_working_dir(config, executable_path.as_deref());
-    let config_path = normalize_optional(config.config_path.clone()).map(PathBuf::from);
+    let config_path = default_export_path().ok();
     let socket = resolve_socket_for_runtime(config, executable_path.as_deref());
     let endpoint = endpoint_from_socket(socket.as_deref())?;
     let launch_socket = resolve_launch_socket(config, executable_path.as_deref());
     let launch_args = launch_args(config_path.as_deref(), launch_socket.as_deref());
 
     let mut warnings = Vec::new();
-    // 仅可执行文件是用户必须配置的——其余（config 文件、工作目录）由系统自动管理
     if executable_path.is_none() {
         warnings.push("core executable path is not configured".to_string());
     } else if !executable_exists {
         warnings.push("core executable does not exist".to_string());
     }
-    // config_path / working_dir 由 prepare_bootstrap() / resolve_working_dir() 自动生成，
-    // 不作为用户可见的警告。自检中的 check_active_proxy_config 独立守卫"无活跃配置"场景。
 
     Ok(CoreConfigSnapshot {
         kernel: config.kernel.clone(),
-        auto_connect: config.auto_connect,
-        auto_start: config.auto_start,
+        auto_connect: app.startup.auto_connect,
+        auto_start: app.startup.auto_start,
         executable_path: executable_path.as_deref().map(path_to_string),
         executable_exists,
         config_path: config_path.as_deref().map(path_to_string),
@@ -174,6 +125,12 @@ pub fn snapshot_from_config(config: &AppCoreConfig) -> AppResult<CoreConfigSnaps
         launch_args,
         warnings,
     })
+}
+
+pub fn snapshot_from_config(config: &AppCoreConfig) -> AppResult<CoreConfigSnapshot> {
+    let mut app = crate::models::app_config::AppConfig::default();
+    app.core = config.clone();
+    snapshot_from_app(&app)
 }
 
 pub fn inspect_from_config(
@@ -367,7 +324,7 @@ pub fn write_core_config(path: &Path, content: &serde_json::Value) -> AppResult<
     })
 }
 
-fn default_export_path() -> AppResult<PathBuf> {
+pub(crate) fn default_export_path() -> AppResult<PathBuf> {
     Ok(data_dir()?.join(EXPORTED_CORE_CONFIG_FILE))
 }
 

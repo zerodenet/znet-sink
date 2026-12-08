@@ -137,10 +137,10 @@ class GuiStateStore {
 
     try {
       const appConfig = await getAppConfig();
-      if (appConfig.core.autoConnect) {
+      if (appConfig.startup.autoConnect) {
         await this.autoConnectForMode(
           appConfig.ui.uiMode === 'lite' ? 'lite' : 'pro',
-          appConfig.tun.enabled,
+          appConfig.systemProxy.tun.enabled,
         );
       }
     } catch {
@@ -300,7 +300,7 @@ class GuiStateStore {
       // intent separately so users can cancel ON while status is unavailable.
       const config = await getAppConfig().catch(() => null);
       if (this.tunStatusRefreshGate.canApply(request) && config) {
-        this.savedTunEnabled = config.tun.enabled;
+        this.savedTunEnabled = config.systemProxy.tun.enabled;
       }
     }
   }

@@ -6,7 +6,6 @@ use crate::kernel::adapter::KernelAdapter;
 use crate::kernel::zero::ZeroAdapter;
 use crate::models::core::CoreIpcOptions;
 use crate::models::core_process::CoreProcessState;
-use crate::services::common::lock;
 use crate::services::core_config;
 use crate::services::system_proxy::{self, SystemProxyStatus};
 use crate::services::{core_process, local_proxy, network_probe, system_proxy_guard};
@@ -17,9 +16,7 @@ const CORE_READY_WAIT_INTERVAL: Duration = Duration::from_millis(100);
 
 fn default_ipc_opts(state: &AppState) -> CoreIpcOptions {
     core_config::ipc_options_from_app_config(
-        &lock(state.app_config(), "app_config")
-            .map(|c| c.core.clone())
-            .unwrap_or_default(),
+        &state.get_app_config().map(|c| c.core).unwrap_or_default(),
     )
 }
 
@@ -38,8 +35,10 @@ pub async fn system_proxy_enable(
         async {
             crate::capture::connection::ensure_active_proxy_config(state.inner())?;
             ensure_core_ready(app_handle.clone(), state.clone()).await?;
-            let (host, port, bypass) =
-                crate::configuration::preferences::proxy_settings(state.inner())?;
+            let cfg = state.get_app_config()?;
+            let host = cfg.system_proxy.local_proxy.host.clone();
+            let port = cfg.system_proxy.local_proxy.port;
+            let bypass = crate::services::bypass::system_proxy_bypass(&cfg)?;
             tauri::async_runtime::spawn_blocking(move || {
                 local_proxy::wait_until_listening(&host, port)?;
                 system_proxy_guard::enable_with_guard_and_bypass(&host, port, &bypass)?;
@@ -172,22 +171,14 @@ async fn wait_for_core_ready(state: &AppState) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use crate::capture::connection::ensure_active_proxy_config;
-    use crate::models::{
-        app_config::AppConfig,
-        proxy_config::{ProxyConfigCapabilities, ProxyConfigProfile},
-    };
+    use crate::models::proxy_config::{ProxyConfig, ProxyConfigCapabilities};
     use crate::state::app_state::AppState;
     use serde_json::json;
 
     #[test]
     fn enabling_system_proxy_requires_active_proxy_config_content() {
-        let state = AppState::with_domain_data(
-            AppConfig::default(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-        );
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::open_in_dir(dir.path()).unwrap();
 
         let error = ensure_active_proxy_config(&state).unwrap_err();
 
@@ -197,27 +188,28 @@ mod tests {
 
     #[test]
     fn active_proxy_config_content_allows_system_proxy_enable_flow() {
-        let state = AppState::with_domain_data(
-            AppConfig::default(),
-            vec![ProxyConfigProfile {
-                policy_selections: Default::default(),
-                id: "active".to_string(),
-                name: "Active".to_string(),
-                kernel: "zero".to_string(),
-                format: "json".to_string(),
-                path: None,
-                content: Some(
-                    json!({ "outbounds": [], "route": { "final": { "type": "direct" } } }),
-                ),
-                active: true,
-                managed_source: None,
-                updated_at_unix_ms: 1,
-                capabilities: ProxyConfigCapabilities::default(),
-            }],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-        );
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+        let mut config = ProxyConfig {
+            id: "active".to_string(),
+            name: "Active".to_string(),
+            position: 0,
+            content: Some(json!({ "outbounds": [], "route": { "final": { "type": "direct" } } })),
+            subscription: None,
+            selections: Default::default(),
+            rule_sets: Vec::new(),
+            endpoint_preferences: Default::default(),
+            managed_source: None,
+            revision: 1,
+            created_at_unix_ms: 1,
+            updated_at_unix_ms: 1,
+            capabilities: ProxyConfigCapabilities::default(),
+        };
+        state
+            .db()
+            .upsert_proxy_config(&mut config, None, true)
+            .unwrap();
+        state.sync_memory_from_db().unwrap();
 
         ensure_active_proxy_config(&state).unwrap();
     }

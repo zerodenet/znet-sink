@@ -1,40 +1,30 @@
 use super::GuiDnsSettingsInput;
+use crate::configuration::runtime_apply::ApplyStatus;
 use crate::errors::AppResult;
-use crate::models::{
-    app_config::{AppConfigPatch, AppDnsConfigPatch},
-    core_process::CoreProcessState,
-};
-use crate::services::{common, core_process};
+use crate::models::app_config::{AppConfigPatch, AppSystemProxyConfigPatch, AppTunConfigPatch};
 use crate::state::app_state::AppState;
 use serde_json::Value;
-use tauri::{AppHandle, State};
 
-#[cfg(test)]
-mod transaction;
-
-pub(super) async fn apply(
-    handle: AppHandle,
-    state: State<'_, AppState>,
-    input: GuiDnsSettingsInput,
-) -> AppResult<Value> {
-    let previous = common::lock(state.app_config(), "app_config")?.clone();
-    let (id, source) = crate::configuration::local_edits::context(state.inner())?;
-    let candidate = crate::configuration::local_edits::prepare_patch(
-        state.inner(),
-        &previous,
-        id.as_deref(),
-        &source,
-        AppConfigPatch {
-            dns: Some(AppDnsConfigPatch {
-                enabled: Some(input.enabled),
-                config: Some(input.config),
-                dns_hijack: Some(input.enabled && input.dns_hijack),
-            }),
+pub(super) async fn apply(state: &AppState, input: GuiDnsSettingsInput) -> AppResult<Value> {
+    let system_proxy = input.dns_hijack.map(|hijack| AppSystemProxyConfigPatch {
+        tun: Some(AppTunConfigPatch {
+            dns_hijack: Some(hijack),
             ..Default::default()
-        },
-    )?;
-    crate::commands::app_config::apply_candidate(handle, state.clone(), previous, candidate)
-        .await?;
-    let applied = core_process::refresh_status(state.inner())?.state == CoreProcessState::Running;
-    Ok(serde_json::json!({"ok": true, "applied": applied}))
+        }),
+        ..Default::default()
+    });
+    let patch = AppConfigPatch {
+        dns: Some(input.config),
+        system_proxy,
+        ..Default::default()
+    };
+    let (_, outcome) = crate::services::app_config::update_and_apply(state, patch).await?;
+    let applied = outcome
+        .as_ref()
+        .is_some_and(|o| o.status == ApplyStatus::Succeeded);
+    Ok(serde_json::json!({
+        "ok": true,
+        "applied": applied,
+        "applyOutcome": outcome,
+    }))
 }

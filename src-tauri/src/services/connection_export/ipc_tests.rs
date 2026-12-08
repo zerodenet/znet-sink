@@ -38,7 +38,7 @@ impl Peer {
                 };
                 let Some(mut response) = result else { break };
                 response["id"] = request["id"].clone();
-                response["api_id"] = json!("zero.api.v1");
+                response["api_id"] = json!(zero_api::API_ID);
                 if writeln!(writer, "{response}").is_err() {
                     break;
                 }
@@ -67,7 +67,7 @@ fn ok(value: Value) -> Option<Value> {
     Some(json!({"ok":true,"result":value}))
 }
 fn capabilities() -> Value {
-    json!({"features":["runtime_snapshot","flow_snapshot"],"permissions":["read"],"contracts":{"capabilities":{"current":1,"minimum_supported":1},"control_api":{"current":1,"minimum_supported":1}}})
+    json!({"features":["runtime_snapshot","flow_snapshot"],"permissions":["read"],"contracts":{"capabilities":{"current":1,"minimum_supported":1},"control_api":{"current":2,"minimum_supported":2}}})
 }
 fn row(id: &str, network: &str, outbound: &str) -> Value {
     json!({"record":{"flow_id":id,"revision":u64::MAX,"state":"active","network":network,"inbound":{"tag":"tun","protocol":"tun"},"auth":{"scheme":"private","principal_key":"secret","attributes":{"token":"secret"}},"source":{"ip":"2001:db8::1","port":1234,"process_path":"/private/secret"},"target":{"host":"example.com","port":443,"resolved_ip":"192.0.2.4"},"route":{"mode":"rule","action":"proxy","matched_rule":{"index":0,"condition":"secret-condition"},"selection_chain":["group"]},"path":{"outbound":{"tag":outbound,"protocol":"ss"},"remote":{"host":"192.0.2.5","port":443}},"traffic":{"bytes_up":u64::MAX,"bytes_down":9007199254740993_u64},"throughput":{"upload_bps":4,"download_bps":5,"sampled_at_unix_ms":9007199254740993_u64},"timing":{"started_at_unix_ms":9007199254740993_u64,"last_activity_at_unix_ms":9007199254740994_u64}}})
@@ -78,9 +78,7 @@ fn common(request: &Value, revision: u64) -> Option<Value> {
         return ok(json!({"capabilities":capabilities()}));
     }
     if q.get("runtime").is_some() {
-        return ok(
-            json!({"runtime":{"core_instance_id":"actual-test-instance","config_revision":revision}}),
-        );
+        return ok(json!({"runtime":{"core_instance_id":"actual-test-instance"}}));
     }
     None
 }

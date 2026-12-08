@@ -39,7 +39,7 @@ async fn manual_probe_sends_the_client_url_on_the_real_ipc_boundary() {
             writeln!(
                 writer,
                 "{}",
-                json!({"api_id":"zero.api.v1","id":request["id"],"ok":true,"result":result})
+                json!({"api_id":zero_api::API_ID,"id":request["id"],"ok":true,"result":result})
             )
             .unwrap();
             if command {

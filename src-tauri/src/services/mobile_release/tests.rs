@@ -1,5 +1,5 @@
 use super::*;
-use crate::services::{app_config, common};
+use crate::services::app_config;
 use serde_json::json;
 
 fn raw(tag: &str) -> Value {
@@ -201,11 +201,8 @@ fn invalid_or_excess_catalog_never_becomes_authoritative_empty_state() {
 #[test]
 fn preferences_only_candidate_preserves_network_and_ownership_and_checks_full_revision() {
     let mut config = AppConfig::default();
-    config.core.auto_connect = true;
-    config.profile_edits.insert(
-        "profile-a".into(),
-        BTreeMap::from([("endpoint.local".into(), json!(true))]),
-    );
+    config.startup.auto_connect = true;
+    config.active_proxy_config_id = Some("profile-a".into());
     let preferences = ReleasePreferences {
         client_auto_check: true,
         client_channel: MobileReleaseChannel::Test,
@@ -213,8 +210,8 @@ fn preferences_only_candidate_preserves_network_and_ownership_and_checks_full_re
     };
     let revision = revision(&config).unwrap();
     let mut updated = candidate(&config, &revision, preferences.clone()).unwrap();
-    assert_eq!(updated.release_preferences, preferences);
-    updated.release_preferences = config.release_preferences.clone();
+    assert_eq!(updated.update, preferences);
+    updated.update = config.update.clone();
     assert_eq!(updated, config);
     config.ui.theme = "dark".into();
     assert_eq!(
@@ -226,9 +223,8 @@ fn preferences_only_candidate_preserves_network_and_ownership_and_checks_full_re
 #[test]
 fn preferences_atomic_local_store_and_reload_retains_intent_without_runtime_work() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("app-config.json");
-    let current = AppConfig::default();
-    let state = AppState::new(current.clone());
+    let state = AppState::open_in_dir(directory.path()).unwrap();
+    let current = state.get_app_config().unwrap();
     let next = candidate(
         &current,
         &revision(&current).unwrap(),
@@ -238,13 +234,13 @@ fn preferences_atomic_local_store_and_reload_retains_intent_without_runtime_work
         },
     )
     .unwrap();
-    app_config::compare_and_replace_local_at(&state, &current, next.clone(), &path).unwrap();
-    assert_eq!(
-        crate::services::app_config_store::load_or_default(&path)
-            .unwrap()
-            .release_preferences,
-        next.release_preferences
-    );
+    app_config::replace(&state, next.clone()).unwrap();
+    let reloaded = crate::services::app_database::AppDatabase::open_in(directory.path())
+        .unwrap()
+        .load_all()
+        .unwrap()
+        .app_config;
+    assert_eq!(reloaded.update, next.update);
     assert_eq!(
         preferences(&next).unwrap().scheduler_state,
         if cfg!(any(target_os = "android", target_os = "ios")) {
@@ -253,10 +249,7 @@ fn preferences_atomic_local_store_and_reload_retains_intent_without_runtime_work
             "not-native-host"
         }
     );
-    assert_eq!(
-        common::lock(state.app_config(), "app_config").unwrap().core,
-        current.core
-    );
+    assert_eq!(state.get_app_config().unwrap().core, current.core);
 }
 
 #[test]
@@ -270,15 +263,15 @@ fn preferences_reject_unknown_permissions_or_malformed_channel_and_old_configs_d
         assert!(serde_json::from_value::<ReleasePreferences>(input).is_err());
     }
     let old: AppConfig = serde_json::from_value(json!({})).unwrap();
-    assert_eq!(old.release_preferences, ReleasePreferences::default());
+    assert_eq!(old.update, ReleasePreferences::default());
     let export = crate::services::settings_transfer::export(&AppConfig {
-        release_preferences: ReleasePreferences {
+        update: ReleasePreferences {
             client_auto_check: true,
             ..Default::default()
         },
         ..Default::default()
     })
     .unwrap();
-    assert!(export.omitted_fields.contains(&"releasePreferences".into()));
+    assert!(export.omitted_fields.contains(&"update".into()));
     assert!(!export.document.contains("clientAutoCheck"));
 }

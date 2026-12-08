@@ -5,9 +5,8 @@ use crate::{
         native_documents::{
             DocumentCapabilities, DocumentDelivery, DocumentPurpose, DocumentReceipt,
         },
-        proxy_config::ProxyConfigProfile,
+        proxy_config::ProxyConfig,
     },
-    services::common::lock,
     state::app_state::AppState,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -111,7 +110,7 @@ pub(crate) fn deliver_prepared(
     convert(id, result)
 }
 fn profile_export(
-    profile: &ProxyConfigProfile,
+    profile: &ProxyConfig,
     expected: u64,
     acknowledged: bool,
 ) -> AppResult<PreparedExport> {
@@ -151,12 +150,10 @@ pub(crate) fn export_profile(
 ) -> AppResult<DocumentReceipt> {
     let state = app.state::<AppState>();
     let prepared = {
-        let profiles = lock(state.proxy_configs(), "proxy_config")?;
-        let profile = profiles
-            .iter()
-            .find(|profile| profile.id == id)
+        let profile = state
+            .get_proxy_config(id)?
             .ok_or_else(|| AppError::not_found("proxy_config", id))?;
-        profile_export(profile, expected, acknowledged)?
+        profile_export(&profile, expected, acknowledged)?
     };
     deliver_prepared(app, prepared, delivery)
 }
@@ -166,7 +163,7 @@ pub(crate) fn export_settings(
     delivery: DocumentDelivery,
 ) -> AppResult<DocumentReceipt> {
     let state = app.state::<AppState>();
-    let exported = super::settings_transfer::export(&*lock(state.app_config(), "app_config")?)?;
+    let exported = super::settings_transfer::export(&state.get_app_config()?)?;
     if exported.expected_revision != expected {
         return Err(AppError::conflict(
             "settings",
@@ -223,17 +220,19 @@ pub(crate) fn export_diagnostics(
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn profile() -> ProxyConfigProfile {
-        ProxyConfigProfile {
-            policy_selections: Default::default(),
+    fn profile() -> ProxyConfig {
+        ProxyConfig {
             id: "local".into(),
             name: "Local".into(),
-            kernel: "zero".into(),
-            format: "json".into(),
-            path: None,
+            position: 0,
             content: Some(serde_json::json!({"outbounds":[]})),
-            active: false,
+            subscription: None,
+            selections: Default::default(),
+            rule_sets: Vec::new(),
+            endpoint_preferences: Default::default(),
             managed_source: None,
+            revision: 1,
+            created_at_unix_ms: 17,
             updated_at_unix_ms: 17,
             capabilities: Default::default(),
         }
@@ -267,12 +266,13 @@ mod tests {
     #[test]
     fn managed_material_cannot_escape_via_an_ordinary_export() {
         let mut managed = profile();
-        managed.managed_source = Some(crate::models::subscription::ManagedSubscriptionSource {
+        managed.managed_source = Some(crate::models::proxy_config::ManagedSource {
             plugin_id: "trusted.publisher".into(),
             provider_id: "provider".into(),
             remote_subscription_id: "remote".into(),
             revision: None,
             source_name: None,
+            sealed: false,
         });
         assert!(profile_export(&managed, 17, true).is_err());
     }

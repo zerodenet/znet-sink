@@ -75,7 +75,7 @@ assert.ok(
   'application exit should stop TUN before clearing the proxy and stopping the managed core process',
 );
 assert.ok(
-  tunShutdown.includes('next.tun.enabled = Some(false);')
+  tunShutdown.includes('config.system_proxy.tun.enabled = false;')
     && coreProcessService.includes('if let Err(error) = saved_intent')
     && coreProcessService.indexOf('persist_exit_tun_intent(&stop_app);')
       < coreProcessService.indexOf('state.runtime_host().run("shutdown"'),

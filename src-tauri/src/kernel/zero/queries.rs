@@ -17,7 +17,7 @@ use crate::models::gui_core::{
 use super::parsing::{
     normalize_optional, parse_capabilities, parse_connection, parse_connection_list,
     parse_feature_runtime_status, parse_health, parse_policy_groups, parse_stats, string_at,
-    u64_at, unwrap_call_result,
+    unwrap_call_result,
 };
 
 const DEFAULT_CONNECTION_LIMIT: u32 = 100;
@@ -40,12 +40,7 @@ pub(crate) fn parse_runtime_identity(value: &Value) -> AppResult<KernelRuntimeId
     let core_instance_id = string_at(value, &["core_instance_id", "coreInstanceId"])
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| AppError::internal("core response omitted core_instance_id"))?;
-    let config_revision = u64_at(value, &["config_revision", "configRevision"])
-        .ok_or_else(|| AppError::internal("core response omitted config_revision"))?;
-    Ok(KernelRuntimeIdentity {
-        core_instance_id,
-        config_revision,
-    })
+    Ok(KernelRuntimeIdentity { core_instance_id })
 }
 
 /// Query detailed kernel health (version, uptime, etc.).

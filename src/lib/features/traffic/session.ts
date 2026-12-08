@@ -30,7 +30,6 @@ export class TrafficSession {
   private retiredInstances: string[] = [];
   private retiredEpochs = new Map<string, string[]>();
   private instance?: string;
-  private config?: string;
   private registry?: string;
   private lastQuery = 0;
   private lastAttempt = 0;
@@ -168,7 +167,7 @@ export class TrafficSession {
       this.emit({ rows: {}, order: [] });
     }
     for (const snapshot of page.scopes) if (this.retiredEpochs.get(scopeKey(snapshot.scope))?.includes(snapshot.stats_epoch)) throw new Error('忽略已结束统计周期的快照');
-    this.instance = page.core_instance_id; this.config = page.config_revision; this.registry = page.registry_revision;
+    this.instance = page.core_instance_id; this.registry = page.registry_revision;
     const rows: Record<string, Observation> = {};
     for (const snapshot of page.scopes) {
       const key = scopeKey(snapshot.scope), previous = this.view.rows[key];
@@ -186,7 +185,7 @@ export class TrafficSession {
     if (!this.alive || this.retiredInstances.includes(event.instance) || (this.view.discovery && !supported(this.view.discovery))) return;
     if (!this.visible) { this.pendingRecovery = true; return; }
     const snapshots = event.type === 'sample' ? (event.payload as TrafficPage).scopes : (event.payload as ResetSnapshot).snapshots;
-    if (event.instance !== this.instance || (event.type === 'sample' && (event.payload as TrafficPage).config_revision !== this.config)) {
+    if (event.instance !== this.instance) {
       this.recover(); return;
     }
     if (event.type === 'sample' && (event.payload as TrafficPage).registry_revision !== this.registry) {
@@ -208,7 +207,7 @@ export class TrafficSession {
     if(snapshot.scope.kind==='host_interface'&&!hostSupported(this.view.discovery))return;
     const key = scopeKey(snapshot.scope), previous = this.view.rows[key];
     if (this.retiredEpochs.get(key)?.includes(snapshot.stats_epoch)) return;
-    if (!previous || snapshot.stats_epoch !== previous.snapshot.stats_epoch || snapshot.generation !== previous.snapshot.generation || snapshot.config_revision !== this.config) {
+    if (!previous || snapshot.stats_epoch !== previous.snapshot.stats_epoch || snapshot.generation !== previous.snapshot.generation) {
       this.recover(); return;
     }
     if (BigInt(snapshot.sampled_at_monotonic_ns) <= BigInt(previous.snapshot.sampled_at_monotonic_ns)) return;

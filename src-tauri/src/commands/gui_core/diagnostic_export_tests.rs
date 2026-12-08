@@ -144,17 +144,19 @@ fn discarded_previews_release_shared_capacity_but_cannot_undo_delivery() {
     assert!(diagnostics::take(&state, &preview.plan_id).is_err());
 }
 
-fn temporary_profile() -> crate::models::proxy_config::ProxyConfigProfile {
-    crate::models::proxy_config::ProxyConfigProfile {
-        policy_selections: Default::default(),
+fn temporary_profile() -> crate::models::proxy_config::ProxyConfig {
+    crate::models::proxy_config::ProxyConfig {
         id: "transient-profile".into(),
         name: "test fixture".into(),
-        kernel: "zero".into(),
-        format: "json".into(),
-        path: None,
+        position: 0,
         content: Some(json!({"outbounds":[]})),
-        active: true,
+        subscription: None,
+        selections: Default::default(),
+        rule_sets: Vec::new(),
+        endpoint_preferences: Default::default(),
         managed_source: None,
+        revision: 1,
+        created_at_unix_ms: 1,
         updated_at_unix_ms: 1,
         capabilities: Default::default(),
     }

@@ -53,7 +53,7 @@ impl Peer {
                     break;
                 };
                 reply["id"] = request["id"].clone();
-                reply["api_id"] = json!("zero.api.v1");
+                reply["api_id"] = json!(zero_api::API_ID);
                 if writeln!(writer, "{reply}").is_err() {
                     break;
                 }
@@ -83,13 +83,13 @@ impl Drop for Peer {
 
 fn capabilities() -> Value {
     // Real core publishes Read metadata even though local IPC authorizes Admin.
-    json!({"permissions":["read"],"features":["packet_route_management_v1"],"contracts":{"capabilities":{"current":1,"minimum_supported":1},"control_api":{"current":1,"minimum_supported":1}}})
+    json!({"permissions":["read"],"features":["packet_route_management_v1"],"contracts":{"capabilities":{"current":1,"minimum_supported":1},"control_api":{"current":2,"minimum_supported":2}}})
 }
 fn ok(value: Value) -> Option<Value> {
     Some(json!({"ok":true,"result":value}))
 }
 fn row(state: &str) -> Value {
-    json!({"route_id":"opaque:packet:1","core_instance_id":"core-a","config_revision":u64::MAX,"inbound_tag":"tun","outbound_tag":"wg","endpoints":[{"endpoint_id":"device","generation":u64::MAX}],"source":"::1","destination":"::2","ip_protocol":58,"translated":true,"started_at_unix_ms":u64::MAX,"state":state})
+    json!({"route_id":"opaque:packet:1","core_instance_id":"core-a","inbound_tag":"tun","outbound_tag":"wg","endpoints":[{"endpoint_id":"device","generation":u64::MAX}],"source":"::1","destination":"::2","ip_protocol":58,"translated":true,"started_at_unix_ms":u64::MAX,"state":state})
 }
 fn target() -> PacketTarget {
     PacketTarget {
@@ -99,7 +99,6 @@ fn target() -> PacketTarget {
         close_operation_id: None,
         route_id: "opaque:packet:1".into(),
         core_instance_id: "core-a".into(),
-        config_revision: u64::MAX.to_string(),
     }
 }
 fn read(request: &Value) -> Option<Value> {
@@ -108,12 +107,12 @@ fn read(request: &Value) -> Option<Value> {
         return ok(json!({"capabilities":capabilities()}));
     }
     if q.get("runtime").is_some() {
-        return ok(json!({"runtime":{"core_instance_id":"core-a","config_revision":u64::MAX}}));
+        return ok(json!({"runtime":{"core_instance_id":"core-a"}}));
     }
     if q.get("packet_routes").is_some() {
         assert_eq!(q["packet_routes"]["limit"], 500);
         return ok(
-            json!({"packet_routes":{"core_instance_id":"core-a","config_revision":u64::MAX,"observed_at_unix_ms":u64::MAX,"routes":[row("active")],"total":1,"next_offset":null}}),
+            json!({"packet_routes":{"core_instance_id":"core-a","observed_at_unix_ms":u64::MAX,"routes":[row("active")],"total":1,"next_offset":null}}),
         );
     }
     assert!(q.get("packet_route").is_some(), "unexpected query {q}");
@@ -133,7 +132,7 @@ async fn packet_ipc_variants_lossless_projection_and_admin_transport() {
         assert_eq!(r["method"], "packet_routes.close");
         assert_eq!(r["params"]["route_id"], "opaque:packet:1");
         assert_eq!(r["params"]["expected_core_instance_id"], "core-a");
-        assert_eq!(r["params"]["expected_config_revision"], u64::MAX);
+        assert!(r["params"].get("expected_config_revision").is_none());
         closed = true;
         ok(json!({"accepted":true,"result":{"closed":true,"route":row("closed")}}))
     });
@@ -147,7 +146,6 @@ async fn packet_ipc_variants_lossless_projection_and_admin_transport() {
     .await
     .unwrap();
     assert!(view.supported && view.can_close);
-    assert_eq!(view.routes[0].config_revision, u64::MAX.to_string());
     assert_eq!(view.routes[0].started_at_unix_ms, u64::MAX.to_string());
     assert_eq!(
         view.routes[0].endpoints[0].generation,
@@ -264,7 +262,7 @@ async fn catalog_rejects_instance_change_during_snapshot() {
         if r["request"].get("runtime").is_some() {
             reads += 1;
             return ok(
-                json!({"runtime":{"core_instance_id":if reads == 1 {"core-a"} else {"replacement"},"config_revision":u64::MAX}}),
+                json!({"runtime":{"core_instance_id":if reads == 1 {"core-a"} else {"replacement"}}}),
             );
         }
         read(r)
@@ -337,7 +335,6 @@ fn page_query(offset: u32) -> PacketPageQuery {
         expected: (offset > 0).then(|| PacketPageIdentity {
             profile_id: Some("p1".into()),
             core_instance_id: "core-a".into(),
-            config_revision: u64::MAX.to_string(),
             client_scope_generation: 1,
             host_session_id: "fixture-session".into(),
         }),
@@ -359,7 +356,7 @@ async fn subsequent_pages_and_final_item_use_real_offset_wire_and_lossless_revis
                 })
                 .collect::<Vec<_>>();
             return ok(
-                json!({"packet_routes":{"core_instance_id":"core-a","config_revision":u64::MAX,"observed_at_unix_ms":u64::MAX,"routes":routes,"total":1001,"next_offset":(end<1001).then_some(end)}}),
+                json!({"packet_routes":{"core_instance_id":"core-a","observed_at_unix_ms":u64::MAX,"routes":routes,"total":1001,"next_offset":(end<1001).then_some(end)}}),
             );
         }
         read(request)
@@ -379,7 +376,7 @@ async fn subsequent_pages_and_final_item_use_real_offset_wire_and_lossless_revis
         if offset == 1000 {
             assert_eq!(page.routes.len(), 1);
             assert_eq!(page.routes[0].route_id, "opaque:1000");
-            assert_eq!(page.routes[0].config_revision, u64::MAX.to_string());
+            assert_eq!(page.routes[0].started_at_unix_ms, u64::MAX.to_string());
             assert_eq!(
                 page.routes[0].endpoints[0].generation,
                 Some(u64::MAX.to_string())
@@ -474,7 +471,7 @@ async fn malformed_page_offsets_and_unrepresentable_totals_are_rejected() {
                     _ => Some(500 + routes.len()),
                 };
                 return ok(
-                    json!({"packet_routes":{"core_instance_id":"core-a","config_revision":u64::MAX,"observed_at_unix_ms":1,"routes":routes,"total":total,"next_offset":next}}),
+                    json!({"packet_routes":{"core_instance_id":"core-a","observed_at_unix_ms":1,"routes":routes,"total":total,"next_offset":next}}),
                 );
             }
             read(request)
@@ -584,9 +581,7 @@ async fn ordinary_not_found_and_failed_or_changed_identity_queries_cannot_releas
                 );
             }
             if mode == "changed-instance" && request["request"]["runtime"].is_object() {
-                return ok(
-                    json!({"runtime":{"core_instance_id":"other-instance","config_revision":u64::MAX}}),
-                );
+                return ok(json!({"runtime":{"core_instance_id":"other-instance"}}));
             }
             read(request)
         });
@@ -655,7 +650,7 @@ async fn durable_unknown_reopens_with_original_token_and_lists_never_release_it(
                     vec![row("closed")]
                 };
                 return ok(
-                    json!({"packet_routes":{"core_instance_id":"core-a","config_revision":u64::MAX,"observed_at_unix_ms":1,"total":routes.len(),"routes":routes,"next_offset":null}}),
+                    json!({"packet_routes":{"core_instance_id":"core-a","observed_at_unix_ms":1,"total":routes.len(),"routes":routes,"next_offset":null}}),
                 );
             }
             read(request)
@@ -854,7 +849,7 @@ async fn recovered_original_detail_is_the_only_read_that_can_durably_release_tok
                 }
                 let mut value = row("closed");
                 if mode == "different-revision" {
-                    value["config_revision"] = json!(2);
+                    value["core_instance_id"] = json!("core-b");
                 }
                 return ok(json!({"packet_route":value}));
             }

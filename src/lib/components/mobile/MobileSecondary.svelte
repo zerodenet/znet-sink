@@ -23,7 +23,7 @@
       ? import('./MobileAbout.svelte') : import('$lib/components/settings/AboutPanel.svelte'),
     tun: () => import('$lib/components/settings/TunSettingsPanel.svelte'),
     dns: () => import('$lib/components/settings/DnsSettingsPanel.svelte'),
-    network: () => import('$lib/components/settings/RuntimeNetworkSettingsPanel.svelte'),
+    network: () => import('$lib/components/settings/NetworkSettingsPanel.svelte'),
     probes: () => import('$lib/components/settings/UrlTestSettingsPanel.svelte'),
     workspace: () => import('./MobileWorkspace.svelte'),
     migration: () => import('./MobileSettingsMigration.svelte'),
@@ -31,7 +31,7 @@
     rules: () => import('$lib/components/tabs/RulesTab.svelte'),
     profiles: () => import('$lib/components/tabs/ProfilesTab.svelte'),
     nodes: () => import('$lib/components/tabs/NodesTab.svelte'),
-    subscriptions: () => import('$lib/components/tabs/SubscriptionsTab.svelte'),
+    subscriptions: () => import('$lib/components/tabs/ProfilesTab.svelte'),
   };
   let ActivePanel = $state<Component | null>(null);
   let error = $state<string | null>(null);

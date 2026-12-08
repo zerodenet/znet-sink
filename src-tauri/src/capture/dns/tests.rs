@@ -63,9 +63,7 @@ fn redirected_host_dns_cannot_be_used_as_a_kernel_upstream() {
 
 #[test]
 fn recommended_dns_remains_independent_after_host_capture() {
-    let mut app = crate::models::app_config::AppConfig::default();
-    app.dns.enabled = true;
-    app.overrides.dns = true;
+    let app = crate::models::app_config::AppConfig::default();
     let source = json!({"outbounds":[{"tag":"proxy"}],
         "route":{"final":{"type":"route","outbound":"proxy"}}});
     let dns = super::preflight::effective_dns(&app, &source).unwrap();
@@ -100,19 +98,19 @@ fn independent_literal_doh_profile_is_preserved_and_accepted_for_capture() {
 }
 
 #[test]
-fn disabled_global_dns_cannot_authorize_capture_using_a_saved_configuration() {
-    let mut app = crate::models::app_config::AppConfig::default();
-    app.dns.enabled = false;
-    assert!(app.dns.config.is_some());
-    assert!(super::preflight::effective_dns(&app, &json!({})).is_err());
+fn proxy_config_dns_takes_precedence_and_client_default_dns_fills_when_absent() {
+    let app = crate::models::app_config::AppConfig::default();
+    // When proxy config has no DNS, client AppConfig.dns fills cleanly.
+    let fallback_dns =
+        super::preflight::effective_dns(&app, &json!({"route": {"final": {"type": "direct"}}}))
+            .unwrap();
+    explicit_upstreams(&fallback_dns, "10.66.0.2").unwrap();
+    // When proxy config declares its own DNS, that DNS is preserved without conflict.
     let source = json!({"runtime":{"dns":{"servers":{"a":{"type":"udp","host":"1.1.1.1"}},"default_server":"a"}}});
-    app.overrides.dns = false;
     assert_eq!(
         super::preflight::effective_dns(&app, &source).unwrap(),
         source["runtime"]["dns"]
     );
-    app.overrides.dns = true;
-    assert!(super::preflight::effective_dns(&app, &source).is_err());
 }
 
 #[test]

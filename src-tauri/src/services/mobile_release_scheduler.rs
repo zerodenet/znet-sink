@@ -1,9 +1,7 @@
 //! Native foreground-only release checks. Read-only GET retries are not business
 //! operation replays. Preference writes have their own durable owned receipt.
 use super::{
-    app_config_store,
     common::{lock, now_unix_ms},
-    file_history::{self, Domain, HistoryToken, WriteReceipt},
     mobile_release, schedule_store,
 };
 use crate::{
@@ -44,8 +42,8 @@ struct PreferenceRecord {
     scope: ClientScope,
     generation: u64,
     candidate_digest: String,
-    before: HistoryToken,
-    receipt: Option<WriteReceipt>,
+    before_digest: String,
+    after_digest: Option<String>,
 }
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -60,7 +58,6 @@ struct Binding {
     generation: u64,
     config_digest: String,
     prefs_digest: String,
-    history: Option<HistoryToken>,
     lifecycle: u64,
 }
 impl Binding {
@@ -69,7 +66,6 @@ impl Binding {
             && self.scope == other.scope
             && self.generation == other.generation
             && self.config_digest == other.config_digest
-            && self.history == other.history
             && self.lifecycle == other.lifecycle
     }
 }
@@ -245,9 +241,9 @@ fn validate(checkpoint: &Checkpoint) -> bool {
                 && hex(&r.candidate_digest, 64)
                 && r.view.reason.as_deref().is_none_or(|reason| {
                     [
-                        "本地保存已准备，尚未确认文件结果",
+                        "本地保存已准备，尚未确认结果",
                         "偏好已保存；请确认原本地回执后才启用自动检查",
-                        "偏好保存前来源已变化，未写入文件；请重新读取",
+                        "偏好保存前来源已变化，未写入；请重新读取",
                         unknown_preference().message.as_str(),
                     ]
                     .contains(&reason)
@@ -261,23 +257,19 @@ fn validate(checkpoint: &Checkpoint) -> bool {
                     "rejected",
                 ]
                 .contains(&r.view.state.as_str())
-                && file_history::validate_token(&r.before).is_ok()
-                && (r.view.state != "confirmed" || (r.view.acknowledged && r.receipt.is_some()))
+                && hex(&r.before_digest, 64)
+                && (r.view.state != "confirmed"
+                    || (r.view.acknowledged && r.after_digest.is_some()))
                 && (r.view.state != "saved-awaiting-confirm"
-                    || (r.receipt.is_some() && !r.view.acknowledged))
+                    || (r.after_digest.is_some() && !r.view.acknowledged))
                 && r.view.review_binding.is_none()
-                && (r.view.receipt.is_some() == r.receipt.is_some())
-                && r.receipt.as_ref().is_none_or(|receipt| {
-                    receipt.before == r.before
-                        && receipt.owner_operation.as_deref() == Some(r.view.operation_id.as_str())
-                        && receipt.before.epoch.checked_add(1) == Some(receipt.after.epoch)
-                        && file_history::validate_token(&receipt.after).is_ok()
-                        && receipt.before.store_id == receipt.after.store_id
-                        && receipt.before.file_id == receipt.after.file_id
+                && (r.view.receipt.is_some() == r.after_digest.is_some())
+                && r.after_digest.as_ref().is_none_or(|after| {
+                    hex(after, 64)
                         && r.view.receipt.as_ref().is_some_and(|v| {
                             v.owner_operation == r.view.operation_id
-                                && v.before_epoch == receipt.before.epoch.to_string()
-                                && v.after_epoch == receipt.after.epoch.to_string()
+                                && v.before_epoch == r.before_digest
+                                && v.after_epoch == *after
                         })
                 })
         })
@@ -360,16 +352,8 @@ impl MobileReleaseScheduler {
         Ok(())
     }
     fn context(&self, state: &AppState) -> AppResult<(AppConfig, Binding)> {
-        let config = lock(state.app_config(), "app_config")?.clone();
+        let config = state.get_app_config()?;
         let config_digest = mobile_release::revision(&config)?;
-        // Only automatic checks need a clean saved preference. An uncertain
-        // file does not prevent an explicitly requested read-only catalog GET.
-        let history = self.dir().ok().and_then(|dir| {
-            let guard =
-                file_history::acquire(&dir.join("app-config.json"), Domain::AppConfig).ok()?;
-            let token = guard.token().ok()?;
-            (app_config_store::read_current_locked(&guard).ok()? == config).then_some(token)
-        });
         let core = state.client_core_snapshot();
         let lifecycle = lock(&self.state, "release_scheduler")?.lifecycle;
         Ok((
@@ -379,8 +363,7 @@ impl MobileReleaseScheduler {
                 scope: core.scope,
                 generation: core.scope_generation.0,
                 config_digest,
-                prefs_digest: digest(&config.release_preferences)?,
-                history,
+                prefs_digest: digest(&config.update)?,
                 lifecycle,
             },
         ))
@@ -397,10 +380,7 @@ impl MobileReleaseScheduler {
             inner.revision = inner.revision.saturating_add(1);
             inner.last_binding = Some(binding.clone());
         }
-        let target = key(
-            MobileReleaseSource::Client,
-            config.release_preferences.client_channel,
-        );
+        let target = key(MobileReleaseSource::Client, config.update.client_channel);
         let attempt = inner.checkpoint.attempts.get(&target);
         let operation = inner
             .checkpoint
@@ -418,15 +398,15 @@ impl MobileReleaseScheduler {
             revision: inner.revision.to_string(),
             foreground: inner.foreground,
             checking: inner.flight.is_some(),
-            enabled: config.release_preferences.client_auto_check,
-            client_channel: config.release_preferences.client_channel,
+            enabled: config.update.client_auto_check,
+            client_channel: config.update.client_channel,
             last_attempted_at_unix_ms: attempt.map(|a| a.started.to_string()),
             last_success_at_unix_ms: attempt.and_then(|a| a.success).map(|t| t.to_string()),
             next_due_at_unix_ms: due.map(|t| t.to_string()),
             retry_at_unix_ms: attempt.and_then(|a| a.retry).map(|t| t.to_string()),
             outcome: if inner.storage_error {
                 "storage-error"
-            } else if blocked || binding.history.is_none() {
+            } else if blocked {
                 "preferences-unconfirmed"
             } else if inner.flight.is_some() {
                 "checking"
@@ -436,7 +416,7 @@ impl MobileReleaseScheduler {
             .into(),
             reason: if inner.storage_error {
                 Some(storage_error().message)
-            } else if blocked || binding.history.is_none() {
+            } else if blocked {
                 Some(unknown_preference().message)
             } else {
                 None
@@ -456,16 +436,12 @@ impl MobileReleaseScheduler {
     fn should_check(inner: &State, config: &AppConfig, binding: &Binding, now: u64) -> bool {
         if !inner.foreground
             || inner.storage_error
-            || binding.history.is_none()
-            || !config.release_preferences.client_auto_check
+            || !config.update.client_auto_check
             || inner.checkpoint.operations.iter().any(unresolved)
         {
             return false;
         }
-        let k = key(
-            MobileReleaseSource::Client,
-            config.release_preferences.client_channel,
-        );
+        let k = key(MobileReleaseSource::Client, config.update.client_channel);
         inner
             .checkpoint
             .attempts
@@ -521,7 +497,7 @@ impl MobileReleaseScheduler {
         }
         if automatic
             && (source != MobileReleaseSource::Client
-                || channel != config.release_preferences.client_channel
+                || channel != config.update.client_channel
                 || !Self::should_check(&inner, &config, &binding, now_unix_ms()))
         {
             return Err(fail("release_not_due", "当前没有到期的客户端发行检查"));
@@ -673,7 +649,7 @@ impl MobileReleaseScheduler {
         current_result
     }
     pub(crate) fn preferences(&self, state: &AppState) -> AppResult<ReleasePreferencesSnapshot> {
-        let config = lock(state.app_config(), "app_config")?.clone();
+        let config = state.get_app_config()?;
         let mut inner = lock(&self.state, "release_scheduler")?;
         let _ = self.initialize(state, &mut inner);
         let mut result = mobile_release::preferences(&config)?;
@@ -709,38 +685,20 @@ impl MobileReleaseScheduler {
         else {
             return Ok(None);
         };
-        let expected_store_revision = inner.store_revision;
-        drop(inner);
         let mut view = record.view.clone();
         view.review_binding = None;
-        let owned = self
-            .dir()
-            .ok()
-            .and_then(|dir| {
-                file_history::acquire(&dir.join("app-config.json"), Domain::AppConfig).ok()
-            })
-            .and_then(|history| history.owned_token(id, &record.before).ok());
-        // Never acquire a file-history lock under the scheduler mutex:
-        // confirmation owns app -> file -> core -> scheduler in that order.
-        let mut inner = lock(&self.state, "release_scheduler")?;
-        self.initialize(state, &mut inner)?;
-        if inner.store_revision != expected_store_revision {
-            return Err(invalidated());
-        }
-        if record.receipt.as_ref().is_some_and(|r| {
-            Some(&r.after) == binding.history.as_ref() && Some(&r.after) == owned.as_ref()
-        }) && binding.config_digest == record.candidate_digest
-            && config.release_preferences == record.view.preferences
+        if record.after_digest.as_deref() == Some(binding.config_digest.as_str())
+            && binding.config_digest == record.candidate_digest
+            && config.update == record.view.preferences
             && matches!(view.state.as_str(), "saved-awaiting-confirm" | "confirmed")
         {
             inner.next_request = inner.next_request.saturating_add(1);
             let token = digest(&(
-                "release-preference-review-v1",
+                "release-preference-review-v2",
                 &binding.session,
                 &binding.scope,
                 binding.generation,
                 &binding.config_digest,
-                &binding.history,
                 id,
                 inner.store_revision,
                 inner.next_request,
@@ -783,7 +741,6 @@ impl MobileReleaseScheduler {
         }
         let (current, binding) = self.context(state)?;
         let candidate = mobile_release::candidate(&current, expected, prefs.clone())?;
-        let before = binding.history.clone().ok_or_else(unknown_preference)?;
         let candidate_digest = mobile_release::revision(&candidate)?;
         {
             let mut inner = lock(&self.state, "release_scheduler")?;
@@ -812,35 +769,28 @@ impl MobileReleaseScheduler {
                     preferences: prefs,
                     state: "prepared".into(),
                     acknowledged: false,
-                    reason: Some("本地保存已准备，尚未确认文件结果".into()),
+                    reason: Some("本地保存已准备，尚未确认结果".into()),
                     receipt: None,
                     review_binding: None,
                 },
                 session: binding.session.clone(),
                 scope: binding.scope.clone(),
                 generation: binding.generation,
-                candidate_digest,
-                before: before.clone(),
-                receipt: None,
+                candidate_digest: candidate_digest.clone(),
+                before_digest: binding.config_digest.clone(),
+                after_digest: None,
             });
             self.persist(state, &mut inner)?;
         }
         self.wake.notify_one();
-        // No owning scheduler mutex is held while taking AppState/file guards.
         #[cfg(test)]
         if let Some(action) = self.before_file.lock().unwrap().take() {
             action();
         }
         let mut attempted_write = false;
         let write = (|| {
-            let mut actual = lock(state.app_config(), "app_config")?;
-            if *actual != current {
-                return Err(invalidated());
-            }
-            let mut history =
-                file_history::acquire(&self.dir()?.join("app-config.json"), Domain::AppConfig)?;
-            history.require(&before)?;
-            if app_config_store::read_current_locked(&history)? != current {
+            let actual = state.get_app_config()?;
+            if actual != current {
                 return Err(invalidated());
             }
             state.with_client_scope_generation(&binding.scope, binding.generation, || {
@@ -848,9 +798,8 @@ impl MobileReleaseScheduler {
                     return Err(invalidated());
                 }
                 attempted_write = true;
-                let receipt = app_config_store::save_owned_locked(&mut history, &candidate, id)?;
-                *actual = candidate.clone();
-                Ok(receipt)
+                super::app_config::replace(state, candidate.clone())?;
+                Ok(candidate_digest.clone())
             })
         })();
         let mut inner = lock(&self.state, "release_scheduler")?;
@@ -861,15 +810,15 @@ impl MobileReleaseScheduler {
             .find(|r| r.view.operation_id == id)
             .ok_or_else(unknown_preference)?;
         match write {
-            Ok(receipt) => {
+            Ok(after_digest) => {
                 record.view.state = "saved-awaiting-confirm".into();
                 record.view.reason = Some("偏好已保存；请确认原本地回执后才启用自动检查".into());
                 record.view.receipt = Some(ReleasePreferenceReceipt {
                     owner_operation: id.into(),
-                    before_epoch: receipt.before.epoch.to_string(),
-                    after_epoch: receipt.after.epoch.to_string(),
+                    before_epoch: record.before_digest.clone(),
+                    after_epoch: after_digest.clone(),
                 });
-                record.receipt = Some(receipt);
+                record.after_digest = Some(after_digest);
             }
             Err(_) => {
                 record.view.state = if attempted_write {
@@ -881,7 +830,7 @@ impl MobileReleaseScheduler {
                 record.view.reason = Some(if attempted_write {
                     unknown_preference().message
                 } else {
-                    "偏好保存前来源已变化，未写入文件；请重新读取".into()
+                    "偏好保存前来源已变化，未写入；请重新读取".into()
                 });
                 let _ = self.persist(state, &mut inner);
                 self.wake.notify_one();
@@ -890,7 +839,7 @@ impl MobileReleaseScheduler {
                 } else {
                     fail(
                         "release_preferences_rejected",
-                        "偏好保存前来源已变化，未写入文件；请重新读取",
+                        "偏好保存前来源已变化，未写入；请重新读取",
                     )
                 });
             }
@@ -942,9 +891,9 @@ impl MobileReleaseScheduler {
                 .ok_or_else(unknown_preference)?;
             (record, review)
         };
-        let receipt = record
-            .receipt
-            .as_ref()
+        let after_digest = record
+            .after_digest
+            .as_deref()
             .filter(|_| {
                 matches!(
                     record.view.state.as_str(),
@@ -952,21 +901,12 @@ impl MobileReleaseScheduler {
                 )
             })
             .ok_or_else(unknown_preference)?;
-        let actual = lock(state.app_config(), "app_config")?;
-        if mobile_release::revision(&actual)? != review.binding.config_digest
-            || mobile_release::revision(&actual)? != record.candidate_digest
-            || actual.release_preferences != record.view.preferences
-        {
-            return Err(invalidated());
-        }
-        let history =
-            file_history::acquire(&self.dir()?.join("app-config.json"), Domain::AppConfig)?;
-        history.require(&receipt.after)?;
-        if history.owned_token(id, &record.before)? != receipt.after {
-            return Err(invalidated());
-        }
-        if Some(&history.token()?) != review.binding.history.as_ref()
-            || app_config_store::read_current_locked(&history)? != *actual
+        let actual = state.get_app_config()?;
+        let actual_digest = mobile_release::revision(&actual)?;
+        if actual_digest != review.binding.config_digest
+            || actual_digest != record.candidate_digest
+            || actual_digest != after_digest
+            || actual.update != record.view.preferences
         {
             return Err(invalidated());
         }
@@ -1003,9 +943,6 @@ impl MobileReleaseScheduler {
                 Ok(())
             },
         )?;
-        // Drop metadata guards before the public snapshot reacquires AppState.
-        drop(history);
-        drop(actual);
         self.wake.notify_one();
         self.preferences(state)
     }
@@ -1038,10 +975,7 @@ impl MobileReleaseScheduler {
         if !inner.foreground {
             return Ok(None);
         }
-        if !config.release_preferences.client_auto_check
-            || binding.history.is_none()
-            || inner.checkpoint.operations.iter().any(unresolved)
-        {
+        if !config.update.client_auto_check || inner.checkpoint.operations.iter().any(unresolved) {
             return Ok(Some(Duration::from_secs(3600)));
         }
         if Self::should_check(&inner, &config, &binding, now_unix_ms()) {
@@ -1052,7 +986,7 @@ impl MobileReleaseScheduler {
             .attempts
             .get(&key(
                 MobileReleaseSource::Client,
-                config.release_preferences.client_channel,
+                config.update.client_channel,
             ))
             .map_or(now_unix_ms(), |a| next_at(a));
         Ok(Some(Duration::from_millis(
@@ -1106,8 +1040,7 @@ pub(crate) fn resume(app: &AppHandle) {
                     let app = app.clone();
                     let _ = tauri::async_runtime::spawn_blocking(move || {
                         let state = app.state::<AppState>();
-                        let channel = lock(state.app_config(), "app_config")
-                            .map(|c| c.release_preferences.client_channel);
+                        let channel = state.get_app_config().map(|c| c.update.client_channel);
                         if let Ok(channel) = channel {
                             let _ = state.mobile_release_scheduler().check(
                                 state.inner(),

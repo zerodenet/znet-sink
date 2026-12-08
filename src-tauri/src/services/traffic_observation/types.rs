@@ -61,7 +61,6 @@ pub struct ListInput {
     #[serde(default)]
     pub include_host_interfaces: bool,
     pub expected_core_instance_id: Option<String>,
-    pub expected_config_revision: Option<String>,
     pub expected_registry_revision: Option<String>,
 }
 impl ListInput {
@@ -78,16 +77,8 @@ impl ListInput {
         if let Some(id) = self.expected_core_instance_id {
             value["expected_core_instance_id"] = json!(id);
         }
-        for (key, number) in [
-            ("expected_config_revision", self.expected_config_revision),
-            (
-                "expected_registry_revision",
-                self.expected_registry_revision,
-            ),
-        ] {
-            if let Some(number) = number {
-                value[key] = json!(decimal(&number)?);
-            }
+        if let Some(number) = self.expected_registry_revision {
+            value["expected_registry_revision"] = json!(decimal(&number)?);
         }
         Ok(value)
     }

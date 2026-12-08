@@ -20,7 +20,7 @@ export function sampleEndpointTraffic(previous: EndpointTraffic | undefined, end
   const outerRx = counter(endpoint.counters.outer_rx_bytes);
   const outerTx = counter(endpoint.counters.outer_tx_bytes);
   const source = innerRx !== null || innerTx !== null ? 'inner' : outerRx !== null || outerTx !== null ? 'outer' : null;
-  const scope = JSON.stringify([endpoint.core_instance_id, endpoint.endpoint_id, endpoint.config_revision, endpoint.generation, source]);
+  const scope = JSON.stringify([endpoint.core_instance_id, endpoint.endpoint_id, endpoint.generation, source]);
   const history: EndpointTraffic = previous?.scope === scope ? previous : { scope, source, baseline: null, points: [] };
   const at = endpoint.observed_at_unix_ms;
   if (!Number.isSafeInteger(at) || at <= 0 || (history.baseline && at <= history.baseline.at)) return history;

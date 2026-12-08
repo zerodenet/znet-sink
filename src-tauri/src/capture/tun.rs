@@ -2,7 +2,7 @@ use super::tun_restore;
 use crate::errors::AppResult;
 use crate::kernel::{protocol, zero};
 use crate::models::core::CoreIpcOptions;
-use crate::services::{common, core_config};
+use crate::services::core_config;
 use crate::state::app_state::AppState;
 use std::time::Duration;
 const TUN_RESTORE_CONFIRMATION_TIMEOUT: Duration = Duration::from_secs(8);
@@ -23,7 +23,7 @@ pub(crate) fn restoration_timeout(options: &CoreIpcOptions) -> AppResult<Duratio
 }
 
 pub(crate) async fn app_tun_runtime_enabled(state: &AppState) -> AppResult<bool> {
-    let app_config = common::lock(state.app_config(), "app_config")?.clone();
+    let app_config = state.get_app_config()?;
     let options = core_config::ipc_options_from_app_config(&app_config.core);
     zero::runtime::tun_status(Some(options))
         .await
@@ -34,10 +34,10 @@ pub(crate) async fn restore_app_tun_after_core_transition_with_desired(
     state: &AppState,
     desired_enabled: Option<bool>,
 ) -> AppResult<()> {
-    let app_config = common::lock(state.app_config(), "app_config")?.clone();
-    let desired = desired_enabled.unwrap_or(app_config.tun.enabled == Some(true));
+    let app_config = state.get_app_config()?;
+    let desired = desired_enabled.unwrap_or(app_config.system_proxy.tun.enabled);
     let options = core_config::ipc_options_from_app_config(&app_config.core);
-    restore_app_tun(state, app_config.tun, desired, options).await
+    restore_app_tun(state, app_config.system_proxy.tun, desired, options).await
 }
 
 pub(crate) async fn restore_app_tun(
@@ -51,7 +51,9 @@ pub(crate) async fn restore_app_tun(
     }
 
     let timeout = restoration_timeout(&options)?;
-    let params = crate::configuration::preferences::tun_params(state, tun)?;
+    let mut app_for_tun = state.get_app_config()?;
+    app_for_tun.system_proxy.tun = tun;
+    let params = crate::configuration::compose::build_tun_params(&app_for_tun)?;
     tun_restore::restore(
         || zero::runtime::tun_status(Some(options.clone())),
         || zero::runtime::enable_tun_params(params.clone(), Some(options.clone())),

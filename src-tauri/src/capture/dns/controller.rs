@@ -97,7 +97,11 @@ async fn reconcile(
             .map_err(|e| AppError::internal(e.to_string()))?;
     };
     let validation = (|| {
-        let (app, source) = crate::configuration::preferences::current(state)?;
+        let app = state.get_app_config()?;
+        let source = state
+            .get_active_proxy_config()?
+            .and_then(|p| p.content)
+            .unwrap_or_else(|| serde_json::json!({}));
         let dns = effective_dns(&app, &source)?;
         explicit_upstreams(&dns, &next.server)?;
         Ok::<_, AppError>(())

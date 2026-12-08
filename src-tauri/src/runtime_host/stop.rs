@@ -31,12 +31,21 @@ pub(crate) fn stop_preserving_system_proxy(
     })
 }
 
+pub(crate) fn stop_managed_child_headless(
+    state: &AppState,
+    cleanup_system_proxy: bool,
+) -> AppResult<CoreProcessStatus> {
+    state.runtime_host().run("stop_headless", false, || {
+        stop_with_cleanup_inner(None, state, cleanup_system_proxy, None)
+    })
+}
+
 pub(super) fn stop_with_proxy_cleanup(
     app_handle: AppHandle,
     state: State<'_, AppState>,
     cleanup_system_proxy: bool,
 ) -> AppResult<CoreProcessStatus> {
-    stop_with_cleanup(app_handle, state, cleanup_system_proxy, None)
+    stop_with_cleanup_inner(Some(&app_handle), state.inner(), cleanup_system_proxy, None)
 }
 
 pub(super) fn stop_for_exit(
@@ -55,16 +64,26 @@ pub(super) fn stop_for_exit(
         alive && process.endpoint.is_some()
     };
     let owned_listener = if has_owned_child {
-        crate::configuration::preferences::endpoint(state.inner()).ok()
+        state.get_app_config().ok().map(|cfg| {
+            (
+                cfg.system_proxy.local_proxy.host,
+                cfg.system_proxy.local_proxy.port,
+            )
+        })
     } else {
         None
     };
-    stop_with_cleanup(app_handle, state, cleanup_system_proxy, owned_listener)
+    stop_with_cleanup_inner(
+        Some(&app_handle),
+        state.inner(),
+        cleanup_system_proxy,
+        owned_listener,
+    )
 }
 
-fn stop_with_cleanup(
-    app_handle: AppHandle,
-    state: State<'_, AppState>,
+fn stop_with_cleanup_inner(
+    app_handle: Option<&AppHandle>,
+    state: &AppState,
     cleanup_system_proxy: bool,
     owned_listener: Option<(String, u16)>,
 ) -> AppResult<CoreProcessStatus> {
@@ -78,7 +97,7 @@ fn stop_with_cleanup(
         });
     let (child, stderr_handle) = {
         let mut process = lock(state.runtime_host().process(), "core_process")?;
-        refresh_locked_status(&mut process, state.inner())?;
+        refresh_locked_status(&mut process, state)?;
         if process.child.is_some() {
             // Mark the stop intent before releasing the child handle.
             // The watchdog polls `child.is_none()` once per second; without
@@ -100,7 +119,7 @@ fn stop_with_cleanup(
         // The GUI only controls children it owns. An independently launched
         // Zero process is deliberately outside this lifecycle.
         capture_result?;
-        let status = refresh_status(state.inner());
+        let status = refresh_status(state);
         return status;
     };
 
@@ -122,7 +141,7 @@ fn stop_with_cleanup(
             process.status.last_error = None;
 
             let _ = logs::append_host_entry(
-                state.inner(),
+                state,
                 HostEvent::Process(ProcessEvent::Stopped),
                 LogLevel::Info,
                 "core process stopped".to_string(),
@@ -132,10 +151,12 @@ fn stop_with_cleanup(
             let status = process.status.clone();
             drop(process);
             state.client_core_instance_lost();
-            let _ = app_handle.emit(
-                crate::services::probe::CLIENT_CORE_UPDATED_EVENT,
-                state.client_core_snapshot(),
-            );
+            if let Some(app_handle) = app_handle {
+                let _ = app_handle.emit(
+                    crate::services::probe::CLIENT_CORE_UPDATED_EVENT,
+                    state.client_core_snapshot(),
+                );
+            }
             capture_result?;
             Ok(status)
         }
@@ -150,7 +171,7 @@ fn stop_with_cleanup(
             process.status.last_error = Some(message.clone());
 
             let _ = logs::append_host_entry(
-                state.inner(),
+                state,
                 HostEvent::Process(ProcessEvent::StopFailed),
                 LogLevel::Error,
                 message.clone(),

@@ -177,25 +177,34 @@ async fn dropping_waiter_reclaims_queue_and_core_loss_retires_policy_wait() {
     assert_eq!(runtime.snapshot().jobs, 0);
 }
 
-fn host() -> AppState {
-    let profile = crate::models::proxy_config::ProxyConfigProfile {
-        policy_selections: Default::default(),
+fn host() -> (tempfile::TempDir, AppState) {
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::open_in_dir(dir.path()).unwrap();
+    let mut profile = crate::models::proxy_config::ProxyConfig {
         id: "test".into(),
         name: "test".into(),
-        kernel: "zero".into(),
-        format: "json".into(),
-        path: None,
+        position: 0,
         content: Some(serde_json::json!({})),
-        active: true,
+        subscription: None,
+        selections: Default::default(),
+        rule_sets: Vec::new(),
+        endpoint_preferences: Default::default(),
         managed_source: None,
+        revision: 1,
+        created_at_unix_ms: 1,
         updated_at_unix_ms: 1,
         capabilities: Default::default(),
     };
-    AppState::with_domain_data(Default::default(), vec![profile], vec![], vec![], vec![])
+    state
+        .db()
+        .upsert_proxy_config(&mut profile, None, true)
+        .unwrap();
+    state.sync_memory_from_db().unwrap();
+    (dir, state)
 }
 #[tokio::test]
 async fn host_lifecycle_invalidates_owned_jobs_and_does_not_reuse_old_scope() {
-    let state = host();
+    let (_dir, state) = host();
     state.client_core_instance_started();
     let first = state
         .start_client_probe(request(vec!["a".into(), "b".into()]))
@@ -226,7 +235,7 @@ async fn host_lifecycle_invalidates_owned_jobs_and_does_not_reuse_old_scope() {
 }
 #[tokio::test]
 async fn host_cancel_advances_snapshot_and_core_loss_preserves_terminal_state() {
-    let state = host();
+    let (_dir, state) = host();
     let job = state
         .start_client_probe(request(vec!["a".into()]))
         .unwrap()

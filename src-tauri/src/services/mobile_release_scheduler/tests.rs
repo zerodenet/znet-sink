@@ -6,12 +6,10 @@ use std::sync::{
 };
 fn setup(enabled: bool) -> (tempfile::TempDir, AppState) {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("app-config.json");
-    let mut app = AppConfig::default();
-    app.release_preferences.client_auto_check = enabled;
-    app_config_store::save(&path, &app).unwrap();
-    let app = app_config_store::load_or_default(&path).unwrap();
-    let state = AppState::new(app);
+    let state = AppState::open_in_dir(dir.path()).unwrap();
+    let mut app = state.get_app_config().unwrap();
+    app.update.client_auto_check = enabled;
+    crate::services::app_config::replace(&state, app).unwrap();
     *state.mobile_release_scheduler().directory.lock().unwrap() = Some(dir.path().into());
     state.mobile_release_scheduler().enter().unwrap();
     (dir, state)
@@ -40,8 +38,7 @@ fn check(
     )
 }
 fn reopen(dir: &std::path::Path) -> AppState {
-    let state =
-        AppState::new(app_config_store::load_or_default(&dir.join("app-config.json")).unwrap());
+    let state = AppState::open_in_dir(dir).unwrap();
     *state.mobile_release_scheduler().directory.lock().unwrap() = Some(dir.into());
     state.mobile_release_scheduler().enter().unwrap();
     state
@@ -60,7 +57,6 @@ fn previously_saved_enabled_intent_executes_without_resave_and_disabled_does_not
         });
         assert_eq!(result.is_ok(), enabled);
         assert_eq!(count.load(Ordering::SeqCst), usize::from(enabled));
-        assert!(state.configuration().transaction().is_none());
     }
 }
 #[test]
@@ -276,10 +272,9 @@ fn lifecycle_scope_and_preference_drift_retire_late_results_without_success_for_
                 }
                 1 => state.client_core_instance_started(),
                 _ => {
-                    lock(state.app_config(), "a")
-                        .unwrap()
-                        .release_preferences
-                        .client_channel = MobileReleaseChannel::Preview;
+                    let mut app = state.get_app_config().unwrap();
+                    app.update.client_channel = MobileReleaseChannel::Preview;
+                    crate::services::app_config::replace(&state, app).unwrap();
                 }
             }
             Ok(response("v1.0.0", None))
@@ -312,7 +307,7 @@ fn failed_or_panicked_request_releases_flight_and_never_exports_raw_failure() {
 fn preference_owned_save_requires_explicit_original_ack_and_does_not_repeat_the_file_write() {
     let (_dir, state) = setup(false);
     let owner = state.mobile_release_scheduler();
-    let current = lock(state.app_config(), "a").unwrap().clone();
+    let current = state.get_app_config().unwrap();
     let id = "a".repeat(32);
     let prefs = ReleasePreferences {
         client_auto_check: true,
@@ -338,8 +333,7 @@ fn preference_owned_save_requires_explicit_original_ack_and_does_not_repeat_the_
         .code,
         "release_not_due"
     );
-    let before =
-        app_config_store::current_history(&owner.dir().unwrap().join("app-config.json")).unwrap();
+    let before = mobile_release::revision(&state.get_app_config().unwrap()).unwrap();
     assert!(owner
         .save_preferences(
             &state,
@@ -353,7 +347,7 @@ fn preference_owned_save_requires_explicit_original_ack_and_does_not_repeat_the_
         .unwrap();
     assert!(confirmed.operation.unwrap().acknowledged);
     assert_eq!(
-        app_config_store::current_history(&owner.dir().unwrap().join("app-config.json")).unwrap(),
+        mobile_release::revision(&state.get_app_config().unwrap()).unwrap(),
         before
     );
     check(&state, true, |_| Ok(response("v1.0.0", None))).unwrap();
@@ -363,7 +357,7 @@ fn reopened_saved_receipt_needs_new_host_review_and_unknown_without_receipt_neve
     let (dir, state) = setup(false);
     let owner = state.mobile_release_scheduler();
     let id = "b".repeat(32);
-    let current = lock(state.app_config(), "a").unwrap().clone();
+    let current = state.get_app_config().unwrap();
     let saved = owner
         .save_preferences(
             &state,
@@ -391,7 +385,7 @@ fn reopened_saved_receipt_needs_new_host_review_and_unknown_without_receipt_neve
     let record = inner.checkpoint.operations.last_mut().unwrap();
     record.view.state = "unknown".into();
     record.view.acknowledged = false;
-    record.receipt = None;
+    record.after_digest = None;
     record.view.receipt = None;
     owner.persist(&reopened, &mut inner).unwrap();
     drop(inner);
@@ -403,41 +397,30 @@ fn reopened_saved_receipt_needs_new_host_review_and_unknown_without_receipt_neve
         .is_none());
 }
 #[test]
-fn original_preference_review_rejects_file_aba_and_scope_aba_without_rewriting() {
-    for mode in 0..2 {
-        let (_dir, state) = setup(false);
-        let owner = state.mobile_release_scheduler();
-        let current = lock(state.app_config(), "a").unwrap().clone();
-        let id = "c".repeat(32);
-        let op = owner
-            .save_preferences(
-                &state,
-                &id,
-                &mobile_release::revision(&current).unwrap(),
-                ReleasePreferences {
-                    client_auto_check: true,
-                    ..Default::default()
-                },
-            )
-            .unwrap()
-            .operation
-            .unwrap();
-        if mode == 0 {
-            let app = lock(state.app_config(), "a").unwrap().clone();
-            let path = owner.dir().unwrap().join("app-config.json");
-            let mut changed = app.clone();
-            changed.ui.theme = "dark".into();
-            app_config_store::save(&path, &changed).unwrap();
-            app_config_store::save(&path, &app).unwrap();
-        } else {
-            state.client_core_instance_started();
-            state.client_core_instance_lost();
-        }
-        assert!(owner
-            .confirm_preferences(&state, &id, op.review_binding.as_ref().unwrap())
-            .is_err());
-        assert!(!owner.operation(&state, &id).unwrap().unwrap().acknowledged);
-    }
+fn original_preference_review_rejects_scope_aba_without_rewriting() {
+    let (_dir, state) = setup(false);
+    let owner = state.mobile_release_scheduler();
+    let current = state.get_app_config().unwrap();
+    let id = "c".repeat(32);
+    let op = owner
+        .save_preferences(
+            &state,
+            &id,
+            &mobile_release::revision(&current).unwrap(),
+            ReleasePreferences {
+                client_auto_check: true,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .operation
+        .unwrap();
+    state.client_core_instance_started();
+    state.client_core_instance_lost();
+    assert!(owner
+        .confirm_preferences(&state, &id, op.review_binding.as_ref().unwrap())
+        .is_err());
+    assert!(!owner.operation(&state, &id).unwrap().unwrap().acknowledged);
 }
 #[test]
 fn native_worker_admission_deduplicates_resume_and_due_metadata_contains_no_catalog_body_or_secrets(
@@ -585,7 +568,7 @@ fn malformed_or_forged_preference_metadata_never_grants_auto_or_fresh_review() {
     let (dir, state) = setup(false);
     let owner = state.mobile_release_scheduler();
     let id = "d".repeat(32);
-    let app = lock(state.app_config(), "a").unwrap().clone();
+    let app = state.get_app_config().unwrap();
     owner
         .save_preferences(
             &state,
@@ -601,7 +584,7 @@ fn malformed_or_forged_preference_metadata_never_grants_auto_or_fresh_review() {
     let pristine = inner.checkpoint.clone();
     let mut revision = inner.store_revision;
     drop(inner);
-    for case in 0..6 {
+    for case in 0..5 {
         let mut damaged = pristine.clone();
         let record = damaged.operations.last_mut().unwrap();
         match case {
@@ -609,12 +592,11 @@ fn malformed_or_forged_preference_metadata_never_grants_auto_or_fresh_review() {
                 record.view.state = "confirmed".into();
                 record.view.acknowledged = true;
                 record.view.receipt = None;
-                record.receipt = None;
+                record.after_digest = None;
             }
             1 => record.view.receipt.as_mut().unwrap().owner_operation = "e".repeat(32),
-            2 => record.view.receipt.as_mut().unwrap().after_epoch = "18446744073709551615".into(),
-            3 => record.receipt.as_mut().unwrap().after.store_id = "f".repeat(32),
-            4 => record.view.acknowledged = true,
+            2 => record.view.receipt.as_mut().unwrap().after_epoch = "not-a-hex-digest".into(),
+            3 => record.view.acknowledged = true,
             _ => {
                 let extra = record.clone();
                 damaged.operations.push(extra);
@@ -652,14 +634,13 @@ fn explicit_cas_rejection_after_prepared_checkpoint_is_not_an_unknown_file_write
     let (_dir, state) = setup(false);
     let state = Arc::new(state);
     let owner = state.mobile_release_scheduler();
-    let current = lock(state.app_config(), "a").unwrap().clone();
+    let current = state.get_app_config().unwrap();
     let id = "e".repeat(32);
     let other = state.clone();
-    let path = owner.dir().unwrap().join("app-config.json");
     *owner.before_file.lock().unwrap() = Some(Box::new(move || {
-        let mut app = lock(other.app_config(), "a").unwrap();
+        let mut app = other.get_app_config().unwrap();
         app.ui.theme = "dark".into();
-        app_config_store::save(&path, &app).unwrap();
+        crate::services::app_config::replace(&other, app).unwrap();
     }));
     assert_eq!(
         owner
@@ -680,28 +661,17 @@ fn explicit_cas_rejection_after_prepared_checkpoint_is_not_an_unknown_file_write
     assert_eq!(op.state, "rejected");
     assert!(op.receipt.is_none());
     assert!(op.review_binding.is_none());
-    assert!(
-        !lock(state.app_config(), "a")
-            .unwrap()
-            .release_preferences
-            .client_auto_check
-    );
-    assert_eq!(
-        app_config_store::load_or_default(&owner.dir().unwrap().join("app-config.json"))
-            .unwrap()
-            .ui
-            .theme,
-        "dark"
-    );
+    assert!(!state.get_app_config().unwrap().update.client_auto_check);
+    assert_eq!(state.get_app_config().unwrap().ui.theme, "dark");
 }
 #[test]
 fn receipt_checkpoint_failure_after_actual_file_write_reopens_as_unconfirmed_without_replay() {
     let (dir, state) = setup(false);
     let owner = state.mobile_release_scheduler();
     owner.snapshot(&state).unwrap();
-    let db = rusqlite::Connection::open(dir.path().join("znet-sink.db")).unwrap();
+    let db = rusqlite::Connection::open(dir.path().join("znet-sink-v2.db")).unwrap();
     db.execute_batch("CREATE TRIGGER reject_release_receipt BEFORE UPDATE ON capability_values WHEN instr(CAST(NEW.value AS TEXT),'saved-awaiting-confirm')>0 BEGIN SELECT RAISE(ABORT,'injected fault'); END;").unwrap();
-    let current = lock(state.app_config(), "a").unwrap().clone();
+    let current = state.get_app_config().unwrap();
     let id = "f".repeat(32);
     assert_eq!(
         owner
@@ -718,12 +688,7 @@ fn receipt_checkpoint_failure_after_actual_file_write_reopens_as_unconfirmed_wit
             .code,
         "release_preferences_unknown"
     );
-    assert!(
-        app_config_store::load_or_default(&dir.path().join("app-config.json"))
-            .unwrap()
-            .release_preferences
-            .client_auto_check
-    );
+    assert!(state.get_app_config().unwrap().update.client_auto_check);
     db.execute_batch("DROP TRIGGER reject_release_receipt")
         .unwrap();
     drop(db);
@@ -737,13 +702,13 @@ fn receipt_checkpoint_failure_after_actual_file_write_reopens_as_unconfirmed_wit
         "prepared without receipt must not authorize GET"
     ))
     .is_err());
-    let before = app_config_store::current_history(&dir.path().join("app-config.json")).unwrap();
+    let before = mobile_release::revision(&reopened.get_app_config().unwrap()).unwrap();
     assert!(owner
         .save_preferences(&reopened, &id, &op.expected_revision, op.preferences)
         .is_err());
     assert_eq!(
         before,
-        app_config_store::current_history(&dir.path().join("app-config.json")).unwrap()
+        mobile_release::revision(&reopened.get_app_config().unwrap()).unwrap()
     );
 }
 
@@ -751,7 +716,7 @@ fn receipt_checkpoint_failure_after_actual_file_write_reopens_as_unconfirmed_wit
 fn acknowledgement_checkpoint_failure_is_exposed_as_unknown_and_reopen_requires_fresh_review() {
     let (dir, state) = setup(false);
     let owner = state.mobile_release_scheduler();
-    let current = lock(state.app_config(), "a").unwrap().clone();
+    let current = state.get_app_config().unwrap();
     let id = "1".repeat(32);
     let operation = owner
         .save_preferences(
@@ -766,7 +731,7 @@ fn acknowledgement_checkpoint_failure_is_exposed_as_unknown_and_reopen_requires_
         .unwrap()
         .operation
         .unwrap();
-    let db = rusqlite::Connection::open(dir.path().join("znet-sink.db")).unwrap();
+    let db = rusqlite::Connection::open(dir.path().join("znet-sink-v2.db")).unwrap();
     db.execute_batch("CREATE TRIGGER reject_release_ack BEFORE UPDATE ON capability_values WHEN instr(CAST(NEW.value AS TEXT),'\"acknowledged\":true')>0 BEGIN SELECT RAISE(ABORT,'injected fault'); END;").unwrap();
     assert!(owner
         .confirm_preferences(&state, &id, operation.review_binding.as_ref().unwrap())
@@ -799,7 +764,7 @@ fn acknowledgement_checkpoint_failure_is_exposed_as_unknown_and_reopen_requires_
 fn original_preference_review_rejects_foreground_lifecycle_aba() {
     let (_dir, state) = setup(false);
     let owner = state.mobile_release_scheduler();
-    let app = lock(state.app_config(), "a").unwrap().clone();
+    let app = state.get_app_config().unwrap();
     let id = "2".repeat(32);
     let operation = owner
         .save_preferences(
@@ -815,8 +780,7 @@ fn original_preference_review_rejects_foreground_lifecycle_aba() {
         .operation
         .unwrap();
     let core = state.client_core_snapshot();
-    let history =
-        app_config_store::current_history(&owner.dir().unwrap().join("app-config.json")).unwrap();
+    let before = mobile_release::revision(&state.get_app_config().unwrap()).unwrap();
     owner.leave();
     owner.enter().unwrap();
     assert_eq!(core.scope, state.client_core_snapshot().scope);
@@ -832,8 +796,8 @@ fn original_preference_review_rejects_foreground_lifecycle_aba() {
         "release_check_invalidated"
     );
     assert_eq!(
-        history,
-        app_config_store::current_history(&owner.dir().unwrap().join("app-config.json")).unwrap()
+        before,
+        mobile_release::revision(&state.get_app_config().unwrap()).unwrap()
     );
     assert!(!owner.operation(&state, &id).unwrap().unwrap().acknowledged);
 }

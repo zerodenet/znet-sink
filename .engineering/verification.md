@@ -15,7 +15,7 @@ For how to introduce or change an enforcement rule, see [engineering enforcement
 ## Reuse the existing checks
 
 - Use the narrowest existing regression first. For cross-layer work, run `pnpm verify` when the environment supports it. For browser interaction, also use `pnpm test:ui-browser`; it is not part of `pnpm verify`.
-- For Rust subscription changes, use `cargo test --manifest-path src-tauri/Cargo.toml --locked --lib subscription_`. The existing Windows CI job also runs the release-mode subscription suite. Do not treat frontend tests as a substitute for the Rust suite.
+- For Rust proxy-configuration, subscription, rule-artifact, or runtime-composition changes, run `cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked` (or targeted suites such as `--test domain_tests` and `--lib proxy_config`). Always verify persistence against an isolated temporary directory or `ZNET_SINK_DATA_DIR`, never production user data. Do not treat frontend tests as a substitute for the Rust suite.
 - For shared contracts, keep the existing desktop and mobile regression checks. Mobile build, device or VPN qualification is a separate claim.
 - Reserve host installation and privileged network checks for the intended platform. Do not run them against a live user setup by default.
 

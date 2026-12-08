@@ -94,9 +94,9 @@ fn sdk_dispatcher_with_context(
                     .plugins()
                     .managed_subscription_input_with_lease(&plugin_id, lease, call)?;
                 return tauri::async_runtime::block_on(
-                    crate::services::subscription::apply_managed_authorized_state(
+                    crate::services::proxy_config::apply_managed_config(
                         &state,
-                        app.clone(),
+                        app.as_ref(),
                         managed,
                         authorize,
                     ),
@@ -107,7 +107,7 @@ fn sdk_dispatcher_with_context(
                 let (input, _) = state
                     .plugins()
                     .managed_subscription_metadata_with_lease(&plugin_id, lease, call)?;
-                return crate::services::subscription::update_managed_metadata_authorized_state(
+                return crate::services::proxy_config::update_managed_metadata(
                     &state,
                     app.as_ref(),
                     input,
@@ -119,7 +119,7 @@ fn sdk_dispatcher_with_context(
                 let (input, _) = state
                     .plugins()
                     .managed_subscription_sync_complete_with_lease(&plugin_id, lease, call)?;
-                return crate::services::subscription::complete_managed_sync_authorized_state(
+                return crate::services::proxy_config::complete_managed_sync(
                     &state,
                     app.as_ref(),
                     input,
@@ -128,24 +128,26 @@ fn sdk_dispatcher_with_context(
                 .and_then(|profile| serde_json::to_value(profile).map_err(io::failure));
             }
             if method == Method::SubscriptionRemove {
-                let (subscription_id, remove_associated_config, _) = state
+                let (config_id, _, _) = state
                     .plugins()
                     .managed_subscription_removal_with_lease(lease, call)?;
                 return tauri::async_runtime::block_on(
-                    crate::services::subscription::remove_managed_authorized_state(
+                    crate::services::proxy_config::remove_managed_config(
                         &state,
-                        app.clone(),
-                        subscription_id,
-                        remove_associated_config,
-                        plugin_id.clone(),
+                        app.as_ref(),
+                        &config_id,
+                        &plugin_id,
                         authorize,
                     ),
                 )
                 .and_then(|outcome| serde_json::to_value(outcome).map_err(io::failure));
             }
-            let network_proxy = crate::configuration::preferences::endpoint(&state)
-                .ok()
-                .map(|(host, port)| format!("http://{host}:{port}"));
+            let network_proxy = state.get_app_config().ok().map(|app_cfg| {
+                format!(
+                    "http://{}:{}",
+                    app_cfg.system_proxy.local_proxy.host, app_cfg.system_proxy.local_proxy.port
+                )
+            });
             let value = state.plugins().sdk_call_with_lease(
                 state.capabilities(),
                 &plugin_id,

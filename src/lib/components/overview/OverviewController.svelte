@@ -5,9 +5,10 @@
   import { coreEvents } from '$lib/services/core-events.svelte';
   import { overviewData } from '$lib/services/overview-data.svelte';
   import { proxyConfigSignal } from '$lib/services/proxy-config-signal.svelte';
-  import { listConfigurations, activateConfiguration, type ConfigurationEntry } from '$lib/services/configuration-catalog';
-  import { configurationOptions, acceptActivatedConfiguration } from '$lib/features/configuration/catalog';
-  import { getAppErrorMessage, getGuiStackStatus } from '$lib/services/core';
+  import { listProxyConfigs, setActiveProxyConfig } from '$lib/services/config';
+  import { configurationOptions } from '$lib/features/configuration/catalog';
+  import { getAppConfig, getAppErrorMessage, getGuiStackStatus } from '$lib/services/core';
+  import type { ProxyConfig } from '$lib/types/domain';
   import { requireCommandSuccess } from '$lib/services/command-result';
   import type { GuiFeatureStatus } from '$lib/types/gui-api';
   import CoreStatusCard from '$lib/components/core/CoreStatusCard.svelte';
@@ -21,7 +22,8 @@
 
   const operations = new OverviewOperations();
   let { model, trafficUnavailable }: { model: OverviewModel; trafficUnavailable: string | null } = $props();
-  let profiles = $state<ConfigurationEntry[]>([]);
+  let profiles = $state<ProxyConfig[]>([]);
+  let activeConfigId = $state<string | null>(null);
   let profilesLoading = $state(true);
   let profilesError = $state<string | null>(null);
   let stack = $state<GuiFeatureStatus | null>(null);
@@ -32,7 +34,7 @@
   const ready = $derived(model.ready);
   const externalBusy = $derived(guiState.isCoreBusy || guiState.isSwitchingTun || guiState.isSwitchingSystemProxy || guiState.isSwitchingMode || guiState.isSelectingPolicy || guiState.isConnecting || guiState.isDisconnecting || guiState.isInitializing);
   const busy = $derived(!!operations.feedback.pending || externalBusy);
-  const selectedProfile = $derived(profiles.find((profile) => profile.active)?.id ?? '');
+  const selectedProfile = $derived(activeConfigId ?? '');
   const profileView = $derived({ selected: selectedProfile, loading: profilesLoading, error: profilesError, options: configurationOptions(profiles) });
   const network = $derived({ ...networkLocation(guiState.networkProbe), ip: guiState.networkProbe?.ip ?? '', description: [guiState.networkProbe?.country, guiState.networkProbe?.region, guiState.networkProbe?.city, guiState.networkProbe?.isp ?? guiState.networkProbe?.org].filter(Boolean).join(' · '), loading: guiState.networkProbeLoading, error: guiState.networkProbeError });
   const canDisableTun = $derived(guiState.isTunSwitchOn && guiState.canDisableTun);
@@ -43,8 +45,12 @@
     const request = ++profileRequest;
     profilesLoading = true;
     try {
-      const result = await listConfigurations();
-      if (request === profileRequest && !disposed) { profiles = result; profilesError = null; }
+      const [result, appConfig] = await Promise.all([listProxyConfigs(), getAppConfig()]);
+      if (request === profileRequest && !disposed) {
+        profiles = result;
+        activeConfigId = appConfig.activeProxyConfigId;
+        profilesError = null;
+      }
       return true;
     } catch (error) {
       if (request === profileRequest && !disposed) profilesError = getAppErrorMessage(error, '读取配置列表失败');
@@ -83,13 +89,14 @@
       run('profile', async () => {
         let committed = false;
         try {
-          const profile = await activateConfiguration(profiles.find(item => item.id === id)!);
+          const target = profiles.find((item) => item.id === id);
+          if (!target) throw new Error('配置列表已变化，请刷新后重试');
+          await setActiveProxyConfig(id);
           committed = true;
-          // A confirmed command stays authoritative if the following reads fail.
-          if (!disposed) profiles = acceptActivatedConfiguration(profiles, id, profile);
+          if (!disposed) activeConfigId = id;
           const [listed] = await Promise.all([loadProfiles(), guiState.refreshNodeStateAfterConfigChange(), guiState.refreshAll()]);
           if (!listed) throw new Error('配置已切换，但列表刷新失败，请重新检查');
-          return `已切换到 ${profile.name}`;
+          return `已切换到 ${target.name}`;
         } catch (error) {
           if (!committed) await Promise.all([loadProfiles(), guiState.refreshAll()]);
           throw new Error(getAppErrorMessage(error, '切换配置失败'));

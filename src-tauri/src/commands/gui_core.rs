@@ -16,7 +16,6 @@ use crate::client_core::{ProbeJobId, ProbeJobKind, ProbeJobSnapshot, StartProbeR
 use crate::errors::{AppError, AppResult};
 use crate::kernel::adapter::KernelAdapter;
 use crate::kernel::zero::{self, build_traffic_snapshot, TrafficSample, ZeroAdapter};
-use crate::models::app_config::AppDnsConfig;
 use crate::models::core_process::CoreProcessState;
 use crate::models::dns_config::ClientDnsConfig;
 use crate::models::gui_core::{
@@ -31,7 +30,6 @@ use crate::state::app_state::AppState;
 
 mod diagnostic_export;
 mod dns_apply;
-mod dns_transaction;
 
 const CORE_READY_WAIT_TIMEOUT: Duration = Duration::from_secs(8);
 const CORE_READY_WAIT_INTERVAL: Duration = Duration::from_millis(100);
@@ -126,9 +124,7 @@ pub async fn gui_probe_job_start(
 
 fn default_opts(state: &AppState) -> crate::models::core::CoreIpcOptions {
     core_config::ipc_options_from_app_config(
-        &common::lock(state.app_config(), "app_config")
-            .map(|c| c.core.clone())
-            .unwrap_or_default(),
+        &state.get_app_config().map(|c| c.core).unwrap_or_default(),
     )
 }
 
@@ -209,10 +205,7 @@ pub async fn gui_policy_groups(state: State<'_, AppState>) -> AppResult<Vec<GuiP
 
     // Always extract the protocol map from config so we can enrich
     // kernel runtime data with protocol types the kernel doesn't return.
-    let active_content = common::lock(state.proxy_configs(), "proxy_config")?
-        .iter()
-        .find(|p| p.active)
-        .and_then(|p| p.content.clone());
+    let active_content = state.get_active_proxy_config()?.and_then(|p| p.content);
     let kind_map = active_content
         .as_ref()
         .map(zero::config::outbound_kind_map)
@@ -253,7 +246,7 @@ pub async fn gui_select_policy(
     if result.accepted {
         state.ensure_client_scope(expected_scope.as_ref())?;
         let selected = result.selected.as_deref().unwrap_or(&target_tag);
-        crate::services::policy_selection::record_active_configuration_selection(
+        crate::services::proxy_config::record_active_selection(
             state.inner(),
             &policy_tag,
             selected,
@@ -330,10 +323,10 @@ pub async fn gui_tun_enable(
         Duration::from_secs(90),
         async {
             ensure_core_ready(app_handle.clone(), state.clone()).await?;
-            let tun = { common::lock(state.app_config(), "app_config")?.tun.clone() };
+            let app = state.get_app_config()?;
             let opts = default_opts(state.inner());
             zero::runtime::enable_tun_params(
-                crate::configuration::preferences::tun_params(state.inner(), tun)?,
+                crate::configuration::compose::build_tun_params(&app)?,
                 Some(opts),
             )
             .await
@@ -430,32 +423,24 @@ pub fn gui_config_policy_groups(state: State<'_, AppState>) -> AppResult<Vec<Gui
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GuiDnsSettingsInput {
-    pub enabled: bool,
+    pub config: ClientDnsConfig,
     #[serde(default)]
-    pub config: Option<ClientDnsConfig>,
-    #[serde(default)]
-    pub dns_hijack: bool,
+    pub dns_hijack: Option<bool>,
 }
 
 fn validate_dns_settings(input: &GuiDnsSettingsInput) -> AppResult<()> {
-    if input.enabled {
-        let config = input.config.as_ref().ok_or_else(|| {
-            AppError::invalid_argument("global DNS requires a configuration when enabled")
-        })?;
-        config.validate_client_shape()?;
-    }
+    input.config.validate_client_shape()?;
     Ok(())
 }
 
 #[tauri::command]
 pub async fn gui_apply_dns_config(
-    app_handle: AppHandle,
+    _app_handle: AppHandle,
     state: State<'_, AppState>,
     input: GuiDnsSettingsInput,
 ) -> AppResult<serde_json::Value> {
     validate_dns_settings(&input)?;
-    let _operation = state.proxy_config_operation().lock().await;
-    dns_apply::apply(app_handle, state.clone(), input).await
+    dns_apply::apply(state.inner(), input).await
 }
 
 /// Validate a config without applying it.
@@ -465,8 +450,29 @@ pub async fn gui_validate_config(
     config: serde_json::Value,
 ) -> AppResult<serde_json::Value> {
     let opts = default_opts(state.inner());
+    let app = state.get_app_config()?;
+    let data_dir = crate::services::data_dir()?;
+    let mut temp_proxy = state.get_active_proxy_config()?.unwrap_or_else(|| {
+        crate::models::proxy_config::ProxyConfig {
+            id: "validate".into(),
+            name: "validate".into(),
+            position: 0,
+            content: None,
+            subscription: None,
+            selections: Default::default(),
+            rule_sets: Vec::new(),
+            endpoint_preferences: Default::default(),
+            managed_source: None,
+            revision: 1,
+            created_at_unix_ms: 0,
+            updated_at_unix_ms: 0,
+            capabilities: Default::default(),
+        }
+    });
+    temp_proxy.content = Some(config);
     let effective =
-        crate::services::rule_overlay::compose_effective_config(state.inner(), &config)?;
+        crate::configuration::compose::build_runtime_config(&app, &temp_proxy, &data_dir, None)?
+            .kernel_config;
     ZeroAdapter::new().validate_config(effective, opts).await
 }
 
@@ -476,23 +482,21 @@ pub async fn gui_validate_dns_config(
     input: GuiDnsSettingsInput,
 ) -> AppResult<serde_json::Value> {
     validate_dns_settings(&input)?;
-    let active_content = common::lock(state.proxy_configs(), "proxy_config")?
-        .iter()
-        .find(|profile| profile.active)
-        .and_then(|profile| profile.content.clone());
-    let Some(content) = active_content else {
+    let Some(active) = state.get_active_proxy_config()? else {
         return Ok(serde_json::json!({ "valid": true, "errors": [] }));
     };
-    let dns = AppDnsConfig {
-        enabled: input.enabled,
-        config: input.config,
-        dns_hijack: input.enabled && input.dns_hijack,
-    };
-    let effective = crate::services::rule_overlay::compose_effective_config_with_dns(
-        state.inner(),
-        &content,
-        &dns,
-    )?;
+    if active.content.is_none() {
+        return Ok(serde_json::json!({ "valid": true, "errors": [] }));
+    }
+    let mut app = state.get_app_config()?;
+    app.dns = input.config;
+    if let Some(hijack) = input.dns_hijack {
+        app.system_proxy.tun.dns_hijack = hijack;
+    }
+    let data_dir = crate::services::data_dir()?;
+    let effective =
+        crate::configuration::compose::build_runtime_config(&app, &active, &data_dir, None)?
+            .kernel_config;
     ZeroAdapter::new()
         .validate_config(effective, default_opts(state.inner()))
         .await
@@ -507,11 +511,8 @@ pub fn gui_inspect_dns_effective_config(
     input: GuiDnsSettingsInput,
 ) -> AppResult<serde_json::Value> {
     validate_dns_settings(&input)?;
-    let active = common::lock(state.proxy_configs(), "proxy_config")?
-        .iter()
-        .find(|profile| profile.active)
-        .map(|profile| (profile.name.clone(), profile.content.clone()));
-    let Some((profile_name, Some(base))) = active else {
+    let active = state.get_active_proxy_config()?;
+    let Some(profile) = active.filter(|p| p.content.is_some()) else {
         return Ok(serde_json::json!({
             "activeProfileName": null,
             "baseConfig": null,
@@ -520,39 +521,37 @@ pub fn gui_inspect_dns_effective_config(
             "reason": "no_active_proxy_profile"
         }));
     };
-    let dns = AppDnsConfig {
-        enabled: input.enabled,
-        config: input.config,
-        dns_hijack: input.enabled && input.dns_hijack,
-    };
-    let effective = crate::services::rule_overlay::compose_effective_config_with_dns(
-        state.inner(),
-        &base,
-        &dns,
-    )?;
-    let common_rules = crate::services::rule_overlay::status(state.inner())?;
-    let mut sources = vec![serde_json::json!({
-        "id": "global_dns",
-        "label": "全局 DNS",
-        "paths": ["runtime.dns"],
-        "enabled": dns.enabled
-    })];
-    sources.push(serde_json::json!({
-        "id": "tun_dns_hijack",
-        "label": "TUN DNS 劫持启动参数",
-        "paths": ["client.tun.dns_hijack"],
-        "enabled": dns.dns_hijack
-    }));
-    sources.push(serde_json::json!({
-        "id": "common_rules",
-        "label": "公共规则覆盖",
-        "paths": ["route.rule_sets", "route.rules"],
-        "enabled": common_rules.effective,
-        "count": common_rules.injected_count
-    }));
+    let mut app = state.get_app_config()?;
+    app.dns = input.config;
+    if let Some(hijack) = input.dns_hijack {
+        app.system_proxy.tun.dns_hijack = hijack;
+    }
+    let data_dir = crate::services::data_dir()?;
+    let effective =
+        crate::configuration::compose::build_runtime_config(&app, &profile, &data_dir, None)?
+            .kernel_config;
+    let has_profile_dns = profile
+        .content
+        .as_ref()
+        .and_then(|c| c.pointer("/runtime/dns"))
+        .is_some_and(|v| !v.is_null());
+    let sources = vec![
+        serde_json::json!({
+            "id": "client_dns",
+            "label": if has_profile_dns { "代理配置自带 DNS" } else { "客户端默认 DNS" },
+            "paths": ["runtime.dns"],
+            "enabled": true
+        }),
+        serde_json::json!({
+            "id": "tun_dns_hijack",
+            "label": "TUN DNS 劫持启动参数",
+            "paths": ["client.tun.dns_hijack"],
+            "enabled": app.system_proxy.tun.dns_hijack
+        }),
+    ];
     Ok(serde_json::json!({
-        "activeProfileName": profile_name,
-        "baseConfig": base,
+        "activeProfileName": profile.name,
+        "baseConfig": profile.content,
         "effectiveConfig": effective,
         "sources": sources,
         "reason": null
@@ -736,10 +735,7 @@ async fn wait_for_core_ready(state: &AppState) -> AppResult<()> {
 pub async fn gui_network_probe(
     state: State<'_, AppState>,
 ) -> AppResult<crate::services::network_probe::NetworkProbeResult> {
-    let probe_urls = {
-        let config = common::lock(state.app_config(), "app_config")?;
-        config.core.network_probe_urls.clone()
-    };
+    let probe_urls = state.get_app_config()?.core.network_probe_urls;
     let capabilities = state.capabilities().clone();
 
     tauri::async_runtime::spawn_blocking(move || {

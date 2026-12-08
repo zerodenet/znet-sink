@@ -38,7 +38,7 @@
     type SimpleConditionKind,
     type SimpleRuleDraft,
   } from '$lib/features/route-editor/summary';
-  import { listProxyConfigs } from '$lib/services/config';
+  import { getAppConfig } from '$lib/services/core';
   import { proxyConfigSignal } from '$lib/services/proxy-config-signal.svelte';
   import { store } from '$lib/services/store.svelte';
 
@@ -52,9 +52,6 @@
   let profileError = $state<string | null>(null);
   let leaveOpen = $state(false);
   let pendingLeave = $state<(() => void) | null>(null);
-  let sourceConfirm = $state(false);
-  let permitUnknown = $state(false);
-  let checkingCurrent = $state(false);
   let searchQuery = $state('');
   let selectedRowId = $state<string | null>(null);
   let detailMode = $state<'visual' | 'json'>('visual');
@@ -80,16 +77,13 @@
   let alive = true;
   let loadVersion = 0;
 
-  const busy = $derived(
-    ['loading', 'previewing', 'saving'].includes(view.phase) || view.checking || checkingCurrent,
-  );
-  const hasConflict = $derived(!!view.snapshot?.staleReason || view.conflict);
+  const busy = $derived(view.phase === 'loading' || view.phase === 'saving');
+  const hasConflict = $derived(view.conflict);
   const writable = $derived(
-    !!view.snapshot?.binding &&
+    !!view.snapshot &&
       !view.snapshot.readOnlyReason &&
       !hasConflict &&
-      !busy &&
-      view.phase !== 'unknown',
+      !busy,
   );
   const availableRuleSets = $derived(view.snapshot?.availableRuleSets ?? []);
   const rowEntries = $derived(
@@ -136,26 +130,17 @@
     }
     return options;
   });
-  const showPendingApply = $derived(
-    !view.snapshot?.readOnlyReason && (view.phase === 'saved' || !!view.snapshot?.pendingApply),
-  );
-  const routeActive = () =>
-    active &&
-    (!navigation ||
-      !route ||
-      (navigation.activeTab === route.tab && navigation.current?.key === route.key));
-
-  async function loadCurrent(fromSource = false) {
+  async function loadCurrent() {
     const version = ++loadVersion;
     profileError = null;
     try {
-      const id = profileId ?? (await listProxyConfigs()).find((item) => item.active)?.id;
+      const id = profileId ?? (await getAppConfig()).activeProxyConfigId;
       if (!alive || version !== loadVersion) return;
       if (!id) {
         profileError = '当前没有选中的配置，请先添加或选择配置。';
         return;
       }
-      await editor.load(id, fromSource);
+      await editor.load(id);
     } catch {
       if (alive && version === loadVersion) {
         profileError = '读取当前配置失败，请重试；已有草稿保留。';
@@ -188,32 +173,24 @@
     const off = editor.subscribe((value) => {
       view = value;
     });
-    if (view.phase === 'idle') void loadCurrent();
-    else void reconcileCurrent();
+    void loadCurrent();
     const offSource = proxyConfigSignal.onActiveChanged(() => {
-      if (!view.dirty && !view.plan && view.phase === 'editing') {
+      if (!view.dirty && view.phase === 'editing') {
         void loadCurrent();
       } else {
         editor.sourceChanged();
       }
-    });
-    const offNav = navigation?.guardBeforeLeave((next) => {
-      if (!routeActive() || view.phase !== 'unknown' || permitUnknown) return true;
-      pendingLeave = next;
-      leaveOpen = true;
-      return false;
     });
     return () => {
       alive = false;
       ++loadVersion;
       off();
       offSource();
-      offNav?.();
     };
   });
 
   export function requestLeave(next: () => void) {
-    if (busy || view.dirty || view.phase === 'unknown') {
+    if (busy || view.dirty) {
       pendingLeave = busy ? null : next;
       leaveOpen = true;
       return;
@@ -226,37 +203,8 @@
     const next = pendingLeave;
     pendingLeave = null;
     leaveOpen = false;
-    if (view.phase === 'unknown') permitUnknown = true;
-    else editor.resetDraft();
+    editor.resetDraft();
     next?.();
-    permitUnknown = false;
-  }
-
-  async function reconcileCurrent() {
-    try {
-      const id = profileId ?? (await listProxyConfigs()).find((item) => item.active)?.id;
-      if (!alive) return;
-      if (id) await editor.reconcile(id);
-      else editor.sourceChanged();
-    } catch {
-      if (alive) editor.sourceChanged();
-    }
-  }
-
-  async function checkOriginal() {
-    if (busy) return;
-    checkingCurrent = true;
-    try {
-      const id = profileId ?? (await listProxyConfigs()).find((item) => item.active)?.id;
-      if (alive) await editor.check(id ?? null);
-    } catch {
-      if (alive) {
-        editor.sourceChanged();
-        profileError = '当前配置无法读取；原操作仅供历史核对。';
-      }
-    } finally {
-      checkingCurrent = false;
-    }
   }
 
   function refresh() {
@@ -424,7 +372,7 @@
 </script>
 
 <MobileSettingsDraftGuard
-  dirty={active && view.dirty && view.phase !== 'unknown'}
+  dirty={active && view.dirty}
   busy={active && busy}
   label="路由规则"
   onDiscard={() => editor.resetDraft()}
@@ -603,10 +551,10 @@
     <header>
       <div>
         <h2>路由规则</h2>
-        <p>当前选中配置的原生规则，按列表顺序匹配。保存仅修改客户端覆盖。</p>
+        <p>当前选中配置的路由规则，按列表顺序匹配。保存将直接写入代理配置。</p>
       </div>
-      <Button variant="outline" disabled={busy || view.phase === 'unknown'} onclick={refresh}>
-        刷新规则来源
+      <Button variant="outline" disabled={busy} onclick={refresh}>
+        刷新规则
       </Button>
     </header>
     {#if profileError}
@@ -614,52 +562,27 @@
       <Button variant="outline" disabled={busy} onclick={() => void loadCurrent()}>重试读取</Button>
     {/if}
     {#if view.phase === 'loading'}
-      <p role="status">正在读取规则来源…</p>
+      <p role="status">正在读取路由规则…</p>
     {/if}
     {#if view.snapshot}
-      <p>配置：{view.snapshot.profileName} · 来源版本时间：{localTime(view.snapshot.sourceUpdatedAtUnixMs)}</p>
+      <p>配置：{view.snapshot.configName} · 修订 #{view.snapshot.revision}</p>
       {#if view.snapshot.readOnlyReason}
-        <p role="status">{view.snapshot.readOnlyReason}；本入口未提供可编辑正文。</p>
+        <p role="status">{view.snapshot.readOnlyReason}</p>
       {/if}
       {#if hasConflict}
-        <p role="alert">
-          {view.snapshot.staleReason ?? '来源或当前配置已变化，旧草稿仅供核对。'} 旧规则不会自动套用到新来源。
-        </p>
+        <p role="alert">配置已变化，请刷新载入最新路由规则。</p>
       {/if}
       {#if view.message && !hasConflict}
         <p role="status">{view.message}</p>
       {/if}
-      {#if view.phase === 'unknown'}
-        <section aria-label="原规则保存操作">
-          <p>原操作：{view.plan?.planId ?? '未提供'}。核对不会重新保存，也不确认运行生效。</p>
-          <Button variant="outline" disabled={busy} onclick={() => void checkOriginal()}>
-            核对原保存操作
-          </Button>
-        </section>
-      {:else}
-        <div class="route-actions">
-          <Button disabled={!writable || view.rows.length >= 1000} onclick={() => editor.add()}>
-            添加路由规则
-          </Button>
-          <Button variant="outline" disabled={!writable} onclick={() => void editor.preview()}>
-            预览全部规则
-          </Button>
-          {#if !view.snapshot.readOnlyReason}
-            <Button variant="outline" disabled={busy} onclick={() => (sourceConfirm = true)}>
-              使用当前来源重建草稿
-            </Button>
-          {/if}
-          {#if view.snapshot.hasLocalOverlay}
-            <Button
-              variant="outline"
-              disabled={!writable}
-              onclick={() => void editor.preview('restore_source')}
-            >
-              预览恢复来源规则
-            </Button>
-          {/if}
-        </div>
-      {/if}
+      <div class="route-actions">
+        <Button disabled={!writable || view.rows.length >= 1000} onclick={() => editor.add()}>
+          添加路由规则
+        </Button>
+        <Button variant="outline" disabled={!writable || !view.dirty} onclick={() => void editor.save()}>
+          保存规则
+        </Button>
+      </div>
       <details>
         <summary>当前配置允许的目标</summary>
         <ul>
@@ -669,7 +592,7 @@
         </ul>
       </details>
       {#if !view.snapshot.readOnlyReason && view.rows.length === 0}
-        <p role="status">当前规则列表为空；保存空列表与恢复来源是不同操作。</p>
+        <p role="status">当前规则列表为空。</p>
       {/if}
       <ol class="route-list">
         {#each view.rows as row, index (row.id)}
@@ -678,59 +601,16 @@
               <strong>规则 {index + 1}</strong>
               <span>{row.enabled ? '启用' : '停用'}</span>
               <div class="row-actions">
-                <Button
-                  variant="outline"
-                  aria-label={`上移规则 ${index + 1}`}
-                  disabled={!writable || index === 0}
-                  onclick={() => editor.move(row.id, -1)}
-                >
-                  上移
-                </Button>
-                <Button
-                  variant="outline"
-                  aria-label={`下移规则 ${index + 1}`}
-                  disabled={!writable || index === view.rows.length - 1}
-                  onclick={() => editor.move(row.id, 1)}
-                >
-                  下移
-                </Button>
-                <Button
-                  variant="outline"
-                  aria-label={`${row.enabled ? '停用' : '启用'}规则 ${index + 1}`}
-                  disabled={!writable}
-                  onclick={() => editor.toggle(row.id)}
-                >
-                  {row.enabled ? '停用' : '启用'}
-                </Button>
-                <Button
-                  variant="destructive"
-                  aria-label={`删除规则 ${index + 1}`}
-                  disabled={!writable}
-                  onclick={() => editor.remove(row.id)}
-                >
-                  删除
-                </Button>
+                <Button variant="outline" aria-label={`上移规则 ${index + 1}`} disabled={!writable || index === 0} onclick={() => editor.move(row.id, -1)}>上移</Button>
+                <Button variant="outline" aria-label={`下移规则 ${index + 1}`} disabled={!writable || index === view.rows.length - 1} onclick={() => editor.move(row.id, 1)}>下移</Button>
+                <Button variant="outline" aria-label={`${row.enabled ? '停用' : '启用'}规则 ${index + 1}`} disabled={!writable} onclick={() => editor.toggle(row.id)}>{row.enabled ? '停用' : '启用'}</Button>
+                <Button variant="destructive" aria-label={`删除规则 ${index + 1}`} disabled={!writable} onclick={() => editor.remove(row.id)}>删除</Button>
               </div>
             </div>
-            <Textarea
-              aria-label={`规则 ${index + 1} 原生 JSON`}
-              value={row.ruleJson}
-              disabled={!writable}
-              oninput={(event) => editor.update(row.id, event.currentTarget.value)}
-            />
+            <Textarea aria-label={`规则 ${index + 1} 原生 JSON`} value={row.ruleJson} disabled={!writable} oninput={(event) => editor.update(row.id, event.currentTarget.value)} />
           </li>
         {/each}
       </ol>
-      {#if showPendingApply}
-        <p role="status">本地材料待应用；运行是否生效须由工作区核对。</p>
-        <Button
-          variant="outline"
-          disabled={busy || view.phase === 'unknown' || view.conflict}
-          onclick={openWorkspace}
-        >
-          前往工作区预检/应用
-        </Button>
-      {/if}
     {/if}
   </section>
 {:else}
@@ -742,25 +622,18 @@
     <div class="panel-header">
       <div class="header-meta">
         <span class="profile-name">
-          {view.snapshot?.profileName ?? '路由规则'}
+          {view.snapshot?.configName ?? '路由规则'}
         </span>
         {#if view.snapshot}
-          <span
-            class="summary-counts"
-            title={`来源更新时间：${localTime(view.snapshot.sourceUpdatedAtUnixMs)}`}
-          >
+          <span class="summary-counts" title={`修订 #${view.snapshot.revision}`}>
             {view.rows.length} 条
           </span>
           {#if view.snapshot.readOnlyReason}
             <Badge variant="outline">只读</Badge>
-          {:else if view.phase === 'unknown'}
-            <Badge variant="outline" class="badge-warn">结果待核对</Badge>
           {:else if hasConflict}
-            <Badge variant="outline" class="badge-warn">来源已更新</Badge>
+            <Badge variant="outline" class="badge-warn">配置已更新</Badge>
           {:else if view.dirty}
             <Badge variant="secondary">未保存</Badge>
-          {:else if view.snapshot.hasLocalOverlay}
-            <Badge variant="secondary">本地覆盖</Badge>
           {/if}
         {/if}
       </div>
@@ -768,35 +641,18 @@
       {#if view.snapshot && !view.snapshot.readOnlyReason && view.rows.length > 0}
         <div class="toolbar-search">
           <span class="search-icon" aria-hidden="true"><Search class="size-3.5" /></span>
-          <Input
-            bind:value={searchQuery}
-            class="pl-8"
-            aria-label="搜索路由规则"
-            placeholder="搜索条件、目标或序号"
-          />
+          <Input bind:value={searchQuery} class="pl-8" aria-label="搜索路由规则" placeholder="搜索条件、目标或序号" />
         </div>
       {/if}
 
       <div class="header-actions">
-        {#if view.snapshot && !view.snapshot.readOnlyReason && !hasConflict && view.phase !== 'unknown'}
-          <Button
-            variant={view.dirty ? 'outline' : 'default'}
-            size="sm"
-            disabled={!writable || view.rows.length >= 1000}
-            onclick={openAddDialog}
-          >
+        {#if view.snapshot && !view.snapshot.readOnlyReason && !hasConflict}
+          <Button variant={view.dirty ? 'outline' : 'default'} size="sm" disabled={!writable || view.rows.length >= 1000} onclick={openAddDialog}>
             <Plus class="h-3.5 w-3.5" />
             <span>添加规则</span>
           </Button>
         {/if}
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          disabled={busy || view.phase === 'unknown'}
-          onclick={refresh}
-          aria-label="刷新规则来源"
-          title="刷新规则来源"
-        >
+        <Button variant="ghost" size="icon-sm" disabled={busy} onclick={refresh} aria-label="刷新路由规则" title="刷新路由规则">
           <RefreshCw class={`h-3.5 w-3.5 ${view.phase === 'loading' ? 'spin' : ''}`} />
         </Button>
       </div>
@@ -808,9 +664,7 @@
           <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
           <span>{profileError}</span>
         </div>
-        <Button variant="outline" size="xs" disabled={busy} onclick={() => void loadCurrent()}>
-          重试读取
-        </Button>
+        <Button variant="outline" size="xs" disabled={busy} onclick={() => void loadCurrent()}>重试读取</Button>
       </div>
     {/if}
 
@@ -818,31 +672,14 @@
       <div class="notice-bar warning" role="alert">
         <div class="notice-copy">
           <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
-          <span>{view.snapshot.staleReason ?? '配置或来源已变化，旧草稿仅供核对；重建草稿后可继续编辑。'}</span>
+          <span>活动代理配置已变化，刷新可载入最新路由规则。</span>
         </div>
-        {#if !view.snapshot.readOnlyReason && view.phase !== 'unknown'}
-          <Button size="xs" disabled={busy} onclick={() => (sourceConfirm = true)}>
-            <RotateCcw class="h-3 w-3" />重建草稿
-          </Button>
-        {/if}
-      </div>
-    {:else if view.phase === 'unknown'}
-      <div class="notice-bar warning" role="status">
-        <div class="notice-copy">
-          <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
-          <span>
-            原保存操作（{view.plan?.planId ?? '未提供'}）结果尚未确认，不会自动重复提交。
-          </span>
-        </div>
-        <Button variant="outline" size="xs" disabled={busy} onclick={() => void checkOriginal()}>
-          核对原保存操作
+        <Button size="xs" disabled={busy} onclick={() => void loadCurrent()}>
+          <RotateCcw class="h-3 w-3" />载入最新规则
         </Button>
       </div>
-    {:else if view.message && view.phase !== 'saved'}
-      <div
-        class={`notice-bar ${view.phase === 'error' ? 'error' : 'info'}`}
-        role={view.phase === 'error' ? 'alert' : 'status'}
-      >
+    {:else if view.message}
+      <div class={`notice-bar ${view.phase === 'error' ? 'error' : 'info'}`} role={view.phase === 'error' ? 'alert' : 'status'}>
         <div class="notice-copy">
           {#if view.phase === 'error'}
             <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
@@ -857,19 +694,15 @@
     {#if view.phase === 'loading' && !view.snapshot}
       <div class="panel-empty" role="status">
         <Spinner size="sm" color="default" />
-        <span>正在读取规则来源…</span>
+        <span>正在读取路由规则…</span>
       </div>
     {:else if !view.snapshot}
       <div class="panel-empty">
         <div class="empty-stack">
           <Route class="empty-icon h-8 w-8" />
           <span class="empty-title">暂无可展示的路由规则</span>
-          <span class="empty-hint">
-            {profileError ?? '请先在配置页面选择一份 Zero 配置后再管理路由规则。'}
-          </span>
-          <Button variant="outline" size="sm" disabled={busy} onclick={() => void loadCurrent()}>
-            重新读取
-          </Button>
+          <span class="empty-hint">{profileError ?? '请先在配置页面选择一份代理配置后再管理路由规则。'}</span>
+          <Button variant="outline" size="sm" disabled={busy} onclick={() => void loadCurrent()}>重新读取</Button>
         </div>
       </div>
     {:else if view.snapshot.readOnlyReason}
@@ -879,12 +712,8 @@
           <span class="empty-title">当前配置暂不支持在此编辑路由规则</span>
           <span class="empty-hint">{view.snapshot.readOnlyReason}</span>
           <div class="empty-actions">
-            <Button variant="outline" size="sm" disabled={busy} onclick={refresh}>
-              刷新来源
-            </Button>
-            <Button variant="outline" size="sm" disabled={busy} onclick={openWorkspace}>
-              前往配置工作区
-            </Button>
+            <Button variant="outline" size="sm" disabled={busy} onclick={refresh}>刷新</Button>
+            <Button variant="outline" size="sm" disabled={busy} onclick={openWorkspace}>打开 JSON 编辑器</Button>
           </div>
         </div>
       </div>
@@ -893,26 +722,12 @@
         <div class="empty-stack">
           <Route class="empty-icon h-8 w-8" />
           <span class="empty-title">当前没有路由规则</span>
-          <span class="empty-hint">
-            {view.snapshot.hasLocalOverlay
-              ? '当前为空规则覆盖；保存空列表与恢复来源规则为不同操作。'
-              : '添加规则后将按列表顺序自上而下匹配，保存仅写入当前配置的客户端覆盖。'}
-          </span>
+          <span class="empty-hint">添加规则后将按列表顺序自上而下匹配，保存后直接写入该代理配置。</span>
           <div class="empty-actions">
             <Button size="sm" disabled={!writable} onclick={openAddDialog}>
               <Plus class="h-3.5 w-3.5" />
               <span>添加规则</span>
             </Button>
-            {#if view.snapshot.hasLocalOverlay}
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={!writable}
-                onclick={() => void editor.preview('restore_source')}
-              >
-                恢复来源规则
-              </Button>
-            {/if}
           </div>
         </div>
       </div>
@@ -1000,16 +815,13 @@
         <div class="footer-status">
           {#if hasConflict}
             <AlertTriangle class="h-3.5 w-3.5 shrink-0 text-warning" />
-            <span>来源或配置已变化，请先重建草稿后再编辑与保存。</span>
-          {:else if view.phase === 'unknown'}
-            <AlertTriangle class="h-3.5 w-3.5 shrink-0 text-warning" />
-            <span>上次保存结果待核对，不会自动重复提交。</span>
+            <span>活动配置已变化，请刷新后再编辑与保存。</span>
           {:else if view.dirty}
             <Badge variant="secondary">未保存</Badge>
-            <span>有未保存修改；保存仅写入本地覆盖，需在工作区应用生效。</span>
-          {:else if showPendingApply}
+            <span>有未保存修改；保存后直接写入该代理配置，若内核运行中将立即应用。</span>
+          {:else if view.phase === 'saved'}
             <CheckCircle2 class="h-3.5 w-3.5 shrink-0 footer-ok-icon" />
-            <span>本地规则覆盖已保存，运行生效请前往工作区预检并应用。</span>
+            <span>{view.message ?? '路由规则已保存。'}</span>
           {:else}
             <span>按列表自上而下匹配；点击任意规则即可编辑。</span>
           {/if}
@@ -1017,50 +829,16 @@
 
         <div class="footer-actions">
           {#if hasConflict}
-            <Button size="sm" disabled={busy || view.phase === 'unknown'} onclick={() => (sourceConfirm = true)}>
-              <RotateCcw class="h-3.5 w-3.5" />使用当前来源重建草稿
-            </Button>
-          {:else if view.phase === 'unknown'}
-            <Button variant="outline" size="sm" disabled={busy} onclick={() => void checkOriginal()}>
-              核对原保存操作
+            <Button size="sm" disabled={busy} onclick={() => void loadCurrent()}>
+              <RotateCcw class="h-3.5 w-3.5" />重新载入规则
             </Button>
           {:else if view.dirty}
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onclick={() => editor.resetDraft()}
-            >
+            <Button variant="outline" size="sm" disabled={busy} onclick={() => editor.resetDraft()}>
               放弃修改
             </Button>
-            <Button size="sm" disabled={!writable} onclick={() => void editor.preview()}>
-              <Save class="h-3.5 w-3.5" />保存更改
+            <Button size="sm" disabled={!writable} onclick={() => void editor.save()}>
+              <Save class="h-3.5 w-3.5" />{view.phase === 'saving' ? '保存中…' : '保存并应用'}
             </Button>
-          {:else}
-            {#if view.snapshot.hasLocalOverlay}
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={!writable}
-                onclick={() => void editor.preview('restore_source')}
-                title="移除本地规则覆盖并恢复来源规则"
-              >
-                <RotateCcw class="h-3.5 w-3.5" />恢复来源
-              </Button>
-            {/if}
-            {#if showPendingApply}
-              <Button
-                size="sm"
-                disabled={busy || view.conflict}
-                onclick={openWorkspace}
-              >
-                前往工作区应用
-              </Button>
-            {:else if view.rows.length > 0}
-              <Button variant="outline" size="sm" disabled={!writable} onclick={() => void editor.preview()}>
-                预览全部规则
-              </Button>
-            {/if}
           {/if}
         </div>
       </footer>
@@ -1200,105 +978,22 @@
   </Dialog.Content>
 </Dialog.Root>
 
-<Dialog.Root
-  open={view.phase === 'confirming'}
-  onOpenChange={(open) => {
-    if (!open) editor.cancelPreview();
-  }}
->
-  <Dialog.Content>
-    <Dialog.Header>
-      <Dialog.Title>
-        {view.plan?.mode === 'restore_source'
-          ? '恢复来源规则覆盖？'
-          : '保存本次完整路由规则覆盖？'}
-      </Dialog.Title>
-      <Dialog.Description>
-        {view.plan?.mode === 'restore_source'
-          ? '仅删除此配置的路由规则客户端覆盖，不删除来源；不会操作运行内核。'
-          : `固定 ${view.plan?.rows.length ?? 0} 条规则及其顺序与启停状态；仅保存本地，仍需工作区预检和应用。`}
-      </Dialog.Description>
-    </Dialog.Header>
-    <Dialog.Body>
-      <p class="preview-expiry">
-        预览有效至 {view.plan ? localTime(view.plan.expiresAtUnixMs) : '—'}
-      </p>
-      <ol class="preview-list">
-        {#each view.plan?.rows ?? [] as row, index}
-          <li class="preview-row">
-            <div class="preview-row-head">
-              <strong>规则 {index + 1}</strong>
-              <Badge variant={row.enabled ? 'secondary' : 'outline'}>
-                {row.enabled ? '启用' : '停用'}
-              </Badge>
-            </div>
-            <pre>{row.ruleJson}</pre>
-          </li>
-        {/each}
-      </ol>
-    </Dialog.Body>
-    <Dialog.Footer>
-      <Button variant="outline" onclick={() => editor.cancelPreview()}>继续编辑</Button>
-      <Button onclick={() => void editor.save()}>确认仅保存本地</Button>
-    </Dialog.Footer>
-  </Dialog.Content>
-</Dialog.Root>
-
-<Dialog.Root bind:open={sourceConfirm}>
-  <Dialog.Content>
-    <Dialog.Header>
-      <Dialog.Title>从当前来源重建规则草稿？</Dialog.Title>
-      <Dialog.Description>
-        明确放弃当前未保存草稿，并读取当前来源规则。已有客户端覆盖不会立即改变；须重新保存。旧操作结果未确认时不能重建。
-      </Dialog.Description>
-    </Dialog.Header>
-    <Dialog.Footer>
-      <Button variant="outline" onclick={() => (sourceConfirm = false)}>继续编辑</Button>
-      <Button
-        disabled={busy || view.phase === 'unknown'}
-        onclick={() => {
-          sourceConfirm = false;
-          void loadCurrent(true);
-        }}
-      >
-        确认重建草稿
-      </Button>
-    </Dialog.Footer>
-  </Dialog.Content>
-</Dialog.Root>
-
 <Dialog.Root bind:open={leaveOpen}>
   <Dialog.Content>
     <Dialog.Header>
       <Dialog.Title>
-        {busy
-          ? '路由规则操作正在处理'
-          : view.phase === 'unknown'
-            ? '离开结果未确认的规则编辑器？'
-            : '放弃未保存的路由规则？'}
+        {busy ? '路由规则正在保存' : '放弃未保存的路由规则？'}
       </Dialog.Title>
       <Dialog.Description>
-        {busy
-          ? '原操作尚在等待结果；不会取消、重放或在结果返回后自动离开。'
-          : view.phase === 'unknown'
-            ? '原保存结果仍未确认；原操作与草稿将保留，离开不会撤回或重放。'
-            : '继续编辑保留草稿；放弃仅丢弃未保存的本地编辑。'}
+        {busy ? '请等待当前保存完成。' : '继续编辑将保留草稿；放弃仅丢弃未保存的编辑。'}
       </Dialog.Description>
     </Dialog.Header>
     <Dialog.Footer>
-      <Button
-        variant="outline"
-        onclick={() => {
-          leaveOpen = false;
-          pendingLeave = null;
-        }}
-      >
+      <Button variant="outline" onclick={() => { leaveOpen = false; pendingLeave = null; }}>
         继续编辑
       </Button>
       {#if !busy}
-        <Button variant="destructive" onclick={discardAndLeave}>
-          {view.phase === 'unknown' ? '保留原操作并离开' : '放弃修改并离开'}
-        </Button>
+        <Button variant="destructive" onclick={discardAndLeave}>放弃修改并离开</Button>
       {/if}
     </Dialog.Footer>
   </Dialog.Content>
@@ -1774,17 +1469,6 @@
     justify-content: space-between;
     font-size: 12px;
     margin-bottom: 6px;
-  }
-
-  pre {
-    margin: 0;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    font-family: var(--font-mono);
-    font-size: 11.5px;
-    line-height: 1.45;
-    max-height: 180px;
-    overflow: auto;
   }
 
   :global(.spin) {

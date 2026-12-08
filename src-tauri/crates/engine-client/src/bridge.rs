@@ -41,7 +41,6 @@ impl RuntimeBinding {
         serde_json::to_string(&(
             &self.runtime.core_instance_id,
             &self.profile_id,
-            self.runtime.config_revision.to_string(),
             self.client_generation.to_string(),
         ))
         .expect("string tuple serializes")
@@ -92,7 +91,6 @@ pub struct OperationReceipt {
     pub operation_id: String,
     pub core_instance_id: String,
     pub profile_id: String,
-    pub config_revision: String,
     pub client_generation: String,
     pub mutation: bool,
     pub state: ReceiptState,
@@ -228,7 +226,6 @@ impl RuntimeBridge {
             operation_id: id.clone(),
             core_instance_id: binding.runtime.core_instance_id.clone(),
             profile_id: binding.profile_id.clone(),
-            config_revision: binding.runtime.config_revision.to_string(),
             client_generation: binding.client_generation.to_string(),
             mutation: false,
             state: ReceiptState::Pending,
@@ -287,9 +284,7 @@ impl RuntimeBridge {
             BridgeRequest::Command(CommandRequest::PacketRouteClose(command))
                 if !command.route_id.is_empty()
                     && command.expected_core_instance_id
-                        == ticket.binding.runtime.core_instance_id
-                    && command.expected_config_revision
-                        == Some(ticket.binding.runtime.config_revision) =>
+                        == ticket.binding.runtime.core_instance_id =>
             {
                 zero_api::Permission::Admin
             }
@@ -449,10 +444,6 @@ impl RuntimeBridge {
                             .and_then(|value| value.pointer("/route/core_instance_id"))
                             .and_then(Value::as_str)
                             != Some(ticket.binding.runtime.core_instance_id.as_str())
-                        || result
-                            .and_then(|value| value.pointer("/route/config_revision"))
-                            .and_then(Value::as_u64)
-                            != Some(ticket.binding.runtime.config_revision)
                 } else {
                     result
                         .and_then(|value| value.get("flow_id"))
@@ -488,11 +479,6 @@ fn same_runtime(value: &Value, expected: &RuntimeIdentity) -> bool {
         .or_else(|| runtime.get("coreInstanceId"))
         .and_then(Value::as_str)
         == Some(expected.core_instance_id.as_str())
-        && runtime
-            .get("config_revision")
-            .or_else(|| runtime.get("configRevision"))
-            .and_then(|value| value.as_u64().or_else(|| value.as_str()?.parse().ok()))
-            == Some(expected.config_revision)
 }
 
 pub mod events;

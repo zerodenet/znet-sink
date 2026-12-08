@@ -1,57 +1,119 @@
 <script lang="ts">
-  import type { SubscriptionProfile } from '$lib/types/domain';
+  import type { ProxyConfig } from '$lib/types/domain';
   import { pluginLabel } from '$lib/features/configuration/catalog';
   import { describeSubscriptionInterval } from '$lib/features/configuration/subscription-interval';
   import { subscriptionUsage, subscriptionFailureSummary } from '$lib/features/mobile/subscription-usage';
   import { Button } from '$lib/components/ui/button';
-  let { source, busy, canRemove, canOpenPlugin, onupdate, onabandon, onedit, onremove, onplugin, onmanage }: {
-    source: SubscriptionProfile; busy: boolean; canRemove: boolean; canOpenPlugin: boolean;
-    onupdate: () => void; onabandon?: () => void; onedit: () => void; onremove: () => void; onplugin: () => void; onmanage: () => void;
+
+  let {
+    config,
+    busy,
+    canEdit,
+    canOpenPlugin,
+    onupdate,
+    onedit,
+    ondetach,
+    onplugin,
+  }: {
+    config: ProxyConfig;
+    busy: boolean;
+    canEdit: boolean;
+    canOpenPlugin: boolean;
+    onupdate: () => void;
+    onedit: () => void;
+    ondetach: () => void;
+    onplugin: () => void;
   } = $props();
-  const usage = $derived(subscriptionUsage(source));
-  const used = $derived(usage.used);
-  const ratio = $derived(usage.percent);
-  const failure = $derived(subscriptionFailureSummary(source.lastError));
+
+  const sub = $derived(config.subscription ?? null);
+  const managed = $derived(config.managedSource ?? null);
+  const usage = $derived(sub ? subscriptionUsage(sub) : null);
+  const used = $derived(usage?.used ?? null);
+  const ratio = $derived(usage?.percent ?? null);
+  const failure = $derived(subscriptionFailureSummary(sub?.lastError));
+
   function bytes(value: number | null | undefined): string {
     if (value == null) return '未知';
-    const units = ['B', 'KB', 'MB', 'GB', 'TB']; let unit = 0;
-    while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit++; }
-    return `${unit ? value.toFixed(1) : value} ${units[unit]}`;
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let unit = 0;
+    let current = value;
+    while (current >= 1024 && unit < units.length - 1) {
+      current /= 1024;
+      unit++;
+    }
+    return `${unit ? current.toFixed(1) : current} ${units[unit]}`;
   }
-  function date(value: number): string { return new Date(value).toLocaleString('zh-CN'); }
+
+  function date(value: number): string {
+    return new Date(value).toLocaleString('zh-CN');
+  }
 </script>
-<section class="source" aria-label={`更新来源 ${source.name}`}>
-  <div class="source-heading"><strong>{source.name}</strong><span class="source-badge">{source.managedSource ? `由 ${pluginLabel(source.managedSource.pluginId)} 托管` : 'URL 订阅'}</span></div>
-  {#if !source.managedSource}<p class="metadata">更新地址：{source.url}</p>{/if}
-  {#if source.managedSource}<div>来源: {source.managedSource.sourceName ?? source.managedSource.providerId}</div>{/if}
-  <div class="metadata">{source.nodeCount == null ? '节点数未知' : `${source.nodeCount} 个节点`} · {source.managedSource ? '由插件更新' : !source.enabled ? '来源已停用' : describeSubscriptionInterval(source.updateIntervalSecs ?? 0)}</div>
-  <div class="metadata" aria-label="来源同步时间">同步: {source.lastSyncAtUnixMs ? date(source.lastSyncAtUnixMs) : '尚未成功更新'}</div>
-  {#if source.expireAtUnixMs != null}<div class="metadata">到期: {date(source.expireAtUnixMs)}（{source.expireAtUnixMs < Date.now() ? '已到期' : `剩 ${Math.ceil((source.expireAtUnixMs - Date.now()) / 86_400_000)} 天`}）</div>{/if}
-  {#if used != null || source.totalBytes != null}
-    <div class="usage">已用 {bytes(used)} / 总量 {bytes(usage.total)}{#if ratio != null}<span>{ratio.toFixed(1)}%</span>{/if}</div>
-    {#if ratio != null}<progress value={ratio} max="100" aria-label="订阅流量使用比例"></progress>{/if}
-  {/if}
-  {#if failure}<p role="alert" class="source-error">{failure.message}</p>{/if}
-  <div class="source-actions">
-    {#if source.managedSource}<Button size="sm" variant="outline" disabled={!canOpenPlugin} onclick={onplugin}>前往来源插件</Button>
-    {:else}
-      {#if failure?.unknown && onabandon}
-        <Button size="sm" disabled={busy} onclick={onabandon}>忽略并解锁</Button>
-      {/if}
-      <Button size="sm" variant="outline" disabled={busy || failure?.unknown} onclick={onupdate}>更新来源</Button>
-      <Button size="sm" variant="ghost" disabled={busy} onclick={onedit}>编辑来源设置</Button>
-      <Button size="sm" variant="ghost" disabled={busy || !canRemove} onclick={onremove}>移除来源</Button>
-      <Button size="sm" variant="outline" disabled={busy} onclick={onmanage}>来源状态与结果核对</Button>
+
+{#if sub || managed}
+  <section class="source" aria-label={`订阅属性 ${config.name}`}>
+    <div class="source-heading">
+      <strong>{config.name}</strong>
+      <span class="source-badge">
+        {managed ? `由 ${pluginLabel(managed.pluginId)} 托管` : 'URL 订阅'}
+      </span>
+    </div>
+    {#if sub && !managed}
+      <p class="metadata">更新地址：{sub.url}</p>
     {/if}
-  </div>
-</section>
+    {#if managed}
+      <div class="metadata">来源：{managed.sourceName ?? managed.providerId}{managed.sealed ? '（密封只读）' : ''}</div>
+    {/if}
+    {#if sub}
+      <div class="metadata">
+        {sub.nodeCount == null ? '节点数未知' : `${sub.nodeCount} 个节点`} · {managed
+          ? '由插件更新'
+          : !sub.enabled
+            ? '自动更新已停用'
+            : describeSubscriptionInterval(sub.updateIntervalSecs ?? 0)}
+      </div>
+      <div class="metadata" aria-label="来源同步时间">
+        同步：{sub.lastUpdatedAtUnixMs ? date(sub.lastUpdatedAtUnixMs) : '尚未成功更新'}
+      </div>
+      {#if sub.expireAtUnixMs != null}
+        <div class="metadata">
+          到期：{date(sub.expireAtUnixMs)}（{sub.expireAtUnixMs < Date.now()
+            ? '已到期'
+            : `剩 ${Math.ceil((sub.expireAtUnixMs - Date.now()) / 86_400_000)} 天`}）
+        </div>
+      {/if}
+      {#if used != null || sub.totalBytes != null}
+        <div class="usage">
+          已用 {bytes(used)} / 总量 {bytes(usage?.total)}{#if ratio != null}<span>{ratio.toFixed(1)}%</span>{/if}
+        </div>
+        {#if ratio != null}
+          <progress value={ratio} max="100" aria-label="订阅流量使用比例"></progress>
+        {/if}
+      {/if}
+      {#if failure}
+        <p role="alert" class="source-error">{failure.message}</p>
+      {/if}
+    {/if}
+    <div class="source-actions">
+      {#if managed}
+        <Button size="sm" variant="outline" disabled={!canOpenPlugin} onclick={onplugin}>前往来源插件</Button>
+      {:else if sub}
+        <Button size="sm" variant="outline" disabled={busy || !canEdit} onclick={onupdate}>立即更新</Button>
+        <Button size="sm" variant="ghost" disabled={busy || !canEdit} onclick={onedit}>编辑订阅属性</Button>
+        {#if config.content != null}
+          <Button size="sm" variant="ghost" disabled={busy || !canEdit} onclick={ondetach}>取消订阅（保留配置）</Button>
+        {/if}
+      {/if}
+    </div>
+  </section>
+{/if}
+
 <style>
-  .source { display:grid; gap:8px; padding-top:12px; border-top:1px solid var(--border); min-width:0; }
-  .source-heading { display:flex; gap:8px; flex-wrap:wrap; align-items:baseline; overflow-wrap:anywhere; }
-  .source-badge { color:var(--muted-foreground); font-size:11px; }
-  .metadata { color:var(--muted-foreground); font-size:12px; overflow-wrap:anywhere; }
-  .usage { display:flex; flex-wrap:wrap; gap:8px; font-size:12px; font-variant-numeric:tabular-nums; }
-  progress { width:100%; height:5px; accent-color:var(--primary); }
-  .source-actions { display:flex; gap:4px; flex-wrap:wrap; }
-  .source-error { color:var(--destructive); font-size:12px; overflow-wrap:anywhere; }
+  .source { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--border); min-width: 0; }
+  .source-heading { display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; overflow-wrap: anywhere; }
+  .source-badge { color: var(--muted-foreground); font-size: 11px; }
+  .metadata { color: var(--muted-foreground); font-size: 12px; overflow-wrap: anywhere; }
+  .usage { display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
+  progress { width: 100%; height: 5px; accent-color: var(--primary); }
+  .source-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .source-error { color: var(--destructive); font-size: 12px; overflow-wrap: anywhere; }
 </style>

@@ -27,8 +27,6 @@ export interface NetworkEndpoint {
   health: 'unknown' | 'healthy' | 'degraded';
   state_source: 'config' | 'runtime_override';
   core_instance_id: string;
-  config_revision: number;
-  intent_revision: number;
   generation: number | null;
   observed_at_unix_ms: number;
   started_at_unix_ms: number | null;
@@ -52,8 +50,8 @@ export type EndpointAction =
   | { operation: 'restart' }
   | { operation: 'clear_overrides' };
 export interface EndpointControl {
-  profileId: string; configRevision: number; endpointId: string; coreInstanceId: string;
-  expectedIntentRevision: number; action: EndpointAction;
+  profileId: string; endpointId: string; coreInstanceId: string;
+  action: EndpointAction;
 }
 export interface EndpointGateway {
   catalog(): Promise<EndpointCatalog>;
@@ -69,4 +67,4 @@ export interface RestorationTarget { bindingId:string; endpointId:string; profil
 export interface RestorationPlan { planId:string; target:RestorationTarget; sourceDigest:string; sourceUpdatedAtUnixMs:string; previousEffectiveDigest:string; effectiveDigest:string; removedFields:string[]; runtimeAvailable:boolean; impact:string; clientScope:ClientScope; createdAtUnixMs:string; expiresAtUnixMs:string }
 export type RestoreMode='save_pending'|'apply_runtime';
 export type RestorePhase='prepared'|'saved_pending'|'applying'|'applied'|'clearing'|'runtime_confirmed'|'confirmed'|'result_unknown'|'rejected';
-export interface RestorationReceipt { operationId:string; target:RestorationTarget; phase:RestorePhase; localSaved:boolean; runtimeConfirmed:boolean; applyIdentity:{coreInstanceId:string;configRevision:string}|null; endpoint:Partial<NetworkEndpoint>|null; message:string }
+export interface RestorationReceipt { operationId:string; target:RestorationTarget; phase:RestorePhase; localSaved:boolean; runtimeConfirmed:boolean; applyIdentity:{coreInstanceId:string}|null; endpoint:Partial<NetworkEndpoint>|null; message:string }

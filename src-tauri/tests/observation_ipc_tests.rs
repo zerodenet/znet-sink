@@ -95,7 +95,7 @@ fn serve_peer(stream: std::os::unix::net::UnixStream, name: &str, instance: usiz
             });
             let value = match kind.as_str() {
                 "runtime" => {
-                    json!({"core_instance_id": format!("{name}-{instance}"), "config_revision": 1})
+                    json!({"core_instance_id": format!("{name}-{instance}")})
                 }
                 "stats" => {
                     samples += 1;
@@ -115,7 +115,7 @@ fn serve_peer(stream: std::os::unix::net::UnixStream, name: &str, instance: usiz
             json!({kind: value})
         };
         let response =
-            json!({"api_id": "zero.api.v1", "id": request["id"], "ok": true, "result": result});
+            json!({"api_id": zero_api::API_ID, "id": request["id"], "ok": true, "result": result});
         if writeln!(writer, "{response}").is_err() {
             break;
         }
