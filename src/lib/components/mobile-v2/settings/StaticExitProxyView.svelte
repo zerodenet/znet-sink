@@ -1,99 +1,56 @@
 <script lang="ts">
-	import {
-		ArrowDown,
-		ArrowRight,
-		Check,
-		Eye,
-		EyeOff,
-		FlaskConical,
-		Sparkles,
-	} from '@lucide/svelte';
+	import { Check, Eye, EyeOff, Plus } from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
 	import { Input } from '$lib/components/ui/input';
 	import * as Select from '$lib/components/ui/select';
 	import { Switch } from '$lib/components/ui/switch';
 	import { Textarea } from '$lib/components/ui/textarea';
-	import * as SegmentedControl from '$lib/components/AppSegmentedControl';
-	import { cleanNodeDisplayName } from '$lib/features/mobile-v2/helpers';
 	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
 	import {
+		STATIC_EXIT_MODES,
 		STATIC_EXIT_PROTOCOLS,
-		STATIC_EXIT_SAMPLES,
-		buildStaticExitChainPreview,
+		STATIC_EXIT_RELAY_STRATEGIES,
+		STATIC_EXIT_SCOPES,
+		buildStaticExitTopology,
+		createNextStaticExitProxyEntry,
+		formatStaticExitModeLabel,
 		formatStaticExitProtocolLabel,
+		formatStaticExitProxyBadge,
+		formatStaticExitProxyName,
+		formatStaticExitRelayLabel,
+		formatStaticExitScopeLabel,
+		getDefaultPortForProtocol,
+		isKnownDefaultProtocolPort,
+		isStaticExitMode,
+		isStaticExitProtocol,
+		isStaticExitRelayStrategy,
+		isStaticExitScope,
 		staticExitDraftStore,
 		validateStaticExitDraft,
 		type StaticExitDraft,
 		type StaticExitMode,
 		type StaticExitProtocol,
+		type StaticExitProxyEntry,
 		type StaticExitRelayStrategy,
-		type StaticExitSamplePreset,
 		type StaticExitScope,
+		type StaticExitTopologyNode,
 	} from '$lib/features/mobile-v2/static-exit-draft.svelte';
 	import MobileSubHeader from '../shared/MobileSubHeader.svelte';
 
 	const INLINE_INPUT_CLASS =
 		'h-10 rounded-[var(--m-r-field)] border border-transparent bg-m-fill px-3 font-num tnum text-[16px] leading-[22px] font-normal text-m-text shadow-none caret-m-blue placeholder:text-m-placeholder transition-colors focus-visible:border-m-blue/40 focus-visible:bg-m-card focus-visible:shadow-none focus-visible:ring-0 aria-[invalid=true]:border-m-red/50 aria-[invalid=true]:text-m-red-text';
 	const SELECT_TRIGGER_CLASS =
-		'flex h-11 w-auto min-w-0 max-w-[64%] items-center justify-end gap-1.5 rounded-[var(--m-r-field)] border-0 bg-transparent px-1 text-right text-[15px] leading-[20px] font-medium text-m-blue-text shadow-none focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue [&_svg]:text-m-dim';
+		'flex h-11 w-auto min-w-0 max-w-[66%] items-center justify-end gap-1.5 rounded-[var(--m-r-field)] border-0 bg-transparent px-1 text-right text-[15px] leading-[20px] font-medium text-m-blue-text shadow-none focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue [&_svg]:size-4 [&_svg]:stroke-[2] [&_svg]:text-m-blue-text';
 	const SELECT_CONTENT_CLASS =
-		'rounded-[14px] border border-m-line bg-m-card p-1 text-m-text shadow-lg';
+		'rounded-[16px] border border-m-line bg-m-card p-1 text-m-text shadow-lg';
 	const SELECT_ITEM_CLASS =
-		'min-h-[44px] rounded-[10px] py-2 pr-9 pl-3 text-[14px] leading-[20px] text-m-text data-highlighted:bg-m-fill data-highlighted:text-m-text';
-
-	const RELAY_STRATEGY_OPTIONS: ReadonlyArray<{
-		value: StaticExitRelayStrategy;
-		label: string;
-		subtitle: string;
-	}> = [
-		{
-			value: 'follow-current',
-			label: '跟随当前已选节点',
-			subtitle: '复用首页当前连接的代理节点作为前置中转',
-		},
-		{
-			value: 'auto-fastest',
-			label: '自动选择最快节点',
-			subtitle: '自动挑延迟最低的可用节点转发至静态落地节点',
-		},
-		{
-			value: 'specific-group',
-			label: '指定中转分组',
-			subtitle: '从订阅分组中指定一条稳定线路做前置中转',
-		},
-	];
-
-	const SCOPE_OPTIONS: ReadonlyArray<{
-		value: StaticExitScope;
-		label: string;
-		subtitle: string;
-	}> = [
-		{
-			value: 'ai-only',
-			label: '仅 AI 服务',
-			subtitle: 'OpenAI / Claude / Gemini / Antigravity 等，适合固定 IP 场景',
-		},
-		{
-			value: 'ai-and-custom',
-			label: 'AI + 流媒体 / 自定义域名',
-			subtitle: '在 AI 服务外补充流媒体或自定义域名列表',
-		},
-		{
-			value: 'all-proxy',
-			label: '全部代理流量',
-			subtitle: '所有走代理的请求统一经由该静态出口落地',
-		},
-	];
+		'min-h-[44px] rounded-[10px] py-2 pr-9 pl-3 text-[15px] leading-[20px] text-m-text data-highlighted:bg-m-fill data-highlighted:text-m-text [&_svg]:text-m-blue-text';
 
 	const initial = staticExitDraftStore.draft;
 	let enabled = $state(initial.enabled);
 	let mode = $state<StaticExitMode>(initial.mode);
-	let protocol = $state<StaticExitProtocol>(initial.protocol);
-	let name = $state(initial.name);
-	let host = $state(initial.host);
-	let port = $state(initial.port);
-	let username = $state(initial.username);
-	let password = $state(initial.password);
+	let proxies = $state<StaticExitProxyEntry[]>(initial.proxies.map((entry) => ({ ...entry })));
+	let selectedProxyId = $state(initial.selectedProxyId);
 	let relayStrategy = $state<StaticExitRelayStrategy>(initial.relayStrategy);
 	let relayGroup = $state(initial.relayGroup);
 	let scope = $state<StaticExitScope>(initial.scope);
@@ -102,19 +59,21 @@
 	let formError = $state<string | null>(null);
 
 	const availableGroups = $derived(mobileApp.groups.map((g) => g.name));
-	const currentNodeLabel = $derived(
-		mobileApp.currentNode ? cleanNodeDisplayName(mobileApp.currentNode.tag) : null,
+
+	const activeProxyIndex = $derived.by(() => {
+		const idx = proxies.findIndex((item) => item.id === selectedProxyId);
+		return idx >= 0 ? idx : 0;
+	});
+	const activeProxy = $derived(proxies[activeProxyIndex]);
+	const activeProxyDisplayName = $derived(
+		formatStaticExitProxyName(activeProxy, activeProxyIndex),
 	);
 
 	const currentDraft = $derived<StaticExitDraft>({
 		enabled,
 		mode,
-		protocol,
-		name,
-		host,
-		port,
-		username,
-		password,
+		proxies,
+		selectedProxyId: activeProxy.id,
 		relayStrategy,
 		relayGroup,
 		scope,
@@ -122,23 +81,181 @@
 	});
 
 	const validation = $derived(validateStaticExitDraft(currentDraft));
-	const chainHops = $derived(buildStaticExitChainPreview(currentDraft, currentNodeLabel));
-	const selectedProtocolLabel = $derived(formatStaticExitProtocolLabel(protocol));
+	const activeProxyHasPortError = $derived(
+		!validation.ok && validation.invalidProxyId === activeProxy.id,
+	);
 
-	function applySample(sample: StaticExitSamplePreset) {
-		protocol = sample.patch.protocol;
-		name = sample.patch.name;
-		host = sample.patch.host;
-		port = sample.patch.port;
-		username = sample.patch.username;
-		password = sample.patch.password;
-		enabled = true;
+	const selectedModeOption = $derived(
+		STATIC_EXIT_MODES.find((item) => item.value === mode) ?? STATIC_EXIT_MODES[2],
+	);
+	const selectedProtocolLabel = $derived(formatStaticExitProtocolLabel(activeProxy.protocol));
+	const selectedRelayOption = $derived(
+		STATIC_EXIT_RELAY_STRATEGIES.find((item) => item.value === relayStrategy) ??
+			STATIC_EXIT_RELAY_STRATEGIES[0],
+	);
+	const selectedScopeOption = $derived(
+		STATIC_EXIT_SCOPES.find((item) => item.value === scope) ?? STATIC_EXIT_SCOPES[0],
+	);
+
+	const topology = $derived(buildStaticExitTopology(currentDraft));
+
+	interface PositionedTopologyNode extends StaticExitTopologyNode {
+		x: number;
+		y: number;
+		w: number;
+		h: number;
+		cx: number;
+		cy: number;
+		displayLabel: string;
+	}
+
+	function clampTopologyLabel(raw: string, maxUnits = 11.2): string {
+		let used = 0;
+		let out = '';
+		for (const ch of raw) {
+			const unit = ch.charCodeAt(0) <= 0x7f ? 1 : 1.75;
+			if (used + unit > maxUnits) {
+				return `${out.trimEnd()}…`;
+			}
+			used += unit;
+			out += ch;
+		}
+		return out;
+	}
+
+	const topologyLayout = $derived.by(() => {
+		const pillW = 96;
+		const pillH = 34;
+		const topPad = 18;
+		const rowStep = 48;
+		const maxRows = Math.max(
+			topology.scopeNodes.length,
+			topology.middleNodes.length,
+			topology.proxyNodes.length,
+			3,
+		);
+		const contentH = (maxRows - 1) * rowStep + pillH;
+		const height = topPad + contentH + 10;
+
+		const placeColumn = (nodes: StaticExitTopologyNode[], x: number): PositionedTopologyNode[] => {
+			const count = nodes.length;
+			if (count === 0) return [];
+			if (count === 1) {
+				const y = topPad + (contentH - pillH) / 2;
+				return [
+					{
+						...nodes[0],
+						x,
+						y,
+						w: pillW,
+						h: pillH,
+						cx: x + pillW / 2,
+						cy: y + pillH / 2,
+						displayLabel: clampTopologyLabel(nodes[0].label),
+					},
+				];
+			}
+			const span = Math.min(contentH - pillH, (count - 1) * (rowStep + 14));
+			const startY = topPad + (contentH - pillH - span) / 2;
+			const step = span / (count - 1);
+			return nodes.map((node, idx) => {
+				const y = startY + idx * step;
+				return {
+					...node,
+					x,
+					y,
+					w: pillW,
+					h: pillH,
+					cx: x + pillW / 2,
+					cy: y + pillH / 2,
+					displayLabel: clampTopologyLabel(node.label),
+				};
+			});
+		};
+
+		const leftNodes = placeColumn(topology.scopeNodes, 4);
+		const middleNodes = placeColumn(topology.middleNodes, 122);
+		const rightNodes = placeColumn(topology.proxyNodes, 240);
+		const allNodes = [...leftNodes, ...middleNodes, ...rightNodes];
+		const nodeMap = new Map(allNodes.map((n) => [n.id, n]));
+
+		const curves = topology.edges
+			.map((edge) => {
+				const from = nodeMap.get(edge.fromId);
+				const to = nodeMap.get(edge.toId);
+				if (!from || !to) return null;
+				const x1 = from.x + from.w;
+				const y1 = from.cy;
+				const x2 = to.x;
+				const y2 = to.cy;
+				const mx = (x1 + x2) / 2;
+				return {
+					id: edge.id,
+					active: edge.active,
+					d: `M ${x1} ${y1} C ${mx} ${y1} ${mx} ${y2} ${x2} ${y2}`,
+				};
+			})
+			.filter((item): item is { id: string; active: boolean; d: string } => item !== null);
+
+		return {
+			width: 340,
+			height,
+			leftNodes,
+			middleNodes,
+			rightNodes,
+			curves,
+		};
+	});
+
+	function updateActiveProxy(patch: Partial<StaticExitProxyEntry>) {
+		const targetId = activeProxy.id;
+		proxies = proxies.map((item) => (item.id === targetId ? { ...item, ...patch } : item));
 		formError = null;
+	}
+
+	function handleSelectProxy(id: string) {
+		if (id === selectedProxyId) return;
+		selectedProxyId = id;
+		showPassword = false;
+		formError = null;
+	}
+
+	function handleAddProxy() {
+		const next = createNextStaticExitProxyEntry(proxies);
+		proxies = [...proxies, next];
+		selectedProxyId = next.id;
+		showPassword = false;
+		formError = null;
+	}
+
+	function handleRemoveActiveProxy() {
+		if (proxies.length <= 1) return;
+		const removeIdx = activeProxyIndex;
+		const nextList = proxies.filter((item) => item.id !== activeProxy.id);
+		proxies = nextList;
+		const fallbackIdx = Math.min(removeIdx, nextList.length - 1);
+		selectedProxyId = nextList[fallbackIdx].id;
+		showPassword = false;
+		formError = null;
+	}
+
+	function handleProtocolChange(value: string) {
+		if (!isStaticExitProtocol(value)) return;
+		const nextProtocol: StaticExitProtocol = value;
+		const nextPatch: Partial<StaticExitProxyEntry> = { protocol: nextProtocol };
+		if (isKnownDefaultProtocolPort(activeProxy.port)) {
+			nextPatch.port = getDefaultPortForProtocol(nextProtocol);
+		}
+		updateActiveProxy(nextPatch);
 	}
 
 	function handleSaveDraft(event?: Event) {
 		event?.preventDefault();
 		if (!validation.ok) {
+			if (validation.invalidProxyId) {
+				selectedProxyId = validation.invalidProxyId;
+				showPassword = false;
+			}
 			formError = validation.error;
 			return;
 		}
@@ -153,28 +270,39 @@
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col overflow-hidden bg-m-bg">
-	<MobileSubHeader title="静态出口代理" />
+	{#snippet saveBtn()}
+		<button
+			data-slot="surface-button"
+			type="button"
+			disabled={!validation.ok}
+			class="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[8px] px-2 text-[16px] leading-[22px] font-medium text-m-blue-text transition-opacity duration-150 active:opacity-60 disabled:cursor-not-allowed disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+			onclick={() => handleSaveDraft()}
+		>
+			保存
+		</button>
+	{/snippet}
+
+	<MobileSubHeader title="静态出口代理" right={saveBtn} />
 
 	<form
 		class="flex min-h-0 flex-1 flex-col overflow-y-auto pt-2 pb-[max(28px,env(safe-area-inset-bottom,0px))] [&::-webkit-scrollbar]:hidden [scrollbar-width:none]"
 		onsubmit={handleSaveDraft}
 	>
-		<!-- Unified prototype notice banner (T-07) -->
-		<div class="mx-4 mb-3 flex items-center gap-2 rounded-[var(--m-r-inner)] bg-m-note-bg px-4 py-2.5 text-[12px] leading-[17px] font-normal text-m-note-fg">
-			<FlaskConical size={16} strokeWidth={2} class="flex-none" aria-hidden="true" />
-			<span>界面原型 · 方案确认后接入内核生效</span>
+		<!-- Prototype notice banner -->
+		<div class="mx-4 mb-3 rounded-[var(--m-r-inner)] bg-m-note-bg px-4 py-2.5 text-[12px] leading-[17px] font-normal text-m-note-fg">
+			界面原型 · 方案确认后接入内核生效
 		</div>
 
-		<!-- Card 1: Mode & Live Chain Visualization -->
+		<!-- Card 1: Mode -->
 		<div class="shrink-0 px-8 pt-2 pb-2 text-[13px] leading-[18px] font-normal text-m-sub">
-			模式与链路示意
+			模式
 		</div>
 		<Card variant="mobile" class="m-divider-list m-divider-inset-text mx-4 mb-0">
 			<div class="m-divider-row flex min-h-[60px] items-center justify-between gap-3 px-4 py-2.5">
 				<div class="min-w-0 flex-1">
 					<div class="text-[16px] leading-[22px] font-normal text-m-text">启用静态出口代理</div>
 					<div class="text-[13px] leading-[18px] text-m-sub">
-						开启后按所选链路与范围预览配置草稿
+						开启后按所选模式和代理生效
 					</div>
 				</div>
 				<Switch
@@ -184,104 +312,126 @@
 				/>
 			</div>
 
-			<div class="m-divider-row px-4 py-3">
-				<SegmentedControl.Root
-					variant="mobile"
-					value={mode}
-					onValueChange={(v) => {
-						if (v === 'chained' || v === 'direct') {
-							mode = v;
-						}
-					}}
-					aria-label="静态出口连接模式"
-				>
-					<SegmentedControl.Item size="mobile" value="chained">链式出口</SegmentedControl.Item>
-					<SegmentedControl.Item size="mobile" value="direct">直连出口</SegmentedControl.Item>
-				</SegmentedControl.Root>
-				<p class="mt-2 text-[12px] leading-[17px] text-m-muted">
-					{mode === 'chained'
-						? '链式出口：中转节点 → 静态出口，适合改善跨境连通性与稳定性。'
-						: '直连出口：本机直连 → 静态出口，少一跳中转，适合直连可达的静态落地节点。'}
-				</p>
-			</div>
-
-			<!-- 3-hop / 2-hop chain visualization directly on white card (no nested card, no dangling arrow) -->
-			<div class="m-divider-row px-4 py-3.5">
-				<div class="mb-2.5 text-[12px] leading-[17px] font-normal text-m-muted">
-					链路预览（{chainHops.length} 跳）
+			<div class="m-divider-row px-4 pt-1.5 pb-3">
+				<div class="flex min-h-[44px] items-center justify-between gap-3">
+					<span class="flex-none text-[16px] leading-[22px] font-normal text-m-text">出口模式</span>
+					<Select.Root
+						type="single"
+						value={mode}
+						onValueChange={(v) => {
+							if (isStaticExitMode(v)) {
+								mode = v;
+							}
+						}}
+					>
+						<Select.Trigger aria-label="出口模式" class={SELECT_TRIGGER_CLASS}>
+							<span class="truncate">{formatStaticExitModeLabel(mode)}</span>
+						</Select.Trigger>
+						<Select.Content class={SELECT_CONTENT_CLASS}>
+							{#each STATIC_EXIT_MODES as option (option.value)}
+								<Select.Item value={option.value} label={option.label} class={SELECT_ITEM_CLASS}>
+									{#snippet children({ selected })}
+										<span class={selected ? 'font-medium text-m-blue-text' : 'text-m-text'}>
+											{option.label}
+										</span>
+									{/snippet}
+								</Select.Item>
+							{/each}
+						</Select.Content>
+					</Select.Root>
 				</div>
-				{#if chainHops.length <= 2}
-					<div class="flex flex-nowrap items-center gap-2">
-						{#each chainHops as hop, idx (idx)}
-							<span
-								class="{idx === 0 ? 'flex-none' : 'min-w-0 truncate'} inline-flex h-8 items-center rounded-[8px] px-3 text-[13px] leading-[18px] font-medium {idx === chainHops.length - 1
-									? 'bg-m-blue-soft text-m-blue-text'
-									: 'bg-m-fill text-m-text'}"
-							>
-								{hop}
-							</span>
-							{#if idx < chainHops.length - 1}
-								<ArrowRight size={14} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
-							{/if}
-						{/each}
-					</div>
-				{:else}
-					<div class="flex flex-col items-start gap-1.5">
-						{#each chainHops as hop, idx (idx)}
-							<span
-								class="inline-flex h-8 max-w-full items-center truncate rounded-[8px] px-3 text-[13px] leading-[18px] font-medium {idx === chainHops.length - 1
-									? 'bg-m-blue-soft text-m-blue-text'
-									: 'bg-m-fill text-m-text'}"
-							>
-								{hop}
-							</span>
-							{#if idx < chainHops.length - 1}
-								<ArrowDown size={14} strokeWidth={2} class="ml-3 flex-none text-m-dim" aria-hidden="true" />
-							{/if}
-						{/each}
-					</div>
-				{/if}
+				<p class="mt-0.5 text-[12px] leading-[17px] text-m-muted">
+					{selectedModeOption.description}
+				</p>
 			</div>
 		</Card>
 
-		<!-- Card 2: Static Landing Node -->
+		<!-- Card 2: Multi-entry static proxies list -->
 		<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal text-m-sub">
-			静态落地节点
+			静态代理
 		</div>
 		<Card variant="mobile" class="m-divider-list m-divider-inset-text mx-4 mb-0">
-			<!-- Quick-fill RFC 5737 sample buttons -->
-			<div class="m-divider-row flex flex-wrap gap-2 px-4 py-3">
-				{#each STATIC_EXIT_SAMPLES as sample (sample.id)}
-					<button
-						data-slot="surface-button"
-						type="button"
-						class="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-[var(--m-r-field)] bg-m-blue-soft px-3 py-2 text-[13px] leading-[18px] font-medium text-m-blue-text transition-opacity duration-150 active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
-						onclick={() => applySample(sample)}
+			{#each proxies as entry, idx (entry.id)}
+				{@const badge = formatStaticExitProxyBadge(idx)}
+				{@const displayName = formatStaticExitProxyName(entry, idx)}
+				{@const protoLabel = formatStaticExitProtocolLabel(entry.protocol)}
+				{@const selected = entry.id === activeProxy.id}
+				<button
+					data-slot="surface-button"
+					type="button"
+					aria-pressed={selected}
+					class="m-divider-row flex min-h-[60px] w-full items-center gap-3 px-4 py-2.5 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+					onclick={() => handleSelectProxy(entry.id)}
+				>
+					<span
+						class="grid size-[34px] flex-none place-items-center rounded-[10px] bg-m-blue-soft text-[14px] leading-[18px] font-semibold text-m-blue-text"
+						aria-hidden="true"
 					>
-						<Sparkles size={14} strokeWidth={2} class="flex-none" aria-hidden="true" />
-						<span class="truncate">{sample.buttonLabel}</span>
-					</button>
-				{/each}
-			</div>
+						{badge}
+					</span>
+					<span class="min-w-0 flex-1">
+						<span class="block truncate text-[16px] leading-[22px] font-normal text-m-text">
+							{displayName}
+						</span>
+						<span class="block truncate text-[13px] leading-[18px] text-m-sub">
+							{protoLabel}
+						</span>
+					</span>
+					{#if selected}
+						<Check size={18} strokeWidth={2} class="flex-none text-m-blue-text" aria-hidden="true" />
+					{/if}
+				</button>
+			{/each}
 
-			<!-- Protocol selector -->
+			<button
+				data-slot="surface-button"
+				type="button"
+				class="m-divider-row flex min-h-[50px] w-full items-center gap-1.5 px-4 text-left text-[15px] leading-[20px] font-medium text-m-blue-text transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+				onclick={handleAddProxy}
+			>
+				<Plus size={16} strokeWidth={2} class="flex-none" aria-hidden="true" />
+				<span>添加代理</span>
+			</button>
+		</Card>
+
+		<!-- Card 3: Selected proxy editor -->
+		<div class="flex shrink-0 items-end justify-between gap-2 px-8 pt-7 pb-2">
+			<span class="min-w-0 truncate text-[13px] leading-[18px] font-normal text-m-sub">
+				{activeProxyDisplayName}
+			</span>
+			{#if proxies.length > 1}
+				<button
+					data-slot="surface-button"
+					type="button"
+					aria-label={`删除 ${activeProxyDisplayName}`}
+					class="-mt-6 -mr-2 inline-flex min-h-[44px] flex-none items-end px-2 text-[13px] leading-[18px] font-normal text-m-red-text transition-opacity duration-150 active:opacity-65 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+					onclick={handleRemoveActiveProxy}
+				>
+					删除
+				</button>
+			{/if}
+		</div>
+		<Card variant="mobile" class="m-divider-list m-divider-inset-text mx-4 mb-0">
+			<!-- Protocol dropdown (10 protocols including SSH) -->
 			<div class="m-divider-row flex min-h-[52px] items-center justify-between gap-3 px-4">
-				<span class="flex-none text-[16px] leading-[22px] text-m-text">协议</span>
+				<span class="flex-none text-[16px] leading-[22px] font-normal text-m-text">协议</span>
 				<Select.Root
 					type="single"
-					value={protocol}
-					onValueChange={(v) => {
-						if (v === 'socks5' || v === 'http' || v === 'shadowsocks' || v === 'trojan') {
-							protocol = v;
-						}
-					}}
+					value={activeProxy.protocol}
+					onValueChange={handleProtocolChange}
 				>
-					<Select.Trigger aria-label="静态落地节点协议" class={SELECT_TRIGGER_CLASS}>
+					<Select.Trigger aria-label="静态代理协议" class={SELECT_TRIGGER_CLASS}>
 						<span class="truncate">{selectedProtocolLabel}</span>
 					</Select.Trigger>
 					<Select.Content class={SELECT_CONTENT_CLASS}>
 						{#each STATIC_EXIT_PROTOCOLS as option (option.value)}
-							<Select.Item value={option.value} label={option.label} class={SELECT_ITEM_CLASS} />
+							<Select.Item value={option.value} label={option.label} class={SELECT_ITEM_CLASS}>
+								{#snippet children({ selected })}
+									<span class={selected ? 'font-medium text-m-blue-text' : 'text-m-text'}>
+										{option.label}
+									</span>
+								{/snippet}
+							</Select.Item>
 						{/each}
 					</Select.Content>
 				</Select.Root>
@@ -289,25 +439,31 @@
 
 			<!-- Remark name -->
 			<label class="m-divider-row flex min-h-[52px] items-center gap-3 px-4 py-1.5">
-				<span class="w-20 flex-none text-[16px] leading-[22px] text-m-text">备注名称</span>
+				<span class="w-20 flex-none text-[16px] leading-[22px] font-normal text-m-text">备注名称</span>
 				<Input
 					id="static-exit-name"
 					type="text"
-					bind:value={name}
-					placeholder="如 落地节点 A"
+					bind:value={
+						() => activeProxy.name,
+						(v) => updateActiveProxy({ name: String(v ?? '') })
+					}
+					placeholder="填写名称"
 					autocomplete="off"
 					class={`${INLINE_INPUT_CLASS} min-w-0 flex-1 text-right`}
 				/>
 			</label>
 
-			<!-- Server host -->
+			<!-- Server address (only shown in edit form) -->
 			<label class="m-divider-row flex min-h-[52px] items-center gap-3 px-4 py-1.5">
-				<span class="w-20 flex-none text-[16px] leading-[22px] text-m-text">服务器地址</span>
+				<span class="w-20 flex-none text-[16px] leading-[22px] font-normal text-m-text">服务器地址</span>
 				<Input
 					id="static-exit-host"
 					type="text"
-					bind:value={host}
-					placeholder="198.51.100.24"
+					bind:value={
+						() => activeProxy.host,
+						(v) => updateActiveProxy({ host: String(v ?? '') })
+					}
+					placeholder="填写地址"
 					autocomplete="off"
 					autocapitalize="off"
 					spellcheck={false}
@@ -315,31 +471,34 @@
 				/>
 			</label>
 
-			<!-- Port -->
+			<!-- Port (only shown in edit form) -->
 			<label class="m-divider-row flex min-h-[52px] items-center gap-3 px-4 py-1.5">
-				<span class="w-20 flex-none text-[16px] leading-[22px] text-m-text">端口</span>
+				<span class="w-20 flex-none text-[16px] leading-[22px] font-normal text-m-text">端口</span>
 				<Input
 					id="static-exit-port"
 					type="text"
 					inputmode="numeric"
-					bind:value={port}
-					oninput={() => {
-						formError = null;
-					}}
-					placeholder="1080"
+					bind:value={
+						() => activeProxy.port,
+						(v) => updateActiveProxy({ port: String(v ?? '') })
+					}
+					placeholder={getDefaultPortForProtocol(activeProxy.protocol)}
 					autocomplete="off"
-					aria-invalid={!validation.ok}
+					aria-invalid={activeProxyHasPortError}
 					class={`${INLINE_INPUT_CLASS} min-w-0 flex-1 text-right`}
 				/>
 			</label>
 
 			<!-- Username -->
 			<label class="m-divider-row flex min-h-[52px] items-center gap-3 px-4 py-1.5">
-				<span class="w-20 flex-none text-[16px] leading-[22px] text-m-text">用户名</span>
+				<span class="w-20 flex-none text-[16px] leading-[22px] font-normal text-m-text">用户名</span>
 				<Input
 					id="static-exit-username"
 					type="text"
-					bind:value={username}
+					bind:value={
+						() => activeProxy.username,
+						(v) => updateActiveProxy({ username: String(v ?? '') })
+					}
 					placeholder="可选"
 					autocomplete="off"
 					autocapitalize="off"
@@ -348,83 +507,89 @@
 				/>
 			</label>
 
-			<!-- Password with show/hide toggle -->
-			<div class="m-divider-row px-4 py-1.5">
-				<div class="flex min-h-[52px] items-center gap-2">
-					<label for="static-exit-password" class="w-20 flex-none text-[16px] leading-[22px] text-m-text">
-						密码
-					</label>
-					<Input
-						id="static-exit-password"
-						type={showPassword ? 'text' : 'password'}
-						bind:value={password}
-						placeholder="可选"
-						autocomplete="new-password"
-						autocapitalize="off"
-						spellcheck={false}
-						class={`${INLINE_INPUT_CLASS} min-w-0 flex-1 text-right`}
-					/>
-					<button
-						data-slot="surface-button"
-						type="button"
-						aria-label={showPassword ? '隐藏密码' : '显示密码'}
-						class="grid size-11 -mr-2 flex-none place-items-center rounded-xl text-m-muted transition-opacity duration-150 active:opacity-65 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
-						onclick={() => (showPassword = !showPassword)}
-					>
-						{#if showPassword}
-							<EyeOff size={18} strokeWidth={1.75} aria-hidden="true" />
-						{:else}
-							<Eye size={18} strokeWidth={1.75} aria-hidden="true" />
-						{/if}
-					</button>
-				</div>
-				<p class="pb-1.5 text-[12px] leading-[17px] text-m-muted">
-					密码仅本次会话保留，不会写入本地草稿
-				</p>
+			<!-- Password -->
+			<div class="m-divider-row flex min-h-[52px] items-center gap-2 px-4 py-1.5">
+				<label for="static-exit-password" class="w-20 flex-none text-[16px] leading-[22px] font-normal text-m-text">
+					密码
+				</label>
+				<Input
+					id="static-exit-password"
+					type={showPassword ? 'text' : 'password'}
+					bind:value={
+						() => activeProxy.password,
+						(v) => updateActiveProxy({ password: String(v ?? '') })
+					}
+					placeholder="可选"
+					autocomplete="new-password"
+					autocapitalize="off"
+					spellcheck={false}
+					class={`${INLINE_INPUT_CLASS} min-w-0 flex-1 text-right`}
+				/>
+				<button
+					data-slot="surface-button"
+					type="button"
+					aria-label={showPassword ? '隐藏密码' : '显示密码'}
+					class="grid size-11 -mr-2 flex-none place-items-center rounded-xl text-m-muted transition-opacity duration-150 active:opacity-65 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+					onclick={() => (showPassword = !showPassword)}
+				>
+					{#if showPassword}
+						<EyeOff size={18} strokeWidth={1.75} aria-hidden="true" />
+					{:else}
+						<Eye size={18} strokeWidth={1.75} aria-hidden="true" />
+					{/if}
+				</button>
 			</div>
 		</Card>
 		<p class="shrink-0 px-8 pt-2 text-[12px] leading-[17px] text-m-muted">
-			示例按钮仅填入 RFC 5737 文档保留网段（198.51.100.x / 203.0.113.x），不含任何真实代理地址。
+			密码仅本次会话保留，不会写入本地草稿
 		</p>
 
-		<!-- Card 3: Pre-relay Node (only when chained mode) -->
-		{#if mode === 'chained'}
-			<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal text-m-sub">
-				前置中转节点
-			</div>
-			<Card variant="mobile" class="m-divider-list m-divider-inset-text mx-4 mb-0">
-				{#each RELAY_STRATEGY_OPTIONS as option (option.value)}
-					{@const selected = relayStrategy === option.value}
-					<button
-						data-slot="surface-button"
-						type="button"
-						aria-pressed={selected}
-						class="m-divider-row flex min-h-[60px] w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
-						onclick={() => {
-							relayStrategy = option.value;
-							if (option.value === 'specific-group' && !relayGroup && availableGroups.length > 0) {
-								relayGroup = availableGroups[0];
-							}
-						}}
-					>
-						<span class="min-w-0 flex-1">
-							<span class="block text-[16px] leading-[22px] {selected ? 'font-medium text-m-blue-text' : 'font-normal text-m-text'}">
-								{option.label}
-							</span>
-							<span class="block text-[13px] leading-[18px] text-m-sub">
-								{option.subtitle}
-							</span>
-						</span>
-						{#if selected}
-							<Check size={16} strokeWidth={2} class="flex-none text-m-blue" aria-hidden="true" />
-						{/if}
-					</button>
-				{/each}
+		<!-- Card 4: Pre-relay (chained only) & Effective Scope -->
+		<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal text-m-sub">
+			{mode === 'chained' ? '前置中转与生效范围' : '生效范围'}
+		</div>
+		<Card variant="mobile" class="m-divider-list m-divider-inset-text mx-4 mb-0">
+			{#if mode === 'chained'}
+				<div class="m-divider-row px-4 pt-1.5 pb-3">
+					<div class="flex min-h-[44px] items-center justify-between gap-3">
+						<span class="flex-none text-[16px] leading-[22px] font-normal text-m-text">前置中转</span>
+						<Select.Root
+							type="single"
+							value={relayStrategy}
+							onValueChange={(v) => {
+								if (isStaticExitRelayStrategy(v)) {
+									relayStrategy = v;
+									if (v === 'specific-group' && !relayGroup && availableGroups.length > 0) {
+										relayGroup = availableGroups[0];
+									}
+								}
+							}}
+						>
+							<Select.Trigger aria-label="前置中转" class={SELECT_TRIGGER_CLASS}>
+								<span class="truncate">{formatStaticExitRelayLabel(relayStrategy)}</span>
+							</Select.Trigger>
+							<Select.Content class={SELECT_CONTENT_CLASS}>
+								{#each STATIC_EXIT_RELAY_STRATEGIES as option (option.value)}
+									<Select.Item value={option.value} label={option.label} class={SELECT_ITEM_CLASS}>
+										{#snippet children({ selected })}
+											<span class={selected ? 'font-medium text-m-blue-text' : 'text-m-text'}>
+												{option.label}
+											</span>
+										{/snippet}
+									</Select.Item>
+								{/each}
+							</Select.Content>
+						</Select.Root>
+					</div>
+					<p class="mt-0.5 text-[12px] leading-[17px] text-m-muted">
+						{selectedRelayOption.description}
+					</p>
+				</div>
 
 				{#if relayStrategy === 'specific-group'}
-					<div class="m-divider-row bg-m-fill/40 px-4 py-3">
+					<div class="m-divider-row bg-m-fill/40 px-4 py-2.5">
 						{#if availableGroups.length > 0}
-							<div class="flex items-center justify-between gap-3">
+							<div class="flex min-h-[44px] items-center justify-between gap-3">
 								<span class="flex-none text-[15px] leading-[20px] font-normal text-m-text">中转分组</span>
 								<Select.Root
 									type="single"
@@ -438,57 +603,58 @@
 									</Select.Trigger>
 									<Select.Content class={SELECT_CONTENT_CLASS}>
 										{#each availableGroups as groupName (groupName)}
-											<Select.Item value={groupName} label={groupName} class={SELECT_ITEM_CLASS} />
+											<Select.Item value={groupName} label={groupName} class={SELECT_ITEM_CLASS}>
+												{#snippet children({ selected })}
+													<span class={selected ? 'font-medium text-m-blue-text' : 'text-m-text'}>
+														{groupName}
+													</span>
+												{/snippet}
+											</Select.Item>
 										{/each}
 									</Select.Content>
 								</Select.Root>
 							</div>
 						{:else}
-							<p class="text-[12px] leading-[17px] text-m-muted">
+							<p class="py-1 text-[12px] leading-[17px] text-m-muted">
 								当前暂无可用代理分组，导入订阅后可在此选择中转分组。
 							</p>
 						{/if}
 					</div>
 				{/if}
-			</Card>
-		{/if}
+			{/if}
 
-		<!-- Card 4: Effective Scope (AI scenarios highlighted) -->
-		<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal text-m-sub">
-			生效范围
-		</div>
-		<Card variant="mobile" class="m-divider-list m-divider-inset-text mx-4 mb-0">
-			{#each SCOPE_OPTIONS as option (option.value)}
-				{@const selected = scope === option.value}
-				<button
-					data-slot="surface-button"
-					type="button"
-					aria-pressed={selected}
-					class="m-divider-row flex min-h-[60px] w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
-					onclick={() => {
-						scope = option.value;
-					}}
-				>
-					<span class="min-w-0 flex-1">
-						<span class="flex items-center gap-1.5">
-							<span class="text-[16px] leading-[22px] {selected ? 'font-medium text-m-blue-text' : 'font-normal text-m-text'}">
-								{option.label}
-							</span>
-							{#if option.value === 'ai-only'}
-								<span class="rounded-[var(--m-r-tag)] bg-m-blue-soft px-2 py-0.5 text-[11px] leading-[14px] font-medium text-m-blue-text">
-									推荐
-								</span>
-							{/if}
-						</span>
-						<span class="block text-[13px] leading-[18px] text-m-sub">
-							{option.subtitle}
-						</span>
-					</span>
-					{#if selected}
-						<Check size={16} strokeWidth={2} class="flex-none text-m-blue" aria-hidden="true" />
-					{/if}
-				</button>
-			{/each}
+			<div class="m-divider-row px-4 pt-1.5 pb-3">
+				<div class="flex min-h-[44px] items-center justify-between gap-3">
+					<span class="flex-none text-[16px] leading-[22px] font-normal text-m-text">生效范围</span>
+					<Select.Root
+						type="single"
+						value={scope}
+						onValueChange={(v) => {
+							if (isStaticExitScope(v)) {
+								scope = v;
+							}
+						}}
+					>
+						<Select.Trigger aria-label="生效范围" class={SELECT_TRIGGER_CLASS}>
+							<span class="truncate">{formatStaticExitScopeLabel(scope)}</span>
+						</Select.Trigger>
+						<Select.Content class={SELECT_CONTENT_CLASS}>
+							{#each STATIC_EXIT_SCOPES as option (option.value)}
+								<Select.Item value={option.value} label={option.label} class={SELECT_ITEM_CLASS}>
+									{#snippet children({ selected })}
+										<span class={selected ? 'font-medium text-m-blue-text' : 'text-m-text'}>
+											{option.label}
+										</span>
+									{/snippet}
+								</Select.Item>
+							{/each}
+						</Select.Content>
+					</Select.Root>
+				</div>
+				<p class="mt-0.5 text-[12px] leading-[17px] text-m-muted">
+					{selectedScopeOption.description}
+				</p>
+			</div>
 
 			{#if scope === 'ai-and-custom'}
 				<div class="m-divider-row px-4 py-3 transition-colors focus-within:bg-m-fill/60">
@@ -518,15 +684,143 @@
 			</p>
 		{/if}
 
-		<div class="mx-4 mt-5">
-			<button
-				data-slot="surface-button"
-				type="submit"
-				disabled={!validation.ok}
-				class="flex min-h-[50px] w-full items-center justify-center rounded-[var(--m-r-cta)] bg-m-accent-solid text-[16px] leading-[22px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
-			>
-				保存原型草稿
-			</button>
+		<!-- Card 5: Bottom Network Topology (sample data clearly labeled) -->
+		<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal text-m-sub">
+			网络拓扑
 		</div>
+		<Card variant="mobile" class="mx-4 mb-0 px-4 py-4">
+			<div class="flex items-center justify-between gap-2">
+				<span class="text-[16px] leading-[22px] font-semibold text-m-text">网络拓扑</span>
+				<span class="font-num tnum text-[12px] leading-[17px] font-normal text-m-muted">
+					示例数据 · {topology.proxyCount} 条静态代理
+				</span>
+			</div>
+
+			<div class="mt-2 flex flex-wrap items-center gap-3.5 text-[12px] leading-[17px] text-m-sub">
+				<span class="inline-flex items-center gap-1.5">
+					<span class="size-2.5 rounded-[3px] bg-m-green" aria-hidden="true"></span>
+					<span>范围</span>
+				</span>
+				<span class="inline-flex items-center gap-1.5">
+					<span class="size-2.5 rounded-[3px] bg-m-blue" aria-hidden="true"></span>
+					<span>{topology.middleLegend}</span>
+				</span>
+				<span class="inline-flex items-center gap-1.5">
+					<span class="size-2.5 rounded-[3px] bg-m-tile-indigo" aria-hidden="true"></span>
+					<span>静态代理</span>
+				</span>
+			</div>
+
+			<div class="mt-3 w-full">
+				<svg
+					viewBox={`0 0 ${topologyLayout.width} ${topologyLayout.height}`}
+					class="block h-auto w-full"
+					role="img"
+					aria-label="静态出口代理网络拓扑示例图"
+				>
+					<!-- Curved flow links -->
+					{#each topologyLayout.curves as curve (curve.id)}
+						<path
+							d={curve.d}
+							fill="none"
+							stroke={curve.active ? 'var(--m-blue)' : 'var(--m-dim)'}
+							stroke-width={curve.active ? 1.8 : 1.35}
+							stroke-opacity={curve.active ? 0.72 : 0.65}
+							stroke-linecap="round"
+						/>
+					{/each}
+
+					<!-- Left column: Scope -->
+					{#each topologyLayout.leftNodes as node (node.id)}
+						{#if node.sampleCount !== undefined}
+							<text
+								x={node.x + node.w - 4}
+								y={node.y - 4}
+								text-anchor="end"
+								font-size="10"
+								font-family="var(--font-sans)"
+								fill="var(--m-muted)"
+							>
+								{node.sampleCount}
+							</text>
+						{/if}
+						<rect
+							x={node.x}
+							y={node.y}
+							width={node.w}
+							height={node.h}
+							rx="10"
+							fill="color-mix(in srgb, var(--m-green) 8%, var(--m-card))"
+							stroke="var(--m-green)"
+							stroke-width={node.active ? 1.5 : 1.15}
+						/>
+						<text
+							x={node.x + 10}
+							y={node.cy}
+							dominant-baseline="central"
+							font-size="11.5"
+							font-weight="500"
+							font-family="var(--font-sans)"
+							fill="var(--m-green-text)"
+						>
+							{node.displayLabel}
+						</text>
+					{/each}
+
+					<!-- Middle column: Relay / Routing -->
+					{#each topologyLayout.middleNodes as node (node.id)}
+						<rect
+							x={node.x}
+							y={node.y}
+							width={node.w}
+							height={node.h}
+							rx="10"
+							fill="var(--m-blue-soft)"
+							stroke="var(--m-blue)"
+							stroke-width={node.active ? 1.6 : 1.15}
+						/>
+						<text
+							x={node.x + 10}
+							y={node.cy}
+							dominant-baseline="central"
+							font-size="11.5"
+							font-weight="500"
+							font-family="var(--font-sans)"
+							fill="var(--m-blue-text)"
+						>
+							{node.displayLabel}
+						</text>
+					{/each}
+
+					<!-- Right column: Static Proxies (names only, never host/port) -->
+					{#each topologyLayout.rightNodes as node (node.id)}
+						<rect
+							x={node.x}
+							y={node.y}
+							width={node.w}
+							height={node.h}
+							rx="10"
+							fill="color-mix(in srgb, var(--m-tile-indigo) 9%, var(--m-card))"
+							stroke="var(--m-tile-indigo)"
+							stroke-width={node.active ? 1.6 : 1.15}
+						/>
+						<text
+							x={node.x + 10}
+							y={node.cy}
+							dominant-baseline="central"
+							font-size="11.5"
+							font-weight="500"
+							font-family="var(--font-sans)"
+							fill="var(--m-text)"
+						>
+							{node.displayLabel}
+						</text>
+					{/each}
+				</svg>
+			</div>
+		</Card>
+		<p class="shrink-0 px-8 pt-2 text-[12px] leading-[17px] text-m-muted">
+			拓扑只显示名称和走向，不显示服务器地址或端口。图中数量是示例。
+		</p>
 	</form>
 </div>
