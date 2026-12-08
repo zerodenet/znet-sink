@@ -3246,9 +3246,14 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   assert.match(settingsSrc, /代理泄漏检测/);
   assert.match(settingsSrc, /mobileNav\.open\('leak-check', \{ tab: 'proxy' \}\)/);
 
-  // LeakCheckView honesty, single trigger, unified reading order, real probes, WebRTC cleanup, BrowserLeaks external verification
-  assert.match(leakViewSrc, /<MobileSubHeader title="泄漏检测" scrolled=\{bodyScrolled\} \/>/);
+  // LeakCheckView honesty, single header-right trigger (no top tab switcher or full-width blue CTA), unified reading order, real probes, WebRTC cleanup, BrowserLeaks external verification
+  assert.match(leakViewSrc, /<MobileSubHeader title="泄漏检测" right=\{probeActionBtn\} scrolled=\{bodyScrolled\} \/>/);
   assert.doesNotMatch(leakViewSrc, /全部检测|retestBtn/);
+  assert.doesNotMatch(leakViewSrc, /SegmentedControl|泄漏检测类型|>DNS 泄漏<|>代理泄漏</);
+  assert.doesNotMatch(leakViewSrc, /bg-m-accent-solid/);
+  assert.doesNotMatch(leakViewSrc, /点击上方/);
+  assert.match(leakViewSrc, /\{#snippet probeActionBtn\(\)\}[\s\S]*?text-m-blue-text[\s\S]*?<RotateCw[\s\S]*?\{currentTabTriggerLabel\}/);
+  assert.match(leakViewSrc, /const activeTab = \$derived<LeakCheckTab>\(normalizeTab\(initialTab\)\);/);
   assert.match(leakViewSrc, /演示模式 · 当前为 RFC 5737 示例数据/);
   assert.doesNotMatch(leakViewSrc, /演示模式模拟数据|非真实内核解析/);
   assert.match(leakViewSrc, /当前为演示数据，接入内核并连接后才能执行真实核对/);
