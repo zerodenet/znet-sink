@@ -945,10 +945,10 @@ export function buildConnectionsStageModel(
 
   if (!isChainedLayout) {
     appX = 4;
-    appW = Math.round(123 * scale);
-    ruleX = Math.round(162 * scale);
-    ruleW = Math.round(64 * scale);
-    nodeW = Math.round((hasStaticExit ? 112 : 102) * scale);
+    appW = Math.round(118 * scale);
+    ruleX = Math.round(156 * scale);
+    ruleW = Math.round(66 * scale);
+    nodeW = Math.round((hasStaticExit ? 114 : 106) * scale);
     nodeX = width - 4 - nodeW;
     columnCaptions = [
       { label: '应用', left: appX, width: appW },
@@ -957,12 +957,12 @@ export function buildConnectionsStageModel(
     ];
   } else {
     appX = 3;
-    appW = Math.round(125 * scale);
-    ruleX = Math.round(149 * scale);
-    ruleW = Math.round(62 * scale);
-    relayX = Math.round(232 * scale);
-    relayW = Math.round(50 * scale);
-    nodeW = Math.round(74 * scale);
+    appW = Math.round(118 * scale);
+    ruleX = Math.round(139 * scale);
+    ruleW = Math.round(66 * scale);
+    relayX = Math.round(223 * scale);
+    relayW = Math.round(54 * scale);
+    nodeW = Math.round(77 * scale);
     nodeX = width - 3 - nodeW;
     columnCaptions = [
       { label: '应用', left: appX, width: appW },

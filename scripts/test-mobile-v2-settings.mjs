@@ -5569,7 +5569,29 @@ test('LIVE-BUG-4: mobile live polling runs only when connected and foregrounded,
       activeTab: 'home',
       activeRoutePage: 'traffic-stats',
     }),
-    { traffic: true, connections: false, nodes: false },
+    { traffic: true, connections: true, nodes: false },
+  );
+
+  assert.deepEqual(
+    helpers.resolveMobileLivePollingScope({
+      isLiveBackend: true,
+      isConnected: true,
+      pageVisible: true,
+      activeTab: 'home',
+      activeRoutePage: 'traffic-detail',
+    }),
+    { traffic: true, connections: true, nodes: false },
+  );
+
+  assert.deepEqual(
+    helpers.resolveMobileLivePollingScope({
+      isLiveBackend: true,
+      isConnected: true,
+      pageVisible: true,
+      activeTab: 'home',
+      activeRoutePage: 'traffic-requests',
+    }),
+    { traffic: false, connections: true, nodes: false },
   );
 
   assert.deepEqual(
@@ -6688,6 +6710,8 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.doesNotMatch(dogStageSrc, />规则<\/span>/, 'rule stage card must not repeat "规则" inside the box');
   assert.doesNotMatch(dogStageSrc, />中转<\/span>/, 'relay stage card must not repeat "中转" below node name');
   assert.doesNotMatch(dogStageSrc, /isChainedDirectCard/, 'chained direct landing card must use unified landing template with count');
+  assert.doesNotMatch(dogStageSrc, /justify-between/, 't442: app card single-line row must not stretch gap with justify-between');
+  assert.match(dogStageSrc, /justify-start gap-\[3px\]/, 't442: app card single-line row keeps app name and count tight');
   assert.doesNotMatch(dogStageSrc, /Clash|Karing|示例数据|演示数据|Zero 枢纽|条\b|AnyTLS|TUIC/);
   assert.match(appIconSrc, /icons\/youtube\.svg/);
 
@@ -6891,7 +6915,10 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   const chainedModel = stageMod.buildConnectionsStageModel(mixedChainFlows, { stageWidth: 374 });
   assert.equal(chainedModel.isChainedLayout, true);
   assert.deepEqual(chainedModel.columnCaptions.map((c) => c.label), ['应用', '规则', '中转', '落地']);
-  assert.equal(chainedModel.apps[0].width, 125);
+  assert.equal(chainedModel.apps[0].width, 118, 't442: tightened app column leaves room for rule, relay, and landing');
+  assert.equal(chainedModel.rules[0].width, 66);
+  assert.equal(chainedModel.relays[0].width, 54);
+  assert.equal(chainedModel.nodes[0].width, 77);
   assert.equal(chainedModel.relays.length, 1);
   assert.equal(chainedModel.relays[0].label, '香港 01');
   // Same node 香港 01 appears in BOTH relays (for GPT) and nodes (for Google), never dropped or merged
@@ -7307,4 +7334,186 @@ test('Re-push audit fixes #1-#3 & #5: Android TUN follow-up override, partial tr
     nodeSummarySection,
     /mobileApp\.isConnected\s*\?\s*latencyColorClass\s*:\s*'text-m-muted'/,
   );
+});
+
+test('Traffic Stats redesign: period dropdown, custom date inputs, node/app/rule distributions, honest empty periods, and drill-down isolation', async () => {
+  const statsViewSrc = readFileSync('src/lib/components/mobile-v2/home/TrafficStatsView.svelte', 'utf8');
+  const detailViewSrc = readFileSync('src/lib/components/mobile-v2/home/TrafficDetailView.svelte', 'utf8');
+  const reqsViewSrc = readFileSync('src/lib/components/mobile-v2/home/TrafficRequestsView.svelte', 'utf8');
+  const shellSrc = readFileSync('src/lib/components/mobile-v2/MobileAppShell.svelte', 'utf8');
+  const navSrc = readFileSync('src/lib/features/mobile-v2/navigation.svelte.ts', 'utf8');
+  const historySyncSrc = readFileSync('src/lib/features/mobile-v2/history-sync.ts', 'utf8');
+
+  // 1. Strict UI hygiene & architecture guards across all 3 traffic stats views
+  for (const [name, src] of [
+    ['TrafficStatsView', statsViewSrc],
+    ['TrafficDetailView', detailViewSrc],
+    ['TrafficRequestsView', reqsViewSrc],
+  ]) {
+    assert.doesNotMatch(src, /<style\b/, `${name} must not contain <style>`);
+    assert.doesNotMatch(src, /backdrop-filter|backdrop-blur/, `${name} must not use backdrop-filter`);
+    assert.doesNotMatch(src, /\bdemoMode\b/, `${name} must not branch on demoMode`);
+    assert.doesNotMatch(src, /\bfont-bold\b/, `${name} must not use font-weight 700`);
+    assert.doesNotMatch(src, /bg-black|bg-primary\b/, `${name} must not use black buttons`);
+    assert.doesNotMatch(src, /node-detail|NodeDetailView/, `${name} must not reference node-detail`);
+    assert.doesNotMatch(src, /示例数据|演示数据|待内核支持|AnyTLS|TUIC|Clash|Karing/, `${name} must not contain forbidden copy`);
+  }
+
+  // 2. Period dropdown (no 本次), custom date text inputs (no calendar/type="date"/in-app keyboard), and 3 distribution tabs
+  assert.match(statsViewSrc, /data-traffic-period-trigger=""/);
+  assert.match(statsViewSrc, /data-traffic-period-menu=""/);
+  assert.doesNotMatch(statsViewSrc, /本次|value="session"/);
+  assert.match(statsViewSrc, /开始日期/);
+  assert.match(statsViewSrc, /结束日期/);
+  assert.match(statsViewSrc, /placeholder="年-月-日"/);
+  assert.match(statsViewSrc, /type="text"/);
+  assert.match(statsViewSrc, /inputmode="numeric"/);
+  assert.doesNotMatch(statsViewSrc, /type="date"|type="datetime|Calendar|DatePicker/);
+  assert.match(statsViewSrc, /value="node"[^>]*>按节点</);
+  assert.match(statsViewSrc, /value="app"[^>]*>按应用</);
+  assert.match(statsViewSrc, /value="rule"[^>]*>按规则</);
+  assert.match(statsViewSrc, /<RegionBadge\b/);
+  assert.match(statsViewSrc, /<AppServiceIcon\b/);
+  assert.match(statsViewSrc, /<Progress[^>]*variant="mobile"/);
+
+  // 3. Detail & Requests routes wired cleanly without stripped 'source' param
+  assert.match(detailViewSrc, /<MobileSubHeader title="流量详情" \/>/);
+  assert.match(detailViewSrc, /flex flex-row items-center gap-3/);
+  assert.match(detailViewSrc, /统计周期/);
+  assert.match(detailViewSrc, /统计范围/);
+  assert.match(detailViewSrc, /当前连接/);
+  assert.match(detailViewSrc, /mobileNav\.open\('traffic-requests'/);
+  assert.doesNotMatch(detailViewSrc, /source:/, 'must not pass stripped history param key "source"');
+  assert.match(reqsViewSrc, /mobileNav\.open\('connection-detail', \{ flowId: conn\.flowId \}\)/);
+  assert.match(shellSrc, /activeRoute\.page === 'traffic-detail'/);
+  assert.match(shellSrc, /activeRoute\.page === 'traffic-requests'/);
+  assert.match(navSrc, /'traffic-detail'/);
+  assert.match(navSrc, /'traffic-requests'/);
+  assert.match(historySyncSrc, /'traffic-detail'/);
+  assert.match(historySyncSrc, /'traffic-requests'/);
+
+  // 4. Pure traffic-stats.ts logic unit tests
+  const trafficMod = await import('../src/lib/features/mobile-v2/traffic-stats.ts');
+
+  // Period options: exact 4 items, no 本次
+  assert.deepEqual(
+    trafficMod.TRAFFIC_PERIOD_OPTIONS.map((o) => ({ id: o.id, label: o.label, subtitle: o.subtitle })),
+    [
+      { id: 'today', label: '今日', subtitle: '今日累计' },
+      { id: 'month', label: '本月', subtitle: '本月累计' },
+      { id: 'three_months', label: '近3个月', subtitle: '近3个月累计' },
+      { id: 'custom', label: '自定义时间', subtitle: '自定义累计' },
+    ],
+  );
+
+  // Honest period totals: only today uses today counters; month / 3-months / custom stay 0 (never impersonated)
+  const todayTotals = trafficMod.resolvePeriodTrafficTotals('today', 12_400_000_000, 2_100_000_000);
+  assert.equal(todayTotals.downloadBytes, 12_400_000_000);
+  assert.equal(todayTotals.uploadBytes, 2_100_000_000);
+  assert.equal(todayTotals.subtitle, '今日累计');
+  for (const [period, expectedSub] of [
+    ['month', '本月累计'],
+    ['three_months', '近3个月累计'],
+    ['custom', '自定义累计'],
+  ]) {
+    const emptyTotals = trafficMod.resolvePeriodTrafficTotals(period, 12_400_000_000, 2_100_000_000);
+    assert.equal(emptyTotals.downloadBytes, 0, `${period} must not substitute today download bytes`);
+    assert.equal(emptyTotals.uploadBytes, 0, `${period} must not substitute today upload bytes`);
+    assert.equal(emptyTotals.hasPeriodData, false);
+    assert.equal(emptyTotals.subtitle, expectedSub);
+  }
+
+  // Custom date normalization & validation
+  assert.equal(trafficMod.normalizeCustomDateInput('2026'), '2026');
+  assert.equal(trafficMod.normalizeCustomDateInput('2026-'), '2026-');
+  assert.equal(trafficMod.normalizeCustomDateInput('20261209'), '2026-12-09');
+  assert.equal(trafficMod.normalizeCustomDateInput('2026/12/09'), '2026-12-09');
+  assert.equal(trafficMod.isValidCustomDate('2026-12-09'), true);
+  assert.equal(trafficMod.isValidCustomDate('2026-02-30'), false);
+
+  // Node traffic distribution: today computes 1-decimal share & descending order; other periods strictly empty
+  const sampleNodes = [
+    { id: 'hk1', tag: '🇭🇰 香港 01', protocol: 'VLESS', transport: 'TCP', security: 'Reality', delayMs: 80, alive: true, groups: ['自动选择'], sessionUploadBytes: 100, sessionDownloadBytes: 200, todayUploadBytes: 910_000_000, todayDownloadBytes: 5_800_000_000, latencyHistory: [] },
+    { id: 'jp2', tag: '日本 02', protocol: 'Trojan', transport: 'TCP', security: 'TLS', delayMs: 104, alive: true, groups: ['流媒体'], sessionUploadBytes: 50, sessionDownloadBytes: 100, todayUploadBytes: 480_000_000, todayDownloadBytes: 2_920_000_000, latencyHistory: [] },
+    { id: 'idle', tag: '美国 02', protocol: 'VLESS', transport: 'TCP', security: 'TLS', delayMs: 180, alive: true, groups: ['手动选择'], sessionUploadBytes: 0, sessionDownloadBytes: 0, todayUploadBytes: 0, todayDownloadBytes: 0, latencyHistory: [] },
+  ];
+  const nodeToday = trafficMod.buildNodeTrafficDistribution(sampleNodes, 'today', 'letter');
+  assert.equal(nodeToday.length, 2);
+  assert.equal(nodeToday[0].displayName, '香港 01');
+  assert.equal(nodeToday[0].totalBytes, 6_710_000_000);
+  assert.equal(nodeToday[0].shareLabel, '66.4%');
+  assert.equal(nodeToday[1].displayName, '日本 02');
+  assert.equal(nodeToday[1].shareLabel, '33.6%');
+  assert.deepEqual(trafficMod.buildNodeTrafficDistribution(sampleNodes, 'month', 'letter'), []);
+  assert.deepEqual(trafficMod.buildNodeTrafficDistribution(sampleNodes, 'three_months', 'letter'), []);
+  assert.deepEqual(trafficMod.buildNodeTrafficDistribution(sampleNodes, 'custom', 'letter'), []);
+
+  // Active connections fixture including relay-hop (香港 01 relays GPT -> 新加坡 静态出口 AND directly exits YouTube/Telegram)
+  const ts1 = new Date(2026, 11, 9, 23, 24, 12).getTime();
+  const ts2 = new Date(2026, 11, 9, 23, 24, 7).getTime();
+  const sampleConns = [
+    { flowId: 'c-yt-hk2', host: 'quic.googlevideo.com', port: 443, protocol: 'UDP', processName: 'YouTube', matchedRule: '后缀 youtube.com', outboundNode: '香港 02', outboundGroup: '流媒体', isDirect: false, durationSec: 65, downloadBytes: 12_400_000, uploadBytes: 410_000, startedAtUnixMs: ts2 },
+    { flowId: 'c-yt-hk1', host: 'youtube.com', port: 443, protocol: 'TCP', processName: 'YouTube', matchedRule: '后缀 youtube.com', outboundNode: '香港 01', outboundGroup: '流媒体', isDirect: false, durationSec: 42, downloadBytes: 8_200_000, uploadBytes: 312_000, startedAtUnixMs: ts1 },
+    { flowId: 'c-tg-hk1', host: 'web.telegram.org', port: 443, protocol: 'TCP', processName: 'Telegram', matchedRule: '后缀 telegram.org', outboundNode: '香港 01', outboundGroup: '自动选择', isDirect: false, durationSec: 120, downloadBytes: 6_100_000, uploadBytes: 420_000 },
+    { flowId: 'c-gpt-relay', host: 'chat.openai.com', port: 443, protocol: 'TCP', processName: 'Chrome', matchedRule: 'AI 服务', outboundNode: '新加坡 静态出口', outboundGroup: '自动选择', isDirect: false, durationSec: 30, downloadBytes: 3_000_000, uploadBytes: 200_000, relayChain: ['香港 01', '新加坡 静态出口'], startedAtUnixMs: ts1 },
+    { flowId: 'c-no-proc', host: 'cdn.jsdelivr.net', port: 443, protocol: 'TCP', matchedRule: '其余连接', outboundNode: '日本 02', outboundGroup: '自动选择', isDirect: false, durationSec: 27, downloadBytes: 2_100_000, uploadBytes: 64_000, startedAtUnixMs: ts2 },
+    { flowId: 'c-direct', host: 'www.baidu.com', port: 443, protocol: 'TCP', matchedRule: '后缀 baidu.com', outboundNode: '直连', outboundGroup: '直连', isDirect: true, durationSec: 8, downloadBytes: 180_000, uploadBytes: 14_000 },
+  ];
+
+  // App distribution: real process names preserved, unrecognized processName falls back to real host without fabrication, empty for non-today periods
+  const appToday = trafficMod.buildAppTrafficDistribution(sampleConns, 'today');
+  assert.equal(appToday[0].label, 'YouTube');
+  assert.equal(appToday[0].totalBytes, 21_322_000);
+  const jsdelivr = appToday.find((a) => a.appKey === 'host:jsdelivr.net');
+  assert.ok(jsdelivr);
+  assert.equal(jsdelivr.label, 'cdn.jsdelivr.net', 'must not fabricate an app name when processName is absent');
+  assert.equal(jsdelivr.iconId, null);
+  assert.deepEqual(trafficMod.buildAppTrafficDistribution(sampleConns, 'month'), []);
+  assert.deepEqual(trafficMod.buildAppTrafficDistribution(sampleConns, 'three_months'), []);
+  assert.deepEqual(trafficMod.buildAppTrafficDistribution(sampleConns, 'custom'), []);
+
+  // Rule distribution: grouped by outbound group (流媒体, 自动选择, 直连), empty for non-today periods
+  const ruleToday = trafficMod.buildRuleTrafficDistribution(sampleConns, 'today');
+  assert.deepEqual(ruleToday.map((r) => r.label), ['流媒体', '自动选择', '直连']);
+  assert.equal(ruleToday[0].totalBytes, 21_322_000);
+  assert.deepEqual(trafficMod.buildRuleTrafficDistribution(sampleConns, 'month'), []);
+  assert.deepEqual(trafficMod.buildRuleTrafficDistribution(sampleConns, 'three_months'), []);
+  assert.deepEqual(trafficMod.buildRuleTrafficDistribution(sampleConns, 'custom'), []);
+
+  // Node detail breakdown (香港 01): includes direct-exit YouTube & Telegram AND relay-hop Chrome (GPT), excludes 香港 02 / 日本 02 / 直连
+  const hk1Apps = trafficMod.buildNodeAppBreakdown(sampleConns, 'node:香港 01');
+  assert.deepEqual(hk1Apps.map((a) => a.label), ['YouTube', 'Telegram', 'Chrome']);
+  assert.equal(hk1Apps[0].count, 1, 'YouTube under 香港 01 must exclude its 香港 02 flow');
+  assert.equal(hk1Apps[0].totalBytes, 8_512_000);
+  assert.equal(hk1Apps[0].latestStartedAtUnixMs, ts1);
+  assert.equal(hk1Apps[1].latestStartedAtUnixMs, null, 'missing activity time must remain null');
+  assert.equal(hk1Apps[2].totalBytes, 3_200_000, 'relay-hop Chrome flow passing through 香港 01 must be counted');
+
+  // Node -> App requests isolation: YouTube via 香港 01 returns strictly c-yt-hk1; Chrome via 香港 01 returns relay flow c-gpt-relay
+  const ytViaHk1 = trafficMod.filterTrafficRequests(sampleConns, { mode: 'node-app', nodeKey: 'node:香港 01', appKey: 'proc:youtube' });
+  assert.deepEqual(ytViaHk1.map((c) => c.flowId), ['c-yt-hk1']);
+  const chromeViaHk1 = trafficMod.filterTrafficRequests(sampleConns, { mode: 'node-app', nodeKey: 'node:香港 01', appKey: 'proc:chrome' });
+  assert.deepEqual(chromeViaHk1.map((c) => c.flowId), ['c-gpt-relay']);
+
+  // App detail breakdown (YouTube): strictly YouTube's own requests grouped by node (香港 02 > 香港 01)
+  const ytNodes = trafficMod.buildAppNodeBreakdown(sampleConns, 'proc:youtube', 'letter');
+  assert.deepEqual(ytNodes.map((n) => n.displayName), ['香港 02', '香港 01']);
+  assert.equal(ytNodes[0].shareLabel, '60.1%');
+  assert.equal(ytNodes[1].shareLabel, '39.9%');
+  const ytViaHk2 = trafficMod.filterTrafficRequests(sampleConns, { mode: 'app-node', appKey: 'proc:youtube', nodeKey: 'node:香港 02' });
+  assert.deepEqual(ytViaHk2.map((c) => c.flowId), ['c-yt-hk2']);
+
+  // Rule detail breakdown (流媒体): strictly 流媒体's requests grouped by node; drill-down into 香港 02 returns strictly c-yt-hk2
+  const mediaNodes = trafficMod.buildRuleNodeBreakdown(sampleConns, 'rule-group:流媒体', 'letter');
+  assert.deepEqual(mediaNodes.map((n) => n.displayName), ['香港 02', '香港 01']);
+  const mediaViaHk2 = trafficMod.filterTrafficRequests(sampleConns, { mode: 'rule-node', ruleKey: 'rule-group:流媒体', nodeKey: 'node:香港 02' });
+  assert.deepEqual(mediaViaHk2.map((c) => c.flowId), ['c-yt-hk2']);
+
+  // Rule detail breakdown (自动选择) includes relay hop 香港 01 AND landing 新加坡 静态出口 without double-counting c-gpt-relay inside 香港 01
+  const autoNodes = trafficMod.buildRuleNodeBreakdown(sampleConns, 'rule-group:自动选择', 'letter');
+  const autoHk1 = autoNodes.find((n) => n.nodeKey === 'node:香港 01');
+  assert.ok(autoHk1);
+  assert.equal(autoHk1.count, 2, '自动选择 via 香港 01 includes c-tg-hk1 (exit) + c-gpt-relay (relay)');
+  const autoViaHk1 = trafficMod.filterTrafficRequests(sampleConns, { mode: 'rule-node', ruleKey: 'rule-group:自动选择', nodeKey: 'node:香港 01' });
+  assert.deepEqual(autoViaHk1.map((c) => c.flowId), ['c-tg-hk1', 'c-gpt-relay']);
 });

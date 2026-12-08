@@ -14,6 +14,8 @@ export type MobileV2Tab = 'home' | 'nodes' | 'connections' | 'settings';
 export type MobileV2Page =
 	| 'tun-detail'
 	| 'traffic-stats'
+	| 'traffic-detail'
+	| 'traffic-requests'
 	| 'group-detail'
 	| 'node-probe'
 	| 'node-search'

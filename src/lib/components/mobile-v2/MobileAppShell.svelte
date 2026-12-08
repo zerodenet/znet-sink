@@ -19,6 +19,8 @@
 	import HomeView from './home/HomeView.svelte';
 	import TunDetailView from './home/TunDetailView.svelte';
 	import TrafficStatsView from './home/TrafficStatsView.svelte';
+	import TrafficDetailView from './home/TrafficDetailView.svelte';
+	import TrafficRequestsView from './home/TrafficRequestsView.svelte';
 	import ProfileSwitchSheet from './home/ProfileSwitchSheet.svelte';
 	import ErrorSheet from './home/ErrorSheet.svelte';
 
@@ -405,6 +407,24 @@
 					<TunDetailView />
 				{:else if activeRoute.page === 'traffic-stats'}
 					<TrafficStatsView />
+				{:else if activeRoute.page === 'traffic-detail'}
+					<TrafficDetailView
+						kind={activeRoute.params?.kind}
+						itemKey={activeRoute.params?.key}
+						rawTag={activeRoute.params?.rawTag}
+						itemLabel={activeRoute.params?.label}
+						period={activeRoute.params?.period}
+					/>
+				{:else if activeRoute.page === 'traffic-requests'}
+					<TrafficRequestsView
+						mode={activeRoute.params?.mode}
+						nodeKey={activeRoute.params?.nodeKey}
+						nodeLabel={activeRoute.params?.nodeLabel}
+						appKey={activeRoute.params?.appKey}
+						appLabel={activeRoute.params?.appLabel}
+						ruleKey={activeRoute.params?.ruleKey}
+						ruleLabel={activeRoute.params?.ruleLabel}
+					/>
 				{:else if activeRoute.page === 'group-detail'}
 					<GroupDetailView groupName={activeRoute.params?.group} />
 				{:else if activeRoute.page === 'node-probe'}

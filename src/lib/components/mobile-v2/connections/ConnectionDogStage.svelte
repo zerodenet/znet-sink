@@ -137,7 +137,7 @@
 	}
 
 	function cardNeedsTwoLines(card: StageColumnCard): boolean {
-		return card.width < 112 && (card.label.includes('.') || card.label.length > 10);
+		return card.width <= 120 && (card.label.includes('.') || card.label.length > 10);
 	}
 
 	function applyFrame(tNorm: number) {
@@ -636,8 +636,8 @@
 				: 'border-[var(--m-stage-card-border)] shadow-[var(--m-stage-app-shadow)]'}"
 		>
 			{#if card.iconId}
-				<span class="flex size-[17px] flex-none items-center justify-center">
-					<AppServiceIcon id={card.iconId} size={17} />
+				<span class="flex size-[16px] flex-none items-center justify-center">
+					<AppServiceIcon id={card.iconId} size={16} />
 				</span>
 			{/if}
 			{#if twoLine}
@@ -654,12 +654,12 @@
 					</span>
 				</span>
 			{:else}
-				<span class="flex min-w-0 flex-1 items-baseline justify-between gap-[2px] overflow-hidden">
-					<span class="min-w-0 flex-1 truncate text-[11px] leading-[14px] font-medium tracking-[-0.015em] text-m-text">
+				<span class="flex min-w-0 flex-1 items-baseline justify-start gap-[3px] overflow-hidden">
+					<span class="min-w-0 shrink truncate text-[10.5px] leading-[14px] font-medium tracking-[-0.015em] text-m-text">
 						{card.label}
 					</span>
 					<span
-						class="font-num tnum flex-none whitespace-nowrap text-[9.5px] leading-[13px] font-medium tracking-[-0.01em] {card.active
+						class="font-num tnum flex-none whitespace-nowrap text-[9px] leading-[13px] font-medium tracking-[-0.01em] {card.active
 							? 'text-m-sub'
 							: 'text-m-muted'}"
 					>

@@ -106,6 +106,10 @@ import {
   type ConnectionThroughputSample,
   type ConnectionTrafficDirection,
 } from './connections-stage';
+import type {
+  TrafficStatsDimension,
+  TrafficStatsPeriod,
+} from './traffic-stats';
 
 const PREF_NODE_ICON_KEY = 'zero.mobile.nodeIconStyle';
 const PREF_CONNECTION_DOG_KEY = 'zero.mobile.connectionDogStyle';
@@ -1802,11 +1806,15 @@ export function resolveMobileLivePollingScope(input: {
   const route = input.activeRoutePage;
   const traffic =
     route === 'traffic-stats' ||
+    route === 'traffic-detail' ||
     (!route &&
       (input.activeTab === 'home' ||
         input.activeTab === 'connections' ||
         input.activeTab === 'settings'));
   const connections =
+    route === 'traffic-stats' ||
+    route === 'traffic-detail' ||
+    route === 'traffic-requests' ||
     route === 'connection-detail' ||
     route === 'connection-app-requests' ||
     route === 'connection-rule-requests' ||
@@ -2369,6 +2377,10 @@ class MobileV2AppStore {
   connectionsFilterMode = $state<'app' | 'rule' | 'request'>('app');
   connectionsSortMode = $state<ConnectionSortMode>('latest');
   connectionsTrafficSortDir = $state<ConnectionTrafficDirection>('desc');
+  trafficStatsPeriod = $state<TrafficStatsPeriod>('today');
+  trafficStatsDimension = $state<TrafficStatsDimension>('node');
+  trafficCustomStartDate = $state('');
+  trafficCustomEndDate = $state('');
   private prevConnectionSamples = new Map<string, ConnectionThroughputSample>();
   nodeSort = $state<NodeSortBy>('latency');
   connProtocolFilter = $state<ConnProtocolFilter>('all');

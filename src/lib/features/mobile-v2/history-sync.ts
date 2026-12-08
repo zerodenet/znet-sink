@@ -79,6 +79,8 @@ const VALID_TABS = new Set<MobileV2Tab>(['home', 'nodes', 'connections', 'settin
 const VALID_PAGES = new Set<MobileV2Page>([
 	'tun-detail',
 	'traffic-stats',
+	'traffic-detail',
+	'traffic-requests',
 	'group-detail',
 	'node-probe',
 	'node-search',
