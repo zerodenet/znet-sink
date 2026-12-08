@@ -5,8 +5,11 @@ import { projectClientKernelFeatures } from '../src/lib/services/kernel-capabili
 import { dnsEndpointOptions, dnsRouteTargetOptions } from '../src/lib/services/dns-route-targets.ts';
 import {
   DNS_DETOUR_ROUTE_FINAL,
+  classifyDnsLimitations,
   createDefaultDnsConfig,
   createRecommendedDnsConfig,
+  describeDnsLimitation,
+  formatDnsLimitationsDiagnostic,
   parseDnsConfig,
   projectDnsSettings,
   readDnsSettings,
@@ -48,7 +51,10 @@ assert.match(service, /policy\.direct_server/);
 assert.match(service, /policy\.fallback_servers/);
 assert.match(service, /policy\.server_timeout_ms/);
 assert.match(service, /节点解析服务器 .* 不能再通过 detour 转发/);
-assert.match(service, /DoQ 暂不支持通过出站转发/);
+assert.match(service, /当前内核不支持 DoQ 经指定出口转发/);
+assert.match(service, /dns_system_upstream_no_egress_binding/);
+assert.match(service, /dns_ech_hostname_recovery_unavailable/);
+assert.match(service, /dns_encrypted_client_queries_not_intercepted/);
 assert.match(service, /reverse_mapping\.max_domains_per_address/);
 assert.match(service, /context\.ruleSetTags && !context\.ruleSetTags\.has\(tag\)/);
 assert.match(service, /tunDnsSystemAuto\.state === 'unsupported'/);
@@ -63,7 +69,8 @@ for (const protocol of ['udp', 'doh', 'dot', 'doq', 'system']) {
 }
 assert.match(panel, /按顺序匹配域名或规则集/);
 assert.match(panel, /dns_encrypted_client_queries_not_intercepted/);
-assert.match(panel, /dns_ech_hostname_recovery_unavailable/);
+assert.match(panel, /data-testid="dns-capability-notes"/);
+assert.match(panel, /classifyDnsLimitations/);
 assert.match(panel, /<SegmentedControl\.Root value=\{draft\.mode\}[\s\S]*?aria-label="DNS 基础模式"/);
 assert.match(panel, /<SegmentedControl\.Item value=\{item\[0\]\}/);
 assert.match(panel, /aria-label="DNS 应答地址族策略"/);
@@ -355,5 +362,75 @@ assert.deepEqual(diff, [{
   before: false,
   after: true,
 }]);
+
+const classified = classifyDnsLimitations([
+  'dns_doq_detour_unsupported',
+  'dns_system_upstream_no_egress_binding',
+  'dns_ech_hostname_recovery_unavailable',
+  'dns_encrypted_client_queries_not_intercepted',
+  'dns_future_experimental_boundary',
+]);
+assert.equal(classified.all.length, 5);
+assert.equal(classified.protocol[0].code, 'dns_doq_detour_unsupported');
+assert.equal(classified.egress[0].code, 'dns_system_upstream_no_egress_binding');
+assert.match(classified.egress[0].title, /系统解析器/);
+assert.equal(classified.diagnostics[0].code, 'dns_ech_hostname_recovery_unavailable');
+assert.equal(classified.takeover[0].code, 'dns_encrypted_client_queries_not_intercepted');
+assert.equal(classified.other[0].known, false);
+assert.equal(classified.other[0].code, 'dns_future_experimental_boundary');
+assert.match(classified.other[0].title, /附加 DNS 能力边界/);
+assert.match(formatDnsLimitationsDiagnostic(['dns_system_upstream_no_egress_binding']), /dns_system_upstream_no_egress_binding/);
+
+// Ordinary UDP/DoH split dispatch must never be blocked by global DNS capability limitations
+const udpSplitWithLimits = readDnsSettings({
+  dnsHijack: false,
+  config: {
+    servers: {
+      alidns: { type: 'doh', host: 'dns.alidns.com', port: 443, path: '/dns-query', bootstrap: ['223.5.5.5'] },
+      office: { type: 'udp', host: '192.168.1.180', port: 53, detour: 'Starters' },
+    },
+    default_server: 'alidns',
+    policy: { node_server: 'alidns' },
+    dispatch: [{ condition: { type: 'domain', values: ['internal.test'] }, server: 'office' }],
+  },
+});
+assert.equal(
+  validateDnsDraft(udpSplitWithLimits, {
+    routeTargetTags: new Set(['Starters', 'direct', 'block']),
+    limitations: [
+      'dns_doq_detour_unsupported',
+      'dns_system_upstream_no_egress_binding',
+      'dns_ech_hostname_recovery_unavailable',
+      'dns_encrypted_client_queries_not_intercepted',
+    ],
+  }).some((issue) => issue.severity === 'error'),
+  false,
+  'non-DoQ split dispatch must not be blocked by global DNS capability limitations',
+);
+
+// DoQ + detour is blocked when limitation is declared, and permitted only when kernel explicitly drops it
+const doqDetourDraft = readDnsSettings({
+  dnsHijack: false,
+  config: {
+    servers: {
+      alidns: { type: 'udp', host: '223.5.5.5', port: 53 },
+      doqProxy: { type: 'doq', host: 'dns.quad9.net', port: 853, bootstrap: ['9.9.9.9'], detour: 'Starters' },
+    },
+    default_server: 'alidns',
+    policy: { node_server: 'alidns' },
+    dispatch: [],
+  },
+});
+assert.equal(
+  validateDnsDraft(doqDetourDraft, {
+    routeTargetTags: new Set(['Starters']),
+    limitations: ['dns_doq_detour_unsupported'],
+  }).some((issue) => issue.field === 'servers.doqProxy.detour' && issue.severity === 'error'),
+  true,
+);
+assert.equal(
+  describeDnsLimitation('dns_doq_detour_unsupported').known,
+  true,
+);
 
 console.log('dns-config: ok');

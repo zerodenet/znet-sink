@@ -13,11 +13,25 @@ export const originalRule = {
   mode: 'packet',
 };
 
+export const simpleRule = {
+  condition: { type: 'ip', values: ['192.168.0.0/16'] },
+  action: { type: 'direct' },
+};
+
 let revision = 1;
-let currentRows: RouteRuleRow[] = [{ id: 'rule-1', enabled: true, rule: structuredClone(originalRule) }];
+let currentRows: RouteRuleRow[] = [
+  { id: 'rule-1', enabled: true, rule: structuredClone(originalRule) },
+  { id: 'rule-2', enabled: true, rule: structuredClone(simpleRule) },
+];
 const control = {
   calls: [] as { kind: string; input: unknown }[],
   readonly: false,
+  get readOnly() {
+    return this.readonly;
+  },
+  set readOnly(value: boolean) {
+    this.readonly = value;
+  },
 };
 
 export const routeEditorPorts: RoutePorts = {
@@ -27,7 +41,7 @@ export const routeEditorPorts: RoutePorts = {
       configId,
       configName: '测试代理配置',
       revision,
-      readOnlyReason: control.readonly ? '密封托管配置不可编辑' : null,
+      readOnlyReason: control.readonly ? '此来源由插件托管或含未授权规则依赖，不可编辑。' : null,
       rules: structuredClone(currentRows),
       finalAction: { type: 'route', outbound: 'proxy' },
       targets: [

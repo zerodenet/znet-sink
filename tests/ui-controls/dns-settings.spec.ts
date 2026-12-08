@@ -119,3 +119,41 @@ for (const extra of ['', '&failed-groups', '&mode=target-read-failure']) {
     expect(JSON.parse((await saved.textContent())!).dns.servers['wg-a-dns']).toMatchObject({host:'192.168.1.180',port:53,detour:'Starters'});
   });
 }
+
+test('C4 DNS capability limitations are collapsed as notes, include Chinese fallbacks, and never block UDP/DoH save', async ({ page }) => {
+  await page.goto('/?panel=dns&dns-endpoints&dns-limitations', { waitUntil: 'domcontentloaded' });
+  const notes = page.getByTestId('dns-capability-notes');
+  await expect(notes).toBeVisible();
+  await expect(notes).not.toHaveAttribute('open', '');
+  await expect(notes).toContainText('内核 DNS 能力与边界说明（5 项，非当前错误）');
+
+  // Ordinary UDP split dispatch stays savable even with all 4 limitations + unknown code present
+  const save = page.getByRole('button', { name: '保存客户端默认 DNS', exact: true });
+  await expect(save).toBeEnabled();
+
+  // Expanding reveals categorized Chinese descriptions, suggestions, and raw codes
+  await notes.locator('summary').click();
+  await expect(notes).toHaveAttribute('open', '');
+  await expect(notes).toContainText('DoQ 上游暂不支持指定出口');
+  await expect(notes).toContainText('系统解析器由操作系统选择出口');
+  await expect(notes).toContainText('ECH 握手内层主机名不可还原');
+  await expect(notes).toContainText('应用自带加密 DNS 可能绕过本机劫持');
+  await expect(notes).toContainText('内核声明的附加 DNS 能力边界');
+  await expect(notes).toContainText('dns_future_unknown_code');
+  await expect(notes.getByRole('button', { name: '复制原始诊断码', exact: true })).toBeVisible();
+
+  // Toggling DNS hijack reveals contextual takeover note
+  await page.getByRole('switch', { name: 'DNS 劫持', exact: true }).click();
+  await expect(page.getByText(/应用或浏览器自带的 DoH\/DoT\/DoQ 查询会绕过本机 53 端口劫持/)).toBeVisible();
+
+  // Contextual hints inside server dialog for system and DoQ
+  await page.getByRole('button', { name: '新增', exact: true }).first().click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'DNS 服务器协议' }).click();
+  await page.getByRole('option', { name: 'system', exact: true }).click();
+  await expect(dialog).toContainText('系统解析器由操作系统选择出口');
+  await dialog.getByRole('button', { name: 'DNS 服务器协议' }).click();
+  await page.getByRole('option', { name: 'DoQ', exact: true }).click();
+  await expect(dialog).toContainText('当前内核不支持 DoQ 经指定出口转发');
+  await dialog.getByRole('button', { name: '取消', exact: true }).click();
+});

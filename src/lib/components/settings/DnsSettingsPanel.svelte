@@ -91,7 +91,7 @@
   import { onMount, onDestroy } from 'svelte';
   import MobileSettingsDraftGuard from '$lib/components/mobile/MobileSettingsDraftGuard.svelte';
   import { settingsDraftKey, captureSettingsDraftRead, canAcceptSettingsDraftRead } from '$lib/features/mobile/settings-draft';
-  import { AlertTriangle, Braces, ChevronDown, ChevronUp, FileDiff, Pencil, Plus, RefreshCw, RotateCcw, Save, Server, Trash2 } from '@lucide/svelte';
+  import { AlertTriangle, Braces, ChevronDown, ChevronUp, Copy, FileDiff, Info, Pencil, Plus, RefreshCw, RotateCcw, Save, Server, Trash2 } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import ErrorRecoveryActions from '$lib/components/core/ErrorRecoveryActions.svelte';
   import * as Dialog from '$lib/components/ui/dialog';
@@ -100,9 +100,12 @@
   import { Switch } from '$lib/components/ui/switch';
   import {
     DNS_DETOUR_ROUTE_FINAL,
+    classifyDnsLimitations,
     createDefaultDnsConfig,
     createRecommendedDnsConfig,
     createDnsServer,
+    describeDnsLimitation,
+    formatDnsLimitationsDiagnostic,
     getDnsKernelCompatibility,
     getDnsAddressFamilyPolicy,
     parseDnsConfig,
@@ -196,7 +199,21 @@
     ruleSetTags: ruleSetReferencesKnown ? ruleSetTags : undefined,
     routeTargetTags: routeTargetsKnown ? routeTargetTags : undefined,
     features: compatibility.features,
+    limitations: compatibility.limitations,
   }) : []);
+  const classifiedLimitations = $derived(classifyDnsLimitations(compatibility.limitations));
+  let copiedLimitations = $state(false);
+  async function copyLimitationsDiagnostic() {
+    const text = formatDnsLimitationsDiagnostic(compatibility.limitations);
+    if (!text) return;
+    try {
+      await navigator.clipboard?.writeText(text);
+      copiedLimitations = true;
+      setTimeout(() => { copiedLimitations = false; }, 1800);
+    } catch {
+      copiedLimitations = false;
+    }
+  }
   const errors = $derived(issues.filter((issue) => issue.severity === 'error'));
   const warnings = $derived(issues.filter((issue) => issue.severity === 'warning'));
   const danglingRuleTags = $derived(draft && ruleSetReferencesKnown ? draft.dns.dispatch.flatMap((rule) => {
@@ -394,12 +411,7 @@
   }
 
   function limitationLabel(code: string): string {
-    return ({
-      dns_encrypted_client_queries_not_intercepted: '无法劫持应用自带的加密 DNS 查询',
-      dns_ech_hostname_recovery_unavailable: '无法从 ECH 恢复主机名',
-      dns_doq_detour_unsupported: 'DoQ 上游暂不支持 detour',
-      tun_dns_hijack_unavailable: '当前构建不支持 TUN DNS 劫持',
-    } as Record<string, string>)[code] ?? code;
+    return describeDnsLimitation(code).title;
   }
 
   function changeDispatchConditionType(value: string) {
@@ -1029,7 +1041,13 @@
   </section>
 
   <section class="section row-section">
-    <div><strong>DNS 劫持</strong><span>让 TUN 的 53 端口查询交给 Zero DNS。关闭劫持时，TUN 仍可使用系统 DNS。</span></div>
+    <div>
+      <strong>DNS 劫持</strong>
+      <span>让 TUN 的 53 端口查询交给 Zero DNS。关闭劫持时，TUN 仍可使用系统 DNS。</span>
+      {#if draft.dnsHijack && classifiedLimitations.takeover.some((item) => item.code === 'dns_encrypted_client_queries_not_intercepted')}
+        <small class="inline-boundary-hint">说明：应用或浏览器自带的 DoH/DoT/DoQ 查询会绕过本机 53 端口劫持，与客户端自身使用加密 DNS 上游无关。</small>
+      {/if}
+    </div>
     <Switch checked={draft.dnsHijack} onCheckedChange={(checked) => { if (draft) { draft.dnsHijack = checked; touch(); } }} disabled={compatibility.features?.tunDnsHijack.state === 'unsupported'} aria-label="DNS 劫持" />
   </section>
 
@@ -1317,14 +1335,48 @@
         </div>
       </section>
 
-  {#if compatibility.limitations?.length}
-    <div class="boundary"><AlertTriangle /><span>{compatibility.limitations.map(limitationLabel).join('；')}</span></div>
+  {#if classifiedLimitations.all.length > 0}
+    <details class="capability-notes" data-testid="dns-capability-notes">
+      <summary>
+        <span class="capability-summary-title">
+          <Info class="h-3.5 w-3.5 shrink-0" />
+          <strong>内核 DNS 能力与边界说明（{classifiedLimitations.all.length} 项，非当前错误）</strong>
+        </span>
+        <span class="capability-summary-hint">仅说明运行内核的能力边界，不阻塞普通 UDP/DoH 分流保存</span>
+      </summary>
+      <div class="capability-notes-body">
+        <div class="capability-notes-toolbar">
+          <span>以下条目来自运行中内核的能力声明，具体冲突仅在对应协议或开关处生效。</span>
+          <Button type="button" variant="outline" size="xs" onclick={copyLimitationsDiagnostic}>
+            <Copy class="h-3 w-3" />{copiedLimitations ? '已复制诊断码' : '复制原始诊断码'}
+          </Button>
+        </div>
+        <ul class="capability-notes-list">
+          {#each classifiedLimitations.all as item (item.code)}
+            <li class="capability-note-item">
+              <div class="capability-note-head">
+                <span class="capability-note-category">{item.categoryLabel}</span>
+                <strong>{item.title}</strong>
+                <code class="capability-note-code">{item.code}</code>
+              </div>
+              <p>{item.summary}</p>
+              <small>建议：{item.suggestion}</small>
+            </li>
+          {/each}
+        </ul>
+      </div>
+    </details>
   {/if}
   {#if warnings.length}<div class="issues warning">{#each warnings as issue}<div>{issue.message}</div>{/each}</div>{/if}
   {#if errors.length}<div class="issues error">{#each errors as issue}<div>{issue.field}：{issue.message}</div>{/each}</div>{/if}
   {#if error}
     <div class="issues error" role="alert">
-      <div>{error}</div>
+      <div class="runtime-error-head">
+        <strong>DNS 保存或运行校验失败</strong>
+        {#if errorCode}<code class="capability-note-code">{errorCode}</code>{/if}
+      </div>
+      <div>原因：{error}</div>
+      <small>建议：请核对上方对应服务器地址、连接方式与分流规则，或打开“最终配置”检查实际下发内容后再重试。</small>
       <ErrorRecoveryActions code={errorCode} context="dns" onretry={save} />
     </div>
   {/if}
@@ -1374,7 +1426,9 @@
         </div>
 
         {#if serverDraft.type === 'system'}
-          <div class="system-note">system 使用操作系统 DNS，可作为公共 DNS 不可用时的降级选项。</div>
+          <div class="system-note">
+            <strong>系统解析器由操作系统选择出口</strong>：无法绑定到指定 WireGuard 端点或代理出站。如需通过指定端点访问内网或特定 DNS，请改用显式 UDP、DoH 或 DoT 上游。
+          </div>
         {:else}
           <div class="dialog-field-grid">
             <label>
@@ -1451,7 +1505,9 @@
                 {#if !routeTargetsKnown}<small>出站或策略组读取不完整，仅显示已读取的选项。</small>{/if}
               </label>
             {:else}
-              <div class="system-note wide">DoQ 暂不支持经由代理连接。</div>
+              <div class="system-note wide">
+                <strong>当前内核不支持 DoQ 经指定出口转发</strong>（<code>dns_doq_detour_unsupported</code>）：使用 DoQ 时将直接连接；如需经由指定端点或出站转发，请改用 UDP、DoH 或 DoT。
+              </div>
             {/if}
           </div>
         {/if}
@@ -2259,9 +2315,8 @@
     overflow-wrap: anywhere;
   }
 
-  .boundary,
   .issues {
-    display: flex;
+    display: block;
     gap: 7px;
     margin-top: 12px;
     padding: 9px 10px;
@@ -2271,13 +2326,123 @@
     font-size: 11.5px;
   }
 
-  .boundary :global(svg) {
-    width: 14px;
-    flex: none;
+  .inline-boundary-hint {
+    display: block;
+    margin-top: 4px;
+    color: var(--muted-foreground);
+    font-size: 11px;
+    line-height: 1.45;
   }
 
-  .issues {
-    display: block;
+  .capability-notes {
+    margin-top: 12px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    font-size: 12px;
+  }
+
+  .capability-notes summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 9px 12px;
+    cursor: pointer;
+    list-style: none;
+  }
+
+  .capability-summary-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--foreground);
+  }
+
+  .capability-summary-hint {
+    color: var(--muted-foreground);
+    font-size: 11px;
+  }
+
+  .capability-notes-body {
+    border-top: 1px solid var(--border);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .capability-notes-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    color: var(--muted-foreground);
+    font-size: 11.5px;
+  }
+
+  .capability-notes-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .capability-note-item {
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--card);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .capability-note-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .capability-note-category {
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--muted);
+    color: var(--muted-foreground);
+    font-size: 10.5px;
+    font-weight: 500;
+  }
+
+  .capability-note-code {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--muted);
+    color: var(--muted-foreground);
+  }
+
+  .capability-note-item p {
+    margin: 0;
+    color: var(--foreground);
+    line-height: 1.45;
+  }
+
+  .capability-note-item small {
+    color: var(--muted-foreground);
+    line-height: 1.4;
+  }
+
+  .runtime-error-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
   }
 
   .issues.warning {

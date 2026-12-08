@@ -150,16 +150,20 @@
 
   $effect(() => {
     const el = workspaceEl;
+    const isActive = active;
     if (!el || mobile || typeof ResizeObserver === 'undefined') {
       narrowDesktop = false;
       return;
     }
     const update = (width: number) => {
-      const nextNarrow = width > 0 && width < 760;
+      if (width <= 0) return;
+      const nextNarrow = width < 760;
       narrowDesktop = nextNarrow;
       if (!nextNarrow) narrowEditOpen = false;
     };
-    update(el.clientWidth);
+    if (isActive) {
+      update(el.clientWidth);
+    }
     const observer = new ResizeObserver((entries) => {
       const width = entries[0]?.contentRect.width ?? el.clientWidth;
       update(width);

@@ -22,6 +22,106 @@ import type {
   DnsSettingsInput,
 } from '$lib/types/dns';
 
+export type DnsLimitationCategory = 'protocol' | 'egress' | 'takeover' | 'diagnostics' | 'other';
+
+export interface DnsLimitationInfo {
+  code: string;
+  category: DnsLimitationCategory;
+  categoryLabel: string;
+  title: string;
+  summary: string;
+  suggestion: string;
+  known: boolean;
+}
+
+export interface ClassifiedDnsLimitations {
+  all: DnsLimitationInfo[];
+  protocol: DnsLimitationInfo[];
+  egress: DnsLimitationInfo[];
+  takeover: DnsLimitationInfo[];
+  diagnostics: DnsLimitationInfo[];
+  other: DnsLimitationInfo[];
+}
+
+const KNOWN_DNS_LIMITATIONS: Record<string, Omit<DnsLimitationInfo, 'code' | 'known'>> = {
+  dns_doq_detour_unsupported: {
+    category: 'protocol',
+    categoryLabel: '协议与出口边界',
+    title: 'DoQ 上游暂不支持指定出口',
+    summary: '当前内核的 DoQ 上游不支持经由指定出站或端点转发；普通 UDP、DoH、DoT 上游不受影响。',
+    suggestion: '如需经指定出口查询 DNS，请改用 UDP、DoH 或 DoT；使用 DoQ 时请选择直接连接。',
+  },
+  dns_system_upstream_no_egress_binding: {
+    category: 'egress',
+    categoryLabel: '协议与出口边界',
+    title: '系统解析器由操作系统选择出口',
+    summary: 'system 解析器直接调用操作系统解析栈，不支持绑定到指定 WireGuard 端点或代理出站。',
+    suggestion: '如需通过指定端点访问内网或特定 DNS，请新建显式 UDP、DoH 或 DoT 上游并设置连接方式。',
+  },
+  dns_ech_hostname_recovery_unavailable: {
+    category: 'diagnostics',
+    categoryLabel: '域名识别诊断',
+    title: 'ECH 握手内层主机名不可还原',
+    summary: 'ECH 会加密 TLS 握手中的内层主机名，无法从密文直接还原域名；常规 DNS 分流不依赖解密 ECH。',
+    suggestion: '此项仅影响依赖 SNI 的域名识别诊断，不需要为此修改普通 DNS 分流配置。',
+  },
+  dns_encrypted_client_queries_not_intercepted: {
+    category: 'takeover',
+    categoryLabel: '本机接管边界',
+    title: '应用自带加密 DNS 可能绕过本机劫持',
+    summary: '浏览器或应用内置的 DoH/DoT/DoQ 查询不会经过本机 53 端口，与客户端自身配置加密 DNS 上游无关。',
+    suggestion: '若希望应用统一走客户端 DNS 分流，请在对应应用设置中关闭内置安全 DNS。',
+  },
+  tun_dns_hijack_unavailable: {
+    category: 'takeover',
+    categoryLabel: '本机接管边界',
+    title: '当前内核构建不支持 TUN DNS 劫持',
+    summary: '当前运行内核未启用 TUN 53 端口 DNS 劫持能力。',
+    suggestion: '请关闭 DNS 劫持开关，或切换到支持 TUN DNS 劫持的内核版本。',
+  },
+};
+
+export function describeDnsLimitation(code: string): DnsLimitationInfo {
+  const normalized = code.trim();
+  const known = KNOWN_DNS_LIMITATIONS[normalized];
+  if (known) {
+    return { code: normalized, known: true, ...known };
+  }
+  return {
+    code: normalized,
+    category: 'other',
+    categoryLabel: '其他内核边界说明',
+    title: '内核声明的附加 DNS 能力边界',
+    summary: '当前内核上报了尚未收录中文说明的 DNS 能力边界代码；它属于能力说明而非当前查询错误，不阻塞常规保存。',
+    suggestion: '如需排查特定场景，请复制原始能力代码附带到诊断信息中。',
+    known: false,
+  };
+}
+
+export function classifyDnsLimitations(codes: readonly string[] | undefined): ClassifiedDnsLimitations {
+  const seen = new Set<string>();
+  const all: DnsLimitationInfo[] = [];
+  for (const raw of codes ?? []) {
+    const code = raw.trim();
+    if (!code || seen.has(code)) continue;
+    seen.add(code);
+    all.push(describeDnsLimitation(code));
+  }
+  return {
+    all,
+    protocol: all.filter((item) => item.category === 'protocol'),
+    egress: all.filter((item) => item.category === 'egress'),
+    takeover: all.filter((item) => item.category === 'takeover'),
+    diagnostics: all.filter((item) => item.category === 'diagnostics'),
+    other: all.filter((item) => item.category === 'other'),
+  };
+}
+
+export function formatDnsLimitationsDiagnostic(codes: readonly string[] | undefined): string {
+  const classified = classifyDnsLimitations(codes);
+  return classified.all.map((item) => `${item.code}: ${item.title}`).join('\n');
+}
+
 export type DnsKernelCompatibility = {
   status: 'supported' | 'unsupported' | 'unknown';
   apiVersion?: string;
@@ -36,6 +136,7 @@ export interface DnsValidationContext {
   ruleSetTags?: ReadonlySet<string>;
   routeTargetTags?: ReadonlySet<string>;
   features?: ClientKernelFeatures;
+  limitations?: readonly string[];
 }
 
 export interface DnsAutomaticDefaults {
@@ -392,10 +493,12 @@ export function validateDnsDraft(
         });
       }
       const detour = server.detour?.trim();
-      if (detour && server.type === 'doq') {
+      const doqDetourUnsupported = !context.limitations
+        || context.limitations.includes('dns_doq_detour_unsupported');
+      if (detour && server.type === 'doq' && doqDetourUnsupported) {
         issues.push({
           field: `servers.${name}.detour`,
-          message: 'DoQ 暂不支持通过出站转发，请移除 detour 或改用 DoH/DoT',
+          message: '当前内核不支持 DoQ 经指定出口转发，请移除连接方式或改用 UDP/DoH/DoT',
           severity: 'error',
         });
       } else if (detour

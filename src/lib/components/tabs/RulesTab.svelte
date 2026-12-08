@@ -150,20 +150,48 @@
 </script>
 
 {#snippet sections()}
-  <div class="rule-sections" role="group" aria-label="路由与规则集页面">
-    <Button variant={routeSection ? 'ghost' : 'outline'} size="xs" aria-pressed={!routeSection} onclick={() => selectSection(false)}>规则集</Button>
-    <Button variant={routeSection ? 'outline' : 'ghost'} size="xs" aria-pressed={routeSection} onclick={() => selectSection(true)}>路由规则</Button>
+  <div class="rules-top-toolbar">
+    <div class="rule-sections" role="group" aria-label="路由与规则集页面">
+      <Button
+        variant={routeSection ? 'ghost' : 'secondary'}
+        size="xs"
+        aria-pressed={!routeSection}
+        onclick={() => selectSection(false)}
+      >
+        规则集
+      </Button>
+      <Button
+        variant={routeSection ? 'secondary' : 'ghost'}
+        size="xs"
+        aria-pressed={routeSection}
+        onclick={() => selectSection(true)}
+      >
+        路由规则
+      </Button>
+    </div>
   </div>
 {/snippet}
 
-{#if mobileRoute}{@render sections()}{/if}
-{#if routeMounted}
-  <div class:hidden={!routeSection} class="route-section">
-    <RouteRulesWorkspace bind:this={routeWorkspace} active={routeSection} />
-  </div>
-{/if}
+<div class="rules-tab-shell" class:mobile={Boolean(mobileRoute)}>
+  {@render sections()}
 
-<div class:hidden={routeSection} class="desk-card rules-root animate-fade-in">
+  {#if routeMounted}
+    <div
+      class="route-section workspace-pane"
+      data-rules-pane="routes"
+      hidden={!routeSection}
+      inert={!routeSection}
+    >
+      <RouteRulesWorkspace bind:this={routeWorkspace} active={routeSection} />
+    </div>
+  {/if}
+
+  <div
+    class="desk-card rules-root workspace-pane animate-fade-in"
+    data-rules-pane="rule-sets"
+    hidden={routeSection}
+    inert={routeSection}
+  >
   <div class="panel-header">
     <span class="summary-counts">
       {#if activeConfig}
@@ -289,9 +317,8 @@
       {/if}
     </div>
   {/if}
+  </div>
 </div>
-
-{#if !mobileRoute}{@render sections()}{/if}
 
 <DraggableModal
   title={builtinDetails?.name ?? '内置规则集'}
@@ -327,10 +354,12 @@
 </DraggableModal>
 
 <style>
-  .rule-sections { display: flex; gap: 6px; padding: 6px 0; justify-content: flex-end; }
-  .route-section { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-  .hidden { display: none; }
-  .rules-root { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .rules-tab-shell { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
+  .rules-top-toolbar { flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .rule-sections { display: inline-flex; align-items: center; gap: 4px; padding: 3px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+  .route-section { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .rules-root { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .workspace-pane[hidden] { display: none !important; }
   .panel-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 14px; border-bottom: 1px solid var(--border); }
   .summary-counts { font-size: 12px; color: var(--muted-foreground); }
   .header-actions { display: flex; align-items: center; gap: 6px; }

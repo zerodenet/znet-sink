@@ -21,7 +21,25 @@ const builtinRuleSets: BuiltinRuleSet[] = [
   { id: 'cn-domain', tag: 'cn-domain', name: '中国大陆域名', artifactSha256: 'b'.repeat(64), entryCount: 111868, provenance: { repository: 'zerodenet/rules', revision: 'v1', license: 'MPL-2.0', sourceUrl: '', sourceSha256: 'b'.repeat(64), irSha256: 'b'.repeat(64) } },
 ];
 export const listBuiltinRuleSets = async (): Promise<BuiltinRuleSet[]> => {
-  if (new URLSearchParams(location.search).get('mode') === 'rule-read-failure') throw new Error('Rule inventory unavailable');
+  const params = new URLSearchParams(location.search);
+  if (params.get('mode') === 'rule-read-failure') throw new Error('Rule inventory unavailable');
+  if (params.has('many-rules')) {
+    return Array.from({ length: 28 }, (_, i) => ({
+      id: `builtin-${i + 1}`,
+      tag: `builtin-${i + 1}`,
+      name: `内置规则集 ${i + 1}`,
+      artifactSha256: `${(i + 1).toString(16).padStart(2, '0')}`.repeat(32),
+      entryCount: 100 + i * 25,
+      provenance: {
+        repository: 'zerodenet/rules',
+        revision: 'v1',
+        license: 'MPL-2.0',
+        sourceUrl: '',
+        sourceSha256: 'a'.repeat(64),
+        irSha256: 'a'.repeat(64),
+      },
+    }));
+  }
   return structuredClone(builtinRuleSets);
 };
 export const updateConfigRuleSet = async (configId: string, _tag: string): Promise<[ProxyConfig, ApplyOutcome | null]> => [await getProxyConfig(configId), null];
@@ -277,7 +295,28 @@ export const getConfigProxyNodes = async () => {
   return [{ tag: 'wg-a', protocol: 'wireguard', udp: true }, { tag: 'node-a', protocol: 'socks5' }];
 };
 export const guiInspectDnsEffectiveConfig = async () => { throw new Error('No kernel in UI fixture'); };
-export const getGuiZeroCapabilities = async () => isCapabilitiesPanel() ? capabilityFixture() : ({ available: false, globalLimitations: [] });
+export const getGuiZeroCapabilities = async () => {
+  if (isCapabilitiesPanel()) return capabilityFixture();
+  const params = new URLSearchParams(location.search);
+  if (params.has('dns-limitations')) {
+    return {
+      available: true,
+      apiVersion: 'zero.api.v2',
+      schemaVersion: 'zero.event.v2',
+      features: ['dns_split_dispatch', 'tun_dns_hijack_udp_tcp', 'tun_dns_system_auto', 'dns_address_family_policy', 'dns_fake_ip_dual_stack', 'dns_real_reverse_mapping'],
+      buildFeatures: ['dns'],
+      globalLimitations: [
+        'dns_doq_detour_unsupported',
+        'dns_system_upstream_no_egress_binding',
+        'dns_ech_hostname_recovery_unavailable',
+        'dns_encrypted_client_queries_not_intercepted',
+        'dns_future_unknown_code',
+      ],
+      contracts: { capabilities: { current: 1, minimumSupported: 1 }, controlApi: { current: 2, minimumSupported: 2 } },
+    };
+  }
+  return { available: false, globalLimitations: [] };
+};
 export const getGuiCapabilitiesSnapshot = async () => ({ management: [], proxyFeatures: [] });
 export const getCoreRuntime = async () => null;
 export const getCoreStats = async () => null;
