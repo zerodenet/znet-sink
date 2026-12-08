@@ -89,27 +89,10 @@
 			? 'shadow-[0_0.5px_0_var(--m-line)]'
 			: ''}"
 	>
-		<div class="relative flex h-[48px] items-center justify-end">
-			<h1 class="pointer-events-none absolute left-1/2 -translate-x-1/2 truncate text-center text-[17px] leading-[22px] font-semibold tracking-[-0.015em] text-m-text">连接</h1>
-
-			<div class="z-10 flex shrink-0 items-center">
-				<button
-					data-slot="surface-button"
-					type="button"
-					disabled={!mobileApp.flowCloseSupported || mobileApp.connections.length === 0}
-					onclick={() => mobileNav.openSheet({ kind: 'connections-close-all' })}
-					class="-mr-1 inline-flex min-h-[44px] items-center justify-end px-1 text-[15px] leading-[20px] font-medium tracking-normal text-m-red-text active:opacity-70 disabled:pointer-events-none disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
-				>
-					批量关闭
-				</button>
-			</div>
+		<div class="relative flex h-[48px] items-center justify-center">
+			<h1 class="truncate text-center text-[17px] leading-[22px] font-semibold tracking-[-0.015em] text-m-text">连接</h1>
 		</div>
 	</header>
-	{#if !mobileApp.flowCloseSupported}
-		<p class="shrink-0 bg-m-bg px-4 pt-1 text-right text-[12px] leading-[17px] font-normal text-m-muted">
-			暂不支持手动断开连接
-		</p>
-	{/if}
 
 	<div class="flex flex-none flex-wrap items-center gap-x-2 gap-y-3 px-4 pt-2 pb-2.5">
 		{#each ROUTE_CHIPS as chip (chip.id)}

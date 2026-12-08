@@ -310,18 +310,16 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     expect(Math.abs(ntBox!.x + ntBox!.width / 2 - 195)).toBeLessThanOrEqual(2);
     expect(ntBox!.x + ntBox!.width).toBeLessThan(npBox!.x - 8);
 
-    // 2. ConnectionsView
+    // 2. ConnectionsView (centered 48px title only; batch-close button removed)
     await openUiPolishFixture(page, 'connections');
     const connHeader = page.locator('header').first();
     const connTitle = page.getByRole('heading', { name: '连接', exact: true });
-    const connCloseBtn = page.getByRole('button', { name: '批量关闭' });
+    await expect(page.getByRole('button', { name: '批量关闭' })).toHaveCount(0);
     const chBox = await connHeader.boundingBox();
     const ctBox = await connTitle.boundingBox();
-    const ccBox = await connCloseBtn.boundingBox();
-    expect(chBox && ctBox && ccBox).toBeTruthy();
+    expect(chBox && ctBox).toBeTruthy();
     expect(chBox!.height).toBeLessThanOrEqual(52);
     expect(Math.abs(ctBox!.x + ctBox!.width / 2 - 195)).toBeLessThanOrEqual(2);
-    expect(ctBox!.x + ctBox!.width).toBeLessThan(ccBox!.x - 8);
 
     // 3. SettingsView
     await openUiPolishFixture(page, 'settings');

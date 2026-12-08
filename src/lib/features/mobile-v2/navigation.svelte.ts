@@ -59,7 +59,6 @@ export type MobileV2Sheet =
 	  }
 	| { kind: 'node-sort' }
 	| { kind: 'connection-filter' }
-	| { kind: 'connections-close-all' }
 	| { kind: 'profile-delete'; profileId: string; profileName: string };
 
 export type {

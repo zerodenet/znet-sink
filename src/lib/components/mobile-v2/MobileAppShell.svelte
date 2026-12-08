@@ -32,7 +32,6 @@
 	import ConnectionsView from './connections/ConnectionsView.svelte';
 	import ConnectionDetailView from './connections/ConnectionDetailView.svelte';
 	import ConnectionFilterSheet from './connections/ConnectionFilterSheet.svelte';
-	import CloseAllConnectionsSheet from './connections/CloseAllConnectionsSheet.svelte';
 
 	// Module 4: Profiles & Import
 	import ProfileDetailView from './profiles/ProfileDetailView.svelte';
@@ -457,8 +456,6 @@
 			<NodeSortSheet />
 		{:else if mobileNav.sheet.kind === 'connection-filter'}
 			<ConnectionFilterSheet />
-		{:else if mobileNav.sheet.kind === 'connections-close-all'}
-			<CloseAllConnectionsSheet />
 		{:else if mobileNav.sheet.kind === 'profile-delete'}
 			<ProfileDeleteSheet
 				profileId={mobileNav.sheet.profileId}
