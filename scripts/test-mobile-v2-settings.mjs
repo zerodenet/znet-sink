@@ -3143,7 +3143,7 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   });
   assert.equal(mdnsOnlyWebRtc.tone, 'ok');
 
-  // 2. Pure static-exit-draft.svelte.ts logic
+  // 2. Pure static-exit-draft.svelte.ts logic (redesigned multi-proxy, 3 modes, 10 protocols incl. SSH, topology)
   const staticExitSrc = readFileSync('src/lib/features/mobile-v2/static-exit-draft.svelte.ts', 'utf8');
   const seStart = staticExitSrc.indexOf("export const STATIC_EXIT_DRAFT_STORAGE_KEY = 'zero.mobile.staticExitDraft.v1';");
   const seEnd = staticExitSrc.indexOf('function readStoredStaticExitDraft(): StaticExitDraft {');
@@ -3153,36 +3153,83 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
     { mode: 'strip' },
   );
   const se = new Function(
-    `${seJs}\nreturn { STATIC_EXIT_DRAFT_STORAGE_KEY, STATIC_EXIT_PROTOCOLS, STATIC_EXIT_SAMPLES, createDefaultStaticExitDraft, parseStaticExitDraftJson, formatStaticExitSummary, buildStaticExitChainPreview, validateStaticExitDraft };`,
+    `${seJs}\nreturn { STATIC_EXIT_DRAFT_STORAGE_KEY, STATIC_EXIT_MODES, STATIC_EXIT_PROTOCOLS, STATIC_EXIT_RELAY_STRATEGIES, STATIC_EXIT_SCOPES, createDefaultStaticExitDraft, createNextStaticExitProxyEntry, sanitizeStaticExitDraft, parseStaticExitDraftJson, formatStaticExitSummary, validateStaticExitDraft, buildStaticExitTopology };`,
   )();
 
   assert.equal(se.STATIC_EXIT_DRAFT_STORAGE_KEY, 'zero.mobile.staticExitDraft.v1');
-  assert.equal(se.STATIC_EXIT_SAMPLES.length, 2);
   assert.deepEqual(
-    se.STATIC_EXIT_SAMPLES.map((s) => s.buttonLabel),
-    ['示例落地 A', '示例落地 B'],
+    se.STATIC_EXIT_MODES.map((m) => m.label),
+    ['代理模式', '国内直连', '链式代理'],
   );
-  assert.ok(se.STATIC_EXIT_SAMPLES[0].patch.host.startsWith('198.51.100.'));
-  assert.ok(se.STATIC_EXIT_SAMPLES[1].patch.host.startsWith('203.0.113.'));
+  assert.deepEqual(
+    se.STATIC_EXIT_PROTOCOLS.map((p) => p.label),
+    ['SOCKS5', 'HTTP(S)', 'Shadowsocks', 'Trojan', 'VMess', 'VLESS', 'Hysteria2', 'mieru', 'WireGuard', 'SSH'],
+  );
+  assert.equal(se.STATIC_EXIT_PROTOCOLS.some((p) => /anytls|tuic/i.test(p.label) || /anytls|tuic/i.test(p.value)), false);
+  assert.deepEqual(
+    se.STATIC_EXIT_RELAY_STRATEGIES.map((r) => r.label),
+    ['自动选择最快节点', '跟随当前已选节点', '指定中转分组'],
+  );
+  assert.deepEqual(
+    se.STATIC_EXIT_SCOPES.map((s) => s.label),
+    ['仅 AI 服务', 'AI + 流媒体 / 自定义域名', '全部代理流量'],
+  );
 
   const defDraft = se.createDefaultStaticExitDraft();
   assert.equal(defDraft.enabled, false);
+  assert.equal(defDraft.mode, 'chained');
   assert.equal(defDraft.scope, 'ai-only');
+  assert.equal(defDraft.proxies.length, 2);
+  assert.equal(defDraft.proxies[0].host, '');
   assert.equal(se.formatStaticExitSummary(defDraft), '未启用');
   assert.equal(se.formatStaticExitSummary({ ...defDraft, enabled: true, mode: 'chained' }), '链式 · 原型');
-  assert.equal(se.formatStaticExitSummary({ ...defDraft, enabled: true, mode: 'direct' }), '直连 · 原型');
+  assert.equal(se.formatStaticExitSummary({ ...defDraft, enabled: true, mode: 'direct-cn' }), '直连 · 原型');
+  assert.equal(se.formatStaticExitSummary({ ...defDraft, enabled: true, mode: 'proxy' }), '代理 · 原型');
 
-  assert.deepEqual(
-    se.buildStaticExitChainPreview({ ...defDraft, mode: 'chained', relayStrategy: 'auto-fastest', name: '🇺🇸 美国住宅 SOCKS5' }),
-    ['本机', '中转节点（自动优选）', '🇺🇸 美国住宅 SOCKS5'],
-  );
-  assert.deepEqual(
-    se.buildStaticExitChainPreview({ ...defDraft, mode: 'direct', name: '🇯🇵 日本家宽 HTTP' }),
-    ['本机', '🇯🇵 日本家宽 HTTP'],
-  );
+  // Legacy single-entry v1 draft migrates cleanly and maps legacy mode 'direct' -> 'proxy'
+  const migrated = se.sanitizeStaticExitDraft({
+    enabled: true,
+    mode: 'direct',
+    protocol: 'ssh',
+    name: '自购出口',
+    host: '198.51.100.10',
+    port: '22',
+  });
+  assert.equal(migrated.mode, 'proxy');
+  assert.equal(migrated.proxies.length, 1);
+  assert.equal(migrated.proxies[0].protocol, 'ssh');
+  assert.equal(migrated.proxies[0].name, '自购出口');
+
+  // Multi-proxy addition and per-entry validation
+  const addedEntry = se.createNextStaticExitProxyEntry(defDraft.proxies);
+  const multiDraft = {
+    ...defDraft,
+    enabled: true,
+    proxies: [
+      { ...defDraft.proxies[0], host: '10.0.0.1', port: '1080' },
+      { ...defDraft.proxies[1], host: '10.0.0.2', port: '8080' },
+      { ...addedEntry, protocol: 'ssh', name: 'SSH 出口 C', host: '10.0.0.3', port: '22' },
+    ],
+    selectedProxyId: addedEntry.id,
+  };
+  assert.equal(se.validateStaticExitDraft(multiDraft).ok, true);
+  const badPortRes = se.validateStaticExitDraft({
+    ...multiDraft,
+    proxies: multiDraft.proxies.map((p, i) => (i === 2 ? { ...p, port: '99999' } : p)),
+  });
+  assert.equal(badPortRes.ok, false);
+  assert.equal(badPortRes.invalidProxyId, addedEntry.id);
   assert.equal(se.parseStaticExitDraftJson('{broken json').enabled, false);
-  assert.equal(se.validateStaticExitDraft({ ...defDraft, port: '1080' }).ok, true);
-  assert.equal(se.validateStaticExitDraft({ ...defDraft, port: '99999' }).ok, false);
+
+  // Topology shows only names and flow direction (never host/port), marks sample data
+  const topo = se.buildStaticExitTopology(multiDraft);
+  assert.equal(topo.isSampleData, true);
+  assert.equal(topo.proxyCount, 3);
+  assert.equal(topo.proxyNodes.length, 3);
+  const topoJson = JSON.stringify(topo);
+  assert.equal(topoJson.includes('10.0.0.'), false, 'topology must never expose server address');
+  assert.equal(topoJson.includes(':1080') || topoJson.includes(':8080'), false, 'topology must never expose port');
+  assert.equal(/clash|karing/i.test(topoJson), false, 'topology must never include Clash or Karing brand');
 
   // 3. Shared mainstream User-Agent presets & custom UA preservation
   const helpersSrc = readFileSync('src/lib/features/mobile-v2/helpers.ts', 'utf8');
@@ -3294,21 +3341,39 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   assert.match(leakViewSrc, /BrowserLeaks WebRTC 检测/);
   assert.match(leakViewSrc, /BrowserLeaks IP 检测/);
 
-  // StaticExitProxyView prototype honesty & interactive sections
-  assert.match(staticExitViewSrc, /<MobileSubHeader title="静态出口代理" \/>/);
+  // StaticExitProxyView redesigned prototype honesty, dropdowns, multi-proxy list & bottom topology
+  assert.match(staticExitViewSrc, /<MobileSubHeader title="静态出口代理" right=\{saveBtn\} \/>/);
   assert.match(staticExitViewSrc, /界面原型 · 方案确认后接入内核生效/);
-  assert.match(staticExitViewSrc, /链路预览（\{chainHops\.length\} 跳）/);
-  assert.doesNotMatch(staticExitViewSrc, /实时链路预览|链式 · 原型|直连 · 原型/);
+  assert.doesNotMatch(staticExitViewSrc, /保存原型草稿/);
+  assert.doesNotMatch(staticExitViewSrc, /链路预览|chainHops|ArrowDown|ArrowRight/);
+  assert.doesNotMatch(staticExitViewSrc, /STATIC_EXIT_SAMPLES|applySample|RFC 5737|198\.51\.100|203\.0\.113|美国住宅|日本家宽/);
+  assert.doesNotMatch(staticExitViewSrc, /链式出口|直连出口|SegmentedControl/);
+  assert.doesNotMatch(staticExitViewSrc, /Clash|Karing/i);
   assert.doesNotMatch(staticExitViewSrc, /\bfont-mono\b/);
-  assert.match(staticExitViewSrc, /ArrowDown/);
   assert.match(staticExitViewSrc, /启用静态出口代理/);
-  assert.match(staticExitViewSrc, /链式出口/);
-  assert.match(staticExitViewSrc, /直连出口/);
-  assert.match(staticExitViewSrc, /静态落地节点/);
-  assert.match(staticExitViewSrc, /前置中转节点/);
+  assert.match(staticExitViewSrc, /出口模式/);
+  assert.match(staticExitViewSrc, /STATIC_EXIT_MODES/);
+  assert.match(staticExitViewSrc, /静态代理/);
+  assert.match(staticExitViewSrc, /添加代理/);
+  assert.match(staticExitViewSrc, /STATIC_EXIT_PROTOCOLS/);
+  // Protocol dropdown hangs above the protocol row without 320px/288px cap or scroll arrows; shared select defaults stay intact for DNS
+  const selectContentSrc = readFileSync('src/lib/components/ui/select/select-content.svelte', 'utf8');
+  assert.match(selectContentSrc, /showScrollButtons\s*=\s*true/);
+  assert.match(selectContentSrc, /max-h-72/);
+  assert.match(staticExitViewSrc, /side="top"/);
+  assert.match(staticExitViewSrc, /showScrollButtons=\{false\}/);
+  assert.match(staticExitViewSrc, /max-h-\[none\]/);
+  assert.doesNotMatch(staticExitViewSrc, /side="bottom"/);
+  assert.doesNotMatch(staticExitViewSrc, /max-h-\[220px\]/);
+  assert.match(staticExitViewSrc, /前置中转/);
+  assert.match(staticExitViewSrc, /\{#if mode === 'chained'\}/);
   assert.match(staticExitViewSrc, /mobileApp\.groups/);
-  assert.match(staticExitViewSrc, /仅 AI 服务/);
-  assert.match(staticExitViewSrc, /保存原型草稿/);
+  assert.match(staticExitViewSrc, /生效范围/);
+  assert.match(staticExitViewSrc, /STATIC_EXIT_SCOPES/);
+  assert.match(staticExitViewSrc, /网络拓扑/);
+  assert.match(staticExitViewSrc, /示例数据/);
+  assert.match(staticExitViewSrc, /disabled:text-m-disabled-fg/);
+  assert.match(staticExitViewSrc, /disabled:cursor-not-allowed/);
   assert.match(staticExitViewSrc, /草稿已保存（不含密码）/);
   assert.match(staticExitViewSrc, /本地存储不可用，当前仅本次会话保留/);
   assert.match(staticExitViewSrc, /密码仅本次会话保留，不会写入本地草稿/);
@@ -3456,15 +3521,24 @@ test('A-10 / A-12 / A-13 Frontend Blockers & Dual-Mode QR Scanner Integration', 
     `${seJs}\nreturn { createDefaultStaticExitDraft, stripStaticExitDraftSecrets, serializeStaticExitDraftForStorage, parseStaticExitDraftJson };`,
   )();
 
+  const baseDraft = se.createDefaultStaticExitDraft();
   const draftWithSecret = {
-    ...se.createDefaultStaticExitDraft(),
+    ...baseDraft,
     enabled: true,
-    host: '198.51.100.24',
-    username: 'res_user',
-    password: 'super-secret-password-999',
+    proxies: baseDraft.proxies.map((entry, idx) => ({
+      ...entry,
+      host: idx === 0 ? '198.51.100.24' : '203.0.113.88',
+      username: `res_user_${idx}`,
+      password: `super-secret-password-999-${idx}`,
+    })),
   };
   const persistedObj = se.stripStaticExitDraftSecrets(draftWithSecret);
-  assert.equal('password' in persistedObj, false, 'stripStaticExitDraftSecrets must omit password');
+  assert.equal('password' in persistedObj, false, 'stripStaticExitDraftSecrets must omit top-level password');
+  assert.equal(
+    persistedObj.proxies.every((entry) => !('password' in entry)),
+    true,
+    'stripStaticExitDraftSecrets must omit password on every proxy entry',
+  );
   const serialized = se.serializeStaticExitDraftForStorage(draftWithSecret);
   assert.equal(serialized.includes('password'), false, 'serialized localStorage draft must not contain password key');
   assert.equal(serialized.includes('super-secret-password-999'), false, 'serialized localStorage draft must not contain password value');
@@ -3472,7 +3546,20 @@ test('A-10 / A-12 / A-13 Frontend Blockers & Dual-Mode QR Scanner Integration', 
   const legacyHydrated = se.parseStaticExitDraftJson(
     JSON.stringify({ enabled: true, host: '198.51.100.24', password: 'leaked-old-password' }),
   );
-  assert.equal(legacyHydrated.password, '', 'parseStaticExitDraftJson must always strip legacy persisted password');
+  assert.equal(
+    legacyHydrated.proxies.every((entry) => entry.password === ''),
+    true,
+    'parseStaticExitDraftJson must always strip legacy persisted password',
+  );
+  const multiHydrated = se.parseStaticExitDraftJson(
+    JSON.stringify({
+      enabled: true,
+      proxies: [
+        { id: 'proxy-1', protocol: 'socks5', name: 'A', host: '10.0.0.1', port: '1080', username: 'u', password: 'leaked-entry-password' },
+      ],
+    }),
+  );
+  assert.equal(multiHydrated.proxies[0].password, '', 'parseStaticExitDraftJson must strip per-entry persisted password');
 
   assert.match(staticExitSrc, /serializeStaticExitDraftForStorage\(clean\)/);
   assert.doesNotMatch(staticExitSrc, /localStorage\.setItem\(STATIC_EXIT_DRAFT_STORAGE_KEY,\s*JSON\.stringify\(clean\)\)/);

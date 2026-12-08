@@ -10,6 +10,8 @@
 	let {
 		ref = $bindable(null),
 		class: className,
+		viewportClass,
+		showScrollButtons = true,
 		sideOffset = 4,
 		collisionPadding = 8,
 		portalProps,
@@ -18,6 +20,8 @@
 		...restProps
 	}: WithoutChild<SelectPrimitive.ContentProps> & {
 		portalProps?: WithoutChildrenOrChild<ComponentProps<typeof SelectPortal>>;
+		viewportClass?: string;
+		showScrollButtons?: boolean;
 	} = $props();
 </script>
 
@@ -34,14 +38,19 @@
 		)}
 		{...restProps}
 	>
-		<SelectScrollUpButton />
+		{#if showScrollButtons}
+			<SelectScrollUpButton />
+		{/if}
 		<SelectPrimitive.Viewport
 			class={cn(
-				"w-full min-h-0 min-w-(--bits-floating-anchor-width) max-h-72 scroll-my-1"
+				"w-full min-h-0 min-w-(--bits-floating-anchor-width) max-h-72 scroll-my-1",
+				viewportClass
 			)}
 		>
 			{@render children?.()}
 		</SelectPrimitive.Viewport>
-		<SelectScrollDownButton />
+		{#if showScrollButtons}
+			<SelectScrollDownButton />
+		{/if}
 	</SelectPrimitive.Content>
 </SelectPortal>
