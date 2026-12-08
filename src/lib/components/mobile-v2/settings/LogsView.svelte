@@ -72,7 +72,7 @@
 
 	<MobileSubHeader title="日志" right={copyBtn} scrolled={listScrolled} />
 
-	<div class="flex flex-none flex-wrap gap-2 px-4 pt-1 pb-3">
+	<div class="flex flex-none flex-wrap gap-x-2 gap-y-3 px-4 pt-1.5 pb-3">
 		{#each FILTERS as filter (filter.id)}
 			{@const active = levelFilter === filter.id}
 			<button

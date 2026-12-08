@@ -311,6 +311,24 @@
 
 	<MobileSubHeader title={profile?.name ?? '配置详情'} right={saveBtn} />
 
+	{#if saveError}
+		<p
+			class="mx-4 mt-1 mb-2 shrink-0 rounded-xl bg-m-red-soft px-3.5 py-2.5 text-[12px] leading-[17px] font-medium text-m-red-text"
+			role="alert"
+		>
+			{saveError}
+		</p>
+	{/if}
+
+	{#if copyError}
+		<p
+			class="mx-4 mt-1 mb-2 shrink-0 rounded-xl bg-m-red-soft px-3.5 py-2.5 text-[12px] leading-[17px] font-medium text-m-red-text"
+			role="alert"
+		>
+			{copyError}
+		</p>
+	{/if}
+
 	<div class="min-h-0 flex-1 overflow-y-auto pt-2 pb-[max(28px,env(safe-area-inset-bottom,0px))] [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
 		{#if profile}
 			<!-- Editable Name & Subscription URL Card -->
@@ -736,18 +754,6 @@
 					</div>
 				{/if}
 			</Card>
-
-			{#if saveError}
-				<p class="mx-4 mb-3 rounded-xl bg-m-red-soft px-3.5 py-2.5 text-[12px] leading-[17px] font-medium text-m-red-text" role="alert">
-					{saveError}
-				</p>
-			{/if}
-
-			{#if copyError}
-				<p class="mx-4 mb-3 rounded-xl bg-m-red-soft px-3.5 py-2.5 text-[12px] leading-[17px] font-medium text-m-red-text" role="alert">
-					{copyError}
-				</p>
-			{/if}
 
 			<!-- Subscription Traffic Progress Card (strictly shown only when traffic data exists) -->
 			{#if trafficInfo}

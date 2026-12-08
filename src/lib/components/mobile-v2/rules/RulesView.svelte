@@ -33,7 +33,7 @@
 <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
 	<MobileSubHeader title="规则" {scrolled} />
 
-	<div class="flex flex-none flex-wrap items-center gap-1.5 px-4 pt-2 pb-2.5">
+	<div class="flex flex-none flex-wrap items-center gap-x-1.5 gap-y-3 px-4 pt-2 pb-2.5">
 		{#each chips as chip (chip.id)}
 			{@const active = policyFilter === chip.id}
 			<button

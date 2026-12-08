@@ -5,6 +5,7 @@
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
 	import {
 		cleanNodeDisplayName,
+		extractNodeRegion,
 		formatFlowDuration,
 		formatMobileBytes,
 	} from '$lib/features/mobile-v2/helpers';
@@ -47,13 +48,24 @@
 		return trimmed;
 	}
 
+	function outboundIdentity(raw: string): string {
+		const trimmed = raw.trim();
+		const lower = trimmed.toLowerCase();
+		if (lower === 'direct' || trimmed === '直连') return 'direct';
+		if (lower === 'reject' || trimmed === '拒绝') return 'reject';
+		if (lower === 'block') return 'block';
+		return trimmed;
+	}
+
 	function formatOutboundNode(raw: string): string {
 		const trimmed = raw.trim();
 		const lower = trimmed.toLowerCase();
 		if (lower === 'direct') return '直连';
 		if (lower === 'reject' || lower === 'block') return '拒绝';
 		if (mobileApp.nodeIconStyle === 'flag') return trimmed;
-		return stripFlagEmojis(cleanNodeDisplayName(trimmed)) || trimmed;
+		const stripped = stripFlagEmojis(cleanNodeDisplayName(trimmed));
+		if (stripped) return stripped;
+		return extractNodeRegion(trimmed).code || trimmed;
 	}
 
 	const filteredConnections = $derived(
@@ -93,8 +105,13 @@
 			</div>
 		</div>
 	</header>
+	{#if !mobileApp.flowCloseSupported}
+		<p class="shrink-0 bg-m-bg px-4 pt-1 text-right text-[12px] leading-[17px] font-normal text-m-muted">
+			暂不支持手动断开连接
+		</p>
+	{/if}
 
-	<div class="flex flex-none flex-wrap items-center gap-2 px-4 pt-2 pb-2.5">
+	<div class="flex flex-none flex-wrap items-center gap-x-2 gap-y-3 px-4 pt-2 pb-2.5">
 		{#each ROUTE_CHIPS as chip (chip.id)}
 			{@const active = routeFilter === chip.id}
 			<button
@@ -145,6 +162,9 @@
 				{#each filteredConnections as conn (conn.flowId)}
 					{@const groupLabel = formatOutboundGroup(conn.outboundGroup)}
 					{@const nodeLabel = formatOutboundNode(conn.outboundNode)}
+					{@const hasDistinctNode =
+						Boolean(nodeLabel) &&
+						outboundIdentity(conn.outboundNode) !== outboundIdentity(conn.outboundGroup)}
 					<button
 						data-slot="surface-button"
 						type="button"
@@ -159,7 +179,7 @@
 								<span>{conn.protocol}</span>
 								<span class="mx-1 text-m-dim">·</span>
 								<span>{groupLabel}</span>
-								{#if nodeLabel && nodeLabel !== groupLabel}
+								{#if hasDistinctNode}
 									<span class="mx-1 text-m-dim">·</span>
 									<span class="text-m-body">{nodeLabel}</span>
 								{/if}
@@ -179,12 +199,6 @@
 					</button>
 				{/each}
 			</Card>
-		{/if}
-
-		{#if !mobileApp.flowCloseSupported}
-			<p class="px-8 pt-2 text-[12px] leading-[17px] font-normal text-m-muted">
-				暂不支持手动断开连接
-			</p>
 		{/if}
 	</div>
 </div>

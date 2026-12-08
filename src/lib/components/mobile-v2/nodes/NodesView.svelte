@@ -362,9 +362,9 @@
 												当前
 											</span>
 											{#if activeTreeCollapsed}
-												<ChevronDown size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
+												<ChevronDown size={16} strokeWidth={2} class="flex-none text-m-muted" aria-hidden="true" />
 											{:else}
-												<ChevronUp size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
+												<ChevronUp size={16} strokeWidth={2} class="flex-none text-m-muted" aria-hidden="true" />
 											{/if}
 										</span>
 										<span class="font-num tnum mt-0.5 block truncate text-[12px] leading-[17px] font-normal text-m-muted">
@@ -461,7 +461,7 @@
 															<ChevronDown
 																size={16}
 																strokeWidth={2}
-																class="flex-none text-m-dim transition-transform duration-150 {expanded ? 'rotate-180' : 'rotate-0'}"
+																class="flex-none text-m-muted transition-transform duration-150 {expanded ? 'rotate-180' : 'rotate-0'}"
 																aria-hidden="true"
 															/>
 														</span>

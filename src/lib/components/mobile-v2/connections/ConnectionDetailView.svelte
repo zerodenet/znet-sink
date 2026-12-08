@@ -4,6 +4,7 @@
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
 	import {
 		cleanNodeDisplayName,
+		extractNodeRegion,
 		formatFlowDuration,
 		formatMobileBytes,
 	} from '$lib/features/mobile-v2/helpers';
@@ -52,7 +53,9 @@
 		if (lower === 'direct') return '直连';
 		if (lower === 'reject' || lower === 'block') return '拒绝';
 		if (mobileApp.nodeIconStyle === 'flag') return trimmed;
-		return stripFlagEmojis(cleanNodeDisplayName(trimmed)) || trimmed;
+		const stripped = stripFlagEmojis(cleanNodeDisplayName(trimmed));
+		if (stripped) return stripped;
+		return extractNodeRegion(trimmed).code || trimmed;
 	}
 
 	async function handleDisconnect() {

@@ -541,7 +541,7 @@ test('F3/F5/F6/F9/F12/F13: settings views and state.svelte.ts honor data honesty
     ['LogsView', logsView],
     ['BatteryView', batteryView],
   ]) {
-    assert.match(src, /disabled:opacity-45/, `${name} must include disabled:opacity-45`);
+    assert.match(src, /disabled:text-m-disabled-fg/, `${name} must include disabled:text-m-disabled-fg`);
     assert.match(src, /disabled:cursor-not-allowed/, `${name} must include disabled:cursor-not-allowed`);
   }
 
@@ -550,7 +550,10 @@ test('F3/F5/F6/F9/F12/F13: settings views and state.svelte.ts honor data honesty
   assert.match(appBypassView, /未找到匹配的应用/);
   assert.match(appBypassView, /\{#if hasApps\}/);
 
-  // F9: no data-mobile-compact shrinking buttons in settings/*
+  // F9: no data-mobile-compact shrinking buttons in non-chip settings/* (LogsView uses compact chips with 44px pseudo-target & non-overlapping wrap spacing)
+  assert.match(logsView, /data-mobile-compact/);
+  assert.match(logsView, /gap-y-3/);
+  assert.match(logsView, /after:-inset-y-1\.5/);
   for (const [name, src] of [
     ['DnsView', dnsView],
     ['BatteryView', batteryView],
@@ -560,7 +563,9 @@ test('F3/F5/F6/F9/F12/F13: settings views and state.svelte.ts honor data honesty
     ['AboutView', aboutView],
     ['SettingsView', settingsView],
   ]) {
-    assert.doesNotMatch(src, /data-mobile-compact/, `${name} must not use data-mobile-compact`);
+    if (name !== 'LogsView') {
+      assert.doesNotMatch(src, /data-mobile-compact/, `${name} must not use data-mobile-compact`);
+    }
     assert.doesNotMatch(src, /<style\b/, `${name} must not contain <style>`);
     assert.doesNotMatch(src, /backdrop-filter|backdrop-blur/, `${name} must not use backdrop-filter`);
     assert.doesNotMatch(src, /\bdemoMode\b/, `${name} must not branch on demoMode`);
@@ -827,7 +832,7 @@ test('PC Parity & Plan A Contracts: UrlTestView, MixedPortView, SettingsView, Tu
   assert.doesNotMatch(urlTestView, /来自配置 · 缺失项使用默认值/);
   assert.match(urlTestView, /恢复配置值/);
   assert.match(urlTestView, /mobileApp\.restoreUrlTestSettings\(\)/);
-  assert.match(urlTestView, /disabled:opacity-45/);
+  assert.match(urlTestView, /disabled:text-m-disabled-fg/);
   assert.match(urlTestView, /disabled:cursor-not-allowed/);
 
   // MixedPortView contract (Kiro Opus 5.5 oil-ui single 本地入站 card + inline rows + conditional restore)
@@ -866,7 +871,7 @@ test('PC Parity & Plan A Contracts: UrlTestView, MixedPortView, SettingsView, Tu
   assert.match(settingsView, /mobileApp\.setAutoConnectEnabled/);
   assert.match(
     settingsView,
-    /<header class="shrink-0 bg-m-bg px-4 pt-\[env\(safe-area-inset-top,0px\)\]">\s*<div class="relative flex h-\[48px\] items-center justify-center">\s*<h1 class="truncate text-center text-\[17px\] leading-\[1\.25\] font-semibold m-android:font-bold tracking-\[-0\.015em\] text-m-text">设置<\/h1>\s*<\/div>\s*<\/header>/,
+    /<header[\s\S]*?shrink-0 bg-m-bg px-4 pt-\[env\(safe-area-inset-top,0px\)\][\s\S]*?>\s*<div class="relative flex h-\[48px\] items-center justify-center">\s*<h1 class="truncate text-center text-\[17px\] leading-\[22px\] font-semibold tracking-\[-0\.015em\] text-m-text">设置<\/h1>\s*<\/div>\s*<\/header>/,
   );
   assert.match(settingsView, /\[&::-webkit-scrollbar\]:hidden \[scrollbar-width:none\]/);
   assert.doesNotMatch(settingsView, /(?:^|[\s"'`])font-bold\b/m);
@@ -1256,7 +1261,7 @@ test('P1-4: Android client update entry is reachable via Settings -> 检查更�
   assert.match(updateViewSrc, /自动检查更新/);
   assert.match(updateViewSrc, /打开应用时自动检查新版本/);
   assert.match(updateViewSrc, /查看更新日志/);
-  assert.match(updateViewSrc, /Version \{appVersionDisplay\}/);
+  assert.match(updateViewSrc, /版本 \{appVersionDisplay\}/);
   assert.doesNotMatch(updateViewSrc, /<div>Core \{coreVersionDisplay\}<\/div>/);
   assert.match(updateViewSrc, /RotateCw/);
   assert.doesNotMatch(updateViewSrc, /RefreshCw/);
@@ -1457,8 +1462,8 @@ test('Mobile v2 5-Theme System: ThemeSettingsView (Switch + 2+3 grid), SettingsV
   const iconIdx = settingsSrc.indexOf('节点图标');
   assert.ok(themeIdx > 0 && iconIdx > themeIdx, '主题设置 must appear above 节点图标 in SettingsView');
   assert.match(settingsSrc, /Palette/);
-  assert.match(settingsSrc, /bg-\[#AF52DE\]/);
-  assert.match(settingsSrc, /浅色、深色、暖橙、柔粉、薰衣草 5 套配色/);
+  assert.match(settingsSrc, /bg-m-tile-purple/);
+  assert.match(settingsSrc, /浅色、深色、暖橙、樱粉、雾紫 5 套配色/);
   assert.match(settingsSrc, /mobileTheme\.label/);
   assert.match(settingsSrc, /mobileNav\.open\('theme-settings'\)/);
 
@@ -1570,7 +1575,7 @@ test('AboutView: displays real repository/runtime metadata, refined 开源与支
 
   assert.match(bottomNavSrc, /border-t-\[0\.5px\] border-m-line bg-m-card/);
   assert.match(bottomNavSrc, /\bh-14\b/);
-  assert.match(bottomNavSrc, /size=\{22\}/);
+  assert.match(bottomNavSrc, /size=\{24\}/);
   assert.match(bottomNavSrc, /text-m-sub/);
   assert.doesNotMatch(bottomNavSrc, /\babsolute\b/);
   assert.doesNotMatch(bottomNavSrc, /rounded-\[28px\]/);
@@ -2094,7 +2099,7 @@ test('Real-device Bug 2: consumer Mobile UI v2 uses clean formatMobileErrorMessa
     assert.match(src, /恢复默认值/, `${name} must offer 恢复默认值 when no profile is active`);
     assert.match(src, /恢复配置值/, `${name} must offer 恢复配置值 when a profile is active`);
     assert.match(src, /当前使用客户端默认值。/, `${name} must show honest default footnote when no profile is active`);
-    assert.match(src, /当前使用配置文件中的值。/, `${name} must show profile footnote when a profile is active`);
+    assert.match(src, /当前值来自配置文件，修改后在本机覆盖/, `${name} must show profile footnote when a profile is active`);
     assert.doesNotMatch(src, /<style\b/, `${name} must not contain <style>`);
     assert.doesNotMatch(src, /backdrop-filter|backdrop-blur/, `${name} must not use backdrop-filter`);
     assert.doesNotMatch(src, /(?:^|[\s"'`])dark:/m, `${name} must not use dark:`);
@@ -2530,14 +2535,14 @@ test('Profiles UX polish: URL auto-fills empty name intelligently (<=32 chars) &
   assert.equal(existsSync('src/lib/components/mobile-v2/profiles/ProfilesView.svelte'), false);
   const nodesView = readFileSync('src/lib/components/mobile-v2/nodes/NodesView.svelte', 'utf8');
   assert.match(nodesView, /activeTreeCollapsed/);
-  assert.match(nodesView, /border-m-blue\/45/);
+  assert.match(nodesView, /shadow-\(--m-card-shadow\)/);
   assert.match(nodesView, /bg-m-blue-soft\/35/);
   assert.match(nodesView, /ProfileAvatar/);
   assert.match(nodesView, /RotateCw/);
-  assert.match(nodesView, /EllipsisVertical/);
+  assert.match(nodesView, /Ellipsis/);
   assert.match(nodesView, /formatSubscriptionTraffic/);
   assert.match(nodesView, /formatGroupKindLabel/);
-  assert.match(nodesView, /bg-m-bg p-1/);
+  assert.match(nodesView, /rounded-\[var\(--m-r-row\)\]/);
   assert.match(nodesView, /查看全部 \{allMembers\.length\} 个/);
   assert.match(nodesView, /handleSelectProfile\(profile\.id\)/);
   assert.match(nodesView, /mobileNav\.openProfileAddSheet\('remote'\)/);
@@ -3155,7 +3160,7 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   assert.equal(se.STATIC_EXIT_SAMPLES.length, 2);
   assert.deepEqual(
     se.STATIC_EXIT_SAMPLES.map((s) => s.buttonLabel),
-    ['美国住宅', '日本家宽'],
+    ['示例落地 A', '示例落地 B'],
   );
   assert.ok(se.STATIC_EXIT_SAMPLES[0].patch.host.startsWith('198.51.100.'));
   assert.ok(se.STATIC_EXIT_SAMPLES[1].patch.host.startsWith('203.0.113.'));
@@ -3232,7 +3237,7 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
 
   // SettingsView entries
   assert.match(settingsSrc, /静态出口代理/);
-  assert.match(settingsSrc, /链式或直连固定家宽出口，适配 AI 场景/);
+  assert.match(settingsSrc, /链式或直连固定落地出口，适配 AI 场景/);
   assert.match(settingsSrc, /mobileNav\.open\('static-exit-proxy'\)/);
   assert.match(settingsSrc, /staticExitDraftStore\.summary/);
   assert.match(settingsSrc, /<!-- 工具 -->/);
@@ -3242,7 +3247,7 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   assert.match(settingsSrc, /mobileNav\.open\('leak-check', \{ tab: 'proxy' \}\)/);
 
   // LeakCheckView honesty, single trigger, unified reading order, real probes, WebRTC cleanup, BrowserLeaks external verification
-  assert.match(leakViewSrc, /<MobileSubHeader title="泄漏检测" \/>/);
+  assert.match(leakViewSrc, /<MobileSubHeader title="泄漏检测" scrolled=\{bodyScrolled\} \/>/);
   assert.doesNotMatch(leakViewSrc, /全部检测|retestBtn/);
   assert.match(leakViewSrc, /演示模式 · 当前为 RFC 5737 示例数据/);
   assert.doesNotMatch(leakViewSrc, /演示模式模拟数据|非真实内核解析/);
@@ -3280,9 +3285,9 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   assert.match(leakViewSrc, /去 DNS 设置/);
   assert.match(leakViewSrc, /第三方深度复验/);
   assert.match(leakViewSrc, /openExternalUrl/);
-  assert.match(leakViewSrc, /前往 BrowserLeaks DNS 检测/);
-  assert.match(leakViewSrc, /前往 BrowserLeaks WebRTC 检测/);
-  assert.match(leakViewSrc, /前往 BrowserLeaks IP 检测/);
+  assert.match(leakViewSrc, /BrowserLeaks DNS 检测/);
+  assert.match(leakViewSrc, /BrowserLeaks WebRTC 检测/);
+  assert.match(leakViewSrc, /BrowserLeaks IP 检测/);
 
   // StaticExitProxyView prototype honesty & interactive sections
   assert.match(staticExitViewSrc, /<MobileSubHeader title="静态出口代理" \/>/);
@@ -3333,7 +3338,7 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
     assert.doesNotMatch(src, /data-mobile-compact/, `${name} must not use data-mobile-compact`);
   }
   assert.match(leakViewSrc, /m-lavender:/);
-  assert.match(staticExitViewSrc, /m-lavender:/);
+  assert.match(staticExitViewSrc, /bg-m-note-bg/);
 });
 
 test('A-10 / A-12 / A-13 Frontend Blockers & Dual-Mode QR Scanner Integration', async () => {
@@ -3601,7 +3606,7 @@ test('Round-2 Dual-Review Blockers: QR-1/QR-2/QR-3, Carbon B-01..B-03, A-10 Forw
   assert.doesNotMatch(fallbackMatch[1], /'unsupported'/, "showCameraFallbackPrimary must not include 'unsupported'");
   assert.match(qrSheetSrc, /const canUseGalleryDecode = \$derived\(localDecoderAvailable === true\);/);
   assert.match(qrSheetSrc, /\{#if canUseGalleryDecode\}[\s\S]*?disabled=\{decodingImage \|\| !canUseGalleryDecode\}[\s\S]*?从相册识别二维码/);
-  assert.match(qrSheetSrc, /当前环境不支持本地二维码解码/);
+  assert.match(qrSheetSrc, /当前系统不支持本地识别二维码/);
 
   // QR-3: ImportHubView & ImportQrView eliminate placeholder copy and wire directly to QrScanSheet + detectMobileImportSourceFormat
   for (const [name, src] of [
@@ -6035,10 +6040,10 @@ test('UI Polish Blueprint, Settings Grouping & Zero Core Traffic Sniffing Contra
   assert.equal((appCss.match(/--m-card-active-ring:/g) ?? []).length, 5);
   assert.match(appCss, /@layer base \{\s*:root\[data-znet-presentation="mobile"\]/);
 
-  // 2. AppSegmentedControl & Sheet.Content Android weight + concentric radii
+  // 2. AppSegmentedControl & Sheet.Content weight cap (<= 600) + concentric radii
   assert.match(segRoot, /rounded-\[12px\] bg-m-seg p-\[3px\]/);
-  assert.match(segItem, /h-\[38px\][^']*text-\[15px\][^']*m-android:data-\[state=on\]:font-bold/);
-  assert.match(sheetContent, /m-android:font-bold/);
+  assert.match(segItem, /h-\[38px\][^']*text-\[15px\][^']*data-\[state=on\]:font-medium/);
+  assert.match(sheetContent, /text-center text-\[17px\] leading-\[22px\] font-semibold tracking-\[-0\.015em\]/);
 
   // 3. ProfileAddSheet dynamic outer-shadow blue ring, zero clipping scroll container, dynamic sticky footer border
   assert.doesNotMatch(addSheet, /border-m-blue\/45/);
@@ -6049,10 +6054,13 @@ test('UI Polish Blueprint, Settings Grouping & Zero Core Traffic Sniffing Contra
   assert.match(addSheet, /data-active-card=\{activeCard === 'remote-interval' \? 'true' : undefined\}/);
   assert.match(addSheet, /data-active-card=\{activeCard === 'remote-proxy' \? 'true' : undefined\}/);
   assert.match(addSheet, /data-active-card=\{activeCard === 'remote-advanced' \? 'true' : undefined\}/);
-  assert.match(addSheet, /data-active-card=\{activeCard === 'local-source' \? 'true' : undefined\}/);
+  assert.match(addSheet, /return tab === 'local' \? null : 'remote-source';/);
+  assert.doesNotMatch(addSheet, /data-active-card=\{activeCard === 'local-source'/);
+  assert.match(addSheet, /data-active-card=\{activeCard === 'local-name' \? 'true' : undefined\}/);
+  assert.match(addSheet, /data-active-card=\{activeCard === 'local-advanced' \? 'true' : undefined\}/);
   assert.match(addSheet, /-mx-2 min-h-0 flex-1 overflow-y-auto px-2 pt-1\.5 pb-8/);
-  assert.match(addSheet, /bg-m-sheet\/95/);
-  assert.match(addSheet, /rounded-\[14px\][^"]*m-android:font-bold/);
+  assert.match(addSheet, /bg-m-sheet pt-3/);
+  assert.match(addSheet, /rounded-\[var\(--m-r-cta\)\][^"]*font-semibold/);
   assert.doesNotMatch(addSheet, /onpointerdown/i);
 
   // 4. SettingsView: Logs moved into Tools group, inline node-icon subtitle (no external footnote), no grayed-out Sniff row, Advanced Settings entry in Network group
@@ -6088,7 +6096,7 @@ test('UI Polish Blueprint, Settings Grouping & Zero Core Traffic Sniffing Contra
     assert.match(src, /h-\[48px\]/, `${label} must use compact 48px top header`);
     assert.match(
       src,
-      /text-center text-\[17px\] leading-\[1\.25\] font-semibold m-android:font-bold/,
+      /text-center text-\[17px\] leading-\[22px\] font-semibold/,
       `${label} must use centered 17px Plan C title`,
     );
     assert.doesNotMatch(src, /text-\[22px\] leading-\[28px\]/, `${label} must not keep old large left-aligned title`);
@@ -6126,4 +6134,88 @@ test('UI Polish Blueprint, Settings Grouping & Zero Core Traffic Sniffing Contra
   assert.equal(helpers.readEffectiveTunMtu(legacyCfg), 1500);
   assert.equal(helpers.readEffectiveTunSniff(legacyCfg), true);
   assert.equal(helpers.readEffectiveTunSniffOverrideDestination(legacyCfg), true);
+});
+
+test('Audit-sol fixes #3-#8: focus ring, WCAG contrast tokens, disabled children, wrap gap, outbound identity, and near-action feedback', () => {
+  const appCss = readFileSync('src/app.css', 'utf8');
+  const nodeSearchSrc = readFileSync('src/lib/components/mobile-v2/nodes/NodeSearchView.svelte', 'utf8');
+  const nodesViewSrc = readFileSync('src/lib/components/mobile-v2/nodes/NodesView.svelte', 'utf8');
+  const addSheetSrc = readFileSync('src/lib/components/mobile-v2/profiles/ProfileAddSheet.svelte', 'utf8');
+  const logsViewSrc = readFileSync('src/lib/components/mobile-v2/settings/LogsView.svelte', 'utf8');
+  const connsViewSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionsView.svelte', 'utf8');
+  const connDetailSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionDetailView.svelte', 'utf8');
+  const rulesViewSrc = readFileSync('src/lib/components/mobile-v2/rules/RulesView.svelte', 'utf8');
+  const profileDetailSrc = readFileSync('src/lib/components/mobile-v2/profiles/ProfileDetailView.svelte', 'utf8');
+
+  // #3: NodeSearchView resting shadow differs from :focus-visible ring + explicit outline
+  assert.match(nodeSearchSrc, /shadow-\(--m-card-shadow\)[\s\S]*?focus-visible:shadow-\(--m-card-active-ring\)[\s\S]*?focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-m-blue/);
+
+  // #4: Contrast tokens (WCAG 4.5:1) & expand chevrons (>= 3:1 via text-m-muted)
+  const hexLum = (hex) => {
+    const rgb = [0, 2, 4].map((i) => parseInt(hex.slice(1 + i, 3 + i), 16) / 255);
+    const lin = rgb.map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+  };
+  const contrast = (a, b) => {
+    const la = hexLum(a);
+    const lb = hexLum(b);
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+  };
+  const lightBlock = appCss.slice(appCss.indexOf('/* Zero Mobile UI v2 light tokens */'), appCss.indexOf(':root[data-mobile-theme="dark"]'));
+  const darkBlock = appCss.slice(appCss.indexOf(':root[data-mobile-theme="dark"]'), appCss.indexOf(':root[data-mobile-theme="orange"]'));
+  const orangeBlock = appCss.slice(appCss.indexOf(':root[data-mobile-theme="orange"]'), appCss.indexOf(':root[data-mobile-theme="pink"]'));
+  const readToken = (block, name) => {
+    const m = block.match(new RegExp(`${name}:\\s*(#[0-9A-Fa-f]{6});`));
+    assert.ok(m, `missing ${name}`);
+    return m[1];
+  };
+  assert.ok(contrast('#FFFFFF', readToken(lightBlock, '--m-accent-solid')) >= 4.5, 'light --m-accent-solid must reach >= 4.5:1 with white');
+  for (const [label, block] of [
+    ['light', lightBlock],
+    ['dark', darkBlock],
+    ['orange', orangeBlock],
+  ]) {
+    const ph = readToken(block, '--m-placeholder');
+    for (const bgToken of ['--m-card', '--m-fill', '--m-seg']) {
+      const bg = readToken(block, bgToken);
+      assert.ok(contrast(ph, bg) >= 4.5, `${label} --m-placeholder (${ph}) on ${bgToken} (${bg}) must reach >= 4.5:1`);
+    }
+  }
+  assert.match(nodesViewSrc, /<ChevronDown size=\{16\} strokeWidth=\{2\} class="flex-none text-m-muted"/);
+  assert.match(nodesViewSrc, /<ChevronUp size=\{16\} strokeWidth=\{2\} class="flex-none text-m-muted"/);
+  assert.match(nodesViewSrc, /class="flex-none text-m-muted transition-transform duration-150 \{expanded \? 'rotate-180' : 'rotate-0'\}"/);
+  assert.match(addSheetSrc, /<ChevronDown size=\{16\} strokeWidth=\{2\} class="flex-none text-m-muted" aria-hidden="true" \/>\s*<\/button>\s*<!-- Expanded Advanced Options Card -->/);
+
+  // #5: Solid-disabled buttons propagate muted color to descendants and mute colored tiles
+  assert.match(appCss, /button\[class\*="disabled:text-m-disabled-fg"\]:disabled \* \{\s*color: var\(--m-disabled-fg\);/);
+  assert.match(appCss, /button\[class\*="disabled:text-m-disabled-fg"\]:disabled \[class\*="bg-m-tile-"\] \{\s*background-color: var\(--m-fill\);\s*color: var\(--m-disabled-fg\);/);
+
+  // #6: Compact filter chips prevent wrapped pseudo-element vertical overlap (6px + 6px <= 12px gap-y-3)
+  assert.match(logsViewSrc, /flex-wrap gap-x-2 gap-y-3 px-4 pt-1\.5 pb-3/);
+  assert.match(connsViewSrc, /flex-wrap items-center gap-x-2 gap-y-3 px-4 pt-2 pb-2\.5/);
+  assert.match(rulesViewSrc, /flex-wrap items-center gap-x-1\.5 gap-y-3 px-4 pt-2 pb-2\.5/);
+
+  // #7: ConnectionsView deduplicates by raw outbound identity, not formatted display label
+  assert.match(connsViewSrc, /function outboundIdentity\(raw: string\): string/);
+  assert.match(connsViewSrc, /outboundIdentity\(conn\.outboundNode\) !== outboundIdentity\(conn\.outboundGroup\)/);
+  assert.doesNotMatch(connsViewSrc, /nodeLabel && nodeLabel !== groupLabel/);
+  assert.match(connsViewSrc, /extractNodeRegion\(trimmed\)\.code \|\| trimmed/);
+  assert.match(connDetailSrc, /extractNodeRegion\(trimmed\)\.code \|\| trimmed/);
+
+  // #8: Save error & unsupported disconnect notice appear above scroll containers near header actions
+  const detailHeaderIdx = profileDetailSrc.indexOf('<MobileSubHeader title={profile?.name ?? \'配置详情\'} right={saveBtn} />');
+  const detailSaveErrorIdx = profileDetailSrc.indexOf('{#if saveError}');
+  const detailScrollIdx = profileDetailSrc.indexOf('overflow-y-auto');
+  assert.ok(
+    detailHeaderIdx > 0 && detailSaveErrorIdx > detailHeaderIdx && detailSaveErrorIdx < detailScrollIdx,
+    'ProfileDetailView saveError alert must be placed between header and scroll container',
+  );
+
+  const connsHeaderEndIdx = connsViewSrc.indexOf('</header>');
+  const connsNoticeIdx = connsViewSrc.indexOf('暂不支持手动断开连接');
+  const connsScrollIdx = connsViewSrc.indexOf('overflow-y-auto');
+  assert.ok(
+    connsHeaderEndIdx > 0 && connsNoticeIdx > connsHeaderEndIdx && connsNoticeIdx < connsScrollIdx,
+    'ConnectionsView unsupported disconnect notice must be placed below </header> and above scroll container',
+  );
 });

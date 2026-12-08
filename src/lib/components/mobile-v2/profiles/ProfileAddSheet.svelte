@@ -743,7 +743,7 @@
 									: ''}
 							</span>
 						</span>
-						<ChevronDown size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
+						<ChevronDown size={16} strokeWidth={2} class="flex-none text-m-muted" aria-hidden="true" />
 					</button>
 
 					<!-- Expanded Advanced Options Card -->

@@ -129,7 +129,7 @@
 				bind:value={query}
 				placeholder="搜索节点、地区或协议"
 				aria-label="搜索节点"
-				class="h-11 rounded-[var(--m-r-inner)] border-0 bg-m-card pl-9 pr-11 text-[16px] leading-[22px] font-normal tracking-normal text-m-text shadow-(--m-card-active-ring) placeholder:text-m-placeholder focus-visible:border-transparent focus-visible:shadow-(--m-card-active-ring)"
+				class="h-11 rounded-[var(--m-r-inner)] border-0 bg-m-card pl-9 pr-11 text-[16px] leading-[22px] font-normal tracking-normal text-m-text shadow-(--m-card-shadow) placeholder:text-m-placeholder focus-visible:border-transparent focus-visible:shadow-(--m-card-active-ring) focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-m-blue"
 			/>
 			{#if query.length > 0}
 				<button

@@ -220,10 +220,15 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(activeCards).toHaveCount(1);
     await expect(activeCards.first()).toContainText('高级选项');
 
-    // Switch to "本地" tab -> resets cleanly to first local card
+    // Switch to "本地" tab -> entry list has no active card ring by default; local cards remain activatable
     await page.getByRole('radio', { name: '本地' }).click();
+    await expect(activeCards).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /从文件导入/ })).toBeVisible();
+
+    // Click local "名称" card -> ring activates cleanly
+    await page.locator('#profile-add-local-name').click();
     await expect(activeCards).toHaveCount(1);
-    await expect(activeCards.first()).toContainText('从文件导入');
+    await expect(activeCards.first()).toContainText('名称');
   });
 
   test('SettingsView groups Logs under Tools, renders inline node-icon subtitle, and opens Advanced Settings with real sniffing', async ({ page }) => {
