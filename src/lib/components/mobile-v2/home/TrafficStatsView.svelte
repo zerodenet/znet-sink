@@ -445,7 +445,7 @@
 			{/if}
 		{:else if dimension === 'app'}
 			{#if appRankings.length > 0}
-				<Card variant="mobile" class="m-divider-list m-divider-inset-text mx-4 mb-2 flex-none">
+				<Card variant="mobile" class="m-divider-list m-divider-inset-text mx-4 mb-3 flex-none">
 					{#each appRankings as item (item.appKey)}
 						<button
 							data-slot="surface-button"
@@ -489,9 +489,6 @@
 						</button>
 					{/each}
 				</Card>
-				<p class="mx-5 mb-3 flex-none text-[12px] leading-[17px] font-normal text-m-muted">
-					统计范围：当前连接
-				</p>
 			{:else}
 				<Card variant="mobile" data-traffic-empty="app" class="mx-4 mb-3 flex-none px-5 py-8 text-center">
 					<div class="mb-2 flex justify-center text-m-dim" aria-hidden="true">
@@ -507,7 +504,7 @@
 			{/if}
 		{:else}
 			{#if ruleRankings.length > 0}
-				<Card variant="mobile" class="m-divider-list m-divider-inset-text mx-4 mb-2 flex-none">
+				<Card variant="mobile" class="m-divider-list m-divider-inset-text mx-4 mb-3 flex-none">
 					{#each ruleRankings as item (item.ruleKey)}
 						<button
 							data-slot="surface-button"
@@ -539,9 +536,6 @@
 						</button>
 					{/each}
 				</Card>
-				<p class="mx-5 mb-3 flex-none text-[12px] leading-[17px] font-normal text-m-muted">
-					统计范围：当前连接
-				</p>
 			{:else}
 				<Card variant="mobile" data-traffic-empty="rule" class="mx-4 mb-3 flex-none px-5 py-8 text-center">
 					<div class="mb-2 flex justify-center text-m-dim" aria-hidden="true">

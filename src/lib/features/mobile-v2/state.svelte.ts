@@ -99,6 +99,7 @@ import type {
   MobileRuleItem,
 } from './demo-data';
 import { mobileNav } from './navigation.svelte';
+import { trafficGateway } from '$lib/features/traffic/client';
 import { formatRelativeTime, isManagedProfileSource } from './helpers';
 import {
   deriveSampledConnectionRates,
@@ -106,9 +107,12 @@ import {
   type ConnectionThroughputSample,
   type ConnectionTrafficDirection,
 } from './connections-stage';
-import type {
-  TrafficStatsDimension,
-  TrafficStatsPeriod,
+import {
+  extractOutboundTrafficTotals,
+  normalizeTrafficNodeKey,
+  type OutboundTrafficTotal,
+  type TrafficStatsDimension,
+  type TrafficStatsPeriod,
 } from './traffic-stats';
 
 const PREF_NODE_ICON_KEY = 'zero.mobile.nodeIconStyle';
@@ -2412,10 +2416,10 @@ class MobileV2AppStore {
   // Traffic history (bytes/s)
   demoDownSeries = $state<number[]>([]);
   demoUpSeries = $state<number[]>([]);
-  demoSessionDownBytes = $state(8_600_000_000);
-  demoSessionUpBytes = $state(1_200_000_000);
-  demoTodayDownBytes = $state(12_400_000_000);
-  demoTodayUpBytes = $state(2_100_000_000);
+  demoSessionDownBytes = $state(0);
+  demoSessionUpBytes = $state(0);
+  demoTodayDownBytes = $state(0);
+  demoTodayUpBytes = $state(0);
   private demoInitialConnectionCount = 0;
   private demoBaseConnections: MobileConnectionItem[] = [];
   private demoConnectionCountsFn:
@@ -2459,8 +2463,11 @@ class MobileV2AppStore {
   private lastCommittedPlatformSeq = 0;
   private liveVpnStatusInFlight = false;
   private liveTrafficInFlight = false;
+  private liveOutboundTrafficInFlight = false;
   private liveConnectionsInFlight = false;
   private liveNodesInFlight = false;
+  private liveOutboundTrafficByTag = new Map<string, OutboundTrafficTotal>();
+  private liveOutboundTrafficByKey = new Map<string, OutboundTrafficTotal>();
   private realUptimeSec = $state(0);
   private pendingImportSubscriptionByUrl = new Map<string, string>();
   private lastCreatedImportSubscriptionId: string | null = null;
@@ -2469,22 +2476,9 @@ class MobileV2AppStore {
   constructor() {
     if (browser) {
       this.hydratePrefs();
-      if (DEV_DEMO_ALLOWED) {
-        const params = new URLSearchParams(window.location.search);
-        const urlDemo = params.get('demo');
-        if (urlDemo === '1' || urlDemo === 'true') {
-          this.demoMode = true;
-        } else if (urlDemo === '0' || urlDemo === 'false') {
-          this.demoMode = false;
-        } else if (!hasTauriBackend()) {
-          this.demoMode = true;
-        } else {
-          this.demoMode = localStorage.getItem(PREF_DEMO_KEY) === '1';
-        }
-        if (params.get('state') === 'off') this.demoConnState = 'disconnected';
-        if (params.get('state') === 'connecting') this.demoConnState = 'connecting';
-        if (this.demoMode) this.seedDemoData();
-      }
+      // Always start in real runtime mode without auto-seeding demo/fake data.
+      // When no backend/traffic data exists, pages render honest empty states.
+      this.demoMode = false;
     }
     this.lastRuntimeContextFingerprint = this.computeRuntimeContextFingerprint();
     this.runtimeContextTrackingReady = true;
@@ -3369,8 +3363,100 @@ class MobileV2AppStore {
     }
   }
 
+  private lookupLiveOutboundTraffic(tag: string): OutboundTrafficTotal | undefined {
+    return (
+      this.liveOutboundTrafficByTag.get(tag) ??
+      this.liveOutboundTrafficByKey.get(normalizeTrafficNodeKey(tag))
+    );
+  }
+
+  private applyLiveOutboundTrafficToNodes(): void {
+    if (this.nodes.length === 0) return;
+    let changed = false;
+    const nextNodes = this.nodes.map((node) => {
+      const live = this.lookupLiveOutboundTraffic(node.tag);
+      const nextDown = live?.downloadBytes ?? 0;
+      const nextUp = live?.uploadBytes ?? 0;
+      if (node.todayDownloadBytes === nextDown && node.todayUploadBytes === nextUp) {
+        return node;
+      }
+      changed = true;
+      return {
+        ...node,
+        todayDownloadBytes: nextDown,
+        todayUploadBytes: nextUp,
+      };
+    });
+    if (changed) {
+      this.nodes = nextNodes;
+    }
+  }
+
+  async refreshLiveOutboundTraffic(): Promise<void> {
+    if (this.demoMode || !hasTauriBackend() || !this.isConnected) return;
+    if (this.liveOutboundTrafficInFlight) return;
+    const epoch = this.liveSessionEpoch;
+    this.liveOutboundTrafficInFlight = true;
+    try {
+      const collectedScopes = [];
+      let offset = 0;
+      const pageSize = 128;
+      for (let pageIdx = 0; pageIdx < 8; pageIdx += 1) {
+        const res = await trafficGateway.page({ offset, limit: pageSize });
+        if (res.scopes.length > 0) {
+          collectedScopes.push(...res.scopes);
+        }
+        if (res.next_offset == null || res.next_offset <= offset || res.scopes.length === 0) {
+          break;
+        }
+        offset = res.next_offset;
+      }
+      if (
+        !shouldApplyLiveSessionUpdate({
+          capturedEpoch: epoch,
+          currentEpoch: this.liveSessionEpoch,
+          isConnected: this.isConnected,
+        })
+      ) {
+        return;
+      }
+      const extracted = extractOutboundTrafficTotals(collectedScopes);
+      const nextByTag = new Map<string, OutboundTrafficTotal>();
+      const nextByKey = new Map<string, OutboundTrafficTotal>();
+      for (const [tag, totals] of Object.entries(extracted)) {
+        nextByTag.set(tag, totals);
+        const key = normalizeTrafficNodeKey(tag);
+        const existing = nextByKey.get(key);
+        if (existing) {
+          nextByKey.set(key, {
+            downloadBytes: existing.downloadBytes + totals.downloadBytes,
+            uploadBytes: existing.uploadBytes + totals.uploadBytes,
+          });
+        } else {
+          nextByKey.set(key, totals);
+        }
+      }
+      this.liveOutboundTrafficByTag = nextByTag;
+      this.liveOutboundTrafficByKey = nextByKey;
+      this.applyLiveOutboundTrafficToNodes();
+    } catch {
+      // Gracefully keep current/empty node traffic when kernel does not expose
+      // traffic_observation_v1 outbound scopes or on transient IPC error.
+    } finally {
+      this.liveOutboundTrafficInFlight = false;
+    }
+  }
+
   async refreshLiveTraffic(): Promise<void> {
     if (this.demoMode || !hasTauriBackend() || !this.isConnected) return;
+    const routePage = mobileNav.currentRoute?.page;
+    if (
+      routePage === 'traffic-stats' ||
+      routePage === 'traffic-detail' ||
+      routePage === 'traffic-requests'
+    ) {
+      void this.refreshLiveOutboundTraffic();
+    }
     if (this.liveTrafficInFlight) return;
     const epoch = this.liveSessionEpoch;
     this.liveTrafficInFlight = true;
@@ -3458,6 +3544,9 @@ class MobileV2AppStore {
     this.bumpLiveSessionEpoch();
     this.connections = [];
     this.prevConnectionSamples.clear();
+    this.liveOutboundTrafficByTag.clear();
+    this.liveOutboundTrafficByKey.clear();
+    this.applyLiveOutboundTrafficToNodes();
     this.realUptimeSec = 0;
     if (overviewData.captureSessionActive) {
       overviewData.endCaptureSession();
@@ -3487,6 +3576,7 @@ class MobileV2AppStore {
       if (groupNameSet.has(cfgNode.tag)) continue;
       if (isNonProxyOutbound(cfgNode.tag, cfgNode.protocol)) continue;
       const prev = previousByTag.get(cfgNode.tag);
+      const liveTraffic = this.lookupLiveOutboundTraffic(cfgNode.tag);
       nodeMap.set(cfgNode.tag, {
         id: cfgNode.tag,
         tag: cfgNode.tag,
@@ -3498,8 +3588,8 @@ class MobileV2AppStore {
         groups: [],
         sessionUploadBytes: prev?.sessionUploadBytes ?? 0,
         sessionDownloadBytes: prev?.sessionDownloadBytes ?? 0,
-        todayUploadBytes: prev?.todayUploadBytes ?? 0,
-        todayDownloadBytes: prev?.todayDownloadBytes ?? 0,
+        todayUploadBytes: liveTraffic?.uploadBytes ?? prev?.todayUploadBytes ?? 0,
+        todayDownloadBytes: liveTraffic?.downloadBytes ?? prev?.todayDownloadBytes ?? 0,
         latencyHistory: prev ? [...prev.latencyHistory] : [],
       });
     }
@@ -3521,6 +3611,7 @@ class MobileV2AppStore {
           if (typeof m.alive === 'boolean') existing.alive = m.alive;
         } else {
           const prev = previousByTag.get(m.tag);
+          const liveTraffic = this.lookupLiveOutboundTraffic(m.tag);
           nodeMap.set(m.tag, {
             id: m.tag,
             tag: m.tag,
@@ -3532,8 +3623,8 @@ class MobileV2AppStore {
             groups: [g.name],
             sessionUploadBytes: prev?.sessionUploadBytes ?? 0,
             sessionDownloadBytes: prev?.sessionDownloadBytes ?? 0,
-            todayUploadBytes: prev?.todayUploadBytes ?? 0,
-            todayDownloadBytes: prev?.todayDownloadBytes ?? 0,
+            todayUploadBytes: liveTraffic?.uploadBytes ?? prev?.todayUploadBytes ?? 0,
+            todayDownloadBytes: liveTraffic?.downloadBytes ?? prev?.todayDownloadBytes ?? 0,
             latencyHistory: m.delayMs ? [m.delayMs] : prev ? [...prev.latencyHistory] : [],
           });
         }

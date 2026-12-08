@@ -7363,6 +7363,7 @@ test('Traffic Stats redesign: period dropdown, custom date inputs, node/app/rule
   assert.match(statsViewSrc, /data-traffic-period-trigger=""/);
   assert.match(statsViewSrc, /data-traffic-period-menu=""/);
   assert.doesNotMatch(statsViewSrc, /本次|value="session"/);
+  assert.doesNotMatch(statsViewSrc, /统计范围/, 'TrafficStatsView must not add unapproved 统计范围 footer under app/rule lists');
   assert.match(statsViewSrc, /开始日期/);
   assert.match(statsViewSrc, /结束日期/);
   assert.match(statsViewSrc, /placeholder="年-月-日"/);
@@ -7375,6 +7376,19 @@ test('Traffic Stats redesign: period dropdown, custom date inputs, node/app/rule
   assert.match(statsViewSrc, /<RegionBadge\b/);
   assert.match(statsViewSrc, /<AppServiceIcon\b/);
   assert.match(statsViewSrc, /<Progress[^>]*variant="mobile"/);
+
+  // 2b. Single-selection segmented control hygiene (instant inactive reset; no 150ms dual-blue crossfade)
+  const segItemSrc = readFileSync('src/lib/components/AppSegmentedControl/Item.svelte', 'utf8');
+  assert.doesNotMatch(segItemSrc, /transition-\[background-color,color,box-shadow\] duration-150/);
+  assert.match(segItemSrc, /data-\[state=off\]:bg-transparent data-\[state=off\]:text-m-body data-\[state=off\]:shadow-none/);
+  assert.match(segItemSrc, /border-radius:\s*6px;\s*\}\s*<\/style>\s*$/);
+
+  // 2c. Store real-data-only startup (no auto-demo fallback, no hardcoded demo traffic totals, live outbound traffic wired)
+  assert.doesNotMatch(stateSrc, /else if \(!hasTauriBackend\(\)\) \{\s*this\.demoMode = true;/);
+  assert.match(stateSrc, /demoTodayDownBytes = \$state\(0\);/);
+  assert.match(stateSrc, /demoTodayUpBytes = \$state\(0\);/);
+  assert.match(stateSrc, /refreshLiveOutboundTraffic\(\)/);
+  assert.match(stateSrc, /trafficGateway\.page\(/);
 
   // 3. Detail & Requests routes wired cleanly without stripped 'source' param
   assert.match(detailViewSrc, /<MobileSubHeader title="流量详情" \/>/);
@@ -7516,4 +7530,75 @@ test('Traffic Stats redesign: period dropdown, custom date inputs, node/app/rule
   assert.equal(autoHk1.count, 2, '自动选择 via 香港 01 includes c-tg-hk1 (exit) + c-gpt-relay (relay)');
   const autoViaHk1 = trafficMod.filterTrafficRequests(sampleConns, { mode: 'rule-node', ruleKey: 'rule-group:自动选择', nodeKey: 'node:香港 01' });
   assert.deepEqual(autoViaHk1.map((c) => c.flowId), ['c-tg-hk1', 'c-gpt-relay']);
+
+  // Live outbound traffic extraction from gui_traffic_page (strictly single flow plane, ignores other scopes/planes/null counters)
+  const extractedOutbounds = trafficMod.extractOutboundTrafficTotals([
+    {
+      scope: { kind: 'global' },
+      core_instance_id: 'c1',
+      config_revision: '1',
+      generation: null,
+      stats_epoch: 'e1',
+      epoch_started_at_unix_ms: '1000',
+      capture_started_at_unix_ms: '1000',
+      sampled_at_monotonic_ns: '2000',
+      sampled_at_unix_ms: '2000',
+      planes: [{ plane: 'flow', accounting_basis: 'global', source_roles: [], available_metrics: ['bytes_down', 'bytes_up'], resettable_metrics: [], counters: { bytes_down: '9999', bytes_up: '1111' } }],
+      activity: {},
+      reset_policy: 'none',
+    },
+    {
+      scope: { kind: 'outbound', tag: '香港 01' },
+      core_instance_id: 'c1',
+      config_revision: '1',
+      generation: null,
+      stats_epoch: 'e1',
+      epoch_started_at_unix_ms: '1000',
+      capture_started_at_unix_ms: '1000',
+      sampled_at_monotonic_ns: '2000',
+      sampled_at_unix_ms: '2000',
+      planes: [
+        { plane: 'flow', accounting_basis: 'outbound', source_roles: ['outbound'], available_metrics: ['rx_bytes', 'tx_bytes'], resettable_metrics: [], counters: { rx_bytes: '5800000000', tx_bytes: '910000000' } },
+        { plane: 'outer', accounting_basis: 'carrier', source_roles: ['outbound'], available_metrics: ['rx_bytes', 'tx_bytes'], resettable_metrics: [], counters: { rx_bytes: '999999', tx_bytes: '888888' } },
+      ],
+      activity: {},
+      reset_policy: 'none',
+    },
+    {
+      scope: { kind: 'outbound', tag: '日本 02' },
+      core_instance_id: 'c1',
+      config_revision: '1',
+      generation: null,
+      stats_epoch: 'e1',
+      epoch_started_at_unix_ms: '1000',
+      capture_started_at_unix_ms: '1000',
+      sampled_at_monotonic_ns: '2000',
+      sampled_at_unix_ms: '2000',
+      planes: [
+        { plane: 'flow', accounting_basis: 'outbound', source_roles: ['outbound'], available_metrics: ['bytes_down', 'bytes_up'], resettable_metrics: [], counters: { bytes_down: '2920000000', bytes_up: null } },
+      ],
+      activity: {},
+      reset_policy: 'none',
+    },
+    {
+      scope: { kind: 'outbound', tag: '空闲节点' },
+      core_instance_id: 'c1',
+      config_revision: '1',
+      generation: null,
+      stats_epoch: 'e1',
+      epoch_started_at_unix_ms: '1000',
+      capture_started_at_unix_ms: '1000',
+      sampled_at_monotonic_ns: '2000',
+      sampled_at_unix_ms: '2000',
+      planes: [
+        { plane: 'flow', accounting_basis: 'outbound', source_roles: ['outbound'], available_metrics: ['rx_bytes', 'tx_bytes'], resettable_metrics: [], counters: { rx_bytes: '0', tx_bytes: '0' } },
+      ],
+      activity: {},
+      reset_policy: 'none',
+    },
+  ]);
+  assert.deepEqual(extractedOutbounds, {
+    '香港 01': { downloadBytes: 5_800_000_000, uploadBytes: 910_000_000 },
+    '日本 02': { downloadBytes: 2_920_000_000, uploadBytes: 0 },
+  });
 });

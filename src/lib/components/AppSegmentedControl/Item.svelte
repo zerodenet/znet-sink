@@ -31,12 +31,12 @@
   class={cn(
     size === 'mobile'
       ? [
-          'relative inline-flex h-[38px] min-w-0 flex-1 items-center justify-center rounded-[9px] px-2 text-[15px] leading-[20px] font-normal text-m-body whitespace-nowrap transition-[background-color,color,box-shadow] duration-150 outline-none after:absolute after:-inset-y-1.5 after:inset-x-0 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-m-blue disabled:pointer-events-none disabled:opacity-45 data-[state=on]:bg-m-seg-active data-[state=on]:font-medium data-[state=on]:shadow-[0_1px_2.5px_rgba(0,0,0,0.08),0_0.5px_1px_rgba(0,0,0,0.04)] m-dark:data-[state=on]:shadow-[0_1px_3px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.08)]',
+          'relative inline-flex h-[38px] min-w-0 flex-1 items-center justify-center rounded-[9px] bg-transparent px-2 text-[15px] leading-[20px] font-normal text-m-body whitespace-nowrap shadow-none outline-none after:absolute after:-inset-y-1.5 after:inset-x-0 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-m-blue disabled:pointer-events-none disabled:opacity-45 data-[state=off]:bg-transparent data-[state=off]:text-m-body data-[state=off]:shadow-none data-[state=on]:bg-m-seg-active data-[state=on]:font-medium data-[state=on]:shadow-[0_1px_2.5px_rgba(0,0,0,0.08),0_0.5px_1px_rgba(0,0,0,0.04)] m-dark:data-[state=on]:shadow-[0_1px_3px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.08)]',
           mobileActiveText,
         ]
       : size === 'mobile-compact'
         ? [
-            'relative inline-flex h-[28px] min-w-[44px] items-center justify-center rounded-[7px] px-3 text-[13px] leading-[18px] font-normal text-m-body whitespace-nowrap transition-[background-color,color,box-shadow] duration-150 outline-none after:absolute after:-inset-y-2 after:inset-x-0 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-m-blue disabled:pointer-events-none disabled:opacity-45 data-[state=on]:bg-m-seg-active data-[state=on]:font-medium data-[state=on]:shadow-[0_1px_2px_rgba(0,0,0,0.12)] m-dark:data-[state=on]:shadow-[0_1px_2px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.08)]',
+            'relative inline-flex h-[28px] min-w-[44px] items-center justify-center rounded-[7px] bg-transparent px-3 text-[13px] leading-[18px] font-normal text-m-body whitespace-nowrap shadow-none outline-none after:absolute after:-inset-y-2 after:inset-x-0 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-m-blue disabled:pointer-events-none disabled:opacity-45 data-[state=off]:bg-transparent data-[state=off]:text-m-body data-[state=off]:shadow-none data-[state=on]:bg-m-seg-active data-[state=on]:font-medium data-[state=on]:shadow-[0_1px_2px_rgba(0,0,0,0.12)] m-dark:data-[state=on]:shadow-[0_1px_2px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.08)]',
             mobileActiveText,
           ]
         : [

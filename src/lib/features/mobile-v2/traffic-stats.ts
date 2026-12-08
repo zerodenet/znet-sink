@@ -1,4 +1,5 @@
 import type { MobileConnectionItem, MobileNodeItem } from './demo-data';
+import type { TrafficSnapshot } from '$lib/features/traffic/types';
 import { cleanNodeDisplayName } from '$lib/features/mobile-v2/helpers';
 import {
   formatConnectionNodeLabel,
@@ -36,6 +37,11 @@ export interface TrafficPeriodTotals {
   downloadBytes: number;
   uploadBytes: number;
   hasPeriodData: boolean;
+}
+
+export interface OutboundTrafficTotal {
+  downloadBytes: number;
+  uploadBytes: number;
 }
 
 export interface TrafficNodeDistributionItem {
@@ -224,6 +230,49 @@ export function normalizeTrafficNodeKey(rawTag: string): string {
   if (isDirectTag(trimmed)) return 'direct';
   const clean = stripFlagEmojis(cleanNodeDisplayName(trimmed)).toLowerCase();
   return `node:${clean || trimmed.toLowerCase()}`;
+}
+
+function parseUnsignedCounterBytes(raw: string | null | undefined): number {
+  if (typeof raw !== 'string') return 0;
+  const trimmed = raw.trim();
+  if (!/^(0|[1-9]\d*)$/.test(trimmed)) return 0;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+/**
+ * Extract real per-outbound cumulative download/upload byte totals from
+ * `gui_traffic_page` (`traffic_observation_v1`) snapshots.
+ * Reads strictly one authoritative plane (`flow`) and never sums across planes
+ * or fabricates missing/null metrics.
+ */
+export function extractOutboundTrafficTotals(
+  scopes: readonly TrafficSnapshot[],
+): Record<string, OutboundTrafficTotal> {
+  const result: Record<string, OutboundTrafficTotal> = {};
+  for (const snapshot of scopes) {
+    if (snapshot.scope.kind !== 'outbound') continue;
+    const tag = snapshot.scope.tag.trim();
+    if (!tag) continue;
+    const flowPlane = snapshot.planes.find((p) => p.plane === 'flow');
+    if (!flowPlane) continue;
+
+    const available = new Set(flowPlane.available_metrics);
+    const hasNamedDir = available.has('bytes_down') || available.has('bytes_up');
+    const downKey = hasNamedDir ? 'bytes_down' : 'rx_bytes';
+    const upKey = hasNamedDir ? 'bytes_up' : 'tx_bytes';
+
+    const downloadBytes = available.has(downKey)
+      ? parseUnsignedCounterBytes(flowPlane.counters[downKey])
+      : 0;
+    const uploadBytes = available.has(upKey)
+      ? parseUnsignedCounterBytes(flowPlane.counters[upKey])
+      : 0;
+
+    if (downloadBytes === 0 && uploadBytes === 0) continue;
+    result[tag] = { downloadBytes, uploadBytes };
+  }
+  return result;
 }
 
 export function resolveTrafficRuleIdentity(
