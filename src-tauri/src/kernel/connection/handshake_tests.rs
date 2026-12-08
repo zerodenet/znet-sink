@@ -33,6 +33,9 @@ impl Peer {
             while !stopped.load(Ordering::Acquire) {
                 match listener.accept() {
                     Ok((stream, _)) => {
+                        // Darwin inherits O_NONBLOCK from the listener.
+                        // Only accept is polled; the fake peer waits for frames.
+                        stream.set_nonblocking(false).unwrap();
                         stream
                             .set_read_timeout(Some(Duration::from_secs(3)))
                             .unwrap();

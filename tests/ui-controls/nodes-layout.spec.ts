@@ -110,9 +110,9 @@ test('node card labels and probe results use independent full-width rows', async
     await page.setViewportSize({width, height:650});
     await page.goto(`/?panel=profiles-shell&layout=compact&card-contents&theme=${theme}`);
     await page.getByRole('navigation', {name:'主导航'}).getByRole('tab', {name:'节点', exact:true}).click();
-    const cards = page.locator('.grid-card');
+    const cards = page.locator('.grid-card-wrap');
     await expect(cards).toHaveCount(6);
-    await expect(cards.first()).toBeEnabled();
+    await expect(cards.first().locator('.grid-card')).toBeEnabled();
     await expect(cards.getByText('离线', {exact:true}).first()).toBeVisible();
     await expect(cards.getByText('TLS', {exact:true})).toBeVisible();
     await expect(cards.getByText('QUIC', {exact:true})).toBeVisible();
@@ -122,11 +122,12 @@ test('node card labels and probe results use independent full-width rows', async
       const frame = card.getBoundingClientRect();
       const header = rect('.grid-card-header');
       const badges = rect('.grid-badges');
-      const footer = rect('.grid-card-footer');
+      const footer = rect('.grid-history-trigger');
       const result = rect('.grid-card-result');
       return {
         height: (card as HTMLElement).offsetHeight,
         overflow: card.scrollHeight - card.clientHeight,
+        buttonOverflow: card.querySelector('.grid-card')!.scrollHeight - card.querySelector('.grid-card')!.clientHeight,
         left: badges.left - frame.left,
         timeLeft: rect('.grid-probe-time').left - frame.left,
         right: frame.right - result.right,
@@ -137,6 +138,7 @@ test('node card labels and probe results use independent full-width rows', async
     expect(new Set(positions.map(item => item.height)).size).toBe(1);
     for (const position of positions) {
       expect(position.overflow).toBe(0);
+      expect(position.buttonOverflow).toBe(0);
       expect(position.separated).toBe(true);
       expect(position.timeLeft).toBeCloseTo(position.left, 1);
       expect(position.right).toBeCloseTo(position.left, 1);

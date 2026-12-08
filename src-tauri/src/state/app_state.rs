@@ -57,6 +57,7 @@ pub struct AppStateInner {
     mobile_release_scheduler: crate::services::mobile_release_scheduler::MobileReleaseScheduler,
     runtime_bridge: znet_engine_client::bridge::RuntimeBridge,
     flow_closes: crate::services::flow_close::Owner,
+    pub(crate) last_applied: Mutex<Option<crate::configuration::capture_apply::ConfirmedBundle>>,
     runtime_apply_lock: tokio::sync::Mutex<()>,
     logs: Mutex<Vec<LogEntry>>,
     traffic_sample: Mutex<Option<TrafficSample>>,
@@ -177,6 +178,7 @@ impl AppState {
                 crate::services::mobile_release_scheduler::MobileReleaseScheduler::default(),
             runtime_bridge: znet_engine_client::bridge::RuntimeBridge::default(),
             flow_closes: crate::services::flow_close::Owner::default(),
+            last_applied: Mutex::new(None),
             runtime_apply_lock: tokio::sync::Mutex::new(()),
             logs: Mutex::new(logs),
             traffic_sample: Mutex::new(None),
@@ -765,20 +767,21 @@ impl AppState {
     }
 
     pub fn get_active_proxy_config(&self) -> AppResult<Option<ProxyConfig>> {
-        let active_id = self.get_app_config()?.active_proxy_config_id;
-        match active_id {
-            Some(id) => self.get_proxy_config(&id),
-            None => Ok(None),
-        }
+        self.snapshot_app_and_active().map(|(_, active)| active)
     }
 
     pub(crate) fn snapshot_app_and_active(&self) -> AppResult<(AppConfig, Option<ProxyConfig>)> {
-        let app = self.get_app_config()?;
+        // Keep the same lock order as publication so a reader cannot pair a
+        // new selection with the previous collection (or vice versa).
+        let app = self
+            .app_config
+            .read()
+            .map_err(|_| AppError::internal("app_config read lock poisoned"))?;
         let active = match app.active_proxy_config_id.as_deref() {
             Some(id) => self.get_proxy_config(id)?,
             None => None,
         };
-        Ok((app, active))
+        Ok((app.clone(), active))
     }
 
     pub(crate) fn get_builtin_rule_sets(&self) -> AppResult<Vec<BuiltinRuleSet>> {
@@ -789,6 +792,11 @@ impl AppState {
     }
 
     pub fn sync_memory_from_db(&self) -> AppResult<()> {
+        // Serialize the read and publication with settings writes.
+        let mut app = self
+            .app_config
+            .write()
+            .map_err(|_| AppError::internal("app_config write lock poisoned"))?;
         let loaded = self.db.load_all()?;
         let active_ref = loaded
             .app_config
@@ -796,20 +804,14 @@ impl AppState {
             .as_deref()
             .and_then(|id| loaded.proxy_configs.iter().find(|p| p.id == id))
             .cloned();
-        {
-            let mut app = self
-                .app_config
-                .write()
-                .map_err(|_| AppError::internal("app_config write lock poisoned"))?;
-            *app = loaded.app_config;
-        }
-        {
-            let mut configs = self
-                .proxy_configs
-                .write()
-                .map_err(|_| AppError::internal("proxy_configs write lock poisoned"))?;
-            *configs = loaded.proxy_configs;
-        }
+        let mut configs = self
+            .proxy_configs
+            .write()
+            .map_err(|_| AppError::internal("proxy_configs write lock poisoned"))?;
+        *configs = loaded.proxy_configs;
+        *app = loaded.app_config;
+        drop(configs);
+        drop(app);
         self.client_core_configuration_committed(active_ref.as_ref());
         Ok(())
     }

@@ -211,7 +211,7 @@
 
   onDestroy(() => {
     locationAlive=false;locationReadSequence++;locationActionSequence++;
-    if (hideTimer) clearTimeout(hideTimer);
+    keepPopover();
     screen.dispose();
   });
 
@@ -545,16 +545,16 @@
   }
 
   interface PopoverState {
-    visible: boolean;
-    anchor: HTMLElement | null;
-    node: ProxyNode | null;
+    view: ViewMode;
+    placement: PopoverPlacement;
+    anchor: HTMLElement;
+    node: ProxyNode;
   }
   type PopoverPlacement = 'above' | 'below';
   const POPOVER_MAX_INTERACTIVE_HEIGHT = 236;
-  let popover = $state<PopoverState>({ visible: false, anchor: null, node: null });
+  let popover = $state.raw<PopoverState | null>(null);
   let popoverElement = $state<HTMLDivElement | null>(null);
   let popoverPositionVersion = $state(0);
-  let popoverPlacement = $state<PopoverPlacement | null>(null);
   function historyForNode(tag: string): DelayEntry[] {
     return (screen.nodeScreen?.nodes.find((node) => node.tag === tag)?.history ?? []).flatMap((entry) => {
       if (entry.latencyMs != null) {
@@ -577,7 +577,7 @@
     });
   }
   const popoverHistory = $derived.by<DelayEntry[]>(() =>
-    popover.node ? historyForNode(popover.node.tag) : [],
+    popover ? historyForNode(popover.node.tag) : [],
   );
 
   function choosePopoverPlacement(anchor: HTMLElement): PopoverPlacement {
@@ -596,49 +596,67 @@
     return spaceAbove >= spaceBelow ? 'above' : 'below';
   }
 
+  function keepPopover() {
+    if (hideTimer !== null) clearTimeout(hideTimer);
+    hideTimer = null;
+  }
+
+  function closePopover() {
+    keepPopover();
+    popover = null;
+  }
+
   function showPopover(e: MouseEvent, node: ProxyNode) {
-    if (hideTimer) {
-      clearTimeout(hideTimer);
-      hideTimer = null;
+    const anchor = e.currentTarget;
+    if (!(anchor instanceof HTMLElement) || !anchor.isConnected || !historyForNode(node.tag).length) {
+      closePopover();
+      return;
     }
-    const hist = historyForNode(node.tag);
-    if (hist.length === 0) return;
-    const anchor = e.currentTarget as HTMLElement;
-    popoverPlacement = choosePopoverPlacement(anchor);
-    popover = { visible: true, anchor, node };
+    keepPopover();
+    popover = { view: viewMode, anchor, node, placement: choosePopoverPlacement(anchor) };
   }
 
   function hidePopover(delay = 300) {
-    if (hideTimer) clearTimeout(hideTimer);
-    hideTimer = setTimeout(() => {
-      popover = { visible: false, anchor: null, node: null };
-      popoverPlacement = null;
-      hideTimer = null;
-    }, delay);
-  }
-
-  function keepPopover() {
-    if (hideTimer) {
-      clearTimeout(hideTimer);
-      hideTimer = null;
-    }
+    keepPopover();
+    if (delay === 0) closePopover();
+    else hideTimer = setTimeout(closePopover, delay);
   }
 
   $effect(() => {
-    if (!popover.visible || typeof window === 'undefined') return;
+    if (!popover) return;
+    const { anchor, node } = popover;
+    // Run after DOM reconciliation, including filters, view switches and profile changes.
+    if (!popoverHistory.length || !filteredNodes.some(item => item.id === node.id)
+        || !anchor.isConnected || popover.view !== viewMode) {
+      closePopover();
+    }
+  });
 
+  $effect(() => {
+    const element = popoverElement;
+    const anchor = popover?.anchor;
+    if (!element || !anchor) return;
+
+    // Never resize the observed box in the ResizeObserver delivery cycle.
+    let frame: number | null = null;
     const refreshPosition = () => {
-      popoverPositionVersion += 1;
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        if (popover?.anchor !== anchor || popoverElement !== element) return;
+        if (!anchor.isConnected) closePopover();
+        else popoverPositionVersion += 1;
+      });
     };
     const resizeObserver = typeof ResizeObserver === 'undefined'
       ? null
       : new ResizeObserver(refreshPosition);
-    if (popoverElement) resizeObserver?.observe(popoverElement);
-
+    resizeObserver?.observe(element);
     window.addEventListener('resize', refreshPosition);
     window.addEventListener('scroll', refreshPosition, true);
     return () => {
       resizeObserver?.disconnect();
+      if (frame !== null) cancelAnimationFrame(frame);
       window.removeEventListener('resize', refreshPosition);
       window.removeEventListener('scroll', refreshPosition, true);
     };
@@ -646,7 +664,7 @@
 
   function popoverStyle(): string {
     void popoverPositionVersion;
-    if (!popover.anchor) return '';
+    if (!popover) return '';
     const r = popover.anchor.getBoundingClientRect();
     const gap = 6;
     const edgePadding = 8;
@@ -658,7 +676,7 @@
       edgePadding,
       Math.min(viewportWidth - popoverWidth - edgePadding, r.left + (r.width - popoverWidth) / 2),
     );
-    const placement = popoverPlacement ?? (r.top >= viewportHeight - r.bottom ? 'above' : 'below');
+    const placement = popover.placement;
     const preferredTop = placement === 'above' ? r.top - gap - popoverHeight : r.bottom + gap;
     const top = Math.max(
       edgePadding,
@@ -673,7 +691,12 @@
   {#if nodeLocation}<section class="location-notice" aria-label="概览出口定位"><strong>{nodeLocation.selection.kind==='global' ? `定位出口 ${nodeLocation.selection.rootTag}` : nodeLocation.selection.kind==='direct' ? '直连模式' : nodeLocation.selection.kind==='rule' ? '按规则选择出口' : '出口未确认'}</strong><p role="status">{locationError ?? (locationChecking ? '正在核对原出口身份…' : nodeLocation.selection.kind==='unconfirmed' ? '运行态未确认，显示当前配置目录，不指定唯一出口。' : nodeLocation.selection.kind==='rule' ? '不同连接按规则选择；没有唯一全局最终节点。' : nodeLocation.selection.kind==='direct' ? '直连是模式，不会创建或选择一个虚构的 direct 节点。' : locationChain?.reason ?? `已定位实际选择链：${locationChain?.tags.join(' → ')??'未提供'}`)}</p><Button variant="outline" onclick={()=>{locationReleased=true;locationConfirmed=false;locationError=null;void refreshNodeScreen('location_release');}}>浏览当前配置节点</Button></section>{/if}
   <MobileNodesList {groups} nodes={inventory} bind:query={searchQuery} scopeKey={mobileScopeKey} locationTags={locationConfirmed ? locationChain?.tags??[] : []} ready={isCoreAvailable} busy={switching!==null || locationChecking} probingTags={new Set([...probingNodeTags,...probingPolicyTags])} jobs={activeProbeJobs} error={lastError ?? screen.error} loading={!screen.nodeScreen} onSelect={handleMobileSelect} onProbe={probeJobs ? handleProbe : undefined} onProbeGroup={probeJobs ? handleMobileGroupProbe : undefined} onStop={probeJobs && activeProbeJobs.length ? () => handleStopProbes(activeProbeJobs) : undefined} onRetry={probeJobs && retryTargets.length ? handleRetryFailed : undefined} stopping={stoppingProbes} stopRequested={probeStopPending} draining={probeJobs?.runtime?.draining ?? null} drainingError={probeJobs?.runtimeError ?? null} lastJob={lastProbeJob && screen.nodeScreen && sameProbeScope(lastProbeJob.scope,screen.nodeScreen.scope) ? lastProbeJob : null} historyForTag={tag=>screen.nodeScreen?.nodes.find(node=>node.tag===tag)?.history ?? []}/>
 {:else}
-<div class="nodes-root animate-fade-in">
+<div
+  class="nodes-root animate-fade-in"
+  data-nodes-view={viewMode}
+  data-nodes-history={popover ? 'open' : 'closed'}
+  data-nodes-probing={probingRequested}
+>
   <NodesGroupSidebar
     {groups}
     allNodesCount={isGlobalMode ? inventory.length : leafInventory.length}
@@ -701,7 +724,7 @@
       onSearchQueryChange={(value) => (searchQuery = value)}
       onViewModeChange={setViewMode}
       onProbeAll={probeJobs ? handleProbeAll : undefined}
-      onStopProbes={probeJobs && activeProbeJobs.length > 0 ? () => handleStopProbes(activeProbeJobs) : undefined}
+      onStopProbes={probeJobs && probingAll ? () => handleStopProbes(batchProbeJobs) : undefined}
       {stoppingProbes}
     />
     {#if lastError ?? screen.error}
@@ -799,7 +822,7 @@
 
 {/if}
 
-{#if popover.visible && popover.node}
+{#if popover}
   <div
     bind:this={popoverElement}
     use:portal
@@ -809,10 +832,9 @@
     onmouseleave={() => hidePopover()}
     role="tooltip"
   >
-    <NodesDelayPopover
-      node={popover.node}
-      hist={popoverHistory}
-    />
+    {#key popover.node.id}
+      <NodesDelayPopover node={popover.node} hist={popoverHistory} />
+    {/key}
   </div>
 {/if}
 
@@ -913,6 +935,8 @@
   /* Popover anchor */
   .popover-anchor {
     position: fixed;
+    width: max-content;
+    max-width: calc(100vw - 16px);
     z-index: 9999;
     pointer-events: auto;
   }

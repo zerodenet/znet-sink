@@ -1,3 +1,4 @@
+import { checkApply } from './apply-outcome';
 import { invoke } from '@tauri-apps/api/core';
 import { coreEvents } from './core-events.svelte';
 import { proxyConfigSignal } from './proxy-config-signal.svelte';
@@ -58,7 +59,7 @@ export async function createProxyConfig(
   const result = await invoke<[ProxyConfig, ApplyOutcome | null]>('proxy_config_create', { input });
   proxyConfigSignal.markChanged(Boolean(input.activate));
   ruleSetSignal.markChanged();
-  if (input.activate) await reconcileTunAfterConfigMutation('proxy config create');
+  if (checkApply(result[1])) await reconcileTunAfterConfigMutation('proxy config create');
   return result;
 }
 
@@ -68,7 +69,7 @@ export async function importProxyConfig(
   const result = await invoke<[ProxyConfig, ApplyOutcome | null]>('proxy_config_import', { input });
   proxyConfigSignal.markChanged(Boolean(input.activate));
   ruleSetSignal.markChanged();
-  if (input.activate) await reconcileTunAfterConfigMutation('proxy config import');
+  if (checkApply(result[1])) await reconcileTunAfterConfigMutation('proxy config import');
   return result;
 }
 
@@ -76,10 +77,10 @@ export async function updateProxyConfig(
   input: UpdateProxyConfigInput,
 ): Promise<[ProxyConfig, ApplyOutcome | null]> {
   const result = await invoke<[ProxyConfig, ApplyOutcome | null]>('proxy_config_update', { input });
-  const applied = result[1] != null;
+  const applied = result[1]?.status === 'succeeded';
   proxyConfigSignal.markChanged(applied);
   ruleSetSignal.markChanged();
-  if (applied) await reconcileTunAfterConfigMutation('proxy config update');
+  if (checkApply(result[1])) await reconcileTunAfterConfigMutation('proxy config update');
   return result;
 }
 
@@ -89,14 +90,15 @@ export async function addSubscriptionConfig(
   const outcome = await invoke<SyncProxyConfigOutcome>('proxy_config_add_subscription', { input });
   proxyConfigSignal.markChanged(Boolean(input.activate));
   ruleSetSignal.markChanged();
-  if (outcome.applyOutcome) await reconcileTunAfterConfigMutation('subscription add');
+  if (checkApply(outcome.applyOutcome)) await reconcileTunAfterConfigMutation('subscription add');
   return outcome;
 }
 
 export async function syncSubscriptionConfig(id: string): Promise<SyncProxyConfigOutcome> {
   const outcome = await invoke<SyncProxyConfigOutcome>('proxy_config_sync_subscription', { id });
-  proxyConfigSignal.markChanged(outcome.applyOutcome != null);
+  proxyConfigSignal.markChanged(outcome.applyOutcome?.status === 'succeeded');
   ruleSetSignal.markChanged();
+  checkApply(outcome.applyOutcome);
   return outcome;
 }
 
@@ -115,15 +117,18 @@ export async function detachSubscriptionConfig(id: string): Promise<ProxyConfig>
 
 export async function setActiveProxyConfig(id: string | null): Promise<ApplyOutcome> {
   const outcome = await invoke<ApplyOutcome>('proxy_config_set_active', { id });
-  try {
-    await coreEvents.stop();
-    await coreEvents.start();
-  } catch (error) {
-    console.warn('[config] observation restart after setActive failed', error);
+  const applied = checkApply(outcome);
+  if (applied) {
+    try {
+      await coreEvents.stop();
+      await coreEvents.start();
+    } catch (error) {
+      console.warn('[config] observation restart after setActive failed', error);
+    }
   }
   proxyConfigSignal.markChanged(true);
   ruleSetSignal.markChanged();
-  await reconcileTunAfterConfigMutation('proxy config activation');
+  if (applied) await reconcileTunAfterConfigMutation('proxy config activation');
   return outcome;
 }
 
@@ -147,8 +152,9 @@ export async function updateConfigRuleSet(
     configId,
     tag,
   });
-  proxyConfigSignal.markChanged(result[1] != null);
+  proxyConfigSignal.markChanged(result[1]?.status === 'succeeded');
   ruleSetSignal.markChanged();
+  checkApply(result[1]);
   return result;
 }
 
@@ -159,8 +165,9 @@ export async function updateAllConfigRuleSets(
     'proxy_config_update_all_rule_sets',
     { configId },
   );
-  proxyConfigSignal.markChanged(result[1] != null);
+  proxyConfigSignal.markChanged(result[1]?.status === 'succeeded');
   ruleSetSignal.markChanged();
+  checkApply(result[1]);
   return result;
 }
 
@@ -179,5 +186,6 @@ export async function saveRouteEditor(input: SaveRoutesInput): Promise<SaveRoute
   const outcome = await invoke<SaveRoutesOutcome>('gui_route_editor_save', { input });
   proxyConfigSignal.markChanged(outcome.applied);
   ruleSetSignal.markChanged();
+  checkApply(outcome.applyOutcome);
   return outcome;
 }

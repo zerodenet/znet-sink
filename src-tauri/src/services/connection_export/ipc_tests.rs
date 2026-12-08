@@ -72,13 +72,15 @@ fn capabilities() -> Value {
 fn row(id: &str, network: &str, outbound: &str) -> Value {
     json!({"record":{"flow_id":id,"revision":u64::MAX,"state":"active","network":network,"inbound":{"tag":"tun","protocol":"tun"},"auth":{"scheme":"private","principal_key":"secret","attributes":{"token":"secret"}},"source":{"ip":"2001:db8::1","port":1234,"process_path":"/private/secret"},"target":{"host":"example.com","port":443,"resolved_ip":"192.0.2.4"},"route":{"mode":"rule","action":"proxy","matched_rule":{"index":0,"condition":"secret-condition"},"selection_chain":["group"]},"path":{"outbound":{"tag":outbound,"protocol":"ss"},"remote":{"host":"192.0.2.5","port":443}},"traffic":{"bytes_up":u64::MAX,"bytes_down":9007199254740993_u64},"throughput":{"upload_bps":4,"download_bps":5,"sampled_at_unix_ms":9007199254740993_u64},"timing":{"started_at_unix_ms":9007199254740993_u64,"last_activity_at_unix_ms":9007199254740994_u64}}})
 }
-fn common(request: &Value, revision: u64) -> Option<Value> {
+fn common(request: &Value, generation: u64) -> Option<Value> {
     let q = &request["request"];
     if q.get("capabilities").is_some() {
         return ok(json!({"capabilities":capabilities()}));
     }
     if q.get("runtime").is_some() {
-        return ok(json!({"runtime":{"core_instance_id":"actual-test-instance"}}));
+        return ok(
+            json!({"runtime":{"core_instance_id":if generation == 2 {"replacement-instance"} else {"actual-test-instance"}}}),
+        );
     }
     None
 }
@@ -190,7 +192,7 @@ async fn active_export_read_permission_denial_is_not_an_empty_or_healthy_snapsho
     assert!(error.details.is_none());
 }
 #[tokio::test]
-async fn active_export_instance_revision_change_invalidates_preview_and_fixed_lease() {
+async fn active_export_instance_change_invalidates_preview_and_fixed_lease() {
     for during in [true, false] {
         let revision = Arc::new(std::sync::atomic::AtomicU64::new(1));
         let current = revision.clone();
@@ -270,7 +272,7 @@ async fn active_export_host_plan_consumes_real_snapshot_once_through_native_expo
     });
     let state = AppState::default();
     {
-        let mut app = state.app_config().lock().unwrap();
+        let mut app = state.app_config().write().unwrap();
         app.core.socket = peer.options.socket.clone();
         app.ui.ui_mode = "pro".into();
     }

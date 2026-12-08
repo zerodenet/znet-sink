@@ -186,14 +186,29 @@ fn dns_helper(
     Ok(slot.as_mut().unwrap())
 }
 
+// On Darwin, setsockopt on a disconnected Unix socket can return EINVAL.
+// Classify it only before any request bytes are sent, and only after checking
+// the peer. Never reinterpret a business or decoding error as a lost helper.
+fn set_helper_timeouts(stream: &UnixStream, timeout: Duration) -> io::Result<()> {
+    stream
+        .set_read_timeout(Some(timeout))
+        .and_then(|_| stream.set_write_timeout(Some(timeout)))
+        .map_err(|err| {
+            if err.kind() == io::ErrorKind::InvalidInput && stream.peer_addr().is_err() {
+                io::Error::new(io::ErrorKind::NotConnected, err)
+            } else {
+                err
+            }
+        })
+}
+
 fn send_tun_dns(
     stream: &mut UnixStream,
     interface: Option<&str>,
     server: Option<&str>,
     pid: u32,
 ) -> io::Result<HelperResponse> {
-    stream.set_read_timeout(Some(Duration::from_secs(8)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(8)))?;
+    set_helper_timeouts(stream, Duration::from_secs(8))?;
     let result = (|| -> io::Result<HelperResponse> {
         serde_json::to_writer(
             &mut *stream,
@@ -276,8 +291,7 @@ pub(crate) fn has_authorized_helper() -> bool {
 }
 
 fn request(stream: &mut UnixStream, commands: &[Vec<String>]) -> io::Result<HelperResponse> {
-    stream.set_read_timeout(Some(Duration::from_secs(15)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(15)))?;
+    set_helper_timeouts(stream, Duration::from_secs(15))?;
     let result = (|| -> io::Result<HelperResponse> {
         serde_json::to_writer(
             &mut *stream,

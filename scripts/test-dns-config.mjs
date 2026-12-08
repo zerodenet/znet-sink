@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { effectiveConfigDiff } from '../src/lib/services/config-diff.ts';
 import { projectClientKernelFeatures } from '../src/lib/services/kernel-capabilities.ts';
-import { dnsRouteTargetOptions } from '../src/lib/services/dns-route-targets.ts';
+import { dnsEndpointOptions, dnsRouteTargetOptions } from '../src/lib/services/dns-route-targets.ts';
 import {
   DNS_DETOUR_ROUTE_FINAL,
   createDefaultDnsConfig,
@@ -75,8 +75,15 @@ assert.match(panel, /通用回退链/);
 assert.match(panel, /单独超时/);
 assert.match(panel, /getConfigProxyNodes/);
 assert.match(panel, /getConfigPolicyGroups/);
-assert.match(panel, /Promise\.all\(\[getConfigProxyNodes\(\), getConfigPolicyGroups\(\)\]\)/);
-assert.match(panel, /dnsRouteTargetOptions\(configTargets\[0\], configTargets\[1\]\)/);
+const endpointOptions = dnsEndpointOptions([
+  { tag: 'Starters', directions: { outbound: true }, protocol: { private_key: 'fixture' } },
+  { tag: 'listen', directions: { inbound: true } },
+  { tag: 'off', enabled: false }, { tag: 'direct' }, null, {},
+]);
+const picker = dnsRouteTargetOptions([{ tag: 'Starters', protocol: 'wireguard' }], [{ name: 'Proxy' }], endpointOptions);
+assert.deepEqual(picker.map(({ tag }) => tag), ['direct', 'off', 'Starters', 'Proxy', 'block']);
+assert.deepEqual(picker[2], { tag: 'Starters', label: '端点 · Starters' });
+assert.match(picker[1].label, /已停用/);
 assert.match(panel, /aria-label="真实地址映射"/);
 assert.match(panel, /changeReverseMapping\('max_domains_per_address'/);
 assert.match(panel, /getGuiTunStatus/);

@@ -99,7 +99,7 @@
           class="delay-wrap"
           role="presentation"
           onmouseenter={(event) => onShowPopover(event, node)}
-          onmouseleave={onHidePopover}
+          onmouseleave={() => onHidePopover()}
         >
           <span class="delay-pill" style="color: {delayState.color}; background: {delayState.bg};">
             {formatDelay(node.delay)}

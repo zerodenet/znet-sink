@@ -63,3 +63,13 @@ test('a lost frontend invoke response cannot trigger rollback of an already comm
     assert.deepEqual(h.state.calls,['load:a','commit:a','observe']);
   }
 });
+
+test('selection distinguishes saved, confirmed, rejected and uncertain results', async () => {
+  const { selectionMessage, checkApply } = await import('../src/lib/services/apply-outcome.ts');
+  assert.match(selectionMessage({status: 'not-submitted'}, 'A'), /将在内核启动时应用/);
+  assert.equal(selectionMessage({status: 'succeeded'}, 'A'), '已启用 A');
+  for (const status of ['failed', 'unknown', 'in-progress']) {
+    assert.throws(() => checkApply({status, message: 'reason'}), /reason/);
+  }
+  assert.equal(checkApply(null), false);
+});

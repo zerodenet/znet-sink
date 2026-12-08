@@ -16,6 +16,7 @@ use crate::models::{
 use crate::services::common::normalize_optional;
 use crate::state::app_state::AppState;
 
+const BOOTSTRAP_FILE: &str = "zero-temp-stub.json";
 const EXPORTED_CORE_CONFIG_FILE: &str = "zero-active-config.json";
 const MANAGED_CORE_LOG_FILE: &str = "core.log.jsonl";
 
@@ -69,18 +70,9 @@ pub(crate) fn runtime_candidate(state: &AppState) -> AppResult<Option<serde_json
 
 pub(crate) async fn apply_active_runtime(
     state: &AppState,
-    _options: CoreIpcOptions,
+    options: CoreIpcOptions,
 ) -> AppResult<()> {
-    let outcome =
-        runtime_apply::apply_active_locked(state, runtime_apply::ApplyTrigger::Startup).await?;
-    if outcome.status == runtime_apply::ApplyStatus::Failed
-        || outcome.status == runtime_apply::ApplyStatus::Unknown
-    {
-        return Err(AppError::internal(outcome.message.unwrap_or_else(|| {
-            "failed to apply active runtime configuration".to_string()
-        })));
-    }
-    Ok(())
+    runtime_apply::apply_ready_child(state, options).await
 }
 
 pub fn ipc_options_from_app_config(config: &AppCoreConfig) -> CoreIpcOptions {
@@ -97,7 +89,7 @@ pub fn snapshot_from_app(
     let executable_path = resolve_executable_path(config);
     let executable_exists = executable_path.as_ref().is_some_and(|path| path.is_file());
     let working_dir = resolve_working_dir(config, executable_path.as_deref());
-    let config_path = default_export_path().ok();
+    let config_path = data_dir().ok().map(|dir| dir.join(BOOTSTRAP_FILE));
     let socket = resolve_socket_for_runtime(config, executable_path.as_deref());
     let endpoint = endpoint_from_socket(socket.as_deref())?;
     let launch_socket = resolve_launch_socket(config, executable_path.as_deref());
@@ -332,7 +324,7 @@ pub(crate) fn default_export_path() -> AppResult<PathBuf> {
 /// even without any proxy configuration. The GUI shows "kernel running,
 /// no proxy config" instead of treating this as a startup failure.
 pub fn write_minimal_temp_config() -> AppResult<PathBuf> {
-    let path = data_dir()?.join("zero-temp-stub.json");
+    let path = data_dir()?.join(BOOTSTRAP_FILE);
     let mut minimal = minimal_temp_config_content();
     inject_managed_core_log(&mut minimal)?;
     write_core_config(&path, &minimal)?;
@@ -370,7 +362,7 @@ fn inject_managed_core_log(content: &mut serde_json::Value) -> AppResult<()> {
     inject_managed_core_log_at_path(content, &path)
 }
 
-fn inject_managed_core_log_at_path(
+pub(crate) fn inject_managed_core_log_at_path(
     content: &mut serde_json::Value,
     log_path: &Path,
 ) -> AppResult<()> {

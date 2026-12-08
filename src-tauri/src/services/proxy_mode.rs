@@ -54,7 +54,11 @@ pub async fn set(
         .upsert_proxy_config(&mut candidate, Some(previous.revision), false)?;
     state.sync_memory_from_db()?;
 
-    let _ = runtime_apply::apply_active_locked(state.inner(), ApplyTrigger::RouteEdited).await?;
+    let outcome =
+        runtime_apply::apply_active_locked(state.inner(), ApplyTrigger::RouteEdited).await?;
+    if core_was_running {
+        outcome.require_success()?;
+    }
     let restart = core_was_running && input.restart_core.unwrap_or(false);
     if restart {
         crate::commands::core_process::restart_managed(app_handle.clone())

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { selectionMessage } from '$lib/services/apply-outcome';
   import { onMount } from 'svelte';
   import { guiState } from '$lib/services/gui-state.svelte';
   import { store } from '$lib/services/store.svelte';
@@ -91,12 +92,12 @@
         try {
           const target = profiles.find((item) => item.id === id);
           if (!target) throw new Error('配置列表已变化，请刷新后重试');
-          await setActiveProxyConfig(id);
+          const activation = await setActiveProxyConfig(id);
           committed = true;
           if (!disposed) activeConfigId = id;
           const [listed] = await Promise.all([loadProfiles(), guiState.refreshNodeStateAfterConfigChange(), guiState.refreshAll()]);
           if (!listed) throw new Error('配置已切换，但列表刷新失败，请重新检查');
-          return `已切换到 ${target.name}`;
+          return selectionMessage(activation, target.name);
         } catch (error) {
           if (!committed) await Promise.all([loadProfiles(), guiState.refreshAll()]);
           throw new Error(getAppErrorMessage(error, '切换配置失败'));

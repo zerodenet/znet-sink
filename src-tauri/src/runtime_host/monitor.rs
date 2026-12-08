@@ -252,7 +252,8 @@ pub(super) fn spawn_monitor(
                     .get_app_config()
                     .and_then(|cfg| crate::services::core_config::snapshot_from_config(&cfg.core))
                     .unwrap_or_else(|_| snapshot.clone());
-                let result = spawn_core_child(state.inner(), &launch_snapshot, &app_handle);
+                let result = crate::services::core_config::prepare_bootstrap(state.inner())
+                    .and_then(|_| spawn_core_child(state.inner(), &launch_snapshot, &app_handle));
                 operation.finish(&result);
                 drop(operation);
                 drop(_configuration_operation);

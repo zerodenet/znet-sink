@@ -28,34 +28,25 @@ fn launch_instance(state: &AppState) -> CoreProcessStatus {
 
 fn fixture(tun: bool, proxy: bool) -> (AppState, u64, CaptureIntent) {
     let mut app = crate::models::app_config::AppConfig::default();
-    app.tun.enabled = Some(tun);
-    let state = AppState::with_domain_data(
-        app,
-        vec![crate::models::proxy_config::ProxyConfigProfile {
-            policy_selections: Default::default(),
-            id: "watchdog-test".into(),
+    app.system_proxy.tun.enabled = tun;
+    let state = AppState::new(app);
+    tauri::async_runtime::block_on(crate::services::proxy_config::create(
+        &state,
+        crate::models::proxy_config::CreateProxyConfigInput {
             name: "watchdog test".into(),
-            kernel: "zero".into(),
-            format: "json".into(),
-            path: None,
-            content: Some(json!({
-                "inbounds": [{"tag":"test", "listen":{"address":"127.0.0.1","port":7890},"protocol":{"type":"mixed"}}],
-                "route": {"rules": [], "final": {"type": "direct"}}
-            })),
-            active: true,
-            managed_source: None,
-            updated_at_unix_ms: 0,
-            capabilities: Default::default(),
-        }],
-        vec![],
-        vec![],
-        vec![],
-    );
+            content: serde_json::json!({"route":{"rules":[],"final":{"type":"direct"}}}),
+            activate: true,
+        },
+    ))
+    .unwrap();
     let host = state.runtime_host();
     let generation = host
         .run("start", true, || Ok(host.advance_generation()))
         .unwrap();
-    let (proxy_host, port) = crate::configuration::preferences::endpoint(&state).unwrap();
+    let (proxy_host, port) = {
+        let proxy = state.get_app_config().unwrap().system_proxy.local_proxy;
+        (proxy.host, proxy.port)
+    };
     let intent = CaptureIntent {
         tun_enabled: Ok(tun),
         proxy: Ok(proxy.then(|| restart::SuspendedProxy::fixture(proxy_host, port))),
@@ -84,8 +75,10 @@ fn watchdog_capture_replays_each_enabled_combination_on_replacement_pid() {
                 Ok(())
             })
             .unwrap();
-        let (configured_host, configured_port) =
-            crate::configuration::preferences::endpoint(&state).unwrap();
+        let (configured_host, configured_port) = {
+            let proxy = state.get_app_config().unwrap().system_proxy.local_proxy;
+            (proxy.host, proxy.port)
+        };
         intent
             .restore_proxy(
                 &state,
@@ -109,7 +102,8 @@ fn watchdog_capture_replays_each_enabled_combination_on_replacement_pid() {
 fn watchdog_capture_honors_tun_off_and_proxy_disconnect_during_listener_wait() {
     let (state, generation, intent) = fixture(true, true);
     let instance = launch_instance(&state);
-    lock(state.app_config(), "app_config").unwrap().tun.enabled = Some(false);
+    state.app_config().write().unwrap().system_proxy.tun.enabled = false;
+    state.runtime_host().cancel_tun_restore();
     intent
         .restore_tun(&state, generation, &instance, |_, _| {
             panic!("TUN was turned off")

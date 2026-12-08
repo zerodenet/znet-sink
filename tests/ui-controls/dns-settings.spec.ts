@@ -19,9 +19,10 @@ test('WireGuard DNS detour is editable and persists as a global client DNS edit'
   const saved = page.getByLabel('保存结果');
   await expect(saved).toContainText('"dns"');
   const result = JSON.parse((await saved.textContent())!);
-  expect(result.changes.dns.config.servers['wg-a-dns']).toMatchObject({ detour: 'wg-a', port: 5353 });
-  expect(result.changes.dns.config.dispatch[0].server).toBe('wg-a-dns');
-  expect(Object.keys(result.changes)).toEqual(['dns']);
+  expect(result.dns.servers['wg-a-dns']).toMatchObject({ detour: 'wg-a', port: 5353 });
+  expect(result.dns.dispatch[0].server).toBe('wg-a-dns');
+  expect(result.systemProxy).toEqual({ tun: { dnsHijack: false } });
+  expect(Object.keys(result).sort()).toEqual(['dns', 'systemProxy']);
 });
 
 test('missing concrete detours still block save', async ({ page }) => {
@@ -84,14 +85,37 @@ test('DNS dispatch can select client-managed and subscription rule sets and save
   await dialog.getByRole('button', { name: 'DNS 分流条件类型' }).click();
   await page.getByRole('option', { name: '规则集', exact: true }).click();
   await dialog.getByRole('button', { name: 'DNS 分流规则集' }).click();
-  await expect(page.getByRole('option', { name: '订阅媒体 · 订阅 · subscription-media', exact: true })).toBeVisible();
+  await expect(page.getByRole('option', { name: '订阅媒体 · 远端 · subscription-media', exact: true })).toBeVisible();
   await expect(page.getByRole('option', { name: '办公域名 · 本地 · gui-common-office', exact: true })).toBeVisible();
   await page.getByRole('option', { name: '中国大陆域名 · 内置 · gui-common-domestic', exact: true }).click();
   await expect(dialog.getByText('DNS 引用不依赖公共路由规则开关。', { exact: false })).toBeVisible();
   await expect(dialog.getByRole('button', { name: '管理规则集', exact: true })).toBeVisible();
   await dialog.getByRole('button', { name: '添加分流', exact: true }).click();
   await page.getByRole('button', { name: '保存并应用', exact: true }).click();
+  await expect(page.getByLabel('保存结果')).toContainText('gui-common-domestic');
   const saved = JSON.parse((await page.getByLabel('保存结果').textContent())!);
-  expect(saved.changes.dns.config.dispatch[1].condition).toEqual({ type: 'rule_set', tag: 'gui-common-domestic' });
-  expect(Object.keys(saved.changes)).toEqual(['dns']);
+  expect(saved.dns.dispatch[1].condition).toEqual({ type: 'rule_set', tag: 'gui-common-domestic' });
+  expect(Object.keys(saved).sort()).toEqual(['dns', 'systemProxy']);
 });
+
+for (const extra of ['', '&failed-groups', '&mode=target-read-failure']) {
+  test('local DNS endpoints are selectable before the long proxy list ' + (extra || 'with all sources'), async ({ page }) => {
+    await page.goto('/?panel=dns&dns-endpoints' + extra);
+    await page.getByRole('button', {name:'编辑 wg-a-dns', exact:true}).click();
+    const dialog = page.getByRole('dialog');
+    const trigger = dialog.getByRole('button', {name:'DNS 上游经由出站'});
+    await trigger.click();
+    const endpoint = page.getByRole('option', {name:'端点 · Starters',exact:true});
+    await expect(endpoint).toBeInViewport();
+    await expect(page.getByRole('option', {name:/Starters/})).toHaveCount(1);
+    await expect(page.getByRole('option', {name:/Listen-only/})).toHaveCount(0);
+    await endpoint.click();
+    await expect(trigger).toContainText('端点 · Starters');
+    await dialog.getByRole('button', {name:'保存修改', exact:true}).click();
+    await expect(page.getByText(/dog-sub.*自带 DNS/).first()).toBeVisible();
+    await page.getByRole('button', {name:'保存客户端默认 DNS',exact:true}).click();
+    const saved = page.getByLabel('保存结果');
+    await expect(saved).toContainText('"detour":"Starters"');
+    expect(JSON.parse((await saved.textContent())!).dns.servers['wg-a-dns']).toMatchObject({host:'192.168.1.180',port:53,detour:'Starters'});
+  });
+}

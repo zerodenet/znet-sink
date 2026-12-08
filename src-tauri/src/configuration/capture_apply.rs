@@ -16,11 +16,6 @@ pub(crate) struct Snapshot {
     pub tun: GuiTunStatus,
 }
 trait Backend: Sync {
-    // Legacy callers retain their existing compensation contract. A fixed
-    // workspace plan has not captured authoritative previous runtime material.
-    fn can_restore_previous(&self) -> bool {
-        true
-    }
     fn snapshot(&self) -> impl Future<Output = AppResult<Snapshot>> + Send;
     fn apply(
         &self,
@@ -31,13 +26,11 @@ trait Backend: Sync {
 }
 struct Live<'a> {
     state: &'a AppState,
-    options: CoreIpcOptions,
-    pinned: Option<Pinned>,
+    pinned: Pinned,
 }
 struct Pinned {
     control: BoundControl,
     expected: Mutex<KernelRuntimeIdentity>,
-    capture: Value,
 }
 impl Pinned {
     fn expected(&self) -> AppResult<KernelRuntimeIdentity> {
@@ -55,95 +48,34 @@ impl Pinned {
         Ok(())
     }
 }
-pub(crate) struct Receipt {
+/// Last successful application, scoped to this child. Never persisted.
+#[derive(Clone)]
+pub(crate) struct ConfirmedBundle {
     pub identity: KernelRuntimeIdentity,
-    previous_config: Value,
-    applied_config: Value,
-    previous_params: Value,
-    applied_params: Value,
-    options: CoreIpcOptions,
-}
-impl Receipt {
-    /// Host-only confirmation evidence. These values remain in memory; the
-    /// ordinary recovery journal stores only their fingerprints and identity.
-    pub(crate) fn applied_config(&self) -> &Value {
-        &self.applied_config
-    }
-    pub(crate) fn applied_capture_parameters(&self) -> &Value {
-        &self.applied_params
-    }
-    // Publication failures compensate the exact confirmed runtime transaction,
-    // even when restoring profile storage has already changed local defaults.
-    pub(crate) async fn restore(&self, state: &AppState) -> AppResult<()> {
-        let backend = Live {
-            state,
-            options: self.options.clone(),
-            pinned: None,
-        };
-        restore_receipt(
-            &backend,
-            &self.identity,
-            &self.applied_config,
-            &self.previous_config,
-            &self.applied_params,
-            &self.previous_params,
-        )
-        .await
-    }
-}
-async fn restore_receipt(
-    backend: &impl Backend,
-    identity: &KernelRuntimeIdentity,
-    applied: &Value,
-    previous: &Value,
-    applied_params: &Value,
-    previous_params: &Value,
-) -> AppResult<()> {
-    owned_identity(identity, &backend.snapshot().await?.identity)?;
-    apply(backend, applied, previous, applied_params, previous_params)
-        .await
-        .map(|_| ())
+    config: Value,
+    params: Value,
 }
 impl Backend for Live<'_> {
-    fn can_restore_previous(&self) -> bool {
-        self.pinned.is_none()
-    }
     async fn snapshot(&self) -> AppResult<Snapshot> {
-        if let Some(pinned) = &self.pinned {
-            let identity = pinned.control.identity().await?;
-            owned_identity(&pinned.expected()?, &identity)?;
-            let tun = pinned.control.tun_status().await?;
-            owned_identity(&identity, &pinned.control.identity().await?)?;
-            return Ok(Snapshot { identity, tun });
-        }
-        let identity =
-            crate::kernel::zero::queries::runtime_identity(Some(self.options.clone())).await?;
-        let tun = runtime::tun_status(Some(self.options.clone())).await?;
-        owned_identity(
-            &identity,
-            &crate::kernel::zero::queries::runtime_identity(Some(self.options.clone())).await?,
-        )?;
+        let pinned = &self.pinned;
+        let identity = pinned.control.identity().await?;
+        owned_identity(&pinned.expected()?, &identity)?;
+        let tun = pinned.control.tun_status().await?;
+        owned_identity(&identity, &pinned.control.identity().await?)?;
         Ok(Snapshot { identity, tun })
     }
     async fn apply(&self, config: &Value) -> AppResult<KernelRuntimeIdentity> {
-        if let Some(pinned) = &self.pinned {
-            let expected = pinned.expected()?;
-            let receipt = super::apply::apply_with_bound_identity(
-                self.state.capabilities(),
-                config.clone(),
-                pinned.control.clone(),
-                &expected,
-            )
-            .await?;
-            pinned.advance(&receipt)?;
-            return Ok(receipt);
-        }
-        super::apply::apply_with_identity(
+        let pinned = &self.pinned;
+        let expected = pinned.expected()?;
+        let receipt = super::apply::apply_with_bound_identity(
             self.state.capabilities(),
             config.clone(),
-            self.options.clone(),
+            pinned.control.clone(),
+            &expected,
         )
-        .await
+        .await?;
+        pinned.advance(&receipt)?;
+        Ok(receipt)
     }
     async fn stop(&self) -> AppResult<()> {
         crate::services::native_operation::execute_async(
@@ -152,23 +84,18 @@ impl Backend for Live<'_> {
             "disable",
             Duration::from_secs(60),
             async {
-                if let Some(pinned) = &self.pinned {
-                    pinned.verify().await?;
-                    // Preserve the existing host resolver release before the
-                    // original tunnel disappears. No endpoint rediscovery.
-                    tokio::task::spawn_blocking(crate::capture::dns::release)
-                        .await
-                        .map_err(|e| AppError::internal(e.to_string()))??;
-                    pinned.verify().await?;
-                    pinned.control.command("tun.stop", json!({})).await?;
-                    pinned.control.tun_status().await?;
-                    pinned.verify().await?;
-                    Ok(())
-                } else {
-                    runtime::disable_tun(Some(self.options.clone()))
-                        .await
-                        .map(|_| ())
-                }
+                let pinned = &self.pinned;
+                pinned.verify().await?;
+                // Preserve the existing host resolver release before the
+                // original tunnel disappears. No endpoint rediscovery.
+                tokio::task::spawn_blocking(crate::capture::dns::release)
+                    .await
+                    .map_err(|e| AppError::internal(e.to_string()))??;
+                pinned.verify().await?;
+                pinned.control.command("tun.stop", json!({})).await?;
+                pinned.control.tun_status().await?;
+                pinned.verify().await?;
+                Ok(())
             },
         )
         .await
@@ -181,23 +108,18 @@ impl Backend for Live<'_> {
             "enable",
             Duration::from_secs(60),
             async {
-                if let Some(pinned) = &self.pinned {
-                    pinned.verify().await?;
-                    let status = pinned.control.tun_status().await?;
-                    if status.enabled || !status.supported {
-                        return Ok(());
-                    }
-                    runtime::prepare_tun_runtime().await?;
-                    pinned.verify().await?;
-                    pinned.control.command("tun.start", params.clone()).await?;
-                    pinned.control.tun_status().await?;
-                    pinned.verify().await?;
-                    Ok(())
-                } else {
-                    runtime::enable_tun_params(params.clone(), Some(self.options.clone()))
-                        .await
-                        .map(|_| ())
+                let pinned = &self.pinned;
+                pinned.verify().await?;
+                let status = pinned.control.tun_status().await?;
+                if status.enabled || !status.supported {
+                    return Ok(());
                 }
+                runtime::prepare_tun_runtime().await?;
+                pinned.verify().await?;
+                pinned.control.command("tun.start", params.clone()).await?;
+                pinned.control.tun_status().await?;
+                pinned.verify().await?;
+                Ok(())
             },
         )
         .await
@@ -249,39 +171,47 @@ pub(crate) async fn apply_bundle(
     config: &Value,
     tun_params: &Value,
     options: CoreIpcOptions,
-) -> AppResult<Receipt> {
-    let previous_config = json!({});
-    let previous_params = tun_params.clone();
-    let identity = Box::pin(apply(
-        &Live {
-            state,
-            options: options.clone(),
-            pinned: None,
+) -> AppResult<KernelRuntimeIdentity> {
+    let control = BoundControl::connect(options).await?;
+    let identity = control.identity().await?;
+    let previous = crate::services::common::lock(&state.last_applied, "last_applied")?
+        .clone()
+        .filter(|bundle| bundle.identity == identity);
+    let live = Live {
+        state,
+        pinned: Pinned {
+            control,
+            expected: Mutex::new(identity),
         },
-        &previous_config,
+    };
+    let result = apply(
+        &live,
+        previous.as_ref().map(|b| (&b.config, &b.params)),
         config,
-        &previous_params,
         tun_params,
-    ))
-    .await?;
-    Ok(Receipt {
-        identity,
-        previous_config,
-        applied_config: config.clone(),
-        previous_params,
-        applied_params: tun_params.clone(),
-        options,
-    })
-}
-fn ensure_capture_plan(expected: Option<&Value>, actual: &Value) -> AppResult<()> {
-    if expected.is_some_and(|expected| expected != actual) {
-        return Err(AppError {
-            code: "capture_preflight_rejected",
-            message: "冻结捕获参数已变化；未发送TUN或配置命令，请重新预检".into(),
-            details: None,
-        });
+    )
+    .await;
+    let mut confirmed = crate::services::common::lock(&state.last_applied, "last_applied")?;
+    match &result {
+        Ok(identity) => {
+            *confirmed = Some(ConfirmedBundle {
+                identity: identity.clone(),
+                config: config.clone(),
+                params: tun_params.clone(),
+            })
+        }
+        Err(error)
+            if uncertain(error)
+                || error
+                    .details
+                    .as_ref()
+                    .is_some_and(|d| d["captureRollback"]["succeeded"] == false) =>
+        {
+            *confirmed = None
+        }
+        _ => {}
     }
-    Ok(())
+    result
 }
 fn conflict() -> AppError {
     AppError::conflict(
@@ -364,19 +294,17 @@ async fn transition(
 }
 async fn apply(
     backend: &impl Backend,
-    old: &Value,
+    confirmed: Option<(&Value, &Value)>,
     next: &Value,
-    previous: &Value,
     candidate: &Value,
 ) -> AppResult<KernelRuntimeIdentity> {
     let before = backend.snapshot().await.map_err(pre_side_effect)?;
     if !before.tun.enabled || before.tun.managed_by_config {
         return backend.apply(next).await;
     }
-    // A workspace's local previous configuration is not evidence of the live
-    // device. In particular, the route-only fast path must not confirm stored
-    // candidate parameters when the actual command-owned TUN has an override.
-    if !backend.can_restore_previous() && !matches(&before.tun, previous) {
+    // Do not stop a live tunnel without the previous child's confirmed material.
+    let (old, previous) = confirmed.ok_or_else(|| pre_side_effect(conflict()))?;
+    if !matches_plan(&before.tun, previous) {
         return Err(pre_side_effect(conflict()));
     }
     // Rule-only edits can use live reload. Rebuild capture when its plan,
@@ -391,17 +319,7 @@ async fn apply(
     .iter()
     .any(|path| old.pointer(path) != next.pointer(path));
     if !network_changed && previous == candidate {
-        let confirmed = backend.apply(next).await?;
-        if !backend.can_restore_previous() {
-            let current = observe(backend, &confirmed).await?;
-            if !matches(&current.tun, candidate) {
-                return Err(conflict());
-            }
-        }
-        return Ok(confirmed);
-    }
-    if !matches_plan(&before.tun, previous) {
-        return Err(pre_side_effect(conflict()));
+        return backend.apply(next).await;
     }
     let mut expected = before.identity;
     let mut applied = false;
@@ -422,7 +340,7 @@ async fn apply(
     let Err(mut error) = result else {
         return result;
     };
-    let recovery = if uncertain(&error) || !backend.can_restore_previous() {
+    let recovery = if uncertain(&error) {
         Err(AppError::internal(
             "执行结果、归属或原运行材料未确认，未自动重发或回滚",
         ))
@@ -453,6 +371,9 @@ async fn apply(
         }
         .await
     };
+    if recovery.is_err() {
+        error.code = "config_apply_uncertain";
+    }
     error.message.push_str(if recovery.is_ok() {
         "；已恢复原配置和 TUN"
     } else {
@@ -462,4 +383,74 @@ async fn apply(
         json!({"cause":error.details,"captureRollback":{"succeeded":recovery.is_ok(),"error":recovery.err().map(|e|e.message)}}),
     );
     Err(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Fake {
+        enabled: Mutex<bool>,
+        writes: Mutex<Vec<Value>>,
+    }
+
+    impl Backend for Fake {
+        async fn snapshot(&self) -> AppResult<Snapshot> {
+            Ok(Snapshot {
+                identity: KernelRuntimeIdentity {
+                    core_instance_id: "child".into(),
+                },
+                tun: GuiTunStatus {
+                    enabled: *self.enabled.lock().unwrap(),
+                    healthy: true,
+                    addr: Some("10.0.0.1/30".into()),
+                    mtu: Some(1400),
+                    include_cidrs: Some(vec![]),
+                    exclude_cidrs: Some(vec![]),
+                    ..Default::default()
+                },
+            })
+        }
+        async fn apply(&self, config: &Value) -> AppResult<KernelRuntimeIdentity> {
+            self.writes.lock().unwrap().push(config.clone());
+            Ok(self.snapshot().await?.identity)
+        }
+        async fn stop(&self) -> AppResult<()> {
+            self.writes.lock().unwrap().push(json!("stop"));
+            *self.enabled.lock().unwrap() = false;
+            Ok(())
+        }
+        async fn start(&self, params: &Value) -> AppResult<()> {
+            self.writes.lock().unwrap().push(params.clone());
+            if params["mtu"] != 1400 {
+                return Err(AppError::internal("rejected"));
+            }
+            *self.enabled.lock().unwrap() = true;
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn live_tun_requires_confirmed_material_and_restores_exact_previous_bundle() {
+        let backend = Fake::default();
+        *backend.enabled.lock().unwrap() = true;
+        let old = json!({"outbounds":[{"tag":"original"}]});
+        let new = json!({"outbounds":[{"tag":"replacement"}]});
+        let previous = json!({"addr":"10.0.0.1/30","mtu":1400,"auto_route":false,"strict_route":false,"dual_stack":false,"dns_hijack":false,"include_cidrs":[],"exclude_cidrs":[]});
+        let mut candidate = previous.clone();
+        candidate["mtu"] = json!(1500);
+        let err = apply(&backend, None, &new, &candidate).await.unwrap_err();
+        assert!(is_proven_pre_side_effect(&err));
+        assert!(backend.writes.lock().unwrap().is_empty());
+        let err = apply(&backend, Some((&old, &previous)), &new, &candidate)
+            .await
+            .unwrap_err();
+        assert!(is_proven_unapplied(&err));
+        assert_eq!(
+            *backend.writes.lock().unwrap(),
+            vec![json!("stop"), new, candidate, old, previous]
+        );
+        assert!(*backend.enabled.lock().unwrap());
+    }
 }

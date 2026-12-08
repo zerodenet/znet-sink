@@ -23,3 +23,6 @@ pub fn status(
 ) -> crate::errors::AppResult<crate::models::core_process::CoreProcessStatus> {
     refresh_status(state.inner())
 }
+
+#[cfg(all(test, unix))]
+mod startup_tests;

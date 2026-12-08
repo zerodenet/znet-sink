@@ -133,7 +133,7 @@ async fn bound_configuration_uses_the_real_envelope_and_never_replays_a_lost_sub
         };
         let bound = BoundControl::connect(options.clone()).await.unwrap();
         assert_eq!(bound.all_flow_ids().await.unwrap().len(), 700);
-        let outcome = crate::services::config_apply::apply(
+        let outcome = crate::configuration::apply::apply(
             &znet_client_core::capability::Manager::default(),
             json!({"inbounds":[]}),
             options.clone(),
@@ -222,7 +222,7 @@ async fn supplied_zero_confirms_config_application_without_restarting() {
     let address = reservation.local_addr().unwrap();
     config["inbounds"] = json!([{"tag":"runtime-listener","listen":{"address":"127.0.0.1","port":address.port()},"protocol":{"type":"mixed"}}]);
     drop(reservation);
-    crate::services::config_apply::apply(
+    crate::configuration::apply::apply(
         &znet_client_core::capability::Manager::default(),
         config,
         options.clone(),
@@ -246,7 +246,7 @@ async fn supplied_zero_confirms_config_application_without_restarting() {
     assert!(kernel.0.try_wait().unwrap().is_none());
     let after = control.identity().await.unwrap();
     assert_eq!(before.core_instance_id, after.core_instance_id);
-    assert!(crate::services::config_apply::apply(
+    assert!(crate::configuration::apply::apply(
         &znet_client_core::capability::Manager::default(),
         json!({"inbounds":"invalid"}),
         options

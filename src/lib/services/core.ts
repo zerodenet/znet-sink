@@ -1,3 +1,4 @@
+import { checkApply } from './apply-outcome';
 import { invoke } from '@tauri-apps/api/core';
 import { warning } from './toast.svelte';
 import type { CoreProcessStatus, CoreCallResult, CoreEndpoint, CoreEventSubscription, CoreConfigSnapshot, CoreConfigExportResult, CoreIpcOptions, AppError, CoreKernelInfo } from '$lib/types/core';
@@ -266,7 +267,9 @@ export async function getClientSettings(): Promise<AppConfig> {
 export async function updateAppConfigWithOutcome(
   patch: AppConfigPatch,
 ): Promise<[AppConfig, ApplyOutcome | null]> {
-  return invoke('app_config_update', { patch });
+  const result = await invoke<[AppConfig, ApplyOutcome | null]>('app_config_update', { patch });
+  checkApply(result[1]);
+  return result;
 }
 
 export async function updateAppConfig(patch: AppConfigPatch): Promise<AppConfig> {
@@ -285,7 +288,8 @@ export async function exportClientKernelSettings(path: string): Promise<KernelSe
 }
 
 export async function importClientKernelSettings(path: string): Promise<AppConfig> {
-  const [config] = await invoke<[AppConfig, ApplyOutcome | null]>('app_config_import_kernel_settings', { path });
+  const [config, outcome] = await invoke<[AppConfig, ApplyOutcome | null]>('app_config_import_kernel_settings', { path });
+  checkApply(outcome);
   return config;
 }
 

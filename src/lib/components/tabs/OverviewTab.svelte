@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { selectionMessage } from '$lib/services/apply-outcome';
   import { onMount } from 'svelte';
   import { store } from '$lib/services/store.svelte';
   import { overviewData } from '$lib/services/overview-data.svelte';
@@ -168,14 +169,14 @@
     try {
       const entry = configurations.find(item => item.id === id);
       if (!entry) throw new Error('配置列表已变化，请刷新后重试');
-      await setActiveProxyConfig(id);
+      const activation = await setActiveProxyConfig(id);
       activeConfigId = id;
       await Promise.allSettled([
         refreshLiteSource(),
         guiState.refreshNodeStateAfterConfigChange(),
         guiState.refreshAll(),
       ]);
-      toast.success(`已切换到 ${entry.name}`);
+      toast.success(selectionMessage(activation, entry.name));
     } catch (error) {
       toast.error(getAppErrorMessage(error, '切换配置失败'));
     } finally {

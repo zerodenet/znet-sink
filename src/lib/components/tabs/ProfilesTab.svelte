@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { selectionMessage } from '$lib/services/apply-outcome';
   import { onMount, untrack } from 'svelte';
   import ProfileMaterials from '$lib/components/configuration/ProfileMaterials.svelte';
   import {
@@ -174,9 +175,9 @@
   function activate(entry: ProxyConfig) {
     if (entry.content == null || !canEdit) return;
     void run(entry.id, async () => {
-      await setActiveProxyConfig(entry.id);
+      const activation = await setActiveProxyConfig(entry.id);
       await saved();
-      toast.success(`已启用 ${entry.name}`);
+      toast.success(selectionMessage(activation, entry.name));
     });
   }
 

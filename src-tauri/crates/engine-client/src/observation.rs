@@ -134,7 +134,9 @@ impl<T: QueryTransport> ObservationClient<T> {
     }
 }
 
-fn identity(value: &Value) -> Option<(&str, u64)> {
+// Zero v2 identifies the child by core_instance_id. When the transport also
+// exposes a configuration revision it must remain stable across the read.
+fn identity(value: &Value) -> Option<(&str, Option<u64>)> {
     let id = value
         .get("core_instance_id")
         .or_else(|| value.get("coreInstanceId"))?
@@ -142,11 +144,12 @@ fn identity(value: &Value) -> Option<(&str, u64)> {
     if id.trim().is_empty() {
         return None;
     }
-    let revision = value
+    let revision = match value
         .get("config_revision")
-        .or_else(|| value.get("configRevision"))?;
-    let revision = revision
-        .as_u64()
-        .or_else(|| revision.as_str()?.parse().ok())?;
+        .or_else(|| value.get("configRevision"))
+    {
+        None => None,
+        Some(raw) => Some(raw.as_u64().or_else(|| raw.as_str()?.parse().ok())?),
+    };
     Some((id, revision))
 }

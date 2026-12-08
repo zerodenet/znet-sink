@@ -20,7 +20,10 @@ const builtinRuleSets: BuiltinRuleSet[] = [
   { id: 'private', tag: 'private', name: '私有网络地址', artifactSha256: 'a'.repeat(64), entryCount: 18, provenance: { repository: 'zerodenet/rules', revision: 'v1', license: 'MPL-2.0', sourceUrl: '', sourceSha256: 'a'.repeat(64), irSha256: 'a'.repeat(64) } },
   { id: 'cn-domain', tag: 'cn-domain', name: '中国大陆域名', artifactSha256: 'b'.repeat(64), entryCount: 111868, provenance: { repository: 'zerodenet/rules', revision: 'v1', license: 'MPL-2.0', sourceUrl: '', sourceSha256: 'b'.repeat(64), irSha256: 'b'.repeat(64) } },
 ];
-export const listBuiltinRuleSets = async (): Promise<BuiltinRuleSet[]> => structuredClone(builtinRuleSets);
+export const listBuiltinRuleSets = async (): Promise<BuiltinRuleSet[]> => {
+  if (new URLSearchParams(location.search).get('mode') === 'rule-read-failure') throw new Error('Rule inventory unavailable');
+  return structuredClone(builtinRuleSets);
+};
 export const updateConfigRuleSet = async (configId: string, _tag: string): Promise<[ProxyConfig, ApplyOutcome | null]> => [await getProxyConfig(configId), null];
 export const updateAllConfigRuleSets = async (_configId: string): Promise<[RuleSetUpdateSummary, ApplyOutcome | null]> => [{ total: 0, updated: 0, unchanged: 0, failed: 0, errors: [] }, null];
 export const getAppErrorMessage = (error: unknown, fallback: string) => (error as { message?: string })?.message ?? fallback;
@@ -36,17 +39,22 @@ let precedenceOverrides = {listener:false,dns:false,tun:false,urlTest:false,bypa
 let menuUi: { uiMode: string; hiddenMenuKeys: string[]; endpointsMenuVisible?: boolean } = {
   uiMode: 'pro', hiddenMenuKeys: new URLSearchParams(location.search).has('menu-hidden') ? ['endpoints'] : [],
 };
+const dnsEndpointFixture = () => new URLSearchParams(location.search).has('dns-endpoints');
 export const getAppConfig = async () => {
   const panel = new URLSearchParams(location.search).get('panel');
-  if (panel === 'dns') return { dns: { enabled: true, dnsHijack: false, config: {
+  if (panel === 'dns') return { activeProxyConfigId: 'main', systemProxy: { tun: { dnsHijack: false } }, userEndpoints: dnsEndpointFixture() ? [
+    { tag: 'Mac-home', enabled: true, directions: { inbound: true, outbound: true }, protocol: {type:'wireguard'} },
+    { tag: 'Starters', enabled: true, directions: { inbound: false, outbound: true }, protocol: {type:'wireguard'} },
+    { tag: 'Listen-only', enabled: true, directions: { inbound: true, outbound: false }, protocol: {type:'wireguard'} },
+  ] : [], dns: {
     servers: { system: { type: 'system' }, 'wg-a-dns': {
-      type: 'udp', host: '192.168.1.180', port: 53, detour: 'wg-a',
+      type: 'udp', host: '192.168.1.180', port: 53, detour: dnsEndpointFixture() ? undefined : 'wg-a',
     } }, default_server: 'system', answer: { type: 'real' },
     policy: { node_server: 'system' },
     dispatch: [{ condition: new URLSearchParams(location.search).get('mode')?.startsWith('rule-')
       ? { type: 'rule_set', tag: 'dler-domestic' }
       : { type: 'domain', values: ['office.internal.test'] }, server: 'wg-a-dns' }],
-  } } };
+  } };
   if (panel === 'settings' && new URLSearchParams(location.search).get('mode') === 'precedence') {
     return { ...(await getTunConfig()), core: {cleanupProxyOnExit:true}, localProxy: {host:'127.0.0.1',port:7890,bypass:[]},
       overrides:precedenceOverrides, urlTest:{url:'https://client.test/204',toleranceMs:50},
@@ -73,6 +81,11 @@ import { capabilityFixture, healthFixture } from './kernel-capabilities';
 const isCapabilitiesPanel = () => new URLSearchParams(location.search).get('panel') === 'capabilities';
 export const getGuiCoreHealth = async () => isCapabilitiesPanel() ? healthFixture() : ({ engineVersion:'0.0.17-rc.1' });
 export const updateAppConfig = async (input?: unknown) => {
+  if (new URLSearchParams(location.search).get('panel') === 'dns') {
+    const patch = input as import('../../src/lib/types/app-config').AppConfigPatch;
+    window.dispatchEvent(new CustomEvent('fixture-save', { detail: patch }));
+    return { ...await getAppConfig(), ...patch };
+  }
   if (new URLSearchParams(location.search).get('mode') === 'endpoint-menu') {
     window.dispatchEvent(new CustomEvent('fixture-save', { detail: input }));
     await new Promise<void>(resolve => window.addEventListener('fixture-finish-menu-write', () => resolve(), { once: true }));
@@ -127,12 +140,25 @@ export const listProxyConfigs = async (): Promise<ProxyConfig[]> => {
   if (new URLSearchParams(location.search).get('fixture') === 'mobile-location') return mobileLocationProfiles();
   return structuredClone(profiles);
 };
-export const getProxyConfig = async (id: string): Promise<ProxyConfig> =>
-  structuredClone(profiles.find((profile) => profile.id === id) ?? profiles[0]);
+export const getProxyConfig = async (id: string): Promise<ProxyConfig> => {
+  const profile = structuredClone(profiles.find((profile) => profile.id === id) ?? profiles[0]);
+  if (dnsEndpointFixture()) {
+    profile.name = 'dog-sub';
+    profile.content = {runtime:{dns:{servers:{alidns:{type:'udp',host:'223.5.5.5'}},default_server:'alidns'}}};
+  }
+  if (new URLSearchParams(location.search).get('mode') === 'client-dns-rules') {
+    profile.ruleSets = [
+      {tag:'gui-common-domestic',name:'中国大陆域名',source:{kind:'builtin',id:'cn-domain'},readOnly:true},
+      {tag:'gui-common-office',name:'办公域名',source:{kind:'local'},readOnly:false},
+      {tag:'subscription-media',name:'订阅媒体',source:{kind:'remote',url:'https://example.test/media',format:'zrs'},readOnly:true},
+    ];
+  }
+  return profile;
+};
 export const setActiveProxyConfig = async (id: string | null): Promise<ApplyOutcome> => {
   activeProxyConfigId = id;
   proxyConfigSignal.markChanged(true);
-  return { status: 'succeeded', trigger: 'switch-config', proxyConfigId: id, reloadedHot: true, restartedCore: false };
+  return { status: 'succeeded', trigger: 'switch-config', profileId: id };
 };
 export const createProxyConfig = async (input: CreateProxyConfigInput): Promise<[ProxyConfig, ApplyOutcome | null]> => {
   const created: ProxyConfig = {
@@ -233,12 +259,21 @@ export const getEffectiveRuleSetOptions = async () => {
   ];
   return [];
 };
-export const getConfigPolicyGroups = async () => new URLSearchParams(location.search).get('panel') === 'dns'
-  ? [{ name: 'Proxy', kind: 'selector', outbounds: [], available: true }] : [];
+export const getConfigPolicyGroups = async () => {
+  const params = new URLSearchParams(location.search);
+  if (params.has('failed-groups')) throw new Error('Groups unavailable');
+  if (dnsEndpointFixture()) return Array.from({length:17}, (_, i) => ({ name: 'Policy-' + i, kind: 'selector', outbounds: [], available: true }));
+  return params.get('panel') === 'dns' ? [{ name: 'Proxy', kind: 'selector', outbounds: [], available: true }] : [];
+};
 export const getConfigProxyNodes = async () => {
   const params = new URLSearchParams(location.search);
   if (params.get('panel') !== 'dns' || params.get('mode') === 'missing-target') return [];
   if (params.get('mode') === 'target-read-failure') throw new Error('Cannot read active config');
+  if (dnsEndpointFixture()) return [
+    ...Array.from({length:102}, (_,i) => ({tag:'节点-' + i,protocol:'socks5'})),
+    {tag:'direct',protocol:'direct'}, {tag:'block',protocol:'block'},
+    {tag:'Mac-home',protocol:'wireguard'}, {tag:'Starters',protocol:'wireguard'},
+  ];
   return [{ tag: 'wg-a', protocol: 'wireguard', udp: true }, { tag: 'node-a', protocol: 'socks5' }];
 };
 export const guiInspectDnsEffectiveConfig = async () => { throw new Error('No kernel in UI fixture'); };
@@ -327,7 +362,7 @@ export const getNodeScreenSnapshot = async (): Promise<import('../../src/lib/typ
       return { id: {profileId:'fixture',configRevision:1,tag}, tag, ...observation,
         groupTags:[policyTag], selectedIn:tag === selected ? [policyTag] : [], runtimeAvailable:true,
         lastObservedAtUnixMs:observedAtUnixMs,lastObservationSource:'scheduled_policy' as const,activeProbeJobIds:[],actionValid:true,
-        history:[{scope,jobKind:'scheduled_policy_observation' as const,targetTag:tag,reachable:observation.alive,latencyMs:observation.latencyMs,source:'scheduled_policy' as const,observedAtUnixMs}] };
+        history:[{scope,selectedTag: params.has('long-target') && index === 5 ? '🇯🇵 日本 IX [0x01] [Pro] 高速线路 123456789' : undefined,jobKind:'scheduled_policy_observation' as const,targetTag:tag,reachable:observation.alive,latencyMs:observation.latencyMs,source:'scheduled_policy' as const,observedAtUnixMs}] };
     }),
       ...(wireguard ? ['wg-a', 'wg-multi'].map((tag, index) => ({
         id: {profileId:'fixture',configRevision:1,tag},tag,protocol:'wireguard',

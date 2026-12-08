@@ -263,7 +263,7 @@ mod tests {
                 let inspection = confirmed_inspection(identity, result.unwrap().receipt);
                 assert_eq!(inspection.receipt.state, ReceiptState::Confirmed);
                 let json = serde_json::to_string(&inspection).unwrap();
-                assert!(json.contains("9007199254740993"));
+                assert_eq!(inspection.core_instance_id, "actual-instance");
                 assert!(!json.contains("never-export-runtime-secret"));
                 assert_eq!(inspection.vpn_observation, "unprovided");
             }

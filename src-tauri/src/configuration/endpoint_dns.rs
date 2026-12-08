@@ -104,6 +104,7 @@ pub(crate) fn apply(config: &mut Value, rows: &[Value]) -> AppResult<()> {
         return Err(AppError::invalid_argument("DNS 缺少默认服务器"));
     }
     let mut default = None;
+    let mut added_detour = false;
     for row in active {
         let preference = parse(row)?.unwrap();
         let tag = row["tag"]
@@ -114,6 +115,7 @@ pub(crate) fn apply(config: &mut Value, rows: &[Value]) -> AppResult<()> {
             let mut value = json!({"type":"udp","host":address.to_string(),"port":53});
             if super::user_endpoints::dns_uses_endpoint(row, *address) {
                 value["detour"] = json!(tag);
+                added_detour = true;
             }
             let servers = dns["servers"]
                 .as_object_mut()
@@ -129,7 +131,9 @@ pub(crate) fn apply(config: &mut Value, rows: &[Value]) -> AppResult<()> {
             }
         }
     }
-    if let Some(default) = default {
+    // Even a non-default endpoint resolver adds a detour. Zero requires
+    // independent node lookup whenever any resolver uses that endpoint.
+    if default.is_some() || added_detour {
         dns.as_object_mut()
             .ok_or_else(|| AppError::invalid_argument("DNS 必须为对象"))?
             .entry("policy")
@@ -186,6 +190,8 @@ pub(crate) fn apply(config: &mut Value, rows: &[Value]) -> AppResult<()> {
                 .ok_or_else(|| AppError::invalid_argument("DNS policy 必须为对象"))?;
             policy.insert("node_server".into(), json!(node));
         }
+    }
+    if let Some(default) = default {
         dns["default_server"] = json!(default);
         // Other DNS addresses from the same selected endpoint are ordered
         // fallbacks. Never leak a private lookup to unrelated imported endpoints.
@@ -201,4 +207,34 @@ pub(crate) fn apply(config: &mut Value, rows: &[Value]) -> AppResult<()> {
     // Preserve the configured default and dispatch when the imported endpoint
     // is not the selected DNS source. Its resolvers remain selectable.
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_default_endpoint_detour_needs_bootstrap_without_changing_dns_selection() {
+        let row = json!({"tag":"private","protocol":{"type":"wireguard",
+            "peers":[{"allowed_ips":["192.168.1.0/24"]}]},
+            "dns":{"servers":["192.168.1.180"],"use_as_default":false}});
+        let mut config = json!({"runtime":{"dns":{
+            "servers":{"direct":{"type":"doh","host":"223.5.5.5"},"other":{"type":"udp","host":"1.1.1.1"}},
+            "default_server":"direct","policy":{"fallback_servers":["other"]},
+            "dispatch":[]}}});
+        apply(&mut config, std::slice::from_ref(&row)).unwrap();
+        let dns = &mut config["runtime"]["dns"];
+        assert_eq!(
+            dns["servers"][server_tag("private", 0)]["detour"],
+            "private"
+        );
+        assert_eq!(dns["policy"]["node_server"], "direct");
+        assert_eq!(dns["policy"]["fallback_servers"], json!(["other"]));
+        assert_eq!(dns["default_server"], "direct");
+        assert_eq!(dns["dispatch"], json!([]));
+        dns["policy"]["node_server"] = json!("other");
+        let snapshot = config.clone();
+        apply(&mut config, &[row]).unwrap();
+        assert_eq!(config, snapshot);
+    }
 }

@@ -9,13 +9,12 @@
     source: 'builtin' | 'remote' | 'local';
   }
 
-  async function loadEffectiveRuleSetOptions(): Promise<EffectiveRuleSetOption[]> {
-    const [appConfig, builtins] = await Promise.all([getAppConfig(), listBuiltinRuleSets()]);
+  async function loadEffectiveRuleSetOptions(active: Awaited<ReturnType<typeof getProxyConfig>> | null) {
+    const builtins = await listBuiltinRuleSets();
     const result: EffectiveRuleSetOption[] = [];
     const seen = new Set<string>();
-    if (appConfig.activeProxyConfigId) {
-      const active = await getProxyConfig(appConfig.activeProxyConfigId).catch(() => null);
-      for (const rs of active?.ruleSets ?? []) {
+    if (active) {
+      for (const rs of active.ruleSets ?? []) {
         if (seen.has(rs.tag)) continue;
         seen.add(rs.tag);
         result.push({
@@ -33,8 +32,38 @@
     return result;
   }
 
-  async function loadGlobalDnsSettings() {
-    const appConfig = await getAppConfig();
+  async function loadDnsReferences(config: ReturnType<typeof getAppConfig>) {
+    const app = await config;
+    const active = app.activeProxyConfigId ? getProxyConfig(app.activeProxyConfigId) : Promise.resolve(null);
+    const [profile, nodes, groups, rules] = await Promise.all([
+      active.catch(() => null),
+      getConfigProxyNodes().catch(() => null),
+      getConfigPolicyGroups().catch(() => null),
+      active.then(loadEffectiveRuleSetOptions).then(
+        (options) => ({ options, error: '' }),
+        (cause) => ({ options: null, error: getAppErrorMessage(cause, '读取规则集引用失败') }),
+      ),
+    ]);
+    const content = profile?.content as { runtime?: { dns?: unknown } } | undefined;
+    return {
+      profileDnsName: content?.runtime?.dns != null ? profile?.name ?? '' : '',
+      targetsKnown: nodes !== null && groups !== null,
+      targets: dnsRouteTargetOptions(nodes ?? [], groups ?? [], dnsEndpointOptions(app.userEndpoints)),
+      rules,
+    };
+  }
+
+  function acceptDnsReferences(refs: Awaited<ReturnType<typeof loadDnsReferences>>) {
+    profileDnsName = refs.profileDnsName;
+    routeTargetsKnown = refs.targetsKnown;
+    routeTargetOptions = refs.targets;
+    ruleSetReferencesKnown = refs.rules.options !== null;
+    ruleSetOptions = refs.rules.options ?? [];
+    ruleSetReferenceError = refs.rules.error;
+  }
+
+  async function loadGlobalDnsSettings(config: ReturnType<typeof getAppConfig>) {
+    const appConfig = await config;
     const source: DnsSettingsInput = {
       config: appConfig.dns,
       dnsHijack: appConfig.systemProxy.tun.dnsHijack,
@@ -86,7 +115,7 @@
     validateDnsDraft,
   } from '$lib/services/dns-config';
   import { getProxyConfig, listBuiltinRuleSets } from '$lib/services/config';
-  import { dnsRouteTargetOptions, type DnsRouteTargetOption } from '$lib/services/dns-route-targets';
+  import { dnsEndpointOptions, dnsRouteTargetOptions, type DnsRouteTargetOption } from '$lib/services/dns-route-targets';
   import {
     getAppConfig,
     getAppErrorInfo,
@@ -99,6 +128,7 @@
   } from '$lib/services/core';
   import { compactConfigValue, effectiveConfigDiff } from '$lib/services/config-diff';
   import { getGuiTunStatus } from '$lib/services/tun';
+  import { proxyConfigSignal } from '$lib/services/proxy-config-signal.svelte';
   import { ruleSetSignal } from '$lib/services/rule-set-signal.svelte';
   import { store } from '$lib/services/store.svelte';
   import type { DnsKernelCompatibility } from '$lib/services/dns-config';
@@ -135,6 +165,7 @@
   let ruleSetReferencesKnown = $state(false);
   let ruleSetReferenceError = $state('');
   let routeTargetOptions = $state<DnsRouteTargetOption[]>([]);
+  let profileDnsName = $state('');
   let routeTargetsKnown = $state(false);
   let advancedOpen = $state(false);
   let effectiveDialogOpen = $state(false);
@@ -144,7 +175,7 @@
   let automaticAddressFamilyPolicy = $state<DnsAddressFamilyPolicy>('prefer_ipv4');
   let acceptedDraft = $state.raw<DnsSettingsDraft | null>(null);
   let readNotice = $state<string | null>(null);
-  let alive = true, readGeneration = 0, ruleSetReadGeneration = 0;
+  let alive = true, readGeneration = 0, dnsReferenceGeneration = 0;
   const dirty = $derived(draft !== null && settingsDraftKey(draft) !== settingsDraftKey(acceptedDraft));
   function acceptDraft(next: DnsSettingsDraft) {
     draft = cloneDnsValue(next); acceptedDraft = cloneDnsValue(next);
@@ -456,22 +487,19 @@
 
   async function load() {
     const generation = ++readGeneration;
-    const ruleGeneration = ++ruleSetReadGeneration;
+    const referenceGeneration = ++dnsReferenceGeneration;
     const read = captureSettingsDraftRead(acceptedDraft, draft);
     loading = true;
     ruleSetReferenceError = '';
     error = '';
     errorCode = undefined;
     try {
-      const [result, kernelCompatibility, tunStatus, effectiveRuleSets, configTargets] = await Promise.all([
-        loadGlobalDnsSettings(),
+      const config = getAppConfig();
+      const [result, kernelCompatibility, tunStatus, refs] = await Promise.all([
+        loadGlobalDnsSettings(config),
         getDnsKernelCompatibility(),
         getGuiTunStatus().catch(() => null),
-        loadEffectiveRuleSetOptions().then(
-          (options) => ({ options, error: '' }),
-          (cause) => ({ options: null, error: getAppErrorMessage(cause, '读取规则集引用失败') }),
-        ),
-        Promise.all([getConfigProxyNodes(), getConfigPolicyGroups()]).catch(() => null),
+        loadDnsReferences(config),
       ]);
       if (!alive || generation !== readGeneration) return false;
       if (!canAcceptSettingsDraftRead(read, acceptedDraft, draft)) {
@@ -494,12 +522,7 @@
       source = result.source;
       acceptDraft(nextDraft);
       compatibility = kernelCompatibility;
-      ruleSetReferencesKnown = ruleGeneration === ruleSetReadGeneration && effectiveRuleSets.options !== null;
-      ruleSetOptions = ruleSetReferencesKnown ? effectiveRuleSets.options! : [];
-      ruleSetReferenceError = ruleGeneration === ruleSetReadGeneration
-        ? effectiveRuleSets.error : '读取期间规则集或来源已变化，请重新核对引用。';
-      routeTargetsKnown = configTargets !== null;
-      routeTargetOptions = configTargets ? dnsRouteTargetOptions(configTargets[0], configTargets[1]) : [];
+      if (referenceGeneration === dnsReferenceGeneration) acceptDnsReferences(refs);
       jsonDialogOpen = false;
       nativeJson = JSON.stringify(result.source.config ?? nextDraft.dns, null, 2);
       nativeError = '';
@@ -534,18 +557,18 @@
     touch();
   }
 
-  async function refreshRuleSetReferences() {
+  async function refreshDnsReferences() {
     const generation = readGeneration;
-    const request = ++ruleSetReadGeneration;
-    const current = () => alive && generation === readGeneration && request === ruleSetReadGeneration;
+    const request = ++dnsReferenceGeneration;
+    const current = () => alive && generation === readGeneration && request === dnsReferenceGeneration;
     try {
-      const options = await loadEffectiveRuleSetOptions();
-      if (!current()) return;
-      ruleSetOptions = options;
-      ruleSetReferencesKnown = true;
-      ruleSetReferenceError = '';
+      const refs = await loadDnsReferences(getAppConfig());
+      if (current()) acceptDnsReferences(refs);
     } catch (cause) {
       if (!current()) return;
+      profileDnsName = '';
+      routeTargetsKnown = false;
+      routeTargetOptions = [];
       ruleSetReferencesKnown = false;
       ruleSetReferenceError = getAppErrorMessage(cause, '读取规则集引用失败');
     }
@@ -940,14 +963,21 @@
 
   onMount(() => {
     void load();
-    return ruleSetSignal.onChanged(() => void refreshRuleSetReferences());
+    const refresh = () => void refreshDnsReferences();
+    const offRules = ruleSetSignal.onChanged(refresh);
+    const offProfile = proxyConfigSignal.onActiveChanged(refresh);
+    return () => { offRules(); offProfile(); };
   });
 </script>
 <MobileSettingsDraftGuard {dirty} busy={saving} label="DNS 设置" onDiscard={discardDraft} />
 {#if readNotice}<p role="status">{readNotice}</p>{/if}
 <fieldset class="dns-editor" disabled={saving}>
 <div class="flex items-center justify-between gap-3 mb-3 text-xs text-muted-foreground">
-  <span>客户端默认 DNS（当代理配置未自带 DNS 时自动使用；代理配置自带 DNS 时优先使用代理配置）</span>
+  {#if profileDnsName}
+    <span role="status">当前代理配置「{profileDnsName}」自带 DNS，优先使用其设置。这里保存的是客户端默认 DNS，仅在代理配置未提供 DNS 时使用。</span>
+  {:else}
+    <span>客户端默认 DNS 仅在代理配置未提供 DNS 时使用。</span>
+  {/if}
 </div>
 
 <div class="panel-head">
@@ -1018,7 +1048,7 @@
       <div>规则集引用暂未确认：{ruleSetReferenceError}</div>
       <div class="inline-actions">
         <Button variant="outline" size="sm" onclick={manageRuleSets}>管理规则集</Button>
-        <Button variant="ghost" size="sm" onclick={refreshRuleSetReferences}>重试读取</Button>
+        <Button variant="ghost" size="sm" onclick={refreshDnsReferences}>重试读取</Button>
       </div>
     </div>
   {/if}
@@ -1027,7 +1057,7 @@
       <div>以下 DNS 分流引用已失效：{danglingRuleTags.join('、')}。请选择现有规则集或删除对应分流。</div>
       <div class="inline-actions">
         <Button variant="outline" size="sm" onclick={manageRuleSets}>管理规则集</Button>
-        <Button variant="ghost" size="sm" onclick={refreshRuleSetReferences}>刷新引用</Button>
+        <Button variant="ghost" size="sm" onclick={refreshDnsReferences}>刷新引用</Button>
       </div>
     </div>
   {/if}
@@ -1298,8 +1328,10 @@
       <ErrorRecoveryActions code={errorCode} context="dns" onretry={save} />
     </div>
   {/if}
-  <p class="state compact">此处为客户端默认 DNS 设置；当代理配置自带 DNS 时自动以代理配置为准，不冲突。</p>
-  <div class="actions"><Button onclick={save} disabled={saving || errors.length > 0}><Save />{saving ? '保存并应用中…' : saved ? savedPending ? '已保存，待内核' : '已保存' : '保存并应用'}</Button></div>
+  {#if profileDnsName}
+    <p class="state compact">保存后，「{profileDnsName}」仍使用自己的 DNS。</p>
+  {/if}
+  <div class="actions"><Button onclick={save} disabled={saving || errors.length > 0}><Save />{saving ? '保存并应用中…' : saved ? savedPending ? '已保存，待内核' : '已保存' : profileDnsName ? '保存客户端默认 DNS' : '保存并应用'}</Button></div>
 {/if}
 
 </fieldset>
@@ -1415,7 +1447,8 @@
                     {/if}
                   </Select.Content>
                 </Select.Root>
-                <small>默认出站会随当前代理配置切换。</small>
+                <small>连接方式决定如何访问这台 DNS 服务器。哪些域名使用它由默认服务器和分流规则决定。</small>
+                {#if !routeTargetsKnown}<small>出站或策略组读取不完整，仅显示已读取的选项。</small>{/if}
               </label>
             {:else}
               <div class="system-note wide">DoQ 暂不支持经由代理连接。</div>

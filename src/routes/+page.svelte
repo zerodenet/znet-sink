@@ -96,12 +96,19 @@
       if (sourceDisposed) stop(); else unlistenSources = stop;
     }).catch(console.warn);
     let unlistenTrayAction: UnlistenFn | null = null;
+    function nodeErrorContext() {
+      if (renderedTab !== 'nodes') return {};
+      // WebKit may omit the stack. Only include fixed UI states, never node names.
+      const data = document.querySelector<HTMLElement>('[data-nodes-view]')?.dataset;
+      return data ? { nodesView: data.nodesView, nodesHistory: data.nodesHistory, nodesProbing: data.nodesProbing } : {};
+    }
     const uninstallGlobalErrorTelemetry = installGlobalErrorTelemetry(() => ({
       tab: store.activeTab,
       renderedTab,
       settingsSection: store.activeTab === 'settings' ? store.settingsSection : undefined,
       uiMode: store.uiMode,
       visibility: document.visibilityState,
+      ...nodeErrorContext(),
     }));
     const uninstallDesktopWebviewGuards = mobilePlatform.runtimePlatform === 'desktop'
       ? installDesktopWebviewGuards() : () => {};

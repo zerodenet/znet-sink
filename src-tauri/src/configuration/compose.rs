@@ -93,7 +93,10 @@ pub fn build_runtime_config(
     // 9. Strip GUI-only metadata and inject managed core log sink uniformly.
     let mut kernel_config = strip_gui_only_fields(&config);
     if let Some(log_path) = managed_log_path {
-        inject_managed_core_log(&mut kernel_config, log_path)?;
+        crate::services::core_config::inject_managed_core_log_at_path(
+            &mut kernel_config,
+            log_path,
+        )?;
     }
 
     // 10. Derive platform TUN start params and OS system-proxy params.
@@ -410,35 +413,12 @@ pub fn strip_gui_only_fields(config: &Value) -> Value {
     let mut cleaned = config.clone();
     if let Some(root) = cleaned.as_object_mut() {
         root.remove("schema_version");
-        root.remove("mode");
+        // Top-level mode is part of the Zero runtime contract.
         if let Some(route) = root.get_mut("route").and_then(Value::as_object_mut) {
             route.remove("mode");
         }
     }
     cleaned
-}
-
-fn inject_managed_core_log(config: &mut Value, log_path: &Path) -> AppResult<()> {
-    let root = config
-        .as_object_mut()
-        .ok_or_else(|| AppError::invalid_argument("kernel config must be a JSON object"))?;
-    let runtime = root
-        .entry("runtime".to_string())
-        .or_insert_with(|| Value::Object(Map::new()))
-        .as_object_mut()
-        .ok_or_else(|| AppError::invalid_argument("runtime must be a JSON object"))?;
-    let log = runtime
-        .entry("log".to_string())
-        .or_insert_with(|| Value::Object(Map::new()))
-        .as_object_mut()
-        .ok_or_else(|| AppError::invalid_argument("runtime.log must be a JSON object"))?;
-    log.entry("level".to_string())
-        .or_insert_with(|| json!("info"));
-    log.insert(
-        "file".to_string(),
-        Value::String(log_path.to_string_lossy().into_owned()),
-    );
-    Ok(())
 }
 
 #[cfg(test)]
@@ -478,6 +458,26 @@ mod tests {
             updated_at_unix_ms: 1,
             capabilities: Default::default(),
         }
+    }
+
+    #[test]
+    fn preserves_mode_and_appends_managed_log_only_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = sample_proxy_config();
+        let content = cfg.content.as_mut().unwrap();
+        content["mode"] = json!({"type":"direct"});
+        content["runtime"] = json!({"log":{"files":[{"path":"custom.log"}]}});
+        let path = dir.path().join("managed.log");
+        let mut value = build_runtime_config(&AppConfig::default(), &cfg, dir.path(), Some(&path))
+            .unwrap()
+            .kernel_config;
+        crate::services::core_config::inject_managed_core_log_at_path(&mut value, &path).unwrap();
+        assert_eq!(value["mode"]["type"], "direct");
+        assert!(value.pointer("/runtime/log/file").is_none());
+        let files = value["runtime"]["log"]["files"].as_array().unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0]["path"], "custom.log");
+        assert_eq!(files[1]["max_files"], 5);
     }
 
     #[test]

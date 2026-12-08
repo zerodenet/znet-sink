@@ -18,11 +18,11 @@ pub fn get(state: &AppState) -> AppResult<AppConfig> {
 }
 
 pub fn replace(state: &AppState, next: AppConfig) -> AppResult<()> {
-    state.db().save_app_config(&next)?;
     let mut guard = state
         .app_config()
         .write()
         .map_err(|_| AppError::internal("app_config write lock poisoned"))?;
+    state.db().save_app_config(&next)?;
     *guard = next;
     Ok(())
 }

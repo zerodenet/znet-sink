@@ -26,6 +26,12 @@ test(`node batch keeps layout when starting and stopping at ${width} in ${theme}
     const { x, y, width, height } = document.querySelector(selector)!.getBoundingClientRect();
     return { x, y, width, height };
   }));
+  // Compare the settled toolbar, not a frame of the page entrance animation.
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    const root = document.querySelector('.nodes-root')!;
+    await Promise.all(root.getAnimations().map(animation => animation.finished));
+  });
   const idle = await geometry();
   await page.screenshot({animations:'disabled',path:testInfo.outputPath('probe-idle.png')});
   await start.click();

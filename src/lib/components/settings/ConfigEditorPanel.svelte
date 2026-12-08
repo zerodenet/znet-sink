@@ -119,12 +119,8 @@
       draftJson = formatted;
       statusMessage =
         outcome?.status === 'succeeded'
-          ? outcome.reloadedHot
-            ? '已保存并热重载到内核'
-            : '已保存并应用到内核'
-          : outcome?.status === 'failed'
-            ? `配置已保存，但内核应用失败：${outcome.message ?? ''}`
-            : '配置已保存（内核当前未运行，将在启动时生效）';
+          ? '已保存并应用到内核'
+          : '配置已保存，尚未应用到内核';
     } catch (error) {
       errorMessage = getAppErrorMessage(error, '保存或应用配置失败');
     } finally {

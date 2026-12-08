@@ -253,6 +253,7 @@ async fn managed_config_command(
         .ok_or_else(|| crate::errors::AppError::invalid_argument("config is required"))?;
     let options = resolve_options(state, options)?.unwrap_or_default();
     let endpoint = ipc::endpoint_from_options(Some(&options))?;
+    *crate::services::common::lock(&state.last_applied, "last_applied")? = None;
     let result = crate::configuration::apply::apply_with_identity(state.capabilities(), config, options).await.map(|identity| serde_json::json!({
         "api_id":zero_api::API_ID, "id":id, "ok":true,
         "result":{"accepted":true,"result":{"applied":true,"persistence":"runtime_only","core_instance_id":identity.core_instance_id}}

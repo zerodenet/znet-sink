@@ -203,7 +203,9 @@ pub async fn control(
     })?;
     if changed && has_user_endpoint_dns {
         if let Err(error) =
-            runtime_apply::apply_active_locked(state, ApplyTrigger::AppSettingsChanged).await
+            runtime_apply::apply_active_locked(state, ApplyTrigger::AppSettingsChanged)
+                .await
+                .and_then(|outcome| outcome.require_success())
         {
             crate::services::file_logger::line(&format!(
                 "endpoint control: endpoint DNS sync warning after toggle: {}",

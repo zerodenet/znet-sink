@@ -142,6 +142,22 @@ impl AppDatabase {
     pub fn save_app_config(&self, config: &AppConfig) -> AppResult<()> {
         let mut conn = self.lock_conn()?;
         let tx = immediate_transaction(&mut conn, &self.dir)?;
+        // Ordinary settings writes must never re-select a stale profile.
+        let selection = tx
+            .query_row(
+                "SELECT active_proxy_config_id FROM app_config WHERE id = 1",
+                [],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(|e| database_error(&self.dir, e))?;
+        if selection.is_some_and(|id| id != config.active_proxy_config_id) {
+            return Err(AppError::conflict(
+                "app_config",
+                "selection",
+                "活动配置已变化，请刷新后重试",
+            ));
+        }
         write_app_config_tx(&tx, &self.dir, config)?;
         commit_and_restrict(tx, &self.dir)
     }
@@ -244,6 +260,41 @@ impl AppDatabase {
         commit_and_restrict(tx, &self.dir)
     }
 
+    /// Publish only the exact target that was prepared. Never discard the old
+    /// profile on a stale selection, competing edit or failed transaction.
+    pub(crate) fn commit_selection(
+        &self,
+        prior: Option<&str>,
+        target: &str,
+        revision: u64,
+        remove: Option<&str>,
+    ) -> AppResult<()> {
+        let mut conn = self.lock_conn()?;
+        let tx = immediate_transaction(&mut conn, &self.dir)?;
+        if active_id_tx(&tx, &self.dir)?.as_deref() != prior
+            || remove.is_some_and(|id| Some(id) != prior || id == target)
+            || load_proxy_config_by_id_tx(&tx, &self.dir, target)?
+                .is_none_or(|cfg| cfg.revision != revision || cfg.content.is_none())
+        {
+            return Err(AppError::conflict(
+                "proxy_config",
+                target,
+                "配置已变化，请刷新后重试",
+            ));
+        }
+        set_active_id_tx(&tx, &self.dir, Some(target))?;
+        if let Some(id) = remove {
+            if tx
+                .execute("DELETE FROM proxy_configs WHERE id = ?1", [id])
+                .map_err(|e| database_error(&self.dir, e))?
+                != 1
+            {
+                return Err(AppError::not_found("proxy_config", id.to_owned()));
+            }
+        }
+        commit_and_restrict(tx, &self.dir)
+    }
+
     /// Atomically delete `id` and optionally update `active_proxy_config_id`
     /// (to `Some(next_id)` or `None`). Foreign key `ON DELETE CASCADE` also
     /// removes its `scheduler_state` row atomically.
@@ -254,6 +305,13 @@ impl AppDatabase {
     ) -> AppResult<bool> {
         let mut conn = self.lock_conn()?;
         let tx = immediate_transaction(&mut conn, &self.dir)?;
+        if (active_id_tx(&tx, &self.dir)?.as_deref() == Some(id)) != next_active.is_some() {
+            return Err(AppError::conflict(
+                "proxy_config",
+                id,
+                "活动配置已变化，请刷新后重试",
+            ));
+        }
         if let Some(new_active) = next_active {
             if let Some(next_id) = new_active {
                 if next_id == id {
@@ -700,6 +758,17 @@ fn write_app_config_tx(tx: &Transaction<'_>, dir: &Path, config: &AppConfig) -> 
     Ok(())
 }
 
+fn active_id_tx(tx: &Transaction<'_>, dir: &Path) -> AppResult<Option<String>> {
+    tx.query_row(
+        "SELECT active_proxy_config_id FROM app_config WHERE id = 1",
+        [],
+        |row| row.get(0),
+    )
+    .optional()
+    .map(Option::flatten)
+    .map_err(|e| database_error(dir, e))
+}
+
 fn set_active_id_tx(tx: &Transaction<'_>, dir: &Path, active_id: Option<&str>) -> AppResult<()> {
     let row = tx
         .query_row(
@@ -811,6 +880,34 @@ mod tests {
             updated_at_unix_ms: 1000,
             capabilities: Default::default(),
         }
+    }
+
+    #[test]
+    fn replacement_checks_selection_and_revision_before_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = AppDatabase::open_in(dir.path()).unwrap();
+        db.load_all().unwrap();
+        db.upsert_proxy_config(&mut sample_config("a", "A"), None, true)
+            .unwrap();
+        db.upsert_proxy_config(&mut sample_config("b", "B"), None, false)
+            .unwrap();
+        assert!(db.delete_proxy_config("a", None).is_err());
+        assert!(db.commit_selection(Some("a"), "b", 2, Some("a")).is_err());
+        assert!(db.commit_selection(None, "b", 1, None).is_err());
+        let before = db.load_all().unwrap();
+        assert_eq!(
+            before.app_config.active_proxy_config_id.as_deref(),
+            Some("a")
+        );
+        assert_eq!(before.proxy_configs.len(), 2);
+        db.commit_selection(Some("a"), "b", 1, Some("a")).unwrap();
+        assert!(db.save_app_config(&before.app_config).is_err());
+        let after = db.load_all().unwrap();
+        assert_eq!(
+            after.app_config.active_proxy_config_id.as_deref(),
+            Some("b")
+        );
+        assert_eq!(after.proxy_configs.len(), 1);
     }
 
     #[test]

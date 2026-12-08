@@ -211,8 +211,8 @@
     align-items: center;
     gap: 8px;
     min-width: 0;
-    left: 11px;
-    right: 11px;
+    /* Match the button’s 1px border and 12px inline padding. */
+    inset-inline: 13px;
     bottom: 9px;
     z-index: 1;
     pointer-events: auto;

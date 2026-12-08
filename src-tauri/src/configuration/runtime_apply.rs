@@ -21,7 +21,10 @@ use crate::errors::{AppError, AppResult};
 use crate::kernel::zero::adapter::ZeroAdapter;
 use crate::kernel::zero::queries::KernelRuntimeIdentity;
 use crate::kernel::KernelAdapter;
-use crate::models::core_process::CoreProcessState;
+use crate::models::{
+    app_config::AppConfig, core::CoreIpcOptions, core_process::CoreProcessState,
+    proxy_config::ProxyConfig,
+};
 use crate::services::{core_config, core_process, profile_switch};
 use crate::state::app_state::AppState;
 
@@ -60,6 +63,24 @@ pub struct ApplyOutcome {
 }
 
 impl ApplyOutcome {
+    pub(crate) fn require_success(&self) -> AppResult<()> {
+        if self.status == ApplyStatus::Succeeded {
+            return Ok(());
+        }
+        Err(AppError {
+            code: if matches!(self.status, ApplyStatus::Unknown | ApplyStatus::InProgress) {
+                "config_apply_uncertain"
+            } else {
+                "config_apply_failed"
+            },
+            message: self
+                .message
+                .clone()
+                .unwrap_or_else(|| "内核未确认配置生效".into()),
+            details: None,
+        })
+    }
+
     pub fn not_submitted(
         trigger: ApplyTrigger,
         profile_id: Option<String>,
@@ -126,34 +147,99 @@ pub(crate) async fn apply_active_locked(
     state: &AppState,
     trigger: ApplyTrigger,
 ) -> AppResult<ApplyOutcome> {
-    let running = core_process::refresh_status(state)?.state == CoreProcessState::Running;
     let (app, active) = state.snapshot_app_and_active()?;
-    let active_id = active.as_ref().map(|c| c.id.clone());
-
-    if !running {
-        return Ok(ApplyOutcome::not_submitted(
-            trigger,
-            active_id,
-            "kernel is not running",
-        ));
-    }
-
-    let Some(active_cfg) = active else {
+    let Some(target) = active else {
         return Ok(ApplyOutcome::not_submitted(
             trigger,
             None,
             "no active proxy config selected",
         ));
     };
-
-    if active_cfg.content.is_none() {
+    if core_process::refresh_status(state)?.state != CoreProcessState::Running {
         return Ok(ApplyOutcome::not_submitted(
             trigger,
-            Some(active_cfg.id.clone()),
-            "active proxy config has no content yet",
+            Some(target.id),
+            "kernel is not running",
         ));
     }
+    let options = core_config::ipc_options_from_app_config(&app.core);
+    submit(state, trigger, app, target, options, || Ok(())).await
+}
 
+/// Only the child that passed PID-bound readiness can enter here. The host
+/// deliberately does not publish Running until this application succeeds.
+pub(crate) async fn apply_ready_child(state: &AppState, options: CoreIpcOptions) -> AppResult<()> {
+    let (app, active) = state.snapshot_app_and_active()?;
+    *crate::services::common::lock(&state.last_applied, "last_applied")? = None;
+    match active {
+        Some(target) => submit(
+            state,
+            ApplyTrigger::Startup,
+            app,
+            target,
+            options,
+            || Ok(()),
+        )
+        .await?
+        .require_success(),
+        None if app.active_proxy_config_id.is_none() => Ok(()),
+        None => Err(AppError::internal("选中的代理配置不存在")),
+    }
+}
+
+/// Caller holds runtime_apply_lock. Keep the old selection and profile
+/// available until the target is confirmed, including on unknown replies.
+pub(crate) async fn switch_locked(
+    state: &AppState,
+    target: ProxyConfig,
+    remove: Option<&str>,
+) -> AppResult<ApplyOutcome> {
+    let app = state.get_app_config()?;
+    let prior = app.active_proxy_config_id.clone();
+    let id = target.id.clone();
+    let revision = target.revision;
+    let commit = || {
+        state
+            .db()
+            .commit_selection(prior.as_deref(), &id, revision, remove)?;
+        state.sync_memory_from_db()
+    };
+    match core_process::refresh_status(state)?.state {
+        CoreProcessState::Running => {
+            let options = core_config::ipc_options_from_app_config(&app.core);
+            submit(
+                state,
+                ApplyTrigger::SwitchConfig,
+                app,
+                target,
+                options,
+                commit,
+            )
+            .await
+        }
+        CoreProcessState::Starting => Err(AppError::internal("内核正在启动，请稍后重试")),
+        _ => {
+            commit()?;
+            Ok(ApplyOutcome::not_submitted(
+                ApplyTrigger::SwitchConfig,
+                Some(id),
+                "内核未运行，已保存选择",
+            ))
+        }
+    }
+}
+
+async fn submit(
+    state: &AppState,
+    trigger: ApplyTrigger,
+    app: AppConfig,
+    active_cfg: ProxyConfig,
+    options: CoreIpcOptions,
+    commit: impl FnOnce() -> AppResult<()>,
+) -> AppResult<ApplyOutcome> {
+    if active_cfg.content.is_none() {
+        return Err(AppError::invalid_argument("选中的代理配置暂无内容"));
+    }
     let log_path = core_config::managed_core_log_path().ok();
     let bundle = compose::build_runtime_config(
         &app,
@@ -161,8 +247,6 @@ pub(crate) async fn apply_active_locked(
         state.db().data_dir(),
         log_path.as_deref(),
     )?;
-
-    let options = core_config::ipc_options_from_app_config(&app.core);
 
     // Validate candidate with Zero before disrupting live TUN/capture.
     if let Err(error) = ZeroAdapter::new()
@@ -205,16 +289,31 @@ pub(crate) async fn apply_active_locked(
         }
     };
 
-    // Update client core scope and retarget desktop system proxy if enabled.
-    let _ = state.record_applied_scope(
-        Some(active_cfg.id.clone()),
-        &applied.identity.core_instance_id,
-        &active_cfg.revision.to_string(),
-    );
-    let _ = crate::capture::system_proxy::retarget_if_enabled(
-        &bundle.system_proxy.host,
-        bundle.system_proxy.port,
-    );
+    // A post-apply local failure is not a kernel rejection. Never replay it.
+    let finalize = commit()
+        .and_then(|_| {
+            state.record_applied_scope(
+                Some(active_cfg.id.clone()),
+                &applied.core_instance_id,
+                &active_cfg.revision.to_string(),
+            )
+        })
+        .and_then(|_| {
+            crate::capture::system_proxy::retarget_if_enabled(
+                &bundle.system_proxy.host,
+                bundle.system_proxy.port,
+            )
+        });
+    if let Err(error) = finalize {
+        return Err(AppError {
+            code: "config_apply_uncertain",
+            message: format!(
+                "内核已应用配置，但本地状态或系统代理未确认：{}",
+                error.message
+            ),
+            details: None,
+        });
+    }
 
     if let Some((opts, boundary)) = switch_boundary {
         profile_switch::reconcile(state, opts, boundary).await;
@@ -224,7 +323,7 @@ pub(crate) async fn apply_active_locked(
         trigger,
         Some(active_cfg.id),
         Some(active_cfg.revision),
-        &applied.identity,
+        &applied,
     ))
 }
 
@@ -251,6 +350,7 @@ pub async fn apply_protected(
         .validate_config(bundle.kernel_config.clone(), options.clone())
         .await?;
 
+    *crate::services::common::lock(&state.last_applied, "last_applied")? = None;
     let identity = apply::apply_authorized_for(
         lease,
         znet_client_core::capability::Permission::new("runtime.protected.load", "active-runtime"),

@@ -49,7 +49,7 @@ async fn manual_probe_sends_the_client_url_on_the_real_ipc_boundary() {
     });
     let mut config = AppConfig::default();
     config.core.socket = Some(path.to_string_lossy().into_owned());
-    config.url_test.url = " https://client.example/204 ".into();
+    config.core.url_test.url = " https://client.example/204 ".into();
     let state = AppState::new(config);
     let result = probe_single(&state, ProbeJobId(1), "node-a").await;
     worker.join().unwrap();

@@ -167,16 +167,16 @@ export type ApplyTrigger =
   | 'subscription-updated'
   | 'rule-set-updated'
   | 'app-settings-changed'
-  | 'protected-load'
-  | 'core-startup';
+  | 'plugin-protected-load'
+  | 'route-edited'
+  | 'startup';
 
 export interface ApplyOutcome {
   status: ApplyStatus;
   trigger: ApplyTrigger;
-  proxyConfigId?: string | null;
-  effectiveDigest?: string | null;
-  reloadedHot: boolean;
-  restartedCore: boolean;
+  profileId?: string | null;
+  coreInstanceId?: string | null;
+  configRevision?: string | null;
   message?: string | null;
 }
 

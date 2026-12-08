@@ -107,13 +107,11 @@ pub async fn create(
     let app = state.get_app_config()?;
     compose::build_runtime_config(&app, &config, state.db().data_dir(), None)?;
 
-    state
-        .db()
-        .upsert_proxy_config(&mut config, None, input.activate)?;
+    state.db().upsert_proxy_config(&mut config, None, false)?;
     state.sync_memory_from_db()?;
 
     let apply_outcome = if input.activate {
-        Some(runtime_apply::apply_active(state, ApplyTrigger::SwitchConfig).await?)
+        Some(set_active(state, Some(config.id.clone())).await?)
     } else {
         None
     };
@@ -581,7 +579,14 @@ pub async fn sync_all_subscriptions(state: &AppState) -> AppResult<SyncAllOutcom
 
     for (id, name) in targets {
         match sync_subscription(state, &id).await {
-            Ok(_) => succeeded += 1,
+            Ok(result) => match result.apply_outcome.as_ref().map(check_switch).transpose() {
+                Ok(_) => succeeded += 1,
+                Err(e) => errors.push(SyncFailureItem {
+                    id,
+                    name,
+                    message: e.message,
+                }),
+            },
             Err(error) => errors.push(SyncFailureItem {
                 id,
                 name,
@@ -632,31 +637,35 @@ pub fn detach_subscription(state: &AppState, id: &str) -> AppResult<ProxyConfig>
 // ── Active Switch & Removal ──
 
 pub async fn set_active(state: &AppState, id: Option<String>) -> AppResult<ApplyOutcome> {
-    if let Some(ref target_id) = id {
+    let _guard = state.runtime_apply_lock().lock().await;
+    if let Some(target_id) = id {
         let cfg = state
-            .get_proxy_config(target_id)?
-            .ok_or_else(|| AppError::not_found("proxy_config", target_id.clone()))?;
+            .get_proxy_config(&target_id)?
+            .ok_or_else(|| AppError::not_found("proxy_config", target_id))?;
         if cfg.content.is_none() {
             return Err(AppError::invalid_argument(
                 "cannot activate a configuration that has not been downloaded yet",
             ));
         }
+        return runtime_apply::switch_locked(state, cfg, None).await;
     }
-
-    state.db().set_active_proxy_config(id.as_deref())?;
+    core_process::stop_if_running(state).await?;
+    state.db().set_active_proxy_config(None)?;
     state.sync_memory_from_db()?;
+    Ok(ApplyOutcome::not_submitted(
+        ApplyTrigger::SwitchConfig,
+        None,
+        "active proxy configuration cleared",
+    ))
+}
 
-    if id.is_none() {
-        let _guard = state.runtime_apply_lock().lock().await;
-        let _ = core_process::stop_if_running(state).await;
-        return Ok(ApplyOutcome::not_submitted(
-            ApplyTrigger::SwitchConfig,
-            None,
-            "active proxy configuration cleared",
-        ));
+/// Return an error before reporting a replacement as successful. Offline
+/// selection is committed locally and will be applied by the next startup.
+fn check_switch(outcome: &ApplyOutcome) -> AppResult<()> {
+    if outcome.status == runtime_apply::ApplyStatus::NotSubmitted {
+        return Ok(());
     }
-
-    runtime_apply::apply_active(state, ApplyTrigger::SwitchConfig).await
+    outcome.require_success()
 }
 
 /// Delete a `ProxyConfig` following the exact 4.4 matrix:
@@ -698,7 +707,14 @@ pub async fn remove(
         });
     }
 
-    // Active config removal: either switch to explicit replacement or stop runtime.
+    let _guard = state.runtime_apply_lock().lock().await;
+    if !is_active_config(state, &input.id)? {
+        return Err(AppError::conflict(
+            "proxy_config",
+            input.id,
+            "活动配置已变化，请刷新后重试",
+        ));
+    }
     if let Some(ref replacement_id) = input.replacement_id {
         if replacement_id == &input.id {
             return Err(AppError::invalid_argument(
@@ -713,11 +729,8 @@ pub async fn remove(
                 "replacement configuration has no valid content",
             ));
         }
-        state
-            .db()
-            .delete_proxy_config(&input.id, Some(Some(replacement_id.as_str())))?;
-        state.sync_memory_from_db()?;
-        let _ = runtime_apply::apply_active(state, ApplyTrigger::SwitchConfig).await?;
+        let result = runtime_apply::switch_locked(state, replacement, Some(&input.id)).await?;
+        check_switch(&result)?;
         Ok(RemoveProxyConfigOutcome {
             removed_id: input.id,
             was_active: true,
@@ -725,10 +738,7 @@ pub async fn remove(
             stopped_runtime: false,
         })
     } else {
-        let stopped = {
-            let _guard = state.runtime_apply_lock().lock().await;
-            core_process::stop_if_running(state).await?
-        };
+        let stopped = core_process::stop_if_running(state).await?;
         state.db().delete_proxy_config(&input.id, Some(None))?;
         state.sync_memory_from_db()?;
         Ok(RemoveProxyConfigOutcome {
@@ -995,7 +1005,9 @@ where
     state.sync_memory_from_db()?;
 
     if app.is_some() && is_active_config(state, &id)? {
-        let _ = runtime_apply::apply_active(state, ApplyTrigger::SubscriptionUpdated).await?;
+        check_switch(
+            &runtime_apply::apply_active(state, ApplyTrigger::SubscriptionUpdated).await?,
+        )?;
     }
     if let Some(handle) = app {
         let _ = handle.emit("proxy-configs:updated", &id);
