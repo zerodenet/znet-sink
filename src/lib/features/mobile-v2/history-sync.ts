@@ -84,6 +84,7 @@ const VALID_PAGES = new Set<MobileV2Page>([
 	'node-search',
 	'rules',
 	'rule-detail',
+	'connection-app-requests',
 	'connection-detail',
 	'profile-detail',
 	'import',

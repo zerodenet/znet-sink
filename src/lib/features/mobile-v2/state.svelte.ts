@@ -1802,6 +1802,7 @@ export function resolveMobileLivePollingScope(input: {
         input.activeTab === 'settings'));
   const connections =
     route === 'connection-detail' ||
+    route === 'connection-app-requests' ||
     (!route &&
       (input.activeTab === 'home' ||
         input.activeTab === 'connections' ||
@@ -2358,6 +2359,7 @@ class MobileV2AppStore {
   autoStartEnabled = $state(false);
   nodeIconStyle = $state<NodeIconStyle>('letter');
   connectionDogStyle = $state<ConnectionDogStyle>('yellow');
+  connectionsFilterMode = $state<'app' | 'rule' | 'request'>('app');
   nodeSort = $state<NodeSortBy>('latency');
   connProtocolFilter = $state<ConnProtocolFilter>('all');
   appBypassMode = $state<'whitelist' | 'blacklist'>('blacklist');

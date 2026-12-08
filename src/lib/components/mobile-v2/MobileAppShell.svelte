@@ -33,6 +33,7 @@
 	import RulesView from './rules/RulesView.svelte';
 	import RuleDetailView from './rules/RuleDetailView.svelte';
 	import ConnectionsView from './connections/ConnectionsView.svelte';
+	import ConnectionAppRequestsView from './connections/ConnectionAppRequestsView.svelte';
 	import ConnectionDetailView from './connections/ConnectionDetailView.svelte';
 	import ConnectionFilterSheet from './connections/ConnectionFilterSheet.svelte';
 
@@ -411,6 +412,11 @@
 					<RulesView />
 				{:else if activeRoute.page === 'rule-detail'}
 					<RuleDetailView ruleId={activeRoute.params?.ruleId} />
+				{:else if activeRoute.page === 'connection-app-requests'}
+					<ConnectionAppRequestsView
+						appKey={activeRoute.params?.appKey}
+						appLabel={activeRoute.params?.appLabel}
+					/>
 				{:else if activeRoute.page === 'connection-detail'}
 					<ConnectionDetailView flowId={activeRoute.params?.flowId} />
 				{:else if activeRoute.page === 'profile-detail'}

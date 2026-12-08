@@ -2,6 +2,7 @@ import type { MobileConnectionItem } from './demo-data';
 import type { CubicSegment } from './dog-kinematics';
 import { cleanNodeDisplayName, extractNodeRegion } from '$lib/features/mobile-v2/helpers';
 import type { NodeIconStyle } from './state.svelte';
+import type { StaticExitMode } from './static-exit-draft.svelte';
 
 export type AppIconId =
   | 'youtube'
@@ -14,7 +15,13 @@ export type AppIconId =
   | 'spotify'
   | 'whatsapp';
 
-export type ConnectionFilterMode = 'app' | 'rule' | 'node';
+export type ConnectionFilterMode = 'app' | 'rule' | 'request';
+
+export interface StaticExitStageContext {
+  enabled: boolean;
+  mode: StaticExitMode;
+  proxyNames?: readonly string[];
+}
 
 export interface ConnectionAppIdentity {
   /** Grouping key for left stage column and "按应用" mode. */
@@ -43,10 +50,15 @@ export interface StageColumnCard {
   column: 'app' | 'rule' | 'relay' | 'node';
   label: string;
   secondaryLabel?: string;
+  /** Optional formatted count line (e.g. "国内 14 个连接" in static direct-cn mode). */
+  countLabel?: string;
   count: number;
   iconId?: AppIconId | null;
   rawNodeName?: string;
   isDirect?: boolean;
+  isStaticExit?: boolean;
+  /** Compact horizontal direct card placed at bottom-right in 4-column chained layout. */
+  isChainedDirectCard?: boolean;
   sharePercent?: number;
   x: number;
   y: number;
@@ -69,6 +81,7 @@ export interface ConnectionsStageModel {
   width: number;
   height: number;
   isChainedLayout: boolean;
+  hasStaticExit: boolean;
   columnCaptions: Array<{ label: string; left: number; width: number }>;
   apps: StageColumnCard[];
   rules: StageColumnCard[];
@@ -86,10 +99,14 @@ export interface StageFocusTarget {
   id: string;
 }
 
-export interface ConnectionDisplayGroup {
-  id: string;
+export interface ConnectionAppSummary {
+  groupKey: string;
   label: string;
+  iconId: AppIconId | null;
   count: number;
+  downBps: number | null;
+  upBps: number | null;
+  totalBytes: number;
   items: MobileConnectionItem[];
 }
 
@@ -135,6 +152,8 @@ const MULTI_PART_TLDS = new Set([
   'com.au',
   'co.kr',
 ]);
+
+const STATIC_EXIT_TAG_PATTERN = /静态出口|静态代理|\bstatic[-_\s]?(?:exit|proxy)\b/i;
 
 function stripFlagEmojis(text: string): string {
   return text
@@ -258,21 +277,47 @@ export function formatOutboundGroupLabel(raw: string, isDirect = false): string 
   return trimmed;
 }
 
-export function formatConnectionNodeLabel(raw: string, nodeIconStyle: NodeIconStyle): string {
-  const trimmed = (raw || '').trim();
-  const lower = trimmed.toLowerCase();
-  if (!trimmed || lower === 'direct' || trimmed === '直连') return '直连';
-  if (lower === 'reject' || lower === 'block' || trimmed === '拒绝') return '拒绝';
-  if (nodeIconStyle === 'flag') return stripFlagEmojis(cleanNodeDisplayName(trimmed)) || trimmed;
-  const stripped = stripFlagEmojis(cleanNodeDisplayName(trimmed));
-  if (stripped) return stripped;
-  return extractNodeRegion(trimmed).code || trimmed;
-}
-
 export function isDirectTag(raw: string): boolean {
   const trimmed = (raw || '').trim();
   const lower = trimmed.toLowerCase();
   return !trimmed || lower === 'direct' || trimmed === '直连';
+}
+
+export function isStaticExitTag(
+  raw: string | undefined | null,
+  staticExit?: StaticExitStageContext | null,
+): boolean {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed || isDirectTag(trimmed)) return false;
+  if (STATIC_EXIT_TAG_PATTERN.test(trimmed)) return true;
+  if (staticExit?.enabled && Array.isArray(staticExit.proxyNames) && staticExit.proxyNames.length > 0) {
+    const lowerRaw = trimmed.toLowerCase();
+    const lowerClean = stripFlagEmojis(cleanNodeDisplayName(trimmed)).toLowerCase();
+    for (const proxyName of staticExit.proxyNames) {
+      const candidate = proxyName.trim().toLowerCase();
+      if (!candidate) continue;
+      if (candidate === lowerRaw || (lowerClean && candidate === lowerClean)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function formatConnectionNodeLabel(
+  raw: string,
+  nodeIconStyle: NodeIconStyle,
+  staticExit?: StaticExitStageContext | null,
+): string {
+  const trimmed = (raw || '').trim();
+  const lower = trimmed.toLowerCase();
+  if (!trimmed || lower === 'direct' || trimmed === '直连') return '直连';
+  if (lower === 'reject' || lower === 'block' || trimmed === '拒绝') return '拒绝';
+  if (isStaticExitTag(trimmed, staticExit)) return '静态出口';
+  const stripped = stripFlagEmojis(cleanNodeDisplayName(trimmed));
+  if (stripped) return stripped;
+  if (nodeIconStyle === 'flag') return trimmed;
+  return extractNodeRegion(trimmed).code || trimmed;
 }
 
 export function resolveConnectionHops(
@@ -438,10 +483,10 @@ const RULE_CENTERS: Record<number, readonly number[]> = {
   4: [64, 126, 188, 250],
 };
 
-const RELAY_CENTERS: Record<number, readonly number[]> = {
-  1: [146],
-  2: [96, 180],
-  3: [74, 154, 234],
+const RELAY_CENTERS_MULTI_RULE: Record<number, readonly number[]> = {
+  1: [70],
+  2: [70, 150],
+  3: [68, 148, 228],
   4: [62, 126, 190, 254],
 };
 
@@ -460,6 +505,8 @@ interface AggregatedEntry {
   iconId?: AppIconId | null;
   rawNodeName?: string;
   isDirect?: boolean;
+  isStaticExit?: boolean;
+  staticExitMode?: StaticExitMode;
   hasProcessName?: boolean;
   hosts?: Set<string>;
 }
@@ -488,24 +535,79 @@ function pickTopWithRequired(
   return top;
 }
 
+function resolveFlowStaticExitMode(
+  conn: Pick<MobileConnectionItem, 'outboundGroup' | 'staticExitMode'>,
+  exitNode: string,
+  isDirect: boolean,
+  isChained: boolean,
+  staticExit?: StaticExitStageContext | null,
+): { isStaticExit: boolean; mode?: StaticExitMode } {
+  if (isDirect) return { isStaticExit: false };
+  const explicitMode = conn.staticExitMode;
+  const taggedStatic =
+    Boolean(explicitMode) ||
+    isStaticExitTag(exitNode, staticExit) ||
+    isStaticExitTag(conn.outboundGroup, staticExit);
+  if (!taggedStatic) return { isStaticExit: false };
+
+  if (isChained) {
+    return { isStaticExit: true, mode: 'chained' };
+  }
+  if (explicitMode === 'direct-cn' || explicitMode === 'proxy') {
+    return { isStaticExit: true, mode: explicitMode };
+  }
+  if (staticExit?.enabled && (staticExit.mode === 'direct-cn' || staticExit.mode === 'proxy')) {
+    return { isStaticExit: true, mode: staticExit.mode };
+  }
+  return { isStaticExit: true, mode: 'proxy' };
+}
+
+function computeNonOverlappingVerticalBoxes(
+  heights: readonly number[],
+  topBound = 32,
+  bottomBound = 296,
+): Array<{ y: number; height: number; centerY: number }> {
+  const n = heights.length;
+  if (n === 0) return [];
+  if (n === 1) {
+    const h = heights[0];
+    const y = Math.round((topBound + bottomBound - h) / 2);
+    return [{ y, height: h, centerY: y + h / 2 }];
+  }
+  const totalH = heights.reduce((acc, h) => acc + h, 0);
+  const avail = Math.max(totalH, bottomBound - topBound);
+  const gap = Math.max(6, (avail - totalH) / (n - 1));
+  const out: Array<{ y: number; height: number; centerY: number }> = [];
+  let cursorY = topBound;
+  for (let i = 0; i < n; i += 1) {
+    const h = heights[i];
+    const y = Math.round(cursorY);
+    out.push({ y, height: h, centerY: y + h / 2 });
+    cursorY += h + gap;
+  }
+  return out;
+}
+
 export function buildConnectionsStageModel(
   connections: readonly MobileConnectionItem[],
   options: {
     stageWidth?: number;
     nodeIconStyle?: NodeIconStyle;
     focus?: StageFocusTarget | null;
+    staticExit?: StaticExitStageContext | null;
   } = {},
 ): ConnectionsStageModel {
-  const width = Math.max(300, Math.round(options.stageWidth ?? 366));
-  const height = 312;
   const nodeIconStyle = options.nodeIconStyle ?? 'letter';
   const focus = options.focus ?? null;
+  const staticExit = options.staticExit ?? null;
+  const height = 312;
 
   if (connections.length === 0) {
     return {
-      width,
+      width: Math.max(300, Math.round(options.stageWidth ?? 366)),
       height,
       isChainedLayout: false,
+      hasStaticExit: false,
       columnCaptions: [],
       apps: [],
       rules: [],
@@ -529,6 +631,8 @@ export function buildConnectionsStageModel(
     relayLabel: string | null;
     nodeId: string;
     nodeLabel: string;
+    isStaticExit: boolean;
+    staticExitMode?: StaticExitMode;
     score: number;
   }
 
@@ -537,9 +641,20 @@ export function buildConnectionsStageModel(
     const ruleLabel = formatStageRuleLabel(conn);
     const ruleId = `rule:${formatConnectionRuleLabel(conn)}`;
     const hops = resolveConnectionHops(conn);
-    const relayLabel = hops.relayNode ? formatConnectionNodeLabel(hops.relayNode, nodeIconStyle) : null;
+    const relayLabel = hops.relayNode
+      ? formatConnectionNodeLabel(hops.relayNode, nodeIconStyle)
+      : null;
     const relayId = hops.relayNode ? `relay:${hops.relayNode}` : null;
-    const nodeLabel = formatConnectionNodeLabel(hops.exitNode, nodeIconStyle);
+    const staticMeta = resolveFlowStaticExitMode(
+      conn,
+      hops.exitNode,
+      hops.isDirect,
+      hops.isChained,
+      staticExit,
+    );
+    const nodeLabel = staticMeta.isStaticExit
+      ? '静态出口'
+      : formatConnectionNodeLabel(hops.exitNode, nodeIconStyle, staticExit);
     const nodeId = hops.isDirect ? 'node:direct' : `node:${hops.exitNode}`;
     return {
       conn,
@@ -551,11 +666,14 @@ export function buildConnectionsStageModel(
       relayLabel,
       nodeId,
       nodeLabel,
+      isStaticExit: staticMeta.isStaticExit,
+      staticExitMode: staticMeta.mode,
       score: connectionActivityScore(conn),
     };
   });
 
   const isChainedLayout = enriched.some((item) => item.hops.isChained);
+  const width = Math.max(300, Math.round(options.stageWidth ?? (isChainedLayout ? 374 : 366)));
 
   const appMap = new Map<string, AggregatedEntry>();
   const ruleMap = new Map<string, AggregatedEntry>();
@@ -595,6 +713,9 @@ export function buildConnectionsStageModel(
       });
     }
 
+    // Relay role and exit/landing role are tracked in separate maps so a node
+    // acting as both a relay (for chained flows) and a direct exit (for non-chained flows)
+    // is shown cleanly in both roles without merging or dropping either path.
     if (item.relayId && item.relayLabel && item.hops.relayNode) {
       const relayEntry = relayMap.get(item.relayId);
       if (relayEntry) {
@@ -616,6 +737,13 @@ export function buildConnectionsStageModel(
     if (nodeEntry) {
       nodeEntry.count += 1;
       nodeEntry.score += item.score;
+      if (item.isStaticExit) {
+        nodeEntry.isStaticExit = true;
+        nodeEntry.label = '静态出口';
+        if (item.staticExitMode === 'direct-cn' || !nodeEntry.staticExitMode) {
+          nodeEntry.staticExitMode = item.staticExitMode;
+        }
+      }
     } else {
       nodeMap.set(item.nodeId, {
         id: item.nodeId,
@@ -624,6 +752,8 @@ export function buildConnectionsStageModel(
         score: item.score,
         rawNodeName: item.hops.exitNode,
         isDirect: item.hops.isDirect,
+        isStaticExit: item.isStaticExit,
+        staticExitMode: item.staticExitMode,
       });
     }
   }
@@ -666,11 +796,18 @@ export function buildConnectionsStageModel(
   // Move direct node to bottom when there are other nodes (matches preview convention)
   topNodes.sort((a, b) => {
     if (Boolean(a.isDirect) !== Boolean(b.isDirect)) return a.isDirect ? 1 : -1;
+    if (Boolean(a.isStaticExit) !== Boolean(b.isStaticExit)) return a.isStaticExit ? -1 : 1;
     if (b.score !== a.score) return b.score - a.score;
     return b.count - a.count;
   });
 
-  const scale = width / 366;
+  const hasStaticExit = topNodes.some((entry) => Boolean(entry.isStaticExit));
+  const hasDirectCnStatic =
+    !isChainedLayout &&
+    topNodes.some((entry) => entry.isStaticExit && entry.staticExitMode === 'direct-cn');
+
+  const baseW = isChainedLayout ? 374 : 366;
+  const scale = width / baseW;
   const maxNodeCount = Math.max(1, ...topNodes.map((n) => n.count));
 
   let appX: number;
@@ -688,22 +825,22 @@ export function buildConnectionsStageModel(
     appW = Math.round(123 * scale);
     ruleX = Math.round(162 * scale);
     ruleW = Math.round(64 * scale);
-    nodeW = Math.round(102 * scale);
+    nodeW = Math.round((hasStaticExit ? 112 : 102) * scale);
     nodeX = width - 4 - nodeW;
     columnCaptions = [
       { label: '应用', left: appX, width: appW },
       { label: '规则', left: ruleX, width: ruleW },
-      { label: '节点', left: nodeX, width: nodeW },
+      { label: hasStaticExit ? '出口' : '节点', left: nodeX, width: nodeW },
     ];
   } else {
-    appX = 4;
-    appW = Math.round(84 * scale);
-    ruleX = Math.round(112 * scale);
-    ruleW = Math.round(58 * scale);
-    relayX = Math.round(196 * scale);
-    relayW = Math.round(64 * scale);
-    nodeW = Math.round(78 * scale);
-    nodeX = width - 4 - nodeW;
+    appX = 3;
+    appW = Math.round(125 * scale);
+    ruleX = Math.round(149 * scale);
+    ruleW = Math.round(62 * scale);
+    relayX = Math.round(232 * scale);
+    relayW = Math.round(50 * scale);
+    nodeW = Math.round(74 * scale);
+    nodeX = width - 3 - nodeW;
     columnCaptions = [
       { label: '应用', left: appX, width: appW },
       { label: '规则', left: ruleX, width: ruleW },
@@ -714,13 +851,14 @@ export function buildConnectionsStageModel(
 
   const appCenters = getCenters(topApps.length, APP_CENTERS);
   const ruleCenters = getCenters(topRules.length, RULE_CENTERS);
-  const relayCenters = getCenters(topRelays.length, RELAY_CENTERS);
-  const nodeCenters = getCenters(topNodes.length, NODE_CENTERS);
+  const relayCenters =
+    topRelays.length === 1 && topRules.length === 1
+      ? [154]
+      : getCenters(topRelays.length, RELAY_CENTERS_MULTI_RULE);
 
-  const appCardH = isChainedLayout ? 36 : 34;
+  const appCardH = 34;
   const ruleCardH = 62;
-  const relayCardH = 62;
-  const nodeCardH = isChainedLayout ? 62 : 54;
+  const relayCardH = topRelays.length <= 2 ? 68 : topRelays.length === 3 ? 62 : 54;
 
   const apps: StageColumnCard[] = topApps.map((entry, idx) => {
     const cy = appCenters[idx];
@@ -745,7 +883,6 @@ export function buildConnectionsStageModel(
       id: entry.id,
       column: 'rule',
       label: entry.label,
-      secondaryLabel: '规则',
       count: entry.count,
       x: ruleX,
       y: Math.round(cy - ruleCardH / 2),
@@ -762,7 +899,6 @@ export function buildConnectionsStageModel(
       id: entry.id,
       column: 'relay',
       label: entry.label,
-      secondaryLabel: '中转',
       count: entry.count,
       rawNodeName: entry.rawNodeName,
       isDirect: false,
@@ -775,23 +911,82 @@ export function buildConnectionsStageModel(
     };
   });
 
+  // Compute right-column (nodes / exits / landing) boxes cleanly without overlap
+  const desiredNodeHeights = topNodes.map((entry) => {
+    if (isChainedLayout) {
+      if (entry.isDirect) return 54;
+      return topNodes.length <= 2 ? 84 : topNodes.length === 3 ? 72 : 58;
+    }
+    if (entry.isStaticExit) {
+      return topNodes.length <= 3 ? 78 : 66;
+    }
+    return 54;
+  });
+
+  let nodeBoxes: Array<{ y: number; height: number; centerY: number }>;
+  if (topNodes.length === 2 && topNodes[1].isDirect && (isChainedLayout || hasStaticExit)) {
+    const h0 = desiredNodeHeights[0];
+    const h1 = desiredNodeHeights[1];
+    nodeBoxes = [
+      { y: 36, height: h0, centerY: 36 + h0 / 2 },
+      { y: 242, height: h1, centerY: 242 + h1 / 2 },
+    ];
+  } else if (topNodes.length === 1 && (isChainedLayout || hasStaticExit)) {
+    const h0 = desiredNodeHeights[0];
+    const y0 = topRules.length > 1 ? 36 : Math.round((height - h0) / 2);
+    nodeBoxes = [{ y: y0, height: h0, centerY: y0 + h0 / 2 }];
+  } else if (!isChainedLayout && !hasStaticExit) {
+    const centers = getCenters(topNodes.length, NODE_CENTERS);
+    nodeBoxes = topNodes.map((_, idx) => {
+      const h = desiredNodeHeights[idx];
+      const cy = centers[idx];
+      return { y: Math.round(cy - h / 2), height: h, centerY: cy };
+    });
+  } else {
+    nodeBoxes = computeNonOverlappingVerticalBoxes(desiredNodeHeights, 32, 296);
+  }
+
+  const canUseWideChainedDirect =
+    isChainedLayout && topRelays.length <= 2 && topNodes.length <= 2;
+
   const nodes: StageColumnCard[] = topNodes.map((entry, idx) => {
-    const cy = nodeCenters[idx];
-    const h = entry.isDirect && isChainedLayout ? 52 : nodeCardH;
+    const box = nodeBoxes[idx];
+    const isChainedDirectCard = Boolean(isChainedLayout && entry.isDirect);
+    const cardW = isChainedDirectCard && canUseWideChainedDirect ? Math.round(85 * scale) : nodeW;
+    const cardX =
+      isChainedDirectCard && canUseWideChainedDirect
+        ? Math.min(width - 3 - cardW, Math.round(278 * scale))
+        : nodeX;
+
+    let secondaryLabel: string | undefined;
+    if (!isChainedLayout && entry.isStaticExit) {
+      secondaryLabel = entry.staticExitMode === 'direct-cn' ? '直接落地' : '直接转发';
+    } else if (isChainedDirectCard) {
+      secondaryLabel = '本地';
+    }
+
+    const countLabel =
+      entry.isDirect && hasDirectCnStatic
+        ? `国内 ${entry.count} 个连接`
+        : `${entry.count} 个连接`;
+
     return {
       id: entry.id,
       column: 'node',
       label: entry.label,
-      secondaryLabel: isChainedLayout ? (entry.isDirect ? '本地' : '落地') : undefined,
+      secondaryLabel,
+      countLabel,
       count: entry.count,
       rawNodeName: entry.rawNodeName,
       isDirect: Boolean(entry.isDirect),
+      isStaticExit: Boolean(entry.isStaticExit),
+      isChainedDirectCard,
       sharePercent: Math.max(18, Math.round((entry.count / maxNodeCount) * 84)),
-      x: nodeX,
-      y: Math.round(cy - h / 2),
-      width: nodeW,
-      height: h,
-      centerY: cy,
+      x: cardX,
+      y: box.y,
+      width: cardW,
+      height: box.height,
+      centerY: box.centerY,
       active: entry.id === activeFlow.nodeId,
     };
   });
@@ -835,7 +1030,7 @@ export function buildConnectionsStageModel(
     });
     activeSegments.push(w1.segment);
 
-    if (isChainedLayout && activeRelayCard && activeNodeCard) {
+    if (isChainedLayout && activeFlow.hops.isChained && activeRelayCard && activeNodeCard) {
       activeStationIds.push(activeRelayCard.id, activeNodeCard.id);
       const w2 = makeCubicPath(
         activeRuleCard.x + activeRuleCard.width - 1,
@@ -898,7 +1093,7 @@ export function buildConnectionsStageModel(
   for (const item of enriched) {
     const aCard = appById.get(item.app.groupKey);
     const rCard = ruleById.get(item.ruleId);
-    const mCard = item.relayId ? relayById.get(item.relayId) : undefined;
+    const mCard = item.hops.isChained && item.relayId ? relayById.get(item.relayId) : undefined;
     const nCard = nodeById.get(item.nodeId);
 
     if (aCard && rCard) {
@@ -916,7 +1111,7 @@ export function buildConnectionsStageModel(
       }
     }
 
-    if (isChainedLayout && rCard && mCard) {
+    if (isChainedLayout && item.hops.isChained && rCard && mCard) {
       const key = `${rCard.id}->${mCard.id}`;
       if (!activeEdgeKeys.has(key) && !inactiveWireMap.has(key)) {
         const startY = rCard.active ? rCard.centerY + 7 : rCard.centerY;
@@ -925,14 +1120,18 @@ export function buildConnectionsStageModel(
           id: key,
           d: wire.d,
           segment: wire.segment,
-          kind: 'inactive-muted',
+          kind: !rCard.active ? 'inactive-strong' : 'inactive-muted',
           active: false,
         });
       }
       if (nCard) {
         const key2 = `${mCard.id}->${nCard.id}`;
         if (!activeEdgeKeys.has(key2) && !inactiveWireMap.has(key2)) {
-          const wire = makeCubicPath(mCard.x + mCard.width - 1, mCard.centerY, nCard.x + 1, nCard.centerY, 0.5);
+          const targetY =
+            nCard.active && mCard.centerY > nCard.centerY
+              ? nCard.centerY + Math.min(14, nCard.height * 0.2)
+              : nCard.centerY;
+          const wire = makeCubicPath(mCard.x + mCard.width - 1, mCard.centerY, nCard.x + 1, targetY, 0.45);
           inactiveWireMap.set(key2, {
             id: key2,
             d: wire.d,
@@ -946,7 +1145,11 @@ export function buildConnectionsStageModel(
       const key = `${rCard.id}->${nCard.id}`;
       if (!activeEdgeKeys.has(key) && !inactiveWireMap.has(key)) {
         const startY = rCard.active ? rCard.centerY + 7 : rCard.centerY;
-        const wire = makeCubicPath(rCard.x + rCard.width - 1, startY, nCard.x + 1, nCard.centerY, 0.5);
+        const targetY =
+          !isChainedLayout && nCard.active && rCard.centerY > nCard.centerY
+            ? nCard.centerY + Math.min(16, nCard.height * 0.22)
+            : nCard.centerY;
+        const wire = makeCubicPath(rCard.x + rCard.width - 1, startY, nCard.x + 1, targetY, 0.48);
         inactiveWireMap.set(key, {
           id: key,
           d: wire.d,
@@ -962,6 +1165,7 @@ export function buildConnectionsStageModel(
     width,
     height,
     isChainedLayout,
+    hasStaticExit,
     columnCaptions,
     apps,
     rules,
@@ -975,36 +1179,78 @@ export function buildConnectionsStageModel(
   };
 }
 
-export function buildConnectionGroups(
+export function buildAppConnectionSummaries(
   connections: readonly MobileConnectionItem[],
-  filterMode: ConnectionFilterMode,
-  nodeIconStyle: NodeIconStyle = 'letter',
-): ConnectionDisplayGroup[] {
-  const map = new Map<string, { id: string; label: string; score: number; items: MobileConnectionItem[] }>();
+): ConnectionAppSummary[] {
+  interface MutableSummary {
+    groupKey: string;
+    label: string;
+    iconId: AppIconId | null;
+    hasProcessName: boolean;
+    hosts: Set<string>;
+    score: number;
+    downSum: number;
+    upSum: number;
+    hasDown: boolean;
+    hasUp: boolean;
+    totalBytes: number;
+    items: MobileConnectionItem[];
+  }
+
+  const map = new Map<string, MutableSummary>();
 
   for (const conn of connections) {
-    let key: string;
-    let label: string;
-    if (filterMode === 'rule') {
-      label = formatConnectionRuleLabel(conn);
-      key = `rule:${label}`;
-    } else if (filterMode === 'node') {
-      const hops = resolveConnectionHops(conn);
-      label = hops.hops.map((hop) => formatConnectionNodeLabel(hop, nodeIconStyle)).join(' → ');
-      key = `node:${hops.hops.join('>')}`;
-    } else {
-      const identity = resolveConnectionAppIdentity(conn);
-      key = identity.groupKey;
-      label = identity.stageLabel;
+    const identity = resolveConnectionAppIdentity(conn);
+    const score = connectionActivityScore(conn);
+    const cleanHost = conn.host.trim();
+    let entry = map.get(identity.groupKey);
+    if (!entry) {
+      entry = {
+        groupKey: identity.groupKey,
+        label: identity.stageLabel,
+        iconId: identity.stageIconId ?? identity.cardIconId ?? null,
+        hasProcessName: Boolean(identity.processLabel),
+        hosts: new Set(),
+        score: 0,
+        downSum: 0,
+        upSum: 0,
+        hasDown: false,
+        hasUp: false,
+        totalBytes: 0,
+        items: [],
+      };
+      map.set(identity.groupKey, entry);
     }
 
-    const score = connectionActivityScore(conn);
-    const existing = map.get(key);
-    if (existing) {
-      existing.items.push(conn);
-      existing.score += score;
-    } else {
-      map.set(key, { id: key, label, score, items: [conn] });
+    entry.items.push(conn);
+    entry.score += score;
+    entry.totalBytes += (conn.downloadBytes || 0) + (conn.uploadBytes || 0);
+    if (!entry.iconId && (identity.stageIconId || identity.cardIconId)) {
+      entry.iconId = identity.stageIconId ?? identity.cardIconId;
+    }
+    if (cleanHost) entry.hosts.add(cleanHost);
+    if (
+      typeof conn.throughputDownBps === 'number' &&
+      Number.isFinite(conn.throughputDownBps) &&
+      conn.throughputDownBps >= 0
+    ) {
+      entry.downSum += conn.throughputDownBps;
+      entry.hasDown = true;
+    }
+    if (
+      typeof conn.throughputUpBps === 'number' &&
+      Number.isFinite(conn.throughputUpBps) &&
+      conn.throughputUpBps >= 0
+    ) {
+      entry.upSum += conn.throughputUpBps;
+      entry.hasUp = true;
+    }
+  }
+
+  for (const entry of map.values()) {
+    if (!entry.hasProcessName && entry.hosts.size === 1) {
+      const onlyHost = Array.from(entry.hosts)[0];
+      if (onlyHost) entry.label = onlyHost.replace(/^www\./i, '');
     }
   }
 
@@ -1014,10 +1260,67 @@ export function buildConnectionGroups(
       if (b.items.length !== a.items.length) return b.items.length - a.items.length;
       return a.label.localeCompare(b.label);
     })
-    .map((group) => ({
-      id: group.id,
-      label: group.label,
-      count: group.items.length,
-      items: [...group.items].sort((a, b) => connectionActivityScore(b) - connectionActivityScore(a)),
+    .map((entry) => ({
+      groupKey: entry.groupKey,
+      label: entry.label,
+      iconId: entry.iconId,
+      count: entry.items.length,
+      downBps: entry.hasDown ? entry.downSum : null,
+      upBps: entry.hasUp ? entry.upSum : null,
+      totalBytes: entry.totalBytes,
+      items: [...entry.items].sort((a, b) => connectionActivityScore(b) - connectionActivityScore(a)),
     }));
+}
+
+export function filterConnectionsByAppKey(
+  connections: readonly MobileConnectionItem[],
+  appKey: string,
+): MobileConnectionItem[] {
+  const target = appKey.trim();
+  if (!target) return [];
+  return connections
+    .filter((conn) => resolveConnectionAppIdentity(conn).groupKey === target)
+    .sort((a, b) => connectionActivityScore(b) - connectionActivityScore(a));
+}
+
+/**
+ * Single-request list ordered by matched rule bucket (never rule-aggregated, per user spec).
+ */
+export function buildConnectionsByRule(
+  connections: readonly MobileConnectionItem[],
+): MobileConnectionItem[] {
+  const buckets = new Map<string, { label: string; score: number; items: MobileConnectionItem[] }>();
+  for (const conn of connections) {
+    const label = formatConnectionRuleLabel(conn);
+    const score = connectionActivityScore(conn);
+    const existing = buckets.get(label);
+    if (existing) {
+      existing.items.push(conn);
+      existing.score += score;
+    } else {
+      buckets.set(label, { label, score, items: [conn] });
+    }
+  }
+  return Array.from(buckets.values())
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      if (b.items.length !== a.items.length) return b.items.length - a.items.length;
+      return a.label.localeCompare(b.label);
+    })
+    .flatMap((bucket) =>
+      [...bucket.items].sort((a, b) => connectionActivityScore(b) - connectionActivityScore(a)),
+    );
+}
+
+/**
+ * Unaggregated single-request list ordered by activity.
+ */
+export function buildConnectionsByRequest(
+  connections: readonly MobileConnectionItem[],
+): MobileConnectionItem[] {
+  return [...connections].sort((a, b) => {
+    const diff = connectionActivityScore(b) - connectionActivityScore(a);
+    if (diff !== 0) return diff;
+    return a.durationSec - b.durationSec;
+  });
 }

@@ -2,9 +2,13 @@
 	import { Card } from '$lib/components/ui/card';
 	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
+	import { staticExitDraftStore } from '$lib/features/mobile-v2/static-exit-draft.svelte';
 	import {
-		cleanNodeDisplayName,
-		extractNodeRegion,
+		formatConnectionNodeLabel,
+		resolveConnectionHops,
+		type StaticExitStageContext,
+	} from '$lib/features/mobile-v2/connections-stage';
+	import {
 		formatFlowDuration,
 		formatMobileBytes,
 	} from '$lib/features/mobile-v2/helpers';
@@ -15,13 +19,12 @@
 	const conn = $derived(
 		flowId ? mobileApp.connections.find((c) => c.flowId === flowId) : undefined,
 	);
-
-	function stripFlagEmojis(text: string): string {
-		return text
-			.replace(/\p{Regional_Indicator}{2}/gu, '')
-			.replace(/\s{2,}/g, ' ')
-			.trim();
-	}
+	const hops = $derived(conn ? resolveConnectionHops(conn) : null);
+	const staticExitContext = $derived<StaticExitStageContext>({
+		enabled: staticExitDraftStore.draft.enabled,
+		mode: staticExitDraftStore.draft.mode,
+		proxyNames: staticExitDraftStore.draft.proxies.map((p) => p.name),
+	});
 
 	function formatMatchedRule(raw: string): string {
 		const trimmed = raw.trim();
@@ -45,14 +48,7 @@
 	}
 
 	function formatOutboundNode(raw: string): string {
-		const trimmed = raw.trim();
-		const lower = trimmed.toLowerCase();
-		if (lower === 'direct') return '直连';
-		if (lower === 'reject' || lower === 'block') return '拒绝';
-		if (mobileApp.nodeIconStyle === 'flag') return trimmed;
-		const stripped = stripFlagEmojis(cleanNodeDisplayName(trimmed));
-		if (stripped) return stripped;
-		return extractNodeRegion(trimmed).code || trimmed;
+		return formatConnectionNodeLabel(raw, mobileApp.nodeIconStyle, staticExitContext);
 	}
 </script>
 
@@ -94,10 +90,18 @@
 						{formatMatchedRule(conn.matchedRule)}
 					</span>
 				</div>
+				{#if hops?.isChained && hops.relayNode}
+					<div class="m-divider-row flex min-h-[48px] items-center justify-between gap-4 px-4 py-3">
+						<span class="flex-none text-[16px] leading-[22px] font-normal tracking-normal text-m-text">中转节点</span>
+						<span class="max-w-[65%] truncate text-right text-[15px] leading-[20px] font-normal tracking-normal text-m-sub">
+							{formatOutboundNode(hops.relayNode)}
+						</span>
+					</div>
+				{/if}
 				<div class="m-divider-row flex min-h-[48px] items-center justify-between gap-4 px-4 py-3">
 					<span class="flex-none text-[16px] leading-[22px] font-normal tracking-normal text-m-text">出站节点</span>
 					<span class="max-w-[65%] truncate text-right text-[15px] leading-[20px] font-normal tracking-normal text-m-sub">
-						{formatOutboundNode(conn.outboundNode)}
+						{formatOutboundNode(hops?.exitNode ?? conn.outboundNode)}
 					</span>
 				</div>
 				<div class="m-divider-row flex min-h-[48px] items-center justify-between gap-4 px-4 py-3">

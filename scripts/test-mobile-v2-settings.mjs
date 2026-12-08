@@ -2927,11 +2927,11 @@ test('Merged 2A, Site ICO, 32-char limit, sing-box UpdateView, and Dual-Audit Fr
   assert.match(pageSrc, /\{#if mobilePlatform\.isMobileLayout\}[\s\S]*?store\.loadError/);
 
   // 7. Portless connections: never render trailing colon when port is absent or <= 0
-  const connsSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionsView.svelte', 'utf8');
+  const connRequestCardSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionRequestCard.svelte', 'utf8');
   const connDetailSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionDetailView.svelte', 'utf8');
   const ruleDetailSrc = readFileSync('src/lib/components/mobile-v2/rules/RuleDetailView.svelte', 'utf8');
   for (const [name, src] of [
-    ['ConnectionsView', connsSrc],
+    ['ConnectionRequestCard', connRequestCardSrc],
     ['ConnectionDetailView', connDetailSrc],
     ['RuleDetailView', ruleDetailSrc],
   ]) {
@@ -5572,6 +5572,17 @@ test('LIVE-BUG-4: mobile live polling runs only when connected and foregrounded,
     { traffic: true, connections: false, nodes: false },
   );
 
+  assert.deepEqual(
+    helpers.resolveMobileLivePollingScope({
+      isLiveBackend: true,
+      isConnected: true,
+      pageVisible: true,
+      activeTab: 'connections',
+      activeRoutePage: 'connection-app-requests',
+    }),
+    { traffic: false, connections: true, nodes: false },
+  );
+
   // Stops completely when backgrounded, disconnected, or in demo mode.
   for (const stoppedCase of [
     { isLiveBackend: true, isConnected: true, pageVisible: false, activeTab: 'home', activeRoutePage: null },
@@ -6270,9 +6281,12 @@ test('Audit-sol fixes #3-#8: focus ring, WCAG contrast tokens, disabled children
   assert.match(logsViewSrc, /flex-wrap gap-x-2 gap-y-3 px-4 pt-1\.5 pb-3/);
   assert.match(rulesViewSrc, /flex-wrap items-center gap-x-1\.5 gap-y-3 px-4 pt-2 pb-2\.5/);
 
-  // #7: ConnectionsView uses real stage/hop resolution and ConnectionDetailView preserves region fallback
-  assert.match(connsViewSrc, /resolveConnectionHops\(conn\)/);
-  assert.match(connDetailSrc, /extractNodeRegion\(trimmed\)\.code \|\| trimmed/);
+  // #7: ConnectionRequestCard uses real hop resolution and connections-stage preserves region fallback
+  const connReqCardSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionRequestCard.svelte', 'utf8');
+  const connStageSrc = readFileSync('src/lib/features/mobile-v2/connections-stage.ts', 'utf8');
+  assert.match(connReqCardSrc, /resolveConnectionHops\(conn\)/);
+  assert.match(connStageSrc, /extractNodeRegion\(trimmed\)\.code \|\| trimmed/);
+  assert.match(connDetailSrc, /formatConnectionNodeLabel\(/);
 
   // #8: Save error & unsupported disconnect notice appear above scroll containers near header actions
   const detailHeaderIdx = profileDetailSrc.indexOf('<MobileSubHeader title={profile?.name ?? \'配置详情\'} right={saveBtn} />');
@@ -6566,8 +6580,10 @@ test('HomeView profile info card, inline refresh beside name, conditional traffi
   assert.doesNotMatch(homeSrc, /Clash|Karing/i, 'HomeView must not contain Clash or Karing branding');
 });
 
-test('ConnectionsView dog path stage, 按应用/按规则/按节点 filters, and ConnectionDetailView disconnect removal', async () => {
+test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 flows, static/chained/mixed-hop scenes, and Settings 连接动画', async () => {
   const connsViewSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionsView.svelte', 'utf8');
+  const reqCardSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionRequestCard.svelte', 'utf8');
+  const appReqsSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionAppRequestsView.svelte', 'utf8');
   const dogStageSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionDogStage.svelte', 'utf8');
   const appIconSrc = readFileSync('src/lib/components/mobile-v2/connections/AppServiceIcon.svelte', 'utf8');
   const connDetailSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionDetailView.svelte', 'utf8');
@@ -6575,25 +6591,56 @@ test('ConnectionsView dog path stage, 按应用/按规则/按节点 filters, and
   const shellSrc = readFileSync('src/lib/components/mobile-v2/MobileAppShell.svelte', 'utf8');
   const navSrc = readFileSync('src/lib/features/mobile-v2/navigation.svelte.ts', 'utf8');
   const historySyncSrc = readFileSync('src/lib/features/mobile-v2/history-sync.ts', 'utf8');
+  const appCss = readFileSync('src/app.css', 'utf8');
 
-  // 1. ConnectionsView keeps centered 48px "连接" header, removes old filter bar & batch-close, opens detail on tap
+  // 0. Plan A strict guards on new & updated connection views
+  for (const [name, src] of [
+    ['ConnectionsView', connsViewSrc],
+    ['ConnectionRequestCard', reqCardSrc],
+    ['ConnectionAppRequestsView', appReqsSrc],
+    ['ConnectionDogStage', dogStageSrc],
+    ['ConnectionDetailView', connDetailSrc],
+  ]) {
+    assert.doesNotMatch(src, /<style\b/, `${name} must not contain <style>`);
+    assert.doesNotMatch(src, /backdrop-filter|backdrop-blur/, `${name} must not use backdrop-filter`);
+    assert.doesNotMatch(src, /\bdemoMode\b/, `${name} must not branch on demoMode`);
+  }
+
+  // 1. ConnectionsView keeps centered 48px "连接" header, blinking live dot only when connected, 按应用/按规则/按请求 tabs (no 按节点)
   assert.match(connsViewSrc, /<div class="relative flex h-\[48px\] items-center justify-center">/);
   assert.match(
     connsViewSrc,
     /<h1 class="truncate text-center text-\[17px\] leading-\[22px\] font-semibold tracking-\[-0\.015em\] text-m-text">连接<\/h1>/,
   );
   assert.doesNotMatch(connsViewSrc, /批量关闭|connections-close-all|CloseAllConnectionsSheet|closeAllConnections|暂不支持手动断开连接/);
-  assert.doesNotMatch(connsViewSrc, /connection-filter|按请求|按会话|按密钥|Clash|Karing|示例数据|演示数据/);
+  assert.doesNotMatch(connsViewSrc, /connection-filter|按节点|按会话|按密钥|Clash|Karing|示例数据|演示数据|AnyTLS|TUIC/);
   assert.doesNotMatch(connsViewSrc, /条活动连接|\} 条\b/);
   assert.match(connsViewSrc, /个活动连接/);
+  assert.match(connsViewSrc, /bg-\[var\(--m-live-dot\)\] m-live-dot-blink/);
+  assert.doesNotMatch(connsViewSrc, /rgba\(52,199,89,0\.16\)/);
   assert.match(connsViewSrc, /数据信息/);
-  assert.match(connsViewSrc, /按应用/);
-  assert.match(connsViewSrc, /按规则/);
-  assert.match(connsViewSrc, /按节点/);
+  assert.match(connsViewSrc, /id: 'app', label: '按应用'/);
+  assert.match(connsViewSrc, /id: 'rule', label: '按规则'/);
+  assert.match(connsViewSrc, /id: 'request', label: '按请求'/);
+  assert.match(connsViewSrc, /mobileNav\.open\('connection-app-requests'/);
   assert.match(connsViewSrc, /mobileNav\.open\('connection-detail', \{ flowId: conn\.flowId \}\)/);
   assert.match(connsViewSrc, /<ConnectionDogStage/);
+  assert.match(appReqsSrc, /mobileNav\.open\('connection-detail', \{ flowId: item\.flowId \}\)/);
+  assert.match(shellSrc, /activeRoute\.page === 'connection-app-requests'/);
+  assert.match(navSrc, /'connection-app-requests'/);
+  assert.match(historySyncSrc, /'connection-app-requests'/);
 
-  // 2. ConnectionDogStage keeps both yellow-white & black-white dogs, white bone outbound & meat chunk returning, no Zero hub
+  // 1b. Deplastic live-blink animation & 5-theme semantic tokens
+  assert.match(appCss, /@keyframes m-live-blink\s*\{\s*0%, 100% \{\s*opacity: 1;\s*\}\s*50% \{\s*opacity: 0\.22;\s*\}\s*\}/);
+  assert.match(appCss, /animation: m-live-blink 1\.2s ease-in-out infinite;/);
+  assert.match(appCss, /--m-rate-down: #4E7194;/);
+  assert.match(appCss, /--m-rate-up: #4F7D62;/);
+  assert.equal((appCss.match(/--m-rate-down:/g) ?? []).length, 5, 'all 5 themes must define --m-rate-down');
+  assert.equal((appCss.match(/--m-rate-up:/g) ?? []).length, 5, 'all 5 themes must define --m-rate-up');
+  assert.equal((appCss.match(/--m-live-dot:/g) ?? []).length, 5, 'all 5 themes must define --m-live-dot');
+  assert.equal((appCss.match(/--m-stage-active-border:/g) ?? []).length, 5, 'all 5 themes must define --m-stage-active-border');
+
+  // 2. ConnectionDogStage keeps both dogs untouched, removes pink/purple halos & redundant rule/relay subtitles
   assert.match(dogStageSrc, /data-dog-style=\{dogStyle\}/);
   assert.match(dogStageSrc, /data-dog-meat=""/);
   assert.match(dogStageSrc, /znet-bone-pure-grad/);
@@ -6601,7 +6648,11 @@ test('ConnectionsView dog path stage, 按应用/按规则/按节点 filters, and
   assert.match(dogStageSrc, /#E3A154/); // yellow-white crown
   assert.match(dogStageSrc, /#343C4D/); // black-white skull mask
   assert.match(dogStageSrc, /个连接/);
-  assert.doesNotMatch(dogStageSrc, /Clash|Karing|示例数据|演示数据|Zero 枢纽|条\b/);
+  assert.match(dogStageSrc, /border-\[var\(--m-stage-active-border\)\]/);
+  assert.doesNotMatch(dogStageSrc, /rgba\(255,45,85,|rgba\(88,86,214,|rgba\(255,0,51,|stroke-opacity="0\.18"/);
+  assert.doesNotMatch(dogStageSrc, />规则<\/span>/, 'rule stage card must not repeat "规则" inside the box');
+  assert.doesNotMatch(dogStageSrc, />中转<\/span>/, 'relay stage card must not repeat "中转" below node name');
+  assert.doesNotMatch(dogStageSrc, /Clash|Karing|示例数据|演示数据|Zero 枢纽|条\b|AnyTLS|TUIC/);
   assert.match(appIconSrc, /icons\/youtube\.svg/);
 
   // 3. ConnectionDetailView removes disconnect button & unsupported notice while keeping ended return button
@@ -6611,15 +6662,17 @@ test('ConnectionsView dog path stage, 按应用/按规则/按节点 filters, and
   assert.match(connDetailSrc, /返回连接列表/);
   assert.match(connDetailSrc, /<MobileSubHeader title="连接详情" \/>/);
 
-  // 4. SettingsView places 连接页小狗 directly below 节点图标 under 外观 with 小黄狗 / 黑白狗 persisted via localStorage
+  // 4. SettingsView places 连接动画 directly below 节点图标 under 外观 with 小黄狗 / 小黑狗 persisted via localStorage
   const iconIdx = settingsSrc.indexOf('节点图标');
-  const dogIdx = settingsSrc.indexOf('连接页小狗');
+  const animIdx = settingsSrc.indexOf('连接动画');
   const aboutIdx = settingsSrc.indexOf('<!-- 关于 -->');
-  assert.ok(iconIdx > 0 && dogIdx > iconIdx && dogIdx < aboutIdx, '连接页小狗 must appear directly below 节点图标 inside 外观');
+  assert.ok(iconIdx > 0 && animIdx > iconIdx && animIdx < aboutIdx, '连接动画 must appear directly below 节点图标 inside 外观');
+  assert.match(settingsSrc, /选择连接页的跑动动画/);
+  assert.doesNotMatch(settingsSrc, /连接页小狗|黑白狗|默认小黄狗/);
   assert.match(settingsSrc, /mobileApp\.connectionDogStyle/);
   assert.match(settingsSrc, /mobileApp\.setConnectionDogStyle/);
   assert.match(settingsSrc, /value="yellow"[^>]*>小黄狗</);
-  assert.match(settingsSrc, /value="black"[^>]*>黑白狗</);
+  assert.match(settingsSrc, /value="black"[^>]*>小黑狗</);
   assert.match(stateSrc, /const PREF_CONNECTION_DOG_KEY = 'zero\.mobile\.connectionDogStyle';/);
   assert.match(stateSrc, /connectionDogStyle = \$state<ConnectionDogStyle>\('yellow'\);/);
   assert.match(stateSrc, /setConnectionDogStyle\(style: ConnectionDogStyle\)/);
@@ -6655,40 +6708,105 @@ test('ConnectionsView dog path stage, 按应用/按规则/按节点 filters, and
   );
   assert.deepEqual(noRates, { downBps: null, upBps: null });
 
-  const realRates = stageMod.summarizeConnectionRates(
-    [
-      { flowId: '1', host: 'youtube.com', protocol: 'TCP', matchedRule: '流媒体', outboundNode: '香港 01', outboundGroup: '流媒体', isDirect: false, durationSec: 10, downloadBytes: 1000, uploadBytes: 200, throughputDownBps: 1_800_000, throughputUpBps: 46_000 },
-      { flowId: '2', host: 'instagram.com', protocol: 'TCP', matchedRule: '流媒体', outboundNode: '日本 02', outboundGroup: '流媒体', isDirect: false, durationSec: 5, downloadBytes: 500, uploadBytes: 100, throughputDownBps: 600_000, throughputUpBps: 24_000 },
-    ],
-    9_999_999,
-    9_999_999,
-    true,
-  );
-  assert.deepEqual(realRates, { downBps: 2_400_000, upBps: 70_000 });
-  assert.equal(stageMod.formatConnectionRateBps(realRates.downBps), '2.4 MB/s');
-  assert.equal(stageMod.formatConnectionRateBps(realRates.upBps), '70 KB/s');
-  assert.equal(stageMod.formatConnectionRateBps(undefined), null);
+  const sampleFlows = [
+    { flowId: 'f1', host: 'youtube.com', protocol: 'TCP', processName: 'YouTube', matchedRule: '流媒体', outboundNode: '香港 01', outboundGroup: '流媒体', isDirect: false, durationSec: 42, downloadBytes: 8_200_000, uploadBytes: 312_000, throughputDownBps: 1_200_000, throughputUpBps: 30_000 },
+    { flowId: 'f2', host: 'quic.googlevideo.com', protocol: 'UDP', processName: 'YouTube', matchedRule: '流媒体', outboundNode: '日本 02', outboundGroup: '流媒体', isDirect: false, durationSec: 25, downloadBytes: 5_000_000, uploadBytes: 120_000, throughputDownBps: 600_000, throughputUpBps: 16_000 },
+    { flowId: 'f3', host: 'instagram.com', protocol: 'TCP', processName: 'Instagram', matchedRule: '流媒体', outboundNode: '日本 02', outboundGroup: '流媒体', isDirect: false, durationSec: 15, downloadBytes: 1_500_000, uploadBytes: 40_000, throughputDownBps: 860_000, throughputUpBps: 32_000 },
+    { flowId: 'f4', host: 'api.github.com', protocol: 'TCP', processName: 'Chrome', matchedRule: '自动选择', outboundNode: '新加坡 01', outboundGroup: '自动选择', isDirect: false, durationSec: 10, downloadBytes: 300_000, uploadBytes: 20_000, throughputDownBps: 124_000, throughputUpBps: 18_000 },
+  ];
 
-  // 3-column normal layout vs 4-column chained relay+landing layout
+  // App aggregation sums real rates and counts per app; filterConnectionsByAppKey returns exact single requests
+  const appSums = stageMod.buildAppConnectionSummaries(sampleFlows);
+  assert.equal(appSums.length, 3);
+  assert.equal(appSums[0].label, 'YouTube');
+  assert.equal(appSums[0].count, 2);
+  assert.equal(appSums[0].downBps, 1_800_000);
+  assert.equal(appSums[0].upBps, 46_000);
+  const ytReqs = stageMod.filterConnectionsByAppKey(sampleFlows, appSums[0].groupKey);
+  assert.deepEqual(ytReqs.map((c) => c.flowId), ['f1', 'f2']);
+
+  // By-rule keeps single-request flat ordering (NOT rule aggregation); by-request keeps unaggregated activity ordering
+  const byRule = stageMod.buildConnectionsByRule(sampleFlows);
+  assert.equal(byRule.length, 4);
+  assert.deepEqual(byRule.slice(0, 3).map((c) => c.matchedRule), ['流媒体', '流媒体', '流媒体']);
+  assert.equal(byRule[3].matchedRule, '自动选择');
+
+  const byReq = stageMod.buildConnectionsByRequest(sampleFlows);
+  assert.equal(byReq.length, 4);
+  assert.equal(byReq[0].flowId, 'f1');
+
+  // 3-column normal layout
   const normalModel = stageMod.buildConnectionsStageModel([
-    { flowId: 'n1', host: 'youtube.com', protocol: 'TCP', matchedRule: '流媒体', outboundNode: '香港 01', outboundGroup: '流媒体', isDirect: false, durationSec: 20, downloadBytes: 4_000_000, uploadBytes: 100_000, throughputDownBps: 1_200_000, throughputUpBps: 30_000 },
+    { flowId: 'n1', host: 'youtube.com', protocol: 'TCP', processName: 'YouTube', matchedRule: '流媒体', outboundNode: '香港 01', outboundGroup: '流媒体', isDirect: false, durationSec: 20, downloadBytes: 4_000_000, uploadBytes: 100_000, throughputDownBps: 1_200_000, throughputUpBps: 30_000 },
     { flowId: 'n2', host: 'cdn.example.net', protocol: 'TCP', matchedRule: 'direct', outboundNode: '直连', outboundGroup: '直连', isDirect: true, durationSec: 12, downloadBytes: 500_000, uploadBytes: 20_000 },
   ]);
   assert.equal(normalModel.isChainedLayout, false);
+  assert.equal(normalModel.hasStaticExit, false);
   assert.deepEqual(normalModel.columnCaptions.map((c) => c.label), ['应用', '规则', '节点']);
   assert.equal(normalModel.activeSegments.length, 2);
 
-  const chainedModel = stageMod.buildConnectionsStageModel([
-    { flowId: 'c1', host: 'youtube.com', protocol: 'TCP', matchedRule: '流媒体', outboundNode: '静态出口', outboundGroup: '流媒体', isDirect: false, durationSec: 20, downloadBytes: 4_000_000, uploadBytes: 100_000, relayChain: ['日本 02', '静态出口'] },
-    { flowId: 'c2', host: 'cdn.example.net', protocol: 'TCP', matchedRule: 'direct', outboundNode: '直连', outboundGroup: '直连', isDirect: true, durationSec: 12, downloadBytes: 500_000, uploadBytes: 20_000 },
-  ]);
+  // 4-column chained layout with static exit landing + mixed-hop node (香港 01 as BOTH relay and direct exit)
+  const mixedChainFlows = [
+    { flowId: 'c1', host: 'chat.openai.com', protocol: 'TCP', processName: 'Chrome', matchedRule: 'AI 服务', outboundNode: '新加坡 静态出口', outboundGroup: 'AI 服务', isDirect: false, durationSec: 30, downloadBytes: 6_000_000, uploadBytes: 200_000, throughputDownBps: 1_500_000, throughputUpBps: 50_000, relayChain: ['香港 01', '新加坡 静态出口'] },
+    { flowId: 'c2', host: 'google.com', protocol: 'TCP', processName: 'Chrome', matchedRule: '自动选择', outboundNode: '香港 01', outboundGroup: '自动选择', isDirect: false, durationSec: 20, downloadBytes: 2_000_000, uploadBytes: 80_000, throughputDownBps: 600_000, throughputUpBps: 20_000 },
+    { flowId: 'c3', host: 'cdn.example.net', protocol: 'TCP', matchedRule: 'direct', outboundNode: '直连', outboundGroup: '直连', isDirect: true, durationSec: 12, downloadBytes: 500_000, uploadBytes: 20_000 },
+  ];
+  const chainedModel = stageMod.buildConnectionsStageModel(mixedChainFlows, { stageWidth: 374 });
   assert.equal(chainedModel.isChainedLayout, true);
   assert.deepEqual(chainedModel.columnCaptions.map((c) => c.label), ['应用', '规则', '中转', '落地']);
+  assert.equal(chainedModel.apps[0].width, 125);
   assert.equal(chainedModel.relays.length, 1);
-  assert.equal(chainedModel.relays[0].label, '日本 02');
+  assert.equal(chainedModel.relays[0].label, '香港 01');
+  // Same node 香港 01 appears in BOTH relays (for GPT) and nodes (for Google), never dropped or merged
+  const staticLanding = chainedModel.nodes.find((n) => n.isStaticExit);
+  const directExitHk = chainedModel.nodes.find((n) => !n.isStaticExit && !n.isDirect && n.label === '香港 01');
+  assert.ok(staticLanding, 'static exit landing card must be present');
+  assert.equal(staticLanding.label, '静态出口');
+  assert.equal(staticLanding.count, 1);
+  assert.ok(staticLanding.width > chainedModel.relays[0].width && staticLanding.height > chainedModel.relays[0].height, 'landing card must be larger than relay card');
+  assert.ok(directExitHk, 'HK node acting as non-chained exit must remain in landing/exit column');
   assert.equal(chainedModel.activeSegments.length, 3);
 
-  // Dog kinematics: outbound carries white bone (hasMeat=false, facing=1), return carries meat bone (hasMeat=true, facing=-1), articulated legs & distinct ear anchors
+  // Focusing the non-chained Google flow through 香港 01 routes rule -> node directly (2 segments, no fake relay)
+  const focusedDirectExit = stageMod.buildConnectionsStageModel(mixedChainFlows, {
+    stageWidth: 374,
+    focus: { column: 'node', id: 'node:香港 01' },
+  });
+  assert.equal(focusedDirectExit.activeFlowId, 'c2');
+  assert.equal(focusedDirectExit.activeSegments.length, 2);
+  assert.equal(focusedDirectExit.activeStationIds.length, 3);
+
+  // Static exit 3-column scenes: proxy mode ("直接转发") & direct-cn mode ("直接落地" + "国内 N 个连接")
+  const staticProxyModel = stageMod.buildConnectionsStageModel(
+    [
+      { flowId: 'sp1', host: 'youtube.com', protocol: 'TCP', processName: 'YouTube', matchedRule: '流媒体', outboundNode: '新加坡 静态出口', outboundGroup: '静态出口', isDirect: false, durationSec: 20, downloadBytes: 4_000_000, uploadBytes: 100_000, staticExitMode: 'proxy' },
+      { flowId: 'sp2', host: 'baidu.com', protocol: 'TCP', matchedRule: 'direct', outboundNode: '直连', outboundGroup: '直连', isDirect: true, durationSec: 12, downloadBytes: 500_000, uploadBytes: 20_000 },
+    ],
+    { stageWidth: 366 },
+  );
+  assert.equal(staticProxyModel.isChainedLayout, false);
+  assert.equal(staticProxyModel.hasStaticExit, true);
+  assert.deepEqual(staticProxyModel.columnCaptions.map((c) => c.label), ['应用', '规则', '出口']);
+  assert.equal(staticProxyModel.nodes[0].label, '静态出口');
+  assert.equal(staticProxyModel.nodes[0].secondaryLabel, '直接转发');
+  assert.equal(staticProxyModel.nodes[0].countLabel, '1 个连接');
+  assert.equal(staticProxyModel.nodes[1].countLabel, '1 个连接');
+
+  const staticDirectModel = stageMod.buildConnectionsStageModel(
+    [
+      { flowId: 'sd1', host: 'youtube.com', protocol: 'TCP', processName: 'YouTube', matchedRule: '流媒体', outboundNode: '新加坡 静态出口', outboundGroup: '静态出口', isDirect: false, durationSec: 20, downloadBytes: 4_000_000, uploadBytes: 100_000, staticExitMode: 'direct-cn' },
+      { flowId: 'sd2', host: 'baidu.com', protocol: 'TCP', matchedRule: 'direct', outboundNode: '直连', outboundGroup: '直连', isDirect: true, durationSec: 12, downloadBytes: 500_000, uploadBytes: 20_000 },
+    ],
+    { stageWidth: 366 },
+  );
+  assert.equal(staticDirectModel.isChainedLayout, false);
+  assert.equal(staticDirectModel.hasStaticExit, true);
+  assert.deepEqual(staticDirectModel.columnCaptions.map((c) => c.label), ['应用', '规则', '出口']);
+  assert.equal(staticDirectModel.nodes[0].label, '静态出口');
+  assert.equal(staticDirectModel.nodes[0].secondaryLabel, '直接落地');
+  assert.equal(staticDirectModel.nodes[1].countLabel, '国内 1 个连接');
+
+  // Dog kinematics remain intact: outbound white bone, return meat bone, articulated legs & distinct ear anchors
   const outYellow = kinMod.computeDogChoreography(normalModel.activeSegments, 0.105, 'yellow');
   assert.equal(outYellow.showDog, true);
   assert.equal(outYellow.facing, 1);

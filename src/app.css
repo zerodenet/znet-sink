@@ -204,13 +204,24 @@
   --m-scrim: rgba(0, 0, 0, 0.35);
   --m-stage-bg: #F6F6F8;
   --m-stage-card: #FFFFFF;
+  --m-stage-card-border: rgba(0, 0, 0, 0.045);
+  --m-stage-active-border: rgba(60, 60, 67, 0.42);
+  --m-stage-active-ring-rgb: 60 60 67;
+  --m-stage-card-shadow: 0 8px 20px rgba(28, 28, 30, 0.055), 0 1px 2px rgba(28, 28, 30, 0.04);
+  --m-stage-app-shadow: 0 5px 14px rgba(28, 28, 30, 0.05), 0 1px 2px rgba(28, 28, 30, 0.035);
+  --m-stage-active-shadow: 0 1px 2px rgba(28, 28, 30, 0.04);
+  --m-conn-card-shadow: 0 6px 16px rgba(28, 28, 30, 0.045);
   --m-wire-muted: #C7C7CC;
   --m-wire-strong: #8E8E93;
   --m-wire-rose-soft: #E3A0AB;
   --m-wire-app: #FF5A76;
-  --m-wire-relay: #5856D6;
+  --m-wire-relay: #007AFF;
   --m-bar-track: #EEEFF3;
-  --m-app-active-ct: #D7003A;
+  --m-rate-down: #4E7194;
+  --m-rate-up: #4F7D62;
+  --m-live-dot: #34C759;
+  --m-path-bg: #F6F6F8;
+  --m-path-arrow: #C7C7CC;
 
   /* Mobile v2 colorful icon tiles */
   --m-tile-blue: #007AFF;
@@ -317,13 +328,24 @@
   --m-tile-fg: #FFFFFF;
   --m-stage-bg: #111115;
   --m-stage-card: #1C1C22;
+  --m-stage-card-border: rgba(255, 255, 255, 0.08);
+  --m-stage-active-border: rgba(220, 220, 232, 0.44);
+  --m-stage-active-ring-rgb: 220 220 232;
+  --m-stage-card-shadow: 0 6px 16px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --m-stage-app-shadow: 0 4px 12px rgba(0, 0, 0, 0.40), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  --m-stage-active-shadow: 0 1px 3px rgba(0, 0, 0, 0.38);
+  --m-conn-card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055), 0 0 0 1px rgba(255, 255, 255, 0.06);
   --m-wire-muted: #3A3A44;
   --m-wire-strong: #6A6A76;
   --m-wire-rose-soft: #7A3B4A;
   --m-wire-app: #FF6B85;
-  --m-wire-relay: #8D8BFF;
+  --m-wire-relay: #3D9BFF;
   --m-bar-track: #2B2B33;
-  --m-app-active-ct: #FF6B85;
+  --m-rate-down: #7BA8D4;
+  --m-rate-up: #6EC292;
+  --m-live-dot: #3CE06A;
+  --m-path-bg: #1C1C22;
+  --m-path-arrow: #63636E;
 }
 
 :root[data-mobile-theme="orange"] {
@@ -370,13 +392,24 @@
   --m-scrim: rgba(40, 24, 12, 0.32);
   --m-stage-bg: #F8F5F1;
   --m-stage-card: #FFFFFF;
+  --m-stage-card-border: rgba(64, 40, 16, 0.065);
+  --m-stage-active-border: rgba(92, 68, 48, 0.42);
+  --m-stage-active-ring-rgb: 92 68 48;
+  --m-stage-card-shadow: 0 8px 18px rgba(64, 40, 16, 0.055), 0 1px 2px rgba(64, 40, 16, 0.04);
+  --m-stage-app-shadow: 0 5px 14px rgba(64, 40, 16, 0.05), 0 1px 2px rgba(64, 40, 16, 0.035);
+  --m-stage-active-shadow: 0 1px 2px rgba(64, 40, 16, 0.04);
+  --m-conn-card-shadow: 0 6px 16px rgba(64, 40, 16, 0.045);
   --m-wire-muted: #D2C8BC;
   --m-wire-strong: #9B8F83;
   --m-wire-rose-soft: #E5A69E;
   --m-wire-app: #E8564A;
   --m-wire-relay: #BF3F0A;
   --m-bar-track: #EFE9E2;
-  --m-app-active-ct: #BF3F0A;
+  --m-rate-down: #566F8A;
+  --m-rate-up: #4B785A;
+  --m-live-dot: #2F9E58;
+  --m-path-bg: #F7F3EE;
+  --m-path-arrow: #C7BCB0;
 }
 
 :root[data-mobile-theme="pink"] {
@@ -423,13 +456,24 @@
   --m-scrim: rgba(42, 15, 25, 0.32);
   --m-stage-bg: #FDF7F9;
   --m-stage-card: #FFFFFF;
+  --m-stage-card-border: rgba(90, 24, 48, 0.065);
+  --m-stage-active-border: rgba(110, 64, 80, 0.40);
+  --m-stage-active-ring-rgb: 110 64 80;
+  --m-stage-card-shadow: 0 8px 18px rgba(90, 24, 48, 0.05), 0 1px 2px rgba(90, 24, 48, 0.035);
+  --m-stage-app-shadow: 0 5px 14px rgba(90, 24, 48, 0.045), 0 1px 2px rgba(90, 24, 48, 0.03);
+  --m-stage-active-shadow: 0 1px 2px rgba(90, 24, 48, 0.04);
+  --m-conn-card-shadow: 0 6px 16px rgba(90, 24, 48, 0.045);
   --m-wire-muted: #DEC9D1;
   --m-wire-strong: #A68692;
   --m-wire-rose-soft: #E9A0B6;
   --m-wire-app: #E54572;
   --m-wire-relay: #B0245A;
   --m-bar-track: #F5E7EC;
-  --m-app-active-ct: #B0245A;
+  --m-rate-down: #5A6D8C;
+  --m-rate-up: #4B7A62;
+  --m-live-dot: #2FA364;
+  --m-path-bg: #FBF3F6;
+  --m-path-arrow: #D4BCC5;
 }
 
 :root[data-mobile-theme="lavender"] {
@@ -476,13 +520,24 @@
   --m-scrim: rgba(30, 26, 46, 0.32);
   --m-stage-bg: #F7F5FC;
   --m-stage-card: #FFFFFF;
+  --m-stage-card-border: rgba(46, 32, 110, 0.065);
+  --m-stage-active-border: rgba(74, 62, 112, 0.42);
+  --m-stage-active-ring-rgb: 74 62 112;
+  --m-stage-card-shadow: 0 8px 18px rgba(46, 32, 110, 0.055), 0 1px 2px rgba(46, 32, 110, 0.04);
+  --m-stage-app-shadow: 0 5px 14px rgba(46, 32, 110, 0.05), 0 1px 2px rgba(46, 32, 110, 0.035);
+  --m-stage-active-shadow: 0 1px 2px rgba(46, 32, 110, 0.04);
+  --m-conn-card-shadow: 0 6px 16px rgba(46, 32, 110, 0.045);
   --m-wire-muted: #CFC9E0;
   --m-wire-strong: #8E86A8;
   --m-wire-rose-soft: #DFA1B8;
   --m-wire-app: #E95578;
-  --m-wire-relay: #6A5ACD;
+  --m-wire-relay: #5242B8;
   --m-bar-track: #ECE8F6;
-  --m-app-active-ct: #D12C5A;
+  --m-rate-down: #536996;
+  --m-rate-up: #4A7863;
+  --m-live-dot: #359B6C;
+  --m-path-bg: #F5F2FB;
+  --m-path-arrow: #C2BBD6;
 }
 
 /* Bridge shared desktop-token subviews hosted inside Mobile v2 (e.g. ClientUpdateView -> MobileVersions) */
@@ -747,6 +802,20 @@ body {
 
 .animate-m-toast-in {
   animation: m-toast-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Mobile v2 Connections live status green dot blink (~1.2s opacity 1 <-> 0.22, no halo) */
+@keyframes m-live-blink {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.22;
+  }
+}
+
+.m-live-dot-blink {
+  animation: m-live-blink 1.2s ease-in-out infinite;
 }
 
 /* Mobile v2 Home PowerOrb — connected outward network pulse */
@@ -1092,6 +1161,10 @@ body {
   .m-power-collar {
     opacity: 0.55;
     transform: translate(-50%, -50%) scale(1);
+  }
+  .m-live-dot-blink {
+    animation: none !important;
+    opacity: 1;
   }
 }
 

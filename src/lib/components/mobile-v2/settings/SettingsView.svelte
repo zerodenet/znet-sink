@@ -542,9 +542,9 @@
 				<Dog size={18} strokeWidth={1.75} />
 			</span>
 			<div class="min-w-0 flex-1">
-				<div class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">连接页小狗</div>
+				<div class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">连接动画</div>
 				<div class="truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-					小黄狗或黑白狗
+					选择连接页的跑动动画
 				</div>
 			</div>
 			<SegmentedControl.Root
@@ -552,10 +552,10 @@
 				compact={true}
 				value={mobileApp.connectionDogStyle}
 				onValueChange={(v) => mobileApp.setConnectionDogStyle(v as ConnectionDogStyle)}
-				aria-label="连接页小狗"
+				aria-label="连接动画"
 			>
 				<SegmentedControl.Item size="mobile-compact" value="yellow" class="px-2.5">小黄狗</SegmentedControl.Item>
-				<SegmentedControl.Item size="mobile-compact" value="black" class="px-2.5">黑白狗</SegmentedControl.Item>
+				<SegmentedControl.Item size="mobile-compact" value="black" class="px-2.5">小黑狗</SegmentedControl.Item>
 			</SegmentedControl.Root>
 		</div>
 	</Card>

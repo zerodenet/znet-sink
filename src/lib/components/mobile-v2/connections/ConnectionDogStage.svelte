@@ -137,8 +137,7 @@
 	}
 
 	function cardNeedsTwoLines(card: StageColumnCard): boolean {
-		if (model.isChainedLayout) return true;
-		return card.label.includes('.') || card.label.length > 10;
+		return card.width < 112 && (card.label.includes('.') || card.label.length > 10);
 	}
 
 	function applyFrame(tNorm: number) {
@@ -204,15 +203,7 @@
 				el.style.boxShadow = '';
 				continue;
 			}
-			if (i === 0) {
-				el.style.boxShadow = `0 8px ${(18 + 6 * glow).toFixed(1)}px rgba(255,0,51,${(0.09 + 0.1 * glow).toFixed(3)}), 0 0 0 ${(1.35 + 0.45 * glow).toFixed(2)}px rgba(255,45,85,${(0.62 + 0.25 * glow).toFixed(3)})`;
-			} else if (i === 1) {
-				el.style.boxShadow = `0 10px ${(22 + 8 * glow).toFixed(1)}px rgba(255,45,85,${(0.1 + 0.12 * glow).toFixed(3)}), 0 0 0 ${(1.5 + 0.5 * glow).toFixed(2)}px rgba(255,45,85,${(0.62 + 0.28 * glow).toFixed(3)})`;
-			} else if (i === stationIds.length - 1) {
-				el.style.boxShadow = `0 10px ${(22 + 8 * glow).toFixed(1)}px rgba(0,122,255,${(0.1 + 0.14 * glow).toFixed(3)}), 0 0 0 ${(1.5 + 0.5 * glow).toFixed(2)}px rgba(0,122,255,${(0.48 + 0.34 * glow).toFixed(3)})`;
-			} else {
-				el.style.boxShadow = `0 10px ${(22 + 8 * glow).toFixed(1)}px rgba(88,86,214,${(0.1 + 0.12 * glow).toFixed(3)}), 0 0 0 ${(1.5 + 0.5 * glow).toFixed(2)}px rgba(88,86,214,${(0.48 + 0.3 * glow).toFixed(3)})`;
-			}
+			el.style.boxShadow = `var(--m-stage-active-shadow), 0 0 0 ${(1 + 0.35 * glow).toFixed(2)}px rgb(var(--m-stage-active-ring-rgb) / ${(0.28 + 0.16 * glow).toFixed(3)})`;
 		}
 	}
 
@@ -297,7 +288,10 @@
 	data-connections-dog-stage=""
 	data-dog-style={dogStyle}
 	data-chained-layout={model.isChainedLayout ? 'true' : 'false'}
-	class="relative mx-3 h-[312px] overflow-hidden rounded-[22px] border-[0.5px] border-m-edge bg-[var(--m-stage-bg)]"
+	data-has-static-exit={model.hasStaticExit ? 'true' : 'false'}
+	class="relative h-[312px] overflow-hidden rounded-[22px] border-[0.5px] border-[var(--m-stage-card-border)] bg-[var(--m-stage-bg)] {model.isChainedLayout
+		? 'mx-2'
+		: 'mx-3'}"
 >
 	<!-- Wire connections layer -->
 	<svg
@@ -311,16 +305,6 @@
 				d={wire.d}
 				stroke={inactiveWireStroke(wire.kind)}
 				stroke-width="1.6"
-				stroke-linecap="round"
-			/>
-		{/each}
-
-		{#each model.activeWires as wire (wire.id)}
-			<path
-				d={wire.d}
-				stroke={activeWireStroke(wire.kind)}
-				stroke-opacity="0.18"
-				stroke-width="4.2"
 				stroke-linecap="round"
 			/>
 		{/each}
@@ -628,7 +612,7 @@
 	<!-- Column captions -->
 	{#each model.columnCaptions as cap (cap.label)}
 		<div
-			class="pointer-events-none absolute top-[8px] z-[3] text-center text-[10px] leading-[12px] font-medium tracking-[0.04em] text-m-muted"
+			class="pointer-events-none absolute top-[8px] z-[3] text-center text-[10px] leading-[12px] font-normal tracking-normal text-m-muted"
 			style="left: {cap.left}px; width: {cap.width}px;"
 		>
 			{cap.label}
@@ -641,41 +625,43 @@
 		<button
 			use:registerStationCard={card.id}
 			data-slot="surface-button"
+			data-mobile-compact=""
 			data-stage-card="app"
+			data-active={card.active ? 'true' : 'false'}
 			type="button"
 			onclick={() => onSelectFocus?.({ column: 'app', id: card.id })}
 			style="left: {card.x}px; top: {card.y}px; width: {card.width}px; height: {card.height}px;"
-			class="absolute z-[3] flex items-center gap-[4px] rounded-[11px] border-[0.5px] border-m-edge bg-[var(--m-stage-card)] px-[5px] text-left transition-shadow focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-m-blue {card.active
-				? 'shadow-[0_8px_18px_rgba(255,0,51,0.09),0_0_0_1.35px_rgba(255,45,85,0.62)] m-dark:shadow-[0_8px_18px_rgba(255,45,85,0.22),0_0_0_1.35px_rgba(255,107,133,0.75)]'
-				: 'shadow-[0_5px_14px_rgba(28,28,30,0.05),0_1px_2px_rgba(28,28,30,0.035)] m-dark:shadow-[0_4px_12px_rgba(0,0,0,0.40),inset_0_1px_0_rgba(255,255,255,0.05)]'}"
+			class="absolute z-[3] flex items-center gap-[3px] overflow-hidden rounded-[11px] border-[0.5px] bg-[var(--m-stage-card)] px-[4px] text-left transition-shadow focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-m-blue {card.active
+				? 'border-[var(--m-stage-active-border)] shadow-[var(--m-stage-active-shadow)]'
+				: 'border-[var(--m-stage-card-border)] shadow-[var(--m-stage-app-shadow)]'}"
 		>
 			{#if card.iconId}
-				<span class="flex flex-none items-center justify-center {model.isChainedLayout ? 'size-[15px]' : 'size-[17px]'}">
-					<AppServiceIcon id={card.iconId} size={model.isChainedLayout ? 15 : 17} />
+				<span class="flex size-[17px] flex-none items-center justify-center">
+					<AppServiceIcon id={card.iconId} size={17} />
 				</span>
 			{/if}
 			{#if twoLine}
-				<span class="min-w-0 flex-1">
-					<span class="block truncate text-[10px] leading-[12px] font-semibold tracking-[-0.02em] text-m-text">
+				<span class="min-w-0 flex-1 overflow-hidden">
+					<span class="block truncate text-[10.5px] leading-[13px] font-medium text-m-text">
 						{card.label}
 					</span>
 					<span
-						class="font-num tnum block truncate text-[9px] leading-[11px] {card.active
-							? 'font-semibold text-[var(--m-app-active-ct)]'
-							: 'font-medium text-m-muted'}"
+						class="font-num tnum block truncate text-[9px] leading-[11px] font-medium {card.active
+							? 'text-m-sub'
+							: 'text-m-muted'}"
 					>
 						{card.count} 个连接
 					</span>
 				</span>
 			{:else}
-				<span class="flex min-w-0 flex-1 items-baseline justify-between gap-[3px]">
-					<span class="truncate text-[10.5px] leading-[13px] font-semibold tracking-[-0.02em] text-m-text">
+				<span class="flex min-w-0 flex-1 items-baseline justify-between gap-[2px] overflow-hidden">
+					<span class="min-w-0 flex-1 truncate text-[11px] leading-[14px] font-medium tracking-[-0.015em] text-m-text">
 						{card.label}
 					</span>
 					<span
-						class="font-num tnum flex-none whitespace-nowrap text-[9.5px] leading-[13px] {card.active
-							? 'font-semibold text-[var(--m-app-active-ct)]'
-							: 'font-medium text-m-muted'}"
+						class="font-num tnum flex-none whitespace-nowrap text-[9.5px] leading-[13px] font-medium tracking-[-0.01em] {card.active
+							? 'text-m-sub'
+							: 'text-m-muted'}"
 					>
 						{card.count} 个连接
 					</span>
@@ -684,21 +670,22 @@
 		</button>
 	{/each}
 
-	<!-- Middle column: Matched Rules -->
+	<!-- Middle column: Matched Rules (no redundant "规则" subtitle inside card) -->
 	{#each model.rules as card (card.id)}
 		<button
 			use:registerStationCard={card.id}
 			data-slot="surface-button"
+			data-mobile-compact=""
 			data-stage-card="rule"
+			data-active={card.active ? 'true' : 'false'}
 			type="button"
 			onclick={() => onSelectFocus?.({ column: 'rule', id: card.id })}
 			style="left: {card.x}px; top: {card.y}px; width: {card.width}px; height: {card.height}px;"
-			class="absolute z-[3] flex flex-col items-center justify-center gap-[3px] rounded-[16px] border-[0.5px] border-m-edge bg-[var(--m-stage-card)] px-[4px] text-center transition-shadow focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-m-blue {card.active
-				? 'shadow-[0_10px_22px_rgba(255,45,85,0.10),0_0_0_1.5px_rgba(255,45,85,0.62)] m-dark:shadow-[0_10px_22px_rgba(255,45,85,0.22),0_0_0_1.5px_rgba(255,107,133,0.75)]'
-				: 'shadow-[0_8px_20px_rgba(28,28,30,0.055),0_1px_2px_rgba(28,28,30,0.04)] m-dark:shadow-[0_6px_16px_rgba(0,0,0,0.42),inset_0_1px_0_rgba(255,255,255,0.05)]'}"
+			class="absolute z-[3] flex flex-col items-center justify-center gap-[3px] overflow-hidden rounded-[16px] border-[0.5px] bg-[var(--m-stage-card)] px-[4px] text-center transition-shadow focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-m-blue {card.active
+				? 'border-[var(--m-stage-active-border)] shadow-[var(--m-stage-active-shadow)]'
+				: 'border-[var(--m-stage-card-border)] shadow-[var(--m-stage-card-shadow)]'}"
 		>
-			<span class="text-[10px] leading-[12px] text-m-muted">规则</span>
-			<span class="max-w-full truncate font-semibold text-m-text {card.label.length > 6 ? 'text-[10.5px] leading-[14px]' : 'text-[12px] leading-[16px]'}">
+			<span class="max-w-full truncate font-medium text-m-text {card.label.length > 5 ? 'text-[11px] leading-[14px]' : 'text-[12.5px] leading-[16px]'}">
 				{card.label}
 			</span>
 			<span class="font-num tnum whitespace-nowrap text-[10px] leading-[12px] text-m-muted">
@@ -707,68 +694,104 @@
 		</button>
 	{/each}
 
-	<!-- Optional relay column for chained proxy routes -->
+	<!-- Optional relay column for chained proxy routes (smaller badge, no count, no redundant "中转" text) -->
 	{#each model.relays as card (card.id)}
 		<button
 			use:registerStationCard={card.id}
 			data-slot="surface-button"
+			data-mobile-compact=""
 			data-stage-card="relay"
+			data-active={card.active ? 'true' : 'false'}
 			type="button"
 			onclick={() => onSelectFocus?.({ column: 'relay', id: card.id })}
 			style="left: {card.x}px; top: {card.y}px; width: {card.width}px; height: {card.height}px;"
-			class="absolute z-[3] flex flex-col items-center justify-center gap-[2px] rounded-[14px] border-[0.5px] border-m-edge bg-[var(--m-stage-card)] px-[4px] text-center transition-shadow focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-m-blue {card.active
-				? 'shadow-[0_8px_18px_rgba(88,86,214,0.12),0_0_0_1.5px_rgba(88,86,214,0.48)] m-dark:shadow-[0_8px_18px_rgba(141,139,255,0.22),0_0_0_1.5px_rgba(141,139,255,0.68)]'
-				: 'shadow-[0_8px_18px_rgba(28,28,30,0.055),0_1px_2px_rgba(28,28,30,0.04)] m-dark:shadow-[0_6px_16px_rgba(0,0,0,0.42),inset_0_1px_0_rgba(255,255,255,0.05)]'}"
+			class="absolute z-[3] flex flex-col items-center justify-center gap-[3px] overflow-hidden rounded-[14px] border-[0.5px] bg-[var(--m-stage-card)] px-[3px] py-[5px] text-center transition-shadow focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-m-blue {card.active
+				? 'border-[var(--m-stage-active-border)] shadow-[var(--m-stage-active-shadow)]'
+				: 'border-[var(--m-stage-card-border)] shadow-[var(--m-stage-app-shadow)]'}"
 		>
 			<RegionBadge name={card.rawNodeName ?? card.label} size="relay" />
 			<span class="max-w-full truncate text-[11px] leading-[14px] font-semibold text-m-text">
 				{card.label}
 			</span>
-			<span class="text-[9px] leading-[11px] text-m-muted">中转</span>
 		</button>
 	{/each}
 
-	<!-- Right column: Nodes / Landing Exits -->
+	<!-- Right column: Nodes / Static Exits / Landing Exits -->
 	{#each model.nodes as card (card.id)}
 		{#if model.isChainedLayout}
-			<button
-				use:registerStationCard={card.id}
-				data-slot="surface-button"
-				data-stage-card="node"
-				type="button"
-				onclick={() => onSelectFocus?.({ column: 'node', id: card.id })}
-				style="left: {card.x}px; top: {card.y}px; width: {card.width}px; height: {card.height}px;"
-				class="absolute z-[3] flex flex-col items-center justify-center gap-[2px] rounded-[14px] border-[0.5px] border-m-edge bg-[var(--m-stage-card)] px-[4px] text-center transition-shadow focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-m-blue {card.active
-					? 'shadow-[0_10px_22px_rgba(0,122,255,0.10),0_0_0_1.5px_rgba(88,86,214,0.45)] m-dark:shadow-[0_10px_22px_rgba(61,155,255,0.20),0_0_0_1.5px_rgba(61,155,255,0.62)]'
-					: 'shadow-[0_8px_18px_rgba(28,28,30,0.055),0_1px_2px_rgba(28,28,30,0.04)] m-dark:shadow-[0_6px_16px_rgba(0,0,0,0.42),inset_0_1px_0_rgba(255,255,255,0.05)]'}"
-			>
-				<RegionBadge name={card.isDirect ? '直连' : (card.rawNodeName ?? card.label)} size="relay" />
-				<span class="max-w-full truncate text-[11px] leading-[14px] font-semibold text-m-text">
-					{card.label}
-				</span>
-				<span class="font-num tnum max-w-full truncate text-[9px] leading-[11px] text-m-muted">
-					{card.isDirect ? '本地' : '落地'} · {card.count} 个连接
-				</span>
-			</button>
+			{#if card.isChainedDirectCard}
+				<button
+					use:registerStationCard={card.id}
+					data-slot="surface-button"
+					data-mobile-compact=""
+					data-stage-card="node"
+					data-active={card.active ? 'true' : 'false'}
+					type="button"
+					onclick={() => onSelectFocus?.({ column: 'node', id: card.id })}
+					style="left: {card.x}px; top: {card.y}px; width: {card.width}px; height: {card.height}px;"
+					class="absolute z-[3] flex items-center gap-[5px] overflow-hidden rounded-[15px] border-[0.5px] bg-[var(--m-stage-card)] px-[5px] text-left transition-shadow focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-m-blue {card.active
+						? 'border-[var(--m-stage-active-border)] shadow-[var(--m-stage-active-shadow)]'
+						: 'border-[var(--m-stage-card-border)] shadow-[var(--m-stage-card-shadow)]'}"
+				>
+					<RegionBadge name="直连" size={card.width < 78 ? 'relay' : 'stage'} />
+					<span class="min-w-0 flex-1 overflow-hidden">
+						<span class="block truncate text-[11.5px] leading-[15px] font-semibold text-m-text">
+							{card.label}
+						</span>
+						<span class="mt-[1px] block truncate text-[10px] leading-[13px] text-m-muted">
+							{card.secondaryLabel ?? '本地'}
+						</span>
+					</span>
+				</button>
+			{:else}
+				<button
+					use:registerStationCard={card.id}
+					data-slot="surface-button"
+					data-mobile-compact=""
+					data-stage-card="node"
+					data-active={card.active ? 'true' : 'false'}
+					type="button"
+					onclick={() => onSelectFocus?.({ column: 'node', id: card.id })}
+					style="left: {card.x}px; top: {card.y}px; width: {card.width}px; height: {card.height}px;"
+					class="absolute z-[3] flex flex-col items-center justify-center gap-[3px] overflow-hidden rounded-[14px] border-[0.5px] bg-[var(--m-stage-card)] px-[3px] py-[5px] text-center transition-shadow focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-m-blue {card.active
+						? 'border-[var(--m-stage-active-border)] shadow-[var(--m-stage-active-shadow)]'
+						: 'border-[var(--m-stage-card-border)] shadow-[var(--m-stage-app-shadow)]'}"
+				>
+					<RegionBadge name={card.isDirect ? '直连' : (card.rawNodeName ?? card.label)} size="land" />
+					<span class="max-w-full truncate text-[11px] leading-[14px] font-semibold text-m-text">
+						{card.label}
+					</span>
+					<span class="font-num tnum max-w-full truncate text-[9px] leading-[12px] text-m-muted">
+						{card.count} 个连接
+					</span>
+				</button>
+			{/if}
 		{:else}
 			<button
 				use:registerStationCard={card.id}
 				data-slot="surface-button"
+				data-mobile-compact=""
 				data-stage-card="node"
+				data-active={card.active ? 'true' : 'false'}
 				type="button"
 				onclick={() => onSelectFocus?.({ column: 'node', id: card.id })}
 				style="left: {card.x}px; top: {card.y}px; width: {card.width}px; height: {card.height}px;"
-				class="absolute z-[3] flex items-center gap-[5px] rounded-[15px] border-[0.5px] border-m-edge bg-[var(--m-stage-card)] px-[5px] text-left transition-shadow focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-m-blue {card.active
-					? 'shadow-[0_10px_22px_rgba(0,122,255,0.10),0_0_0_1.5px_rgba(88,86,214,0.45)] m-dark:shadow-[0_10px_22px_rgba(61,155,255,0.20),0_0_0_1.5px_rgba(61,155,255,0.62)]'
-					: 'shadow-[0_8px_20px_rgba(28,28,30,0.055),0_1px_2px_rgba(28,28,30,0.04)] m-dark:shadow-[0_6px_16px_rgba(0,0,0,0.42),inset_0_1px_0_rgba(255,255,255,0.05)]'}"
+				class="absolute z-[3] flex items-center gap-[5px] overflow-hidden rounded-[15px] border-[0.5px] bg-[var(--m-stage-card)] px-[5px] text-left transition-shadow focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-m-blue {card.active
+					? 'border-[var(--m-stage-active-border)] shadow-[var(--m-stage-active-shadow)]'
+					: 'border-[var(--m-stage-card-border)] shadow-[var(--m-stage-card-shadow)]'}"
 			>
 				<RegionBadge name={card.isDirect ? '直连' : (card.rawNodeName ?? card.label)} size="stage" />
-				<span class="min-w-0 flex-1">
+				<span class="min-w-0 flex-1 overflow-hidden">
 					<span class="block truncate text-[11.5px] leading-[15px] font-semibold text-m-text">
 						{card.label}
 					</span>
+					{#if card.secondaryLabel}
+						<span class="mt-[1px] block truncate text-[10px] leading-[13px] text-m-muted">
+							{card.secondaryLabel}
+						</span>
+					{/if}
 					<span class="font-num tnum mt-[1px] block truncate text-[10px] leading-[13px] text-m-muted">
-						{card.count} 个连接
+						{card.countLabel ?? `${card.count} 个连接`}
 					</span>
 					<span class="mt-[3px] block h-[3px] w-[50px] max-w-full overflow-hidden rounded-full bg-[var(--m-bar-track)]">
 						<span
