@@ -704,6 +704,308 @@ body {
   animation: m-toast-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+/* Mobile v2 Home PowerOrb — connected outward network pulse */
+.m-power-layer {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%) scale(1);
+}
+
+.m-power-mist {
+  transition:
+    opacity 300ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    transform 300ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.m-power-mist.is-connecting {
+  transform: translate(-50%, -50%) scale(1.05);
+  animation: m-power-connecting-mist 1.4s ease-in-out infinite;
+}
+
+.m-power-mist.is-connected {
+  will-change: transform, opacity;
+  animation: m-power-mist-pulse 2.1s ease-in-out infinite;
+}
+
+.m-power-ring {
+  transition:
+    border-color 300ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 300ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    transform 300ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.m-power-ring-inner.is-connecting {
+  transform: translate(-50%, -50%) scale(1.02);
+  opacity: 0.65;
+}
+
+.m-power-ring-mid.is-connecting {
+  transform: translate(-50%, -50%) scale(1.025);
+  opacity: 0.58;
+}
+
+.m-power-ring-outer.is-connecting {
+  transform: translate(-50%, -50%) scale(1.03);
+  opacity: 0.52;
+}
+
+.m-power-ring.is-connected {
+  will-change: transform, opacity;
+  animation: m-power-ring-relay 2.1s cubic-bezier(0.22, 0.85, 0.36, 1) infinite backwards;
+}
+
+.m-power-ring-inner.is-connected {
+  animation-delay: 80ms;
+}
+
+.m-power-ring-mid.is-connected {
+  animation-delay: 240ms;
+}
+
+.m-power-ring-outer.is-connected {
+  animation-delay: 400ms;
+}
+
+.m-power-wave {
+  opacity: 0;
+  will-change: transform, opacity;
+}
+
+.m-power-wave-1 {
+  animation: m-power-wave-primary 2.1s cubic-bezier(0.16, 0.78, 0.28, 1) 0ms infinite backwards;
+}
+
+.m-power-wave-2 {
+  animation: m-power-wave-secondary 2.1s cubic-bezier(0.16, 0.78, 0.28, 1) 440ms infinite backwards;
+}
+
+.m-power-wave-3 {
+  animation: m-power-wave-tertiary 2.1s cubic-bezier(0.16, 0.78, 0.28, 1) 1020ms infinite backwards;
+}
+
+.m-power-collar {
+  will-change: transform, opacity;
+  animation: m-power-collar-beat 2.1s ease-out infinite;
+}
+
+.m-power-launch-wave {
+  will-change: transform, opacity;
+  animation: m-power-launch-burst 520ms cubic-bezier(0.16, 0.82, 0.28, 1) 1 forwards;
+}
+
+.m-power-dot-beacon {
+  will-change: transform, opacity;
+  animation: m-power-dot-ping 2.1s cubic-bezier(0.18, 0.75, 0.3, 1) infinite;
+}
+
+@keyframes m-power-connecting-mist {
+  0%, 100% {
+    opacity: 0.72;
+    transform: translate(-50%, -50%) scale(1.04);
+  }
+  50% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.08);
+  }
+}
+
+@keyframes m-power-mist-pulse {
+  0%, 100% {
+    opacity: 0.66;
+    transform: translate(-50%, -50%) scale(0.96);
+  }
+  12% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.09);
+  }
+  25% {
+    opacity: 0.76;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  35% {
+    opacity: 0.94;
+    transform: translate(-50%, -50%) scale(1.07);
+  }
+  53% {
+    opacity: 0.72;
+    transform: translate(-50%, -50%) scale(0.98);
+  }
+  64% {
+    opacity: 0.86;
+    transform: translate(-50%, -50%) scale(1.045);
+  }
+}
+
+@keyframes m-power-ring-relay {
+  0%, 82%, 100% {
+    opacity: 0.5;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  13% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.055);
+  }
+  27% {
+    opacity: 0.54;
+    transform: translate(-50%, -50%) scale(0.992);
+  }
+  38% {
+    opacity: 0.92;
+    transform: translate(-50%, -50%) scale(1.045);
+  }
+  53% {
+    opacity: 0.5;
+    transform: translate(-50%, -50%) scale(0.995);
+  }
+  65% {
+    opacity: 0.8;
+    transform: translate(-50%, -50%) scale(1.032);
+  }
+}
+
+@keyframes m-power-wave-primary {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.98);
+  }
+  9% {
+    opacity: 0.95;
+    transform: translate(-50%, -50%) scale(1.08);
+  }
+  34% {
+    opacity: 0.6;
+    transform: translate(-50%, -50%) scale(1.36);
+  }
+  60% {
+    opacity: 0.22;
+    transform: translate(-50%, -50%) scale(1.6);
+  }
+  78%, 100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.72);
+  }
+}
+
+@keyframes m-power-wave-secondary {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.98);
+  }
+  9% {
+    opacity: 0.8;
+    transform: translate(-50%, -50%) scale(1.07);
+  }
+  34% {
+    opacity: 0.48;
+    transform: translate(-50%, -50%) scale(1.34);
+  }
+  60% {
+    opacity: 0.17;
+    transform: translate(-50%, -50%) scale(1.58);
+  }
+  78%, 100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.69);
+  }
+}
+
+@keyframes m-power-wave-tertiary {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.98);
+  }
+  9% {
+    opacity: 0.68;
+    transform: translate(-50%, -50%) scale(1.06);
+  }
+  34% {
+    opacity: 0.4;
+    transform: translate(-50%, -50%) scale(1.32);
+  }
+  60% {
+    opacity: 0.14;
+    transform: translate(-50%, -50%) scale(1.54);
+  }
+  78%, 100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.65);
+  }
+}
+
+@keyframes m-power-collar-beat {
+  0%, 100% {
+    opacity: 0.36;
+    transform: translate(-50%, -50%) scale(0.99);
+  }
+  8% {
+    opacity: 0.95;
+    transform: translate(-50%, -50%) scale(1.07);
+  }
+  19% {
+    opacity: 0.36;
+    transform: translate(-50%, -50%) scale(0.995);
+  }
+  29% {
+    opacity: 0.84;
+    transform: translate(-50%, -50%) scale(1.055);
+  }
+  44% {
+    opacity: 0.3;
+    transform: translate(-50%, -50%) scale(0.995);
+  }
+  56% {
+    opacity: 0.68;
+    transform: translate(-50%, -50%) scale(1.04);
+  }
+  76% {
+    opacity: 0.32;
+    transform: translate(-50%, -50%) scale(0.99);
+  }
+}
+
+@keyframes m-power-launch-burst {
+  0% {
+    opacity: 0.92;
+    transform: translate(-50%, -50%) scale(0.98);
+  }
+  45% {
+    opacity: 0.48;
+    transform: translate(-50%, -50%) scale(1.44);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(1.74);
+  }
+}
+
+@keyframes m-power-dot-ping {
+  0% {
+    opacity: 0.72;
+    transform: scale(1);
+  }
+  24% {
+    opacity: 0;
+    transform: scale(2.45);
+  }
+  27% {
+    opacity: 0;
+    transform: scale(1);
+  }
+  28% {
+    opacity: 0.58;
+    transform: scale(1);
+  }
+  54% {
+    opacity: 0;
+    transform: scale(2.25);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1);
+  }
+}
+
 /* Skeleton / shimmer — animated placeholder for loading content */
 @keyframes shimmer {
   0%   { background-position: 200% 0; }
@@ -762,6 +1064,33 @@ body {
   :root[data-mobile-theme-switching] *::before,
   :root[data-mobile-theme-switching] *::after {
     transition-duration: 0.01ms !important;
+  }
+  .m-power-mist,
+  .m-power-ring,
+  .m-power-wave,
+  .m-power-collar,
+  .m-power-launch-wave,
+  .m-power-dot-beacon {
+    animation: none !important;
+    transition: none !important;
+    will-change: auto;
+  }
+  .m-power-wave,
+  .m-power-launch-wave,
+  .m-power-dot-beacon {
+    display: none;
+  }
+  .m-power-mist.is-connected {
+    opacity: 0.9;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  .m-power-ring.is-connected {
+    opacity: 0.85;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  .m-power-collar {
+    opacity: 0.55;
+    transform: translate(-50%, -50%) scale(1);
   }
 }
 

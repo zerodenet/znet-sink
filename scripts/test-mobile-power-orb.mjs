@@ -1,0 +1,86 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { compile } from 'svelte/compiler';
+
+const POWER_ORB_PATH = 'src/lib/components/mobile-v2/shared/PowerOrb.svelte';
+const HOME_VIEW_PATH = 'src/lib/components/mobile-v2/home/HomeView.svelte';
+const APP_CSS_PATH = 'src/app.css';
+
+const powerOrbSrc = readFileSync(POWER_ORB_PATH, 'utf8');
+const homeViewSrc = readFileSync(HOME_VIEW_PATH, 'utf8');
+const appCssSrc = readFileSync(APP_CSS_PATH, 'utf8');
+
+test('PowerOrb compiles cleanly with zero Svelte warnings and respects Mobile v2 no-<style> rule', () => {
+	const result = compile(powerOrbSrc, { filename: POWER_ORB_PATH, generate: 'client' });
+	assert.equal(
+		result.warnings.length,
+		0,
+		`expected 0 Svelte compiler warnings, got: ${result.warnings.map((w) => `${w.code}: ${w.message}`).join('; ')}`,
+	);
+	assert.doesNotMatch(powerOrbSrc, /<style\b/, 'mobile-v2 components must keep CSS keyframes in src/app.css');
+	assert.doesNotMatch(powerOrbSrc, /backdrop-filter|backdrop-blur/, 'PowerOrb must not use backdrop blur filters');
+});
+
+test('PowerOrb always keeps the Power icon and never swaps to a checkmark on connect', () => {
+	assert.doesNotMatch(powerOrbSrc, /\bCheck\b/, 'PowerOrb must not import or render Check icon');
+	assert.doesNotMatch(powerOrbSrc, /bloomCheck/, 'PowerOrb must not contain bloomCheck state');
+	assert.doesNotMatch(powerOrbSrc, /BLOOM_CHECK_MS/, 'PowerOrb must not contain BLOOM_CHECK_MS timer');
+	assert.match(powerOrbSrc, /import\s+\{\s*Power\s*\}\s+from\s+'@lucide\/svelte'/);
+	assert.match(powerOrbSrc, /<Power[\s\S]*?size=\{40\}/);
+	// Preserve circular tactile glass power button geometry
+	assert.match(powerOrbSrc, /<button[\s\S]*?data-slot="surface-button"[\s\S]*?size-\[100px\][\s\S]*?rounded-full/);
+});
+
+test('PowerOrb runs lively outward network pulse only when connected and stays still when disconnected', () => {
+	assert.match(powerOrbSrc, /const isConnected = \$derived\(visualPhase === 'connected'\);/);
+	assert.match(powerOrbSrc, /data-power-pulse=\{isConnected \? 'active' : 'idle'\}/);
+
+	// Outward signal waves & active collar must be gated behind {#if isConnected}
+	const connectedBlock = powerOrbSrc.match(/\{#if isConnected\}([\s\S]*?)\{\/if\}/);
+	assert.ok(connectedBlock, 'PowerOrb must gate outward pulse waves behind {#if isConnected}');
+	assert.match(connectedBlock[1], /data-power-wave="primary"/);
+	assert.match(connectedBlock[1], /data-power-wave="secondary"/);
+	assert.match(connectedBlock[1], /data-power-wave="echo"/);
+	assert.match(connectedBlock[1], /data-power-collar="active"/);
+
+	// Concentric rings and mist bind is-connected only when connected
+	assert.equal(
+		(powerOrbSrc.match(/class:is-connected=\{isConnected\}/g) ?? []).length,
+		4,
+		'mist and 3 concentric rings must toggle is-connected exclusively from isConnected',
+	);
+
+	// Staggered outward relay delays (inner -> mid -> outer) and staggered wave launches in app.css
+	assert.match(appCssSrc, /\.m-power-ring-inner\.is-connected[\s\S]*?animation-delay:\s*80ms;/);
+	assert.match(appCssSrc, /\.m-power-ring-mid\.is-connected[\s\S]*?animation-delay:\s*240ms;/);
+	assert.match(appCssSrc, /\.m-power-ring-outer\.is-connected[\s\S]*?animation-delay:\s*400ms;/);
+	assert.match(appCssSrc, /m-power-wave-primary[\s\S]*?0ms infinite backwards;/);
+	assert.match(appCssSrc, /m-power-wave-secondary[\s\S]*?440ms infinite backwards;/);
+	assert.match(appCssSrc, /m-power-wave-tertiary[\s\S]*?1020ms infinite backwards;/);
+
+	// All 5 themes & 3 proxy mode palettes remain intact
+	for (const token of [
+		'CONNECTED_PALETTES',
+		'DARK_CONNECTED',
+		'OFF_PALETTE',
+		'DARK_OFF',
+		'ORANGE_OFF',
+		'PINK_OFF',
+		'LAVENDER_OFF',
+		'mobileTheme.resolved',
+	]) {
+		assert.ok(powerOrbSrc.includes(token), `expected theme palette token ${token}`);
+	}
+});
+
+test('PowerOrb respects prefers-reduced-motion and does not leak pulse animations to System Proxy or TUN switches', () => {
+	const reducedMotionIdx = appCssSrc.indexOf('@media (prefers-reduced-motion: reduce)');
+	assert.ok(reducedMotionIdx > 0, 'app.css must define @media (prefers-reduced-motion: reduce)');
+	const reducedBlock = appCssSrc.slice(reducedMotionIdx, reducedMotionIdx + 1200);
+	assert.match(reducedBlock, /\.m-power-wave[\s\S]*?animation:\s*none\s*!important;/);
+	assert.match(reducedBlock, /\.m-power-wave,\s*\.m-power-launch-wave,\s*\.m-power-dot-beacon\s*\{\s*display:\s*none;\s*\}/);
+
+	// HomeView System Proxy & TUN switches stay untouched without power pulse classes
+	assert.doesNotMatch(homeViewSrc, /m-power-wave|m-power-ring|m-power-collar|m-power-dot-beacon/);
+});
