@@ -37,3 +37,79 @@ for (const width of [900, 625, 375]) {
     expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width);
   });
 }
+
+for (const [width, height, theme] of [
+  [625, 650, 'light'],
+  [900, 650, 'light'],
+  [900, 650, 'dark'],
+  [1200, 800, 'light'],
+] as const) {
+  test(`C5 single profile card stays capped width & left-aligned at ${width}x${height} (${theme})`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width, height });
+    await page.goto(`/?panel=profiles&profile-count=1&theme=${theme}`);
+    const list = page.locator('.config-list');
+    const cards = list.getByRole('article');
+    await expect(cards).toHaveCount(1);
+
+    const listBox = (await list.boundingBox())!;
+    const cardBox = (await cards.first().boundingBox())!;
+    expect(cardBox.x - listBox.x).toBeLessThanOrEqual(4);
+    if (width >= 900) {
+      expect(cardBox.width).toBeLessThanOrEqual(345);
+      expect(cardBox.width).toBeGreaterThanOrEqual(270);
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+
+    // Low-frequency delete lives in "更多配置操作", not directly on the card
+    await expect(cards.first().getByRole('button', { name: '删除配置' })).toHaveCount(0);
+    await cards.first().getByRole('button', { name: '更多配置操作' }).click();
+    const detailDialog = page.getByRole('dialog');
+    await expect(detailDialog.getByRole('button', { name: '删除配置' })).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    if (width === 1200 || (width === 900 && theme === 'dark')) {
+      await page.screenshot({
+        path: testInfo.outputPath(`c5-single-card-${width}-${theme}.png`),
+        animations: 'disabled',
+      });
+    }
+  });
+}
+
+test('C5 2-card and 20-card layouts keep clean status chips, local card omission, and zero overflow', async ({
+  page,
+}, testInfo) => {
+  // 2 cards at 1200px: subscription card has quota, local card omits quota & expiry
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await page.goto('/?panel=profiles&profile-count=2&theme=light');
+  const twoCards = page.locator('.config-list').getByRole('article');
+  await expect(twoCards).toHaveCount(2);
+  const subCard = twoCards.nth(0);
+  const localCard = twoCards.nth(1);
+  await expect(subCard.locator('.quota')).toHaveCount(1);
+  await expect(localCard.locator('.quota')).toHaveCount(0);
+  await expect(localCard).not.toContainText('到期');
+  expect((await subCard.boundingBox())!.width).toBeLessThanOrEqual(345);
+  expect((await localCard.boundingBox())!.width).toBeLessThanOrEqual(345);
+
+  // 20 cards at 900px dark: distinct pending/expired/error chips & smooth scrolling
+  await page.setViewportSize({ width: 900, height: 650 });
+  await page.goto('/?panel=profiles&profile-count=20&theme=dark');
+  const twentyCards = page.locator('.config-list').getByRole('article');
+  await expect(twentyCards).toHaveCount(20);
+  await expect(page.getByRole('article', { name: '配置 已到期专线订阅' })).toContainText('已到期');
+  await expect(page.getByRole('article', { name: '配置 更新失败订阅源' })).toContainText('更新失败');
+  await expect(page.getByRole('article', { name: '配置 待拉取新订阅' })).toContainText('待更新');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(900);
+  const scrolled = await page.locator('.list-shell').evaluate((el) => {
+    el.scrollTop = 400;
+    return el.scrollTop;
+  });
+  expect(scrolled).toBeGreaterThan(100);
+  await page.screenshot({
+    path: testInfo.outputPath('c5-twenty-cards-900-dark.png'),
+    animations: 'disabled',
+  });
+});

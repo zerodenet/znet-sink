@@ -279,3 +279,59 @@ test('C2 route editor selects local Starters endpoint, excludes inbound-only end
   await expect(workspace.getByRole('listitem').first()).toContainText('office.internal.test');
   await expect(workspace.getByRole('listitem').first()).toContainText('Starters');
 });
+
+test('C6 rule-set workspace restores card/list views, search/source/status filters, reference counts, and read-only details', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await openRulesTab(page, 'dark', '&rich-rules');
+
+  const pane = page.locator('[data-rules-pane="rule-sets"]');
+  await expect(pane).toContainText('当前配置「dog-sub」：4 个规则集');
+
+  // Verify real route & DNS reference counts derived from activeConfig.content
+  const aiItem = pane.locator('.rule-item-card', { hasText: 'AI 服务域名' });
+  await expect(aiItem).toContainText('路由引用 2');
+  await expect(aiItem).toContainText('DNS 引用 1');
+
+  // Toggle between 卡片视图 and 列表视图
+  await pane.getByRole('radio', { name: '列表视图', exact: true }).click();
+  await expect(pane.locator('.items-list').first()).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('c6-rules-list-1200-dark.png'), animations: 'disabled' });
+  await pane.getByRole('radio', { name: '卡片视图', exact: true }).click();
+  await expect(pane.locator('.items-grid').first()).toBeVisible();
+
+  // Filter by status: 更新失败 shows retained-cache error item
+  await pane.getByRole('group', { name: '按状态筛选规则集' }).getByRole('radio', { name: '更新失败', exact: true }).click();
+  await expect(pane.locator('.rule-item-card', { hasText: '流媒体远端集' })).toBeVisible();
+  await expect(pane.locator('.rule-item-card', { hasText: 'AI 服务域名' })).toHaveCount(0);
+
+  // Open unified read-only detail modal and verify owning config, SHA-256, lastError & refs
+  await pane.locator('.rule-item-card', { hasText: '流媒体远端集' }).locator('button.row-main').click();
+  const detailDialog = page.getByRole('dialog');
+  await expect(detailDialog).toContainText('当前配置「dog-sub」');
+  await expect(detailDialog).toContainText('9f8e7d6c5b4a');
+  await expect(detailDialog).toContainText('远端下载 502 Bad Gateway');
+  await expect(detailDialog).toContainText('路由规则 0 条 · DNS 分流 1 条');
+  await expect(detailDialog.getByRole('button', { name: '编辑路由引用', exact: true })).toBeVisible();
+  await expect(detailDialog.getByRole('button', { name: '编辑 DNS 分流引用', exact: true })).toBeVisible();
+  await detailDialog.getByRole('button', { name: '关闭', exact: true }).first().click();
+  await expect(detailDialog).toHaveCount(0);
+
+  // Reset status filter, filter by source (本地) + search, switch to 路由规则 and back preserving filter state
+  await pane.getByRole('group', { name: '按状态筛选规则集' }).getByRole('radio', { name: '全部状态', exact: true }).click();
+  await pane.getByRole('group', { name: '按来源筛选规则集' }).getByRole('radio', { name: '本地', exact: true }).click();
+  await pane.getByRole('textbox', { name: '搜索规则集' }).fill('公司');
+  await expect(pane.locator('.rule-item-card', { hasText: '公司内网域名' })).toBeVisible();
+  await expect(pane.locator('.rule-item-card', { hasText: 'AI 服务域名' })).toHaveCount(0);
+
+  const sections = page.getByRole('group', { name: '路由与规则集页面' });
+  await sections.getByRole('button', { name: '路由规则', exact: true }).click();
+  await assertMutuallyExclusivePane(page, 'routes');
+  await sections.getByRole('button', { name: '规则集', exact: true }).click();
+  await assertMutuallyExclusivePane(page, 'rule-sets');
+
+  // Filter state and list remain preserved
+  await expect(pane.getByRole('textbox', { name: '搜索规则集' })).toHaveValue('公司');
+  await expect(pane.locator('.rule-item-card', { hasText: '公司内网域名' })).toBeVisible();
+});

@@ -285,20 +285,32 @@
             {@const sub = entry.subscription ?? null}
             {@const usage = sub ? subscriptionUsage(sub) : null}
             {@const failure = subscriptionFailureSummary(sub?.lastError)}
+            {@const isExpired = sub?.expireAtUnixMs != null && sub.expireAtUnixMs < Date.now()}
             {@const Icon = entryKind === 'local' ? FileJson : entryKind === 'managed' ? Puzzle : CloudDownload}
-            <article class="config-card" class:active={isActive} aria-label={`配置 ${entry.name}`}>
+            <article class="config-card" class:active={isActive} class:has-error={Boolean(failure)} aria-label={`配置 ${entry.name}`}>
               <div class="identity">
                 <span class="source-icon"><Icon class="size-5" /></span>
                 <div class="heading">
-                  <h3>{entry.name}</h3>
-                  <p class="metadata">
-                    {entryKind === 'local' ? '本地配置' : entryKind === 'managed' ? '插件托管' : 'URL 订阅'}{entry.content == null ? ' · 待更新' : ''}
-                  </p>
+                  <h3 title={entry.name}>{entry.name}</h3>
+                  <div class="meta-row">
+                    <p class="metadata">
+                      {entryKind === 'local' ? '本地配置' : entryKind === 'managed' ? '插件托管' : 'URL 订阅'}
+                    </p>
+                    {#if entry.content == null}
+                      <span class="status-chip pending">待更新</span>
+                    {/if}
+                    {#if isExpired}
+                      <span class="status-chip warn">已到期</span>
+                    {/if}
+                    {#if failure}
+                      <span class="status-chip danger">更新失败</span>
+                    {/if}
+                  </div>
                 </div>
                 {#if isActive}<span class="in-use"><Check class="size-3.5" />使用中</span>{/if}
               </div>
 
-              {#if usage && (usage.used !== null || usage.total !== null)}
+              {#if sub && usage && (usage.used !== null || usage.total !== null)}
                 <div class="quota">
                   <div class="quota-values">
                     <span>{usage.used !== null ? '已用流量' : '总额度'}</span>
@@ -319,13 +331,19 @@
               {#if sub && (sub.lastUpdatedAtUnixMs != null || sub.expireAtUnixMs != null)}
                 <div class="dates">
                   {#if sub.lastUpdatedAtUnixMs != null}
-                    <span><Clock3 class="size-3.5" />同步 {shortDate.format(sub.lastUpdatedAtUnixMs)}</span>
+                    <span><Clock3 class="size-3.5" />更新 {shortDate.format(sub.lastUpdatedAtUnixMs)}</span>
                   {/if}
                   {#if sub.expireAtUnixMs != null}
-                    <span>
-                      <CalendarDays class="size-3.5" />{sub.expireAtUnixMs < Date.now() ? '已到期' : '到期'} {shortDate.format(sub.expireAtUnixMs)}
+                    <span class:expired-date={isExpired}>
+                      <CalendarDays class="size-3.5" />{isExpired ? '已到期' : '到期'} {shortDate.format(sub.expireAtUnixMs)}
                     </span>
                   {/if}
+                </div>
+              {/if}
+
+              {#if failure}
+                <div class="error row-notice" role="alert">
+                  <span>{failure.message}</span>
                 </div>
               {/if}
 
@@ -375,22 +393,9 @@
                     </Button>
                   {/if}
 
-                  <Button size="icon-sm" variant="ghost" aria-label="更多配置操作" title="配置详情" onclick={() => (detailId = entry.id)}>
+                  <Button size="icon-sm" variant="ghost" aria-label="更多配置操作" title="更多操作与详情" onclick={() => (detailId = entry.id)}>
                     <Ellipsis class="size-4" />
                   </Button>
-
-                  {#if entryKind !== 'managed' && canRemove}
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      aria-label="删除配置"
-                      title="删除配置"
-                      disabled={busy}
-                      onclick={() => requestDelete(entry)}
-                    >
-                      <Trash2 class="size-4" />
-                    </Button>
-                  {/if}
                 </div>
 
                 {#if !isActive}
@@ -399,18 +404,12 @@
                       启用配置
                     </Button>
                   {:else if sub && entryKind !== 'managed'}
-                    <Button size="sm" variant="outline" disabled={busy || !canEdit} onclick={() => updateSubscription(entry)}>
+                    <Button size="xs" variant="outline" disabled={busy || !canEdit} onclick={() => updateSubscription(entry)}>
                       更新配置
                     </Button>
                   {/if}
                 {/if}
               </div>
-
-              {#if failure}
-                <div class="error row-notice" role="alert">
-                  <span>{failure.message}</span>
-                </div>
-              {/if}
             </article>
           {/each}
         </div>
@@ -436,7 +435,7 @@
               前往来源插件 · {pluginLabel(detail.managedSource.pluginId)}
             </Button>
           {:else if canRemove}
-            <Button variant="ghost" onclick={() => requestDelete(detail!)}>删除配置</Button>
+            <Button variant="ghost" onclick={() => requestDelete(detail!)}><Trash2 class="size-4" />删除配置</Button>
           {/if}
           <ConfigurationSource
             config={detail}
@@ -528,32 +527,90 @@
   .toolbar-actions { display: flex; align-items: center; gap: 4px; }
   .toolbar-search { position: relative; max-width: 320px; flex: 1 1 130px; margin-left: auto; }
   .search-icon { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); color: var(--muted-foreground); pointer-events: none; }
-  .list-shell { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 10px 12px; }
-  .config-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 8px; align-items: stretch; }
-  .config-card { display: flex; flex-direction: column; min-width: 0; gap: 6px; padding: 10px 12px 6px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
-  .config-card.active { border-color: var(--accent-foreground); background: color-mix(in srgb, var(--accent) 42%, var(--card)); }
-  .identity, .tools, .dates, .dates span, .in-use { display: flex; align-items: center; }
-  .identity { gap: 8px; }
-  .heading { flex: 1; min-width: 0; }
-  .heading h3 { font-size: 14px; line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
-  .source-icon { flex: none; width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; background: var(--muted); color: var(--muted-foreground); }
+  .list-shell { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 14px 16px; }
+  .config-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 276px), 336px));
+    justify-content: start;
+    gap: 12px;
+    align-items: stretch;
+  }
+  .config-card {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: 8px;
+    padding: 12px 14px 8px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--card);
+    transition: border-color 140ms ease, background-color 140ms ease;
+  }
+  .config-card:hover { border-color: color-mix(in srgb, var(--foreground) 18%, var(--border)); }
+  .config-card.active {
+    border-color: var(--accent-foreground);
+    box-shadow: inset 3px 0 0 var(--accent-foreground);
+    background: color-mix(in srgb, var(--accent) 44%, var(--card));
+  }
+  .config-card.has-error { border-color: color-mix(in srgb, var(--destructive) 42%, var(--border)); }
+  .identity, .tools, .dates, .dates span, .in-use, .meta-row { display: flex; align-items: center; }
+  .identity { gap: 10px; align-items: flex-start; }
+  .heading { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+  .heading h3 {
+    font-size: 14px;
+    line-height: 20px;
+    font-weight: 600;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow-wrap: anywhere;
+  }
+  .meta-row { gap: 6px; flex-wrap: wrap; }
+  .status-chip {
+    font-size: 10.5px;
+    line-height: 16px;
+    padding: 0 6px;
+    border-radius: 999px;
+    font-weight: 500;
+  }
+  .status-chip.pending { background: var(--muted); color: var(--muted-foreground); }
+  .status-chip.warn { background: color-mix(in srgb, var(--warning) 16%, transparent); color: var(--warning); }
+  .status-chip.danger { background: color-mix(in srgb, var(--destructive) 12%, transparent); color: var(--destructive); }
+  .source-icon { flex: none; width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; background: var(--muted); color: var(--muted-foreground); }
   .active .source-icon { background: var(--accent); color: var(--accent-foreground); }
-  .in-use { gap: 4px; color: var(--accent-foreground); font-size: 12px; }
+  .in-use {
+    flex: none;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--accent);
+    color: var(--accent-foreground);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
   .metadata, footer, .dates, .quota-values span, .quota-values small { font-size: 12px; color: var(--muted-foreground); }
+  .expired-date { color: var(--warning); font-weight: 500; }
+  .quota { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-radius: 8px; background: var(--surface); }
   .quota-values, .card-actions { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-  .quota-values strong { font-variant-numeric: tabular-nums; font-size: 14px; }
+  .quota-values strong { font-variant-numeric: tabular-nums; font-size: 13px; }
   .quota-values small { font-weight: 400; }
-  progress { width: 100%; height: 4px; display: block; margin-top: 4px; border: 0; border-radius: 8px; overflow: hidden; appearance: none; background: var(--muted); }
+  progress { width: 100%; height: 4px; display: block; margin-top: 2px; border: 0; border-radius: 8px; overflow: hidden; appearance: none; background: var(--muted); }
   progress::-webkit-progress-bar { background: var(--muted); }
   progress::-webkit-progress-value { background: var(--accent-foreground); border-radius: 8px; }
-  .dates { gap: 4px 16px; flex-wrap: wrap; }
+  .dates { gap: 4px 14px; flex-wrap: wrap; }
   .dates span { gap: 4px; }
-  .card-actions { margin-top: auto; border-top: 1px solid var(--border); padding-top: 4px; flex-wrap: wrap; }
+  .card-actions { margin-top: auto; border-top: 1px solid var(--border); padding-top: 6px; flex-wrap: wrap; }
   .tools { gap: 2px; }
-  .row-notice { display: flex; flex-direction: column; gap: 6px; padding-bottom: 8px; }
-  .error { color: var(--destructive); font-size: 12px; overflow-wrap: anywhere; }
+  .row-notice { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-radius: 6px; background: color-mix(in srgb, var(--destructive) 8%, transparent); }
+  .error { color: var(--destructive); font-size: 11.5px; overflow-wrap: anywhere; }
   .empty { padding: 40px 10px; color: var(--muted-foreground); text-align: center; }
   footer { flex: none; text-align: center; padding: 6px 8px; border-top: 1px solid var(--border); }
+  @container (max-width: 600px) {
+    .config-list { grid-template-columns: minmax(0, 1fr); }
+  }
   @container (max-width: 465px) {
     .toolbar-actions { margin-left: auto; }
     .toolbar-search { order: 1; max-width: none; flex-basis: 100%; }

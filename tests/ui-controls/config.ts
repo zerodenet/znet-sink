@@ -153,23 +153,229 @@ if (isDesktopGuideFixture() && !new URLSearchParams(location.search).has('existi
   profiles.splice(0);
   activeProxyConfigId = null;
 }
+const buildCountProfiles = (count: number): ProxyConfig[] => {
+  const now = Date.now();
+  const base: ProxyConfig[] = [
+    {
+      id: 'main',
+      name: '日常网络配置（超长名称用于验证两行截断与自适应卡片宽度不会撑爆整行容器布局测试）',
+      position: 0,
+      content: { route: { final: { type: 'route', outbound: 'proxy' } } },
+      subscription: {
+        url: 'https://sub.example.test/daily',
+        enabled: true,
+        updateIntervalSecs: 3600,
+        format: 'auto',
+        uploadBytes: 4 * 1024 ** 3,
+        downloadBytes: 14.5 * 1024 ** 3,
+        totalBytes: 80 * 1024 ** 3,
+        expireAtUnixMs: now + 20 * 86400 * 1000,
+        lastUpdatedAtUnixMs: now - 3600 * 1000,
+      },
+      selections: {},
+      ruleSets: [],
+      revision: 1,
+      createdAtUnixMs: now - 86400 * 1000,
+      updatedAtUnixMs: now - 3600 * 1000,
+      capabilities: { hasProxyNodes: true, hasProxyGroups: true, hasRouteRules: false, hasRuleSets: false, hasSelector: true, hasUrlTest: true, featureKeys: [] },
+    },
+    {
+      id: 'local-clean',
+      name: '本地直连配置',
+      position: 1,
+      content: { route: { final: { type: 'direct' } } },
+      selections: {},
+      ruleSets: [],
+      revision: 1,
+      createdAtUnixMs: now - 86400 * 1000,
+      updatedAtUnixMs: now - 7200 * 1000,
+      capabilities: { hasProxyNodes: false, hasProxyGroups: false, hasRouteRules: false, hasRuleSets: false, hasSelector: false, hasUrlTest: false, featureKeys: [] },
+    },
+    {
+      id: 'sub-expired',
+      name: '已到期专线订阅',
+      position: 2,
+      content: { route: { final: { type: 'route', outbound: 'proxy' } } },
+      subscription: {
+        url: 'https://sub.example.test/expired',
+        enabled: true,
+        updateIntervalSecs: 86400,
+        format: 'auto',
+        uploadBytes: 1024 ** 3,
+        downloadBytes: 79 * 1024 ** 3,
+        totalBytes: 80 * 1024 ** 3,
+        expireAtUnixMs: now - 3 * 86400 * 1000,
+        lastUpdatedAtUnixMs: now - 4 * 86400 * 1000,
+      },
+      selections: {},
+      ruleSets: [],
+      revision: 1,
+      createdAtUnixMs: now - 10 * 86400 * 1000,
+      updatedAtUnixMs: now - 4 * 86400 * 1000,
+      capabilities: { hasProxyNodes: true, hasProxyGroups: true, hasRouteRules: false, hasRuleSets: false, hasSelector: true, hasUrlTest: true, featureKeys: [] },
+    },
+    {
+      id: 'sub-error',
+      name: '更新失败订阅源',
+      position: 3,
+      content: { route: { final: { type: 'route', outbound: 'proxy' } } },
+      subscription: {
+        url: 'https://sub.example.test/broken',
+        enabled: true,
+        updateIntervalSecs: 3600,
+        format: 'auto',
+        lastUpdatedAtUnixMs: now - 6 * 3600 * 1000,
+        lastError: '订阅拉取超时（HTTP 504），已保留上一份可用配置',
+      },
+      selections: {},
+      ruleSets: [],
+      revision: 1,
+      createdAtUnixMs: now - 5 * 86400 * 1000,
+      updatedAtUnixMs: now - 6 * 3600 * 1000,
+      capabilities: { hasProxyNodes: true, hasProxyGroups: true, hasRouteRules: false, hasRuleSets: false, hasSelector: true, hasUrlTest: true, featureKeys: [] },
+    },
+    {
+      id: 'sub-pending',
+      name: '待拉取新订阅',
+      position: 4,
+      content: null,
+      subscription: {
+        url: 'https://sub.example.test/pending',
+        enabled: true,
+        updateIntervalSecs: 3600,
+        format: 'auto',
+      },
+      selections: {},
+      ruleSets: [],
+      revision: 1,
+      createdAtUnixMs: now - 600 * 1000,
+      updatedAtUnixMs: now - 600 * 1000,
+      capabilities: { hasProxyNodes: false, hasProxyGroups: false, hasRouteRules: false, hasRuleSets: false, hasSelector: false, hasUrlTest: false, featureKeys: [] },
+    },
+  ];
+  const result = base.slice(0, Math.min(count, base.length));
+  for (let i = result.length; i < count; i += 1) {
+    result.push({
+      id: `extra-${i + 1}`,
+      name: i % 3 === 0 ? `办公专线节点配置 #${i + 1}` : `本地工作配置 #${i + 1}`,
+      position: i,
+      content: { route: { final: { type: 'direct' } } },
+      subscription:
+        i % 3 === 0
+          ? {
+              url: `https://sub.example.test/extra-${i + 1}`,
+              enabled: true,
+              updateIntervalSecs: 3600,
+              format: 'auto',
+              uploadBytes: 1024 ** 3,
+              downloadBytes: 5 * 1024 ** 3,
+              totalBytes: 50 * 1024 ** 3,
+              lastUpdatedAtUnixMs: now - i * 3600 * 1000,
+            }
+          : null,
+      selections: {},
+      ruleSets: [],
+      revision: 1,
+      createdAtUnixMs: now - i * 86400 * 1000,
+      updatedAtUnixMs: now - i * 3600 * 1000,
+      capabilities: { hasProxyNodes: true, hasProxyGroups: false, hasRouteRules: false, hasRuleSets: false, hasSelector: false, hasUrlTest: false, featureKeys: [] },
+    });
+  }
+  return result;
+};
 export const listProxyConfigs = async (): Promise<ProxyConfig[]> => {
   void proxyConfigSignal.revision;
-  if (new URLSearchParams(location.search).get('fixture') === 'mobile-location') return mobileLocationProfiles();
+  const params = new URLSearchParams(location.search);
+  if (params.get('fixture') === 'mobile-location') return mobileLocationProfiles();
+  const countParam = Number(params.get('profile-count'));
+  if (Number.isInteger(countParam) && countParam > 0) {
+    return buildCountProfiles(countParam);
+  }
   return structuredClone(profiles);
 };
 export const getProxyConfig = async (id: string): Promise<ProxyConfig> => {
+  const params = new URLSearchParams(location.search);
   const profile = structuredClone(profiles.find((profile) => profile.id === id) ?? profiles[0]);
   if (dnsEndpointFixture()) {
     profile.name = 'dog-sub';
     profile.content = {runtime:{dns:{servers:{alidns:{type:'udp',host:'223.5.5.5',port:53}},default_server:'alidns'}}};
   }
-  if (new URLSearchParams(location.search).get('mode') === 'client-dns-rules') {
+  if (params.get('mode') === 'client-dns-rules') {
     profile.ruleSets = [
       {tag:'gui-common-domestic',name:'中国大陆域名',source:{kind:'builtin',id:'cn-domain'},readOnly:true},
       {tag:'gui-common-office',name:'办公域名',source:{kind:'local'},readOnly:false},
       {tag:'subscription-media',name:'订阅媒体',source:{kind:'remote',url:'https://example.test/media',format:'zrs'},readOnly:true},
     ];
+  }
+  if (params.has('rich-rules')) {
+    const now = Date.now();
+    profile.name = 'dog-sub';
+    profile.ruleSets = [
+      {
+        tag: 'sub-geosite-ai',
+        name: 'AI 服务域名',
+        source: { kind: 'remote', url: 'https://rules.example.test/ai.zrs', format: 'zrs' },
+        artifactSha256: '1a2b3c4d5e6f'.padEnd(64, '0'),
+        entryCount: 412,
+        lastUpdatedAtUnixMs: now - 3600 * 1000,
+        readOnly: true,
+      },
+      {
+        tag: 'sub-media-broken',
+        name: '流媒体远端集',
+        source: { kind: 'remote', url: 'https://rules.example.test/media.zrs', format: 'zrs' },
+        artifactSha256: '9f8e7d6c5b4a'.padEnd(64, '0'),
+        entryCount: 1280,
+        lastUpdatedAtUnixMs: now - 86400 * 1000,
+        lastError: '远端下载 502 Bad Gateway',
+        readOnly: true,
+      },
+      {
+        tag: 'sub-pending-cdn',
+        name: '待下载 CDN 列表',
+        source: { kind: 'remote', url: 'https://rules.example.test/cdn.zrs', format: 'zrs' },
+        readOnly: true,
+      },
+      {
+        tag: 'office-local',
+        name: '公司内网域名',
+        source: { kind: 'local' },
+        artifactSha256: 'abcdef123456'.padEnd(64, '0'),
+        entryCount: 16,
+        lastUpdatedAtUnixMs: now - 1800 * 1000,
+        readOnly: false,
+      },
+    ];
+    profile.content = {
+      route: {
+        rules: [
+          { condition: { type: 'rule_set', tag: 'sub-geosite-ai' }, action: { type: 'route', outbound: 'proxy' } },
+          {
+            condition: {
+              type: 'all',
+              conditions: [
+                { type: 'rule_set', tag: 'sub-geosite-ai' },
+                { type: 'rule_set', tag: 'office-local' },
+              ],
+            },
+            action: { type: 'route', outbound: 'Starters' },
+          },
+          { condition: { type: 'rule_set', tag: 'cn-domain' }, action: { type: 'direct' } },
+        ],
+        final: { type: 'route', outbound: 'proxy' },
+      },
+      runtime: {
+        dns: {
+          servers: { alidns: { type: 'udp', host: '223.5.5.5', port: 53 } },
+          default_server: 'alidns',
+          dispatch: [
+            { condition: { type: 'rule_set', tag: 'sub-geosite-ai' }, server: 'alidns' },
+            { condition: { type: 'rule_set', tag: 'cn-domain' }, server: 'alidns' },
+            { condition: { type: 'rule_set', tag: 'sub-media-broken' }, server: 'alidns' },
+          ],
+        },
+      },
+    };
   }
   return profile;
 };

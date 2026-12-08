@@ -27,7 +27,7 @@ test('endpoint list scrolls between the fixed search and bottom navigation', asy
   await expect(content.getByRole('article')).toHaveCount(1);
 });
 
-test('rule sections switch in place below the cards', async ({ page }, testInfo) => {
+test('rule sections switch in place from the stable top toolbar', async ({ page }, testInfo) => {
   await page.goto('/?panel=profiles-shell&theme=dark');
   await page.getByRole('navigation', { name: '主导航' }).getByRole('tab', { name: '规则', exact: true }).click();
   await page.getByRole('radio', { name: '卡片视图' }).click();
@@ -37,7 +37,7 @@ test('rule sections switch in place below the cards', async ({ page }, testInfo)
   const cards = page.locator('.list-scroll');
   await expect(cards).toContainText('私有网络地址');
   await expect(ruleSet).toHaveAttribute('aria-pressed', 'true');
-  expect((await sections.boundingBox())!.y).toBeGreaterThanOrEqual((await cards.boundingBox())!.y + (await cards.boundingBox())!.height);
+  expect((await sections.boundingBox())!.y + (await sections.boundingBox())!.height).toBeLessThanOrEqual((await cards.boundingBox())!.y);
   await page.screenshot({ path: testInfo.outputPath('rules-dark.png'), animations: 'disabled' });
   const before = await sections.boundingBox();
   await routeRules.click();
