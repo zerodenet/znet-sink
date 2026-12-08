@@ -27,7 +27,6 @@ export type MobileHistorySheetSnapshot =
 	  }
 	| { kind: 'node-sort' }
 	| { kind: 'connection-filter' }
-	| { kind: 'connections-close-all' }
 	| { kind: 'profile-delete'; profileId: string; profileName: string };
 
 export interface MobileHistorySnapshot {
@@ -144,7 +143,6 @@ export function cloneSheetSnapshot(
 		case 'profile-switch':
 		case 'node-sort':
 		case 'connection-filter':
-		case 'connections-close-all':
 			return { kind: sheet.kind };
 		case 'profile-add':
 			return sheet.initialTab === 'local' || sheet.initialTab === 'remote'

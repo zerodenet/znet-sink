@@ -924,7 +924,6 @@ test('PC Parity & Plan A Contracts: UrlTestView, MixedPortView, SettingsView, Tu
   // Strict Plan A guard on all owned Svelte views
   const clientUpdateView = readFileSync('src/lib/components/mobile-v2/settings/ClientUpdateView.svelte', 'utf8');
   const profileDeleteSheet = readFileSync('src/lib/components/mobile-v2/profiles/ProfileDeleteSheet.svelte', 'utf8');
-  const closeAllSheet = readFileSync('src/lib/components/mobile-v2/connections/CloseAllConnectionsSheet.svelte', 'utf8');
   const connDetailView = readFileSync('src/lib/components/mobile-v2/connections/ConnectionDetailView.svelte', 'utf8');
   const connsView = readFileSync('src/lib/components/mobile-v2/connections/ConnectionsView.svelte', 'utf8');
   const homeView = readFileSync('src/lib/components/mobile-v2/home/HomeView.svelte', 'utf8');
@@ -935,7 +934,6 @@ test('PC Parity & Plan A Contracts: UrlTestView, MixedPortView, SettingsView, Tu
     ['TunDetailView', tunDetailView],
     ['ClientUpdateView', clientUpdateView],
     ['ProfileDeleteSheet', profileDeleteSheet],
-    ['CloseAllConnectionsSheet', closeAllSheet],
     ['ConnectionDetailView', connDetailView],
     ['ConnectionsView', connsView],
     ['HomeView', homeView],
@@ -1198,7 +1196,6 @@ test('P1-2: Mobile connection close uses real flow-close client, checks receipts
   assert.match(helpers.formatFlowCloseError({ code: 'mode_restricted' }), /没有关闭连接的权限/);
 
   const detailSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionDetailView.svelte', 'utf8');
-  const sheetSrc = readFileSync('src/lib/components/mobile-v2/connections/CloseAllConnectionsSheet.svelte', 'utf8');
   const connsSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionsView.svelte', 'utf8');
 
   assert.doesNotMatch(stateSrc, /\bguiCloseConnection\b/);
@@ -1209,10 +1206,7 @@ test('P1-2: Mobile connection close uses real flow-close client, checks receipts
   assert.match(stateSrc, /flowClosePorts\.submit\(/);
   assert.match(detailSrc, /if \(res\.ok\)/);
   assert.match(detailSrc, /closeError/);
-  assert.match(sheetSrc, /inspectCloseConnectionsScope\(\)/);
-  assert.match(sheetSrc, /scope\.truncated/);
-  assert.doesNotMatch(sheetSrc, /关闭全部活动连接/);
-  assert.doesNotMatch(connsSrc, /关闭全部/);
+  assert.doesNotMatch(connsSrc, /关闭全部|批量关闭|connections-close-all/);
 });
 
 test('P1-3: Profile deletion uses canonical RemovalSession supporting replacing or stopping the last active profile', () => {
@@ -1606,7 +1600,6 @@ test('Re-verification Audit Fixes: DNS CAS conflict, strict batch-close planId, 
   const settingsSrc = readFileSync('src/lib/components/mobile-v2/settings/SettingsView.svelte', 'utf8');
   const connsSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionsView.svelte', 'utf8');
   const connDetailSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionDetailView.svelte', 'utf8');
-  const closeAllSrc = readFileSync('src/lib/components/mobile-v2/connections/CloseAllConnectionsSheet.svelte', 'utf8');
   const profileDeleteSrc = readFileSync('src/lib/components/mobile-v2/profiles/ProfileDeleteSheet.svelte', 'utf8');
   const appHtml = readFileSync('src/app.html', 'utf8');
   const pageSvelte = readFileSync('src/routes/+page.svelte', 'utf8');
@@ -1636,13 +1629,9 @@ test('Re-verification Audit Fixes: DNS CAS conflict, strict batch-close planId, 
   assert.doesNotMatch(closeAllFnSlice, /flowClosePorts\.inventory\(/, 'closeAllConnections must never silently refetch inventory');
   assert.match(closeAllFnSlice, /validateBatchCloseInventoryId\(/);
   assert.match(stateSrc, /get flowCloseSupported\(\): boolean/);
-  assert.match(connsSrc, /!mobileApp\.flowCloseSupported/);
-  assert.match(connsSrc, /暂不支持手动断开连接/);
+  assert.doesNotMatch(connsSrc, /批量关闭|connections-close-all|暂不支持手动断开连接/);
   assert.match(connDetailSrc, /!mobileApp\.flowCloseSupported/);
   assert.match(connDetailSrc, /暂不支持手动断开连接/);
-  assert.match(closeAllSrc, /let inspectSeq = 0;/);
-  assert.match(closeAllSrc, /!mounted \|\| seq !== inspectSeq/);
-  assert.match(closeAllSrc, /discardCloseConnectionsScope\(nextScope\.inventoryId\)/);
 
   // 3. P1-3: Active-profile deletion on mobile (platform_unknown)
   assert.match(profileDeleteSrc, /runtime\.state === 'platform_unknown'/);
@@ -2673,8 +2662,8 @@ test('DeepSeek QA fixes (#1, #2, #3, #4, #6, #7), AppBypassView segmented height
 
   const connsView = readFileSync('src/lib/components/mobile-v2/connections/ConnectionsView.svelte', 'utf8');
   const connDetailView = readFileSync('src/lib/components/mobile-v2/connections/ConnectionDetailView.svelte', 'utf8');
+  assert.doesNotMatch(connsView, /Android 原生连接断开能力待内核接入/, 'ConnectionsView must not contain dev jargon');
   for (const [name, src] of [
-    ['ConnectionsView', connsView],
     ['ConnectionDetailView', connDetailView],
     ['state.svelte.ts', stateSrc],
   ]) {
@@ -2997,7 +2986,6 @@ test('Merged 2A, Site ICO, 32-char limit, sing-box UpdateView, and Dual-Audit Fr
     'src/lib/components/mobile-v2/home/ProfileSwitchSheet.svelte',
     'src/lib/components/mobile-v2/nodes/NodeSortSheet.svelte',
     'src/lib/components/mobile-v2/connections/ConnectionFilterSheet.svelte',
-    'src/lib/components/mobile-v2/connections/CloseAllConnectionsSheet.svelte',
     'src/lib/components/mobile-v2/profiles/ProfileAddSheet.svelte',
     'src/lib/components/mobile-v2/profiles/ProfileMoreSheet.svelte',
     'src/lib/components/mobile-v2/profiles/ProfileDeleteSheet.svelte',
@@ -6303,12 +6291,10 @@ test('Audit-sol fixes #3-#8: focus ring, WCAG contrast tokens, disabled children
     'ProfileDetailView saveError alert must be placed between header and scroll container',
   );
 
-  const connsHeaderEndIdx = connsViewSrc.indexOf('</header>');
-  const connsNoticeIdx = connsViewSrc.indexOf('暂不支持手动断开连接');
-  const connsScrollIdx = connsViewSrc.indexOf('overflow-y-auto');
-  assert.ok(
-    connsHeaderEndIdx > 0 && connsNoticeIdx > connsHeaderEndIdx && connsNoticeIdx < connsScrollIdx,
-    'ConnectionsView unsupported disconnect notice must be placed below </header> and above scroll container',
+  assert.doesNotMatch(
+    connsViewSrc,
+    /批量关闭|connections-close-all|暂不支持手动断开连接/,
+    'ConnectionsView must not display batch close action or orphaned disconnect notice',
   );
 });
 
@@ -6558,4 +6544,38 @@ test('HomeView profile info card, inline refresh beside name, conditional traffi
   assert.match(avatarSrc, /size === 'lg'/);
   assert.doesNotMatch(homeSrc, /(?:^|\s)dark:/, 'HomeView must use m-dark: tokens, never dark:');
   assert.doesNotMatch(homeSrc, /Clash|Karing/i, 'HomeView must not contain Clash or Karing branding');
+});
+
+test('ConnectionsView drops batch close entry while keeping centered 48px header and single-connection disconnect', () => {
+  const connsViewSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionsView.svelte', 'utf8');
+  const connDetailSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionDetailView.svelte', 'utf8');
+  const shellSrc = readFileSync('src/lib/components/mobile-v2/MobileAppShell.svelte', 'utf8');
+  const navSrc = readFileSync('src/lib/features/mobile-v2/navigation.svelte.ts', 'utf8');
+  const historySyncSrc = readFileSync('src/lib/features/mobile-v2/history-sync.ts', 'utf8');
+
+  // 1. ConnectionsView keeps centered 48px "连接" header with no batch-close action
+  assert.match(connsViewSrc, /<div class="relative flex h-\[48px\] items-center justify-center">/);
+  assert.match(
+    connsViewSrc,
+    /<h1 class="truncate text-center text-\[17px\] leading-\[22px\] font-semibold tracking-\[-0\.015em\] text-m-text">连接<\/h1>/,
+  );
+  assert.doesNotMatch(connsViewSrc, /批量关闭/);
+  assert.doesNotMatch(connsViewSrc, /connections-close-all/);
+  assert.doesNotMatch(connsViewSrc, /CloseAllConnectionsSheet/);
+  assert.doesNotMatch(connsViewSrc, /closeAllConnections/);
+  assert.doesNotMatch(connsViewSrc, /暂不支持手动断开连接/);
+  assert.match(connsViewSrc, /mobileNav\.openSheet\(\{ kind: 'connection-filter' \}\)/);
+  assert.match(connsViewSrc, /mobileNav\.open\('connection-detail', \{ flowId: conn\.flowId \}\)/);
+
+  // 2. Single-connection disconnect in ConnectionDetailView remains intact
+  assert.match(connDetailSrc, /mobileApp\.closeConnection\(conn\.flowId\)/);
+  assert.match(connDetailSrc, /断开此连接/);
+  assert.match(connDetailSrc, /!mobileApp\.flowCloseSupported/);
+  assert.match(connDetailSrc, /暂不支持手动断开连接/);
+
+  // 3. Unused connections-close-all sheet entry and component are removed
+  assert.equal(existsSync('src/lib/components/mobile-v2/connections/CloseAllConnectionsSheet.svelte'), false);
+  assert.doesNotMatch(shellSrc, /CloseAllConnectionsSheet|connections-close-all/);
+  assert.doesNotMatch(navSrc, /connections-close-all/);
+  assert.doesNotMatch(historySyncSrc, /connections-close-all/);
 });
