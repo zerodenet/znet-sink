@@ -110,10 +110,18 @@ export type NodeSortBy = 'latency' | 'name' | 'protocol';
 export type ConnProtocolFilter = 'all' | 'tcp' | 'udp' | 'dns';
 export type ConnectionVisualState = 'disconnected' | 'connecting' | 'connected';
 
+export type MobileToastTone = 'success' | 'info' | 'off' | 'error';
+
+export interface MobileToastOptions {
+  tone?: MobileToastTone;
+  highlight?: string;
+}
+
 export interface MobileToast {
   id: number;
   message: string;
   highlight?: string;
+  tone: MobileToastTone;
 }
 
 export interface MobileProbeState {
@@ -1943,6 +1951,36 @@ export function commitPlatformSnapshot(
   };
 }
 
+export const MOBILE_TOAST_DURATION_MS = 3000;
+
+const MOBILE_TOAST_ERROR_RE =
+  /失败|超时|错误|异常|无法|不支持|暂不支持|尚未接入|未确认|未能|无效|为空|请先|请在|请重试|未检测到|未发现|不可用|中断|不能|必须|稍后再试|稍后重试|仅\s*Android|\b(?:error|failed|denied|timeout|invalid)\b/i;
+const MOBILE_TOAST_OFF_RE = /^(?:已断开|已停止|已关闭)|已关闭$|已结束$/;
+
+export function inferMobileToastTone(message: string): MobileToastTone {
+  const trimmed = message.trim();
+  if (!trimmed) return 'info';
+  if (trimmed === '已连接') return 'success';
+  if (MOBILE_TOAST_ERROR_RE.test(trimmed)) return 'error';
+  if (MOBILE_TOAST_OFF_RE.test(trimmed)) return 'off';
+  return 'info';
+}
+
+export function createMobileToastPayload(
+  id: number,
+  message: string,
+  highlightOrOptions?: string | MobileToastOptions,
+  explicitTone?: MobileToastTone,
+): MobileToast {
+  const options: MobileToastOptions =
+    typeof highlightOrOptions === 'string'
+      ? { highlight: highlightOrOptions }
+      : (highlightOrOptions ?? {});
+  const tone = explicitTone ?? options.tone ?? inferMobileToastTone(message);
+  const highlight = options.highlight;
+  return highlight !== undefined ? { id, message, highlight, tone } : { id, message, tone };
+}
+
 function hasTauriBackend(): boolean {
   if (!browser) return false;
   return '__TAURI_INTERNALS__' in window;
@@ -2211,6 +2249,7 @@ class MobileV2AppStore {
   private pendingFlowCloseInventory: FlowCloseInventory | null = null;
   private lastErrorAction: (() => void | Promise<unknown>) | null = null;
   private toastTimer: number | null = null;
+  private demoConnectTimer: number | null = null;
   private toastSeq = 0;
   private probeTimer: number | null = null;
   private probeRunSeq = 0;
@@ -2649,6 +2688,7 @@ class MobileV2AppStore {
       if (this.uptimeTimer != null) window.clearInterval(this.uptimeTimer);
       if (this.probeTimer != null) window.clearInterval(this.probeTimer);
       if (this.toastTimer != null) window.clearTimeout(this.toastTimer);
+      if (this.demoConnectTimer != null) window.clearTimeout(this.demoConnectTimer);
     };
   }
 
@@ -3100,6 +3140,9 @@ class MobileV2AppStore {
       this.syncRuntimeContextRevision();
       if (wasConnected && !this.isConnected) {
         this.resetLiveSessionTelemetry();
+        if (this.activeMobileOpToken === null) {
+          this.showToast('已断开', { tone: 'off' });
+        }
       }
     } finally {
       this.liveVpnStatusInFlight = false;
@@ -3296,13 +3339,17 @@ class MobileV2AppStore {
 
   // ── User Actions ─────────────────────────────────────────────────────
 
-  showToast(message: string, highlight?: string) {
-    this.toast = { id: ++this.toastSeq, message, highlight };
+  showToast(
+    message: string,
+    highlightOrOptions?: string | MobileToastOptions,
+    tone?: MobileToastTone,
+  ) {
+    this.toast = createMobileToastPayload(++this.toastSeq, message, highlightOrOptions, tone);
     if (this.toastTimer != null) window.clearTimeout(this.toastTimer);
     this.toastTimer = window.setTimeout(() => {
       this.toast = null;
       this.toastTimer = null;
-    }, 3200);
+    }, MOBILE_TOAST_DURATION_MS);
   }
 
   clearToast() {
@@ -3368,20 +3415,30 @@ class MobileV2AppStore {
 
     if (!mobileCanDisconnect) {
       if (!this.isConnected && !this.isConnecting && this.profiles.length === 0) {
-        this.showToast('请先导入配置文件');
+        this.showToast('请先导入配置文件', { tone: 'error' });
         return false;
       }
     }
 
     if (DEV_DEMO_ALLOWED && this.demoMode) {
       if (this.demoConnState === 'connected' || this.demoConnState === 'connecting') {
+        if (this.demoConnectTimer != null) {
+          window.clearTimeout(this.demoConnectTimer);
+          this.demoConnectTimer = null;
+        }
         this.demoConnState = 'disconnected';
+        this.showToast('已断开', { tone: 'off' });
         return true;
       }
       this.demoConnState = 'connecting';
-      window.setTimeout(() => {
+      if (this.demoConnectTimer != null) {
+        window.clearTimeout(this.demoConnectTimer);
+      }
+      this.demoConnectTimer = window.setTimeout(() => {
+        this.demoConnectTimer = null;
         if (this.demoConnState === 'connecting') {
           this.demoConnState = 'connected';
+          this.showToast('已连接', { tone: 'success' });
         }
       }, 950);
       return true;
@@ -3420,6 +3477,7 @@ class MobileV2AppStore {
             if (mobileNav.sheet?.kind === 'error') {
               mobileNav.closeSheet();
             }
+            this.showToast('已断开', { tone: 'off' });
           }
           return !this.isConnected;
         } catch (err) {
@@ -3450,7 +3508,7 @@ class MobileV2AppStore {
       }
 
       if (!this.hasActiveProfile) {
-        this.showToast('请先导入配置文件');
+        this.showToast('请先导入配置文件', { tone: 'error' });
         return false;
       }
 
@@ -3486,6 +3544,7 @@ class MobileV2AppStore {
         if (mobileNav.sheet?.kind === 'error') {
           mobileNav.closeSheet();
         }
+        this.showToast('已连接', { tone: 'success' });
         return true;
       } catch (err) {
         if (this.activeMobileOpToken !== opToken) {
@@ -3524,6 +3583,7 @@ class MobileV2AppStore {
           if (mobileNav.sheet?.kind === 'error') {
             mobileNav.closeSheet();
           }
+          this.showToast('已断开', { tone: 'off' });
         }
         return !this.isConnected;
       } catch (err) {
@@ -3541,7 +3601,7 @@ class MobileV2AppStore {
     }
 
     if (guiState.selfTest && !guiState.selfTest.activeProxyConfigId) {
-      this.showToast('请先导入配置文件');
+      this.showToast('请先导入配置文件', { tone: 'error' });
       return false;
     }
 
@@ -3595,6 +3655,7 @@ class MobileV2AppStore {
     if (mobileNav.sheet?.kind === 'error') {
       mobileNav.closeSheet();
     }
+    this.showToast('已连接', { tone: 'success' });
     return true;
   }
 
@@ -3611,7 +3672,7 @@ class MobileV2AppStore {
     if (!res.ok) {
       const msg = res.message || '模式切换未确认，请检查内核状态';
       this.lastActionError = msg;
-      this.showToast(msg);
+      this.showToast(msg, { tone: 'error' });
       return false;
     }
     return true;
@@ -3620,27 +3681,37 @@ class MobileV2AppStore {
   async setSystemProxyEnabled(enabled: boolean) {
     if (this.demoMode) {
       this.demoSystemProxyEnabled = enabled;
+      this.showToast(enabled ? '系统代理已开启' : '系统代理已关闭', {
+        tone: enabled ? 'info' : 'off',
+      });
       return;
     }
     if (!this.systemProxySupported) {
-      this.showToast('当前平台暂不支持系统代理');
+      this.showToast('当前平台暂不支持系统代理', { tone: 'error' });
       return;
     }
     const res = enabled
       ? await guiState.enableSystemProxy({ notify: false })
       : await guiState.disableSystemProxy({ notify: false });
     if (!res.ok) {
-      this.showToast(res.message || '系统代理切换失败');
+      this.showToast(res.message || '系统代理切换失败', { tone: 'error' });
+      return;
     }
+    this.showToast(enabled ? '系统代理已开启' : '系统代理已关闭', {
+      tone: enabled ? 'info' : 'off',
+    });
   }
 
   async setTunEnabled(enabled: boolean) {
     if (this.demoMode) {
       this.demoTunEnabled = enabled;
+      this.showToast(enabled ? 'TUN 模式已开启' : 'TUN 模式已关闭', {
+        tone: enabled ? 'info' : 'off',
+      });
       return;
     }
     if (this.platform?.mobile && !this.vpnSupported) {
-      this.showToast('Android TUN 接管能力尚未接入');
+      this.showToast('Android TUN 接管能力尚未接入', { tone: 'error' });
       return;
     }
     if (this.platform?.mobile && this.vpnSupported) {
@@ -3648,7 +3719,7 @@ class MobileV2AppStore {
         return;
       }
       if (enabled && !this.hasActiveProfile) {
-        this.showToast('请先导入配置文件');
+        this.showToast('请先导入配置文件', { tone: 'error' });
         return;
       }
       guiState.isSwitchingTun = true;
@@ -3664,12 +3735,17 @@ class MobileV2AppStore {
             guiState.tunStatus?.lastError ||
             guiState.tunStatusError ||
             (enabled ? '未能确认 TUN 已开启，请重试' : '未能确认 TUN 已关闭，请重试');
-          this.showToast(message);
+          this.showToast(message, { tone: 'error' });
+        } else {
+          this.showToast(enabled ? 'TUN 模式已开启' : 'TUN 模式已关闭', {
+            tone: enabled ? 'info' : 'off',
+          });
         }
       } catch (err) {
         await Promise.allSettled([guiState.refreshTunStatus(), this.refreshAll()]);
         this.showToast(
           formatMobileErrorMessage(err, enabled ? '开启 TUN 失败' : '关闭 TUN 失败'),
+          { tone: 'error' },
         );
       } finally {
         guiState.isSwitchingTun = false;
@@ -3680,8 +3756,12 @@ class MobileV2AppStore {
       ? await guiState.enableTun({ notify: false })
       : await guiState.disableTun({ notify: false });
     if (!res.ok) {
-      this.showToast(res.message || 'TUN 切换失败');
+      this.showToast(res.message || 'TUN 切换失败', { tone: 'error' });
+      return;
     }
+    this.showToast(enabled ? 'TUN 模式已开启' : 'TUN 模式已关闭', {
+      tone: enabled ? 'info' : 'off',
+    });
   }
 
   async selectProfile(profileId: string) {
