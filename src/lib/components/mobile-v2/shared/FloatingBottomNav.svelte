@@ -9,7 +9,8 @@
 		variants: {
 			active: {
 				true: {
-					btn: 'text-m-blue',
+					btn: 'text-m-blue-text',
+					icon: 'text-m-blue',
 				},
 				false: {
 					btn: 'text-m-sub',
@@ -56,13 +57,13 @@
 		>
 			<span class={styles.icon()}>
 				{#if tab.id === 'home'}
-					<Home size={22} strokeWidth={1.85} aria-hidden="true" />
+					<Home size={24} strokeWidth={1.75} aria-hidden="true" />
 				{:else if tab.id === 'nodes'}
-					<NodesNetIcon size={22} />
+					<NodesNetIcon size={24} strokeWidth={1.75} />
 				{:else if tab.id === 'connections'}
-					<Activity size={22} strokeWidth={1.85} aria-hidden="true" />
+					<Activity size={24} strokeWidth={1.75} aria-hidden="true" />
 				{:else}
-					<Settings size={22} strokeWidth={1.85} aria-hidden="true" />
+					<Settings size={24} strokeWidth={1.75} aria-hidden="true" />
 				{/if}
 			</span>
 			<span>{tab.label}</span>

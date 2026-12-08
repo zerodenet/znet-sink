@@ -130,15 +130,15 @@
 		</Card>
 
 		<!-- Section label + Card 2: 2+3 5-Theme Visual Preview Grid -->
-		<div class="shrink-0 px-7 pt-4 pb-1.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+		<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
 			选择主题
 		</div>
-		<Card variant="mobile" class="mx-4 p-3">
+		<Card variant="mobile" class="mx-4 p-3.5">
 			<RadioGroup.Root
 				aria-label="选择主题"
 				value={mobileTheme.resolved}
 				onValueChange={handleSelectTile}
-				class="grid grid-cols-6 gap-2.5"
+				class="grid grid-cols-6 gap-3"
 			>
 				{#each THEME_TILES as opt (opt.id)}
 					{@const isActive = mobileTheme.resolved === opt.id}
@@ -148,7 +148,7 @@
 						value={opt.id}
 						aria-label={opt.label}
 						onclick={() => handleSelectTile(opt.id)}
-						class="group flex min-h-[148px] flex-col items-center justify-between gap-2.5 rounded-[16px] p-2 transition-[opacity,transform,background-color] duration-150 outline-none active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue {isColorTheme
+						class="group flex flex-col items-center gap-2 rounded-[12px] transition-[opacity,transform,background-color] duration-150 outline-none active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue {isColorTheme
 							? 'col-span-2'
 							: 'col-span-3'} {dimmedForSystem ? 'opacity-60' : 'opacity-100'}"
 					>
@@ -169,7 +169,7 @@
 									></span>
 									{#if selected}
 										<span class="grid size-[18px] place-items-center rounded-full bg-m-accent-solid text-white shadow-xs">
-											<Check size={11} strokeWidth={2.8} />
+											<Check size={12} strokeWidth={2} />
 										</span>
 									{/if}
 								</span>
@@ -216,16 +216,16 @@
 		</Card>
 
 		<!-- Live preview card -->
-		<div class="shrink-0 px-7 pt-4 pb-1.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+		<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
 			当前效果预览
 		</div>
-		<Card variant="mobile" class="mx-4">
-			<div class="flex min-h-[60px] items-center gap-2.5 border-b-[0.5px] border-m-line px-4 py-3">
+		<Card variant="mobile" class="m-divider-list mx-4">
+			<div class="m-divider-row m-divider-inset-badge flex min-h-[60px] items-center gap-2.5 px-4 py-3">
 				<RegionBadge name="香港 IEPL 01" size="sm" />
 				<div class="min-w-0 flex-1">
 					<div class="flex items-center gap-1.5">
 						<span class="truncate text-[15px] leading-[20px] font-medium text-m-text">香港 IEPL 01</span>
-						<span class="inline-flex h-[18px] flex-none items-center rounded-[5px] bg-m-blue-soft px-1.5 text-[11px] leading-none font-medium text-m-blue">
+						<span class="inline-flex h-[18px] flex-none items-center rounded-[var(--m-r-tag)] bg-m-blue-soft px-1.5 text-[11px] leading-none font-medium text-m-blue-text">
 							当前使用
 						</span>
 					</div>
@@ -234,12 +234,12 @@
 					</div>
 				</div>
 				<div class="flex flex-none items-baseline gap-0.5">
-					<span class="font-num tnum text-[17px] leading-none font-medium text-m-green">38</span>
+					<span class="font-num tnum text-[17px] leading-none font-medium text-m-green-text">38</span>
 					<span class="text-[11px] leading-none font-normal text-m-muted">ms</span>
 				</div>
 			</div>
 
-			<div class="flex min-h-[54px] items-center gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
+			<div class="m-divider-row m-divider-inset-text flex min-h-[54px] items-center gap-3 px-4 py-2.5">
 				<div class="min-w-0 flex-1">
 					<div class="text-[15px] leading-[20px] font-normal text-m-text">智能规则分流</div>
 					<div class="mt-0.5 truncate text-[12px] leading-[16px] font-normal text-m-muted">
@@ -253,18 +253,18 @@
 				/>
 			</div>
 
-			<div class="flex items-center justify-between gap-3 px-4 py-3">
+			<div class="m-divider-row m-divider-inset-text flex items-center justify-between gap-3 px-4 py-3">
 				<span class="inline-flex h-[28px] items-center gap-1.5 rounded-full bg-m-accent-solid px-3 text-[12px] leading-none font-medium text-white">
 					<span class="size-1.5 rounded-full bg-white/90" aria-hidden="true"></span>
 					{previewSwitchOn ? '已连接 · 规则模式' : '未连接 · 待机状态'}
 				</span>
 				<div class="flex items-center gap-3 font-num tnum text-[12px] leading-[16px]">
 					<span class="inline-flex items-center gap-0.5 text-m-body">
-						<ArrowDown size={13} strokeWidth={2.3} class="text-m-accent-vivid" aria-hidden="true" />
+						<ArrowDown size={13} strokeWidth={2} class="text-m-accent-vivid" aria-hidden="true" />
 						4.8 MB/s
 					</span>
 					<span class="inline-flex items-center gap-0.5 text-m-body">
-						<ArrowUp size={13} strokeWidth={2.3} class="text-m-green" aria-hidden="true" />
+						<ArrowUp size={13} strokeWidth={2} class="text-m-green" aria-hidden="true" />
 						1.2 MB/s
 					</span>
 				</div>

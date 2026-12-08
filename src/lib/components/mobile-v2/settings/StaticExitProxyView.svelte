@@ -33,9 +33,9 @@
 	import MobileSubHeader from '../shared/MobileSubHeader.svelte';
 
 	const INLINE_INPUT_CLASS =
-		'h-9 rounded-[10px] border border-transparent bg-m-fill/75 px-3 font-num tnum text-[15px] leading-[22px] font-normal text-m-text shadow-none caret-m-blue placeholder:text-m-muted/70 transition-colors focus-visible:border-m-blue/40 focus-visible:bg-m-card focus-visible:shadow-none focus-visible:ring-0 aria-[invalid=true]:border-m-red/50 aria-[invalid=true]:text-m-red m-dark:bg-m-fill m-orange:bg-m-fill/70 m-pink:bg-m-fill/70 m-lavender:bg-m-fill/70';
+		'h-10 rounded-[var(--m-r-field)] border border-transparent bg-m-fill px-3 font-num tnum text-[16px] leading-[22px] font-normal text-m-text shadow-none caret-m-blue placeholder:text-m-placeholder transition-colors focus-visible:border-m-blue/40 focus-visible:bg-m-card focus-visible:shadow-none focus-visible:ring-0 aria-[invalid=true]:border-m-red/50 aria-[invalid=true]:text-m-red-text';
 	const SELECT_TRIGGER_CLASS =
-		'flex h-11 w-auto min-w-0 max-w-[64%] items-center justify-end gap-1.5 rounded-[10px] border-0 bg-transparent px-1 text-right text-[15px] leading-[22px] font-medium text-m-blue shadow-none focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue [&_svg]:text-m-dim';
+		'flex h-11 w-auto min-w-0 max-w-[64%] items-center justify-end gap-1.5 rounded-[var(--m-r-field)] border-0 bg-transparent px-1 text-right text-[15px] leading-[20px] font-medium text-m-blue-text shadow-none focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue [&_svg]:text-m-dim';
 	const SELECT_CONTENT_CLASS =
 		'rounded-[14px] border border-m-line bg-m-card p-1 text-m-text shadow-lg';
 	const SELECT_ITEM_CLASS =
@@ -54,7 +54,7 @@
 		{
 			value: 'auto-fastest',
 			label: '自动选择最快节点',
-			subtitle: '自动挑延迟最低的可用节点转发至静态家宽',
+			subtitle: '自动挑延迟最低的可用节点转发至静态落地节点',
 		},
 		{
 			value: 'specific-group',
@@ -71,7 +71,7 @@
 		{
 			value: 'ai-only',
 			label: '仅 AI 服务',
-			subtitle: 'OpenAI / Claude / Gemini / Antigravity 等，适合家宽固定 IP 场景',
+			subtitle: 'OpenAI / Claude / Gemini / Antigravity 等，适合固定 IP 场景',
 		},
 		{
 			value: 'ai-and-custom',
@@ -156,24 +156,24 @@
 	<MobileSubHeader title="静态出口代理" />
 
 	<form
-		class="flex min-h-0 flex-1 flex-col overflow-y-auto pb-[max(28px,env(safe-area-inset-bottom,0px))] [&::-webkit-scrollbar]:hidden [scrollbar-width:none]"
+		class="flex min-h-0 flex-1 flex-col overflow-y-auto pt-2 pb-[max(28px,env(safe-area-inset-bottom,0px))] [&::-webkit-scrollbar]:hidden [scrollbar-width:none]"
 		onsubmit={handleSaveDraft}
 	>
-		<!-- Honest prototype indicator -->
-		<div class="mx-4 mt-1 mb-3 flex items-center gap-2 rounded-[14px] bg-m-note-bg px-3.5 py-2.5 text-[12px] leading-[17px] font-medium text-m-note-fg">
-			<FlaskConical size={15} strokeWidth={1.9} class="flex-none" aria-hidden="true" />
+		<!-- Unified prototype notice banner (T-07) -->
+		<div class="mx-4 mb-3 flex items-center gap-2 rounded-[var(--m-r-inner)] bg-m-note-bg px-4 py-2.5 text-[12px] leading-[17px] font-normal text-m-note-fg">
+			<FlaskConical size={16} strokeWidth={2} class="flex-none" aria-hidden="true" />
 			<span>界面原型 · 方案确认后接入内核生效</span>
 		</div>
 
 		<!-- Card 1: Mode & Live Chain Visualization -->
-		<div class="shrink-0 px-7 pt-1 pb-1.5 text-[13px] leading-[18px] font-normal text-m-muted">
+		<div class="shrink-0 px-8 pt-2 pb-2 text-[13px] leading-[18px] font-normal text-m-sub">
 			模式与链路示意
 		</div>
-		<Card variant="mobile" class="mx-4 mb-0">
-			<div class="flex min-h-[56px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
+		<Card variant="mobile" class="m-divider-list m-divider-inset-text mx-4 mb-0">
+			<div class="m-divider-row flex min-h-[60px] items-center justify-between gap-3 px-4 py-2.5">
 				<div class="min-w-0 flex-1">
 					<div class="text-[16px] leading-[22px] font-normal text-m-text">启用静态出口代理</div>
-					<div class="mt-0.5 text-[13px] leading-[18px] text-m-muted">
+					<div class="text-[13px] leading-[18px] text-m-sub">
 						开启后按所选链路与范围预览配置草稿
 					</div>
 				</div>
@@ -184,7 +184,7 @@
 				/>
 			</div>
 
-			<div class="border-b-[0.5px] border-m-line px-4 py-3">
+			<div class="m-divider-row px-4 py-3">
 				<SegmentedControl.Root
 					variant="mobile"
 					value={mode}
@@ -200,22 +200,22 @@
 				</SegmentedControl.Root>
 				<p class="mt-2 text-[12px] leading-[17px] text-m-muted">
 					{mode === 'chained'
-						? '链式出口：中转节点 → 静态家宽，适合改善跨境连通性与稳定性。'
-						: '直连出口：本机直连 → 静态家宽，少一跳中转，适合直连可达的静态住宅节点。'}
+						? '链式出口：中转节点 → 静态出口，适合改善跨境连通性与稳定性。'
+						: '直连出口：本机直连 → 静态出口，少一跳中转，适合直连可达的静态落地节点。'}
 				</p>
 			</div>
 
 			<!-- 3-hop / 2-hop chain visualization directly on white card (no nested card, no dangling arrow) -->
-			<div class="px-4 py-3.5">
-				<div class="mb-2.5 text-[12px] leading-[16px] font-medium text-m-muted">
+			<div class="m-divider-row px-4 py-3.5">
+				<div class="mb-2.5 text-[12px] leading-[17px] font-normal text-m-muted">
 					链路预览（{chainHops.length} 跳）
 				</div>
 				{#if chainHops.length <= 2}
 					<div class="flex flex-nowrap items-center gap-2">
 						{#each chainHops as hop, idx (idx)}
 							<span
-								class="{idx === 0 ? 'flex-none' : 'min-w-0 truncate'} rounded-[10px] px-3 py-1.5 text-[13px] leading-[18px] font-medium {idx === chainHops.length - 1
-									? 'bg-m-blue-soft text-m-blue'
+								class="{idx === 0 ? 'flex-none' : 'min-w-0 truncate'} inline-flex h-8 items-center rounded-[8px] px-3 text-[13px] leading-[18px] font-medium {idx === chainHops.length - 1
+									? 'bg-m-blue-soft text-m-blue-text'
 									: 'bg-m-fill text-m-text'}"
 							>
 								{hop}
@@ -229,14 +229,14 @@
 					<div class="flex flex-col items-start gap-1.5">
 						{#each chainHops as hop, idx (idx)}
 							<span
-								class="max-w-full truncate rounded-[10px] px-3 py-1.5 text-[13px] leading-[18px] font-medium {idx === chainHops.length - 1
-									? 'bg-m-blue-soft text-m-blue'
+								class="inline-flex h-8 max-w-full items-center truncate rounded-[8px] px-3 text-[13px] leading-[18px] font-medium {idx === chainHops.length - 1
+									? 'bg-m-blue-soft text-m-blue-text'
 									: 'bg-m-fill text-m-text'}"
 							>
 								{hop}
 							</span>
 							{#if idx < chainHops.length - 1}
-								<ArrowDown size={13} strokeWidth={2} class="ml-3 flex-none text-m-dim" aria-hidden="true" />
+								<ArrowDown size={14} strokeWidth={2} class="ml-3 flex-none text-m-dim" aria-hidden="true" />
 							{/if}
 						{/each}
 					</div>
@@ -245,28 +245,28 @@
 		</Card>
 
 		<!-- Card 2: Static Landing Node -->
-		<div class="shrink-0 px-7 pt-5 pb-1.5 text-[13px] leading-[18px] font-normal text-m-muted">
+		<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal text-m-sub">
 			静态落地节点
 		</div>
-		<Card variant="mobile" class="mx-4 mb-0">
+		<Card variant="mobile" class="m-divider-list m-divider-inset-text mx-4 mb-0">
 			<!-- Quick-fill RFC 5737 sample buttons -->
-			<div class="flex flex-wrap gap-2 border-b-[0.5px] border-m-line px-4 py-3">
+			<div class="m-divider-row flex flex-wrap gap-2 px-4 py-3">
 				{#each STATIC_EXIT_SAMPLES as sample (sample.id)}
 					<button
 						data-slot="surface-button"
 						type="button"
-						class="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-[11px] bg-m-blue-soft px-3 py-2 text-[12px] leading-[16px] font-semibold text-m-blue transition-opacity duration-150 active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						class="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-[var(--m-r-field)] bg-m-blue-soft px-3 py-2 text-[13px] leading-[18px] font-medium text-m-blue-text transition-opacity duration-150 active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 						onclick={() => applySample(sample)}
 					>
-						<Sparkles size={14} strokeWidth={1.9} class="flex-none" aria-hidden="true" />
+						<Sparkles size={14} strokeWidth={2} class="flex-none" aria-hidden="true" />
 						<span class="truncate">{sample.buttonLabel}</span>
 					</button>
 				{/each}
 			</div>
 
 			<!-- Protocol selector -->
-			<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4">
-				<span class="flex-none text-[15px] leading-[22px] text-m-text">协议</span>
+			<div class="m-divider-row flex min-h-[52px] items-center justify-between gap-3 px-4">
+				<span class="flex-none text-[16px] leading-[22px] text-m-text">协议</span>
 				<Select.Root
 					type="single"
 					value={protocol}
@@ -288,21 +288,21 @@
 			</div>
 
 			<!-- Remark name -->
-			<label class="flex min-h-[52px] items-center gap-3 border-b-[0.5px] border-m-line px-4 py-1.5">
-				<span class="w-20 flex-none text-[15px] leading-[22px] text-m-text">备注名称</span>
+			<label class="m-divider-row flex min-h-[52px] items-center gap-3 px-4 py-1.5">
+				<span class="w-20 flex-none text-[16px] leading-[22px] text-m-text">备注名称</span>
 				<Input
 					id="static-exit-name"
 					type="text"
 					bind:value={name}
-					placeholder="如 🇺🇸 美国住宅 SOCKS5"
+					placeholder="如 落地节点 A"
 					autocomplete="off"
 					class={`${INLINE_INPUT_CLASS} min-w-0 flex-1 text-right`}
 				/>
 			</label>
 
 			<!-- Server host -->
-			<label class="flex min-h-[52px] items-center gap-3 border-b-[0.5px] border-m-line px-4 py-1.5">
-				<span class="w-20 flex-none text-[15px] leading-[22px] text-m-text">服务器地址</span>
+			<label class="m-divider-row flex min-h-[52px] items-center gap-3 px-4 py-1.5">
+				<span class="w-20 flex-none text-[16px] leading-[22px] text-m-text">服务器地址</span>
 				<Input
 					id="static-exit-host"
 					type="text"
@@ -316,8 +316,8 @@
 			</label>
 
 			<!-- Port -->
-			<label class="flex min-h-[52px] items-center gap-3 border-b-[0.5px] border-m-line px-4 py-1.5">
-				<span class="w-20 flex-none text-[15px] leading-[22px] text-m-text">端口</span>
+			<label class="m-divider-row flex min-h-[52px] items-center gap-3 px-4 py-1.5">
+				<span class="w-20 flex-none text-[16px] leading-[22px] text-m-text">端口</span>
 				<Input
 					id="static-exit-port"
 					type="text"
@@ -334,8 +334,8 @@
 			</label>
 
 			<!-- Username -->
-			<label class="flex min-h-[52px] items-center gap-3 border-b-[0.5px] border-m-line px-4 py-1.5">
-				<span class="w-20 flex-none text-[15px] leading-[22px] text-m-text">用户名</span>
+			<label class="m-divider-row flex min-h-[52px] items-center gap-3 px-4 py-1.5">
+				<span class="w-20 flex-none text-[16px] leading-[22px] text-m-text">用户名</span>
 				<Input
 					id="static-exit-username"
 					type="text"
@@ -349,9 +349,9 @@
 			</label>
 
 			<!-- Password with show/hide toggle -->
-			<div class="px-4 py-1.5">
-				<div class="flex min-h-[48px] items-center gap-2">
-					<label for="static-exit-password" class="w-20 flex-none text-[15px] leading-[22px] text-m-text">
+			<div class="m-divider-row px-4 py-1.5">
+				<div class="flex min-h-[52px] items-center gap-2">
+					<label for="static-exit-password" class="w-20 flex-none text-[16px] leading-[22px] text-m-text">
 						密码
 					</label>
 					<Input
@@ -372,9 +372,9 @@
 						onclick={() => (showPassword = !showPassword)}
 					>
 						{#if showPassword}
-							<EyeOff size={17} strokeWidth={1.85} aria-hidden="true" />
+							<EyeOff size={18} strokeWidth={1.75} aria-hidden="true" />
 						{:else}
-							<Eye size={17} strokeWidth={1.85} aria-hidden="true" />
+							<Eye size={18} strokeWidth={1.75} aria-hidden="true" />
 						{/if}
 					</button>
 				</div>
@@ -383,23 +383,23 @@
 				</p>
 			</div>
 		</Card>
-		<p class="shrink-0 px-7 pt-1.5 text-[12px] leading-[17px] text-m-muted">
+		<p class="shrink-0 px-8 pt-2 text-[12px] leading-[17px] text-m-muted">
 			示例按钮仅填入 RFC 5737 文档保留网段（198.51.100.x / 203.0.113.x），不含任何真实代理地址。
 		</p>
 
 		<!-- Card 3: Pre-relay Node (only when chained mode) -->
 		{#if mode === 'chained'}
-			<div class="shrink-0 px-7 pt-5 pb-1.5 text-[13px] leading-[18px] font-normal text-m-muted">
+			<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal text-m-sub">
 				前置中转节点
 			</div>
-			<Card variant="mobile" class="mx-4 mb-0">
+			<Card variant="mobile" class="m-divider-list m-divider-inset-text mx-4 mb-0">
 				{#each RELAY_STRATEGY_OPTIONS as option (option.value)}
 					{@const selected = relayStrategy === option.value}
 					<button
 						data-slot="surface-button"
 						type="button"
 						aria-pressed={selected}
-						class="flex min-h-[56px] w-full items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5 text-left transition-colors duration-150 last:border-b-0 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+						class="m-divider-row flex min-h-[60px] w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 						onclick={() => {
 							relayStrategy = option.value;
 							if (option.value === 'specific-group' && !relayGroup && availableGroups.length > 0) {
@@ -408,24 +408,24 @@
 						}}
 					>
 						<span class="min-w-0 flex-1">
-							<span class="block text-[15px] leading-[21px] {selected ? 'font-semibold text-m-blue' : 'font-normal text-m-text'}">
+							<span class="block text-[16px] leading-[22px] {selected ? 'font-medium text-m-blue-text' : 'font-normal text-m-text'}">
 								{option.label}
 							</span>
-							<span class="mt-0.5 block text-[12px] leading-[17px] text-m-muted">
+							<span class="block text-[13px] leading-[18px] text-m-sub">
 								{option.subtitle}
 							</span>
 						</span>
 						{#if selected}
-							<Check size={17} strokeWidth={2.1} class="flex-none text-m-blue" aria-hidden="true" />
+							<Check size={16} strokeWidth={2} class="flex-none text-m-blue" aria-hidden="true" />
 						{/if}
 					</button>
 				{/each}
 
 				{#if relayStrategy === 'specific-group'}
-					<div class="border-t-[0.5px] border-m-line bg-m-fill/40 px-4 py-3">
+					<div class="m-divider-row bg-m-fill/40 px-4 py-3">
 						{#if availableGroups.length > 0}
 							<div class="flex items-center justify-between gap-3">
-								<span class="flex-none text-[14px] font-medium text-m-text">中转分组</span>
+								<span class="flex-none text-[15px] leading-[20px] font-normal text-m-text">中转分组</span>
 								<Select.Root
 									type="single"
 									value={relayGroup || availableGroups[0]}
@@ -444,7 +444,7 @@
 								</Select.Root>
 							</div>
 						{:else}
-							<p class="text-[12px] leading-[18px] text-m-muted">
+							<p class="text-[12px] leading-[17px] text-m-muted">
 								当前暂无可用代理分组，导入订阅后可在此选择中转分组。
 							</p>
 						{/if}
@@ -454,45 +454,45 @@
 		{/if}
 
 		<!-- Card 4: Effective Scope (AI scenarios highlighted) -->
-		<div class="shrink-0 px-7 pt-5 pb-1.5 text-[13px] leading-[18px] font-normal text-m-muted">
+		<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal text-m-sub">
 			生效范围
 		</div>
-		<Card variant="mobile" class="mx-4 mb-0">
+		<Card variant="mobile" class="m-divider-list m-divider-inset-text mx-4 mb-0">
 			{#each SCOPE_OPTIONS as option (option.value)}
 				{@const selected = scope === option.value}
 				<button
 					data-slot="surface-button"
 					type="button"
 					aria-pressed={selected}
-					class="flex min-h-[56px] w-full items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5 text-left transition-colors duration-150 last:border-b-0 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+					class="m-divider-row flex min-h-[60px] w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 					onclick={() => {
 						scope = option.value;
 					}}
 				>
 					<span class="min-w-0 flex-1">
 						<span class="flex items-center gap-1.5">
-							<span class="text-[15px] leading-[21px] {selected ? 'font-semibold text-m-blue' : 'font-normal text-m-text'}">
+							<span class="text-[16px] leading-[22px] {selected ? 'font-medium text-m-blue-text' : 'font-normal text-m-text'}">
 								{option.label}
 							</span>
 							{#if option.value === 'ai-only'}
-								<span class="rounded-full bg-m-blue-soft px-2 py-0.5 text-[10px] leading-[14px] font-medium text-m-blue">
+								<span class="rounded-[var(--m-r-tag)] bg-m-blue-soft px-2 py-0.5 text-[11px] leading-[14px] font-medium text-m-blue-text">
 									推荐
 								</span>
 							{/if}
 						</span>
-						<span class="mt-0.5 block text-[12px] leading-[17px] text-m-muted">
+						<span class="block text-[13px] leading-[18px] text-m-sub">
 							{option.subtitle}
 						</span>
 					</span>
 					{#if selected}
-						<Check size={17} strokeWidth={2.1} class="flex-none text-m-blue" aria-hidden="true" />
+						<Check size={16} strokeWidth={2} class="flex-none text-m-blue" aria-hidden="true" />
 					{/if}
 				</button>
 			{/each}
 
 			{#if scope === 'ai-and-custom'}
-				<div class="border-t-[0.5px] border-m-line px-4 py-3 transition-colors focus-within:bg-m-fill/60">
-					<label for="static-exit-custom-domains" class="block text-[12px] leading-[17px] font-medium text-m-muted">
+				<div class="m-divider-row px-4 py-3 transition-colors focus-within:bg-m-fill/60">
+					<label for="static-exit-custom-domains" class="block text-[13px] leading-[18px] font-normal text-m-sub">
 						自定义补充域名（每行一个，仅原型预览）
 					</label>
 					<Textarea
@@ -503,7 +503,7 @@
 						autocomplete="off"
 						autocapitalize="off"
 						spellcheck={false}
-						class="mt-1.5 min-h-[64px] rounded-[10px] border border-transparent bg-m-fill/75 px-3 py-2 font-num tnum text-[13px] leading-[20px] text-m-text shadow-none caret-m-blue placeholder:text-m-muted/70 transition-colors focus-visible:border-m-blue/40 focus-visible:bg-m-card focus-visible:shadow-none focus-visible:ring-0 m-dark:bg-m-fill m-orange:bg-m-fill/70 m-pink:bg-m-fill/70 m-lavender:bg-m-fill/70"
+						class="mt-1.5 min-h-[64px] rounded-[var(--m-r-field)] border border-transparent bg-m-fill px-3 py-2 font-num tnum text-[14px] leading-[20px] text-m-text shadow-none caret-m-blue placeholder:text-m-placeholder transition-colors focus-visible:border-m-blue/40 focus-visible:bg-m-card focus-visible:shadow-none focus-visible:ring-0"
 					/>
 				</div>
 			{/if}
@@ -512,7 +512,7 @@
 		{#if formError || !validation.ok}
 			<p
 				role="alert"
-				class="mx-4 mt-3 rounded-[12px] bg-m-red-soft px-3.5 py-2.5 text-[12px] leading-[18px] font-medium text-m-red"
+				class="mx-4 mt-3 rounded-[12px] bg-m-red-soft px-3.5 py-2.5 text-[12px] leading-[17px] font-medium text-m-red-text"
 			>
 				{formError || (!validation.ok ? validation.error : '')}
 			</p>
@@ -523,7 +523,7 @@
 				data-slot="surface-button"
 				type="submit"
 				disabled={!validation.ok}
-				class="flex min-h-[50px] w-full items-center justify-center rounded-[14px] bg-m-accent-solid text-[16px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+				class="flex min-h-[50px] w-full items-center justify-center rounded-[var(--m-r-cta)] bg-m-accent-solid text-[16px] leading-[22px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 			>
 				保存原型草稿
 			</button>

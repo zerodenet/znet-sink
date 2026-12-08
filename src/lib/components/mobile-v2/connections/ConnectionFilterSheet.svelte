@@ -20,7 +20,7 @@
 	}}
 >
 	<Sheet.Content variant="mobile" title="按协议筛选">
-		<Card variant="mobile" class="mb-3 rounded-2xl">
+		<Card variant="mobile" class="m-divider-list m-divider-inset-text mb-3 rounded-[var(--m-r-card-sheet)]">
 			{#each OPTIONS as opt (opt.id)}
 				{@const active = mobileApp.connProtocolFilter === opt.id}
 				<button
@@ -28,13 +28,13 @@
 					type="button"
 					aria-pressed={active}
 					onclick={() => mobileApp.setConnProtocolFilter(opt.id)}
-					class="flex min-h-[48px] w-full items-center justify-between border-b-[0.5px] border-m-line px-4 py-3 text-left text-[15px] leading-[1.35] last:border-b-0 active:bg-m-bg focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue {active
-						? 'font-semibold text-m-blue'
-						: 'font-medium text-m-text'}"
+					class="m-divider-row flex min-h-[48px] w-full items-center justify-between px-4 py-3 text-left text-[16px] leading-[22px] active:bg-m-bg focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue {active
+						? 'font-medium text-m-blue-text'
+						: 'font-normal text-m-text'}"
 				>
 					<span>{opt.label}</span>
 					{#if active}
-						<Check size={18} strokeWidth={2.4} class="flex-none text-m-blue" aria-hidden="true" />
+						<Check size={18} strokeWidth={1.75} class="flex-none text-m-blue" aria-hidden="true" />
 					{/if}
 				</button>
 			{/each}
@@ -44,7 +44,7 @@
 			data-slot="surface-button"
 			type="button"
 			onclick={() => mobileNav.closeSheet()}
-			class="flex h-[50px] w-full items-center justify-center rounded-[14px] bg-m-card text-[16px] font-semibold text-m-text shadow-(--m-card-shadow) active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+			class="flex h-[50px] w-full items-center justify-center rounded-[var(--m-r-cta)] bg-m-card text-[16px] leading-[22px] font-medium text-m-blue-text shadow-(--m-card-shadow) active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 		>
 			取消
 		</button>

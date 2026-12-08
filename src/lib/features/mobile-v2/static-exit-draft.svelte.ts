@@ -42,25 +42,25 @@ export interface StaticExitSamplePreset {
 export const STATIC_EXIT_SAMPLES: readonly StaticExitSamplePreset[] = [
 	{
 		id: 'us-residential-socks5',
-		buttonLabel: '美国住宅',
+		buttonLabel: '示例落地 A',
 		patch: {
 			protocol: 'socks5',
-			name: '🇺🇸 美国住宅 SOCKS5',
+			name: '示例落地 A',
 			host: '198.51.100.24',
 			port: '1080',
-			username: 'res_us_demo',
+			username: 'demo_user_a',
 			password: 'demo-pass-2026',
 		},
 	},
 	{
 		id: 'jp-residential-http',
-		buttonLabel: '日本家宽',
+		buttonLabel: '示例落地 B',
 		patch: {
 			protocol: 'http',
-			name: '🇯🇵 日本家宽 HTTP',
+			name: '示例落地 B',
 			host: '203.0.113.88',
 			port: '8080',
-			username: 'res_jp_demo',
+			username: 'demo_user_b',
 			password: 'demo-pass-2026',
 		},
 	},
@@ -166,7 +166,7 @@ export function buildStaticExitChainPreview(
 	const trimmedHost = draft.host.trim();
 	const protoLabel = formatStaticExitProtocolLabel(draft.protocol);
 	const landingLabel =
-		trimmedName || (trimmedHost ? `${protoLabel} · ${trimmedHost}` : `静态家宽（${protoLabel}）`);
+		trimmedName || (trimmedHost ? `${protoLabel} · ${trimmedHost}` : `静态出口（${protoLabel}）`);
 
 	if (draft.mode === 'direct') {
 		return ['本机', landingLabel];

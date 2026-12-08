@@ -60,6 +60,7 @@
 
 	let activeTab = $state<LeakCheckTab>('dns');
 	let lastInitialTabProp = $state<string | undefined>(undefined);
+	let bodyScrolled = $state(false);
 
 	$effect(() => {
 		if (initialTab !== lastInitialTabProp) {
@@ -780,25 +781,25 @@
 
 	function toneBadgeClass(tone: AuditTone): string {
 		if (tone === 'ok') {
-			return 'bg-[#E8F8EE] text-[#1D8A46] m-dark:bg-[#143020] m-dark:text-[#4AE07A] m-orange:bg-[#E8F6EE] m-orange:text-[#1E7F45] m-pink:bg-[#E7F6EE] m-pink:text-[#1E7F4E] m-lavender:bg-[#E6F4EE] m-lavender:text-[#2B7557]';
+			return 'bg-[#E8F8EE] text-m-green-text m-dark:bg-[#143020] m-orange:bg-[#E8F6EE] m-pink:bg-[#E7F6EE] m-lavender:bg-[#E6F4EE]';
 		}
 		if (tone === 'risk') {
-			return 'bg-m-red-soft text-m-red';
+			return 'bg-m-red-soft text-m-red-text';
 		}
 		if (tone === 'warn') {
 			return 'bg-m-note-bg text-m-note-fg';
 		}
 		if (tone === 'info') {
-			return 'bg-m-blue-soft text-m-blue';
+			return 'bg-m-blue-soft text-m-blue-text';
 		}
 		return 'bg-m-fill text-m-muted';
 	}
 
 	function toneTextClass(tone: AuditTone): string {
-		if (tone === 'ok') return 'text-m-green';
-		if (tone === 'risk') return 'text-m-red';
-		if (tone === 'warn') return 'text-m-amber';
-		return 'text-m-body';
+		if (tone === 'ok') return 'text-m-green-text';
+		if (tone === 'risk') return 'text-m-red-text';
+		if (tone === 'warn') return 'text-m-amber-text';
+		return 'text-m-sub';
 	}
 
 	function isStackedDetailRow(row: AuditRow): boolean {
@@ -850,7 +851,7 @@
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col overflow-hidden bg-m-bg">
-	<MobileSubHeader title="泄漏检测" />
+	<MobileSubHeader title="泄漏检测" scrolled={bodyScrolled} />
 
 	<!-- Full-width segmented tab bar + single check trigger -->
 	<div class="shrink-0 bg-m-bg px-4 pt-1 pb-2.5">
@@ -877,12 +878,12 @@
 			data-slot="surface-button"
 			type="button"
 			disabled={isBusy}
-			class="mt-2.5 flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-[12px] bg-m-blue-soft px-3.5 text-[14px] leading-[20px] font-semibold text-m-blue transition-opacity duration-150 active:opacity-75 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+			class="mt-2.5 flex min-h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-accent-solid px-4 text-[16px] leading-[22px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 			onclick={() => void runCurrentTabProbe()}
 		>
 			<RotateCw
-				size={15}
-				strokeWidth={1.9}
+				size={18}
+				strokeWidth={1.75}
 				class={isBusy ? 'animate-spin' : ''}
 				aria-hidden="true"
 			/>
@@ -890,21 +891,26 @@
 		</button>
 	</div>
 
-	<div class="flex min-h-0 flex-1 flex-col overflow-y-auto pb-[max(28px,env(safe-area-inset-bottom,0px))] [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
+	<div
+		class="flex min-h-0 flex-1 flex-col overflow-y-auto pb-[max(28px,env(safe-area-inset-bottom,0px))] [&::-webkit-scrollbar]:hidden [scrollbar-width:none]"
+		onscroll={(e) => {
+			bodyScrolled = e.currentTarget.scrollTop > 2;
+		}}
+	>
 		<!-- 1. Single page-top demo notice (only in demo preview) -->
 		{#if isDemoPreview}
 			<div
 				role="status"
 				class="mx-4 mt-1 mb-3 flex items-center gap-2 rounded-[14px] bg-m-note-bg px-3.5 py-2.5 text-[12px] leading-[17px] font-medium text-m-note-fg"
 			>
-				<Info size={15} strokeWidth={2} class="flex-none" aria-hidden="true" />
+				<Info size={16} strokeWidth={1.75} class="flex-none" aria-hidden="true" />
 				<span>演示模式 · 当前为 RFC 5737 示例数据，接入内核后可执行真实检测</span>
 			</div>
 		{/if}
 
 		{#if activeTab === 'dns'}
 			<!-- 2. Status Summary Card (DNS) -->
-			<div class="shrink-0 px-7 pt-1 pb-1.5 text-[13px] leading-[18px] font-normal text-m-muted">
+			<div class="shrink-0 px-8 pt-3 pb-2 text-[13px] leading-[18px] font-normal text-m-muted">
 				状态摘要
 			</div>
 			<Card variant="mobile" class="mx-4 mb-0">
@@ -914,13 +920,13 @@
 						aria-hidden="true"
 					>
 						{#if dnsSummaryCard.tone === 'ok'}
-							<ShieldCheck size={17} strokeWidth={1.9} />
+							<ShieldCheck size={18} strokeWidth={1.75} />
 						{:else if dnsSummaryCard.tone === 'risk'}
-							<ShieldAlert size={17} strokeWidth={1.9} />
+							<ShieldAlert size={18} strokeWidth={1.75} />
 						{:else if dnsSummaryCard.tone === 'warn'}
-							<AlertTriangle size={17} strokeWidth={1.9} />
+							<AlertTriangle size={18} strokeWidth={1.75} />
 						{:else}
-							<Info size={17} strokeWidth={1.9} />
+							<Info size={18} strokeWidth={1.75} />
 						{/if}
 					</span>
 					<div class="min-w-0 flex-1">
@@ -939,7 +945,7 @@
 							<ul class="mb-2.5 space-y-1.5 text-[12px] leading-[18px] text-m-sub">
 								{#each dnsAudit.risks.slice(1) as risk}
 									<li class="flex items-start gap-1.5">
-										<AlertTriangle size={14} strokeWidth={1.85} class="mt-0.5 flex-none text-m-amber" aria-hidden="true" />
+										<AlertTriangle size={14} strokeWidth={1.75} class="mt-0.5 flex-none text-m-amber" aria-hidden="true" />
 										<span>{risk}</span>
 									</li>
 								{/each}
@@ -948,10 +954,10 @@
 						<button
 							data-slot="surface-button"
 							type="button"
-							class="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-[12px] bg-m-blue-soft px-3 text-[14px] leading-[20px] font-semibold text-m-blue transition-opacity duration-150 active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+							class="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-[12px] bg-m-blue-soft px-3 text-[14px] leading-[20px] font-semibold text-m-blue-text transition-opacity duration-150 active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 							onclick={() => mobileNav.open('dns')}
 						>
-							<SlidersHorizontal size={15} strokeWidth={1.9} aria-hidden="true" />
+							<SlidersHorizontal size={16} strokeWidth={1.75} aria-hidden="true" />
 							<span>去 DNS 设置</span>
 						</button>
 					</div>
@@ -959,14 +965,14 @@
 			</Card>
 
 			<!-- 3. Measured Evidence Card: Domain Resolution Probe -->
-			<div class="shrink-0 px-7 pt-5 pb-1.5 text-[13px] leading-[18px] font-normal text-m-muted">
+			<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal text-m-muted">
 				域名解析探测
 			</div>
-			<Card variant="mobile" class="mx-4 mb-0">
+			<Card variant="mobile" class="m-divider-list mx-4 mb-0">
 				{#if dnsProbePhase === 'blocked'}
 					<div class="px-4 py-4">
 						<div class="flex items-start gap-2.5">
-							<ShieldAlert size={18} strokeWidth={1.85} class="mt-0.5 flex-none text-m-amber" aria-hidden="true" />
+							<ShieldAlert size={18} strokeWidth={1.75} class="mt-0.5 flex-none text-m-amber" aria-hidden="true" />
 							<div class="min-w-0 flex-1">
 								<div class="text-[15px] leading-[21px] font-medium text-m-text">
 									需连接代理后执行实时解析探测
@@ -979,21 +985,21 @@
 					</div>
 				{:else if dnsProbePhase === 'running'}
 					<div class="flex items-center gap-2.5 px-4 py-4 text-[14px] text-m-sub" role="status">
-						<RotateCw size={16} strokeWidth={1.9} class="flex-none animate-spin text-m-blue" aria-hidden="true" />
+						<RotateCw size={16} strokeWidth={1.75} class="flex-none animate-spin text-m-blue" aria-hidden="true" />
 						<span>正在通过内核探测代表性域名解析…</span>
 					</div>
 				{:else if dnsProbePhase === 'error'}
 					<div class="px-4 py-4">
-						<p role="alert" class="text-[13px] leading-[19px] font-normal text-m-red">
+						<p role="alert" class="text-[13px] leading-[19px] font-normal text-m-red-text">
 							{dnsProbeError || '内核域名解析探测失败，请确认内核已运行后点击上方重新检测。'}
 						</p>
 					</div>
 				{:else if dnsProbePhase === 'done' && dnsProbeResults.length > 0}
 					{#each dnsProbeResults as item (item.domain)}
-						<div class="border-b-[0.5px] border-m-line px-4 py-3 last:border-b-0">
+						<div class="m-divider-row m-divider-inset-text px-4 py-3">
 							<div class="flex items-center justify-between gap-2">
 								<div class="min-w-0">
-									<span class="font-num tnum text-[15px] leading-[20px] font-semibold text-m-text">
+									<span class="font-num tnum text-[16px] leading-[22px] font-medium text-m-text">
 										{item.domain}
 									</span>
 									<span class="ml-1.5 text-[12px] text-m-muted">{item.scopeLabel}</span>
@@ -1006,14 +1012,14 @@
 							</div>
 
 							{#if item.status === 'error'}
-								<p class="mt-1.5 text-[12px] leading-[18px] text-m-red">
+								<p class="mt-1.5 text-[12px] leading-[18px] text-m-red-text">
 									{item.errorMessage || '解析失败'}
 								</p>
 							{:else}
 								<div class="mt-1.5 flex flex-wrap items-center gap-1.5">
 									{#if item.addresses.length > 0}
 										{#each item.addresses as addr}
-											<span class="rounded-[8px] bg-m-fill px-2 py-0.5 font-num tnum text-[12px] leading-[18px] text-m-body">
+											<span class="rounded-[var(--m-r-tag)] bg-m-fill px-2 py-0.5 font-num tnum text-[12px] leading-[18px] text-m-body">
 												{addr}
 											</span>
 										{/each}
@@ -1021,7 +1027,7 @@
 										<span class="text-[12px] text-m-muted">未返回解析地址记录</span>
 									{/if}
 									{#if item.hasFakeIp}
-										<span class="rounded-[8px] bg-m-blue-soft px-2 py-0.5 text-[11px] font-medium text-m-blue">
+										<span class="rounded-[var(--m-r-tag)] bg-m-blue-soft px-2 py-0.5 text-[11px] font-medium text-m-blue-text">
 											Fake-IP 接管
 										</span>
 									{/if}
@@ -1041,7 +1047,7 @@
 					{/each}
 
 					{#if !isDemoPreview && (dnsDiagnosticsNote || dnsProbeCheckedAt)}
-						<div class="border-t-[0.5px] border-m-line bg-m-fill/45 px-4 py-2.5 text-[12px] leading-[17px] text-m-muted">
+						<div class="bg-m-fill/45 px-4 py-2.5 text-[12px] leading-[17px] text-m-muted">
 							{#if dnsDiagnosticsNote}
 								<div>{dnsDiagnosticsNote}</div>
 							{/if}
@@ -1060,13 +1066,13 @@
 			</Card>
 
 			<!-- 4. Config Details Card (DNS) -->
-			<div class="shrink-0 px-7 pt-5 pb-1.5 text-[13px] leading-[18px] font-normal text-m-muted">
+			<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal text-m-muted">
 				配置明细
 			</div>
-			<Card variant="mobile" class="mx-4 mb-0">
+			<Card variant="mobile" class="m-divider-list mx-4 mb-0">
 				{#each dnsAudit.rows as row (row.id)}
 					{#if isStackedDetailRow(row)}
-						<div class="flex flex-col items-start gap-1 border-b-[0.5px] border-m-line px-4 py-3 last:border-b-0">
+						<div class="m-divider-row m-divider-inset-text flex flex-col items-start gap-1 px-4 py-3">
 							<span class="text-[15px] leading-[20px] font-normal text-m-text">
 								{row.label}
 							</span>
@@ -1075,11 +1081,11 @@
 							</span>
 						</div>
 					{:else}
-						<div class="flex min-h-[46px] items-center justify-between gap-4 border-b-[0.5px] border-m-line px-4 py-2.5 last:border-b-0">
+						<div class="m-divider-row m-divider-inset-text flex min-h-[48px] items-center justify-between gap-4 px-4 py-2.5">
 							<span class="flex-none text-[15px] leading-[20px] font-normal text-m-text">
 								{row.label}
 							</span>
-							<span class="min-w-0 truncate text-right font-num tnum text-[14px] leading-[20px] font-normal {toneTextClass(row.tone)}">
+							<span class="min-w-0 truncate text-right font-num tnum text-[15px] leading-[20px] font-normal {toneTextClass(row.tone)}">
 								{row.value}
 							</span>
 						</div>
@@ -1088,7 +1094,7 @@
 			</Card>
 
 			<!-- 5. Third-Party Deep Verification (DNS) -->
-			<div class="shrink-0 px-7 pt-5 pb-1.5 text-[13px] leading-[18px] font-normal text-m-muted">
+			<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal text-m-muted">
 				第三方深度复验
 			</div>
 			<Card variant="mobile" class="mx-4 mb-0">
@@ -1099,23 +1105,28 @@
 					onclick={() => void handleOpenExternalCheck(BROWSERLEAKS_URLS.dns, 'BrowserLeaks DNS 检测')}
 				>
 					<span class="grid size-8 flex-none place-items-center rounded-[10px] bg-m-blue-soft text-m-blue" aria-hidden="true">
-						<Globe size={16} strokeWidth={1.85} />
+						<Globe size={18} strokeWidth={1.75} />
 					</span>
 					<span class="min-w-0 flex-1">
-						<span class="block text-[15px] leading-[21px] font-medium text-m-text">
-							前往 BrowserLeaks DNS 检测
+						<span class="flex items-baseline justify-between gap-2">
+							<span class="truncate text-[15px] leading-[21px] font-medium text-m-text">
+								BrowserLeaks DNS 检测
+							</span>
+							<span class="flex-none font-num tnum text-[12px] leading-[16px] font-normal text-m-muted">
+								browserleaks.com/dns
+							</span>
 						</span>
 						<span class="mt-0.5 block truncate text-[12px] leading-[17px] text-m-muted">
-							在系统浏览器复验外部可见 DNS 解析服务器（browserleaks.com/dns）
+							在系统浏览器中打开
 						</span>
 					</span>
-					<ArrowUpRight size={17} strokeWidth={1.85} class="flex-none text-m-dim" aria-hidden="true" />
+					<ArrowUpRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
 				</button>
 			</Card>
 		{:else}
 			<!-- PROXY TAB: unified 1 -> 2 -> 3 -> 4 -> 5 order -->
 			<!-- 2. Status Summary Card (Proxy) -->
-			<div class="shrink-0 px-7 pt-1 pb-1.5 text-[13px] leading-[18px] font-normal text-m-muted">
+			<div class="shrink-0 px-8 pt-3 pb-2 text-[13px] leading-[18px] font-normal text-m-muted">
 				状态摘要
 			</div>
 			<Card variant="mobile" class="mx-4 mb-0">
@@ -1125,13 +1136,13 @@
 						aria-hidden="true"
 					>
 						{#if proxySummaryCard.tone === 'ok'}
-							<ShieldCheck size={17} strokeWidth={1.9} />
+							<ShieldCheck size={18} strokeWidth={1.75} />
 						{:else if proxySummaryCard.tone === 'risk'}
-							<ShieldAlert size={17} strokeWidth={1.9} />
+							<ShieldAlert size={18} strokeWidth={1.75} />
 						{:else if proxySummaryCard.tone === 'warn'}
-							<AlertTriangle size={17} strokeWidth={1.9} />
+							<AlertTriangle size={18} strokeWidth={1.75} />
 						{:else}
-							<Info size={17} strokeWidth={1.9} />
+							<Info size={18} strokeWidth={1.75} />
 						{/if}
 					</span>
 					<div class="min-w-0 flex-1">
@@ -1149,7 +1160,7 @@
 						<ul class="space-y-1.5 text-[12px] leading-[18px] text-m-sub">
 							{#each proxyAudit.risks.slice(1) as risk}
 								<li class="flex items-start gap-1.5">
-									<AlertTriangle size={14} strokeWidth={1.85} class="mt-0.5 flex-none text-m-amber" aria-hidden="true" />
+									<AlertTriangle size={14} strokeWidth={1.75} class="mt-0.5 flex-none text-m-amber" aria-hidden="true" />
 									<span>{risk}</span>
 								</li>
 							{/each}
@@ -1159,18 +1170,18 @@
 			</Card>
 
 			<!-- 3A. Measured Evidence Card: Exit IP Probe -->
-			<div class="shrink-0 px-7 pt-5 pb-1.5 text-[13px] leading-[18px] font-normal text-m-muted">
+			<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal text-m-muted">
 				出口 IP 探测
 			</div>
-			<Card variant="mobile" class="mx-4 mb-0">
+			<Card variant="mobile" class="m-divider-list mx-4 mb-0">
 				{#if ipProbePhase === 'running'}
 					<div class="flex items-center gap-2.5 px-4 py-4 text-[14px] text-m-sub" role="status">
-						<RotateCw size={16} strokeWidth={1.9} class="flex-none animate-spin text-m-blue" aria-hidden="true" />
+						<RotateCw size={16} strokeWidth={1.75} class="flex-none animate-spin text-m-blue" aria-hidden="true" />
 						<span>正在探测当前出口公网 IP 与归属地…</span>
 					</div>
 				{:else if ipProbePhase === 'error'}
 					<div class="px-4 py-4">
-						<p role="alert" class="text-[13px] leading-[19px] text-m-red">
+						<p role="alert" class="text-[13px] leading-[19px] text-m-red-text">
 							{ipProbeError || '出口 IP 探测失败，请检查网络后点击上方重新检测。'}
 						</p>
 					</div>
@@ -1180,7 +1191,7 @@
 							class="mt-0.5 grid size-8 flex-none place-items-center rounded-[10px] {toneBadgeClass('warn')}"
 							aria-hidden="true"
 						>
-							<AlertTriangle size={17} strokeWidth={1.9} />
+							<AlertTriangle size={18} strokeWidth={1.75} />
 						</span>
 						<div class="min-w-0 flex-1">
 							<div class="text-[15px] leading-[21px] font-semibold text-m-text">
@@ -1192,7 +1203,7 @@
 						</div>
 					</div>
 				{:else if ipProbePhase === 'done' && ipProbeResult}
-					<div class="border-b-[0.5px] border-m-line px-4 py-3.5">
+					<div class="m-divider-row m-divider-inset-text px-4 py-3.5">
 						<div class="flex items-baseline justify-between gap-2">
 							<span class="text-[12px] font-medium text-m-muted">
 								{ipSampledWhileDisconnected
@@ -1209,29 +1220,29 @@
 							{ipProbeResult.probe.ip}
 						</div>
 						{#if ipSampledWhileDisconnected}
-							<p class="mt-1 text-[12px] leading-[17px] text-m-amber">
+							<p class="mt-1 text-[12px] leading-[17px] text-m-amber-text">
 								应用代理未连接；结果反映当前系统网络路径，非本应用代理出口结果。
 							</p>
 						{:else if ipSampledWithoutVerifiedCapture}
-							<p class="mt-1 text-[12px] leading-[17px] text-m-amber">
+							<p class="mt-1 text-[12px] leading-[17px] text-m-amber-text">
 								当前未确认 TUN 全流量接管；结果反映系统网络路径出口，不作为应用代理接管证明。
 							</p>
 						{/if}
 					</div>
-					<div class="flex min-h-[46px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
+					<div class="m-divider-row m-divider-inset-text flex min-h-[48px] items-center justify-between gap-3 px-4 py-2.5">
 						<span class="flex-none text-[15px] text-m-text">国家 / 地区</span>
-						<span class="min-w-0 truncate text-right text-[14px] text-m-body">
+						<span class="min-w-0 truncate text-right text-[15px] leading-[20px] text-m-sub">
 							{formatLocationText(ipProbeResult.probe)}
 						</span>
 					</div>
-					<div class="flex min-h-[46px] items-center justify-between gap-3 px-4 py-2.5">
+					<div class="m-divider-row m-divider-inset-text flex min-h-[48px] items-center justify-between gap-3 px-4 py-2.5">
 						<span class="flex-none text-[15px] text-m-text">ISP / ASN 组织</span>
-						<span class="min-w-0 truncate text-right font-num tnum text-[14px] text-m-body">
+						<span class="min-w-0 truncate text-right font-num tnum text-[15px] leading-[20px] text-m-sub">
 							{ipProbeResult.probe.org || ipProbeResult.probe.isp || '未返回运营商信息'}
 						</span>
 					</div>
 					{#if !isDemoPreview && ipProbeCheckedAt}
-						<div class="border-t-[0.5px] border-m-line bg-m-fill/45 px-4 py-2 font-num tnum text-[12px] text-m-muted">
+						<div class="bg-m-fill/45 px-4 py-2 font-num tnum text-[12px] text-m-muted">
 							探测时间：{ipProbeCheckedAt}
 						</div>
 					{/if}
@@ -1243,13 +1254,13 @@
 			</Card>
 
 			<!-- 3B. Measured Evidence Card: WebRTC ICE Probe -->
-			<div class="shrink-0 px-7 pt-5 pb-1.5 text-[13px] leading-[18px] font-normal text-m-muted">
+			<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal text-m-muted">
 				WebRTC ICE 探测
 			</div>
-			<Card variant="mobile" class="mx-4 mb-0">
+			<Card variant="mobile" class="m-divider-list mx-4 mb-0">
 				{#if webrtcPhase === 'unsupported'}
 					<div class="flex items-start gap-2.5 px-4 py-4">
-						<Info size={17} strokeWidth={1.85} class="mt-0.5 flex-none text-m-muted" aria-hidden="true" />
+						<Info size={18} strokeWidth={1.75} class="mt-0.5 flex-none text-m-muted" aria-hidden="true" />
 						<div class="min-w-0 flex-1">
 							<div class="text-[15px] leading-[21px] font-medium text-m-text">
 								当前 WebView 不支持 WebRTC 探测
@@ -1261,16 +1272,16 @@
 					</div>
 				{:else if webrtcPhase === 'running'}
 					<div class="flex items-center gap-2.5 px-4 py-4 text-[14px] text-m-sub" role="status">
-						<Radio size={16} strokeWidth={1.9} class="flex-none animate-pulse text-m-blue" aria-hidden="true" />
+						<Radio size={16} strokeWidth={1.75} class="flex-none animate-pulse text-m-blue" aria-hidden="true" />
 						<span>正在采集 WebRTC STUN/ICE 候选地址（最长 2.5 秒）…</span>
 					</div>
 				{:else if webrtcPhase === 'demo'}
-					<div class="flex items-start gap-3 border-b-[0.5px] border-m-line px-4 py-3.5">
+					<div class="m-divider-row m-divider-inset-text flex items-start gap-3 px-4 py-3.5">
 						<span
 							class="mt-0.5 grid size-8 flex-none place-items-center rounded-[10px] {toneBadgeClass('neutral')}"
 							aria-hidden="true"
 						>
-							<Info size={17} strokeWidth={1.9} />
+							<Info size={18} strokeWidth={1.75} />
 						</span>
 						<div class="min-w-0 flex-1">
 							<div class="text-[15px] leading-[21px] font-semibold text-m-text">
@@ -1282,27 +1293,27 @@
 						</div>
 					</div>
 
-					<div class="flex min-h-[46px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
+					<div class="m-divider-row m-divider-inset-text flex min-h-[48px] items-center justify-between gap-3 px-4 py-2.5">
 						<span class="flex-none text-[14px] text-m-text">mDNS 匿名候选（.local）</span>
-						<span class="min-w-0 truncate text-right font-num tnum text-[13px] text-m-muted">未采样</span>
+						<span class="min-w-0 truncate text-right font-num tnum text-[14px] text-m-sub">未采样</span>
 					</div>
 
-					<div class="flex min-h-[46px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
+					<div class="m-divider-row m-divider-inset-text flex min-h-[48px] items-center justify-between gap-3 px-4 py-2.5">
 						<span class="flex-none text-[14px] text-m-text">局域网私网 IP</span>
-						<span class="min-w-0 truncate text-right font-num tnum text-[13px] text-m-muted">—</span>
+						<span class="min-w-0 truncate text-right font-num tnum text-[14px] text-m-sub">—</span>
 					</div>
 
-					<div class="flex min-h-[46px] items-center justify-between gap-3 px-4 py-2.5">
+					<div class="m-divider-row m-divider-inset-text flex min-h-[48px] items-center justify-between gap-3 px-4 py-2.5">
 						<span class="flex-none text-[14px] text-m-text">公网反射 IP（srflx）</span>
-						<span class="min-w-0 truncate text-right font-num tnum text-[13px] text-m-muted">—</span>
+						<span class="min-w-0 truncate text-right font-num tnum text-[14px] text-m-sub">—</span>
 					</div>
 				{:else if webrtcPhase === 'error'}
-					<div class="flex items-start gap-3 border-b-[0.5px] border-m-line px-4 py-3.5">
+					<div class="m-divider-row m-divider-inset-text flex items-start gap-3 px-4 py-3.5">
 						<span
 							class="mt-0.5 grid size-8 flex-none place-items-center rounded-[10px] {toneBadgeClass('risk')}"
 							aria-hidden="true"
 						>
-							<ShieldAlert size={17} strokeWidth={1.9} />
+							<ShieldAlert size={18} strokeWidth={1.75} />
 						</span>
 						<div class="min-w-0 flex-1">
 							<div class="flex items-baseline justify-between gap-2">
@@ -1310,38 +1321,38 @@
 									探测失败
 								</span>
 								{#if webrtcElapsedMs !== null}
-									<span class="flex-none font-num tnum text-[11px] text-m-muted">
+									<span class="flex-none font-num tnum text-[12px] text-m-muted">
 										{webrtcElapsedMs} ms
 									</span>
 								{/if}
 							</div>
-							<p role="alert" class="mt-0.5 text-[13px] leading-[19px] text-m-red">
+							<p role="alert" class="mt-0.5 text-[13px] leading-[19px] text-m-red-text">
 								{webrtcError || 'WebRTC 探测失败，请点击上方重新检测。'}
 							</p>
 						</div>
 					</div>
 
-					<div class="flex min-h-[46px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
+					<div class="m-divider-row m-divider-inset-text flex min-h-[48px] items-center justify-between gap-3 px-4 py-2.5">
 						<span class="flex-none text-[14px] text-m-text">mDNS 匿名候选（.local）</span>
-						<span class="min-w-0 truncate text-right font-num tnum text-[13px] text-m-muted">未采样</span>
+						<span class="min-w-0 truncate text-right font-num tnum text-[14px] text-m-sub">未采样</span>
 					</div>
 
-					<div class="flex min-h-[46px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
+					<div class="m-divider-row m-divider-inset-text flex min-h-[48px] items-center justify-between gap-3 px-4 py-2.5">
 						<span class="flex-none text-[14px] text-m-text">局域网私网 IP</span>
-						<span class="min-w-0 truncate text-right font-num tnum text-[13px] text-m-muted">—</span>
+						<span class="min-w-0 truncate text-right font-num tnum text-[14px] text-m-sub">—</span>
 					</div>
 
-					<div class="flex min-h-[46px] items-center justify-between gap-3 px-4 py-2.5">
+					<div class="m-divider-row m-divider-inset-text flex min-h-[48px] items-center justify-between gap-3 px-4 py-2.5">
 						<span class="flex-none text-[14px] text-m-text">公网反射 IP（srflx）</span>
-						<span class="min-w-0 truncate text-right font-num tnum text-[13px] text-m-muted">—</span>
+						<span class="min-w-0 truncate text-right font-num tnum text-[14px] text-m-sub">—</span>
 					</div>
 				{:else if webrtcPhase === 'timeout'}
-					<div class="flex items-start gap-3 border-b-[0.5px] border-m-line px-4 py-3.5">
+					<div class="m-divider-row m-divider-inset-text flex items-start gap-3 px-4 py-3.5">
 						<span
 							class="mt-0.5 grid size-8 flex-none place-items-center rounded-[10px] {toneBadgeClass('warn')}"
 							aria-hidden="true"
 						>
-							<AlertTriangle size={17} strokeWidth={1.9} />
+							<AlertTriangle size={18} strokeWidth={1.75} />
 						</span>
 						<div class="min-w-0 flex-1">
 							<div class="flex items-baseline justify-between gap-2">
@@ -1349,7 +1360,7 @@
 									探测超时
 								</span>
 								{#if webrtcElapsedMs !== null}
-									<span class="flex-none font-num tnum text-[11px] text-m-muted">
+									<span class="flex-none font-num tnum text-[12px] text-m-muted">
 										{webrtcElapsedMs} ms
 									</span>
 								{/if}
@@ -1360,27 +1371,27 @@
 						</div>
 					</div>
 
-					<div class="flex min-h-[46px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
+					<div class="m-divider-row m-divider-inset-text flex min-h-[48px] items-center justify-between gap-3 px-4 py-2.5">
 						<span class="flex-none text-[14px] text-m-text">mDNS 匿名候选（.local）</span>
-						<span class="min-w-0 truncate text-right font-num tnum text-[13px] text-m-muted">未采样</span>
+						<span class="min-w-0 truncate text-right font-num tnum text-[14px] text-m-sub">未采样</span>
 					</div>
 
-					<div class="flex min-h-[46px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
+					<div class="m-divider-row m-divider-inset-text flex min-h-[48px] items-center justify-between gap-3 px-4 py-2.5">
 						<span class="flex-none text-[14px] text-m-text">局域网私网 IP</span>
-						<span class="min-w-0 truncate text-right font-num tnum text-[13px] text-m-muted">未采样</span>
+						<span class="min-w-0 truncate text-right font-num tnum text-[14px] text-m-sub">未采样</span>
 					</div>
 
-					<div class="flex min-h-[46px] items-center justify-between gap-3 px-4 py-2.5">
+					<div class="m-divider-row m-divider-inset-text flex min-h-[48px] items-center justify-between gap-3 px-4 py-2.5">
 						<span class="flex-none text-[14px] text-m-text">公网反射 IP（srflx）</span>
-						<span class="min-w-0 truncate text-right font-num tnum text-[13px] text-m-muted">未采样</span>
+						<span class="min-w-0 truncate text-right font-num tnum text-[14px] text-m-sub">未采样</span>
 					</div>
 				{:else if webrtcPhase === 'empty'}
-					<div class="flex items-start gap-3 border-b-[0.5px] border-m-line px-4 py-3.5">
+					<div class="m-divider-row m-divider-inset-text flex items-start gap-3 px-4 py-3.5">
 						<span
 							class="mt-0.5 grid size-8 flex-none place-items-center rounded-[10px] {toneBadgeClass('neutral')}"
 							aria-hidden="true"
 						>
-							<Info size={17} strokeWidth={1.9} />
+							<Info size={18} strokeWidth={1.75} />
 						</span>
 						<div class="min-w-0 flex-1">
 							<div class="flex items-baseline justify-between gap-2">
@@ -1388,7 +1399,7 @@
 									未获取到 ICE 候选
 								</span>
 								{#if webrtcElapsedMs !== null}
-									<span class="flex-none font-num tnum text-[11px] text-m-muted">
+									<span class="flex-none font-num tnum text-[12px] text-m-muted">
 										{webrtcElapsedMs} ms
 									</span>
 								{/if}
@@ -1399,19 +1410,19 @@
 						</div>
 					</div>
 
-					<div class="flex min-h-[46px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
+					<div class="m-divider-row m-divider-inset-text flex min-h-[48px] items-center justify-between gap-3 px-4 py-2.5">
 						<span class="flex-none text-[14px] text-m-text">mDNS 匿名候选（.local）</span>
-						<span class="min-w-0 truncate text-right font-num tnum text-[13px] text-m-muted">未获取到</span>
+						<span class="min-w-0 truncate text-right font-num tnum text-[14px] text-m-sub">未获取到</span>
 					</div>
 
-					<div class="flex min-h-[46px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
+					<div class="m-divider-row m-divider-inset-text flex min-h-[48px] items-center justify-between gap-3 px-4 py-2.5">
 						<span class="flex-none text-[14px] text-m-text">局域网私网 IP</span>
-						<span class="min-w-0 truncate text-right font-num tnum text-[13px] text-m-muted">未获取到</span>
+						<span class="min-w-0 truncate text-right font-num tnum text-[14px] text-m-sub">未获取到</span>
 					</div>
 
-					<div class="flex min-h-[46px] items-center justify-between gap-3 px-4 py-2.5">
+					<div class="m-divider-row m-divider-inset-text flex min-h-[48px] items-center justify-between gap-3 px-4 py-2.5">
 						<span class="flex-none text-[14px] text-m-text">公网反射 IP（srflx）</span>
-						<span class="min-w-0 truncate text-right font-num tnum text-[13px] text-m-muted">未获取到</span>
+						<span class="min-w-0 truncate text-right font-num tnum text-[14px] text-m-sub">未获取到</span>
 					</div>
 				{:else if webrtcPhase === 'invalidated'}
 					<div class="flex items-start gap-3 px-4 py-4">
@@ -1419,7 +1430,7 @@
 							class="mt-0.5 grid size-8 flex-none place-items-center rounded-[10px] {toneBadgeClass('warn')}"
 							aria-hidden="true"
 						>
-							<AlertTriangle size={17} strokeWidth={1.9} />
+							<AlertTriangle size={18} strokeWidth={1.75} />
 						</span>
 						<div class="min-w-0 flex-1">
 							<div class="text-[15px] leading-[21px] font-semibold text-m-text">
@@ -1431,19 +1442,19 @@
 						</div>
 					</div>
 				{:else if webrtcPhase === 'sampled'}
-					<div class="flex items-start gap-3 border-b-[0.5px] border-m-line px-4 py-3.5">
+					<div class="m-divider-row m-divider-inset-text flex items-start gap-3 px-4 py-3.5">
 						<span
 							class="mt-0.5 grid size-8 flex-none place-items-center rounded-[10px] {toneBadgeClass(effectiveWebRtcTone)}"
 							aria-hidden="true"
 						>
 							{#if effectiveWebRtcTone === 'ok'}
-								<CheckCircle2 size={17} strokeWidth={1.9} />
+								<CheckCircle2 size={18} strokeWidth={1.75} />
 							{:else if effectiveWebRtcTone === 'risk'}
-								<ShieldAlert size={17} strokeWidth={1.9} />
+								<ShieldAlert size={18} strokeWidth={1.75} />
 							{:else if effectiveWebRtcTone === 'warn'}
-								<AlertTriangle size={17} strokeWidth={1.9} />
+								<AlertTriangle size={18} strokeWidth={1.75} />
 							{:else}
-								<Info size={17} strokeWidth={1.9} />
+								<Info size={18} strokeWidth={1.75} />
 							{/if}
 						</span>
 						<div class="min-w-0 flex-1">
@@ -1452,7 +1463,7 @@
 									{webrtcSummary.headline}
 								</span>
 								{#if webrtcElapsedMs !== null}
-									<span class="flex-none font-num tnum text-[11px] text-m-muted">
+									<span class="flex-none font-num tnum text-[12px] text-m-muted">
 										{webrtcElapsedMs} ms
 									</span>
 								{/if}
@@ -1463,16 +1474,16 @@
 						</div>
 					</div>
 
-					<div class="flex min-h-[46px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
+					<div class="m-divider-row m-divider-inset-text flex min-h-[48px] items-center justify-between gap-3 px-4 py-2.5">
 						<span class="flex-none text-[14px] text-m-text">mDNS 匿名候选（.local）</span>
-						<span class="min-w-0 truncate text-right font-num tnum text-[13px] text-m-muted">
+						<span class="min-w-0 truncate text-right font-num tnum text-[14px] text-m-sub">
 							{webrtcSummary.mdnsHosts.length > 0 ? `${webrtcSummary.mdnsHosts.length} 条（已隐藏内网）` : '0 条'}
 						</span>
 					</div>
 
-					<div class="flex min-h-[46px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
+					<div class="m-divider-row m-divider-inset-text flex min-h-[48px] items-center justify-between gap-3 px-4 py-2.5">
 						<span class="flex-none text-[14px] text-m-text">局域网私网 IP</span>
-						<span class="min-w-0 truncate text-right font-num tnum text-[13px] {webrtcSummary.privateIps.length > 0 ? 'text-m-amber' : 'text-m-muted'}">
+						<span class="min-w-0 truncate text-right font-num tnum text-[14px] {webrtcSummary.privateIps.length > 0 ? 'text-m-amber-text' : 'text-m-sub'}">
 							{webrtcSummary.privateIps.length > 0
 								? webrtcSummary.privateIps.join(', ')
 								: webrtcSample?.timedOut
@@ -1481,9 +1492,9 @@
 						</span>
 					</div>
 
-					<div class="flex min-h-[46px] items-center justify-between gap-3 px-4 py-2.5">
+					<div class="m-divider-row m-divider-inset-text flex min-h-[48px] items-center justify-between gap-3 px-4 py-2.5">
 						<span class="flex-none text-[14px] text-m-text">公网反射 IP（srflx）</span>
-						<span class="min-w-0 truncate text-right font-num tnum text-[13px] {effectiveWebRtcTone === 'risk' ? 'text-m-red' : webrtcSummary.publicIps.length > 0 ? 'text-m-body' : 'text-m-muted'}">
+						<span class="min-w-0 truncate text-right font-num tnum text-[14px] {effectiveWebRtcTone === 'risk' ? 'text-m-red-text' : webrtcSummary.publicIps.length > 0 ? 'text-m-sub' : 'text-m-sub'}">
 							{webrtcSummary.publicIps.length > 0
 								? webrtcSummary.publicIps.join(', ')
 								: webrtcSample?.timedOut
@@ -1499,14 +1510,14 @@
 			</Card>
 
 			<!-- 4. Config Details Card (Proxy) -->
-			<div class="shrink-0 px-7 pt-5 pb-1.5 text-[13px] leading-[18px] font-normal text-m-muted">
+			<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal text-m-muted">
 				配置明细
 			</div>
-			<Card variant="mobile" class="mx-4 mb-0">
+			<Card variant="mobile" class="m-divider-list mx-4 mb-0">
 				{#each proxyAudit.rows as row (row.id)}
-					<div class="flex min-h-[46px] items-center justify-between gap-4 border-b-[0.5px] border-m-line px-4 py-2.5 last:border-b-0">
+					<div class="m-divider-row m-divider-inset-text flex min-h-[48px] items-center justify-between gap-4 px-4 py-2.5">
 						<span class="flex-none text-[15px] text-m-text">{row.label}</span>
-						<span class="min-w-0 truncate text-right font-num tnum text-[14px] font-normal {toneTextClass(row.tone)}">
+						<span class="min-w-0 truncate text-right font-num tnum text-[15px] leading-[20px] font-normal {toneTextClass(row.tone)}">
 							{row.value}
 						</span>
 					</div>
@@ -1514,48 +1525,58 @@
 			</Card>
 
 			<!-- 5. Third-Party Deep Verification (Proxy / WebRTC / IP) -->
-			<div class="shrink-0 px-7 pt-5 pb-1.5 text-[13px] leading-[18px] font-normal text-m-muted">
+			<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal text-m-muted">
 				第三方深度复验
 			</div>
-			<Card variant="mobile" class="mx-4 mb-0">
+			<Card variant="mobile" class="m-divider-list mx-4 mb-0">
 				<button
 					data-slot="surface-button"
 					type="button"
-					class="flex min-h-[56px] w-full items-center gap-3 border-b-[0.5px] border-m-line px-4 py-3 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+					class="m-divider-row m-divider-inset-icon flex min-h-[56px] w-full items-center gap-3 px-4 py-3 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 					onclick={() => void handleOpenExternalCheck(BROWSERLEAKS_URLS.webrtc, 'BrowserLeaks WebRTC 检测')}
 				>
 					<span class="grid size-8 flex-none place-items-center rounded-[10px] bg-m-blue-soft text-m-blue" aria-hidden="true">
-						<Radio size={16} strokeWidth={1.85} />
+						<Radio size={18} strokeWidth={1.75} />
 					</span>
 					<span class="min-w-0 flex-1">
-						<span class="block text-[15px] leading-[21px] font-medium text-m-text">
-							前往 BrowserLeaks WebRTC 检测
+						<span class="flex items-baseline justify-between gap-2">
+							<span class="truncate text-[15px] leading-[21px] font-medium text-m-text">
+								BrowserLeaks WebRTC 检测
+							</span>
+							<span class="flex-none font-num tnum text-[12px] leading-[16px] font-normal text-m-muted">
+								browserleaks.com/webrtc
+							</span>
 						</span>
 						<span class="mt-0.5 block truncate text-[12px] leading-[17px] text-m-muted">
-							在系统浏览器复验 WebRTC 真实暴露情况（browserleaks.com/webrtc）
+							在系统浏览器中打开
 						</span>
 					</span>
-					<ArrowUpRight size={17} strokeWidth={1.85} class="flex-none text-m-dim" aria-hidden="true" />
+					<ArrowUpRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
 				</button>
 
 				<button
 					data-slot="surface-button"
 					type="button"
-					class="flex min-h-[56px] w-full items-center gap-3 px-4 py-3 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+					class="m-divider-row m-divider-inset-icon flex min-h-[56px] w-full items-center gap-3 px-4 py-3 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 					onclick={() => void handleOpenExternalCheck(BROWSERLEAKS_URLS.ip, 'BrowserLeaks IP 检测')}
 				>
 					<span class="grid size-8 flex-none place-items-center rounded-[10px] bg-m-blue-soft text-m-blue" aria-hidden="true">
-						<Globe size={16} strokeWidth={1.85} />
+						<Globe size={18} strokeWidth={1.75} />
 					</span>
 					<span class="min-w-0 flex-1">
-						<span class="block text-[15px] leading-[21px] font-medium text-m-text">
-							前往 BrowserLeaks IP 检测
+						<span class="flex items-baseline justify-between gap-2">
+							<span class="truncate text-[15px] leading-[21px] font-medium text-m-text">
+								BrowserLeaks IP 检测
+							</span>
+							<span class="flex-none font-num tnum text-[12px] leading-[16px] font-normal text-m-muted">
+								browserleaks.com/ip
+							</span>
 						</span>
 						<span class="mt-0.5 block truncate text-[12px] leading-[17px] text-m-muted">
-							在系统浏览器复验外部出口 IP 与 ASN 归属（browserleaks.com/ip）
+							在系统浏览器中打开
 						</span>
 					</span>
-					<ArrowUpRight size={17} strokeWidth={1.85} class="flex-none text-m-dim" aria-hidden="true" />
+					<ArrowUpRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
 				</button>
 			</Card>
 		{/if}

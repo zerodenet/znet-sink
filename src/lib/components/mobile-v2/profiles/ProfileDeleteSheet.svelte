@@ -131,10 +131,10 @@
 			class="mx-auto mb-2.5 grid size-11 place-items-center rounded-full bg-m-red-soft text-m-red"
 			aria-hidden="true"
 		>
-			<Trash2 size={21} strokeWidth={1.75} />
+			<Trash2 size={22} strokeWidth={1.75} />
 		</div>
 
-		<Sheet.Title class="mb-2 text-center text-[20px] leading-[1.25] font-semibold m-android:font-bold tracking-[-0.02em] text-m-text">
+		<Sheet.Title class="mb-2 text-center text-[17px] leading-[22px] font-semibold tracking-[-0.015em] text-m-text">
 			删除配置
 		</Sheet.Title>
 
@@ -154,7 +154,7 @@
 			{#if view.error}
 				<p
 					role="alert"
-					class="rounded-xl bg-m-red-soft px-3.5 py-2.5 text-[12px] leading-[1.45] font-medium text-m-red"
+					class="rounded-xl bg-m-red-soft px-3.5 py-2.5 text-[12px] leading-[17px] font-medium text-m-red-text"
 				>
 					{formatMobileErrorMessage(view.error, '删除预检或提交失败')}
 				</p>
@@ -163,7 +163,7 @@
 			{#if view.result && view.unconfirmed}
 				<p
 					role="status"
-					class="rounded-xl bg-m-blue-soft px-3.5 py-2.5 text-[12px] leading-[1.45] font-medium text-m-blue"
+					class="rounded-xl bg-m-blue-soft px-3.5 py-2.5 text-[12px] leading-[17px] font-medium text-m-blue-text"
 				>
 					{view.result.message}
 				</p>
@@ -171,7 +171,7 @@
 
 			{#if view.preview}
 				{#if view.preview.subscriptions.length > 0}
-					<div class="rounded-xl bg-m-bg px-3.5 py-2.5 text-[12px] leading-[1.45] text-m-muted">
+					<div class="rounded-xl bg-m-bg px-3.5 py-2.5 text-[12px] leading-[17px] text-m-muted">
 						关联订阅（{view.preview.subscriptions.map((s) => s.name).join('、')}）将保留并解除关联，不会删除来源地址。
 					</div>
 				{/if}
@@ -179,7 +179,7 @@
 				{#if view.preview.blockedReason}
 					<p
 						role="status"
-						class="rounded-xl bg-m-red-soft px-3.5 py-2.5 text-[12px] leading-[1.45] font-medium text-m-red"
+						class="rounded-xl bg-m-red-soft px-3.5 py-2.5 text-[12px] leading-[17px] font-medium text-m-red-text"
 					>
 						{friendlyBlockedReason}
 					</p>
@@ -261,7 +261,7 @@
 					data-slot="surface-button"
 					type="button"
 					disabled={view.busy}
-					class="flex h-[48px] flex-1 items-center justify-center rounded-xl bg-m-card text-[16px] font-semibold text-m-text shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+					class="flex h-[50px] flex-1 items-center justify-center rounded-[var(--m-r-cta)] bg-m-card text-[16px] leading-[22px] font-medium text-m-blue-text shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 					onclick={handleClose}
 				>
 					知道了
@@ -271,7 +271,7 @@
 					data-slot="surface-button"
 					type="button"
 					disabled={view.busy}
-					class="flex h-[48px] flex-1 items-center justify-center rounded-xl bg-m-card text-[16px] font-semibold text-m-text shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+					class="flex h-[50px] flex-1 items-center justify-center rounded-[var(--m-r-cta)] bg-m-card text-[16px] leading-[22px] font-medium text-m-blue-text shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 					onclick={handleClose}
 				>
 					取消
@@ -282,7 +282,7 @@
 						data-slot="surface-button"
 						type="button"
 						disabled={view.busy}
-						class="flex h-[48px] flex-1 items-center justify-center rounded-[14px] bg-m-accent-solid text-[16px] font-semibold m-android:font-bold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						class="flex h-[50px] flex-1 items-center justify-center rounded-[var(--m-r-cta)] bg-m-accent-solid text-[16px] leading-[22px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 						onclick={() => void session.reconcile()}
 					>
 						{view.busy ? '核对中…' : '核对原操作'}
@@ -292,7 +292,7 @@
 						data-slot="surface-button"
 						type="button"
 						disabled={view.busy || !profileId}
-						class="flex h-[48px] flex-1 items-center justify-center rounded-[14px] bg-m-accent-solid text-[16px] font-semibold m-android:font-bold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						class="flex h-[50px] flex-1 items-center justify-center rounded-[var(--m-r-cta)] bg-m-accent-solid text-[16px] leading-[22px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 						onclick={() => {
 							mode = '';
 							replacementId = '';
@@ -306,7 +306,7 @@
 						data-slot="surface-button"
 						type="button"
 						disabled={!canSubmit}
-						class="flex h-[48px] flex-1 items-center justify-center rounded-[14px] bg-m-red text-[16px] font-semibold m-android:font-bold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						class="flex h-[50px] flex-1 items-center justify-center rounded-[var(--m-r-cta)] bg-m-red text-[16px] leading-[22px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 						onclick={handleConfirm}
 					>
 						{view.busy

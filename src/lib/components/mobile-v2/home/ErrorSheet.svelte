@@ -67,10 +67,10 @@
 			class="mx-auto mb-2.5 grid size-11 place-items-center rounded-full bg-m-red-soft text-m-red"
 			aria-hidden="true"
 		>
-			<TriangleAlert size={22} strokeWidth={1.9} />
+			<TriangleAlert size={22} strokeWidth={1.75} />
 		</div>
 
-		<Sheet.Title class="mb-2 text-center text-[19px] leading-[1.3] font-semibold tracking-[-0.02em] text-m-text">
+		<Sheet.Title class="mb-2 text-center text-[17px] leading-[22px] font-semibold tracking-[-0.015em] text-m-text">
 			{title}
 		</Sheet.Title>
 
@@ -109,7 +109,7 @@
 				data-slot="surface-button"
 				type="button"
 				onclick={() => mobileNav.closeSheet()}
-				class="flex h-[50px] flex-1 items-center justify-center gap-1 rounded-[14px] bg-m-card text-[16px] font-semibold text-m-text shadow-(--m-card-shadow) transition-transform active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+				class="flex h-[50px] flex-1 items-center justify-center gap-1 rounded-[14px] bg-m-card text-[16px] leading-[22px] font-medium text-m-blue-text shadow-(--m-card-shadow) transition-transform active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 			>
 				稍后
 			</button>
@@ -122,9 +122,9 @@
 						mobileNav.closeSheet();
 						void onRetry();
 					}}
-					class="flex h-[50px] flex-1 items-center justify-center gap-1.5 rounded-[14px] bg-m-accent-solid text-[16px] font-semibold text-white transition-transform active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+					class="flex h-[50px] flex-1 items-center justify-center gap-1.5 rounded-[14px] bg-m-accent-solid text-[16px] leading-[22px] font-semibold text-white transition-transform active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 				>
-					<RefreshCw size={16} strokeWidth={2.2} aria-hidden="true" />
+					<RefreshCw size={16} strokeWidth={2} aria-hidden="true" />
 					{retryLabel}
 				</button>
 			{/if}

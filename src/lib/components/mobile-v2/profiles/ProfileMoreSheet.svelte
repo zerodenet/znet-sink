@@ -235,7 +235,7 @@
 		{#if profile}
 			{#if actionError}
 				<p
-					class="mb-2.5 rounded-xl bg-m-red-soft px-3.5 py-2.5 text-[12px] leading-[1.45] font-medium text-m-red"
+					class="mb-2.5 rounded-xl bg-m-red-soft px-3.5 py-2.5 text-[12px] leading-[17px] font-medium text-m-red-text"
 					role="alert"
 				>
 					{actionError}
@@ -243,17 +243,17 @@
 			{/if}
 
 			{#if subView === 'menu'}
-				<div class="overflow-hidden rounded-2xl bg-m-card shadow-(--m-card-shadow)">
+				<div class="m-divider-list m-divider-inset-text overflow-hidden rounded-[var(--m-r-card-sheet)] bg-m-card shadow-(--m-card-shadow)">
 					<button
 						data-slot="surface-button"
 						type="button"
-						class="flex min-h-[50px] w-full items-center gap-3 border-b-[0.5px] border-m-line px-4 py-3 text-left text-[15px] leading-[1.35] font-medium text-m-text transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
+						class="m-divider-row flex min-h-[50px] w-full items-center gap-3 px-4 py-3 text-left text-[16px] leading-[22px] font-normal text-m-text transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
 						onclick={() => {
 							const id = profile.id;
 							mobileNav.open('profile-detail', { profileId: id });
 						}}
 					>
-						<Pencil size={19} strokeWidth={1.75} class="flex-none text-m-body" aria-hidden="true" />
+						<Pencil size={20} strokeWidth={1.75} class="flex-none text-m-body" aria-hidden="true" />
 						<span class="min-w-0 flex-1 truncate">编辑名称或链接</span>
 					</button>
 
@@ -261,15 +261,15 @@
 						data-slot="surface-button"
 						type="button"
 						disabled={profile.kind !== 'subscription'}
-						class="flex min-h-[50px] w-full items-center gap-3 border-b-[0.5px] border-m-line px-4 py-3 text-left text-[15px] leading-[1.35] font-medium text-m-text transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 disabled:cursor-not-allowed disabled:opacity-45"
+						class="m-divider-row flex min-h-[50px] w-full items-center gap-3 px-4 py-3 text-left text-[16px] leading-[22px] font-normal text-m-text transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 disabled:cursor-not-allowed disabled:text-m-disabled-fg"
 						onclick={() => {
 							actionError = null;
 							subView = 'interval';
 						}}
 					>
-						<Clock size={19} strokeWidth={1.75} class="flex-none text-m-body" aria-hidden="true" />
+						<Clock size={20} strokeWidth={1.75} class="flex-none text-m-body" aria-hidden="true" />
 						<span class="min-w-0 flex-1 truncate">自动更新间隔</span>
-						<span class="font-num tnum flex-none text-[12px] font-normal text-m-muted">
+						<span class="font-num tnum flex-none text-[13px] leading-[18px] font-normal text-m-sub">
 							{profile.kind === 'subscription'
 								? formatIntervalValue(profile.autoUpdateHours)
 								: '仅远程订阅'}
@@ -280,23 +280,23 @@
 						data-slot="surface-button"
 						type="button"
 						disabled={!profile.url}
-						class="flex min-h-[50px] w-full items-center gap-3 border-b-[0.5px] border-m-line px-4 py-3 text-left text-[15px] leading-[1.35] font-medium text-m-text transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 disabled:cursor-not-allowed disabled:opacity-45"
+						class="m-divider-row flex min-h-[50px] w-full items-center gap-3 px-4 py-3 text-left text-[16px] leading-[22px] font-normal text-m-text transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 disabled:cursor-not-allowed disabled:text-m-disabled-fg"
 						onclick={() => void handleCopySubscriptionUrl()}
 					>
-						<Copy size={19} strokeWidth={1.75} class="flex-none text-m-body" aria-hidden="true" />
+						<Copy size={20} strokeWidth={1.75} class="flex-none text-m-body" aria-hidden="true" />
 						<span class="min-w-0 flex-1 truncate">复制订阅链接</span>
 						{#if !profile.url}
-							<span class="flex-none text-[12px] font-normal text-m-muted">本地无链接</span>
+							<span class="flex-none text-[13px] leading-[18px] font-normal text-m-muted">本地无链接</span>
 						{/if}
 					</button>
 
 					<button
 						data-slot="surface-button"
 						type="button"
-						class="flex min-h-[50px] w-full items-center gap-3 border-b-[0.5px] border-m-line px-4 py-3 text-left text-[15px] leading-[1.35] font-medium text-m-text transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
+						class="m-divider-row flex min-h-[50px] w-full items-center gap-3 px-4 py-3 text-left text-[16px] leading-[22px] font-normal text-m-text transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
 						onclick={() => void handleOpenContentPreview()}
 					>
-						<Eye size={19} strokeWidth={1.75} class="flex-none text-m-body" aria-hidden="true" />
+						<Eye size={20} strokeWidth={1.75} class="flex-none text-m-body" aria-hidden="true" />
 						<span class="min-w-0 flex-1 truncate">查看配置内容</span>
 					</button>
 
@@ -304,29 +304,29 @@
 						data-slot="surface-button"
 						type="button"
 						disabled={exporting}
-						class="flex min-h-[50px] w-full items-center gap-3 border-b-[0.5px] border-m-line px-4 py-3 text-left text-[15px] leading-[1.35] font-medium text-m-text transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 disabled:cursor-not-allowed disabled:opacity-45"
+						class="m-divider-row flex min-h-[50px] w-full items-center gap-3 px-4 py-3 text-left text-[16px] leading-[22px] font-normal text-m-text transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 disabled:cursor-not-allowed disabled:text-m-disabled-fg"
 						onclick={() => void handleExport()}
 					>
-						<Share size={19} strokeWidth={1.75} class="flex-none text-m-body" aria-hidden="true" />
+						<Share size={20} strokeWidth={1.75} class="flex-none text-m-body" aria-hidden="true" />
 						<span class="min-w-0 flex-1 truncate">{exporting ? '正在导出…' : '导出'}</span>
 					</button>
 
 					<button
 						data-slot="surface-button"
 						type="button"
-						class="flex min-h-[50px] w-full items-center gap-3 px-4 py-3 text-left text-[15px] leading-[1.35] font-medium text-m-red transition-opacity duration-150 active:bg-m-red-soft/50 active:opacity-75"
+						class="m-divider-row flex min-h-[50px] w-full items-center gap-3 px-4 py-3 text-left text-[16px] leading-[22px] font-normal text-m-red-text transition-opacity duration-150 active:bg-m-red-soft/50 active:opacity-75"
 						onclick={handleDelete}
 					>
-						<Trash2 size={19} strokeWidth={1.75} class="flex-none text-m-red" aria-hidden="true" />
+						<Trash2 size={20} strokeWidth={1.75} class="flex-none text-m-red" aria-hidden="true" />
 						<span class="min-w-0 flex-1 truncate">删除</span>
 					</button>
 				</div>
 			{:else if subView === 'interval'}
-				<div class="overflow-hidden rounded-2xl bg-m-card shadow-(--m-card-shadow)">
+				<div class="m-divider-list m-divider-inset-text overflow-hidden rounded-[var(--m-r-card-sheet)] bg-m-card shadow-(--m-card-shadow)">
 					<button
 						data-slot="surface-button"
 						type="button"
-						class="flex min-h-[48px] w-full items-center gap-2 border-b-[0.5px] border-m-line px-3 py-2 text-left text-[14px] font-semibold text-m-blue transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
+						class="m-divider-row flex min-h-[48px] w-full items-center gap-2 px-3 py-2 text-left text-[15px] leading-[20px] font-medium text-m-blue-text transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
 						onclick={() => (subView = 'menu')}
 					>
 						<ChevronLeft size={18} strokeWidth={1.75} aria-hidden="true" />
@@ -339,24 +339,24 @@
 							type="button"
 							disabled={savingInterval}
 							aria-pressed={isSelected}
-							class="flex min-h-[48px] w-full items-center justify-between border-b-[0.5px] border-m-line px-4 py-2.5 text-left text-[15px] last:border-b-0 transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 disabled:cursor-not-allowed disabled:opacity-45 {isSelected
-								? 'font-semibold text-m-blue'
+							class="m-divider-row flex min-h-[48px] w-full items-center justify-between px-4 py-2.5 text-left text-[15px] leading-[20px] transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 disabled:cursor-not-allowed disabled:text-m-disabled-fg {isSelected
+								? 'font-medium text-m-blue-text'
 								: 'font-normal text-m-text'}"
 							onclick={() => void handleSelectInterval(opt.hours)}
 						>
 							<span class="font-num tnum">{opt.label}</span>
 							{#if isSelected}
-								<Check size={17} strokeWidth={1.75} class="text-m-blue" aria-hidden="true" />
+								<Check size={16} strokeWidth={2} class="text-m-blue" aria-hidden="true" />
 							{/if}
 						</button>
 					{/each}
 				</div>
 			{:else if subView === 'content'}
-				<div class="overflow-hidden rounded-2xl bg-m-card shadow-(--m-card-shadow)">
+				<div class="overflow-hidden rounded-[var(--m-r-card-sheet)] bg-m-card shadow-(--m-card-shadow)">
 					<button
 						data-slot="surface-button"
 						type="button"
-						class="flex min-h-[48px] w-full items-center gap-2 border-b-[0.5px] border-m-line px-3 py-2 text-left text-[14px] font-semibold text-m-blue transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
+						class="flex min-h-[48px] w-full items-center gap-2 border-b-[0.5px] border-m-line px-3 py-2 text-left text-[15px] leading-[20px] font-medium text-m-blue-text transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
 						onclick={() => (subView = 'menu')}
 					>
 						<ChevronLeft size={18} strokeWidth={1.75} aria-hidden="true" />
@@ -372,10 +372,10 @@
 							<button
 								data-slot="surface-button"
 								type="button"
-								class="mt-3 flex h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-m-blue-soft text-[15px] font-semibold text-m-blue transition-transform duration-150 active:scale-[0.98]"
+								class="mt-3 flex h-[48px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-blue-soft text-[16px] leading-[22px] font-medium text-m-blue-text transition-transform duration-150 active:scale-[0.98]"
 								onclick={() => void copyTextHonestly(contentPreview, '已复制配置内容')}
 							>
-								<Copy size={16} strokeWidth={1.75} aria-hidden="true" />
+								<Copy size={16} strokeWidth={2} aria-hidden="true" />
 								<span>复制内容</span>
 							</button>
 						{:else}
@@ -390,7 +390,7 @@
 			<button
 				data-slot="surface-button"
 				type="button"
-				class="mt-3 flex h-[52px] w-full items-center justify-center rounded-2xl bg-m-card text-[16px] font-semibold text-m-text shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98]"
+				class="mt-3 flex h-[50px] w-full items-center justify-center rounded-[var(--m-r-cta)] bg-m-card text-[16px] leading-[22px] font-medium text-m-blue-text shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98]"
 				onclick={closeSheet}
 			>
 				取消

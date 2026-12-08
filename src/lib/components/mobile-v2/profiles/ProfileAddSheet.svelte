@@ -58,7 +58,7 @@
 	];
 
 	const INLINE_INPUT_CLASS =
-		'h-10 w-full rounded-none border-0 bg-transparent p-0 text-[15px] leading-[22px] font-normal text-m-text shadow-none caret-m-blue placeholder:text-m-dim focus-visible:border-0 focus-visible:shadow-none focus-visible:ring-0 aria-[invalid=true]:text-m-red';
+		'h-10 w-full rounded-none border-0 bg-transparent p-0 text-[16px] leading-[22px] font-normal text-m-text shadow-none caret-m-blue placeholder:text-m-placeholder focus-visible:border-0 focus-visible:shadow-none focus-visible:ring-0 aria-[invalid=true]:text-m-red-text';
 
 	let {
 		open = $bindable(true),
@@ -71,7 +71,7 @@
 	} = $props();
 
 	let activeTab = $state<AddTab>('remote');
-	let activeCard = $state<ActiveCardId>('remote-source');
+	let activeCard = $state<ActiveCardId | null>('remote-source');
 	let remoteFooterHasBorder = $state(false);
 	let localFooterHasBorder = $state(false);
 	let remoteSource = $state('');
@@ -110,8 +110,8 @@
 	let submitError = $state<string | null>(null);
 	let submitting = $state(false);
 
-	function defaultCardForTab(tab: AddTab): ActiveCardId {
-		return tab === 'local' ? 'local-source' : 'remote-source';
+	function defaultCardForTab(tab: AddTab): ActiveCardId | null {
+		return tab === 'local' ? null : 'remote-source';
 	}
 
 	function cardRingClass(id: ActiveCardId): string {
@@ -461,7 +461,7 @@
 	}}
 >
 	<Sheet.Content variant="mobile" class="flex max-h-[88dvh] flex-col overflow-hidden">
-		<Sheet.Title class="mb-3 text-center text-[20px] leading-[1.3] font-semibold m-android:font-bold tracking-[-0.02em] text-m-text">
+		<Sheet.Title class="mb-3 text-center text-[17px] leading-[22px] font-semibold tracking-[-0.015em] text-m-text">
 			添加配置
 		</Sheet.Title>
 
@@ -487,7 +487,7 @@
 
 		{#if submitError}
 			<p
-				class="mb-2.5 shrink-0 rounded-xl bg-m-red-soft px-3.5 py-2.5 text-[12px] leading-[1.45] font-medium text-m-red"
+				class="mb-2.5 shrink-0 rounded-xl bg-m-red-soft px-3.5 py-2.5 text-[12px] leading-[17px] font-medium text-m-red-text"
 				role="alert"
 			>
 				{submitError}
@@ -504,17 +504,17 @@
 					<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 					<div
 						data-active-card={activeCard === 'remote-source' ? 'true' : undefined}
-						class="mb-3 rounded-2xl bg-m-card px-4 pt-3 pb-2.5 transition-[box-shadow] duration-180 ease-out {cardRingClass('remote-source')}"
+						class="mb-3 rounded-[var(--m-r-card-sheet)] bg-m-card px-4 pt-3 pb-2.5 transition-[box-shadow] duration-180 ease-out {cardRingClass('remote-source')}"
 						onfocusin={() => (activeCard = 'remote-source')}
 						onclick={(e) => activateInputCard('remote-source', 'profile-add-remote-source', e)}
 					>
 						<label
 							for="profile-add-remote-source"
-							class="block text-[12px] leading-[1.3] font-medium text-m-muted m-android:text-m-sub"
+							class="block text-[13px] leading-[18px] font-normal text-m-sub"
 						>
 							订阅链接或内容
 						</label>
-						<div class="mt-0.5 -mr-1 flex items-center gap-0">
+						<div class="mt-0.5 -mr-1 flex items-center gap-1">
 							<Textarea
 								id="profile-add-remote-source"
 								rows={1}
@@ -524,37 +524,37 @@
 								autocomplete="off"
 								autocapitalize="off"
 								spellcheck={false}
-								class="min-h-8 max-h-24 min-w-0 flex-1 resize-none border-0 bg-transparent px-0 py-1 text-[15px] leading-[1.4] font-normal text-m-text shadow-none outline-none placeholder:truncate placeholder:font-normal placeholder:text-m-muted/65 focus-visible:border-transparent focus-visible:shadow-none focus-visible:outline-none"
+								class="min-h-8 max-h-24 min-w-0 flex-1 resize-none border-0 bg-transparent px-0 py-1 text-[16px] leading-[22px] font-normal text-m-text shadow-none outline-none placeholder:truncate placeholder:font-normal placeholder:text-m-placeholder focus-visible:border-transparent focus-visible:shadow-none focus-visible:outline-none"
 							/>
 							<button
 								data-slot="surface-button"
 								type="button"
 								disabled={pasting || submitting}
 								aria-label="从剪贴板粘贴"
-								class="relative grid size-10 flex-none place-items-center rounded-xl text-m-blue transition-opacity duration-150 after:absolute after:-inset-0.5 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+								class="relative grid size-10 flex-none place-items-center rounded-xl text-m-blue transition-opacity duration-150 after:absolute after:-inset-0.5 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 								onclick={() => void handlePasteFromClipboard()}
 							>
-								<ClipboardPaste size={19} strokeWidth={1.75} aria-hidden="true" />
+								<ClipboardPaste size={20} strokeWidth={1.75} aria-hidden="true" />
 							</button>
 							<button
 								data-slot="surface-button"
 								type="button"
 								disabled={submitting}
 								aria-label="扫码添加订阅"
-								class="relative grid size-10 flex-none place-items-center rounded-xl text-m-blue transition-opacity duration-150 after:absolute after:-inset-0.5 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+								class="relative grid size-10 flex-none place-items-center rounded-xl text-m-blue transition-opacity duration-150 after:absolute after:-inset-0.5 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 								onclick={() => {
 									clipboardError = null;
 									submitError = null;
 									qrScanOpen = true;
 								}}
 							>
-								<QrCode size={19} strokeWidth={1.8} aria-hidden="true" />
+								<QrCode size={20} strokeWidth={1.75} aria-hidden="true" />
 							</button>
 						</div>
 					</div>
 
 					{#if clipboardError}
-						<p class="mb-2.5 px-1.5 text-[12px] leading-[1.4] font-medium text-m-red" role="alert">
+						<p class="mb-2.5 px-1.5 text-[12px] leading-[17px] font-medium text-m-red-text" role="alert">
 							{clipboardError}
 						</p>
 					{/if}
@@ -563,19 +563,19 @@
 					<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 					<div
 						data-active-card={activeCard === 'remote-name' ? 'true' : undefined}
-						class="mb-3 rounded-2xl bg-m-card px-4 pt-3 pb-2.5 transition-[box-shadow] duration-180 ease-out {cardRingClass('remote-name')}"
+						class="mb-3 rounded-[var(--m-r-card-sheet)] bg-m-card px-4 pt-3 pb-2.5 transition-[box-shadow] duration-180 ease-out {cardRingClass('remote-name')}"
 						onfocusin={() => (activeCard = 'remote-name')}
 						onclick={(e) => activateInputCard('remote-name', 'profile-add-remote-name', e)}
 					>
 						<div class="flex items-center justify-between gap-2">
 							<label
 								for="profile-add-remote-name"
-								class="block text-[12px] leading-[1.3] font-medium text-m-muted m-android:text-m-sub"
+								class="block text-[13px] leading-[18px] font-normal text-m-sub"
 							>
 								名称
 							</label>
 							{#if activeCard === 'remote-name' || remoteName.length > 0}
-								<span class="font-num tnum text-[11px] leading-[1.3] font-normal text-m-muted">
+								<span class="font-num tnum text-[12px] leading-[17px] font-normal text-m-muted">
 									{remoteName.length} / {MAX_PROFILE_NAME_LENGTH}
 								</span>
 							{/if}
@@ -590,7 +590,7 @@
 							}}
 							placeholder="留空自动从链接识别"
 							autocomplete="off"
-							class="mt-1 h-7 min-h-7 border-0 bg-transparent px-0 py-0 text-[15px] leading-[1.4] font-normal text-m-text shadow-none placeholder:font-normal placeholder:text-m-muted/65 focus-visible:border-transparent focus-visible:shadow-none"
+							class="mt-1 h-7 min-h-7 border-0 bg-transparent px-0 py-0 text-[16px] leading-[22px] font-normal text-m-text shadow-none placeholder:font-normal placeholder:text-m-placeholder focus-visible:border-transparent focus-visible:shadow-none"
 						/>
 					</div>
 
@@ -598,7 +598,7 @@
 					<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 					<div
 						data-active-card={activeCard === 'remote-interval' ? 'true' : undefined}
-						class="mb-3 overflow-hidden rounded-2xl bg-m-card transition-[box-shadow] duration-180 ease-out {cardRingClass('remote-interval')}"
+						class="mb-3 overflow-hidden rounded-[var(--m-r-card-sheet)] bg-m-card transition-[box-shadow] duration-180 ease-out {cardRingClass('remote-interval')}"
 						onfocusin={() => (activeCard = 'remote-interval')}
 						onclick={(e) => activateNonInputCard('remote-interval', e)}
 					>
@@ -606,33 +606,33 @@
 							data-slot="surface-button"
 							type="button"
 							aria-expanded={intervalPickerOpen}
-							class="flex min-h-[64px] w-full items-center justify-between gap-3 px-4 py-3 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
+							class="flex min-h-[60px] w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
 							onclick={() => (intervalPickerOpen = !intervalPickerOpen)}
 						>
 							<span class="min-w-0 flex-1">
-								<span class="block text-[12px] leading-[1.3] font-medium text-m-muted m-android:text-m-sub">自动更新</span>
-								<span class="font-num tnum mt-1 block text-[15px] leading-[1.35] font-normal text-m-text">
+								<span class="block text-[13px] leading-[18px] font-normal text-m-sub">自动更新</span>
+								<span class="font-num tnum mt-0.5 block text-[16px] leading-[22px] font-normal text-m-text">
 									{formatIntervalLabel(autoUpdateHours)}
 								</span>
 							</span>
-							<ChevronRight
-								size={17}
-								strokeWidth={1.75}
-								class="flex-none text-m-dim transition-transform duration-150 {intervalPickerOpen ? 'rotate-90' : ''}"
+							<ChevronDown
+								size={16}
+								strokeWidth={2}
+								class="flex-none text-m-dim transition-transform duration-150 {intervalPickerOpen ? 'rotate-180' : ''}"
 								aria-hidden="true"
 							/>
 						</button>
 
 						{#if intervalPickerOpen}
-							<div class="border-t-[0.5px] border-m-line">
+							<div class="m-divider-list m-divider-inset-text border-t-[0.5px] border-m-line">
 								{#each INTERVAL_OPTIONS as option (option.value)}
 									{@const selected = autoUpdateHours === option.value}
 									<button
 										data-slot="surface-button"
 										type="button"
 										aria-pressed={selected}
-										class="flex min-h-[44px] w-full items-center justify-between border-b-[0.5px] border-m-line px-4 py-2 text-left text-[14px] last:border-b-0 transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 {selected
-											? 'font-semibold text-m-blue'
+										class="m-divider-row flex min-h-[44px] w-full items-center justify-between px-4 py-2 text-left text-[15px] leading-[20px] transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 {selected
+											? 'font-medium text-m-blue-text'
 											: 'font-normal text-m-text'}"
 										onclick={() => {
 											autoUpdateHours = option.value;
@@ -641,7 +641,7 @@
 									>
 										<span class="font-num tnum">{option.label}</span>
 										{#if selected}
-											<Check size={16} strokeWidth={1.75} class="text-m-blue" aria-hidden="true" />
+											<Check size={16} strokeWidth={2} class="text-m-blue" aria-hidden="true" />
 										{/if}
 									</button>
 								{/each}
@@ -653,16 +653,16 @@
 					<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 					<div
 						data-active-card={activeCard === 'remote-proxy' ? 'true' : undefined}
-						class="mb-3 overflow-hidden rounded-2xl bg-m-card transition-[box-shadow] duration-180 ease-out {cardRingClass('remote-proxy')}"
+						class="mb-3 overflow-hidden rounded-[var(--m-r-card-sheet)] bg-m-card transition-[box-shadow] duration-180 ease-out {cardRingClass('remote-proxy')}"
 						onfocusin={() => (activeCard = 'remote-proxy')}
 						onclick={(e) => activateNonInputCard('remote-proxy', e)}
 					>
-						<div class="flex min-h-[56px] items-center justify-between gap-3 px-4 py-2.5">
+						<div class="flex min-h-[60px] items-center justify-between gap-3 px-4 py-2.5">
 							<div class="min-w-0 flex-1">
 								<div class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">
 									使用代理拉取订阅
 								</div>
-								<div class="mt-0.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+								<div class="text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
 									开启后优先通过本地或系统代理拉取，关闭则直连
 								</div>
 							</div>
@@ -677,12 +677,12 @@
 					<!-- Format Recognition Row -->
 					{#if detected}
 						<div
-							class="mb-3 flex items-center gap-1.5 px-1.5 text-[12px] leading-[1.4] {detected.valid
+							class="mb-3 flex items-center gap-1.5 px-1.5 text-[12px] leading-[17px] {detected.valid
 								? 'text-m-muted'
-								: 'text-m-amber'}"
+								: 'text-m-amber-text'}"
 						>
 							{#if detected.valid}
-								<Check size={14} strokeWidth={1.75} class="flex-none text-m-muted" aria-hidden="true" />
+								<Check size={14} strokeWidth={2} class="flex-none text-m-muted" aria-hidden="true" />
 								<span class="font-num tnum min-w-0 truncate">已识别：{detected.label}</span>
 							{:else}
 								<span class="min-w-0 truncate">{detected.label}</span>
@@ -694,7 +694,7 @@
 					<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 					<div
 						data-active-card={activeCard === 'remote-advanced' ? 'true' : undefined}
-						class="mb-3 overflow-hidden rounded-2xl bg-m-card transition-[box-shadow] duration-180 ease-out {cardRingClass('remote-advanced')}"
+						class="mb-3 overflow-hidden rounded-[var(--m-r-card-sheet)] bg-m-card transition-[box-shadow] duration-180 ease-out {cardRingClass('remote-advanced')}"
 						onfocusin={() => (activeCard = 'remote-advanced')}
 						onclick={(e) => activateNonInputCard('remote-advanced', e)}
 					>
@@ -708,15 +708,15 @@
 								activeCard = 'remote-advanced';
 							}}
 						>
-							<span class="text-[16px] leading-[1.35] font-semibold m-android:font-bold text-m-text">高级选项</span>
-							<span class="flex items-center gap-1 text-[13px] font-medium text-m-muted">
+							<span class="text-[16px] leading-[22px] font-normal text-m-text">高级选项</span>
+							<span class="flex items-center gap-1 text-[13px] leading-[18px] font-normal text-m-sub">
 								<span>不常用设置</span>
-								<ChevronDown size={16} strokeWidth={1.75} aria-hidden="true" />
+								<ChevronDown size={16} strokeWidth={2} class="text-m-dim" aria-hidden="true" />
 							</span>
 						</button>
 					</div>
 
-					<p class="px-1.5 pb-1 text-[12px] leading-[1.45] font-normal text-m-muted">
+					<p class="px-1.5 pb-1 text-[12px] leading-[17px] font-normal text-m-muted">
 						支持订阅链接、Clash YAML、sing-box、Surge、节点链接与 Base64。
 					</p>
 				{:else}
@@ -725,7 +725,7 @@
 						data-slot="surface-button"
 						data-active-card={activeCard === 'remote-summary' ? 'true' : undefined}
 						type="button"
-						class="mb-3 flex min-h-[56px] w-full items-center justify-between gap-3 rounded-2xl bg-m-card px-4 py-3 text-left transition-[box-shadow,opacity] duration-180 ease-out {cardRingClass('remote-summary')} active:bg-m-bg/60 active:opacity-75"
+						class="mb-3 flex min-h-[60px] w-full items-center justify-between gap-3 rounded-[var(--m-r-card-sheet)] bg-m-card px-4 py-2.5 text-left transition-[box-shadow,opacity] duration-180 ease-out {cardRingClass('remote-summary')} active:bg-m-bg/60 active:opacity-75"
 						onfocusin={() => (activeCard = 'remote-summary')}
 						onclick={(e) => {
 							blurOutsideInput(e.currentTarget);
@@ -734,23 +734,23 @@
 						}}
 					>
 						<span class="min-w-0 flex-1">
-							<span class="block truncate text-[15px] leading-[1.3] font-semibold m-android:font-bold text-m-text">
+							<span class="block truncate text-[16px] leading-[22px] font-medium text-m-text">
 								{effectiveRemoteName}
 							</span>
-							<span class="font-num tnum mt-0.5 block truncate text-[12px] leading-[1.35] font-normal text-m-muted">
+							<span class="font-num tnum block truncate text-[13px] leading-[18px] font-normal text-m-sub">
 								{remoteSource.trim() || '未填写订阅链接'} · {formatIntervalLabel(autoUpdateHours)}{detected?.valid
 									? ` · ${detected.label}`
 									: ''}
 							</span>
 						</span>
-						<ChevronDown size={16} strokeWidth={1.75} class="flex-none text-m-muted" aria-hidden="true" />
+						<ChevronDown size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
 					</button>
 
 					<!-- Expanded Advanced Options Card -->
 					<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 					<div
 						data-active-card={activeCard === 'remote-advanced' ? 'true' : undefined}
-						class="mb-3 overflow-hidden rounded-2xl bg-m-card transition-[box-shadow] duration-180 ease-out {cardRingClass('remote-advanced')}"
+						class="mb-3 overflow-hidden rounded-[var(--m-r-card-sheet)] bg-m-card transition-[box-shadow] duration-180 ease-out {cardRingClass('remote-advanced')}"
 						onfocusin={() => (activeCard = 'remote-advanced')}
 						onclick={(e) => activateNonInputCard('remote-advanced', e)}
 					>
@@ -764,10 +764,10 @@
 								activeCard = 'remote-source';
 							}}
 						>
-							<span class="text-[16px] leading-[1.35] font-semibold m-android:font-bold text-m-text">高级选项</span>
-							<span class="flex items-center gap-1 text-[13px] font-medium text-m-muted">
+							<span class="text-[16px] leading-[22px] font-normal text-m-text">高级选项</span>
+							<span class="flex items-center gap-1 text-[13px] leading-[18px] font-normal text-m-sub">
 								<span>收起</span>
-								<ChevronUp size={16} strokeWidth={1.75} aria-hidden="true" />
+								<ChevronUp size={16} strokeWidth={2} class="text-m-dim" aria-hidden="true" />
 							</span>
 						</button>
 
@@ -782,28 +782,28 @@
 								onclick={() => (uaPickerOpen = !uaPickerOpen)}
 							>
 								<span class="min-w-0 flex-1">
-									<span class="block text-[15px] leading-[1.35] font-normal text-m-text">User-Agent</span>
-									<span class="font-num tnum mt-0.5 block truncate text-[12px] leading-[1.35] font-normal text-m-muted">
+									<span class="block text-[16px] leading-[22px] font-normal text-m-text">User-Agent</span>
+									<span class="font-num tnum block truncate text-[13px] leading-[18px] font-normal text-m-sub">
 										{formatSubscriptionUserAgentLabel(userAgent)}
 									</span>
 								</span>
 								<ChevronRight
 									size={16}
-									strokeWidth={1.75}
+									strokeWidth={2}
 									class="flex-none text-m-dim transition-transform duration-150 {uaPickerOpen ? 'rotate-90' : ''}"
 									aria-hidden="true"
 								/>
 							</button>
 							{#if uaPickerOpen}
-								<div class="border-t-[0.5px] border-m-line bg-m-fill/35">
+								<div class="m-divider-list m-divider-inset-text border-t-[0.5px] border-m-line bg-m-fill/35">
 									{#each SUBSCRIPTION_USER_AGENT_PRESETS as preset (preset.value || '__auto__')}
 										{@const selected = userAgent === preset.value}
 										<button
 											data-slot="surface-button"
 											type="button"
 											aria-pressed={selected}
-											class="flex min-h-[44px] w-full items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2 text-left text-[14px] last:border-b-0 transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 {selected
-												? 'font-semibold text-m-blue'
+											class="m-divider-row flex min-h-[44px] w-full items-center justify-between gap-3 px-4 py-2 text-left text-[14px] leading-[20px] transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 {selected
+												? 'font-medium text-m-blue-text'
 												: 'font-normal text-m-text'}"
 											onclick={() => {
 												userAgent = preset.value;
@@ -812,7 +812,7 @@
 										>
 											<span class="min-w-0 flex-1 truncate">{preset.label}</span>
 											{#if selected}
-												<Check size={16} strokeWidth={1.75} class="flex-none text-m-blue" aria-hidden="true" />
+												<Check size={16} strokeWidth={2} class="flex-none text-m-blue" aria-hidden="true" />
 											{/if}
 										</button>
 									{/each}
@@ -822,7 +822,7 @@
 
 						<!-- 1. Node Filter -->
 						<label class="block min-h-[52px] border-b-[0.5px] border-m-line px-4 py-2 transition-colors focus-within:bg-m-fill/60">
-							<span class="block text-[12px] leading-[1.3] font-medium text-m-muted">节点过滤</span>
+							<span class="block text-[13px] leading-[18px] font-normal text-m-sub">节点过滤</span>
 							<Input
 								id="profile-add-node-filter"
 								type="text"
@@ -837,7 +837,7 @@
 
 						<!-- 2. Website URL -->
 						<div class="min-h-[52px] border-b-[0.5px] border-m-line px-4 py-2 transition-colors focus-within:bg-m-fill/60">
-							<label for="profile-add-website-url" class="block text-[12px] leading-[1.3] font-medium text-m-muted">
+							<label for="profile-add-website-url" class="block text-[13px] leading-[18px] font-normal text-m-sub">
 								官网
 							</label>
 							<Input
@@ -856,7 +856,7 @@
 								class={`${INLINE_INPUT_CLASS} font-num tnum`}
 							/>
 							{#if !websiteUrlValidation.ok}
-								<p class="mt-0.5 text-[12px] leading-[1.35] font-normal text-m-red" role="alert">
+								<p class="mt-0.5 text-[12px] leading-[17px] font-normal text-m-red-text" role="alert">
 									{websiteUrlValidation.error}
 								</p>
 							{/if}
@@ -864,7 +864,7 @@
 
 						<!-- 3. Decrypt Password -->
 						<label class="block min-h-[52px] border-b-[0.5px] border-m-line px-4 py-2 transition-colors focus-within:bg-m-fill/60">
-							<span class="block text-[12px] leading-[1.3] font-medium text-m-muted">解密密码</span>
+							<span class="block text-[13px] leading-[18px] font-normal text-m-sub">解密密码</span>
 							<Input
 								id="profile-add-decrypt-password"
 								type="password"
@@ -995,17 +995,23 @@
 				{/if}
 			</div>
 
-			<!-- Sticky Primary Submit Footer with Dynamic Scroll Hairline -->
+			<!-- Sticky Primary Submit Footer with Smooth Fade & Scroll Hairline (P-01, P-06) -->
 			<div
-				class="shrink-0 border-t-[0.5px] {remoteFooterHasBorder
+				class="relative shrink-0 border-t-[0.5px] {remoteFooterHasBorder
 					? 'border-m-edge'
-					: 'border-transparent'} bg-m-sheet/95 pt-3 transition-colors duration-150"
+					: 'border-transparent'} bg-m-sheet pt-3 transition-colors duration-150"
 			>
+				{#if remoteFooterHasBorder}
+					<div
+						class="pointer-events-none absolute inset-x-0 -top-4 h-4 bg-gradient-to-b from-transparent to-m-sheet"
+						aria-hidden="true"
+					></div>
+				{/if}
 				<button
 					data-slot="surface-button"
 					type="button"
 					disabled={!canSubmitRemote}
-					class="flex h-[50px] w-full items-center justify-center rounded-[14px] bg-m-accent-solid text-[16px] font-semibold m-android:font-bold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
+					class="flex h-[50px] w-full items-center justify-center rounded-[var(--m-r-cta)] bg-m-accent-solid text-[16px] leading-[22px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg"
 					onclick={() => void handleSubmitRemote()}
 				>
 					{submitting ? '正在添加…' : '添加'}
@@ -1016,29 +1022,25 @@
 				use:trackFooterBorder={(visible) => (localFooterHasBorder = visible)}
 				class="-mx-2 min-h-0 flex-1 overflow-y-auto px-2 pt-1.5 pb-8 [&::-webkit-scrollbar]:hidden [scrollbar-width:none]"
 			>
-				<!-- Local Tab: 3-Row Action Group -->
-				<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+				<!-- Local Tab: 3-Row Action Group (P-03: entry list, no active ring) -->
 				<div
-					data-active-card={activeCard === 'local-source' ? 'true' : undefined}
-					class="mb-3 overflow-hidden rounded-2xl bg-m-card transition-[box-shadow] duration-180 ease-out {cardRingClass('local-source')}"
-					onfocusin={() => (activeCard = 'local-source')}
-					onclick={(e) => activateNonInputCard('local-source', e)}
+					class="m-divider-list m-divider-inset-text mb-3 overflow-hidden rounded-[var(--m-r-card-sheet)] bg-m-card shadow-(--m-card-shadow)"
 				>
 					<button
 						data-slot="surface-button"
 						type="button"
-						class="flex min-h-[66px] w-full items-center gap-3.5 border-b-[0.5px] border-m-line px-4 py-3 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
+						class="m-divider-row flex min-h-[60px] w-full items-center gap-3.5 px-4 py-2.5 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
 						onclick={() => fileInputRef?.click()}
 					>
 						<span
-							class="grid size-10 flex-none place-items-center rounded-xl bg-m-bg text-m-body"
+							class="grid size-10 flex-none place-items-center rounded-xl bg-m-fill text-m-body"
 							aria-hidden="true"
 						>
 							<FileText size={20} strokeWidth={1.75} />
 						</span>
 						<span class="min-w-0 flex-1">
-							<span class="block text-[15px] leading-[1.35] font-medium text-m-text">从文件导入</span>
-							<span class="font-num tnum mt-0.5 block truncate text-[12px] leading-[1.4] font-normal text-m-muted">
+							<span class="block text-[16px] leading-[22px] font-normal text-m-text">从文件导入</span>
+							<span class="font-num tnum block truncate text-[13px] leading-[18px] font-normal text-m-sub">
 								{#if pickedFile}
 									已选：{pickedFile.name}（{pickedFile.sizeKb} KB）
 								{:else}
@@ -1046,13 +1048,13 @@
 								{/if}
 							</span>
 						</span>
-						<ChevronRight size={17} strokeWidth={1.75} class="flex-none text-m-dim" aria-hidden="true" />
+						<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
 					</button>
 
 					<button
 						data-slot="surface-button"
 						type="button"
-						class="flex min-h-[66px] w-full items-center gap-3.5 border-b-[0.5px] border-m-line px-4 py-3 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
+						class="m-divider-row flex min-h-[60px] w-full items-center gap-3.5 px-4 py-2.5 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
 						onclick={() => {
 							const preserve = localPreserveRules;
 							const preferDns = localPreferProfileDns;
@@ -1063,40 +1065,40 @@
 						}}
 					>
 						<span
-							class="grid size-10 flex-none place-items-center rounded-xl bg-m-bg text-m-body"
+							class="grid size-10 flex-none place-items-center rounded-xl bg-m-fill text-m-body"
 							aria-hidden="true"
 						>
 							<Clipboard size={20} strokeWidth={1.75} />
 						</span>
 						<span class="min-w-0 flex-1">
-							<span class="block text-[15px] leading-[1.35] font-medium text-m-text">从剪贴板</span>
-							<span class="mt-0.5 block truncate text-[12px] leading-[1.4] font-normal text-m-muted">
+							<span class="block text-[16px] leading-[22px] font-normal text-m-text">从剪贴板</span>
+							<span class="block truncate text-[13px] leading-[18px] font-normal text-m-sub">
 								已复制的链接、YAML 或 Zero JSON
 							</span>
 						</span>
-						<ChevronRight size={17} strokeWidth={1.75} class="flex-none text-m-dim" aria-hidden="true" />
+						<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
 					</button>
 
 					<button
 						data-slot="surface-button"
 						type="button"
 						disabled={submitting}
-						class="flex min-h-[66px] w-full items-center gap-3.5 px-4 py-3 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 disabled:cursor-not-allowed disabled:opacity-45"
+						class="m-divider-row flex min-h-[60px] w-full items-center gap-3.5 px-4 py-2.5 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 disabled:cursor-not-allowed disabled:text-m-disabled-fg"
 						onclick={() => void handleCreateEmptyLocal()}
 					>
 						<span
-							class="grid size-10 flex-none place-items-center rounded-xl bg-m-bg text-m-body"
+							class="grid size-10 flex-none place-items-center rounded-xl bg-m-fill text-m-body"
 							aria-hidden="true"
 						>
 							<Plus size={20} strokeWidth={1.75} />
 						</span>
 						<span class="min-w-0 flex-1">
-							<span class="block text-[15px] leading-[1.35] font-medium text-m-text">新建空配置</span>
-							<span class="mt-0.5 block truncate text-[12px] leading-[1.4] font-normal text-m-muted">
+							<span class="block text-[16px] leading-[22px] font-normal text-m-text">新建空配置</span>
+							<span class="block truncate text-[13px] leading-[18px] font-normal text-m-sub">
 								先创建一个本地配置，稍后再加节点
 							</span>
 						</span>
-						<ChevronRight size={17} strokeWidth={1.75} class="flex-none text-m-dim" aria-hidden="true" />
+						<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
 					</button>
 				</div>
 
@@ -1113,19 +1115,19 @@
 				<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 				<div
 					data-active-card={activeCard === 'local-name' ? 'true' : undefined}
-					class="mb-3 rounded-2xl bg-m-card px-4 pt-3 pb-2.5 transition-[box-shadow] duration-180 ease-out {cardRingClass('local-name')}"
+					class="mb-3 rounded-[var(--m-r-card-sheet)] bg-m-card px-4 pt-3 pb-2.5 transition-[box-shadow] duration-180 ease-out {cardRingClass('local-name')}"
 					onfocusin={() => (activeCard = 'local-name')}
 					onclick={(e) => activateInputCard('local-name', 'profile-add-local-name', e)}
 				>
 					<div class="flex items-center justify-between gap-2">
 						<label
 							for="profile-add-local-name"
-							class="block text-[12px] leading-[1.3] font-medium text-m-muted m-android:text-m-sub"
+							class="block text-[13px] leading-[18px] font-normal text-m-sub"
 						>
 							名称
 						</label>
 						{#if activeCard === 'local-name' || localName.length > 0}
-							<span class="font-num tnum text-[11px] leading-[1.3] font-normal text-m-muted">
+							<span class="font-num tnum text-[12px] leading-[17px] font-normal text-m-muted">
 								{localName.length} / {MAX_PROFILE_NAME_LENGTH}
 							</span>
 						{/if}
@@ -1137,7 +1139,7 @@
 						bind:value={localName}
 						placeholder="可选，选文件后默认使用文件名"
 						autocomplete="off"
-						class="mt-1 h-7 min-h-7 border-0 bg-transparent px-0 py-0 text-[15px] leading-[1.4] font-normal text-m-text shadow-none placeholder:font-normal placeholder:text-m-muted/65 focus-visible:border-transparent focus-visible:shadow-none"
+						class="mt-1 h-7 min-h-7 border-0 bg-transparent px-0 py-0 text-[16px] leading-[22px] font-normal text-m-text shadow-none placeholder:font-normal placeholder:text-m-placeholder focus-visible:border-transparent focus-visible:shadow-none"
 					/>
 				</div>
 
@@ -1145,7 +1147,7 @@
 				<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 				<div
 					data-active-card={activeCard === 'local-advanced' ? 'true' : undefined}
-					class="mb-3 overflow-hidden rounded-2xl bg-m-card transition-[box-shadow] duration-180 ease-out {cardRingClass('local-advanced')}"
+					class="mb-3 overflow-hidden rounded-[var(--m-r-card-sheet)] bg-m-card transition-[box-shadow] duration-180 ease-out {cardRingClass('local-advanced')}"
 					onfocusin={() => (activeCard = 'local-advanced')}
 					onclick={(e) => activateNonInputCard('local-advanced', e)}
 				>
@@ -1156,23 +1158,23 @@
 						class="flex min-h-[48px] w-full items-center justify-between gap-2 px-4 py-3 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
 						onclick={() => (localAdvancedOpen = !localAdvancedOpen)}
 					>
-						<span class="text-[16px] leading-[1.35] font-semibold m-android:font-bold text-m-text">高级选项</span>
-						<span class="flex items-center gap-1 text-[13px] font-medium text-m-muted">
+						<span class="text-[16px] leading-[22px] font-normal text-m-text">高级选项</span>
+						<span class="flex items-center gap-1 text-[13px] leading-[18px] font-normal text-m-sub">
 							<span>{localAdvancedOpen ? '收起' : '不常用设置'}</span>
 							{#if localAdvancedOpen}
-								<ChevronUp size={16} strokeWidth={1.75} aria-hidden="true" />
+								<ChevronUp size={16} strokeWidth={2} class="text-m-dim" aria-hidden="true" />
 							{:else}
-								<ChevronDown size={16} strokeWidth={1.75} aria-hidden="true" />
+								<ChevronDown size={16} strokeWidth={2} class="text-m-dim" aria-hidden="true" />
 							{/if}
 						</span>
 					</button>
 
 					{#if localAdvancedOpen}
-						<div class="border-t-[0.5px] border-m-line">
-							<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
+						<div class="m-divider-list m-divider-inset-text border-t-[0.5px] border-m-line">
+							<div class="m-divider-row flex min-h-[52px] items-center justify-between gap-3 px-4 py-2.5">
 								<div class="min-w-0 flex-1">
-									<div class="text-[15px] leading-[21px] font-normal text-m-text">保留配置自带分流规则</div>
-									<div class="mt-0.5 text-[12px] leading-[17px] font-normal text-m-muted">
+									<div class="text-[15px] leading-[20px] font-normal text-m-text">保留配置自带分流规则</div>
+									<div class="text-[12px] leading-[17px] font-normal text-m-muted">
 										关闭则改用客户端默认规则
 									</div>
 								</div>
@@ -1183,10 +1185,10 @@
 									disabled={submitting}
 								/>
 							</div>
-							<div class="flex min-h-[52px] items-center justify-between gap-3 px-4 py-2.5">
+							<div class="m-divider-row flex min-h-[52px] items-center justify-between gap-3 px-4 py-2.5">
 								<div class="min-w-0 flex-1">
-									<div class="text-[15px] leading-[21px] font-normal text-m-text">优先使用配置自带 DNS</div>
-									<div class="mt-0.5 text-[12px] leading-[17px] font-normal text-m-muted">
+									<div class="text-[15px] leading-[20px] font-normal text-m-text">优先使用配置自带 DNS</div>
+									<div class="text-[12px] leading-[17px] font-normal text-m-muted">
 										开启后优先使用配置里的 DNS
 									</div>
 								</div>
@@ -1201,7 +1203,7 @@
 					{/if}
 				</div>
 
-				<p class="px-1.5 pb-1 text-[12px] leading-[1.45] font-normal text-m-muted">
+				<p class="px-1.5 pb-1 text-[12px] leading-[17px] font-normal text-m-muted">
 					本地配置不会自动更新。<br />
 					支持导入 YAML 或 Zero JSON 文件。
 				</p>
@@ -1209,15 +1211,21 @@
 
 			{#if pickedFile}
 				<div
-					class="shrink-0 border-t-[0.5px] {localFooterHasBorder
+					class="relative shrink-0 border-t-[0.5px] {localFooterHasBorder
 						? 'border-m-edge'
-						: 'border-transparent'} bg-m-sheet/95 pt-3 transition-colors duration-150"
+						: 'border-transparent'} bg-m-sheet pt-3 transition-colors duration-150"
 				>
+					{#if localFooterHasBorder}
+						<div
+							class="pointer-events-none absolute inset-x-0 -top-4 h-4 bg-gradient-to-b from-transparent to-m-sheet"
+							aria-hidden="true"
+						></div>
+					{/if}
 					<button
 						data-slot="surface-button"
 						type="button"
 						disabled={!canSubmitLocalFile}
-						class="flex h-[50px] w-full items-center justify-center rounded-[14px] bg-m-accent-solid text-[16px] font-semibold m-android:font-bold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
+						class="flex h-[50px] w-full items-center justify-center rounded-[var(--m-r-cta)] bg-m-accent-solid text-[16px] leading-[22px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg"
 						onclick={() => void handleSubmitLocalFile()}
 					>
 						{submitting ? '正在导入…' : '添加所选文件'}

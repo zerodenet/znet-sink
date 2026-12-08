@@ -1,9 +1,10 @@
 <script lang="ts">
-	import { Check, ChevronLeft, ChevronRight, ClipboardPaste, QrCode } from '@lucide/svelte';
+	import { Check, ChevronRight, ClipboardPaste, QrCode } from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
 	import { Input } from '$lib/components/ui/input';
 	import { Switch } from '$lib/components/ui/switch';
 	import { Textarea } from '$lib/components/ui/textarea';
+	import MobileSubHeader from '../shared/MobileSubHeader.svelte';
 	import {
 		deriveSubscriptionNameFromUrl,
 		formatSubscriptionUserAgentLabel,
@@ -104,35 +105,23 @@
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col bg-m-bg">
-	<header class="relative flex min-h-[56px] flex-none items-center justify-between bg-m-bg px-4 pt-2 pb-2.5">
-		<button
-			data-slot="surface-button"
-			type="button"
-			aria-label="返回"
-			class="z-10 grid size-11 flex-none place-items-center rounded-full bg-m-card text-m-blue shadow-[0_1px_2px_rgba(0,0,0,0.05)] active:scale-95 m-dark:shadow-none m-dark:ring-1 m-dark:ring-m-edge m-orange:shadow-(--m-card-shadow) m-pink:shadow-(--m-card-shadow) m-lavender:shadow-(--m-card-shadow)"
-			onclick={() => mobileNav.back()}
-		>
-			<ChevronLeft size={20} strokeWidth={1.75} aria-hidden="true" />
-		</button>
-
-		<h1 class="pointer-events-none absolute inset-x-16 truncate text-center text-[17px] leading-[1.25] font-semibold m-android:font-bold tracking-[-0.015em] text-m-text">
-			订阅链接
-		</h1>
-
+	{#snippet importBtn()}
 		<button
 			data-slot="surface-button"
 			type="button"
 			disabled={!canSubmit}
-			class="z-10 flex min-h-11 min-w-11 items-center justify-center rounded-full px-3 text-[16px] font-semibold text-m-blue active:opacity-70 disabled:cursor-not-allowed disabled:opacity-45"
+			class="flex min-h-11 min-w-11 items-center justify-center rounded-full px-3 text-[16px] leading-[22px] font-medium text-m-blue-text active:opacity-70 disabled:cursor-not-allowed disabled:text-m-disabled-fg"
 			onclick={() => void handleSubmit()}
 		>
 			{submitting ? '导入中' : '导入'}
 		</button>
-	</header>
+	{/snippet}
 
-	<form class="min-h-0 flex-1 overflow-y-auto pt-1 pb-[max(28px,env(safe-area-inset-bottom,0px))]" onsubmit={handleSubmit}>
-		<Card variant="mobile" class="mx-4 mb-3 rounded-2xl p-4">
-			<label for="mobile-import-sub-url" class="mb-1.5 block text-[13px] leading-[1.3] font-medium tracking-[0.01em] text-m-muted">
+	<MobileSubHeader title="订阅链接" right={importBtn} />
+
+	<form class="min-h-0 flex-1 overflow-y-auto pt-2 pb-[max(28px,env(safe-area-inset-bottom,0px))] [&::-webkit-scrollbar]:hidden [scrollbar-width:none]" onsubmit={handleSubmit}>
+		<Card variant="mobile" class="mx-4 mb-3 p-4">
+			<label for="mobile-import-sub-url" class="mb-1.5 block text-[13px] leading-[18px] font-normal text-m-sub">
 				订阅链接或配置内容
 			</label>
 			<div class="flex items-start gap-1.5">
@@ -145,40 +134,40 @@
 					autocomplete="off"
 					autocapitalize="off"
 					spellcheck={false}
-					class="max-h-36 min-h-11 min-w-0 flex-1 resize-none rounded-xl border-0 bg-m-bg/70 px-3 py-2.5 text-[15px] leading-[1.4] text-m-text shadow-none placeholder:text-m-dim focus-visible:border-transparent focus-visible:shadow-none focus-visible:outline-none"
+					class="max-h-36 min-h-11 min-w-0 flex-1 resize-none rounded-[var(--m-r-field)] border-0 bg-m-fill px-3 py-2.5 text-[16px] leading-[22px] text-m-text shadow-none placeholder:text-m-placeholder focus-visible:border-transparent focus-visible:shadow-none focus-visible:outline-none"
 				/>
 				<button
 					data-slot="surface-button"
 					type="button"
 					disabled={pasting || submitting}
 					aria-label="从剪贴板粘贴订阅地址"
-					class="grid size-11 flex-none place-items-center rounded-xl bg-m-blue-soft text-m-blue transition-opacity duration-150 active:opacity-75 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+					class="grid size-11 flex-none place-items-center rounded-[var(--m-r-field)] bg-m-blue-soft text-m-blue transition-opacity duration-150 active:opacity-75 disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 					onclick={() => void handlePaste()}
 				>
-					<ClipboardPaste size={19} strokeWidth={1.75} aria-hidden="true" />
+					<ClipboardPaste size={20} strokeWidth={1.75} aria-hidden="true" />
 				</button>
 				<button
 					data-slot="surface-button"
 					type="button"
 					disabled={submitting}
 					aria-label="扫码添加订阅"
-					class="grid size-11 flex-none place-items-center rounded-xl bg-m-blue-soft text-m-blue transition-opacity duration-150 active:opacity-75 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+					class="grid size-11 flex-none place-items-center rounded-[var(--m-r-field)] bg-m-blue-soft text-m-blue transition-opacity duration-150 active:opacity-75 disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 					onclick={() => {
 						clipboardError = null;
 						qrScanOpen = true;
 					}}
 				>
-					<QrCode size={19} strokeWidth={1.8} aria-hidden="true" />
+					<QrCode size={20} strokeWidth={1.75} aria-hidden="true" />
 				</button>
 			</div>
 			{#if detected}
 				<div
-					class="mt-2 flex items-center gap-1.5 text-[12px] leading-[1.4] {detected.valid
+					class="mt-2 flex items-center gap-1.5 text-[12px] leading-[17px] {detected.valid
 						? 'text-m-muted'
-						: 'text-m-amber'}"
+						: 'text-m-amber-text'}"
 				>
 					{#if detected.valid}
-						<Check size={14} strokeWidth={1.75} class="flex-none text-m-muted" aria-hidden="true" />
+						<Check size={14} strokeWidth={2} class="flex-none text-m-muted" aria-hidden="true" />
 						<span class="font-num tnum min-w-0 truncate">已识别：{detected.label}</span>
 					{:else}
 						<span class="min-w-0">{detected.label}</span>
@@ -186,18 +175,18 @@
 				</div>
 			{/if}
 			{#if clipboardError}
-				<p class="mt-2 text-[12px] leading-[1.45] font-medium text-m-red" role="alert">
+				<p class="mt-2 text-[12px] leading-[17px] font-medium text-m-red-text" role="alert">
 					{clipboardError}
 				</p>
 			{/if}
 		</Card>
 
-		<Card variant="mobile" class="mx-4 mb-3 rounded-2xl p-4">
+		<Card variant="mobile" class="mx-4 mb-3 p-4">
 			<div class="mb-1.5 flex items-center justify-between gap-2">
-				<label for="mobile-import-sub-name" class="block text-[13px] leading-[1.3] font-medium tracking-[0.01em] text-m-muted">
+				<label for="mobile-import-sub-name" class="block text-[13px] leading-[18px] font-normal text-m-sub">
 					配置名称（可选）
 				</label>
-				<span class="font-num tnum text-[11px] leading-[1.3] font-normal text-m-muted">
+				<span class="font-num tnum text-[12px] leading-[17px] font-normal text-m-muted">
 					{name.length} / {MAX_PROFILE_NAME_LENGTH}
 				</span>
 			</div>
@@ -211,18 +200,18 @@
 				}}
 				placeholder="留空自动从链接识别"
 				autocomplete="off"
-				class="h-11 rounded-xl border-0 bg-m-bg/70 px-3 text-[15px] text-m-text shadow-none placeholder:text-m-dim"
+				class="h-11 rounded-[var(--m-r-field)] border-0 bg-m-fill px-3 text-[16px] leading-[22px] text-m-text shadow-none placeholder:text-m-placeholder"
 			/>
 		</Card>
 
 		{#if isRemoteUrlMode}
-			<Card variant="mobile" class="mx-4 mb-3 rounded-2xl">
-				<div class="flex min-h-[56px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
+			<Card variant="mobile" class="m-divider-list m-divider-inset-text mx-4 mb-3">
+				<div class="m-divider-row flex min-h-[60px] items-center justify-between gap-3 px-4 py-2.5">
 					<div class="min-w-0 flex-1">
 						<div class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">
 							使用代理拉取订阅
 						</div>
-						<div class="mt-0.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+						<div class="text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
 							开启后优先通过本地或系统代理拉取，关闭则直连
 						</div>
 					</div>
@@ -239,27 +228,27 @@
 					type="button"
 					disabled={submitting}
 					aria-expanded={uaPickerOpen}
-					class="flex min-h-[56px] w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 disabled:cursor-not-allowed disabled:opacity-45"
+					class="m-divider-row flex min-h-[60px] w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 disabled:cursor-not-allowed disabled:text-m-disabled-fg"
 					onclick={() => (uaPickerOpen = !uaPickerOpen)}
 				>
 					<span class="min-w-0 flex-1">
 						<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">
 							User-Agent
 						</span>
-						<span class="font-num tnum mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+						<span class="font-num tnum block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
 							{formatSubscriptionUserAgentLabel(userAgent)}
 						</span>
 					</span>
 					<ChevronRight
 						size={16}
-						strokeWidth={1.75}
+						strokeWidth={2}
 						class="flex-none text-m-dim transition-transform duration-150 {uaPickerOpen ? 'rotate-90' : ''}"
 						aria-hidden="true"
 					/>
 				</button>
 
 				{#if uaPickerOpen}
-					<div class="border-t-[0.5px] border-m-line bg-m-fill/35">
+					<div class="m-divider-list m-divider-inset-text border-t-[0.5px] border-m-line bg-m-fill/35">
 						{#each SUBSCRIPTION_USER_AGENT_PRESETS as preset (preset.value || '__auto__')}
 							{@const selected = userAgent === preset.value}
 							<button
@@ -267,8 +256,8 @@
 								type="button"
 								disabled={submitting}
 								aria-pressed={selected}
-								class="flex min-h-[44px] w-full items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2 text-left text-[14px] last:border-b-0 transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 disabled:cursor-not-allowed disabled:opacity-45 {selected
-									? 'font-semibold text-m-blue'
+								class="m-divider-row flex min-h-[44px] w-full items-center justify-between gap-3 px-4 py-2 text-left text-[14px] leading-[20px] transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 disabled:cursor-not-allowed disabled:text-m-disabled-fg {selected
+									? 'font-medium text-m-blue-text'
 									: 'font-normal text-m-text'}"
 								onclick={() => {
 									userAgent = preset.value;
@@ -277,7 +266,7 @@
 							>
 								<span class="min-w-0 flex-1 truncate">{preset.label}</span>
 								{#if selected}
-									<Check size={16} strokeWidth={1.75} class="flex-none text-m-blue" aria-hidden="true" />
+									<Check size={16} strokeWidth={2} class="flex-none text-m-blue" aria-hidden="true" />
 								{/if}
 							</button>
 						{/each}
@@ -291,7 +280,7 @@
 				data-slot="surface-button"
 				type="submit"
 				disabled={!canSubmit}
-				class="flex h-[50px] w-full items-center justify-center rounded-[14px] bg-m-accent-solid text-[16px] font-semibold m-android:font-bold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
+				class="flex h-[50px] w-full items-center justify-center rounded-[var(--m-r-cta)] bg-m-accent-solid text-[16px] leading-[22px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg"
 			>
 				{submitting ? '正在导入…' : isRemoteUrlMode ? '导入订阅' : '导入配置'}
 			</button>

@@ -262,8 +262,8 @@
 		if (!detector) {
 			cameraState = 'unsupported';
 			cameraMessage = hasNativeQrScannerBridge()
-				? '当前运行环境不支持本地二维码解码，可使用下方系统扫码，或返回粘贴订阅链接 / 配置文件导入。'
-				: '当前运行环境不支持本地二维码解码（缺少 BarcodeDetector），请直接粘贴订阅链接或导入配置文件。';
+				? '当前系统不支持本地识别二维码，可使用下方系统扫码，或返回粘贴订阅链接 / 配置文件导入。'
+				: '当前系统不支持本地识别二维码，请直接粘贴订阅链接或导入配置文件。';
 			return;
 		}
 
@@ -456,26 +456,26 @@
 						aria-hidden="true"
 					>
 						{#if cameraState === 'permission-denied'}
-							<ShieldAlert size={22} strokeWidth={1.85} />
+							<ShieldAlert size={22} strokeWidth={1.75} />
 						{:else}
-							<Camera size={22} strokeWidth={1.85} />
+							<Camera size={22} strokeWidth={1.75} />
 						{/if}
 					</span>
-					<div class="text-[15px] leading-[21px] font-semibold text-m-text">
+					<div class="text-[16px] leading-[22px] font-medium text-m-text">
 						{cameraState === 'permission-denied'
 							? '摄像头权限未开启'
 							: cameraState === 'no-camera'
 								? '未检测到可用摄像头'
 								: cameraState === 'unsupported'
-									? '当前环境不支持本地二维码解码'
+									? '当前系统不支持本地识别二维码'
 									: cameraState === 'idle'
 										? '正在检测扫码能力…'
 										: '摄像头预览不可用'}
 					</div>
-					<p class="mt-1.5 text-[13px] leading-[19px] font-normal text-m-muted">
+					<p class="mt-1.5 text-[13px] leading-[18px] font-normal text-m-muted">
 						{cameraMessage ||
 							(cameraState === 'unsupported'
-								? '当前环境未提供本地二维码解码能力，请直接粘贴订阅链接或导入配置文件。'
+								? '当前系统不支持本地识别二维码，请直接粘贴订阅链接或导入配置文件。'
 								: '请从相册选择二维码图片识别，或返回粘贴订阅链接。')}
 					</p>
 				</div>
@@ -484,7 +484,7 @@
 			{#if imageError}
 				<p
 					role="alert"
-					class="mb-3 rounded-xl bg-m-red-soft px-3.5 py-2.5 text-[12px] leading-[18px] font-medium text-m-red"
+					class="mb-3 rounded-xl bg-m-red-soft px-3.5 py-2.5 text-[12px] leading-[17px] font-medium text-m-red-text"
 				>
 					{imageError}
 				</p>
@@ -506,16 +506,16 @@
 						data-slot="surface-button"
 						type="button"
 						disabled={decodingImage || !canUseGalleryDecode}
-						class="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-[14px] px-4 text-[15px] font-semibold m-android:font-bold transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue {showCameraFallbackPrimary
+						class="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] px-4 text-[16px] leading-[22px] font-semibold transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue {showCameraFallbackPrimary
 							? 'bg-m-accent-solid text-white'
-							: 'bg-m-blue-soft text-m-blue'}"
+							: 'bg-m-blue-soft text-m-blue-text'}"
 						onclick={() => fileInputRef?.click()}
 					>
 						{#if decodingImage}
-							<RotateCw size={17} strokeWidth={1.9} class="animate-spin" aria-hidden="true" />
+							<RotateCw size={18} strokeWidth={1.75} class="animate-spin" aria-hidden="true" />
 							<span>正在识别图片二维码…</span>
 						{:else}
-							<ImageIcon size={18} strokeWidth={1.85} aria-hidden="true" />
+							<ImageIcon size={18} strokeWidth={1.75} aria-hidden="true" />
 							<span>从相册识别二维码</span>
 						{/if}
 					</button>
@@ -526,12 +526,12 @@
 						data-slot="surface-button"
 						type="button"
 						disabled={nativeScanning}
-						class="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[14px] px-4 text-[15px] font-semibold m-android:font-bold transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue {cameraState === 'unsupported'
+						class="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] px-4 text-[16px] leading-[22px] font-semibold transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue {cameraState === 'unsupported'
 							? 'bg-m-accent-solid text-white'
-							: 'bg-m-card text-m-blue shadow-(--m-card-shadow)'}"
+							: 'bg-m-card text-m-blue-text shadow-(--m-card-shadow)'}"
 						onclick={() => void handleNativeBridgeScan()}
 					>
-						<ScanLine size={17} strokeWidth={1.85} aria-hidden="true" />
+						<ScanLine size={18} strokeWidth={1.75} aria-hidden="true" />
 						<span>{nativeScanning ? '正在调用系统扫码…' : '使用系统扫码'}</span>
 					</button>
 				{/if}
@@ -540,7 +540,7 @@
 					<button
 						data-slot="surface-button"
 						type="button"
-						class="flex min-h-[50px] w-full items-center justify-center rounded-[14px] bg-m-accent-solid px-4 text-[15px] font-semibold m-android:font-bold text-white transition-transform duration-150 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						class="flex min-h-[50px] w-full items-center justify-center rounded-[var(--m-r-cta)] bg-m-accent-solid px-4 text-[16px] leading-[22px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 						onclick={() => {
 							closeSheet();
 							onFallbackAction?.();
@@ -554,10 +554,10 @@
 					<button
 						data-slot="surface-button"
 						type="button"
-						class="flex min-h-[46px] w-full items-center justify-center gap-1.5 rounded-xl bg-m-card px-4 text-[14px] font-semibold text-m-blue shadow-(--m-card-shadow) transition-opacity duration-150 active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						class="flex min-h-[48px] w-full items-center justify-center gap-1.5 rounded-[var(--m-r-cta)] bg-m-card px-4 text-[16px] leading-[22px] font-medium text-m-blue-text shadow-(--m-card-shadow) transition-opacity duration-150 active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 						onclick={() => void startCameraScan()}
 					>
-						<RotateCw size={15} strokeWidth={1.9} aria-hidden="true" />
+						<RotateCw size={16} strokeWidth={2} aria-hidden="true" />
 						<span>重试开启摄像头</span>
 					</button>
 				{/if}
@@ -565,7 +565,7 @@
 				<button
 					data-slot="surface-button"
 					type="button"
-					class="flex min-h-[48px] w-full items-center justify-center rounded-xl bg-m-card px-4 text-[15px] font-semibold text-m-text shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+					class="flex min-h-[50px] w-full items-center justify-center rounded-[var(--m-r-cta)] bg-m-card px-4 text-[16px] leading-[22px] font-medium text-m-blue-text shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 					onclick={closeSheet}
 				>
 					取消

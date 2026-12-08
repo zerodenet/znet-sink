@@ -31,7 +31,7 @@
 		data-slot="sheet-content"
 		data-variant={variant}
 		class={cn(
-			"fixed inset-x-0 bottom-0 z-[var(--layer-dialog)] mx-auto max-h-[84dvh] w-full max-w-[540px] overflow-y-auto rounded-t-[20px] px-4 pt-2 pb-[max(16px,env(safe-area-inset-bottom,0px))] outline-none data-[state=open]:animate-in data-[state=open]:slide-in-from-bottom data-[state=closed]:animate-out data-[state=closed]:slide-out-to-bottom duration-200",
+			"fixed inset-x-0 bottom-0 z-[var(--layer-dialog)] mx-auto max-h-[84dvh] w-full max-w-[540px] overflow-y-auto rounded-t-[var(--m-r-sheet)] px-4 pt-2 pb-[max(16px,env(safe-area-inset-bottom,0px))] outline-none data-[state=open]:animate-in data-[state=open]:slide-in-from-bottom data-[state=closed]:animate-out data-[state=closed]:slide-out-to-bottom duration-200",
 			variant === "mobile"
 				? "bg-m-sheet text-m-text shadow-[0_-12px_40px_rgba(0,0,0,0.16)] m-dark:shadow-[0_-12px_40px_rgba(0,0,0,0.65),inset_0_1px_0_rgba(255,255,255,0.08)]"
 				: "border-t border-border bg-background text-foreground shadow-lg",
@@ -49,7 +49,7 @@
 		{#if title}
 			<DialogPrimitive.Title
 				class={cn(
-					"mb-3 text-center text-[17px] leading-[1.3] font-semibold m-android:font-bold tracking-[-0.015em]",
+					"mb-3 text-center text-[17px] leading-[22px] font-semibold tracking-[-0.015em]",
 					variant === "mobile" ? "text-m-text" : "text-foreground"
 				)}
 			>

@@ -80,9 +80,9 @@
 	}
 
 	const INLINE_INPUT_CLASS =
-		'h-11 rounded-none border-0 bg-transparent p-0 font-num tnum text-[16px] leading-[22px] font-normal text-m-text shadow-none caret-m-blue focus-visible:border-0 focus-visible:shadow-none focus-visible:ring-0 aria-[invalid=true]:text-m-red';
+		'h-11 rounded-none border-0 bg-transparent p-0 font-num tnum text-[16px] leading-[22px] font-normal text-m-text placeholder:text-m-placeholder shadow-none caret-m-blue focus-visible:border-0 focus-visible:shadow-none focus-visible:ring-0 aria-[invalid=true]:text-m-red-text';
 	const SELECT_TRIGGER_CLASS =
-		'flex h-11 w-auto min-w-0 max-w-[64%] items-center justify-end gap-1.5 rounded-[10px] border-0 bg-transparent px-1 text-right text-[16px] leading-[22px] font-normal text-m-blue shadow-none focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue [&_svg]:text-m-dim';
+		'flex h-11 w-auto min-w-0 max-w-[64%] items-center justify-end gap-1.5 rounded-[10px] border-0 bg-transparent px-1 text-right text-[16px] leading-[22px] font-normal text-m-blue-text shadow-none focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue [&_svg]:size-4 [&_svg]:stroke-[2] [&_svg]:text-m-dim';
 	const SELECT_CONTENT_CLASS =
 		'rounded-[14px] border border-m-line bg-m-card p-1 text-m-text shadow-lg';
 	const SELECT_ITEM_CLASS =
@@ -289,7 +289,17 @@
 	const hasCustomServerInput = $derived(
 		defaultChoice === CUSTOM_PRESET || directChoice === CUSTOM_PRESET,
 	);
-	const canSave = $derived(!formDisabled && dnsReady && draftResult.ok);
+	const hasChanges = $derived.by(() => {
+		if (!initialReadDone || !loadedView) return false;
+		if (Boolean(baseConfigOverride)) return true;
+		if (mode !== loadedView.mode) return true;
+		if (mode === 'disabled') return false;
+		if (defaultServer.trim() !== loadedView.defaultServer.trim()) return true;
+		if (directServer.trim() !== loadedView.directServer.trim()) return true;
+		if (addressFamily !== loadedView.addressFamily) return true;
+		return hasAdvancedChanges;
+	});
+	const canSave = $derived(!formDisabled && dnsReady && draftResult.ok && hasChanges);
 
 	function clearFeedback() {
 		if (formDisabled) return;
@@ -429,7 +439,7 @@
 			data-slot="surface-button"
 			type="button"
 			disabled={!canSave}
-			class="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[8px] px-2 text-[16px] font-semibold text-m-blue transition-opacity duration-150 active:opacity-60 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+			class="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[8px] px-2 text-[16px] font-semibold text-m-blue-text transition-opacity duration-150 active:opacity-60 disabled:cursor-not-allowed disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 			onclick={() => void handleSave()}
 		>
 			{saving ? '保存中' : '保存'}
@@ -445,18 +455,18 @@
 		{#if dnsLoadFailed}
 			<div
 				role="alert"
-				class="mx-4 mt-2 flex flex-col gap-2.5 rounded-[14px] bg-m-red-soft px-4 py-3 text-[13px] leading-[18px] font-normal text-m-red"
+				class="mx-4 mt-2 flex flex-col gap-2.5 rounded-[14px] bg-m-red-soft px-4 py-3 text-[13px] leading-[18px] font-normal text-m-red-text"
 			>
 				<p>{mobileApp.dnsLoadError || '读取当前有效 DNS 配置失败，为避免覆盖已有配置已暂停保存。'}</p>
 				<button
 					data-slot="surface-button"
 					type="button"
 					disabled={loadingEffectiveDns || saving}
-					class="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-[10px] bg-m-card/85 px-3 text-[14px] leading-[20px] font-medium text-m-blue transition-opacity duration-150 active:opacity-70 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+					class="flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-[10px] bg-m-card/85 px-3 text-[14px] leading-[20px] font-medium text-m-blue-text transition-opacity duration-150 active:opacity-70 disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 					onclick={() => void handleReloadEffectiveDns()}
 				>
 					<RefreshCw
-						size={15}
+						size={16}
 						strokeWidth={1.75}
 						class={loadingEffectiveDns ? 'animate-spin' : ''}
 						aria-hidden="true"
@@ -467,14 +477,14 @@
 		{:else if !initialReadDone || (loadingEffectiveDns && !dnsReady)}
 			<p
 				role="status"
-				class="mx-4 mt-2 rounded-[14px] bg-m-blue-soft px-4 py-2.5 text-[13px] leading-[18px] font-normal text-m-blue"
+				class="mx-4 mt-2 rounded-[14px] bg-m-blue-soft px-4 py-2.5 text-[13px] leading-[18px] font-normal text-m-blue-text"
 			>
 				正在读取当前有效 DNS 配置…
 			</p>
 		{/if}
 
 		<!-- 分组 1：解析模式 -->
-		<div class="shrink-0 px-7 pt-2 pb-1.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+		<div class="shrink-0 px-8 pt-3 pb-2 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
 			解析模式
 		</div>
 		<div class="mx-4 mb-0">
@@ -490,24 +500,24 @@
 				<SegmentedControl.Item size="mobile" value="disabled">停用</SegmentedControl.Item>
 			</SegmentedControl.Root>
 		</div>
-		<p class="shrink-0 px-7 pt-1.5 text-[13px] leading-[18px] font-normal text-m-muted">
+		<p class="shrink-0 px-8 pt-1.5 text-[13px] leading-[18px] font-normal text-m-muted">
 			{MODE_DESCRIPTIONS[mode]}
 		</p>
 
 		{#if mode === 'disabled'}
 			{#if dispatchCount > 0}
-				<p class="shrink-0 px-7 pt-1.5 text-[13px] leading-[18px] font-normal text-m-muted">
+				<p class="shrink-0 px-8 pt-1.5 text-[13px] leading-[18px] font-normal text-m-muted">
 					已保留 <span class="font-num tnum">{dispatchCount}</span> 条桌面端分流规则，随时可切回启用。
 				</p>
 			{/if}
 		{:else}
 			<!-- 分组 2：DNS 服务器 -->
-			<div class="shrink-0 px-7 pt-5 pb-1.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+			<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
 				DNS 服务器
 			</div>
-			<Card variant="mobile" class="mx-4 mb-0">
+			<Card variant="mobile" class="m-divider-list mx-4 mb-0">
 				<!-- 第 1 行：默认 DNS -->
-				<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4">
+				<div class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center justify-between gap-3 px-4">
 					<span class="flex-none text-[16px] leading-[22px] font-normal text-m-text">默认 DNS</span>
 					<Select.Root
 						type="single"
@@ -517,7 +527,7 @@
 					>
 						<Select.Trigger
 							aria-label="默认 DNS"
-							class={`${SELECT_TRIGGER_CLASS} ${!defaultValidation.ok ? 'text-m-red' : ''}`}
+							class={`${SELECT_TRIGGER_CLASS} ${!defaultValidation.ok ? 'text-m-red-text' : ''}`}
 						>
 							<span class="truncate">{defaultChoiceLabel}</span>
 						</Select.Trigger>
@@ -531,7 +541,7 @@
 				</div>
 				{#if defaultChoice === CUSTOM_PRESET}
 					<label
-						class="flex min-h-[52px] items-center border-b-[0.5px] border-m-line px-4 transition-colors focus-within:bg-m-fill/60"
+						class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center px-4 transition-colors focus-within:bg-m-fill/60"
 					>
 						<span class="sr-only">自定义默认 DNS 地址</span>
 						<Input
@@ -555,7 +565,7 @@
 				{/if}
 
 				<!-- 第 2 行：国内直连 DNS -->
-				<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4">
+				<div class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center justify-between gap-3 px-4">
 					<span class="flex-none text-[16px] leading-[22px] font-normal text-m-text">国内直连 DNS</span>
 					<Select.Root
 						type="single"
@@ -565,7 +575,7 @@
 					>
 						<Select.Trigger
 							aria-label="国内直连 DNS"
-							class={`${SELECT_TRIGGER_CLASS} ${!directValidation.ok ? 'text-m-red' : ''}`}
+							class={`${SELECT_TRIGGER_CLASS} ${!directValidation.ok ? 'text-m-red-text' : ''}`}
 						>
 							<span class="truncate">{directChoiceLabel}</span>
 						</Select.Trigger>
@@ -579,7 +589,7 @@
 				</div>
 				{#if directChoice === CUSTOM_PRESET}
 					<label
-						class="flex min-h-[52px] items-center border-b-[0.5px] border-m-line px-4 transition-colors focus-within:bg-m-fill/60"
+						class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center px-4 transition-colors focus-within:bg-m-fill/60"
 					>
 						<span class="sr-only">自定义国内直连 DNS 地址</span>
 						<Input
@@ -603,7 +613,7 @@
 				{/if}
 
 				<!-- 第 3 行：IP 版本 -->
-				<div class="flex min-h-[52px] items-center justify-between gap-3 px-4">
+				<div class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center justify-between gap-3 px-4">
 					<span class="flex-none text-[16px] leading-[22px] font-normal text-m-text">IP 版本</span>
 					<Select.Root
 						type="single"
@@ -624,8 +634,8 @@
 			</Card>
 			<p
 				id="mobile-dns-servers-note"
-				class="shrink-0 px-7 pt-1.5 text-[13px] leading-[18px] font-normal {serverSectionError
-					? 'text-m-red'
+				class="shrink-0 px-8 pt-1.5 text-[13px] leading-[18px] font-normal {serverSectionError
+					? 'text-m-red-text'
 					: 'text-m-muted'}"
 			>
 				{#if serverSectionError}
@@ -638,13 +648,13 @@
 			</p>
 
 			<!-- 分组 3：高级选项（默认折叠） -->
-			<Card variant="mobile" class="mx-4 mt-5 mb-0">
+			<Card variant="mobile" class="m-divider-list mx-4 mt-5 mb-0">
 				<button
 					data-slot="surface-button"
 					type="button"
 					disabled={formDisabled}
 					aria-expanded={advancedOpen}
-					class="flex min-h-[52px] w-full items-center justify-between gap-3 px-4 text-left transition-colors duration-150 active:bg-m-fill disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+					class="m-divider-row m-divider-inset-text flex min-h-[52px] w-full items-center justify-between gap-3 px-4 text-left transition-colors duration-150 active:bg-m-fill disabled:cursor-not-allowed disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 					onclick={() => {
 						if (!formDisabled) advancedOpen = !advancedOpen;
 					}}
@@ -652,21 +662,21 @@
 					<span class="text-[16px] leading-[22px] font-normal text-m-text">高级选项</span>
 					<span class="flex items-center gap-1.5">
 						{#if hasAdvancedError}
-							<span class="text-[13px] leading-[18px] font-normal text-m-red">需检查</span>
+							<span class="text-[13px] leading-[18px] font-normal text-m-red-text">需检查</span>
 						{:else if hasAdvancedChanges}
 							<span class="text-[13px] leading-[18px] font-normal text-m-muted">已修改</span>
 						{/if}
 						{#if advancedOpen}
-							<ChevronUp size={16} strokeWidth={1.75} class="text-m-dim" aria-hidden="true" />
+							<ChevronUp size={16} strokeWidth={2} class="text-m-dim" aria-hidden="true" />
 						{:else}
-							<ChevronDown size={16} strokeWidth={1.75} class="text-m-dim" aria-hidden="true" />
+							<ChevronDown size={16} strokeWidth={2} class="text-m-dim" aria-hidden="true" />
 						{/if}
 					</span>
 				</button>
 
 				{#if advancedOpen}
 					<!-- 1. 接管全局 DNS（53 端口） -->
-					<div class="flex min-h-[52px] items-center justify-between gap-3 border-t-[0.5px] border-m-line px-4">
+					<div class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center justify-between gap-3 px-4">
 						<span class="text-[16px] leading-[22px] font-normal text-m-text">接管全局 DNS（53 端口）</span>
 						<Switch
 							size="ios"
@@ -685,7 +695,7 @@
 					</div>
 
 					<!-- 2. 节点服务器解析 -->
-					<div class="flex min-h-[52px] items-center justify-between gap-3 border-t-[0.5px] border-m-line px-4">
+					<div class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center justify-between gap-3 px-4">
 						<span class="flex-none text-[16px] leading-[22px] font-normal text-m-text">节点服务器解析</span>
 						<Select.Root
 							type="single"
@@ -695,7 +705,7 @@
 						>
 							<Select.Trigger
 								aria-label="节点服务器解析"
-								class={`${SELECT_TRIGGER_CLASS} ${!nodeValidation.ok || Boolean(nodePolicyError) ? 'text-m-red' : ''}`}
+								class={`${SELECT_TRIGGER_CLASS} ${!nodeValidation.ok || Boolean(nodePolicyError) ? 'text-m-red-text' : ''}`}
 							>
 								<span class="truncate">{nodeChoiceLabel}</span>
 							</Select.Trigger>
@@ -709,7 +719,7 @@
 					</div>
 					{#if nodeChoice === CUSTOM_PRESET}
 						<label
-							class="flex min-h-[52px] items-center border-t-[0.5px] border-m-line px-4 transition-colors focus-within:bg-m-fill/60"
+							class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center px-4 transition-colors focus-within:bg-m-fill/60"
 						>
 							<span class="sr-only">自定义节点服务器解析 DNS 地址</span>
 							<Input
@@ -735,7 +745,7 @@
 					<!-- 3-5. Fake-IP 专项设置 -->
 					{#if mode === 'fake_ip'}
 						<label
-							class="flex min-h-[52px] items-center gap-3 border-t-[0.5px] border-m-line px-4 transition-colors focus-within:bg-m-fill/60"
+							class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center gap-3 px-4 transition-colors focus-within:bg-m-fill/60"
 						>
 							<span class="flex-none text-[16px] leading-[22px] font-normal text-m-text">Fake-IPv4 网段</span>
 							<Input
@@ -755,7 +765,7 @@
 						</label>
 
 						<label
-							class="flex min-h-[52px] items-center gap-3 border-t-[0.5px] border-m-line px-4 transition-colors focus-within:bg-m-fill/60"
+							class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center gap-3 px-4 transition-colors focus-within:bg-m-fill/60"
 						>
 							<span class="flex-none text-[16px] leading-[22px] font-normal text-m-text">Fake-IPv6 网段</span>
 							<Input
@@ -774,7 +784,7 @@
 							/>
 						</label>
 
-						<div class="border-t-[0.5px] border-m-line px-4 py-3 transition-colors focus-within:bg-m-fill/60">
+						<div class="m-divider-row m-divider-inset-text px-4 py-3 transition-colors focus-within:bg-m-fill/60">
 							<label
 								for="mobile-fakeip-exclude"
 								class="block text-[16px] leading-[22px] font-normal text-m-text"
@@ -791,16 +801,16 @@
 								autocomplete="off"
 								autocapitalize="off"
 								spellcheck={false}
-								class="mt-1 min-h-[72px] rounded-none border-0 bg-transparent px-0 py-1.5 font-num tnum text-[15px] leading-[22px] font-normal text-m-text shadow-none caret-m-blue focus-visible:border-0 focus-visible:shadow-none focus-visible:ring-0"
+								class="mt-1 min-h-[72px] rounded-none border-0 bg-transparent px-0 py-1.5 font-num tnum text-[15px] leading-[22px] font-normal text-m-text placeholder:text-m-placeholder shadow-none caret-m-blue focus-visible:border-0 focus-visible:shadow-none focus-visible:ring-0"
 							/>
 						</div>
 					{/if}
 
 					<!-- 6. 桌面端分流规则（仅 > 0 时显示） -->
 					{#if dispatchCount > 0}
-						<div class="flex min-h-[52px] items-center justify-between gap-3 border-t-[0.5px] border-m-line px-4">
+						<div class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center justify-between gap-3 px-4">
 							<span class="text-[16px] leading-[22px] font-normal text-m-text">桌面端分流规则</span>
-							<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-muted">
+							<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">
 								已保留 {dispatchCount} 条
 							</span>
 						</div>
@@ -810,8 +820,8 @@
 			{#if advancedOpen}
 				<p
 					id="mobile-dns-advanced-note"
-					class="shrink-0 px-7 pt-1.5 text-[13px] leading-[18px] font-normal {advancedError
-						? 'text-m-red'
+					class="shrink-0 px-8 pt-1.5 text-[13px] leading-[18px] font-normal {advancedError
+						? 'text-m-red-text'
 						: 'text-m-muted'}"
 				>
 					{advancedError ?? '修改以上参数不影响已保留的桌面端自定义 DNS 分流规则。'}
@@ -825,7 +835,7 @@
 				data-slot="surface-button"
 				type="button"
 				disabled={formDisabled}
-				class="flex min-h-[52px] w-full items-center px-4 text-left text-[16px] leading-[22px] font-normal text-m-blue transition-colors active:bg-m-fill disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+				class="flex min-h-[52px] w-full items-center justify-center px-4 text-center text-[16px] leading-[22px] font-normal text-m-blue-text transition-colors active:bg-m-fill disabled:cursor-not-allowed disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 				onclick={handleRestoreRecommended}
 			>
 				恢复推荐配置
@@ -835,7 +845,7 @@
 		{#if resetNotice}
 			<p
 				role="status"
-				class="mx-4 mt-4 rounded-[14px] bg-m-blue-soft px-4 py-2.5 text-[13px] leading-[18px] font-normal text-m-blue"
+				class="mx-4 mt-4 rounded-[14px] bg-m-blue-soft px-4 py-2.5 text-[13px] leading-[18px] font-normal text-m-blue-text"
 			>
 				{resetNotice}
 			</p>
@@ -844,20 +854,20 @@
 		{#if saveError}
 			<p
 				role="alert"
-				class="mx-4 mt-4 rounded-[14px] bg-m-red-soft px-4 py-2.5 text-[13px] leading-[18px] font-normal text-m-red"
+				class="mx-4 mt-4 rounded-[14px] bg-m-red-soft px-4 py-2.5 text-[13px] leading-[18px] font-normal text-m-red-text"
 			>
 				{saveError}
 			</p>
 		{:else if initialReadDone && !draftResult.ok && hasAdvancedError && !advancedOpen}
 			<div
 				role="alert"
-				class="mx-4 mt-4 flex items-center justify-between gap-2 rounded-[14px] bg-m-red-soft px-4 py-2.5 text-[13px] leading-[18px] font-normal text-m-red"
+				class="mx-4 mt-4 flex items-center justify-between gap-2 rounded-[14px] bg-m-red-soft px-4 py-2.5 text-[13px] leading-[18px] font-normal text-m-red-text"
 			>
 				<span class="min-w-0 flex-1">{draftResult.error}</span>
 				<button
 					data-slot="surface-button"
 					type="button"
-					class="inline-flex min-h-[44px] flex-none items-center rounded-[8px] px-2 text-[13px] font-medium text-m-red underline underline-offset-2 active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+					class="inline-flex min-h-[44px] flex-none items-center rounded-[8px] px-2 text-[13px] font-medium text-m-red-text underline underline-offset-2 active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 					onclick={() => (advancedOpen = true)}
 				>
 					查看高级选项

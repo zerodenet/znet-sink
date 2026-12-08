@@ -2,7 +2,6 @@
 	import {
 		Check,
 		ChevronDown,
-		ChevronLeft,
 		ChevronRight,
 		ChevronUp,
 		Copy,
@@ -12,6 +11,7 @@
 	import { Card } from '$lib/components/ui/card';
 	import { Input } from '$lib/components/ui/input';
 	import { Switch } from '$lib/components/ui/switch';
+	import MobileSubHeader from '../shared/MobileSubHeader.svelte';
 	import { openExternalUrl } from '$lib/services/platform';
 	import {
 		formatRelativeUpdated,
@@ -29,7 +29,7 @@
 	} from '$lib/features/mobile-v2/state.svelte';
 
 	const INLINE_INPUT_CLASS =
-		'h-10 w-full rounded-none border-0 bg-transparent p-0 text-[15px] leading-[22px] font-normal text-m-text shadow-none caret-m-blue placeholder:text-m-dim focus-visible:border-0 focus-visible:shadow-none focus-visible:ring-0 aria-[invalid=true]:text-m-red';
+		'h-10 w-full rounded-none border-0 bg-transparent p-0 text-[16px] leading-[22px] font-normal text-m-text shadow-none caret-m-blue placeholder:text-m-placeholder focus-visible:border-0 focus-visible:shadow-none focus-visible:ring-0 aria-[invalid=true]:text-m-red-text';
 
 	let {
 		profileId,
@@ -297,45 +297,33 @@
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col bg-m-bg">
-	<header class="relative flex min-h-[56px] flex-none items-center justify-between bg-m-bg px-4 pt-2 pb-2.5">
-		<button
-			data-slot="surface-button"
-			type="button"
-			aria-label="返回"
-			class="z-10 grid size-11 flex-none place-items-center rounded-full bg-m-card text-m-blue shadow-[0_1px_2px_rgba(0,0,0,0.05)] active:scale-95 m-dark:shadow-none m-dark:ring-1 m-dark:ring-m-edge m-orange:shadow-(--m-card-shadow) m-pink:shadow-(--m-card-shadow) m-lavender:shadow-(--m-card-shadow)"
-			onclick={() => mobileNav.back()}
-		>
-			<ChevronLeft size={20} strokeWidth={1.75} aria-hidden="true" />
-		</button>
-
-		<h1 class="pointer-events-none absolute inset-x-16 truncate text-center text-[17px] leading-[1.25] font-semibold m-android:font-bold tracking-[-0.015em] text-m-text">
-			{profile?.name ?? '配置详情'}
-		</h1>
-
+	{#snippet saveBtn()}
 		<button
 			data-slot="surface-button"
 			type="button"
 			disabled={!canSave}
-			class="z-10 inline-flex min-h-[44px] min-w-[44px] flex-none items-center justify-center rounded-[8px] px-2 text-[16px] font-semibold text-m-blue transition-opacity duration-150 active:opacity-60 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+			class="inline-flex min-h-[44px] min-w-[44px] flex-none items-center justify-center rounded-[8px] px-2 text-[16px] leading-[22px] font-medium text-m-blue-text transition-opacity duration-150 active:opacity-60 disabled:cursor-not-allowed disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 			onclick={() => void handleSaveEdits()}
 		>
 			{saving ? '保存中' : '保存'}
 		</button>
-	</header>
+	{/snippet}
 
-	<div class="min-h-0 flex-1 overflow-y-auto pt-1 pb-[max(28px,env(safe-area-inset-bottom,0px))]">
+	<MobileSubHeader title={profile?.name ?? '配置详情'} right={saveBtn} />
+
+	<div class="min-h-0 flex-1 overflow-y-auto pt-2 pb-[max(28px,env(safe-area-inset-bottom,0px))] [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
 		{#if profile}
 			<!-- Editable Name & Subscription URL Card -->
-			<Card variant="mobile" class="mx-4 mb-3 rounded-2xl">
-				<div class="border-b-[0.5px] border-m-line px-4 pt-3 pb-2 last:border-b-0">
+			<Card variant="mobile" class="m-divider-list m-divider-inset-text mx-4 mb-3">
+				<div class="m-divider-row px-4 pt-3 pb-2">
 					<div class="flex items-center justify-between gap-2">
 						<label
 							for="profile-detail-name"
-							class="block text-[12px] leading-[1.3] font-medium text-m-muted"
+							class="block text-[13px] leading-[18px] font-normal text-m-sub"
 						>
 							名称
 						</label>
-						<span class="font-num tnum text-[11px] leading-[1.3] font-normal text-m-muted">
+						<span class="font-num tnum text-[12px] leading-[17px] font-normal text-m-muted">
 							{draftName.length} / {MAX_PROFILE_NAME_LENGTH}
 						</span>
 					</div>
@@ -346,15 +334,15 @@
 						bind:value={draftName}
 						placeholder="请输入配置名称"
 						autocomplete="off"
-						class="mt-0.5 h-11 border-0 bg-transparent px-0 text-[15px] font-medium text-m-text shadow-none placeholder:font-normal placeholder:text-m-dim focus-visible:border-transparent focus-visible:shadow-none"
+						class="mt-0.5 h-11 border-0 bg-transparent px-0 text-[16px] leading-[22px] font-normal text-m-text shadow-none placeholder:font-normal placeholder:text-m-placeholder focus-visible:border-transparent focus-visible:shadow-none"
 					/>
 				</div>
 
 				{#if isSubscription}
-					<div class="border-b-[0.5px] border-m-line px-4 pt-3 pb-2">
+					<div class="m-divider-row px-4 pt-3 pb-2">
 						<label
 							for="profile-detail-url"
-							class="block text-[12px] leading-[1.3] font-medium text-m-muted"
+							class="block text-[13px] leading-[18px] font-normal text-m-sub"
 						>
 							订阅链接
 						</label>
@@ -367,7 +355,7 @@
 								autocomplete="off"
 								autocapitalize="off"
 								spellcheck={false}
-								class="h-11 min-w-0 flex-1 border-0 bg-transparent px-0 font-mono text-[13px] font-normal text-m-text shadow-none placeholder:font-sans placeholder:text-m-dim focus-visible:border-transparent focus-visible:shadow-none"
+								class="h-11 min-w-0 flex-1 border-0 bg-transparent px-0 font-mono text-[14px] leading-[20px] font-normal text-m-text shadow-none placeholder:font-sans placeholder:text-m-placeholder focus-visible:border-transparent focus-visible:shadow-none"
 							/>
 							<button
 								data-slot="surface-button"
@@ -380,18 +368,18 @@
 							</button>
 						</div>
 						{#if trimmedUrl && !urlValid}
-							<p class="mt-1 text-[12px] leading-[1.4] font-medium text-m-red" role="alert">
+							<p class="mt-1 text-[12px] leading-[17px] font-medium text-m-red-text" role="alert">
 								请输入有效的 http:// 或 https:// 订阅链接
 							</p>
 						{/if}
 					</div>
 
-					<div class="flex min-h-[56px] items-center justify-between gap-3 px-4 py-2.5">
+					<div class="m-divider-row flex min-h-[60px] items-center justify-between gap-3 px-4 py-2.5">
 						<div class="min-w-0 flex-1">
 							<div class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">
 								使用代理拉取订阅
 							</div>
-							<div class="mt-0.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+							<div class="text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
 								开启后优先通过本地或系统代理拉取，关闭则直连
 							</div>
 						</div>
@@ -410,21 +398,21 @@
 			</Card>
 
 			<!-- Collapsible Advanced Options Card -->
-			<Card variant="mobile" class="mx-4 mb-3 overflow-hidden rounded-2xl">
+			<Card variant="mobile" class="mx-4 mb-3 overflow-hidden">
 				<button
 					data-slot="surface-button"
 					type="button"
 					aria-expanded={advancedOpen}
-					class="flex min-h-[52px] w-full items-center justify-between gap-2 px-4 py-3 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
+					class="flex min-h-[48px] w-full items-center justify-between gap-2 px-4 py-3 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
 					onclick={() => (advancedOpen = !advancedOpen)}
 				>
-					<span class="text-[15px] leading-[1.35] font-semibold text-m-text">高级选项</span>
-					<span class="flex items-center gap-1 text-[13px] font-normal text-m-muted">
+					<span class="text-[16px] leading-[22px] font-normal text-m-text">高级选项</span>
+					<span class="flex items-center gap-1 text-[13px] leading-[18px] font-normal text-m-sub">
 						<span>{advancedOpen ? '收起' : '展开'}</span>
 						{#if advancedOpen}
-							<ChevronUp size={16} strokeWidth={1.75} aria-hidden="true" />
+							<ChevronUp size={16} strokeWidth={2} class="text-m-dim" aria-hidden="true" />
 						{:else}
-							<ChevronDown size={16} strokeWidth={1.75} aria-hidden="true" />
+							<ChevronDown size={16} strokeWidth={2} class="text-m-dim" aria-hidden="true" />
 						{/if}
 					</span>
 				</button>
@@ -439,37 +427,37 @@
 									type="button"
 									disabled={saving}
 									aria-expanded={uaPickerOpen}
-									class="flex min-h-[52px] w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 disabled:cursor-not-allowed disabled:opacity-45"
+									class="flex min-h-[52px] w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 disabled:cursor-not-allowed disabled:text-m-disabled-fg"
 									onclick={() => (uaPickerOpen = !uaPickerOpen)}
 								>
 									<span class="min-w-0 flex-1">
-										<span class="block text-[15px] leading-[1.35] font-normal text-m-text">User-Agent</span>
-										<span class="font-num tnum mt-0.5 block truncate text-[12px] leading-[1.35] font-normal text-m-muted">
+										<span class="block text-[16px] leading-[22px] font-normal text-m-text">User-Agent</span>
+										<span class="font-num tnum block truncate text-[13px] leading-[18px] font-normal text-m-sub">
 											{userAgentDisplayLabel}
 										</span>
 									</span>
 									<ChevronRight
 										size={16}
-										strokeWidth={1.75}
+										strokeWidth={2}
 										class="flex-none text-m-dim transition-transform duration-150 {uaPickerOpen ? 'rotate-90' : ''}"
 										aria-hidden="true"
 									/>
 								</button>
 								{#if uaPickerOpen}
-									<div class="border-t-[0.5px] border-m-line bg-m-fill/35">
+									<div class="m-divider-list m-divider-inset-text border-t-[0.5px] border-m-line bg-m-fill/35">
 										{#if hasCustomUserAgent}
 											<button
 												data-slot="surface-button"
 												type="button"
 												disabled={saving}
 												aria-pressed={true}
-												class="flex min-h-[44px] w-full items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2 text-left text-[14px] font-semibold text-m-blue transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 disabled:cursor-not-allowed disabled:opacity-45"
+												class="m-divider-row flex min-h-[44px] w-full items-center justify-between gap-3 px-4 py-2 text-left text-[14px] leading-[20px] font-medium text-m-blue-text transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 disabled:cursor-not-allowed disabled:text-m-disabled-fg"
 												onclick={() => {
 													uaPickerOpen = false;
 												}}
 											>
 												<span class="min-w-0 flex-1 truncate">当前自定义：{draftUserAgent.trim()}</span>
-												<Check size={16} strokeWidth={1.75} class="flex-none text-m-blue" aria-hidden="true" />
+												<Check size={16} strokeWidth={2} class="flex-none text-m-blue" aria-hidden="true" />
 											</button>
 										{/if}
 										{#each SUBSCRIPTION_USER_AGENT_PRESETS as preset (preset.value || '__auto__')}
@@ -479,8 +467,8 @@
 												type="button"
 												disabled={saving}
 												aria-pressed={selected}
-												class="flex min-h-[44px] w-full items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2 text-left text-[14px] last:border-b-0 transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 disabled:cursor-not-allowed disabled:opacity-45 {selected
-													? 'font-semibold text-m-blue'
+												class="m-divider-row flex min-h-[44px] w-full items-center justify-between gap-3 px-4 py-2 text-left text-[14px] leading-[20px] transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 disabled:cursor-not-allowed disabled:text-m-disabled-fg {selected
+													? 'font-medium text-m-blue-text'
 													: 'font-normal text-m-text'}"
 												onclick={() => {
 													draftUserAgent = preset.value;
@@ -489,7 +477,7 @@
 											>
 												<span class="min-w-0 flex-1 truncate">{preset.label}</span>
 												{#if selected}
-													<Check size={16} strokeWidth={1.75} class="flex-none text-m-blue" aria-hidden="true" />
+													<Check size={16} strokeWidth={2} class="flex-none text-m-blue" aria-hidden="true" />
 												{/if}
 											</button>
 										{/each}
@@ -499,7 +487,7 @@
 
 							<!-- 1. Node Filter -->
 							<label class="block min-h-[52px] border-b-[0.5px] border-m-line px-4 py-2 transition-colors focus-within:bg-m-fill/60">
-								<span class="block text-[12px] leading-[1.3] font-medium text-m-muted">节点过滤</span>
+								<span class="block text-[13px] leading-[18px] font-normal text-m-sub">节点过滤</span>
 								<Input
 									id="profile-detail-node-filter"
 									type="text"
@@ -515,7 +503,7 @@
 
 							<!-- 2. Website URL -->
 							<div class="min-h-[52px] border-b-[0.5px] border-m-line px-4 py-2 transition-colors focus-within:bg-m-fill/60">
-								<label for="profile-detail-website-url" class="block text-[12px] leading-[1.3] font-medium text-m-muted">
+								<label for="profile-detail-website-url" class="block text-[13px] leading-[18px] font-normal text-m-sub">
 									官网
 								</label>
 								<Input
@@ -535,7 +523,7 @@
 									class={`${INLINE_INPUT_CLASS} font-num tnum`}
 								/>
 								{#if !websiteUrlValidation.ok}
-									<p class="mt-0.5 text-[12px] leading-[1.35] font-normal text-m-red" role="alert">
+									<p class="mt-0.5 text-[12px] leading-[17px] font-normal text-m-red-text" role="alert">
 										{websiteUrlValidation.error}
 									</p>
 								{/if}
@@ -544,7 +532,7 @@
 							<!-- 3. Decrypt Password -->
 							<div class="min-h-[52px] border-b-[0.5px] border-m-line px-4 py-2 transition-colors focus-within:bg-m-fill/60">
 								<div class="flex items-center justify-between gap-2">
-									<label for="profile-detail-decrypt-password" class="text-[12px] leading-[1.3] font-medium text-m-muted">
+									<label for="profile-detail-decrypt-password" class="text-[13px] leading-[18px] font-normal text-m-sub">
 										解密密码
 									</label>
 									{#if profile.hasDecryptPassword && !draftClearDecryptPassword && !draftDecryptPassword.trim()}
@@ -552,7 +540,7 @@
 											data-slot="surface-button"
 											type="button"
 											disabled={saving}
-											class="inline-flex min-h-[28px] items-center rounded-md px-1.5 text-[12px] font-medium text-m-red transition-opacity duration-150 active:opacity-65 disabled:cursor-not-allowed disabled:opacity-45"
+											class="inline-flex min-h-[28px] items-center rounded-md px-1.5 text-[12px] font-medium text-m-red-text transition-opacity duration-150 active:opacity-65 disabled:cursor-not-allowed disabled:text-m-disabled-fg"
 											onclick={() => {
 												draftClearDecryptPassword = true;
 												draftDecryptPassword = '';
@@ -565,7 +553,7 @@
 											data-slot="surface-button"
 											type="button"
 											disabled={saving}
-											class="inline-flex min-h-[28px] items-center rounded-md px-1.5 text-[12px] font-medium text-m-blue transition-opacity duration-150 active:opacity-65 disabled:cursor-not-allowed disabled:opacity-45"
+											class="inline-flex min-h-[28px] items-center rounded-md px-1.5 text-[12px] font-medium text-m-blue-text transition-opacity duration-150 active:opacity-65 disabled:cursor-not-allowed disabled:text-m-disabled-fg"
 											onclick={() => {
 												draftClearDecryptPassword = false;
 											}}
@@ -593,7 +581,7 @@
 									class={INLINE_INPUT_CLASS}
 								/>
 								{#if draftClearDecryptPassword}
-									<p class="mt-0.5 text-[12px] leading-[1.35] font-normal text-m-amber">
+									<p class="mt-0.5 text-[12px] leading-[17px] font-normal text-m-amber-text">
 										保存后将清除已设置的解密密码
 									</p>
 								{/if}
@@ -750,47 +738,35 @@
 			</Card>
 
 			{#if saveError}
-				<p class="mx-4 mb-3 rounded-xl bg-m-red-soft px-3.5 py-2.5 text-[12px] font-medium text-m-red" role="alert">
+				<p class="mx-4 mb-3 rounded-xl bg-m-red-soft px-3.5 py-2.5 text-[12px] leading-[17px] font-medium text-m-red-text" role="alert">
 					{saveError}
 				</p>
 			{/if}
 
 			{#if copyError}
-				<p class="mx-4 mb-3 rounded-xl bg-m-red-soft px-3.5 py-2.5 text-[12px] font-medium text-m-red" role="alert">
+				<p class="mx-4 mb-3 rounded-xl bg-m-red-soft px-3.5 py-2.5 text-[12px] leading-[17px] font-medium text-m-red-text" role="alert">
 					{copyError}
 				</p>
 			{/if}
 
-			<div class="mx-4 mb-3">
-				<button
-					data-slot="surface-button"
-					type="button"
-					disabled={!canSave}
-					class="flex h-[50px] w-full items-center justify-center rounded-[14px] bg-m-accent-solid text-[16px] font-semibold m-android:font-bold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
-					onclick={() => void handleSaveEdits()}
-				>
-					{saving ? '正在保存…' : '保存'}
-				</button>
-			</div>
-
 			<!-- Subscription Traffic Progress Card (strictly shown only when traffic data exists) -->
 			{#if trafficInfo}
-				<Card variant="mobile" class="mx-4 mb-3 rounded-2xl px-4 py-3.5">
+				<Card variant="mobile" class="mx-4 mb-3 px-4 py-3.5">
 					<div class="mb-2 flex items-center justify-between gap-2">
-						<span class="text-[15px] leading-[1.35] font-semibold text-m-text">订阅流量</span>
+						<span class="text-[16px] leading-[22px] font-medium text-m-text">订阅流量</span>
 						{#if trafficInfo.expireLabel}
-							<span class="font-num tnum text-[12px] leading-[1.35] font-normal text-m-muted">
+							<span class="font-num tnum text-[12px] leading-[17px] font-normal text-m-muted">
 								到期 {trafficInfo.expireLabel}
 							</span>
 						{/if}
 					</div>
 
 					<div class="font-num tnum flex items-baseline justify-between gap-2">
-						<span class="text-[15px] leading-[1.35] font-medium text-m-text">
+						<span class="text-[15px] leading-[20px] font-medium text-m-text">
 							{trafficInfo.usageLabel}
 						</span>
 						{#if trafficInfo.percent !== null}
-							<span class="text-[13px] leading-[1.35] font-medium text-m-sub">
+							<span class="text-[13px] leading-[18px] font-normal text-m-sub">
 								{trafficInfo.percent.toFixed(1)}%
 							</span>
 						{/if}
@@ -806,7 +782,7 @@
 					{/if}
 
 					{#if trafficInfo.uploadText || trafficInfo.downloadText}
-						<div class="font-num tnum mt-2.5 flex items-center justify-between gap-3 border-t-[0.5px] border-m-line pt-2 text-[12px] leading-[1.4] font-normal text-m-muted">
+						<div class="font-num tnum mt-2.5 flex items-center justify-between gap-3 border-t-[0.5px] border-m-line pt-2 text-[12px] leading-[17px] font-normal text-m-muted">
 							<span>上传 {trafficInfo.uploadText ?? '—'}</span>
 							<span>下载 {trafficInfo.downloadText ?? '—'}</span>
 						</div>
@@ -815,25 +791,25 @@
 			{/if}
 
 			<!-- Read-Only Metadata Card -->
-			<Card variant="mobile" class="mx-4 mb-3 rounded-2xl">
-				<div class="flex min-h-[48px] items-center justify-between gap-4 border-b-[0.5px] border-m-line px-4 py-3 last:border-b-0">
-					<span class="flex-none text-[15px] leading-[1.35] font-medium text-m-text">类型</span>
-					<span class="text-right text-[14px] leading-[1.35] font-normal text-m-muted">
+			<Card variant="mobile" class="m-divider-list m-divider-inset-text mx-4 mb-3">
+				<div class="m-divider-row flex min-h-[48px] items-center justify-between gap-4 px-4 py-3">
+					<span class="flex-none text-[16px] leading-[22px] font-normal text-m-text">类型</span>
+					<span class="text-right text-[15px] leading-[20px] font-normal text-m-sub">
 						{isSubscription ? '远程订阅' : '本地配置'}
 					</span>
 				</div>
 
-				<div class="flex min-h-[48px] items-center justify-between gap-4 border-b-[0.5px] border-m-line px-4 py-3 last:border-b-0">
-					<span class="flex-none text-[15px] leading-[1.35] font-medium text-m-text">节点数</span>
-					<span class="font-num tnum text-right text-[14px] leading-[1.35] font-medium text-m-muted">
+				<div class="m-divider-row flex min-h-[48px] items-center justify-between gap-4 px-4 py-3">
+					<span class="flex-none text-[16px] leading-[22px] font-normal text-m-text">节点数</span>
+					<span class="font-num tnum text-right text-[15px] leading-[20px] font-normal text-m-sub">
 						{profile.nodeCount} 个节点
 					</span>
 				</div>
 
 				{#if profile.autoUpdateHours}
-					<div class="flex min-h-[48px] items-center justify-between gap-4 border-b-[0.5px] border-m-line px-4 py-3 last:border-b-0">
-						<span class="flex-none text-[15px] leading-[1.35] font-medium text-m-text">自动更新</span>
-						<span class="font-num tnum text-right text-[14px] leading-[1.35] font-medium text-m-muted">
+					<div class="m-divider-row flex min-h-[48px] items-center justify-between gap-4 px-4 py-3">
+						<span class="flex-none text-[16px] leading-[22px] font-normal text-m-text">自动更新</span>
+						<span class="font-num tnum text-right text-[15px] leading-[20px] font-normal text-m-sub">
 							{profile.autoUpdateHours === 168 ? '每 7 天' : `每 ${profile.autoUpdateHours} 小时`}
 						</span>
 					</div>
@@ -843,34 +819,34 @@
 					<button
 						data-slot="surface-button"
 						type="button"
-						class="flex min-h-[48px] w-full items-center justify-between gap-4 border-b-[0.5px] border-m-line px-4 py-3 text-left transition-opacity duration-150 last:border-b-0 active:bg-m-bg/60 active:opacity-75"
+						class="m-divider-row flex min-h-[48px] w-full items-center justify-between gap-4 px-4 py-3 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
 						onclick={() => void handleOpenWebsite(validProfileWebsiteUrl)}
 					>
-						<span class="flex-none text-[15px] leading-[1.35] font-medium text-m-text">官网</span>
-						<span class="flex min-w-0 items-center justify-end gap-1.5 text-[14px] leading-[1.35] font-normal text-m-blue">
+						<span class="flex-none text-[16px] leading-[22px] font-normal text-m-text">官网</span>
+						<span class="flex min-w-0 items-center justify-end gap-1.5 text-[15px] leading-[20px] font-normal text-m-blue-text">
 							<span class="font-num tnum truncate">{validProfileWebsiteUrl}</span>
-							<ExternalLink size={15} strokeWidth={1.75} class="flex-none text-m-blue" aria-hidden="true" />
+							<ExternalLink size={16} strokeWidth={2} class="flex-none text-m-blue-text" aria-hidden="true" />
 						</span>
 					</button>
 				{/if}
 
-				<div class="flex min-h-[48px] items-center justify-between gap-4 border-b-[0.5px] border-m-line px-4 py-3 last:border-b-0">
-					<span class="flex-none text-[15px] leading-[1.35] font-medium text-m-text">
+				<div class="m-divider-row flex min-h-[48px] items-center justify-between gap-4 px-4 py-3">
+					<span class="flex-none text-[16px] leading-[22px] font-normal text-m-text">
 						{isSubscription ? '上次更新' : '导入时间'}
 					</span>
-					<span class="font-num tnum text-right text-[14px] leading-[1.35] font-normal text-m-muted">
+					<span class="font-num tnum text-right text-[15px] leading-[20px] font-normal text-m-sub">
 						{formatProfileTimestamp(profile.updatedAtMs)}
 					</span>
 				</div>
 			</Card>
 
-			<div class="mx-4 flex flex-col gap-2.5">
+			<div class="mx-4 flex flex-col gap-3">
 				{#if !profile.active}
 					<button
 						data-slot="surface-button"
 						type="button"
 						disabled={switching}
-						class="flex h-[50px] w-full items-center justify-center gap-2 rounded-xl bg-m-card text-[16px] font-semibold text-m-blue shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
+						class="flex h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-card text-[16px] leading-[22px] font-medium text-m-blue-text shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg"
 						onclick={handleSwitch}
 					>
 						<span>{switching ? '正在切换…' : '切换为此配置'}</span>
@@ -882,11 +858,11 @@
 						data-slot="surface-button"
 						type="button"
 						disabled={updating}
-						class="flex h-[50px] w-full items-center justify-center gap-2 rounded-xl bg-m-card text-[16px] font-semibold text-m-blue shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
+						class="flex h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-card text-[16px] leading-[22px] font-medium text-m-blue-text shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg"
 						onclick={handleUpdate}
 					>
 						<RotateCw
-							size={17}
+							size={18}
 							strokeWidth={1.75}
 							class={updating ? 'animate-spin' : ''}
 							aria-hidden="true"
@@ -898,7 +874,7 @@
 				<button
 					data-slot="surface-button"
 					type="button"
-					class="flex h-[50px] w-full items-center justify-center gap-2 rounded-xl bg-m-card text-[16px] font-semibold text-m-red shadow-(--m-card-shadow) ring-1 ring-m-red/15 transition-transform duration-150 active:scale-[0.98]"
+					class="flex h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-card text-[16px] leading-[22px] font-normal text-m-red-text shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98]"
 					onclick={() =>
 						mobileNav.openSheet({
 							kind: 'profile-delete',
@@ -910,8 +886,8 @@
 				</button>
 			</div>
 		{:else}
-			<Card variant="mobile" class="mx-4 rounded-2xl px-6 py-10 text-center">
-				<p class="text-[14px] leading-[1.5] font-normal text-m-muted">未找到该配置，可能已被移除。</p>
+			<Card variant="mobile" class="mx-4 px-6 py-10 text-center">
+				<p class="text-[14px] leading-[20px] font-normal text-m-muted">未找到该配置，可能已被移除。</p>
 			</Card>
 		{/if}
 	</div>

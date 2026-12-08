@@ -89,11 +89,11 @@
 <div class="flex min-h-0 flex-1 flex-col overflow-hidden bg-m-bg">
 	<MobileSubHeader title="电池优化" />
 
-	<div class="flex min-h-0 flex-1 flex-col overflow-y-auto pb-[max(28px,env(safe-area-inset-bottom,0px))]">
-		<Card variant="mobile" class="mx-4 mb-3 p-4">
+	<div class="flex min-h-0 flex-1 flex-col overflow-y-auto pb-[max(28px,env(safe-area-inset-bottom,0px))] [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
+		<Card variant="mobile" class="mx-4 mt-2 mb-3 p-4">
 			<div class="flex items-start gap-2.5">
 				{#if ignoring}
-					<span class="inline-flex h-[20px] flex-none items-center rounded-[6px] bg-[#E3F7E9] px-2 text-[11px] leading-none font-semibold text-[#1B7F3A] m-dark:bg-[#13331F] m-dark:text-m-green m-orange:bg-[#E4F3E9] m-orange:text-m-green m-pink:bg-[#E4F3EC] m-pink:text-m-green m-lavender:bg-[#E3F1EA] m-lavender:text-m-green">
+					<span class="inline-flex h-[20px] flex-none items-center rounded-[var(--m-r-tag)] bg-[#E3F7E9] px-2 text-[11px] leading-none font-semibold text-m-green-text m-dark:bg-[#13331F] m-orange:bg-[#E4F3E9] m-pink:bg-[#E4F3EC] m-lavender:bg-[#E3F1EA]">
 						已忽略
 					</span>
 					<div class="min-w-0 flex-1">
@@ -105,7 +105,7 @@
 						</p>
 					</div>
 				{:else if supported}
-					<span class="inline-flex h-[20px] flex-none items-center rounded-[6px] bg-[#FFE8BC] px-2 text-[11px] leading-none font-semibold text-[#8A5A00] m-dark:bg-[#3E2F16] m-dark:text-m-note-fg m-orange:bg-[#F3DFB5] m-orange:text-m-note-fg m-pink:bg-[#F3DFB5] m-pink:text-m-note-fg m-lavender:bg-[#F6E2CF] m-lavender:text-m-note-fg">
+					<span class="inline-flex h-[20px] flex-none items-center rounded-[var(--m-r-tag)] bg-m-note-chip px-2 text-[11px] leading-none font-semibold text-m-note-fg">
 						未忽略
 					</span>
 					<div class="min-w-0 flex-1">
@@ -117,7 +117,7 @@
 						</p>
 					</div>
 				{:else}
-					<span class="inline-flex h-[20px] flex-none items-center rounded-[6px] bg-[#FFE8BC] px-2 text-[11px] leading-none font-semibold text-[#8A5A00] m-dark:bg-[#3E2F16] m-dark:text-m-note-fg m-orange:bg-[#F3DFB5] m-orange:text-m-note-fg m-pink:bg-[#F3DFB5] m-pink:text-m-note-fg m-lavender:bg-[#F6E2CF] m-lavender:text-m-note-fg">
+					<span class="inline-flex h-[20px] flex-none items-center rounded-[var(--m-r-tag)] bg-m-note-chip px-2 text-[11px] leading-none font-semibold text-m-note-fg">
 						手动引导
 					</span>
 					<div class="min-w-0 flex-1">
@@ -136,7 +136,7 @@
 					data-slot="surface-button"
 					type="button"
 					disabled={opening}
-					class="mt-3.5 flex min-h-[48px] w-full items-center justify-center rounded-2xl bg-m-accent-solid px-4 text-[15px] leading-[1.3] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+					class="mt-3.5 flex min-h-[50px] w-full items-center justify-center rounded-[var(--m-r-cta)] bg-m-accent-solid px-4 text-[16px] leading-[22px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 					onclick={() => void handleOpenSettings()}
 				>
 					{opening
@@ -150,48 +150,48 @@
 						data-slot="surface-button"
 						type="button"
 						disabled={openingOem}
-						class="mt-2.5 flex min-h-[44px] w-full items-center justify-center rounded-2xl bg-m-blue-soft px-4 text-[14px] leading-[1.3] font-semibold text-m-blue transition-opacity duration-150 active:opacity-75 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						class="mt-2.5 flex min-h-[44px] w-full items-center justify-center rounded-[var(--m-r-cta)] bg-m-blue-soft px-4 text-[14px] leading-[20px] font-semibold text-m-blue-text transition-opacity duration-150 active:opacity-75 disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 						onclick={() => void handleOpenOemBatterySettings()}
 					>
 						{openingOem ? '正在打开省电策略…' : `打开 ${oemLabel} 省电策略（设为无限制）`}
 					</button>
 				{/if}
 				{#if openFeedback}
-					<p class="mt-2 rounded-xl bg-m-blue-soft px-3 py-2 text-[12px] leading-[1.45] font-medium text-m-blue" role="status">
+					<p class="mt-2 rounded-xl bg-m-blue-soft px-3 py-2 text-[12px] leading-[1.45] font-medium text-m-blue-text" role="status">
 						{openFeedback}
 					</p>
 				{/if}
 				{#if openError}
-					<p class="mt-2 text-[12px] leading-[1.45] font-medium text-m-red" role="alert">
+					<p class="mt-2 text-[12px] leading-[1.45] font-medium text-m-red-text" role="alert">
 						{openError}
 					</p>
 				{/if}
 			{/if}
 		</Card>
 
-		<div class="shrink-0 px-7 pt-1 pb-1.5 text-[13px] leading-[1.3] font-medium tracking-[0.01em] text-m-muted">
+		<div class="shrink-0 px-8 pt-4 pb-2 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
 			手动操作步骤（MIUI / ColorOS / HarmonyOS 补充）
 		</div>
-		<Card variant="mobile" class="mx-4 mb-3">
+		<Card variant="mobile" class="m-divider-list mx-4 mb-3">
 			{#each STEPS as step (step.num)}
-				<div class="flex min-h-[56px] items-start gap-3 border-b-[0.5px] border-m-line px-4 py-3 last:border-b-0">
+				<div class="m-divider-row m-divider-inset-icon flex min-h-[56px] items-start gap-3 px-4 py-3">
 					<div
-						class="font-num tnum grid size-7 flex-none place-items-center rounded-full bg-m-accent-solid text-[14px] leading-none font-semibold text-white"
+						class="font-num tnum grid size-6 flex-none place-items-center rounded-full bg-m-accent-solid text-[13px] leading-none font-semibold text-white"
 						aria-hidden="true"
 					>
 						{step.num}
 					</div>
 					<div class="min-w-0 flex-1">
-						<div class="text-[15px] leading-[1.35] font-medium tracking-[-0.01em] text-m-text">
+						<div class="text-[15px] leading-[20px] font-medium text-m-text">
 							{step.title}
 						</div>
-						<p class="mt-0.5 text-[12px] leading-[1.45] font-normal text-m-muted">{step.desc}</p>
+						<p class="mt-0.5 text-[12px] leading-[17px] font-normal text-m-muted">{step.desc}</p>
 					</div>
 				</div>
 			{/each}
 		</Card>
 
-		<p class="shrink-0 px-7 text-[12px] leading-[1.45] font-normal text-m-muted">
+		<p class="shrink-0 px-8 text-[12px] leading-[17px] font-normal text-m-muted">
 			不同品牌 Android 菜单名称略有差异，常见路径为：设置 → 应用管理 → ZNet Sink → 电池 → 不受限制。
 		</p>
 	</div>

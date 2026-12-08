@@ -47,11 +47,11 @@
 
 	function latencyColorClass(delayMs: number | null | undefined, alive?: boolean): string {
 		const tone = latencyTone(delayMs, alive);
-		if (tone === 'ok') return 'text-m-green';
-		if (tone === 'mid') return 'text-m-amber';
-		if (tone === 'slow') return 'text-m-red';
+		if (tone === 'ok') return 'text-m-green-text';
+		if (tone === 'mid') return 'text-m-amber-text';
+		if (tone === 'slow') return 'text-m-red-text';
 		if (alive === false || (typeof delayMs === 'number' && delayMs < 0)) {
-			return 'text-m-red';
+			return 'text-m-red-text';
 		}
 		return 'text-m-muted';
 	}
@@ -111,7 +111,7 @@
 		<button
 			data-slot="surface-button"
 			type="button"
-			class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full px-2.5 text-[16px] leading-[20px] font-normal tracking-normal text-m-red active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+			class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full px-2.5 text-[16px] leading-[22px] font-normal tracking-normal text-m-red-text active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 			onclick={handleStopProbe}
 		>
 			停止
@@ -120,7 +120,7 @@
 		<button
 			data-slot="surface-button"
 			type="button"
-			class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full px-2.5 text-[16px] leading-[20px] font-normal tracking-normal text-m-blue active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+			class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full px-2.5 text-[16px] leading-[22px] font-normal tracking-normal text-m-blue-text active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 			onclick={handleRestartProbe}
 		>
 			重测
@@ -131,7 +131,7 @@
 <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
 	<MobileSubHeader title="节点测速" right={stopOrRestartBtn} />
 
-	<div class="min-h-0 flex-1 overflow-y-auto [&::-webkit-scrollbar]:hidden [scrollbar-width:none] pb-[max(28px,env(safe-area-inset-bottom,0px))]">
+	<div class="min-h-0 flex-1 overflow-y-auto pt-2 [&::-webkit-scrollbar]:hidden [scrollbar-width:none] pb-[max(28px,env(safe-area-inset-bottom,0px))]">
 		<Card variant="mobile" class="mx-4 mb-3 px-4 py-3">
 			<div class="flex items-baseline justify-between gap-2">
 				<strong
@@ -170,51 +170,51 @@
 			{#if targetNodes.length === 0}
 				<p class="px-4 py-6 text-center text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">暂无可测速节点</p>
 			{:else}
-				{#each targetNodes as node (node.tag)}
-					{@const isSelected = selectedTag === node.tag}
-					{@const status = resolveNodeStatus(node.tag)}
-					<div
-						class="mx-2 flex min-h-[58px] items-center rounded-[12px] px-2 py-2 {isSelected
-							? 'bg-m-bg'
-							: ''}"
-					>
-						<button
-							data-slot="surface-button"
-							type="button"
-							aria-pressed={isSelected}
-							class="flex min-w-0 flex-1 items-center gap-2 rounded-[10px] py-0.5 text-left active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
-							onclick={() => void handleSelectNode(node)}
-						>
-							<span class="grid w-5 flex-none place-items-center text-m-blue" aria-hidden="true">
-								{#if isSelected}
-									<Check size={17} strokeWidth={2.4} />
+				<div class="m-divider-list m-divider-inset-badge">
+					{#each targetNodes as node (node.tag)}
+						{@const isSelected = selectedTag === node.tag}
+						{@const status = resolveNodeStatus(node.tag)}
+						<div class="m-divider-row px-2 py-0.5">
+							<button
+								data-slot="surface-button"
+								type="button"
+								aria-pressed={isSelected}
+								class="flex min-h-[54px] w-full items-center gap-2.5 rounded-[var(--m-r-row)] px-2 py-2 text-left transition-colors active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue {isSelected
+									? 'bg-m-fill'
+									: ''}"
+								onclick={() => void handleSelectNode(node)}
+							>
+								<span class="grid w-4 flex-none place-items-center text-m-blue" aria-hidden="true">
+									{#if isSelected}
+										<Check size={16} strokeWidth={2} />
+									{/if}
+								</span>
+								<RegionBadge name={node.tag} size="sm" />
+								<span class="min-w-0 flex-1">
+									<span class="block truncate text-[16px] leading-[22px] font-medium tracking-normal text-m-text">
+										{cleanNodeDisplayName(node.tag)}
+									</span>
+									<span class="block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+										{formatProtocolSummary(node.protocol, node.transport, node.security)}
+									</span>
+								</span>
+								{#if status === 'running'}
+									<span class="flex-none text-[13px] leading-[18px] font-normal tracking-normal text-m-blue-text">测速中</span>
+								{:else if status === 'waiting'}
+									<span class="flex-none text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">等待</span>
+								{:else if status === 'aborted'}
+									<span class="flex-none text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">已中止</span>
+								{:else}
+									<span
+										class="font-num tnum flex-none text-[13px] leading-[18px] font-normal tracking-normal {latencyColorClass(node.delayMs, node.alive)}"
+									>
+										{formatLatencyText(node.delayMs, node.alive)}
+									</span>
 								{/if}
-							</span>
-							<RegionBadge name={node.tag} size="sm" />
-							<span class="min-w-0 flex-1">
-								<span class="block truncate text-[16px] leading-[22px] tracking-normal text-m-text {isSelected ? 'font-medium' : 'font-normal'}">
-									{cleanNodeDisplayName(node.tag)}
-								</span>
-								<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
-									{formatProtocolSummary(node.protocol, node.transport, node.security)}
-								</span>
-							</span>
-							{#if status === 'running'}
-								<span class="flex-none text-[13px] leading-[18px] font-normal tracking-normal text-m-blue">测速中</span>
-							{:else if status === 'waiting'}
-								<span class="flex-none text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">等待</span>
-							{:else if status === 'aborted'}
-								<span class="flex-none text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">已中止</span>
-							{:else}
-								<span
-									class="font-num tnum flex-none text-[13px] leading-[18px] font-normal tracking-normal {latencyColorClass(node.delayMs, node.alive)}"
-								>
-									{formatLatencyText(node.delayMs, node.alive)}
-								</span>
-							{/if}
-						</button>
-					</div>
-				{/each}
+							</button>
+						</div>
+					{/each}
+				</div>
 			{/if}
 		</Card>
 	</div>

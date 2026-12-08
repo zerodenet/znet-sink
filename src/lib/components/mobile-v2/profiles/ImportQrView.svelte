@@ -1,11 +1,12 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { ChevronLeft, ClipboardPaste, FileText, Link2, Plus, QrCode, ScanLine } from '@lucide/svelte';
+	import { ClipboardPaste, FileText, Link2, Plus, QrCode, ScanLine } from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
 	import { setPendingImportDraft } from '$lib/features/mobile-v2/import-draft';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
 	import { detectMobileImportSourceFormat } from '$lib/features/mobile-v2/qr-scanner';
 	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
+	import MobileSubHeader from '../shared/MobileSubHeader.svelte';
 	import QrScanSheet from './QrScanSheet.svelte';
 
 	let qrScanOpen = $state(false);
@@ -45,62 +46,46 @@
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col bg-m-bg">
-	<header class="relative flex min-h-[56px] flex-none items-center justify-between bg-m-bg px-4 pt-2 pb-2.5">
-		<button
-			data-slot="surface-button"
-			type="button"
-			aria-label="返回"
-			class="z-10 grid size-11 flex-none place-items-center rounded-full bg-m-card text-m-blue shadow-[0_1px_2px_rgba(0,0,0,0.05)] active:scale-95 m-dark:shadow-none m-dark:ring-1 m-dark:ring-m-edge m-orange:shadow-(--m-card-shadow) m-pink:shadow-(--m-card-shadow) m-lavender:shadow-(--m-card-shadow)"
-			onclick={() => mobileNav.back()}
-		>
-			<ChevronLeft size={20} strokeWidth={1.75} aria-hidden="true" />
-		</button>
+	<MobileSubHeader title="扫描二维码" />
 
-		<h1 class="pointer-events-none absolute inset-x-16 truncate text-center text-[17px] leading-[1.25] font-semibold m-android:font-bold tracking-[-0.015em] text-m-text">
-			扫描二维码
-		</h1>
-
-		<div class="size-11 flex-none" aria-hidden="true"></div>
-	</header>
-
-	<div class="min-h-0 flex-1 overflow-y-auto pt-1 pb-[max(28px,env(safe-area-inset-bottom,0px))]">
-		<Card variant="mobile" class="mx-4 mb-3 items-center rounded-2xl px-6 py-7 text-center">
+	<div class="min-h-0 flex-1 overflow-y-auto pt-2 pb-[max(28px,env(safe-area-inset-bottom,0px))] [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
+		<Card variant="mobile" class="mx-4 mb-3 items-center px-6 py-7 text-center">
 			<span
 				class="mb-3 grid size-14 place-items-center rounded-2xl bg-m-blue-soft text-m-blue"
 				aria-hidden="true"
 			>
-				<QrCode size={26} strokeWidth={1.75} />
+				<QrCode size={24} strokeWidth={1.75} />
 			</span>
 
-			<p class="text-[16px] leading-[1.35] font-semibold tracking-[-0.015em] text-m-text">
+			<p class="text-[16px] leading-[22px] font-medium text-m-text">
 				扫码导入订阅或节点配置
 			</p>
-			<p class="mt-1.5 text-[13px] leading-[1.5] font-normal text-m-muted">
+			<p class="mt-1.5 text-[13px] leading-[18px] font-normal text-m-muted">
 				识别成功后将自动按订阅链接、节点链接、Clash YAML、sing-box、Surge 或 Base64 校验并导入。
 			</p>
 
 			{#if scanError}
 				<p
 					role="alert"
-					class="mt-3 w-full rounded-xl bg-m-red-soft px-3.5 py-2.5 text-left text-[12px] leading-[1.45] font-medium text-m-red"
+					class="mt-3 w-full rounded-xl bg-m-red-soft px-3.5 py-2.5 text-left text-[12px] leading-[17px] font-medium text-m-red-text"
 				>
 					{scanError}
 				</p>
 			{/if}
 		</Card>
 
-		<div class="mx-4 flex flex-col gap-2.5">
+		<div class="mx-4 flex flex-col gap-3">
 			<button
 				data-slot="surface-button"
 				type="button"
 				disabled={importing}
-				class="flex h-[50px] w-full items-center justify-center gap-2 rounded-[14px] bg-m-accent-solid text-[16px] font-semibold m-android:font-bold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
+				class="flex h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-accent-solid text-[16px] leading-[22px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg"
 				onclick={() => {
 					scanError = null;
 					qrScanOpen = true;
 				}}
 			>
-				<ScanLine size={18} strokeWidth={1.85} aria-hidden="true" />
+				<ScanLine size={18} strokeWidth={1.75} aria-hidden="true" />
 				<span>{importing ? '正在导入扫码结果…' : '开始扫码'}</span>
 			</button>
 
@@ -108,7 +93,7 @@
 				data-slot="surface-button"
 				type="button"
 				disabled={importing}
-				class="flex h-[50px] w-full items-center justify-center gap-2 rounded-xl bg-m-card text-[16px] font-semibold text-m-blue shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
+				class="flex h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-card text-[16px] leading-[22px] font-medium text-m-blue-text shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg"
 				onclick={() => mobileNav.replace('import-link')}
 			>
 				<Link2 size={18} strokeWidth={1.75} aria-hidden="true" />
@@ -119,7 +104,7 @@
 				data-slot="surface-button"
 				type="button"
 				disabled={importing}
-				class="flex h-[50px] w-full items-center justify-center gap-2 rounded-xl bg-m-card text-[16px] font-semibold text-m-blue shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
+				class="flex h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-card text-[16px] leading-[22px] font-medium text-m-blue-text shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg"
 				onclick={() => mobileNav.replace('import-clipboard')}
 			>
 				<ClipboardPaste size={18} strokeWidth={1.75} aria-hidden="true" />
@@ -130,7 +115,7 @@
 				data-slot="surface-button"
 				type="button"
 				disabled={importing}
-				class="flex h-[50px] w-full items-center justify-center gap-2 rounded-xl bg-m-card text-[16px] font-semibold text-m-blue shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
+				class="flex h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-card text-[16px] leading-[22px] font-medium text-m-blue-text shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg"
 				onclick={() => mobileNav.replace('import-file')}
 			>
 				<FileText size={18} strokeWidth={1.75} aria-hidden="true" />
@@ -141,7 +126,7 @@
 				data-slot="surface-button"
 				type="button"
 				disabled={importing}
-				class="flex h-[50px] w-full items-center justify-center gap-2 rounded-xl bg-m-card text-[15px] font-semibold text-m-text shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
+				class="flex h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-card text-[16px] leading-[22px] font-medium text-m-blue-text shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg"
 				onclick={() => mobileNav.openProfiles({ openAdd: true, tab: 'remote' })}
 			>
 				<Plus size={18} strokeWidth={1.75} aria-hidden="true" />

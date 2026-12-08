@@ -29,17 +29,8 @@
 	import NodesNetIcon from '../shared/NodesNetIcon.svelte';
 
 	const hasProfile = $derived(mobileApp.profiles.length > 0);
-	const isActiveConnection = $derived(mobileApp.isConnected || mobileApp.isConnecting);
 
-	const modeSegActiveTextClass = $derived(
-		!isActiveConnection || mobileApp.proxyMode === null
-			? 'data-[state=on]:text-m-sub'
-			: mobileApp.proxyMode === 'global'
-				? 'data-[state=on]:text-[#C83E6E] m-dark:data-[state=on]:text-[#FF8EB4]'
-				: mobileApp.proxyMode === 'direct'
-					? 'data-[state=on]:text-[#007AFF] m-dark:data-[state=on]:text-[#58ADFF]'
-					: 'data-[state=on]:text-[#198539] m-dark:data-[state=on]:text-[#46DE71]',
-	);
+	const modeSegActiveTextClass = 'data-[state=on]:text-m-blue-text';
 
 	const vpnUnsupported = $derived(
 		Boolean(mobileApp.platform?.mobile && !(mobileApp.vpnSupported ?? mobileApp.platform.vpnSupported)),
@@ -101,17 +92,21 @@
 
 	const latencyColorClass = $derived(
 		currentNodeTone === 'ok'
-			? 'text-m-green'
+			? 'text-m-green-text'
 			: currentNodeTone === 'mid'
-				? 'text-m-amber'
+				? 'text-m-amber-text'
 				: currentNodeTone === 'slow'
-					? 'text-m-red'
+					? 'text-m-red-text'
 					: 'text-m-muted',
 	);
 
 	const downRate = $derived(splitMobileRate(mobileApp.downloadBps));
 	const upRate = $derived(splitMobileRate(mobileApp.uploadBps));
 
+	const hasTrafficSeries = $derived(
+		mobileApp.isConnected &&
+			(mobileApp.downHistory.some((v) => v > 0) || mobileApp.upHistory.some((v) => v > 0)),
+	);
 	const chartPeak = $derived(
 		Math.max(...mobileApp.downHistory, ...mobileApp.upHistory, 1),
 	);
@@ -123,7 +118,7 @@
 	);
 </script>
 
-<div class="flex min-h-0 flex-1 flex-col overflow-y-auto pb-6">
+<div class="flex min-h-0 flex-1 flex-col overflow-y-auto pb-6 [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
 	<h1 class="sr-only">ZNet Sink 首页</h1>
 
 	<div data-tour-target="power" class="flex-none">
@@ -137,7 +132,7 @@
 	</div>
 
 	<!-- Config + Current Node combo card (direct nav to unified Nodes tab + F11 empty CTA) -->
-	<Card variant="mobile" data-tour-target="profile" class="mx-4 mb-2.5 flex-none">
+	<Card variant="mobile" data-tour-target="profile" class="mx-4 mb-3 flex-none">
 		<button
 			data-slot="surface-button"
 			type="button"
@@ -148,7 +143,7 @@
 				class="grid size-[26px] flex-none place-items-center rounded-[7px] bg-m-fill text-m-sub"
 				aria-hidden="true"
 			>
-				<Layers size={15} strokeWidth={1.9} />
+				<Layers size={16} strokeWidth={2} />
 			</span>
 			<span class="flex-none text-[15px] leading-[20px] font-normal tracking-normal text-m-muted">配置</span>
 			<span class="min-w-0 flex-1 truncate text-right text-[15px] leading-[20px] font-normal tracking-normal text-m-body">
@@ -159,7 +154,7 @@
 					{Math.max(mobileApp.activeProfile?.nodeCount ?? 0, mobileApp.nodes.length)} 个节点
 				</span>
 			{/if}
-			<ChevronRight size={15} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
+			<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
 		</button>
 
 		{#if hasProfile}
@@ -185,7 +180,7 @@
 					{#if hasValidLatency && currentNode?.delayMs}
 						<div class="flex items-baseline gap-0.5">
 							<span
-								class="font-num tnum text-[20px] leading-[1.1] font-medium tracking-normal {latencyColorClass}"
+								class="font-num tnum text-[17px] leading-[22px] font-medium tracking-normal {latencyColorClass}"
 							>
 								{Math.round(currentNode.delayMs)}
 							</span>
@@ -195,9 +190,9 @@
 							<span class="mt-0.5 text-[12px] leading-[16px] font-normal tracking-normal text-m-muted">上次延迟</span>
 						{/if}
 					{:else if isTimedOut}
-						<span class="text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">超时</span>
+						<span class="text-[13px] leading-[18px] font-normal tracking-normal text-m-red-text">超时</span>
 					{:else}
-						<span class="font-num tnum text-[20px] leading-[1.1] font-medium tracking-normal text-m-muted">—</span>
+						<span class="font-num tnum text-[17px] leading-[22px] font-medium tracking-normal text-m-muted">—</span>
 					{/if}
 				</div>
 
@@ -213,9 +208,9 @@
 					data-slot="surface-button"
 					type="button"
 					onclick={() => mobileNav.openProfiles({ openAdd: true })}
-					class="mt-3 flex h-11 w-full items-center justify-center gap-1.5 rounded-[14px] bg-m-accent-solid text-[15px] leading-[20px] font-medium m-android:font-bold tracking-normal text-white transition-transform active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+					class="mt-3 flex h-11 w-full items-center justify-center gap-1.5 rounded-[14px] bg-m-accent-solid text-[16px] leading-[22px] font-semibold tracking-normal text-white transition-transform active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 				>
-					<Plus size={17} strokeWidth={2.3} aria-hidden="true" />
+					<Plus size={18} strokeWidth={1.75} aria-hidden="true" />
 					<span>导入配置</span>
 				</button>
 			</div>
@@ -223,7 +218,7 @@
 	</Card>
 
 	<!-- Proxy Mode Segmented Control -->
-	<div data-tour-target="mode" class="mx-4 mb-2.5 flex-none">
+	<div data-tour-target="mode" class="mx-4 mb-3 flex-none">
 		<SegmentedControl.Root
 			variant="mobile"
 			bind:value={
@@ -247,14 +242,14 @@
 			</SegmentedControl.Item>
 		</SegmentedControl.Root>
 		{#if mobileApp.proxyModeUnconfirmed}
-			<p class="mt-1.5 px-1 text-[12px] leading-[16px] font-normal text-m-amber" role="status">
+			<p class="mt-1.5 px-1 text-[12px] leading-[17px] font-normal text-m-amber-text" role="status">
 				代理模式：未确认{#if mobileApp.proxyModeMessage}（{mobileApp.proxyModeMessage}）{:else}（请重新选择或刷新核对）{/if}
 			</p>
 		{/if}
 	</div>
 
 	<!-- TUN Mode Card (STRICTLY #007AFF + trailing chevron & truthful status copy) -->
-	<Card variant="mobile" class="mx-4 mb-2.5 flex-none flex-row items-center gap-2.5 px-4 py-2.5">
+	<Card variant="mobile" class="mx-4 mb-3 flex-none flex-row items-center gap-3 px-4 py-2.5">
 		<button
 			data-slot="surface-button"
 			type="button"
@@ -262,10 +257,10 @@
 			class="flex min-h-[44px] min-w-0 flex-1 items-center gap-3 rounded-lg text-left transition-colors active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 		>
 			<span
-				class="grid size-[30px] flex-none place-items-center rounded-[8px] bg-m-accent-solid text-white"
+				class="grid size-[30px] flex-none place-items-center rounded-[8px] bg-m-tile-blue text-m-tile-fg"
 				aria-hidden="true"
 			>
-				<Shield size={18} strokeWidth={1.9} />
+				<Shield size={18} strokeWidth={1.75} />
 			</span>
 			<span class="min-w-0 flex-1">
 				<span class="block truncate text-[16px] leading-[22px] font-normal tracking-normal text-m-text">
@@ -286,7 +281,7 @@
 	</Card>
 
 	<!-- Live Traffic Card (STRICTLY #007AFF download & #34C759 upload + navigable chevron) -->
-	<Card variant="mobile" class="mx-4 mb-2.5 flex-none">
+	<Card variant="mobile" class="mx-4 mb-3 flex-none">
 		<button
 			data-slot="surface-button"
 			type="button"
@@ -303,41 +298,41 @@
 
 			<div class="flex items-start justify-between gap-3">
 				<div class="min-w-0">
-					<span class="inline-flex items-center gap-1 text-[12px] leading-[16px] font-normal tracking-normal text-m-muted">
-						<ArrowDown size={13} strokeWidth={2.4} class="text-m-accent-vivid" aria-hidden="true" />
+					<span class="inline-flex items-center gap-1 text-[12px] leading-[17px] font-normal tracking-normal text-m-muted">
+						<ArrowDown size={14} strokeWidth={2} class="text-m-accent-vivid" aria-hidden="true" />
 						下载
 					</span>
 					<div class="mt-0.5 flex items-baseline gap-1">
 						<span
-							class="font-num tnum text-[24px] leading-[1.1] font-medium tracking-normal {mobileApp.isConnected
-								? 'text-[#1C1C1E] m-dark:text-m-text m-orange:text-m-text m-pink:text-m-text m-lavender:text-m-text'
+							class="font-num tnum text-[28px] leading-[32px] font-medium tracking-normal {mobileApp.isConnected
+								? 'text-m-text'
 								: 'text-m-muted'}"
 						>
 							{downRate.value}
 						</span>
-						<span class="text-[12px] leading-[16px] font-normal tracking-normal text-m-muted">{downRate.unit}</span>
+						<span class="text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">{downRate.unit}</span>
 					</div>
-					<span class="font-num tnum mt-0.5 block text-[12px] leading-[16px] font-normal tracking-normal text-m-muted">
+					<span class="font-num tnum mt-0.5 block text-[12px] leading-[17px] font-normal tracking-normal text-m-muted">
 						累计 {formatMobileBytes(mobileApp.sessionDownloadBytes)}
 					</span>
 				</div>
 
 				<div class="min-w-0 text-right">
-					<span class="inline-flex items-center gap-1 text-[12px] leading-[16px] font-normal tracking-normal text-m-muted">
-						<ArrowUp size={13} strokeWidth={2.4} class="text-m-green" aria-hidden="true" />
+					<span class="inline-flex items-center gap-1 text-[12px] leading-[17px] font-normal tracking-normal text-m-muted">
+						<ArrowUp size={14} strokeWidth={2} class="text-m-green" aria-hidden="true" />
 						上传
 					</span>
 					<div class="mt-0.5 flex items-baseline justify-end gap-1">
 						<span
-							class="font-num tnum text-[24px] leading-[1.1] font-medium tracking-normal {mobileApp.isConnected
-								? 'text-[#1C1C1E] m-dark:text-m-text m-orange:text-m-text m-pink:text-m-text m-lavender:text-m-text'
+							class="font-num tnum text-[28px] leading-[32px] font-medium tracking-normal {mobileApp.isConnected
+								? 'text-m-text'
 								: 'text-m-muted'}"
 						>
 							{upRate.value}
 						</span>
-						<span class="text-[12px] leading-[16px] font-normal tracking-normal text-m-muted">{upRate.unit}</span>
+						<span class="text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">{upRate.unit}</span>
 					</div>
-					<span class="font-num tnum mt-0.5 block text-[12px] leading-[16px] font-normal tracking-normal text-m-muted">
+					<span class="font-num tnum mt-0.5 block text-[12px] leading-[17px] font-normal tracking-normal text-m-muted">
 						累计 {formatMobileBytes(mobileApp.sessionUploadBytes)}
 					</span>
 				</div>
@@ -353,7 +348,7 @@
 						<stop
 							offset="0"
 							stop-color="var(--m-accent-vivid)"
-							stop-opacity={mobileApp.isConnected ? '0.10' : '0.05'}
+							stop-opacity="0.10"
 						/>
 						<stop offset="1" stop-color="var(--m-accent-vivid)" stop-opacity="0" />
 					</linearGradient>
@@ -362,7 +357,7 @@
 				<line x1="0" x2="360" y1="30" y2="30" class="stroke-m-fill" stroke-width="1" />
 				<line x1="0" x2="360" y1="45" y2="45" class="stroke-m-fill" stroke-width="1" />
 
-				{#if mobileApp.isConnected}
+				{#if hasTrafficSeries}
 					<path d={downPath.area} fill="url(#home-traf-grad)" />
 					<path
 						d={upPath.line}
@@ -381,31 +376,19 @@
 					/>
 					<circle cx={downPath.lastX} cy={downPath.lastY} r="2.8" fill="var(--m-accent-vivid)" />
 				{:else}
-					<path d="M0,45 L360,45 L360,60 L0,60 Z" fill="url(#home-traf-grad)" />
-					<line
-						x1="0"
-						x2="360"
-						y1="48"
-						y2="48"
-						stroke="var(--m-green)"
-						stroke-width="1.5"
-						stroke-linecap="round"
-						opacity="0.45"
-					/>
 					<line
 						x1="0"
 						x2="360"
 						y1="45"
 						y2="45"
-						stroke="var(--m-accent-vivid)"
-						stroke-width="1.75"
+						stroke="var(--m-line)"
+						stroke-width="1.5"
 						stroke-linecap="round"
-						opacity="0.45"
 					/>
 				{/if}
 			</svg>
 
-			<div class="font-num tnum mt-1 flex justify-between text-[12px] leading-[16px] font-normal tracking-normal text-m-muted">
+			<div class="font-num tnum mt-1 flex justify-between text-[12px] leading-[17px] font-normal tracking-normal text-m-muted">
 				<span>60 秒前</span>
 				<span>30 秒</span>
 				<span>现在</span>
@@ -415,7 +398,7 @@
 
 	<!-- 3 Mini Summary Cards -->
 	<div
-		class="mx-4 mb-2.5 grid flex-none grid-cols-3 gap-2 transition-opacity duration-200 {!hasProfile
+		class="mx-4 mb-3 grid flex-none grid-cols-3 gap-2 transition-opacity duration-200 {!hasProfile
 			? 'opacity-55'
 			: ''}"
 	>
@@ -427,17 +410,17 @@
 				class="block w-full px-2.5 py-2.5 text-left transition-colors active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 			>
 				<div class="flex items-center gap-1 text-[13px] leading-[18px] font-normal tracking-normal text-m-text">
-					<NodesNetIcon size={15} />
+					<NodesNetIcon size={16} strokeWidth={2} />
 					<span class="truncate">代理</span>
 					<ChevronRight size={14} strokeWidth={2} class="ml-auto flex-none text-m-dim" aria-hidden="true" />
 				</div>
-				<div class="mt-1.5 flex items-baseline gap-0.5 truncate text-[12px] leading-[16px] font-normal tracking-normal text-m-body">
+				<div class="mt-1.5 flex items-baseline gap-0.5 truncate text-[12px] leading-[17px] font-normal tracking-normal text-m-body">
 					<strong class="font-num tnum text-[17px] leading-[22px] font-medium tracking-normal text-m-text">
 						{mobileApp.nodes.length}
 					</strong>
 					<span>个节点</span>
 				</div>
-				<div class="font-num tnum mt-1 truncate text-[12px] leading-[16px] font-normal tracking-normal text-m-muted">
+				<div class="font-num tnum mt-1 truncate text-[12px] leading-[17px] font-normal tracking-normal text-m-muted">
 					{mobileApp.groups.length} 个分组
 				</div>
 			</button>
@@ -451,17 +434,17 @@
 				class="block w-full px-2.5 py-2.5 text-left transition-colors active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 			>
 				<div class="flex items-center gap-1 text-[13px] leading-[18px] font-normal tracking-normal text-m-text">
-					<List size={15} strokeWidth={1.9} class="flex-none" aria-hidden="true" />
+					<List size={16} strokeWidth={2} class="flex-none" aria-hidden="true" />
 					<span class="truncate">规则</span>
 					<ChevronRight size={14} strokeWidth={2} class="ml-auto flex-none text-m-dim" aria-hidden="true" />
 				</div>
-				<div class="mt-1.5 flex items-baseline gap-0.5 truncate text-[12px] leading-[16px] font-normal tracking-normal text-m-body">
+				<div class="mt-1.5 flex items-baseline gap-0.5 truncate text-[12px] leading-[17px] font-normal tracking-normal text-m-body">
 					<strong class="font-num tnum text-[17px] leading-[22px] font-medium tracking-normal text-m-text">
 						{mobileApp.ruleCounts.total}
 					</strong>
 					<span>条规则</span>
 				</div>
-				<div class="font-num tnum mt-1 truncate text-[12px] leading-[16px] font-normal tracking-normal text-m-muted">
+				<div class="font-num tnum mt-1 truncate text-[12px] leading-[17px] font-normal tracking-normal text-m-muted">
 					自动 {mobileApp.ruleCounts.auto} · 直连 {mobileApp.ruleCounts.direct}
 				</div>
 			</button>
@@ -475,17 +458,17 @@
 				class="block w-full px-2.5 py-2.5 text-left transition-colors active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 			>
 				<div class="flex items-center gap-1 text-[13px] leading-[18px] font-normal tracking-normal text-m-text">
-					<Activity size={15} strokeWidth={1.9} class="flex-none" aria-hidden="true" />
+					<Activity size={16} strokeWidth={2} class="flex-none" aria-hidden="true" />
 					<span class="truncate">连接</span>
 					<ChevronRight size={14} strokeWidth={2} class="ml-auto flex-none text-m-dim" aria-hidden="true" />
 				</div>
-				<div class="mt-1.5 flex items-baseline gap-0.5 truncate text-[12px] leading-[16px] font-normal tracking-normal text-m-body">
+				<div class="mt-1.5 flex items-baseline gap-0.5 truncate text-[12px] leading-[17px] font-normal tracking-normal text-m-body">
 					<strong class="font-num tnum text-[17px] leading-[22px] font-medium tracking-normal text-m-text">
 						{mobileApp.activeConnectionCounts.total}
 					</strong>
 					<span>条活动</span>
 				</div>
-				<div class="font-num tnum mt-1 truncate text-[12px] leading-[16px] font-normal tracking-normal text-m-muted">
+				<div class="font-num tnum mt-1 truncate text-[12px] leading-[17px] font-normal tracking-normal text-m-muted">
 					代理 {mobileApp.activeConnectionCounts.proxy} · 直连 {mobileApp.activeConnectionCounts.direct}
 				</div>
 			</button>

@@ -6,10 +6,12 @@
 		seed,
 		siteIconDataUrl = null,
 		size = 'md',
+		active,
 	}: {
 		seed: string;
 		siteIconDataUrl?: string | null;
 		size?: 'sm' | 'md';
+		active?: boolean;
 	} = $props();
 
 	let failedSrc = $state<string | null>(null);
@@ -24,12 +26,20 @@
 
 	const boxClass = $derived(size === 'sm' ? 'size-8 rounded-[10px]' : 'size-9 rounded-[11px]');
 	const iconSize = $derived(size === 'sm' ? 16 : 18);
+	const iconStroke = $derived(size === 'sm' ? 2 : 1.75);
+	const surfaceClass = $derived(
+		active === true
+			? 'bg-m-blue-soft text-m-blue'
+			: active === false
+				? 'bg-m-fill text-m-sub'
+				: `${spec.bgClass} ${spec.fgClass}`,
+	);
 </script>
 
 <span
 	class="grid flex-none place-items-center overflow-hidden {boxClass} {safeIconSrc
 		? 'bg-m-card ring-1 ring-m-line'
-		: `${spec.bgClass} ${spec.fgClass}`}"
+		: surfaceClass}"
 	aria-hidden="true"
 >
 	{#if safeIconSrc}
@@ -42,20 +52,20 @@
 			}}
 		/>
 	{:else if spec.icon === 'rocket'}
-		<Rocket size={iconSize} strokeWidth={1.85} />
+		<Rocket size={iconSize} strokeWidth={iconStroke} />
 	{:else if spec.icon === 'compass'}
-		<Compass size={iconSize} strokeWidth={1.85} />
+		<Compass size={iconSize} strokeWidth={iconStroke} />
 	{:else if spec.icon === 'globe'}
-		<Globe size={iconSize} strokeWidth={1.85} />
+		<Globe size={iconSize} strokeWidth={iconStroke} />
 	{:else if spec.icon === 'shield'}
-		<Shield size={iconSize} strokeWidth={1.85} />
+		<Shield size={iconSize} strokeWidth={iconStroke} />
 	{:else if spec.icon === 'zap'}
-		<Zap size={iconSize} strokeWidth={1.85} />
+		<Zap size={iconSize} strokeWidth={iconStroke} />
 	{:else if spec.icon === 'sparkles'}
-		<Sparkles size={iconSize} strokeWidth={1.85} />
+		<Sparkles size={iconSize} strokeWidth={iconStroke} />
 	{:else if spec.icon === 'cloud'}
-		<Cloud size={iconSize} strokeWidth={1.85} />
+		<Cloud size={iconSize} strokeWidth={iconStroke} />
 	{:else}
-		<Radio size={iconSize} strokeWidth={1.85} />
+		<Radio size={iconSize} strokeWidth={iconStroke} />
 	{/if}
 </span>

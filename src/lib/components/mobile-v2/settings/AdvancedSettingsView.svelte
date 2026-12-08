@@ -143,26 +143,26 @@
 <div class="flex min-h-0 flex-1 flex-col overflow-hidden bg-m-bg">
 	<MobileSubHeader title="高级设置" />
 
-	<div class="flex min-h-0 flex-1 flex-col overflow-y-auto pb-[max(28px,env(safe-area-inset-bottom,0px))] [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
-		<p class="shrink-0 px-7 pt-1 pb-2 text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+	<div class="flex min-h-0 flex-1 flex-col overflow-y-auto pt-2 pb-[max(28px,env(safe-area-inset-bottom,0px))] [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
+		<p class="shrink-0 px-8 pb-1 text-[12px] leading-[17px] font-normal tracking-normal text-m-muted">
 			进阶网络参数，通常保持默认即可。
 		</p>
 
-		<!-- 流量嗅探 -->
-		<div class="shrink-0 px-7 pt-2 pb-1.5 text-[13px] leading-[18px] font-medium tracking-normal text-m-sub">
-			流量嗅探
+		<!-- 嗅探 (T-17) -->
+		<div class="shrink-0 px-8 pt-3 pb-2 text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+			嗅探
 		</div>
-		<Card variant="mobile" class="mx-4 flex-none">
-			<div class="flex min-h-[56px] items-center gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
+		<Card variant="mobile" class="m-divider-list m-divider-inset-icon mx-4 flex-none">
+			<div class="m-divider-row flex min-h-[60px] items-center gap-3 px-4 py-2.5">
 				<span
-					class="grid size-[30px] flex-none place-items-center rounded-[8px] bg-[#FF9500] text-white"
+					class="grid size-[30px] flex-none place-items-center rounded-[var(--m-r-tile)] bg-m-tile-orange text-m-tile-fg"
 					aria-hidden="true"
 				>
-					<Radar size={16} strokeWidth={1.75} />
+					<Radar size={18} strokeWidth={1.75} />
 				</span>
 				<div class="min-w-0 flex-1">
 					<div class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">流量嗅探</div>
-					<div class="mt-0.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+					<div class="text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
 						识别 TLS / HTTP / QUIC 真实域名用于分流
 					</div>
 				</div>
@@ -176,21 +176,21 @@
 			</div>
 
 			<div
-				class="flex min-h-[56px] items-center gap-3 px-4 py-2.5 {!mobileApp.tunSniffEnabled
+				class="m-divider-row flex min-h-[60px] items-center gap-3 px-4 py-2.5 {!mobileApp.tunSniffEnabled
 					? 'opacity-55'
 					: ''}"
 			>
 				<span
-					class="grid size-[30px] flex-none place-items-center rounded-[8px] bg-[#5856D6] text-white"
+					class="grid size-[30px] flex-none place-items-center rounded-[var(--m-r-tile)] bg-m-tile-indigo text-m-tile-fg"
 					aria-hidden="true"
 				>
-					<Replace size={16} strokeWidth={1.75} />
+					<Replace size={18} strokeWidth={1.75} />
 				</span>
 				<div class="min-w-0 flex-1">
 					<div class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">
 						嗅探结果覆盖目标地址
 					</div>
-					<div class="mt-0.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+					<div class="text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
 						开启后转发时同步替换为识别到的域名，关闭则仅用于分流
 					</div>
 				</div>
@@ -207,19 +207,19 @@
 		{#if sniffError}
 			<p
 				role="alert"
-				class="mx-4 mt-2.5 rounded-xl bg-m-red-soft px-3.5 py-2.5 text-[12px] leading-[1.45] font-medium text-m-red"
+				class="mx-4 mt-2.5 rounded-xl bg-m-red-soft px-3.5 py-2.5 text-[12px] leading-[17px] font-medium text-m-red-text"
 			>
 				{sniffError}
 			</p>
 		{/if}
 
 		<!-- MTU 与自定义绕过规则 -->
-		<div class="shrink-0 px-7 pt-4 pb-1.5 text-[13px] leading-[18px] font-medium tracking-normal text-m-sub">
+		<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
 			MTU 与绕过规则
 		</div>
-		<Card variant="mobile" class="mx-4 flex-none">
+		<Card variant="mobile" class="m-divider-list m-divider-inset-text mx-4 flex-none">
 			<!-- TUN MTU (1280-9000) -->
-			<div class="border-b-[0.5px] border-m-line px-4 py-3">
+			<div class="m-divider-row px-4 py-3">
 				<div class="flex items-center justify-between gap-3">
 					<label
 						for="mobile-tun-mtu-input"
@@ -241,13 +241,13 @@
 							aria-label="TUN MTU"
 							aria-invalid={!mtuValidation.ok}
 							aria-describedby={!mtuValidation.ok || mtuError ? 'mobile-tun-mtu-error' : undefined}
-							class="h-11 w-[96px] rounded-[10px] border-0 bg-m-bg px-3 text-right font-num tnum text-[15px] leading-[20px] font-medium text-m-text shadow-none focus-visible:ring-2 focus-visible:ring-m-blue/25"
+							class="h-10 w-[96px] rounded-[var(--m-r-field)] border-0 bg-m-fill px-3 text-right font-num tnum text-[16px] leading-[22px] font-normal text-m-text shadow-none placeholder:text-m-placeholder focus-visible:ring-2 focus-visible:ring-m-blue/25"
 						/>
 						<button
 							data-slot="surface-button"
 							type="button"
 							disabled={savingMtu || !mtuValidation.ok || !mtuDirty}
-							class="inline-flex min-h-[44px] min-w-[64px] items-center justify-center rounded-[10px] bg-m-blue-soft px-3 text-[14px] leading-[20px] font-medium text-m-blue transition-opacity duration-150 active:opacity-70 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+							class="inline-flex min-h-[44px] min-w-[64px] items-center justify-center rounded-[var(--m-r-field)] bg-m-blue-soft px-3 text-[14px] leading-[20px] font-medium text-m-blue-text transition-opacity duration-150 active:opacity-70 disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 							onclick={() => void handleSaveMtu()}
 						>
 							{savingMtu ? '保存中' : '应用'}
@@ -257,7 +257,7 @@
 				{#if !mtuValidation.ok}
 					<p
 						id="mobile-tun-mtu-error"
-						class="mt-1.5 font-num tnum text-[12px] leading-[1.45] font-medium text-m-red"
+						class="mt-1.5 font-num tnum text-[12px] leading-[17px] font-medium text-m-red-text"
 					>
 						{mtuValidation.error}
 					</p>
@@ -265,12 +265,12 @@
 					<p
 						id="mobile-tun-mtu-error"
 						role="alert"
-						class="mt-1.5 text-[12px] leading-[1.45] font-medium text-m-red"
+						class="mt-1.5 text-[12px] leading-[17px] font-medium text-m-red-text"
 					>
 						{mtuError}
 					</p>
 				{:else}
-					<p class="font-num tnum mt-1.5 text-[12px] leading-[1.45] font-normal text-m-sub">
+					<p class="font-num tnum mt-1.5 text-[12px] leading-[17px] font-normal text-m-muted">
 						有效范围 1280–9000，默认 1500。
 					</p>
 				{/if}
@@ -281,13 +281,13 @@
 				data-slot="surface-button"
 				type="button"
 				aria-expanded={bypassRulesOpen}
-				class="flex min-h-[52px] w-full items-center justify-between gap-2 px-4 py-3 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+				class="m-divider-row flex min-h-[52px] w-full items-center justify-between gap-2 px-4 py-3 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 				onclick={() => (bypassRulesOpen = !bypassRulesOpen)}
 			>
 				<span class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">
 					自定义绕过规则
 				</span>
-				<span class="flex items-center gap-1 font-num tnum text-[14px] leading-[20px] font-normal text-m-sub">
+				<span class="flex items-center gap-1 font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">
 					<span>
 						{bypassRulesOpen
 							? '收起'
@@ -296,9 +296,9 @@
 								: '未添加'}
 					</span>
 					{#if bypassRulesOpen}
-						<ChevronUp size={16} strokeWidth={1.75} aria-hidden="true" />
+						<ChevronUp size={16} strokeWidth={2} class="text-m-dim" aria-hidden="true" />
 					{:else}
-						<ChevronDown size={16} strokeWidth={1.75} aria-hidden="true" />
+						<ChevronDown size={16} strokeWidth={2} class="text-m-dim" aria-hidden="true" />
 					{/if}
 				</span>
 			</button>
@@ -324,16 +324,16 @@
 						autocomplete="off"
 						autocapitalize="off"
 						spellcheck={false}
-						class="mt-2 min-h-[96px] rounded-[12px] border-0 bg-m-bg px-3 py-2.5 font-num tnum text-[14px] leading-[1.45] text-m-text shadow-none focus-visible:ring-2 focus-visible:ring-m-blue/25"
+						class="mt-2 min-h-[96px] rounded-[var(--m-r-field)] border-0 bg-m-fill px-3 py-2.5 font-num tnum text-[14px] leading-[20px] text-m-text shadow-none placeholder:text-m-placeholder focus-visible:ring-2 focus-visible:ring-m-blue/25"
 					/>
-					<p class="mt-2 text-[12px] leading-[1.45] font-normal text-m-sub">
+					<p class="mt-2 text-[12px] leading-[17px] font-normal text-m-muted">
 						开启「绕过局域网」时会自动保留默认局域网绕过规则；此处仅管理额外自定义条目。
 					</p>
 
 					{#if bypassError}
 						<p
 							role="alert"
-							class="mt-2 rounded-xl bg-m-red-soft px-3 py-2 text-[12px] leading-[1.45] font-medium text-m-red"
+							class="mt-2 rounded-xl bg-m-red-soft px-3 py-2 text-[12px] leading-[17px] font-medium text-m-red-text"
 						>
 							{bypassError}
 						</p>
@@ -344,17 +344,17 @@
 							data-slot="surface-button"
 							type="button"
 							disabled={bypassBusy || !mobileApp.bypassLocallyEdited}
-							class="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-[10px] bg-m-fill px-3 text-[14px] leading-[20px] font-medium text-m-blue transition-opacity duration-150 active:opacity-70 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+							class="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-[var(--m-r-field)] bg-m-fill px-3 text-[14px] leading-[20px] font-medium text-m-blue-text transition-opacity duration-150 active:opacity-70 disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 							onclick={() => void handleRestoreBypass()}
 						>
-							<RotateCcw size={15} strokeWidth={1.75} aria-hidden="true" />
+							<RotateCcw size={16} strokeWidth={2} aria-hidden="true" />
 							<span>{restoringBypass ? '恢复中...' : '恢复绕过配置'}</span>
 						</button>
 						<button
 							data-slot="surface-button"
 							type="button"
 							disabled={bypassBusy || !bypassDirty}
-							class="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-[10px] bg-m-blue-soft px-3 text-[14px] leading-[20px] font-medium text-m-blue transition-opacity duration-150 active:opacity-70 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+							class="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-[var(--m-r-field)] bg-m-blue-soft px-3 text-[14px] leading-[20px] font-medium text-m-blue-text transition-opacity duration-150 active:opacity-70 disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 							onclick={() => void handleSaveBypassRules()}
 						>
 							{savingBypass ? '保存中...' : '保存绕过规则'}

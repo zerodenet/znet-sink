@@ -5,7 +5,7 @@
 		ChevronDown,
 		ChevronRight,
 		ChevronUp,
-		EllipsisVertical,
+		Ellipsis,
 		Layers,
 		Plus,
 		RotateCw,
@@ -41,6 +41,7 @@
 	let expandedGroups = $state<Record<string, boolean>>({});
 	let showAllFlatNodes = $state(false);
 	let updatingProfileId = $state<string | null>(null);
+	let scrolled = $state(false);
 
 	const nodesByTag = $derived(new Map(mobileApp.nodes.map((node) => [node.tag, node])));
 	const groupsByName = $derived(new Map(mobileApp.groups.map((group) => [group.name, group])));
@@ -147,7 +148,7 @@
 		return [...nonLeafMembers, ...sortedLeafs];
 	}
 
-	function pickPreviewMembers(members: Level3Member[], selectedTag: string, limit = 5): Level3Member[] {
+	function pickPreviewMembers(members: Level3Member[], selectedTag: string, limit = 6): Level3Member[] {
 		if (members.length <= limit) return members;
 		const head = members.slice(0, limit);
 		if (!selectedTag || head.some((item) => item.tag === selectedTag)) {
@@ -160,11 +161,11 @@
 
 	function latencyColorClass(delayMs: number | null | undefined, alive?: boolean): string {
 		const tone = latencyTone(delayMs, alive);
-		if (tone === 'ok') return 'text-m-green';
-		if (tone === 'mid') return 'text-m-amber';
-		if (tone === 'slow') return 'text-m-red';
+		if (tone === 'ok') return 'text-m-green-text';
+		if (tone === 'mid') return 'text-m-amber-text';
+		if (tone === 'slow') return 'text-m-red-text';
 		if (alive === false || (typeof delayMs === 'number' && delayMs < 0)) {
-			return 'text-m-red';
+			return 'text-m-red-text';
 		}
 		return 'text-m-muted';
 	}
@@ -217,12 +218,16 @@
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
-	<header class="shrink-0 bg-m-bg px-4 pt-[env(safe-area-inset-top,0px)]">
+	<header
+		class="relative z-10 shrink-0 bg-m-bg px-4 pt-[env(safe-area-inset-top,0px)] transition-shadow duration-150 {scrolled
+			? 'shadow-[0_0.5px_0_var(--m-line)]'
+			: ''}"
+	>
 		<div class="relative flex h-[48px] items-center justify-end">
-			<h1 class="pointer-events-none absolute left-1/2 -translate-x-1/2 truncate text-center text-[17px] leading-[1.25] font-semibold m-android:font-bold tracking-[-0.015em] text-m-text">节点</h1>
+			<h1 class="pointer-events-none absolute left-1/2 -translate-x-1/2 truncate text-center text-[17px] leading-[22px] font-semibold tracking-[-0.015em] text-m-text">节点</h1>
 
 			<div class="z-10 flex h-8 shrink-0 items-center">
-				<div class="flex h-8 flex-none items-center rounded-full bg-m-card px-0.5 text-m-blue shadow-[0_1px_2px_rgba(0,0,0,0.04)] m-dark:shadow-none m-dark:ring-1 m-dark:ring-m-edge m-orange:shadow-(--m-card-shadow) m-pink:shadow-(--m-card-shadow) m-lavender:shadow-(--m-card-shadow)">
+				<div class="flex h-8 flex-none items-center rounded-full bg-m-card px-0.5 text-m-blue shadow-(--m-chip-shadow)">
 					<button
 						data-slot="surface-button"
 						data-mobile-compact=""
@@ -234,7 +239,7 @@
 							mobileNav.open('node-probe');
 						}}
 					>
-						<Zap size={16} strokeWidth={1.85} aria-hidden="true" />
+						<Zap size={20} strokeWidth={1.75} aria-hidden="true" />
 					</button>
 					<button
 						data-slot="surface-button"
@@ -246,12 +251,12 @@
 						onclick={() => mobileNav.openSheet({ kind: 'node-sort' })}
 					>
 						<span
-							class="grid size-[25px] place-items-center rounded-full {mobileApp.nodeSort !== 'latency'
+							class="grid size-[26px] place-items-center rounded-full {mobileApp.nodeSort !== 'latency'
 								? 'bg-m-blue-soft text-m-blue'
 								: ''}"
 							aria-hidden="true"
 						>
-							<ArrowUpDown size={16} strokeWidth={1.85} />
+							<ArrowUpDown size={20} strokeWidth={1.75} />
 						</span>
 					</button>
 					<button
@@ -262,7 +267,7 @@
 						class="relative grid h-8 w-8 place-items-center rounded-full text-m-blue after:absolute after:-inset-y-1.5 after:-inset-x-0.5 after:content-[''] active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 						onclick={() => mobileNav.open('node-search')}
 					>
-						<Search size={16} strokeWidth={1.85} aria-hidden="true" />
+						<Search size={20} strokeWidth={1.75} aria-hidden="true" />
 					</button>
 					<button
 						data-slot="surface-button"
@@ -272,27 +277,32 @@
 						class="relative grid h-8 w-8 place-items-center rounded-full text-m-blue after:absolute after:-inset-y-1.5 after:-inset-x-0.5 after:content-[''] active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 						onclick={() => mobileNav.openProfileAddSheet('remote')}
 					>
-						<Plus size={17} strokeWidth={2} aria-hidden="true" />
+						<Plus size={20} strokeWidth={1.75} aria-hidden="true" />
 					</button>
 				</div>
 			</div>
 		</div>
 		{#if sortSubtitleLabel}
-			<p class="pb-1.5 text-center text-[12px] leading-[16px] font-normal text-m-sub">
+			<p class="pb-1.5 text-center text-[12px] leading-[17px] font-normal text-m-sub">
 				{sortSubtitleLabel}
 			</p>
 		{/if}
 	</header>
 
-	<div class="min-h-0 flex-1 overflow-y-auto px-4 pb-6 [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
+	<div
+		onscroll={(e) => {
+			scrolled = e.currentTarget.scrollTop > 0;
+		}}
+		class="min-h-0 flex-1 overflow-y-auto px-4 pt-2 pb-6 [&::-webkit-scrollbar]:hidden [scrollbar-width:none]"
+	>
 		{#if mobileApp.profiles.length === 0}
 			<!-- Clean Empty State -->
-			<Card variant="mobile" class="mt-2 items-center rounded-[18px] px-6 py-10 text-center">
+			<Card variant="mobile" class="mt-2 items-center px-6 py-10 text-center">
 				<span
 					class="grid size-12 place-items-center rounded-2xl bg-m-blue-soft text-m-blue"
 					aria-hidden="true"
 				>
-					<Layers size={22} strokeWidth={1.8} />
+					<Layers size={22} strokeWidth={1.75} />
 				</span>
 				<h2 class="mt-3 text-[17px] leading-[22px] font-semibold tracking-normal text-m-text">
 					暂无已保存配置
@@ -303,10 +313,10 @@
 				<button
 					data-slot="surface-button"
 					type="button"
-					class="mt-5 inline-flex h-11 items-center justify-center gap-1.5 rounded-[14px] bg-m-accent-solid px-6 text-[16px] leading-[22px] font-medium tracking-normal text-white transition-transform duration-150 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+					class="mt-5 inline-flex h-[50px] items-center justify-center gap-1.5 rounded-[var(--m-r-cta)] bg-m-accent-solid px-6 text-[16px] leading-[22px] font-semibold tracking-normal text-white transition-transform duration-150 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 					onclick={() => mobileNav.openProfileAddSheet('remote')}
 				>
-					<Plus size={18} strokeWidth={2} aria-hidden="true" />
+					<Plus size={18} strokeWidth={1.75} aria-hidden="true" />
 					<span>添加配置</span>
 				</button>
 			</Card>
@@ -320,11 +330,11 @@
 					{@const traffic = formatSubscriptionTraffic(activeProfile)}
 					<section
 						aria-label={`当前配置 ${activeProfile.name}`}
-						class="overflow-hidden rounded-[18px] border-[1.25px] border-m-blue/45 bg-m-card shadow-(--m-card-shadow)"
+						class="overflow-hidden rounded-[var(--m-r-card)] bg-m-card shadow-(--m-card-shadow)"
 					>
 						<!-- Level 1 Header (Subtle tinted band seamlessly attached to content) -->
 						<div class="bg-m-blue-soft/35 {activeTreeCollapsed ? '' : 'border-b-[0.5px] border-m-line'}">
-							<div class="flex items-start gap-2 px-3.5 pt-3 {traffic ? 'pb-2' : 'pb-3'}">
+							<div class="flex items-start gap-2 px-4 pt-3 {traffic ? 'pb-2' : 'pb-3'}">
 								<button
 									data-slot="surface-button"
 									type="button"
@@ -339,21 +349,22 @@
 										seed={activeProfile.id}
 										siteIconDataUrl={activeProfile.siteIconDataUrl}
 										size="md"
+										active={true}
 									/>
 									<span class="min-w-0 flex-1">
 										<span class="flex min-w-0 items-center gap-1.5">
-											<span class="min-w-0 truncate text-[16px] leading-[22px] font-semibold tracking-[-0.015em] text-m-text">
+											<span class="min-w-0 truncate text-[17px] leading-[22px] font-semibold tracking-[-0.015em] text-m-text">
 												{activeProfile.name}
 											</span>
 											<span
-												class="inline-flex h-[18px] flex-none items-center rounded-[5px] bg-m-blue-soft px-1.5 text-[11px] leading-none font-medium text-m-blue"
+												class="inline-flex h-[18px] flex-none items-center rounded-full bg-m-blue-soft px-2 text-[11px] leading-[14px] font-medium text-m-blue-text"
 											>
 												当前
 											</span>
 											{#if activeTreeCollapsed}
-												<ChevronDown size={15} strokeWidth={2} class="flex-none text-m-muted" aria-hidden="true" />
+												<ChevronDown size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
 											{:else}
-												<ChevronUp size={15} strokeWidth={2} class="flex-none text-m-muted" aria-hidden="true" />
+												<ChevronUp size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
 											{/if}
 										</span>
 										<span class="font-num tnum mt-0.5 block truncate text-[12px] leading-[17px] font-normal text-m-muted">
@@ -369,12 +380,12 @@
 											type="button"
 											disabled={isUpdating}
 											aria-label={`刷新订阅 ${activeProfile.name}`}
-											class="grid size-11 place-items-center rounded-full text-m-blue transition-opacity duration-150 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+											class="grid size-11 place-items-center rounded-full text-m-blue transition-opacity duration-150 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 											onclick={() => void handleUpdateProfile(activeProfile)}
 										>
 											<RotateCw
-												size={17}
-												strokeWidth={1.85}
+												size={18}
+												strokeWidth={1.75}
 												class={isUpdating ? 'animate-spin' : ''}
 												aria-hidden="true"
 											/>
@@ -387,15 +398,15 @@
 										class="grid size-11 place-items-center rounded-full text-m-sub transition-opacity duration-150 active:bg-m-blue-soft/60 active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 										onclick={() => mobileNav.openProfileMoreSheet(activeProfile.id)}
 									>
-										<EllipsisVertical size={18} strokeWidth={1.85} aria-hidden="true" />
+										<Ellipsis size={20} strokeWidth={1.75} aria-hidden="true" />
 									</button>
 								</div>
 							</div>
 
 							<!-- Level 1 Traffic Progress Bar (strictly omitted if no traffic data) -->
 							{#if traffic}
-								<div class="px-3.5 pb-3">
-									<div class="font-num tnum mb-1.5 flex items-center justify-between gap-2 text-[11px] leading-[15px] font-normal text-m-sub">
+								<div class="px-4 pb-3">
+									<div class="font-num tnum mb-1.5 flex items-center justify-between gap-2 text-[11px] leading-[14px] font-normal text-m-sub">
 										<span class="truncate">{traffic.usageLabel}</span>
 										{#if traffic.expireLabel}
 											<span class="flex-none text-m-muted">{traffic.expireLabel}</span>
@@ -417,14 +428,14 @@
 						{#if !activeTreeCollapsed}
 							{#if mobileApp.groups.length > 0}
 								<!-- Level 2: Policy Groups (Max 3 Levels Hard Cap) -->
-								<div>
+								<div class="m-divider-list m-divider-inset-text">
 									{#each mobileApp.groups as group, index (group.name)}
 										{@const expanded = isGroupExpanded(group.name, index)}
 										{@const selectedNode = resolveGroupSelectedNode(group)}
 										{@const allMembers = expanded ? getLevel3Members(group) : []}
-										{@const previewMembers = expanded ? pickPreviewMembers(allMembers, group.selected, 5) : []}
-										<div class="border-b-[0.5px] border-m-line last:border-b-0">
-											<div class="flex items-center justify-between gap-1 px-3.5 py-2">
+										{@const previewMembers = expanded ? pickPreviewMembers(allMembers, group.selected, 6) : []}
+										<div class="m-divider-row">
+											<div class="flex items-center justify-between gap-1 px-4 py-2">
 												<button
 													data-slot="surface-button"
 													type="button"
@@ -441,16 +452,16 @@
 													></span>
 													<span class="min-w-0 flex-1">
 														<span class="flex items-center gap-1.5">
-															<span class="truncate text-[15px] leading-[21px] font-medium tracking-normal text-m-text">
+															<span class="truncate text-[16px] leading-[22px] font-medium tracking-normal text-m-text">
 																{group.name}
 															</span>
-															<span class="font-num tnum inline-flex h-[18px] flex-none items-center rounded-full bg-m-fill px-1.5 text-[11px] leading-none font-medium text-m-sub">
-																{group.members.length}
+															<span class="font-num tnum inline-flex h-[18px] flex-none items-center rounded-full bg-m-fill px-2 text-[11px] leading-[14px] font-medium text-m-sub">
+																{group.members.length} 个节点
 															</span>
 															<ChevronDown
-																size={14}
-																strokeWidth={2.1}
-																class="flex-none text-m-muted transition-transform duration-150 {expanded ? 'rotate-180' : 'rotate-0'}"
+																size={16}
+																strokeWidth={2}
+																class="flex-none text-m-dim transition-transform duration-150 {expanded ? 'rotate-180' : 'rotate-0'}"
 																aria-hidden="true"
 															/>
 														</span>
@@ -481,15 +492,15 @@
 														mobileNav.open('node-probe', { group: group.name });
 													}}
 												>
-													<Zap size={16} strokeWidth={1.9} aria-hidden="true" />
+													<Zap size={16} strokeWidth={2} aria-hidden="true" />
 												</button>
 											</div>
 
-											<!-- Level 3: Inset Node Slot (Flat, Never 4th Level) -->
+											<!-- Level 3: Direct on White Card (N-01: no gray slot, 24px indent, concentric 12px selected row) -->
 											{#if expanded}
-												<div class="mx-2.5 mb-2.5 rounded-[12px] bg-m-bg p-1">
+												<div class="px-2 pb-2">
 													{#if previewMembers.length === 0}
-														<p class="px-3 py-3 text-center text-[12px] leading-[17px] font-normal text-m-muted">
+														<p class="px-4 py-3 text-center text-[12px] leading-[17px] font-normal text-m-muted">
 															该策略组暂无可用成员
 														</p>
 													{:else}
@@ -500,24 +511,24 @@
 																	data-slot="surface-button"
 																	type="button"
 																	aria-pressed={isSelected}
-																	class="flex min-h-[50px] w-full items-center gap-2 rounded-[10px] px-2.5 py-2 text-left transition-colors active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue {isSelected
-																		? 'bg-m-card shadow-[0_1px_2px_rgba(0,0,0,0.05)] m-dark:shadow-none m-dark:ring-1 m-dark:ring-m-edge'
+																	class="flex min-h-[54px] w-full items-center gap-2.5 rounded-[var(--m-r-row)] pl-4 pr-3 py-2 text-left transition-colors active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue {isSelected
+																		? 'bg-m-fill'
 																		: ''}"
 																	onclick={() => void mobileApp.selectNodeInGroup(group.name, member.tag)}
 																>
 																	<span class="grid w-4 flex-none place-items-center text-m-blue" aria-hidden="true">
 																		{#if isSelected}
-																			<Check size={16} strokeWidth={2.4} />
+																			<Check size={16} strokeWidth={2} />
 																		{/if}
 																	</span>
 
 																	{#if member.kind === 'node'}
 																		<RegionBadge name={member.node.tag} size="sm" />
 																		<span class="min-w-0 flex-1">
-																			<span class="block truncate text-[15px] leading-[20px] text-m-text {isSelected ? 'font-medium' : 'font-normal'}">
+																			<span class="block truncate text-[16px] leading-[22px] font-medium text-m-text">
 																				{cleanNodeDisplayName(member.node.tag)}
 																			</span>
-																			<span class="mt-0.5 block truncate text-[12px] leading-[16px] font-normal text-m-muted">
+																			<span class="block truncate text-[13px] leading-[18px] font-normal text-m-sub">
 																				{formatProtocolSummary(member.node.protocol, member.node.transport, member.node.security)}
 																			</span>
 																		</span>
@@ -528,16 +539,16 @@
 																		</span>
 																	{:else if member.kind === 'subgroup'}
 																		<span
-																			class="grid size-7 flex-none place-items-center rounded-[8px] bg-m-blue-soft text-m-blue"
+																			class="grid size-[34px] flex-none place-items-center rounded-[10px] bg-m-blue-soft text-m-blue"
 																			aria-hidden="true"
 																		>
-																			<Layers size={14} strokeWidth={1.9} />
+																			<Layers size={16} strokeWidth={2} />
 																		</span>
 																		<span class="min-w-0 flex-1">
-																			<span class="block truncate text-[15px] leading-[20px] text-m-text {isSelected ? 'font-medium' : 'font-normal'}">
+																			<span class="block truncate text-[16px] leading-[22px] font-medium text-m-text">
 																				{member.subGroup.name}
 																			</span>
-																			<span class="mt-0.5 block truncate text-[12px] leading-[16px] font-normal text-m-muted">
+																			<span class="block truncate text-[13px] leading-[18px] font-normal text-m-sub">
 																				策略组 · {formatGroupKindLabel(member.subGroup.kind)}{member.subGroup.selected
 																					? ` · ${cleanNodeDisplayName(member.subGroup.selected)}`
 																					: ''}
@@ -552,7 +563,7 @@
 																		{/if}
 																	{:else}
 																		<RegionBadge name={member.tag} size="sm" />
-																		<span class="min-w-0 flex-1 truncate text-[15px] leading-[20px] text-m-text {isSelected ? 'font-medium' : 'font-normal'}">
+																		<span class="min-w-0 flex-1 truncate text-[16px] leading-[22px] font-medium text-m-text">
 																			{cleanNodeDisplayName(member.tag)}
 																		</span>
 																	{/if}
@@ -560,11 +571,11 @@
 															{/each}
 														</div>
 
-														{#if allMembers.length > 5}
+														{#if allMembers.length > 6}
 															<button
 																data-slot="surface-button"
 																type="button"
-																class="mt-1 flex min-h-[40px] w-full items-center justify-center gap-0.5 rounded-[10px] border-t-[0.5px] border-m-line/80 text-[13px] font-medium text-m-blue active:bg-m-card/70 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+																class="mt-1 flex min-h-[44px] w-full items-center justify-center gap-0.5 rounded-[var(--m-r-row)] text-[14px] leading-[20px] font-medium text-m-blue-text active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 																onclick={() => mobileNav.open('group-detail', { group: group.name })}
 															>
 																<span class="font-num tnum">查看全部 {allMembers.length} 个</span>
@@ -578,8 +589,8 @@
 									{/each}
 								</div>
 							{:else if fallbackNodes.length > 0}
-								<!-- Auto-degraded 2-Level Flat Node List (No Policy Groups) -->
-								<div class="mx-2.5 my-2.5 rounded-[12px] bg-m-bg p-1">
+								<!-- Auto-degraded 2-Level Flat Node List (No Policy Groups, Direct on White Card) -->
+								<div class="px-2 py-2">
 									<div class="flex flex-col gap-0.5">
 										{#each visibleFlatNodes as node (node.tag)}
 											{@const isSelected = mobileApp.currentNode?.tag === node.tag}
@@ -587,8 +598,8 @@
 												data-slot="surface-button"
 												type="button"
 												aria-pressed={isSelected}
-												class="flex min-h-[50px] w-full items-center gap-2 rounded-[10px] px-2.5 py-2 text-left transition-colors active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue {isSelected
-													? 'bg-m-card shadow-[0_1px_2px_rgba(0,0,0,0.05)] m-dark:shadow-none m-dark:ring-1 m-dark:ring-m-edge'
+												class="flex min-h-[54px] w-full items-center gap-2.5 rounded-[var(--m-r-row)] px-3 py-2 text-left transition-colors active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue {isSelected
+													? 'bg-m-fill'
 													: ''}"
 												onclick={() =>
 													void mobileApp.selectNodeInGroup(
@@ -598,15 +609,15 @@
 											>
 												<span class="grid w-4 flex-none place-items-center text-m-blue" aria-hidden="true">
 													{#if isSelected}
-														<Check size={16} strokeWidth={2.4} />
+														<Check size={16} strokeWidth={2} />
 													{/if}
 												</span>
 												<RegionBadge name={node.tag} size="sm" />
 												<span class="min-w-0 flex-1">
-													<span class="block truncate text-[15px] leading-[20px] text-m-text {isSelected ? 'font-medium' : 'font-normal'}">
+													<span class="block truncate text-[16px] leading-[22px] font-medium text-m-text">
 														{cleanNodeDisplayName(node.tag)}
 													</span>
-													<span class="mt-0.5 block truncate text-[12px] leading-[16px] font-normal text-m-muted">
+													<span class="block truncate text-[13px] leading-[18px] font-normal text-m-sub">
 														{formatProtocolSummary(node.protocol, node.transport, node.security)}
 													</span>
 												</span>
@@ -623,7 +634,7 @@
 										<button
 											data-slot="surface-button"
 											type="button"
-											class="mt-1 flex min-h-[40px] w-full items-center justify-center gap-0.5 rounded-[10px] border-t-[0.5px] border-m-line/80 text-[13px] font-medium text-m-blue active:bg-m-card/70 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+											class="mt-1 flex min-h-[44px] w-full items-center justify-center gap-0.5 rounded-[var(--m-r-row)] text-[14px] leading-[20px] font-medium text-m-blue-text active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 											onclick={() => (showAllFlatNodes = !showAllFlatNodes)}
 										>
 											<span class="font-num tnum">
@@ -652,8 +663,8 @@
 					{@const isUpdating = updatingProfileId === profile.id}
 					{@const totalNodes = resolveNodeTotal(profile)}
 					{@const traffic = formatSubscriptionTraffic(profile)}
-					<div class="overflow-hidden rounded-[18px] bg-m-card shadow-(--m-card-shadow)">
-						<div class="flex items-center gap-2 px-3.5 py-2.5">
+					<div class="overflow-hidden rounded-[var(--m-r-card)] bg-m-card shadow-(--m-card-shadow)">
+						<div class="flex items-center gap-2 px-4 py-2.5">
 							<button
 								data-slot="surface-button"
 								type="button"
@@ -665,13 +676,11 @@
 									seed={profile.id}
 									siteIconDataUrl={profile.siteIconDataUrl}
 									size="md"
+									active={false}
 								/>
 								<span class="min-w-0 flex-1">
-									<span class="flex min-w-0 items-center gap-1.5">
-										<span class="min-w-0 truncate text-[15px] leading-[21px] font-medium tracking-[-0.01em] text-m-text">
-											{profile.name}
-										</span>
-										<ChevronDown size={14} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
+									<span class="block truncate text-[16px] leading-[22px] font-medium tracking-[-0.01em] text-m-text">
+										{profile.name}
 									</span>
 									<span class="font-num tnum mt-0.5 block truncate text-[12px] leading-[17px] font-normal text-m-muted">
 										{isSubscription ? '远程' : '本地'} · {totalNodes} 个节点 · {formatProfileTimestamp(profile)}
@@ -686,12 +695,12 @@
 										type="button"
 										disabled={isUpdating}
 										aria-label={`刷新订阅 ${profile.name}`}
-										class="grid size-11 place-items-center rounded-full text-m-blue transition-opacity duration-150 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+										class="grid size-11 place-items-center rounded-full text-m-blue transition-opacity duration-150 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 										onclick={() => void handleUpdateProfile(profile)}
 									>
 										<RotateCw
-											size={17}
-											strokeWidth={1.85}
+											size={18}
+											strokeWidth={1.75}
 											class={isUpdating ? 'animate-spin' : ''}
 											aria-hidden="true"
 										/>
@@ -704,14 +713,14 @@
 									class="grid size-11 place-items-center rounded-full text-m-sub transition-opacity duration-150 active:bg-m-fill active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 									onclick={() => mobileNav.openProfileMoreSheet(profile.id)}
 								>
-									<EllipsisVertical size={18} strokeWidth={1.85} aria-hidden="true" />
+									<Ellipsis size={20} strokeWidth={1.75} aria-hidden="true" />
 								</button>
 							</div>
 						</div>
 
 						{#if traffic}
-							<div class="px-3.5 pb-3">
-								<div class="font-num tnum mb-1.5 flex items-center justify-between gap-2 text-[11px] leading-[15px] font-normal text-m-sub">
+							<div class="px-4 pb-3">
+								<div class="font-num tnum mb-1.5 flex items-center justify-between gap-2 text-[11px] leading-[14px] font-normal text-m-sub">
 									<span class="truncate">{traffic.usageLabel}</span>
 									{#if traffic.expireLabel}
 										<span class="flex-none text-m-muted">{traffic.expireLabel}</span>

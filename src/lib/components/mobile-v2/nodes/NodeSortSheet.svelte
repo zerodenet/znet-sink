@@ -19,21 +19,21 @@
 	}}
 >
 	<Sheet.Content variant="mobile" title="节点排序">
-		<Card variant="mobile" class="mb-3 rounded-[16px]">
+		<Card variant="mobile" class="m-divider-list m-divider-inset-text mb-3 rounded-[var(--m-r-card-sheet)]">
 			{#each OPTIONS as opt (opt.id)}
 				{@const active = mobileApp.nodeSort === opt.id}
 				<button
 					data-slot="surface-button"
 					type="button"
 					aria-pressed={active}
-					class="flex min-h-[48px] w-full items-center justify-between border-b-[0.5px] border-m-line px-4 py-3 text-left text-[15px] leading-[1.35] font-semibold tracking-[-0.01em] last:border-b-0 active:bg-m-bg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue {active
-						? 'text-m-blue'
-						: 'text-m-text'}"
+					class="m-divider-row flex min-h-[48px] w-full items-center justify-between px-4 py-3 text-left text-[16px] leading-[22px] tracking-normal active:bg-m-bg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue {active
+						? 'font-medium text-m-blue-text'
+						: 'font-normal text-m-text'}"
 					onclick={() => mobileApp.setNodeSort(opt.id)}
 				>
 					<span>{opt.label}</span>
 					{#if active}
-						<Check size={18} strokeWidth={2.4} class="flex-none text-m-blue" aria-hidden="true" />
+						<Check size={18} strokeWidth={1.75} class="flex-none text-m-blue" aria-hidden="true" />
 					{/if}
 				</button>
 			{/each}
@@ -42,7 +42,7 @@
 		<button
 			data-slot="surface-button"
 			type="button"
-			class="grid h-[48px] w-full place-items-center rounded-[14px] bg-m-card text-[16px] font-semibold text-m-text shadow-(--m-card-shadow) active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+			class="grid h-[50px] w-full place-items-center rounded-[var(--m-r-cta)] bg-m-card text-[16px] leading-[22px] font-medium text-m-blue-text shadow-(--m-card-shadow) active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 			onclick={() => mobileNav.closeSheet()}
 		>
 			取消

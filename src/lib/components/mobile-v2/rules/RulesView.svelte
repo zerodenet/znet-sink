@@ -8,6 +8,7 @@
 	type RulePolicyFilter = 'all' | 'auto' | 'direct' | 'reject';
 
 	let policyFilter = $state<RulePolicyFilter>('all');
+	let scrolled = $state(false);
 
 	const chips = $derived<Array<{ id: RulePolicyFilter; label: string; count: number }>>([
 		{ id: 'all', label: '全部', count: mobileApp.ruleCounts.total },
@@ -23,57 +24,59 @@
 	);
 
 	function policyColorClass(policy: 'auto' | 'direct' | 'reject'): string {
-		if (policy === 'direct') return 'text-m-green';
-		if (policy === 'reject') return 'text-m-red';
-		return 'text-m-blue';
+		if (policy === 'direct') return 'text-m-green-text';
+		if (policy === 'reject') return 'text-m-red-text';
+		return 'text-m-blue-text';
 	}
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
-	<MobileSubHeader title="规则" />
+	<MobileSubHeader title="规则" {scrolled} />
 
-	<div class="flex flex-none flex-wrap items-center gap-1.5 px-4 pb-2.5">
+	<div class="flex flex-none flex-wrap items-center gap-1.5 px-4 pt-2 pb-2.5">
 		{#each chips as chip (chip.id)}
 			{@const active = policyFilter === chip.id}
 			<button
 				data-slot="surface-button"
+				data-mobile-compact=""
 				type="button"
 				aria-pressed={active}
 				onclick={() => (policyFilter = chip.id)}
-				class="-my-1.5 inline-flex min-h-[44px] min-w-[44px] items-center justify-center py-1.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+				class="relative inline-flex h-[32px] items-center gap-1 rounded-full px-3 text-[14px] leading-[20px] tracking-normal transition-colors after:absolute after:-inset-y-1.5 after:inset-x-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue {active
+					? 'bg-m-seg-active font-medium text-m-blue-text shadow-[0_1px_2px_rgba(0,0,0,0.12)] m-dark:shadow-[0_1px_2px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.08)]'
+					: 'bg-m-seg font-normal text-m-body active:opacity-80'}"
 			>
-				<span
-					class="inline-flex h-[32px] items-center gap-1 rounded-full px-3 text-[15px] leading-[20px] tracking-normal transition-colors {active
-						? 'bg-m-seg-active font-medium text-m-blue shadow-[0_1px_2px_rgba(0,0,0,0.12)] m-dark:shadow-[0_1px_2px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.08)]'
-						: 'bg-m-seg font-normal text-m-body active:opacity-80'}"
-				>
-					<span>{chip.label}</span>
-					<span class="font-num tnum">{chip.count}</span>
-				</span>
+				<span>{chip.label}</span>
+				<span class="font-num tnum">{chip.count}</span>
 			</button>
 		{/each}
 	</div>
 
-	<div class="min-h-0 flex-1 overflow-y-auto [&::-webkit-scrollbar]:hidden [scrollbar-width:none] pb-[max(28px,env(safe-area-inset-bottom,0px))]">
+	<div
+		onscroll={(e) => {
+			scrolled = e.currentTarget.scrollTop > 0;
+		}}
+		class="min-h-0 flex-1 overflow-y-auto [&::-webkit-scrollbar]:hidden [scrollbar-width:none] pb-[max(28px,env(safe-area-inset-bottom,0px))]"
+	>
 		{#if filteredRules.length === 0}
 			<Card variant="mobile" class="mx-4 px-4 py-8 text-center">
 				<p class="text-[15px] leading-[20px] font-normal tracking-normal text-m-muted">当前筛选下没有规则</p>
 			</Card>
 		{:else}
-			<Card variant="mobile" class="mx-4">
+			<Card variant="mobile" class="m-divider-list m-divider-inset-text mx-4">
 				{#each filteredRules as rule (rule.id)}
 					<button
 						data-slot="surface-button"
 						type="button"
 						onclick={() => mobileNav.open('rule-detail', { ruleId: rule.id })}
-						class="flex w-full items-center gap-2.5 border-b-[0.5px] border-m-line px-4 py-3 text-left last:border-b-0 active:bg-m-bg"
+						class="m-divider-row flex min-h-[60px] w-full items-center gap-2.5 px-4 py-2.5 text-left active:bg-m-bg"
 					>
 						<div class="min-w-0 flex-1">
-							<div class="text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
-								{rule.type}
-							</div>
-							<div class="mt-0.5 truncate text-[16px] leading-[22px] font-normal tracking-normal text-m-text">
+							<div class="truncate text-[16px] leading-[22px] font-normal tracking-normal text-m-text">
 								{rule.match}
+							</div>
+							<div class="truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+								{rule.type}
 							</div>
 						</div>
 						<span class="flex-none text-[13px] leading-[18px] font-normal tracking-normal {policyColorClass(rule.policy)}">
@@ -83,7 +86,7 @@
 					</button>
 				{/each}
 			</Card>
-			<p class="px-7 pt-2.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">规则随当前配置下发。</p>
+			<p class="px-8 pt-2 text-[12px] leading-[17px] font-normal tracking-normal text-m-muted">规则随当前配置下发。</p>
 		{/if}
 	</div>
 </div>

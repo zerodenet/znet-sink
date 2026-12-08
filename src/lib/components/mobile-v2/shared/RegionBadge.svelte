@@ -5,7 +5,7 @@
 	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
 
 	const badgeStyles = tv({
-		base: 'grid flex-none place-items-center overflow-hidden font-bold tracking-[0.02em]',
+		base: 'grid flex-none place-items-center overflow-hidden font-semibold tracking-[0.02em]',
 		variants: {
 			size: {
 				sm: 'w-[34px] h-[34px] rounded-[10px] text-[11px] leading-none',
@@ -63,6 +63,6 @@
 	{:else if region.code}
 		{region.code}
 	{:else}
-		<Globe size={size === 'sm' ? 16 : 18} strokeWidth={1.9} />
+		<Globe size={size === 'sm' ? 16 : 18} strokeWidth={size === 'sm' ? 2 : 1.75} />
 	{/if}
 </span>

@@ -14,7 +14,7 @@
 
 	const CUSTOM_PRESET = '__custom__';
 	const INLINE_INPUT_CLASS =
-		'h-11 rounded-none border-0 bg-transparent p-0 font-num tnum text-[16px] leading-[22px] font-normal text-m-text shadow-none caret-m-blue focus-visible:border-0 focus-visible:shadow-none focus-visible:ring-0 aria-[invalid=true]:text-m-red';
+		'h-11 rounded-none border-0 bg-transparent p-0 font-num tnum text-[16px] leading-[22px] font-normal text-m-text shadow-none caret-m-blue placeholder:text-m-placeholder focus-visible:border-0 focus-visible:shadow-none focus-visible:ring-0 aria-[invalid=true]:text-m-red-text';
 
 	function resolvePresetChoice(rawUrl: string): string {
 		const trimmed = rawUrl.trim();
@@ -47,7 +47,11 @@
 	const dirtyFieldsValid = $derived(
 		(!urlDirty || urlValidation.ok) && (!toleranceDirty || toleranceValidation.ok),
 	);
-	const canSave = $derived(!controlsDisabled && dirtyFieldsValid);
+	const hasDirtyChanges = $derived(
+		(urlDirty && urlInput.trim() !== baseUrl) ||
+			(toleranceDirty && toleranceStr.trim() !== String(baseTolerance)),
+	);
+	const canSave = $derived(!controlsDisabled && hasDirtyChanges && dirtyFieldsValid);
 	const selectedSourceLabel = $derived(
 		selectedSource === CUSTOM_PRESET
 			? '自定义'
@@ -173,7 +177,7 @@
 			data-slot="surface-button"
 			type="button"
 			disabled={!canSave}
-			class="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[8px] px-2 text-[16px] font-semibold text-m-blue transition-opacity duration-150 active:opacity-60 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+			class="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[8px] px-2 text-[16px] leading-[22px] font-medium text-m-blue-text transition-opacity duration-150 active:opacity-60 disabled:cursor-not-allowed disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 			onclick={() => void handleSave()}
 		>
 			{saving ? '保存中' : '保存'}
@@ -183,19 +187,19 @@
 	<MobileSubHeader title="测速设置" right={saveBtn} />
 
 	<form
-		class="flex min-h-0 flex-1 flex-col overflow-y-auto pb-[max(28px,env(safe-area-inset-bottom,0px))] [&::-webkit-scrollbar]:hidden [scrollbar-width:none]"
+		class="flex min-h-0 flex-1 flex-col overflow-y-auto pt-2 pb-[max(28px,env(safe-area-inset-bottom,0px))] [&::-webkit-scrollbar]:hidden [scrollbar-width:none]"
 		onsubmit={handleSubmit}
 	>
 		{#if initialLoadError}
 			<div
 				role="alert"
-				class="mx-4 mt-2 flex items-center justify-between gap-3 rounded-[14px] bg-m-red-soft px-4 py-2.5 text-[13px] leading-[18px] font-normal text-m-red"
+				class="mx-4 mt-2 flex items-center justify-between gap-3 rounded-[14px] bg-m-red-soft px-4 py-2.5 text-[13px] leading-[18px] font-normal text-m-red-text"
 			>
 				<span class="min-w-0 flex-1">{initialLoadError}</span>
 				<button
 					data-slot="surface-button"
 					type="button"
-					class="inline-flex min-h-[44px] min-w-[44px] flex-none items-center justify-center rounded-[8px] px-2 text-[13px] font-medium text-m-red active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+					class="inline-flex min-h-[44px] min-w-[44px] flex-none items-center justify-center rounded-[8px] px-2 text-[13px] font-medium text-m-red-text active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 					onclick={() => void loadInitialSettings()}
 				>
 					重试
@@ -204,18 +208,18 @@
 		{:else if !initialLoaded}
 			<p
 				role="status"
-				class="mx-4 mt-2 rounded-[14px] bg-m-blue-soft px-4 py-2.5 text-[13px] leading-[18px] font-normal text-m-blue"
+				class="mx-4 mt-2 rounded-[14px] bg-m-blue-soft px-4 py-2.5 text-[13px] leading-[18px] font-normal text-m-blue-text"
 			>
 				正在读取当前测速设置…
 			</p>
 		{/if}
 
 		<!-- Group 1: 测速地址 -->
-		<div class="shrink-0 px-7 pt-2 pb-1.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+		<div class="shrink-0 px-8 pt-2 pb-2 text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
 			测速地址
 		</div>
-		<Card variant="mobile" class="mx-4 mb-0">
-			<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4">
+		<Card variant="mobile" class="m-divider-list m-divider-inset-text mx-4 mb-0">
+			<div class="m-divider-row flex min-h-[52px] items-center justify-between gap-3 px-4">
 				<span class="flex-none text-[16px] leading-[22px] font-normal text-m-text">测速源</span>
 				<Select.Root
 					type="single"
@@ -225,7 +229,7 @@
 				>
 					<Select.Trigger
 						aria-label="测速源"
-						class="flex h-11 w-auto min-w-[116px] max-w-[180px] items-center justify-end gap-1.5 rounded-[10px] border-0 bg-transparent px-1 text-right text-[16px] leading-[22px] font-normal text-m-blue shadow-none focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue [&_svg]:text-m-dim"
+						class="flex h-11 w-auto min-w-[116px] max-w-[180px] items-center justify-end gap-1.5 rounded-[10px] border-0 bg-transparent px-1 text-right text-[15px] leading-[20px] font-normal text-m-blue-text shadow-none focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue [&_svg]:text-m-dim"
 					>
 						<span class="truncate">{selectedSourceLabel}</span>
 					</Select.Trigger>
@@ -247,14 +251,14 @@
 			</div>
 
 			{#if selectedSource !== CUSTOM_PRESET}
-				<div id="mobile-url-test-url-value" class="flex min-h-[52px] items-center px-4 py-3">
-					<span class="min-w-0 flex-1 truncate font-num tnum text-[15px] leading-[20px] font-normal text-m-muted select-all">
+				<div id="mobile-url-test-url-value" class="m-divider-row flex min-h-[52px] items-center px-4 py-3">
+					<span class="min-w-0 flex-1 truncate font-num tnum text-[15px] leading-[20px] font-normal text-m-sub select-all">
 						{urlInput}
 					</span>
 				</div>
 			{:else}
 				<label
-					class="flex min-h-[52px] items-center px-4 transition-colors focus-within:bg-m-fill/60"
+					class="m-divider-row flex min-h-[52px] items-center px-4 transition-colors focus-within:bg-m-fill/60"
 				>
 					<span class="sr-only">自定义测速地址</span>
 					<Input
@@ -281,8 +285,8 @@
 		</Card>
 		<p
 			id="mobile-url-test-url-note"
-			class="shrink-0 px-7 pt-1.5 text-[13px] leading-[18px] font-normal {urlDirty && !urlValidation.ok
-				? 'text-m-red'
+			class="shrink-0 px-8 pt-2 text-[12px] leading-[17px] font-normal {urlDirty && !urlValidation.ok
+				? 'text-m-red-text'
 				: 'text-m-muted'}"
 		>
 			{urlDirty && !urlValidation.ok
@@ -291,12 +295,12 @@
 		</p>
 
 		<!-- Group 2: 自动选择 -->
-		<div class="shrink-0 px-7 pt-5 pb-1.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+		<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
 			自动选择
 		</div>
 		<Card variant="mobile" class="mx-4 mb-0">
 			<label
-				class="flex min-h-[52px] items-center gap-3 px-4 transition-colors focus-within:bg-m-fill/60"
+				class="flex min-h-[52px] items-center gap-1 px-4 transition-colors focus-within:bg-m-fill/60"
 			>
 				<span class="flex-1 text-[16px] leading-[22px] font-normal text-m-text">延迟容差</span>
 				<Input
@@ -317,13 +321,13 @@
 					aria-describedby="mobile-url-test-tolerance-note"
 					class={`${INLINE_INPUT_CLASS} w-[72px] flex-none text-right`}
 				/>
-				<span class="flex-none font-num tnum text-[16px] leading-[22px] text-m-muted">ms</span>
+				<span class="flex-none font-num tnum text-[13px] leading-[18px] text-m-sub">ms</span>
 			</label>
 		</Card>
 		<p
 			id="mobile-url-test-tolerance-note"
-			class="shrink-0 px-7 pt-1.5 text-[13px] leading-[18px] font-normal {toleranceDirty && !toleranceValidation.ok
-				? 'text-m-red'
+			class="shrink-0 px-8 pt-2 text-[12px] leading-[17px] font-normal {toleranceDirty && !toleranceValidation.ok
+				? 'text-m-red-text'
 				: 'text-m-muted'}"
 		>
 			{#if toleranceDirty && !toleranceValidation.ok}
@@ -340,25 +344,25 @@
 					data-slot="surface-button"
 					type="button"
 					disabled={controlsDisabled}
-					class="flex min-h-[52px] w-full items-center px-4 text-left text-[16px] leading-[22px] font-normal text-m-blue transition-colors active:bg-m-fill disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+					class="flex min-h-[52px] w-full items-center justify-center px-4 text-center text-[16px] leading-[22px] font-normal text-m-blue-text transition-colors active:bg-m-fill disabled:cursor-not-allowed disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 					onclick={() => void handleRestore()}
 				>
 					{restoring ? '正在恢复…' : hasActiveProfile ? '恢复配置值' : '恢复默认值'}
 				</button>
 			</Card>
-			<p class="shrink-0 px-7 pt-1.5 text-[13px] leading-[18px] font-normal text-m-muted">
+			<p class="shrink-0 px-8 pt-2 text-[12px] leading-[17px] font-normal text-m-muted">
 				当前为客户端设置，切换配置后仍然生效。
 			</p>
 		{:else if initialLoaded}
-			<p class="shrink-0 px-7 pt-6 text-[13px] leading-[18px] font-normal text-m-muted">
-				{hasActiveProfile ? '当前使用配置文件中的值。' : '当前使用客户端默认值。'}
+			<p class="shrink-0 px-8 pt-6 text-[12px] leading-[17px] font-normal text-m-muted">
+				{hasActiveProfile ? '当前值来自配置文件，修改后在本机覆盖' : '当前使用客户端默认值。'}
 			</p>
 		{/if}
 
 		{#if saveError}
 			<p
 				role="alert"
-				class="mx-4 mt-4 rounded-[14px] bg-m-red-soft px-4 py-3 text-[13px] leading-[18px] font-normal text-m-red"
+				class="mx-4 mt-4 rounded-[14px] bg-m-red-soft px-4 py-3 text-[13px] leading-[18px] font-normal text-m-red-text"
 			>
 				{saveError}
 			</p>

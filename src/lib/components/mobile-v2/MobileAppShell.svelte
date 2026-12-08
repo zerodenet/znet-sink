@@ -325,10 +325,10 @@
 				: 'bottom-[calc(max(16px,env(safe-area-inset-bottom,0px))+8px)]'}"
 		>
 			<div
-				class="animate-in fade-in slide-in-from-bottom-2 flex w-full max-w-[380px] items-center gap-2.5 rounded-2xl border border-m-edge bg-m-elev px-4 py-3 text-[#1C1C1E] shadow-lg duration-150 m-dark:text-m-text m-dark:shadow-[0_12px_32px_rgba(0,0,0,0.6)] m-orange:text-m-text m-pink:text-m-text m-lavender:text-m-text"
+				class="animate-in fade-in slide-in-from-bottom-2 flex w-full max-w-[380px] items-center gap-2.5 rounded-2xl border border-m-edge bg-m-elev px-4 py-3 text-m-text shadow-lg duration-150 m-dark:shadow-[0_12px_32px_rgba(0,0,0,0.6)]"
 			>
 				<span class="grid size-7 flex-none place-items-center rounded-full bg-m-blue-soft text-m-blue" aria-hidden="true">
-					<Info size={16} strokeWidth={2.1} />
+					<Info size={16} strokeWidth={2} />
 				</span>
 				<span class="min-w-0 flex-1 text-[12px] leading-[1.45] font-normal text-m-body">
 					{mobileApp.toast.message}{#if mobileApp.toast.highlight}<strong class="ml-1 font-semibold text-m-text">{mobileApp.toast.highlight}</strong>{/if}

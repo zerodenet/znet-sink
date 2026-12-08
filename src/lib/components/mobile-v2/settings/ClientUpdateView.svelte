@@ -41,7 +41,7 @@
 	const CORE_RELEASES_URL = 'https://github.com/zerodenet/core/releases';
 	const ALLOWED_RELEASE_URL_RE = /^https:\/\/github\.com\/zerodenet\/(?:znet-sink|core)\/releases(?:\/|$)/;
 	const SELECT_TRIGGER_CLASS =
-		'flex h-11 w-auto min-w-0 max-w-[64%] items-center justify-end gap-1.5 rounded-[10px] border-0 bg-transparent px-1 text-right text-[16px] leading-[22px] font-normal text-m-blue shadow-none focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue [&_svg]:text-m-dim';
+		'flex h-11 w-auto min-w-0 max-w-[64%] items-center justify-end gap-1.5 rounded-[10px] border-0 bg-transparent px-1 text-right text-[16px] leading-[22px] font-normal text-m-blue-text shadow-none focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue [&_svg]:size-4 [&_svg]:stroke-[2] [&_svg]:text-m-dim';
 	const SELECT_CONTENT_CLASS =
 		'rounded-[14px] border border-m-line bg-m-card p-1 text-m-text shadow-lg';
 	const SELECT_ITEM_CLASS =
@@ -548,33 +548,33 @@
 				<img
 					src="/app-icon-bg.png"
 					alt="ZNet Sink"
-					class="size-14 rounded-full object-contain m-dark:ring-1 m-dark:ring-white/10"
+					class="size-14 rounded-full object-contain m-dark:ring-1 m-dark:ring-m-edge"
 				/>
-				<div class="mt-3 text-[17px] leading-[22px] font-semibold tracking-normal text-m-text">
+				<div class="mt-3 text-[22px] leading-[28px] font-semibold tracking-normal text-m-text">
 					ZNet Sink
 				</div>
 				<div class="mt-1 font-num tnum text-[13px] leading-[18px] font-normal text-m-muted">
 					{#if appVersionDisplay}
-						<div>Version {appVersionDisplay}</div>
+						<div>版本 {appVersionDisplay}</div>
 					{:else if !isTauriRuntime}
-						<div>Version 未获取</div>
+						<div>版本 未获取</div>
 					{/if}
 				</div>
 
 				<div
 					role="status"
 					class="mt-2.5 flex items-center justify-center gap-1.5 text-[14px] leading-[20px] {statusSummary.tone === 'error'
-						? 'font-medium text-m-red'
+						? 'font-medium text-m-red-text'
 						: statusSummary.tone === 'success'
-							? 'font-medium text-m-green'
+							? 'font-medium text-m-green-text'
 							: statusSummary.tone === 'accent'
-								? 'font-medium text-m-blue'
+								? 'font-medium text-m-blue-text'
 								: 'font-normal text-m-muted'}"
 				>
 					{#if statusSummary.tone === 'success'}
-						<CheckCircle2 size={15} strokeWidth={1.75} class="flex-none" aria-hidden="true" />
+						<CheckCircle2 size={16} strokeWidth={1.75} class="flex-none" aria-hidden="true" />
 					{:else if statusSummary.tone === 'accent' && !androidActive}
-						<Sparkles size={15} strokeWidth={1.75} class="flex-none" aria-hidden="true" />
+						<Sparkles size={16} strokeWidth={1.75} class="flex-none" aria-hidden="true" />
 					{/if}
 					<span>{statusSummary.text}</span>
 				</div>
@@ -597,7 +597,7 @@
 		</Card>
 
 		<!-- 操作 Section: Standalone 52px Single-Row 检查更新 Card + Conditional Primary Action -->
-		<div class="shrink-0 px-7 pt-4 pb-1.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+		<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
 			操作
 		</div>
 		<Card variant="mobile" class="mx-4 mb-0">
@@ -605,12 +605,12 @@
 				data-slot="surface-button"
 				type="button"
 				disabled={checking}
-				class="flex min-h-[52px] w-full items-center gap-3 px-4 py-2.5 text-left text-[16px] leading-[22px] font-normal tracking-normal text-m-blue transition-colors duration-150 active:bg-m-bg/60 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+				class="flex min-h-[52px] w-full items-center gap-3 px-4 py-2.5 text-left text-[16px] leading-[22px] font-normal tracking-normal text-m-blue-text transition-colors duration-150 active:bg-m-bg/60 disabled:cursor-not-allowed disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 				onclick={() => void handleCheckUpdates()}
 			>
 				<RotateCw
-					size={18}
-					strokeWidth={1.8}
+					size={20}
+					strokeWidth={1.75}
 					class="flex-none {checking ? 'animate-spin' : ''}"
 					aria-hidden="true"
 				/>
@@ -626,7 +626,7 @@
 							data-slot="surface-button"
 							type="button"
 							disabled={!androidReady}
-							class="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[14px] bg-m-accent-solid px-4 text-[15px] leading-[20px] font-medium text-white transition-opacity duration-150 active:opacity-80 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+							class="inline-flex min-h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-accent-solid px-4 text-[16px] leading-[22px] font-semibold text-white transition-opacity duration-150 active:opacity-80 disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 							onclick={() => void androidOwner.action('settings')}
 						>
 							<span>前往系统设置允许安装</span>
@@ -636,10 +636,10 @@
 							data-slot="surface-button"
 							type="button"
 							disabled={!androidReady || !androidSnapshot.operationId}
-							class="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[14px] bg-m-accent-solid px-4 text-[15px] leading-[20px] font-medium text-white transition-opacity duration-150 active:opacity-80 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+							class="inline-flex min-h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-accent-solid px-4 text-[16px] leading-[22px] font-semibold text-white transition-opacity duration-150 active:opacity-80 disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 							onclick={() => void handleInstallApk()}
 						>
-							<Download size={16} strokeWidth={1.75} aria-hidden="true" />
+							<Download size={18} strokeWidth={1.75} aria-hidden="true" />
 							<span>立即安装</span>
 						</button>
 					{/if}
@@ -648,7 +648,7 @@
 						data-slot="surface-button"
 						type="button"
 						disabled={!androidReady || !androidSnapshot.confirmationAvailable}
-						class="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[14px] bg-m-accent-solid px-4 text-[15px] leading-[20px] font-medium text-white transition-opacity duration-150 active:opacity-80 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						class="inline-flex min-h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-accent-solid px-4 text-[16px] leading-[22px] font-semibold text-white transition-opacity duration-150 active:opacity-80 disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 						onclick={() => void androidOwner.action('confirm')}
 					>
 						<span>打开系统安装确认</span>
@@ -658,7 +658,7 @@
 						data-slot="surface-button"
 						type="button"
 						disabled={!androidReady}
-						class="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[14px] bg-m-accent-solid px-4 text-[15px] leading-[20px] font-medium text-white transition-opacity duration-150 active:opacity-80 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						class="inline-flex min-h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-accent-solid px-4 text-[16px] leading-[22px] font-semibold text-white transition-opacity duration-150 active:opacity-80 disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 						onclick={() => void androidOwner.action('store')}
 					>
 						<span>前往应用商店更新</span>
@@ -668,7 +668,7 @@
 						data-slot="surface-button"
 						type="button"
 						disabled={!androidReady}
-						class="inline-flex min-h-[48px] w-full items-center justify-center rounded-[14px] bg-m-card px-4 text-[15px] leading-[20px] font-medium text-m-red shadow-(--m-card-shadow) transition-opacity duration-150 active:opacity-70 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						class="inline-flex min-h-[50px] w-full items-center justify-center rounded-[var(--m-r-cta)] bg-m-card px-4 text-[16px] leading-[22px] font-normal text-m-red-text shadow-(--m-card-shadow) transition-opacity duration-150 active:opacity-70 disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 						onclick={() => void androidOwner.action('cancel')}
 					>
 						取消下载
@@ -678,31 +678,31 @@
 						<button
 							data-slot="surface-button"
 							type="button"
-							class="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[14px] bg-m-accent-solid px-4 text-[15px] leading-[20px] font-medium text-white transition-opacity duration-150 active:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+							class="inline-flex min-h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-accent-solid px-4 text-[16px] leading-[22px] font-semibold text-white transition-opacity duration-150 active:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 							onclick={() => void handleDownloadApk()}
 						>
-							<Download size={16} strokeWidth={1.75} aria-hidden="true" />
+							<Download size={18} strokeWidth={1.75} aria-hidden="true" />
 							<span>下载并安装</span>
 						</button>
 					{:else if isTauriRuntime}
 						<button
 							data-slot="surface-button"
 							type="button"
-							class="inline-flex min-h-[48px] w-full items-center justify-center gap-1.5 rounded-[14px] bg-m-blue-soft px-4 text-[15px] leading-[20px] font-medium text-m-blue transition-opacity duration-150 active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+							class="inline-flex min-h-[48px] w-full items-center justify-center gap-1.5 rounded-[var(--m-r-cta)] bg-m-blue-soft px-4 text-[15px] leading-[20px] font-medium text-m-blue-text transition-opacity duration-150 active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 							onclick={() => void handleOpenReleasePage(latestRelease.releaseUrl)}
 						>
 							<span>前往发布页</span>
-							<ExternalLink size={14} strokeWidth={1.75} aria-hidden="true" />
+							<ExternalLink size={16} strokeWidth={1.75} aria-hidden="true" />
 						</button>
 					{:else}
 						<a
 							href={latestRelease.releaseUrl || RELEASES_URL}
 							target="_blank"
 							rel="noopener noreferrer"
-							class="inline-flex min-h-[48px] w-full items-center justify-center gap-1.5 rounded-[14px] bg-m-blue-soft px-4 text-[15px] leading-[20px] font-medium text-m-blue transition-opacity duration-150 active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+							class="inline-flex min-h-[48px] w-full items-center justify-center gap-1.5 rounded-[var(--m-r-cta)] bg-m-blue-soft px-4 text-[15px] leading-[20px] font-medium text-m-blue-text transition-opacity duration-150 active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 						>
 							<span>前往发布页</span>
-							<ExternalLink size={14} strokeWidth={1.75} aria-hidden="true" />
+							<ExternalLink size={16} strokeWidth={1.75} aria-hidden="true" />
 						</a>
 					{/if}
 				{/if}
@@ -710,30 +710,30 @@
 		{/if}
 
 		<!-- Card 2: 关于内核 -->
-		<div class="shrink-0 px-7 pt-4 pb-1.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+		<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
 			关于内核
 		</div>
-		<Card variant="mobile" class="mx-4 mb-0">
+		<Card variant="mobile" class="m-divider-list mx-4 mb-0">
 			<!-- 第 1 行：当前版本 -->
-			<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4">
+			<div class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center justify-between gap-3 px-4">
 				<span class="flex-none text-[16px] leading-[22px] font-normal tracking-normal text-m-text">
 					当前版本
 				</span>
-				<span class="min-w-0 truncate text-right font-num tnum text-[15px] leading-[20px] font-normal text-m-muted">
+				<span class="min-w-0 truncate text-right font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">
 					{coreVersionDisplay}
 				</span>
 			</div>
 
 			<!-- 第 2 行：最新版本 + 右侧拉取刷新按钮 -->
-			<div class="flex min-h-[52px] items-center justify-between gap-2 border-b-[0.5px] border-m-line pr-1.5 pl-4">
+			<div class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center justify-between gap-2 pr-1.5 pl-4">
 				<span class="flex-none text-[16px] leading-[22px] font-normal tracking-normal text-m-text">
 					最新版本
 				</span>
 				<div class="flex min-w-0 items-center gap-0.5">
 					<span
 						class="min-w-0 truncate text-right font-num tnum text-[15px] leading-[20px] font-normal {kernelCatalogState.phase === 'error'
-							? 'text-m-red'
-							: 'text-m-muted'}"
+							? 'text-m-red-text'
+							: 'text-m-sub'}"
 					>
 						{latestKernelVersionLabel}
 					</span>
@@ -742,7 +742,7 @@
 						type="button"
 						disabled={kernelChecking}
 						aria-label="刷新最新内核版本"
-						class="grid size-11 flex-none place-items-center rounded-full text-m-blue transition-opacity duration-150 active:bg-m-blue-soft/60 active:opacity-70 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+						class="grid size-11 flex-none place-items-center rounded-full text-m-blue-text transition-opacity duration-150 active:bg-m-blue-soft/60 active:opacity-70 disabled:cursor-not-allowed disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 						onclick={() => void handleCheckKernelUpdates()}
 					>
 						<RotateCw
@@ -756,7 +756,7 @@
 			</div>
 
 			<!-- 第 3 行：切换版本（无框透明内联 Select） -->
-			<div class="flex min-h-[52px] items-center justify-between gap-3 px-4">
+			<div class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center justify-between gap-3 px-4">
 				<span class="flex-none text-[16px] leading-[22px] font-normal tracking-normal text-m-text">
 					切换版本
 				</span>
@@ -770,7 +770,7 @@
 					}}
 				>
 					<Select.Trigger aria-label="切换版本" class={SELECT_TRIGGER_CLASS}>
-						<span class="truncate font-num tnum {selectedKernelRelease ? '' : 'text-m-muted'}">
+						<span class="truncate font-num tnum {selectedKernelRelease ? '' : 'text-m-sub'}">
 							{selectedKernelTriggerLabel}
 						</span>
 					</Select.Trigger>
@@ -800,11 +800,11 @@
 			</div>
 		</Card>
 		{#if kernelFootnote || selectedKernelReleaseUrl}
-			<div class="flex shrink-0 items-center justify-between gap-3 px-7 pt-1.5">
+			<div class="flex shrink-0 items-center justify-between gap-3 px-8 pt-1.5">
 				<p
 					role={kernelFootnote?.isError ? 'alert' : undefined}
 					class="min-w-0 flex-1 text-[13px] leading-[18px] font-normal {kernelFootnote?.isError
-						? 'text-m-red'
+						? 'text-m-red-text'
 						: 'text-m-muted'}"
 				>
 					{kernelFootnote?.text ?? 'Android 内核随客户端更新'}
@@ -814,21 +814,21 @@
 						<button
 							data-slot="surface-button"
 							type="button"
-							class="inline-flex min-h-[32px] flex-none items-center gap-1 rounded-[8px] px-1 text-[13px] leading-[18px] font-normal text-m-blue transition-opacity duration-150 active:opacity-65 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+							class="inline-flex min-h-[32px] flex-none items-center gap-1 rounded-[8px] px-1 text-[13px] leading-[18px] font-normal text-m-blue-text transition-opacity duration-150 active:opacity-65 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 							onclick={() => void handleOpenReleasePage(selectedKernelReleaseUrl, CORE_RELEASES_URL)}
 						>
 							<span>发布页</span>
-							<ExternalLink size={12} strokeWidth={1.75} aria-hidden="true" />
+							<ExternalLink size={14} strokeWidth={1.75} aria-hidden="true" />
 						</button>
 					{:else}
 						<a
 							href={safeReleaseUrl(selectedKernelReleaseUrl, CORE_RELEASES_URL)}
 							target="_blank"
 							rel="noopener noreferrer"
-							class="inline-flex min-h-[32px] flex-none items-center gap-1 rounded-[8px] px-1 text-[13px] leading-[18px] font-normal text-m-blue transition-opacity duration-150 active:opacity-65 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+							class="inline-flex min-h-[32px] flex-none items-center gap-1 rounded-[8px] px-1 text-[13px] leading-[18px] font-normal text-m-blue-text transition-opacity duration-150 active:opacity-65 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 						>
 							<span>发布页</span>
-							<ExternalLink size={12} strokeWidth={1.75} aria-hidden="true" />
+							<ExternalLink size={14} strokeWidth={1.75} aria-hidden="true" />
 						</a>
 					{/if}
 				{/if}
@@ -836,11 +836,11 @@
 		{/if}
 
 		<!-- Card 3: Clean 更新偏好 (2 simple rows) -->
-		<div class="shrink-0 px-7 pt-5 pb-1.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+		<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
 			更新偏好
 		</div>
-		<Card variant="mobile" class="mx-4 mb-0">
-			<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4">
+		<Card variant="mobile" class="m-divider-list mx-4 mb-0">
+			<div class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center justify-between gap-3 px-4">
 				<span class="flex-none text-[16px] leading-[22px] font-normal tracking-normal text-m-text">
 					更新渠道
 				</span>
@@ -869,7 +869,7 @@
 				</Select.Root>
 			</div>
 
-			<div class="flex min-h-[56px] items-center justify-between gap-3 px-4 py-2.5">
+			<div class="m-divider-row m-divider-inset-text flex min-h-[56px] items-center justify-between gap-3 px-4 py-2.5">
 				<div class="min-w-0 flex-1">
 					<div class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">
 						自动检查更新
@@ -891,14 +891,14 @@
 		{#if isTauriRuntime && (preferenceState.phase === 'error' || preferenceState.phase === 'unknown')}
 			{#if canConfirmPreferenceReceipt}
 				<div class="mx-4 mt-2.5 flex items-center justify-between gap-2 rounded-xl bg-m-blue-soft px-3.5 py-2">
-					<span class="min-w-0 flex-1 text-[13px] leading-[18px] font-normal text-m-blue">
+					<span class="min-w-0 flex-1 text-[13px] leading-[18px] font-normal text-m-blue-text">
 						更新设置已写入，请确认生效
 					</span>
 					<div class="flex flex-none items-center gap-1">
 						<button
 							data-slot="surface-button"
 							type="button"
-							class="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[8px] px-2.5 text-[13px] font-medium text-m-blue active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+							class="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-[8px] px-2.5 text-[13px] font-medium text-m-blue-text active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 							onclick={() => void handleConfirmPreferenceReceipt()}
 						>
 							确认
@@ -915,13 +915,13 @@
 				</div>
 			{:else}
 				<div class="mx-4 mt-2.5 flex items-center justify-between gap-3 rounded-xl bg-m-red-soft px-3.5 py-2">
-					<span class="text-[13px] leading-[18px] font-normal text-m-red">
+					<span class="text-[13px] leading-[18px] font-normal text-m-red-text">
 						{preferenceState.phase === 'unknown' ? '更新设置状态未确认' : '更新设置读取失败'}
 					</span>
 					<button
 						data-slot="surface-button"
 						type="button"
-						class="inline-flex min-h-[44px] min-w-[44px] flex-none items-center justify-center rounded-[8px] px-2.5 text-[13px] font-medium text-m-red active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						class="inline-flex min-h-[44px] min-w-[44px] flex-none items-center justify-center rounded-[8px] px-2.5 text-[13px] font-medium text-m-red-text active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 						onclick={() =>
 							void (preferenceState.phase === 'unknown'
 								? preferences.checkOperation()
@@ -935,11 +935,11 @@
 
 		<!-- Card 3: Release notes (ONLY shown when a release is found) -->
 		{#if latestRelease}
-			<div class="shrink-0 px-7 pt-4 pb-1.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+			<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
 				版本说明
 			</div>
-			<Card variant="mobile" class="mx-4 mb-0">
-				<div class="border-b-[0.5px] border-m-line px-4 py-3">
+			<Card variant="mobile" class="m-divider-list mx-4 mb-0">
+				<div class="m-divider-row m-divider-inset-text px-4 py-3">
 					<div class="flex items-center justify-between gap-2">
 						<span class="font-num tnum text-[15px] leading-[20px] font-semibold text-m-text">
 							{latestVersionLabel}
@@ -961,21 +961,21 @@
 					<button
 						data-slot="surface-button"
 						type="button"
-						class="flex min-h-[48px] w-full items-center justify-between gap-2 px-4 py-2.5 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+						class="m-divider-row m-divider-inset-text flex min-h-[48px] w-full items-center justify-between gap-2 px-4 py-2.5 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 						onclick={() => void handleOpenReleasePage(latestRelease.releaseUrl || RELEASES_URL)}
 					>
-						<span class="text-[15px] leading-[20px] font-normal text-m-blue">查看更新日志</span>
-						<ExternalLink size={15} strokeWidth={1.75} class="flex-none text-m-blue" aria-hidden="true" />
+						<span class="text-[15px] leading-[20px] font-normal text-m-blue-text">查看更新日志</span>
+						<ExternalLink size={16} strokeWidth={1.75} class="flex-none text-m-blue-text" aria-hidden="true" />
 					</button>
 				{:else}
 					<a
 						href={latestRelease.releaseUrl || RELEASES_URL}
 						target="_blank"
 						rel="noopener noreferrer"
-						class="flex min-h-[48px] w-full items-center justify-between gap-2 px-4 py-2.5 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+						class="m-divider-row m-divider-inset-text flex min-h-[48px] w-full items-center justify-between gap-2 px-4 py-2.5 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 					>
-						<span class="text-[15px] leading-[20px] font-normal text-m-blue">查看更新日志</span>
-						<ExternalLink size={15} strokeWidth={1.75} class="flex-none text-m-blue" aria-hidden="true" />
+						<span class="text-[15px] leading-[20px] font-normal text-m-blue-text">查看更新日志</span>
+						<ExternalLink size={16} strokeWidth={1.75} class="flex-none text-m-blue-text" aria-hidden="true" />
 					</a>
 				{/if}
 			</Card>
