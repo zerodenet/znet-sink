@@ -31,8 +31,29 @@ export interface DetectedImportSourceFormat {
 const NODE_URI_LINE_RE = /^(vless|vmess|trojan|ss|hysteria2|hy2):\/\//i;
 const NODE_URI_ANY_RE = /(vless|vmess|trojan|ss|hysteria2|hy2):\/\//i;
 
+export function isUnsafeAndroidWebViewBarcodeDetector(
+	userAgent?: string,
+	options?: { hasTauriInternals?: boolean },
+): boolean {
+	const ua =
+		typeof userAgent === 'string'
+			? userAgent
+			: typeof navigator !== 'undefined' && typeof navigator.userAgent === 'string'
+				? navigator.userAgent
+				: '';
+	if (!/Android/i.test(ua)) return false;
+	const hasTauriInternals =
+		options?.hasTauriInternals ??
+		(typeof globalThis !== 'undefined' && '__TAURI_INTERNALS__' in globalThis);
+	return hasTauriInternals || /(?:;\s*wv\)|Version\/\d+)/i.test(ua);
+}
+
 function getBarcodeDetectorCtor(): BarcodeDetectorConstructorLike | null {
 	if (typeof globalThis === 'undefined') return null;
+	// Android SystemWebView's ShapeDetection BarcodeDetector calls GMS Vision on Chrome_InProcGpuThread
+	// and crashes the process with GooglePlayServicesMissingManifestValueException when GMS metadata
+	// is absent; never touch window.BarcodeDetector inside Android WebView.
+	if (isUnsafeAndroidWebViewBarcodeDetector()) return null;
 	const candidate = (globalThis as { BarcodeDetector?: unknown }).BarcodeDetector;
 	if (typeof candidate !== 'function') return null;
 	return candidate as BarcodeDetectorConstructorLike;

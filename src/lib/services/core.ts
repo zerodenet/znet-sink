@@ -684,6 +684,7 @@ function mapConnectionStatus(raw: Record<string, unknown>): ConnectionStatus {
 
   return {
     state: connected ? 'connected' : stageToState(stage),
+    stage,
     message: stringFrom(raw, ['last_error', 'lastError', 'message']) ?? (connected ? undefined : stage),
     uptimeMs: uptimeFromProcess(process),
     startedAtUnixMs: numberFrom(process, ['started_at_unix_ms', 'startedAtUnixMs']),
@@ -703,12 +704,16 @@ function mapConnectionStatus(raw: Record<string, unknown>): ConnectionStatus {
   };
 }
 
-function mapProxyModeStatus(raw: Record<string, unknown>): ProxyModeStatus {
+export function mapProxyModeStatus(raw: Record<string, unknown>): ProxyModeStatus {
+  const rawMode = stringFrom(raw, ['mode', 'current_mode', 'currentMode']);
+  const currentMode: ProxyMode | null =
+    rawMode === 'global' || rawMode === 'rule' || rawMode === 'direct' ? rawMode : null;
   return {
-    currentMode: (stringFrom(raw, ['mode']) as ProxyMode) ?? 'rule',
+    currentMode,
     availableModes: ['global', 'rule', 'direct'],
     globalOutbound: stringFrom(raw, ['global_outbound', 'globalOutbound']),
-    message: stringFrom(raw, ['reason']),
+    requiresReconnect: boolFrom(raw, ['requires_reconnect', 'requiresReconnect']),
+    message: stringFrom(raw, ['reason', 'message']),
   };
 }
 

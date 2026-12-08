@@ -1,0 +1,52 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import ProfileAddSheet from '$lib/components/mobile-v2/profiles/ProfileAddSheet.svelte';
+  import NodesView from '$lib/components/mobile-v2/nodes/NodesView.svelte';
+  import ConnectionsView from '$lib/components/mobile-v2/connections/ConnectionsView.svelte';
+  import SettingsView from '$lib/components/mobile-v2/settings/SettingsView.svelte';
+  import TunDetailView from '$lib/components/mobile-v2/home/TunDetailView.svelte';
+  import AdvancedSettingsView from '$lib/components/mobile-v2/settings/AdvancedSettingsView.svelte';
+  import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
+  import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
+  import { guiState } from '$lib/services/gui-state.svelte';
+
+  const params = new URLSearchParams(window.location.search);
+  const view = params.get('view') ?? 'add-sheet';
+
+  let ready = $state(false);
+  let sheetOpen = $state(true);
+
+  onMount(() => {
+    document.documentElement.dataset.znetPresentation = 'mobile';
+    document.documentElement.dataset.znetPlatform = 'android';
+    void Promise.allSettled([guiState.refreshAll(), mobileApp.refreshAll()]).finally(() => {
+      ready = true;
+    });
+  });
+</script>
+
+<div
+  class="flex h-screen flex-col overflow-y-auto bg-m-bg text-m-text"
+  data-fixture-ready={ready ? 'true' : 'false'}
+  data-active-route={mobileNav.currentRoute?.page ?? 'root'}
+>
+  {#if view === 'add-sheet'}
+    <ProfileAddSheet bind:open={sheetOpen} />
+  {:else if view === 'nodes'}
+    <NodesView />
+  {:else if view === 'connections'}
+    <ConnectionsView />
+  {:else if view === 'settings'}
+    {#if mobileNav.currentRoute?.page === 'settings-advanced'}
+      <AdvancedSettingsView />
+    {:else if mobileNav.currentRoute?.page === 'tun-detail'}
+      <TunDetailView />
+    {:else}
+      <SettingsView />
+    {/if}
+  {:else if view === 'tun'}
+    <TunDetailView />
+  {:else if view === 'advanced'}
+    <AdvancedSettingsView />
+  {/if}
+</div>

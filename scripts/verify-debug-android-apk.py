@@ -33,12 +33,24 @@ ENTRY_POINTS = (
     b"Lorg/zerodenet/znetsink/nativeio/NativeAppUpdateDownloadJob;",
     b"Lorg/zerodenet/znetsink/nativeio/NativeAppUpdateReceiver;",
     b"Lorg/zerodenet/znetsink/nativeio/NativeAppUpdateReplacedReceiver;",
+    b"Lorg/zerodenet/znetsink/nativeio/ZNetVpnService;",
+    b"Lorg/zerodenet/znetsink/nativeio/NativeVpnRuntime;",
 )
 JNI_ENTRY_POINTS = (
     "Java_org_zerodenet_znetsink_nativeio_NativePluginJobs_nativeRun",
     "Java_org_zerodenet_znetsink_nativeio_NativePluginJobs_nativeStop",
 )
+VPN_RUNTIME_JNI_ENTRY_POINTS = (
+    "Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeCoreVersion",
+    "Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeStart",
+    "Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeStop",
+    "Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeNotifyNetworkChanged",
+    "Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeSnapshot",
+    "Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeQuery",
+    "Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeCommand",
+)
 NATIVE_PREFIX = "org.zerodenet.znetsink.nativeio."
+VPN_SERVICE = NATIVE_PREFIX + "ZNetVpnService"
 JOB_SERVICES = (NATIVE_PREFIX + "NativePluginJobService", NATIVE_PREFIX + "NativeAppUpdateDownloadJob")
 UPDATE_RECEIVERS = (NATIVE_PREFIX + "NativeAppUpdateReceiver", NATIVE_PREFIX + "NativeAppUpdateReplacedReceiver")
 PERMISSION_PURPOSES = {
@@ -48,6 +60,9 @@ PERMISSION_PURPOSES = {
     "android.permission.REQUEST_INSTALL_PACKAGES": "Explicit user-reviewed app update through Android PackageInstaller; no unknown-source setting changes",
     "android.permission.WAKE_LOCK": "Existing notification plugin dependency; no unrestricted plugin wake lock",
     "android.permission.POST_NOTIFICATIONS": "Existing optional application notifications, separately subject to system permission",
+    "android.permission.FOREGROUND_SERVICE": "Required for low-disturbance foreground VpnService notification while the Android VPN tunnel is active",
+    "android.permission.FOREGROUND_SERVICE_SPECIAL_USE": "Required for specialUse foreground VpnService (vpn_tunnel) on target API 34-36",
+    "android.permission.CAMERA": "Optional camera access for in-app QR subscription scanning via WebView getUserMedia; hardware not required",
 }
 MAX_APK = 1024 * 1024 * 1024
 TARGETS = json.loads(pathlib.Path(__file__).with_name("android-build-targets.json").read_text())
@@ -153,7 +168,7 @@ def verify_debuggable(output):
     return True
 
 
-def verify_jni_exports(native):
+def verify_jni_exports(native, expected_entries=JNI_ENTRY_POINTS):
     """Inspect defined ELF dynamic function symbols, not arbitrary matching strings."""
     if len(native) < 52 or native[:4] != b"\x7fELF" or native[5] != 1:
         raise ValueError("JNI export evidence requires a little-endian ELF")
@@ -186,7 +201,7 @@ def verify_jni_exports(native):
         raise ValueError("Invalid ELF symbol string table")
     names = native[strings[4]:strings[4] + strings[5]]
     found = set()
-    expected = {entry.encode("ascii") for entry in JNI_ENTRY_POINTS}
+    expected = {entry.encode("ascii") for entry in expected_entries}
     for position in range(offset, offset + size, entry_bytes):
         symbol = struct.unpack_from(symbol_format, native, position)
         name_offset = symbol[0]
@@ -209,9 +224,9 @@ def verify_jni_exports(native):
                     or value + function_size > implementation[3] + implementation[5]):
                 raise ValueError("JNI function definition is outside its executable section")
             found.add(name.decode("ascii"))
-    if found != set(JNI_ENTRY_POINTS):
-        raise ValueError("Native library lacks headless JobScheduler JNI exports")
-    return list(JNI_ENTRY_POINTS)
+    if found != set(expected_entries):
+        raise ValueError("Native library lacks required JNI exports")
+    return list(expected_entries)
 
 
 def dex_defined_entries(dex):
@@ -340,13 +355,27 @@ def verify_platform_manifest(output, application_id=APP_ID):
             if name in permission_names:
                 raise ValueError("Duplicate manifest permission")
             permission_names.append(name)
-            if name in {"android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "android.permission.RECEIVE_BOOT_COMPLETED", "android.permission.REQUEST_INSTALL_PACKAGES"} and "android:maxSdkVersion" in node["attributes"]:
+            if name in {
+                "android.permission.INTERNET",
+                "android.permission.ACCESS_NETWORK_STATE",
+                "android.permission.RECEIVE_BOOT_COMPLETED",
+                "android.permission.REQUEST_INSTALL_PACKAGES",
+                "android.permission.FOREGROUND_SERVICE",
+                "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
+            } and "android:maxSdkVersion" in node["attributes"]:
                 raise ValueError("Required platform permission cannot be SDK-limited")
     own_permission = application_id + ".DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
     allowed = set(PERMISSION_PURPOSES) | {own_permission}
-    required = {"android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE", "android.permission.RECEIVE_BOOT_COMPLETED", "android.permission.REQUEST_INSTALL_PACKAGES"}
+    required = {
+        "android.permission.INTERNET",
+        "android.permission.ACCESS_NETWORK_STATE",
+        "android.permission.RECEIVE_BOOT_COMPLETED",
+        "android.permission.REQUEST_INSTALL_PACKAGES",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
+    }
     if not required.issubset(permission_names) or not set(permission_names).issubset(allowed):
-        raise ValueError("Unexpected Android permission scope or missing job/installer permission")
+        raise ValueError("Unexpected Android permission scope or missing job/installer/vpn permission")
     declared = [node for node in root["children"] if node["tag"] == "permission"]
     if declared:
         if (len(declared) != 1 or manifest_string(declared[0], "android:name") != own_permission
@@ -363,6 +392,28 @@ def verify_platform_manifest(output, application_id=APP_ID):
         return matches[0]
 
     component("activity", ACTIVITY)
+    vpn_service = component("service", VPN_SERVICE)
+    if manifest_string(vpn_service, "android:permission") != "android.permission.BIND_VPN_SERVICE":
+        raise ValueError("VPN service must be guarded by BIND_VPN_SERVICE")
+    manifest_boolean(vpn_service, "android:exported", False)
+    fgs_raw = vpn_service["attributes"].get("android:foregroundServiceType", "")
+    fgs_match = re.match(r"^\(type 0x11\)0x([0-9a-fA-F]+)$", fgs_raw)
+    if not fgs_match or (int(fgs_match.group(1), 16) & 0x40000000) == 0:
+        raise ValueError("VPN service must declare foregroundServiceType specialUse")
+    vpn_actions = [
+        manifest_string(action, "android:name")
+        for group in vpn_service["children"] if group["tag"] == "intent-filter"
+        for action in group["children"] if action["tag"] == "action"
+    ]
+    if vpn_actions != ["android.net.VpnService"]:
+        raise ValueError("VPN service must declare android.net.VpnService intent filter")
+    vpn_subtype_props = [
+        manifest_string(prop, "android:value")
+        for prop in vpn_service["children"]
+        if prop["tag"] == "property" and manifest_string(prop, "android:name") == "android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+    ]
+    if vpn_subtype_props != ["vpn_tunnel"]:
+        raise ValueError("VPN service must declare specialUse subtype vpn_tunnel")
     for name in JOB_SERVICES:
         service = component("service", name)
         if manifest_string(service, "android:permission") != "android.permission.BIND_JOB_SERVICE":
@@ -379,7 +430,9 @@ def verify_platform_manifest(output, application_id=APP_ID):
         if actions != expected:
             raise ValueError("Unexpected update receiver intent scope")
     purposes = {name: PERMISSION_PURPOSES.get(name, "Existing AndroidX signature-private dynamic receiver dispatch") for name in permission_names}
-    return {"jobServices": list(JOB_SERVICES), "privateUpdateReceivers": list(UPDATE_RECEIVERS),
+    return {"vpnService": VPN_SERVICE, "vpnServicePermission": "android.permission.BIND_VPN_SERVICE",
+            "vpnForegroundServiceType": "specialUse",
+            "jobServices": list(JOB_SERVICES), "privateUpdateReceivers": list(UPDATE_RECEIVERS),
             "sameProcess": application_id, "jobServicePermission": "android.permission.BIND_JOB_SERVICE",
             "permissionPurposes": purposes, "executionVerified": False}
 
@@ -387,6 +440,7 @@ def verify_platform_manifest(output, application_id=APP_ID):
 def verify_contents(apk, expected_abi="arm64-v8a"):
     target = target_for_abi(expected_abi)
     host_library = f"lib/{expected_abi}/libgui_lib.so"
+    vpn_runtime_library = f"lib/{expected_abi}/libznet_mobile_runtime.so"
     with zipfile.ZipFile(apk) as archive:
         entries = archive.infolist()
         names = [entry.filename for entry in entries]
@@ -400,7 +454,7 @@ def verify_contents(apk, expected_abi="arm64-v8a"):
                 raise ValueError("Unsafe APK ZIP entry")
         if sum(entry.file_size for entry in entries) > MAX_APK:
             raise ValueError("Expanded APK exceeds budget")
-        required = {"AndroidManifest.xml", "classes.dex", host_library, "assets/tauri.conf.json"}
+        required = {"AndroidManifest.xml", "classes.dex", host_library, vpn_runtime_library, "assets/tauri.conf.json"}
         if not required.issubset(names) or archive.testzip() is not None:
             raise ValueError("Incomplete or corrupt APK ZIP")
         libraries = [name for name in names if name.startswith("lib/") and name.endswith(".so")]
@@ -418,9 +472,11 @@ def verify_contents(apk, expected_abi="arm64-v8a"):
             raise ValueError("APK DEX contents exceed budget")
         defined = set().union(*(dex_defined_entries(archive.read(name)) for name in dex_names))
         if not set(ENTRY_POINTS).issubset(defined):
-            raise ValueError("APK lacks required activity, document, job or installer entry points")
+            raise ValueError("APK lacks required activity, document, job, vpn or installer entry points")
         native = archive.read(host_library)
-        jni_exports = verify_jni_exports(native)
+        jni_exports = verify_jni_exports(native, JNI_ENTRY_POINTS)
+        vpn_runtime_native = archive.read(vpn_runtime_library)
+        vpn_runtime_jni_exports = verify_jni_exports(vpn_runtime_native, VPN_RUNTIME_JNI_ENTRY_POINTS)
         try:
             config = json.loads(archive.read("assets/tauri.conf.json"))
         except (ValueError, UnicodeError) as error:
@@ -446,8 +502,12 @@ def verify_contents(apk, expected_abi="arm64-v8a"):
                 raise ValueError("Bundled production frontend asset keys are missing")
             keys.append(found[0].decode("ascii"))
         return {"abi": expected_abi, "targetTriple": target["triple"], "nativeLibrarySha256": hashlib.sha256(native).hexdigest(),
+                "vpnRuntimeLibrarySha256": hashlib.sha256(vpn_runtime_native).hexdigest(),
                 "nativeDocumentsPackaged": True, "nativeBackgroundJobsPackaged": True, "nativeAppInstallerPackaged": True,
-                "jniFunctionExports": jni_exports, "jniEvidence": "defined-public-ELF-dynamic-functions-only",
+                "nativeVpnRuntimePackaged": True,
+                "jniFunctionExports": jni_exports,
+                "vpnRuntimeJniFunctionExports": vpn_runtime_jni_exports,
+                "jniEvidence": "defined-public-ELF-dynamic-functions-only",
                 "dexEvidence": "defined-class-identity-through-DEX-class-type-string-tables",
                 "nativeEntryPoints": [entry.decode("ascii") for entry in ENTRY_POINTS],
                 "frontend": {"storage": "tauri-native-embedded-assets", "index": "/index.html",

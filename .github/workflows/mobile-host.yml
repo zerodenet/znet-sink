@@ -6,6 +6,12 @@ on:
   push:
     branches: [develop, main, feat/mobile-v0.0.3]
   workflow_dispatch:
+    inputs:
+      zero_core_ref:
+        description: 'Zero Core branch, tag, or commit to check out alongside znet-sink'
+        required: false
+        default: 'feat/android-mobile-core'
+        type: string
 
 concurrency:
   group: znet-sink-mobile-host-${{ github.ref }}
@@ -62,6 +68,9 @@ jobs:
     name: Embedded Proxy ownership and real forwarding
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: znet-sink
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -69,13 +78,22 @@ jobs:
       # Test harness must hold all-feature native config enum values.
       RUST_MIN_STACK: '16777216'
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out znet-sink
+        uses: actions/checkout@v4
+        with:
+          path: znet-sink
+      - name: Check out sibling Zero Core
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/core
+          ref: ${{ inputs.zero_core_ref || 'feat/android-mobile-core' }}
+          path: core
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri/crates/mobile-runtime
+          workspaces: znet-sink/src-tauri/crates/mobile-runtime
           key: embedded-proxy-owner
       - name: Check and test the actual Rust Proxy owner
         shell: bash
@@ -94,14 +112,26 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     runs-on: macos-15
     timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: znet-sink
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out znet-sink
+        uses: actions/checkout@v4
+        with:
+          path: znet-sink
+      - name: Check out sibling Zero Core
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/core
+          ref: ${{ inputs.zero_core_ref || 'feat/android-mobile-core' }}
+          path: core
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri/crates/mobile-runtime
+          workspaces: znet-sink/src-tauri/crates/mobile-runtime
           key: embedded-proxy-ios-sdk
       - name: Compile owner with actual iPhoneOS SDK without signing
         shell: bash
@@ -118,7 +148,7 @@ jobs:
         if: always()
         with:
           name: embedded-runtime-ios-sdk-check
-          path: embedded-runtime-evidence/
+          path: znet-sink/embedded-runtime-evidence/
           if-no-files-found: warn
 
   android-rust-host:
@@ -126,26 +156,63 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     name: Android Rust host (API 24)
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: znet-sink
     env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_BUILD_JOBS: '2'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/android-rust-host
       NDK_VERSION: 27.3.13750724
+      ZNET_PRODUCT_FEATURES: tool-dns,tool-route,tool-node-probe
+      ZNET_MOBILE_RUNTIME_FEATURES: socks5,http,mixed,vless,hysteria2,shadowsocks,trojan,vmess,mieru,dns,wireguard
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out znet-sink
+        uses: actions/checkout@v4
+        with:
+          path: znet-sink
+      - name: Check out sibling Zero Core
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/core
+          ref: ${{ inputs.zero_core_ref || 'feat/android-mobile-core' }}
+          path: core
+      - uses: pnpm/action-setup@v4
+        with:
+          version: '10'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: znet-sink/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@stable
         with:
+          components: rustfmt
           targets: aarch64-linux-android
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: |
+            znet-sink/src-tauri
+            znet-sink/src-tauri/crates/mobile-runtime
           key: android-api24-host
-      - name: Install pinned Android NDK
+      - name: Install pinned Android tools and NDK
         shell: bash
         run: |
+          set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y libclang-dev
           sdk_root="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
           test -n "$sdk_root"
-          "$sdk_root/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION"
+          "$sdk_root/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;35.0.0' "ndk;$NDK_VERSION"
           ndk_root="$sdk_root/ndk/$NDK_VERSION"
           native_bin="$ndk_root/toolchains/llvm/prebuilt/linux-x86_64/bin"
           echo "$native_bin" >> "$GITHUB_PATH"
@@ -153,32 +220,89 @@ jobs:
           printf '%s\n' \
             "ANDROID_NDK_HOME=$ndk_root" \
             "ANDROID_NDK_ROOT=$ndk_root" \
+            "NDK_HOME=$ndk_root" \
+            "ANDROID_USER_HOME=$RUNNER_TEMP/android-user" \
+            "GRADLE_USER_HOME=$RUNNER_TEMP/znet-mobile-host-gradle" \
             "CC_aarch64_linux_android=$native_bin/aarch64-linux-android24-clang" \
             "CXX_aarch64_linux_android=$native_bin/aarch64-linux-android24-clang++" \
             "AR_aarch64_linux_android=$native_bin/llvm-ar" \
             "CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=$native_bin/aarch64-linux-android24-clang" \
             >> "$GITHUB_ENV"
-      - name: Check Android Rust host with full default client tool features
+          mkdir -p "$RUNNER_TEMP/android-user"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Check formatting and fetch locked Rust dependencies
         shell: bash
-        # This compiles Rust and native C dependencies; it does not build an
-        # APK, establish a TUN FD or prove Galaxy S8/VPN forwarding support.
         run: |
-          cargo check --manifest-path src-tauri/Cargo.toml --lib --target aarch64-linux-android --locked -j 2 2>&1 | tee android-rust-host-check.log
-      - name: Check actual embedded Proxy owner with Android API 24 NDK
-        # Ordinary host has no linked owner yet. Actual owner cross-check is
-        # blocked at pinned core/zero-tun CORE-05, not a successful APK check.
-        if: github.event_name == 'workflow_dispatch'
+          set -euo pipefail
+          cargo fmt --manifest-path src-tauri/crates/mobile-runtime/Cargo.toml --all -- --check
+          cargo fetch --manifest-path src-tauri/Cargo.toml --locked
+          cargo fetch --manifest-path src-tauri/crates/mobile-runtime/Cargo.toml --locked
+      - name: Check Android Rust host and embedded runtime targets
         shell: bash
         run: |
           set -eo pipefail
-          export PATH="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
-          cargo check --manifest-path src-tauri/crates/mobile-runtime/Cargo.toml --workspace --target aarch64-linux-android --all-features --locked -j 2 2>&1 | tee android-embedded-owner-check.log
+          cargo check --manifest-path src-tauri/Cargo.toml --lib --target aarch64-linux-android --locked -j 2 2>&1 | tee android-rust-host-check.log
+          cargo check --manifest-path src-tauri/crates/mobile-runtime/Cargo.toml --workspace --target aarch64-linux-android --features "$ZNET_MOBILE_RUNTIME_FEATURES" --locked -j 2 2>&1 | tee android-embedded-owner-check.log
+      - name: Prepare dual-Rust dependency notices
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm test:licenses
+          pnpm build
+          mkdir -p "$GRADLE_USER_HOME/init.d"
+          cp scripts/license-gradle.init.gradle "$GRADLE_USER_HOME/init.d/license-gradle.init.gradle"
+          node scripts/license-rust.mjs \
+            --target aarch64-linux-android \
+            --profile release \
+            --features "$ZNET_PRODUCT_FEATURES" \
+            --extra-manifest src-tauri/crates/mobile-runtime/Cargo.toml \
+            --extra-features "$ZNET_MOBILE_RUNTIME_FEATURES" \
+            --output "$RUNNER_TEMP/rust-license.json"
+          printf '%s\n' \
+            "ZNET_LICENSE_INVENTORY=$RUNNER_TEMP/rust-license.json" \
+            "ZNET_REQUIRE_LICENSE_INVENTORY=1" \
+            "TAURI_ZNET_LICENSE_INVENTORY=$RUNNER_TEMP/rust-license.json" \
+            "TAURI_ZNET_REQUIRE_LICENSE_INVENTORY=1" \
+            "ZNET_LICENSE_FRONTEND=$GITHUB_WORKSPACE/znet-sink/build/license-inventory.frontend.json" \
+            "ORG_GRADLE_PROJECT_znetLicenseMergeScript=$GITHUB_WORKSPACE/znet-sink/scripts/license-native-merge.mjs" \
+            "ORG_GRADLE_PROJECT_znetLicenseCargoInventory=$RUNNER_TEMP/rust-license.json" \
+            "ORG_GRADLE_PROJECT_znetLicenseFrontendInventory=$GITHUB_WORKSPACE/znet-sink/build/license-inventory.frontend.json" \
+            "ORG_GRADLE_PROJECT_znetLicenseMaterialsCache=$GITHUB_WORKSPACE/znet-sink/resources/licenses/authoritative-materials.json" \
+            >> "$GITHUB_ENV"
+      - name: Build second .so, unsigned APK, and verify package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p android-host-evidence
+          source scripts/android-plugin-toolchain.sh
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+          cargo build \
+            --manifest-path src-tauri/crates/mobile-runtime/Cargo.toml \
+            --locked \
+            --release \
+            --target aarch64-linux-android \
+            --target-dir "$CARGO_TARGET_DIR" \
+            --features "$ZNET_MOBILE_RUNTIME_FEATURES" \
+            2>&1 | tee android-host-evidence/mobile-runtime-build.log
+          mobile_runtime_so="$CARGO_TARGET_DIR/aarch64-linux-android/release/libznet_mobile_runtime.so"
+          test -f "$mobile_runtime_so"
+          jni_libs_dir="src-tauri/gen/android/app/src/main/jniLibs"
+          mkdir -p "$jni_libs_dir/arm64-v8a"
+          cp -f "$mobile_runtime_so" "$jni_libs_dir/arm64-v8a/libznet_mobile_runtime.so"
+          pnpm tauri android build --apk --target aarch64 --ci 2>&1 | tee android-host-evidence/unsigned-build.log
+          apk=src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk
+          test -f "$apk"
+          python3 scripts/verify-unsigned-android-apk.py "$apk" | tee android-host-evidence/unsigned-verification.json
+          node scripts/license-artifact.mjs --apk "$apk" --frontend build/license-inventory.frontend.json --output android-host-evidence/license-inventory.actual.json --receipt android-host-evidence/license-artifact-receipt.json
       - name: Upload Android target check evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: android-api24-rust-host-check
           path: |
-            android-rust-host-check.log
-            android-embedded-owner-check.log
+            znet-sink/android-rust-host-check.log
+            znet-sink/android-embedded-owner-check.log
+            znet-sink/android-host-evidence/
           if-no-files-found: warn

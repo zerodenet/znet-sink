@@ -31,7 +31,7 @@
   class={cn(
     size === 'mobile'
       ? [
-          'relative inline-flex h-[35px] min-w-0 flex-1 items-center justify-center rounded-[9px] px-2 text-[14px] font-medium text-m-body whitespace-nowrap transition-[background-color,color,box-shadow] duration-150 outline-none after:absolute after:-inset-y-1.5 after:inset-x-0 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-m-blue disabled:pointer-events-none disabled:opacity-45 data-[state=on]:bg-m-seg-active data-[state=on]:font-semibold data-[state=on]:shadow-[0_1px_3px_rgba(0,0,0,0.12)] m-dark:data-[state=on]:shadow-[0_1px_3px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.08)]',
+          'relative inline-flex h-[38px] min-w-0 flex-1 items-center justify-center rounded-[9px] px-2 text-[15px] font-medium text-m-body whitespace-nowrap transition-[background-color,color,box-shadow] duration-150 outline-none after:absolute after:-inset-y-1.5 after:inset-x-0 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-m-blue disabled:pointer-events-none disabled:opacity-45 data-[state=on]:bg-m-seg-active data-[state=on]:font-semibold m-android:data-[state=on]:font-bold data-[state=on]:shadow-[0_1px_2.5px_rgba(0,0,0,0.08),0_0.5px_1px_rgba(0,0,0,0.04)] m-dark:data-[state=on]:shadow-[0_1px_3px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.08)]',
           mobileActiveText,
         ]
       : size === 'mobile-compact'

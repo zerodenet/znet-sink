@@ -9,6 +9,20 @@ const coreSrc = readFileSync('src/lib/services/core.ts', 'utf8');
 const dnsConfigSrc = readFileSync('src/lib/services/dns-config.ts', 'utf8');
 const bypassDefaults = JSON.parse(readFileSync('src/lib/constants/bypass-defaults.json', 'utf8'));
 
+function loadPureCoreMappers() {
+  const mapStart = coreSrc.indexOf('export function mapProxyModeStatus(');
+  const mapEnd = coreSrc.indexOf('function mapCoreOverview(');
+  assert.ok(mapStart >= 0 && mapEnd > mapStart, 'mapProxyModeStatus must exist in core.ts');
+  const helperStart = coreSrc.indexOf('function objectFrom(');
+  const helperEnd = coreSrc.indexOf('function uptimeFromProcess(');
+  assert.ok(helperStart >= 0 && helperEnd > helperStart, 'core mapper helpers must exist in core.ts');
+  const combined = `${coreSrc.slice(helperStart, helperEnd)}\n${coreSrc
+    .slice(mapStart, mapEnd)
+    .replace(/\bexport\s+(?=function\b)/g, '')}`;
+  const js = stripTypeScriptTypes(combined, { mode: 'strip' });
+  return new Function(`${js}\nreturn { mapProxyModeStatus };`)();
+}
+
 function loadPureCoreErrorHelpers() {
   const startMarker = 'export function getAppErrorInfo(';
   const endMarker = 'export function handleAppError(';
@@ -60,7 +74,7 @@ function loadPureHelpersFromState(dnsConfigHelpers, coreErrorHelpers) {
     'setDnsMode',
     'validateDnsDraft',
     'getAppErrorInfo',
-    `${jsSlice}\nreturn { validateRemoteDnsInput, validateOptionalDnsInput, formatDnsServerToRemoteDns, parseDnsExcludeDomains, formatMobileDnsSummary, readMobileDnsFromConfig, createRecommendedMobileDnsDraft, buildMobileDnsDraft, computeDnsSnapshotDigest, checkDnsConcurrency, buildMobileDnsPatch, readTunBypassLanFromConfig, mergeBypassLanRules, DEFAULT_URL_TEST_URL, DEFAULT_URL_TEST_TOLERANCE_MS, DEFAULT_LOCAL_PROXY_HOST, DEFAULT_LOCAL_PROXY_PORT, DEFAULT_TUN_MTU, MIN_TUN_MTU, MAX_TUN_MTU, URL_TEST_PRESETS, validateUrlTestUrl, validateUrlTestTolerance, formatUrlTestHostSubtitle, isValidLocalProxyHost, validateLocalProxyEndpoint, buildLocalProxyPartialPatch, buildUrlTestPartialPatch, formatLocalProxyEndpoint, formatMixedEndpointSummary, validateTunMtu, parseCustomBypassRules, extractCustomBypassRules, buildBypassConfigWithCustomRules, OVERVIEW_MBPS_TO_BPS, overviewRateMbToBps, extractMobileSpeedSeries, validateProfileWebsiteUrl, validateSubscriptionHttpUrl, buildSubscriptionImportPayload, formatFlowCloseError, summarizeFlowCloseReceipt, resolvePowerOrbTapAction, summarizeCloseConnectionsOutcome, isDnsConflictError, validateDnsSavePreconditions, validateBatchCloseInventoryId, formatMobileErrorMessage };`,
+    `${jsSlice}\nreturn { validateRemoteDnsInput, validateOptionalDnsInput, formatDnsServerToRemoteDns, parseDnsExcludeDomains, formatMobileDnsSummary, readMobileDnsFromConfig, createRecommendedMobileDnsDraft, buildMobileDnsDraft, computeDnsSnapshotDigest, checkDnsConcurrency, buildMobileDnsPatch, readEffectiveTunDualStack, readEffectiveTunMtu, readEffectiveTunSniff, readEffectiveTunSniffOverrideDestination, readTunBypassLanFromConfig, mergeBypassLanRules, DEFAULT_URL_TEST_URL, DEFAULT_URL_TEST_TOLERANCE_MS, DEFAULT_LOCAL_PROXY_HOST, DEFAULT_LOCAL_PROXY_PORT, DEFAULT_TUN_MTU, MIN_TUN_MTU, MAX_TUN_MTU, URL_TEST_PRESETS, validateUrlTestUrl, validateUrlTestTolerance, formatUrlTestHostSubtitle, isValidLocalProxyHost, validateLocalProxyEndpoint, buildLocalProxyPartialPatch, buildUrlTestPartialPatch, formatLocalProxyEndpoint, formatMixedEndpointSummary, validateTunMtu, parseCustomBypassRules, extractCustomBypassRules, buildBypassConfigWithCustomRules, OVERVIEW_MBPS_TO_BPS, overviewRateMbToBps, extractMobileSpeedSeries, validateProfileWebsiteUrl, validateSubscriptionHttpUrl, buildSubscriptionImportPayload, formatFlowCloseError, summarizeFlowCloseReceipt, resolvePowerOrbTapAction, summarizeCloseConnectionsOutcome, isDnsConflictError, validateDnsSavePreconditions, validateBatchCloseInventoryId, formatMobileErrorMessage, resolveMobileLivePollingScope, resolveMobileSessionBytes, resolveMobileConnectionVisualState, shouldApplyLiveSessionUpdate, resolveMobileProxyMode, shouldMobilePowerToggleDisconnect, resolveMobilePowerOpAction, commitPlatformSnapshot };`,
   );
   return factory(
     bypassDefaults,
@@ -85,6 +99,7 @@ function loadDemoDataModule() {
   return factory();
 }
 
+const coreMappers = loadPureCoreMappers();
 const coreErrorHelpers = loadPureCoreErrorHelpers();
 const dnsConfigHelpers = loadPureDnsConfigHelpers();
 const helpers = loadPureHelpersFromState(dnsConfigHelpers, coreErrorHelpers);
@@ -505,8 +520,8 @@ test('F3/F5/F6/F9/F12/F13: settings views and state.svelte.ts honor data honesty
   assert.match(settingsView, /mobileApp\.setAutoStartEnabled/);
   assert.match(settingsView, /mobileApp\.openAutoStartSettings/);
   assert.match(settingsView, /mobileApp\.ignoringBatteryOptimizations/);
-  assert.match(settingsView, /开机自动打开，点此去系统开/);
-  assert.match(settingsView, /开机自动打开，需去系统里开/);
+  assert.match(settingsView, /重启自动启动，前往系统开启权限/);
+  assert.match(settingsView, /重启自动启动，需在系统设置中开启/);
   assert.doesNotMatch(settingsView, /系统重启后自动恢复运行/);
   assert.match(stateSrc, /getMobileSystemIntegrationStatus\(\)/);
   assert.match(stateSrc, /setNativeAutoStartEnabled\(/);
@@ -827,36 +842,37 @@ test('PC Parity & Plan A Contracts: UrlTestView, MixedPortView, SettingsView, Tu
   assert.match(mixedPortView, /mobileApp\.saveMixedEndpoint\(/);
   assert.match(mixedPortView, /mobileApp\.restoreMixedEndpoint\(\)/);
 
-  // SettingsView parity + Kiro Opus 5.5 Android-CJK typography & header spec + 代理设置 entry
+  // SettingsView parity + Android-CJK typography & header spec + 代理设置 & 高级设置 entries
+  const advancedView = readFileSync('src/lib/components/mobile-v2/settings/AdvancedSettingsView.svelte', 'utf8');
   assert.match(settingsView, /SlidersHorizontal/);
   assert.match(settingsView, /mobileNav\.open\('tun-detail'\)/);
   assert.match(settingsView, /代理设置/);
-  assert.match(settingsView, /设置手机上网怎么走代理/);
+  assert.match(settingsView, /TUN 虚拟网卡、绕过局域网、IPv6 与分应用代理/);
   assert.match(settingsView, /TUN 已开启/);
   assert.match(settingsView, /mobileApp\.systemProxyEnabled/);
   assert.doesNotMatch(settingsView, /aria-label="IPv6"/);
   assert.doesNotMatch(settingsView, /mobileApp\.ipv6Enabled/);
   assert.match(settingsView, /mobileNav\.open\('url-test'\)/);
   assert.match(settingsView, /测速设置/);
-  assert.match(settingsView, /设置怎么测哪个节点更快/);
+  assert.match(settingsView, /测速源链接与自动选节点延迟容差/);
   assert.doesNotMatch(settingsView, /formatUrlTestHostSubtitle\(/);
   assert.doesNotMatch(settingsView, /dnsSummary\.subtitle/);
-  assert.match(settingsView, /帮手机找网站地址的设置/);
-  assert.match(settingsView, /给本机或同网设备借用代理/);
-  assert.match(settingsView, /选哪些软件走代理、哪些不走/);
+  assert.match(settingsView, /Fake-IP 模式、远程与直连上游服务器/);
+  assert.match(settingsView, /本机监听地址、端口与局域网代理共享/);
+  assert.match(settingsView, /按软件黑白名单设置走代理或直连绕过/);
   assert.match(settingsView, /formatMixedEndpointSummary\(/);
   assert.match(settingsView, /启动后自动连接/);
   assert.match(settingsView, /mobileApp\.autoConnectEnabled/);
   assert.match(settingsView, /mobileApp\.setAutoConnectEnabled/);
   assert.match(
     settingsView,
-    /<header class="shrink-0 px-4 pt-4 pb-2">\s*<h1 class="text-\[22px\] leading-\[28px\] font-semibold tracking-normal text-m-text">设置<\/h1>\s*<\/header>/,
+    /<header class="shrink-0 bg-m-bg px-4 pt-\[env\(safe-area-inset-top,0px\)\]">\s*<div class="relative flex h-\[48px\] items-center justify-center">\s*<h1 class="truncate text-center text-\[17px\] leading-\[1\.25\] font-semibold m-android:font-bold tracking-\[-0\.015em\] text-m-text">设置<\/h1>\s*<\/div>\s*<\/header>/,
   );
   assert.match(settingsView, /\[&::-webkit-scrollbar\]:hidden \[scrollbar-width:none\]/);
-  assert.doesNotMatch(settingsView, /\bfont-bold\b/);
+  assert.doesNotMatch(settingsView, /(?:^|[\s"'`])font-bold\b/m);
   assert.doesNotMatch(settingsView, /\btracking-tight\b/);
 
-  // TunDetailView 代理设置 header + 系统代理, TUN 模式, 绕过局域网, IPv6 switches + MTU + collapsible custom bypass rules
+  // TunDetailView 代理设置 header + 系统代理, TUN 模式, 绕过局域网, IPv6 switches (MTU & bypass moved to AdvancedSettingsView)
   assert.match(tunDetailView, /<MobileSubHeader title="代理设置" \/>/);
   assert.match(tunDetailView, /aria-label="系统代理"/);
   assert.match(tunDetailView, /mobileApp\.systemProxyEnabled/);
@@ -868,7 +884,9 @@ test('PC Parity & Plan A Contracts: UrlTestView, MixedPortView, SettingsView, Tu
   assert.match(tunDetailView, /mobileApp\.ipv6Enabled/);
   assert.match(tunDetailView, /mobileApp\.setIpv6Enabled/);
   assert.match(tunDetailView, /mobileApp\.tunSubtitle/);
-  assert.match(tunDetailView, /validateTunMtu\(/);
+  assert.doesNotMatch(tunDetailView, /mobile-tun-mtu-input|自定义绕过规则|MTU 与绕过规则/);
+  assert.match(tunDetailView, /TUN 虚拟网卡/);
+  assert.match(tunDetailView, /本地代理端口/);
   assert.match(stateSrc, /get systemProxySupported\(\): boolean/);
   assert.match(stateSrc, /get systemProxyEnabled\(\): boolean/);
   assert.match(stateSrc, /get systemProxySubtitle\(\): string/);
@@ -890,12 +908,13 @@ test('PC Parity & Plan A Contracts: UrlTestView, MixedPortView, SettingsView, Tu
       assert.doesNotMatch(text, /系统\s*VPN/, `${file} must not contain "系统 VPN" copy`);
     }
   }
-  assert.match(tunDetailView, /mobileApp\.saveTunMtu\(/);
-  assert.match(tunDetailView, /自定义绕过规则/);
-  assert.match(tunDetailView, /from '\$lib\/components\/ui\/textarea'/);
-  assert.match(tunDetailView, /恢复绕过配置/);
-  assert.match(tunDetailView, /mobileApp\.restoreTunBypassSettings\(\)/);
-  assert.match(tunDetailView, /mobileApp\.saveTunBypassRules\(/);
+  assert.match(advancedView, /validateTunMtu\(/);
+  assert.match(advancedView, /mobileApp\.saveTunMtu\(/);
+  assert.match(advancedView, /自定义绕过规则/);
+  assert.match(advancedView, /from '\$lib\/components\/ui\/textarea'/);
+  assert.match(advancedView, /恢复绕过配置/);
+  assert.match(advancedView, /mobileApp\.restoreTunBypassSettings\(\)/);
+  assert.match(advancedView, /mobileApp\.saveTunBypassRules\(/);
 
   // Strict Plan A guard on all owned Svelte views
   const clientUpdateView = readFileSync('src/lib/components/mobile-v2/settings/ClientUpdateView.svelte', 'utf8');
@@ -1218,7 +1237,7 @@ test('P1-4: Android client update entry is reachable via Settings -> 检查更�
   assert.match(shellSrc, /activeRoute\.page === 'client-update'/);
   assert.match(settingsSrc, /mobileNav\.open\('client-update'\)/);
   assert.match(settingsSrc, />检查更新</);
-  assert.match(settingsSrc, /看看软件和内核有没有新版/);
+  assert.match(settingsSrc, /检查客户端与内核新版本、切换发布通道/);
   assert.doesNotMatch(settingsSrc, /客户端升级/);
 
   // Native Mobile v2 ClientUpdateView structure & real backend services
@@ -1439,7 +1458,7 @@ test('Mobile v2 5-Theme System: ThemeSettingsView (Switch + 2+3 grid), SettingsV
   assert.ok(themeIdx > 0 && iconIdx > themeIdx, '主题设置 must appear above 节点图标 in SettingsView');
   assert.match(settingsSrc, /Palette/);
   assert.match(settingsSrc, /bg-\[#AF52DE\]/);
-  assert.match(settingsSrc, /换一个你喜欢的界面颜色/);
+  assert.match(settingsSrc, /浅色、深色、暖橙、柔粉、薰衣草 5 套配色/);
   assert.match(settingsSrc, /mobileTheme\.label/);
   assert.match(settingsSrc, /mobileNav\.open\('theme-settings'\)/);
 
@@ -2079,7 +2098,7 @@ test('Real-device Bug 2: consumer Mobile UI v2 uses clean formatMobileErrorMessa
     assert.doesNotMatch(src, /<style\b/, `${name} must not contain <style>`);
     assert.doesNotMatch(src, /backdrop-filter|backdrop-blur/, `${name} must not use backdrop-filter`);
     assert.doesNotMatch(src, /(?:^|[\s"'`])dark:/m, `${name} must not use dark:`);
-    assert.doesNotMatch(src, /\bfont-bold\b/, `${name} must not use font-bold`);
+    assert.doesNotMatch(src, /(?:^|[\s"'`])font-bold\b/m, `${name} must not use unscoped font-bold`);
     assert.doesNotMatch(src, /<(?:input|select)\b/, `${name} must not use raw <input>/<select>`);
   }
 });
@@ -2792,7 +2811,7 @@ test('Profile Advanced Options (9 remote + 2 local): payload forwarding, linkage
     assert.doesNotMatch(src, /<style\b/, `${name} must not contain <style>`);
     assert.doesNotMatch(src, /backdrop-filter|backdrop-blur/, `${name} must not use backdrop-filter`);
     assert.doesNotMatch(src, /(?:^|[\s"'`])dark:/m, `${name} must not use Tailwind dark:`);
-    assert.doesNotMatch(src, /\bfont-bold\b/, `${name} must not use font-bold`);
+    assert.doesNotMatch(src, /(?:^|[\s"'`])font-bold\b/m, `${name} must not use unscoped font-bold`);
     assert.doesNotMatch(src, /<(?:input|select|textarea)\b/, `${name} must not use raw <input>/<select>/<textarea>`);
 
     // All 9 remote controls + 2 local controls present
@@ -3213,7 +3232,7 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
 
   // SettingsView entries
   assert.match(settingsSrc, /静态出口代理/);
-  assert.match(settingsSrc, /为 AI 等场景固定出口/);
+  assert.match(settingsSrc, /链式或直连固定家宽出口，适配 AI 场景/);
   assert.match(settingsSrc, /mobileNav\.open\('static-exit-proxy'\)/);
   assert.match(settingsSrc, /staticExitDraftStore\.summary/);
   assert.match(settingsSrc, /<!-- 工具 -->/);
@@ -3308,7 +3327,7 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
     assert.doesNotMatch(src, /(?:^|[\s"'`])dark:/m, `${name} must never use Tailwind dark:`);
     assert.doesNotMatch(src, /<style\b/, `${name} must not contain <style>`);
     assert.doesNotMatch(src, /backdrop-filter|backdrop-blur/, `${name} must not use backdrop-filter`);
-    assert.doesNotMatch(src, /\bfont-bold\b/, `${name} must not use font-bold`);
+    assert.doesNotMatch(src, /(?:^|[\s"'`])font-bold\b/m, `${name} must not use unscoped font-bold`);
     assert.doesNotMatch(src, /\bdemoMode\b/, `${name} must not branch on demoMode`);
     assert.doesNotMatch(src, /<(?:input|select|textarea)\b/, `${name} must not use raw form elements`);
     assert.doesNotMatch(src, /data-mobile-compact/, `${name} must not use data-mobile-compact`);
@@ -3528,7 +3547,7 @@ test('A-10 / A-12 / A-13 Frontend Blockers & Dual-Mode QR Scanner Integration', 
   assert.doesNotMatch(qrSheetSrc, /(?:^|[\s"'`])dark:/m);
   assert.doesNotMatch(qrSheetSrc, /<style\b/);
   assert.doesNotMatch(qrSheetSrc, /backdrop-filter|backdrop-blur/);
-  assert.doesNotMatch(qrSheetSrc, /\bfont-bold\b/);
+  assert.doesNotMatch(qrSheetSrc, /(?:^|[\s"'`])font-bold\b/m);
   assert.doesNotMatch(qrSheetSrc, /<(?:input|select|textarea)\b/);
 
   for (const [name, src] of [
@@ -3537,7 +3556,7 @@ test('A-10 / A-12 / A-13 Frontend Blockers & Dual-Mode QR Scanner Integration', 
   ]) {
     assert.match(src, /import QrScanSheet from '\.\/QrScanSheet\.svelte'/, `${name} must import QrScanSheet`);
     assert.match(src, /aria-label="扫码添加订阅"/, `${name} must render accessible QR scan button`);
-    assert.match(src, /<ScanLine\b/, `${name} must use ScanLine icon for QR scan button`);
+    assert.match(src, /<QrCode\b/, `${name} must use QrCode icon for QR scan button`);
     assert.match(src, /<QrScanSheet\b[^>]*onDetected=\{handleQrDetected\}/, `${name} must mount QrScanSheet with onDetected`);
   }
   assert.match(addSheetSrc, /支持订阅链接、Clash YAML、sing-box、Surge、节点链接与 Base64/);
@@ -3986,7 +4005,7 @@ test('Round-2 Dual-Review Blockers: QR-1/QR-2/QR-3, Carbon B-01..B-03, A-10 Forw
     assert.doesNotMatch(src, /(?:^|[\s"'`])dark:/m, `${name} must never use Tailwind dark:`);
     assert.doesNotMatch(src, /<style\b/, `${name} must not contain <style>`);
     assert.doesNotMatch(src, /backdrop-filter|backdrop-blur/, `${name} must not use backdrop-filter`);
-    assert.doesNotMatch(src, /\bfont-bold\b/, `${name} must not use font-bold`);
+    assert.doesNotMatch(src, /(?:^|[\s"'`])font-bold\b/m, `${name} must not use unscoped font-bold`);
     assert.doesNotMatch(src, /<(?:input|select|textarea)\b/, `${name} must not use raw form elements`);
   }
 });
@@ -5425,4 +5444,686 @@ test('Phase 1 Round 6: A-10(a) real navigation.svelte.ts store maintains strict 
     assert.equal(mobileNav.activeTab, 'home');
     controller.dispose();
   }
+});
+
+test('LIVE-BUG-4: mobile live polling runs only when connected and foregrounded, and session bytes reflect live VPN counters immediately', () => {
+  assert.deepEqual(
+    helpers.resolveMobileLivePollingScope({
+      isLiveBackend: true,
+      isConnected: true,
+      pageVisible: true,
+      activeTab: 'home',
+      activeRoutePage: null,
+    }),
+    { traffic: true, connections: true, nodes: true },
+  );
+
+  assert.deepEqual(
+    helpers.resolveMobileLivePollingScope({
+      isLiveBackend: true,
+      isConnected: true,
+      pageVisible: true,
+      activeTab: 'connections',
+      activeRoutePage: null,
+    }),
+    { traffic: false, connections: true, nodes: false },
+  );
+
+  assert.deepEqual(
+    helpers.resolveMobileLivePollingScope({
+      isLiveBackend: true,
+      isConnected: true,
+      pageVisible: true,
+      activeTab: 'nodes',
+      activeRoutePage: null,
+    }),
+    { traffic: false, connections: false, nodes: true },
+  );
+
+  assert.deepEqual(
+    helpers.resolveMobileLivePollingScope({
+      isLiveBackend: true,
+      isConnected: true,
+      pageVisible: true,
+      activeTab: 'home',
+      activeRoutePage: 'traffic-stats',
+    }),
+    { traffic: true, connections: false, nodes: false },
+  );
+
+  // Stops completely when backgrounded, disconnected, or in demo mode.
+  for (const stoppedCase of [
+    { isLiveBackend: true, isConnected: true, pageVisible: false, activeTab: 'home', activeRoutePage: null },
+    { isLiveBackend: true, isConnected: false, pageVisible: true, activeTab: 'home', activeRoutePage: null },
+    { isLiveBackend: false, isConnected: true, pageVisible: true, activeTab: 'home', activeRoutePage: null },
+  ]) {
+    assert.deepEqual(helpers.resolveMobileLivePollingScope(stoppedCase), {
+      traffic: false,
+      connections: false,
+      nodes: false,
+    });
+  }
+
+  // Mobile session bytes reflect cumulative tunnel bytes immediately on first sample, and zero out on disconnect.
+  assert.equal(
+    helpers.resolveMobileSessionBytes({
+      isMobileRuntime: true,
+      isConnected: true,
+      captureSessionBytes: 0,
+      totalBytes: 2307,
+    }),
+    2307,
+  );
+  assert.equal(
+    helpers.resolveMobileSessionBytes({
+      isMobileRuntime: true,
+      isConnected: false,
+      captureSessionBytes: 1024,
+      totalBytes: 2307,
+    }),
+    0,
+  );
+  // Desktop runtime preserves captureSessionBytes semantics untouched.
+  assert.equal(
+    helpers.resolveMobileSessionBytes({
+      isMobileRuntime: false,
+      isConnected: true,
+      captureSessionBytes: 512,
+      totalBytes: 99_999,
+    }),
+    512,
+  );
+
+  const shellSrc = readFileSync('src/lib/components/mobile-v2/MobileAppShell.svelte', 'utf8');
+  assert.ok(shellSrc.includes('resolveMobileLivePollingScope'), 'MobileAppShell must gate live polling via resolveMobileLivePollingScope');
+  assert.ok(shellSrc.includes('visibilitychange'), 'MobileAppShell must pause live polling when backgrounded');
+  assert.ok(shellSrc.includes('refreshLiveTraffic()'), 'MobileAppShell must poll live traffic on mobile');
+  assert.ok(shellSrc.includes('refreshLiveConnections()'), 'MobileAppShell must poll live connections on mobile');
+  assert.ok(shellSrc.includes('refreshLiveNodes()'), 'MobileAppShell must refresh live nodes on mobile');
+  assert.ok(shellSrc.includes('resetLiveSessionTelemetry()'), 'MobileAppShell must clear stale telemetry on disconnect');
+});
+
+test('Android SystemWebView BarcodeDetector crash guard & mobile connect/uptime state closure', async () => {
+  const qrScanner = await import('../src/lib/features/mobile-v2/qr-scanner.ts');
+
+  const androidWvUa =
+    'Mozilla/5.0 (Linux; Android 12; 23116PN5BC Build/V417IR; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/124.0.6367.219 Mobile Safari/537.36';
+  const androidGenericUa =
+    'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
+  const desktopChromeUa =
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+
+  assert.equal(qrScanner.isUnsafeAndroidWebViewBarcodeDetector(androidWvUa, { hasTauriInternals: false }), true);
+  assert.equal(qrScanner.isUnsafeAndroidWebViewBarcodeDetector(androidGenericUa, { hasTauriInternals: true }), true);
+  assert.equal(qrScanner.isUnsafeAndroidWebViewBarcodeDetector(androidGenericUa, { hasTauriInternals: false }), false);
+  assert.equal(qrScanner.isUnsafeAndroidWebViewBarcodeDetector(desktopChromeUa, { hasTauriInternals: true }), false);
+
+  // Verify that on Android WebView UA, isQrBarcodeDetectorAvailable() & createQrBarcodeDetector()
+  // never invoke globalThis.BarcodeDetector or its getSupportedFormats() (which crashes Chrome_InProcGpuThread).
+  const prevBarcodeDetector = globalThis.BarcodeDetector;
+  const prevNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  let formatsCalled = 0;
+  let ctorCalled = 0;
+  try {
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { userAgent: androidWvUa },
+    });
+    globalThis.BarcodeDetector = class FakeCrashyDetector {
+      static async getSupportedFormats() {
+        formatsCalled += 1;
+        throw new Error('GMS crash');
+      }
+      constructor() {
+        ctorCalled += 1;
+      }
+    };
+    assert.equal(qrScanner.isBarcodeDetectorSupported(), false);
+    assert.equal(await qrScanner.isQrBarcodeDetectorAvailable(), false);
+    assert.equal(qrScanner.createQrBarcodeDetector(), null);
+    assert.equal(formatsCalled, 0, 'must never invoke BarcodeDetector.getSupportedFormats on Android WebView');
+    assert.equal(ctorCalled, 0, 'must never construct BarcodeDetector on Android WebView');
+  } finally {
+    if (prevBarcodeDetector === undefined) delete globalThis.BarcodeDetector;
+    else globalThis.BarcodeDetector = prevBarcodeDetector;
+    if (prevNavigatorDesc) Object.defineProperty(globalThis, 'navigator', prevNavigatorDesc);
+    else delete globalThis.navigator;
+  }
+
+  // Verify mobile connect/disconnect release token-scoped lock before checking this.isConnected and compute live uptime.
+  const stateSrc = readFileSync('src/lib/features/mobile-v2/state.svelte.ts', 'utf8');
+  assert.match(
+    stateSrc,
+    /await guiConnect\(\);\s*if \(this\.activeMobileOpToken !== opToken\) \{\s*return false;\s*\}\s*await Promise\.allSettled\(\[guiState\.refreshAll\(\), this\.refreshAll\(\)\]\);\s*if \(this\.activeMobileOpToken !== opToken\) \{\s*return false;\s*\}\s*this\.activeMobileOpToken = null;\s*this\.activeMobileOpKind = null;\s*if \(!this\.isConnected\)/,
+    'mobile togglePower connect must guard preemption and release token lock before evaluating this.isConnected',
+  );
+  assert.match(
+    stateSrc,
+    /await guiDisconnect\(\);\s*this\.bumpLiveSessionEpoch\(\);\s*await Promise\.allSettled\(\[guiState\.refreshAll\(\), this\.refreshAll\(\)\]\);\s*if \(this\.activeMobileOpToken !== opToken\) \{\s*return false;\s*\}\s*this\.activeMobileOpToken = null;\s*this\.activeMobileOpKind = null;/,
+    'mobile togglePower disconnect must guard preemption and release token lock before evaluating this.isConnected',
+  );
+  assert.ok(
+    stateSrc.includes('guiState.connection?.startedAtUnixMs'),
+    'uptimeSeconds must compute live elapsed time from startedAtUnixMs on 1s ticks',
+  );
+});
+
+test('GPT B8 + Carbon NB-1: VPN revocation sync, stale-cache isolation, liveSessionEpoch guard, and token-scoped op lock', () => {
+  // 1. Stale cached platform.vpnState === "taken-over" must NEVER override refreshed disconnected status.
+  assert.equal(
+    helpers.resolveMobileConnectionVisualState({
+      demoMode: false,
+      demoConnState: 'disconnected',
+      mobileConnecting: false,
+      guiIsConnecting: false,
+      guiIsConnected: false,
+      guiConnectionState: 'disconnected',
+      platform: { mobile: true, vpnSupported: true, vpnState: 'taken-over' },
+    }),
+    'disconnected',
+  );
+
+  // 2. Immediate system revocation (platform.vpnState === "not-authorized") exits connected even if guiState lags.
+  assert.equal(
+    helpers.resolveMobileConnectionVisualState({
+      demoMode: false,
+      demoConnState: 'disconnected',
+      mobileConnecting: false,
+      guiIsConnecting: false,
+      guiIsConnected: true,
+      guiConnectionState: 'connected',
+      platform: { mobile: true, vpnSupported: true, vpnState: 'not-authorized' },
+    }),
+    'disconnected',
+  );
+
+  // 3. Jointly confirmed connected state yields "connected".
+  assert.equal(
+    helpers.resolveMobileConnectionVisualState({
+      demoMode: false,
+      demoConnState: 'disconnected',
+      mobileConnecting: false,
+      guiIsConnecting: false,
+      guiIsConnected: true,
+      guiConnectionState: 'connected',
+      platform: { mobile: true, vpnSupported: true, vpnState: 'taken-over' },
+    }),
+    'connected',
+  );
+
+  // 4. liveSessionEpoch guard drops stale responses from previous sessions or disconnected states.
+  assert.equal(
+    helpers.shouldApplyLiveSessionUpdate({ capturedEpoch: 3, currentEpoch: 3, isConnected: true }),
+    true,
+  );
+  assert.equal(
+    helpers.shouldApplyLiveSessionUpdate({ capturedEpoch: 3, currentEpoch: 4, isConnected: true }),
+    false,
+  );
+  assert.equal(
+    helpers.shouldApplyLiveSessionUpdate({ capturedEpoch: 3, currentEpoch: 3, isConnected: false }),
+    false,
+  );
+
+  // 5. Shell refreshes authoritative VPN status on foreground resume and connected low-frequency poll.
+  const shellSrc = readFileSync('src/lib/components/mobile-v2/MobileAppShell.svelte', 'utf8');
+  assert.ok(
+    shellSrc.includes('refreshAuthoritativeVpnStatus()'),
+    'MobileAppShell must refresh authoritative VPN status on visibilitychange and connected poll',
+  );
+  assert.match(
+    shellSrc,
+    /visibilitychange[\s\S]*refreshAuthoritativeVpnStatus/,
+    'MobileAppShell visibilitychange handler must call refreshAuthoritativeVpnStatus()',
+  );
+
+  // 6. Token-based mobile op lock only clears matching opToken in finally, and error catch awaits readback before releasing.
+  const stateSrc = readFileSync('src/lib/features/mobile-v2/state.svelte.ts', 'utf8');
+  assert.ok(stateSrc.includes('const opToken = ++this.mobileOpSeq;'), 'togglePower must allocate monotonic opToken');
+  assert.ok(stateSrc.includes('this.activeMobileOpToken === opToken'), 'finally must only release matching opToken');
+  assert.match(
+    stateSrc,
+    /catch \(err\)\s*\{\s*if \(this\.activeMobileOpToken !== opToken\) \{\s*return false;\s*\}\s*await Promise\.allSettled\(\[guiState\.refreshConnectionStatus\(\), this\.refreshAll\(\)\]\);\s*if \(this\.activeMobileOpToken !== opToken\) \{\s*return false;\s*\}/,
+    'error branch must guard preemption and complete async readback before releasing activeMobileOpToken',
+  );
+});
+
+test('GPT R2-7: commitPlatformSnapshot fences stale pre-connect and pre-revoke snapshots by epoch and requestSeq', () => {
+  const offSnap = { mobile: true, vpnSupported: true, vpnState: 'off' };
+  const takenOverSnap = { mobile: true, vpnSupported: true, vpnState: 'taken-over' };
+  const revokedSnap = { mobile: true, vpnSupported: true, vpnState: 'not-authorized' };
+
+  // Scenario (a): pre-connect `off` snapshot (epoch 0, seq 1) arrives AFTER new connection `taken-over` (epoch 1, seq 2).
+  let current = { currentEpoch: 1, lastCommittedSeq: 0, platform: null };
+  const connectCommit = helpers.commitPlatformSnapshot(current, takenOverSnap, 1, 2);
+  assert.equal(connectCommit.committed, true);
+  assert.equal(connectCommit.platform.vpnState, 'taken-over');
+  assert.equal(connectCommit.lastCommittedSeq, 2);
+
+  current = { currentEpoch: 1, lastCommittedSeq: connectCommit.lastCommittedSeq, platform: connectCommit.platform };
+  const staleOffCommit = helpers.commitPlatformSnapshot(current, offSnap, 0, 1);
+  assert.equal(staleOffCommit.committed, false);
+  assert.equal(staleOffCommit.platform.vpnState, 'taken-over');
+  assert.equal(staleOffCommit.lastCommittedSeq, 2);
+
+  // Also test same-epoch out-of-order seq (seq 1 arriving after seq 2 committed).
+  const outOfOrderSameEpoch = helpers.commitPlatformSnapshot(current, offSnap, 1, 1);
+  assert.equal(outOfOrderSameEpoch.committed, false);
+  assert.equal(outOfOrderSameEpoch.platform.vpnState, 'taken-over');
+
+  // Scenario (b): pre-revoke `taken-over` snapshot (epoch 1, seq 3) arrives AFTER revocation (epoch 2, seq 4).
+  const revokeCommit = helpers.commitPlatformSnapshot(
+    { currentEpoch: 1, lastCommittedSeq: 2, platform: takenOverSnap },
+    revokedSnap,
+    1,
+    4,
+  );
+  assert.equal(revokeCommit.committed, true);
+  assert.equal(revokeCommit.platform.vpnState, 'not-authorized');
+  // resetLiveSessionTelemetry() bumps epoch to 2 after detecting revocation.
+  const postRevokeState = {
+    currentEpoch: 2,
+    lastCommittedSeq: revokeCommit.lastCommittedSeq,
+    platform: revokeCommit.platform,
+  };
+  const staleTakenOverCommit = helpers.commitPlatformSnapshot(postRevokeState, takenOverSnap, 1, 3);
+  assert.equal(staleTakenOverCommit.committed, false);
+  assert.equal(staleTakenOverCommit.platform.vpnState, 'not-authorized');
+  assert.equal(staleTakenOverCommit.lastCommittedSeq, 4);
+
+  // Source-level contract: both refreshAll() and refreshAuthoritativeVpnStatus() route writes through commitPlatformSnapshot.
+  const stateSrc = readFileSync('src/lib/features/mobile-v2/state.svelte.ts', 'utf8');
+  const directAssignments = stateSrc.match(/this\.platform\s*=\s*platRes\.value/g) || [];
+  assert.equal(directAssignments.length, 0, 'refreshAll and refreshAuthoritativeVpnStatus must never assign this.platform = platRes.value directly');
+  const commitCalls = stateSrc.match(/this\.commitPlatformSnapshot\(platRes\.value,\s*epoch,\s*platformSeq\)/g) || [];
+  assert.equal(commitCalls.length, 2, 'both refreshAll and refreshAuthoritativeVpnStatus must call this.commitPlatformSnapshot(platRes.value, epoch, platformSeq)');
+});
+
+test('GPT R3-5: mapProxyModeStatus and mobileApp.proxyMode preserve null (unconfirmed) without fabricating rule', () => {
+  // 1. Backend returns { currentMode: null, requiresReconnect: true } -> mapped currentMode stays null.
+  const mappedCamel = coreMappers.mapProxyModeStatus({
+    currentMode: null,
+    requiresReconnect: true,
+    reason: '运行态代理模式切换结果未确认',
+  });
+  assert.equal(mappedCamel.currentMode, null);
+  assert.equal(mappedCamel.requiresReconnect, true);
+  assert.equal(mappedCamel.message, '运行态代理模式切换结果未确认');
+
+  // 2. Backend Rust GuiProxyModeStatus shape { mode: null, requires_reconnect: true } -> also stays null.
+  const mappedRust = coreMappers.mapProxyModeStatus({
+    mode: null,
+    requires_reconnect: true,
+  });
+  assert.equal(mappedRust.currentMode, null);
+  assert.equal(mappedRust.requiresReconnect, true);
+
+  // 3. Frontend mobileApp.proxyMode derivation preserves null (never falls back to 'rule').
+  assert.equal(
+    helpers.resolveMobileProxyMode({
+      demoMode: false,
+      demoProxyMode: 'rule',
+      proxyModeStatus: mappedCamel,
+    }),
+    null,
+  );
+  assert.equal(
+    helpers.resolveMobileProxyMode({
+      demoMode: false,
+      demoProxyMode: 'rule',
+      proxyModeStatus: null,
+    }),
+    null,
+  );
+
+  // Confirmed modes still map faithfully.
+  const mappedGlobal = coreMappers.mapProxyModeStatus({
+    mode: 'global',
+    global_outbound: 'proxy-hk',
+    requires_reconnect: false,
+  });
+  assert.equal(mappedGlobal.currentMode, 'global');
+  assert.equal(mappedGlobal.globalOutbound, 'proxy-hk');
+  assert.equal(
+    helpers.resolveMobileProxyMode({
+      demoMode: false,
+      demoProxyMode: 'rule',
+      proxyModeStatus: mappedGlobal,
+    }),
+    'global',
+  );
+
+  // HomeView binds empty string when null (highlighting no fake segment) and displays "未确认".
+  const homeViewSrc = readFileSync('src/lib/components/mobile-v2/home/HomeView.svelte', 'utf8');
+  assert.match(homeViewSrc, /\(\)\s*=>\s*mobileApp\.proxyMode\s*\?\?\s*''/);
+  assert.match(homeViewSrc, /mobileApp\.proxyModeUnconfirmed/);
+  assert.match(homeViewSrc, /未确认/);
+});
+
+test('Carbon R3-B1: mobile togglePower treats Recovering / Starting / Stopping VPN states as disconnectable', () => {
+  // Normal idle/off state -> connect path (false).
+  assert.equal(
+    helpers.shouldMobilePowerToggleDisconnect({
+      isConnected: false,
+      isConnecting: false,
+      vpnState: 'off',
+      connectionStage: 'disconnected',
+    }),
+    false,
+  );
+
+  // Recovering platform VPN state -> MUST enter disconnect path so user can always release VPN.
+  assert.equal(
+    helpers.shouldMobilePowerToggleDisconnect({
+      isConnected: false,
+      isConnecting: false,
+      vpnState: 'recovering',
+      connectionStage: 'disconnected',
+    }),
+    true,
+  );
+  // Starting platform VPN state -> disconnectable.
+  assert.equal(
+    helpers.shouldMobilePowerToggleDisconnect({
+      isConnected: false,
+      isConnecting: false,
+      vpnState: 'starting',
+      connectionStage: 'disconnected',
+    }),
+    true,
+  );
+  // Connection stage recovering or stopping -> disconnectable.
+  assert.equal(
+    helpers.shouldMobilePowerToggleDisconnect({
+      isConnected: false,
+      isConnecting: false,
+      vpnState: 'off',
+      connectionStage: 'recovering',
+    }),
+    true,
+  );
+  assert.equal(
+    helpers.shouldMobilePowerToggleDisconnect({
+      isConnected: false,
+      isConnecting: false,
+      vpnState: 'off',
+      connectionStage: 'stopping',
+    }),
+    true,
+  );
+});
+
+test('Round-4 #3: in-flight connect can be preempted by one-tap disconnect, blocking duplicate stop and dropping late connect results/errors', async () => {
+  // Pure state-machine transition rules
+  assert.equal(
+    helpers.resolveMobilePowerOpAction({
+      mobileCanDisconnect: false,
+      activeOpToken: null,
+      activeOpKind: null,
+    }),
+    'connect',
+  );
+  assert.equal(
+    helpers.resolveMobilePowerOpAction({
+      mobileCanDisconnect: true,
+      activeOpToken: 1,
+      activeOpKind: 'connect',
+    }),
+    'disconnect',
+  );
+  assert.equal(
+    helpers.resolveMobilePowerOpAction({
+      mobileCanDisconnect: false,
+      activeOpToken: 1,
+      activeOpKind: 'connect',
+    }),
+    'disconnect',
+  );
+  assert.equal(
+    helpers.resolveMobilePowerOpAction({
+      mobileCanDisconnect: true,
+      activeOpToken: 2,
+      activeOpKind: 'disconnect',
+    }),
+    'ignore',
+  );
+  assert.equal(
+    helpers.resolveMobilePowerOpAction({
+      mobileCanDisconnect: false,
+      activeOpToken: 2,
+      activeOpKind: 'disconnect',
+    }),
+    'ignore',
+  );
+
+  // Full async operation-flow simulation mirroring togglePower()
+  let mobileOpSeq = 0;
+  let activeMobileOpToken = null;
+  let activeMobileOpKind = null;
+  let liveSessionEpoch = 0;
+  let isConnected = false;
+  let lastActionError = null;
+  const openedErrorSheets = [];
+  const calls = [];
+
+  let resolveConnect;
+  let rejectConnect;
+  const connectPromise = new Promise((res, rej) => {
+    resolveConnect = res;
+    rejectConnect = rej;
+  });
+  let resolveDisconnect;
+  const disconnectPromise = new Promise((res) => {
+    resolveDisconnect = res;
+  });
+
+  async function runTogglePower() {
+    const isConnecting = activeMobileOpToken !== null;
+    const mobileCanDisconnect = helpers.shouldMobilePowerToggleDisconnect({
+      isConnected,
+      isConnecting,
+      vpnState: isConnected ? 'taken-over' : 'off',
+      connectionStage: isConnected ? 'connected' : 'disconnected',
+    });
+    const opAction = helpers.resolveMobilePowerOpAction({
+      mobileCanDisconnect,
+      activeOpToken: activeMobileOpToken,
+      activeOpKind: activeMobileOpKind,
+    });
+    if (opAction === 'ignore') return false;
+    if (opAction === 'disconnect') {
+      const opToken = ++mobileOpSeq;
+      activeMobileOpToken = opToken;
+      activeMobileOpKind = 'disconnect';
+      liveSessionEpoch += 1;
+      try {
+        calls.push('gui_disconnect');
+        await disconnectPromise;
+        isConnected = false;
+        liveSessionEpoch += 1;
+        if (activeMobileOpToken !== opToken) return false;
+        activeMobileOpToken = null;
+        activeMobileOpKind = null;
+        return !isConnected;
+      } finally {
+        if (activeMobileOpToken === opToken) {
+          activeMobileOpToken = null;
+          activeMobileOpKind = null;
+        }
+      }
+    }
+    const opToken = ++mobileOpSeq;
+    activeMobileOpToken = opToken;
+    activeMobileOpKind = 'connect';
+    liveSessionEpoch += 1;
+    try {
+      calls.push('gui_connect');
+      await connectPromise;
+      if (activeMobileOpToken !== opToken) return false;
+      activeMobileOpToken = null;
+      activeMobileOpKind = null;
+      return isConnected;
+    } catch (err) {
+      if (activeMobileOpToken !== opToken) return false;
+      lastActionError = String(err?.message ?? err);
+      openedErrorSheets.push(lastActionError);
+      return false;
+    } finally {
+      if (activeMobileOpToken === opToken) {
+        activeMobileOpToken = null;
+        activeMobileOpKind = null;
+      }
+    }
+  }
+
+  // 1st tap: starts connect (stays pending)
+  const firstTap = runTogglePower();
+  assert.deepEqual(calls, ['gui_connect']);
+  assert.equal(activeMobileOpToken, 1);
+  assert.equal(activeMobileOpKind, 'connect');
+
+  // 2nd tap while connect is pending: preempts with disconnect!
+  const secondTap = runTogglePower();
+  assert.deepEqual(calls, ['gui_connect', 'gui_disconnect']);
+  assert.equal(activeMobileOpToken, 2);
+  assert.equal(activeMobileOpKind, 'disconnect');
+
+  // 3rd tap while disconnect is pending: ignored (NO duplicate gui_disconnect)
+  const thirdTapResult = await runTogglePower();
+  assert.equal(thirdTapResult, false);
+  assert.deepEqual(calls, ['gui_connect', 'gui_disconnect']);
+  assert.equal(activeMobileOpToken, 2);
+  assert.equal(activeMobileOpKind, 'disconnect');
+
+  // Disconnect resolves cleanly
+  resolveDisconnect();
+  assert.equal(await secondTap, true);
+  assert.equal(activeMobileOpToken, null);
+  assert.equal(activeMobileOpKind, null);
+
+  // Preempted gui_connect finally rejects late: silently discarded, no error sheet, no lastActionError
+  rejectConnect(new Error('vpn-prepare-cancelled'));
+  assert.equal(await firstTap, false);
+  assert.equal(lastActionError, null);
+  assert.deepEqual(openedErrorSheets, []);
+  assert.equal(activeMobileOpToken, null);
+  assert.equal(activeMobileOpKind, null);
+  assert.ok(liveSessionEpoch >= 3);
+  void resolveConnect;
+});
+
+test('UI Polish Blueprint, Settings Grouping & Zero Core Traffic Sniffing Contracts', () => {
+  const platformSrc = readFileSync('src/lib/features/mobile/platform.svelte.ts', 'utf8');
+  const appCss = readFileSync('src/app.css', 'utf8');
+  const segRoot = readFileSync('src/lib/components/AppSegmentedControl/Root.svelte', 'utf8');
+  const segItem = readFileSync('src/lib/components/AppSegmentedControl/Item.svelte', 'utf8');
+  const sheetContent = readFileSync('src/lib/components/ui/sheet/sheet-content.svelte', 'utf8');
+  const addSheet = readFileSync('src/lib/components/mobile-v2/profiles/ProfileAddSheet.svelte', 'utf8');
+  const settingsView = readFileSync('src/lib/components/mobile-v2/settings/SettingsView.svelte', 'utf8');
+  const tunDetailView = readFileSync('src/lib/components/mobile-v2/home/TunDetailView.svelte', 'utf8');
+  const advancedView = readFileSync('src/lib/components/mobile-v2/settings/AdvancedSettingsView.svelte', 'utf8');
+  const navSrc = readFileSync('src/lib/features/mobile-v2/navigation.svelte.ts', 'utf8');
+  const historySyncSrc = readFileSync('src/lib/features/mobile-v2/history-sync.ts', 'utf8');
+  const shellSrc = readFileSync('src/lib/components/mobile-v2/MobileAppShell.svelte', 'utf8');
+
+  // 1. Platform attribute + m-android custom variant + 5-theme --m-card-active-ring + @layer base mobile touch rules
+  assert.match(platformSrc, /document\.documentElement\.dataset\.znetPlatform = runtimePlatform;/);
+  assert.match(appCss, /@custom-variant m-android \(&:where\(\[data-znet-platform="android"\], \[data-znet-platform="android"\] \*\)\);/);
+  assert.doesNotMatch(appCss, /@import\s+["']@fontsource-variable\//);
+  assert.match(appCss, /--font-sans:\s*system-ui,\s*-apple-system,\s*BlinkMacSystemFont,\s*sans-serif;/);
+  assert.match(appCss, /--font-num:\s*system-ui,\s*-apple-system,\s*BlinkMacSystemFont,\s*sans-serif;/);
+  assert.equal((appCss.match(/--m-card-active-ring:/g) ?? []).length, 5);
+  assert.match(appCss, /@layer base \{\s*:root\[data-znet-presentation="mobile"\]/);
+
+  // 2. AppSegmentedControl & Sheet.Content Android weight + concentric radii
+  assert.match(segRoot, /rounded-\[12px\] bg-m-seg p-\[3px\]/);
+  assert.match(segItem, /h-\[38px\][^']*text-\[15px\][^']*m-android:data-\[state=on\]:font-bold/);
+  assert.match(sheetContent, /m-android:font-bold/);
+
+  // 3. ProfileAddSheet dynamic outer-shadow blue ring, zero clipping scroll container, dynamic sticky footer border
+  assert.doesNotMatch(addSheet, /border-m-blue\/45/);
+  assert.doesNotMatch(addSheet, /bg-m-bg\/95/);
+  assert.match(addSheet, /shadow-\(--m-card-active-ring\)/);
+  assert.match(addSheet, /data-active-card=\{activeCard === 'remote-source' \? 'true' : undefined\}/);
+  assert.match(addSheet, /data-active-card=\{activeCard === 'remote-name' \? 'true' : undefined\}/);
+  assert.match(addSheet, /data-active-card=\{activeCard === 'remote-interval' \? 'true' : undefined\}/);
+  assert.match(addSheet, /data-active-card=\{activeCard === 'remote-proxy' \? 'true' : undefined\}/);
+  assert.match(addSheet, /data-active-card=\{activeCard === 'remote-advanced' \? 'true' : undefined\}/);
+  assert.match(addSheet, /data-active-card=\{activeCard === 'local-source' \? 'true' : undefined\}/);
+  assert.match(addSheet, /-mx-2 min-h-0 flex-1 overflow-y-auto px-2 pt-1\.5 pb-8/);
+  assert.match(addSheet, /bg-m-sheet\/95/);
+  assert.match(addSheet, /rounded-\[14px\][^"]*m-android:font-bold/);
+  assert.doesNotMatch(addSheet, /onpointerdown/i);
+
+  // 4. SettingsView: Logs moved into Tools group, inline node-icon subtitle (no external footnote), no grayed-out Sniff row, Advanced Settings entry in Network group
+  const networkIdx = settingsView.indexOf('<!-- 网络 -->');
+  const toolsIdx = settingsView.indexOf('<!-- 工具 -->');
+  const systemIdx = settingsView.indexOf('<!-- 系统 -->');
+  const aboutIdx = settingsView.indexOf('<!-- 关于 -->');
+  const logsIdx = settingsView.indexOf("mobileNav.open('logs')");
+  const advancedIdx = settingsView.indexOf("mobileNav.open('settings-advanced')");
+  assert.ok(networkIdx > 0 && toolsIdx > networkIdx && systemIdx > toolsIdx && aboutIdx > systemIdx);
+  assert.ok(logsIdx > toolsIdx && logsIdx < systemIdx, '日志 must reside inside 工具 group, not 关于');
+  assert.ok(advancedIdx > networkIdx && advancedIdx < toolsIdx, '高级设置 must reside at bottom of 网络 group');
+  assert.doesNotMatch(settingsView, /暂未开放|待内核支持|认不出地区的节点，会显示默认小图标/);
+  assert.match(settingsView, /字母或国旗，未识别显示默认图标/);
+  assert.match(settingsView, /流量嗅探、MTU 与自定义绕过网段/);
+
+  // 5. AdvancedSettingsView route + real Zero Core sniffing controls + MTU & bypass
+  assert.match(navSrc, /'settings-advanced'/);
+  assert.match(historySyncSrc, /'settings-advanced'/);
+  assert.match(shellSrc, /import AdvancedSettingsView from '\.\/settings\/AdvancedSettingsView\.svelte'/);
+  assert.match(shellSrc, /activeRoute\.page === 'settings-advanced'/);
+  assert.match(advancedView, /<MobileSubHeader title="高级设置" \/>/);
+
+  // 6. Plan C: Compact X-style centered 48px headers on Nodes / Connections / Settings with safe-area-inset-top
+  const nodesViewSrc = readFileSync('src/lib/components/mobile-v2/nodes/NodesView.svelte', 'utf8');
+  const connsViewSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionsView.svelte', 'utf8');
+  for (const [label, src] of [
+    ['NodesView', nodesViewSrc],
+    ['ConnectionsView', connsViewSrc],
+    ['SettingsView', settingsView],
+  ]) {
+    assert.match(src, /pt-\[env\(safe-area-inset-top,0px\)\]/, `${label} must honor safe-area-inset-top`);
+    assert.match(src, /h-\[48px\]/, `${label} must use compact 48px top header`);
+    assert.match(
+      src,
+      /text-center text-\[17px\] leading-\[1\.25\] font-semibold m-android:font-bold/,
+      `${label} must use centered 17px Plan C title`,
+    );
+    assert.doesNotMatch(src, /text-\[22px\] leading-\[28px\]/, `${label} must not keep old large left-aligned title`);
+  }
+  assert.match(advancedView, /aria-label="流量嗅探"/);
+  assert.match(advancedView, /aria-label="嗅探结果覆盖目标地址"/);
+  assert.match(advancedView, /mobileApp\.setTunSniffEnabled/);
+  assert.match(advancedView, /mobileApp\.setTunSniffOverrideDestination/);
+  assert.doesNotMatch(advancedView, /(?:^|[\s"'`])dark:/m);
+  assert.doesNotMatch(advancedView, /(?:^|[\s"'`])font-bold\b/m);
+  assert.doesNotMatch(advancedView, /<style\b/);
+  assert.doesNotMatch(advancedView, /<(?:input|select|textarea)\b/);
+
+  // 6. TunDetailView simplified & honest Android interface label
+  assert.doesNotMatch(tunDetailView, /MTU 与绕过规则|mobile-tun-mtu-input|自定义绕过规则/);
+  assert.match(tunDetailView, /本地代理端口/);
+
+  // 7. Effective clientEdits precedence for tun.dualStack, tun.mtu, tun.sniff, tun.sniffOverrideDestination
+  const cfgWithEdits = {
+    tun: { dualStack: true, mtu: 1500, sniff: true, sniffOverrideDestination: true },
+    clientEdits: {
+      'tun.dualStack': false,
+      'tun.mtu': 1400,
+      'tun.sniff': false,
+      'tun.sniffOverrideDestination': false,
+    },
+  };
+  assert.equal(helpers.readEffectiveTunDualStack(cfgWithEdits), false);
+  assert.equal(helpers.readEffectiveTunMtu(cfgWithEdits), 1400);
+  assert.equal(helpers.readEffectiveTunSniff(cfgWithEdits), false);
+  assert.equal(helpers.readEffectiveTunSniffOverrideDestination(cfgWithEdits), false);
+
+  const legacyCfg = { tun: { dualStack: true, mtu: 1500 } };
+  assert.equal(helpers.readEffectiveTunDualStack(legacyCfg), true);
+  assert.equal(helpers.readEffectiveTunMtu(legacyCfg), 1500);
+  assert.equal(helpers.readEffectiveTunSniff(legacyCfg), true);
+  assert.equal(helpers.readEffectiveTunSniffOverrideDestination(legacyCfg), true);
 });

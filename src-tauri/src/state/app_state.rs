@@ -68,6 +68,7 @@ pub struct AppStateInner {
     traffic_sample: Mutex<Option<TrafficSample>>,
     runtime_host: crate::runtime_host::Host,
     zero_features_cache: Mutex<Option<ZeroFeaturesCache>>,
+    unconfirmed_runtime_mode: Mutex<Option<UnconfirmedRuntimeModeState>>,
     /// Set to `true` the moment shutdown begins. Long-lived background
     /// tasks (core-process watchdog, event streams) poll this to stop
     /// restarting/reconnecting instead of fighting the shutdown sequence.
@@ -78,6 +79,13 @@ pub struct AppStateInner {
 pub(crate) struct ZeroFeaturesCache {
     pub features: Vec<String>,
     pub cached_at_unix_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UnconfirmedRuntimeModeState {
+    pub core_instance_id: Option<String>,
+    pub profile_id: Option<String>,
+    pub reason: String,
 }
 
 impl Default for AppState {
@@ -164,6 +172,7 @@ impl AppState {
             traffic_sample: Mutex::new(None),
             runtime_host: crate::runtime_host::Host::default(),
             zero_features_cache: Mutex::new(None),
+            unconfirmed_runtime_mode: Mutex::new(None),
             shutting_down: Arc::new(AtomicBool::new(false)),
         }))
     }
@@ -204,6 +213,23 @@ impl AppState {
         &self,
     ) -> &crate::services::endpoint_restoration::EndpointRestoration {
         &self.endpoint_restoration
+    }
+
+    pub(crate) fn unconfirmed_runtime_mode(&self) -> Option<UnconfirmedRuntimeModeState> {
+        self.unconfirmed_runtime_mode
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn set_unconfirmed_runtime_mode(
+        &self,
+        state: Option<UnconfirmedRuntimeModeState>,
+    ) {
+        *self
+            .unconfirmed_runtime_mode
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = state;
     }
 
     pub(crate) fn client_core_snapshot(&self) -> ClientCoreSnapshot {
@@ -743,7 +769,7 @@ impl AppState {
         expected: &crate::runtime_host::OwnedManagedHttpProxy,
     ) -> Option<crate::runtime_host::ManagedProxyDialGuard> {
         if crate::mobile_host::snapshot().mobile {
-            None
+            crate::mobile_host::begin_managed_proxy_dial(expected)
         } else {
             self.runtime_host.begin_managed_proxy_dial(expected)
         }

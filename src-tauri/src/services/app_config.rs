@@ -250,6 +250,12 @@ pub(crate) fn prepare_update(current: &AppConfig, patch: AppConfigPatch) -> AppR
         if let Some(dns_hijack) = tun.dns_hijack {
             config.tun.dns_hijack = dns_hijack;
         }
+        if let Some(sniff) = tun.sniff {
+            config.tun.sniff = sniff;
+        }
+        if let Some(sniff_override_destination) = tun.sniff_override_destination {
+            config.tun.sniff_override_destination = sniff_override_destination;
+        }
     }
 
     if let Some(dns) = patch.dns {

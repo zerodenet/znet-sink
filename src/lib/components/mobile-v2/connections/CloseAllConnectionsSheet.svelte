@@ -93,7 +93,7 @@
 			<TriangleAlert size={22} strokeWidth={1.75} />
 		</div>
 
-		<Sheet.Title class="mb-2 text-center text-[20px] leading-[1.3] font-semibold tracking-[-0.02em] text-m-text">
+		<Sheet.Title class="mb-2 text-center text-[20px] leading-[1.3] font-semibold m-android:font-bold tracking-[-0.02em] text-m-text">
 			{#if inspecting}
 				核对当前活动连接
 			{:else if scope?.ok}
@@ -156,7 +156,7 @@
 					type="button"
 					disabled={inspecting || closing}
 					onclick={() => void loadScope()}
-					class="flex h-[50px] flex-1 items-center justify-center rounded-xl bg-m-accent-solid text-[16px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+					class="flex h-[50px] flex-1 items-center justify-center rounded-[14px] bg-m-accent-solid text-[16px] font-semibold m-android:font-bold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 				>
 					重新核对
 				</button>
@@ -166,7 +166,7 @@
 					type="button"
 					disabled={!canConfirm}
 					onclick={() => void handleConfirmClose()}
-					class="flex h-[50px] flex-1 items-center justify-center rounded-xl bg-m-red text-[16px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+					class="flex h-[50px] flex-1 items-center justify-center rounded-[14px] bg-m-red text-[16px] font-semibold m-android:font-bold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 				>
 					{closing
 						? '正在关闭…'

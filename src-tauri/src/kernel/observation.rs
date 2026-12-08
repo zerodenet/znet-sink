@@ -14,16 +14,28 @@ use crate::models::gui_core::{GuiConnection, GuiConnectionList, GuiConnectionLis
 
 pub struct PinnedTransport {
     binding: Binding,
-    connection: MultiplexedConnection,
+    connection: Option<MultiplexedConnection>,
 }
 
 impl QueryTransport for PinnedTransport {
     type Error = AppError;
     async fn query(&self, request: Value) -> AppResult<Value> {
+        #[cfg(target_os = "android")]
+        if self.connection.is_none() {
+            let call = crate::mobile_host::android_vpn::dispatch_ipc_frame(
+                json!({"type": "query", "request": request}),
+            )
+            .await?;
+            return parsing::unwrap_call_result(call.response, call.error);
+        }
+        let connection = self
+            .connection
+            .clone()
+            .ok_or_else(|| AppError::internal("missing pinned IPC connection"))?;
         let call = protocol::request_on_connection(
             json!({"type": "query", "request": request}),
             &self.binding,
-            self.connection.clone(),
+            connection,
         )
         .await?;
         parsing::unwrap_call_result(call.response, call.error)
@@ -36,20 +48,32 @@ pub struct FlowObservation {
 
 impl FlowObservation {
     pub async fn connect(binding: Binding) -> AppResult<Self> {
-        let target = binding.clone();
-        let connection = tauri::async_runtime::spawn_blocking(move || {
-            connection::get_or_connect(target.endpoint, target.timeout)
-        })
-        .await
-        .map_err(|e| AppError::internal(format!("observation connect failed: {e}")))??;
-        Ok(Self::from_connection(binding, connection))
+        #[cfg(target_os = "android")]
+        {
+            return Ok(Self {
+                client: ObservationClient::new(PinnedTransport {
+                    binding,
+                    connection: None,
+                }),
+            });
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let target = binding.clone();
+            let connection = tauri::async_runtime::spawn_blocking(move || {
+                connection::get_or_connect(target.endpoint, target.timeout)
+            })
+            .await
+            .map_err(|e| AppError::internal(format!("observation connect failed: {e}")))??;
+            Ok(Self::from_connection(binding, connection))
+        }
     }
 
     pub fn from_connection(binding: Binding, connection: MultiplexedConnection) -> Self {
         Self {
             client: ObservationClient::new(PinnedTransport {
                 binding,
-                connection,
+                connection: Some(connection),
             }),
         }
     }

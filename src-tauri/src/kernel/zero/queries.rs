@@ -82,9 +82,19 @@ pub async fn zero_capabilities(options: Option<CoreIpcOptions>) -> AppResult<Gui
     Ok(parse_capabilities(&value, None))
 }
 
-/// Extract feature keys from capabilities.
+/// Extract feature keys from capabilities (runtime features + compiled build features).
 pub async fn capability_feature_keys(options: Option<CoreIpcOptions>) -> AppResult<Vec<String>> {
-    Ok(zero_capabilities(options).await?.features)
+    let capabilities = zero_capabilities(options).await?;
+    let mut keys = capabilities.features;
+    for feature in capabilities.build_features {
+        if !keys
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(&feature))
+        {
+            keys.push(feature);
+        }
+    }
+    Ok(keys)
 }
 
 /// Query all policy groups.
@@ -141,20 +151,40 @@ pub async fn connection_detail(
         .ok_or_else(|| crate::errors::AppError::invalid_argument("core returned invalid flow"))
 }
 
-/// Check if a feature is supported by querying capabilities.
-pub async fn feature_status(
+/// Capability identifiers that Zero emits ONLY when compiled with `feature = "dns"`.
+/// Deliberately excludes unconditional `dns_query_events_v1`.
+pub(crate) const DNS_CAPABILITY_CANDIDATES: &[&str] = &[
+    "dns",
+    "dns-status",
+    "dns-snapshot",
+    "dns_split_dispatch",
+    "dns_fake_ip_dual_stack",
+    "tun_dns_hijack_udp_tcp",
+];
+
+pub(crate) fn capability_declares_any(
+    capabilities: &GuiZeroCapabilities,
+    candidates: &[&str],
+) -> bool {
+    capabilities
+        .features
+        .iter()
+        .chain(capabilities.build_features.iter())
+        .any(|feature| {
+            candidates
+                .iter()
+                .any(|candidate| feature.eq_ignore_ascii_case(candidate))
+        })
+}
+
+pub(crate) fn feature_status_from_capabilities(
     key: &str,
     candidates: &[&str],
-    options: Option<CoreIpcOptions>,
-) -> AppResult<GuiFeatureStatus> {
-    let capabilities = zero_capabilities(options).await?;
-    let supported = capabilities.features.iter().any(|feature| {
-        candidates
-            .iter()
-            .any(|candidate| feature.eq_ignore_ascii_case(candidate))
-    });
+    capabilities: &GuiZeroCapabilities,
+) -> GuiFeatureStatus {
+    let supported = capability_declares_any(capabilities, candidates);
 
-    Ok(GuiFeatureStatus {
+    GuiFeatureStatus {
         key: key.to_string(),
         supported,
         enabled: false,
@@ -165,12 +195,26 @@ pub async fn feature_status(
         }
         .to_string(),
         reason: (!supported).then(|| format!("zero capability does not declare {key}")),
-    })
+    }
+}
+
+/// Check if a feature is supported by querying capabilities.
+pub async fn feature_status(
+    key: &str,
+    candidates: &[&str],
+    options: Option<CoreIpcOptions>,
+) -> AppResult<GuiFeatureStatus> {
+    let capabilities = zero_capabilities(options).await?;
+    Ok(feature_status_from_capabilities(
+        key,
+        candidates,
+        &capabilities,
+    ))
 }
 
 /// DNS subsystem status.
 pub async fn dns_status(options: Option<CoreIpcOptions>) -> AppResult<GuiFeatureStatus> {
-    feature_status("dns", &["dns", "dns-status", "dns-snapshot"], options).await
+    feature_status("dns", DNS_CAPABILITY_CANDIDATES, options).await
 }
 
 /// TUN status via the documented `tun_status` query variant.
@@ -317,4 +361,67 @@ fn unwrap_query_variant_wrapped(result: Value, variant: &str) -> AppResult<Value
     }
     // Fallback: result is already the inner data (flat/old shape)
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{feature_status_from_capabilities, DNS_CAPABILITY_CANDIDATES};
+    use crate::models::gui_core::GuiZeroCapabilities;
+
+    #[test]
+    fn dns_status_recognizes_compiled_dns_build_feature_and_zero_v003_dns_features() {
+        let via_build_feature = GuiZeroCapabilities {
+            available: true,
+            build_features: vec!["dns".to_string(), "vless".to_string()],
+            ..Default::default()
+        };
+        let status =
+            feature_status_from_capabilities("dns", DNS_CAPABILITY_CANDIDATES, &via_build_feature);
+        assert!(status.supported);
+        assert_eq!(status.state, "available");
+        assert_eq!(status.reason, None);
+
+        let via_runtime_features = GuiZeroCapabilities {
+            available: true,
+            features: vec![
+                "dns_query_events_v1".to_string(),
+                "dns_split_dispatch".to_string(),
+                "dns_fake_ip_dual_stack".to_string(),
+                "tun_dns_hijack_udp_tcp".to_string(),
+            ],
+            build_features: Vec::new(),
+            ..Default::default()
+        };
+        let status = feature_status_from_capabilities(
+            "dns",
+            DNS_CAPABILITY_CANDIDATES,
+            &via_runtime_features,
+        );
+        assert!(status.supported);
+        assert_eq!(status.state, "available");
+        assert_eq!(status.reason, None);
+    }
+
+    #[test]
+    fn dns_status_rejects_uncompiled_dns_even_when_unconditional_dns_query_events_present() {
+        let without_dns = GuiZeroCapabilities {
+            available: true,
+            features: vec![
+                "query".to_string(),
+                "dns_query_events_v1".to_string(),
+                "tun_dual_stack_ingress".to_string(),
+            ],
+            build_features: vec!["vless".to_string(), "socks5".to_string()],
+            global_limitations: vec!["tun_dns_hijack_unavailable".to_string()],
+            ..Default::default()
+        };
+        let status =
+            feature_status_from_capabilities("dns", DNS_CAPABILITY_CANDIDATES, &without_dns);
+        assert!(!status.supported);
+        assert_eq!(status.state, "unsupported");
+        assert_eq!(
+            status.reason.as_deref(),
+            Some("zero capability does not declare dns")
+        );
+    }
 }

@@ -473,7 +473,7 @@ fn recommended_install_dir() -> Option<String> {
 }
 
 /// Convert legacy GUI-only routing state into the Zero config schema accepted by the core.
-fn strip_gui_only_fields(content: &serde_json::Value) -> serde_json::Value {
+pub(crate) fn strip_gui_only_fields(content: &serde_json::Value) -> serde_json::Value {
     let mut cleaned = content.clone();
     if let Some(obj) = cleaned.as_object_mut() {
         translate_legacy_route_mode_for_export(obj);

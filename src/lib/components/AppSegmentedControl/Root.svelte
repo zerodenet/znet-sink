@@ -51,7 +51,7 @@
     variant === 'mobile'
       ? compact
         ? 'inline-flex flex-none items-center rounded-[9px] bg-m-seg p-[2px]'
-        : 'flex w-full items-center rounded-[11px] bg-m-seg p-[3px]'
+        : 'flex w-full items-center rounded-[12px] bg-m-seg p-[3px]'
       : 'znet-segmented-root',
     className,
   )}

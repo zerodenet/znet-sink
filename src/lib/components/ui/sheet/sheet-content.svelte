@@ -49,7 +49,7 @@
 		{#if title}
 			<DialogPrimitive.Title
 				class={cn(
-					"mb-3 text-center text-[17px] leading-[1.3] font-semibold tracking-[-0.015em]",
+					"mb-3 text-center text-[17px] leading-[1.3] font-semibold m-android:font-bold tracking-[-0.015em]",
 					variant === "mobile" ? "text-m-text" : "text-foreground"
 				)}
 			>

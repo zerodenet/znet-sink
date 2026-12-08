@@ -13,6 +13,12 @@ pub use system_integration::{
 mod vault;
 #[cfg(any(test, all(target_os = "ios", debug_assertions)))]
 mod vault_diagnostics;
+mod vpn;
+pub use vpn::{
+    VpnCoreVersionReceipt, VpnNativeSnapshot, VpnStartReceipt, VpnStartRequest, VpnStopReceipt,
+    DEFAULT_ANDROID_TUN_IPV4, DEFAULT_ANDROID_TUN_IPV6, DEFAULT_ANDROID_TUN_MTU,
+    MAX_ANDROID_TUN_MTU, MAX_VPN_CONFIG_BYTES, MAX_VPN_CONTROL_JSON_BYTES, MIN_ANDROID_TUN_MTU,
+};
 use policy::{Action, Request};
 pub use policy::{
     Error, ExportOwnership, ExportPurpose, ImportPurpose, PreparedExport, Receipt, ReceiptStatus,
@@ -255,6 +261,88 @@ impl<R: Runtime> NativeIo<R> {
                 return Err(Error::InvalidReceipt("invalid_app_update_snapshot"));
             }
             Ok(snapshot)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn vpn_core_version(&self) -> Result<VpnCoreVersionReceipt> {
+        #[cfg(target_os = "android")]
+        {
+            self.handle
+                .run_mobile_plugin(
+                    "vpnCoreVersion",
+                    std::collections::BTreeMap::<String, String>::new(),
+                )
+                .map_err(|_| Error::BridgeResultUnknown)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn vpn_snapshot(&self) -> Result<VpnNativeSnapshot> {
+        #[cfg(target_os = "android")]
+        {
+            self.handle
+                .run_mobile_plugin(
+                    "vpnSnapshot",
+                    std::collections::BTreeMap::<String, String>::new(),
+                )
+                .map_err(|_| Error::BridgeResultUnknown)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn vpn_prepare_and_start(&self, request: &VpnStartRequest) -> Result<VpnStartReceipt> {
+        if !request.valid() {
+            return Err(Error::InvalidRequest("invalid_vpn_start_request"));
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.handle
+                .run_mobile_plugin("vpnPrepareAndStart", request)
+                .map_err(|_| Error::BridgeResultUnknown)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn vpn_stop(&self) -> Result<VpnStopReceipt> {
+        #[cfg(target_os = "android")]
+        {
+            self.handle
+                .run_mobile_plugin(
+                    "vpnStop",
+                    std::collections::BTreeMap::<String, String>::new(),
+                )
+                .map_err(|_| Error::BridgeResultUnknown)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn vpn_query(&self, request_json: &str) -> Result<String> {
+        if request_json.trim().is_empty() || request_json.len() > MAX_VPN_CONTROL_JSON_BYTES {
+            return Err(Error::InvalidRequest("invalid_vpn_query_request"));
+        }
+        #[cfg(target_os = "android")]
+        {
+            let response: vpn::VpnControlResponse = self
+                .handle
+                .run_mobile_plugin("vpnQuery", &vpn::VpnControlRequest { request_json })
+                .map_err(|_| Error::BridgeResultUnknown)?;
+            Ok(response.response_json)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
+    pub fn vpn_command(&self, request_json: &str) -> Result<String> {
+        if request_json.trim().is_empty() || request_json.len() > MAX_VPN_CONTROL_JSON_BYTES {
+            return Err(Error::InvalidRequest("invalid_vpn_command_request"));
+        }
+        #[cfg(target_os = "android")]
+        {
+            let response: vpn::VpnControlResponse = self
+                .handle
+                .run_mobile_plugin("vpnCommand", &vpn::VpnControlRequest { request_json })
+                .map_err(|_| Error::BridgeResultUnknown)?;
+            Ok(response.response_json)
         }
         #[cfg(not(target_os = "android"))]
         Err(Error::Unavailable)

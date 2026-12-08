@@ -1,0 +1,226 @@
+//! Host-only Android VpnService + embedded Zero Core native runtime bridge.
+use serde::{Deserialize, Serialize};
+
+pub const DEFAULT_ANDROID_TUN_MTU: u16 = 1500;
+pub const MIN_ANDROID_TUN_MTU: u16 = 1280;
+pub const MAX_ANDROID_TUN_MTU: u16 = 9000;
+pub const DEFAULT_ANDROID_TUN_IPV4: &str = "172.19.0.1/30";
+pub const DEFAULT_ANDROID_TUN_IPV6: &str = "fdfe:dcba:9876::1/126";
+pub const MAX_VPN_CONFIG_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_VPN_CONTROL_JSON_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VpnStartRequest {
+    pub profile_id: String,
+    pub config_json: String,
+    pub tun_mtu: u16,
+    pub tun_ipv4: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tun_ipv6: Option<String>,
+    pub bypass_mode: String,
+    pub bypass_packages: Vec<String>,
+    pub session_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dns_hijack: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dns_servers: Vec<String>,
+}
+
+impl VpnStartRequest {
+    pub fn valid(&self) -> bool {
+        let profile = self.profile_id.trim();
+        !profile.is_empty()
+            && profile.len() <= 128
+            && self.config_json.len() >= 2
+            && self.config_json.len() <= MAX_VPN_CONFIG_BYTES
+            && (MIN_ANDROID_TUN_MTU..=MAX_ANDROID_TUN_MTU).contains(&self.tun_mtu)
+            && !self.tun_ipv4.trim().is_empty()
+            && matches!(self.bypass_mode.as_str(), "blacklist" | "whitelist")
+            && self.bypass_packages.len() <= 256
+            && self.dns_servers.len() <= 16
+            && self
+                .dns_servers
+                .iter()
+                .all(|server| server.trim().parse::<std::net::IpAddr>().is_ok())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VpnStartReceipt {
+    pub ok: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub core_instance_id: Option<String>,
+    #[serde(default)]
+    pub config_revision: Option<String>,
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub core_version: Option<String>,
+    #[serde(default)]
+    pub managed_http_proxy_port: Option<u16>,
+    #[serde(default)]
+    pub external_tun_attached: bool,
+    #[serde(default)]
+    pub protected_egress: bool,
+    #[serde(default)]
+    pub dns_hijack: bool,
+    #[serde(default)]
+    pub dns_confirmed: bool,
+    #[serde(default)]
+    pub network_generation: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VpnStopReceipt {
+    pub ok: bool,
+    #[serde(default)]
+    pub stopped: bool,
+    #[serde(default)]
+    pub was_running: bool,
+    #[serde(default)]
+    pub core_instance_id: Option<String>,
+    #[serde(default)]
+    pub config_revision: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VpnNativeSnapshot {
+    #[serde(default)]
+    pub bundled_kernel_available: bool,
+    #[serde(default)]
+    pub core_version: Option<String>,
+    #[serde(default)]
+    pub authorized: bool,
+    #[serde(default)]
+    pub tunnel_established: bool,
+    #[serde(default)]
+    pub physical_network_available: bool,
+    #[serde(default)]
+    pub proxy_running: bool,
+    #[serde(default)]
+    pub external_tun_attached: bool,
+    #[serde(default)]
+    pub protected_egress: bool,
+    #[serde(default)]
+    pub dns_hijack: bool,
+    #[serde(default)]
+    pub dns_confirmed: bool,
+    #[serde(default)]
+    pub network_generation: u64,
+    #[serde(default)]
+    pub phase: String,
+    #[serde(default)]
+    pub managed_http_proxy_port: Option<u16>,
+    #[serde(default)]
+    pub core_instance_id: Option<String>,
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    #[serde(default)]
+    pub config_revision: Option<String>,
+    #[serde(default)]
+    pub platform_core_instance_id: Option<String>,
+    #[serde(default)]
+    pub platform_profile_id: Option<String>,
+    #[serde(default)]
+    pub platform_config_revision: Option<String>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VpnCoreVersionReceipt {
+    #[serde(default)]
+    pub available: bool,
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
+#[cfg(any(target_os = "android", test))]
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct VpnControlRequest<'a> {
+    pub request_json: &'a str,
+}
+
+#[cfg(any(target_os = "android", test))]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct VpnControlResponse {
+    pub response_json: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vpn_start_request_validates_bounds_and_serializes_camel_case() {
+        let req = VpnStartRequest {
+            profile_id: "profile-1".into(),
+            config_json: r#"{"route":{"final":{"type":"direct"}}}"#.into(),
+            tun_mtu: 1500,
+            tun_ipv4: DEFAULT_ANDROID_TUN_IPV4.into(),
+            tun_ipv6: Some(DEFAULT_ANDROID_TUN_IPV6.into()),
+            bypass_mode: "blacklist".into(),
+            bypass_packages: vec!["com.example.app".into()],
+            session_name: "ZNet Sink".into(),
+            dns_hijack: Some(false),
+            dns_servers: vec!["1.1.1.1".into()],
+        };
+        assert!(req.valid());
+        let json = serde_json::to_string(&req).unwrap();
+        assert!(json.contains(r#""profileId":"profile-1""#));
+        assert!(json.contains(r#""tunMtu":1500"#));
+        assert!(json.contains(r#""tunIpv4":"172.19.0.1/30""#));
+        assert!(json.contains(r#""bypassMode":"blacklist""#));
+        assert!(json.contains(r#""dnsHijack":false"#));
+        assert!(json.contains(r#""dnsServers":["1.1.1.1"]"#));
+
+        let mut bad = req.clone();
+        bad.tun_mtu = 500;
+        assert!(!bad.valid());
+        let mut bad_mode = req.clone();
+        bad_mode.bypass_mode = "invalid".into();
+        assert!(!bad_mode.valid());
+        let mut bad_dns = req.clone();
+        bad_dns.dns_servers = vec!["not-an-ip".into()];
+        assert!(!bad_dns.valid());
+    }
+
+    #[test]
+    fn vpn_receipts_deserialize_camel_case_payloads() {
+        let start: VpnStartReceipt = serde_json::from_str(
+            r#"{"ok":true,"coreInstanceId":"inst-1","configRevision":"7","profileId":"p1","coreVersion":"0.0.3-dev.202612070823","managedHttpProxyPort":7890,"externalTunAttached":true,"protectedEgress":true,"dnsConfirmed":true,"networkGeneration":2}"#,
+        )
+        .unwrap();
+        assert!(start.ok);
+        assert_eq!(start.managed_http_proxy_port, Some(7890));
+        assert!(start.external_tun_attached);
+
+        let snap: VpnNativeSnapshot = serde_json::from_str(
+            r#"{"bundledKernelAvailable":true,"coreVersion":"0.0.3-dev.202612070823","authorized":true,"tunnelEstablished":true,"physicalNetworkAvailable":true,"proxyRunning":true,"externalTunAttached":true,"protectedEgress":true,"dnsConfirmed":true,"networkGeneration":3,"phase":"spawned","managedHttpProxyPort":7890,"coreInstanceId":"inst-1","profileId":"p1","configRevision":"7","platformCoreInstanceId":"inst-1","platformProfileId":"p1","platformConfigRevision":"7"}"#,
+        )
+        .unwrap();
+        assert!(snap.bundled_kernel_available);
+        assert!(snap.proxy_running);
+        assert!(snap.tunnel_established);
+        assert_eq!(snap.platform_core_instance_id.as_deref(), Some("inst-1"));
+
+        let control: VpnControlResponse =
+            serde_json::from_str(r#"{"responseJson":"{\"ok\":true}"}"#).unwrap();
+        assert_eq!(control.response_json, r#"{"ok":true}"#);
+    }
+}

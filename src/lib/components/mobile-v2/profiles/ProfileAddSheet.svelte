@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import {
 		Check,
 		ChevronDown,
@@ -8,7 +9,7 @@
 		ClipboardPaste,
 		FileText,
 		Plus,
-		ScanLine,
+		QrCode,
 	} from '@lucide/svelte';
 	import * as Segmented from '$lib/components/AppSegmentedControl';
 	import { Input } from '$lib/components/ui/input';
@@ -37,6 +38,16 @@
 	type AddTab = 'remote' | 'local';
 	type UpdateIntervalOption = 0 | 6 | 12 | 24 | 168;
 	type DetectedFormat = DetectedImportSourceFormat;
+	type ActiveCardId =
+		| 'remote-source'
+		| 'remote-name'
+		| 'remote-interval'
+		| 'remote-proxy'
+		| 'remote-advanced'
+		| 'remote-summary'
+		| 'local-source'
+		| 'local-name'
+		| 'local-advanced';
 
 	const INTERVAL_OPTIONS: Array<{ value: UpdateIntervalOption; label: string }> = [
 		{ value: 0, label: '关闭' },
@@ -60,6 +71,9 @@
 	} = $props();
 
 	let activeTab = $state<AddTab>('remote');
+	let activeCard = $state<ActiveCardId>('remote-source');
+	let remoteFooterHasBorder = $state(false);
+	let localFooterHasBorder = $state(false);
 	let remoteSource = $state('');
 	let remoteName = $state('');
 	let lastAutoFilledRemoteName = $state('');
@@ -96,9 +110,76 @@
 	let submitError = $state<string | null>(null);
 	let submitting = $state(false);
 
+	function defaultCardForTab(tab: AddTab): ActiveCardId {
+		return tab === 'local' ? 'local-source' : 'remote-source';
+	}
+
+	function cardRingClass(id: ActiveCardId): string {
+		return activeCard === id ? 'shadow-(--m-card-active-ring)' : 'shadow-(--m-card-shadow)';
+	}
+
+	function blurOutsideInput(container: EventTarget | null) {
+		if (typeof document === 'undefined') return;
+		const activeEl = document.activeElement;
+		if (!(activeEl instanceof HTMLInputElement || activeEl instanceof HTMLTextAreaElement)) {
+			return;
+		}
+		if (container instanceof Node && container.contains(activeEl)) {
+			return;
+		}
+		activeEl.blur();
+	}
+
+	function activateNonInputCard(id: ActiveCardId, event?: Event) {
+		activeCard = id;
+		blurOutsideInput(event?.currentTarget ?? null);
+	}
+
+	function activateInputCard(id: ActiveCardId, inputId: string, event: MouseEvent) {
+		activeCard = id;
+		const target = event.target;
+		if (
+			target instanceof Element &&
+			target.closest('button, input, textarea, label, [role="switch"], [role="button"]')
+		) {
+			return;
+		}
+		if (typeof document !== 'undefined') {
+			const field = document.getElementById(inputId);
+			if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) {
+				field.focus();
+			}
+		}
+	}
+
+	function trackFooterBorder(node: HTMLElement, onChange: (visible: boolean) => void) {
+		const update = () => {
+			const hasOverflow = node.scrollHeight - node.clientHeight > 1;
+			const atBottom = node.scrollTop + node.clientHeight >= node.scrollHeight - 1;
+			onChange(hasOverflow && !atBottom);
+		};
+		update();
+		node.addEventListener('scroll', update, { passive: true });
+		const resizeObserver =
+			typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null;
+		resizeObserver?.observe(node);
+		const mutationObserver =
+			typeof MutationObserver !== 'undefined' ? new MutationObserver(update) : null;
+		mutationObserver?.observe(node, { childList: true, subtree: true });
+		return {
+			destroy() {
+				node.removeEventListener('scroll', update);
+				resizeObserver?.disconnect();
+				mutationObserver?.disconnect();
+				onChange(false);
+			},
+		};
+	}
+
 	$effect(() => {
 		if (open) {
 			activeTab = initialTab;
+			activeCard = defaultCardForTab(initialTab);
 			clipboardError = null;
 			submitError = null;
 			intervalPickerOpen = false;
@@ -143,11 +224,7 @@
 	const effectiveRemoteName = $derived(
 		remoteName.trim() || deriveSubscriptionNameFromUrl(remoteSource) || '新订阅',
 	);
-	const canSubmitRemote = $derived(
-		Boolean(detected?.valid) &&
-			(detected?.kind !== 'url' || websiteUrlValidation.ok) &&
-			!submitting,
-	);
+	const canSubmitRemote = $derived(Boolean(detected?.valid) && !submitting);
 	const canSubmitLocalFile = $derived(Boolean(pickedFile) && !submitting);
 
 	function handleProbeAfterUpdateChange(checked: boolean) {
@@ -194,6 +271,7 @@
 		qrScanOpen = false;
 		clipboardError = null;
 		submitError = null;
+		activeCard = defaultCardForTab(activeTab);
 	}
 
 	function handleQrDetected(text: string) {
@@ -235,7 +313,17 @@
 		if (!canSubmitRemote || !detected) return;
 		const trimmed = remoteSource.trim();
 		if (detected.kind === 'url' && !websiteUrlValidation.ok) {
+			advancedOpen = true;
+			activeCard = 'remote-advanced';
 			submitError = websiteUrlValidation.error;
+			await tick();
+			if (typeof document !== 'undefined') {
+				const urlField = document.getElementById('profile-add-website-url');
+				if (urlField instanceof HTMLInputElement) {
+					urlField.scrollIntoView({ block: 'center', behavior: 'smooth' });
+					urlField.focus();
+				}
+			}
 			return;
 		}
 		submitError = null;
@@ -373,18 +461,19 @@
 	}}
 >
 	<Sheet.Content variant="mobile" class="flex max-h-[88dvh] flex-col overflow-hidden">
-		<Sheet.Title class="mb-3 text-center text-[20px] leading-[1.3] font-semibold tracking-[-0.02em] text-m-text">
+		<Sheet.Title class="mb-3 text-center text-[20px] leading-[1.3] font-semibold m-android:font-bold tracking-[-0.02em] text-m-text">
 			添加配置
 		</Sheet.Title>
 
 		<!-- Pinned Remote / Local Segmented Control -->
-		<div class="mb-3 shrink-0">
+		<div class="mb-1.5 shrink-0">
 			<Segmented.Root
 				variant="mobile"
 				value={activeTab}
 				onValueChange={(val) => {
 					if (val === 'remote' || val === 'local') {
 						activeTab = val;
+						activeCard = defaultCardForTab(val);
 						clipboardError = null;
 						submitError = null;
 					}
@@ -406,19 +495,26 @@
 		{/if}
 
 		{#if activeTab === 'remote'}
-			<div class="min-h-0 flex-1 overflow-y-auto pb-8">
+			<div
+				use:trackFooterBorder={(visible) => (remoteFooterHasBorder = visible)}
+				class="-mx-2 min-h-0 flex-1 overflow-y-auto px-2 pt-1.5 pb-8 [&::-webkit-scrollbar]:hidden [scrollbar-width:none]"
+			>
 				{#if !advancedOpen}
-					<!-- Blue-ringed Subscription URL / Content Card -->
+					<!-- Subscription URL / Content Card -->
+					<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 					<div
-						class="mb-3 rounded-2xl border-[1.5px] border-m-blue/45 bg-m-card px-4 pt-3 pb-2 shadow-[0_0_0_3px_rgba(0,122,255,0.08)] focus-within:border-m-blue m-dark:shadow-[0_0_0_3px_rgba(61,155,255,0.14)] m-orange:shadow-[0_0_0_3px_rgba(191,63,10,0.08)] m-pink:shadow-[0_0_0_3px_rgba(176,36,90,0.08)] m-lavender:shadow-[0_0_0_3px_rgba(82,66,184,0.08)]"
+						data-active-card={activeCard === 'remote-source' ? 'true' : undefined}
+						class="mb-3 rounded-2xl bg-m-card px-4 pt-3 pb-2.5 transition-[box-shadow] duration-180 ease-out {cardRingClass('remote-source')}"
+						onfocusin={() => (activeCard = 'remote-source')}
+						onclick={(e) => activateInputCard('remote-source', 'profile-add-remote-source', e)}
 					>
 						<label
 							for="profile-add-remote-source"
-							class="block text-[12px] leading-[1.3] font-medium text-m-muted"
+							class="block text-[12px] leading-[1.3] font-medium text-m-muted m-android:text-m-sub"
 						>
 							订阅链接或内容
 						</label>
-						<div class="mt-0.5 -mr-1.5 flex items-center gap-0.5">
+						<div class="mt-0.5 -mr-1 flex items-center gap-0">
 							<Textarea
 								id="profile-add-remote-source"
 								rows={1}
@@ -428,14 +524,14 @@
 								autocomplete="off"
 								autocapitalize="off"
 								spellcheck={false}
-								class="max-h-24 min-h-11 min-w-0 flex-1 resize-none border-0 bg-transparent px-0 py-2.5 text-[15px] leading-[1.4] font-medium text-m-text shadow-none outline-none placeholder:truncate placeholder:font-normal placeholder:text-m-dim focus-visible:border-transparent focus-visible:shadow-none focus-visible:outline-none"
+								class="min-h-8 max-h-24 min-w-0 flex-1 resize-none border-0 bg-transparent px-0 py-1 text-[15px] leading-[1.4] font-normal text-m-text shadow-none outline-none placeholder:truncate placeholder:font-normal placeholder:text-m-muted/65 focus-visible:border-transparent focus-visible:shadow-none focus-visible:outline-none"
 							/>
 							<button
 								data-slot="surface-button"
 								type="button"
 								disabled={pasting || submitting}
 								aria-label="从剪贴板粘贴"
-								class="grid size-11 flex-none place-items-center rounded-xl text-m-blue transition-opacity duration-150 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+								class="relative grid size-10 flex-none place-items-center rounded-xl text-m-blue transition-opacity duration-150 after:absolute after:-inset-0.5 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 								onclick={() => void handlePasteFromClipboard()}
 							>
 								<ClipboardPaste size={19} strokeWidth={1.75} aria-hidden="true" />
@@ -445,14 +541,14 @@
 								type="button"
 								disabled={submitting}
 								aria-label="扫码添加订阅"
-								class="grid size-11 flex-none place-items-center rounded-xl text-m-blue transition-opacity duration-150 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+								class="relative grid size-10 flex-none place-items-center rounded-xl text-m-blue transition-opacity duration-150 after:absolute after:-inset-0.5 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 								onclick={() => {
 									clipboardError = null;
 									submitError = null;
 									qrScanOpen = true;
 								}}
 							>
-								<ScanLine size={19} strokeWidth={1.75} aria-hidden="true" />
+								<QrCode size={19} strokeWidth={1.8} aria-hidden="true" />
 							</button>
 						</div>
 					</div>
@@ -464,17 +560,25 @@
 					{/if}
 
 					<!-- Name Card -->
-					<div class="mb-3 rounded-2xl bg-m-card px-4 pt-3 pb-2 shadow-(--m-card-shadow)">
+					<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+					<div
+						data-active-card={activeCard === 'remote-name' ? 'true' : undefined}
+						class="mb-3 rounded-2xl bg-m-card px-4 pt-3 pb-2.5 transition-[box-shadow] duration-180 ease-out {cardRingClass('remote-name')}"
+						onfocusin={() => (activeCard = 'remote-name')}
+						onclick={(e) => activateInputCard('remote-name', 'profile-add-remote-name', e)}
+					>
 						<div class="flex items-center justify-between gap-2">
 							<label
 								for="profile-add-remote-name"
-								class="block text-[12px] leading-[1.3] font-medium text-m-muted"
+								class="block text-[12px] leading-[1.3] font-medium text-m-muted m-android:text-m-sub"
 							>
 								名称
 							</label>
-							<span class="font-num tnum text-[11px] leading-[1.3] font-normal text-m-muted">
-								{remoteName.length} / {MAX_PROFILE_NAME_LENGTH}
-							</span>
+							{#if activeCard === 'remote-name' || remoteName.length > 0}
+								<span class="font-num tnum text-[11px] leading-[1.3] font-normal text-m-muted">
+									{remoteName.length} / {MAX_PROFILE_NAME_LENGTH}
+								</span>
+							{/if}
 						</div>
 						<Input
 							id="profile-add-remote-name"
@@ -486,22 +590,28 @@
 							}}
 							placeholder="留空自动从链接识别"
 							autocomplete="off"
-							class="mt-0.5 h-11 border-0 bg-transparent px-0 text-[15px] font-medium text-m-text shadow-none placeholder:font-normal placeholder:text-m-dim focus-visible:border-transparent focus-visible:shadow-none"
+							class="mt-1 h-7 min-h-7 border-0 bg-transparent px-0 py-0 text-[15px] leading-[1.4] font-normal text-m-text shadow-none placeholder:font-normal placeholder:text-m-muted/65 focus-visible:border-transparent focus-visible:shadow-none"
 						/>
 					</div>
 
 					<!-- Auto-update Interval Card -->
-					<div class="mb-3 overflow-hidden rounded-2xl bg-m-card shadow-(--m-card-shadow)">
+					<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+					<div
+						data-active-card={activeCard === 'remote-interval' ? 'true' : undefined}
+						class="mb-3 overflow-hidden rounded-2xl bg-m-card transition-[box-shadow] duration-180 ease-out {cardRingClass('remote-interval')}"
+						onfocusin={() => (activeCard = 'remote-interval')}
+						onclick={(e) => activateNonInputCard('remote-interval', e)}
+					>
 						<button
 							data-slot="surface-button"
 							type="button"
 							aria-expanded={intervalPickerOpen}
-							class="flex min-h-[60px] w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
+							class="flex min-h-[64px] w-full items-center justify-between gap-3 px-4 py-3 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
 							onclick={() => (intervalPickerOpen = !intervalPickerOpen)}
 						>
 							<span class="min-w-0 flex-1">
-								<span class="block text-[12px] leading-[1.3] font-medium text-m-muted">自动更新</span>
-								<span class="font-num tnum mt-0.5 block text-[15px] leading-[1.35] font-medium text-m-text">
+								<span class="block text-[12px] leading-[1.3] font-medium text-m-muted m-android:text-m-sub">自动更新</span>
+								<span class="font-num tnum mt-1 block text-[15px] leading-[1.35] font-normal text-m-text">
 									{formatIntervalLabel(autoUpdateHours)}
 								</span>
 							</span>
@@ -540,7 +650,13 @@
 					</div>
 
 					<!-- Use Proxy Switch Card -->
-					<div class="mb-3 overflow-hidden rounded-2xl bg-m-card shadow-(--m-card-shadow)">
+					<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+					<div
+						data-active-card={activeCard === 'remote-proxy' ? 'true' : undefined}
+						class="mb-3 overflow-hidden rounded-2xl bg-m-card transition-[box-shadow] duration-180 ease-out {cardRingClass('remote-proxy')}"
+						onfocusin={() => (activeCard = 'remote-proxy')}
+						onclick={(e) => activateNonInputCard('remote-proxy', e)}
+					>
 						<div class="flex min-h-[56px] items-center justify-between gap-3 px-4 py-2.5">
 							<div class="min-w-0 flex-1">
 								<div class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">
@@ -575,16 +691,25 @@
 					{/if}
 
 					<!-- Collapsed Advanced Options Card -->
-					<div class="mb-3 overflow-hidden rounded-2xl bg-m-card shadow-(--m-card-shadow)">
+					<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+					<div
+						data-active-card={activeCard === 'remote-advanced' ? 'true' : undefined}
+						class="mb-3 overflow-hidden rounded-2xl bg-m-card transition-[box-shadow] duration-180 ease-out {cardRingClass('remote-advanced')}"
+						onfocusin={() => (activeCard = 'remote-advanced')}
+						onclick={(e) => activateNonInputCard('remote-advanced', e)}
+					>
 						<button
 							data-slot="surface-button"
 							type="button"
 							aria-expanded={false}
-							class="flex min-h-[52px] w-full items-center justify-between gap-2 px-4 py-3 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
-							onclick={() => (advancedOpen = true)}
+							class="flex min-h-[48px] w-full items-center justify-between gap-2 px-4 py-3 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
+							onclick={() => {
+								advancedOpen = true;
+								activeCard = 'remote-advanced';
+							}}
 						>
-							<span class="text-[15px] leading-[1.35] font-semibold text-m-text">高级选项</span>
-							<span class="flex items-center gap-1 text-[13px] font-normal text-m-muted">
+							<span class="text-[16px] leading-[1.35] font-semibold m-android:font-bold text-m-text">高级选项</span>
+							<span class="flex items-center gap-1 text-[13px] font-medium text-m-muted">
 								<span>不常用设置</span>
 								<ChevronDown size={16} strokeWidth={1.75} aria-hidden="true" />
 							</span>
@@ -598,12 +723,18 @@
 					<!-- Compact Top Summary Card -->
 					<button
 						data-slot="surface-button"
+						data-active-card={activeCard === 'remote-summary' ? 'true' : undefined}
 						type="button"
-						class="mb-3 flex min-h-[56px] w-full items-center justify-between gap-3 rounded-2xl bg-m-card px-4 py-3 text-left shadow-(--m-card-shadow) transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
-						onclick={() => (advancedOpen = false)}
+						class="mb-3 flex min-h-[56px] w-full items-center justify-between gap-3 rounded-2xl bg-m-card px-4 py-3 text-left transition-[box-shadow,opacity] duration-180 ease-out {cardRingClass('remote-summary')} active:bg-m-bg/60 active:opacity-75"
+						onfocusin={() => (activeCard = 'remote-summary')}
+						onclick={(e) => {
+							blurOutsideInput(e.currentTarget);
+							advancedOpen = false;
+							activeCard = 'remote-source';
+						}}
 					>
 						<span class="min-w-0 flex-1">
-							<span class="block truncate text-[15px] leading-[1.3] font-semibold text-m-text">
+							<span class="block truncate text-[15px] leading-[1.3] font-semibold m-android:font-bold text-m-text">
 								{effectiveRemoteName}
 							</span>
 							<span class="font-num tnum mt-0.5 block truncate text-[12px] leading-[1.35] font-normal text-m-muted">
@@ -616,16 +747,25 @@
 					</button>
 
 					<!-- Expanded Advanced Options Card -->
-					<div class="mb-3 overflow-hidden rounded-2xl bg-m-card shadow-(--m-card-shadow)">
+					<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+					<div
+						data-active-card={activeCard === 'remote-advanced' ? 'true' : undefined}
+						class="mb-3 overflow-hidden rounded-2xl bg-m-card transition-[box-shadow] duration-180 ease-out {cardRingClass('remote-advanced')}"
+						onfocusin={() => (activeCard = 'remote-advanced')}
+						onclick={(e) => activateNonInputCard('remote-advanced', e)}
+					>
 						<button
 							data-slot="surface-button"
 							type="button"
 							aria-expanded={true}
-							class="flex min-h-[48px] w-full items-center justify-between gap-2 border-b-[0.5px] border-m-line px-4 py-2.5 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
-							onclick={() => (advancedOpen = false)}
+							class="flex min-h-[48px] w-full items-center justify-between gap-2 border-b-[0.5px] border-m-line px-4 py-3 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
+							onclick={() => {
+								advancedOpen = false;
+								activeCard = 'remote-source';
+							}}
 						>
-							<span class="text-[15px] leading-[1.35] font-semibold text-m-text">高级选项</span>
-							<span class="flex items-center gap-1 text-[13px] font-normal text-m-muted">
+							<span class="text-[16px] leading-[1.35] font-semibold m-android:font-bold text-m-text">高级选项</span>
+							<span class="flex items-center gap-1 text-[13px] font-medium text-m-muted">
 								<span>收起</span>
 								<ChevronUp size={16} strokeWidth={1.75} aria-hidden="true" />
 							</span>
@@ -855,22 +995,35 @@
 				{/if}
 			</div>
 
-			<!-- Sticky Primary Submit Footer with Crisp Hairline -->
-			<div class="shrink-0 border-t-[0.5px] border-black/[0.08] m-dark:border-m-edge m-orange:border-m-edge m-pink:border-m-edge m-lavender:border-m-edge bg-m-bg/95 pt-3">
+			<!-- Sticky Primary Submit Footer with Dynamic Scroll Hairline -->
+			<div
+				class="shrink-0 border-t-[0.5px] {remoteFooterHasBorder
+					? 'border-m-edge'
+					: 'border-transparent'} bg-m-sheet/95 pt-3 transition-colors duration-150"
+			>
 				<button
 					data-slot="surface-button"
 					type="button"
 					disabled={!canSubmitRemote}
-					class="flex h-[50px] w-full items-center justify-center rounded-xl bg-m-accent-solid text-[16px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
+					class="flex h-[50px] w-full items-center justify-center rounded-[14px] bg-m-accent-solid text-[16px] font-semibold m-android:font-bold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
 					onclick={() => void handleSubmitRemote()}
 				>
 					{submitting ? '正在添加…' : '添加'}
 				</button>
 			</div>
 		{:else}
-			<div class="min-h-0 flex-1 overflow-y-auto pb-8">
+			<div
+				use:trackFooterBorder={(visible) => (localFooterHasBorder = visible)}
+				class="-mx-2 min-h-0 flex-1 overflow-y-auto px-2 pt-1.5 pb-8 [&::-webkit-scrollbar]:hidden [scrollbar-width:none]"
+			>
 				<!-- Local Tab: 3-Row Action Group -->
-				<div class="mb-3 overflow-hidden rounded-2xl bg-m-card shadow-(--m-card-shadow)">
+				<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+				<div
+					data-active-card={activeCard === 'local-source' ? 'true' : undefined}
+					class="mb-3 overflow-hidden rounded-2xl bg-m-card transition-[box-shadow] duration-180 ease-out {cardRingClass('local-source')}"
+					onfocusin={() => (activeCard = 'local-source')}
+					onclick={(e) => activateNonInputCard('local-source', e)}
+				>
 					<button
 						data-slot="surface-button"
 						type="button"
@@ -957,17 +1110,25 @@
 				/>
 
 				<!-- Local Name Card -->
-				<div class="mb-3 rounded-2xl bg-m-card px-4 pt-3 pb-2 shadow-(--m-card-shadow)">
+				<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+				<div
+					data-active-card={activeCard === 'local-name' ? 'true' : undefined}
+					class="mb-3 rounded-2xl bg-m-card px-4 pt-3 pb-2.5 transition-[box-shadow] duration-180 ease-out {cardRingClass('local-name')}"
+					onfocusin={() => (activeCard = 'local-name')}
+					onclick={(e) => activateInputCard('local-name', 'profile-add-local-name', e)}
+				>
 					<div class="flex items-center justify-between gap-2">
 						<label
 							for="profile-add-local-name"
-							class="block text-[12px] leading-[1.3] font-medium text-m-muted"
+							class="block text-[12px] leading-[1.3] font-medium text-m-muted m-android:text-m-sub"
 						>
 							名称
 						</label>
-						<span class="font-num tnum text-[11px] leading-[1.3] font-normal text-m-muted">
-							{localName.length} / {MAX_PROFILE_NAME_LENGTH}
-						</span>
+						{#if activeCard === 'local-name' || localName.length > 0}
+							<span class="font-num tnum text-[11px] leading-[1.3] font-normal text-m-muted">
+								{localName.length} / {MAX_PROFILE_NAME_LENGTH}
+							</span>
+						{/if}
 					</div>
 					<Input
 						id="profile-add-local-name"
@@ -976,21 +1137,27 @@
 						bind:value={localName}
 						placeholder="可选，选文件后默认使用文件名"
 						autocomplete="off"
-						class="mt-0.5 h-11 border-0 bg-transparent px-0 text-[15px] font-medium text-m-text shadow-none placeholder:font-normal placeholder:text-m-dim focus-visible:border-transparent focus-visible:shadow-none"
+						class="mt-1 h-7 min-h-7 border-0 bg-transparent px-0 py-0 text-[15px] leading-[1.4] font-normal text-m-text shadow-none placeholder:font-normal placeholder:text-m-muted/65 focus-visible:border-transparent focus-visible:shadow-none"
 					/>
 				</div>
 
 				<!-- Local Collapsible Advanced Options -->
-				<div class="mb-3 overflow-hidden rounded-2xl bg-m-card shadow-(--m-card-shadow)">
+				<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+				<div
+					data-active-card={activeCard === 'local-advanced' ? 'true' : undefined}
+					class="mb-3 overflow-hidden rounded-2xl bg-m-card transition-[box-shadow] duration-180 ease-out {cardRingClass('local-advanced')}"
+					onfocusin={() => (activeCard = 'local-advanced')}
+					onclick={(e) => activateNonInputCard('local-advanced', e)}
+				>
 					<button
 						data-slot="surface-button"
 						type="button"
 						aria-expanded={localAdvancedOpen}
-						class="flex min-h-[52px] w-full items-center justify-between gap-2 px-4 py-3 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
+						class="flex min-h-[48px] w-full items-center justify-between gap-2 px-4 py-3 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
 						onclick={() => (localAdvancedOpen = !localAdvancedOpen)}
 					>
-						<span class="text-[15px] leading-[1.35] font-semibold text-m-text">高级选项</span>
-						<span class="flex items-center gap-1 text-[13px] font-normal text-m-muted">
+						<span class="text-[16px] leading-[1.35] font-semibold m-android:font-bold text-m-text">高级选项</span>
+						<span class="flex items-center gap-1 text-[13px] font-medium text-m-muted">
 							<span>{localAdvancedOpen ? '收起' : '不常用设置'}</span>
 							{#if localAdvancedOpen}
 								<ChevronUp size={16} strokeWidth={1.75} aria-hidden="true" />
@@ -1041,12 +1208,16 @@
 			</div>
 
 			{#if pickedFile}
-				<div class="shrink-0 border-t-[0.5px] border-black/[0.08] m-dark:border-m-edge m-orange:border-m-edge m-pink:border-m-edge m-lavender:border-m-edge bg-m-bg/95 pt-3">
+				<div
+					class="shrink-0 border-t-[0.5px] {localFooterHasBorder
+						? 'border-m-edge'
+						: 'border-transparent'} bg-m-sheet/95 pt-3 transition-colors duration-150"
+				>
 					<button
 						data-slot="surface-button"
 						type="button"
 						disabled={!canSubmitLocalFile}
-						class="flex h-[50px] w-full items-center justify-center rounded-xl bg-m-accent-solid text-[16px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
+						class="flex h-[50px] w-full items-center justify-center rounded-[14px] bg-m-accent-solid text-[16px] font-semibold m-android:font-bold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
 						onclick={() => void handleSubmitLocalFile()}
 					>
 						{submitting ? '正在导入…' : '添加所选文件'}

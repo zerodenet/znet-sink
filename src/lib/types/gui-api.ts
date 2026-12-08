@@ -219,6 +219,7 @@ export interface NodeScreenSnapshot {
 
 export interface ConnectionStatus {
   state: ConnectionState;
+  stage?: string;
   message?: string;
   uptimeMs?: number;
   startedAtUnixMs?: number;
@@ -240,9 +241,10 @@ export interface ConnectionStatus {
 }
 
 export interface ProxyModeStatus {
-  currentMode: ProxyMode;
+  currentMode: ProxyMode | null;
   availableModes: ProxyMode[];
   globalOutbound?: string;
+  requiresReconnect?: boolean;
   message?: string;
 }
 

@@ -8,6 +8,47 @@ use tauri::Manager;
 #[cfg(target_os = "ios")]
 use crate::lifecycle::OnPhase;
 
+fn initialize_mobile_app(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    // Android/iOS private app container is resolved by the native
+    // host. Never inherit HOME, desktop paths or a working directory.
+    crate::services::install_mobile_data_dir(app.path().app_data_dir()?)
+        .map_err(|error| std::io::Error::other(error.message))?;
+    crate::services::file_logger::init();
+    if let Err(error) = crate::services::data_dir().and_then(|dir| {
+        crate::models::debug::initialize_capture_recovery(&dir.join("capture-recovery.json"))
+    }) {
+        crate::services::file_logger::line(&error.message);
+    }
+    #[cfg(target_os = "android")]
+    {
+        super::android_vpn::register_app_handle(app.handle().clone());
+        app.manage(
+            super::android_jobs::shared_state()
+                .map_err(|error| std::io::Error::other(error.message))?,
+        );
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let data = Arc::new(Mutex::new(None));
+        crate::lifecycle::phases::ConfigPhase { data: data.clone() }
+            .run()
+            .map_err(|error| std::io::Error::other(error.message))?;
+        let startup = data
+            .lock()
+            .expect("mobile startup lock")
+            .take()
+            .expect("mobile config phase should provide startup data");
+        app.manage(crate::state::app_state::AppState::with_domain_data(
+            startup.app_config,
+            startup.domain_data.proxy_configs,
+            startup.domain_data.subscriptions,
+            startup.domain_data.rule_sets,
+            startup.logs,
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_znet_native_io::init())
@@ -16,49 +57,19 @@ pub(crate) fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init());
     let app = crate::application::commands::register(builder)
-        .setup(|app| {
-            // Android/iOS private app container is resolved by the native
-            // host. Never inherit HOME, desktop paths or a working directory.
-            crate::services::install_mobile_data_dir(app.path().app_data_dir()?)
-                .map_err(|error| std::io::Error::other(error.message))?;
-            crate::services::file_logger::init();
-            if let Err(error) = crate::services::data_dir().and_then(|dir| {
-                crate::models::debug::initialize_capture_recovery(
-                    &dir.join("capture-recovery.json"),
-                )
-            }) {
-                crate::services::file_logger::line(&error.message);
-            }
-            #[cfg(target_os = "android")]
-            app.manage(
-                super::android_jobs::shared_state()
-                    .map_err(|error| std::io::Error::other(error.message))?,
-            );
-            #[cfg(target_os = "ios")]
-            {
-                let data = Arc::new(Mutex::new(None));
-                crate::lifecycle::phases::ConfigPhase { data: data.clone() }
-                    .run()
-                    .map_err(|error| std::io::Error::other(error.message))?;
-                let startup = data
-                    .lock()
-                    .expect("mobile startup lock")
-                    .take()
-                    .expect("mobile config phase should provide startup data");
-                app.manage(crate::state::app_state::AppState::with_domain_data(
-                    startup.app_config,
-                    startup.domain_data.proxy_configs,
-                    startup.domain_data.subscriptions,
-                    startup.domain_data.rule_sets,
-                    startup.logs,
-                ));
-            }
-            // UI disappearance does not own service shutdown. Do not launch
-            // desktop subscription/probe timers and call them mobile jobs.
-            Ok(())
-        })
         .build(tauri::generate_context!())
         .expect("error while building mobile UI application");
+    // Tauri v2 constructs configured WebView windows inside `App::run` BEFORE
+    // invoking `.setup(|app| ...)`. On Android the WebView can load the bundled
+    // frontend and invoke `app_config_get` on its bridge thread before `.setup`
+    // finishes `app.manage(AppState)`. Core plugins (including `PathPlugin` and
+    // `tauri_plugin_znet_native_io`) are already initialized by `.build()`, so
+    // registering `AppState` and the native host handle here guarantees they
+    // exist strictly before any WebView is created, without blocking the UI
+    // thread or risking deadlock.
+    // UI disappearance does not own service shutdown. Do not launch
+    // desktop subscription/probe timers and call them mobile jobs.
+    initialize_mobile_app(&app).expect("error while initializing mobile UI application");
     app.run(|app, event| {
         // Only trusted main-window lifecycle events authorize release checks.
         // This owns metadata GETs, never VPN forwarding or installation.

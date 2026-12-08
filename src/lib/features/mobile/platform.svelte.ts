@@ -20,6 +20,7 @@ export function observeMobilePresentation(): () => void {
     mobilePlatform.runtimePlatform = runtimePlatform;
     mobilePlatform.isMobileLayout = runtimePlatform !== 'desktop' || query.matches;
     document.documentElement.dataset.znetPresentation = mobilePlatform.isMobileLayout ? 'mobile' : 'desktop';
+    document.documentElement.dataset.znetPlatform = runtimePlatform;
     mobilePlatform.responsivePreview = runtimePlatform === 'desktop' && query.matches;
   };
   apply();

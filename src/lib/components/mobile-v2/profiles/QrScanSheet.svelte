@@ -506,7 +506,7 @@
 						data-slot="surface-button"
 						type="button"
 						disabled={decodingImage || !canUseGalleryDecode}
-						class="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-xl px-4 text-[15px] font-semibold transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue {showCameraFallbackPrimary
+						class="flex min-h-[50px] w-full items-center justify-center gap-2 rounded-[14px] px-4 text-[15px] font-semibold m-android:font-bold transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue {showCameraFallbackPrimary
 							? 'bg-m-accent-solid text-white'
 							: 'bg-m-blue-soft text-m-blue'}"
 						onclick={() => fileInputRef?.click()}
@@ -526,7 +526,7 @@
 						data-slot="surface-button"
 						type="button"
 						disabled={nativeScanning}
-						class="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl px-4 text-[15px] font-semibold transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue {cameraState === 'unsupported'
+						class="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-[14px] px-4 text-[15px] font-semibold m-android:font-bold transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue {cameraState === 'unsupported'
 							? 'bg-m-accent-solid text-white'
 							: 'bg-m-card text-m-blue shadow-(--m-card-shadow)'}"
 						onclick={() => void handleNativeBridgeScan()}
@@ -540,7 +540,7 @@
 					<button
 						data-slot="surface-button"
 						type="button"
-						class="flex min-h-[50px] w-full items-center justify-center rounded-xl bg-m-accent-solid px-4 text-[15px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						class="flex min-h-[50px] w-full items-center justify-center rounded-[14px] bg-m-accent-solid px-4 text-[15px] font-semibold m-android:font-bold text-white transition-transform duration-150 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 						onclick={() => {
 							closeSheet();
 							onFallbackAction?.();

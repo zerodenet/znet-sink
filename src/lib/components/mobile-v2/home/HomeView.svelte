@@ -32,7 +32,7 @@
 	const isActiveConnection = $derived(mobileApp.isConnected || mobileApp.isConnecting);
 
 	const modeSegActiveTextClass = $derived(
-		!isActiveConnection
+		!isActiveConnection || mobileApp.proxyMode === null
 			? 'data-[state=on]:text-m-sub'
 			: mobileApp.proxyMode === 'global'
 				? 'data-[state=on]:text-[#C83E6E] m-dark:data-[state=on]:text-[#FF8EB4]'
@@ -213,7 +213,7 @@
 					data-slot="surface-button"
 					type="button"
 					onclick={() => mobileNav.openProfiles({ openAdd: true })}
-					class="mt-3 flex h-11 w-full items-center justify-center gap-1.5 rounded-[14px] bg-m-accent-solid text-[15px] leading-[20px] font-medium tracking-normal text-white transition-transform active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+					class="mt-3 flex h-11 w-full items-center justify-center gap-1.5 rounded-[14px] bg-m-accent-solid text-[15px] leading-[20px] font-medium m-android:font-bold tracking-normal text-white transition-transform active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 				>
 					<Plus size={17} strokeWidth={2.3} aria-hidden="true" />
 					<span>导入配置</span>
@@ -227,7 +227,7 @@
 		<SegmentedControl.Root
 			variant="mobile"
 			bind:value={
-				() => mobileApp.proxyMode,
+				() => mobileApp.proxyMode ?? '',
 				(v) => {
 					if (v === 'rule' || v === 'global' || v === 'direct') {
 						void mobileApp.setProxyMode(v as ProxyMode);
@@ -246,6 +246,11 @@
 				直连
 			</SegmentedControl.Item>
 		</SegmentedControl.Root>
+		{#if mobileApp.proxyModeUnconfirmed}
+			<p class="mt-1.5 px-1 text-[12px] leading-[16px] font-normal text-m-amber" role="status">
+				代理模式：未确认{#if mobileApp.proxyModeMessage}（{mobileApp.proxyModeMessage}）{:else}（请重新选择或刷新核对）{/if}
+			</p>
+		{/if}
 	</div>
 
 	<!-- TUN Mode Card (STRICTLY #007AFF + trailing chevron & truthful status copy) -->

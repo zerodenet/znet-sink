@@ -5,7 +5,7 @@
 	import { createMobileHistorySync } from '$lib/features/mobile-v2/history-sync';
 	import { clearPendingImportDrafts } from '$lib/features/mobile-v2/import-draft';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
-	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
+	import { mobileApp, resolveMobileLivePollingScope } from '$lib/features/mobile-v2/state.svelte';
 	import { mobileOnboarding } from '$lib/features/mobile-v2/onboarding.svelte';
 	import { mobileTheme } from '$lib/features/mobile-v2/theme.svelte';
 	import { mobilePlatform } from '$lib/features/mobile/platform.svelte';
@@ -51,6 +51,7 @@
 	import UrlTestView from './settings/UrlTestView.svelte';
 	import DnsView from './settings/DnsView.svelte';
 	import AppBypassView from './settings/AppBypassView.svelte';
+	import AdvancedSettingsView from './settings/AdvancedSettingsView.svelte';
 	import LeakCheckView from './settings/LeakCheckView.svelte';
 	import StaticExitProxyView from './settings/StaticExitProxyView.svelte';
 	import BatteryView from './settings/BatteryView.svelte';
@@ -60,11 +61,20 @@
 	import LogsView from './settings/LogsView.svelte';
 
 	let shellEl = $state<HTMLDivElement | null>(null);
+	let pageVisible = $state(typeof document === 'undefined' ? true : document.visibilityState !== 'hidden');
 
 	onMount(() => {
 		const stopTheme = mobileTheme.init();
 		const stopApp = mobileApp.start();
 		mobileOnboarding.init();
+		const onVisibilityChange = () => {
+			const visible = document.visibilityState !== 'hidden';
+			pageVisible = visible;
+			if (visible && mobileApp.isLiveBackend) {
+				void mobileApp.refreshAuthoritativeVpnStatus();
+			}
+		};
+		document.addEventListener('visibilitychange', onVisibilityChange);
 		const adjustViewport = () => {
 			const vp = window.visualViewport;
 			if (vp && shellEl) {
@@ -181,6 +191,7 @@
 			window.removeEventListener('mobile:back', onAndroidBack);
 			window.removeEventListener('popstate', onPopState);
 			document.removeEventListener('keydown', onEscape);
+			document.removeEventListener('visibilitychange', onVisibilityChange);
 		};
 	});
 
@@ -203,7 +214,8 @@
 		}
 	});
 
-	// P0-2: Refresh real-mode state whenever connection transitions to connected.
+	// P0-2: Refresh real-mode state whenever connection transitions to connected,
+	// and clear stale live telemetry when transitioning back to disconnected.
 	let prevConnectionState: string | null = null;
 	$effect(() => {
 		const nextState = mobileApp.connectionState;
@@ -211,22 +223,56 @@
 			untrack(() => {
 				void mobileApp.refreshAll();
 			});
+		} else if (mobileApp.isLiveBackend && prevConnectionState === 'connected' && nextState !== 'connected') {
+			untrack(() => {
+				mobileApp.resetLiveSessionTelemetry();
+			});
 		}
 		prevConnectionState = nextState;
 	});
 
-	// P0-2: Poll live connections every 2s while connected on Home or Connections tab (real mode).
+	// Poll live traffic, active connections, and node policy state while connected in the foreground.
+	// Automatically pauses when backgrounded (visibilitychange -> hidden), disconnected, or unmounted.
 	$effect(() => {
-		if (!mobileApp.isLiveBackend) return;
-		if (mobileApp.connectionState !== 'connected') return;
-		const tab = mobileNav.activeTab;
-		if (tab !== 'home' && tab !== 'connections') return;
-		untrack(() => {
-			void mobileApp.refreshLiveConnections();
+		const scope = resolveMobileLivePollingScope({
+			isLiveBackend: mobileApp.isLiveBackend,
+			isConnected: mobileApp.connectionState === 'connected',
+			pageVisible,
+			activeTab: mobileNav.activeTab,
+			activeRoutePage: activeRoute?.page ?? null,
 		});
+		if (!scope.traffic && !scope.connections && !scope.nodes) return;
+
+		const pollTick = (includeNodes: boolean) => {
+			if (scope.traffic) void mobileApp.refreshLiveTraffic();
+			if (scope.connections) void mobileApp.refreshLiveConnections();
+			if (scope.nodes && includeNodes) void mobileApp.refreshLiveNodes();
+		};
+
+		untrack(() => {
+			pollTick(true);
+		});
+
+		let tickCount = 0;
 		const timer = window.setInterval(() => {
-			void mobileApp.refreshLiveConnections();
-		}, 2000);
+			tickCount += 1;
+			pollTick(tickCount % 4 === 0);
+		}, 1500);
+		return () => {
+			window.clearInterval(timer);
+		};
+	});
+
+	// Low-frequency authoritative VPN status check while connected & visible, across
+	// every tab/subpage, so external system revocation (onRevoke) exits `connected`
+	// and stops the session timer promptly.
+	$effect(() => {
+		if (!mobileApp.isLiveBackend || mobileApp.connectionState !== 'connected' || !pageVisible) {
+			return;
+		}
+		const timer = window.setInterval(() => {
+			void mobileApp.refreshAuthoritativeVpnStatus();
+		}, 6000);
 		return () => {
 			window.clearInterval(timer);
 		};
@@ -331,6 +377,8 @@
 					<DnsView />
 				{:else if activeRoute.page === 'app-bypass'}
 					<AppBypassView />
+				{:else if activeRoute.page === 'settings-advanced'}
+					<AdvancedSettingsView />
 				{:else if activeRoute.page === 'leak-check'}
 					<LeakCheckView initialTab={activeRoute.params?.tab} />
 				{:else if activeRoute.page === 'static-exit-proxy'}

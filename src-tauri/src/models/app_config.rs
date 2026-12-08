@@ -204,6 +204,10 @@ pub struct AppTunConfig {
     pub dual_stack: bool,
     #[serde(default)]
     pub dns_hijack: bool,
+    #[serde(default = "default_true")]
+    pub sniff: bool,
+    #[serde(default = "default_true")]
+    pub sniff_override_destination: bool,
 }
 
 /// Global DNS/Fake-IP settings owned by ZNet-Sink and injected into the
@@ -302,6 +306,8 @@ impl Default for AppTunConfig {
             exclude_cidrs: Vec::new(),
             dual_stack: true,
             dns_hijack: false,
+            sniff: true,
+            sniff_override_destination: true,
         }
     }
 }
@@ -479,6 +485,8 @@ pub struct AppTunConfigPatch {
     pub exclude_cidrs: Option<Vec<String>>,
     pub dual_stack: Option<bool>,
     pub dns_hijack: Option<bool>,
+    pub sniff: Option<bool>,
+    pub sniff_override_destination: Option<bool>,
 }
 
 fn deserialize_nullable_tun_patch<'de, D>(
@@ -791,6 +799,31 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(custom.tun.tag, "custom-tun-in");
+    }
+
+    #[test]
+    fn legacy_app_config_without_sniff_fields_defaults_to_zero_core_enabled_true() {
+        let legacy: AppConfig = serde_json::from_value(json!({
+            "tun": {
+                "addr": "10.66.0.1/30",
+                "mtu": 1500,
+                "dualStack": true,
+                "dnsHijack": false
+            }
+        }))
+        .unwrap();
+        assert!(legacy.tun.sniff);
+        assert!(legacy.tun.sniff_override_destination);
+
+        let disabled: AppConfig = serde_json::from_value(json!({
+            "tun": {
+                "sniff": false,
+                "sniffOverrideDestination": false
+            }
+        }))
+        .unwrap();
+        assert!(!disabled.tun.sniff);
+        assert!(!disabled.tun.sniff_override_destination);
     }
 }
 

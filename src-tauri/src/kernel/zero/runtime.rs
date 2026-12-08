@@ -111,6 +111,11 @@ pub(crate) fn build_tun_start_params(tun: AppTunConfig) -> Value {
     // has validated and persisted runtime.dns. The frontend guards the
     // precondition and Zero remains the final authority at tun.start.
     params.insert("dns_hijack".to_string(), json!(tun.dns_hijack));
+    params.insert("sniff".to_string(), json!(tun.sniff));
+    params.insert(
+        "sniff_override_destination".to_string(),
+        json!(tun.sniff_override_destination),
+    );
     Value::Object(params)
 }
 
@@ -270,6 +275,8 @@ mod tests {
             exclude_cidrs: vec!["16.0.0.0/8".to_string()],
             dual_stack: true,
             dns_hijack: true,
+            sniff: false,
+            sniff_override_destination: false,
         };
 
         let params = build_tun_start_params(tun);
@@ -284,6 +291,8 @@ mod tests {
         assert_eq!(params["strict_route"], true);
         assert_eq!(params["dual_stack"], true);
         assert_eq!(params["dns_hijack"], true);
+        assert_eq!(params["sniff"], false);
+        assert_eq!(params["sniff_override_destination"], false);
     }
 
     #[test]

@@ -29,6 +29,8 @@ export ZNET_PRODUCT_FEATURES="${ZNET_PRODUCT_FEATURES:-tool-dns,tool-route,tool-
 : "${ANDROID_HOME:?Android SDK required}"
 : "${ANDROID_NDK_HOME:?Pinned Android NDK required}"
 source scripts/android-plugin-toolchain.sh
+export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+export CARGO_TARGET_I686_LINUX_ANDROID_LINKER="$CC_i686_linux_android"
 : "${JAVA_HOME:?JDK required}"
 test -x "$JAVA_HOME/bin/java"
 test -x "$JAVA_HOME/bin/javac"
@@ -39,10 +41,21 @@ tools="$ANDROID_HOME/build-tools/35.0.0"
 test -x "$tools/apksigner"
 test -x "$tools/aapt"
 test -d "$ANDROID_HOME/platforms/android-36"
+if test ! -f "$root/../core/Cargo.toml"; then
+  echo 'Missing sibling Zero Core checkout at ../core/Cargo.toml; check out Zero Core beside znet-sink before building the Android Debug host.' >&2
+  exit 1
+fi
+MOBILE_RUNTIME_FEATURES="${ZNET_MOBILE_RUNTIME_FEATURES:-socks5,http,mixed,vless,hysteria2,shadowsocks,trojan,vmess,mieru,dns,wireguard}"
 python3 scripts/test-debug-android-apk.py 2>&1 | tee android-debug-host-evidence/verifier-tests.log
 pnpm test:licenses 2>&1 | tee android-debug-host-evidence/license-tests.log
 pnpm build 2>&1 | tee android-debug-host-evidence/frontend-build.log
-node scripts/license-rust.mjs --target "$rust_target" --profile debug --features "$ZNET_PRODUCT_FEATURES" --output "$state/rust-license.json"
+node scripts/license-rust.mjs \
+  --target "$rust_target" \
+  --profile debug \
+  --features "$ZNET_PRODUCT_FEATURES" \
+  --extra-manifest src-tauri/crates/mobile-runtime/Cargo.toml \
+  --extra-features "$MOBILE_RUNTIME_FEATURES" \
+  --output "$state/rust-license.json"
 export ZNET_LICENSE_INVENTORY="$state/rust-license.json"
 export ZNET_REQUIRE_LICENSE_INVENTORY=1
 export TAURI_ZNET_LICENSE_INVENTORY="$ZNET_LICENSE_INVENTORY"
@@ -61,6 +74,31 @@ export ORG_GRADLE_PROJECT_archList="$gradle_arch"
 export ORG_GRADLE_PROJECT_targetList="$target"
 node scripts/install-license-android-hook.mjs
 test ! -e "$ANDROID_USER_HOME/debug.keystore"
+# Build the isolated embedded Zero Core mobile runtime (.so) for the target ABI
+# without touching desktop src-tauri/Cargo.lock.
+mobile_runtime_target_dir="${CARGO_TARGET_DIR:-$root/src-tauri/crates/mobile-runtime/target}"
+cargo build \
+  --manifest-path src-tauri/crates/mobile-runtime/Cargo.toml \
+  --locked \
+  --release \
+  --target "$rust_target" \
+  --target-dir "$mobile_runtime_target_dir" \
+  --features "$MOBILE_RUNTIME_FEATURES" \
+  2>&1 | tee android-debug-host-evidence/mobile-runtime-build.log
+mobile_runtime_so="$mobile_runtime_target_dir/$rust_target/release/libznet_mobile_runtime.so"
+test -f "$mobile_runtime_so"
+jni_libs_dir="src-tauri/gen/android/app/src/main/jniLibs"
+mkdir -p "$jni_libs_dir/$expected_abi"
+# Remove only this script's stale libznet_mobile_runtime.so from non-target ABI
+# directories (never recursively delete whole sibling ABI directories), and
+# prune a non-target directory only if it becomes empty.
+for existing_abi_dir in "$jni_libs_dir"/*; do
+  if test -d "$existing_abi_dir" && test "$(basename "$existing_abi_dir")" != "$expected_abi"; then
+    rm -f -- "$existing_abi_dir/libznet_mobile_runtime.so"
+    rmdir -- "$existing_abi_dir" 2>/dev/null || true
+  fi
+done
+cp -f "$mobile_runtime_so" "$jni_libs_dir/$expected_abi/libznet_mobile_runtime.so"
 # Build the packaged frontend, not a dev-server client. Keep the base Tauri/JNI
 # namespace; Gradle supplies the separate Android .debug application identity.
 pnpm tauri android build --debug --apk --target "$target" --ci --config '{"build":{"beforeBuildCommand":"","devUrl":null}}' 2>&1 | tee android-debug-host-evidence/debug-build.log
@@ -68,7 +106,7 @@ test -f "$ANDROID_USER_HOME/debug.keystore"
 git diff --exit-code -- src-tauri/Cargo.lock src-tauri/tauri.android.conf.json src-tauri/gen/android/app/build.gradle.kts
 (
   cd src-tauri/gen/android
-  ./gradlew :app:testUniversalDebugUnitTest --no-daemon
+  ./gradlew :app:testUniversalDebugUnitTest :znet-native-io:testDebugUnitTest --no-daemon
 ) 2>&1 | tee android-debug-host-evidence/host-tests.log
 cp -R src-tauri/gen/android/app/build/test-results android-debug-host-evidence/host-test-results
 apk=src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk

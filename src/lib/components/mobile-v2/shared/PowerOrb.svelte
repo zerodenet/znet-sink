@@ -280,14 +280,14 @@
 
 	let {
 		state: connState,
-		mode = 'rule',
+		mode = null,
 		disabled = false,
 		uptimeSeconds = 0,
 		statusHint = null,
 		onToggle,
 	}: {
 		state: ConnectionVisualState;
-		mode?: ProxyMode;
+		mode?: ProxyMode | null;
 		disabled?: boolean;
 		uptimeSeconds?: number;
 		statusHint?: string | null;
@@ -410,8 +410,8 @@
 	const resolvedTheme = $derived(mobileTheme.resolved);
 	const modePalette = $derived(
 		resolvedTheme === 'dark'
-			? (DARK_CONNECTED[mode] ?? DARK_CONNECTED.rule)
-			: (CONNECTED_PALETTES[mode] ?? CONNECTED_PALETTES.rule),
+			? (mode ? (DARK_CONNECTED[mode] ?? DARK_CONNECTED.rule) : DARK_CONNECTED.rule)
+			: (mode ? (CONNECTED_PALETTES[mode] ?? CONNECTED_PALETTES.rule) : CONNECTED_PALETTES.rule),
 	);
 	const offPalette = $derived(
 		resolvedTheme === 'dark'
@@ -427,7 +427,7 @@
 	const palette = $derived(visualPhase === 'disconnected' ? offPalette : modePalette);
 	const isActive = $derived(visualPhase !== 'disconnected');
 	const isSpinning = $derived(visualPhase === 'connecting');
-	const spinnerGradId = $derived(`power-orb-spin-grad-${mode}`);
+	const spinnerGradId = $derived(`power-orb-spin-grad-${mode ?? 'unconfirmed'}`);
 
 	const orbBackground = $derived(isSpinning ? palette.connectingGrad : palette.grad);
 	const orbShadow = $derived(isSpinning ? palette.connectingShadow : palette.shadow);

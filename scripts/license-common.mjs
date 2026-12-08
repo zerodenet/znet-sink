@@ -69,7 +69,10 @@ export function finalizeInventory(inventory) {
     const existing = entries.get(row.id);
     if (!existing) entries.set(row.id,structuredClone(row));
     else {
-      existing.evidence = [...existing.evidence,...row.evidence].filter(/** @param {any} v @param {number} i @param {any[]} all */ (v,i,all)=>all.findIndex(r=>JSON.stringify(r)===JSON.stringify(v))===i);
+      existing.evidence = [...(existing.evidence||[]),...(row.evidence||[])].filter(/** @param {any} v @param {number} i @param {any[]} all */ (v,i,all)=>all.findIndex(r=>JSON.stringify(r)===JSON.stringify(v))===i);
+      if (Array.isArray(existing.resolvedFeatures) || Array.isArray(row.resolvedFeatures)) {
+        existing.resolvedFeatures = [...new Set([...(existing.resolvedFeatures||[]),...(row.resolvedFeatures||[])])].sort();
+      }
       for (const key of ['licenseTextIds','noticeTextIds','missing']) existing[key]=[...new Set([...(existing[key]||[]),...(row[key]||[])])].sort();
       existing.materialReferences=[...(existing.materialReferences||[]),...(row.materialReferences||[])].filter((v,i,all)=>all.findIndex(r=>JSON.stringify(r)===JSON.stringify(v))===i);
       if (existing.licenseTextIds.length) existing.textStatus='available';

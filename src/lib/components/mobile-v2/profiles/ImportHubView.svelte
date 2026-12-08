@@ -46,7 +46,7 @@
 			<ChevronLeft size={20} strokeWidth={1.75} aria-hidden="true" />
 		</button>
 
-		<h1 class="pointer-events-none absolute inset-x-16 truncate text-center text-[17px] leading-[1.25] font-semibold tracking-[-0.015em] text-m-text">
+		<h1 class="pointer-events-none absolute inset-x-16 truncate text-center text-[17px] leading-[1.25] font-semibold m-android:font-bold tracking-[-0.015em] text-m-text">
 			导入配置
 		</h1>
 

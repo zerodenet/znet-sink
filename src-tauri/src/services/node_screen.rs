@@ -63,7 +63,7 @@ pub async fn snapshot(state: &AppState, reason: Option<&str>) -> AppResult<NodeS
         core_config::ipc_options_from_app_config(&config.core)
     };
     let (runtime_groups, runtime_available, runtime_error_code, runtime_error_message) =
-        match if cfg!(any(target_os = "android", target_os = "ios")) {
+        match if cfg!(target_os = "ios") {
             Err(crate::mobile_host::unavailable("gui_policy_groups"))
         } else {
             adapter.policy_groups(options).await

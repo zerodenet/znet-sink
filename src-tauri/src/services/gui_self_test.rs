@@ -32,6 +32,9 @@ pub async fn snapshot(state: State<'_, AppState>) -> AppResult<GuiSelfTestSnapsh
     }
     checks.push(check_core_config(&core_config));
     checks.push(check_local_proxy(&connection));
+    #[cfg(target_os = "android")]
+    let tun = Some(crate::mobile_host::android_vpn::tun_status(state.inner()).await);
+    #[cfg(not(target_os = "android"))]
     let tun = if connection.core_available {
         let options = {
             let config = lock(state.app_config(), "app_config")?;
@@ -160,6 +163,30 @@ fn check_active_proxy_content(
 fn check_core_config(
     snapshot: &crate::models::core_config::CoreConfigSnapshot,
 ) -> GuiSelfTestCheck {
+    #[cfg(target_os = "android")]
+    {
+        let mobile = crate::mobile_host::snapshot();
+        if mobile.bundled_kernel_available {
+            return pass(
+                "coreLaunchConfig",
+                "Android bundled Zero Core runtime is ready",
+                Some(json!({
+                    "kernel": snapshot.kernel,
+                    "runtimeOwner": mobile.runtime_owner,
+                    "bundledKernelAvailable": true,
+                })),
+            );
+        }
+        return fail(
+            "coreLaunchConfig",
+            "Android bundled Zero Core library is unavailable",
+            Some(json!({
+                "kernel": snapshot.kernel,
+                "bundledKernelAvailable": false,
+            })),
+        );
+    }
+    #[cfg(not(target_os = "android"))]
     match snapshot.validate_launchable() {
         Ok(()) => pass(
             "coreLaunchConfig",
@@ -320,6 +347,44 @@ fn check_internet_sharing(connection: &GuiConnectionStatus) -> Option<GuiSelfTes
 }
 
 async fn check_core_health(state: &AppState) -> GuiSelfTestCheck {
+    #[cfg(target_os = "android")]
+    {
+        let mobile = crate::mobile_host::snapshot();
+        if !mobile.bundled_kernel_available {
+            return fail(
+                "coreHealth",
+                "Android bundled Zero Core runtime is unavailable",
+                None,
+            );
+        }
+        if mobile.kernel_state != znet_client_core::mobile::KernelState::Ready {
+            return pass(
+                "coreHealth",
+                "Android 内置 Zero Core 已就绪，连接时按需启动",
+                Some(json!({ "vpnState": mobile.vpn_state })),
+            );
+        }
+        let adapter = ZeroAdapter::new();
+        return match adapter.health(Default::default()).await {
+            Ok(health) if health.healthy => pass(
+                "coreHealth",
+                "core health check is healthy",
+                Some(json!(health)),
+            ),
+            Ok(health) => warn(
+                "coreHealth",
+                "core responded but health is not healthy",
+                Some(json!(health)),
+            ),
+            Err(error) => warn(
+                "coreHealth",
+                format!("core health check failed: {}", error.message),
+                None,
+            ),
+        };
+    }
+    #[cfg(not(target_os = "android"))]
+    {
     let process = match core_process::refresh_status(state) {
         Ok(process) => process,
         Err(error) => {
@@ -367,6 +432,7 @@ async fn check_core_health(state: &AppState) -> GuiSelfTestCheck {
             format!("core health check failed: {}", error.message),
             Some(json!({ "code": error.code, "details": error.details })),
         ),
+    }
     }
 }
 

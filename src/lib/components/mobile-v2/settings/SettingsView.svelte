@@ -15,11 +15,11 @@
 		Palette,
 		Plug,
 		Power,
-		Radar,
 		ScanSearch,
 		ShieldCheck,
 		SlidersHorizontal,
 		Waypoints,
+		Wrench,
 		Zap,
 	} from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
@@ -46,7 +46,17 @@
 	const mixedEndpointLabel = $derived(
 		formatMixedEndpointSummary(mobileApp.localProxyHost, mobileApp.mixedPort),
 	);
-	const sniffingSupported = $derived(Boolean(mobileApp.sniffingSupported ?? false));
+	const advancedNetworkSummary = $derived.by(() => {
+		const mtuCustomized = mobileApp.tunMtu !== 1500;
+		const bypassCount = mobileApp.tunCustomBypassRules.length;
+		const sniffCustomized = !mobileApp.tunSniffEnabled || !mobileApp.tunSniffOverrideDestination;
+		const customKinds = [mtuCustomized, bypassCount > 0, sniffCustomized].filter(Boolean).length;
+		if (customKinds > 1) return '已自定义';
+		if (mtuCustomized) return `MTU ${mobileApp.tunMtu}`;
+		if (bypassCount > 0) return `${bypassCount} 条绕过`;
+		if (sniffCustomized) return !mobileApp.tunSniffEnabled ? '嗅探关' : '仅分流';
+		return '默认';
+	});
 	const autoStartSupported = $derived(Boolean(mobileApp.autoStartSupported ?? false));
 	const autoStartBackgroundLaunchRestricted = $derived(
 		Boolean(mobileApp.autoStartBackgroundLaunchRestricted ?? false),
@@ -70,15 +80,18 @@
 	});
 </script>
 
-<div class="flex min-h-0 flex-1 flex-col overflow-y-auto pb-6 [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
-	<header class="shrink-0 px-4 pt-4 pb-2">
-		<h1 class="text-[22px] leading-[28px] font-semibold tracking-normal text-m-text">设置</h1>
+<div class="flex min-h-0 flex-1 flex-col overflow-hidden bg-m-bg">
+	<header class="shrink-0 bg-m-bg px-4 pt-[env(safe-area-inset-top,0px)]">
+		<div class="relative flex h-[48px] items-center justify-center">
+			<h1 class="truncate text-center text-[17px] leading-[1.25] font-semibold m-android:font-bold tracking-[-0.015em] text-m-text">设置</h1>
+		</div>
 	</header>
 
-	<!-- 当前会话 -->
-	<div class="shrink-0 px-7 pt-2 pb-1.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
-		当前会话
-	</div>
+	<div class="flex min-h-0 flex-1 flex-col overflow-y-auto pb-6 [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
+		<!-- 当前会话 -->
+		<div class="shrink-0 px-7 pt-1 pb-1.5 text-[13px] leading-[18px] font-medium tracking-normal text-m-sub">
+			当前会话
+		</div>
 	<Card variant="mobile" class="mx-4 mb-0">
 		<button
 			data-slot="surface-button"
@@ -91,11 +104,11 @@
 			</span>
 			<span class="min-w-0 flex-1">
 				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">活动连接</span>
-				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
-					看看现在有哪些软件在联网
+				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+					查看实时联网请求、目标地址与所走节点
 				</span>
 			</span>
-			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-muted">
+			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">
 				{mobileApp.activeConnectionCounts.total} 条
 			</span>
 			<ChevronRight size={16} strokeWidth={1.75} class="flex-none text-m-dim" aria-hidden="true" />
@@ -112,11 +125,11 @@
 			</span>
 			<span class="min-w-0 flex-1">
 				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">流量统计</span>
-				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
-					看看一共用了多少流量
+				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+					累计上传下载流量、实时速率与连接统计
 				</span>
 			</span>
-			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-muted">
+			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">
 				{totalSessionTraffic}
 			</span>
 			<ChevronRight size={16} strokeWidth={1.75} class="flex-none text-m-dim" aria-hidden="true" />
@@ -124,7 +137,7 @@
 	</Card>
 
 	<!-- 网络 -->
-	<div class="shrink-0 px-7 pt-4 pb-1.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+	<div class="shrink-0 px-7 pt-4 pb-1.5 text-[13px] leading-[18px] font-medium tracking-normal text-m-sub">
 		网络
 	</div>
 	<Card variant="mobile" class="mx-4 mb-0">
@@ -139,11 +152,11 @@
 			</span>
 			<span class="min-w-0 flex-1">
 				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">代理设置</span>
-				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
-					设置手机上网怎么走代理
+				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+					TUN 虚拟网卡、绕过局域网、IPv6 与分应用代理
 				</span>
 			</span>
-			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-muted">
+			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">
 				{mobileApp.tunEnabled ? 'TUN 已开启' : mobileApp.systemProxyEnabled ? '系统代理' : '未开启'}
 			</span>
 			<ChevronRight size={16} strokeWidth={1.75} class="flex-none text-m-dim" aria-hidden="true" />
@@ -160,11 +173,11 @@
 			</span>
 			<span class="min-w-0 flex-1">
 				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">静态出口代理</span>
-				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
-					为 AI 等场景固定出口
+				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+					链式或直连固定家宽出口，适配 AI 场景
 				</span>
 			</span>
-			<span class="flex-none text-[15px] leading-[20px] font-normal text-m-muted">
+			<span class="flex-none text-[15px] leading-[20px] font-normal text-m-sub">
 				{staticExitDraftStore.summary}
 			</span>
 			<ChevronRight size={16} strokeWidth={1.75} class="flex-none text-m-dim" aria-hidden="true" />
@@ -181,8 +194,8 @@
 			</span>
 			<span class="min-w-0 flex-1">
 				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">混合端口</span>
-				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
-					给本机或同网设备借用代理
+				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+					本机监听地址、端口与局域网代理共享
 				</span>
 			</span>
 			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-body">
@@ -202,11 +215,11 @@
 			</span>
 			<span class="min-w-0 flex-1">
 				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">测速设置</span>
-				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
-					设置怎么测哪个节点更快
+				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+					测速源链接与自动选节点延迟容差
 				</span>
 			</span>
-			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-muted">
+			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">
 				{mobileApp.urlTestToleranceMs} ms
 			</span>
 			<ChevronRight size={16} strokeWidth={1.75} class="flex-none text-m-dim" aria-hidden="true" />
@@ -223,36 +236,13 @@
 			</span>
 			<span class="min-w-0 flex-1">
 				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">DNS</span>
-				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
-					帮手机找网站地址的设置
+				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+					Fake-IP 模式、远程与直连上游服务器
 				</span>
 			</span>
-			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-muted">{dnsSummary.modeLabel}</span>
+			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">{dnsSummary.modeLabel}</span>
 			<ChevronRight size={16} strokeWidth={1.75} class="flex-none text-m-dim" aria-hidden="true" />
 		</button>
-
-		<div class="flex min-h-[56px] items-center gap-3 border-b-[0.5px] border-m-line px-4 py-2.5 last:border-b-0 {!sniffingSupported ? 'opacity-65' : ''}">
-			<span class="grid size-[30px] flex-none place-items-center rounded-[8px] bg-[#FF9500] text-white" aria-hidden="true">
-				<Radar size={16} strokeWidth={1.75} />
-			</span>
-			<div class="min-w-0 flex-1">
-				<div class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">嗅探</div>
-				<div class="mt-0.5 truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
-					{sniffingSupported ? '帮系统认出访问的网站' : '认出访问的网站（暂未开放）'}
-				</div>
-			</div>
-			<Switch
-				size="ios"
-				aria-label={sniffingSupported ? '嗅探' : '嗅探（待内核支持）'}
-				disabled={!sniffingSupported}
-				bind:checked={
-					() => (sniffingSupported ? mobileApp.sniffEnabled : false),
-					(v) => {
-						if (sniffingSupported) mobileApp.setSniffEnabled(v);
-					}
-				}
-			/>
-		</div>
 
 		<button
 			data-slot="surface-button"
@@ -265,19 +255,40 @@
 			</span>
 			<span class="min-w-0 flex-1">
 				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">分应用代理</span>
-				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
-					选哪些软件走代理、哪些不走
+				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+					按软件黑白名单设置走代理或直连绕过
 				</span>
 			</span>
-			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-muted">
+			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">
 				{mobileApp.excludedBypassCount} 个
+			</span>
+			<ChevronRight size={16} strokeWidth={1.75} class="flex-none text-m-dim" aria-hidden="true" />
+		</button>
+
+		<button
+			data-slot="surface-button"
+			type="button"
+			class="flex min-h-[56px] w-full items-center gap-3 border-b-[0.5px] border-m-line px-4 py-2.5 text-left transition-colors duration-150 last:border-b-0 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+			onclick={() => mobileNav.open('settings-advanced')}
+		>
+			<span class="grid size-[30px] flex-none place-items-center rounded-[8px] bg-[#636366] text-white" aria-hidden="true">
+				<Wrench size={16} strokeWidth={1.75} />
+			</span>
+			<span class="min-w-0 flex-1">
+				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">高级设置</span>
+				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+					流量嗅探、MTU 与自定义绕过网段
+				</span>
+			</span>
+			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">
+				{advancedNetworkSummary}
 			</span>
 			<ChevronRight size={16} strokeWidth={1.75} class="flex-none text-m-dim" aria-hidden="true" />
 		</button>
 	</Card>
 
 	<!-- 工具 -->
-	<div class="shrink-0 px-7 pt-4 pb-1.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+	<div class="shrink-0 px-7 pt-4 pb-1.5 text-[13px] leading-[18px] font-medium tracking-normal text-m-sub">
 		工具
 	</div>
 	<Card variant="mobile" class="mx-4 mb-0">
@@ -292,8 +303,8 @@
 			</span>
 			<span class="min-w-0 flex-1">
 				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">DNS 泄漏检测</span>
-				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
-					检查域名解析是否绕过代理直连
+				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+					检测域名解析是否走代理，防 DNS 泄漏
 				</span>
 			</span>
 			<ChevronRight size={16} strokeWidth={1.75} class="flex-none text-m-dim" aria-hidden="true" />
@@ -310,16 +321,37 @@
 			</span>
 			<span class="min-w-0 flex-1">
 				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">代理泄漏检测</span>
-				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
-					对比出口 IP、路由接管与 WebRTC 泄漏
+				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+					核对公网出口 IP、WebRTC 与流量接管
 				</span>
+			</span>
+			<ChevronRight size={16} strokeWidth={1.75} class="flex-none text-m-dim" aria-hidden="true" />
+		</button>
+
+		<button
+			data-slot="surface-button"
+			type="button"
+			class="flex min-h-[56px] w-full items-center gap-3 border-b-[0.5px] border-m-line px-4 py-2.5 text-left transition-colors duration-150 last:border-b-0 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+			onclick={() => mobileNav.open('logs')}
+		>
+			<span class="grid size-[30px] flex-none place-items-center rounded-[8px] bg-[#636366] text-white" aria-hidden="true">
+				<FileText size={16} strokeWidth={1.75} />
+			</span>
+			<span class="min-w-0 flex-1">
+				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">日志</span>
+				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+					查看内核运行记录、按级别筛选与复制
+				</span>
+			</span>
+			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">
+				{mobileApp.logs.length} 条
 			</span>
 			<ChevronRight size={16} strokeWidth={1.75} class="flex-none text-m-dim" aria-hidden="true" />
 		</button>
 	</Card>
 
 	<!-- 系统 -->
-	<div class="shrink-0 px-7 pt-4 pb-1.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+	<div class="shrink-0 px-7 pt-4 pb-1.5 text-[13px] leading-[18px] font-medium tracking-normal text-m-sub">
 		系统
 	</div>
 	<Card variant="mobile" class="mx-4 mb-0">
@@ -336,10 +368,10 @@
 					</span>
 					<span class="min-w-0 flex-1">
 						<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">开机自启</span>
-						<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+						<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
 							{autoStartBackgroundLaunchRestricted
-								? '开机自动打开，点此去系统开'
-								: '开机自动打开，点此可管理'}
+								? '重启自动启动，前往系统开启权限'
+								: '重启自动启动，点此管理自启权限'}
 						</span>
 					</span>
 					<ChevronRight size={16} strokeWidth={1.75} class="flex-none text-m-dim" aria-hidden="true" />
@@ -351,12 +383,12 @@
 				</span>
 				<div class="min-w-0 flex-1">
 					<div class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">开机自启</div>
-					<div class="mt-0.5 truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+					<div class="mt-0.5 truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
 						{!autoStartSupported
-							? '仅安卓手机支持开机自动打开'
+							? '仅 Android 设备支持开机自动启动'
 							: autoStartBackgroundLaunchRestricted
-								? '开机自动打开，需去系统里开'
-								: '手机重启后自动打开软件'}
+								? '重启自动启动，需在系统设置中开启'
+								: '设备重启后自动启动客户端'}
 					</div>
 				</div>
 			{/if}
@@ -385,8 +417,8 @@
 			</span>
 			<div class="min-w-0 flex-1">
 				<div class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">启动后自动连接</div>
-				<div class="mt-0.5 truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
-					一打开软件就自动帮你连上网
+				<div class="mt-0.5 truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+					打开客户端时自动发起代理连接
 				</div>
 			</div>
 			<Switch
@@ -407,8 +439,8 @@
 			</span>
 			<span class="min-w-0 flex-1">
 				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">电池优化</span>
-				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
-					{ignoringBatteryOptimizations ? '已放行，锁屏后不容易断网' : '防止锁屏后被手机关掉断网'}
+				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+					{ignoringBatteryOptimizations ? '已放行后台运行，锁屏不易断连' : '放行后台耗电限制，防锁屏断连'}
 				</span>
 			</span>
 			{#if ignoringBatteryOptimizations}
@@ -427,8 +459,8 @@
 			</span>
 			<div class="min-w-0 flex-1">
 				<div class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">新手引导</div>
-				<div class="mt-0.5 truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
-					打开后回首页一步步教你怎么用
+				<div class="mt-0.5 truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+					开启后返回首页，逐步引导完成配置
 				</div>
 			</div>
 			<Switch
@@ -446,10 +478,10 @@
 	</Card>
 
 	<!-- 外观 -->
-	<div class="shrink-0 px-7 pt-4 pb-1.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+	<div class="shrink-0 px-7 pt-4 pb-1.5 text-[13px] leading-[18px] font-medium tracking-normal text-m-sub">
 		外观
 	</div>
-	<Card variant="mobile" class="mx-4 mb-1.5">
+	<Card variant="mobile" class="mx-4 mb-0">
 		<button
 			data-slot="surface-button"
 			type="button"
@@ -461,22 +493,25 @@
 			</span>
 			<span class="min-w-0 flex-1">
 				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">主题设置</span>
-				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
-					换一个你喜欢的界面颜色
+				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+					浅色、深色、暖橙、柔粉、薰衣草 5 套配色
 				</span>
 			</span>
-			<span class="flex-none text-[15px] leading-[20px] font-normal text-m-muted">
+			<span class="flex-none text-[15px] leading-[20px] font-normal text-m-sub">
 				{mobileTheme.label}
 			</span>
 			<ChevronRight size={16} strokeWidth={1.75} class="flex-none text-m-dim" aria-hidden="true" />
 		</button>
 
-		<div class="flex min-h-[52px] items-center gap-3 border-b-[0.5px] border-m-line px-4 py-2.5 last:border-b-0">
+		<div class="flex min-h-[56px] items-center gap-3 border-b-[0.5px] border-m-line px-4 py-2.5 last:border-b-0">
 			<span class="grid size-[30px] flex-none place-items-center rounded-[8px] bg-[#5856D6] text-white" aria-hidden="true">
 				<Flag size={16} strokeWidth={1.75} />
 			</span>
 			<div class="min-w-0 flex-1">
 				<div class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">节点图标</div>
+				<div class="mt-0.5 truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+					字母或国旗，未识别显示默认图标
+				</div>
 			</div>
 			<SegmentedControl.Root
 				variant="mobile"
@@ -490,12 +525,9 @@
 			</SegmentedControl.Root>
 		</div>
 	</Card>
-	<p class="shrink-0 px-7 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
-		认不出地区的节点，会显示默认小图标。
-	</p>
 
 	<!-- 关于 -->
-	<div class="shrink-0 px-7 pt-5 pb-1.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+	<div class="shrink-0 px-7 pt-4 pb-1.5 text-[13px] leading-[18px] font-medium tracking-normal text-m-sub">
 		关于
 	</div>
 	<Card variant="mobile" class="mx-4 mb-0">
@@ -510,8 +542,8 @@
 			</span>
 			<span class="min-w-0 flex-1">
 				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">检查更新</span>
-				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
-					看看软件和内核有没有新版
+				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+					检查客户端与内核新版本、切换发布通道
 				</span>
 			</span>
 			<ChevronRight size={16} strokeWidth={1.75} class="flex-none text-m-dim" aria-hidden="true" />
@@ -528,35 +560,15 @@
 			</span>
 			<span class="min-w-0 flex-1">
 				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">关于我们</span>
-				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
-					看看官网、版本和开源说明
+				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+					客户端与内核版本、项目仓库与开源许可
 				</span>
 			</span>
-			<span class="max-w-[96px] flex-none truncate font-num tnum text-[15px] leading-[20px] font-normal text-m-muted">
+			<span class="max-w-[96px] flex-none truncate font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">
 				{aboutVersionLabel}
 			</span>
 			<ChevronRight size={16} strokeWidth={1.75} class="flex-none text-m-dim" aria-hidden="true" />
 		</button>
-
-		<button
-			data-slot="surface-button"
-			type="button"
-			class="flex min-h-[56px] w-full items-center gap-3 border-b-[0.5px] border-m-line px-4 py-2.5 text-left transition-colors duration-150 last:border-b-0 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
-			onclick={() => mobileNav.open('logs')}
-		>
-			<span class="grid size-[30px] flex-none place-items-center rounded-[8px] bg-[#636366] text-white" aria-hidden="true">
-				<FileText size={16} strokeWidth={1.75} />
-			</span>
-			<span class="min-w-0 flex-1">
-				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">日志</span>
-				<span class="mt-0.5 block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
-					出问题时用来看运行记录
-				</span>
-			</span>
-			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-muted">
-				{mobileApp.logs.length} 条
-			</span>
-			<ChevronRight size={16} strokeWidth={1.75} class="flex-none text-m-dim" aria-hidden="true" />
-		</button>
 	</Card>
+	</div>
 </div>

@@ -34,7 +34,7 @@ export interface DnsLeakAuditResult {
 
 export interface ProxyLeakAuditInput {
 	isConnected: boolean;
-	proxyMode: ProxyMode;
+	proxyMode: ProxyMode | null;
 	tunEnabled: boolean;
 	systemProxyEnabled: boolean;
 	excludedBypassCount: number;
@@ -72,7 +72,7 @@ export interface IceCandidateRecord {
 export interface ProxyProbeRuntimeInput {
 	isLiveBackend: boolean;
 	isConnected: boolean;
-	proxyMode: ProxyMode;
+	proxyMode: ProxyMode | null;
 	tunActiveConfirmed: boolean;
 	tunEnabled: boolean;
 	systemProxyEnabled: boolean;
@@ -95,7 +95,10 @@ export function buildProxyProbeRuntimeContext(
 ): ProxyProbeRuntimeContext {
 	const startedConnected = Boolean(input.isLiveBackend && input.isConnected);
 	const captureVerified = Boolean(
-		startedConnected && input.tunActiveConfirmed && input.proxyMode !== 'direct',
+		startedConnected &&
+			input.tunActiveConfirmed &&
+			input.proxyMode !== null &&
+			input.proxyMode !== 'direct',
 	);
 	const runtimeContextRevision =
 		typeof input.runtimeContextRevision === 'number' &&
@@ -106,7 +109,7 @@ export function buildProxyProbeRuntimeContext(
 		input.isLiveBackend ? 'live' : 'demo',
 		input.isConnected ? 'connected' : 'disconnected',
 		captureVerified ? 'capture-verified' : 'capture-unverified',
-		`mode:${input.proxyMode}`,
+		`mode:${input.proxyMode ?? 'unconfirmed'}`,
 		`tun:${input.tunActiveConfirmed ? 'active' : input.tunEnabled ? 'desired' : 'off'}`,
 		`sysproxy:${input.systemProxyEnabled ? 'on' : 'off'}`,
 		`pid:${input.processPid ?? 'none'}`,
@@ -178,7 +181,8 @@ export function formatDnsModeLabel(mode: DnsMode): string {
 	return '已关闭';
 }
 
-export function formatProxyModeLabel(mode: ProxyMode): string {
+export function formatProxyModeLabel(mode: ProxyMode | null): string {
+	if (mode === null) return '未确认';
 	if (mode === 'global') return '全局代理';
 	if (mode === 'direct') return '直连模式';
 	return '规则分流';
@@ -300,6 +304,9 @@ export function evaluateProxyLeakAudit(input: ProxyLeakAuditInput): ProxyLeakAud
 	if (!input.isConnected) {
 		risks.push('应用代理未连接；结果反映当前系统网络路径，非本应用代理出口。');
 	}
+	if (input.isConnected && input.proxyMode === null) {
+		risks.push('当前代理模式未确认，请先刷新状态或重新确认代理模式。');
+	}
 	if (input.isConnected && input.proxyMode === 'direct') {
 		risks.push('当前处于「直连模式」，代理节点不会接管流量。');
 	}
@@ -331,7 +338,7 @@ export function evaluateProxyLeakAudit(input: ProxyLeakAuditInput): ProxyLeakAud
 			id: 'proxy-mode',
 			label: '代理模式',
 			value: formatProxyModeLabel(input.proxyMode),
-			tone: input.proxyMode === 'direct' ? 'warn' : 'neutral',
+			tone: input.proxyMode === 'direct' || input.proxyMode === null ? 'warn' : 'neutral',
 		},
 		{
 			id: 'takeover',
@@ -349,7 +356,9 @@ export function evaluateProxyLeakAudit(input: ProxyLeakAuditInput): ProxyLeakAud
 
 	const overallTone: AuditTone = !input.isConnected
 		? 'risk'
-		: input.proxyMode === 'direct' || (!input.tunEnabled && !input.systemProxyEnabled)
+		: input.proxyMode === null ||
+			  input.proxyMode === 'direct' ||
+			  (!input.tunEnabled && !input.systemProxyEnabled)
 			? 'warn'
 			: input.excludedBypassCount > 0
 				? 'info'
@@ -357,11 +366,13 @@ export function evaluateProxyLeakAudit(input: ProxyLeakAuditInput): ProxyLeakAud
 
 	const headline = !input.isConnected
 		? '配置检查：代理未连接'
-		: input.proxyMode === 'direct'
-			? '配置检查：当前为直连模式'
-			: !input.tunEnabled && !input.systemProxyEnabled
-				? '配置检查：未开启流量接管'
-				: '配置检查：代理接管已就绪';
+		: input.proxyMode === null
+			? '配置检查：代理模式未确认'
+			: input.proxyMode === 'direct'
+				? '配置检查：当前为直连模式'
+				: !input.tunEnabled && !input.systemProxyEnabled
+					? '配置检查：未开启流量接管'
+					: '配置检查：代理接管已就绪';
 
 	const summary =
 		risks.length > 0

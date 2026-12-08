@@ -43,33 +43,28 @@
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
-	<header class="shrink-0 px-4 pt-4 pb-3">
-		<div class="flex items-start justify-between gap-3">
-			<div class="min-w-0">
-				<h1 class="text-[22px] leading-[28px] font-semibold tracking-normal text-m-text">连接</h1>
-				<p class="font-num tnum mt-0.5 truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
-					{mobileApp.activeConnectionCounts.total} 条活动 · 代理 {mobileApp.activeConnectionCounts.proxy} · 直连 {mobileApp.activeConnectionCounts.direct}
-				</p>
-			</div>
+	<header class="shrink-0 bg-m-bg px-4 pt-[env(safe-area-inset-top,0px)]">
+		<div class="relative flex h-[48px] items-center justify-end">
+			<h1 class="pointer-events-none absolute left-1/2 -translate-x-1/2 truncate text-center text-[17px] leading-[1.25] font-semibold m-android:font-bold tracking-[-0.015em] text-m-text">连接</h1>
 
-			<div class="flex h-7 shrink-0 items-center">
+			<div class="z-10 flex shrink-0 items-center">
 				<button
 					data-slot="surface-button"
 					type="button"
 					disabled={!mobileApp.flowCloseSupported || mobileApp.connections.length === 0}
 					onclick={() => mobileNav.openSheet({ kind: 'connections-close-all' })}
-					class="-my-2 inline-flex min-h-[44px] items-center justify-end py-3 text-[15px] leading-[20px] font-normal tracking-normal text-m-red active:opacity-70 disabled:pointer-events-none disabled:opacity-35 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+					class="-mr-1 inline-flex min-h-[44px] items-center justify-end px-1 text-[15px] leading-[20px] font-medium tracking-normal text-m-red active:opacity-70 disabled:pointer-events-none disabled:opacity-35 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 				>
 					批量关闭
 				</button>
 			</div>
 		</div>
-		{#if !mobileApp.flowCloseSupported}
-			<p class="mt-1 text-[13px] leading-[18px] font-normal text-m-muted">
-				暂不支持手动断开连接
-			</p>
-		{/if}
 	</header>
+	{#if !mobileApp.flowCloseSupported}
+		<p class="shrink-0 px-4 pb-1.5 text-center text-[12px] leading-[16px] font-normal text-m-sub">
+			暂不支持手动断开连接
+		</p>
+	{/if}
 
 	<div class="flex flex-none flex-wrap items-center gap-2 px-4 pb-2.5">
 		{#each ROUTE_CHIPS as chip (chip.id)}

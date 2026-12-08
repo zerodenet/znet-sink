@@ -32,6 +32,8 @@ fn allowed_tun_field(field: &str) -> bool {
             | "excludeCidrs"
             | "dualStack"
             | "dnsHijack"
+            | "sniff"
+            | "sniffOverrideDestination"
             | "autoRoute"
             | "strictRoute"
     )

@@ -74,6 +74,8 @@ export interface AppTunConfig {
   excludeCidrs: string[];
   dualStack: boolean;
   dnsHijack: boolean;
+  sniff?: boolean;
+  sniffOverrideDestination?: boolean;
 }
 
 export interface AppDnsConfig {
@@ -164,6 +166,8 @@ export interface AppTunConfigPatch {
   excludeCidrs?: string[];
   dualStack?: boolean;
   dnsHijack?: boolean;
+  sniff?: boolean;
+  sniffOverrideDestination?: boolean;
 }
 
 export interface AppDnsConfigPatch {

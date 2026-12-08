@@ -55,12 +55,29 @@ pub async fn kernel_install_version(
 
 #[tauri::command]
 pub async fn kernel_detect_version(state: State<'_, AppState>) -> AppResult<KernelVersionDetect> {
-    // Read-only — available in both lite and pro mode
-    let config: AppCoreConfig = { common::lock(state.app_config(), "app_config")?.core.clone() };
-    // Process spawn — must run on blocking thread to avoid freezing UI
-    tauri::async_runtime::spawn_blocking(move || kernel_manager::detect_installed_version(&config))
+    #[cfg(target_os = "android")]
+    {
+        let _ = state;
+        return tauri::async_runtime::spawn_blocking(
+            crate::mobile_host::android_vpn::detect_kernel_version,
+        )
+        .await
+        .map_err(|e| {
+            crate::errors::AppError::internal(format!("version detect thread panicked: {e}"))
+        });
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        // Read-only — available in both lite and pro mode
+        let config: AppCoreConfig =
+            { common::lock(state.app_config(), "app_config")?.core.clone() };
+        // Process spawn — must run on blocking thread to avoid freezing UI
+        tauri::async_runtime::spawn_blocking(move || {
+            kernel_manager::detect_installed_version(&config)
+        })
         .await
         .map_err(|e| {
             crate::errors::AppError::internal(format!("version detect thread panicked: {e}"))
         })?
+    }
 }

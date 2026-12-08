@@ -47,3 +47,30 @@ fn both_mobile_platforms_explain_pending_capabilities_without_creating_runtime_f
     }
     assert!(snapshot_for("desktop").unsupported_capabilities.is_empty());
 }
+
+#[test]
+fn mobile_application_manages_app_state_before_app_run_and_not_inside_setup() {
+    let source = include_str!("application.rs");
+    let code_only: String = source
+        .lines()
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !code_only.contains(".setup("),
+        "Tauri v2 creates configured WebView windows before running `.setup()`; mobile `AppState` must be managed after `.build()` and before `app.run()`"
+    );
+    let build_idx = code_only
+        .find(".build(tauri::generate_context!())")
+        .expect("mobile application must build Tauri app");
+    let init_idx = code_only
+        .find("initialize_mobile_app(&app)")
+        .expect("mobile application must initialize state explicitly");
+    let run_idx = code_only
+        .find("app.run(")
+        .expect("mobile application must run event loop");
+    assert!(
+        build_idx < init_idx && init_idx < run_idx,
+        "mobile state initialization must execute after `.build()` and strictly before `app.run()`"
+    );
+}

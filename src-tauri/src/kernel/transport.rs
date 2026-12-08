@@ -63,11 +63,30 @@ pub struct EventStream {
     reader: BufReader<Box<dyn ReadWrite>>,
 }
 
+/// Logical transport name and endpoint path for Android's in-process JNI VPN bridge.
+pub const ANDROID_JNI_TRANSPORT: &str = "android-jni";
+pub const ANDROID_VPN_ENDPOINT_PATH: &str = "android://znet-vpn-service";
+
+/// Return the canonical logical endpoint for Android's JNI VPN control bridge.
+pub fn android_default_endpoint() -> CoreEndpoint {
+    CoreEndpoint {
+        transport: ANDROID_JNI_TRANSPORT,
+        path: ANDROID_VPN_ENDPOINT_PATH.to_string(),
+    }
+}
+
 /// Return the platform-specific default endpoint for the given kernel name.
 ///
 /// On Windows, uses a well known named pipe: `\\.\pipe\zero-control`.
+/// On Android, uses the logical JNI VPN bridge endpoint without reading `HOME`.
 /// On Unix, uses the Zero daemon default: `~/.zero/control.sock`.
 pub fn default_endpoint(kernel_name: &str) -> AppResult<CoreEndpoint> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = kernel_name;
+        return Ok(android_default_endpoint());
+    }
+    #[cfg(not(target_os = "android"))]
     Ok(CoreEndpoint {
         transport: transport_name(),
         path: default_socket_path(kernel_name)?,
@@ -158,6 +177,8 @@ impl EventStream {
 pub fn transport_name() -> &'static str {
     if cfg!(windows) {
         "named-pipe"
+    } else if cfg!(target_os = "android") {
+        ANDROID_JNI_TRANSPORT
     } else {
         "unix-socket"
     }
@@ -168,7 +189,12 @@ fn default_socket_path(kernel_name: &str) -> AppResult<String> {
     Ok(format!(r"\\.\pipe\{kernel_name}-control"))
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "android")]
+fn default_socket_path(_kernel_name: &str) -> AppResult<String> {
+    Ok(ANDROID_VPN_ENDPOINT_PATH.to_string())
+}
+
+#[cfg(all(unix, not(target_os = "android")))]
 fn default_socket_path(_kernel_name: &str) -> AppResult<String> {
     // Default Zero daemon socket: ~/.zero/control.sock
     let home = dirs::home_dir().ok_or_else(|| AppError {

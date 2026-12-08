@@ -8,10 +8,14 @@ import {
   getAppErrorInfo,
   getClientSettings,
   getGuiConnections,
+  getGuiTrafficStats,
   getLogs,
   getProfileSettings,
   guiApplyDnsConfig,
+  guiConnect,
+  guiDisconnect,
   guiSelectPolicy,
+  applyTunSettings,
   updateAppConfig,
 } from '$lib/services/core';
 import {
@@ -743,6 +747,34 @@ export function buildMobileDnsPatch(
     throw new Error(result.error);
   }
   return result.patch;
+}
+
+export function readEffectiveTunDualStack(cfg: AppConfig | null | undefined): boolean {
+  const edit = cfg?.clientEdits?.['tun.dualStack'];
+  if (typeof edit === 'boolean') return edit;
+  return Boolean(cfg?.tun?.dualStack);
+}
+
+export function readEffectiveTunMtu(cfg: AppConfig | null | undefined): number {
+  const edit = cfg?.clientEdits?.['tun.mtu'];
+  const raw = typeof edit === 'number' ? edit : cfg?.tun?.mtu;
+  return typeof raw === 'number' && Number.isInteger(raw) && raw > 0 ? raw : DEFAULT_TUN_MTU;
+}
+
+export function readEffectiveTunSniff(cfg: AppConfig | null | undefined): boolean {
+  const edit = cfg?.clientEdits?.['tun.sniff'];
+  if (typeof edit === 'boolean') return edit;
+  if (typeof cfg?.tun?.sniff === 'boolean') return cfg.tun.sniff;
+  return true;
+}
+
+export function readEffectiveTunSniffOverrideDestination(cfg: AppConfig | null | undefined): boolean {
+  const edit = cfg?.clientEdits?.['tun.sniffOverrideDestination'];
+  if (typeof edit === 'boolean') return edit;
+  if (typeof cfg?.tun?.sniffOverrideDestination === 'boolean') {
+    return cfg.tun.sniffOverrideDestination;
+  }
+  return true;
 }
 
 export function readTunBypassLanFromConfig(
@@ -1732,6 +1764,176 @@ export function formatMobileErrorMessage(err: unknown, fallback: string): string
   return message || fallback;
 }
 
+export interface MobileLivePollingScope {
+  traffic: boolean;
+  connections: boolean;
+  nodes: boolean;
+}
+
+export function resolveMobileLivePollingScope(input: {
+  isLiveBackend: boolean;
+  isConnected: boolean;
+  pageVisible: boolean;
+  activeTab: string;
+  activeRoutePage: string | null;
+}): MobileLivePollingScope {
+  if (!input.isLiveBackend || !input.isConnected || !input.pageVisible) {
+    return { traffic: false, connections: false, nodes: false };
+  }
+  const route = input.activeRoutePage;
+  const traffic =
+    route === 'traffic-stats' ||
+    (!route && (input.activeTab === 'home' || input.activeTab === 'settings'));
+  const connections =
+    route === 'connection-detail' ||
+    (!route &&
+      (input.activeTab === 'home' ||
+        input.activeTab === 'connections' ||
+        input.activeTab === 'settings'));
+  const nodes =
+    route === 'group-detail' ||
+    route === 'node-search' ||
+    (!route && (input.activeTab === 'home' || input.activeTab === 'nodes'));
+  return { traffic, connections, nodes };
+}
+
+export function resolveMobileSessionBytes(input: {
+  isMobileRuntime: boolean;
+  isConnected: boolean;
+  captureSessionBytes: number;
+  totalBytes: number;
+}): number {
+  const sessionBytes = Number.isFinite(input.captureSessionBytes)
+    ? Math.max(0, input.captureSessionBytes)
+    : 0;
+  if (!input.isMobileRuntime) {
+    return sessionBytes;
+  }
+  if (!input.isConnected) {
+    return 0;
+  }
+  const totalBytes = Number.isFinite(input.totalBytes) ? Math.max(0, input.totalBytes) : 0;
+  return Math.max(sessionBytes, totalBytes);
+}
+
+export function resolveMobileConnectionVisualState(input: {
+  demoMode: boolean;
+  demoConnState: ConnectionVisualState;
+  mobileConnecting: boolean;
+  guiIsConnecting: boolean;
+  guiIsConnected: boolean;
+  guiConnectionState: string | null | undefined;
+  platform: Pick<MobilePlatformSnapshot, 'mobile' | 'vpnSupported' | 'vpnState'> | null;
+}): ConnectionVisualState {
+  if (input.demoMode) return input.demoConnState;
+  if (input.mobileConnecting || input.guiIsConnecting) return 'connecting';
+  if (input.platform?.mobile && input.platform.vpnSupported) {
+    // Distinguish service possession from active takeover: if the platform
+    // snapshot is no longer `taken-over` (e.g. `not-authorized` / `off` after
+    // system revocation) OR the refreshed authoritative connection status is
+    // already non-connected, immediately return `disconnected` so stale cached
+    // platform state can never override an authoritative disconnect.
+    if (input.platform.vpnState !== 'taken-over') {
+      return 'disconnected';
+    }
+    if (
+      input.guiConnectionState !== null &&
+      input.guiConnectionState !== undefined &&
+      !input.guiIsConnected &&
+      input.guiConnectionState !== 'connected'
+    ) {
+      return 'disconnected';
+    }
+    return 'connected';
+  }
+  if (input.guiIsConnected || input.guiConnectionState === 'connected') {
+    return 'connected';
+  }
+  return 'disconnected';
+}
+
+export function shouldApplyLiveSessionUpdate(input: {
+  capturedEpoch: number;
+  currentEpoch: number;
+  isConnected: boolean;
+}): boolean {
+  return input.capturedEpoch === input.currentEpoch && input.isConnected;
+}
+
+export function resolveMobileProxyMode(input: {
+  demoMode: boolean;
+  demoProxyMode: ProxyMode;
+  proxyModeStatus: { currentMode: ProxyMode | null } | null | undefined;
+}): ProxyMode | null {
+  if (input.demoMode) return input.demoProxyMode;
+  return input.proxyModeStatus?.currentMode ?? null;
+}
+
+export function shouldMobilePowerToggleDisconnect(input: {
+  isConnected: boolean;
+  isConnecting: boolean;
+  vpnState: string | null | undefined;
+  connectionStage: string | null | undefined;
+}): boolean {
+  return (
+    input.isConnected ||
+    input.isConnecting ||
+    input.vpnState === 'recovering' ||
+    input.vpnState === 'starting' ||
+    input.connectionStage === 'recovering' ||
+    input.connectionStage === 'stopping'
+  );
+}
+
+export type MobilePowerOpKind = 'connect' | 'disconnect';
+
+export function resolveMobilePowerOpAction(input: {
+  mobileCanDisconnect: boolean;
+  activeOpToken: number | null;
+  activeOpKind: MobilePowerOpKind | null;
+}): 'disconnect' | 'connect' | 'ignore' {
+  if (input.mobileCanDisconnect || input.activeOpKind === 'connect') {
+    if (input.activeOpKind === 'disconnect') {
+      return 'ignore';
+    }
+    return 'disconnect';
+  }
+  if (input.activeOpToken !== null) {
+    return 'ignore';
+  }
+  return 'connect';
+}
+
+export interface PlatformSnapshotCommitState {
+  currentEpoch: number;
+  lastCommittedSeq: number;
+  platform: MobilePlatformSnapshot | null;
+}
+
+export function commitPlatformSnapshot(
+  state: PlatformSnapshotCommitState,
+  snapshot: MobilePlatformSnapshot,
+  expectedEpoch: number,
+  requestSeq: number,
+): {
+  committed: boolean;
+  platform: MobilePlatformSnapshot | null;
+  lastCommittedSeq: number;
+} {
+  if (expectedEpoch !== state.currentEpoch || requestSeq < state.lastCommittedSeq) {
+    return {
+      committed: false,
+      platform: state.platform,
+      lastCommittedSeq: state.lastCommittedSeq,
+    };
+  }
+  return {
+    committed: true,
+    platform: snapshot,
+    lastCommittedSeq: requestSeq,
+  };
+}
+
 function hasTauriBackend(): boolean {
   if (!browser) return false;
   return '__TAURI_INTERNALS__' in window;
@@ -1764,7 +1966,7 @@ const DEV_DEMO_ALLOWED = import.meta.env.DEV;
 
 class MobileV2AppStore {
   readonly canToggleDemo = DEV_DEMO_ALLOWED;
-  readonly sniffingSupported = false;
+  readonly sniffingSupported = true;
 
   // Demo / preview state (compiled & available ONLY in DEV builds; store-layer only)
   private _demoMode = $state(false);
@@ -1825,7 +2027,7 @@ class MobileV2AppStore {
       this.connectionState,
       isConnected ? 'connected' : 'disconnected',
       tunActiveConfirmed ? 'tun-confirmed' : 'tun-unconfirmed',
-      `mode:${proxyMode}`,
+      `mode:${proxyMode ?? 'unconfirmed'}`,
       `tun:${tunEnabled ? 'on' : 'off'}`,
       `sysproxy:${systemProxyEnabled ? 'on' : 'off'}`,
       `core:${connection?.coreAvailable ? 'ok' : 'no'}:${connection?.processState ?? 'none'}`,
@@ -1926,7 +2128,11 @@ class MobileV2AppStore {
   dnsEffectiveDigest = $state<string | null>(null);
   dnsAppConfig = $state<AppDnsConfig | undefined>(undefined);
   ipv6Enabled = $state(false);
-  sniffEnabled = $state(false);
+  tunSniffEnabled = $state(true);
+  tunSniffOverrideDestination = $state(true);
+  get sniffEnabled(): boolean {
+    return this.tunSniffEnabled;
+  }
   tunBypassLan = $state(true);
   autoStartEnabled = $state(false);
   nodeIconStyle = $state<NodeIconStyle>('letter');
@@ -1934,6 +2140,12 @@ class MobileV2AppStore {
   connProtocolFilter = $state<ConnProtocolFilter>('all');
   appBypassMode = $state<'whitelist' | 'blacklist'>('blacklist');
   bypassApps = $state<MobileBypassAppItem[]>([]);
+  private mobileOpSeq = 0;
+  private activeMobileOpToken = $state<number | null>(null);
+  private activeMobileOpKind = $state<MobilePowerOpKind | null>(null);
+  private get mobileConnecting(): boolean {
+    return this.activeMobileOpToken !== null;
+  }
 
   // Domain collections (backed by real Tauri commands or demoMode)
   private _profiles = $state<MobileProfileItem[]>([]);
@@ -1995,6 +2207,13 @@ class MobileV2AppStore {
   private probeRunSeq = 0;
   private systemStatusSeq = 0;
   private uptimeTimer: number | null = null;
+  private liveSessionEpoch = 0;
+  private platformRequestSeq = 0;
+  private lastCommittedPlatformSeq = 0;
+  private liveVpnStatusInFlight = false;
+  private liveTrafficInFlight = false;
+  private liveConnectionsInFlight = false;
+  private liveNodesInFlight = false;
   private realUptimeSec = $state(0);
   private pendingImportSubscriptionByUrl = new Map<string, string>();
   private lastCreatedImportSubscriptionId: string | null = null;
@@ -2109,10 +2328,15 @@ class MobileV2AppStore {
   // ── Derived View State ───────────────────────────────────────────────
 
   get connectionState(): ConnectionVisualState {
-    if (this.demoMode) return this.demoConnState;
-    if (guiState.isConnecting) return 'connecting';
-    if (guiState.isConnected || guiState.connection?.state === 'connected') return 'connected';
-    return 'disconnected';
+    return resolveMobileConnectionVisualState({
+      demoMode: this.demoMode,
+      demoConnState: this.demoConnState,
+      mobileConnecting: this.mobileConnecting,
+      guiIsConnecting: guiState.isConnecting,
+      guiIsConnected: guiState.isConnected,
+      guiConnectionState: guiState.connection?.state,
+      platform: this.platform,
+    });
   }
 
   get isConnected(): boolean {
@@ -2130,13 +2354,37 @@ class MobileV2AppStore {
   get uptimeSeconds(): number {
     if (this.demoMode) return this.demoUptimeSec;
     if (!this.isConnected) return 0;
-    if (guiState.connection?.uptimeMs) return Math.floor(guiState.connection.uptimeMs / 1000);
-    return this.realUptimeSec;
+    // Reference realUptimeSec so Svelte re-evaluates every 1s tick.
+    const tickSec = this.realUptimeSec;
+    const startedAt = guiState.connection?.startedAtUnixMs;
+    if (typeof startedAt === 'number' && Number.isFinite(startedAt) && startedAt > 0) {
+      return Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+    }
+    if (guiState.connection?.uptimeMs) {
+      return Math.max(Math.floor(guiState.connection.uptimeMs / 1000), tickSec);
+    }
+    return tickSec;
   }
 
-  get proxyMode(): ProxyMode {
-    if (this.demoMode) return this.demoProxyMode;
-    return guiState.proxyMode?.currentMode ?? 'rule';
+  get proxyMode(): ProxyMode | null {
+    return resolveMobileProxyMode({
+      demoMode: this.demoMode,
+      demoProxyMode: this.demoProxyMode,
+      proxyModeStatus: guiState.proxyMode,
+    });
+  }
+
+  get proxyModeUnconfirmed(): boolean {
+    if (this.demoMode) return false;
+    return (
+      (guiState.proxyMode !== null && guiState.proxyMode.currentMode === null) ||
+      (this.isConnected && this.proxyMode === null)
+    );
+  }
+
+  get proxyModeMessage(): string | null {
+    if (this.demoMode) return null;
+    return guiState.proxyMode?.message ?? null;
   }
 
   get systemProxySupported(): boolean {
@@ -2254,12 +2502,22 @@ class MobileV2AppStore {
 
   get sessionDownloadBytes(): number {
     if (this.demoMode) return this.isConnected ? this.demoSessionDownBytes : 0;
-    return overviewData.captureSessionDownBytes;
+    return resolveMobileSessionBytes({
+      isMobileRuntime: Boolean(this.platform?.mobile),
+      isConnected: this.isConnected,
+      captureSessionBytes: overviewData.captureSessionDownBytes,
+      totalBytes: overviewData.totalDownBytes,
+    });
   }
 
   get sessionUploadBytes(): number {
     if (this.demoMode) return this.isConnected ? this.demoSessionUpBytes : 0;
-    return overviewData.captureSessionUpBytes;
+    return resolveMobileSessionBytes({
+      isMobileRuntime: Boolean(this.platform?.mobile),
+      isConnected: this.isConnected,
+      captureSessionBytes: overviewData.captureSessionUpBytes,
+      totalBytes: overviewData.totalUpBytes,
+    });
   }
 
   get todayDownloadBytes(): number {
@@ -2369,6 +2627,8 @@ class MobileV2AppStore {
         this.demoUptimeSec += 1;
       } else if (!this.demoMode && this.isConnected) {
         this.realUptimeSec += 1;
+      } else if (!this.demoMode && this.realUptimeSec !== 0) {
+        this.realUptimeSec = 0;
       }
     }, 1000);
     return () => {
@@ -2430,11 +2690,10 @@ class MobileV2AppStore {
         ? cfg.urlTest.toleranceMs
         : DEFAULT_URL_TEST_TOLERANCE_MS;
     this.autoConnectEnabled = Boolean(cfg.core?.autoConnect);
-    this.ipv6Enabled = Boolean(cfg.tun?.dualStack);
-    this.tunMtu =
-      typeof cfg.tun?.mtu === 'number' && Number.isInteger(cfg.tun.mtu) && cfg.tun.mtu > 0
-        ? cfg.tun.mtu
-        : DEFAULT_TUN_MTU;
+    this.ipv6Enabled = readEffectiveTunDualStack(cfg);
+    this.tunMtu = readEffectiveTunMtu(cfg);
+    this.tunSniffEnabled = readEffectiveTunSniff(cfg);
+    this.tunSniffOverrideDestination = readEffectiveTunSniffOverrideDestination(cfg);
     this.tunBypassLan = readTunBypassLanFromConfig(cfg.bypass);
     this.tunCustomBypassRules = extractCustomBypassRules(cfg.bypass);
   }
@@ -2463,6 +2722,15 @@ class MobileV2AppStore {
       settings.urlTest.toleranceMs >= 0
         ? settings.urlTest.toleranceMs
         : DEFAULT_URL_TEST_TOLERANCE_MS;
+    if (typeof settings.tun?.dualStack === 'boolean') {
+      this.ipv6Enabled = settings.tun.dualStack;
+    }
+    if (typeof settings.tun?.sniff === 'boolean') {
+      this.tunSniffEnabled = settings.tun.sniff;
+    }
+    if (typeof settings.tun?.sniffOverrideDestination === 'boolean') {
+      this.tunSniffOverrideDestination = settings.tun.sniffOverrideDestination;
+    }
     this.tunMtu =
       typeof settings.tun?.mtu === 'number' && Number.isInteger(settings.tun.mtu) && settings.tun.mtu > 0
         ? settings.tun.mtu
@@ -2562,6 +2830,8 @@ class MobileV2AppStore {
       this.initialized = true;
       return;
     }
+    const epoch = this.liveSessionEpoch;
+    const platformSeq = ++this.platformRequestSeq;
     this.loading = true;
     try {
       const [
@@ -2597,7 +2867,22 @@ class MobileV2AppStore {
         this.refreshMobileSystemStatus(),
       ]);
 
-      if (platRes.status === 'fulfilled') this.platform = platRes.value;
+      if (platRes.status === 'fulfilled') {
+        this.commitPlatformSnapshot(platRes.value, epoch, platformSeq);
+      }
+      if (this.platform?.mobile && this.platform.vpnSupported && hasTauriBackend()) {
+        await Promise.allSettled([
+          guiState.refreshCoreOverview(),
+          guiState.refreshConnectionStatus(),
+          guiState.refreshTunStatus(),
+          guiState.refreshPolicyGroups(),
+          guiState.refreshProxyMode(),
+          guiState.refreshSelfTest(),
+        ]);
+        if (this.isConnected) {
+          await this.refreshLiveTraffic();
+        }
+      }
       if (cfgRes.status === 'fulfilled') {
         this.syncFromAppConfig(cfgRes.value);
       }
@@ -2674,7 +2959,17 @@ class MobileV2AppStore {
       }
 
       if (connRes.status === 'fulfilled') {
-        this.connections = this.mapGuiConnections(connRes.value.items);
+        if (
+          shouldApplyLiveSessionUpdate({
+            capturedEpoch: epoch,
+            currentEpoch: this.liveSessionEpoch,
+            isConnected: this.isConnected,
+          })
+        ) {
+          this.connections = this.mapGuiConnections(connRes.value.items);
+        } else if (!this.isConnected) {
+          this.connections = [];
+        }
       }
 
       if (logRes.status === 'fulfilled') {
@@ -2741,13 +3036,156 @@ class MobileV2AppStore {
     });
   }
 
+  private bumpLiveSessionEpoch(): number {
+    this.liveSessionEpoch += 1;
+    return this.liveSessionEpoch;
+  }
+
+  private commitPlatformSnapshot(
+    snapshot: MobilePlatformSnapshot,
+    expectedEpoch: number,
+    requestSeq: number,
+  ): boolean {
+    const result = commitPlatformSnapshot(
+      {
+        currentEpoch: this.liveSessionEpoch,
+        lastCommittedSeq: this.lastCommittedPlatformSeq,
+        platform: this.platform,
+      },
+      snapshot,
+      expectedEpoch,
+      requestSeq,
+    );
+    if (!result.committed) return false;
+    this.platform = result.platform;
+    this.lastCommittedPlatformSeq = result.lastCommittedSeq;
+    return true;
+  }
+
+  /**
+   * Refresh authoritative platform + connection status (e.g. on foreground
+   * resume or low-frequency connected poll) so system VPN revocation (`onRevoke`)
+   * immediately exits `connected`, halts uptime, and clears stale live telemetry.
+   */
+  async refreshAuthoritativeVpnStatus(): Promise<void> {
+    if (this.demoMode || !hasTauriBackend()) return;
+    if (this.liveVpnStatusInFlight) return;
+    const wasConnected = this.isConnected;
+    const epoch = this.liveSessionEpoch;
+    const platformSeq = ++this.platformRequestSeq;
+    this.liveVpnStatusInFlight = true;
+    try {
+      const [platRes] = await Promise.allSettled([
+        getMobilePlatformSnapshot(),
+        guiState.refreshConnectionStatus(),
+      ]);
+      if (platRes.status === 'fulfilled') {
+        if (!this.commitPlatformSnapshot(platRes.value, epoch, platformSeq)) {
+          return;
+        }
+      } else if (epoch !== this.liveSessionEpoch) {
+        return;
+      }
+      this.syncRuntimeContextRevision();
+      if (wasConnected && !this.isConnected) {
+        this.resetLiveSessionTelemetry();
+      }
+    } finally {
+      this.liveVpnStatusInFlight = false;
+    }
+  }
+
+  async refreshLiveTraffic(): Promise<void> {
+    if (this.demoMode || !hasTauriBackend() || !this.isConnected) return;
+    if (this.liveTrafficInFlight) return;
+    const epoch = this.liveSessionEpoch;
+    this.liveTrafficInFlight = true;
+    try {
+      const stats = await getGuiTrafficStats();
+      if (
+        !shouldApplyLiveSessionUpdate({
+          capturedEpoch: epoch,
+          currentEpoch: this.liveSessionEpoch,
+          isConnected: this.isConnected,
+        })
+      ) {
+        return;
+      }
+      if (!overviewData.captureSessionActive) {
+        overviewData.beginCaptureSession();
+      }
+      overviewData.applyTrafficRateSample({
+        uploadBytesPerSec: stats.uploadBytesPerSec,
+        downloadBytesPerSec: stats.downloadBytesPerSec,
+        totalUploadBytes: stats.totalUploadBytes,
+        totalDownloadBytes: stats.totalDownloadBytes,
+        connectionCount: stats.connectionCount,
+        sampledAtUnixMs: Date.now(),
+        stable: stats.stable ?? true,
+      });
+    } catch {
+      // Preserve last known traffic sample on transient IPC failure.
+    } finally {
+      this.liveTrafficInFlight = false;
+    }
+  }
+
   async refreshLiveConnections(): Promise<void> {
-    if (this.demoMode) return;
+    if (this.demoMode || !this.isConnected) return;
+    if (this.liveConnectionsInFlight) return;
+    const epoch = this.liveSessionEpoch;
+    this.liveConnectionsInFlight = true;
     try {
       const res = await getGuiConnections({ limit: 80 });
+      if (
+        !shouldApplyLiveSessionUpdate({
+          capturedEpoch: epoch,
+          currentEpoch: this.liveSessionEpoch,
+          isConnected: this.isConnected,
+        })
+      ) {
+        return;
+      }
       this.connections = this.mapGuiConnections(res.items);
     } catch {
       // Preserve last known connection snapshot on transient IPC failure.
+    } finally {
+      this.liveConnectionsInFlight = false;
+    }
+  }
+
+  async refreshLiveNodes(): Promise<void> {
+    if (this.demoMode || !hasTauriBackend() || !this.isConnected) return;
+    if (this.liveNodesInFlight) return;
+    const epoch = this.liveSessionEpoch;
+    this.liveNodesInFlight = true;
+    try {
+      await Promise.allSettled([
+        guiState.refreshPolicyGroups(),
+        guiState.refreshProxyMode(),
+      ]);
+      if (
+        !shouldApplyLiveSessionUpdate({
+          capturedEpoch: epoch,
+          currentEpoch: this.liveSessionEpoch,
+          isConnected: this.isConnected,
+        })
+      ) {
+        return;
+      }
+      this.syncNodesFromGuiState();
+    } finally {
+      this.liveNodesInFlight = false;
+    }
+  }
+
+  resetLiveSessionTelemetry(): void {
+    if (this.demoMode) return;
+    this.bumpLiveSessionEpoch();
+    this.connections = [];
+    this.realUptimeSec = 0;
+    if (overviewData.captureSessionActive) {
+      overviewData.endCaptureSession();
     }
   }
 
@@ -2908,9 +3346,20 @@ class MobileV2AppStore {
     this.inlineStatusHint = null;
     this.lastActionError = null;
 
-    if (!this.isConnected && !this.isConnecting && this.profiles.length === 0) {
-      this.showToast('请先导入配置文件');
-      return false;
+    const mobileCanDisconnect =
+      Boolean(this.platform?.mobile && this.vpnSupported) &&
+      shouldMobilePowerToggleDisconnect({
+        isConnected: this.isConnected,
+        isConnecting: this.isConnecting,
+        vpnState: this.platform?.vpnState,
+        connectionStage: guiState.connection?.stage,
+      });
+
+    if (!mobileCanDisconnect) {
+      if (!this.isConnected && !this.isConnecting && this.profiles.length === 0) {
+        this.showToast('请先导入配置文件');
+        return false;
+      }
     }
 
     if (DEV_DEMO_ALLOWED && this.demoMode) {
@@ -2930,6 +3379,128 @@ class MobileV2AppStore {
     if (this.platform?.mobile && !this.vpnSupported) {
       this.inlineStatusHint = '安卓内核尚未接入';
       return false;
+    }
+
+    if (this.platform?.mobile && this.vpnSupported) {
+      const opAction = resolveMobilePowerOpAction({
+        mobileCanDisconnect,
+        activeOpToken: this.activeMobileOpToken,
+        activeOpKind: this.activeMobileOpKind,
+      });
+      if (opAction === 'ignore') {
+        return false;
+      }
+      if (opAction === 'disconnect') {
+        const opToken = ++this.mobileOpSeq;
+        this.activeMobileOpToken = opToken;
+        this.activeMobileOpKind = 'disconnect';
+        this.bumpLiveSessionEpoch();
+        try {
+          await guiDisconnect();
+          this.bumpLiveSessionEpoch();
+          await Promise.allSettled([guiState.refreshAll(), this.refreshAll()]);
+          if (this.activeMobileOpToken !== opToken) {
+            return false;
+          }
+          this.activeMobileOpToken = null;
+          this.activeMobileOpKind = null;
+          if (!this.isConnected) {
+            this.resetLiveSessionTelemetry();
+            if (mobileNav.sheet?.kind === 'error') {
+              mobileNav.closeSheet();
+            }
+          }
+          return !this.isConnected;
+        } catch (err) {
+          if (this.activeMobileOpToken !== opToken) {
+            return false;
+          }
+          await Promise.allSettled([guiState.refreshConnectionStatus(), this.refreshAll()]);
+          if (this.activeMobileOpToken !== opToken) {
+            return false;
+          }
+          const message = formatMobileErrorMessage(err, '断开 VPN 失败，请重试');
+          this.lastActionError = message;
+          this.activeMobileOpToken = null;
+          this.activeMobileOpKind = null;
+          this.openErrorSheet({
+            title: '断开失败',
+            message,
+            detail: message,
+            onRetry: () => this.togglePower(),
+          });
+          return false;
+        } finally {
+          if (this.activeMobileOpToken === opToken) {
+            this.activeMobileOpToken = null;
+            this.activeMobileOpKind = null;
+          }
+        }
+      }
+
+      if (!this.hasActiveProfile) {
+        this.showToast('请先导入配置文件');
+        return false;
+      }
+
+      const opToken = ++this.mobileOpSeq;
+      this.activeMobileOpToken = opToken;
+      this.activeMobileOpKind = 'connect';
+      this.bumpLiveSessionEpoch();
+      try {
+        await guiConnect();
+        if (this.activeMobileOpToken !== opToken) {
+          return false;
+        }
+        await Promise.allSettled([guiState.refreshAll(), this.refreshAll()]);
+        if (this.activeMobileOpToken !== opToken) {
+          return false;
+        }
+        this.activeMobileOpToken = null;
+        this.activeMobileOpKind = null;
+        if (!this.isConnected) {
+          const message =
+            guiState.connectionError ||
+            guiState.connection?.message ||
+            '未能建立连接，请检查网络权限与配置状态后重试。';
+          this.lastActionError = message;
+          this.openErrorSheet({
+            title: '连接失败',
+            message,
+            detail: message,
+            onRetry: () => this.togglePower(),
+          });
+          return false;
+        }
+        if (mobileNav.sheet?.kind === 'error') {
+          mobileNav.closeSheet();
+        }
+        return true;
+      } catch (err) {
+        if (this.activeMobileOpToken !== opToken) {
+          return false;
+        }
+        await Promise.allSettled([guiState.refreshConnectionStatus(), this.refreshAll()]);
+        if (this.activeMobileOpToken !== opToken) {
+          return false;
+        }
+        const message = formatMobileErrorMessage(err, '未能建立连接，请检查配置与网络权限后重试。');
+        this.lastActionError = message;
+        this.activeMobileOpToken = null;
+        this.activeMobileOpKind = null;
+        this.openErrorSheet({
+          title: '连接失败',
+          message,
+          detail: message,
+          onRetry: () => this.togglePower(),
+        });
+        return false;
+      } finally {
+        if (this.activeMobileOpToken === opToken) {
+          this.activeMobileOpToken = null;
+          this.activeMobileOpKind = null;
+        }
+      }
     }
 
     if (this.isConnected || this.isConnecting) {
@@ -4823,7 +5394,7 @@ class MobileV2AppStore {
     if (!this.demoMode) {
       try {
         const updated = await updateAppConfig({ tun: { dualStack: enabled } });
-        this.lastAppConfig = updated;
+        this.syncFromAppConfig(updated);
       } catch {
         this.ipv6Enabled = prev;
         this.showToast('保存 IPv6 设置失败');
@@ -4855,13 +5426,56 @@ class MobileV2AppStore {
     }
   }
 
-  setSniffEnabled(enabled: boolean) {
-    if (!this.sniffingSupported) {
-      this.sniffEnabled = false;
-      this.showToast('流量嗅探待内核支持');
-      return;
+  async setTunSniffEnabled(enabled: boolean): Promise<boolean> {
+    const prev = this.tunSniffEnabled;
+    this.lastActionError = null;
+    this.tunSniffEnabled = enabled;
+    if (this.demoMode) {
+      this.showToast(enabled ? '已开启流量嗅探' : '已关闭流量嗅探');
+      return true;
     }
-    this.sniffEnabled = enabled;
+    try {
+      const updated = await applyTunSettings({ sniff: enabled });
+      this.syncFromAppConfig(updated);
+      this.showToast(this.tunSniffEnabled ? '已开启流量嗅探' : '已关闭流量嗅探');
+      return true;
+    } catch (err) {
+      this.tunSniffEnabled = prev;
+      const msg = formatMobileErrorMessage(err, '保存流量嗅探设置失败');
+      this.lastActionError = msg;
+      this.showToast(msg);
+      return false;
+    }
+  }
+
+  async setTunSniffOverrideDestination(enabled: boolean): Promise<boolean> {
+    const prev = this.tunSniffOverrideDestination;
+    this.lastActionError = null;
+    this.tunSniffOverrideDestination = enabled;
+    if (this.demoMode) {
+      this.showToast(enabled ? '已开启嗅探结果覆盖目标地址' : '已关闭嗅探结果覆盖目标地址');
+      return true;
+    }
+    try {
+      const updated = await applyTunSettings({ sniffOverrideDestination: enabled });
+      this.syncFromAppConfig(updated);
+      this.showToast(
+        this.tunSniffOverrideDestination
+          ? '已开启嗅探结果覆盖目标地址'
+          : '已关闭嗅探结果覆盖目标地址',
+      );
+      return true;
+    } catch (err) {
+      this.tunSniffOverrideDestination = prev;
+      const msg = formatMobileErrorMessage(err, '保存嗅探覆盖设置失败');
+      this.lastActionError = msg;
+      this.showToast(msg);
+      return false;
+    }
+  }
+
+  async setSniffEnabled(enabled: boolean): Promise<boolean> {
+    return this.setTunSniffEnabled(enabled);
   }
 
   async setAutoStartEnabled(enabled: boolean): Promise<boolean> {

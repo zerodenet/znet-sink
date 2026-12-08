@@ -5,10 +5,14 @@ import android.app.PendingIntent
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
+import android.net.VpnService
 import android.os.Build
 import android.util.Base64
 import android.webkit.WebView
+import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResult
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
@@ -238,11 +242,450 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
         var selectionTimeout: ScheduledFuture<*>? = null
     }
     private val active = AtomicReference<Operation?>(null)
+    private class PendingVpnPrepare(val invoke: Invoke, val spec: NativeVpnPolicy.VpnStartSpec) {
+        val completed = AtomicBoolean(false)
+        @Volatile var timeoutTask: ScheduledFuture<*>? = null
+    }
+    private val pendingVpnPrepare = AtomicReference<PendingVpnPrepare?>(null)
+    // Dedicated ActivityResultLauncher registered directly on ComponentActivity's
+    // ActivityResultRegistry so VPN consent is completely decoupled from Tauri's
+    // single-slot `PluginManager.startActivityForResult(...)` used by file IO.
+    @Volatile
+    private var vpnPrepareLauncher: ActivityResultLauncher<Intent>? = null
+    // Stay `true` after a prepare timeout/cancel until the OS delivers the consent
+    // result (or `onDestroy`) so duplicate consent dialogs never overlap.
+    private val systemPrepareDialogInFlight = AtomicBoolean(false)
+    // Fallback mutual-exclusion guard ONLY used if `activity` is not a ComponentActivity
+    // and VPN consent must share Tauri's single-slot `startActivityForResult(...)`.
+    private val sharedTauriActivityResultInFlight = AtomicBoolean(false)
     private val worker = Executors.newSingleThreadExecutor()
+    private val vpnWorker = Executors.newFixedThreadPool(2) { runnable ->
+        Thread(runnable, "znet-native-io-vpn").apply { isDaemon = true }
+    }
     private val destroyed = AtomicBoolean(false)
     private val readingLicenses = AtomicBoolean(false)
 
+    companion object {
+        private const val VPN_PREPARE_TIMEOUT_SECONDS = 60L
+        private const val VPN_PREPARE_LAUNCHER_KEY = "znet_vpn_prepare_consent"
+    }
+
+    private fun cancelPendingVpnPrepare(
+        pending: PendingVpnPrepare,
+        reason: String,
+        message: String? = null,
+    ) {
+        if (!pending.completed.compareAndSet(false, true)) return
+        pending.timeoutTask?.cancel(false)
+        pendingVpnPrepare.compareAndSet(pending, null)
+        val payload = JSObject().put("ok", false).put("reason", reason)
+        if (message != null) payload.put("message", message)
+        pending.invoke.resolve(payload)
+    }
+
+    @Command
+    fun vpnCoreVersion(invoke: Invoke) {
+        if (invoke.getArgs().length() != 0 || destroyed.get()) {
+            invoke.reject("invalid-vpn-version-request")
+            return
+        }
+        try {
+            vpnWorker.execute {
+                val available = NativeVpnRuntime.isAvailable()
+                val version = NativeVpnRuntime.safeCoreVersion()
+                invoke.resolve(JSObject().apply {
+                    put("available", available)
+                    if (version != null) put("version", version)
+                })
+            }
+        } catch (_: RejectedExecutionException) {
+            invoke.reject("vpn-version-unavailable")
+        }
+    }
+
+    @Command
+    fun vpnSnapshot(invoke: Invoke) {
+        if (invoke.getArgs().length() != 0 || destroyed.get()) {
+            invoke.reject("invalid-vpn-snapshot-request")
+            return
+        }
+        try {
+            vpnWorker.execute {
+                try {
+                    val snapshot = ZNetVpnService.snapshotJson(activity.applicationContext)
+                    invoke.resolve(JSObject(snapshot.toString()))
+                } catch (_: Exception) {
+                    invoke.reject("vpn-snapshot-unavailable")
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            invoke.reject("vpn-snapshot-unavailable")
+        }
+    }
+
+    @Command
+    fun vpnPrepareAndStart(invoke: Invoke) {
+        if (destroyed.get() || activity.isFinishing || activity.isDestroyed) {
+            invoke.resolve(JSObject().put("ok", false).put("reason", "activity-unavailable"))
+            return
+        }
+        val spec = try {
+            parseVpnStartArgs(invoke.getArgs())
+        } catch (error: IllegalArgumentException) {
+            invoke.resolve(
+                JSObject()
+                    .put("ok", false)
+                    .put(
+                        "reason",
+                        NativeVpnPolicy.sanitizeVpnStartReason(
+                            error.message,
+                            "invalid-vpn-start-request",
+                        ),
+                    ),
+            )
+            return
+        } catch (_: Exception) {
+            invoke.resolve(JSObject().put("ok", false).put("reason", "invalid-vpn-start-request"))
+            return
+        }
+
+        val planValidation = NativeVpnPolicy.buildBuilderPlan(spec)
+        if (planValidation.isFailure) {
+            invoke.resolve(
+                JSObject()
+                    .put("ok", false)
+                    .put(
+                        "reason",
+                        NativeVpnPolicy.sanitizeVpnStartReason(
+                            planValidation.exceptionOrNull()?.message,
+                            "invalid-vpn-spec",
+                        ),
+                    ),
+            )
+            return
+        }
+
+        if (!NativeVpnRuntime.isAvailable()) {
+            invoke.resolve(
+                JSObject()
+                    .put("ok", false)
+                    .put("reason", "bundled-kernel-unavailable")
+                    .put("message", "内置 Zero Core 动态库不可用"),
+            )
+            return
+        }
+
+        val prepareIntent = try {
+            VpnService.prepare(activity)
+        } catch (_: Exception) {
+            invoke.resolve(
+                JSObject()
+                    .put("ok", false)
+                    .put("reason", "vpn-prepare-unavailable")
+                    .put("message", "当前系统不支持 VPN 授权"),
+            )
+            return
+        }
+
+        if (prepareIntent != null) {
+            val pending = PendingVpnPrepare(invoke, spec)
+            if (!pendingVpnPrepare.compareAndSet(null, pending)) {
+                invoke.resolve(
+                    JSObject()
+                        .put("ok", false)
+                        .put("reason", "vpn-prepare-busy")
+                        .put("message", "已有 VPN 授权弹窗等待确认"),
+                )
+                return
+            }
+            if (!systemPrepareDialogInFlight.compareAndSet(false, true)) {
+                pendingVpnPrepare.compareAndSet(pending, null)
+                invoke.resolve(
+                    JSObject()
+                        .put("ok", false)
+                        .put("reason", "vpn-prepare-dialog-still-active")
+                        .put("message", "系统 VPN 授权对话框仍在等待处理，请先完成或关闭系统弹窗后再重试"),
+                )
+                return
+            }
+            val dedicatedLauncher = vpnPrepareLauncher
+            val usingFallbackSlot = dedicatedLauncher == null
+            if (usingFallbackSlot && !sharedTauriActivityResultInFlight.compareAndSet(false, true)) {
+                systemPrepareDialogInFlight.set(false)
+                pendingVpnPrepare.compareAndSet(pending, null)
+                invoke.resolve(
+                    JSObject()
+                        .put("ok", false)
+                        .put("reason", "vpn-prepare-busy")
+                        .put("message", "当前有其他系统对话框正在等待处理，请完成后重试"),
+                )
+                return
+            }
+            pending.timeoutTask = ShareFiles.scheduler.schedule(
+                {
+                    cancelPendingVpnPrepare(
+                        pending,
+                        "vpn-prepare-timeout",
+                        "等待系统 VPN 授权超时，请重新点击连接",
+                    )
+                },
+                VPN_PREPARE_TIMEOUT_SECONDS,
+                TimeUnit.SECONDS,
+            )
+            activity.runOnUiThread {
+                if (destroyed.get() || activity.isFinishing || activity.isDestroyed) {
+                    if (usingFallbackSlot) sharedTauriActivityResultInFlight.set(false)
+                    systemPrepareDialogInFlight.set(false)
+                    cancelPendingVpnPrepare(pending, "activity-unavailable")
+                    return@runOnUiThread
+                }
+                if (pending.completed.get()) {
+                    if (usingFallbackSlot) sharedTauriActivityResultInFlight.set(false)
+                    systemPrepareDialogInFlight.set(false)
+                    return@runOnUiThread
+                }
+                try {
+                    if (dedicatedLauncher != null) {
+                        dedicatedLauncher.launch(prepareIntent)
+                    } else {
+                        startActivityForResult(invoke, prepareIntent, "vpnPrepareResult")
+                    }
+                } catch (_: Exception) {
+                    if (usingFallbackSlot) sharedTauriActivityResultInFlight.set(false)
+                    systemPrepareDialogInFlight.set(false)
+                    cancelPendingVpnPrepare(
+                        pending,
+                        "vpn-prepare-launch-failed",
+                        "无法拉起系统 VPN 授权对话框",
+                    )
+                }
+            }
+            return
+        }
+
+        // System already granted VPN permission; bypass ActivityResult and clear any stale flag.
+        systemPrepareDialogInFlight.set(false)
+        launchVpnStart(invoke, spec)
+    }
+
+    private fun handleVpnPrepareActivityResult(
+        result: ActivityResult,
+        expectedInvokeId: Long? = null,
+    ) {
+        // OS delivered the pending ActivityResult; release the in-flight dialog guard
+        // before checking whether the original invoke already timed out or was cancelled.
+        systemPrepareDialogInFlight.set(false)
+        val pending = pendingVpnPrepare.get() ?: return
+        if (expectedInvokeId != null && pending.invoke.id != expectedInvokeId) return
+        if (!pending.completed.compareAndSet(false, true)) return
+        pending.timeoutTask?.cancel(false)
+        pendingVpnPrepare.compareAndSet(pending, null)
+        if (destroyed.get()) {
+            pending.invoke.resolve(JSObject().put("ok", false).put("reason", "activity-recreated"))
+            return
+        }
+        if (result.resultCode != Activity.RESULT_OK) {
+            pending.invoke.resolve(
+                JSObject()
+                    .put("ok", false)
+                    .put("reason", "vpn-not-authorized")
+                    .put("message", "用户拒绝了系统 VPN 授权"),
+            )
+            return
+        }
+        launchVpnStart(pending.invoke, pending.spec)
+    }
+
+    @ActivityCallback
+    fun vpnPrepareResult(invoke: Invoke, result: ActivityResult) {
+        sharedTauriActivityResultInFlight.set(false)
+        handleVpnPrepareActivityResult(result, expectedInvokeId = invoke.id)
+    }
+
+    private fun launchVpnStart(invoke: Invoke, spec: NativeVpnPolicy.VpnStartSpec) {
+        try {
+            vpnWorker.execute {
+                val outcome = ZNetVpnService.requestStart(activity.applicationContext, spec)
+                val response = JSObject().apply {
+                    put("ok", outcome.ok)
+                    if (outcome.reason != null) put("reason", outcome.reason)
+                    if (outcome.message != null) put("message", outcome.message)
+                    if (outcome.rawReceipt != null) {
+                        try {
+                            val parsed = org.json.JSONObject(outcome.rawReceipt)
+                            val keys = parsed.keys()
+                            while (keys.hasNext()) {
+                                val key = keys.next()
+                                if (key != "ok") put(key, parsed.get(key))
+                            }
+                        } catch (_: Exception) {
+                            put("rawReceipt", outcome.rawReceipt)
+                        }
+                    }
+                }
+                invoke.resolve(response)
+            }
+        } catch (_: RejectedExecutionException) {
+            invoke.resolve(JSObject().put("ok", false).put("reason", "activity-recreated"))
+        }
+    }
+
+    @Command
+    fun vpnStop(invoke: Invoke) {
+        if (invoke.getArgs().length() != 0 || destroyed.get()) {
+            invoke.reject("invalid-vpn-stop-request")
+            return
+        }
+        pendingVpnPrepare.get()?.let { pending ->
+            cancelPendingVpnPrepare(
+                pending,
+                "vpn-prepare-cancelled",
+                "VPN 授权请求已被停止操作取消",
+            )
+        }
+        try {
+            vpnWorker.execute {
+                val raw = ZNetVpnService.requestStop(activity.applicationContext)
+                try {
+                    invoke.resolve(JSObject(raw))
+                } catch (_: Exception) {
+                    invoke.resolve(JSObject().put("ok", false).put("stopped", false).put("wasRunning", false))
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            invoke.reject("vpn-stop-unavailable")
+        }
+    }
+
+    @Command
+    fun vpnQuery(invoke: Invoke) {
+        val raw = invoke.getArgs()
+        val requestJson = raw.opt("requestJson") as? String
+        if (destroyed.get() ||
+            raw.keys().asSequence().any { it != "requestJson" } ||
+            requestJson.isNullOrBlank() ||
+            requestJson.toByteArray(Charsets.UTF_8).size > NativeVpnPolicy.MAX_CONTROL_JSON_BYTES
+        ) {
+            invoke.reject("invalid-vpn-query-request")
+            return
+        }
+        try {
+            vpnWorker.execute {
+                val responseJson = NativeVpnRuntime.safeQuery(requestJson)
+                invoke.resolve(JSObject().put("responseJson", responseJson))
+            }
+        } catch (_: RejectedExecutionException) {
+            invoke.reject("vpn-query-unavailable")
+        }
+    }
+
+    @Command
+    fun vpnCommand(invoke: Invoke) {
+        val raw = invoke.getArgs()
+        val requestJson = raw.opt("requestJson") as? String
+        if (destroyed.get() ||
+            raw.keys().asSequence().any { it != "requestJson" } ||
+            requestJson.isNullOrBlank() ||
+            requestJson.toByteArray(Charsets.UTF_8).size > NativeVpnPolicy.MAX_CONTROL_JSON_BYTES
+        ) {
+            invoke.reject("invalid-vpn-command-request")
+            return
+        }
+        try {
+            vpnWorker.execute {
+                val responseJson = NativeVpnRuntime.safeCommand(requestJson)
+                invoke.resolve(JSObject().put("responseJson", responseJson))
+            }
+        } catch (_: RejectedExecutionException) {
+            invoke.reject("vpn-command-unavailable")
+        }
+    }
+
+    private fun parseVpnStartArgs(raw: JSObject): NativeVpnPolicy.VpnStartSpec {
+        val allowed = setOf(
+            "profileId",
+            "configJson",
+            "tunMtu",
+            "tunIpv4",
+            "tunIpv6",
+            "bypassMode",
+            "bypassPackages",
+            "sessionName",
+            "dnsHijack",
+            "dnsServers",
+        )
+        if (raw.keys().asSequence().any { it !in allowed }) {
+            throw IllegalArgumentException("unexpected-vpn-start-field")
+        }
+        val profileId = (raw.opt("profileId") as? String)?.trim()
+            ?: throw IllegalArgumentException("missing-profile-id")
+        val configJson = (raw.opt("configJson") as? String)
+            ?: throw IllegalArgumentException("missing-config-json")
+        val tunMtu = when (val mtu = raw.opt("tunMtu")) {
+            is Number -> mtu.toInt()
+            null -> NativeVpnPolicy.DEFAULT_TUN_MTU
+            else -> throw IllegalArgumentException("invalid-tun-mtu")
+        }
+        val tunIpv4 = (raw.opt("tunIpv4") as? String)?.takeIf { it.isNotBlank() }
+            ?: NativeVpnPolicy.DEFAULT_TUN_IPV4
+        val tunIpv6 = if (raw.has("tunIpv6") && !raw.isNull("tunIpv6")) {
+            (raw.opt("tunIpv6") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                ?: throw IllegalArgumentException("invalid-tun-ipv6")
+        } else {
+            null
+        }
+        val bypassMode = (raw.opt("bypassMode") as? String) ?: "blacklist"
+        val bypassPackages = mutableListOf<String>()
+        if (raw.has("bypassPackages") && !raw.isNull("bypassPackages")) {
+            val array = raw.optJSONArray("bypassPackages")
+                ?: throw IllegalArgumentException("invalid-bypass-packages")
+            for (index in 0 until array.length()) {
+                val item = array.opt(index)
+                if (item !is String) throw IllegalArgumentException("invalid-bypass-package-entry")
+                bypassPackages.add(item)
+            }
+        }
+        val sessionName = (raw.opt("sessionName") as? String)?.takeIf { it.isNotBlank() }
+            ?: NativeVpnPolicy.DEFAULT_SESSION_NAME
+        val dnsHijack = if (raw.has("dnsHijack") && !raw.isNull("dnsHijack")) {
+            (raw.opt("dnsHijack") as? Boolean)
+                ?: throw IllegalArgumentException("invalid-dns-hijack")
+        } else {
+            null
+        }
+        val dnsServers = mutableListOf<String>()
+        if (raw.has("dnsServers") && !raw.isNull("dnsServers")) {
+            val array = raw.optJSONArray("dnsServers")
+                ?: throw IllegalArgumentException("invalid-dns-servers")
+            for (index in 0 until array.length()) {
+                val item = array.opt(index)
+                if (item !is String) throw IllegalArgumentException("invalid-dns-server-entry")
+                dnsServers.add(item)
+            }
+        }
+        return NativeVpnPolicy.VpnStartSpec(
+            profileId = profileId,
+            configJson = configJson,
+            tunMtu = tunMtu,
+            tunIpv4 = tunIpv4,
+            tunIpv6 = tunIpv6,
+            bypassMode = bypassMode,
+            bypassPackages = bypassPackages,
+            sessionName = sessionName,
+            dnsHijack = dnsHijack,
+            dnsServers = dnsServers,
+        )
+    }
+
     override fun load(webView: WebView) {
+        if (activity is ComponentActivity && vpnPrepareLauncher == null) {
+            vpnPrepareLauncher = activity.activityResultRegistry.register(
+                VPN_PREPARE_LAUNCHER_KEY,
+                ActivityResultContracts.StartActivityForResult(),
+            ) { result ->
+                handleVpnPrepareActivityResult(result)
+            }
+        }
         NativePluginJobs.ensure(activity.applicationContext)
         NativeAppUpdates.resume(activity.applicationContext)
         cleanStaging()
@@ -258,9 +701,19 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
 
     override fun onDestroy(activity: AppCompatActivity) {
         destroyed.set(true)
+        vpnPrepareLauncher?.let { launcher ->
+            vpnPrepareLauncher = null
+            runCatching { launcher.unregister() }
+        }
         active.get()?.let { finish(it, "result-unknown", "activity-recreated") }
+        pendingVpnPrepare.get()?.let { pending ->
+            cancelPendingVpnPrepare(pending, "activity-recreated")
+        }
+        systemPrepareDialogInFlight.set(false)
+        sharedTauriActivityResultInFlight.set(false)
         worker.shutdown()
-        // Shared staging is retained until expiry; recipients can still read accepted shares.
+        vpnWorker.shutdown()
+        // Shared staging is retained until expiry; active ZNetVpnService outlives UI recreation.
     }
 
     private fun cleanStaging() {
@@ -412,10 +865,16 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
     private fun launch(operation: Operation, intent: Intent, callback: String) {
         activity.runOnUiThread {
             if (operation.completed.get()) return@runOnUiThread
+            val shareGuardWithFallbackVpn = vpnPrepareLauncher == null
+            if (shareGuardWithFallbackVpn && !sharedTauriActivityResultInFlight.compareAndSet(false, true)) {
+                finish(operation, "failed", "native-io-busy")
+                return@runOnUiThread
+            }
             try {
                 operation.awaitingSystemResult.set(true)
                 startActivityForResult(operation.invoke, intent, callback)
             } catch (_: Exception) {
+                if (shareGuardWithFallbackVpn) sharedTauriActivityResultInFlight.set(false)
                 operation.awaitingSystemResult.set(false)
                 finish(operation, "failed", "system-picker-unavailable")
             }
@@ -424,6 +883,7 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
 
     @ActivityCallback
     fun pickReadResult(invoke: Invoke, result: ActivityResult) {
+        sharedTauriActivityResultInFlight.set(false)
         val operation = matching(invoke, "pickRead") ?: return
         operation.awaitingSystemResult.set(false)
         if (result.resultCode == Activity.RESULT_CANCELED) {
@@ -452,6 +912,7 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
 
     @ActivityCallback
     fun saveResult(invoke: Invoke, result: ActivityResult) {
+        sharedTauriActivityResultInFlight.set(false)
         val operation = matching(invoke, "save") ?: return
         operation.awaitingSystemResult.set(false)
         if (result.resultCode == Activity.RESULT_CANCELED) {
@@ -528,6 +989,7 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
 
     @ActivityCallback
     fun shareResult(invoke: Invoke, result: ActivityResult) {
+        sharedTauriActivityResultInFlight.set(false)
         val operation = active.get()?.takeIf { it.invoke.id == invoke.id && it.action == "share" } ?: return
         operation.awaitingSystemResult.set(false)
         if (operation.completed.get()) {

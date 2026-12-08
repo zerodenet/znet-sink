@@ -247,12 +247,15 @@ pub(crate) fn finalize_with_assets_and_options(
         profile_rules.as_ref().unwrap_or(base),
         &config,
     );
+    let (effective_sniff, effective_sniff_override) =
+        preferences::effective_tun_sniff(&inputs.app, &config);
     report.apply("local_listener", &["/inbounds"], &mut config, |config| {
         proxy_config::project_endpoint(
             config,
             &inputs.app.local_proxy,
             inputs.app.overrides.listener,
-        )
+        )?;
+        preferences::apply_inbound_sniff(config, effective_sniff, effective_sniff_override)
     })?;
     report.apply("client_tun", &["/runtime/tun"], &mut config, |config| {
         if let Some(runtime) = config.get_mut("runtime").and_then(Value::as_object_mut) {
@@ -414,5 +417,67 @@ mod prefer_profile_dns_tests {
                 .is_some(),
             "when profile omits /runtime/dns, global DNS still applies as fallback"
         );
+    }
+
+    #[test]
+    fn tun_sniff_and_override_propagate_to_managed_inbounds_and_tun_params_and_parse_in_zero_core() {
+        let base = json!({
+            "inbounds": [{
+                "tag": "mixed-in",
+                "listen": { "address": "127.0.0.1", "port": 7890 },
+                "protocol": { "type": "mixed" }
+            }],
+            "outbounds": [{ "tag": "direct", "protocol": { "type": "direct" } }],
+            "route": { "final": { "type": "direct" } }
+        });
+
+        for (sniff, override_dest) in [(true, true), (true, false), (false, false), (false, true)] {
+            let mut app = AppConfig::default();
+            let mut edits = BTreeMap::new();
+            edits.insert("tun.sniff".to_string(), json!(sniff));
+            edits.insert(
+                "tun.sniffOverrideDestination".to_string(),
+                json!(override_dest),
+            );
+            app.client_edits = Some(edits);
+
+            let (resolved_app, resolved_source) =
+                crate::configuration::local_edits::resolve(&app, Some("prof-1"), &base).unwrap();
+            let tun_params = preferences::tun_params_for(
+                &resolved_app,
+                &resolved_source,
+                resolved_app.tun.clone(),
+            )
+            .unwrap();
+            assert_eq!(tun_params["sniff"], json!(sniff));
+            assert_eq!(
+                tun_params["sniff_override_destination"],
+                json!(override_dest)
+            );
+
+            let inputs = Inputs {
+                source_profile_id: Some("prof-1".into()),
+                app: resolved_app,
+                supports_tolerance: true,
+                selections: BTreeMap::new(),
+            };
+            let candidate = finalize(&base, resolved_source, &inputs).unwrap();
+            assert_eq!(candidate.config["inbounds"][0]["sniff"], json!(sniff));
+            assert_eq!(
+                candidate.config["inbounds"][0]["sniff_override_destination"],
+                json!(override_dest)
+            );
+
+            // Validate composed inbounds + declarative runtime.tun directly against Zero Core's RuntimeConfig parser.
+            let mut with_tun = candidate.config.clone();
+            with_tun["runtime"]["tun"] = tun_params;
+            let parsed = zero_config::RuntimeConfig::parse(&with_tun.to_string())
+                .expect("composed config with sniff flags must satisfy Zero Core RuntimeConfig");
+            assert_eq!(parsed.inbounds[0].sniff, sniff);
+            assert_eq!(parsed.inbounds[0].sniff_override_destination, override_dest);
+            let parsed_tun = parsed.runtime.tun.expect("runtime.tun parsed");
+            assert_eq!(parsed_tun.sniff, sniff);
+            assert_eq!(parsed_tun.sniff_override_destination, override_dest);
+        }
     }
 }

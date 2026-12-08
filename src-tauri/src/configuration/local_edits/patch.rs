@@ -26,6 +26,8 @@ pub(crate) fn prepare_patch(
             || p.exclude_cidrs.is_some()
             || p.dual_stack.is_some()
             || p.dns_hijack.is_some()
+            || p.sniff.is_some()
+            || p.sniff_override_destination.is_some()
     });
     let network = patch.local_proxy.is_some()
         || tun_parameters
@@ -83,6 +85,12 @@ pub(crate) fn prepare_patch(
         field!("tun", "excludeCidrs", p.exclude_cidrs.is_some());
         field!("tun", "dualStack", p.dual_stack.is_some());
         field!("tun", "dnsHijack", p.dns_hijack.is_some());
+        field!("tun", "sniff", p.sniff.is_some());
+        field!(
+            "tun",
+            "sniffOverrideDestination",
+            p.sniff_override_destination.is_some()
+        );
         // Enabled is the global capture intent, never a subscription override.
         if p.enabled.is_some() {
             next.tun.enabled = normalized.tun.enabled;

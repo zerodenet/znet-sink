@@ -5,6 +5,10 @@ edition = "2021"
 license = "MPL-2.0"
 description = "Client-owned embedded Zero Proxy executor and lifecycle"
 
+[lib]
+name = "znet_mobile_runtime"
+crate-type = ["rlib", "cdylib"]
+
 # Kept isolated: core vendor patches must not change desktop TLS inputs.
 # A consuming native host must explicitly adopt these pinned dependencies.
 [workspace]
@@ -24,20 +28,27 @@ dns = ["zero-proxy/dns"]
 wireguard = ["zero-proxy/wireguard"]
 
 [dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "macros"] }
-zero-api = { git = "https://github.com/zerodenet/core.git", rev = "0ed986312a56651a0f2d165451da8d0fa6ff30f8", default-features = false }
-zero-config = { git = "https://github.com/zerodenet/core.git", rev = "0ed986312a56651a0f2d165451da8d0fa6ff30f8", default-features = false }
-zero-engine = { git = "https://github.com/zerodenet/core.git", rev = "0ed986312a56651a0f2d165451da8d0fa6ff30f8", default-features = false }
-zero-proxy = { git = "https://github.com/zerodenet/core.git", rev = "0ed986312a56651a0f2d165451da8d0fa6ff30f8", default-features = false }
-
-[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "net", "io-util", "macros"] }
+zero-api = { path = "../../../../core/crates/api", default-features = false }
+zero-config = { path = "../../../../core/crates/config", default-features = false }
+zero-engine = { path = "../../../../core/crates/engine", default-features = false }
+zero-proxy = { path = "../../../../core/crates/proxy", default-features = false }
 
-# Git dependencies do not inherit the core workspace vendor patches.
-# Select the same immutable fork packages used by that revision.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "=0.21.1"
+
+# Path dependencies do not inherit the core workspace vendor patches.
+# Select the same vendor fork packages used by the local Zero Core workspace.
 [patch.crates-io]
-h2 = { git = "https://github.com/zerodenet/core.git", rev = "0ed986312a56651a0f2d165451da8d0fa6ff30f8" }
-rustls = { git = "https://github.com/zerodenet/core.git", rev = "0ed986312a56651a0f2d165451da8d0fa6ff30f8" }
-openssl-sys = { git = "https://github.com/zerodenet/core.git", rev = "0ed986312a56651a0f2d165451da8d0fa6ff30f8" }
-quinn = { git = "https://github.com/zerodenet/core.git", rev = "0ed986312a56651a0f2d165451da8d0fa6ff30f8" }
-quinn-proto = { git = "https://github.com/zerodenet/core.git", rev = "0ed986312a56651a0f2d165451da8d0fa6ff30f8" }
+h2 = { path = "../../../../core/vendor/h2" }
+rustls = { path = "../../../../core/vendor/rustls" }
+openssl-sys = { path = "../../../../core/vendor/openssl-sys-0.9.117-openssl4" }
+quinn = { path = "../../../../core/vendor/quinn" }
+quinn-proto = { path = "../../../../core/vendor/quinn-proto" }
+
+[profile.release]
+panic = "unwind"
+opt-level = "s"
+strip = "debuginfo"

@@ -13,7 +13,7 @@ use znet_engine_client::{configuration::RuntimeIdentity, Binding};
 #[derive(Clone)]
 pub(crate) struct BoundControl {
     binding: Binding,
-    connection: MultiplexedConnection,
+    connection: Option<MultiplexedConnection>,
 }
 impl BoundControl {
     pub(crate) async fn connect(options: CoreIpcOptions) -> AppResult<Self> {
@@ -21,16 +21,26 @@ impl BoundControl {
             endpoint: protocol::endpoint_from_options(Some(&options))?,
             timeout: protocol::timeout_from_options(Some(&options))?,
         };
-        let target = binding.clone();
-        let connection = tauri::async_runtime::spawn_blocking(move || {
-            connection::get_or_connect(target.endpoint, target.timeout)
-        })
-        .await
-        .map_err(|error| AppError::internal(format!("config connection failed: {error}")))??;
-        Ok(Self {
-            binding,
-            connection,
-        })
+        #[cfg(target_os = "android")]
+        {
+            Ok(Self {
+                binding,
+                connection: None,
+            })
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let target = binding.clone();
+            let connection = tauri::async_runtime::spawn_blocking(move || {
+                connection::get_or_connect(target.endpoint, target.timeout)
+            })
+            .await
+            .map_err(|error| AppError::internal(format!("config connection failed: {error}")))??;
+            Ok(Self {
+                binding,
+                connection: Some(connection),
+            })
+        }
     }
     pub(crate) fn endpoint_path(&self) -> &str {
         &self.binding.endpoint.path
@@ -53,13 +63,22 @@ impl BoundControl {
         frame: Value,
         minimum: Option<std::time::Duration>,
     ) -> AppResult<Value> {
+        #[cfg(target_os = "android")]
+        if self.connection.is_none() {
+            let _ = minimum;
+            let result = crate::mobile_host::android_vpn::dispatch_ipc_frame(frame).await?;
+            return parsing::unwrap_call_result(result.response, result.error);
+        }
+        let connection = self
+            .connection
+            .clone()
+            .ok_or_else(|| AppError::internal("missing bound IPC connection"))?;
         let mut response_binding = self.binding.clone();
         if let Some(minimum) = minimum {
             response_binding.timeout = response_binding.timeout.max(minimum);
         }
         let result =
-            protocol::request_on_connection(frame, &response_binding, self.connection.clone())
-                .await?;
+            protocol::request_on_connection(frame, &response_binding, connection).await?;
         parsing::unwrap_call_result(result.response, result.error)
     }
     pub(crate) async fn identity(&self) -> AppResult<RuntimeIdentity> {

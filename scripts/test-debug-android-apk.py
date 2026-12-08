@@ -29,8 +29,20 @@ MANIFEST = "\n".join([
     '  E: uses-permission (line=3)', '    A: android:name(0x01010003)="android.permission.ACCESS_NETWORK_STATE"',
     '  E: uses-permission (line=3)', '    A: android:name(0x01010003)="android.permission.RECEIVE_BOOT_COMPLETED"',
     '  E: uses-permission (line=4)', '    A: android:name(0x01010003)="android.permission.REQUEST_INSTALL_PACKAGES"',
+    '  E: uses-permission (line=4)', '    A: android:name(0x01010003)="android.permission.FOREGROUND_SERVICE"',
+    '  E: uses-permission (line=4)', '    A: android:name(0x01010003)="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"',
+    '  E: uses-permission (line=4)', '    A: android:name(0x01010003)="android.permission.CAMERA"',
     "  E: application (line=5)", "    A: android:debuggable(0x0101000f)=(type 0x12)0xffffffff",
     "    E: activity (line=6)", '      A: android:name(0x01010003)="org.zerodenet.znetsink.MainActivity"',
+    '    E: service (line=6)', f'      A: android:name(0x01010003)="{VERIFIER.VPN_SERVICE}"',
+    '      A: android:permission(0x01010006)="android.permission.BIND_VPN_SERVICE"',
+    '      A: android:exported(0x01010010)=(type 0x12)0x0',
+    '      A: android:foregroundServiceType(0x01010599)=(type 0x11)0x40000000',
+    '      E: intent-filter (line=6)', '        E: action (line=6)',
+    '          A: android:name(0x01010003)="android.net.VpnService"',
+    '      E: property (line=6)',
+    '        A: android:name(0x01010003)="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"',
+    '        A: android:value(0x01010024)="vpn_tunnel"',
 ] + [line for service in VERIFIER.JOB_SERVICES for line in (
     '    E: service (line=7)', f'      A: android:name(0x01010003)="{service}"',
     '      A: android:permission(0x01010006)="android.permission.BIND_JOB_SERVICE"',
@@ -42,7 +54,8 @@ MANIFEST = "\n".join([
      '          A: android:name(0x01010003)="android.intent.action.MY_PACKAGE_REPLACED"'])
 
 
-def native(abi="arm64-v8a"):
+def native(abi="arm64-v8a", jni_entries=None):
+    jni_entries = VERIFIER.JNI_ENTRY_POINTS if jni_entries is None else jni_entries
     target = VERIFIER.target_for_abi(abi)
     header = bytearray(target["elfHeaderBytes"])
     header[:6] = b"\x7fELF" + bytes([target["elfClass"], 1])
@@ -50,15 +63,15 @@ def native(abi="arm64-v8a"):
     elf64 = target["elfClass"] == 2
     symbol_format = "<IBBHQQ" if elf64 else "<IIIBBH"
     section_format = "<IIQQQQIIQQ" if elf64 else "<IIIIIIIIII"
-    strings = b"\0" + b"\0".join(name.encode() for name in VERIFIER.JNI_ENTRY_POINTS) + b"\0"
+    strings = b"\0" + b"\0".join(name.encode() for name in jni_entries) + b"\0"
     symbols = bytes(struct.calcsize(symbol_format))
-    for index, name in enumerate(VERIFIER.JNI_ENTRY_POINTS):
+    for index, name in enumerate(jni_entries):
         name_offset = strings.index(name.encode())
         symbol = (name_offset, 0x12, 0, 3, 0x1000 + index * 4, 4) if elf64 else (name_offset, 0x1000 + index * 4, 4, 0x12, 0, 3)
         symbols += struct.pack(symbol_format, *symbol)
     symbol_offset, string_offset = len(header), len(header) + len(symbols)
     text_offset = string_offset + len(strings)
-    text = bytes(16)
+    text = bytes(max(16, len(jni_entries) * 4))
     assets = b"/index.html\x00/_app/immutable/entry/app.hash.js\x00/_app/immutable/entry/start.hash.js\x00/_app/immutable/nodes/0.hash.js\x00/_app/immutable/nodes/2.hash.js"
     section_offset = text_offset + len(text) + len(assets)
     struct.pack_into("<Q" if elf64 else "<I", header, 40 if elf64 else 32, section_offset)
@@ -107,7 +120,13 @@ class DebugApkTests(unittest.TestCase):
         self.receipt = self.root / "receipt.json"
         self.tools = self.root / "build-tools"
         self.tools.mkdir()
-        self.entries = {"AndroidManifest.xml": b"binary manifest placeholder", "classes.dex": dex(), "lib/arm64-v8a/libgui_lib.so": native(), "assets/tauri.conf.json": json.dumps({"identifier": VERIFIER.TAURI_IDENTIFIER, "build": {"devUrl": None}}).encode()}
+        self.entries = {
+            "AndroidManifest.xml": b"binary manifest placeholder",
+            "classes.dex": dex(),
+            "lib/arm64-v8a/libgui_lib.so": native(),
+            "lib/arm64-v8a/libznet_mobile_runtime.so": native("arm64-v8a", VERIFIER.VPN_RUNTIME_JNI_ENTRY_POINTS),
+            "assets/tauri.conf.json": json.dumps({"identifier": VERIFIER.TAURI_IDENTIFIER, "build": {"devUrl": None}}).encode(),
+        }
         self.write_zip()
         self.tool_outputs = {"signature": SIGNATURE, "badging": BADGING, "manifest": MANIFEST, "exit": 0}
         self.write_tools()
@@ -147,9 +166,12 @@ class DebugApkTests(unittest.TestCase):
         self.assertEqual(result["signature"]["certificateSha256"], CERT)
         self.assertEqual(result["frontend"]["evidence"], "packaged-asset-keys-only")
         self.assertFalse(result["frontend"]["executionVerified"])
-        self.assertEqual(len(result["nativeEntryPoints"]), 9)
+        self.assertEqual(len(result["nativeEntryPoints"]), len(VERIFIER.ENTRY_POINTS))
         self.assertEqual(result["jniFunctionExports"], list(VERIFIER.JNI_ENTRY_POINTS))
+        self.assertEqual(result["vpnRuntimeJniFunctionExports"], list(VERIFIER.VPN_RUNTIME_JNI_ENTRY_POINTS))
+        self.assertTrue(result["nativeVpnRuntimePackaged"])
         self.assertEqual(result["platformManifest"]["jobServicePermission"], "android.permission.BIND_JOB_SERVICE")
+        self.assertEqual(result["platformManifest"]["vpnServicePermission"], "android.permission.BIND_VPN_SERVICE")
         self.assertFalse(result["platformManifest"]["executionVerified"])
 
     def test_android_debug_install_identity_is_distinct_from_base_tauri_and_jni_namespace(self):
@@ -162,7 +184,9 @@ class DebugApkTests(unittest.TestCase):
 
     def x86_fixture(self):
         del self.entries["lib/arm64-v8a/libgui_lib.so"]
+        del self.entries["lib/arm64-v8a/libznet_mobile_runtime.so"]
         self.entries["lib/x86/libgui_lib.so"] = native("x86")
+        self.entries["lib/x86/libznet_mobile_runtime.so"] = native("x86", VERIFIER.VPN_RUNTIME_JNI_ENTRY_POINTS)
         self.tool_outputs["badging"] = BADGING.replace("'arm64-v8a'", "'x86'")
         self.write_tools()
         self.write_zip()
@@ -466,6 +490,33 @@ class DebugApkTests(unittest.TestCase):
         self.write_zip()
         with self.assertRaises(ValueError):
             UNSIGNED.verify_unsigned(self.apk, self.tools)
+
+    def test_vpn_service_manifest_and_runtime_library_jni_exports_are_enforced(self):
+        invalid_manifests = [
+            MANIFEST.replace("android.permission.BIND_VPN_SERVICE", "android.permission.INTERNET"),
+            MANIFEST.replace("0x40000000", "0x00000001"),
+            MANIFEST.replace('android:value(0x01010024)="vpn_tunnel"', 'android:value(0x01010024)="other"'),
+            MANIFEST.replace("android.net.VpnService", "android.intent.action.VIEW"),
+            MANIFEST.replace(
+                f'      A: android:name(0x01010003)="{VERIFIER.VPN_SERVICE}"',
+                f'      A: android:name(0x01010003)="{VERIFIER.VPN_SERVICE}"\n      A: android:process(0x01010011)=":vpn"',
+            ),
+            MANIFEST.replace('  E: uses-permission (line=4)\n    A: android:name(0x01010003)="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"\n', ""),
+        ]
+        for value in invalid_manifests:
+            with self.assertRaises(ValueError):
+                VERIFIER.verify_platform_manifest(value)
+
+        # Missing VPN runtime library or missing any VPN JNI export symbol must reject.
+        del self.entries["lib/arm64-v8a/libznet_mobile_runtime.so"]
+        self.write_zip()
+        self.denied()
+
+        self.entries["lib/arm64-v8a/libznet_mobile_runtime.so"] = native(
+            "arm64-v8a", VERIFIER.VPN_RUNTIME_JNI_ENTRY_POINTS[:-1]
+        )
+        self.write_zip()
+        self.denied()
 
     def test_unsafe_paths_and_symlink_entries_reject(self):
         for name, symlink in [("../outside", False), ("assets/link", True)]:

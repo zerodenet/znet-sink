@@ -6,6 +6,12 @@ on:
   push:
     branches: [develop, main, feat/mobile-v0.0.3]
   workflow_dispatch:
+    inputs:
+      zero_core_ref:
+        description: 'Zero Core branch, tag, or commit to check out alongside znet-sink'
+        required: false
+        default: 'feat/android-mobile-core'
+        type: string
 
 permissions:
   contents: read
@@ -20,14 +26,27 @@ jobs:
     if: github.event_name == 'workflow_dispatch'
     name: Android arm64 unsigned host (minimum API 24)
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: znet-sink
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_BUILD_JOBS: '2'
       CARGO_TARGET_DIR: ${{ github.workspace }}/target/android-unsigned-host
       ZNET_PRODUCT_FEATURES: tool-dns,tool-route,tool-node-probe
+      ZNET_MOBILE_RUNTIME_FEATURES: socks5,http,mixed,vless,hysteria2,shadowsocks,trojan,vmess,mieru,dns,wireguard
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out znet-sink
+        uses: actions/checkout@v4
+        with:
+          path: znet-sink
+      - name: Check out sibling Zero Core
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/core
+          ref: ${{ inputs.zero_core_ref || 'feat/android-mobile-core' }}
+          path: core
       - uses: pnpm/action-setup@v4
         with:
           version: '10'
@@ -35,6 +54,7 @@ jobs:
         with:
           node-version: '22'
           cache: pnpm
+          cache-dependency-path: znet-sink/pnpm-lock.yaml
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
@@ -48,6 +68,7 @@ jobs:
           log-accepted-android-sdk-licenses: false
       - name: Install pinned Android tools
         run: |
+          set -euo pipefail
           sdkmanager 'platforms;android-36' 'build-tools;35.0.0' 'ndk;27.3.13750724'
           sudo apt-get update
           sudo apt-get install -y libclang-dev
@@ -61,7 +82,9 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
       - name: Fetch locked Rust dependencies
-        run: cargo fetch --manifest-path src-tauri/Cargo.toml --locked
+        run: |
+          cargo fetch --manifest-path src-tauri/Cargo.toml --locked
+          cargo fetch --manifest-path src-tauri/crates/mobile-runtime/Cargo.toml --locked
       - name: Prepare target-specific dependency notices
         run: |
           set -euo pipefail
@@ -69,30 +92,57 @@ jobs:
           pnpm build
           mkdir -p "$GRADLE_USER_HOME/init.d"
           cp scripts/license-gradle.init.gradle "$GRADLE_USER_HOME/init.d/license-gradle.init.gradle"
-          node scripts/license-rust.mjs --target aarch64-linux-android --profile release --features "$ZNET_PRODUCT_FEATURES" --output "$RUNNER_TEMP/rust-license.json"
+          node scripts/license-rust.mjs \
+            --target aarch64-linux-android \
+            --profile release \
+            --features "$ZNET_PRODUCT_FEATURES" \
+            --extra-manifest src-tauri/crates/mobile-runtime/Cargo.toml \
+            --extra-features "$ZNET_MOBILE_RUNTIME_FEATURES" \
+            --output "$RUNNER_TEMP/rust-license.json"
           echo "ZNET_LICENSE_INVENTORY=$RUNNER_TEMP/rust-license.json" >> "$GITHUB_ENV"
           echo "ZNET_REQUIRE_LICENSE_INVENTORY=1" >> "$GITHUB_ENV"
           echo "TAURI_ZNET_LICENSE_INVENTORY=$RUNNER_TEMP/rust-license.json" >> "$GITHUB_ENV"
           echo "TAURI_ZNET_REQUIRE_LICENSE_INVENTORY=1" >> "$GITHUB_ENV"
-          echo "ZNET_LICENSE_FRONTEND=$GITHUB_WORKSPACE/build/license-inventory.frontend.json" >> "$GITHUB_ENV"
-          echo "ORG_GRADLE_PROJECT_znetLicenseMergeScript=$GITHUB_WORKSPACE/scripts/license-native-merge.mjs" >> "$GITHUB_ENV"
+          echo "ZNET_LICENSE_FRONTEND=$GITHUB_WORKSPACE/znet-sink/build/license-inventory.frontend.json" >> "$GITHUB_ENV"
+          echo "ORG_GRADLE_PROJECT_znetLicenseMergeScript=$GITHUB_WORKSPACE/znet-sink/scripts/license-native-merge.mjs" >> "$GITHUB_ENV"
           echo "ORG_GRADLE_PROJECT_znetLicenseCargoInventory=$RUNNER_TEMP/rust-license.json" >> "$GITHUB_ENV"
-          echo "ORG_GRADLE_PROJECT_znetLicenseFrontendInventory=$GITHUB_WORKSPACE/build/license-inventory.frontend.json" >> "$GITHUB_ENV"
-          echo "ORG_GRADLE_PROJECT_znetLicenseMaterialsCache=$GITHUB_WORKSPACE/resources/licenses/authoritative-materials.json" >> "$GITHUB_ENV"
+          echo "ORG_GRADLE_PROJECT_znetLicenseFrontendInventory=$GITHUB_WORKSPACE/znet-sink/build/license-inventory.frontend.json" >> "$GITHUB_ENV"
+          echo "ORG_GRADLE_PROJECT_znetLicenseMaterialsCache=$GITHUB_WORKSPACE/znet-sink/resources/licenses/authoritative-materials.json" >> "$GITHUB_ENV"
       - name: Build the actual unsigned Release application host
         run: |
-          set -o pipefail
+          set -euo pipefail
           mkdir -p android-host-evidence
           test ! -e "$ANDROID_USER_HOME/debug.keystore"
+          source scripts/android-plugin-toolchain.sh
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+          cargo build \
+            --manifest-path src-tauri/crates/mobile-runtime/Cargo.toml \
+            --locked \
+            --release \
+            --target aarch64-linux-android \
+            --target-dir "$CARGO_TARGET_DIR" \
+            --features "$ZNET_MOBILE_RUNTIME_FEATURES" \
+            2>&1 | tee android-host-evidence/mobile-runtime-build.log
+          mobile_runtime_so="$CARGO_TARGET_DIR/aarch64-linux-android/release/libznet_mobile_runtime.so"
+          test -f "$mobile_runtime_so"
+          jni_libs_dir="src-tauri/gen/android/app/src/main/jniLibs"
+          mkdir -p "$jni_libs_dir/arm64-v8a"
+          for existing_abi_dir in "$jni_libs_dir"/*; do
+            if test -d "$existing_abi_dir" && test "$(basename "$existing_abi_dir")" != "arm64-v8a"; then
+              rm -f -- "$existing_abi_dir/libznet_mobile_runtime.so"
+              rmdir -- "$existing_abi_dir" 2>/dev/null || true
+            fi
+          done
+          cp -f "$mobile_runtime_so" "$jni_libs_dir/arm64-v8a/libznet_mobile_runtime.so"
           pnpm tauri android build --apk --target aarch64 --ci 2>&1 | tee android-host-evidence/unsigned-build.log
           test ! -e "$ANDROID_USER_HOME/debug.keystore"
-          git diff --exit-code -- src-tauri/Cargo.lock
-      - name: Test host WebView compatibility policy
-        working-directory: src-tauri/gen/android
+          git diff --exit-code -- src-tauri/Cargo.lock src-tauri/tauri.android.conf.json src-tauri/gen/android/app/build.gradle.kts
+      - name: Test host WebView and native VPN policy
+        working-directory: znet-sink/src-tauri/gen/android
         run: |
           set -o pipefail
-          ./gradlew :app:testUniversalReleaseUnitTest --no-daemon 2>&1 | tee "$GITHUB_WORKSPACE/android-host-evidence/webview-policy-tests.log"
-          cp -R app/build/test-results "$GITHUB_WORKSPACE/android-host-evidence/host-test-results"
+          ./gradlew :app:testUniversalReleaseUnitTest :znet-native-io:testReleaseUnitTest --no-daemon 2>&1 | tee "$GITHUB_WORKSPACE/znet-sink/android-host-evidence/webview-policy-tests.log"
+          cp -R app/build/test-results "$GITHUB_WORKSPACE/znet-sink/android-host-evidence/host-test-results"
       - name: Inspect package and assert it is unsigned
         run: |
           set -euo pipefail
@@ -116,5 +166,5 @@ jobs:
         if: always()
         with:
           name: android-unsigned-host-evidence
-          path: android-host-evidence/
+          path: znet-sink/android-host-evidence/
           if-no-files-found: warn

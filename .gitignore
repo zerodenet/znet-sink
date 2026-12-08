@@ -31,3 +31,4 @@ src-tauri/crates/mobile-runtime/target/
 __pycache__/
 /src-tauri/gen/apple/
 /ios-host-evidence/
+/src-tauri/gen/android/app/src/main/jniLibs/

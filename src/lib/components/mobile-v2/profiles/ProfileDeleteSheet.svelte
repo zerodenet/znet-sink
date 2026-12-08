@@ -134,7 +134,7 @@
 			<Trash2 size={21} strokeWidth={1.75} />
 		</div>
 
-		<Sheet.Title class="mb-2 text-center text-[20px] leading-[1.25] font-semibold tracking-[-0.02em] text-m-text">
+		<Sheet.Title class="mb-2 text-center text-[20px] leading-[1.25] font-semibold m-android:font-bold tracking-[-0.02em] text-m-text">
 			删除配置
 		</Sheet.Title>
 
@@ -282,7 +282,7 @@
 						data-slot="surface-button"
 						type="button"
 						disabled={view.busy}
-						class="flex h-[48px] flex-1 items-center justify-center rounded-xl bg-m-accent-solid text-[16px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						class="flex h-[48px] flex-1 items-center justify-center rounded-[14px] bg-m-accent-solid text-[16px] font-semibold m-android:font-bold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 						onclick={() => void session.reconcile()}
 					>
 						{view.busy ? '核对中…' : '核对原操作'}
@@ -292,7 +292,7 @@
 						data-slot="surface-button"
 						type="button"
 						disabled={view.busy || !profileId}
-						class="flex h-[48px] flex-1 items-center justify-center rounded-xl bg-m-accent-solid text-[16px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						class="flex h-[48px] flex-1 items-center justify-center rounded-[14px] bg-m-accent-solid text-[16px] font-semibold m-android:font-bold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 						onclick={() => {
 							mode = '';
 							replacementId = '';
@@ -306,7 +306,7 @@
 						data-slot="surface-button"
 						type="button"
 						disabled={!canSubmit}
-						class="flex h-[48px] flex-1 items-center justify-center rounded-xl bg-m-red text-[16px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						class="flex h-[48px] flex-1 items-center justify-center rounded-[14px] bg-m-red text-[16px] font-semibold m-android:font-bold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 						onclick={handleConfirm}
 					>
 						{view.busy

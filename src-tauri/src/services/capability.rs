@@ -427,7 +427,7 @@ fn feature_surface_items(is_pro: bool, zero_features: &[String]) -> Vec<Interact
             "feature",
             is_pro,
             zero_features,
-            &["dns", "dns-status", "dns-snapshot"],
+            crate::kernel::zero::queries::DNS_CAPABILITY_CANDIDATES,
         ),
         feature_required(
             "tun",

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Check, ChevronLeft, ChevronRight, ClipboardPaste, ScanLine } from '@lucide/svelte';
+	import { Check, ChevronLeft, ChevronRight, ClipboardPaste, QrCode } from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
 	import { Input } from '$lib/components/ui/input';
 	import { Switch } from '$lib/components/ui/switch';
@@ -115,7 +115,7 @@
 			<ChevronLeft size={20} strokeWidth={1.75} aria-hidden="true" />
 		</button>
 
-		<h1 class="pointer-events-none absolute inset-x-16 truncate text-center text-[17px] leading-[1.25] font-semibold tracking-[-0.015em] text-m-text">
+		<h1 class="pointer-events-none absolute inset-x-16 truncate text-center text-[17px] leading-[1.25] font-semibold m-android:font-bold tracking-[-0.015em] text-m-text">
 			订阅链接
 		</h1>
 
@@ -168,7 +168,7 @@
 						qrScanOpen = true;
 					}}
 				>
-					<ScanLine size={19} strokeWidth={1.75} aria-hidden="true" />
+					<QrCode size={19} strokeWidth={1.8} aria-hidden="true" />
 				</button>
 			</div>
 			{#if detected}
@@ -291,7 +291,7 @@
 				data-slot="surface-button"
 				type="submit"
 				disabled={!canSubmit}
-				class="flex h-[50px] w-full items-center justify-center rounded-xl bg-m-accent-solid text-[16px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
+				class="flex h-[50px] w-full items-center justify-center rounded-[14px] bg-m-accent-solid text-[16px] font-semibold m-android:font-bold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
 			>
 				{submitting ? '正在导入…' : isRemoteUrlMode ? '导入订阅' : '导入配置'}
 			</button>

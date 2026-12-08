@@ -19,6 +19,11 @@ const HEALTH_WAIT_INITIAL_DELAY: Duration = Duration::from_millis(300);
 const HEALTH_WAIT_INTERVAL: Duration = Duration::from_millis(100);
 
 pub async fn status(state: &AppState) -> AppResult<GuiConnectionStatus> {
+    #[cfg(target_os = "android")]
+    {
+        return crate::mobile_host::android_vpn::connection_status(state).await;
+    }
+    #[cfg(not(target_os = "android"))]
     build_status(state, "status", None).await
 }
 
@@ -26,6 +31,12 @@ pub async fn connect(
     app_handle: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<GuiConnectionStatus> {
+    #[cfg(target_os = "android")]
+    {
+        return crate::mobile_host::android_vpn::connect(app_handle, state).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
     let _operation = state.proxy_config_operation().lock().await;
     let active_proxy_config_id = Some(require_active_proxy_config_id(state.inner())?);
 
@@ -109,12 +120,19 @@ pub async fn connect(
 
     network_probe::emit_host_network_changed(&app_handle, "system_proxy.enabled");
     Ok(status)
+    }
 }
 
 pub async fn disconnect(
     app_handle: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<GuiConnectionStatus> {
+    #[cfg(target_os = "android")]
+    {
+        return crate::mobile_host::android_vpn::disconnect(app_handle, state).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
     let _operation = state.proxy_config_operation().lock().await;
     // Disconnect is intentionally proxy-only. The managed kernel remains
     // available so Lite can reconnect quickly; kernel lifecycle is not tied
@@ -124,6 +142,7 @@ pub async fn disconnect(
     let status = build_status(state.inner(), "disconnected", None).await?;
     network_probe::emit_host_network_changed(&app_handle, "system_proxy.disabled");
     Ok(status)
+    }
 }
 
 async fn build_status(

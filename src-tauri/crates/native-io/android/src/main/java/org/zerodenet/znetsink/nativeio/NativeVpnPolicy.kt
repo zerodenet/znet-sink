@@ -1,0 +1,733 @@
+package org.zerodenet.znetsink.nativeio
+
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
+
+/** Pure JVM-testable VPN configuration policy, CIDR validation, and receipt parsing. */
+internal object NativeVpnPolicy {
+    const val DEFAULT_TUN_MTU = 1500
+    const val MIN_TUN_MTU = 1280
+    const val MAX_TUN_MTU = 9000
+    const val DEFAULT_TUN_IPV4 = "172.19.0.1/30"
+    const val DEFAULT_TUN_IPV4_DNS = "172.19.0.2"
+    const val DEFAULT_TUN_IPV6 = "fdfe:dcba:9876::1/126"
+    const val DEFAULT_TUN_IPV6_DNS = "fdfe:dcba:9876::2"
+    const val FALLBACK_UPSTREAM_IPV4_DNS = "1.1.1.1"
+    const val FALLBACK_UPSTREAM_IPV6_DNS = "2606:4700:4700::1111"
+    const val DEFAULT_SESSION_NAME = "ZNet Sink"
+    const val MAX_CONFIG_BYTES = 4 * 1024 * 1024
+    const val MAX_CONTROL_JSON_BYTES = 2 * 1024 * 1024
+    const val MAX_BYPASS_PACKAGES = 256
+    const val MAX_DNS_SERVERS = 8
+
+    private val PACKAGE_NAME_PATTERN = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
+    private val KNOWN_VIRTUAL_TUN_PEER_DNS = listOf(
+        "10.66.0.2",
+        DEFAULT_TUN_IPV4_DNS,
+        DEFAULT_TUN_IPV6_DNS,
+    )
+    private val ALLOWED_SNAPSHOT_LAST_ERRORS: Set<String> = setOf(
+        // Defined in mobile-runtime/src/owner.rs
+        "runtime_executor_unavailable",
+        "runtime_panicked",
+        "runtime_config_invalid",
+        "runtime_feature_disabled",
+        "runtime_system_dns_disallowed",
+        "runtime_protector_failed",
+        "runtime_start_failed",
+        "runtime_tun_failed",
+        "runtime_tun_stop_failed",
+        "runtime_stop_failed",
+        // Defined in mobile-runtime/src/android_bridge.rs & android_jni.rs
+        "unsupported",
+        "forbidden",
+        "stale_identity",
+        "busy",
+        "not_running",
+        "result_unknown",
+        "api_error",
+        "runtime_error",
+        "runtime_start_in_progress",
+        "previous_runtime_stop_in_progress",
+        "previous_runtime_still_running",
+        "stop_timeout_in_progress",
+        "start_timeout_in_progress",
+        "stop_task_terminated_unexpectedly",
+        "start_task_panicked",
+        "native_panic",
+        // Defined in NativeVpnRuntime.kt
+        NativeVpnRuntime.LOAD_ERROR_UNSATISFIED_LINK,
+        NativeVpnRuntime.LOAD_ERROR_SECURITY_DENIED,
+    )
+    private val ALLOWED_VPN_START_REASONS: Set<String> = setOf(
+        "invalid-profile-id",
+        "invalid-config-json",
+        "invalid-tun-ipv4",
+        "invalid-tun-ipv6",
+        "unexpected-vpn-start-field",
+        "missing-profile-id",
+        "missing-config-json",
+        "invalid-tun-mtu",
+        "invalid-bypass-packages",
+        "invalid-bypass-package-entry",
+        "invalid-dns-hijack",
+        "invalid-dns-servers",
+        "invalid-dns-server-entry",
+    )
+
+    /**
+     * Exact allowlist sanitizer for snapshot `lastError` values.
+     * Only static error codes defined in `owner.rs`, `android_bridge.rs`, or
+     * `NativeVpnRuntime.kt` are permitted; any dynamic linker path, stack trace,
+     * IP address, or local path is folded to `"runtime_error"`.
+     */
+    fun sanitizeSnapshotLastError(raw: String?): String? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return if (trimmed in ALLOWED_SNAPSHOT_LAST_ERRORS) trimmed else "runtime_error"
+    }
+
+    fun sanitizeVpnStartReason(raw: String?, fallback: String): String {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return fallback
+        return if (trimmed in ALLOWED_VPN_START_REASONS) trimmed else fallback
+    }
+
+    data class CidrAddress(val address: String, val prefixLength: Int) {
+        val cidr: String get() = "$address/$prefixLength"
+    }
+
+    data class VpnStartSpec(
+        val profileId: String,
+        val configJson: String,
+        val tunMtu: Int = DEFAULT_TUN_MTU,
+        val tunIpv4: String = DEFAULT_TUN_IPV4,
+        val tunIpv6: String? = null,
+        val bypassMode: String = "blacklist",
+        val bypassPackages: List<String> = emptyList(),
+        val sessionName: String = DEFAULT_SESSION_NAME,
+        val dnsHijack: Boolean? = null,
+        val dnsServers: List<String> = emptyList(),
+    )
+
+    fun encodeDnsHijackFlag(dnsHijack: Boolean?): Int = when (dnsHijack) {
+        true -> 1
+        false -> 0
+        null -> -1
+    }
+
+    enum class StartFinalizeStatus {
+        COMMITTED,
+        STALE_OR_REVOKED,
+        CALLBACK_FAILED,
+        NOTIFICATION_FAILED,
+    }
+
+    /**
+     * Pure JVM-testable lifecycle epoch & revocation gate shared by `ZNetVpnService`.
+     * All transitions (`epoch`, `revokedAtEpoch`, `revoked`, `established`, and the
+     * in-flight start completion/cancellation handle) are guarded by a single lock so
+     * `finalizeStart(expectedEpoch, ...)` / `tryCommitStart(expectedEpoch)` and
+     * `recordRevoke()` are strictly atomic:
+     * - Physical network callback registration + connected foreground notification update
+     *   MUST both succeed BEFORE `established = true` and `ok = true` are emitted.
+     * - `onRevoke()` can NEVER interleave between callback registration, notification update,
+     *   and commit, and can NEVER leave an orphaned callback or connected notification.
+     */
+    class VpnLifecycleGate {
+        private val lock = Any()
+        private var epoch: Long = 0L
+        private var revokedAtEpoch: Long = 0L
+        private var revoked: Boolean = false
+        private var established: Boolean = false
+        private var inFlightStartEpoch: Long? = null
+        private var inFlightStartCancel: ((reason: String, message: String) -> Unit)? = null
+
+        fun currentEpoch(): Long = synchronized(lock) { epoch }
+
+        fun isRevoked(): Boolean = synchronized(lock) { revoked }
+
+        fun isEstablished(): Boolean = synchronized(lock) { established }
+
+        fun beginStart(onCancel: ((reason: String, message: String) -> Unit)? = null): Long =
+            synchronized(lock) {
+                val previousCancel = inFlightStartCancel
+                inFlightStartEpoch = null
+                inFlightStartCancel = null
+                epoch += 1L
+                revoked = false
+                inFlightStartEpoch = epoch
+                inFlightStartCancel = onCancel
+                previousCancel?.invoke("superseded", "新的 VPN 启动请求已取代旧请求")
+                epoch
+            }
+
+        fun tryCommitStart(expectedEpoch: Long, onCommit: (() -> Unit)? = null): Boolean =
+            synchronized(lock) {
+                if (epoch == expectedEpoch && !revoked && revokedAtEpoch < expectedEpoch) {
+                    established = true
+                    if (inFlightStartEpoch == expectedEpoch) {
+                        inFlightStartEpoch = null
+                        inFlightStartCancel = null
+                    }
+                    onCommit?.invoke()
+                    true
+                } else {
+                    false
+                }
+            }
+
+        /**
+         * Atomically execute the final rollback-capable start steps
+         * (`registerCallback` -> `updateConnectedNotification`) and commit
+         * `established = true` + `onCommit()` strictly serialized with `recordRevoke()`.
+         *
+         * If the epoch is stale/revoked or either step fails, `established` stays `false`,
+         * any newly registered callback is immediately unregistered under the lock,
+         * `onCommit` is NEVER called, and `onRollback(status)` runs outside the lock so
+         * native teardown never blocks `onRevoke()`.
+         */
+        fun finalizeStart(
+            expectedEpoch: Long,
+            registerCallback: () -> Boolean,
+            unregisterCallback: () -> Unit,
+            updateConnectedNotification: () -> Boolean,
+            onCommit: () -> Unit,
+            onRollback: (StartFinalizeStatus) -> Unit,
+        ): StartFinalizeStatus {
+            val status = synchronized(lock) {
+                if (epoch != expectedEpoch || revoked || revokedAtEpoch >= expectedEpoch) {
+                    return@synchronized StartFinalizeStatus.STALE_OR_REVOKED
+                }
+                val callbackRegistered = try {
+                    registerCallback()
+                } catch (_: Throwable) {
+                    false
+                }
+                if (!callbackRegistered) {
+                    established = false
+                    if (inFlightStartEpoch == expectedEpoch) {
+                        inFlightStartEpoch = null
+                        inFlightStartCancel = null
+                    }
+                    return@synchronized StartFinalizeStatus.CALLBACK_FAILED
+                }
+                val notificationUpdated = try {
+                    updateConnectedNotification()
+                } catch (_: Throwable) {
+                    false
+                }
+                if (!notificationUpdated) {
+                    try {
+                        unregisterCallback()
+                    } catch (_: Throwable) {
+                        // Best-effort cleanup during rollback.
+                    }
+                    established = false
+                    if (inFlightStartEpoch == expectedEpoch) {
+                        inFlightStartEpoch = null
+                        inFlightStartCancel = null
+                    }
+                    return@synchronized StartFinalizeStatus.NOTIFICATION_FAILED
+                }
+                established = true
+                if (inFlightStartEpoch == expectedEpoch) {
+                    inFlightStartEpoch = null
+                    inFlightStartCancel = null
+                }
+                onCommit()
+                StartFinalizeStatus.COMMITTED
+            }
+            if (status != StartFinalizeStatus.COMMITTED) {
+                onRollback(status)
+            }
+            return status
+        }
+
+        fun clearInFlightStart(expectedEpoch: Long) = synchronized(lock) {
+            if (inFlightStartEpoch == expectedEpoch) {
+                inFlightStartEpoch = null
+                inFlightStartCancel = null
+            }
+        }
+
+        fun clearEstablished() = synchronized(lock) {
+            established = false
+        }
+
+        fun invalidateForStop(onInvalidate: (() -> Unit)? = null): Long = synchronized(lock) {
+            epoch += 1L
+            established = false
+            val cancel = inFlightStartCancel
+            inFlightStartEpoch = null
+            inFlightStartCancel = null
+            onInvalidate?.invoke()
+            cancel?.invoke("cancelled-by-stop", "VPN 启动已被停止请求取消")
+            epoch
+        }
+
+        fun invalidateForTimeout(): Long = synchronized(lock) {
+            epoch += 1L
+            established = false
+            val cancel = inFlightStartCancel
+            inFlightStartEpoch = null
+            inFlightStartCancel = null
+            cancel?.invoke("vpn-start-timeout", "等待 VPN 隧道与内核启动超时")
+            epoch
+        }
+
+        fun invalidateForDestroy(onInvalidate: (() -> Unit)? = null): Long = synchronized(lock) {
+            epoch += 1L
+            established = false
+            val cancel = inFlightStartCancel
+            inFlightStartEpoch = null
+            inFlightStartCancel = null
+            onInvalidate?.invoke()
+            cancel?.invoke("service-destroyed", "VPN 服务已销毁")
+            epoch
+        }
+
+        fun recordRevoke(onRevoke: (() -> Unit)? = null): Long = synchronized(lock) {
+            epoch += 1L
+            revokedAtEpoch = maxOf(revokedAtEpoch, epoch)
+            revoked = true
+            established = false
+            val cancel = inFlightStartCancel
+            inFlightStartEpoch = null
+            inFlightStartCancel = null
+            onRevoke?.invoke()
+            cancel?.invoke("vpn-revoked", "系统已回收 VPN 授权")
+            epoch
+        }
+
+        fun isStartCurrent(expectedEpoch: Long): Boolean = synchronized(lock) {
+            epoch == expectedEpoch && !revoked && revokedAtEpoch < expectedEpoch
+        }
+
+        fun isEpochCurrent(expectedEpoch: Long): Boolean = synchronized(lock) {
+            epoch == expectedEpoch
+        }
+
+        fun wasRevokedSince(expectedEpoch: Long): Boolean = synchronized(lock) {
+            revokedAtEpoch >= expectedEpoch
+        }
+    }
+
+    data class VpnBuilderPlan(
+        val sessionName: String,
+        val mtu: Int,
+        val ipv4: CidrAddress,
+        val ipv6: CidrAddress?,
+        val dnsServers: List<String>,
+        val allowedPackages: List<String>,
+        val disallowedPackages: List<String>,
+    )
+
+    data class StartReceipt(
+        val ok: Boolean,
+        val error: String?,
+        val coreInstanceId: String?,
+        val configRevision: String?,
+        val profileId: String?,
+        val coreVersion: String?,
+        val managedHttpProxyPort: Int?,
+        val externalTunAttached: Boolean,
+        val protectedEgress: Boolean,
+        val dnsHijack: Boolean,
+        val dnsConfirmed: Boolean,
+        val networkGeneration: Long,
+    )
+
+    data class StopReceipt(
+        val ok: Boolean,
+        val stopped: Boolean,
+        val wasRunning: Boolean,
+        val coreInstanceId: String?,
+        val configRevision: String?,
+        val error: String?,
+    )
+
+    data class SnapshotReceipt(
+        val phase: String,
+        val proxyRunning: Boolean,
+        val externalTunAttached: Boolean,
+        val protectedEgress: Boolean,
+        val dnsHijack: Boolean,
+        val dnsConfirmed: Boolean,
+        val coreInstanceId: String?,
+        val profileId: String?,
+        val configRevision: String?,
+        val coreVersion: String?,
+        val managedHttpProxyPort: Int?,
+        val networkGeneration: Long,
+        val lastError: String?,
+    )
+
+    fun clampMtu(mtu: Int): Int {
+        if (mtu <= 0) return DEFAULT_TUN_MTU
+        return mtu.coerceIn(MIN_TUN_MTU, MAX_TUN_MTU)
+    }
+
+    fun parseIpv4Cidr(cidr: String): CidrAddress? {
+        val parts = cidr.trim().split("/")
+        if (parts.size != 2) return null
+        val host = parts[0].trim()
+        val prefix = parts[1].trim().toIntOrNull() ?: return null
+        if (prefix !in 1..32 || !host.contains('.')) return null
+        val parsed = try {
+            InetAddress.getByName(host)
+        } catch (_: Exception) {
+            return null
+        }
+        if (parsed !is Inet4Address || parsed.hostAddress != host) return null
+        return CidrAddress(host, prefix)
+    }
+
+    fun parseIpv6Cidr(cidr: String): CidrAddress? {
+        val parts = cidr.trim().split("/")
+        if (parts.size != 2) return null
+        val host = parts[0].trim()
+        val prefix = parts[1].trim().toIntOrNull() ?: return null
+        if (prefix !in 1..128 || !host.contains(':')) return null
+        val parsed = try {
+            InetAddress.getByName(host)
+        } catch (_: Exception) {
+            return null
+        }
+        if (parsed !is Inet6Address) return null
+        return CidrAddress(host, prefix)
+    }
+
+    /**
+     * Derive the peer TUN DNS address so system DNS queries enter the TUN
+     * descriptor and are intercepted by Zero Core's DNS hijack / Fake-IP stack.
+     */
+    fun deriveTunIpv4Dns(ipv4: CidrAddress): String {
+        val octets = ipv4.address.split('.').mapNotNull { it.toIntOrNull() }
+        if (octets.size != 4) return DEFAULT_TUN_IPV4_DNS
+        val nextLast = octets[3] + 1
+        return if (nextLast in 1..254) {
+            "${octets[0]}.${octets[1]}.${octets[2]}.$nextLast"
+        } else {
+            DEFAULT_TUN_IPV4_DNS
+        }
+    }
+
+    fun validPackageName(name: String): Boolean =
+        name.length in 3..192 && PACKAGE_NAME_PATTERN.matches(name)
+
+    fun normalizeBypassMode(mode: String?): String = when (mode?.trim()?.lowercase()) {
+        "whitelist" -> "whitelist"
+        else -> "blacklist"
+    }
+
+    fun normalizeBypassPackages(packages: List<String>): List<String> = packages
+        .asSequence()
+        .map { it.trim() }
+        .filter { validPackageName(it) }
+        .distinct()
+        .take(MAX_BYPASS_PACKAGES)
+        .toList()
+
+    private fun canonicalIpLiteral(raw: String): InetAddress? {
+        val trimmed = raw.trim().removePrefix("[").removeSuffix("]")
+        if (trimmed.isEmpty() || trimmed.contains('/')) return null
+        val isV4Literal = trimmed.contains('.') && !trimmed.contains(':')
+        val isV6Literal = trimmed.contains(':')
+        if (!isV4Literal && !isV6Literal) return null
+        val parsed = try {
+            InetAddress.getByName(trimmed)
+        } catch (_: Exception) {
+            return null
+        }
+        if (isV4Literal && (parsed !is Inet4Address || parsed.hostAddress != trimmed)) return null
+        if (isV6Literal && parsed !is Inet6Address) return null
+        return parsed
+    }
+
+    internal fun isGloballyRoutableUnicastV4(address: Inet4Address): Boolean {
+        val bytes = address.address
+        if (bytes.size != 4) return false
+        val o0 = bytes[0].toInt() and 0xff
+        val o1 = bytes[1].toInt() and 0xff
+        val o2 = bytes[2].toInt() and 0xff
+        // Reject:
+        // - 0.0.0.0/8 ("this network" / unspecified)
+        // - 10.0.0.0/8 (RFC 1918 private)
+        // - 100.64.0.0/10 (RFC 6598 CGNAT / shared address space)
+        // - 127.0.0.0/8 (loopback)
+        // - 169.254.0.0/16 (link-local)
+        // - 172.16.0.0/12 (RFC 1918 private)
+        // - 192.0.0.0/24 (IETF protocol assignments)
+        // - 192.0.2.0/24 (TEST-NET-1 documentation)
+        // - 192.168.0.0/16 (RFC 1918 private)
+        // - 198.18.0.0/15 (benchmarking / Fake-IP)
+        // - 198.51.100.0/24 (TEST-NET-2 documentation)
+        // - 203.0.113.0/24 (TEST-NET-3 documentation)
+        // - 224.0.0.0/4 (multicast)
+        // - 240.0.0.0/4 (Class E reserved, including 240.0.0.1 and 255.255.255.255)
+        if (o0 == 0) return false
+        if (o0 == 10) return false
+        if (o0 == 100 && (o1 and 0xc0) == 64) return false
+        if (o0 == 127) return false
+        if (o0 == 169 && o1 == 254) return false
+        if (o0 == 172 && (o1 and 0xf0) == 16) return false
+        if (o0 == 192 && o1 == 0 && o2 == 0) return false
+        if (o0 == 192 && o1 == 0 && o2 == 2) return false
+        if (o0 == 192 && o1 == 168) return false
+        if (o0 == 198 && (o1 and 0xfe) == 18) return false
+        if (o0 == 198 && o1 == 51 && o2 == 100) return false
+        if (o0 == 203 && o1 == 0 && o2 == 113) return false
+        if ((o0 and 0xf0) == 224) return false
+        if (o0 >= 240) return false
+        return true
+    }
+
+    internal fun isGloballyRoutableUnicastV6(address: Inet6Address): Boolean {
+        val bytes = address.address
+        if (bytes.size != 16) return false
+        val s0 = ((bytes[0].toInt() and 0xff) shl 8) or (bytes[1].toInt() and 0xff)
+        val s1 = ((bytes[2].toInt() and 0xff) shl 8) or (bytes[3].toInt() and 0xff)
+        val s2 = ((bytes[4].toInt() and 0xff) shl 8) or (bytes[5].toInt() and 0xff)
+        // Accept ONLY global unicast 2000::/3 (rejects ::, ::1, fc00::/7 ULA, fe80::/10, ff00::/8, etc.).
+        if ((s0 and 0xe000) != 0x2000) return false
+        // Reject documentation 2001:db8::/32
+        if (s0 == 0x2001 && s1 == 0x0db8) return false
+        // Reject benchmarking 2001:2::/48
+        if (s0 == 0x2001 && s1 == 0x0002 && s2 == 0x0000) return false
+        // Reject ORCHID 2001:10::/28 and ORCHIDv2 2001:20::/28
+        if (s0 == 0x2001 && ((s1 and 0xfff0) == 0x0010 || (s1 and 0xfff0) == 0x0020)) return false
+        return true
+    }
+
+    fun parseReachableDnsIp(raw: String, allowIpv6: Boolean): String? {
+        val parsed = canonicalIpLiteral(raw) ?: return null
+        return when (parsed) {
+            is Inet4Address -> if (isGloballyRoutableUnicastV4(parsed)) parsed.hostAddress else null
+            is Inet6Address -> if (allowIpv6 && isGloballyRoutableUnicastV6(parsed)) parsed.hostAddress else null
+            else -> null
+        }
+    }
+
+    /**
+     * Build a validated plan for `VpnService.Builder`.
+     *
+     * Note: We deliberately do NOT unconditionally add our own package to
+     * `disallowedPackages` so in-app WebView checks (such as `LeakCheckView`)
+     * travel through the TUN tunnel, while every Zero Core outbound socket
+     * calls `VpnService.protect(fd)` to bypass the tunnel without looping.
+     *
+     * DNS policy:
+     * - When `dnsHijack != false`, advertise the virtual peer TUN DNS IP(s) so
+     *   system DNS traffic is routed into the TUN stack and intercepted by Zero Core.
+     * - When `dnsHijack == false`, NEVER advertise virtual peer fake-IP DNS (which
+     *   would blackhole all system DNS queries); instead advertise reachable real IP
+     *   upstream DNS servers extracted from config or safe public fallbacks.
+     */
+    fun buildBuilderPlan(spec: VpnStartSpec): Result<VpnBuilderPlan> {
+        val profileId = spec.profileId.trim()
+        if (profileId.isEmpty() || profileId.length > 128) {
+            return Result.failure(IllegalArgumentException("invalid-profile-id"))
+        }
+        val configBytes = spec.configJson.toByteArray(Charsets.UTF_8).size
+        if (configBytes <= 2 || configBytes > MAX_CONFIG_BYTES) {
+            return Result.failure(IllegalArgumentException("invalid-config-json"))
+        }
+        val ipv4 = parseIpv4Cidr(spec.tunIpv4.ifBlank { DEFAULT_TUN_IPV4 })
+            ?: return Result.failure(IllegalArgumentException("invalid-tun-ipv4"))
+        val ipv6 = spec.tunIpv6?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+            parseIpv6Cidr(raw) ?: return Result.failure(IllegalArgumentException("invalid-tun-ipv6"))
+        }
+        val virtualV4Peer = deriveTunIpv4Dns(ipv4)
+        val dnsServers = if (spec.dnsHijack != false) {
+            buildList {
+                add(virtualV4Peer)
+                if (ipv6 != null) {
+                    add(DEFAULT_TUN_IPV6_DNS)
+                }
+            }
+        } else {
+            val allowIpv6 = ipv6 != null
+            val forbiddenPeers = buildSet {
+                canonicalIpLiteral(virtualV4Peer)?.hostAddress?.let { add(it) }
+                for (knownPeer in KNOWN_VIRTUAL_TUN_PEER_DNS) {
+                    canonicalIpLiteral(knownPeer)?.hostAddress?.let { add(it) }
+                }
+            }
+            val resolved = spec.dnsServers
+                .asSequence()
+                .mapNotNull { parseReachableDnsIp(it, allowIpv6) }
+                .filter { it !in forbiddenPeers }
+                .distinct()
+                .take(MAX_DNS_SERVERS)
+                .toMutableList()
+            val hasV4 = resolved.any { !it.contains(':') }
+            if (!hasV4) {
+                resolved.add(FALLBACK_UPSTREAM_IPV4_DNS)
+            }
+            if (allowIpv6) {
+                val hasV6 = resolved.any { it.contains(':') }
+                if (!hasV6 && resolved.size < MAX_DNS_SERVERS) {
+                    resolved.add(FALLBACK_UPSTREAM_IPV6_DNS)
+                }
+            }
+            resolved.toList()
+        }
+        val mode = normalizeBypassMode(spec.bypassMode)
+        val packages = normalizeBypassPackages(spec.bypassPackages)
+        val allowed = if (mode == "whitelist") packages else emptyList()
+        val disallowed = if (mode == "blacklist") packages else emptyList()
+        val sessionName = spec.sessionName.trim().ifEmpty { DEFAULT_SESSION_NAME }.take(64)
+
+        return Result.success(
+            VpnBuilderPlan(
+                sessionName = sessionName,
+                mtu = clampMtu(spec.tunMtu),
+                ipv4 = ipv4,
+                ipv6 = ipv6,
+                dnsServers = dnsServers,
+                allowedPackages = allowed,
+                disallowedPackages = disallowed,
+            ),
+        )
+    }
+
+    fun parseStartReceipt(raw: String): Result<StartReceipt> = runCatching {
+        val obj = parseFlatJsonObject(raw)
+        val ok = obj.boolean("ok") ?: throw IllegalArgumentException("missing-ok")
+        StartReceipt(
+            ok = ok,
+            error = obj.string("error"),
+            coreInstanceId = obj.string("coreInstanceId"),
+            configRevision = obj.string("configRevision"),
+            profileId = obj.string("profileId"),
+            coreVersion = obj.string("coreVersion"),
+            managedHttpProxyPort = obj.int("managedHttpProxyPort")?.takeIf { it in 1..65535 },
+            externalTunAttached = obj.boolean("externalTunAttached") ?: false,
+            protectedEgress = obj.boolean("protectedEgress") ?: false,
+            dnsHijack = obj.boolean("dnsHijack") ?: false,
+            dnsConfirmed = obj.boolean("dnsConfirmed") ?: false,
+            networkGeneration = obj.long("networkGeneration") ?: 0L,
+        )
+    }
+
+    fun parseStopReceipt(raw: String): Result<StopReceipt> = runCatching {
+        val obj = parseFlatJsonObject(raw)
+        StopReceipt(
+            ok = obj.boolean("ok") ?: false,
+            stopped = obj.boolean("stopped") ?: false,
+            wasRunning = obj.boolean("wasRunning") ?: false,
+            coreInstanceId = obj.string("coreInstanceId"),
+            configRevision = obj.string("configRevision"),
+            error = obj.string("error"),
+        )
+    }
+
+    fun parseSnapshotReceipt(raw: String): Result<SnapshotReceipt> = runCatching {
+        val obj = parseFlatJsonObject(raw)
+        val phase = obj.string("phase") ?: "stopped"
+        SnapshotReceipt(
+            phase = phase,
+            proxyRunning = obj.boolean("proxyRunning") ?: false,
+            externalTunAttached = obj.boolean("externalTunAttached") ?: false,
+            protectedEgress = obj.boolean("protectedEgress") ?: false,
+            dnsHijack = obj.boolean("dnsHijack") ?: false,
+            dnsConfirmed = obj.boolean("dnsConfirmed") ?: false,
+            coreInstanceId = obj.string("coreInstanceId"),
+            profileId = obj.string("profileId"),
+            configRevision = obj.string("configRevision"),
+            coreVersion = obj.string("coreVersion"),
+            managedHttpProxyPort = obj.int("managedHttpProxyPort")?.takeIf { it in 1..65535 },
+            networkGeneration = obj.long("networkGeneration") ?: 0L,
+            lastError = obj.string("lastError"),
+        )
+    }
+
+    /**
+     * Minimal, pure-Kotlin flat JSON object reader so `NativeVpnPolicy` runs on
+     * plain JVM unit tests without requiring Robolectric or org.json Android stubs.
+     */
+    internal class FlatJson(private val fields: Map<String, Any?>) {
+        fun string(key: String): String? = fields[key] as? String
+        fun boolean(key: String): Boolean? = fields[key] as? Boolean
+        fun int(key: String): Int? = (fields[key] as? Number)?.toInt()
+        fun long(key: String): Long? = (fields[key] as? Number)?.toLong()
+    }
+
+    internal fun parseFlatJsonObject(raw: String): FlatJson {
+        val s = raw.trim()
+        require(s.startsWith('{') && s.endsWith('}')) { "expected JSON object" }
+        val result = LinkedHashMap<String, Any?>()
+        var idx = 1
+        fun skipWs() {
+            while (idx < s.length && s[idx].isWhitespace()) idx++
+        }
+        fun readString(): String {
+            require(idx < s.length && s[idx] == '"') { "expected string" }
+            idx++
+            val sb = StringBuilder()
+            while (idx < s.length) {
+                val ch = s[idx++]
+                if (ch == '"') return sb.toString()
+                if (ch == '\\') {
+                    require(idx < s.length) { "truncated escape" }
+                    when (val esc = s[idx++]) {
+                        '"', '\\', '/' -> sb.append(esc)
+                        'b' -> sb.append('\b')
+                        'f' -> sb.append('\u000C')
+                        'n' -> sb.append('\n')
+                        'r' -> sb.append('\r')
+                        't' -> sb.append('\t')
+                        'u' -> {
+                            require(idx + 4 <= s.length) { "truncated unicode" }
+                            val code = s.substring(idx, idx + 4).toInt(16)
+                            sb.append(code.toChar())
+                            idx += 4
+                        }
+                        else -> throw IllegalArgumentException("invalid escape \\$esc")
+                    }
+                } else {
+                    sb.append(ch)
+                }
+            }
+            throw IllegalArgumentException("unterminated string")
+        }
+        skipWs()
+        if (idx < s.length && s[idx] == '}') return FlatJson(result)
+        while (idx < s.length) {
+            skipWs()
+            val key = readString()
+            skipWs()
+            require(idx < s.length && s[idx] == ':') { "expected colon" }
+            idx++
+            skipWs()
+            val value: Any? = when {
+                idx >= s.length -> throw IllegalArgumentException("unexpected end")
+                s[idx] == '"' -> readString()
+                s.startsWith("true", idx) -> { idx += 4; true }
+                s.startsWith("false", idx) -> { idx += 5; false }
+                s.startsWith("null", idx) -> { idx += 4; null }
+                s[idx] == '-' || s[idx].isDigit() -> {
+                    val start = idx
+                    if (s[idx] == '-') idx++
+                    while (idx < s.length && (s[idx].isDigit() || s[idx] == '.')) idx++
+                    val num = s.substring(start, idx)
+                    num.toLongOrNull() ?: num.toDouble()
+                }
+                else -> throw IllegalArgumentException("unsupported value at $idx")
+            }
+            result[key] = value
+            skipWs()
+            if (idx < s.length && s[idx] == ',') {
+                idx++
+            } else if (idx < s.length && s[idx] == '}') {
+                idx++
+                break
+            } else {
+                throw IllegalArgumentException("expected comma or closing brace")
+            }
+        }
+        skipWs()
+        require(idx == s.length) { "trailing content" }
+        return FlatJson(result)
+    }
+}

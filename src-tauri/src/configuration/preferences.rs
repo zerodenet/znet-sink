@@ -216,6 +216,63 @@ pub(crate) fn effective_tun_mtu(app: &AppConfig, source: &Value) -> AppResult<u1
     Ok(mtu)
 }
 
+/// Effective sniffing flags shared across TUN parameters and managed local inbounds.
+pub(crate) fn effective_tun_sniff(app: &AppConfig, source: &Value) -> (bool, bool) {
+    let resolve_flag = |edit_key: &str, source_ptr: &str, default_val: bool| {
+        if let Some(explicit) = app
+            .client_edits
+            .as_ref()
+            .and_then(|edits| edits.get(edit_key))
+            .and_then(Value::as_bool)
+        {
+            return explicit;
+        }
+        if app.overrides.tun {
+            return default_val;
+        }
+        source
+            .pointer(source_ptr)
+            .and_then(Value::as_bool)
+            .unwrap_or(default_val)
+    };
+    let sniff = resolve_flag("tun.sniff", "/runtime/tun/sniff", app.tun.sniff);
+    let sniff_override_destination = resolve_flag(
+        "tun.sniffOverrideDestination",
+        "/runtime/tun/sniff_override_destination",
+        app.tun.sniff_override_destination,
+    );
+    (sniff, sniff_override_destination)
+}
+
+/// Apply effective sniffing flags to every managed local listener (`mixed` / `http` / `socks5`).
+pub(crate) fn apply_inbound_sniff(
+    config: &mut Value,
+    sniff: bool,
+    sniff_override_destination: bool,
+) -> AppResult<()> {
+    let Some(inbounds) = config.get_mut("inbounds").and_then(Value::as_array_mut) else {
+        return Ok(());
+    };
+    for inbound in inbounds.iter_mut() {
+        let is_local_listener = matches!(
+            inbound.pointer("/protocol/type").and_then(Value::as_str),
+            Some("mixed" | "http" | "socks5")
+        );
+        if !is_local_listener {
+            continue;
+        }
+        let obj = inbound
+            .as_object_mut()
+            .ok_or_else(|| AppError::invalid_argument("inbound must be an object"))?;
+        obj.insert("sniff".to_string(), json!(sniff));
+        obj.insert(
+            "sniff_override_destination".to_string(),
+            json!(sniff_override_destination),
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn tun_params_for(
     app: &AppConfig,
     source: &Value,
@@ -238,6 +295,9 @@ pub(crate) fn tun_params_for(
         }
     }
     params["mtu"] = json!(effective_tun_mtu(app, source)?);
+    let (sniff, sniff_override_destination) = effective_tun_sniff(app, source);
+    params["sniff"] = json!(sniff);
+    params["sniff_override_destination"] = json!(sniff_override_destination);
     let source_exclusions =
         !app.overrides.tun && source.pointer("/runtime/tun/exclude_cidrs").is_some();
     if app.overrides.bypass || !source_exclusions {

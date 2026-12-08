@@ -258,7 +258,7 @@
     ['--destructive', '#ef4444'],
     ['--success', '#22c55e'],
     ['--warning', '#f59e0b'],
-    ['--font-sans', 'Inter,system-ui,sans-serif'],
+    ['--font-sans', 'system-ui,-apple-system,sans-serif'],
   ] as const;
 
   function sdk(

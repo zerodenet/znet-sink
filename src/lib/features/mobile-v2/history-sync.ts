@@ -96,6 +96,7 @@ const VALID_PAGES = new Set<MobileV2Page>([
 	'url-test',
 	'dns',
 	'app-bypass',
+	'settings-advanced',
 	'leak-check',
 	'static-exit-proxy',
 	'battery',

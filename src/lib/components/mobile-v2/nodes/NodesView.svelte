@@ -217,31 +217,24 @@
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
-	<header class="shrink-0 px-4 pt-4 pb-3">
-		<div class="flex items-center justify-between gap-2">
-			<div class="min-w-0">
-				<h1 class="text-[22px] leading-[28px] font-semibold tracking-normal text-m-text">节点</h1>
-				{#if sortSubtitleLabel}
-					<p class="mt-0.5 truncate text-[12px] leading-[16px] font-normal text-m-muted">
-						{sortSubtitleLabel}
-					</p>
-				{/if}
-			</div>
+	<header class="shrink-0 bg-m-bg px-4 pt-[env(safe-area-inset-top,0px)]">
+		<div class="relative flex h-[48px] items-center justify-end">
+			<h1 class="pointer-events-none absolute left-1/2 -translate-x-1/2 truncate text-center text-[17px] leading-[1.25] font-semibold m-android:font-bold tracking-[-0.015em] text-m-text">节点</h1>
 
-			<div class="flex h-8 shrink-0 items-center">
+			<div class="z-10 flex h-8 shrink-0 items-center">
 				<div class="flex h-8 flex-none items-center rounded-full bg-m-card px-0.5 text-m-blue shadow-[0_1px_2px_rgba(0,0,0,0.04)] m-dark:shadow-none m-dark:ring-1 m-dark:ring-m-edge m-orange:shadow-(--m-card-shadow) m-pink:shadow-(--m-card-shadow) m-lavender:shadow-(--m-card-shadow)">
 					<button
 						data-slot="surface-button"
 						data-mobile-compact=""
 						type="button"
 						aria-label="全部测速"
-						class="relative grid h-8 w-9 place-items-center rounded-full text-m-blue after:absolute after:-inset-y-1.5 after:-inset-x-0.5 after:content-[''] active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						class="relative grid h-8 w-8 place-items-center rounded-full text-m-blue after:absolute after:-inset-y-1.5 after:-inset-x-0.5 after:content-[''] active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 						onclick={() => {
 							mobileApp.startNodeProbe();
 							mobileNav.open('node-probe');
 						}}
 					>
-						<Zap size={17} strokeWidth={1.8} aria-hidden="true" />
+						<Zap size={16} strokeWidth={1.85} aria-hidden="true" />
 					</button>
 					<button
 						data-slot="surface-button"
@@ -249,16 +242,16 @@
 						type="button"
 						aria-label="节点排序"
 						aria-pressed={mobileApp.nodeSort !== 'latency'}
-						class="relative grid h-8 w-9 place-items-center rounded-full text-m-blue after:absolute after:-inset-y-1.5 after:-inset-x-0.5 after:content-[''] active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						class="relative grid h-8 w-8 place-items-center rounded-full text-m-blue after:absolute after:-inset-y-1.5 after:-inset-x-0.5 after:content-[''] active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 						onclick={() => mobileNav.openSheet({ kind: 'node-sort' })}
 					>
 						<span
-							class="grid size-[26px] place-items-center rounded-full {mobileApp.nodeSort !== 'latency'
+							class="grid size-[25px] place-items-center rounded-full {mobileApp.nodeSort !== 'latency'
 								? 'bg-m-blue-soft text-m-blue'
 								: ''}"
 							aria-hidden="true"
 						>
-							<ArrowUpDown size={17} strokeWidth={1.8} />
+							<ArrowUpDown size={16} strokeWidth={1.85} />
 						</span>
 					</button>
 					<button
@@ -266,24 +259,29 @@
 						data-mobile-compact=""
 						type="button"
 						aria-label="搜索节点"
-						class="relative grid h-8 w-9 place-items-center rounded-full text-m-blue after:absolute after:-inset-y-1.5 after:-inset-x-0.5 after:content-[''] active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						class="relative grid h-8 w-8 place-items-center rounded-full text-m-blue after:absolute after:-inset-y-1.5 after:-inset-x-0.5 after:content-[''] active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 						onclick={() => mobileNav.open('node-search')}
 					>
-						<Search size={17} strokeWidth={1.8} aria-hidden="true" />
+						<Search size={16} strokeWidth={1.85} aria-hidden="true" />
 					</button>
 					<button
 						data-slot="surface-button"
 						data-mobile-compact=""
 						type="button"
 						aria-label="添加配置"
-						class="relative grid h-8 w-9 place-items-center rounded-full text-m-blue after:absolute after:-inset-y-1.5 after:-inset-x-0.5 after:content-[''] active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						class="relative grid h-8 w-8 place-items-center rounded-full text-m-blue after:absolute after:-inset-y-1.5 after:-inset-x-0.5 after:content-[''] active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 						onclick={() => mobileNav.openProfileAddSheet('remote')}
 					>
-						<Plus size={18} strokeWidth={2} aria-hidden="true" />
+						<Plus size={17} strokeWidth={2} aria-hidden="true" />
 					</button>
 				</div>
 			</div>
 		</div>
+		{#if sortSubtitleLabel}
+			<p class="pb-1.5 text-center text-[12px] leading-[16px] font-normal text-m-sub">
+				{sortSubtitleLabel}
+			</p>
+		{/if}
 	</header>
 
 	<div class="min-h-0 flex-1 overflow-y-auto px-4 pb-6 [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">

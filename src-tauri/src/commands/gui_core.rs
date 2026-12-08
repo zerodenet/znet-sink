@@ -134,6 +134,12 @@ fn default_opts(state: &AppState) -> crate::models::core::CoreIpcOptions {
 
 #[tauri::command]
 pub async fn gui_core_overview(state: State<'_, AppState>) -> AppResult<GuiCoreOverview> {
+    #[cfg(target_os = "android")]
+    {
+        return crate::mobile_host::android_vpn::core_overview(state.inner()).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
     let process = core_process::refresh_status(state.inner())?;
     let adapter = ZeroAdapter::new();
     let opts = default_opts(state.inner());
@@ -159,6 +165,7 @@ pub async fn gui_core_overview(state: State<'_, AppState>) -> AppResult<GuiCoreO
         capabilities,
         last_error,
     })
+    }
 }
 
 #[tauri::command]
@@ -313,8 +320,15 @@ pub async fn gui_dns_status(state: State<'_, AppState>) -> AppResult<GuiFeatureS
 
 #[tauri::command]
 pub async fn gui_tun_status(state: State<'_, AppState>) -> AppResult<GuiTunStatus> {
-    let opts = default_opts(state.inner());
-    zero::runtime::tun_status(Some(opts)).await
+    #[cfg(target_os = "android")]
+    {
+        return crate::mobile_host::android_vpn::tun_status(state.inner()).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let opts = default_opts(state.inner());
+        zero::runtime::tun_status(Some(opts)).await
+    }
 }
 
 #[tauri::command]
@@ -322,6 +336,12 @@ pub async fn gui_tun_enable(
     app_handle: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<GuiTunStatus> {
+    #[cfg(target_os = "android")]
+    {
+        return crate::mobile_host::android_vpn::tun_enable(app_handle, state).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
     let _operation = state.proxy_config_operation().lock().await;
     let result = crate::services::native_operation::execute_async(
         state.inner(),
@@ -349,6 +369,7 @@ pub async fn gui_tun_enable(
         crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
     }
     result
+    }
 }
 
 #[tauri::command]
@@ -376,6 +397,12 @@ pub async fn gui_tun_disable(
     app_handle: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<GuiTunStatus> {
+    #[cfg(target_os = "android")]
+    {
+        return crate::mobile_host::android_vpn::tun_disable(app_handle, state).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
     let _operation = state.proxy_config_operation().lock().await;
     let opts = default_opts(state.inner());
     let result = crate::services::native_operation::execute_async(
@@ -390,6 +417,7 @@ pub async fn gui_tun_disable(
         crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
     }
     result
+    }
 }
 
 #[tauri::command]
@@ -593,19 +621,51 @@ pub async fn gui_set_mode(
     mode: String,
     outbound: Option<String>,
 ) -> AppResult<serde_json::Value> {
-    let opts = default_opts(state.inner());
-    let result = crate::services::native_operation::execute_async(
-        state.inner(),
-        "runtime.mode",
-        &mode,
-        Duration::from_secs(30),
-        ZeroAdapter::new().set_mode(mode.clone(), outbound, opts),
-    )
-    .await;
-    if result.is_ok() {
+    #[cfg(target_os = "android")]
+    {
+        // Route Android hot-switches through the authoritative `proxy_mode::set`
+        // service so persisted active profile state and embedded Zero Core runtime
+        // stay strictly synchronized, with readback confirmation and rollback.
+        let parsed_mode = crate::services::proxy_mode::parse_mode_str(&mode)?;
+        let input = crate::models::gui_core::GuiSetProxyModeInput {
+            mode: parsed_mode,
+            global_outbound: outbound,
+            restart_core: Some(false),
+            expected_scope: None,
+        };
+        let status = Box::pin(crate::services::native_operation::execute_async(
+            state.inner(),
+            "runtime.mode",
+            &mode,
+            Duration::from_secs(30),
+            Box::pin(crate::services::proxy_mode::set(
+                app_handle.clone(),
+                state.clone(),
+                input,
+            )),
+        ))
+        .await?;
         crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
+        return Ok(crate::services::proxy_mode::hot_switch_response_from_status(
+            &status,
+        ));
     }
-    result
+    #[cfg(not(target_os = "android"))]
+    {
+        let opts = default_opts(state.inner());
+        let result = crate::services::native_operation::execute_async(
+            state.inner(),
+            "runtime.mode",
+            &mode,
+            Duration::from_secs(30),
+            ZeroAdapter::new().set_mode(mode.clone(), outbound, opts),
+        )
+        .await;
+        if result.is_ok() {
+            crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
+        }
+        result
+    }
 }
 
 /// DNS lookup diagnostic.

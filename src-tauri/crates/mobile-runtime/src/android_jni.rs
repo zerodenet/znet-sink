@@ -1,0 +1,750 @@
+//! Android JNI exports for `org.zerodenet.znetsink.nativeio.NativeVpnRuntime`.
+//!
+//! Security & resource-safety invariants:
+//! 1. All 7 `extern "system"` JNI entry points are wrapped in
+//!    `std::panic::catch_unwind` so a Rust panic can NEVER unwind across FFI;
+//!    caught panics clear any pending Java exception and return structured JSON/0.
+//! 2. `nativeStart` receives `android.os.ParcelFileDescriptor`, detaches the raw
+//!    FD inside `catch_unwind`, and immediately wraps it in `OwnedFd::from_raw_fd`
+//!    so every early exit or panic closes the descriptor strictly once, while any
+//!    failure before `detachFd()` is closed by Kotlin's `parcelFd.use { ... }`.
+//! 3. `JniSocketProtector` is strictly fail-closed: only a clean JNI call returning
+//!    `JNI_TRUE` with no pending Java exception yields `Ok(())`.
+//! 4. `SocketProtector` is installed strictly before `Proxy::spawn()` and remains
+//!    installed until after `RunningProxy::shutdown().await` completes.
+//! 5. Global runtime ownership uses an explicit fail-closed state machine
+//!    (`Idle` / `Starting` / `Running` / `Stopping`): a timed-out `nativeStop`
+//!    stays `Stopping`, subsequent stops wait or report `stopped: false`, and
+//!    any `nativeStart` while `Stopping` fails closed without starting a second core.
+
+use std::io;
+use std::os::fd::{FromRawFd, OwnedFd, RawFd};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use jni::objects::{GlobalRef, JClass, JObject, JString, JValue};
+use jni::sys::{jint, jlong, jstring};
+use jni::{JNIEnv, JavaVM};
+use zero_api::{AuthContext, CommandRequest, Permission, QueryRequest};
+
+use crate::android_bridge::{
+    prepare_android_config_with_dns_hijack, runtime_error_code, sanitize_json_error,
+    sanitize_last_error, validate_tun_params, BeginStartOutcome, ControlEnvelope, RuntimeSlot,
+    RuntimeSlotState, SnapshotReceipt, StartReceipt, StartWithTimeoutError, StopOutcome,
+    StopReceipt, DEFAULT_TUN_TAG, START_TIMEOUT_IN_PROGRESS, STOP_TIMEOUT_IN_PROGRESS,
+};
+use crate::{
+    core_version, ControlHandle, ExternalTunSpec, RawSocketDescriptor, RuntimeOwner,
+    SocketProtector, StartOptions,
+};
+
+const BRIDGE_CALL_TIMEOUT: Duration = Duration::from_secs(30);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(15);
+
+struct ActiveAndroidRuntime {
+    owner: RuntimeOwner,
+    control: ControlHandle,
+    profile_id: String,
+    managed_http_proxy_port: Option<u16>,
+}
+
+static ACTIVE: OnceLock<RuntimeSlot<ActiveAndroidRuntime>> = OnceLock::new();
+static BRIDGE_RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+
+fn active_slot() -> &'static RuntimeSlot<ActiveAndroidRuntime> {
+    ACTIVE.get_or_init(RuntimeSlot::new)
+}
+
+fn bridge_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
+    if let Some(rt) = BRIDGE_RT.get() {
+        return Ok(rt);
+    }
+    let created = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("znet-jni-bridge")
+        .enable_all()
+        .build()
+        .map_err(|error| format!("failed to initialize JNI bridge runtime: {error}"))?;
+    let _ = BRIDGE_RT.set(created);
+    BRIDGE_RT
+        .get()
+        .ok_or_else(|| "JNI bridge runtime unavailable".to_owned())
+}
+
+/// Fail-closed Android `VpnService.protect(int fd)` socket protector.
+struct JniSocketProtector {
+    vm: JavaVM,
+    vpn_service: GlobalRef,
+}
+
+impl SocketProtector for JniSocketProtector {
+    fn protect_fd(&self, fd: RawSocketDescriptor) -> io::Result<()> {
+        if fd < 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "cannot protect negative file descriptor",
+            ));
+        }
+        let mut env = self.vm.attach_current_thread_as_daemon().map_err(|error| {
+            io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("JNI attach failed in protect_fd: {error}"),
+            )
+        })?;
+        let call_result = env.call_method(&self.vpn_service, "protect", "(I)Z", &[JValue::Int(fd)]);
+        if env.exception_check().unwrap_or(true) {
+            let _ = env.exception_clear();
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "VpnService.protect(fd) threw a Java exception",
+            ));
+        }
+        match call_result.and_then(|value| value.z()) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "VpnService.protect(fd) returned false",
+            )),
+            Err(error) => {
+                if env.exception_check().unwrap_or(false) {
+                    let _ = env.exception_clear();
+                }
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("VpnService.protect(fd) JNI error: {error}"),
+                ))
+            }
+        }
+    }
+}
+
+fn to_jstring(env: &mut JNIEnv<'_>, text: &str) -> jstring {
+    match env.new_string(text) {
+        Ok(value) => value.into_raw(),
+        Err(_) => {
+            if env.exception_check().unwrap_or(false) {
+                let _ = env.exception_clear();
+            }
+            std::ptr::null_mut()
+        }
+    }
+}
+
+fn jni_string_guard<'local>(
+    env: &mut JNIEnv<'local>,
+    panic_fallback: impl FnOnce() -> String,
+    body: impl FnOnce(&mut JNIEnv<'local>) -> String,
+) -> jstring {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let output = body(env);
+        to_jstring(env, &output)
+    })) {
+        Ok(ptr) => ptr,
+        Err(_) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = env.exception_clear();
+            let fallback = panic_fallback();
+            to_jstring(env, &fallback)
+        }))
+        .unwrap_or(std::ptr::null_mut()),
+    }
+}
+
+fn read_jstring(env: &mut JNIEnv<'_>, value: JString<'_>) -> Result<String, String> {
+    if value.is_null() {
+        return Err("null JNI string argument".to_owned());
+    }
+    env.get_string(&value).map(Into::into).map_err(|error| {
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+        }
+        format!("failed to read JNI string: {error}")
+    })
+}
+
+fn read_optional_jstring(
+    env: &mut JNIEnv<'_>,
+    value: JString<'_>,
+) -> Result<Option<String>, String> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    let text = read_jstring(env, value)?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(trimmed.to_owned()))
+    }
+}
+
+fn detach_tun_fd<'local>(
+    env: &mut JNIEnv<'local>,
+    tun_pfd: &JObject<'local>,
+) -> Result<OwnedFd, String> {
+    if tun_pfd.is_null() {
+        return Err("tunPfd must not be null".to_owned());
+    }
+    let call_result = env.call_method(tun_pfd, "detachFd", "()I", &[]);
+    if env.exception_check().unwrap_or(true) {
+        let _ = env.exception_clear();
+        return Err("ParcelFileDescriptor.detachFd() threw a Java exception".to_owned());
+    }
+    let raw_fd = call_result.and_then(|value| value.i()).map_err(|error| {
+        if env.exception_check().unwrap_or(false) {
+            let _ = env.exception_clear();
+        }
+        format!("ParcelFileDescriptor.detachFd() JNI error: {error}")
+    })?;
+    if raw_fd < 0 {
+        return Err(format!("invalid negative TUN file descriptor: {raw_fd}"));
+    }
+    // SAFETY: `ParcelFileDescriptor.detachFd()` succeeded with no pending Java
+    // exception and transferred sole ownership of this non-negative FD to Rust.
+    Ok(unsafe { OwnedFd::from_raw_fd(raw_fd as RawFd) })
+}
+
+async fn shutdown_owner_outcome(mut owner: RuntimeOwner) -> StopOutcome {
+    let prev_identity = owner.status().identity;
+    match owner.shutdown().await {
+        Ok(status) => {
+            let id = status.identity.or(prev_identity);
+            StopOutcome {
+                ok: true,
+                stopped: true,
+                core_instance_id: id.as_ref().map(|i| i.core_instance_id.clone()),
+                config_revision: id.as_ref().map(|i| i.config_revision.to_string()),
+                error: None,
+            }
+        }
+        Err(error) => {
+            let detail = sanitize_last_error(owner.evidence().last_error.as_deref())
+                .unwrap_or_else(|| runtime_error_code(&error).to_owned());
+            StopOutcome {
+                ok: false,
+                stopped: true,
+                core_instance_id: prev_identity.as_ref().map(|i| i.core_instance_id.clone()),
+                config_revision: prev_identity
+                    .as_ref()
+                    .map(|i| i.config_revision.to_string()),
+                error: Some(detail),
+            }
+        }
+    }
+}
+
+fn stop_active_runtime(rt: &tokio::runtime::Runtime) -> StopReceipt {
+    active_slot().stop_with_timeout(
+        rt,
+        SHUTDOWN_TIMEOUT,
+        |active| {
+            let id = active.owner.status().identity;
+            (
+                id.as_ref().map(|i| i.core_instance_id.clone()),
+                id.as_ref().map(|i| i.config_revision.to_string()),
+            )
+        },
+        |active| shutdown_owner_outcome(active.owner),
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeCoreVersion<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jstring {
+    jni_string_guard(&mut env, String::new, |_env| core_version().to_owned())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeStart<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    vpn_service: JObject<'local>,
+    tun_pfd: JObject<'local>,
+    profile_id: JString<'local>,
+    config_json: JString<'local>,
+    tun_mtu: jint,
+    tun_ipv4: JString<'local>,
+    tun_ipv6: JString<'local>,
+    dns_hijack: jint,
+) -> jstring {
+    jni_string_guard(
+        &mut env,
+        || {
+            serde_json::to_string(&StartReceipt::err("native panic in nativeStart")).unwrap_or_else(
+                |_| r#"{"ok":false,"error":"native panic in nativeStart"}"#.to_owned(),
+            )
+        },
+        |env| {
+            let explicit_dns_hijack = match dns_hijack {
+                v if v > 0 => Some(true),
+                0 => Some(false),
+                _ => None,
+            };
+            let receipt = start_inner(
+                env,
+                vpn_service,
+                tun_pfd,
+                profile_id,
+                config_json,
+                tun_mtu,
+                tun_ipv4,
+                tun_ipv6,
+                explicit_dns_hijack,
+            );
+            serde_json::to_string(&receipt).unwrap_or_else(|_| {
+                r#"{"ok":false,"error":"failed to serialize start receipt"}"#.to_owned()
+            })
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start_inner<'local>(
+    env: &mut JNIEnv<'local>,
+    vpn_service: JObject<'local>,
+    tun_pfd: JObject<'local>,
+    profile_id: JString<'local>,
+    config_json: JString<'local>,
+    tun_mtu: jint,
+    tun_ipv4: JString<'local>,
+    tun_ipv6: JString<'local>,
+    explicit_dns_hijack: Option<bool>,
+) -> StartReceipt {
+    // Detach and immediately wrap in `OwnedFd` right after entering `catch_unwind`
+    // so every early return or panic closes the descriptor strictly once.
+    let fd = match detach_tun_fd(env, &tun_pfd) {
+        Ok(fd) => fd,
+        Err(error) => return StartReceipt::err(error),
+    };
+    if vpn_service.is_null() {
+        return StartReceipt::err("vpnService must not be null");
+    }
+    let profile_id = match read_jstring(env, profile_id) {
+        Ok(value) if !value.trim().is_empty() => value.trim().to_owned(),
+        Ok(_) => return StartReceipt::err("profileId must not be empty"),
+        Err(error) => return StartReceipt::err(error),
+    };
+    let config_json = match read_jstring(env, config_json) {
+        Ok(value) => value,
+        Err(error) => return StartReceipt::err(error),
+    };
+    let tun_ipv4 = match read_jstring(env, tun_ipv4) {
+        Ok(value) => value,
+        Err(error) => return StartReceipt::err(error),
+    };
+    let tun_ipv6 = match read_optional_jstring(env, tun_ipv6) {
+        Ok(value) => value,
+        Err(error) => return StartReceipt::err(error),
+    };
+
+    let (mtu, ipv4, ipv6) = match validate_tun_params(tun_mtu, &tun_ipv4, tun_ipv6.as_deref()) {
+        Ok(validated) => validated,
+        Err(error) => return StartReceipt::err(error),
+    };
+    let prepared = match prepare_android_config_with_dns_hijack(&config_json, explicit_dns_hijack) {
+        Ok(prepared) => prepared,
+        Err(error) => return StartReceipt::err(error),
+    };
+
+    let vm = match env.get_java_vm() {
+        Ok(vm) => vm,
+        Err(error) => return StartReceipt::err(format!("failed to get JavaVM: {error}")),
+    };
+    let vpn_service_ref = match env.new_global_ref(vpn_service) {
+        Ok(reference) => reference,
+        Err(error) => {
+            return StartReceipt::err(format!("failed to retain VpnService GlobalRef: {error}"))
+        }
+    };
+    let protector: Arc<dyn SocketProtector> = Arc::new(JniSocketProtector {
+        vm,
+        vpn_service: vpn_service_ref,
+    });
+
+    let rt = match bridge_runtime() {
+        Ok(rt) => rt,
+        Err(error) => return StartReceipt::err(error),
+    };
+
+    // Reserve the slot fail-closed: if a previous stop is still in progress,
+    // reject immediately instead of starting a second concurrent runtime.
+    let start_generation = match active_slot().begin_start(profile_id.clone()) {
+        Ok(BeginStartOutcome::Ready(generation)) => generation,
+        Ok(BeginStartOutcome::MustStopRunning) => {
+            let stop_receipt = stop_active_runtime(rt);
+            if !(stop_receipt.ok && stop_receipt.stopped) {
+                return StartReceipt::err(
+                    stop_receipt
+                        .error
+                        .unwrap_or_else(|| STOP_TIMEOUT_IN_PROGRESS.to_owned()),
+                );
+            }
+            match active_slot().begin_start(profile_id.clone()) {
+                Ok(BeginStartOutcome::Ready(generation)) => generation,
+                Ok(BeginStartOutcome::MustStopRunning) => {
+                    return StartReceipt::err("previous_runtime_still_running");
+                }
+                Err(error) => return StartReceipt::err(error),
+            }
+        }
+        Err(error) => return StartReceipt::err(error),
+    };
+
+    let dual_stack = ipv6.is_some();
+    let options = StartOptions {
+        protector: Some(protector),
+        external_tun: Some(ExternalTunSpec {
+            fd,
+            addr: ipv4,
+            mask: String::new(),
+            secondary_addr: ipv6,
+            mtu,
+            tag: DEFAULT_TUN_TAG.to_owned(),
+            dual_stack,
+            dns_hijack: prepared.dns_hijack,
+        }),
+        strip_desktop_tun: true,
+        wait_ready: true,
+    };
+
+    let owner = match active_slot().start_with_timeout(
+        start_generation,
+        rt,
+        BRIDGE_CALL_TIMEOUT,
+        RuntimeOwner::start_with_options(prepared.runtime_config, options),
+        shutdown_owner_outcome,
+    ) {
+        Ok(owner) => owner,
+        Err(StartWithTimeoutError::Failed(error)) => {
+            return StartReceipt::err(runtime_error_code(&error));
+        }
+        Err(StartWithTimeoutError::TimedOut) => {
+            return StartReceipt::err(START_TIMEOUT_IN_PROGRESS);
+        }
+        Err(StartWithTimeoutError::Panicked) => {
+            return StartReceipt::err("start_task_panicked");
+        }
+    };
+
+    let evidence = owner.evidence();
+    if !evidence.proxy_running || !evidence.external_tun_attached || !evidence.protected_egress {
+        let detail = sanitize_last_error(evidence.last_error.as_deref())
+            .unwrap_or_else(|| "runtime_start_failed".to_owned());
+        let id = evidence.identity;
+        let _ = active_slot().fail_starting_with_shutdown(
+            start_generation,
+            owner,
+            rt,
+            SHUTDOWN_TIMEOUT,
+            id.as_ref().map(|i| i.core_instance_id.clone()),
+            id.as_ref().map(|i| i.config_revision.to_string()),
+            shutdown_owner_outcome,
+        );
+        return StartReceipt::err(detail);
+    }
+
+    let receipt = StartReceipt::ok(
+        profile_id.clone(),
+        &evidence,
+        prepared.managed_http_proxy_port,
+    );
+    let control = owner.control();
+    let active = ActiveAndroidRuntime {
+        owner,
+        control,
+        profile_id,
+        managed_http_proxy_port: prepared.managed_http_proxy_port,
+    };
+    if let Err(uncommitted) = active_slot().commit_started(start_generation, active) {
+        let id = uncommitted.owner.status().identity;
+        let _ = active_slot().fail_starting_with_shutdown(
+            start_generation,
+            uncommitted.owner,
+            rt,
+            SHUTDOWN_TIMEOUT,
+            id.as_ref().map(|i| i.core_instance_id.clone()),
+            id.as_ref().map(|i| i.config_revision.to_string()),
+            shutdown_owner_outcome,
+        );
+        return StartReceipt::err("runtime start superseded before commit");
+    }
+    receipt
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeStop<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jstring {
+    jni_string_guard(
+        &mut env,
+        || {
+            r#"{"ok":false,"stopped":false,"wasRunning":false,"error":"native panic in nativeStop"}"#
+                .to_owned()
+        },
+        |_env| {
+            let receipt = match bridge_runtime() {
+                Ok(rt) => stop_active_runtime(rt),
+                Err(error) => StopReceipt {
+                    ok: false,
+                    stopped: false,
+                    was_running: false,
+                    core_instance_id: None,
+                    config_revision: None,
+                    error: Some(error),
+                },
+            };
+            serde_json::to_string(&receipt)
+                .unwrap_or_else(|_| r#"{"ok":false,"stopped":false,"wasRunning":false}"#.to_owned())
+        },
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeNotifyNetworkChanged<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jlong {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Ok(rt) = bridge_runtime() else {
+            return -1;
+        };
+        let control = active_slot().with_state(|state| match state {
+            RuntimeSlotState::Running { runtime, .. } => Some(runtime.control.clone()),
+            _ => None,
+        });
+        let Some(control) = control else {
+            return 0;
+        };
+        match rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), control.notify_network_changed()).await
+        }) {
+            Ok(Ok(generation)) => generation as jlong,
+            _ => -1,
+        }
+    })) {
+        Ok(generation) => generation,
+        Err(_) => {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = env.exception_clear();
+            }));
+            -1
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeSnapshot<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jstring {
+    jni_string_guard(
+        &mut env,
+        || {
+            serde_json::to_string(&SnapshotReceipt::failed("native panic in nativeSnapshot"))
+                .unwrap_or_else(|_| {
+                    r#"{"phase":"failed","proxyRunning":false,"lastError":"native panic in nativeSnapshot"}"#
+                        .to_owned()
+                })
+        },
+        |_env| {
+            let snapshot = active_slot().with_state(|state| match state {
+                RuntimeSlotState::Idle => SnapshotReceipt::stopped(),
+                RuntimeSlotState::Starting { profile_id, .. } => {
+                    SnapshotReceipt::starting(profile_id.clone())
+                }
+                RuntimeSlotState::Running { runtime, .. } => {
+                    let evidence = runtime.owner.evidence();
+                    SnapshotReceipt::from_evidence(
+                        Some(runtime.profile_id.clone()),
+                        runtime.managed_http_proxy_port,
+                        &evidence,
+                    )
+                }
+                RuntimeSlotState::Stopping(stopping) => SnapshotReceipt::stopping(
+                    stopping.core_instance_id.clone(),
+                    stopping.config_revision.clone(),
+                    Some(stopping.reason.clone()),
+                ),
+            });
+            serde_json::to_string(&snapshot)
+                .unwrap_or_else(|_| r#"{"phase":"failed","proxyRunning":false}"#.to_owned())
+        },
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeQuery<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    request_json: JString<'local>,
+) -> jstring {
+    jni_string_guard(
+        &mut env,
+        || {
+            serde_json::to_string(&ControlEnvelope::err(
+                "panic",
+                "native panic in nativeQuery",
+            ))
+            .unwrap_or_else(|_| {
+                r#"{"ok":false,"error":{"code":"panic","message":"native panic in nativeQuery"}}"#
+                    .to_owned()
+            })
+        },
+        |env| {
+            let envelope = match read_jstring(env, request_json) {
+                Ok(text) => execute_query(&text),
+                Err(error) => ControlEnvelope::err("invalid_argument", error),
+            };
+            serde_json::to_string(&envelope).unwrap_or_else(|_| {
+                r#"{"ok":false,"error":{"code":"internal","message":"serialize failed"}}"#
+                    .to_owned()
+            })
+        },
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeCommand<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    request_json: JString<'local>,
+) -> jstring {
+    jni_string_guard(
+        &mut env,
+        || {
+            serde_json::to_string(&ControlEnvelope::err(
+                "panic",
+                "native panic in nativeCommand",
+            ))
+            .unwrap_or_else(|_| {
+                r#"{"ok":false,"error":{"code":"panic","message":"native panic in nativeCommand"}}"#
+                    .to_owned()
+            })
+        },
+        |env| {
+            let envelope = match read_jstring(env, request_json) {
+                Ok(text) => execute_command(&text),
+                Err(error) => ControlEnvelope::err("invalid_argument", error),
+            };
+            serde_json::to_string(&envelope).unwrap_or_else(|_| {
+                r#"{"ok":false,"error":{"code":"internal","message":"serialize failed"}}"#
+                    .to_owned()
+            })
+        },
+    )
+}
+
+fn active_control_handle() -> Result<ControlHandle, ControlEnvelope> {
+    active_slot().with_state(|state| match state {
+        RuntimeSlotState::Running { runtime, .. } => Ok(runtime.control.clone()),
+        RuntimeSlotState::Stopping(_) => Err(ControlEnvelope::err(
+            "stopping",
+            "mobile runtime shutdown is in progress",
+        )),
+        RuntimeSlotState::Starting { .. } => Err(ControlEnvelope::err(
+            "starting",
+            "mobile runtime startup is in progress",
+        )),
+        RuntimeSlotState::Idle => Err(ControlEnvelope::err(
+            "not_running",
+            "mobile runtime is not running",
+        )),
+    })
+}
+
+fn execute_query(request_json: &str) -> ControlEnvelope {
+    let request: QueryRequest = match serde_json::from_str(request_json) {
+        Ok(request) => request,
+        Err(error) => {
+            return ControlEnvelope::err("invalid_argument", sanitize_json_error("query", &error))
+        }
+    };
+    let rt = match bridge_runtime() {
+        Ok(rt) => rt,
+        Err(error) => return ControlEnvelope::err("executor_unavailable", error),
+    };
+    let control = match active_control_handle() {
+        Ok(control) => control,
+        Err(envelope) => return envelope,
+    };
+    let Some(identity) = control.status().identity else {
+        return ControlEnvelope::err("not_running", "mobile runtime has no active identity");
+    };
+    let auth = AuthContext {
+        subject: Some("android-vpn-host".to_owned()),
+        permissions: vec![Permission::Read],
+    };
+    match rt.block_on(async {
+        tokio::time::timeout(
+            BRIDGE_CALL_TIMEOUT,
+            control.query(&identity, &auth, request),
+        )
+        .await
+    }) {
+        Ok(Ok(response)) => match serde_json::to_value(&response) {
+            Ok(value) => {
+                ControlEnvelope::ok(value, identity.core_instance_id, identity.config_revision)
+            }
+            Err(error) => {
+                ControlEnvelope::err("internal", format!("serialize query response: {error}"))
+            }
+        },
+        Ok(Err(error)) => ControlEnvelope::from_runtime_error(error),
+        Err(_) => ControlEnvelope::err("timeout", "mobile runtime query timed out"),
+    }
+}
+
+fn execute_command(request_json: &str) -> ControlEnvelope {
+    let request: CommandRequest = match serde_json::from_str(request_json) {
+        Ok(request) => request,
+        Err(error) => {
+            return ControlEnvelope::err("invalid_argument", sanitize_json_error("command", &error))
+        }
+    };
+    let rt = match bridge_runtime() {
+        Ok(rt) => rt,
+        Err(error) => return ControlEnvelope::err("executor_unavailable", error),
+    };
+    let control = match active_control_handle() {
+        Ok(control) => control,
+        Err(envelope) => return envelope,
+    };
+    let Some(identity) = control.status().identity else {
+        return ControlEnvelope::err("not_running", "mobile runtime has no active identity");
+    };
+    let auth = AuthContext {
+        subject: Some("android-vpn-host".to_owned()),
+        permissions: vec![Permission::Admin],
+    };
+    match rt.block_on(async {
+        tokio::time::timeout(
+            BRIDGE_CALL_TIMEOUT,
+            control.command(&identity, &auth, request),
+        )
+        .await
+    }) {
+        Ok(Ok(response)) => {
+            let latest = control.status().identity.unwrap_or(identity);
+            match serde_json::to_value(&response) {
+                Ok(value) => {
+                    ControlEnvelope::ok(value, latest.core_instance_id, latest.config_revision)
+                }
+                Err(error) => {
+                    ControlEnvelope::err("internal", format!("serialize command response: {error}"))
+                }
+            }
+        }
+        Ok(Err(error)) => ControlEnvelope::from_runtime_error(error),
+        Err(_) => ControlEnvelope::err("timeout", "mobile runtime command timed out"),
+    }
+}

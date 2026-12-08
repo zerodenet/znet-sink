@@ -342,9 +342,20 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         crate::desktop::tray::tray_set_theme_icon,
     ];
     builder.invoke_handler(move |invoke: tauri::ipc::Invoke<tauri::Wry>| {
-        if cfg!(any(target_os = "android", target_os = "ios"))
-            && znet_client_core::mobile::requires_desktop_host(invoke.message.command())
-        {
+        let blocked = if cfg!(target_os = "android") {
+            znet_client_core::mobile::requires_desktop_host_on_platform(
+                "android",
+                invoke.message.command(),
+            )
+        } else if cfg!(target_os = "ios") {
+            znet_client_core::mobile::requires_desktop_host_on_platform(
+                "ios",
+                invoke.message.command(),
+            )
+        } else {
+            false
+        };
+        if blocked {
             let error = crate::mobile_host::unavailable(invoke.message.command());
             invoke.resolver.reject(error);
             return true;

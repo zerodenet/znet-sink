@@ -7,12 +7,12 @@ import { applyPackageMaterialCache } from './license-materials.mjs';
 import { registryArchiveSha256 } from './license-rust-source-materials.mjs';
 const root=fileURLToPath(new URL('../',import.meta.url));
 
-export function rustPackageInventory(metadata,{compilerMessages=[]}={}) {
+export function rustPackageInventory(metadata,{compilerMessages=[],rootPackage='gui'}={}) {
   const packages=new Map(metadata.packages.map(p=>[p.id,p]));
   const nodes=new Map(metadata.resolve.nodes.map(n=>[n.id,n]));
-  const gui=metadata.packages.find(p=>p.name==='gui' && metadata.workspace_members.includes(p.id));
-  if(!gui)throw new Error('GUI root package not resolved');
-  const selected=new Map(),queue=[{id:gui.id,host:false}];
+  const rootPkg=metadata.packages.find(p=>p.name===rootPackage && metadata.workspace_members.includes(p.id));
+  if(!rootPkg)throw new Error(rootPackage==='gui'?'GUI root package not resolved':`${rootPackage} root package not resolved`);
+  const selected=new Map(),queue=[{id:rootPkg.id,host:false}];
   while(queue.length) {
     const {id,host}=queue.shift();const p=packages.get(id);if(!p)throw new Error('Missing Cargo package');
     const macro=p.targets.some(t=>t.kind.includes('proc-macro'));
@@ -117,6 +117,30 @@ export function rustInventory(metadata,{target,profile,features,compilerMessages
       inputs:[...localLicenseInputs(metadata,entries).filter(input=>input.label!=='src-tauri/Cargo.toml'),{label:'src-tauri/Cargo.toml',sha256:sha256(readFileSync(join(root,'src-tauri/Cargo.toml')))},{label:'src-tauri/Cargo.lock',sha256:sha256(readFileSync(join(root,'src-tauri/Cargo.lock')))}]},entries,texts,gaps};
 }
 
+export function mergeExtraRustMetadata(inventory,extraMetadata,{rootPackage,manifestPath,lockPath}={}) {
+  const resolvedRoot=rootPackage||(extraMetadata.workspace_members?.length===1?extraMetadata.packages.find(p=>p.id===extraMetadata.workspace_members[0])?.name:null);
+  if(!resolvedRoot)throw new Error('Unable to determine root package for extra Rust manifest');
+  const extra=rustPackageInventory(extraMetadata,{rootPackage:resolvedRoot});
+  const inputsByLabel=new Map((inventory.provenance?.inputs||[]).map(item=>[item.label,item]));
+  for(const item of localLicenseInputs(extraMetadata,extra.entries))inputsByLabel.set(item.label,item);
+  for(const filePath of [manifestPath,lockPath].filter(Boolean)) {
+    if(!existsSync(filePath))continue;
+    const label=relative(root,filePath).replaceAll('\\','/');
+    if(label.startsWith('../')||label.startsWith('/'))continue;
+    inputsByLabel.set(label,{label,sha256:sha256(readFileSync(filePath))});
+  }
+  return {
+    ...inventory,
+    provenance:{
+      ...inventory.provenance,
+      inputs:[...inputsByLabel.values()].sort((a,b)=>a.label.localeCompare(b.label,'en')),
+    },
+    entries:[...inventory.entries,...extra.entries],
+    texts:[...inventory.texts,...extra.texts],
+    gaps:[...inventory.gaps,...extra.gaps],
+  };
+}
+
 if(process.argv[1]===fileURLToPath(import.meta.url)) {
   const args=argumentsOf(process.argv.slice(2));
   if(!args.target||!args.output)throw new Error('--target and --output are required');
@@ -126,6 +150,15 @@ if(process.argv[1]===fileURLToPath(import.meta.url)) {
   const metadata=JSON.parse(execFileSync(process.env.CARGO||'cargo',params,{encoding:'utf8',maxBuffer:32*1024*1024}));
   const compilerMessages=args['cargo-messages']?readFileSync(args['cargo-messages'],'utf8').split('\n').flatMap(line=>{try{return [JSON.parse(line)];}catch{return [];}}):[];
   let result=rustInventory(metadata,{target:args.target,profile:args.profile||'release',features,compilerMessages});
+  if(args['extra-manifest']) {
+    const extraManifest=resolve(root,args['extra-manifest']);
+    const extraLock=join(dirname(extraManifest),'Cargo.lock');
+    const extraFeatures=(args['extra-features']||'').split(',').filter(Boolean).sort();
+    const extraParams=['metadata','--manifest-path',extraManifest,'--format-version','1','--offline','--locked','--filter-platform',args.target,'--no-default-features'];
+    if(extraFeatures.length)extraParams.push('--features',extraFeatures.join(','));
+    const extraMetadata=JSON.parse(execFileSync(process.env.CARGO||'cargo',extraParams,{encoding:'utf8',maxBuffer:32*1024*1024}));
+    result=mergeExtraRustMetadata(result,extraMetadata,{rootPackage:args['extra-package'],manifestPath:extraManifest,lockPath:extraLock});
+  }
   const cachePath=join(root,'resources/licenses/rust-package-materials.json');
   const cacheBytes=readFileSync(cachePath);
   result=applyRustMaterialCache(result,JSON.parse(cacheBytes.toString('utf8')));

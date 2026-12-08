@@ -56,7 +56,7 @@
 			<ChevronLeft size={20} strokeWidth={1.75} aria-hidden="true" />
 		</button>
 
-		<h1 class="pointer-events-none absolute inset-x-16 truncate text-center text-[17px] leading-[1.25] font-semibold tracking-[-0.015em] text-m-text">
+		<h1 class="pointer-events-none absolute inset-x-16 truncate text-center text-[17px] leading-[1.25] font-semibold m-android:font-bold tracking-[-0.015em] text-m-text">
 			扫描二维码
 		</h1>
 
@@ -94,7 +94,7 @@
 				data-slot="surface-button"
 				type="button"
 				disabled={importing}
-				class="flex h-[50px] w-full items-center justify-center gap-2 rounded-xl bg-m-accent-solid text-[16px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
+				class="flex h-[50px] w-full items-center justify-center gap-2 rounded-[14px] bg-m-accent-solid text-[16px] font-semibold m-android:font-bold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-45"
 				onclick={() => {
 					scanError = null;
 					qrScanOpen = true;

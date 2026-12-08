@@ -137,15 +137,15 @@ impl RecoveryIntent {
     }
 }
 
-/// Mobile adapters must never fall through to a desktop process, proxy,
-/// arbitrary executable, filesystem-path authorization, or raw IPC transport.
-/// Local profile editing and offline reads stay independently available.
-pub fn requires_desktop_host(command: &str) -> bool {
+/// Desktop-only host commands that must ALWAYS be denied on every mobile
+/// platform (both Android and iOS): desktop process spawning, raw IPC sockets,
+/// desktop OS HTTP proxy, system tray, desktop updaters, binary kernel
+/// installation, desktop filesystem reveals, and unscoped plugin channels.
+pub fn is_desktop_only_command(command: &str) -> bool {
     command.starts_with("core_ipc_")
         || command.starts_with("core_process_")
         || command.starts_with("core_get_")
         || command.starts_with("core_events_")
-        || command.starts_with("gui_traffic_")
         || command.starts_with("gui_endpoint_")
         || command.starts_with("gui_packet_route")
         || command.starts_with("gui_events_")
@@ -160,49 +160,14 @@ pub fn requires_desktop_host(command: &str) -> bool {
                 | "core_select_policy"
                 | "core_probe_policy"
                 | "core_close_flow"
-                | "core_validate_config"
-                | "gui_core_overview"
-                | "gui_core_health"
-                | "gui_network_probe"
-                | "gui_self_test_snapshot"
-                | "gui_zero_capabilities"
-                | "gui_policy_groups"
-                | "gui_select_policy"
-                | "gui_set_mode"
-                | "gui_proxy_mode_status"
-                | "gui_set_proxy_mode"
-                | "gui_observation_snapshot"
-                | "gui_connections"
-                | "gui_connection_detail"
-                | "gui_recent_connections"
                 | "gui_close_connection"
+                | "core_validate_config"
                 | "gui_close_packet_route"
-                | "gui_dns_status"
-                | "gui_tun_status"
-                | "gui_stack_status"
-                | "gui_rule_status"
-                | "gui_validate_config"
-                | "gui_validate_dns_config"
                 | "gui_config_workspace_plan"
                 | "gui_config_workspace_apply"
-                | "gui_dns_lookup"
-                | "gui_dns_cache"
-                | "gui_fakeip_lookup"
-                | "gui_clear_fake_ip"
-                | "gui_trace_route"
-                | "gui_sinks"
-                | "gui_diagnostics"
-                | "gui_probe_job_start"
-                | "gui_tool_job_start"
-                | "gui_connection_status"
-                | "gui_connect"
-                | "gui_disconnect"
-                | "gui_tun_enable"
-                | "gui_tun_disable"
                 | "gui_tun_recover"
                 | "core_download_latest"
                 | "kernel_install_version"
-                | "kernel_detect_version"
                 | "platform_open_path"
                 | "platform_reveal_path"
                 // Mobile guests use reviewed document channels, not raw
@@ -218,6 +183,74 @@ pub fn requires_desktop_host(command: &str) -> bool {
                 | "plugins_storage_put"
                 | "plugins_storage_delete"
         )
+}
+
+/// Runtime commands adapted to the embedded Zero Core Android VpnService bridge.
+/// Still rejected on unadapted mobile platforms (such as iOS).
+pub fn is_android_adapted_runtime_command(command: &str) -> bool {
+    command.starts_with("gui_traffic_")
+        || matches!(
+            command,
+            "gui_core_overview"
+                | "gui_core_health"
+                | "gui_network_probe"
+                | "gui_self_test_snapshot"
+                | "gui_zero_capabilities"
+                | "gui_policy_groups"
+                | "gui_select_policy"
+                | "gui_set_mode"
+                | "gui_proxy_mode_status"
+                | "gui_set_proxy_mode"
+                | "gui_observation_snapshot"
+                | "gui_connections"
+                | "gui_connection_detail"
+                | "gui_recent_connections"
+                | "gui_dns_status"
+                | "gui_tun_status"
+                | "gui_stack_status"
+                | "gui_rule_status"
+                | "gui_validate_config"
+                | "gui_validate_dns_config"
+                | "gui_dns_lookup"
+                | "gui_dns_cache"
+                | "gui_fakeip_lookup"
+                | "gui_clear_fake_ip"
+                | "gui_trace_route"
+                | "gui_sinks"
+                | "gui_diagnostics"
+                | "gui_probe_job_start"
+                | "gui_tool_job_start"
+                | "gui_connection_status"
+                | "gui_connect"
+                | "gui_disconnect"
+                | "gui_tun_enable"
+                | "gui_tun_disable"
+                | "kernel_detect_version"
+        )
+}
+
+/// Mobile adapters must never fall through to a desktop process, proxy,
+/// arbitrary executable, filesystem-path authorization, or raw IPC transport.
+/// Local profile editing and offline reads stay independently available.
+///
+/// For unadapted mobile targets (e.g. iOS), both desktop-only and runtime
+/// commands require a desktop host. Use [`requires_desktop_host_on_platform`]
+/// to account for Android's adapted native VPN runtime.
+pub fn requires_desktop_host(command: &str) -> bool {
+    is_desktop_only_command(command) || is_android_adapted_runtime_command(command)
+}
+
+/// Platform-aware command admission for mobile hosts:
+/// - `"android"`: denies all desktop-only commands while admitting commands
+///   backed by the native `ZNetVpnService` + `NativeVpnRuntime` bridge.
+/// - `"ios"` (and any other unadapted mobile target): denies all runtime and
+///   desktop-only commands identically to [`requires_desktop_host`].
+pub fn requires_desktop_host_on_platform(platform: &str, command: &str) -> bool {
+    if platform == "android" {
+        is_desktop_only_command(command)
+    } else {
+        requires_desktop_host(command)
+    }
 }
 
 /// Desktop capture effects are optional steps of a local publication, not
