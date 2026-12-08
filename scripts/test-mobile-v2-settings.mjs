@@ -6697,13 +6697,21 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.equal((appCss.match(/--m-live-dot:/g) ?? []).length, 5, 'all 5 themes must define --m-live-dot');
   assert.equal((appCss.match(/--m-stage-active-border:/g) ?? []).length, 5, 'all 5 themes must define --m-stage-active-border');
 
-  // 2. ConnectionDogStage keeps both dogs untouched, removes pink/purple halos & redundant rule/relay subtitles, and renders count on all chained landing cards (including direct)
+  // 2. ConnectionDogStage keeps yellow/black dogs untouched, adds leg-fixed third dog ('brown'), removes pink/purple halos & redundant rule/relay subtitles, and renders count on all chained landing cards (including direct)
   assert.match(dogStageSrc, /data-dog-style=\{dogStyle\}/);
   assert.match(dogStageSrc, /data-dog-meat=""/);
   assert.match(dogStageSrc, /znet-bone-pure-grad/);
   assert.match(dogStageSrc, /znet-meat-rich-grad/);
   assert.match(dogStageSrc, /#E3A154/); // yellow-white crown
   assert.match(dogStageSrc, /#343C4D/); // black-white skull mask
+  assert.match(dogStageSrc, /znet-red-collar-grad/); // third dog crimson collar
+  assert.match(dogStageSrc, /znet-cocoa-patch-grad/); // third dog warm cocoa back/tail patch
+  assert.match(dogStageSrc, /znet-eye-patch-grad/); // third dog warm cocoa eye patch
+  assert.match(dogStageSrc, /znet-near-leg-grad/); // third dog leg-fix near leg gradient
+  assert.match(dogStageSrc, /#945B3E/); // third dog cocoa drop ear
+  assert.match(dogStageSrc, /#EEE5DC/); // third dog leg-fix shaded far leg bottom
+  assert.match(dogStageSrc, /farStrokeWidth:\s*'0\.82'/);
+  assert.match(dogStageSrc, /nearStrokeWidth:\s*'0\.86'/);
   assert.match(dogStageSrc, /个连接/);
   assert.match(dogStageSrc, /border-\[var\(--m-stage-active-border\)\]/);
   assert.doesNotMatch(dogStageSrc, /rgba\(255,45,85,|rgba\(88,86,214,|rgba\(255,0,51,|stroke-opacity="0\.18"/);
@@ -6732,7 +6740,7 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.match(stateSrc, /connectionsSortMode = \$state<ConnectionSortMode>\('latest'\);/);
   assert.match(stateSrc, /connectionsTrafficSortDir = \$state<ConnectionTrafficDirection>\('desc'\);/);
 
-  // 4. SettingsView places 连接动画 directly below 节点图标 under 外观 with 小黄狗 / 小黑狗 persisted via localStorage
+  // 4. SettingsView places 连接动画 directly below 节点图标 under 外观 with 小黄狗 / 小黑狗 / 棕耳狗 persisted via localStorage
   const iconIdx = settingsSrc.indexOf('节点图标');
   const animIdx = settingsSrc.indexOf('连接动画');
   const aboutIdx = settingsSrc.indexOf('<!-- 关于 -->');
@@ -6743,9 +6751,13 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.match(settingsSrc, /mobileApp\.setConnectionDogStyle/);
   assert.match(settingsSrc, /value="yellow"[^>]*>小黄狗</);
   assert.match(settingsSrc, /value="black"[^>]*>小黑狗</);
+  assert.match(settingsSrc, /value="brown"[^>]*>棕耳狗</);
   assert.match(stateSrc, /const PREF_CONNECTION_DOG_KEY = 'zero\.mobile\.connectionDogStyle';/);
+  assert.match(stateSrc, /export type ConnectionDogStyle = 'yellow' \| 'black' \| 'brown';/);
   assert.match(stateSrc, /connectionDogStyle = \$state<ConnectionDogStyle>\('yellow'\);/);
+  assert.match(stateSrc, /if \(dog === 'yellow' \|\| dog === 'black' \|\| dog === 'brown'\) this\.connectionDogStyle = dog;/);
   assert.match(stateSrc, /setConnectionDogStyle\(style: ConnectionDogStyle\)/);
+  assert.match(stateSrc, /if \(style !== 'yellow' && style !== 'black' && style !== 'brown'\) return;/);
 
   // 5. Pure connections-stage & dog-kinematics unit tests
   const stageMod = await import('../src/lib/features/mobile-v2/connections-stage.ts');
@@ -6993,6 +7005,26 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   const chainReturn = kinMod.computeDogChoreography(chainedModel.activeSegments, 0.85, 'yellow');
   assert.equal(chainReturn.facing, -1);
   assert.equal(chainReturn.hasMeat, true);
+
+  // Third dog ('brown') leg-fixed kinematics: outbound white bone, return meat bone, plush rounded joints (4 Q curves per leg), ear anchor (2.0, -12.0), distinct from yellow/black
+  const outBrown = kinMod.computeDogChoreography(normalModel.activeSegments, 0.105, 'brown');
+  assert.equal(outBrown.showDog, true);
+  assert.equal(outBrown.facing, 1);
+  assert.equal(outBrown.hasMeat, false);
+  assert.match(outBrown.stride?.earTransform ?? '', /^translate\(2\.0, /);
+  assert.equal((outBrown.stride?.legs.ff.fill.match(/ Q /g) ?? []).length, 4, 'third dog front leg must use leg-fixed rounded joints on both sides');
+  assert.equal((outBrown.stride?.legs.fh.fill.match(/ Q /g) ?? []).length, 4, 'third dog hind leg must use leg-fixed rounded joints on both sides');
+  assert.notEqual(outBrown.stride?.legs.fh.fill, outYellow.stride?.legs.fh.fill, 'third dog uses leg-fixed kinematics without modifying yellow/black');
+
+  const retBrown = kinMod.computeDogChoreography(normalModel.activeSegments, 0.855, 'brown');
+  assert.equal(retBrown.showDog, true);
+  assert.equal(retBrown.facing, -1);
+  assert.equal(retBrown.hasMeat, true);
+  assert.match(retBrown.stride?.earTransform ?? '', /^translate\(2\.0, /);
+
+  const chainBrown = kinMod.computeDogChoreography(chainedModel.activeSegments, 0.65, 'brown');
+  assert.equal(chainBrown.facing, -1);
+  assert.equal(chainBrown.hasMeat, true);
 
   // 6. Unused connections-close-all sheet entry and component remain removed
   assert.equal(existsSync('src/lib/components/mobile-v2/connections/CloseAllConnectionsSheet.svelte'), false);

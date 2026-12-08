@@ -537,26 +537,32 @@
 			</SegmentedControl.Root>
 		</div>
 
-		<div class="m-divider-row flex min-h-[60px] items-center gap-3 px-4 py-2.5">
-			<span class="grid size-[30px] flex-none place-items-center rounded-[var(--m-r-tile)] bg-m-tile-orange text-m-tile-fg" aria-hidden="true">
-				<Dog size={18} strokeWidth={1.75} />
-			</span>
-			<div class="min-w-0 flex-1">
-				<div class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">连接动画</div>
-				<div class="truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-					选择连接页的跑动动画
+		<div class="m-divider-row flex flex-col gap-2.5 px-4 py-2.5">
+			<div class="flex items-center gap-3">
+				<span class="grid size-[30px] flex-none place-items-center rounded-[var(--m-r-tile)] bg-m-tile-orange text-m-tile-fg" aria-hidden="true">
+					<Dog size={18} strokeWidth={1.75} />
+				</span>
+				<div class="min-w-0 flex-1">
+					<div class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">连接动画</div>
+					<div class="truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+						选择连接页的跑动动画
+					</div>
 				</div>
 			</div>
-			<SegmentedControl.Root
-				variant="mobile"
-				compact={true}
-				value={mobileApp.connectionDogStyle}
-				onValueChange={(v) => mobileApp.setConnectionDogStyle(v as ConnectionDogStyle)}
-				aria-label="连接动画"
-			>
-				<SegmentedControl.Item size="mobile-compact" value="yellow" class="px-2.5">小黄狗</SegmentedControl.Item>
-				<SegmentedControl.Item size="mobile-compact" value="black" class="px-2.5">小黑狗</SegmentedControl.Item>
-			</SegmentedControl.Root>
+			<div class="pl-[42px]">
+				<SegmentedControl.Root
+					variant="mobile"
+					compact={true}
+					class="grid w-full grid-cols-3"
+					value={mobileApp.connectionDogStyle}
+					onValueChange={(v) => mobileApp.setConnectionDogStyle(v as ConnectionDogStyle)}
+					aria-label="连接动画"
+				>
+					<SegmentedControl.Item size="mobile-compact" value="yellow" class="min-w-0 px-2">小黄狗</SegmentedControl.Item>
+					<SegmentedControl.Item size="mobile-compact" value="black" class="min-w-0 px-2">小黑狗</SegmentedControl.Item>
+					<SegmentedControl.Item size="mobile-compact" value="brown" class="min-w-0 px-2">棕耳狗</SegmentedControl.Item>
+				</SegmentedControl.Root>
+			</div>
 		</div>
 	</Card>
 

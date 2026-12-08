@@ -122,7 +122,7 @@ const PREF_BYPASS_APPS_KEY = 'zero.mobile.appBypassExcluded';
 const PREF_DEMO_KEY = 'zero.mobile.demoMode';
 
 export type NodeIconStyle = 'letter' | 'flag';
-export type ConnectionDogStyle = 'yellow' | 'black';
+export type ConnectionDogStyle = 'yellow' | 'black' | 'brown';
 export type NodeSortBy = 'latency' | 'name' | 'protocol';
 export type ConnProtocolFilter = 'all' | 'tcp' | 'udp' | 'dns';
 export type ConnectionVisualState = 'disconnected' | 'connecting' | 'connected';
@@ -2492,7 +2492,7 @@ class MobileV2AppStore {
       const icon = localStorage.getItem(PREF_NODE_ICON_KEY);
       if (icon === 'letter' || icon === 'flag') this.nodeIconStyle = icon;
       const dog = localStorage.getItem(PREF_CONNECTION_DOG_KEY);
-      if (dog === 'yellow' || dog === 'black') this.connectionDogStyle = dog;
+      if (dog === 'yellow' || dog === 'black' || dog === 'brown') this.connectionDogStyle = dog;
       const bm = localStorage.getItem(PREF_BYPASS_MODE_KEY);
       if (bm === 'whitelist' || bm === 'blacklist') this.appBypassMode = bm;
       const savedApps = localStorage.getItem(PREF_BYPASS_APPS_KEY);
@@ -6063,7 +6063,7 @@ class MobileV2AppStore {
   }
 
   setConnectionDogStyle(style: ConnectionDogStyle) {
-    if (style !== 'yellow' && style !== 'black') return;
+    if (style !== 'yellow' && style !== 'black' && style !== 'brown') return;
     this.connectionDogStyle = style;
     if (browser) {
       try { localStorage.setItem(PREF_CONNECTION_DOG_KEY, style); } catch {}

@@ -59,53 +59,125 @@
 	const stationCardEls = new Map<string, HTMLButtonElement>();
 
 	const isBlackDog = $derived(dogStyle === 'black');
+	const isBrownDog = $derived(dogStyle === 'brown');
 
 	const palette = $derived(
-		isBlackDog
+		isBrownDog
 			? {
-					torsoBottom: '#F4F6FA',
-					farLegTop: '#DCE2ED',
-					farLegMid: '#F3F6FA',
-					farStroke: '#B2BCCB',
-					nearStroke: '#B8C1D0',
-					crease: '#C8D0DE',
-					toe: '#C2CAD8',
-					tailBase: '#1C1F26',
-					nose: '#191B21',
+					shadowFlood: '#3C322D',
+					torsoMidOffset: '74%',
+					torsoBottom: '#F7F2EC',
+					farLegTop: '#D7C8B9',
+					farLegMidOffset: '48%',
+					farLegMid: '#E6DBD0',
+					farLegBottom: '#EEE5DC',
+					nearLegFill: 'url(#znet-near-leg-grad)',
+					farStroke: '#9F8E7F',
+					farStrokeWidth: '0.82',
+					farCrease: '#BCAFA2',
+					farCreaseWidth: '0.52',
+					farCreaseOpacity: '0.62',
+					farToe: '#AC9C8D',
+					farToeWidth: '0.60',
+					nearStroke: '#AA998A',
+					nearStrokeWidth: '0.86',
+					nearCrease: '#C9BCB0',
+					nearCreaseWidth: '0.56',
+					nearCreaseOpacity: '0.68',
+					nearToe: '#B6A798',
+					nearToeWidth: '0.62',
+					coatStroke: '#C4B5A7',
+					tailBase: '#8F563A',
+					nose: '#3A1C14',
 					earGrad: {
 						x1: '0.22',
 						y1: '0',
-						x2: '0.68',
+						x2: '0.62',
 						y2: '1',
 						stops: [
-							{ offset: '0%', color: '#222631' },
-							{ offset: '44%', color: '#12141C' },
-							{ offset: '100%', color: '#07090D' },
+							{ offset: '0%', color: '#BC8462' },
+							{ offset: '48%', color: '#945B3E' },
+							{ offset: '100%', color: '#6B3C26' },
 						],
 					},
 				}
-			: {
-					torsoBottom: '#F7F4EF',
-					farLegTop: '#E2DAD1',
-					farLegMid: '#F6F3EE',
-					farStroke: '#C0B3A5',
-					nearStroke: '#C6B9AC',
-					crease: '#D8CCC0',
-					toe: '#CFC3B6',
-					tailBase: '#3E2B20',
-					nose: '#231C19',
-					earGrad: {
-						x1: '0.25',
-						y1: '0',
-						x2: '0.65',
-						y2: '1',
-						stops: [
-							{ offset: '0%', color: '#C9782F' },
-							{ offset: '52%', color: '#A5541B' },
-							{ offset: '100%', color: '#7F3C10' },
-						],
+			: isBlackDog
+				? {
+						shadowFlood: '#3C424D',
+						torsoMidOffset: '76%',
+						torsoBottom: '#F4F6FA',
+						farLegTop: '#DCE2ED',
+						farLegMidOffset: '42%',
+						farLegMid: '#F3F6FA',
+						farLegBottom: '#FFFFFF',
+						nearLegFill: '#FFFFFF',
+						farStroke: '#B2BCCB',
+						farStrokeWidth: '0.62',
+						farCrease: '#C8D0DE',
+						farCreaseWidth: '0.48',
+						farCreaseOpacity: '0.65',
+						farToe: '#C2CAD8',
+						farToeWidth: '0.52',
+						nearStroke: '#B8C1D0',
+						nearStrokeWidth: '0.66',
+						nearCrease: '#C8D0DE',
+						nearCreaseWidth: '0.52',
+						nearCreaseOpacity: '0.75',
+						nearToe: '#C2CAD8',
+						nearToeWidth: '0.55',
+						coatStroke: '#B8C1D0',
+						tailBase: '#1C1F26',
+						nose: '#191B21',
+						earGrad: {
+							x1: '0.22',
+							y1: '0',
+							x2: '0.68',
+							y2: '1',
+							stops: [
+								{ offset: '0%', color: '#222631' },
+								{ offset: '44%', color: '#12141C' },
+								{ offset: '100%', color: '#07090D' },
+							],
+						},
+					}
+				: {
+						shadowFlood: '#3C424D',
+						torsoMidOffset: '76%',
+						torsoBottom: '#F7F4EF',
+						farLegTop: '#E2DAD1',
+						farLegMidOffset: '42%',
+						farLegMid: '#F6F3EE',
+						farLegBottom: '#FFFFFF',
+						nearLegFill: '#FFFFFF',
+						farStroke: '#C0B3A5',
+						farStrokeWidth: '0.62',
+						farCrease: '#D8CCC0',
+						farCreaseWidth: '0.48',
+						farCreaseOpacity: '0.65',
+						farToe: '#CFC3B6',
+						farToeWidth: '0.52',
+						nearStroke: '#C6B9AC',
+						nearStrokeWidth: '0.66',
+						nearCrease: '#D8CCC0',
+						nearCreaseWidth: '0.52',
+						nearCreaseOpacity: '0.75',
+						nearToe: '#CFC3B6',
+						nearToeWidth: '0.55',
+						coatStroke: '#C6B9AC',
+						tailBase: '#3E2B20',
+						nose: '#231C19',
+						earGrad: {
+							x1: '0.25',
+							y1: '0',
+							x2: '0.65',
+							y2: '1',
+							stops: [
+								{ offset: '0%', color: '#C9782F' },
+								{ offset: '52%', color: '#A5541B' },
+								{ offset: '100%', color: '#7F3C10' },
+							],
+						},
 					},
-				},
 	);
 
 	function registerStationCard(node: HTMLButtonElement, id: string) {
@@ -330,7 +402,7 @@
 	>
 		<defs>
 			<filter id="znet-dog-soft-shadow" x="-28%" y="-28%" width="168%" height="168%">
-				<feDropShadow dx="0" dy="0.75" stdDeviation="0.80" flood-color="#3C424D" flood-opacity="0.16" />
+				<feDropShadow dx="0" dy="0.75" stdDeviation="0.80" flood-color={palette.shadowFlood} flood-opacity="0.16" />
 			</filter>
 			<filter id="znet-bone-clean-shadow" x="-28%" y="-38%" width="160%" height="180%">
 				<feDropShadow dx="0" dy="0.50" stdDeviation="0.42" flood-color="#536073" flood-opacity="0.19" />
@@ -348,13 +420,18 @@
 			</linearGradient>
 			<linearGradient id="znet-torso-white-grad" x1="0" y1="0" x2="0" y2="1">
 				<stop offset="0%" stop-color="#FFFFFF" />
-				<stop offset="76%" stop-color="#FFFFFF" />
+				<stop offset={palette.torsoMidOffset} stop-color="#FFFFFF" />
 				<stop offset="100%" stop-color={palette.torsoBottom} />
 			</linearGradient>
 			<linearGradient id="znet-far-leg-grad" x1="0" y1="0" x2="0" y2="1">
 				<stop offset="0%" stop-color={palette.farLegTop} />
-				<stop offset="42%" stop-color={palette.farLegMid} />
-				<stop offset="100%" stop-color="#FFFFFF" />
+				<stop offset={palette.farLegMidOffset} stop-color={palette.farLegMid} />
+				<stop offset="100%" stop-color={palette.farLegBottom} />
+			</linearGradient>
+			<linearGradient id="znet-near-leg-grad" x1="0" y1="0" x2="0" y2="1">
+				<stop offset="0%" stop-color="#FFFFFF" />
+				<stop offset="72%" stop-color="#FFFFFF" />
+				<stop offset="100%" stop-color="#F9F4EE" />
 			</linearGradient>
 			<linearGradient
 				id="znet-ear-grad"
@@ -366,6 +443,30 @@
 				{#each palette.earGrad.stops as stop (stop.offset)}
 					<stop offset={stop.offset} stop-color={stop.color} />
 				{/each}
+			</linearGradient>
+			<radialGradient id="znet-ear-plush-bloom" cx="0.45" cy="0.42" r="0.56">
+				<stop offset="0%" stop-color="#CB9472" stop-opacity="0.44" />
+				<stop offset="65%" stop-color="#B97E5B" stop-opacity="0.16" />
+				<stop offset="100%" stop-color="#945B3E" stop-opacity="0" />
+			</radialGradient>
+			<linearGradient id="znet-eye-patch-grad" x1="0.15" y1="0" x2="0.85" y2="1">
+				<stop offset="0%" stop-color="#C18866" />
+				<stop offset="56%" stop-color="#A16646" />
+				<stop offset="100%" stop-color="#844E32" />
+			</linearGradient>
+			<radialGradient id="znet-eye-patch-bloom" cx="0.48" cy="0.42" r="0.55">
+				<stop offset="0%" stop-color="#D49E7C" stop-opacity="0.42" />
+				<stop offset="100%" stop-color="#A16646" stop-opacity="0" />
+			</radialGradient>
+			<linearGradient id="znet-cocoa-patch-grad" x1="0.1" y1="0" x2="0.7" y2="1">
+				<stop offset="0%" stop-color="#AB7151" />
+				<stop offset="55%" stop-color="#8F563A" />
+				<stop offset="100%" stop-color="#724129" />
+			</linearGradient>
+			<linearGradient id="znet-red-collar-grad" x1="0.15" y1="0" x2="0.45" y2="1">
+				<stop offset="0%" stop-color="#C92B33" />
+				<stop offset="52%" stop-color="#A61A23" />
+				<stop offset="100%" stop-color="#761017" />
 			</linearGradient>
 			<clipPath id="znet-torso-clip">
 				<path
@@ -382,6 +483,21 @@
 					d="M -2.5 -4.8 C -2.6 -10.8, 1.8 -13.4, 6.8 -13.0 C 9.1 -12.8, 10.7 -11.0, 11.4 -9.1 C 11.9 -7.9, 13.0 -7.6, 14.9 -7.3 C 16.4 -7.1, 17.1 -6.0, 16.9 -4.7 C 16.7 -3.5, 15.6 -3.0, 14.0 -2.9 L 8.4 -2.8 C 6.2 -2.7, 4.4 -1.4, 2.2 -0.6 L -2.5 -4.8 Z"
 				/>
 			</clipPath>
+			<clipPath id="znet-brown-torso-clip">
+				<path
+					d="M 12.0 20.3 C 14.8 18.7, 21.6 18.8, 27.3 18.1 C 31.0 17.8, 34.7 19.3, 35.0 23.1 C 35.3 26.9, 32.8 29.4, 28.4 29.4 C 24.0 29.4, 20.1 28.1, 16.3 28.0 C 12.8 27.9, 10.7 26.2, 10.8 23.1 C 10.9 21.7, 11.3 20.8, 12.0 20.3 Z"
+				/>
+			</clipPath>
+			<clipPath id="znet-brown-tail-clip">
+				<path
+					d="M 1.4 2.1 C -3.6 0.4, -7.8 -3.5, -11.0 -8.9 C -12.0 -10.6, -9.9 -12.6, -8.1 -11.0 C -5.0 -8.3, -1.6 -4.5, 2.0 -1.7 Z"
+				/>
+			</clipPath>
+			<clipPath id="znet-brown-head-clip">
+				<path
+					d="M -2.9 -4.8 C -3.2 -11.4, 1.8 -14.6, 7.5 -14.1 C 10.2 -13.8, 11.7 -11.6, 12.2 -9.3 C 12.5 -8.1, 13.3 -7.6, 14.8 -7.3 C 16.1 -7.0, 16.6 -5.9, 16.3 -4.6 C 16.0 -3.3, 14.8 -2.7, 13.2 -2.6 L 8.3 -2.5 C 6.4 -2.2, 4.5 -0.3, 1.9 -0.1 C -0.4 0.1, -2.3 -1.6, -2.9 -4.8 Z"
+				/>
+			</clipPath>
 		</defs>
 
 		<g bind:this={dogActorEl} data-dog-actor="" opacity="0" transform="translate(144.5, 72.5)">
@@ -392,136 +508,228 @@
 					<!-- 1. Far articulated hind leg -->
 					<g>
 						<path bind:this={legBhFill} d="" fill="url(#znet-far-leg-grad)" />
-						<path bind:this={legBhStroke} d="" fill="none" stroke={palette.farStroke} stroke-width="0.62" stroke-linecap="round" stroke-linejoin="round" />
-						<path bind:this={legBhCrease} d="" fill="none" stroke={palette.crease} stroke-width="0.48" stroke-linecap="round" opacity="0.65" />
-						<path bind:this={legBhToe} d="" fill="none" stroke={palette.toe} stroke-width="0.52" stroke-linecap="round" />
+						<path bind:this={legBhStroke} d="" fill="none" stroke={palette.farStroke} stroke-width={palette.farStrokeWidth} stroke-linecap="round" stroke-linejoin="round" />
+						<path bind:this={legBhCrease} d="" fill="none" stroke={palette.farCrease} stroke-width={palette.farCreaseWidth} stroke-linecap="round" opacity={palette.farCreaseOpacity} />
+						<path bind:this={legBhToe} d="" fill="none" stroke={palette.farToe} stroke-width={palette.farToeWidth} stroke-linecap="round" />
 					</g>
 
 					<!-- 2. Far articulated front leg -->
 					<g>
 						<path bind:this={legBfFill} d="" fill="url(#znet-far-leg-grad)" />
-						<path bind:this={legBfStroke} d="" fill="none" stroke={palette.farStroke} stroke-width="0.62" stroke-linecap="round" stroke-linejoin="round" />
-						<path bind:this={legBfCrease} d="" fill="none" stroke={palette.crease} stroke-width="0.48" stroke-linecap="round" opacity="0.65" />
-						<path bind:this={legBfToe} d="" fill="none" stroke={palette.toe} stroke-width="0.52" stroke-linecap="round" />
+						<path bind:this={legBfStroke} d="" fill="none" stroke={palette.farStroke} stroke-width={palette.farStrokeWidth} stroke-linecap="round" stroke-linejoin="round" />
+						<path bind:this={legBfCrease} d="" fill="none" stroke={palette.farCrease} stroke-width={palette.farCreaseWidth} stroke-linecap="round" opacity={palette.farCreaseOpacity} />
+						<path bind:this={legBfToe} d="" fill="none" stroke={palette.farToe} stroke-width={palette.farToeWidth} stroke-linecap="round" />
 					</g>
 
-					<!-- 3. Upward-curving fuller Jack Russell tail -->
+					<!-- 3. Upward-curving puppy tail -->
 					<g bind:this={dogTailEl} transform="translate(12.4, 20.8)">
-						<path
-							d="M 1.4 2.0 C -3.3 0.2, -7.4 -3.8, -10.8 -9.0 C -11.6 -10.3, -10.0 -11.8, -8.6 -10.6 C -5.5 -8.0, -1.9 -4.3, 1.8 -1.6 Z"
-							fill="#FFFFFF"
-						/>
-						<g clip-path="url(#znet-tail-clip)">
+						{#if isBrownDog}
 							<path
-								d="M -5.5 -5.9 C -3.4 -4.7, -1.8 -3.4, 2.6 -2.2 L 2.4 2.8 L -3.7 1.3 C -4.7 -1.0, -5.1 -3.4, -5.5 -5.9 Z"
-								fill={palette.tailBase}
+								d="M 1.4 2.1 C -3.6 0.4, -7.8 -3.5, -11.0 -8.9 C -12.0 -10.6, -9.9 -12.6, -8.1 -11.0 C -5.0 -8.3, -1.6 -4.5, 2.0 -1.7 Z"
+								fill="#FFFFFF"
 							/>
+							<g clip-path="url(#znet-brown-tail-clip)">
+								<path
+									d="M -5.4 -6.0 C -3.2 -4.7, -1.6 -3.4, 2.6 -2.2 L 2.4 2.8 L -3.7 1.4 C -4.7 -1.0, -5.0 -3.4, -5.4 -6.0 Z"
+									fill="url(#znet-cocoa-patch-grad)"
+								/>
+							</g>
+							<path
+								d="M 1.4 2.1 C -3.6 0.4, -7.8 -3.5, -11.0 -8.9 C -12.0 -10.6, -9.9 -12.6, -8.1 -11.0 C -5.0 -8.3, -1.6 -4.5, 2.0 -1.7"
+								fill="none"
+								stroke={palette.coatStroke}
+								stroke-width="0.64"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+							/>
+						{:else}
+							<path
+								d="M 1.4 2.0 C -3.3 0.2, -7.4 -3.8, -10.8 -9.0 C -11.6 -10.3, -10.0 -11.8, -8.6 -10.6 C -5.5 -8.0, -1.9 -4.3, 1.8 -1.6 Z"
+								fill="#FFFFFF"
+							/>
+							<g clip-path="url(#znet-tail-clip)">
+								<path
+									d="M -5.5 -5.9 C -3.4 -4.7, -1.8 -3.4, 2.6 -2.2 L 2.4 2.8 L -3.7 1.3 C -4.7 -1.0, -5.1 -3.4, -5.5 -5.9 Z"
+									fill={palette.tailBase}
+								/>
+							</g>
+							<path
+								d="M 1.4 2.0 C -3.3 0.2, -7.4 -3.8, -10.8 -9.0 C -11.6 -10.3, -10.0 -11.8, -8.6 -10.6 C -5.5 -8.0, -1.9 -4.3, 1.8 -1.6"
+								fill="none"
+								stroke={palette.coatStroke}
+								stroke-width="0.64"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+							/>
+						{/if}
+					</g>
+
+					<!-- 4. White puppy torso + coat spots -->
+					{#if isBrownDog}
+						<path
+							d="M 12.0 20.3 C 14.8 18.7, 21.6 18.8, 27.3 18.1 C 31.0 17.8, 34.7 19.3, 35.0 23.1 C 35.3 26.9, 32.8 29.4, 28.4 29.4 C 24.0 29.4, 20.1 28.1, 16.3 28.0 C 12.8 27.9, 10.7 26.2, 10.8 23.1 C 10.9 21.7, 11.3 20.8, 12.0 20.3 Z"
+							fill="url(#znet-torso-white-grad)"
+						/>
+						<g clip-path="url(#znet-brown-torso-clip)">
+							<path
+								d="M 17.0 18.3 C 20.8 18.0, 24.1 19.6, 24.6 22.8 C 24.9 24.8, 23.0 26.2, 20.7 25.6 C 18.6 25.0, 17.7 22.1, 15.9 19.8 Z"
+								fill="url(#znet-cocoa-patch-grad)"
+							/>
+							<ellipse cx="12.9" cy="20.4" rx="2.4" ry="1.6" fill="#824B30" />
 						</g>
 						<path
-							d="M 1.4 2.0 C -3.3 0.2, -7.4 -3.8, -10.8 -9.0 C -11.6 -10.3, -10.0 -11.8, -8.6 -10.6 C -5.5 -8.0, -1.9 -4.3, 1.8 -1.6"
+							d="M 27.0 18.2 C 21.5 18.8, 14.8 18.7, 12.0 20.3 C 11.3 20.8, 10.9 21.7, 10.8 23.1 C 10.7 26.2, 12.8 27.9, 16.3 28.0 C 20.1 28.1, 24.0 29.4, 28.4 29.4 C 32.3 29.3, 34.8 27.3, 35.0 24.3"
 							fill="none"
-							stroke={palette.nearStroke}
-							stroke-width="0.64"
+							stroke={palette.coatStroke}
+							stroke-width="0.68"
 							stroke-linecap="round"
 							stroke-linejoin="round"
 						/>
-					</g>
-
-					<!-- 4. Compact agile white puppy torso + coat spots -->
-					<path
-						d="M 12.2 20.4 C 15.0 18.8, 21.8 19.0, 27.4 18.3 C 30.8 18.0, 34.4 19.4, 34.8 23.0 C 35.1 26.6, 32.7 29.0, 28.4 29.1 C 24.2 29.1, 20.2 27.9, 16.4 27.8 C 13.0 27.7, 10.9 26.1, 11.0 23.1 C 11.1 21.8, 11.5 20.9, 12.2 20.4 Z"
-						fill="url(#znet-torso-white-grad)"
-					/>
-					<g clip-path="url(#znet-torso-clip)">
-						{#if isBlackDog}
-							<path
-								d="M 14.3 20.4 C 17.6 19.1, 21.6 19.9, 22.9 22.5 C 23.8 24.3, 22.4 26.9, 19.5 27.3 C 16.8 27.7, 14.0 26.4, 13.1 24.2 C 12.6 22.6, 13.0 21.1, 14.3 20.4 Z"
-								fill="#1E2128"
-							/>
-							<ellipse cx="27.2" cy="19.1" rx="1.9" ry="1.2" fill="#1E2128" />
-						{:else}
-							<path
-								d="M 18.0 18.5 C 21.0 18.3, 23.0 20.3, 23.4 23.0 C 23.6 24.6, 22.3 25.5, 20.9 25.0 C 19.3 24.3, 18.8 21.8, 17.0 19.9 Z"
-								fill="#3E2B20"
-							/>
-							<ellipse cx="12.9" cy="20.3" rx="2.3" ry="1.5" fill="#3E2B20" />
-						{/if}
-					</g>
-					<path
-						d="M 27.0 18.3 C 21.6 19.0, 15.0 18.8, 12.2 20.4 C 11.5 20.9, 11.1 21.8, 11.0 23.1 C 10.9 26.1, 13.0 27.7, 16.4 27.8 C 20.2 27.9, 24.2 29.1, 28.4 29.1 C 32.2 29.0, 34.5 27.1, 34.8 24.2"
-						fill="none"
-						stroke={palette.nearStroke}
-						stroke-width="0.68"
-						stroke-linecap="round"
-						stroke-linejoin="round"
-					/>
+					{:else}
+						<path
+							d="M 12.2 20.4 C 15.0 18.8, 21.8 19.0, 27.4 18.3 C 30.8 18.0, 34.4 19.4, 34.8 23.0 C 35.1 26.6, 32.7 29.0, 28.4 29.1 C 24.2 29.1, 20.2 27.9, 16.4 27.8 C 13.0 27.7, 10.9 26.1, 11.0 23.1 C 11.1 21.8, 11.5 20.9, 12.2 20.4 Z"
+							fill="url(#znet-torso-white-grad)"
+						/>
+						<g clip-path="url(#znet-torso-clip)">
+							{#if isBlackDog}
+								<path
+									d="M 14.3 20.4 C 17.6 19.1, 21.6 19.9, 22.9 22.5 C 23.8 24.3, 22.4 26.9, 19.5 27.3 C 16.8 27.7, 14.0 26.4, 13.1 24.2 C 12.6 22.6, 13.0 21.1, 14.3 20.4 Z"
+									fill="#1E2128"
+								/>
+								<ellipse cx="27.2" cy="19.1" rx="1.9" ry="1.2" fill="#1E2128" />
+							{:else}
+								<path
+									d="M 18.0 18.5 C 21.0 18.3, 23.0 20.3, 23.4 23.0 C 23.6 24.6, 22.3 25.5, 20.9 25.0 C 19.3 24.3, 18.8 21.8, 17.0 19.9 Z"
+									fill="#3E2B20"
+								/>
+								<ellipse cx="12.9" cy="20.3" rx="2.3" ry="1.5" fill="#3E2B20" />
+							{/if}
+						</g>
+						<path
+							d="M 27.0 18.3 C 21.6 19.0, 15.0 18.8, 12.2 20.4 C 11.5 20.9, 11.1 21.8, 11.0 23.1 C 10.9 26.1, 13.0 27.7, 16.4 27.8 C 20.2 27.9, 24.2 29.1, 28.4 29.1 C 32.2 29.0, 34.5 27.1, 34.8 24.2"
+							fill="none"
+							stroke={palette.coatStroke}
+							stroke-width="0.68"
+							stroke-linecap="round"
+							stroke-linejoin="round"
+						/>
+					{/if}
 
 					<!-- 5. Near articulated hind leg -->
 					<g>
-						<path bind:this={legFhFill} d="" fill="#FFFFFF" />
-						<path bind:this={legFhStroke} d="" fill="none" stroke={palette.nearStroke} stroke-width="0.66" stroke-linecap="round" stroke-linejoin="round" />
-						<path bind:this={legFhCrease} d="" fill="none" stroke={palette.crease} stroke-width="0.52" stroke-linecap="round" opacity="0.75" />
-						<path bind:this={legFhToe} d="" fill="none" stroke={palette.toe} stroke-width="0.55" stroke-linecap="round" />
+						<path bind:this={legFhFill} d="" fill={palette.nearLegFill} />
+						<path bind:this={legFhStroke} d="" fill="none" stroke={palette.nearStroke} stroke-width={palette.nearStrokeWidth} stroke-linecap="round" stroke-linejoin="round" />
+						<path bind:this={legFhCrease} d="" fill="none" stroke={palette.nearCrease} stroke-width={palette.nearCreaseWidth} stroke-linecap="round" opacity={palette.nearCreaseOpacity} />
+						<path bind:this={legFhToe} d="" fill="none" stroke={palette.nearToe} stroke-width={palette.nearToeWidth} stroke-linecap="round" />
 					</g>
 
 					<!-- 6. Near articulated front leg -->
 					<g>
-						<path bind:this={legFfFill} d="" fill="#FFFFFF" />
-						<path bind:this={legFfStroke} d="" fill="none" stroke={palette.nearStroke} stroke-width="0.66" stroke-linecap="round" stroke-linejoin="round" />
-						<path bind:this={legFfCrease} d="" fill="none" stroke={palette.crease} stroke-width="0.52" stroke-linecap="round" opacity="0.75" />
-						<path bind:this={legFfToe} d="" fill="none" stroke={palette.toe} stroke-width="0.55" stroke-linecap="round" />
+						<path bind:this={legFfFill} d="" fill={palette.nearLegFill} />
+						<path bind:this={legFfStroke} d="" fill="none" stroke={palette.nearStroke} stroke-width={palette.nearStrokeWidth} stroke-linecap="round" stroke-linejoin="round" />
+						<path bind:this={legFfCrease} d="" fill="none" stroke={palette.nearCrease} stroke-width={palette.nearCreaseWidth} stroke-linecap="round" opacity={palette.nearCreaseOpacity} />
+						<path bind:this={legFfToe} d="" fill="none" stroke={palette.nearToe} stroke-width={palette.nearToeWidth} stroke-linecap="round" />
 					</g>
 
 					<!-- 7. Seamless Neck + Puppy Head + Broad Soft Drop-Ear + Horizontal Bone -->
 					<g bind:this={dogHeadEl} transform="translate(30.2, 20.0)">
-						<path
-							d="M -4.7 -1.2 C -4.1 -4.0, -3.3 -6.0, -2.2 -7.0 L 4.5 -4.6 C 6.0 -2.0, 6.4 1.3, 4.7 5.2 C 3.5 7.2, 0.2 7.9, -3.1 7.0 C -5.5 6.2, -5.5 2.0, -4.7 -1.2 Z"
-							fill="#FFFFFF"
-						/>
-						<path d="M -4.0 -1.8 C -3.4 -3.8, -2.9 -5.2, -2.4 -6.1" fill="none" stroke={palette.nearStroke} stroke-width="0.66" stroke-linecap="round" />
-						<path d="M 5.4 -0.3 C 5.9 1.6, 5.5 3.6, 4.5 5.1" fill="none" stroke={palette.nearStroke} stroke-width="0.66" stroke-linecap="round" />
+						{#if isBrownDog}
+							<!-- Seamless plush white neck into white chest -->
+							<path
+								d="M -4.9 -1.1 C -4.3 -3.9, -3.5 -6.0, -2.3 -7.1 L 4.6 -4.6 C 6.2 -1.9, 6.6 1.5, 4.9 5.5 C 3.6 7.5, 0.2 8.2, -3.3 7.2 C -5.7 6.3, -5.7 2.1, -4.9 -1.1 Z"
+								fill="#FFFFFF"
+							/>
+							<path d="M -4.2 -1.7 C -3.6 -3.8, -3.0 -5.2, -2.4 -6.2" fill="none" stroke={palette.coatStroke} stroke-width="0.66" stroke-linecap="round" />
+							<path d="M 5.6 0.2 C 6.0 2.0, 5.6 3.9, 4.6 5.4" fill="none" stroke={palette.coatStroke} stroke-width="0.66" stroke-linecap="round" />
 
-						<!-- White lower jaw clasping underneath bone -->
-						<path d="M 4.4 -1.8 L 12.4 -1.5 C 12.5 0.4, 10.6 1.8, 7.6 1.6 L 3.9 0.9 Z" fill="#FFFFFF" stroke={palette.nearStroke} stroke-width="0.64" stroke-linejoin="round" />
-						<path d="M 7.8 -2.8 L 12.5 -2.4 L 12.1 -0.8 L 7.6 -1.0 Z" fill="#DFB8B4" fill-opacity="0.52" />
+							<!-- Compact velvety deep-crimson knit collar -->
+							<path d="M -4.9 2.1 C -2.1 4.1, 2.1 4.5, 5.1 3.6 L 4.8 4.4 C 1.8 5.2, -2.3 4.8, -5.0 2.9 Z" fill="#6F1018" fill-opacity="0.14" />
+							<path
+								d="M -4.6 -0.7 C -2.0 1.2, 2.0 1.7, 5.3 0.8 C 5.6 1.6, 5.6 2.6, 5.1 3.3 C 1.9 4.2, -2.2 3.8, -4.9 1.9 C -5.1 1.0, -5.0 0.0, -4.6 -0.7 Z"
+								fill="url(#znet-red-collar-grad)"
+								stroke="#6B0D14"
+								stroke-width="0.40"
+								stroke-linejoin="round"
+							/>
+							<path d="M -4.0 -0.2 C -1.7 1.4, 1.8 1.9, 4.7 1.1" stroke="#DF5A60" stroke-width="0.54" stroke-linecap="round" fill="none" opacity="0.56" />
 
-						<!-- Puppy skull & clean white muzzle -->
-						<path
-							d="M -2.5 -4.8 C -2.6 -10.8, 1.8 -13.4, 6.8 -13.0 C 9.1 -12.8, 10.7 -11.0, 11.4 -9.1 C 11.9 -7.9, 13.0 -7.6, 14.9 -7.3 C 16.4 -7.1, 17.1 -6.0, 16.9 -4.7 C 16.7 -3.5, 15.6 -3.0, 14.0 -2.9 L 8.4 -2.8 C 6.2 -2.7, 4.4 -1.4, 2.2 -0.6 L -2.5 -4.8 Z"
-							fill="#FFFFFF"
-						/>
-						<g clip-path="url(#znet-head-clip)">
-							{#if isBlackDog}
+							<!-- White lower jaw clasping underneath bone -->
+							<path d="M 4.4 -1.7 L 12.2 -1.4 C 12.3 0.5, 10.5 1.8, 7.6 1.6 L 3.9 0.9 Z" fill="#FFFFFF" stroke={palette.coatStroke} stroke-width="0.64" stroke-linejoin="round" />
+							<path d="M 7.7 -2.7 L 12.3 -2.3 L 11.9 -0.7 L 7.5 -0.9 Z" fill="#DFB8B4" fill-opacity="0.50" />
+
+							<!-- Plush rounder puppy skull with wide white forehead & white muzzle -->
+							<path
+								d="M -2.9 -4.8 C -3.2 -11.4, 1.8 -14.6, 7.5 -14.1 C 10.2 -13.8, 11.7 -11.6, 12.2 -9.3 C 12.5 -8.1, 13.3 -7.6, 14.8 -7.3 C 16.1 -7.0, 16.6 -5.9, 16.3 -4.6 C 16.0 -3.3, 14.8 -2.7, 13.2 -2.6 L 8.3 -2.5 C 6.4 -2.2, 4.5 -0.3, 1.9 -0.1 C -0.4 0.1, -2.3 -1.6, -2.9 -4.8 Z"
+								fill="#FFFFFF"
+							/>
+							<g clip-path="url(#znet-brown-head-clip)">
 								<path
-									d="M -3.0 -6.5 C -3.1 -12.0, 1.6 -14.0, 8.1 -13.6 C 10.9 -13.3, 12.4 -11.0, 12.5 -8.3 C 11.2 -7.9, 10.2 -6.8, 9.7 -5.7 C 8.8 -5.1, 6.9 -5.3, 4.6 -5.7 C 2.0 -6.0, -0.5 -6.2, -3.0 -6.5 Z"
-									fill="#343C4D"
+									d="M 2.2 -10.6 C 4.1 -12.1, 7.4 -12.1, 9.5 -10.7 C 10.7 -9.6, 10.9 -7.5, 9.8 -6.1 C 8.6 -4.9, 6.0 -4.8, 4.0 -5.6 C 2.3 -6.3, 1.5 -8.8, 2.2 -10.6 Z"
+									fill="url(#znet-eye-patch-grad)"
 								/>
-								<path d="M 2.4 -12.0 C 4.5 -13.0, 7.0 -13.0, 8.8 -11.9" stroke="#5A6680" stroke-width="1.05" stroke-linecap="round" fill="none" opacity="0.72" />
-								<path d="M 9.7 -7.7 C 10.1 -8.9, 10.0 -10.1, 9.6 -11.0 C 10.4 -10.1, 10.7 -8.9, 10.9 -7.7 Z" fill="#FFFFFF" opacity="0.94" />
-								<path d="M 5.4 -5.7 C 7.2 -5.5, 8.8 -5.9, 9.7 -6.6 C 10.0 -5.4, 9.3 -4.4, 8.1 -3.9 C 6.8 -3.5, 5.4 -4.1, 4.9 -5.0 Z" fill="#D8944B" opacity="0.96" />
-								<path d="M 10.0 -4.3 C 12.3 -4.1, 14.3 -4.1, 16.4 -4.5 L 16.4 -2.6 L 9.6 -2.6 Z" fill="#EDF0F6" fill-opacity="0.58" />
-							{:else}
-								<path
-									d="M -3.0 -6.4 C -3.1 -12.0, 1.5 -14.0, 6.0 -13.6 C 7.5 -13.4, 8.4 -11.9, 9.2 -9.5 C 9.9 -7.4, 9.2 -5.8, 7.1 -5.6 C 5.1 -5.4, 2.4 -5.8, -3.0 -6.4 Z"
-									fill="#E3A154"
-								/>
-								<ellipse cx="6.6" cy="-7.9" rx="2.3" ry="1.5" fill="#F2BE7B" fill-opacity="0.52" />
-								<path d="M 8.6 -13.9 C 11.2 -13.0, 12.6 -10.8, 12.4 -8.2 C 11.1 -8.9, 10.1 -10.6, 8.6 -13.9 Z" fill="#C47A35" />
-								<path d="M 5.4 -13.9 C 7.1 -12.3, 8.5 -10.3, 9.7 -7.9 L 11.8 -7.7 C 10.7 -10.4, 9.5 -12.4, 8.3 -14.0 Z" fill="#FFFFFF" />
-								<path d="M 9.6 -4.3 C 12.0 -4.1, 14.2 -4.1, 16.4 -4.5 L 16.4 -2.6 L 9.2 -2.6 Z" fill="#F2EDE7" fill-opacity="0.50" />
-							{/if}
-						</g>
-						<path
-							d="M -2.5 -4.8 C -2.6 -10.8, 1.8 -13.4, 6.8 -13.0 C 9.1 -12.8, 10.7 -11.0, 11.4 -9.1 C 11.9 -7.9, 13.0 -7.6, 14.9 -7.3 C 16.4 -7.1, 17.1 -6.0, 16.9 -4.7 C 16.7 -3.5, 15.6 -3.0, 14.0 -2.9 L 8.4 -2.8"
-							fill="none"
-							stroke={palette.nearStroke}
-							stroke-width="0.66"
-							stroke-linecap="round"
-							stroke-linejoin="round"
-						/>
+								<ellipse cx="7.2" cy="-9.1" rx="2.7" ry="1.85" fill="url(#znet-eye-patch-bloom)" />
+								<path d="M 8.8 -4.0 C 11.4 -3.8, 13.7 -3.9, 15.9 -4.4 L 15.9 -2.2 L 8.4 -2.2 Z" fill="#F2E9DF" fill-opacity="0.50" />
+								<path d="M -2.2 -1.9 C 0.3 -0.9, 3.0 -0.8, 5.4 -1.8 L 4.4 0.7 L -2.4 0.3 Z" fill="#F3EBE2" fill-opacity="0.48" />
+							</g>
+							<path
+								d="M -2.9 -4.8 C -3.2 -11.4, 1.8 -14.6, 7.5 -14.1 C 10.2 -13.8, 11.7 -11.6, 12.2 -9.3 C 12.5 -8.1, 13.3 -7.6, 14.8 -7.3 C 16.1 -7.0, 16.6 -5.9, 16.3 -4.6 C 16.0 -3.3, 14.8 -2.7, 13.2 -2.6 L 8.3 -2.5"
+								fill="none"
+								stroke={palette.coatStroke}
+								stroke-width="0.66"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+							/>
+							<path d="M 5.6 -1.6 C 4.2 -0.6, 2.6 -0.2, 0.9 -0.3" fill="none" stroke="#DDD1C5" stroke-width="0.55" stroke-linecap="round" />
+						{:else}
+							<path
+								d="M -4.7 -1.2 C -4.1 -4.0, -3.3 -6.0, -2.2 -7.0 L 4.5 -4.6 C 6.0 -2.0, 6.4 1.3, 4.7 5.2 C 3.5 7.2, 0.2 7.9, -3.1 7.0 C -5.5 6.2, -5.5 2.0, -4.7 -1.2 Z"
+								fill="#FFFFFF"
+							/>
+							<path d="M -4.0 -1.8 C -3.4 -3.8, -2.9 -5.2, -2.4 -6.1" fill="none" stroke={palette.coatStroke} stroke-width="0.66" stroke-linecap="round" />
+							<path d="M 5.4 -0.3 C 5.9 1.6, 5.5 3.6, 4.5 5.1" fill="none" stroke={palette.coatStroke} stroke-width="0.66" stroke-linecap="round" />
+
+							<!-- White lower jaw clasping underneath bone -->
+							<path d="M 4.4 -1.8 L 12.4 -1.5 C 12.5 0.4, 10.6 1.8, 7.6 1.6 L 3.9 0.9 Z" fill="#FFFFFF" stroke={palette.coatStroke} stroke-width="0.64" stroke-linejoin="round" />
+							<path d="M 7.8 -2.8 L 12.5 -2.4 L 12.1 -0.8 L 7.6 -1.0 Z" fill="#DFB8B4" fill-opacity="0.52" />
+
+							<!-- Puppy skull & clean white muzzle -->
+							<path
+								d="M -2.5 -4.8 C -2.6 -10.8, 1.8 -13.4, 6.8 -13.0 C 9.1 -12.8, 10.7 -11.0, 11.4 -9.1 C 11.9 -7.9, 13.0 -7.6, 14.9 -7.3 C 16.4 -7.1, 17.1 -6.0, 16.9 -4.7 C 16.7 -3.5, 15.6 -3.0, 14.0 -2.9 L 8.4 -2.8 C 6.2 -2.7, 4.4 -1.4, 2.2 -0.6 L -2.5 -4.8 Z"
+								fill="#FFFFFF"
+							/>
+							<g clip-path="url(#znet-head-clip)">
+								{#if isBlackDog}
+									<path
+										d="M -3.0 -6.5 C -3.1 -12.0, 1.6 -14.0, 8.1 -13.6 C 10.9 -13.3, 12.4 -11.0, 12.5 -8.3 C 11.2 -7.9, 10.2 -6.8, 9.7 -5.7 C 8.8 -5.1, 6.9 -5.3, 4.6 -5.7 C 2.0 -6.0, -0.5 -6.2, -3.0 -6.5 Z"
+										fill="#343C4D"
+									/>
+									<path d="M 2.4 -12.0 C 4.5 -13.0, 7.0 -13.0, 8.8 -11.9" stroke="#5A6680" stroke-width="1.05" stroke-linecap="round" fill="none" opacity="0.72" />
+									<path d="M 9.7 -7.7 C 10.1 -8.9, 10.0 -10.1, 9.6 -11.0 C 10.4 -10.1, 10.7 -8.9, 10.9 -7.7 Z" fill="#FFFFFF" opacity="0.94" />
+									<path d="M 5.4 -5.7 C 7.2 -5.5, 8.8 -5.9, 9.7 -6.6 C 10.0 -5.4, 9.3 -4.4, 8.1 -3.9 C 6.8 -3.5, 5.4 -4.1, 4.9 -5.0 Z" fill="#D8944B" opacity="0.96" />
+									<path d="M 10.0 -4.3 C 12.3 -4.1, 14.3 -4.1, 16.4 -4.5 L 16.4 -2.6 L 9.6 -2.6 Z" fill="#EDF0F6" fill-opacity="0.58" />
+								{:else}
+									<path
+										d="M -3.0 -6.4 C -3.1 -12.0, 1.5 -14.0, 6.0 -13.6 C 7.5 -13.4, 8.4 -11.9, 9.2 -9.5 C 9.9 -7.4, 9.2 -5.8, 7.1 -5.6 C 5.1 -5.4, 2.4 -5.8, -3.0 -6.4 Z"
+										fill="#E3A154"
+									/>
+									<ellipse cx="6.6" cy="-7.9" rx="2.3" ry="1.5" fill="#F2BE7B" fill-opacity="0.52" />
+									<path d="M 8.6 -13.9 C 11.2 -13.0, 12.6 -10.8, 12.4 -8.2 C 11.1 -8.9, 10.1 -10.6, 8.6 -13.9 Z" fill="#C47A35" />
+									<path d="M 5.4 -13.9 C 7.1 -12.3, 8.5 -10.3, 9.7 -7.9 L 11.8 -7.7 C 10.7 -10.4, 9.5 -12.4, 8.3 -14.0 Z" fill="#FFFFFF" />
+									<path d="M 9.6 -4.3 C 12.0 -4.1, 14.2 -4.1, 16.4 -4.5 L 16.4 -2.6 L 9.2 -2.6 Z" fill="#F2EDE7" fill-opacity="0.50" />
+								{/if}
+							</g>
+							<path
+								d="M -2.5 -4.8 C -2.6 -10.8, 1.8 -13.4, 6.8 -13.0 C 9.1 -12.8, 10.7 -11.0, 11.4 -9.1 C 11.9 -7.9, 13.0 -7.6, 14.9 -7.3 C 16.4 -7.1, 17.1 -6.0, 16.9 -4.7 C 16.7 -3.5, 15.6 -3.0, 14.0 -2.9 L 8.4 -2.8"
+								fill="none"
+								stroke={palette.coatStroke}
+								stroke-width="0.66"
+								stroke-linecap="round"
+								stroke-linejoin="round"
+							/>
+						{/if}
 
 						<!-- Horizontal clean white bone held in mouth + meat chunk on return trip -->
-						<g transform="translate(15.8, -1.7)" filter="url(#znet-bone-clean-shadow)">
+						<g transform={isBrownDog ? 'translate(15.6, -1.7)' : 'translate(15.8, -1.7)'} filter="url(#znet-bone-clean-shadow)">
 							<path
 								d="M -4.2 -1.7 L 4.2 -1.7 C 4.5 -3.7, 6.6 -4.5, 8.1 -3.4 C 9.3 -2.5, 9.2 -0.65, 7.6 0 C 9.2 0.65, 9.3 2.5, 8.1 3.4 C 6.6 4.5, 4.5 3.7, 4.2 1.7 L -4.2 1.7 C -4.5 3.7, -6.6 4.5, -8.1 3.4 C -9.3 2.5, -9.2 0.65, -7.6 0 C -9.2 -0.65, -9.3 -2.5, -8.1 -3.4 C -6.6 -4.5, -4.5 -3.7, -4.2 -1.7 Z"
 								fill="url(#znet-bone-pure-grad)"
@@ -545,63 +753,99 @@
 							</g>
 						</g>
 
-						<!-- Crisp white upper-lip clasp gripping rear-middle of bone shaft -->
-						<path d="M 11.4 -3.9 C 12.6 -3.8, 13.7 -3.7, 14.6 -3.4 C 14.2 -2.2, 12.9 -1.9, 11.7 -2.2 Z" fill="#FFFFFF" stroke={palette.nearStroke} stroke-width="0.58" stroke-linejoin="round" />
-						<ellipse cx="12.8" cy="-3.8" rx="1.6" ry="0.85" fill="#FFFFFF" />
+						{#if isBrownDog}
+							<!-- Crisp white upper-lip clasp gripping rear-middle of bone shaft -->
+							<path d="M 11.1 -3.8 C 12.3 -3.7, 13.4 -3.6, 14.3 -3.3 C 13.9 -2.1, 12.6 -1.8, 11.4 -2.1 Z" fill="#FFFFFF" stroke={palette.coatStroke} stroke-width="0.58" stroke-linejoin="round" />
+							<ellipse cx="12.5" cy="-3.7" rx="1.6" ry="0.85" fill="#FFFFFF" />
 
-						<!-- Cute glossy dark puppy nose button -->
-						<ellipse cx="15.8" cy="-6.2" rx="1.60" ry="1.28" fill={palette.nose} />
-						<ellipse cx="16.1" cy="-6.6" rx="0.48" ry="0.34" fill="#635A55" />
+							<!-- Plump dark chocolate-brown button nose -->
+							<ellipse cx="15.3" cy="-5.9" rx="1.68" ry="1.34" fill={palette.nose} />
+							<ellipse cx="15.6" cy="-6.3" rx="0.50" ry="0.35" fill="#825A4D" />
 
-						<!-- Eyes & brow markings + Jack Russell folded drop-ear -->
-						{#if isBlackDog}
-							<ellipse cx="6.4" cy="-10.8" rx="1.32" ry="0.95" transform="rotate(-15 6.4 -10.8)" fill="#EBA44E" />
-							<ellipse cx="11.0" cy="-10.5" rx="1.08" ry="0.82" transform="rotate(18 11.0 -10.5)" fill="#DF9844" />
-							<circle cx="7.9" cy="-7.9" r="1.56" fill="#090B0F" />
-							<circle cx="7.9" cy="-7.9" r="1.70" stroke="#535D73" stroke-width="0.42" fill="none" opacity="0.68" />
-							<circle cx="8.45" cy="-8.45" r="0.60" fill="#FFFFFF" />
-							<g bind:this={dogEarEl} transform="translate(2.4, -11.7)">
+							<!-- Expressive focused dark chocolate eye + plush brow -->
+							<ellipse cx="7.65" cy="-7.80" rx="1.88" ry="1.44" fill="#FCF9F5" />
+							<circle cx="8.30" cy="-7.88" r="1.46" fill="#1F110C" />
+							<circle cx="8.80" cy="-8.34" r="0.52" fill="#FFFFFF" />
+							<path d="M 5.7 -9.12 C 7.0 -9.38, 8.6 -9.32, 9.95 -8.84 L 9.75 -9.95 C 8.35 -10.50, 6.75 -10.42, 5.55 -9.75 Z" fill="#A16646" />
+							<path d="M 5.9 -9.00 C 7.2 -9.24, 8.6 -9.20, 9.85 -8.80" stroke="#5E321E" stroke-width="0.42" stroke-linecap="round" fill="none" />
+
+							<!-- Plush rounded-bell warm cocoa-brown drop ear -->
+							<g bind:this={dogEarEl} transform="translate(2.0, -12.0)">
 								<path
-									d="M 2.5 0.5 C 3.3 2.5, 3.0 5.6, 1.8 7.8 C 1.0 9.0, -0.5 9.1, -1.5 8.2 C -2.8 7.0, -4.0 5.0, -4.5 2.7 C -4.9 1.0, -4.5 -0.2, -3.5 -0.6 Z"
-									fill="#080A0F"
-									fill-opacity="0.26"
+									d="M 2.5 0.6 C 3.4 2.7, 3.2 6.0, 2.0 8.2 C 1.0 9.6, -1.0 9.9, -2.5 9.1 C -4.3 8.1, -5.5 5.8, -5.8 3.2 C -6.0 1.2, -5.2 -0.3, -4.0 -0.7 Z"
+									fill="#462010"
+									fill-opacity="0.18"
 								/>
+								<path d="M 2.3 0.1 C 3.1 1.2, 3.3 3.2, 2.7 5.2 L 1.7 4.7 C 2.2 3.0, 2.1 1.3, 1.5 0.2 Z" fill="#542815" fill-opacity="0.38" />
 								<path
-									d="M 2.2 0.0 C 3.2 0.9, 3.3 2.5, 2.6 3.8 C 2.1 3.5, 1.9 1.9, 1.5 0.4 Z"
-									fill="#B8937A"
-									fill-opacity="0.72"
-								/>
-								<path
-									d="M 2.3 -0.1 C 1.3 -1.9, -1.4 -2.2, -4.0 -1.0 C -5.0 -0.4, -5.0 1.2, -4.2 3.3 C -3.4 5.1, -2.3 6.8, -1.2 7.8 C -0.4 8.5, 0.9 8.4, 1.6 7.4 C 2.4 6.0, 2.8 3.6, 2.7 1.6 C 2.7 0.7, 2.5 0.2, 2.3 -0.1 Z"
+									d="M 2.3 0.1 C 1.3 -1.7, -1.6 -2.1, -4.3 -0.7 C -5.5 0.0, -5.8 2.1, -5.0 4.6 C -4.2 6.8, -2.8 8.3, -1.1 8.8 C 0.3 9.1, 1.7 8.4, 2.3 7.0 C 3.0 5.4, 3.1 2.9, 2.8 1.2 C 2.7 0.6, 2.5 0.3, 2.3 0.1 Z"
 									fill="url(#znet-ear-grad)"
-									stroke="#0D1017"
+									stroke="#5E331F"
 									stroke-width="0.54"
 									stroke-linejoin="round"
 								/>
-								<path d="M 1.5 -0.8 C 0.0 -1.8, -2.0 -1.7, -3.8 -0.6" stroke="#8C99B5" stroke-width="0.88" stroke-linecap="round" fill="none" opacity="0.90" />
-								<path d="M 2.3 1.4 C 2.6 3.2, 2.3 5.2, 1.5 6.5" stroke="#7E8BA6" stroke-width="0.68" stroke-linecap="round" fill="none" opacity="0.78" />
-								<ellipse cx="-1.1" cy="2.3" rx="1.55" ry="1.35" transform="rotate(-12 -1.1 2.3)" fill="#32394A" fill-opacity="0.38" />
+								<path d="M 1.4 -0.7 C -0.3 -1.6, -2.3 -1.5, -4.0 -0.4" stroke="#DDB090" stroke-width="1.05" stroke-linecap="round" fill="none" opacity="0.62" />
+								<ellipse cx="-1.3" cy="3.4" rx="2.8" ry="2.5" transform="rotate(-14 -1.3 3.4)" fill="url(#znet-ear-plush-bloom)" />
 							</g>
 						{:else}
-							<circle cx="8.0" cy="-8.0" r="1.58" fill="#1C1512" />
-							<circle cx="8.55" cy="-8.55" r="0.58" fill="#FFFFFF" />
-							<g bind:this={dogEarEl} transform="translate(2.5, -11.6)">
-								<path
-									d="M 2.5 0.5 C 3.3 2.5, 3.0 5.6, 1.8 7.8 C 1.0 9.0, -0.5 9.1, -1.5 8.2 C -2.8 7.0, -4.0 5.0, -4.5 2.7 C -4.9 1.0, -4.5 -0.2, -3.5 -0.6 Z"
-									fill="#4E2307"
-									fill-opacity="0.22"
-								/>
-								<path d="M 2.3 0.0 C 3.1 1.1, 3.2 3.0, 2.5 4.8 L 1.6 4.4 C 2.1 2.8, 2.1 1.2, 1.5 0.1 Z" fill="#5E2A0A" fill-opacity="0.45" />
-								<path
-									d="M 2.4 0.0 C 1.4 -1.6, -1.2 -1.9, -3.8 -0.8 C -4.8 -0.3, -4.9 1.3, -4.1 3.3 C -3.4 5.1, -2.3 6.8, -1.2 7.8 C -0.4 8.5, 0.9 8.4, 1.6 7.4 C 2.4 6.0, 2.9 3.6, 2.8 1.6 C 2.8 0.8, 2.6 0.3, 2.4 0.0 Z"
-									fill="url(#znet-ear-grad)"
-									stroke="#6B310B"
-									stroke-width="0.58"
-									stroke-linejoin="round"
-								/>
-								<path d="M 1.6 -0.6 C 0.1 -1.5, -1.9 -1.4, -3.6 -0.4" stroke="#F5CE93" stroke-width="0.90" stroke-linecap="round" fill="none" opacity="0.86" />
-								<ellipse cx="-1.0" cy="2.4" rx="1.65" ry="1.45" transform="rotate(-12 -1.0 2.4)" fill="#DC8F46" fill-opacity="0.28" />
-							</g>
+							<!-- Crisp white upper-lip clasp gripping rear-middle of bone shaft -->
+							<path d="M 11.4 -3.9 C 12.6 -3.8, 13.7 -3.7, 14.6 -3.4 C 14.2 -2.2, 12.9 -1.9, 11.7 -2.2 Z" fill="#FFFFFF" stroke={palette.coatStroke} stroke-width="0.58" stroke-linejoin="round" />
+							<ellipse cx="12.8" cy="-3.8" rx="1.6" ry="0.85" fill="#FFFFFF" />
+
+							<!-- Cute glossy dark puppy nose button -->
+							<ellipse cx="15.8" cy="-6.2" rx="1.60" ry="1.28" fill={palette.nose} />
+							<ellipse cx="16.1" cy="-6.6" rx="0.48" ry="0.34" fill="#635A55" />
+
+							<!-- Eyes & brow markings + Jack Russell folded drop-ear -->
+							{#if isBlackDog}
+								<ellipse cx="6.4" cy="-10.8" rx="1.32" ry="0.95" transform="rotate(-15 6.4 -10.8)" fill="#EBA44E" />
+								<ellipse cx="11.0" cy="-10.5" rx="1.08" ry="0.82" transform="rotate(18 11.0 -10.5)" fill="#DF9844" />
+								<circle cx="7.9" cy="-7.9" r="1.56" fill="#090B0F" />
+								<circle cx="7.9" cy="-7.9" r="1.70" stroke="#535D73" stroke-width="0.42" fill="none" opacity="0.68" />
+								<circle cx="8.45" cy="-8.45" r="0.60" fill="#FFFFFF" />
+								<g bind:this={dogEarEl} transform="translate(2.4, -11.7)">
+									<path
+										d="M 2.5 0.5 C 3.3 2.5, 3.0 5.6, 1.8 7.8 C 1.0 9.0, -0.5 9.1, -1.5 8.2 C -2.8 7.0, -4.0 5.0, -4.5 2.7 C -4.9 1.0, -4.5 -0.2, -3.5 -0.6 Z"
+										fill="#080A0F"
+										fill-opacity="0.26"
+									/>
+									<path
+										d="M 2.2 0.0 C 3.2 0.9, 3.3 2.5, 2.6 3.8 C 2.1 3.5, 1.9 1.9, 1.5 0.4 Z"
+										fill="#B8937A"
+										fill-opacity="0.72"
+									/>
+									<path
+										d="M 2.3 -0.1 C 1.3 -1.9, -1.4 -2.2, -4.0 -1.0 C -5.0 -0.4, -5.0 1.2, -4.2 3.3 C -3.4 5.1, -2.3 6.8, -1.2 7.8 C -0.4 8.5, 0.9 8.4, 1.6 7.4 C 2.4 6.0, 2.8 3.6, 2.7 1.6 C 2.7 0.7, 2.5 0.2, 2.3 -0.1 Z"
+										fill="url(#znet-ear-grad)"
+										stroke="#0D1017"
+										stroke-width="0.54"
+										stroke-linejoin="round"
+									/>
+									<path d="M 1.5 -0.8 C 0.0 -1.8, -2.0 -1.7, -3.8 -0.6" stroke="#8C99B5" stroke-width="0.88" stroke-linecap="round" fill="none" opacity="0.90" />
+									<path d="M 2.3 1.4 C 2.6 3.2, 2.3 5.2, 1.5 6.5" stroke="#7E8BA6" stroke-width="0.68" stroke-linecap="round" fill="none" opacity="0.78" />
+									<ellipse cx="-1.1" cy="2.3" rx="1.55" ry="1.35" transform="rotate(-12 -1.1 2.3)" fill="#32394A" fill-opacity="0.38" />
+								</g>
+							{:else}
+								<circle cx="8.0" cy="-8.0" r="1.58" fill="#1C1512" />
+								<circle cx="8.55" cy="-8.55" r="0.58" fill="#FFFFFF" />
+								<g bind:this={dogEarEl} transform="translate(2.5, -11.6)">
+									<path
+										d="M 2.5 0.5 C 3.3 2.5, 3.0 5.6, 1.8 7.8 C 1.0 9.0, -0.5 9.1, -1.5 8.2 C -2.8 7.0, -4.0 5.0, -4.5 2.7 C -4.9 1.0, -4.5 -0.2, -3.5 -0.6 Z"
+										fill="#4E2307"
+										fill-opacity="0.22"
+									/>
+									<path d="M 2.3 0.0 C 3.1 1.1, 3.2 3.0, 2.5 4.8 L 1.6 4.4 C 2.1 2.8, 2.1 1.2, 1.5 0.1 Z" fill="#5E2A0A" fill-opacity="0.45" />
+									<path
+										d="M 2.4 0.0 C 1.4 -1.6, -1.2 -1.9, -3.8 -0.8 C -4.8 -0.3, -4.9 1.3, -4.1 3.3 C -3.4 5.1, -2.3 6.8, -1.2 7.8 C -0.4 8.5, 0.9 8.4, 1.6 7.4 C 2.4 6.0, 2.9 3.6, 2.8 1.6 C 2.8 0.8, 2.6 0.3, 2.4 0.0 Z"
+										fill="url(#znet-ear-grad)"
+										stroke="#6B310B"
+										stroke-width="0.58"
+										stroke-linejoin="round"
+									/>
+									<path d="M 1.6 -0.6 C 0.1 -1.5, -1.9 -1.4, -3.6 -0.4" stroke="#F5CE93" stroke-width="0.90" stroke-linecap="round" fill="none" opacity="0.86" />
+									<ellipse cx="-1.0" cy="2.4" rx="1.65" ry="1.45" transform="rotate(-12 -1.0 2.4)" fill="#DC8F46" fill-opacity="0.28" />
+								</g>
+							{/if}
 						{/if}
 					</g>
 				</g>
