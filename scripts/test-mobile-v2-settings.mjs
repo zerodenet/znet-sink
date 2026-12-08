@@ -74,7 +74,7 @@ function loadPureHelpersFromState(dnsConfigHelpers, coreErrorHelpers) {
     'setDnsMode',
     'validateDnsDraft',
     'getAppErrorInfo',
-    `${jsSlice}\nreturn { validateRemoteDnsInput, validateOptionalDnsInput, formatDnsServerToRemoteDns, parseDnsExcludeDomains, formatMobileDnsSummary, readMobileDnsFromConfig, createRecommendedMobileDnsDraft, buildMobileDnsDraft, computeDnsSnapshotDigest, checkDnsConcurrency, buildMobileDnsPatch, readEffectiveTunDualStack, readEffectiveTunMtu, readEffectiveTunSniff, readEffectiveTunSniffOverrideDestination, readTunBypassLanFromConfig, mergeBypassLanRules, DEFAULT_URL_TEST_URL, DEFAULT_URL_TEST_TOLERANCE_MS, DEFAULT_LOCAL_PROXY_HOST, DEFAULT_LOCAL_PROXY_PORT, DEFAULT_TUN_MTU, MIN_TUN_MTU, MAX_TUN_MTU, URL_TEST_PRESETS, validateUrlTestUrl, validateUrlTestTolerance, formatUrlTestHostSubtitle, isValidLocalProxyHost, validateLocalProxyEndpoint, buildLocalProxyPartialPatch, buildUrlTestPartialPatch, formatLocalProxyEndpoint, formatMixedEndpointSummary, validateTunMtu, parseCustomBypassRules, extractCustomBypassRules, buildBypassConfigWithCustomRules, OVERVIEW_MBPS_TO_BPS, overviewRateMbToBps, extractMobileSpeedSeries, validateProfileWebsiteUrl, validateSubscriptionHttpUrl, buildSubscriptionImportPayload, formatFlowCloseError, summarizeFlowCloseReceipt, resolvePowerOrbTapAction, summarizeCloseConnectionsOutcome, isDnsConflictError, validateDnsSavePreconditions, validateBatchCloseInventoryId, formatMobileErrorMessage, resolveMobileLivePollingScope, resolveMobileSessionBytes, resolveMobileConnectionVisualState, shouldApplyLiveSessionUpdate, resolveMobileProxyMode, shouldMobilePowerToggleDisconnect, resolveMobilePowerOpAction, commitPlatformSnapshot };`,
+    `${jsSlice}\nreturn { validateRemoteDnsInput, validateOptionalDnsInput, formatDnsServerToRemoteDns, parseDnsExcludeDomains, formatMobileDnsSummary, readMobileDnsFromConfig, createRecommendedMobileDnsDraft, buildMobileDnsDraft, computeDnsSnapshotDigest, checkDnsConcurrency, buildMobileDnsPatch, readEffectiveTunDualStack, readEffectiveTunMtu, readEffectiveTunSniff, readEffectiveTunSniffOverrideDestination, readTunBypassLanFromConfig, mergeBypassLanRules, DEFAULT_URL_TEST_URL, DEFAULT_URL_TEST_TOLERANCE_MS, DEFAULT_LOCAL_PROXY_HOST, DEFAULT_LOCAL_PROXY_PORT, DEFAULT_TUN_MTU, MIN_TUN_MTU, MAX_TUN_MTU, URL_TEST_PRESETS, validateUrlTestUrl, validateUrlTestTolerance, formatUrlTestHostSubtitle, isValidLocalProxyHost, validateLocalProxyEndpoint, buildLocalProxyPartialPatch, buildUrlTestPartialPatch, formatLocalProxyEndpoint, formatMixedEndpointSummary, validateTunMtu, parseCustomBypassRules, extractCustomBypassRules, buildBypassConfigWithCustomRules, OVERVIEW_MBPS_TO_BPS, overviewRateMbToBps, extractMobileSpeedSeries, validateProfileWebsiteUrl, validateSubscriptionHttpUrl, buildSubscriptionImportPayload, formatFlowCloseError, summarizeFlowCloseReceipt, resolvePowerOrbTapAction, summarizeCloseConnectionsOutcome, isDnsConflictError, validateDnsSavePreconditions, validateBatchCloseInventoryId, formatMobileErrorMessage, resolveMobileLivePollingScope, resolveMobileSessionBytes, resolveMobileConnectionVisualState, shouldApplyLiveSessionUpdate, resolveMobileProxyMode, shouldMobilePowerToggleDisconnect, resolveMobilePowerOpAction, commitPlatformSnapshot, MOBILE_TOAST_DURATION_MS, inferMobileToastTone, createMobileToastPayload };`,
   );
   return factory(
     bypassDefaults,
@@ -1593,7 +1593,7 @@ test('AboutView: displays real repository/runtime metadata, refined 开源与支
   }
 
   assert.match(shellSrc, /mobileTheme\.syncSystemBars\(/);
-  assert.match(shellSrc, /bottom-\[calc\(72px\+env\(safe-area-inset-bottom,0px\)\)\]/);
+  assert.match(shellSrc, /top-\[calc\(env\(safe-area-inset-top,0px\)\+10px\)\]/);
   assert.match(runtimeSrc, /navBarColor/);
 });
 
@@ -6413,4 +6413,76 @@ test('HomeView plain side-by-side System Proxy + TUN toggles and independent pow
   assert.match(vpnServiceSrc, /fun requestStartProxy\(/, 'ZNetVpnService must support proxy-only startup');
   assert.match(vpnServiceSrc, /fun requestDetachTun\(/, 'ZNetVpnService must support TUN-only detach');
   assert.match(vpnServiceSrc, /override fun onRevoke\(\)[\s\S]*?detachTunnelOnly\(revoked = true\)/, 'onRevoke must only detach TUN');
+});
+
+test('Kubai top status toast: tone inference, 3s lifecycle, top-center visual contract, and connect/disconnect/proxy/TUN triggers', () => {
+  const shellSrc = readFileSync('src/lib/components/mobile-v2/MobileAppShell.svelte', 'utf8');
+  const appCss = readFileSync('src/app.css', 'utf8');
+
+  // 1. Pure toast helper semantics & 3s auto-dismiss duration
+  assert.equal(helpers.MOBILE_TOAST_DURATION_MS, 3000);
+  assert.equal(helpers.inferMobileToastTone('已连接'), 'success');
+  assert.equal(helpers.inferMobileToastTone('已断开'), 'off');
+  assert.equal(helpers.inferMobileToastTone('系统代理已开启'), 'info');
+  assert.equal(helpers.inferMobileToastTone('系统代理已关闭'), 'off');
+  assert.equal(helpers.inferMobileToastTone('TUN 模式已开启'), 'info');
+  assert.equal(helpers.inferMobileToastTone('TUN 模式已关闭'), 'off');
+  assert.equal(helpers.inferMobileToastTone('系统代理切换失败'), 'error');
+  assert.equal(helpers.inferMobileToastTone('未能确认 TUN 已开启，请重试'), 'error');
+  assert.equal(helpers.inferMobileToastTone('请先导入配置文件'), 'error');
+  assert.equal(helpers.inferMobileToastTone('已复制订阅链接'), 'info');
+  assert.equal(helpers.inferMobileToastTone('已关闭 1 条，2 条断开失败'), 'error');
+
+  assert.deepEqual(helpers.createMobileToastPayload(1, '已连接', { tone: 'success' }), {
+    id: 1,
+    message: '已连接',
+    tone: 'success',
+  });
+  assert.deepEqual(helpers.createMobileToastPayload(2, '已切换配置为', '主力订阅'), {
+    id: 2,
+    message: '已切换配置为',
+    highlight: '主力订阅',
+    tone: 'info',
+  });
+  assert.deepEqual(helpers.createMobileToastPayload(3, '自定义错误', { tone: 'error' }), {
+    id: 3,
+    message: '自定义错误',
+    tone: 'error',
+  });
+
+  // 2. MobileAppShell top-centered Kubai card visuals, enter-from-top motion, no buttons, single-slot key
+  assert.match(shellSrc, /data-slot="mobile-status-toast"/);
+  assert.match(shellSrc, /data-toast-tone=\{activeToast\.tone\}/);
+  assert.match(shellSrc, /top-\[calc\(env\(safe-area-inset-top,0px\)\+10px\)\]/);
+  assert.doesNotMatch(shellSrc, /bottom-\[calc\(72px\+env\(safe-area-inset-bottom,0px\)\)\]/);
+  assert.doesNotMatch(shellSrc, /from '@lucide\/svelte'/, 'MobileAppShell toast must replace lucide Info icon');
+  assert.match(shellSrc, /\{#key activeToast\.id\}/);
+  assert.match(shellSrc, /animate-m-toast-in/);
+  assert.match(shellSrc, /rounded-\[16px\]/);
+  assert.match(shellSrc, /from-\[#FFFFFF\] to-\[#F7F9FC\]/);
+  assert.match(shellSrc, /border-\[rgba\(214,219,227,0\.95\)\]/);
+  assert.match(shellSrc, /bg-\[#E7F8EE\] text-\[#1F9D4D\]/);
+  assert.match(shellSrc, /bg-\[#E8F1FF\] text-\[#007AFF\]/);
+  assert.match(shellSrc, /bg-\[#EEF0F3\] text-\[#8B9098\]/);
+  assert.match(shellSrc, /bg-\[#FFECEA\] text-\[#D70015\]/);
+  assert.match(shellSrc, /M5 12\.5l4\.2 4\.2L19 7\.2/);
+  assert.match(shellSrc, /M6\.5 12h11/);
+  assert.match(appCss, /@keyframes m-toast-in/);
+  assert.match(appCss, /translateY\(-12px\)/);
+
+  const toastStart = shellSrc.indexOf('data-slot="mobile-status-toast"');
+  const toastEnd = shellSrc.indexOf('<!-- Active root tab or pushed subpage -->');
+  assert.ok(toastStart > 0 && toastEnd > toastStart);
+  const toastMarkup = shellSrc.slice(toastStart, toastEnd);
+  assert.doesNotMatch(toastMarkup, /<button\b/, 'Kubai status toast must contain no buttons');
+
+  // 3. Connect / disconnect / system proxy / TUN success & preserved failure toasts in state.svelte.ts
+  assert.match(stateSrc, /this\.showToast\('已连接', \{ tone: 'success' \}\)/);
+  assert.match(stateSrc, /this\.showToast\('已断开', \{ tone: 'off' \}\)/);
+  assert.match(stateSrc, /enabled \? '系统代理已开启' : '系统代理已关闭'/);
+  assert.match(stateSrc, /enabled \? 'TUN 模式已开启' : 'TUN 模式已关闭'/);
+  assert.match(stateSrc, /this\.showToast\(res\.message \|\| '系统代理切换失败', \{ tone: 'error' \}\)/);
+  assert.match(stateSrc, /this\.showToast\(res\.message \|\| 'TUN 切换失败', \{ tone: 'error' \}\)/);
+  assert.match(stateSrc, /formatMobileErrorMessage\(err, enabled \? '开启 TUN 失败' : '关闭 TUN 失败'\)/);
+  assert.match(stateSrc, /MOBILE_TOAST_DURATION_MS/);
 });

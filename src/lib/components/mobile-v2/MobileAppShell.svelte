@@ -1,11 +1,14 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
-	import { Info } from '@lucide/svelte';
 	import { guiState } from '$lib/services/gui-state.svelte';
 	import { createMobileHistorySync } from '$lib/features/mobile-v2/history-sync';
 	import { clearPendingImportDrafts } from '$lib/features/mobile-v2/import-draft';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
-	import { mobileApp, resolveMobileLivePollingScope } from '$lib/features/mobile-v2/state.svelte';
+	import {
+		mobileApp,
+		resolveMobileLivePollingScope,
+		type MobileToastTone,
+	} from '$lib/features/mobile-v2/state.svelte';
 	import { mobileOnboarding } from '$lib/features/mobile-v2/onboarding.svelte';
 	import { mobileTheme } from '$lib/features/mobile-v2/theme.svelte';
 	import { mobilePlatform } from '$lib/features/mobile/platform.svelte';
@@ -299,6 +302,29 @@
 		}
 	});
 
+	const MOBILE_TOAST_TILE_CLASSES: Record<MobileToastTone, string> = {
+		success: 'bg-[#E7F8EE] text-[#1F9D4D] m-dark:bg-[#143020] m-dark:text-[#4AE07A]',
+		info: 'bg-[#E8F1FF] text-[#007AFF] m-dark:bg-[#0F2440] m-dark:text-[#3D9BFF]',
+		off: 'bg-[#EEF0F3] text-[#8B9098] m-dark:bg-[#2A2A30] m-dark:text-[#A8A8AF]',
+		error: 'bg-[#FFECEA] text-[#D70015] m-dark:bg-[#3A1715] m-dark:text-[#FF5A50]',
+	};
+
+	function mobileToastOut(_node: Element) {
+		const reducedMotion =
+			typeof window !== 'undefined' &&
+			typeof window.matchMedia === 'function' &&
+			window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+		return {
+			duration: reducedMotion ? 0 : 160,
+			css: (t: number) => {
+				const eased = t * t;
+				const y = (1 - eased) * -8;
+				const scale = 0.97 + 0.03 * eased;
+				return `opacity: ${eased}; transform: translateY(${y.toFixed(2)}px) scale(${scale.toFixed(4)});`;
+			},
+		};
+	}
+
 	function handleOnboardingComplete() {
 		mobileOnboarding.complete();
 	}
@@ -315,25 +341,56 @@
 	data-responsive-preview={mobilePlatform.responsivePreview}
 	class="relative flex h-full w-full min-w-0 flex-col overflow-hidden bg-m-bg text-m-text select-none"
 >
-	<!-- Bottom floating toast (05-toast: no frosted blur filter, positioned cleanly above floating bottom nav / safe-area bottom so it never covers PowerOrb or top headers) -->
+	<!-- Kubai top-centered status toast (floats above page content, no buttons, auto-leaves after 3s, one at a time) -->
 	{#if mobileApp.toast}
+		{@const activeToast = mobileApp.toast}
 		<div
 			role="status"
 			aria-live="polite"
-			class="pointer-events-none absolute inset-x-4 z-[60] flex justify-center {showBottomNav
-				? 'bottom-[calc(72px+env(safe-area-inset-bottom,0px))]'
-				: 'bottom-[calc(max(16px,env(safe-area-inset-bottom,0px))+8px)]'}"
+			aria-atomic="true"
+			data-slot="mobile-status-toast"
+			data-toast-tone={activeToast.tone}
+			out:mobileToastOut
+			class="pointer-events-none absolute inset-x-4 top-[calc(env(safe-area-inset-top,0px)+10px)] z-[1200] flex justify-center"
 		>
-			<div
-				class="animate-in fade-in slide-in-from-bottom-2 flex w-full max-w-[380px] items-center gap-2.5 rounded-2xl border border-m-edge bg-m-elev px-4 py-3 text-m-text shadow-lg duration-150 m-dark:shadow-[0_12px_32px_rgba(0,0,0,0.6)]"
-			>
-				<span class="grid size-7 flex-none place-items-center rounded-full bg-m-blue-soft text-m-blue" aria-hidden="true">
-					<Info size={16} strokeWidth={2} />
-				</span>
-				<span class="min-w-0 flex-1 text-[12px] leading-[1.45] font-normal text-m-body">
-					{mobileApp.toast.message}{#if mobileApp.toast.highlight}<strong class="ml-1 font-semibold text-m-text">{mobileApp.toast.highlight}</strong>{/if}
-				</span>
-			</div>
+			{#key activeToast.id}
+				<div
+					class="animate-m-toast-in inline-flex min-h-[40px] max-w-full items-center gap-2 rounded-[16px] border border-[rgba(214,219,227,0.95)] bg-linear-to-b from-[#FFFFFF] to-[#F7F9FC] py-[7px] pr-4 pl-2 text-[#1C2430] shadow-[0_16px_36px_rgba(17,24,39,0.08),0_3px_10px_rgba(17,24,39,0.05)] m-dark:border-[rgba(255,255,255,0.12)] m-dark:from-[#25252A] m-dark:to-[#1D1D22] m-dark:text-m-text m-dark:shadow-[0_16px_36px_rgba(0,0,0,0.48),0_3px_10px_rgba(0,0,0,0.32)]"
+				>
+					<span
+						class="grid size-6 flex-none place-items-center rounded-[8px] {MOBILE_TOAST_TILE_CLASSES[activeToast.tone]}"
+						aria-hidden="true"
+					>
+						{#if activeToast.tone === 'off'}
+							<svg width="14" height="14" viewBox="0 0 24 24" fill="none" class="block">
+								<path d="M6.5 12h11" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" />
+							</svg>
+						{:else if activeToast.tone === 'error'}
+							<svg width="14" height="14" viewBox="0 0 24 24" fill="none" class="block">
+								<path d="M12 7.2v5.8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" />
+								<circle cx="12" cy="16.8" r="1.35" fill="currentColor" />
+							</svg>
+						{:else}
+							<svg width="14" height="14" viewBox="0 0 24 24" fill="none" class="block">
+								<path
+									d="M5 12.5l4.2 4.2L19 7.2"
+									stroke="currentColor"
+									stroke-width="2.4"
+									stroke-linecap="round"
+									stroke-linejoin="round"
+								/>
+							</svg>
+						{/if}
+					</span>
+					<span
+						class="min-w-0 text-[14px] leading-[20px] font-medium tracking-[0.01em] {activeToast.tone === 'error'
+							? 'line-clamp-2 break-words'
+							: 'truncate'}"
+					>
+						{activeToast.message}{#if activeToast.highlight}<strong class="ml-1 font-semibold">{activeToast.highlight}</strong>{/if}
+					</span>
+				</div>
+			{/key}
 		</div>
 	{/if}
 
