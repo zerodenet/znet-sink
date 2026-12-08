@@ -18,6 +18,10 @@
 		iconShadow: string;
 		rings: [string, string, string];
 		mist: string;
+		pulseWaveStroke: string;
+		pulseWaveGlow: string;
+		pulseCollar: string;
+		pulseCollarGlow: string;
 		dot: string;
 		dotHalo: string;
 		spinTrack: string;
@@ -41,15 +45,19 @@
 			connectingShadow: `0 0 0 3px rgba(255, 255, 255, 0.86), 0 10px 26px rgba(52, 199, 89, 0.28), 0 4px 10px rgba(52, 199, 89, 0.16), ${INNER_GLASS_BEVEL}`,
 			fg: '#FFFFFF',
 			iconShadow: 'drop-shadow(0 1px 2.5px rgba(15, 108, 42, 0.26))',
-			rings: ['rgba(52, 199, 89, 0.07)', 'rgba(52, 199, 89, 0.035)', 'rgba(52, 199, 89, 0.015)'],
-			mist: 'radial-gradient(circle, rgba(52, 199, 89, 0.13) 0%, rgba(52, 199, 89, 0.045) 50%, rgba(52, 199, 89, 0) 74%)',
+			rings: ['rgba(52, 199, 89, 0.24)', 'rgba(52, 199, 89, 0.15)', 'rgba(52, 199, 89, 0.085)'],
+			mist: 'radial-gradient(circle, rgba(52, 199, 89, 0.20) 0%, rgba(52, 199, 89, 0.075) 50%, rgba(52, 199, 89, 0) 74%)',
+			pulseWaveStroke: 'rgba(42, 189, 80, 0.54)',
+			pulseWaveGlow: '0 0 10px rgba(52, 199, 89, 0.18), inset 0 0 8px rgba(52, 199, 89, 0.10)',
+			pulseCollar: 'rgba(52, 199, 89, 0.42)',
+			pulseCollarGlow: '0 0 12px rgba(52, 199, 89, 0.24)',
 			dot: '#34C759',
 			dotHalo: '0 0 0 4px rgba(52, 199, 89, 0.18)',
 			spinTrack: 'rgba(52, 199, 89, 0.16)',
 			spinArcStart: '#B5FBC6',
 			spinArcMid: '#36CA5C',
 			spinArcEnd: 'rgba(52, 199, 89, 0)',
-			bloomRing: 'rgba(52, 199, 89, 0.36)',
+			bloomRing: 'rgba(52, 199, 89, 0.52)',
 		},
 		global: {
 			grad: 'radial-gradient(circle at 38% 26%, rgba(255, 255, 255, 0.24) 0%, rgba(255, 255, 255, 0) 48%), linear-gradient(180deg, #FFC4D6 0%, #FA8EB2 52%, #EF6F9A 100%)',
@@ -64,15 +72,19 @@
 			connectingShadow: `0 0 0 3px rgba(255, 255, 255, 0.88), 0 10px 26px rgba(244, 122, 160, 0.28), 0 4px 10px rgba(244, 122, 160, 0.16), ${INNER_GLASS_BEVEL}`,
 			fg: '#FFFFFF',
 			iconShadow: 'drop-shadow(0 1px 2.5px rgba(175, 48, 92, 0.28))',
-			rings: ['rgba(244, 122, 160, 0.07)', 'rgba(244, 122, 160, 0.035)', 'rgba(244, 122, 160, 0.015)'],
-			mist: 'radial-gradient(circle, rgba(244, 122, 160, 0.14) 0%, rgba(244, 122, 160, 0.045) 50%, rgba(244, 122, 160, 0) 74%)',
+			rings: ['rgba(244, 122, 160, 0.25)', 'rgba(244, 122, 160, 0.16)', 'rgba(244, 122, 160, 0.09)'],
+			mist: 'radial-gradient(circle, rgba(244, 122, 160, 0.21) 0%, rgba(244, 122, 160, 0.08) 50%, rgba(244, 122, 160, 0) 74%)',
+			pulseWaveStroke: 'rgba(239, 107, 150, 0.54)',
+			pulseWaveGlow: '0 0 10px rgba(244, 122, 160, 0.18), inset 0 0 8px rgba(244, 122, 160, 0.10)',
+			pulseCollar: 'rgba(244, 122, 160, 0.44)',
+			pulseCollarGlow: '0 0 12px rgba(244, 122, 160, 0.25)',
 			dot: '#F47AA0',
 			dotHalo: '0 0 0 4px rgba(244, 122, 160, 0.20)',
 			spinTrack: 'rgba(244, 122, 160, 0.18)',
 			spinArcStart: '#FFE6EE',
 			spinArcMid: '#FA8EB2',
 			spinArcEnd: 'rgba(244, 122, 160, 0)',
-			bloomRing: 'rgba(244, 122, 160, 0.38)',
+			bloomRing: 'rgba(244, 122, 160, 0.54)',
 		},
 		direct: {
 			grad: 'radial-gradient(circle at 38% 26%, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0) 48%), linear-gradient(180deg, #70BDFF 0%, #2290FF 52%, #0D7EF5 100%)',
@@ -87,15 +99,19 @@
 			connectingShadow: `0 0 0 3px rgba(255, 255, 255, 0.86), 0 10px 26px rgba(10, 122, 255, 0.28), 0 4px 10px rgba(10, 122, 255, 0.16), ${INNER_GLASS_BEVEL}`,
 			fg: '#FFFFFF',
 			iconShadow: 'drop-shadow(0 1px 2.5px rgba(0, 74, 178, 0.26))',
-			rings: ['rgba(0, 122, 255, 0.07)', 'rgba(0, 122, 255, 0.035)', 'rgba(0, 122, 255, 0.015)'],
-			mist: 'radial-gradient(circle, rgba(16, 132, 255, 0.13) 0%, rgba(16, 132, 255, 0.045) 50%, rgba(16, 132, 255, 0) 74%)',
+			rings: ['rgba(0, 122, 255, 0.23)', 'rgba(0, 122, 255, 0.145)', 'rgba(0, 122, 255, 0.085)'],
+			mist: 'radial-gradient(circle, rgba(16, 132, 255, 0.19) 0%, rgba(16, 132, 255, 0.075) 50%, rgba(16, 132, 255, 0) 74%)',
+			pulseWaveStroke: 'rgba(0, 122, 255, 0.50)',
+			pulseWaveGlow: '0 0 10px rgba(0, 122, 255, 0.17), inset 0 0 8px rgba(0, 122, 255, 0.10)',
+			pulseCollar: 'rgba(10, 132, 255, 0.42)',
+			pulseCollarGlow: '0 0 12px rgba(10, 132, 255, 0.24)',
 			dot: '#0A84FF',
 			dotHalo: '0 0 0 4px rgba(10, 132, 255, 0.18)',
 			spinTrack: 'rgba(0, 122, 255, 0.16)',
 			spinArcStart: '#C0E4FF',
 			spinArcMid: '#2290FF',
 			spinArcEnd: 'rgba(0, 122, 255, 0)',
-			bloomRing: 'rgba(0, 122, 255, 0.36)',
+			bloomRing: 'rgba(0, 122, 255, 0.50)',
 		},
 	};
 
@@ -116,6 +132,10 @@
 		iconShadow: 'drop-shadow(0 1px 1px rgba(255, 255, 255, 0.85))',
 		rings: ['rgba(142, 142, 147, 0.06)', 'rgba(142, 142, 147, 0.03)', 'rgba(142, 142, 147, 0.01)'],
 		mist: 'transparent',
+		pulseWaveStroke: 'transparent',
+		pulseWaveGlow: 'none',
+		pulseCollar: 'transparent',
+		pulseCollarGlow: 'none',
 		dot: '#C7C7CC',
 		dotHalo: '0 0 0 4px rgba(142, 142, 147, 0.14)',
 		spinTrack: 'rgba(142, 142, 147, 0.16)',
@@ -135,11 +155,16 @@
 			bevelBorder: 'rgba(255, 255, 255, 0.22)',
 			shadow: `0 0 0 3px rgba(255, 255, 255, 0.08), 0 12px 30px rgba(42, 184, 79, 0.32), 0 4px 12px rgba(0, 0, 0, 0.45), ${DARK_INNER_GLASS_BEVEL}`,
 			connectingShadow: `0 0 0 3px rgba(255, 255, 255, 0.12), 0 10px 28px rgba(52, 199, 89, 0.36), 0 4px 12px rgba(0, 0, 0, 0.45), ${DARK_INNER_GLASS_BEVEL}`,
-			rings: ['rgba(50, 211, 94, 0.13)', 'rgba(50, 211, 94, 0.065)', 'rgba(50, 211, 94, 0.03)'],
-			mist: 'radial-gradient(circle, rgba(50, 211, 94, 0.20) 0%, rgba(50, 211, 94, 0.065) 50%, rgba(50, 211, 94, 0) 74%)',
+			rings: ['rgba(50, 211, 94, 0.28)', 'rgba(50, 211, 94, 0.18)', 'rgba(50, 211, 94, 0.10)'],
+			mist: 'radial-gradient(circle, rgba(50, 211, 94, 0.27) 0%, rgba(50, 211, 94, 0.10) 50%, rgba(50, 211, 94, 0) 74%)',
+			pulseWaveStroke: 'rgba(74, 232, 118, 0.62)',
+			pulseWaveGlow: '0 0 12px rgba(50, 211, 94, 0.26), inset 0 0 8px rgba(50, 211, 94, 0.14)',
+			pulseCollar: 'rgba(74, 232, 118, 0.50)',
+			pulseCollarGlow: '0 0 14px rgba(50, 211, 94, 0.32)',
 			dot: '#32D35E',
 			dotHalo: '0 0 0 4px rgba(50, 211, 94, 0.24)',
 			spinTrack: 'rgba(50, 211, 94, 0.22)',
+			bloomRing: 'rgba(74, 232, 118, 0.58)',
 		},
 		global: {
 			...CONNECTED_PALETTES.global,
@@ -150,10 +175,15 @@
 			bevelBorder: 'rgba(255, 255, 255, 0.24)',
 			shadow: `0 0 0 3px rgba(255, 255, 255, 0.08), 0 12px 30px rgba(239, 111, 154, 0.32), 0 4px 12px rgba(0, 0, 0, 0.45), ${DARK_INNER_GLASS_BEVEL}`,
 			connectingShadow: `0 0 0 3px rgba(255, 255, 255, 0.12), 0 10px 28px rgba(244, 122, 160, 0.36), 0 4px 12px rgba(0, 0, 0, 0.45), ${DARK_INNER_GLASS_BEVEL}`,
-			rings: ['rgba(244, 122, 160, 0.13)', 'rgba(244, 122, 160, 0.065)', 'rgba(244, 122, 160, 0.03)'],
-			mist: 'radial-gradient(circle, rgba(244, 122, 160, 0.20) 0%, rgba(244, 122, 160, 0.065) 50%, rgba(244, 122, 160, 0) 74%)',
+			rings: ['rgba(244, 122, 160, 0.28)', 'rgba(244, 122, 160, 0.18)', 'rgba(244, 122, 160, 0.10)'],
+			mist: 'radial-gradient(circle, rgba(244, 122, 160, 0.27) 0%, rgba(244, 122, 160, 0.10) 50%, rgba(244, 122, 160, 0) 74%)',
+			pulseWaveStroke: 'rgba(255, 148, 182, 0.62)',
+			pulseWaveGlow: '0 0 12px rgba(244, 122, 160, 0.26), inset 0 0 8px rgba(244, 122, 160, 0.14)',
+			pulseCollar: 'rgba(255, 148, 182, 0.50)',
+			pulseCollarGlow: '0 0 14px rgba(244, 122, 160, 0.32)',
 			dotHalo: '0 0 0 4px rgba(244, 122, 160, 0.24)',
 			spinTrack: 'rgba(244, 122, 160, 0.24)',
+			bloomRing: 'rgba(255, 148, 182, 0.58)',
 		},
 		direct: {
 			...CONNECTED_PALETTES.direct,
@@ -164,11 +194,16 @@
 			bevelBorder: 'rgba(255, 255, 255, 0.22)',
 			shadow: `0 0 0 3px rgba(255, 255, 255, 0.08), 0 12px 30px rgba(61, 155, 255, 0.34), 0 4px 12px rgba(0, 0, 0, 0.45), ${DARK_INNER_GLASS_BEVEL}`,
 			connectingShadow: `0 0 0 3px rgba(255, 255, 255, 0.12), 0 10px 28px rgba(61, 155, 255, 0.38), 0 4px 12px rgba(0, 0, 0, 0.45), ${DARK_INNER_GLASS_BEVEL}`,
-			rings: ['rgba(61, 155, 255, 0.14)', 'rgba(61, 155, 255, 0.07)', 'rgba(61, 155, 255, 0.03)'],
-			mist: 'radial-gradient(circle, rgba(61, 155, 255, 0.22) 0%, rgba(61, 155, 255, 0.07) 50%, rgba(61, 155, 255, 0) 74%)',
+			rings: ['rgba(61, 155, 255, 0.29)', 'rgba(61, 155, 255, 0.19)', 'rgba(61, 155, 255, 0.10)'],
+			mist: 'radial-gradient(circle, rgba(61, 155, 255, 0.29) 0%, rgba(61, 155, 255, 0.11) 50%, rgba(61, 155, 255, 0) 74%)',
+			pulseWaveStroke: 'rgba(92, 174, 255, 0.62)',
+			pulseWaveGlow: '0 0 12px rgba(61, 155, 255, 0.28), inset 0 0 8px rgba(61, 155, 255, 0.14)',
+			pulseCollar: 'rgba(92, 174, 255, 0.52)',
+			pulseCollarGlow: '0 0 14px rgba(61, 155, 255, 0.34)',
 			dot: '#3D9BFF',
 			dotHalo: '0 0 0 4px rgba(61, 155, 255, 0.24)',
 			spinTrack: 'rgba(61, 155, 255, 0.22)',
+			bloomRing: 'rgba(92, 174, 255, 0.58)',
 		},
 	};
 
@@ -189,6 +224,10 @@
 		iconShadow: 'drop-shadow(0 1px 2px rgba(0, 0, 0, 0.55))',
 		rings: ['rgba(255, 255, 255, 0.08)', 'rgba(255, 255, 255, 0.045)', 'rgba(255, 255, 255, 0.02)'],
 		mist: 'transparent',
+		pulseWaveStroke: 'transparent',
+		pulseWaveGlow: 'none',
+		pulseCollar: 'transparent',
+		pulseCollarGlow: 'none',
 		dot: '#5A5A61',
 		dotHalo: '0 0 0 4px rgba(140, 140, 148, 0.16)',
 		spinTrack: 'rgba(255, 255, 255, 0.12)',
@@ -215,6 +254,10 @@
 		iconShadow: 'drop-shadow(0 1px 1px rgba(255, 255, 255, 0.88))',
 		rings: ['rgba(110, 101, 92, 0.075)', 'rgba(110, 101, 92, 0.04)', 'rgba(110, 101, 92, 0.015)'],
 		mist: 'transparent',
+		pulseWaveStroke: 'transparent',
+		pulseWaveGlow: 'none',
+		pulseCollar: 'transparent',
+		pulseCollarGlow: 'none',
 		dot: '#C9BFB4',
 		dotHalo: '0 0 0 4px rgba(110, 101, 92, 0.14)',
 		spinTrack: 'rgba(110, 101, 92, 0.16)',
@@ -268,12 +311,12 @@
 
 	const MIN_SPIN_MS = 560;
 	const BLOOM_SWELL_MS = 340;
-	const BLOOM_CHECK_MS = 460;
+	const BLOOM_LAUNCH_MS = 540;
 </script>
 
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import { Check, Power } from '@lucide/svelte';
+	import { Power } from '@lucide/svelte';
 	import type { ConnectionVisualState } from '$lib/features/mobile-v2/state.svelte';
 	import { mobileTheme } from '$lib/features/mobile-v2/theme.svelte';
 	import { formatUptime } from '$lib/features/mobile-v2/helpers';
@@ -296,14 +339,14 @@
 
 	let minSpinActive = $state(false);
 	let bloomSwell = $state(false);
-	let bloomCheck = $state(false);
+	let bloomLaunch = $state(false);
 	let pressFlash = $state(false);
 
 	let prevConnState: ConnectionVisualState | null = null;
 	let spinStartedAt = 0;
 	let spinTimer: number | null = null;
 	let swellTimer: number | null = null;
-	let checkTimer: number | null = null;
+	let launchTimer: number | null = null;
 	let flashTimer: number | null = null;
 
 	function clearTransitionTimers() {
@@ -315,25 +358,25 @@
 			window.clearTimeout(swellTimer);
 			swellTimer = null;
 		}
-		if (checkTimer != null) {
-			window.clearTimeout(checkTimer);
-			checkTimer = null;
+		if (launchTimer != null) {
+			window.clearTimeout(launchTimer);
+			launchTimer = null;
 		}
 	}
 
 	function triggerGlassBloom() {
 		bloomSwell = true;
-		bloomCheck = true;
+		bloomLaunch = true;
 		if (swellTimer != null) window.clearTimeout(swellTimer);
-		if (checkTimer != null) window.clearTimeout(checkTimer);
+		if (launchTimer != null) window.clearTimeout(launchTimer);
 		swellTimer = window.setTimeout(() => {
 			bloomSwell = false;
 			swellTimer = null;
 		}, BLOOM_SWELL_MS);
-		checkTimer = window.setTimeout(() => {
-			bloomCheck = false;
-			checkTimer = null;
-		}, BLOOM_CHECK_MS);
+		launchTimer = window.setTimeout(() => {
+			bloomLaunch = false;
+			launchTimer = null;
+		}, BLOOM_LAUNCH_MS);
 	}
 
 	$effect(() => {
@@ -350,7 +393,7 @@
 		if (next === 'connecting') {
 			clearTransitionTimers();
 			bloomSwell = false;
-			bloomCheck = false;
+			bloomLaunch = false;
 			spinStartedAt = Date.now();
 			minSpinActive = true;
 			return;
@@ -358,7 +401,7 @@
 
 		if (next === 'connected') {
 			if (prev === 'disconnected') {
-				// Fast local/dev connect: ensure users always experience the liquid-glass spin -> seal bloom.
+				// Fast local/dev connect: ensure users always experience the liquid-glass spin -> pulse launch.
 				clearTransitionTimers();
 				spinStartedAt = Date.now();
 				minSpinActive = true;
@@ -390,7 +433,7 @@
 		clearTransitionTimers();
 		minSpinActive = false;
 		bloomSwell = false;
-		bloomCheck = false;
+		bloomLaunch = false;
 		spinStartedAt = 0;
 	});
 
@@ -427,6 +470,7 @@
 	const palette = $derived(visualPhase === 'disconnected' ? offPalette : modePalette);
 	const isActive = $derived(visualPhase !== 'disconnected');
 	const isSpinning = $derived(visualPhase === 'connecting');
+	const isConnected = $derived(visualPhase === 'connected');
 	const spinnerGradId = $derived(`power-orb-spin-grad-${mode ?? 'unconfirmed'}`);
 
 	const orbBackground = $derived(isSpinning ? palette.connectingGrad : palette.grad);
@@ -452,54 +496,80 @@
 	}
 </script>
 
-<section class="relative flex flex-none flex-col items-center pt-2.5 pb-2.5">
+<section
+	class="relative flex flex-none flex-col items-center pt-2.5 pb-2.5"
+	data-power-phase={visualPhase}
+	data-power-pulse={isConnected ? 'active' : 'idle'}
+>
 	<div class="relative z-10 grid h-[164px] w-[196px] place-items-center">
-		<!-- 190px 3-stop diffuse mist -->
+		<!-- 190px 3-stop diffuse mist (rhythmic breathing while connected) -->
 		<div
 			aria-hidden="true"
-			class="pointer-events-none absolute top-1/2 left-1/2 z-0 size-[190px] -translate-x-1/2 -translate-y-1/2 rounded-full transition-all duration-300 ease-[cubic-bezier(.2,.8,.2,1)] {isSpinning
-				? 'scale-105 animate-pulse motion-reduce:animate-none'
-				: bloomSwell
-					? 'scale-110'
-					: 'scale-100'}"
+			class="m-power-layer m-power-mist pointer-events-none z-0 size-[190px] rounded-full"
+			class:is-connected={isConnected}
+			class:is-connecting={isSpinning}
 			style="background: {palette.mist};"
 		></div>
 
-		<!-- 3 concentric 1px pulse rings: 122 / 146 / 172px -->
+		<!-- 3 concentric orbital track rings: 122 / 146 / 172px (outward relay hop while connected; static when disconnected) -->
 		<div
 			aria-hidden="true"
-			class="pointer-events-none absolute top-1/2 left-1/2 z-[1] size-[172px] -translate-x-1/2 -translate-y-1/2 rounded-full border transition-all duration-300 ease-[cubic-bezier(.2,.8,.2,1)] {isSpinning
-				? 'scale-[1.03] opacity-90'
-				: bloomSwell
-					? 'scale-[1.05]'
-					: 'scale-100'}"
+			class="m-power-layer m-power-ring m-power-ring-outer pointer-events-none z-[1] size-[172px] rounded-full border"
+			class:is-connected={isConnected}
+			class:is-connecting={isSpinning}
 			style="border-color: {palette.rings[2]};"
 		></div>
 		<div
 			aria-hidden="true"
-			class="pointer-events-none absolute top-1/2 left-1/2 z-[1] size-[146px] -translate-x-1/2 -translate-y-1/2 rounded-full border transition-all duration-300 ease-[cubic-bezier(.2,.8,.2,1)] {isSpinning
-				? 'scale-[1.025] opacity-95'
-				: bloomSwell
-					? 'scale-[1.04]'
-					: 'scale-100'}"
+			class="m-power-layer m-power-ring m-power-ring-mid pointer-events-none z-[1] size-[146px] rounded-full border"
+			class:is-connected={isConnected}
+			class:is-connecting={isSpinning}
 			style="border-color: {palette.rings[1]};"
 		></div>
 		<div
 			aria-hidden="true"
-			class="pointer-events-none absolute top-1/2 left-1/2 z-[1] size-[122px] -translate-x-1/2 -translate-y-1/2 rounded-full border transition-all duration-300 ease-[cubic-bezier(.2,.8,.2,1)] {isSpinning
-				? 'scale-[1.02]'
-				: bloomSwell
-					? 'scale-[1.03]'
-					: 'scale-100'}"
+			class="m-power-layer m-power-ring m-power-ring-inner pointer-events-none z-[1] size-[122px] rounded-full border"
+			class:is-connected={isConnected}
+			class:is-connecting={isSpinning}
 			style="border-color: {palette.rings[0]};"
 		></div>
 
-		<!-- Connected seal bloom ripple -->
-		{#if bloomSwell}
+		<!-- Connected lively outward network signal waves (double-hop + relay echo; never rendered when disconnected) -->
+		{#if isConnected}
 			<div
 				aria-hidden="true"
-				class="pointer-events-none absolute top-1/2 left-1/2 z-[2] size-[112px] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 animate-ping motion-reduce:hidden"
-				style="border-color: {modePalette.bloomRing}; animation-duration: 520ms; animation-iteration-count: 1;"
+				data-power-wave="primary"
+				class="m-power-layer m-power-wave m-power-wave-1 pointer-events-none z-[2] size-[104px] rounded-full"
+				style="border: 1.75px solid {modePalette.pulseWaveStroke}; box-shadow: {modePalette.pulseWaveGlow};"
+			></div>
+			<div
+				aria-hidden="true"
+				data-power-wave="secondary"
+				class="m-power-layer m-power-wave m-power-wave-2 pointer-events-none z-[2] size-[104px] rounded-full"
+				style="border: 1.5px solid {modePalette.pulseWaveStroke}; box-shadow: {modePalette.pulseWaveGlow};"
+			></div>
+			<div
+				aria-hidden="true"
+				data-power-wave="echo"
+				class="m-power-layer m-power-wave m-power-wave-3 pointer-events-none z-[2] size-[104px] rounded-full"
+				style="border: 1.25px solid {modePalette.pulseWaveStroke}; box-shadow: {modePalette.pulseWaveGlow};"
+			></div>
+
+			<!-- Tight outer rim energy collar synced to outward hops -->
+			<div
+				aria-hidden="true"
+				data-power-collar="active"
+				class="m-power-layer m-power-collar pointer-events-none z-[3] size-[108px] rounded-full"
+				style="border: 1.5px solid {modePalette.pulseCollar}; box-shadow: {modePalette.pulseCollarGlow};"
+			></div>
+		{/if}
+
+		<!-- One-shot energetic launch ripple on transition into connected -->
+		{#if bloomLaunch && isConnected}
+			<div
+				aria-hidden="true"
+				class="m-power-layer m-power-launch-wave pointer-events-none z-[2] size-[104px] rounded-full border-2"
+				style="border-color: {modePalette.bloomRing};"
 			></div>
 		{/if}
 
@@ -579,24 +649,14 @@
 				style="border-color: {palette.bevelBorder};"
 			></span>
 
-			<!-- Layer 4: Core icon (seal check bloom -> crisp Power icon; single outer orbital spinner handles connecting) -->
-			{#if bloomCheck && visualPhase === 'connected'}
-				<Check
-					size={38}
-					strokeWidth={2.5}
-					class="relative z-[4] transition-transform duration-200"
-					style="opacity: 0.98; filter: {palette.iconShadow};"
-					aria-hidden="true"
-				/>
-			{:else}
-				<Power
-					size={40}
-					strokeWidth={2.2}
-					class="relative z-[4] transition-all duration-300"
-					style="opacity: {isSpinning ? 0.75 : isActive ? 0.98 : 1}; filter: {palette.iconShadow};"
-					aria-hidden="true"
-				/>
-			{/if}
+			<!-- Layer 4: Core Power icon (always remains Power; never swaps to checkmark) -->
+			<Power
+				size={40}
+				strokeWidth={2.2}
+				class="relative z-[4] transition-all duration-300"
+				style="opacity: {isSpinning ? 0.75 : isActive ? 0.98 : 1}; filter: {palette.iconShadow};"
+				aria-hidden="true"
+			/>
 		</button>
 	</div>
 
@@ -605,13 +665,20 @@
 			? 'font-semibold text-m-text'
 			: 'font-medium text-m-muted'}"
 	>
-		<span
-			aria-hidden="true"
-			class="size-2 rounded-full transition-all duration-300 {isSpinning
-				? 'animate-pulse motion-reduce:animate-none'
-				: ''}"
-			style="background: {palette.dot}; box-shadow: {palette.dotHalo};"
-		></span>
+		<span aria-hidden="true" class="relative inline-flex size-2 items-center justify-center">
+			{#if isConnected}
+				<span
+					class="m-power-dot-beacon pointer-events-none absolute inset-0 rounded-full"
+					style="background: {palette.dot};"
+				></span>
+			{/if}
+			<span
+				class="relative size-2 rounded-full transition-all duration-300 {isSpinning
+					? 'animate-pulse motion-reduce:animate-none'
+					: ''}"
+				style="background: {palette.dot}; box-shadow: {palette.dotHalo};"
+			></span>
+		</span>
 		<span role="status" aria-live="polite">
 			{#if visualPhase === 'connected'}
 				已连接
