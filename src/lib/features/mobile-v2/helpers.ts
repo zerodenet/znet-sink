@@ -175,16 +175,39 @@ export function formatRelativeUpdated(timestampMs?: number | null): string {
   return `${days} 天前更新`;
 }
 
+export function isManagedProfileSource(
+  profile: { managedSource?: unknown | null } | null | undefined,
+): boolean {
+  return Boolean(profile?.managedSource);
+}
+
+export function canRefreshProfileSubscription(
+  profile:
+    | {
+        kind: 'subscription' | 'local';
+        managedSource?: unknown | null;
+      }
+    | null
+    | undefined,
+): boolean {
+  return Boolean(profile && profile.kind === 'subscription' && !isManagedProfileSource(profile));
+}
+
 export function formatProfileTimestamp(profile: {
   kind: 'subscription' | 'local';
   updatedAtMs?: number | null;
+  lastSyncAtMs?: number | null;
 }): string {
-  const base = formatRelativeUpdated(profile.updatedAtMs);
-  if (profile.kind === 'local') {
-    if (base === '未更新') return '本地导入';
-    return base.replace(/更新$/, '导入');
+  if (profile.kind === 'subscription') {
+    const syncAtMs = profile.lastSyncAtMs;
+    if (!syncAtMs || !Number.isFinite(syncAtMs)) return '未同步';
+    const base = formatRelativeUpdated(syncAtMs);
+    if (base === '未更新') return '未同步';
+    return base.replace(/更新$/, '同步');
   }
-  return base;
+  const base = formatRelativeUpdated(profile.updatedAtMs);
+  if (base === '未更新') return '本地配置';
+  return base.replace(/更新$/, '保存');
 }
 
 export const MAX_PROFILE_NAME_LENGTH = 32;
@@ -306,7 +329,7 @@ export interface SubscriptionTrafficSource {
 }
 
 export interface SubscriptionTrafficDisplay {
-  usedBytes: number;
+  usedBytes: number | null;
   totalBytes: number | null;
   uploadBytes: number | null;
   downloadBytes: number | null;
@@ -316,7 +339,7 @@ export interface SubscriptionTrafficDisplay {
   barColorClass: string;
   usageLabel: string;
   expireLabel: string | null;
-  usedText: string;
+  usedText: string | null;
   totalText: string | null;
   uploadText: string | null;
   downloadText: string | null;
@@ -361,9 +384,10 @@ export function formatSubscriptionTraffic(
     return null;
   }
 
-  const effectiveUsed = usedBytes ?? 0;
   const rawPercent =
-    totalBytes !== null && totalBytes > 0 ? (effectiveUsed / totalBytes) * 100 : null;
+    usedBytes !== null && totalBytes !== null && totalBytes > 0
+      ? (usedBytes / totalBytes) * 100
+      : null;
   const percent = rawPercent !== null ? Math.round(rawPercent * 10) / 10 : null;
   const clampedPercent =
     rawPercent !== null ? Math.max(0, Math.min(100, rawPercent)) : null;
@@ -382,9 +406,14 @@ export function formatSubscriptionTraffic(
         ? 'bg-m-amber'
         : 'bg-m-blue';
 
-  const usedText = formatMobileBytes(effectiveUsed);
+  const usedText = usedBytes !== null ? formatMobileBytes(usedBytes) : null;
   const totalText = totalBytes !== null ? formatMobileBytes(totalBytes) : null;
-  const usageLabel = totalText ? `${usedText} / ${totalText}` : `已用 ${usedText}`;
+  const usageLabel =
+    usedText !== null && totalText !== null
+      ? `${usedText} / ${totalText}`
+      : usedText !== null
+        ? `已用 ${usedText}`
+        : `用量未知 / ${totalText}`;
 
   let expireLabel: string | null = null;
   if (
@@ -399,7 +428,7 @@ export function formatSubscriptionTraffic(
   }
 
   return {
-    usedBytes: effectiveUsed,
+    usedBytes,
     totalBytes,
     uploadBytes,
     downloadBytes,

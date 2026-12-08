@@ -74,7 +74,7 @@ function loadPureHelpersFromState(dnsConfigHelpers, coreErrorHelpers) {
     'setDnsMode',
     'validateDnsDraft',
     'getAppErrorInfo',
-    `${jsSlice}\nreturn { validateRemoteDnsInput, validateOptionalDnsInput, formatDnsServerToRemoteDns, parseDnsExcludeDomains, formatMobileDnsSummary, readMobileDnsFromConfig, createRecommendedMobileDnsDraft, buildMobileDnsDraft, computeDnsSnapshotDigest, checkDnsConcurrency, buildMobileDnsPatch, readEffectiveTunDualStack, readEffectiveTunMtu, readEffectiveTunSniff, readEffectiveTunSniffOverrideDestination, readTunBypassLanFromConfig, mergeBypassLanRules, DEFAULT_URL_TEST_URL, DEFAULT_URL_TEST_TOLERANCE_MS, DEFAULT_LOCAL_PROXY_HOST, DEFAULT_LOCAL_PROXY_PORT, DEFAULT_TUN_MTU, MIN_TUN_MTU, MAX_TUN_MTU, URL_TEST_PRESETS, validateUrlTestUrl, validateUrlTestTolerance, formatUrlTestHostSubtitle, isValidLocalProxyHost, validateLocalProxyEndpoint, buildLocalProxyPartialPatch, buildUrlTestPartialPatch, formatLocalProxyEndpoint, formatMixedEndpointSummary, validateTunMtu, parseCustomBypassRules, extractCustomBypassRules, buildBypassConfigWithCustomRules, OVERVIEW_MBPS_TO_BPS, overviewRateMbToBps, extractMobileSpeedSeries, validateProfileWebsiteUrl, validateSubscriptionHttpUrl, buildSubscriptionImportPayload, formatFlowCloseError, summarizeFlowCloseReceipt, resolvePowerOrbTapAction, summarizeCloseConnectionsOutcome, isDnsConflictError, validateDnsSavePreconditions, validateBatchCloseInventoryId, formatMobileErrorMessage, resolveMobileLivePollingScope, resolveMobileSessionBytes, resolveMobileConnectionVisualState, shouldApplyLiveSessionUpdate, resolveMobileProxyMode, shouldMobilePowerToggleDisconnect, resolveMobilePowerOpAction, commitPlatformSnapshot, MOBILE_TOAST_DURATION_MS, inferMobileToastTone, createMobileToastPayload };`,
+    `${jsSlice}\nreturn { validateRemoteDnsInput, validateOptionalDnsInput, formatDnsServerToRemoteDns, parseDnsExcludeDomains, formatMobileDnsSummary, readMobileDnsFromConfig, createRecommendedMobileDnsDraft, buildMobileDnsDraft, computeDnsSnapshotDigest, checkDnsConcurrency, buildMobileDnsPatch, readEffectiveTunDualStack, readEffectiveTunMtu, readEffectiveTunSniff, readEffectiveTunSniffOverrideDestination, readTunBypassLanFromConfig, mergeBypassLanRules, DEFAULT_URL_TEST_URL, DEFAULT_URL_TEST_TOLERANCE_MS, DEFAULT_LOCAL_PROXY_HOST, DEFAULT_LOCAL_PROXY_PORT, DEFAULT_TUN_MTU, MIN_TUN_MTU, MAX_TUN_MTU, URL_TEST_PRESETS, validateUrlTestUrl, validateUrlTestTolerance, formatUrlTestHostSubtitle, isValidLocalProxyHost, validateLocalProxyEndpoint, buildLocalProxyPartialPatch, buildUrlTestPartialPatch, formatLocalProxyEndpoint, formatMixedEndpointSummary, validateTunMtu, parseCustomBypassRules, extractCustomBypassRules, buildBypassConfigWithCustomRules, OVERVIEW_MBPS_TO_BPS, overviewRateMbToBps, extractMobileSpeedSeries, validateProfileWebsiteUrl, validateSubscriptionHttpUrl, buildSubscriptionImportPayload, formatFlowCloseError, summarizeFlowCloseReceipt, resolvePowerOrbTapAction, summarizeCloseConnectionsOutcome, isDnsConflictError, validateDnsSavePreconditions, validateBatchCloseInventoryId, formatMobileErrorMessage, resolveMobileLivePollingScope, resolveMobileSessionBytes, resolveMobileConnectionVisualState, shouldApplyLiveSessionUpdate, resolveMobileProxyMode, shouldMobilePowerToggleDisconnect, resolveMobilePowerOpAction, commitPlatformSnapshot, MOBILE_TOAST_DURATION_MS, inferMobileToastTone, createMobileToastPayload, resolveAndroidTunToggleOutcome };`,
   );
   return factory(
     bypassDefaults,
@@ -6479,7 +6479,7 @@ test('HomeView profile info card, inline refresh beside name, conditional traffi
   const regionBadgeSrc = readFileSync('src/lib/components/mobile-v2/shared/RegionBadge.svelte', 'utf8');
   const avatarSrc = readFileSync('src/lib/components/mobile-v2/shared/ProfileAvatar.svelte', 'utf8');
 
-  // 1. formatProfileTimestamp helper distinguishes remote subscriptions vs local configs
+  // 1. formatProfileTimestamp & managed-source helpers distinguish subscription sync time, local save time, and managed sources
   const tsStart = helpersSrc.indexOf('export function formatRelativeUpdated(');
   const tsEnd = helpersSrc.indexOf('export const MAX_PROFILE_NAME_LENGTH');
   assert.ok(tsStart >= 0 && tsEnd > tsStart, 'formatRelativeUpdated + formatProfileTimestamp block must exist');
@@ -6487,12 +6487,39 @@ test('HomeView profile info card, inline refresh beside name, conditional traffi
     /\bexport\s+(?=(?:function|const)\b)/g,
     '',
   );
-  const { formatProfileTimestamp } = new Function(`${tsJs}\nreturn { formatProfileTimestamp };`)();
+  const { formatProfileTimestamp, isManagedProfileSource, canRefreshProfileSubscription } = new Function(
+    `${tsJs}\nreturn { formatProfileTimestamp, isManagedProfileSource, canRefreshProfileSubscription };`,
+  )();
   const twoMinAgo = Date.now() - 2 * 60 * 1000;
-  assert.equal(formatProfileTimestamp({ kind: 'subscription', updatedAtMs: twoMinAgo }), '2 分钟前更新');
-  assert.equal(formatProfileTimestamp({ kind: 'subscription', updatedAtMs: null }), '未更新');
-  assert.equal(formatProfileTimestamp({ kind: 'local', updatedAtMs: twoMinAgo }), '2 分钟前导入');
-  assert.equal(formatProfileTimestamp({ kind: 'local', updatedAtMs: null }), '本地导入');
+  const twoHoursAgo = Date.now() - 2 * 60 * 60 * 1000;
+  assert.equal(
+    formatProfileTimestamp({ kind: 'subscription', updatedAtMs: twoHoursAgo, lastSyncAtMs: twoMinAgo }),
+    '2 分钟前同步',
+  );
+  assert.equal(
+    formatProfileTimestamp({ kind: 'subscription', updatedAtMs: twoMinAgo, lastSyncAtMs: null }),
+    '未同步',
+  );
+  assert.equal(formatProfileTimestamp({ kind: 'local', updatedAtMs: twoMinAgo }), '2 分钟前保存');
+  assert.equal(formatProfileTimestamp({ kind: 'local', updatedAtMs: null }), '本地配置');
+  assert.equal(
+    canRefreshProfileSubscription({ kind: 'subscription', managedSource: null }),
+    true,
+  );
+  assert.equal(
+    canRefreshProfileSubscription({
+      kind: 'subscription',
+      managedSource: { pluginId: 'org.example.plugin', providerId: 'p1', remoteSubscriptionId: 'r1' },
+    }),
+    false,
+  );
+  assert.equal(canRefreshProfileSubscription({ kind: 'local', managedSource: null }), false);
+  assert.equal(
+    isManagedProfileSource({
+      managedSource: { pluginId: 'org.example.plugin', providerId: 'p1', remoteSubscriptionId: 'r1' },
+    }),
+    true,
+  );
 
   // 2. Compact node basic info sits under PowerOrb and ABOVE the profile card, with old node row removed from profile card
   const powerIdx = homeSrc.indexOf('<PowerOrb');
@@ -6514,22 +6541,23 @@ test('HomeView profile info card, inline refresh beside name, conditional traffi
   assert.doesNotMatch(profileCardSection, /<RegionBadge\b/, 'profile card must not keep the old node row below config');
   assert.doesNotMatch(profileCardSection, /上次延迟/, 'profile card must not keep old latency row');
 
-  // 3. Profile info card: avatar, name + blue RotateCw refresh beside name, remote/local + nodeCount + timestamp, only ChevronRight on right
+  // 3. Profile info card: avatar, name + blue RotateCw refresh beside name (unmanaged remote subscriptions only), only ChevronRight on right
   assert.match(profileCardSection, /<ProfileAvatar[\s\S]*?seed=\{activeProfile\.id\}[\s\S]*?size="lg"/);
   assert.match(
     profileCardSection,
-    /\{activeProfile\.name\}[\s\S]*?\{#if isActiveSubscription\}[\s\S]*?data-home-profile-refresh[\s\S]*?text-m-blue[\s\S]*?<RotateCw/,
-    'blue RotateCw refresh button must sit right beside activeProfile.name and only render for remote subscriptions',
+    /\{activeProfile\.name\}[\s\S]*?\{#if canRefreshActiveProfile\}[\s\S]*?data-home-profile-refresh[\s\S]*?text-m-blue[\s\S]*?<RotateCw/,
+    'blue RotateCw refresh button must sit right beside activeProfile.name and only render for unmanaged remote subscriptions',
   );
-  assert.match(homeSrc, /activeProfile\.kind === 'subscription' \? '远程' : '本地'/);
+  assert.match(homeSrc, /canRefreshProfileSubscription\(activeProfile\)/);
+  assert.match(homeSrc, /isManagedProfileSource\(activeProfile\)/);
   assert.match(homeSrc, /formatProfileTimestamp\(activeProfile\)/);
   assert.match(profileCardSection, /<ChevronRight\b/);
   assert.doesNotMatch(homeSrc, /\b(ChevronDown|ChevronUp|Ellipsis|RefreshCw)\b/, 'HomeView must not render dropdown chevrons, three-dot menus, or RefreshCw');
 
-  // 4. Separate click targets: card jump opens profiles/nodes; refresh button stops propagation and calls updateProfileSubscription without faking local refresh
+  // 4. Separate click targets: card jump opens profiles/nodes; refresh button stops propagation and guards against managed/local configs
   assert.match(profileCardSection, /data-home-profile-jump[\s\S]*?onclick=\{\(\) => mobileNav\.openProfiles\(\)\}/);
   assert.match(profileCardSection, /e\.stopPropagation\(\);\s*void handleUpdateActiveProfile\(activeProfile\);/);
-  assert.match(homeSrc, /if \(profile\.kind !== 'subscription' \|\| updatingProfileId === profile\.id\) return;/);
+  assert.match(homeSrc, /if \(!canRefreshProfileSubscription\(profile\) \|\| updatingProfileId === profile\.id\) return;/);
   assert.match(homeSrc, /await mobileApp\.updateProfileSubscription\(profile\.id\);/);
 
   // 5. Traffic usage / expiry / progress bar strictly conditional on activeProfileTraffic (hidden when no traffic info)
@@ -6578,4 +6606,101 @@ test('ConnectionsView drops batch close entry while keeping centered 48px header
   assert.doesNotMatch(shellSrc, /CloseAllConnectionsSheet|connections-close-all/);
   assert.doesNotMatch(navSrc, /connections-close-all/);
   assert.doesNotMatch(historySyncSrc, /connections-close-all/);
+});
+
+test('Pre-push audit fixes #1-#4: Android TUN receipt confirmation, managed subscription guard, sync/save timestamps, and unknown usage traffic', () => {
+  const guiStateSrc = readFileSync('src/lib/services/gui-state.svelte.ts', 'utf8');
+  const helpersSrc = readFileSync('src/lib/features/mobile-v2/helpers.ts', 'utf8');
+
+  // Audit #1: Android TUN command receipt confirms toggle result even when follow-up status query fails
+  assert.deepEqual(
+    helpers.resolveAndroidTunToggleOutcome({
+      desiredEnabled: true,
+      receipt: { enabled: true },
+      refreshedStatus: { enabled: false },
+      refreshError: '状态查询失败',
+    }),
+    { confirmed: true, message: 'TUN 模式已开启', tone: 'info' },
+  );
+  assert.deepEqual(
+    helpers.resolveAndroidTunToggleOutcome({
+      desiredEnabled: false,
+      receipt: { enabled: false },
+      refreshedStatus: { enabled: true },
+      refreshError: '状态查询失败',
+    }),
+    { confirmed: true, message: 'TUN 模式已关闭', tone: 'off' },
+  );
+  assert.deepEqual(
+    helpers.resolveAndroidTunToggleOutcome({
+      desiredEnabled: true,
+      receipt: { enabled: false, lastError: 'VPN 权限未授予' },
+      refreshedStatus: { enabled: false },
+      refreshError: null,
+    }),
+    { confirmed: false, message: 'VPN 权限未授予', tone: 'error' },
+  );
+  // Missing receipt + missing refreshed snapshot must NOT fabricate a confirmed disable
+  assert.deepEqual(
+    helpers.resolveAndroidTunToggleOutcome({
+      desiredEnabled: false,
+      receipt: null,
+      refreshedStatus: null,
+      refreshError: null,
+    }),
+    { confirmed: false, message: '未能确认 TUN 已关闭，请重试', tone: 'error' },
+  );
+  assert.match(stateSrc, /const receipt = enabled\s*\?\s*await enableAndroidTun\(\)\s*:\s*await disableAndroidTun\(\);/);
+  assert.match(stateSrc, /guiState\.acceptTunStatusReceipt\(receipt\)/);
+  assert.match(stateSrc, /resolveAndroidTunToggleOutcome\(/);
+  assert.match(guiStateSrc, /acceptTunStatusReceipt\(status:\s*GuiTunStatus\)/);
+
+  // Audit #2: Managed subscriptions mapped from backend and blocked from generic subscription_sync
+  assert.match(stateSrc, /managedSource:\s*linkedSub\?\.managedSource \?\? p\.managedSource \?\? null/);
+  assert.match(stateSrc, /if \(isManagedProfileSource\(profile\)\)[\s\S]*?return;/);
+
+  // Audit #3: Subscription sync time mapped from linkedSub.lastSyncAtUnixMs separately from config updatedAtUnixMs
+  assert.match(stateSrc, /lastSyncAtMs:\s*linkedSub\?\.lastSyncAtUnixMs \?\? null/);
+
+  // Audit #4: Quota-only traffic (unknown usage) must NOT render 0 B or 0%, while genuine 0 usage and missing traffic behave accurately
+  const helpersJs = stripTypeScriptTypes(
+    helpersSrc.replace(/^import\s+.*$/gm, '').replace(/\bexport\s+(?=(?:type|interface|function|const)\b)/g, ''),
+    { mode: 'strip' },
+  );
+  const { formatSubscriptionTraffic } = new Function(
+    'parseNodeName',
+    `${helpersJs}\nreturn { formatSubscriptionTraffic };`,
+  )((name) => ({ cleanName: name, flagCode: null }));
+
+  const quotaOnly = formatSubscriptionTraffic({
+    kind: 'subscription',
+    totalBytes: 107_374_182_400,
+    expireAtUnixMs: Date.UTC(2026, 11, 31, 12, 0, 0),
+  });
+  assert.ok(quotaOnly, 'quota-only subscription should still display quota metadata');
+  assert.equal(quotaOnly.usedBytes, null);
+  assert.equal(quotaOnly.usedText, null);
+  assert.equal(quotaOnly.percent, null);
+  assert.equal(quotaOnly.clampedPercent, null);
+  assert.equal(quotaOnly.usageLabel, '用量未知 / 107.37 GB');
+  assert.doesNotMatch(quotaOnly.usageLabel, /^0 B\b/);
+  assert.equal(quotaOnly.expireLabel, '2026/12/31');
+
+  const genuineZero = formatSubscriptionTraffic({
+    kind: 'subscription',
+    uploadBytes: 0,
+    downloadBytes: 0,
+    totalBytes: 107_374_182_400,
+  });
+  assert.ok(genuineZero);
+  assert.equal(genuineZero.usedBytes, 0);
+  assert.equal(genuineZero.percent, 0);
+  assert.equal(genuineZero.clampedPercent, 0);
+  assert.equal(genuineZero.usageLabel, '0 B / 107.37 GB');
+
+  assert.equal(formatSubscriptionTraffic({ kind: 'subscription' }), null);
+  assert.equal(
+    formatSubscriptionTraffic({ kind: 'subscription', expireAtUnixMs: Date.UTC(2026, 11, 31) }),
+    null,
+  );
 });

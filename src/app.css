@@ -715,12 +715,8 @@ body {
 .m-power-mist {
   transition:
     opacity 300ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    scale 300ms cubic-bezier(0.2, 0.8, 0.2, 1),
     transform 300ms cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-.m-power-mist.is-connecting {
-  transform: translate(-50%, -50%) scale(1.05);
-  animation: m-power-connecting-mist 1.4s ease-in-out infinite;
 }
 
 .m-power-mist.is-connected {
@@ -732,22 +728,8 @@ body {
   transition:
     border-color 300ms cubic-bezier(0.2, 0.8, 0.2, 1),
     opacity 300ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    scale 300ms cubic-bezier(0.2, 0.8, 0.2, 1),
     transform 300ms cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-.m-power-ring-inner.is-connecting {
-  transform: translate(-50%, -50%) scale(1.02);
-  opacity: 0.65;
-}
-
-.m-power-ring-mid.is-connecting {
-  transform: translate(-50%, -50%) scale(1.025);
-  opacity: 0.58;
-}
-
-.m-power-ring-outer.is-connecting {
-  transform: translate(-50%, -50%) scale(1.03);
-  opacity: 0.52;
 }
 
 .m-power-ring.is-connected {
@@ -797,17 +779,6 @@ body {
 .m-power-dot-beacon {
   will-change: transform, opacity;
   animation: m-power-dot-ping 2.1s cubic-bezier(0.18, 0.75, 0.3, 1) infinite;
-}
-
-@keyframes m-power-connecting-mist {
-  0%, 100% {
-    opacity: 0.72;
-    transform: translate(-50%, -50%) scale(1.04);
-  }
-  50% {
-    opacity: 1;
-    transform: translate(-50%, -50%) scale(1.08);
-  }
 }
 
 @keyframes m-power-mist-pulse {

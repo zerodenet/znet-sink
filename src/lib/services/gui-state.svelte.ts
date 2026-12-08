@@ -32,6 +32,7 @@ import type {
   ClientScope,
   SelfTestSnapshot,
   ConnectionStatus,
+  GuiTunStatus,
   ProxyModeStatus,
   CoreOverview,
   PolicyGroup,
@@ -273,6 +274,21 @@ class GuiStateStore {
     this.savedTunEnabled = status.desiredEnabled;
     this.tunStatusError = null;
     return status;
+  }
+
+  acceptTunStatusReceipt(status: GuiTunStatus) {
+    // A command acknowledgement supersedes status reads started before that command.
+    this.tunStatusRefreshGate.reset();
+    const prev = this.tunStatus;
+    this.tunStatus = {
+      ...status,
+      desiredEnabled: this.savedTunEnabled ?? prev?.desiredEnabled ?? status.enabled,
+      configSource: status.enabled ? (prev?.configSource ?? 'runtime') : prev?.configSource,
+      configSourceName: prev?.configSourceName,
+    };
+    this.tunStatusError = null;
+    this.syncTrayStatus();
+    return this.tunStatus;
   }
 
   async refreshCoreOverview() {

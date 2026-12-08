@@ -84,3 +84,17 @@ test('PowerOrb respects prefers-reduced-motion and does not leak pulse animation
 	// HomeView System Proxy & TUN switches stay untouched without power pulse classes
 	assert.doesNotMatch(homeViewSrc, /m-power-wave|m-power-ring|m-power-collar|m-power-dot-beacon/);
 });
+
+test('PowerOrb preserves original connecting phase animation and ring opacities without extra connecting keyframes', () => {
+	assert.doesNotMatch(powerOrbSrc, /class:is-connecting/, 'PowerOrb must not add custom is-connecting classes');
+	assert.doesNotMatch(appCssSrc, /m-power-connecting-mist/, 'app.css must not replace connecting animate-pulse with m-power-connecting-mist');
+	assert.doesNotMatch(appCssSrc, /\.m-power-(?:mist|ring-(?:inner|mid|outer))\.is-connecting/, 'app.css must not override connecting mist/ring opacity or animation');
+
+	// Baseline connecting phase mist & 3 concentric rings preserved
+	assert.match(powerOrbSrc, /isSpinning\s*\?\s*'scale-105 animate-pulse motion-reduce:animate-none'/);
+	assert.match(powerOrbSrc, /isSpinning\s*\?\s*'scale-\[1\.03\] opacity-90'/);
+	assert.match(powerOrbSrc, /isSpinning\s*\?\s*'scale-\[1\.025\] opacity-95'/);
+	assert.match(powerOrbSrc, /isSpinning\s*\?\s*'scale-\[1\.02\]'/);
+	assert.match(powerOrbSrc, /const orbRings = \$derived\(isSpinning \? palette\.connectingRings : palette\.rings\);/);
+	assert.match(powerOrbSrc, /const orbMist = \$derived\(isSpinning \? palette\.connectingMist : palette\.mist\);/);
+});

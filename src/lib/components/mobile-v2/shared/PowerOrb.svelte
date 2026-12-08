@@ -17,7 +17,9 @@
 		fg: string;
 		iconShadow: string;
 		rings: [string, string, string];
+		connectingRings: [string, string, string];
 		mist: string;
+		connectingMist: string;
 		pulseWaveStroke: string;
 		pulseWaveGlow: string;
 		pulseCollar: string;
@@ -46,7 +48,9 @@
 			fg: '#FFFFFF',
 			iconShadow: 'drop-shadow(0 1px 2.5px rgba(15, 108, 42, 0.26))',
 			rings: ['rgba(52, 199, 89, 0.24)', 'rgba(52, 199, 89, 0.15)', 'rgba(52, 199, 89, 0.085)'],
+			connectingRings: ['rgba(52, 199, 89, 0.07)', 'rgba(52, 199, 89, 0.035)', 'rgba(52, 199, 89, 0.015)'],
 			mist: 'radial-gradient(circle, rgba(52, 199, 89, 0.20) 0%, rgba(52, 199, 89, 0.075) 50%, rgba(52, 199, 89, 0) 74%)',
+			connectingMist: 'radial-gradient(circle, rgba(52, 199, 89, 0.13) 0%, rgba(52, 199, 89, 0.045) 50%, rgba(52, 199, 89, 0) 74%)',
 			pulseWaveStroke: 'rgba(42, 189, 80, 0.54)',
 			pulseWaveGlow: '0 0 10px rgba(52, 199, 89, 0.18), inset 0 0 8px rgba(52, 199, 89, 0.10)',
 			pulseCollar: 'rgba(52, 199, 89, 0.42)',
@@ -73,7 +77,9 @@
 			fg: '#FFFFFF',
 			iconShadow: 'drop-shadow(0 1px 2.5px rgba(175, 48, 92, 0.28))',
 			rings: ['rgba(244, 122, 160, 0.25)', 'rgba(244, 122, 160, 0.16)', 'rgba(244, 122, 160, 0.09)'],
+			connectingRings: ['rgba(244, 122, 160, 0.07)', 'rgba(244, 122, 160, 0.035)', 'rgba(244, 122, 160, 0.015)'],
 			mist: 'radial-gradient(circle, rgba(244, 122, 160, 0.21) 0%, rgba(244, 122, 160, 0.08) 50%, rgba(244, 122, 160, 0) 74%)',
+			connectingMist: 'radial-gradient(circle, rgba(244, 122, 160, 0.14) 0%, rgba(244, 122, 160, 0.045) 50%, rgba(244, 122, 160, 0) 74%)',
 			pulseWaveStroke: 'rgba(239, 107, 150, 0.54)',
 			pulseWaveGlow: '0 0 10px rgba(244, 122, 160, 0.18), inset 0 0 8px rgba(244, 122, 160, 0.10)',
 			pulseCollar: 'rgba(244, 122, 160, 0.44)',
@@ -100,7 +106,9 @@
 			fg: '#FFFFFF',
 			iconShadow: 'drop-shadow(0 1px 2.5px rgba(0, 74, 178, 0.26))',
 			rings: ['rgba(0, 122, 255, 0.23)', 'rgba(0, 122, 255, 0.145)', 'rgba(0, 122, 255, 0.085)'],
+			connectingRings: ['rgba(0, 122, 255, 0.07)', 'rgba(0, 122, 255, 0.035)', 'rgba(0, 122, 255, 0.015)'],
 			mist: 'radial-gradient(circle, rgba(16, 132, 255, 0.19) 0%, rgba(16, 132, 255, 0.075) 50%, rgba(16, 132, 255, 0) 74%)',
+			connectingMist: 'radial-gradient(circle, rgba(16, 132, 255, 0.13) 0%, rgba(16, 132, 255, 0.045) 50%, rgba(16, 132, 255, 0) 74%)',
 			pulseWaveStroke: 'rgba(0, 122, 255, 0.50)',
 			pulseWaveGlow: '0 0 10px rgba(0, 122, 255, 0.17), inset 0 0 8px rgba(0, 122, 255, 0.10)',
 			pulseCollar: 'rgba(10, 132, 255, 0.42)',
@@ -131,7 +139,9 @@
 		fg: '#8E8E93',
 		iconShadow: 'drop-shadow(0 1px 1px rgba(255, 255, 255, 0.85))',
 		rings: ['rgba(142, 142, 147, 0.06)', 'rgba(142, 142, 147, 0.03)', 'rgba(142, 142, 147, 0.01)'],
+		connectingRings: ['rgba(142, 142, 147, 0.06)', 'rgba(142, 142, 147, 0.03)', 'rgba(142, 142, 147, 0.01)'],
 		mist: 'transparent',
+		connectingMist: 'transparent',
 		pulseWaveStroke: 'transparent',
 		pulseWaveGlow: 'none',
 		pulseCollar: 'transparent',
@@ -156,7 +166,9 @@
 			shadow: `0 0 0 3px rgba(255, 255, 255, 0.08), 0 12px 30px rgba(42, 184, 79, 0.32), 0 4px 12px rgba(0, 0, 0, 0.45), ${DARK_INNER_GLASS_BEVEL}`,
 			connectingShadow: `0 0 0 3px rgba(255, 255, 255, 0.12), 0 10px 28px rgba(52, 199, 89, 0.36), 0 4px 12px rgba(0, 0, 0, 0.45), ${DARK_INNER_GLASS_BEVEL}`,
 			rings: ['rgba(50, 211, 94, 0.28)', 'rgba(50, 211, 94, 0.18)', 'rgba(50, 211, 94, 0.10)'],
+			connectingRings: ['rgba(50, 211, 94, 0.13)', 'rgba(50, 211, 94, 0.065)', 'rgba(50, 211, 94, 0.03)'],
 			mist: 'radial-gradient(circle, rgba(50, 211, 94, 0.27) 0%, rgba(50, 211, 94, 0.10) 50%, rgba(50, 211, 94, 0) 74%)',
+			connectingMist: 'radial-gradient(circle, rgba(50, 211, 94, 0.20) 0%, rgba(50, 211, 94, 0.065) 50%, rgba(50, 211, 94, 0) 74%)',
 			pulseWaveStroke: 'rgba(74, 232, 118, 0.62)',
 			pulseWaveGlow: '0 0 12px rgba(50, 211, 94, 0.26), inset 0 0 8px rgba(50, 211, 94, 0.14)',
 			pulseCollar: 'rgba(74, 232, 118, 0.50)',
@@ -176,7 +188,9 @@
 			shadow: `0 0 0 3px rgba(255, 255, 255, 0.08), 0 12px 30px rgba(239, 111, 154, 0.32), 0 4px 12px rgba(0, 0, 0, 0.45), ${DARK_INNER_GLASS_BEVEL}`,
 			connectingShadow: `0 0 0 3px rgba(255, 255, 255, 0.12), 0 10px 28px rgba(244, 122, 160, 0.36), 0 4px 12px rgba(0, 0, 0, 0.45), ${DARK_INNER_GLASS_BEVEL}`,
 			rings: ['rgba(244, 122, 160, 0.28)', 'rgba(244, 122, 160, 0.18)', 'rgba(244, 122, 160, 0.10)'],
+			connectingRings: ['rgba(244, 122, 160, 0.13)', 'rgba(244, 122, 160, 0.065)', 'rgba(244, 122, 160, 0.03)'],
 			mist: 'radial-gradient(circle, rgba(244, 122, 160, 0.27) 0%, rgba(244, 122, 160, 0.10) 50%, rgba(244, 122, 160, 0) 74%)',
+			connectingMist: 'radial-gradient(circle, rgba(244, 122, 160, 0.20) 0%, rgba(244, 122, 160, 0.065) 50%, rgba(244, 122, 160, 0) 74%)',
 			pulseWaveStroke: 'rgba(255, 148, 182, 0.62)',
 			pulseWaveGlow: '0 0 12px rgba(244, 122, 160, 0.26), inset 0 0 8px rgba(244, 122, 160, 0.14)',
 			pulseCollar: 'rgba(255, 148, 182, 0.50)',
@@ -195,7 +209,9 @@
 			shadow: `0 0 0 3px rgba(255, 255, 255, 0.08), 0 12px 30px rgba(61, 155, 255, 0.34), 0 4px 12px rgba(0, 0, 0, 0.45), ${DARK_INNER_GLASS_BEVEL}`,
 			connectingShadow: `0 0 0 3px rgba(255, 255, 255, 0.12), 0 10px 28px rgba(61, 155, 255, 0.38), 0 4px 12px rgba(0, 0, 0, 0.45), ${DARK_INNER_GLASS_BEVEL}`,
 			rings: ['rgba(61, 155, 255, 0.29)', 'rgba(61, 155, 255, 0.19)', 'rgba(61, 155, 255, 0.10)'],
+			connectingRings: ['rgba(61, 155, 255, 0.14)', 'rgba(61, 155, 255, 0.07)', 'rgba(61, 155, 255, 0.03)'],
 			mist: 'radial-gradient(circle, rgba(61, 155, 255, 0.29) 0%, rgba(61, 155, 255, 0.11) 50%, rgba(61, 155, 255, 0) 74%)',
+			connectingMist: 'radial-gradient(circle, rgba(61, 155, 255, 0.22) 0%, rgba(61, 155, 255, 0.07) 50%, rgba(61, 155, 255, 0) 74%)',
 			pulseWaveStroke: 'rgba(92, 174, 255, 0.62)',
 			pulseWaveGlow: '0 0 12px rgba(61, 155, 255, 0.28), inset 0 0 8px rgba(61, 155, 255, 0.14)',
 			pulseCollar: 'rgba(92, 174, 255, 0.52)',
@@ -223,7 +239,9 @@
 		fg: '#8C8C94',
 		iconShadow: 'drop-shadow(0 1px 2px rgba(0, 0, 0, 0.55))',
 		rings: ['rgba(255, 255, 255, 0.08)', 'rgba(255, 255, 255, 0.045)', 'rgba(255, 255, 255, 0.02)'],
+		connectingRings: ['rgba(255, 255, 255, 0.08)', 'rgba(255, 255, 255, 0.045)', 'rgba(255, 255, 255, 0.02)'],
 		mist: 'transparent',
+		connectingMist: 'transparent',
 		pulseWaveStroke: 'transparent',
 		pulseWaveGlow: 'none',
 		pulseCollar: 'transparent',
@@ -253,7 +271,9 @@
 		fg: '#6E655C',
 		iconShadow: 'drop-shadow(0 1px 1px rgba(255, 255, 255, 0.88))',
 		rings: ['rgba(110, 101, 92, 0.075)', 'rgba(110, 101, 92, 0.04)', 'rgba(110, 101, 92, 0.015)'],
+		connectingRings: ['rgba(110, 101, 92, 0.075)', 'rgba(110, 101, 92, 0.04)', 'rgba(110, 101, 92, 0.015)'],
 		mist: 'transparent',
+		connectingMist: 'transparent',
 		pulseWaveStroke: 'transparent',
 		pulseWaveGlow: 'none',
 		pulseCollar: 'transparent',
@@ -280,6 +300,7 @@
 			'0 0 0 1px rgba(90, 24, 48, 0.075), 0 0 0 3px rgba(255, 255, 255, 0.72), 0 10px 24px rgba(90, 24, 48, 0.10), 0 3px 8px rgba(90, 24, 48, 0.05), inset 0 2px 3px rgba(255, 255, 255, 0.96), inset 0 -4px 10px rgba(160, 110, 128, 0.12)',
 		fg: '#8A6672',
 		rings: ['rgba(138, 102, 114, 0.07)', 'rgba(138, 102, 114, 0.035)', 'rgba(138, 102, 114, 0.012)'],
+		connectingRings: ['rgba(138, 102, 114, 0.07)', 'rgba(138, 102, 114, 0.035)', 'rgba(138, 102, 114, 0.012)'],
 		dot: '#D8C1CA',
 		dotHalo: '0 0 0 4px rgba(138, 102, 114, 0.14)',
 		spinTrack: 'rgba(138, 102, 114, 0.16)',
@@ -301,6 +322,7 @@
 			'0 0 0 1px rgba(46, 32, 110, 0.075), 0 0 0 3px rgba(255, 255, 255, 0.72), 0 10px 24px rgba(46, 32, 110, 0.10), 0 3px 8px rgba(46, 32, 110, 0.05), inset 0 2px 3px rgba(255, 255, 255, 0.96), inset 0 -4px 10px rgba(122, 113, 150, 0.12)',
 		fg: '#7A7196',
 		rings: ['rgba(122, 113, 150, 0.07)', 'rgba(122, 113, 150, 0.035)', 'rgba(122, 113, 150, 0.012)'],
+		connectingRings: ['rgba(122, 113, 150, 0.07)', 'rgba(122, 113, 150, 0.035)', 'rgba(122, 113, 150, 0.012)'],
 		dot: '#CBC5DE',
 		dotHalo: '0 0 0 4px rgba(122, 113, 150, 0.14)',
 		spinTrack: 'rgba(122, 113, 150, 0.16)',
@@ -475,6 +497,8 @@
 
 	const orbBackground = $derived(isSpinning ? palette.connectingGrad : palette.grad);
 	const orbShadow = $derived(isSpinning ? palette.connectingShadow : palette.shadow);
+	const orbRings = $derived(isSpinning ? palette.connectingRings : palette.rings);
+	const orbMist = $derived(isSpinning ? palette.connectingMist : palette.mist);
 
 	const ariaLabel = $derived(
 		visualPhase === 'connected'
@@ -502,36 +526,40 @@
 	data-power-pulse={isConnected ? 'active' : 'idle'}
 >
 	<div class="relative z-10 grid h-[164px] w-[196px] place-items-center">
-		<!-- 190px 3-stop diffuse mist (rhythmic breathing while connected) -->
+		<!-- 190px 3-stop diffuse mist (baseline connecting pulse; lively breathing while connected) -->
 		<div
 			aria-hidden="true"
-			class="m-power-layer m-power-mist pointer-events-none z-0 size-[190px] rounded-full"
+			class="m-power-layer m-power-mist pointer-events-none z-0 size-[190px] rounded-full {isSpinning
+				? 'scale-105 animate-pulse motion-reduce:animate-none'
+				: ''}"
 			class:is-connected={isConnected}
-			class:is-connecting={isSpinning}
-			style="background: {palette.mist};"
+			style="background: {orbMist};"
 		></div>
 
-		<!-- 3 concentric orbital track rings: 122 / 146 / 172px (outward relay hop while connected; static when disconnected) -->
+		<!-- 3 concentric orbital track rings: 122 / 146 / 172px (baseline connecting scale/opacity; outward relay hop while connected; static when disconnected) -->
 		<div
 			aria-hidden="true"
-			class="m-power-layer m-power-ring m-power-ring-outer pointer-events-none z-[1] size-[172px] rounded-full border"
+			class="m-power-layer m-power-ring m-power-ring-outer pointer-events-none z-[1] size-[172px] rounded-full border {isSpinning
+				? 'scale-[1.03] opacity-90'
+				: ''}"
 			class:is-connected={isConnected}
-			class:is-connecting={isSpinning}
-			style="border-color: {palette.rings[2]};"
+			style="border-color: {orbRings[2]};"
 		></div>
 		<div
 			aria-hidden="true"
-			class="m-power-layer m-power-ring m-power-ring-mid pointer-events-none z-[1] size-[146px] rounded-full border"
+			class="m-power-layer m-power-ring m-power-ring-mid pointer-events-none z-[1] size-[146px] rounded-full border {isSpinning
+				? 'scale-[1.025] opacity-95'
+				: ''}"
 			class:is-connected={isConnected}
-			class:is-connecting={isSpinning}
-			style="border-color: {palette.rings[1]};"
+			style="border-color: {orbRings[1]};"
 		></div>
 		<div
 			aria-hidden="true"
-			class="m-power-layer m-power-ring m-power-ring-inner pointer-events-none z-[1] size-[122px] rounded-full border"
+			class="m-power-layer m-power-ring m-power-ring-inner pointer-events-none z-[1] size-[122px] rounded-full border {isSpinning
+				? 'scale-[1.02]'
+				: ''}"
 			class:is-connected={isConnected}
-			class:is-connecting={isSpinning}
-			style="border-color: {palette.rings[0]};"
+			style="border-color: {orbRings[0]};"
 		></div>
 
 		<!-- Connected lively outward network signal waves (double-hop + relay echo; never rendered when disconnected) -->

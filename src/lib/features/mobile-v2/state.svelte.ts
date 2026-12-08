@@ -98,7 +98,7 @@ import type {
   MobileRuleItem,
 } from './demo-data';
 import { mobileNav } from './navigation.svelte';
-import { formatRelativeTime } from './helpers';
+import { formatRelativeTime, isManagedProfileSource } from './helpers';
 
 const PREF_NODE_ICON_KEY = 'zero.mobile.nodeIconStyle';
 const PREF_BYPASS_MODE_KEY = 'zero.mobile.appBypassMode';
@@ -1981,6 +1981,52 @@ export function createMobileToastPayload(
   return highlight !== undefined ? { id, message, highlight, tone } : { id, message, tone };
 }
 
+export interface AndroidTunToggleOutcome {
+  confirmed: boolean;
+  message: string;
+  tone: MobileToastTone;
+}
+
+export function resolveAndroidTunToggleOutcome(params: {
+  desiredEnabled: boolean;
+  receipt?: { enabled?: boolean; lastError?: string | null } | null;
+  refreshedStatus?: { enabled?: boolean; lastError?: string | null } | null;
+  refreshError?: string | null;
+}): AndroidTunToggleOutcome {
+  const { desiredEnabled, receipt, refreshedStatus, refreshError } = params;
+  const successMessage = desiredEnabled ? 'TUN 模式已开启' : 'TUN 模式已关闭';
+  const successTone: MobileToastTone = desiredEnabled ? 'info' : 'off';
+  const fallbackError = desiredEnabled
+    ? '未能确认 TUN 已开启，请重试'
+    : '未能确认 TUN 已关闭，请重试';
+
+  if (receipt && typeof receipt.enabled === 'boolean') {
+    if (receipt.enabled === desiredEnabled) {
+      return { confirmed: true, message: successMessage, tone: successTone };
+    }
+    return {
+      confirmed: false,
+      message: receipt.lastError || refreshedStatus?.lastError || fallbackError,
+      tone: 'error',
+    };
+  }
+
+  if (
+    !refreshError &&
+    refreshedStatus &&
+    typeof refreshedStatus.enabled === 'boolean' &&
+    refreshedStatus.enabled === desiredEnabled
+  ) {
+    return { confirmed: true, message: successMessage, tone: successTone };
+  }
+
+  return {
+    confirmed: false,
+    message: refreshedStatus?.lastError || refreshError || fallbackError,
+    tone: 'error',
+  };
+}
+
 function hasTauriBackend(): boolean {
   if (!browser) return false;
   return '__TAURI_INTERNALS__' in window;
@@ -2983,6 +3029,8 @@ class MobileV2AppStore {
             totalBytes: linkedSub?.totalBytes,
             expireAtUnixMs: linkedSub?.expireAtUnixMs,
             updatedAtMs: p.updatedAtUnixMs,
+            lastSyncAtMs: linkedSub?.lastSyncAtUnixMs ?? null,
+            managedSource: linkedSub?.managedSource ?? p.managedSource ?? null,
             active: p.active,
             subscriptionId: linkedSub?.id,
           };
@@ -3724,23 +3772,20 @@ class MobileV2AppStore {
       }
       guiState.isSwitchingTun = true;
       try {
-        if (enabled) {
-          await enableAndroidTun();
-        } else {
-          await disableAndroidTun();
+        const receipt = enabled
+          ? await enableAndroidTun()
+          : await disableAndroidTun();
+        if (receipt && typeof receipt.enabled === 'boolean') {
+          guiState.acceptTunStatusReceipt(receipt);
         }
         await Promise.allSettled([guiState.refreshAll(), this.refreshAll()]);
-        if (this.tunEnabled !== enabled) {
-          const message =
-            guiState.tunStatus?.lastError ||
-            guiState.tunStatusError ||
-            (enabled ? '未能确认 TUN 已开启，请重试' : '未能确认 TUN 已关闭，请重试');
-          this.showToast(message, { tone: 'error' });
-        } else {
-          this.showToast(enabled ? 'TUN 模式已开启' : 'TUN 模式已关闭', {
-            tone: enabled ? 'info' : 'off',
-          });
-        }
+        const outcome = resolveAndroidTunToggleOutcome({
+          desiredEnabled: enabled,
+          receipt,
+          refreshedStatus: guiState.tunStatus,
+          refreshError: guiState.tunStatusError,
+        });
+        this.showToast(outcome.message, { tone: outcome.tone });
       } catch (err) {
         await Promise.allSettled([guiState.refreshTunStatus(), this.refreshAll()]);
         this.showToast(
@@ -3795,6 +3840,10 @@ class MobileV2AppStore {
       this.showToast('本地配置不支持远程更新');
       return;
     }
+    if (isManagedProfileSource(profile)) {
+      this.showToast('插件托管订阅请由所属插件更新', { tone: 'info' });
+      return;
+    }
     if (DEV_DEMO_ALLOWED && this.demoMode) {
       if (profile.name === '自建落地') {
         this.openErrorSheet({
@@ -3805,8 +3854,9 @@ class MobileV2AppStore {
         });
         return;
       }
+      const now = Date.now();
       this.profiles = this.profiles.map((p) =>
-        p.id === profileId ? { ...p, updatedAtMs: Date.now() } : p,
+        p.id === profileId ? { ...p, updatedAtMs: now, lastSyncAtMs: now } : p,
       );
       this.showToast('订阅已更新', profile.name);
       return;
@@ -4301,6 +4351,7 @@ class MobileV2AppStore {
         preferProfileDns: payload.preferProfileDns,
         fetchSiteIcon: payload.fetchSiteIcon,
         updatedAtMs: Date.now(),
+        lastSyncAtMs: Date.now(),
         active: true,
       };
       this.profiles = [created, ...this.profiles.map((p) => ({ ...p, active: false }))];

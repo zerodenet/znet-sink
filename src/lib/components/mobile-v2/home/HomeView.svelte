@@ -18,11 +18,13 @@
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
 	import {
 		buildSmoothChartPaths,
+		canRefreshProfileSubscription,
 		cleanNodeDisplayName,
 		formatMobileBytes,
 		formatProfileTimestamp,
 		formatProtocolSummary,
 		formatSubscriptionTraffic,
+		isManagedProfileSource,
 		latencyTone,
 		splitMobileRate,
 		type LatencyTone,
@@ -36,7 +38,7 @@
 
 	const activeProfile = $derived(mobileApp.activeProfile ?? null);
 	const hasProfile = $derived(mobileApp.profiles.length > 0 && activeProfile !== null);
-	const isActiveSubscription = $derived(activeProfile?.kind === 'subscription');
+	const canRefreshActiveProfile = $derived(canRefreshProfileSubscription(activeProfile));
 	const isUpdatingActiveProfile = $derived(
 		Boolean(activeProfile && updatingProfileId === activeProfile.id),
 	);
@@ -46,14 +48,23 @@
 	const activeProfileTraffic = $derived(
 		activeProfile ? formatSubscriptionTraffic(activeProfile) : null,
 	);
+	const activeProfileSourceLabel = $derived(
+		activeProfile
+			? isManagedProfileSource(activeProfile)
+				? '插件托管'
+				: activeProfile.kind === 'subscription'
+					? '远程'
+					: '本地'
+			: '',
+	);
 	const activeProfileMetaLine = $derived(
 		activeProfile
-			? `${activeProfile.kind === 'subscription' ? '远程' : '本地'} · ${activeProfileNodeCount} 个节点 · ${formatProfileTimestamp(activeProfile)}`
+			? `${activeProfileSourceLabel} · ${activeProfileNodeCount} 个节点 · ${formatProfileTimestamp(activeProfile)}`
 			: '',
 	);
 
 	async function handleUpdateActiveProfile(profile: MobileProfileItem) {
-		if (profile.kind !== 'subscription' || updatingProfileId === profile.id) return;
+		if (!canRefreshProfileSubscription(profile) || updatingProfileId === profile.id) return;
 		updatingProfileId = profile.id;
 		try {
 			await mobileApp.updateProfileSubscription(profile.id);
@@ -223,7 +234,7 @@
 								<span class="min-w-0 truncate text-[17px] leading-[22px] font-semibold tracking-[-0.015em] text-m-text">
 									{activeProfile.name}
 								</span>
-								{#if isActiveSubscription}
+								{#if canRefreshActiveProfile}
 									<button
 										data-slot="surface-button"
 										data-mobile-compact=""
