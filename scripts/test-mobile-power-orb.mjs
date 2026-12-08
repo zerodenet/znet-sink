@@ -90,11 +90,34 @@ test('PowerOrb preserves original connecting phase animation and ring opacities 
 	assert.doesNotMatch(appCssSrc, /m-power-connecting-mist/, 'app.css must not replace connecting animate-pulse with m-power-connecting-mist');
 	assert.doesNotMatch(appCssSrc, /\.m-power-(?:mist|ring-(?:inner|mid|outer))\.is-connecting/, 'app.css must not override connecting mist/ring opacity or animation');
 
-	// Baseline connecting phase mist & 3 concentric rings preserved
-	assert.match(powerOrbSrc, /isSpinning\s*\?\s*'scale-105 animate-pulse motion-reduce:animate-none'/);
-	assert.match(powerOrbSrc, /isSpinning\s*\?\s*'scale-\[1\.03\] opacity-90'/);
-	assert.match(powerOrbSrc, /isSpinning\s*\?\s*'scale-\[1\.025\] opacity-95'/);
-	assert.match(powerOrbSrc, /isSpinning\s*\?\s*'scale-\[1\.02\]'/);
+	// Baseline connecting phase mist & 3 concentric rings preserved with concentric baseline positioning
+	assert.match(powerOrbSrc, /isSpinning\s*\?\s*'scale-105 animate-pulse motion-reduce:animate-none'\s*:\s*'scale-100'/);
+	assert.match(powerOrbSrc, /isSpinning\s*\?\s*'scale-\[1\.03\] opacity-90'\s*:\s*'scale-100'/);
+	assert.match(powerOrbSrc, /isSpinning\s*\?\s*'scale-\[1\.025\] opacity-95'\s*:\s*'scale-100'/);
+	assert.match(powerOrbSrc, /isSpinning\s*\?\s*'scale-\[1\.02\]'\s*:\s*'scale-100'/);
 	assert.match(powerOrbSrc, /const orbRings = \$derived\(isSpinning \? palette\.connectingRings : palette\.rings\);/);
 	assert.match(powerOrbSrc, /const orbMist = \$derived\(isSpinning \? palette\.connectingMist : palette\.mist\);/);
+
+	// Mist and 3 rings must use baseline Tailwind translate centering (not .m-power-layer transform) so scale-* stays concentric
+	const mistRingBlock = powerOrbSrc.slice(
+		powerOrbSrc.indexOf('<!-- 190px 3-stop diffuse mist'),
+		powerOrbSrc.indexOf('<!-- Connected lively outward network signal waves'),
+	);
+	assert.doesNotMatch(
+		mistRingBlock,
+		/\bm-power-layer\b/,
+		'mist and 3 concentric rings must not combine .m-power-layer transform with Tailwind scale-*',
+	);
+	assert.equal(
+		(mistRingBlock.match(/absolute top-1\/2 left-1\/2[\s\S]*?-translate-x-1\/2 -translate-y-1\/2/g) ?? []).length,
+		4,
+		'mist and 3 concentric rings must keep baseline absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 centering',
+	);
+
+	// Connected pulse keyframes for mist and rings must scale only (translate is already applied by Tailwind classes)
+	const mistKeyframes = appCssSrc.match(/@keyframes m-power-mist-pulse \{[\s\S]*?\n\}/);
+	const ringKeyframes = appCssSrc.match(/@keyframes m-power-ring-relay \{[\s\S]*?\n\}/);
+	assert.ok(mistKeyframes && ringKeyframes, 'connected mist and ring pulse keyframes must remain present');
+	assert.doesNotMatch(mistKeyframes[0], /translate\(-50%,\s*-50%\)/, 'm-power-mist-pulse must not double-translate');
+	assert.doesNotMatch(ringKeyframes[0], /translate\(-50%,\s*-50%\)/, 'm-power-ring-relay must not double-translate');
 });

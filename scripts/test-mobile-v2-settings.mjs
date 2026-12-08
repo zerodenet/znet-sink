@@ -74,7 +74,7 @@ function loadPureHelpersFromState(dnsConfigHelpers, coreErrorHelpers) {
     'setDnsMode',
     'validateDnsDraft',
     'getAppErrorInfo',
-    `${jsSlice}\nreturn { validateRemoteDnsInput, validateOptionalDnsInput, formatDnsServerToRemoteDns, parseDnsExcludeDomains, formatMobileDnsSummary, readMobileDnsFromConfig, createRecommendedMobileDnsDraft, buildMobileDnsDraft, computeDnsSnapshotDigest, checkDnsConcurrency, buildMobileDnsPatch, readEffectiveTunDualStack, readEffectiveTunMtu, readEffectiveTunSniff, readEffectiveTunSniffOverrideDestination, readTunBypassLanFromConfig, mergeBypassLanRules, DEFAULT_URL_TEST_URL, DEFAULT_URL_TEST_TOLERANCE_MS, DEFAULT_LOCAL_PROXY_HOST, DEFAULT_LOCAL_PROXY_PORT, DEFAULT_TUN_MTU, MIN_TUN_MTU, MAX_TUN_MTU, URL_TEST_PRESETS, validateUrlTestUrl, validateUrlTestTolerance, formatUrlTestHostSubtitle, isValidLocalProxyHost, validateLocalProxyEndpoint, buildLocalProxyPartialPatch, buildUrlTestPartialPatch, formatLocalProxyEndpoint, formatMixedEndpointSummary, validateTunMtu, parseCustomBypassRules, extractCustomBypassRules, buildBypassConfigWithCustomRules, OVERVIEW_MBPS_TO_BPS, overviewRateMbToBps, extractMobileSpeedSeries, validateProfileWebsiteUrl, validateSubscriptionHttpUrl, buildSubscriptionImportPayload, formatFlowCloseError, summarizeFlowCloseReceipt, resolvePowerOrbTapAction, summarizeCloseConnectionsOutcome, isDnsConflictError, validateDnsSavePreconditions, validateBatchCloseInventoryId, formatMobileErrorMessage, resolveMobileLivePollingScope, resolveMobileSessionBytes, resolveMobileConnectionVisualState, shouldApplyLiveSessionUpdate, resolveMobileProxyMode, shouldMobilePowerToggleDisconnect, resolveMobilePowerOpAction, commitPlatformSnapshot, MOBILE_TOAST_DURATION_MS, inferMobileToastTone, createMobileToastPayload, resolveAndroidTunToggleOutcome };`,
+    `${jsSlice}\nreturn { validateRemoteDnsInput, validateOptionalDnsInput, formatDnsServerToRemoteDns, parseDnsExcludeDomains, formatMobileDnsSummary, readMobileDnsFromConfig, createRecommendedMobileDnsDraft, buildMobileDnsDraft, computeDnsSnapshotDigest, checkDnsConcurrency, buildMobileDnsPatch, readEffectiveTunDualStack, readEffectiveTunMtu, readEffectiveTunSniff, readEffectiveTunSniffOverrideDestination, readTunBypassLanFromConfig, mergeBypassLanRules, DEFAULT_URL_TEST_URL, DEFAULT_URL_TEST_TOLERANCE_MS, DEFAULT_LOCAL_PROXY_HOST, DEFAULT_LOCAL_PROXY_PORT, DEFAULT_TUN_MTU, MIN_TUN_MTU, MAX_TUN_MTU, URL_TEST_PRESETS, validateUrlTestUrl, validateUrlTestTolerance, formatUrlTestHostSubtitle, isValidLocalProxyHost, validateLocalProxyEndpoint, buildLocalProxyPartialPatch, buildUrlTestPartialPatch, formatLocalProxyEndpoint, formatMixedEndpointSummary, validateTunMtu, parseCustomBypassRules, extractCustomBypassRules, buildBypassConfigWithCustomRules, OVERVIEW_MBPS_TO_BPS, overviewRateMbToBps, extractMobileSpeedSeries, validateProfileWebsiteUrl, validateSubscriptionHttpUrl, buildSubscriptionImportPayload, formatFlowCloseError, summarizeFlowCloseReceipt, resolvePowerOrbTapAction, summarizeCloseConnectionsOutcome, isDnsConflictError, validateDnsSavePreconditions, validateBatchCloseInventoryId, formatMobileErrorMessage, resolveMobileLivePollingScope, resolveMobileSessionBytes, resolveMobileConnectionVisualState, shouldApplyLiveSessionUpdate, resolveMobileProxyMode, shouldMobilePowerToggleDisconnect, resolveMobilePowerOpAction, commitPlatformSnapshot, MOBILE_TOAST_DURATION_MS, inferMobileToastTone, createMobileToastPayload, resolveAndroidTunToggleOutcome, applySubscriptionReceiptToProfile, mergeProxyConfigsWithSubscriptions };`,
   );
   return factory(
     bypassDefaults,
@@ -6702,5 +6702,243 @@ test('Pre-push audit fixes #1-#4: Android TUN receipt confirmation, managed subs
   assert.equal(
     formatSubscriptionTraffic({ kind: 'subscription', expireAtUnixMs: Date.UTC(2026, 11, 31) }),
     null,
+  );
+});
+
+test('Re-push audit fixes #1-#3 & #5: Android TUN follow-up override, partial traffic unknown usage, subscription list failure preservation, and disconnected last-latency marker', () => {
+  const homeSrc = readFileSync('src/lib/components/mobile-v2/home/HomeView.svelte', 'utf8');
+  const helpersSrc = readFileSync('src/lib/features/mobile-v2/helpers.ts', 'utf8');
+  const helpersJs = stripTypeScriptTypes(
+    helpersSrc.replace(/^import\s+.*$/gm, '').replace(/\bexport\s+(?=(?:type|interface|function|const)\b)/g, ''),
+    { mode: 'strip' },
+  );
+  const { formatSubscriptionTraffic, canRefreshProfileSubscription } = new Function(
+    'parseNodeName',
+    `${helpersJs}\nreturn { formatSubscriptionTraffic, canRefreshProfileSubscription };`,
+  )((name) => ({ cleanName: name, flagCode: null }));
+
+  // Re-audit #1: When follow-up status query SUCCEEDS with opposite state, trust observed runtime state over earlier command receipt
+  assert.deepEqual(
+    helpers.resolveAndroidTunToggleOutcome({
+      desiredEnabled: true,
+      receipt: { enabled: true },
+      refreshedStatus: { enabled: false },
+      refreshError: null,
+    }),
+    { confirmed: false, message: '未能确认 TUN 已开启，请重试', tone: 'error' },
+  );
+  assert.deepEqual(
+    helpers.resolveAndroidTunToggleOutcome({
+      desiredEnabled: true,
+      receipt: { enabled: true },
+      refreshedStatus: { enabled: false, lastError: 'VPN 接管已被系统撤销' },
+      refreshError: null,
+    }),
+    { confirmed: false, message: 'VPN 接管已被系统撤销', tone: 'error' },
+  );
+  assert.deepEqual(
+    helpers.resolveAndroidTunToggleOutcome({
+      desiredEnabled: false,
+      receipt: { enabled: false },
+      refreshedStatus: { enabled: true },
+      refreshError: null,
+    }),
+    { confirmed: false, message: '未能确认 TUN 已关闭，请重试', tone: 'error' },
+  );
+  // Follow-up query succeeds and matches desired state -> confirmed success
+  assert.deepEqual(
+    helpers.resolveAndroidTunToggleOutcome({
+      desiredEnabled: true,
+      receipt: { enabled: true },
+      refreshedStatus: { enabled: true },
+      refreshError: null,
+    }),
+    { confirmed: true, message: 'TUN 模式已开启', tone: 'info' },
+  );
+  // Follow-up query fails -> retain confirmed command receipt
+  assert.deepEqual(
+    helpers.resolveAndroidTunToggleOutcome({
+      desiredEnabled: true,
+      receipt: { enabled: true },
+      refreshedStatus: { enabled: false },
+      refreshError: 'IPC timeout',
+    }),
+    { confirmed: true, message: 'TUN 模式已开启', tone: 'info' },
+  );
+
+  // Re-audit #2: Partial upload-only or download-only traffic must NOT be treated as total usage or quota percentage
+  const uploadZeroOnly = formatSubscriptionTraffic({
+    kind: 'subscription',
+    uploadBytes: 0,
+    totalBytes: 100_000_000_000,
+  });
+  assert.ok(uploadZeroOnly);
+  assert.equal(uploadZeroOnly.usedBytes, null);
+  assert.equal(uploadZeroOnly.usedText, null);
+  assert.equal(uploadZeroOnly.percent, null);
+  assert.equal(uploadZeroOnly.clampedPercent, null);
+  assert.equal(uploadZeroOnly.usageLabel, '用量未知 / 100.00 GB');
+  assert.equal(uploadZeroOnly.uploadText, '0 B');
+  assert.equal(uploadZeroOnly.downloadText, null);
+
+  const downloadOnlyWithQuota = formatSubscriptionTraffic({
+    kind: 'subscription',
+    downloadBytes: 20_000_000_000,
+    totalBytes: 100_000_000_000,
+  });
+  assert.ok(downloadOnlyWithQuota);
+  assert.equal(downloadOnlyWithQuota.usedBytes, null);
+  assert.equal(downloadOnlyWithQuota.percent, null);
+  assert.equal(downloadOnlyWithQuota.clampedPercent, null);
+  assert.equal(downloadOnlyWithQuota.usageLabel, '用量未知 / 100.00 GB');
+  assert.equal(downloadOnlyWithQuota.uploadText, null);
+  assert.equal(downloadOnlyWithQuota.downloadText, '20.00 GB');
+
+  const downloadOnlyNoQuota = formatSubscriptionTraffic({
+    kind: 'subscription',
+    downloadBytes: 20_000_000_000,
+  });
+  assert.ok(downloadOnlyNoQuota);
+  assert.equal(downloadOnlyNoQuota.usedBytes, null);
+  assert.equal(downloadOnlyNoQuota.percent, null);
+  assert.equal(downloadOnlyNoQuota.clampedPercent, null);
+  assert.equal(downloadOnlyNoQuota.usageLabel, '用量未知');
+  assert.equal(downloadOnlyNoQuota.downloadText, '20.00 GB');
+
+  // Genuine zero when both upload and download are explicitly 0 still shows 0 B and 0%
+  const bothZero = formatSubscriptionTraffic({
+    kind: 'subscription',
+    uploadBytes: 0,
+    downloadBytes: 0,
+    totalBytes: 100_000_000_000,
+  });
+  assert.ok(bothZero);
+  assert.equal(bothZero.usedBytes, 0);
+  assert.equal(bothZero.percent, 0);
+  assert.equal(bothZero.clampedPercent, 0);
+  assert.equal(bothZero.usageLabel, '0 B / 100.00 GB');
+
+  // Re-audit #3: Subscription sync succeeds, but subscription_list fails -> preserve remote identity, subscriptionId, sync time, refresh capability, and quota
+  const existingRemote = {
+    id: 'cfg-1',
+    name: '主力订阅',
+    kind: 'subscription',
+    url: 'https://example.com/sub',
+    nodeCount: 12,
+    uploadBytes: 1_000_000_000,
+    downloadBytes: 4_000_000_000,
+    totalBytes: 100_000_000_000,
+    expireAtUnixMs: Date.UTC(2026, 11, 31),
+    updatedAtMs: 1_700_000_000_000,
+    lastSyncAtMs: 1_700_000_010_000,
+    managedSource: null,
+    active: true,
+    subscriptionId: 'sub-1',
+  };
+
+  const withReceipt = helpers.applySubscriptionReceiptToProfile(existingRemote, {
+    id: 'sub-1',
+    name: '主力订阅',
+    url: 'https://example.com/sub',
+    enabled: true,
+    kernel: 'zero',
+    format: 'json',
+    policySelections: {},
+    nodeCount: 15,
+    uploadBytes: 2_000_000_000,
+    downloadBytes: 8_000_000_000,
+    totalBytes: 100_000_000_000,
+    expireAtUnixMs: Date.UTC(2026, 11, 31),
+    updatedAtUnixMs: 1_700_000_050_000,
+    lastSyncAtUnixMs: 1_700_000_090_000,
+  });
+  assert.equal(withReceipt.kind, 'subscription');
+  assert.equal(withReceipt.subscriptionId, 'sub-1');
+  assert.equal(withReceipt.lastSyncAtMs, 1_700_000_090_000);
+  assert.equal(withReceipt.downloadBytes, 8_000_000_000);
+
+  const afterListFailure = helpers.mergeProxyConfigsWithSubscriptions({
+    configs: [
+      {
+        id: 'cfg-1',
+        name: '主力订阅',
+        kernel: 'zero',
+        format: 'json',
+        active: true,
+        updatedAtUnixMs: 1_700_000_020_000,
+        capabilities: { hasProxyNodes: true, hasProxyGroups: true, hasRouteRules: false, hasRuleSets: false, hasSelector: true, hasUrlTest: false, featureKeys: [] },
+      },
+    ],
+    subscriptions: null,
+    previousProfiles: [withReceipt],
+    activeNodeCount: 15,
+  });
+  assert.equal(afterListFailure.length, 1);
+  assert.equal(afterListFailure[0].kind, 'subscription');
+  assert.equal(afterListFailure[0].subscriptionId, 'sub-1');
+  assert.equal(afterListFailure[0].lastSyncAtMs, 1_700_000_090_000);
+  assert.equal(afterListFailure[0].totalBytes, 100_000_000_000);
+  assert.equal(afterListFailure[0].uploadBytes, 2_000_000_000);
+  assert.equal(afterListFailure[0].downloadBytes, 8_000_000_000);
+  assert.equal(canRefreshProfileSubscription(afterListFailure[0]), true);
+
+  // Even without receipt payload, subscription_list failure must not downgrade known remote profile
+  const afterListFailureNoReceipt = helpers.mergeProxyConfigsWithSubscriptions({
+    configs: [
+      {
+        id: 'cfg-1',
+        name: '主力订阅',
+        kernel: 'zero',
+        format: 'json',
+        active: true,
+        updatedAtUnixMs: 1_700_000_020_000,
+        capabilities: { hasProxyNodes: true, hasProxyGroups: true, hasRouteRules: false, hasRuleSets: false, hasSelector: true, hasUrlTest: false, featureKeys: [] },
+      },
+    ],
+    subscriptions: null,
+    previousProfiles: [existingRemote],
+    activeNodeCount: 12,
+  });
+  assert.equal(afterListFailureNoReceipt[0].kind, 'subscription');
+  assert.equal(afterListFailureNoReceipt[0].subscriptionId, 'sub-1');
+  assert.equal(afterListFailureNoReceipt[0].lastSyncAtMs, 1_700_000_010_000);
+  assert.equal(afterListFailureNoReceipt[0].totalBytes, 100_000_000_000);
+
+  // When subscription_list succeeds and returns empty, unlinked config is mapped as local
+  const afterEmptyListSuccess = helpers.mergeProxyConfigsWithSubscriptions({
+    configs: [
+      {
+        id: 'cfg-1',
+        name: '本地配置',
+        kernel: 'zero',
+        format: 'json',
+        active: true,
+        updatedAtUnixMs: 1_700_000_020_000,
+        capabilities: { hasProxyNodes: true, hasProxyGroups: true, hasRouteRules: false, hasRuleSets: false, hasSelector: true, hasUrlTest: false, featureKeys: [] },
+      },
+    ],
+    subscriptions: [],
+    previousProfiles: [existingRemote],
+    activeNodeCount: 12,
+  });
+  assert.equal(afterEmptyListSuccess[0].kind, 'local');
+  assert.equal(afterEmptyListSuccess[0].subscriptionId, undefined);
+
+  assert.match(stateSrc, /const subs = subRes\.status === 'fulfilled' \? subRes\.value : null;/);
+  assert.match(stateSrc, /mergeProxyConfigsWithSubscriptions\(/);
+  assert.match(stateSrc, /applySubscriptionReceiptToProfile\(/);
+
+  // Re-audit #5: HomeView compact node summary restores disconnected last-latency marker
+  const nodeSummaryIdx = homeSrc.indexOf('data-home-node-summary');
+  const profileCardIdx = homeSrc.indexOf('data-tour-target="profile"');
+  assert.ok(nodeSummaryIdx > 0 && profileCardIdx > nodeSummaryIdx);
+  const nodeSummarySection = homeSrc.slice(nodeSummaryIdx, profileCardIdx);
+  assert.match(
+    nodeSummarySection,
+    /\{#if !mobileApp\.isConnected\}[\s\S]*?data-home-node-last-latency=""[\s\S]*?上次延迟[\s\S]*?\{\/if\}/,
+  );
+  assert.match(
+    nodeSummarySection,
+    /mobileApp\.isConnected\s*\?\s*latencyColorClass\s*:\s*'text-m-muted'/,
   );
 });

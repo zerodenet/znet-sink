@@ -88,6 +88,7 @@ import type {
   DnsSettingsInput,
 } from '$lib/types/dns';
 import type { GuiConnectionItem, ProbeJobSnapshot, ProxyMode } from '$lib/types/gui-api';
+import type { ProxyConfigProfile, SubscriptionProfile } from '$lib/types/domain';
 import type {
   MobileBypassAppItem,
   MobileConnectionItem,
@@ -2000,24 +2001,29 @@ export function resolveAndroidTunToggleOutcome(params: {
     ? '未能确认 TUN 已开启，请重试'
     : '未能确认 TUN 已关闭，请重试';
 
+  // When follow-up status query succeeded, trust the observed runtime state over
+  // the earlier command receipt (e.g. Android VPN may be revoked immediately after enable).
+  if (!refreshError && refreshedStatus && typeof refreshedStatus.enabled === 'boolean') {
+    if (refreshedStatus.enabled === desiredEnabled) {
+      return { confirmed: true, message: successMessage, tone: successTone };
+    }
+    return {
+      confirmed: false,
+      message: refreshedStatus.lastError || receipt?.lastError || fallbackError,
+      tone: 'error',
+    };
+  }
+
+  // Only retain the confirmed command receipt when follow-up status query failed or returned no state.
   if (receipt && typeof receipt.enabled === 'boolean') {
     if (receipt.enabled === desiredEnabled) {
       return { confirmed: true, message: successMessage, tone: successTone };
     }
     return {
       confirmed: false,
-      message: receipt.lastError || refreshedStatus?.lastError || fallbackError,
+      message: receipt.lastError || refreshedStatus?.lastError || refreshError || fallbackError,
       tone: 'error',
     };
-  }
-
-  if (
-    !refreshError &&
-    refreshedStatus &&
-    typeof refreshedStatus.enabled === 'boolean' &&
-    refreshedStatus.enabled === desiredEnabled
-  ) {
-    return { confirmed: true, message: successMessage, tone: successTone };
   }
 
   return {
@@ -2025,6 +2031,123 @@ export function resolveAndroidTunToggleOutcome(params: {
     message: refreshedStatus?.lastError || refreshError || fallbackError,
     tone: 'error',
   };
+}
+
+export function applySubscriptionReceiptToProfile(
+  profile: MobileProfileItem,
+  synced: SubscriptionProfile | null | undefined,
+): MobileProfileItem {
+  if (!synced || typeof synced !== 'object') return profile;
+  const hasTrafficFromReceipt =
+    synced.uploadBytes !== undefined ||
+    synced.downloadBytes !== undefined ||
+    synced.usedBytes !== undefined ||
+    synced.totalBytes !== undefined ||
+    synced.expireAtUnixMs !== undefined;
+  return {
+    ...profile,
+    kind: 'subscription',
+    subscriptionId: synced.id ?? profile.subscriptionId,
+    url: synced.url ?? profile.url,
+    nodeCount: synced.nodeCount ?? profile.nodeCount,
+    autoUpdateHours: synced.updateIntervalSecs
+      ? Math.round(synced.updateIntervalSecs / 3600)
+      : profile.autoUpdateHours,
+    userAgent: synced.userAgent ?? profile.userAgent,
+    useProxy: synced.useProxy ?? profile.useProxy,
+    nodeFilter: synced.nodeFilter ?? profile.nodeFilter,
+    websiteUrl: synced.websiteUrl ?? profile.websiteUrl,
+    hasDecryptPassword: synced.hasDecryptPassword ?? profile.hasDecryptPassword,
+    reloadAfterUpdate: synced.reloadAfterUpdate ?? profile.reloadAfterUpdate,
+    probeAfterUpdate: synced.probeAfterUpdate ?? profile.probeAfterUpdate,
+    removeFailedNodesAfterProbe:
+      synced.removeFailedNodesAfterProbe ?? profile.removeFailedNodesAfterProbe,
+    sendDeviceId: synced.sendDeviceId ?? profile.sendDeviceId,
+    preserveRules: synced.preserveRules ?? profile.preserveRules,
+    preferProfileDns: synced.preferProfileDns ?? profile.preferProfileDns,
+    fetchSiteIcon: synced.fetchSiteIcon ?? profile.fetchSiteIcon,
+    siteIconDataUrl:
+      synced.siteIconDataUrl !== undefined ? synced.siteIconDataUrl : profile.siteIconDataUrl,
+    uploadBytes: hasTrafficFromReceipt ? synced.uploadBytes : profile.uploadBytes,
+    downloadBytes: hasTrafficFromReceipt ? synced.downloadBytes : profile.downloadBytes,
+    usedBytes: hasTrafficFromReceipt ? synced.usedBytes : profile.usedBytes,
+    totalBytes: hasTrafficFromReceipt ? synced.totalBytes : profile.totalBytes,
+    expireAtUnixMs: hasTrafficFromReceipt ? synced.expireAtUnixMs : profile.expireAtUnixMs,
+    lastSyncAtMs: synced.lastSyncAtUnixMs ?? profile.lastSyncAtMs ?? null,
+    managedSource:
+      synced.managedSource !== undefined ? synced.managedSource : (profile.managedSource ?? null),
+  };
+}
+
+export function mergeProxyConfigsWithSubscriptions(params: {
+  configs: ProxyConfigProfile[];
+  subscriptions: SubscriptionProfile[] | null;
+  previousProfiles: MobileProfileItem[];
+  activeNodeCount: number;
+}): MobileProfileItem[] {
+  const { configs, subscriptions, previousProfiles, activeNodeCount } = params;
+  const previousById = new Map(previousProfiles.map((item) => [item.id, item]));
+
+  return configs.map((p) => {
+    const linkedSub =
+      subscriptions !== null
+        ? subscriptions.find((s) => s.targetProxyConfigId === p.id)
+        : undefined;
+    if (subscriptions === null) {
+      const prev = previousById.get(p.id);
+      if (prev?.kind === 'subscription') {
+        return {
+          ...prev,
+          id: p.id,
+          name: p.name,
+          kind: 'subscription',
+          nodeCount:
+            countProfileProxyNodes(p.content) ??
+            prev.nodeCount ??
+            (p.active ? activeNodeCount : 0),
+          updatedAtMs: p.updatedAtUnixMs,
+          managedSource: prev.managedSource ?? p.managedSource ?? null,
+          active: p.active,
+        };
+      }
+    }
+    return {
+      id: p.id,
+      name: p.name,
+      kind: linkedSub ? 'subscription' : 'local',
+      url: linkedSub?.url,
+      nodeCount:
+        linkedSub?.nodeCount ??
+        countProfileProxyNodes(p.content) ??
+        (p.active ? activeNodeCount : 0),
+      autoUpdateHours: linkedSub?.updateIntervalSecs
+        ? Math.round(linkedSub.updateIntervalSecs / 3600)
+        : undefined,
+      userAgent: linkedSub?.userAgent,
+      useProxy: linkedSub?.useProxy,
+      nodeFilter: linkedSub?.nodeFilter,
+      websiteUrl: linkedSub?.websiteUrl,
+      hasDecryptPassword: linkedSub?.hasDecryptPassword,
+      reloadAfterUpdate: linkedSub?.reloadAfterUpdate,
+      probeAfterUpdate: linkedSub?.probeAfterUpdate,
+      removeFailedNodesAfterProbe: linkedSub?.removeFailedNodesAfterProbe,
+      sendDeviceId: linkedSub?.sendDeviceId,
+      preserveRules: linkedSub ? linkedSub.preserveRules : p.preserveRules,
+      preferProfileDns: linkedSub ? linkedSub.preferProfileDns : p.preferProfileDns,
+      fetchSiteIcon: linkedSub?.fetchSiteIcon,
+      siteIconDataUrl: linkedSub?.siteIconDataUrl ?? null,
+      uploadBytes: linkedSub?.uploadBytes,
+      downloadBytes: linkedSub?.downloadBytes,
+      usedBytes: linkedSub?.usedBytes,
+      totalBytes: linkedSub?.totalBytes,
+      expireAtUnixMs: linkedSub?.expireAtUnixMs,
+      updatedAtMs: p.updatedAtUnixMs,
+      lastSyncAtMs: linkedSub?.lastSyncAtUnixMs ?? null,
+      managedSource: linkedSub?.managedSource ?? p.managedSource ?? null,
+      active: p.active,
+      subscriptionId: linkedSub?.id,
+    };
+  });
 }
 
 function hasTauriBackend(): boolean {
@@ -2996,44 +3119,13 @@ class MobileV2AppStore {
         this.dnsEffectiveDigest = null;
       }
 
-      const subs = subRes.status === 'fulfilled' ? subRes.value : [];
+      const subs = subRes.status === 'fulfilled' ? subRes.value : null;
       if (profRes.status === 'fulfilled') {
-        this.profiles = profRes.value.map((p) => {
-          const linkedSub = subs.find((s) => s.targetProxyConfigId === p.id);
-          return {
-            id: p.id,
-            name: p.name,
-            kind: linkedSub ? 'subscription' : 'local',
-            url: linkedSub?.url,
-            nodeCount:
-              linkedSub?.nodeCount ??
-              countProfileProxyNodes(p.content) ??
-              (p.active ? this.nodes.length : 0),
-            autoUpdateHours: linkedSub?.updateIntervalSecs ? Math.round(linkedSub.updateIntervalSecs / 3600) : undefined,
-            userAgent: linkedSub?.userAgent,
-            useProxy: linkedSub?.useProxy,
-            nodeFilter: linkedSub?.nodeFilter,
-            websiteUrl: linkedSub?.websiteUrl,
-            hasDecryptPassword: linkedSub?.hasDecryptPassword,
-            reloadAfterUpdate: linkedSub?.reloadAfterUpdate,
-            probeAfterUpdate: linkedSub?.probeAfterUpdate,
-            removeFailedNodesAfterProbe: linkedSub?.removeFailedNodesAfterProbe,
-            sendDeviceId: linkedSub?.sendDeviceId,
-            preserveRules: linkedSub ? linkedSub.preserveRules : p.preserveRules,
-            preferProfileDns: linkedSub ? linkedSub.preferProfileDns : p.preferProfileDns,
-            fetchSiteIcon: linkedSub?.fetchSiteIcon,
-            siteIconDataUrl: linkedSub?.siteIconDataUrl ?? null,
-            uploadBytes: linkedSub?.uploadBytes,
-            downloadBytes: linkedSub?.downloadBytes,
-            usedBytes: linkedSub?.usedBytes,
-            totalBytes: linkedSub?.totalBytes,
-            expireAtUnixMs: linkedSub?.expireAtUnixMs,
-            updatedAtMs: p.updatedAtUnixMs,
-            lastSyncAtMs: linkedSub?.lastSyncAtUnixMs ?? null,
-            managedSource: linkedSub?.managedSource ?? p.managedSource ?? null,
-            active: p.active,
-            subscriptionId: linkedSub?.id,
-          };
+        this.profiles = mergeProxyConfigsWithSubscriptions({
+          configs: profRes.value,
+          subscriptions: subs,
+          previousProfiles: this.profiles,
+          activeNodeCount: this.nodes.length,
         });
       }
 
@@ -3863,7 +3955,12 @@ class MobileV2AppStore {
     }
     try {
       if (profile.subscriptionId) {
-        await syncSubscription(profile.subscriptionId);
+        const synced = await syncSubscription(profile.subscriptionId);
+        if (synced && typeof synced === 'object') {
+          this.profiles = this.profiles.map((p) =>
+            p.id === profileId ? applySubscriptionReceiptToProfile(p, synced) : p,
+          );
+        }
         await this.refreshAll();
         this.showToast('订阅已更新', profile.name);
       }

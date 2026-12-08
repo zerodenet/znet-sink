@@ -526,38 +526,38 @@
 	data-power-pulse={isConnected ? 'active' : 'idle'}
 >
 	<div class="relative z-10 grid h-[164px] w-[196px] place-items-center">
-		<!-- 190px 3-stop diffuse mist (baseline connecting pulse; lively breathing while connected) -->
+		<!-- 190px 3-stop diffuse mist (baseline connecting positioning & pulse; lively breathing while connected) -->
 		<div
 			aria-hidden="true"
-			class="m-power-layer m-power-mist pointer-events-none z-0 size-[190px] rounded-full {isSpinning
+			class="m-power-mist pointer-events-none absolute top-1/2 left-1/2 z-0 size-[190px] -translate-x-1/2 -translate-y-1/2 rounded-full transition-all duration-300 ease-[cubic-bezier(.2,.8,.2,1)] {isSpinning
 				? 'scale-105 animate-pulse motion-reduce:animate-none'
-				: ''}"
+				: 'scale-100'}"
 			class:is-connected={isConnected}
 			style="background: {orbMist};"
 		></div>
 
-		<!-- 3 concentric orbital track rings: 122 / 146 / 172px (baseline connecting scale/opacity; outward relay hop while connected; static when disconnected) -->
+		<!-- 3 concentric orbital track rings: 122 / 146 / 172px (baseline connecting positioning/scale/opacity; outward relay hop while connected; static when disconnected) -->
 		<div
 			aria-hidden="true"
-			class="m-power-layer m-power-ring m-power-ring-outer pointer-events-none z-[1] size-[172px] rounded-full border {isSpinning
+			class="m-power-ring m-power-ring-outer pointer-events-none absolute top-1/2 left-1/2 z-[1] size-[172px] -translate-x-1/2 -translate-y-1/2 rounded-full border transition-all duration-300 ease-[cubic-bezier(.2,.8,.2,1)] {isSpinning
 				? 'scale-[1.03] opacity-90'
-				: ''}"
+				: 'scale-100'}"
 			class:is-connected={isConnected}
 			style="border-color: {orbRings[2]};"
 		></div>
 		<div
 			aria-hidden="true"
-			class="m-power-layer m-power-ring m-power-ring-mid pointer-events-none z-[1] size-[146px] rounded-full border {isSpinning
+			class="m-power-ring m-power-ring-mid pointer-events-none absolute top-1/2 left-1/2 z-[1] size-[146px] -translate-x-1/2 -translate-y-1/2 rounded-full border transition-all duration-300 ease-[cubic-bezier(.2,.8,.2,1)] {isSpinning
 				? 'scale-[1.025] opacity-95'
-				: ''}"
+				: 'scale-100'}"
 			class:is-connected={isConnected}
 			style="border-color: {orbRings[1]};"
 		></div>
 		<div
 			aria-hidden="true"
-			class="m-power-layer m-power-ring m-power-ring-inner pointer-events-none z-[1] size-[122px] rounded-full border {isSpinning
+			class="m-power-ring m-power-ring-inner pointer-events-none absolute top-1/2 left-1/2 z-[1] size-[122px] -translate-x-1/2 -translate-y-1/2 rounded-full border transition-all duration-300 ease-[cubic-bezier(.2,.8,.2,1)] {isSpinning
 				? 'scale-[1.02]'
-				: ''}"
+				: 'scale-100'}"
 			class:is-connected={isConnected}
 			style="border-color: {orbRings[0]};"
 		></div>

@@ -374,13 +374,11 @@ export function formatSubscriptionTraffic(
     if (Number.isFinite(sum) && sum <= Number.MAX_SAFE_INTEGER) {
       usedBytes = sum;
     }
-  } else if (uploadBytes !== null) {
-    usedBytes = uploadBytes;
-  } else if (downloadBytes !== null) {
-    usedBytes = downloadBytes;
   }
 
-  if (usedBytes === null && totalBytes === null) {
+  const hasAnyTrafficField =
+    usedBytes !== null || totalBytes !== null || uploadBytes !== null || downloadBytes !== null;
+  if (!hasAnyTrafficField) {
     return null;
   }
 
@@ -413,7 +411,9 @@ export function formatSubscriptionTraffic(
       ? `${usedText} / ${totalText}`
       : usedText !== null
         ? `已用 ${usedText}`
-        : `用量未知 / ${totalText}`;
+        : totalText !== null
+          ? `用量未知 / ${totalText}`
+          : '用量未知';
 
   let expireLabel: string | null = null;
   if (

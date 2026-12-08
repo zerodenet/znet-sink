@@ -194,12 +194,28 @@
 						</span>
 						{#if hasValidLatency && currentNode.delayMs}
 							<span class="flex-none text-m-muted" aria-hidden="true">·</span>
-							<span class="font-num tnum flex-none {latencyColorClass}">
+							{#if !mobileApp.isConnected}
+								<span data-home-node-last-latency="" class="flex-none text-[12px] leading-[16px] text-m-muted">
+									上次延迟
+								</span>
+							{/if}
+							<span
+								class="font-num tnum flex-none {mobileApp.isConnected
+									? latencyColorClass
+									: 'text-m-muted'}"
+							>
 								{Math.round(currentNode.delayMs)} ms
 							</span>
 						{:else if isTimedOut}
 							<span class="flex-none text-m-muted" aria-hidden="true">·</span>
-							<span class="flex-none text-m-red-text">超时</span>
+							{#if !mobileApp.isConnected}
+								<span data-home-node-last-latency="" class="flex-none text-[12px] leading-[16px] text-m-muted">
+									上次
+								</span>
+							{/if}
+							<span class="flex-none {mobileApp.isConnected ? 'text-m-red-text' : 'text-m-muted'}">
+								超时
+							</span>
 						{/if}
 					</span>
 				{:else}
