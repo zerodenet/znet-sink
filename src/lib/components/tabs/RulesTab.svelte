@@ -15,7 +15,6 @@
   } from '@lucide/svelte';
   import DraggableModal from '$lib/components/DraggableModal.svelte';
   import * as SegmentedControl from '$lib/components/AppSegmentedControl';
-  import { Badge } from '$lib/components/ui/badge';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
   import {
@@ -284,7 +283,7 @@
   }
 
   function formatDate(value?: number | null) {
-    if (!value) return '尚未同步';
+    if (!value) return '未同步';
     return new Intl.DateTimeFormat('zh-CN', {
       month: '2-digit',
       day: '2-digit',
@@ -293,14 +292,29 @@
     }).format(new Date(value));
   }
 
-  function shortHash(value?: string | null) {
-    if (!value) return '—';
-    return value.slice(0, 12);
+  function formatCount(value?: number | null) {
+    if (value == null) return '—';
+    return value.toLocaleString('zh-CN');
+  }
+
+  function shortHost(url?: string | null) {
+    if (!url) return '';
+    try {
+      return new URL(url).host;
+    } catch {
+      return url;
+    }
   }
 
   function sourceLabel(kind: 'remote' | 'builtin' | 'local') {
     if (kind === 'remote') return '远端只读';
     if (kind === 'builtin') return '内置只读';
+    return '本地';
+  }
+
+  function compactSourceLabel(kind: 'remote' | 'builtin' | 'local') {
+    if (kind === 'remote') return '远端';
+    if (kind === 'builtin') return '内置';
     return '本地';
   }
 </script>
@@ -454,6 +468,10 @@
           <div class:items-grid={viewMode === 'card'} class:items-list={viewMode === 'list'}>
             {#each filteredConfigRuleSets as rs (rs.tag)}
               {@const refs = ruleSetReferences(activeConfig.content, rs.tag)}
+              {@const srcKind = rs.source.kind === 'remote' ? 'remote' : rs.source.kind === 'builtin' ? 'builtin' : 'local'}
+              {@const statusKind = rs.lastError ? 'error' : rs.artifactSha256 ? 'ready' : 'pending'}
+              {@const showTag = rs.tag.trim() !== rs.name.trim()}
+              {@const host = rs.source.kind === 'remote' ? shortHost(rs.source.url) : ''}
               <article class="rule-item-card" class:compact={viewMode === 'list'} class:has-error={Boolean(rs.lastError)}>
                 <button
                   data-slot="surface-button"
@@ -461,37 +479,64 @@
                   class="row-main clickable"
                   onclick={() => openConfigRuleDetail(rs)}
                 >
-                  <div class="row-top">
-                    <span class="row-name">{rs.name}</span>
-                    <span class="mono tag-chip">{rs.tag}</span>
-                    <Badge variant={rs.lastError ? 'destructive' : rs.artifactSha256 ? 'secondary' : 'outline'}>
-                      {rs.lastError ? '更新失败（保留旧缓存）' : rs.artifactSha256 ? '已缓存' : '待下载'}
-                    </Badge>
-                    <Badge variant="outline">
-                      {sourceLabel(rs.source.kind === 'remote' ? 'remote' : rs.source.kind === 'builtin' ? 'builtin' : 'local')}
-                    </Badge>
-                  </div>
-                  <div class="row-meta">
-                    {#if rs.entryCount != null}<span>{rs.entryCount} 条</span><span>·</span>{/if}
-                    <span>路由引用 {refs.routeRefs}</span>
-                    <span>·</span>
-                    <span>DNS 引用 {refs.dnsRefs}</span>
-                    <span>·</span>
-                    <span class="mono">SHA-256 {shortHash(rs.artifactSha256)}</span>
-                    <span>·</span>
-                    <span>{formatDate(rs.lastUpdatedAtUnixMs ?? rs.lastCheckedAtUnixMs)}</span>
-                  </div>
-                  {#if rs.source.kind === 'remote'}
-                    <div class="source-line" title={rs.source.url}>
-                      <span class="source-url">{rs.source.url}</span>
+                  {#if viewMode === 'card'}
+                    <div class="card-body">
+                      <div class="card-head">
+                        <div class="card-title-wrap">
+                          <span class="status-dot" class:ready={statusKind === 'ready'} class:pending={statusKind === 'pending'} class:error={statusKind === 'error'} aria-hidden="true"></span>
+                          <span class="row-name" title={rs.name}>{rs.name}</span>
+                        </div>
+                        <span class="status-label" class:ready={statusKind === 'ready'} class:pending={statusKind === 'pending'} class:error={statusKind === 'error'}>
+                          {rs.lastError ? '更新失败' : rs.artifactSha256 ? '已缓存' : '待下载'}
+                        </span>
+                      </div>
+                      {#if showTag}
+                        <div class="card-subtitle mono" title={rs.tag}>{rs.tag}</div>
+                      {/if}
+                      <div class="card-metrics">
+                        <span class="metric-primary">{rs.entryCount != null ? `${formatCount(rs.entryCount)} 条` : '暂无条目'}</span>
+                        <span class="ref-pill" class:active={refs.routeRefs > 0}>路由引用 {refs.routeRefs}</span>
+                        <span class="ref-pill" class:active={refs.dnsRefs > 0}>DNS 引用 {refs.dnsRefs}</span>
+                      </div>
+                      {#if rs.lastError}
+                        <div class="row-error" title={rs.lastError}>保留旧缓存：{rs.lastError}</div>
+                      {/if}
                     </div>
-                  {/if}
-                  {#if rs.lastError}
-                    <div class="row-error">更新失败（保留已验证缓存）：{rs.lastError}</div>
+                    <div class="card-footer">
+                      <span class="footer-source" title={rs.source.kind === 'remote' ? rs.source.url : sourceLabel(srcKind)}>
+                        {compactSourceLabel(srcKind)}{host ? ` · ${host}` : ''}
+                      </span>
+                      <span class="footer-time">{formatDate(rs.lastUpdatedAtUnixMs ?? rs.lastCheckedAtUnixMs)}</span>
+                    </div>
+                  {:else}
+                    <div class="list-row-inner">
+                      <div class="list-identity">
+                        <span class="status-dot" class:ready={statusKind === 'ready'} class:pending={statusKind === 'pending'} class:error={statusKind === 'error'} aria-hidden="true"></span>
+                        <span class="row-name" title={rs.name}>{rs.name}</span>
+                        {#if showTag}
+                          <span class="mono tag-chip">{rs.tag}</span>
+                        {/if}
+                        <span class="source-pill">{compactSourceLabel(srcKind)}</span>
+                        {#if rs.lastError}
+                          <span class="status-label error">更新失败</span>
+                        {:else if !rs.artifactSha256}
+                          <span class="status-label pending">待下载</span>
+                        {/if}
+                      </div>
+                      <div class="list-metrics">
+                        <span class="metric-primary">{rs.entryCount != null ? `${formatCount(rs.entryCount)} 条` : '暂无条目'}</span>
+                        <span class="ref-pill" class:active={refs.routeRefs > 0}>路由引用 {refs.routeRefs}</span>
+                        <span class="ref-pill" class:active={refs.dnsRefs > 0}>DNS 引用 {refs.dnsRefs}</span>
+                        <span class="footer-time">{formatDate(rs.lastUpdatedAtUnixMs ?? rs.lastCheckedAtUnixMs)}</span>
+                      </div>
+                    </div>
+                    {#if rs.lastError}
+                      <div class="row-error list-error">保留旧缓存：{rs.lastError}</div>
+                    {/if}
                   {/if}
                 </button>
-                <div class="row-actions">
-                  {#if rs.source.kind === 'remote'}
+                {#if rs.source.kind === 'remote'}
+                  <div class="row-actions">
                     <Button
                       variant="ghost"
                       size="icon-sm"
@@ -502,8 +547,8 @@
                     >
                       <RefreshCw class={`h-3.5 w-3.5 ${updatingTag === rs.tag ? 'spin' : ''}`} />
                     </Button>
-                  {/if}
-                </div>
+                  </div>
+                {/if}
               </article>
             {/each}
           </div>
@@ -524,6 +569,7 @@
           <div class:items-grid={viewMode === 'card'} class:items-list={viewMode === 'list'}>
             {#each filteredBuiltinItems as item (item.id)}
               {@const refs = ruleSetReferences(activeConfig?.content, item.tag)}
+              {@const showTag = item.tag.trim() !== item.name.trim()}
               <article class="rule-item-card" class:compact={viewMode === 'list'}>
                 <button
                   data-slot="surface-button"
@@ -531,22 +577,48 @@
                   class="row-main clickable"
                   onclick={() => openBuiltinRuleDetail(item)}
                 >
-                  <div class="row-top">
-                    <span class="row-name">{item.name}</span>
-                    <span class="mono tag-chip">{item.tag}</span>
-                    <Badge variant="secondary">内置只读</Badge>
-                  </div>
-                  <div class="row-meta">
-                    <span>{item.entryCount} 条</span>
-                    <span>·</span>
-                    <span>路由引用 {refs.routeRefs}</span>
-                    <span>·</span>
-                    <span>DNS 引用 {refs.dnsRefs}</span>
-                    <span>·</span>
-                    <span class="mono">SHA-256 {shortHash(item.artifactSha256)}</span>
-                    <span>·</span>
-                    <span>{item.provenance.repository} ({item.provenance.license})</span>
-                  </div>
+                  {#if viewMode === 'card'}
+                    <div class="card-body">
+                      <div class="card-head">
+                        <div class="card-title-wrap">
+                          <span class="status-dot ready" aria-hidden="true"></span>
+                          <span class="row-name" title={item.name}>{item.name}</span>
+                        </div>
+                        <span class="source-pill">内置</span>
+                      </div>
+                      {#if showTag}
+                        <div class="card-subtitle mono" title={item.tag}>{item.tag}</div>
+                      {/if}
+                      <div class="card-metrics">
+                        <span class="metric-primary">{formatCount(item.entryCount)} 条</span>
+                        <span class="ref-pill" class:active={refs.routeRefs > 0}>路由引用 {refs.routeRefs}</span>
+                        <span class="ref-pill" class:active={refs.dnsRefs > 0}>DNS 引用 {refs.dnsRefs}</span>
+                      </div>
+                    </div>
+                    <div class="card-footer">
+                      <span class="footer-source" title={`${item.provenance.repository} (${item.provenance.license})`}>
+                        {item.provenance.repository}
+                      </span>
+                      <span class="footer-time">{item.provenance.license}</span>
+                    </div>
+                  {:else}
+                    <div class="list-row-inner">
+                      <div class="list-identity">
+                        <span class="status-dot ready" aria-hidden="true"></span>
+                        <span class="row-name" title={item.name}>{item.name}</span>
+                        {#if showTag}
+                          <span class="mono tag-chip">{item.tag}</span>
+                        {/if}
+                        <span class="source-pill">内置只读</span>
+                      </div>
+                      <div class="list-metrics">
+                        <span class="metric-primary">{formatCount(item.entryCount)} 条</span>
+                        <span class="ref-pill" class:active={refs.routeRefs > 0}>路由引用 {refs.routeRefs}</span>
+                        <span class="ref-pill" class:active={refs.dnsRefs > 0}>DNS 引用 {refs.dnsRefs}</span>
+                        <span class="footer-time">{item.provenance.repository}</span>
+                      </div>
+                    </div>
+                  {/if}
                 </button>
               </article>
             {/each}
@@ -643,20 +715,44 @@
   .section-hint { font-size: 11px; color: var(--muted-foreground); }
   .section-empty { padding: 14px; font-size: 12px; color: var(--muted-foreground); border: 1px dashed var(--border); border-radius: 8px; }
   .items-list { display: flex; flex-direction: column; gap: 6px; }
-  .items-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 340px)); justify-content: start; gap: 10px; align-items: stretch; }
-  .rule-item-card { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); transition: border-color 140ms ease; }
-  .rule-item-card:hover { border-color: color-mix(in srgb, var(--foreground) 18%, var(--border)); }
+  .items-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 248px), 1fr)); gap: 10px; align-items: stretch; }
+  .rule-item-card { position: relative; display: flex; align-items: stretch; justify-content: space-between; gap: 6px; padding: 12px 12px 11px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); transition: border-color 140ms ease, background-color 140ms ease; min-width: 0; }
+  .rule-item-card:hover { border-color: color-mix(in srgb, var(--foreground) 22%, var(--border)); background: color-mix(in srgb, var(--muted) 22%, var(--card)); }
   .rule-item-card.compact { align-items: center; padding: 8px 12px; border-radius: 8px; }
-  .rule-item-card.has-error { border-color: color-mix(in srgb, var(--destructive) 40%, var(--border)); }
-  .row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; text-align: left; }
-  .row-main.clickable { all: unset; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; cursor: pointer; }
-  .row-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-  .row-name { font-size: 13px; font-weight: 600; color: var(--foreground); overflow-wrap: anywhere; }
-  .tag-chip { font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--muted); color: var(--muted-foreground); }
-  .row-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
-  .source-line { font-size: 11px; color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .row-error { font-size: 11.5px; color: var(--destructive); }
-  .row-actions { flex-shrink: 0; display: flex; align-items: center; gap: 4px; }
+  .rule-item-card.has-error { border-color: color-mix(in srgb, var(--destructive) 42%, var(--border)); }
+  .row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; text-align: left; }
+  .row-main.clickable { all: unset; flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: space-between; gap: 10px; cursor: pointer; }
+  .card-body { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+  .rule-item-card.compact .row-main.clickable { gap: 4px; }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+  .card-title-wrap { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; }
+  .row-name { font-size: 13.5px; font-weight: 600; color: var(--foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .card-subtitle { font-size: 11px; color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: -4px; padding-left: 14px; }
+  .status-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--muted-foreground); }
+  .status-dot.ready { background: var(--success, #16734e); }
+  .status-dot.pending { background: #d97706; }
+  .status-dot.error { background: var(--destructive); }
+  .status-label { font-size: 11px; font-weight: 500; white-space: nowrap; flex-shrink: 0; padding: 1px 6px; border-radius: 999px; }
+  .status-label.ready { color: var(--success, #16734e); background: color-mix(in srgb, var(--success, #16734e) 11%, transparent); }
+  .status-label.pending { color: #8a5300; background: #fff1d6; }
+  :global(.dark) .status-label.pending { color: #f5c36b; background: #392b16; }
+  .status-label.error { color: var(--destructive); background: color-mix(in srgb, var(--destructive) 12%, transparent); }
+  .source-pill { font-size: 11px; color: var(--muted-foreground); background: var(--muted); border-radius: 999px; padding: 1px 7px; white-space: nowrap; flex-shrink: 0; }
+  .card-metrics { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-variant-numeric: tabular-nums; }
+  .metric-primary { font-size: 12px; font-weight: 500; color: var(--foreground); margin-right: 2px; white-space: nowrap; }
+  .ref-pill { font-size: 11px; color: var(--muted-foreground); background: var(--muted); padding: 1px 7px; border-radius: 5px; white-space: nowrap; }
+  .ref-pill.active { color: var(--accent-foreground); background: var(--accent); font-weight: 500; }
+  .card-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 7px; border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); font-size: 11px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+  .footer-source { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .footer-time { flex-shrink: 0; white-space: nowrap; }
+  .list-row-inner { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; min-width: 0; }
+  .list-identity { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1 1 220px; }
+  .list-metrics { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+  .tag-chip { font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--muted); color: var(--muted-foreground); white-space: nowrap; }
+  .row-error { font-size: 11px; color: var(--destructive); background: color-mix(in srgb, var(--destructive) 8%, transparent); padding: 4px 7px; border-radius: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .list-error { margin-top: 2px; }
+  .row-actions { flex-shrink: 0; display: flex; align-items: flex-start; margin: -2px -4px 0 0; }
+  .rule-item-card.compact .row-actions { align-items: center; margin: 0; }
   .mono { font-family: var(--font-mono); }
   .builtin-details { display: flex; flex-direction: column; gap: 12px; }
   .detail-grid { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 6px 10px; font-size: 12px; }

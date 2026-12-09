@@ -6,20 +6,39 @@ use std::collections::HashSet;
 fn invalid(message: &str) -> AppError {
     AppError::invalid_argument(message)
 }
+#[path = "user_endpoints/tailscale.rs"]
+mod tailscale;
 #[path = "user_endpoints/wireguard.rs"]
 mod wireguard;
 struct ProtocolAdapter {
     kind: &'static str,
+    label: &'static str,
     validate: fn(&Value) -> AppResult<()>,
     dns_uses_endpoint: fn(&Value, std::net::IpAddr) -> bool,
 }
 // Register only implemented client authoring adapters. Kernel acceptance is
 // checked independently at application; no future protocol is advertised early.
-const PROTOCOLS: &[ProtocolAdapter] = &[ProtocolAdapter {
-    kind: "wireguard",
-    validate: wireguard::validate,
-    dns_uses_endpoint: wireguard::dns_uses_endpoint,
-}];
+const PROTOCOLS: &[ProtocolAdapter] = &[
+    ProtocolAdapter {
+        kind: "wireguard",
+        label: "WireGuard",
+        validate: wireguard::validate,
+        dns_uses_endpoint: wireguard::dns_uses_endpoint,
+    },
+    ProtocolAdapter {
+        kind: "tailscale",
+        label: "Tailscale",
+        validate: tailscale::validate,
+        dns_uses_endpoint: tailscale::dns_uses_endpoint,
+    },
+];
+
+pub(crate) fn protocols() -> Vec<Value> {
+    PROTOCOLS
+        .iter()
+        .map(|adapter| serde_json::json!({ "type": adapter.kind, "label": adapter.label }))
+        .collect()
+}
 /// Read the static node sources, including the client-owned definitions.
 pub(crate) fn active_source(state: &crate::state::app_state::AppState) -> AppResult<Option<Value>> {
     let active = state
@@ -66,7 +85,10 @@ pub(crate) fn validate(rows: &[Value]) -> AppResult<()> {
                 return Err(invalid("端点必须启用至少一个方向"));
             }
         }
-        if row["directions"]["inbound"] == true && row.get("listen").is_none() {
+        if row["directions"]["inbound"] == true
+            && row["protocol"]["type"] == "wireguard"
+            && row.get("listen").is_none()
+        {
             return Err(invalid("启用入站时请配置本机 UDP 监听地址和端口"));
         }
         if let Some(listen) = row.get("listen") {

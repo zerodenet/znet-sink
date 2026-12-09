@@ -154,6 +154,8 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         endpoint_commands::gui_endpoint_catalog,
         endpoint_commands::gui_endpoint_details,
         endpoint_commands::gui_endpoint_control,
+        endpoint_commands::gui_user_endpoints,
+        endpoint_commands::gui_user_endpoints_save,
         #[cfg(any(feature = "tool-dns", feature = "tool-route"))]
         tool_job_commands::gui_tool_job_start,
         #[cfg(any(feature = "tool-dns", feature = "tool-route"))]

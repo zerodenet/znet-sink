@@ -40,3 +40,56 @@ pub async fn gui_endpoint_control(
     let _operation = state.proxy_config_operation().lock().await;
     managed::control(state.inner(), input, options(state.inner())?).await
 }
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserEndpointLibrary {
+    pub protocols: Vec<Value>,
+    pub revision: String,
+    pub endpoints: Vec<Value>,
+}
+
+fn user_endpoint_library(rows: Vec<Value>) -> AppResult<UserEndpointLibrary> {
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(&rows)
+        .map_err(|_| crate::errors::AppError::internal("端点版本计算失败"))?;
+    Ok(UserEndpointLibrary {
+        protocols: crate::configuration::user_endpoints::protocols(),
+        revision: format!("{:x}", Sha256::digest(bytes)),
+        endpoints: rows,
+    })
+}
+
+#[tauri::command]
+pub async fn gui_user_endpoints(state: State<'_, AppState>) -> AppResult<UserEndpointLibrary> {
+    let _operation = state.proxy_config_operation().lock().await;
+    user_endpoint_library(state.get_app_config()?.user_endpoints)
+}
+
+#[tauri::command]
+pub async fn gui_user_endpoints_save(
+    state: State<'_, AppState>,
+    expected_revision: String,
+    endpoints: Vec<Value>,
+) -> AppResult<UserEndpointLibrary> {
+    use crate::{
+        configuration::runtime_apply::{self, ApplyTrigger},
+        errors::AppError,
+    };
+    let _operation = state.proxy_config_operation().lock().await;
+    let previous = state.get_app_config()?;
+    if user_endpoint_library(previous.user_endpoints.clone())?.revision != expected_revision {
+        return Err(AppError::conflict(
+            "user_endpoints",
+            "global",
+            "本地端点列表已变化，请刷新后重新编辑",
+        ));
+    }
+    crate::configuration::user_endpoints::validate(&endpoints)?;
+    let mut next = previous;
+    next.user_endpoints = endpoints;
+    crate::services::app_config::replace(state.inner(), next.clone())?;
+    let _ =
+        runtime_apply::apply_active_locked(state.inner(), ApplyTrigger::AppSettingsChanged).await;
+    user_endpoint_library(next.user_endpoints)
+}

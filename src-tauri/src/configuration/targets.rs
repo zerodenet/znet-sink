@@ -800,4 +800,34 @@ mod tests {
             .iter()
             .any(|r| r.location == "outbound_groups.OfficeGroup"));
     }
+
+    #[test]
+    fn tailscale_local_endpoint_appears_in_catalog_without_leaking_auth_key() {
+        let mut app = AppConfig::default();
+        app.user_endpoints = vec![json!({
+            "tag": "ts-home",
+            "enabled": true,
+            "directions": { "inbound": true, "outbound": true },
+            "protocol": {
+                "type": "tailscale",
+                "control_url": "https://controlplane.tailscale.com",
+                "auth_key": "tskey-auth-super-secret-value",
+                "hostname": "my-desktop",
+                "ephemeral": true
+            }
+        })];
+        let cfg = proxy_cfg("dog-sub", "dog-sub", json!({ "outbounds": [] }));
+        let catalog = catalog_for_config(&app, Some(&cfg));
+        let ts = catalog
+            .targets
+            .iter()
+            .find(|t| t.tag == "ts-home")
+            .expect("tailscale local endpoint present");
+        assert_eq!(ts.protocol.as_deref(), Some("tailscale"));
+        assert_eq!(ts.source, "local_endpoint");
+        assert!(ts.outbound_usable);
+        assert!(ts.inbound_usable);
+        let serialized = serde_json::to_string(&catalog).unwrap();
+        assert!(!serialized.contains("tskey-auth-super-secret-value"));
+    }
 }
