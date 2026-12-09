@@ -27,6 +27,12 @@ pub struct ProxyConfigProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefer_profile_dns: Option<bool>,
     pub updated_at_unix_ms: u64,
+    /// Creation (or import) time of this configuration. It is written once when
+    /// the record is created and never changes afterwards, so renames and
+    /// content updates keep the original import time. Legacy records without
+    /// the field deserialize to 0 until the storage migration backfills them.
+    #[serde(default)]
+    pub created_at_unix_ms: u64,
     pub capabilities: ProxyConfigCapabilities,
 }
 

@@ -1070,6 +1070,7 @@ mod policy_select_tests {
             prefer_profile_dns: None,
             policy_selections: BTreeMap::new(),
             updated_at_unix_ms: 1,
+            created_at_unix_ms: 1,
         }
     }
 

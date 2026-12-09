@@ -87,6 +87,12 @@ pub(crate) fn build_upsert_profiles(
     let capabilities = analyze_capabilities(input.content.as_ref());
 
     let existing_profile = previous.iter().find(|profile| profile.id == id);
+    // Creation time is written once: a brand-new configuration starts at the
+    // upsert time, while renames, content edits and subscription syncs keep the
+    // original value for the lifetime of the record.
+    let created_at_unix_ms = existing_profile
+        .map(|profile| profile.created_at_unix_ms)
+        .unwrap_or(updated_at_unix_ms);
     let profile = ProxyConfigProfile {
         policy_selections: existing_profile
             .map(|profile| profile.policy_selections.clone())
@@ -106,6 +112,7 @@ pub(crate) fn build_upsert_profiles(
             .prefer_profile_dns
             .or_else(|| existing_profile.and_then(|profile| profile.prefer_profile_dns)),
         updated_at_unix_ms,
+        created_at_unix_ms,
         capabilities,
     };
 
@@ -1655,6 +1662,7 @@ mod tests {
             preserve_rules: None,
             prefer_profile_dns: None,
             updated_at_unix_ms: 1,
+            created_at_unix_ms: 1,
             capabilities: Default::default(),
         }
     }
@@ -1691,6 +1699,83 @@ mod tests {
         assert!(stopped.iter().all(|p| !p.active));
         let (edited, _) = build_upsert_profiles(&stopped, upsert("first", None)).unwrap();
         assert!(edited.iter().all(|p| !p.active));
+    }
+
+    #[test]
+    fn new_config_records_creation_time_and_later_updates_preserve_it() {
+        let before = crate::services::common::now_unix_ms();
+        let (profiles, created) = build_upsert_profiles(
+            &[],
+            ProxyConfigUpsert {
+                id: None,
+                name: "Fresh".into(),
+                kernel: None,
+                format: None,
+                path: None,
+                content: Some(json!({ "outbounds": [] })),
+                active: None,
+                preserve_rules: None,
+                prefer_profile_dns: None,
+            },
+        )
+        .unwrap();
+        let after = crate::services::common::now_unix_ms();
+        assert_eq!(profiles.len(), 1);
+        assert!(created.created_at_unix_ms > 0);
+        assert!((before..=after).contains(&created.created_at_unix_ms));
+        assert_eq!(created.created_at_unix_ms, created.updated_at_unix_ms);
+
+        // A rename is an update: only the modification time moves.
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let (renamed_profiles, renamed) = build_upsert_profiles(
+            &profiles,
+            ProxyConfigUpsert {
+                id: Some(created.id.clone()),
+                name: "Renamed".into(),
+                kernel: None,
+                format: None,
+                path: None,
+                content: created.content.clone(),
+                active: None,
+                preserve_rules: None,
+                prefer_profile_dns: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(renamed.name, "Renamed");
+        assert_eq!(renamed.created_at_unix_ms, created.created_at_unix_ms);
+        assert!(renamed.updated_at_unix_ms > created.updated_at_unix_ms);
+
+        // Replacing the content of an existing id keeps the creation time too.
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let (_, edited) = build_upsert_profiles(
+            &renamed_profiles,
+            ProxyConfigUpsert {
+                id: Some(created.id.clone()),
+                name: "Renamed".into(),
+                kernel: None,
+                format: None,
+                path: None,
+                content: Some(json!({ "outbounds": [{ "tag": "direct" }] })),
+                active: None,
+                preserve_rules: None,
+                prefer_profile_dns: None,
+            },
+        )
+        .unwrap();
+        assert_ne!(edited.content, renamed.content);
+        assert_eq!(edited.created_at_unix_ms, created.created_at_unix_ms);
+        assert!(edited.updated_at_unix_ms > renamed.updated_at_unix_ms);
+    }
+
+    #[test]
+    fn upsert_same_id_keeps_creation_time_from_the_existing_profile() {
+        let mut original = profile("kept", false);
+        original.created_at_unix_ms = 1_600_000_000_000;
+        original.updated_at_unix_ms = 1_600_000_000_000;
+        let (_, updated) = build_upsert_profiles(&[original], upsert("kept", None)).unwrap();
+        assert_eq!(updated.created_at_unix_ms, 1_600_000_000_000);
+        assert!(updated.updated_at_unix_ms > 1_600_000_000_000);
     }
 
     #[test]
@@ -1927,6 +2012,7 @@ mod tests {
             active: true,
             managed_source: None,
             updated_at_unix_ms: 1,
+            created_at_unix_ms: 1,
             capabilities: Default::default(),
         };
         let state = crate::state::app_state::AppState::with_domain_data(

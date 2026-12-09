@@ -18,7 +18,7 @@ export function profileEditorListing(items:ProxyConfigProfile[]):ProxyConfigProf
  if(new URLSearchParams(location.search).get('fixture')!=='profile-editor')return items;
  const corrupted=18446744073709551615;controls.listingNumber=String(corrupted);
  const rows:ProxyConfigProfile[]=items.map(item=>({...item,content:{runtime:{udp_upstream_idle_timeout_seconds:corrupted}}}));
- for(const [id,item] of saved){const existing=rows.find(row=>row.id===id);if(existing){existing.name=item.name;}else rows.push({id,name:item.name,kernel:'zero',format:'json',content:{},active:false,updatedAtUnixMs:2,capabilities:{hasProxyNodes:false,hasProxyGroups:false,hasRouteRules:false,hasRuleSets:false,hasSelector:false,hasUrlTest:false,featureKeys:[]}});}
+ for(const [id,item] of saved){const existing=rows.find(row=>row.id===id);if(existing){existing.name=item.name;}else rows.push({id,name:item.name,kernel:'zero',format:'json',content:{},active:false,updatedAtUnixMs:2,createdAtUnixMs:2,capabilities:{hasProxyNodes:false,hasProxyGroups:false,hasRouteRules:false,hasRuleSets:false,hasSelector:false,hasUrlTest:false,featureKeys:[]}});}
  return rows;
 }
 // This is a chooser mock only; the file bytes still go through the production raw-read port.

@@ -945,6 +945,7 @@ mod tests {
                 active: true,
                 managed_source: None,
                 updated_at_unix_ms: 0,
+                created_at_unix_ms: 0,
                 capabilities: ProxyConfigCapabilities::default(),
             }],
             Vec::new(),
@@ -1071,6 +1072,7 @@ mod tests {
                 active: true,
                 managed_source: None,
                 updated_at_unix_ms: 0,
+                created_at_unix_ms: 0,
                 capabilities: ProxyConfigCapabilities::default(),
             }],
             Vec::new(),
@@ -1123,6 +1125,7 @@ mod tests {
                 active: true,
                 managed_source: None,
                 updated_at_unix_ms: 0,
+                created_at_unix_ms: 0,
                 capabilities: ProxyConfigCapabilities::default(),
             }],
             Vec::new(),
@@ -1213,6 +1216,7 @@ mod tests {
                 active: true,
                 managed_source: None,
                 updated_at_unix_ms: 0,
+                created_at_unix_ms: 0,
                 capabilities: ProxyConfigCapabilities::default(),
             }],
             Vec::new(),
@@ -1308,6 +1312,7 @@ mod tests {
             active: true,
             managed_source: None,
             updated_at_unix_ms: 1,
+            created_at_unix_ms: 1,
             capabilities: ProxyConfigCapabilities::default(),
         };
         let state = AppState::with_domain_data(app_config, vec![active], vec![], vec![], vec![]);
@@ -1336,6 +1341,7 @@ mod tests {
             prefer_profile_dns: None,
             policy_selections: Default::default(),
             updated_at_unix_ms: 1,
+            created_at_unix_ms: 1,
             capabilities: Default::default(),
         };
         let saved = AppConfig::default();
@@ -1490,6 +1496,7 @@ mod tests {
             active: true,
             managed_source: None,
             updated_at_unix_ms: 0,
+            created_at_unix_ms: 0,
             capabilities: ProxyConfigCapabilities::default(),
         };
         let state = AppState::with_domain_data(
@@ -1529,6 +1536,7 @@ mod tests {
                 active: true,
                 managed_source: None,
                 updated_at_unix_ms: 0,
+                created_at_unix_ms: 0,
                 capabilities: ProxyConfigCapabilities::default(),
             }],
             Vec::new(),
@@ -1572,6 +1580,7 @@ mod tests {
                 active: true,
                 managed_source: None,
                 updated_at_unix_ms: 0,
+                created_at_unix_ms: 0,
                 capabilities: ProxyConfigCapabilities::default(),
             }],
             Vec::new(),

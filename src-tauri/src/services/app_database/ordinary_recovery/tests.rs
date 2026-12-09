@@ -16,6 +16,7 @@ fn profile(id: &str) -> ProxyConfigProfile {
         active: id == "target",
         managed_source: None,
         updated_at_unix_ms: 10,
+        created_at_unix_ms: 10,
         capabilities: Default::default(),
     }
 }

@@ -20,5 +20,5 @@ export const ruleMigrationPorts:MigrationPorts={
  discard:async planId=>{control.calls.push({kind:'discard',input:planId});},
 };
 export function ruleMigrationList():RuleSetSummary[]{return control.removed?[]:[{id:'original',name:sourceName,enabled:true,builtIn:false,editableRuleCount:1,sourceState:{},updatedAtUnixMs:1,commonBinding:{enabled:true,action:'reject',order:40},artifact:{path:'not-exposed-by-migration',majorVersion:1,minorVersion:0,checksum:1,fileSize:1,entryCount:1,builtAtUnixMs:1}}];}
-export function ruleMigrationProfiles():ProxyConfigProfile[]{return control.noProfile?[]:[{id:'main',name:'当前普通配置',active:true,kernel:'zero',format:'json',updatedAtUnixMs:1,capabilities:{} as ProxyConfigProfile['capabilities']}];}
+export function ruleMigrationProfiles():ProxyConfigProfile[]{return control.noProfile?[]:[{id:'main',name:'当前普通配置',active:true,kernel:'zero',format:'json',updatedAtUnixMs:1,createdAtUnixMs:1,capabilities:{} as ProxyConfigProfile['capabilities']}];}
 Object.assign(window,{ruleMigrationFixture:control});

@@ -55,6 +55,7 @@ fn connect_requires_active_proxy_config_with_object_content() {
         active,
         managed_source: None,
         updated_at_unix_ms: 1,
+        created_at_unix_ms: 1,
         capabilities: ProxyConfigCapabilities::default(),
     };
 
@@ -108,6 +109,7 @@ fn local_proxy_endpoint_falls_back_to_empty_when_no_proxy_inbound_and_preserves_
                 active: true,
                 managed_source: None,
                 updated_at_unix_ms: 1,
+                created_at_unix_ms: 1,
                 capabilities: ProxyConfigCapabilities::default(),
             }],
             vec![],

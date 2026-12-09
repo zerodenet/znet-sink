@@ -345,6 +345,9 @@ pub(crate) fn save(state: &AppState, input: SaveInput) -> AppResult<Saved> {
                 preserve_rules: None,
                 prefer_profile_dns: None,
                 updated_at_unix_ms: 0,
+                // New manual configuration: its creation/import time starts here
+                // and is preserved by every later save of this record.
+                created_at_unix_ms: now_unix_ms(),
                 capabilities: Default::default(),
             }
         }

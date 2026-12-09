@@ -111,6 +111,7 @@ async fn run_fixture() {
                         active: true,
                         managed_source: None,
                         updated_at_unix_ms: now_unix_ms(),
+                        created_at_unix_ms: now_unix_ms(),
                         capabilities: Default::default(),
                     };
                     // Conditional material hashes require actual Zero-native schema.

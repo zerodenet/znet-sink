@@ -35,7 +35,7 @@ export async function getMobileLocationSnapshot() {
 export function mobileLocationProfiles(): ProxyConfigProfile[] {
   return (mobileLocationFixture.noProfile ? ['work'] : ['main','work']).map(id=>({
     id,name:'同名配置',kernel:'zero',format:'json',active:!mobileLocationFixture.noProfile && id===mobileLocationFixture.profileId,
-    updatedAtUnixMs:1,content:{},capabilities:{hasProxyNodes:true,hasProxyGroups:true,hasRouteRules:false,hasRuleSets:false,hasSelector:true,hasUrlTest:true,featureKeys:[]},
+    updatedAtUnixMs:1,createdAtUnixMs:1,content:{},capabilities:{hasProxyNodes:true,hasProxyGroups:true,hasRouteRules:false,hasRuleSets:false,hasSelector:true,hasUrlTest:true,featureKeys:[]},
   }));
 }
 export function mobileLocationClientSnapshot(): ClientCoreSnapshot {

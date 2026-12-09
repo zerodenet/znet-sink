@@ -155,6 +155,7 @@ async function openMobileV2Home(page: Page, options: FixtureOptions) {
                 kernel: 'zero',
                 format: 'json',
                 updatedAtUnixMs: 1700000000000,
+                createdAtUnixMs: 1700000000000,
                 content: {
                   outbounds: [{ tag: 'HK-01', protocol: { type: 'vless' } }],
                   route: { rules: [], final: { type: 'outbound', outbound: 'HK-01' } },

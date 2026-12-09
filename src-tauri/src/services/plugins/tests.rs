@@ -63,6 +63,7 @@ impl ExternalManagedAcceptanceStore {
                 preserve_rules: None,
                 prefer_profile_dns: None,
                 updated_at_unix_ms: 1,
+                created_at_unix_ms: 1,
                 capabilities: Default::default(),
             });
         self.subscriptions

@@ -30,6 +30,7 @@ fn state(profiles: Vec<RuleSetProfile>, tag: &str, mode: &str) -> AppState {
             active: true,
             managed_source: None,
             updated_at_unix_ms: 0,
+            created_at_unix_ms: 0,
             capabilities: ProxyConfigCapabilities::default(),
             policy_selections: Default::default(),
         }],

@@ -164,6 +164,7 @@ fn manual_probe_uses_profile_public_url_and_native_proxy_does_not_add_client_exc
         active: true,
         managed_source: None,
         updated_at_unix_ms: 0,
+        created_at_unix_ms: 0,
         capabilities: Default::default(),
         content: Some(
             json!({"runtime":{"latency_test_url":"https://source.test/204"},"route":{"bypass":[]},

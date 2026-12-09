@@ -237,6 +237,7 @@ mod tests {
             active: false,
             managed_source: None,
             updated_at_unix_ms: 17,
+            created_at_unix_ms: 17,
             capabilities: Default::default(),
         }
     }

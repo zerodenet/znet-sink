@@ -112,7 +112,7 @@ export const getGuiStackStatus = async () => ({ key: 'stack', supported: true, e
 import { proxyConfigSignal } from '../../src/lib/services/proxy-config-signal.svelte';
 import type { ProxyConfigProfile, SubscriptionProfile } from '../../src/lib/types/domain';
 const profiles: ProxyConfigProfile[] = ['main', 'work'].map((id, i) => ({
-  id, name: i ? '工作配置' : '日常网络配置', active: !i, kernel: 'zero', format: 'zero', updatedAtUnixMs: 1,
+  id, name: i ? '工作配置' : '日常网络配置', active: !i, kernel: 'zero', format: 'zero', updatedAtUnixMs: 1, createdAtUnixMs: 1,
   content: { route: { final: { type: 'outbound', outbound: 'proxy' } } },
   capabilities: {} as ProxyConfigProfile['capabilities'],
 }));
@@ -220,7 +220,7 @@ export const syncSubscription = async (id: string): Promise<SubscriptionProfile>
     if (new URLSearchParams(location.search).has('sync-error')) throw new Error('来源暂时不可达');
     if (mixedCards && source.targetProxyConfigId) return structuredClone(source);
     profiles.push({id:'guide-profile',name:source.name,active:false,kernel:'zero',format:'zero',
-      updatedAtUnixMs:3,content:{},capabilities:{} as ProxyConfigProfile['capabilities']});
+      updatedAtUnixMs:3,createdAtUnixMs:3,content:{},capabilities:{} as ProxyConfigProfile['capabilities']});
     source.targetProxyConfigId = 'guide-profile';
     proxyConfigSignal.markChanged(true);
     return structuredClone(source);

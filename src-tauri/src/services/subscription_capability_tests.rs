@@ -96,6 +96,7 @@ fn subscription_unexpected_304_is_rejected_and_existing_material_is_untouched() 
             active: false,
             managed_source: None,
             updated_at_unix_ms: 1,
+            created_at_unix_ms: 1,
             capabilities: Default::default(),
         });
     let previous = serde_json::to_value(state.proxy_configs().lock().unwrap().clone()).unwrap();

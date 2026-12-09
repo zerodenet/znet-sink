@@ -25,6 +25,7 @@ fn profile(active: bool) -> ProxyConfigProfile {
         active,
         managed_source: None,
         updated_at_unix_ms: 1,
+        created_at_unix_ms: 1,
         capabilities: ProxyConfigCapabilities::default(),
     }
 }
@@ -127,6 +128,37 @@ fn new_profile_is_inactive_and_roundtrips_native_u64_and_omitted_fields_through_
     assert_eq!(next.source_json, result.snapshot.source_json);
     assert!(f.state.configuration().transaction().is_none());
 }
+#[test]
+fn creating_a_manual_config_records_creation_time_and_renames_keep_it() {
+    let f = fixture(vec![], vec![]);
+    let before = snapshot(&f.state, None).unwrap();
+    let created = save(&f.state, input(&before, "created", &source().to_string())).unwrap();
+    let created_id = created.snapshot.target_id.clone().unwrap();
+    let created_profile = current(&f)
+        .into_iter()
+        .find(|profile| profile.id == created_id)
+        .unwrap();
+    assert!(created_profile.created_at_unix_ms > 0);
+    assert!(created_profile.created_at_unix_ms <= created_profile.updated_at_unix_ms);
+
+    let rename_target = snapshot(&f.state, Some(&created_id)).unwrap();
+    save(
+        &f.state,
+        input(&rename_target, "renamed", &source().to_string()),
+    )
+    .unwrap();
+    let renamed = current(&f)
+        .into_iter()
+        .find(|profile| profile.id == created_id)
+        .unwrap();
+    assert_eq!(renamed.name, "renamed");
+    assert_eq!(
+        renamed.created_at_unix_ms,
+        created_profile.created_at_unix_ms
+    );
+    assert!(renamed.updated_at_unix_ms > created_profile.updated_at_unix_ms);
+}
+
 #[test]
 fn active_local_edit_retains_selection_and_runtime_proxy_owner_without_rewriting_settings() {
     let f = fixture(vec![profile(true)], vec![]);

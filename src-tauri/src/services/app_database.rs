@@ -15,7 +15,7 @@ use crate::models::subscription::SubscriptionProfile;
 use super::domain_store;
 
 const DATABASE_FILE: &str = "znet-sink.db";
-const SCHEMA_VERSION: i32 = 5;
+const SCHEMA_VERSION: i32 = 6;
 
 pub(crate) mod inspection;
 pub(crate) mod ordinary_recovery;
@@ -242,10 +242,32 @@ fn migrate_schema(connection: &mut Connection, dir: &Path) -> AppResult<()> {
     transaction
         .execute_batch(ordinary_recovery::SCHEMA)
         .map_err(|error| database_error(dir, error))?;
+    if version < 6 {
+        backfill_proxy_config_creation_time(&transaction, dir)?;
+    }
     transaction
         .pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(|error| database_error(dir, error))?;
     commit_and_restrict(transaction, dir)
+}
+
+/// v6: seed `createdAtUnixMs` for configurations stored before the field
+/// existed. The row's last modification time is the only creation hint old
+/// data carries, so it becomes the backfilled creation time. The JSON predicate
+/// keeps the step idempotent: rows that already carry the field are untouched,
+/// so reopening an upgraded database never rewrites a real creation time.
+const PROXY_CONFIG_BACKFILL_CREATION_TIME_SQL: &str = r#"
+UPDATE proxy_configs SET payload_json = json_set(
+    payload_json, '$.createdAtUnixMs',
+    COALESCE(json_extract(payload_json, '$.updatedAtUnixMs'), 0))
+WHERE json_valid(payload_json)
+  AND COALESCE(json_type(payload_json, '$.createdAtUnixMs'), 'null') = 'null'"#;
+
+fn backfill_proxy_config_creation_time(transaction: &Transaction<'_>, dir: &Path) -> AppResult<()> {
+    transaction
+        .execute(PROXY_CONFIG_BACKFILL_CREATION_TIME_SQL, [])
+        .map_err(|error| database_error(dir, error))?;
+    Ok(())
 }
 
 fn import_legacy_json_once(connection: &mut Connection, dir: &Path) -> AppResult<()> {
@@ -265,6 +287,13 @@ fn import_legacy_json_once(connection: &mut Connection, dir: &Path) -> AppResult
     let mut proxy_configs: Vec<ProxyConfigProfile> =
         domain_store::load_legacy_vec(&domain_store::legacy_proxy_configs_path(dir))?;
     normalize_active_profile(&mut proxy_configs);
+    // Legacy JSON rows predate the creation-time field, so the imported record
+    // keeps its last modification time as its creation time.
+    for profile in &mut proxy_configs {
+        if profile.created_at_unix_ms == 0 {
+            profile.created_at_unix_ms = profile.updated_at_unix_ms;
+        }
+    }
     let proxy_ids = proxy_configs
         .iter()
         .map(|profile| profile.id.as_str())
@@ -353,6 +382,21 @@ fn load_subscriptions(connection: &Connection) -> AppResult<Vec<SubscriptionProf
     Ok(result)
 }
 
+/// Whole-record replacement that never re-writes a stored creation time. A
+/// caller that carries a real `createdAtUnixMs` wins; a zero/absent value in
+/// the incoming payload keeps the stored one, so renames, content edits,
+/// subscription syncs and recovery rewrites cannot move the import time.
+const PROXY_CONFIG_UPSERT_SQL: &str = r#"
+INSERT INTO proxy_configs(id, position, active, payload_json) VALUES(?1, ?2, ?3, ?4)
+ON CONFLICT(id) DO UPDATE SET
+    position=excluded.position, active=excluded.active,
+    payload_json = CASE
+        WHEN COALESCE(json_extract(excluded.payload_json, '$.createdAtUnixMs'), 0) > 0
+            THEN excluded.payload_json
+        ELSE json_set(excluded.payload_json, '$.createdAtUnixMs',
+            COALESCE(json_extract(proxy_configs.payload_json, '$.createdAtUnixMs'), 0))
+    END"#;
+
 fn replace_proxy_configs(
     transaction: &Transaction<'_>,
     items: &[ProxyConfigProfile],
@@ -365,11 +409,7 @@ fn replace_proxy_configs(
         )
         .map_err(database_error_without_path)?;
     let mut insert = transaction
-        .prepare_cached(
-            "INSERT INTO proxy_configs(id, position, active, payload_json) VALUES(?1, ?2, ?3, ?4) \
-             ON CONFLICT(id) DO UPDATE SET \
-                 position=excluded.position, active=excluded.active, payload_json=excluded.payload_json",
-        )
+        .prepare_cached(PROXY_CONFIG_UPSERT_SQL)
         .map_err(database_error_without_path)?;
     let mut mark = transaction
         .prepare_cached("INSERT INTO incoming_proxy_configs(id) VALUES(?1)")
@@ -574,6 +614,7 @@ fn restrict_database_permissions(_path: &Path) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     fn test_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("znet-sink-{name}-{}", std::process::id()));
@@ -628,6 +669,136 @@ mod tests {
 
         drop(connection);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn schema_v5_backfills_config_creation_time_from_updated_at() {
+        let dir = test_dir("sqlite-created-at-backfill");
+        fs::create_dir_all(&dir).unwrap();
+        let path = database_path(&dir);
+        let legacy_payload = legacy_payload("legacy-config", 1_700_000_000_123);
+        {
+            let connection = Connection::open(&path).unwrap();
+            connection.execute_batch(SCHEMA_V1).unwrap();
+            connection
+                .pragma_update(None, "application_id", APPLICATION_ID)
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO proxy_configs(id, position, active, payload_json) \
+                     VALUES(?1, 0, 1, ?2)",
+                    params!["legacy-config", legacy_payload],
+                )
+                .unwrap();
+            // The database exactly as the previous schema version left it.
+            connection.pragma_update(None, "user_version", 5).unwrap();
+        }
+
+        let migrated = load_domain_data(&dir).unwrap();
+        assert_eq!(migrated.proxy_configs.len(), 1);
+        assert_eq!(
+            migrated.proxy_configs[0].created_at_unix_ms,
+            1_700_000_000_123
+        );
+        assert_eq!(
+            migrated.proxy_configs[0].updated_at_unix_ms,
+            1_700_000_000_123
+        );
+        assert_eq!(stored_schema_version(&path), SCHEMA_VERSION);
+        assert_eq!(
+            stored_payload(&path, "legacy-config")["createdAtUnixMs"],
+            serde_json::json!(1_700_000_000_123u64)
+        );
+
+        // Reopening an already migrated database is a no-op for stored fields.
+        let before = stored_payload(&path, "legacy-config");
+        let reopened = load_domain_data(&dir).unwrap();
+        assert_eq!(
+            reopened.proxy_configs[0].created_at_unix_ms,
+            1_700_000_000_123
+        );
+        assert_eq!(stored_payload(&path, "legacy-config"), before);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_json_config_uses_its_updated_time_as_creation_time() {
+        let dir = test_dir("sqlite-legacy-created-at");
+        fs::create_dir_all(&dir).unwrap();
+        let payload = legacy_payload("legacy-json", 1_600_000_000_000);
+        fs::write(
+            domain_store::legacy_proxy_configs_path(&dir),
+            format!("[{payload}]"),
+        )
+        .unwrap();
+
+        let imported = load_domain_data(&dir).unwrap();
+        assert_eq!(imported.proxy_configs.len(), 1);
+        assert_eq!(
+            imported.proxy_configs[0].created_at_unix_ms,
+            1_600_000_000_000
+        );
+        assert_eq!(
+            imported.proxy_configs[0].updated_at_unix_ms,
+            1_600_000_000_000
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn saving_an_existing_config_never_overwrites_its_creation_time() {
+        let dir = test_dir("sqlite-created-at-preserved");
+        let mut original = proxy_profile("kept-config");
+        original.created_at_unix_ms = 1_700_000_000_000;
+        original.updated_at_unix_ms = 1_700_000_000_000;
+        save_proxy_configs(&dir, &[original]).unwrap();
+
+        let mut renamed = proxy_profile("kept-config");
+        renamed.name = "Renamed".into();
+        renamed.updated_at_unix_ms = 1_700_000_123_456;
+        // Even a caller that forgot the field may not erase a stored creation time.
+        renamed.created_at_unix_ms = 0;
+        save_proxy_configs(&dir, &[renamed]).unwrap();
+
+        let reloaded = load_domain_data(&dir).unwrap();
+        assert_eq!(reloaded.proxy_configs[0].name, "Renamed");
+        assert_eq!(
+            reloaded.proxy_configs[0].created_at_unix_ms,
+            1_700_000_000_000
+        );
+        assert_eq!(
+            reloaded.proxy_configs[0].updated_at_unix_ms,
+            1_700_000_123_456
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A v5 record: the payload has no `createdAtUnixMs` key at all.
+    fn legacy_payload(id: &str, updated_at: u64) -> String {
+        let mut value = serde_json::to_value(proxy_profile(id)).unwrap();
+        value["updatedAtUnixMs"] = serde_json::json!(updated_at);
+        value.as_object_mut().unwrap().remove("createdAtUnixMs");
+        assert!(value.get("createdAtUnixMs").is_none());
+        serde_json::to_string(&value).unwrap()
+    }
+
+    fn stored_schema_version(path: &Path) -> i32 {
+        let connection = Connection::open(path).unwrap();
+        connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap()
+    }
+
+    fn stored_payload(path: &Path, id: &str) -> Value {
+        let connection = Connection::open(path).unwrap();
+        let payload: String = connection
+            .query_row(
+                "SELECT payload_json FROM proxy_configs WHERE id = ?1",
+                params![id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        serde_json::from_str(&payload).unwrap()
     }
 
     #[test]
@@ -870,6 +1041,7 @@ mod tests {
             active: true,
             managed_source: None,
             updated_at_unix_ms: 1,
+            created_at_unix_ms: 1,
             capabilities: Default::default(),
         }
     }

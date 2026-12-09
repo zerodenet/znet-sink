@@ -25,6 +25,7 @@ fn profile(id: &str, active: bool) -> ProxyConfigProfile {
         active,
         managed_source: None,
         updated_at_unix_ms: u64::MAX,
+        created_at_unix_ms: u64::MAX,
         capabilities: ProxyConfigCapabilities::default(),
     }
 }

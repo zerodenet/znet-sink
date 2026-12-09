@@ -24,6 +24,7 @@ fn domain_store_roundtrips_profiles() {
             active: true,
             managed_source: None,
             updated_at_unix_ms: 1,
+            created_at_unix_ms: 1,
             capabilities: ProxyConfigCapabilities::default(),
         }],
     )
@@ -258,6 +259,7 @@ fn proxy_profile(id: &str) -> ProxyConfigProfile {
         active: true,
         managed_source: None,
         updated_at_unix_ms: 1,
+        created_at_unix_ms: 1,
         capabilities: ProxyConfigCapabilities::default(),
     }
 }

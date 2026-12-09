@@ -167,8 +167,14 @@
 		}
 	}
 
-	function formatProfileTimestamp(updatedAtMs?: number | null): string {
-		if (!isSubscription) return formatLocalProfileImportTime(updatedAtMs);
+	function formatProfileTimestamp(updatedAtMs?: number | null, createdAtMs?: number | null): string {
+		if (!isSubscription) {
+			// Import time is the creation time the backend persists; older records
+			// without one fall back to the last modification time.
+			return formatLocalProfileImportTime(
+				createdAtMs && createdAtMs > 0 ? createdAtMs : updatedAtMs,
+			);
+		}
 		return formatRelativeUpdated(updatedAtMs);
 	}
 
@@ -881,7 +887,7 @@
 						{isSubscription ? '上次更新' : '导入时间'}
 					</span>
 					<span class="font-num tnum text-right text-[15px] leading-[20px] font-normal text-m-sub">
-						{formatProfileTimestamp(profile.updatedAtMs)}
+						{formatProfileTimestamp(profile.updatedAtMs, profile.createdAtMs)}
 					</span>
 				</div>
 			</Card>

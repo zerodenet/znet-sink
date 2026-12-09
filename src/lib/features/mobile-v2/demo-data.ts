@@ -51,6 +51,8 @@ export interface MobileProfileItem {
   usedBytes?: number;
   totalBytes?: number;
   expireAtUnixMs?: number;
+  /** Creation/import time of the configuration; 0 means unknown (fall back to updatedAtMs). */
+  createdAtMs?: number;
   updatedAtMs: number;
   lastSyncAtMs?: number | null;
   managedSource?: ManagedSubscriptionSource | null;
@@ -121,6 +123,7 @@ export const DEMO_PROFILES: MobileProfileItem[] = [
     usedBytes: 62_600_000_000,
     totalBytes: 200_000_000_000,
     expireAtUnixMs: Date.now() + 28 * 24 * 60 * 60 * 1000,
+    createdAtMs: Date.now() - 12 * 24 * 60 * 60 * 1000,
     updatedAtMs: Date.now() - 2 * 60 * 1000,
     lastSyncAtMs: Date.now() - 2 * 60 * 1000,
     active: true,
@@ -132,6 +135,7 @@ export const DEMO_PROFILES: MobileProfileItem[] = [
     url: 'https://self.example.net/s/landing01?token=self7742',
     nodeCount: 6,
     autoUpdateHours: 12,
+    createdAtMs: Date.now() - 40 * 24 * 60 * 60 * 1000,
     updatedAtMs: Date.now() - 26 * 60 * 60 * 1000,
     lastSyncAtMs: Date.now() - 26 * 60 * 60 * 1000,
     active: false,
@@ -141,6 +145,7 @@ export const DEMO_PROFILES: MobileProfileItem[] = [
     name: '备份源',
     kind: 'local',
     nodeCount: 8,
+    createdAtMs: Date.now() - 12 * 24 * 60 * 60 * 1000,
     updatedAtMs: Date.now() - 3 * 24 * 60 * 60 * 1000,
     active: false,
   },

@@ -2427,6 +2427,7 @@ export function mergeProxyConfigsWithSubscriptions(params: {
             prev.nodeCount ??
             (p.active ? activeNodeCount : 0),
           updatedAtMs: p.updatedAtUnixMs,
+          createdAtMs: p.createdAtUnixMs,
           managedSource: prev.managedSource ?? p.managedSource ?? null,
           active: p.active,
         };
@@ -2464,6 +2465,7 @@ export function mergeProxyConfigsWithSubscriptions(params: {
       totalBytes: linkedSub?.totalBytes,
       expireAtUnixMs: linkedSub?.expireAtUnixMs,
       updatedAtMs: p.updatedAtUnixMs,
+      createdAtMs: p.createdAtUnixMs,
       lastSyncAtMs: linkedSub?.lastSyncAtUnixMs ?? null,
       managedSource: linkedSub?.managedSource ?? p.managedSource ?? null,
       active: p.active,
@@ -6043,6 +6045,7 @@ class MobileV2AppStore {
         preserveRules: payload.preserveRules,
         preferProfileDns: payload.preferProfileDns,
         fetchSiteIcon: payload.fetchSiteIcon,
+        createdAtMs: Date.now(),
         updatedAtMs: Date.now(),
         lastSyncAtMs: Date.now(),
         active: true,
@@ -6164,6 +6167,7 @@ class MobileV2AppStore {
         nodeCount: 12,
         preserveRules,
         preferProfileDns,
+        createdAtMs: Date.now(),
         updatedAtMs: Date.now(),
         active: true,
       };
@@ -6240,6 +6244,7 @@ class MobileV2AppStore {
         nodeCount: 0,
         preserveRules,
         preferProfileDns,
+        createdAtMs: Date.now(),
         updatedAtMs: Date.now(),
         active: shouldActivate,
       };

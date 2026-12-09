@@ -390,6 +390,7 @@ mod tests {
                 prefer_profile_dns: None,
                 policy_selections: BTreeMap::new(),
                 updated_at_unix_ms: 1,
+                created_at_unix_ms: 1,
             };
             let profile_b = crate::models::proxy_config::ProxyConfigProfile {
                 id: "profile-b".into(),
@@ -411,6 +412,7 @@ mod tests {
                 prefer_profile_dns: None,
                 policy_selections: BTreeMap::new(),
                 updated_at_unix_ms: 2,
+                created_at_unix_ms: 2,
             };
             let state = AppState::with_domain_data(
                 crate::models::app_config::AppConfig::default(),

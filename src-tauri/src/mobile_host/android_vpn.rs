@@ -2542,6 +2542,7 @@ mod tests {
             preserve_rules: None,
             prefer_profile_dns: Some(true),
             updated_at_unix_ms: 0,
+            created_at_unix_ms: 0,
             capabilities: Default::default(),
         };
         let prepare = |profile| -> Value {
@@ -2795,6 +2796,7 @@ mod tests {
             preserve_rules: None,
             prefer_profile_dns: None,
             updated_at_unix_ms: 0,
+            created_at_unix_ms: 0,
             capabilities: crate::models::proxy_config::ProxyConfigCapabilities::default(),
         };
         let state = AppState::with_domain_data(app, vec![profile], vec![], vec![], vec![]);
@@ -3034,6 +3036,7 @@ mod tests {
                 preserve_rules: None,
                 prefer_profile_dns: None,
                 updated_at_unix_ms: 0,
+                created_at_unix_ms: 0,
                 capabilities: Default::default(),
             };
             AppState::with_domain_data(cfg, vec![profile], vec![], vec![], vec![])
@@ -3159,6 +3162,7 @@ mod tests {
             prefer_profile_dns: None,
             policy_selections: Default::default(),
             updated_at_unix_ms: 1,
+            created_at_unix_ms: 1,
             capabilities: Default::default(),
         };
         let state = AppState::with_domain_data(app, vec![profile], vec![], vec![], vec![]);

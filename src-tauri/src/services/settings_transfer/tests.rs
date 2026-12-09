@@ -355,6 +355,7 @@ fn source_metadata_version_change_rejects_an_otherwise_matching_scope() {
         active: true,
         managed_source: None,
         updated_at_unix_ms: 1,
+        created_at_unix_ms: 1,
         capabilities: Default::default(),
     };
     let state =

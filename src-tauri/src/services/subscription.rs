@@ -8679,6 +8679,63 @@ mod tests {
         assert_eq!(error.code, "conflict");
     }
 
+    #[test]
+    fn subscription_sync_replaces_config_content_but_keeps_its_creation_time() {
+        let mut existing = proxy_profile("cfg-synced", true, None);
+        existing.created_at_unix_ms = 1_600_000_000_000;
+        existing.updated_at_unix_ms = 1_600_000_000_000;
+        let state = AppState::with_domain_data(
+            Default::default(),
+            vec![existing.clone()],
+            vec![],
+            vec![],
+            vec![],
+        );
+        let subscription = subscription_with_target("sub-synced", Some("cfg-synced"));
+
+        let first = prepare_synced_proxy_config_upsert(
+            &state,
+            &subscription,
+            "cfg-synced",
+            ParsedSubscriptionConfig {
+                content: json!({ "outbounds": [{ "tag": "direct", "protocol": { "type": "direct" } }] }),
+                format: "zero".into(),
+                rule_providers: vec![],
+                proxy_providers: vec![],
+                pending_clash_root: None,
+            },
+        )
+        .unwrap();
+        let (profiles, synced) = proxy_config::build_upsert_profiles(&[existing], first).unwrap();
+        assert_eq!(synced.created_at_unix_ms, 1_600_000_000_000);
+        assert!(synced.updated_at_unix_ms > 1_600_000_000_000);
+
+        // The next sync again replaces the whole record: creation time is stable.
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let second = prepare_synced_proxy_config_upsert(
+            &state,
+            &subscription,
+            "cfg-synced",
+            ParsedSubscriptionConfig {
+                content: json!({
+                    "outbounds": [
+                        { "tag": "proxy", "protocol": { "type": "direct" } },
+                        { "tag": "direct", "protocol": { "type": "direct" } }
+                    ]
+                }),
+                format: "zero".into(),
+                rule_providers: vec![],
+                proxy_providers: vec![],
+                pending_clash_root: None,
+            },
+        )
+        .unwrap();
+        let (_, resynced) = proxy_config::build_upsert_profiles(&profiles, second).unwrap();
+        assert_ne!(resynced.content, synced.content);
+        assert_eq!(resynced.created_at_unix_ms, 1_600_000_000_000);
+        assert!(resynced.updated_at_unix_ms > synced.updated_at_unix_ms);
+    }
+
     fn managed_source(
         plugin_id: &str,
         remote_subscription_id: &str,
@@ -8711,6 +8768,7 @@ mod tests {
             preserve_rules: None,
             prefer_profile_dns: None,
             updated_at_unix_ms: 1,
+            created_at_unix_ms: 1,
             capabilities: Default::default(),
         }
     }
@@ -9806,6 +9864,7 @@ proxy-groups:
             policy_selections: Default::default(),
             managed_source: None,
             updated_at_unix_ms: 1,
+            created_at_unix_ms: 1,
             capabilities: Default::default(),
         };
         let active_state = AppState::with_domain_data(
@@ -9914,6 +9973,7 @@ proxy-groups:
             policy_selections: Default::default(),
             managed_source: None,
             updated_at_unix_ms: 1,
+            created_at_unix_ms: 1,
             capabilities: Default::default(),
         };
         let mut socks_cfg = AppConfig::default();
@@ -9976,6 +10036,7 @@ proxy-groups:
             policy_selections: Default::default(),
             managed_source: None,
             updated_at_unix_ms: 1,
+            created_at_unix_ms: 1,
             capabilities: Default::default(),
         };
         let mut mixed_second_cfg = AppConfig::default();
@@ -10942,6 +11003,7 @@ rules:
             active: true,
             managed_source: None,
             updated_at_unix_ms: 1,
+            created_at_unix_ms: 1,
             capabilities: Default::default(),
         };
         let initial_sub = SubscriptionProfile {
@@ -14650,6 +14712,7 @@ rules:
             policy_selections: Default::default(),
             managed_source: None,
             updated_at_unix_ms: 1,
+            created_at_unix_ms: 1,
             capabilities: Default::default(),
         };
         crate::services::proxy_config::validate_profile_before_persist(
@@ -14849,6 +14912,7 @@ rules:
             policy_selections: Default::default(),
             managed_source: None,
             updated_at_unix_ms: 1,
+            created_at_unix_ms: 1,
             capabilities: Default::default(),
         };
         crate::services::proxy_config::validate_profile_before_persist(
@@ -15110,6 +15174,7 @@ rules:
             policy_selections: Default::default(),
             managed_source: None,
             updated_at_unix_ms: 1,
+            created_at_unix_ms: 1,
             capabilities: Default::default(),
         };
         crate::services::proxy_config::validate_profile_before_persist(
@@ -15259,6 +15324,7 @@ rules:
             policy_selections: Default::default(),
             managed_source: None,
             updated_at_unix_ms: 1,
+            created_at_unix_ms: 1,
             capabilities: Default::default(),
         };
         crate::services::proxy_config::validate_profile_before_persist(
@@ -15297,6 +15363,7 @@ rules:
             policy_selections: Default::default(),
             managed_source: None,
             updated_at_unix_ms: 1,
+            created_at_unix_ms: 1,
             capabilities: Default::default(),
         };
         let persist_err = crate::services::proxy_config::validate_profile_before_persist(

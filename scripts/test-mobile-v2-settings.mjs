@@ -2829,10 +2829,18 @@ test('DeepSeek QA fixes (#1, #2, #3, #4, #6, #7), AppBypassView segmented height
 
   // #7: ProfileDetailView local profile uses 导入 suffix & formatMobileErrorMessage
   const profileDetailView = readFileSync('src/lib/components/mobile-v2/profiles/ProfileDetailView.svelte', 'utf8');
-  assert.match(profileDetailView, /formatProfileTimestamp\(profile\.updatedAtMs\)/);
   assert.match(
     profileDetailView,
-    /if \(!isSubscription\) return formatLocalProfileImportTime\(updatedAtMs\);/,
+    /formatProfileTimestamp\(profile\.updatedAtMs, profile\.createdAtMs\)/,
+  );
+  assert.match(
+    profileDetailView,
+    /createdAtMs && createdAtMs > 0 \? createdAtMs : updatedAtMs/,
+    'local profile import time must prefer the persisted creation time and fall back to the last update time',
+  );
+  assert.match(
+    profileDetailView,
+    /return formatLocalProfileImportTime\(/,
     'local profile import time must render as an absolute date-time, subscriptions stay relative',
   );
   assert.match(profileDetailView, /return formatRelativeUpdated\(updatedAtMs\);/);
@@ -6913,6 +6921,24 @@ test('HomeView profile info card, inline refresh beside name, conditional traffi
   assert.equal(formatLocalProfileImportTime(null), '本地导入');
   assert.equal(formatLocalProfileImportTime(Number.NaN), '本地导入');
   assert.equal(formatLocalProfileImportTime(0), '本地导入');
+  // 1c. The detail page prefers the persisted creation time and only falls back
+  // to the last update time for records that predate it.
+  const detailImportTime = (createdAtMs, updatedAtMs) =>
+    formatLocalProfileImportTime(createdAtMs && createdAtMs > 0 ? createdAtMs : updatedAtMs);
+  assert.equal(detailImportTime(localImportAt, twoMinAgo), '2026/12/7 14:32');
+  const renamedAt = new Date(2026, 11, 20, 8, 0, 0).getTime();
+  assert.equal(detailImportTime(0, renamedAt), '2026/12/20 8:00');
+  assert.equal(detailImportTime(undefined, undefined), '本地导入');
+  // 1d. Backend creation time is carried through the TS type, the mapper and demo data.
+  const domainSrc = readFileSync('src/lib/types/domain.ts', 'utf8');
+  assert.match(domainSrc, /createdAtUnixMs: number;/);
+  const demoDataSrc = readFileSync('src/lib/features/mobile-v2/demo-data.ts', 'utf8');
+  assert.match(demoDataSrc, /createdAtMs\?: number;/);
+  assert.match(
+    demoDataSrc,
+    /createdAtMs: Date\.now\(\) - 12 \* 24 \* 60 \* 60 \* 1000/,
+    'demo local backup profile needs a real creation time older than its update time',
+  );
   assert.equal(
     canRefreshProfileSubscription({ kind: 'subscription', managedSource: null }),
     true,
@@ -8753,6 +8779,8 @@ test('Pre-push audit fixes #1-#4: Android TUN receipt confirmation, managed subs
 
   // Audit #3: Subscription sync time mapped from linkedSub.lastSyncAtUnixMs separately from config updatedAtUnixMs
   assert.match(stateSrc, /lastSyncAtMs:\s*linkedSub\?\.lastSyncAtUnixMs \?\? null/);
+  // Audit #3b: The config creation time is mapped for the detail page import time
+  assert.match(stateSrc, /createdAtMs:\s*p\.createdAtUnixMs/);
 
   // Audit #4: Quota-only traffic (unknown usage) must NOT render 0 B or 0%, while genuine 0 usage and missing traffic behave accurately
   const helpersJs = stripTypeScriptTypes(

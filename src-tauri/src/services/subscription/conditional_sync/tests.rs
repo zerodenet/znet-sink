@@ -20,6 +20,7 @@ fn fixture() -> (SubscriptionProfile, ProxyConfigProfile) {
         active: false,
         managed_source: None,
         updated_at_unix_ms: 8,
+        created_at_unix_ms: 8,
         capabilities: Default::default(),
     };
     (sub, profile)

@@ -447,6 +447,7 @@ async function openUiPolishFixture(
                   format: 'zero',
                   active: true,
                   updatedAtUnixMs: Date.now(),
+                  createdAtUnixMs: Date.now(),
                   content: {
                     outbounds: [
                       { tag: 'HK-01', protocol: { type: 'vless' } },

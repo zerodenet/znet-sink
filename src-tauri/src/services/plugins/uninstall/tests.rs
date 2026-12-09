@@ -45,6 +45,7 @@ fn fixture(active: bool) -> Fixture {
         active,
         managed_source: Some(owner.clone()),
         updated_at_unix_ms: 1,
+        created_at_unix_ms: 1,
         capabilities: Default::default(),
     };
     let s:SubscriptionProfile=serde_json::from_value(json!({"id":sub,"name":"Owned subscription","url":"secret-canary-token","enabled":true,"kernel":"zero","format":"zero","targetProxyConfigId":profile,"managedSource":owner,"updatedAtUnixMs":1,"lastSyncAtUnixMs":null,"lastError":null})).unwrap();

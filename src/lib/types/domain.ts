@@ -14,6 +14,8 @@ export interface ProxyConfigProfile {
   preserveRules?: boolean;
   /** Whether to prefer DNS configuration bundled in this local config (default false). */
   preferProfileDns?: boolean;
+  /** Creation/import time; stable across renames and content updates. */
+  createdAtUnixMs: number;
   updatedAtUnixMs: number;
   capabilities: ProxyConfigCapabilities;
 }
