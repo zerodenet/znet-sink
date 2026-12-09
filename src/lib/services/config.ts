@@ -184,9 +184,9 @@ export async function getRouteEditorSnapshot(configId: string): Promise<RouteEdi
   return invoke('gui_route_editor_snapshot', { configId });
 }
 
-export async function saveRouteEditor(input: SaveRoutesInput): Promise<SaveRoutesOutcome> {
+export async function saveRouteEditor(input: SaveRoutesInput, origin?: object): Promise<SaveRoutesOutcome> {
   const outcome = await invoke<SaveRoutesOutcome>('gui_route_editor_save', { input });
-  proxyConfigSignal.markChanged(outcome.applied);
+  proxyConfigSignal.markChanged(outcome.applied, origin);
   ruleSetSignal.markChanged();
   checkApply(outcome.applyOutcome);
   return outcome;

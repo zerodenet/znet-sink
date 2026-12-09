@@ -45,7 +45,7 @@ export interface RouteSnapshotView {
 
 export interface RoutePorts {
   snapshot(configId: string): Promise<RouteEditorSnapshot>;
-  save(input: SaveRoutesInput): Promise<SaveRoutesOutcome>;
+  save(input: SaveRoutesInput, origin?: object): Promise<SaveRoutesOutcome>;
 }
 
 export interface RouteView {

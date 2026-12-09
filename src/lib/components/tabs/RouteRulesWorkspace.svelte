@@ -228,8 +228,10 @@
       view = value;
     });
     void loadCurrent();
-    const offSource = proxyConfigSignal.onActiveChanged(() => {
-      if (!view.dirty && view.phase === 'editing') {
+    const offSource = proxyConfigSignal.onActiveChanged(({ origin }) => {
+      // The save receipt and snapshot readback own this editor's refresh.
+      if (origin === editor) return;
+      if (!view.dirty && !busy) {
         void loadCurrent();
       } else {
         editor.sourceChanged();

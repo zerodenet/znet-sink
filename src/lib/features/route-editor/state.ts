@@ -289,9 +289,10 @@ export class RouteEditor {
         rules: parsedRules,
         finalAction: cloneAction(this.view.finalAction),
         attachBuiltinRuleSetIds,
-      });
+      }, this);
       if (epoch !== this.epoch) return false;
       const fresh = toSnapshotView(await this.ports.snapshot(snapshot.configId));
+      if (epoch !== this.epoch) return false;
       this.view = {
         ...initial(),
         phase: 'saved',

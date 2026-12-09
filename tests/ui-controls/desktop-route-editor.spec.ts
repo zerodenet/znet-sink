@@ -139,6 +139,7 @@ for (const [width, height, theme] of [
   [900, 650, 'light'],
   [900, 650, 'dark'],
   [1200, 800, 'light'],
+  [1200, 800, 'dark'],
 ] as const) {
   test(`desktop route rules workspace add/edit/reorder/save flow at ${width}x${height} (${theme})`, async ({
     page,
@@ -200,6 +201,19 @@ for (const [width, height, theme] of [
     // 4. Direct save into ProxyConfig
     await saveBtn.click();
     await expect(footer).toContainText('已直接保存');
+    await expect(workspace.getByText('活动代理配置已变化，刷新可载入最新路由规则。')).toHaveCount(0);
+    await page.screenshot({ path: testInfo.outputPath(`route-save-success-${width}-${theme}.png`), animations: 'disabled' });
+
+    // An external update with no draft reloads automatically; a dirty draft stays protected.
+    const reads = await control(page, c => c.calls.filter((call: any) => call.kind === 'snapshot').length);
+    await control(page, c => c.externalChange());
+    await expect.poll(() => control(page, c => c.calls.filter((call: any) => call.kind === 'snapshot').length)).toBeGreaterThan(reads as number);
+    await expect(workspace.getByText('活动代理配置已变化，刷新可载入最新路由规则。')).toHaveCount(0);
+    await workspace.getByLabel('规则 1 原生 JSON').fill('{"condition":{"type":"domain","values":["draft.test"]},"action":{"type":"direct"}}');
+    await control(page, c => c.externalChange());
+    await expect(workspace.getByText('活动代理配置已变化，刷新可载入最新路由规则。')).toBeVisible();
+    await expect(saveBtn).toHaveCount(0);
+    await expect(footer.getByRole('button', { name: '重新载入规则' })).toBeEnabled();
   });
 }
 

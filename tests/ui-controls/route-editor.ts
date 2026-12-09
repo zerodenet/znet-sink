@@ -1,3 +1,4 @@
+import { proxyConfigSignal } from '../../src/lib/services/proxy-config-signal.svelte';
 import type { RoutePorts } from '../../src/lib/features/route-editor/types';
 import type { RouteEditorSnapshot, RouteRuleRow, SaveRoutesInput, SaveRoutesOutcome } from '../../src/lib/types/domain';
 
@@ -26,6 +27,7 @@ let currentRows: RouteRuleRow[] = [
 const control = {
   calls: [] as { kind: string; input: unknown }[],
   readonly: false,
+  externalChange() { proxyConfigSignal.markChanged(true); },
   get readOnly() {
     return this.readonly;
   },
@@ -57,13 +59,14 @@ export const routeEditorPorts: RoutePorts = {
       builtinRuleSets: [],
     };
   },
-  save: async (input: SaveRoutesInput): Promise<SaveRoutesOutcome> => {
+  save: async (input: SaveRoutesInput, origin?: object): Promise<SaveRoutesOutcome> => {
     control.calls.push({ kind: 'save', input: structuredClone(input) });
     if (input.expectedRevision !== revision) {
       throw { code: 'route_editor_conflict', message: 'revision conflict' };
     }
     currentRows = structuredClone(input.rules);
     revision += 1;
+    proxyConfigSignal.markChanged(true, origin);
     return {
       configId: input.configId,
       revision,

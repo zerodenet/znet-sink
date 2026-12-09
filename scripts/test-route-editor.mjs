@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import ts from 'typescript';
 import { readFileSync } from 'node:fs';
 import { RouteEditor } from '../src/lib/features/route-editor/state.ts';
 import { summarizeRuleJson, formatSimpleRuleJson } from '../src/lib/features/route-editor/summary.ts';
@@ -161,4 +162,71 @@ test('C2 unified target metadata preserves direct/reject semantics, local endpoi
   await f.editor.save();
   const saveCall = f.calls.find((c) => c[0] === 'save')[1];
   assert.deepEqual(saveCall.finalAction, { type: 'route', outbound: 'Starters' });
+});
+
+function loadService(file, deps = {}) {
+  const { outputText } = ts.transpileModule(readFileSync(file, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const exports = {};
+  new Function('require', 'exports', '$state', outputText)((name) => {
+    assert.ok(name in deps, name);
+    return deps[name];
+  }, exports, value => value);
+  return exports;
+}
+
+test('real save service publishes its owner without swallowing active-config notifications', async () => {
+  const { proxyConfigSignal } = loadService('src/lib/services/proxy-config-signal.svelte.ts');
+  const { checkApply } = loadService('src/lib/services/apply-outcome.ts');
+  let outcome = { configId: 'main', revision: 4, applied: true, applyOutcome: { status: 'succeeded' } };
+  const service = loadService('src/lib/services/config.ts', {
+    './apply-outcome': { checkApply }, '@tauri-apps/api/core': { invoke: async () => outcome },
+    './core-events.svelte': { coreEvents: {} }, './proxy-config-signal.svelte': { proxyConfigSignal },
+    './rule-set-signal.svelte': { ruleSetSignal: { markChanged() {} } }, './tun': {},
+  });
+  const f = fixture();
+  f.ports.save = service.saveRouteEditor;
+  let notices = 0;
+  proxyConfigSignal.onActiveChanged(({ origin }) => {
+    notices++;
+    if (origin !== f.editor) f.editor.sourceChanged();
+  });
+  await f.editor.load('main');
+  f.editor.add();
+  assert.equal(await f.editor.save(), true);
+  assert.equal(notices, 1);
+  assert.equal(proxyConfigSignal.revision, 1);
+  assert.equal(f.editor.view.conflict, false);
+  assert.equal(f.editor.view.dirty, false);
+  assert.equal(f.editor.view.phase, 'saved');
+  f.editor.add();
+  outcome = { ...outcome, applied: false, applyOutcome: { status: 'failed', message: 'rejected' } };
+  assert.equal(await f.editor.save(), false);
+  assert.equal(f.editor.view.dirty, true);
+  assert.match(f.editor.view.message, /rejected/);
+  proxyConfigSignal.markChanged(true);
+  assert.equal(f.editor.view.conflict, true);
+});
+
+test('external change during save or readback preserves draft and invalidates late success', async () => {
+  for (const boundary of ['save', 'snapshot']) {
+    const f = fixture();
+    await f.editor.load('main');
+    f.editor.add();
+    let resume;
+    const pending = new Promise(resolve => { resume = resolve; });
+    let entered;
+    const started = new Promise(resolve => { entered = resolve; });
+    const original = f.ports[boundary];
+    f.ports[boundary] = async (...args) => { entered(); await pending; return original(...args); };
+    const saving = f.editor.save();
+    await started;
+    f.editor.sourceChanged();
+    resume();
+    assert.equal(await saving, false);
+    assert.equal(f.editor.view.conflict, true);
+    assert.equal(f.editor.view.dirty, true);
+    assert.equal(f.editor.view.rows.length, 2);
+  }
 });
