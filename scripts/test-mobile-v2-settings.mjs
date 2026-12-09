@@ -6667,18 +6667,22 @@ test('HomeView profile info card, inline refresh beside name, conditional traffi
   assert.doesNotMatch(profileCardSection, /<RegionBadge\b/, 'profile card must not keep the old node row below config');
   assert.doesNotMatch(profileCardSection, /上次延迟/, 'profile card must not keep old latency row');
 
-  // 3. Profile info card: avatar, name + blue RotateCw refresh beside name (unmanaged remote subscriptions only), only ChevronRight on right
+  // 3. Profile info card: avatar, name + fusion subscription-list download icon beside name (unmanaged remote subscriptions only), only ChevronRight on right
   assert.match(profileCardSection, /<ProfileAvatar[\s\S]*?seed=\{activeProfile\.id\}[\s\S]*?size="lg"/);
   assert.match(
     profileCardSection,
-    /\{activeProfile\.name\}[\s\S]*?\{#if canRefreshActiveProfile\}[\s\S]*?data-home-profile-refresh[\s\S]*?text-m-blue[\s\S]*?<RotateCw/,
-    'blue RotateCw refresh button must sit right beside activeProfile.name and only render for unmanaged remote subscriptions',
+    /\{activeProfile\.name\}[\s\S]*?\{#if canRefreshActiveProfile\}[\s\S]*?data-home-profile-refresh[\s\S]*?<svg[\s\S]*?viewBox="0 0 24 24"[\s\S]*?#D7E6FF[\s\S]*?#B7D0FF[\s\S]*?#8FB4FF[\s\S]*?#0A66FF/,
+    'fusion subscription-update SVG icon must sit right beside activeProfile.name and only render for unmanaged remote subscriptions',
   );
   assert.match(homeSrc, /canRefreshProfileSubscription\(activeProfile\)/);
   assert.match(homeSrc, /isManagedProfileSource\(activeProfile\)/);
   assert.match(homeSrc, /formatProfileTimestamp\(activeProfile\)/);
   assert.match(profileCardSection, /<ChevronRight\b/);
-  assert.doesNotMatch(homeSrc, /\b(ChevronDown|ChevronUp|Ellipsis|RefreshCw)\b/, 'HomeView must not render dropdown chevrons, three-dot menus, or RefreshCw');
+  assert.doesNotMatch(
+    homeSrc,
+    /\b(ChevronDown|ChevronUp|Ellipsis|RefreshCw|RotateCw)\b/,
+    'HomeView must not render dropdown chevrons, three-dot menus, RefreshCw, or RotateCw',
+  );
 
   // 4. Separate click targets: card jump opens profiles/nodes; refresh button stops propagation and guards against managed/local configs
   assert.match(profileCardSection, /data-home-profile-jump[\s\S]*?onclick=\{\(\) => mobileNav\.openProfiles\(\)\}/);

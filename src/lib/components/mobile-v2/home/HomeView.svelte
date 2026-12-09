@@ -7,7 +7,6 @@
 		Layers,
 		List,
 		Plus,
-		RotateCw,
 	} from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
 	import { Switch } from '$lib/components/ui/switch';
@@ -265,12 +264,44 @@
 										}}
 										class="pointer-events-auto relative -my-0.5 inline-grid size-6 flex-none place-items-center rounded-full text-m-blue transition-opacity duration-150 after:absolute after:-inset-y-2.5 after:-left-1 after:-right-3 after:content-[''] active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 									>
-										<RotateCw
-											size={15}
-											strokeWidth={2.1}
-											class={isUpdatingActiveProfile ? 'animate-spin' : ''}
+										<svg
+											viewBox="0 0 24 24"
+											fill="none"
+											width="22"
+											height="22"
+											class="size-[22px] transition-opacity duration-150 {isUpdatingActiveProfile
+												? 'opacity-55'
+												: ''}"
 											aria-hidden="true"
-										/>
+										>
+											<path
+												d="M5.2 2.8h8.4L19.2 8.2v11.3c0 1.6-1.2 2.7-2.8 2.7H5.2c-1.6 0-2.8-1.1-2.8-2.7V5.5c0-1.6 1.2-2.7 2.8-2.7Z"
+												fill="#D7E6FF"
+											/>
+											<path d="M13.6 3v3.4c0 1 .8 1.8 1.8 1.8h3.5" fill="#B7D0FF" />
+											<path
+												d="M13.6 2.9v3.3c0 1.05.75 1.8 1.8 1.8h3.4"
+												stroke="#8FB4FF"
+												stroke-width="1.25"
+												stroke-linejoin="round"
+											/>
+											<rect x="5.1" y="8.3" width="5.6" height="1.7" rx="0.85" fill="#8FB4FF" />
+											<rect x="5.1" y="11.6" width="7.1" height="1.7" rx="0.85" fill="#8FB4FF" />
+											<rect x="5.1" y="14.9" width="4.6" height="1.7" rx="0.85" fill="#8FB4FF" />
+											<path
+												d="M16.3 10.2v6.1"
+												stroke="#0A66FF"
+												stroke-width="2"
+												stroke-linecap="round"
+											/>
+											<path
+												d="M13.7 13.7 16.3 16.4 18.9 13.7"
+												stroke="#0A66FF"
+												stroke-width="2"
+												stroke-linecap="round"
+												stroke-linejoin="round"
+											/>
+										</svg>
 									</button>
 								{/if}
 							</div>
