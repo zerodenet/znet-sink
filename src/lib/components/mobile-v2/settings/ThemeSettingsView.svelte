@@ -14,6 +14,7 @@
 	interface ThemeTileSpec {
 		id: ResolvedMobileTheme;
 		label: string;
+		span: 'col-span-2' | 'col-span-3';
 		ground: string;
 		card: string;
 		cardBorder: string;
@@ -21,12 +22,14 @@
 		mutedBar: string;
 		accentPill: string;
 		dot: string;
+		pastelSwatches?: readonly string[];
 	}
 
 	const THEME_TILES: readonly ThemeTileSpec[] = [
 		{
 			id: 'light',
 			label: '浅色',
+			span: 'col-span-3',
 			ground: '#F2F2F7',
 			card: '#FFFFFF',
 			cardBorder: 'rgba(0, 0, 0, 0.06)',
@@ -38,6 +41,7 @@
 		{
 			id: 'dark',
 			label: '深色',
+			span: 'col-span-3',
 			ground: '#0A0A0C',
 			card: '#151518',
 			cardBorder: 'rgba(255, 255, 255, 0.08)',
@@ -49,6 +53,7 @@
 		{
 			id: 'orange',
 			label: '暖橙',
+			span: 'col-span-2',
 			ground: '#F3EFEA',
 			card: '#FFFFFF',
 			cardBorder: 'rgba(64, 40, 16, 0.08)',
@@ -60,6 +65,7 @@
 		{
 			id: 'pink',
 			label: '樱粉',
+			span: 'col-span-2',
 			ground: '#FBF1F4',
 			card: '#FFFFFF',
 			cardBorder: 'rgba(90, 24, 48, 0.08)',
@@ -71,6 +77,7 @@
 		{
 			id: 'lavender',
 			label: '雾紫',
+			span: 'col-span-2',
 			ground: '#F1EEF9',
 			card: '#FFFFFF',
 			cardBorder: 'rgba(46, 32, 110, 0.08)',
@@ -78,6 +85,31 @@
 			mutedBar: '#655F7C',
 			accentPill: '#5242B8',
 			dot: '#E39A63',
+		},
+		{
+			id: 'mint',
+			label: '青绿',
+			span: 'col-span-3',
+			ground: 'linear-gradient(128deg, #ACE5D2 0%, #D8F1E7 54%, #F4DEC9 100%)',
+			card: 'rgba(255, 255, 255, 0.84)',
+			cardBorder: 'rgba(21, 94, 73, 0.10)',
+			textBar: '#102A23',
+			mutedBar: '#4B695F',
+			accentPill: '#158263',
+			dot: '#1FA07B',
+		},
+		{
+			id: 'peach',
+			label: '桃紫',
+			span: 'col-span-3',
+			ground: 'linear-gradient(125deg, #FAE1DA 0%, #FBF5FA 50%, #DFD8F7 100%)',
+			card: 'rgba(255, 255, 255, 0.90)',
+			cardBorder: 'rgba(92, 68, 138, 0.09)',
+			textBar: '#211B30',
+			mutedBar: '#60577A',
+			accentPill: '#0EA7F7',
+			dot: '#8E7CF0',
+			pastelSwatches: ['#BFE7FF', '#DDD3FF', '#C2F2DC', '#FBD0E8', '#FBEAA6'],
 		},
 	];
 
@@ -129,7 +161,7 @@
 			</div>
 		</Card>
 
-		<!-- Section label + Card 2: 2+3 5-Theme Visual Preview Grid -->
+		<!-- Section label + Card 2: 2+3+2 7-Theme Visual Preview Grid -->
 		<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
 			选择主题
 		</div>
@@ -148,9 +180,7 @@
 						value={opt.id}
 						aria-label={opt.label}
 						onclick={() => handleSelectTile(opt.id)}
-						class="group flex flex-col items-center gap-2 rounded-[12px] transition-[opacity,transform,background-color] duration-150 outline-none active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue {isColorTheme
-							? 'col-span-2'
-							: 'col-span-3'} {dimmedForSystem ? 'opacity-60' : 'opacity-100'}"
+						class="group flex flex-col items-center gap-2 rounded-[12px] transition-[opacity,transform,background-color] duration-150 outline-none active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue {opt.span} {dimmedForSystem ? 'opacity-60' : 'opacity-100'}"
 					>
 						{#snippet children({ checked })}
 							{@const selected = checked || isActive}
@@ -176,7 +206,7 @@
 
 								<!-- Mini elevated card with 2 text lines -->
 								<span
-									class="block rounded-[8px] px-2 py-2"
+									class="block rounded-[8px] px-2 {opt.pastelSwatches ? 'py-1.5' : 'py-2'}"
 									style="background: {opt.card}; box-shadow: 0 0 0 1px {opt.cardBorder};"
 								>
 									<span
@@ -184,9 +214,19 @@
 										style="background: {opt.textBar};"
 									></span>
 									<span
-										class="mt-1.5 block h-[4px] w-4/5 rounded-full opacity-55"
+										class="{opt.pastelSwatches ? 'mt-1' : 'mt-1.5'} block h-[4px] w-4/5 rounded-full opacity-55"
 										style="background: {opt.mutedBar};"
 									></span>
+									{#if opt.pastelSwatches}
+										<span class="mt-1.5 flex items-center gap-1">
+											{#each opt.pastelSwatches as swatch, swatchIndex (swatchIndex)}
+												<span
+													class="h-[5px] flex-1 rounded-full"
+													style="background: {swatch};"
+												></span>
+											{/each}
+										</span>
+									{/if}
 								</span>
 
 								<!-- Bottom accent pill (left) + vivid dot (right) -->

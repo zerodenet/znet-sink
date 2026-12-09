@@ -539,7 +539,7 @@
 			? 'opacity-55'
 			: ''}"
 	>
-		<Card variant="mobile" class="min-w-0">
+		<Card variant="mobile" class="min-w-0 m-peach:bg-[#DCF1FF]/90">
 			<button
 				data-slot="surface-button"
 				type="button"
@@ -563,7 +563,7 @@
 			</button>
 		</Card>
 
-		<Card variant="mobile" class="min-w-0">
+		<Card variant="mobile" class="min-w-0 m-peach:bg-[#ECE4FF]/90">
 			<button
 				data-slot="surface-button"
 				type="button"
@@ -587,7 +587,7 @@
 			</button>
 		</Card>
 
-		<Card variant="mobile" class="min-w-0">
+		<Card variant="mobile" class="min-w-0 m-peach:bg-[#DAF7EA]/90">
 			<button
 				data-slot="surface-button"
 				type="button"

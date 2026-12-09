@@ -3,8 +3,8 @@ import {
 	setMobileSystemBarStyle,
 } from '$lib/features/mobile/runtime';
 
-export type MobileThemePref = 'system' | 'light' | 'dark' | 'orange' | 'pink' | 'lavender';
-export type ResolvedMobileTheme = 'light' | 'dark' | 'orange' | 'pink' | 'lavender';
+export type MobileThemePref = 'system' | 'light' | 'dark' | 'orange' | 'pink' | 'lavender' | 'mint' | 'peach';
+export type ResolvedMobileTheme = 'light' | 'dark' | 'orange' | 'pink' | 'lavender' | 'mint' | 'peach';
 
 export interface MobileSystemBarStyle {
 	dark: boolean;
@@ -20,6 +20,8 @@ export const MOBILE_THEME_BAR_STYLES: Record<ResolvedMobileTheme, MobileSystemBa
 	orange: { dark: false, barColor: '#F3EFEA', navBarColor: '#FFFFFF' },
 	pink: { dark: false, barColor: '#FBF1F4', navBarColor: '#FFFFFF' },
 	lavender: { dark: false, barColor: '#F1EEF9', navBarColor: '#FFFFFF' },
+	mint: { dark: false, barColor: '#E3F3EC', navBarColor: '#F8FCFA' },
+	peach: { dark: false, barColor: '#F6EEF7', navBarColor: '#FCFAFE' },
 };
 
 export function isMobileThemePref(value: unknown): value is MobileThemePref {
@@ -29,7 +31,9 @@ export function isMobileThemePref(value: unknown): value is MobileThemePref {
 		value === 'dark' ||
 		value === 'orange' ||
 		value === 'pink' ||
-		value === 'lavender'
+		value === 'lavender' ||
+		value === 'mint' ||
+		value === 'peach'
 	);
 }
 
@@ -59,6 +63,10 @@ export function getMobileThemeLabel(pref: MobileThemePref): string {
 			return '樱粉';
 		case 'lavender':
 			return '雾紫';
+		case 'mint':
+			return '青绿';
+		case 'peach':
+			return '桃紫';
 		case 'light':
 		default:
 			return '浅色';
@@ -80,6 +88,10 @@ export function getMobileThemeHelper(
 			return '樱粉外观 · 柔雾樱粉底色与高对比玫瑰粉强调';
 		case 'lavender':
 			return '雾紫外观 · 柔雾薰衣草底色与杏桃暖调，深鸢尾紫强调';
+		case 'mint':
+			return '青绿外观 · 柔和薄荷绿与暖桃光晕，深绿强调';
+		case 'peach':
+			return '桃紫外观 · 蜜桃与浅薰衣草粉彩底色，亮蓝强调';
 		case 'light':
 		default:
 			return '浅色外观 · 明亮通透，适合日间使用';

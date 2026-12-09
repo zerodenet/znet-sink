@@ -29,7 +29,7 @@
             || (window.matchMedia && window.matchMedia('(max-width: 640px)').matches);
           if (!isMobileLayout) return;
           var mt = localStorage.getItem('zero.mobile.theme');
-          if (mt === 'system' || mt === 'light' || mt === 'dark' || mt === 'orange' || mt === 'pink' || mt === 'lavender') {
+          if (mt === 'system' || mt === 'light' || mt === 'dark' || mt === 'orange' || mt === 'pink' || mt === 'lavender' || mt === 'mint' || mt === 'peach') {
             var resolvedMt = mt === 'system'
               ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
               : mt;

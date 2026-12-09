@@ -7,6 +7,8 @@
 @custom-variant m-orange (&:where([data-mobile-theme="orange"], [data-mobile-theme="orange"] *));
 @custom-variant m-pink (&:where([data-mobile-theme="pink"], [data-mobile-theme="pink"] *));
 @custom-variant m-lavender (&:where([data-mobile-theme="lavender"], [data-mobile-theme="lavender"] *));
+@custom-variant m-mint (&:where([data-mobile-theme="mint"], [data-mobile-theme="mint"] *));
+@custom-variant m-peach (&:where([data-mobile-theme="peach"], [data-mobile-theme="peach"] *));
 @custom-variant m-android (&:where([data-znet-platform="android"], [data-znet-platform="android"] *));
 
 @theme {
@@ -538,6 +540,173 @@
   --m-live-dot: #359B6C;
   --m-path-bg: #F5F2FB;
   --m-path-arrow: #C2BBD6;
+}
+
+:root[data-mobile-theme="mint"] {
+  color-scheme: light;
+  --m-bg: #E3F3EC;
+  --m-bg-image:
+    radial-gradient(circle at 96% 12%, rgba(246, 217, 201, 0.78) 0%, rgba(239, 228, 206, 0.36) 38%, rgba(239, 228, 206, 0) 68%),
+    radial-gradient(circle at 6% 84%, rgba(172, 229, 210, 0.48) 0%, rgba(172, 229, 210, 0) 58%),
+    linear-gradient(128deg, #D5EFE5 0%, #E5F4EE 52%, #F4E6DA 100%);
+  --m-card: rgba(255, 255, 255, 0.84);
+  --m-fill: #E1EFEA;
+  --m-seg: #D6E9E2;
+  --m-line: #D4E7E0;
+  --m-text: #102A23;
+  --m-body: #2A463E;
+  --m-sub: #446258;
+  --m-muted: #4B695F;
+  --m-dim: #9AB5AC;
+  --m-placeholder: #47655B;
+  --m-blue: #158263;
+  --m-blue-text: #147358;
+  --m-blue-soft: #DFF3EB;
+  --m-green: #22945B;
+  --m-green-text: #1A7546;
+  --m-amber: #C47A1C;
+  --m-amber-text: #945608;
+  --m-red: #C73E3A;
+  --m-red-text: #B32E2B;
+  --m-red-soft: #FDECEB;
+  --m-note-bg: #FBF1DF;
+  --m-note-fg: #7A4E0C;
+  --m-note-chip: #F3DFBE;
+  --m-disabled-bg: #D8EAE3;
+  --m-disabled-fg: #537066;
+  --m-current-outline: rgba(21, 130, 99, 0.30);
+  --m-accent-solid: #158263;
+  --m-accent-vivid: #1FA07B;
+  --m-elev: #FFFFFF;
+  --m-edge: rgba(21, 94, 73, 0.10);
+  --m-card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 2px 8px rgba(21, 94, 73, 0.05), 0 0 0 1px rgba(21, 94, 73, 0.06);
+  --m-chip-shadow: 0 1px 3px rgba(21, 94, 73, 0.07), 0 0 0 1px rgba(21, 94, 73, 0.06);
+  --m-card-active-ring: 0 0 0 1px rgba(21, 130, 99, 0.45), 0 0 0 4px rgba(21, 130, 99, 0.14);
+  --m-nav-shadow: 0 8px 24px rgba(21, 94, 73, 0.09);
+  --m-nav-active: #DCF1E9;
+  --m-seg-active: #FFFFFF;
+  --m-switch-off: #CBE2D9;
+  --m-sheet: #E6F4EE;
+  --m-scrim: rgba(15, 42, 34, 0.30);
+  --m-tile-blue: #1D8F73;
+  --m-tile-green: #22A06B;
+  --m-tile-indigo: #4D74B8;
+  --m-tile-purple: #7E66BD;
+  --m-tile-pink: #D96578;
+  --m-tile-orange: #DF8A43;
+  --m-tile-teal: #1E989C;
+  --m-tile-cyan: #2A9DC4;
+  --m-tile-gray: #759087;
+  --m-tile-fg: #FFFFFF;
+  --m-stage-bg: #EEF8F4;
+  --m-stage-card: #FFFFFF;
+  --m-stage-card-border: rgba(21, 94, 73, 0.08);
+  --m-stage-active-border: rgba(21, 130, 99, 0.46);
+  --m-stage-active-ring-rgb: 21 130 99;
+  --m-stage-card-shadow: 0 8px 18px rgba(21, 94, 73, 0.06), 0 1px 2px rgba(21, 94, 73, 0.04);
+  --m-stage-app-shadow: 0 5px 14px rgba(21, 94, 73, 0.055), 0 1px 2px rgba(21, 94, 73, 0.035);
+  --m-stage-active-shadow: 0 1px 2px rgba(21, 94, 73, 0.05);
+  --m-conn-card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.80), 0 6px 16px rgba(21, 94, 73, 0.05), 0 0 0 1px rgba(21, 94, 73, 0.055);
+  --m-wire-muted: #C2DCD2;
+  --m-wire-strong: #7EA396;
+  --m-wire-rose-soft: #E5B09B;
+  --m-wire-app: #DF6A56;
+  --m-wire-relay: #158263;
+  --m-bar-track: #DFEFE9;
+  --m-rate-down: #158263;
+  --m-rate-up: #4F7F5A;
+  --m-live-dot: #23A36F;
+  --m-path-bg: #ECF7F2;
+  --m-path-arrow: #A7C6BB;
+}
+
+:root[data-mobile-theme="peach"] {
+  color-scheme: light;
+  --m-bg: #F6EEF7;
+  --m-bg-image:
+    radial-gradient(circle at 6% 12%, rgba(250, 225, 218, 0.92) 0%, rgba(250, 227, 219, 0.46) 38%, rgba(250, 227, 219, 0) 70%),
+    radial-gradient(circle at 94% 22%, rgba(223, 216, 247, 0.92) 0%, rgba(225, 218, 249, 0.46) 42%, rgba(225, 218, 249, 0) 74%),
+    radial-gradient(circle at 16% 90%, rgba(215, 239, 255, 0.50) 0%, rgba(215, 239, 255, 0) 56%),
+    linear-gradient(125deg, #FCE9E2 0%, #FBF5FA 48%, #EBE4FC 100%);
+  --m-card: rgba(255, 255, 255, 0.88);
+  --m-fill: #F1EAF6;
+  --m-seg: #EAE2F3;
+  --m-line: #E9E0F1;
+  --m-text: #211B30;
+  --m-body: #3E3654;
+  --m-sub: #5B5274;
+  --m-muted: #60577A;
+  --m-dim: #B8AECB;
+  --m-placeholder: #5A5173;
+  --m-blue: #0EA7F7;
+  --m-blue-text: #0270B0;
+  --m-blue-soft: #E3F4FF;
+  --m-green: #22A06F;
+  --m-green-text: #187854;
+  --m-amber: #C47A1C;
+  --m-amber-text: #945610;
+  --m-red: #D64560;
+  --m-red-text: #BA2F4B;
+  --m-red-soft: #FDECEF;
+  --m-note-bg: #FEF4D9;
+  --m-note-fg: #804E10;
+  --m-note-chip: #FCE5AE;
+  --m-disabled-bg: #EAE2F3;
+  --m-disabled-fg: #665D80;
+  --m-current-outline: rgba(14, 167, 247, 0.34);
+  --m-accent-solid: #037AC0;
+  --m-accent-vivid: #0EA7F7;
+  --m-elev: #FFFFFF;
+  --m-edge: rgba(92, 68, 138, 0.09);
+  --m-card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.90), 0 2px 8px rgba(92, 68, 138, 0.05), 0 0 0 1px rgba(92, 68, 138, 0.055);
+  --m-chip-shadow: 0 1px 3px rgba(92, 68, 138, 0.065), 0 0 0 1px rgba(92, 68, 138, 0.055);
+  --m-card-active-ring: 0 0 0 1px rgba(14, 167, 247, 0.50), 0 0 0 4px rgba(14, 167, 247, 0.16);
+  --m-nav-shadow: 0 8px 24px rgba(92, 68, 138, 0.09);
+  --m-nav-active: #E5F4FF;
+  --m-seg-active: #FFFFFF;
+  --m-switch-off: #E0D7EC;
+  --m-sheet: #F6EEF7;
+  --m-scrim: rgba(33, 27, 48, 0.30);
+  --m-tile-blue: #0EA7F7;
+  --m-tile-green: #2CC08A;
+  --m-tile-indigo: #7476EC;
+  --m-tile-purple: #A16EEB;
+  --m-tile-pink: #EE6AA8;
+  --m-tile-orange: #F2A23C;
+  --m-tile-teal: #25B5D8;
+  --m-tile-cyan: #38BDF8;
+  --m-tile-gray: #908AA6;
+  --m-tile-fg: #FFFFFF;
+  --m-stage-bg: #FAF5FC;
+  --m-stage-card: #FFFFFF;
+  --m-stage-card-border: rgba(92, 68, 138, 0.075);
+  --m-stage-active-border: rgba(14, 167, 247, 0.50);
+  --m-stage-active-ring-rgb: 14 167 247;
+  --m-stage-card-shadow: 0 8px 18px rgba(92, 68, 138, 0.055), 0 1px 2px rgba(92, 68, 138, 0.04);
+  --m-stage-app-shadow: 0 5px 14px rgba(92, 68, 138, 0.05), 0 1px 2px rgba(92, 68, 138, 0.035);
+  --m-stage-active-shadow: 0 1px 2px rgba(92, 68, 138, 0.045);
+  --m-conn-card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 6px 16px rgba(92, 68, 138, 0.05), 0 0 0 1px rgba(92, 68, 138, 0.055);
+  --m-wire-muted: #D5CCE4;
+  --m-wire-strong: #9489B0;
+  --m-wire-rose-soft: #E8A7C2;
+  --m-wire-app: #EC5E8B;
+  --m-wire-relay: #0EA7F7;
+  --m-bar-track: #EFE7F7;
+  --m-rate-down: #0270B0;
+  --m-rate-up: #2E8B6B;
+  --m-live-dot: #2AC089;
+  --m-path-bg: #F6F0FA;
+  --m-path-arrow: #C3B8D8;
+}
+
+:root[data-mobile-theme="mint"] div.flex-col.bg-m-bg,
+:root[data-mobile-theme="peach"] div.flex-col.bg-m-bg {
+  background-image: var(--m-bg-image);
+}
+
+:root[data-mobile-theme="mint"] header.bg-m-bg,
+:root[data-mobile-theme="peach"] header.bg-m-bg {
+  background-color: transparent;
 }
 
 /* Bridge shared desktop-token subviews hosted inside Mobile v2 (e.g. ClientUpdateView -> MobileVersions) */

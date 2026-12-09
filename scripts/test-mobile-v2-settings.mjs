@@ -1349,11 +1349,11 @@ function loadPureMobileThemeHelpers() {
   return factory();
 }
 
-test('Mobile v2 5-Theme System: pure helpers resolve system/light/dark/orange/pink/lavender, bar colors, labels, and helper copy', () => {
+test('Mobile v2 7-Theme System: pure helpers resolve system/light/dark/orange/pink/lavender/mint/peach, bar colors, labels, and helper copy', () => {
   const theme = loadPureMobileThemeHelpers();
   assert.equal(theme.MOBILE_THEME_STORAGE_KEY, 'zero.mobile.theme');
 
-  for (const valid of ['system', 'light', 'dark', 'orange', 'pink', 'lavender']) {
+  for (const valid of ['system', 'light', 'dark', 'orange', 'pink', 'lavender', 'mint', 'peach']) {
     assert.equal(theme.isMobileThemePref(valid), true, `expected ${valid} to be valid`);
   }
   for (const invalid of ['', 'auto', 'blue', null, undefined, 42, {}]) {
@@ -1369,14 +1369,22 @@ test('Mobile v2 5-Theme System: pure helpers resolve system/light/dark/orange/pi
   assert.equal(theme.resolveMobileTheme('pink', false), 'pink');
   assert.equal(theme.resolveMobileTheme('lavender', true), 'lavender');
   assert.equal(theme.resolveMobileTheme('lavender', false), 'lavender');
+  assert.equal(theme.resolveMobileTheme('mint', true), 'mint');
+  assert.equal(theme.resolveMobileTheme('mint', false), 'mint');
+  assert.equal(theme.resolveMobileTheme('peach', true), 'peach');
+  assert.equal(theme.resolveMobileTheme('peach', false), 'peach');
 
   assert.deepEqual(theme.getMobileSystemBarStyle('light'), { dark: false, barColor: '#F2F2F7', navBarColor: '#FFFFFF' });
   assert.deepEqual(theme.getMobileSystemBarStyle('dark'), { dark: true, barColor: '#0A0A0C', navBarColor: '#151518' });
   assert.deepEqual(theme.getMobileSystemBarStyle('orange'), { dark: false, barColor: '#F3EFEA', navBarColor: '#FFFFFF' });
   assert.deepEqual(theme.getMobileSystemBarStyle('pink'), { dark: false, barColor: '#FBF1F4', navBarColor: '#FFFFFF' });
   assert.deepEqual(theme.getMobileSystemBarStyle('lavender'), { dark: false, barColor: '#F1EEF9', navBarColor: '#FFFFFF' });
+  assert.deepEqual(theme.getMobileSystemBarStyle('mint'), { dark: false, barColor: '#E3F3EC', navBarColor: '#F8FCFA' });
+  assert.deepEqual(theme.getMobileSystemBarStyle('peach'), { dark: false, barColor: '#F6EEF7', navBarColor: '#FCFAFE' });
   assert.equal(theme.MOBILE_THEME_BAR_STYLES.pink.barColor, '#FBF1F4');
   assert.equal(theme.MOBILE_THEME_BAR_STYLES.lavender.barColor, '#F1EEF9');
+  assert.equal(theme.MOBILE_THEME_BAR_STYLES.mint.barColor, '#E3F3EC');
+  assert.equal(theme.MOBILE_THEME_BAR_STYLES.peach.barColor, '#F6EEF7');
   assert.equal(theme.MOBILE_THEME_BAR_STYLES.dark.navBarColor, '#151518');
 
   assert.equal(theme.getMobileThemeLabel('system'), '跟随系统');
@@ -1385,6 +1393,8 @@ test('Mobile v2 5-Theme System: pure helpers resolve system/light/dark/orange/pi
   assert.equal(theme.getMobileThemeLabel('orange'), '暖橙');
   assert.equal(theme.getMobileThemeLabel('pink'), '樱粉');
   assert.equal(theme.getMobileThemeLabel('lavender'), '雾紫');
+  assert.equal(theme.getMobileThemeLabel('mint'), '青绿');
+  assert.equal(theme.getMobileThemeLabel('peach'), '桃紫');
 
   assert.equal(theme.getMobileThemeHelper('system', 'dark'), '跟随系统 · 当前深色');
   assert.equal(theme.getMobileThemeHelper('system', 'light'), '跟随系统 · 当前浅色');
@@ -1393,9 +1403,11 @@ test('Mobile v2 5-Theme System: pure helpers resolve system/light/dark/orange/pi
   assert.ok(theme.getMobileThemeHelper('orange', 'orange').includes('暖橙'));
   assert.ok(theme.getMobileThemeHelper('pink', 'pink').includes('樱粉'));
   assert.ok(theme.getMobileThemeHelper('lavender', 'lavender').includes('雾紫'));
+  assert.ok(theme.getMobileThemeHelper('mint', 'mint').includes('青绿'));
+  assert.ok(theme.getMobileThemeHelper('peach', 'peach').includes('桃紫'));
 });
 
-test('Mobile v2 5-Theme System: ThemeSettingsView (Switch + 2+3 grid), SettingsView entry, anti-flash, CSS tokens, zero dark:, and Plan A compliance', () => {
+test('Mobile v2 7-Theme System: ThemeSettingsView (Switch + 2+3+2 grid), SettingsView entry, anti-flash, CSS tokens, zero dark:, and Plan A compliance', () => {
   const appHtml = readFileSync('src/app.html', 'utf8');
   const appCss = readFileSync('src/app.css', 'utf8');
   const themeStoreSrc = readFileSync('src/lib/features/mobile-v2/theme.svelte.ts', 'utf8');
@@ -1410,6 +1422,8 @@ test('Mobile v2 5-Theme System: ThemeSettingsView (Switch + 2+3 grid), SettingsV
   assert.match(appHtml, /localStorage\.getItem\('zero\.mobile\.theme'\)/);
   assert.match(appHtml, /'pink'/);
   assert.match(appHtml, /'lavender'/);
+  assert.match(appHtml, /'mint'/);
+  assert.match(appHtml, /'peach'/);
   assert.match(appHtml, /document\.documentElement\.dataset\.mobileTheme/);
 
   // CSS variants & exact palette tokens in app.css
@@ -1417,6 +1431,8 @@ test('Mobile v2 5-Theme System: ThemeSettingsView (Switch + 2+3 grid), SettingsV
   assert.match(appCss, /@custom-variant m-orange/);
   assert.match(appCss, /@custom-variant m-pink/);
   assert.match(appCss, /@custom-variant m-lavender/);
+  assert.match(appCss, /@custom-variant m-mint/);
+  assert.match(appCss, /@custom-variant m-peach/);
   assert.match(appCss, /:root\[data-mobile-theme="dark"\]/);
   assert.match(appCss, /--m-bg:\s*#0A0A0C;/);
   assert.match(appCss, /--m-card:\s*#151518;/);
@@ -1436,6 +1452,14 @@ test('Mobile v2 5-Theme System: ThemeSettingsView (Switch + 2+3 grid), SettingsV
   assert.match(appCss, /--m-blue:\s*#5242B8;/);
   assert.match(appCss, /--m-accent-solid:\s*#5242B8;/);
   assert.match(appCss, /--m-accent-vivid:\s*#7B6CE0;/);
+  assert.match(appCss, /:root\[data-mobile-theme="mint"\]/);
+  assert.match(appCss, /--m-bg:\s*#E3F3EC;/);
+  assert.match(appCss, /--m-blue:\s*#158263;/);
+  assert.match(appCss, /--m-accent-solid:\s*#158263;/);
+  assert.match(appCss, /:root\[data-mobile-theme="peach"\]/);
+  assert.match(appCss, /--m-bg:\s*#F6EEF7;/);
+  assert.match(appCss, /--m-blue:\s*#0EA7F7;/);
+  assert.match(appCss, /--m-accent-vivid:\s*#0EA7F7;/);
   assert.match(appCss, /::view-transition-old\(root\)/);
   assert.match(appCss, /data-mobile-theme-switching/);
 
@@ -1457,11 +1481,11 @@ test('Mobile v2 5-Theme System: ThemeSettingsView (Switch + 2+3 grid), SettingsV
   assert.ok(themeIdx > 0 && iconIdx > themeIdx, '主题设置 must appear above 节点图标 in SettingsView');
   assert.match(settingsSrc, /Palette/);
   assert.match(settingsSrc, /bg-m-tile-purple/);
-  assert.match(settingsSrc, /浅色、深色、暖橙、樱粉、雾紫 5 套配色/);
+  assert.match(settingsSrc, /支持浅色、深色等 7 套配色/);
   assert.match(settingsSrc, /mobileTheme\.label/);
   assert.match(settingsSrc, /mobileNav\.open\('theme-settings'\)/);
 
-  // ThemeSettingsView contract (跟随系统 Switch + 2+3 5-theme visual preview grid) & Plan A compliance
+  // ThemeSettingsView contract (跟随系统 Switch + 2+3+2 7-theme visual preview grid) & Plan A compliance
   assert.match(themeViewSrc, /<MobileSubHeader title="主题设置" \/>/);
   assert.match(themeViewSrc, /aria-label="跟随系统"/);
   assert.match(themeViewSrc, /选择主题/);
@@ -1474,6 +1498,8 @@ test('Mobile v2 5-Theme System: ThemeSettingsView (Switch + 2+3 grid), SettingsV
   assert.match(themeViewSrc, /暖橙/);
   assert.match(themeViewSrc, /樱粉/);
   assert.match(themeViewSrc, /雾紫/);
+  assert.match(themeViewSrc, /青绿/);
+  assert.match(themeViewSrc, /桃紫/);
   assert.match(themeViewSrc, /当前效果预览/);
   assert.doesNotMatch(themeViewSrc, /<style\b/);
   assert.doesNotMatch(themeViewSrc, /backdrop-filter|backdrop-blur/);
@@ -1488,6 +1514,8 @@ test('Mobile v2 5-Theme System: ThemeSettingsView (Switch + 2+3 grid), SettingsV
   assert.match(powerOrbSrc, /ORANGE_OFF/);
   assert.match(powerOrbSrc, /PINK_OFF/);
   assert.match(powerOrbSrc, /LAVENDER_OFF/);
+  assert.match(powerOrbSrc, /MINT_OFF/);
+  assert.match(powerOrbSrc, /PEACH_OFF/);
   assert.match(powerOrbSrc, /mobileTheme\.resolved/);
   assert.match(clientUpdateSrc, /bg-m-accent-solid/);
   assert.match(clientUpdateSrc, /m-dark:ring-1/);
@@ -1744,6 +1772,27 @@ test('Re-verification Audit Fixes: DNS CAS conflict, strict batch-close planId, 
       storedTheme: 'pink',
     }),
     'pink',
+  );
+  // New mint and peach themes also resolve cleanly in anti-flash inline script
+  assert.equal(
+    runAntiFlashScript({
+      width: 390,
+      userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36',
+      platform: 'Linux armv8l',
+      maxTouchPoints: 5,
+      storedTheme: 'mint',
+    }),
+    'mint',
+  );
+  assert.equal(
+    runAntiFlashScript({
+      width: 390,
+      userAgent: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36',
+      platform: 'Linux armv8l',
+      maxTouchPoints: 5,
+      storedTheme: 'peach',
+    }),
+    'peach',
   );
 
   // 8. P0-1 Final Sliver: Same-read form snapshot + strict expectedDigest & baseDns validation
@@ -3392,6 +3441,8 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
     assert.doesNotMatch(src, /data-mobile-compact/, `${name} must not use data-mobile-compact`);
   }
   assert.match(leakViewSrc, /m-lavender:/);
+  assert.match(leakViewSrc, /m-mint:/);
+  assert.match(leakViewSrc, /m-peach:/);
   assert.match(staticExitViewSrc, /bg-m-note-bg/);
 });
 
@@ -6157,7 +6208,7 @@ test('UI Polish Blueprint, Settings Grouping & Zero Core Traffic Sniffing Contra
   assert.doesNotMatch(appCss, /@import\s+["']@fontsource-variable\//);
   assert.match(appCss, /--font-sans:\s*system-ui,\s*-apple-system,\s*BlinkMacSystemFont,\s*sans-serif;/);
   assert.match(appCss, /--font-num:\s*system-ui,\s*-apple-system,\s*BlinkMacSystemFont,\s*sans-serif;/);
-  assert.equal((appCss.match(/--m-card-active-ring:/g) ?? []).length, 5);
+  assert.equal((appCss.match(/--m-card-active-ring:/g) ?? []).length, 7);
   assert.match(appCss, /@layer base \{\s*:root\[data-znet-presentation="mobile"\]/);
 
   // 2. AppSegmentedControl & Sheet.Content weight cap (<= 600) + concentric radii
@@ -6284,12 +6335,16 @@ test('Audit-sol fixes #3-#8: focus ring, WCAG contrast tokens, disabled children
   const lightBlock = appCss.slice(appCss.indexOf('/* Zero Mobile UI v2 light tokens */'), appCss.indexOf(':root[data-mobile-theme="dark"]'));
   const darkBlock = appCss.slice(appCss.indexOf(':root[data-mobile-theme="dark"]'), appCss.indexOf(':root[data-mobile-theme="orange"]'));
   const orangeBlock = appCss.slice(appCss.indexOf(':root[data-mobile-theme="orange"]'), appCss.indexOf(':root[data-mobile-theme="pink"]'));
+  const mintBlock = appCss.slice(appCss.indexOf(':root[data-mobile-theme="mint"]'), appCss.indexOf(':root[data-mobile-theme="peach"]'));
+  const peachBlock = appCss.slice(appCss.indexOf(':root[data-mobile-theme="peach"]'), appCss.indexOf('[data-mobile-theme-bridge]'));
   const readToken = (block, name) => {
     const m = block.match(new RegExp(`${name}:\\s*(#[0-9A-Fa-f]{6});`));
     assert.ok(m, `missing ${name}`);
     return m[1];
   };
   assert.ok(contrast('#FFFFFF', readToken(lightBlock, '--m-accent-solid')) >= 4.5, 'light --m-accent-solid must reach >= 4.5:1 with white');
+  assert.ok(contrast('#FFFFFF', readToken(mintBlock, '--m-accent-solid')) >= 4.5, 'mint --m-accent-solid must reach >= 4.5:1 with white');
+  assert.ok(contrast('#FFFFFF', readToken(peachBlock, '--m-accent-solid')) >= 4.5, 'peach --m-accent-solid must reach >= 4.5:1 with white');
   for (const [label, block] of [
     ['light', lightBlock],
     ['dark', darkBlock],
@@ -6297,6 +6352,16 @@ test('Audit-sol fixes #3-#8: focus ring, WCAG contrast tokens, disabled children
   ]) {
     const ph = readToken(block, '--m-placeholder');
     for (const bgToken of ['--m-card', '--m-fill', '--m-seg']) {
+      const bg = readToken(block, bgToken);
+      assert.ok(contrast(ph, bg) >= 4.5, `${label} --m-placeholder (${ph}) on ${bgToken} (${bg}) must reach >= 4.5:1`);
+    }
+  }
+  for (const [label, block] of [
+    ['mint', mintBlock],
+    ['peach', peachBlock],
+  ]) {
+    const ph = readToken(block, '--m-placeholder');
+    for (const bgToken of ['--m-bg', '--m-fill', '--m-seg']) {
       const bg = readToken(block, bgToken);
       assert.ok(contrast(ph, bg) >= 4.5, `${label} --m-placeholder (${ph}) on ${bgToken} (${bg}) must reach >= 4.5:1`);
     }
@@ -6692,10 +6757,10 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.match(appCss, /animation: m-live-blink 1\.2s ease-in-out infinite;/);
   assert.match(appCss, /--m-rate-down: #4E7194;/);
   assert.match(appCss, /--m-rate-up: #4F7D62;/);
-  assert.equal((appCss.match(/--m-rate-down:/g) ?? []).length, 5, 'all 5 themes must define --m-rate-down');
-  assert.equal((appCss.match(/--m-rate-up:/g) ?? []).length, 5, 'all 5 themes must define --m-rate-up');
-  assert.equal((appCss.match(/--m-live-dot:/g) ?? []).length, 5, 'all 5 themes must define --m-live-dot');
-  assert.equal((appCss.match(/--m-stage-active-border:/g) ?? []).length, 5, 'all 5 themes must define --m-stage-active-border');
+  assert.equal((appCss.match(/--m-rate-down:/g) ?? []).length, 7, 'all 7 themes must define --m-rate-down');
+  assert.equal((appCss.match(/--m-rate-up:/g) ?? []).length, 7, 'all 7 themes must define --m-rate-up');
+  assert.equal((appCss.match(/--m-live-dot:/g) ?? []).length, 7, 'all 7 themes must define --m-live-dot');
+  assert.equal((appCss.match(/--m-stage-active-border:/g) ?? []).length, 7, 'all 7 themes must define --m-stage-active-border');
 
   // 2. ConnectionDogStage keeps both dogs untouched, removes pink/purple halos & redundant rule/relay subtitles, and renders count on all chained landing cards (including direct)
   assert.match(dogStageSrc, /data-dog-style=\{dogStyle\}/);
