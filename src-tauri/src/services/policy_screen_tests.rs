@@ -26,6 +26,7 @@ fn fixture() -> (ClientScope, Vec<GuiPolicyGroup>, ProbeObservation) {
                 delay_ms: None,
                 last_checked_unix_ms: Some(1000),
                 last_error: Some("old failure".into()),
+                failure_kind: None,
             }],
         })
         .collect();

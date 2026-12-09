@@ -50,8 +50,8 @@
 
   function formatHistoryTime(ts: number): string {
     const date = new Date(ts);
-    const now = new Date();
-    if (isSameDay(date, now)) {
+    const refNow = new Date(now);
+    if (isSameDay(date, refNow)) {
       return new Intl.DateTimeFormat('zh-CN', {
         hour: '2-digit',
         minute: '2-digit',
@@ -60,7 +60,7 @@
       }).format(date);
     }
 
-    if (date.getFullYear() === now.getFullYear()) {
+    if (date.getFullYear() === refNow.getFullYear()) {
       return new Intl.DateTimeFormat('zh-CN', {
         month: '2-digit',
         day: '2-digit',

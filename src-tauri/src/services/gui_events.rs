@@ -219,6 +219,14 @@ fn subscribe_and_forward_events(
                     ) {
                         crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app);
                     }
+                    if event.event_type == "core.configChanged" {
+                        if let Some(state) = app.try_state::<crate::state::app_state::AppState>() {
+                            let _ = app.emit(
+                                crate::services::probe::CLIENT_CORE_UPDATED_EVENT,
+                                state.client_core_snapshot(),
+                            );
+                        }
+                    }
                     if filter.matches(&source_event, Some(&event.event_type)) {
                         emit_gui_event(
                             &app,

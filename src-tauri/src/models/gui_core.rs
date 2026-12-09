@@ -261,6 +261,8 @@ pub struct GuiPolicyMember {
     pub delay_ms: Option<u64>,
     pub last_checked_unix_ms: Option<u64>,
     pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_kind: Option<crate::client_core::ProbeFailureKind>,
 }
 
 /// Proxy node extracted from the active proxy config file (static data).

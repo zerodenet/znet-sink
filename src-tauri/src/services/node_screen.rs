@@ -70,6 +70,9 @@ pub async fn snapshot(state: &AppState, reason: Option<&str>) -> AppResult<NodeS
                 Some(error.message),
             ),
         };
+    if runtime_available {
+        state.ensure_client_scope_generation(&client.scope, client.scope_generation.0)?;
+    }
 
     // Configuration is the ordering and membership skeleton. Runtime state
     // overlays it by tag, but must never reorder groups/nodes or replace a
@@ -186,20 +189,32 @@ fn apply_probe_observation(
         history.selected_tag = None;
     }
     node.history.push(history);
-    if node
-        .last_observed_at_unix_ms
-        .is_some_and(|current| current > observation.observed_at_unix_ms)
-    {
+    if node.last_observed_at_unix_ms.is_some_and(|current| {
+        current > observation.observed_at_unix_ms
+            || (current == observation.observed_at_unix_ms
+                && (node.alive == Some(false) || observation.reachable))
+    }) {
         return;
     }
     node.alive = Some(observation.reachable);
-    node.latency_ms = observation.latency_ms;
+    node.latency_ms = observation
+        .reachable
+        .then_some(observation.latency_ms)
+        .flatten();
     node.last_observed_at_unix_ms = Some(observation.observed_at_unix_ms);
     node.last_observation_source = Some(match observation.source {
         ProbeObservationSource::ManualOutbound => NodeObservationSource::ManualOutbound,
         ProbeObservationSource::ManualPolicy => NodeObservationSource::ManualPolicy,
         ProbeObservationSource::ScheduledPolicy => NodeObservationSource::ScheduledPolicy,
     });
+    node.last_failure_kind = if observation.reachable {
+        None
+    } else {
+        Some(crate::client_core::classify_probe_failure(
+            None,
+            observation.message.as_deref(),
+        ))
+    };
 }
 
 #[cfg(test)]
@@ -280,6 +295,7 @@ fn node_from_config(
         latency_ms: None,
         last_observed_at_unix_ms: None,
         last_observation_source: None,
+        last_failure_kind: None,
         active_probe_job_ids: Vec::new(),
         history: Vec::new(),
         action_valid: false,
@@ -449,6 +465,7 @@ fn node_from_member(
         last_observation_source: member
             .last_checked_unix_ms
             .map(|_| NodeObservationSource::RuntimeSnapshot),
+        last_failure_kind: member.failure_kind,
         active_probe_job_ids: Vec::new(),
         history: Vec::new(),
         action_valid: false,
@@ -476,17 +493,26 @@ fn apply_member_state(
         }
     }
     let use_observation = match (node.last_observed_at_unix_ms, member.last_checked_unix_ms) {
-        (None, _) => true,
+        (None, Some(_)) => true,
+        (None, None) => node.alive.is_none() && member.alive.is_some(),
         (Some(_), None) => false,
-        (Some(current), Some(next)) => next >= current,
+        (Some(current), Some(next)) => {
+            next > current
+                || (next == current && member.alive == Some(false) && node.alive != Some(false))
+        }
     };
     if use_observation {
         node.alive = member.alive;
-        node.latency_ms = member.delay_ms;
+        node.latency_ms = if member.alive == Some(false) {
+            None
+        } else {
+            member.delay_ms
+        };
         node.last_observed_at_unix_ms = member.last_checked_unix_ms;
         node.last_observation_source = member
             .last_checked_unix_ms
             .map(|_| NodeObservationSource::RuntimeSnapshot);
+        node.last_failure_kind = member.failure_kind;
     }
 }
 
@@ -527,6 +553,7 @@ mod tests {
             delay_ms,
             last_checked_unix_ms: delay_ms.map(|_| 1_000),
             last_error: None,
+            failure_kind: None,
         }
     }
 

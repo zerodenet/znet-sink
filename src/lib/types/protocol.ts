@@ -46,4 +46,6 @@ export interface ProxyNode {
   selected?: boolean;
   /** Reachability flag from the last probe. */
   alive?: boolean;
+  /** Structured failure classification distinguishing remote vs local recovery. */
+  failureKind?: import('./gui-api').ProbeFailureKind;
 }

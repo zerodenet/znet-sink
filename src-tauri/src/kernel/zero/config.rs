@@ -368,6 +368,7 @@ fn parse_config_policy_member(
         delay_ms: None,
         last_checked_unix_ms: None,
         last_error: None,
+        failure_kind: None,
     })
 }
 

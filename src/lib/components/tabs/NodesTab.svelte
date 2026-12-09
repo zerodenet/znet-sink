@@ -284,6 +284,7 @@
         cipher: node.cipher,
         selected: node.selectedIn.length > 0,
         alive: node.alive,
+        failureKind: node.lastFailureKind,
       };
     });
   });

@@ -285,6 +285,17 @@ fn parse_policy_members(value: &Value, selected: Option<&str>) -> Vec<GuiPolicyM
                 member.last_checked_unix_ms =
                     probe.last_checked_unix_ms.or(member.last_checked_unix_ms);
                 member.last_error = probe.last_error.clone().or(member.last_error);
+                member.failure_kind = if member.alive == Some(false) || member.last_error.is_some()
+                {
+                    probe.failure_kind.or_else(|| {
+                        Some(crate::client_core::classify_probe_failure(
+                            None,
+                            member.last_error.as_deref(),
+                        ))
+                    })
+                } else {
+                    None
+                };
             }
             member
         })
@@ -320,6 +331,15 @@ fn parse_policy_member(value: Value, selected: Option<&str>) -> Option<GuiPolicy
         .as_ref()
         .and_then(|value| string_at(value, &["last_error", "lastError", "error"]));
 
+    let failure_kind = if alive == Some(false) || last_error.is_some() {
+        Some(crate::client_core::classify_probe_failure(
+            None,
+            last_error.as_deref(),
+        ))
+    } else {
+        None
+    };
+
     Some(GuiPolicyMember {
         selected: selected.is_some_and(|selected| selected == tag),
         tag,
@@ -328,6 +348,7 @@ fn parse_policy_member(value: Value, selected: Option<&str>) -> Option<GuiPolicy
         delay_ms,
         last_checked_unix_ms,
         last_error,
+        failure_kind,
     })
 }
 

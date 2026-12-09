@@ -18,6 +18,7 @@ fn direct_group_probe_recovers_without_parent_or_older_samples_overwriting_it() 
         delay_ms: None,
         last_checked_unix_ms: None,
         last_error: None,
+        failure_kind: None,
     };
     let mut node = node_from_member(&scope, &member, true);
     let mut observation = ProbeObservation {

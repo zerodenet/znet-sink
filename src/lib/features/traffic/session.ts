@@ -88,9 +88,19 @@ export class TrafficSession {
     const cap = this.view.discovery!.capabilities.trafficStatistics!;
     const round = Math.ceil(Math.max(1, this.view.order.length) / Math.max(1, cap.sample_page_size)) * Math.max(1000, cap.sample_interval_ms);
     const staleAfter = Math.max(10_000, round * 3);
-    const missing = this.view.streaming && this.view.order.some(k => this.now() - this.view.rows[k].seenAt > staleAfter);
-    if (missing) this.invalidate();
-    if ((missing || this.now() - this.lastQuery >= (this.view.streaming ? 30_000 : 3000)) && this.now() - this.lastAttempt >= 3000) void this.refresh();
+    const staleKeys = this.view.streaming
+      ? this.view.order.filter(k => this.now() - this.view.rows[k].seenAt > staleAfter)
+      : [];
+    if (staleKeys.length > 0) {
+      // Rebaseline only the specific stale scopes rather than punching gaps
+      // into every healthy endpoint's live curve.
+      const rows = { ...this.view.rows };
+      for (const key of staleKeys) {
+        if (rows[key]) rows[key] = rebaseline(rows[key]);
+      }
+      this.emit({ rows, stale: staleKeys.length === this.view.order.length });
+    }
+    if ((staleKeys.length > 0 || this.now() - this.lastQuery >= (this.view.streaming ? 30_000 : 3000)) && this.now() - this.lastAttempt >= 3000) void this.refresh();
   }
   private invalidate() {
     const rows = Object.fromEntries(Object.entries(this.view.rows).map(([key, row]) => [key, rebaseline(row)]));

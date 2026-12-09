@@ -114,7 +114,16 @@ export class PolicyState {
       if (previous?.lastCheckedUnixMs != null && (checked == null
         || previous.lastCheckedUnixMs > checked
         || previous.lastCheckedUnixMs === checked && previous.alive === false)) return previous;
-      return { ...previous, ...member, lastCheckedUnixMs: checked };
+      return {
+        ...previous,
+        tag: member.tag,
+        type: member.type ?? previous?.type ?? 'unknown',
+        alive: member.alive,
+        delayMs: member.alive === false ? undefined : member.delayMs,
+        lastCheckedUnixMs: checked,
+        lastError: member.alive === true ? undefined : member.lastError,
+        failureKind: member.alive === true ? undefined : member.failureKind,
+      };
     });
     const updated = {
       ...existing,
@@ -126,6 +135,7 @@ export class PolicyState {
     this.policyGroups = existing
       ? this.policyGroups.map((group) => group.name === event.policyTag ? updated : group)
       : [...this.policyGroups, updated];
+    this.policyGroupsUpdatedAt = Date.now();
   }
 
 }

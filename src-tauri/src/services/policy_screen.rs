@@ -29,14 +29,17 @@ pub(crate) async fn snapshot(state: &AppState) -> AppResult<Vec<GuiPolicyGroup>>
             }
         }
     }
-    if let Some(started_at) = state.runtime_host().process_status()?.started_at_unix_ms {
-        overlay_observations(
-            &mut groups,
-            &scope,
-            started_at,
-            &state.client_probe_observations_for_config(&scope),
-        );
-    }
+    let started_at = state
+        .runtime_host()
+        .process_status()?
+        .started_at_unix_ms
+        .unwrap_or(0);
+    overlay_observations(
+        &mut groups,
+        &scope,
+        started_at,
+        &state.client_probe_observations_for_config(&scope),
+    );
     Ok(groups)
 }
 
@@ -85,6 +88,14 @@ fn overlay_observations(
             .flatten();
         member.last_checked_unix_ms = Some(observation.observed_at_unix_ms);
         member.last_error = observation.message.clone();
+        member.failure_kind = if observation.reachable {
+            None
+        } else {
+            Some(crate::client_core::classify_probe_failure(
+                None,
+                observation.message.as_deref(),
+            ))
+        };
     }
 }
 

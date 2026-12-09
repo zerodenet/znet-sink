@@ -475,6 +475,8 @@ class GuiStateStore {
     this.connectionRefreshGate.reset();
     this.proxyModeRefreshGate.reset();
     this.tunStatusRefreshGate.reset();
+    this.policyState.policyGroupsRefreshGate.reset();
+    this.policyState.policyGroupsUpdatedAt = 0;
     this.tunStatus = null;
     this.tunStatusError = '正在重启内核，等待确认 TUN 状态';
   }

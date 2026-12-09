@@ -52,6 +52,7 @@ fn event(
             delay_ms: Some(20),
             last_checked_unix_ms: checked,
             last_error: None,
+            failure_kind: None,
         }],
     }
 }
@@ -135,6 +136,7 @@ fn partial_failure_keeps_healthy_selected_member_latency() {
         delay_ms: None,
         last_checked_unix_ms: Some(1_050),
         last_error: Some("timeout".to_string()),
+        failure_kind: None,
     });
 
     let (reachable, latency_ms, failed) = policy_probe_summary(&completion);
@@ -157,6 +159,7 @@ fn failed_selected_member_does_not_borrow_healthy_candidates_latency() {
         delay_ms: Some(40),
         last_checked_unix_ms: Some(1_050),
         last_error: None,
+        failure_kind: None,
     });
 
     let (reachable, latency_ms, failed) = policy_probe_summary(&completion);
@@ -178,6 +181,7 @@ fn legacy_completion_without_selected_uses_best_healthy_latency() {
         delay_ms: Some(40),
         last_checked_unix_ms: Some(1_050),
         last_error: None,
+        failure_kind: None,
     });
 
     let (reachable, latency_ms, failed) = policy_probe_summary(&completion);

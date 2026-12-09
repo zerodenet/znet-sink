@@ -57,10 +57,15 @@ export function isDelaySortEnabled(): boolean {
   return nodesDisplayPreferences.sortByDelay;
 }
 
+function isNonRemoteFailure(kind?: ProxyNode['failureKind']): boolean {
+  return kind === 'local_recovering' || kind === 'cancelled' || kind === 'not_submitted';
+}
+
 export function isHideableTimeoutNode(
-  node: Pick<ProxyNode, 'delay' | 'alive' | 'lastProbeAt' | 'selected'>,
+  node: Pick<ProxyNode, 'delay' | 'alive' | 'lastProbeAt' | 'selected' | 'failureKind'>,
 ): boolean {
   if (node.selected) return false;
+  if (isNonRemoteFailure(node.failureKind)) return false;
   if (node.delay < 0) return true;
   return node.alive === false && Boolean(node.lastProbeAt);
 }
@@ -72,6 +77,7 @@ export function matchesNodeHealthFilter(node: ProxyNode): boolean {
 
 export function compareNodeDelay(a: ProxyNode, b: ProxyNode): number {
   const delayRank = (node: ProxyNode) => {
+    if (isNonRemoteFailure(node.failureKind)) return 1;
     const failed = node.delay < 0 || (node.alive === false && node.lastProbeAt !== undefined);
     if (failed) return 2;
     if (node.delay > 0) return 0;

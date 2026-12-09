@@ -21,7 +21,13 @@ export interface OverviewInput {
 export function ageLabel(at: number, now: number): string {
   if (!at) return '尚未取得';
   const seconds = Math.max(0, Math.floor((now - at) / 1000));
-  return seconds < 5 ? '刚刚更新' : seconds < 60 ? `${seconds} 秒前` : `${Math.floor(seconds / 60)} 分钟前`;
+  if (seconds < 5) return '刚刚更新';
+  if (seconds < 60) return `${seconds} 秒前`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} 分钟前`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} 小时前`;
+  return `${Math.floor(hours / 24)} 天前`;
 }
 export function formatUptime(elapsedMs: number): string {
   if (!Number.isFinite(elapsedMs)) return '—';
@@ -32,10 +38,38 @@ export function formatUptime(elapsedMs: number): string {
   const seconds = total % 60;
   return [days ? `${days} 天` : '', days || hours ? `${hours} 小时` : '', total >= 60 ? `${minutes} 分` : '', `${seconds} 秒`].filter(Boolean).join(' ');
 }
+function effectiveFailureKind(outbound: PolicyOutbound | undefined): import('$lib/types/gui-api').ProbeFailureKind | undefined {
+  if (!outbound || outbound.alive !== false) return undefined;
+  if (outbound.failureKind) return outbound.failureKind;
+  const msg = (outbound.lastError ?? '').toLowerCase();
+  if (msg.includes('component was stopped') || msg.includes('no physical egress') || msg.includes('本地组件恢复中') || msg.includes('本地恢复中')) {
+    return 'local_recovering';
+  }
+  if (msg.includes('notsubmitted') || msg.includes('not_submitted') || msg.includes('未提交')) {
+    return 'not_submitted';
+  }
+  if (msg.includes('cancelled') || msg.includes('canceled') || msg.includes('已取消')) {
+    return 'cancelled';
+  }
+  return 'remote_unreachable';
+}
+
+function isRemoteProbeFailure(outbound: PolicyOutbound | undefined): boolean {
+  const kind = effectiveFailureKind(outbound);
+  return kind === 'remote_unreachable' || kind === 'unknown';
+}
+
+function failureLabel(kind: import('$lib/types/gui-api').ProbeFailureKind | undefined): string {
+  if (kind === 'local_recovering') return '本地恢复中';
+  if (kind === 'not_submitted') return '未提交';
+  if (kind === 'cancelled') return '已取消';
+  return '探测失败';
+}
+
 export function policyProbeLabel(outbound: PolicyOutbound, now: number, ready: boolean): string {
   const fresh = ready && outbound.lastCheckedUnixMs != null && now - outbound.lastCheckedUnixMs <= 300_000;
   if (!fresh) return '待探测';
-  if (outbound.alive === false) return '探测失败';
+  if (outbound.alive === false) return failureLabel(effectiveFailureKind(outbound));
   return outbound.alive === true && outbound.delayMs != null ? `${outbound.delayMs} ms` : '结果未知';
 }
 
@@ -125,11 +159,26 @@ export function buildOverview(input: OverviewInput) {
     const resolved = selectedPolicyPath(g, input.groups, probes);
     const selected = resolved.probe;
     const fresh = groupsReady && selected?.lastCheckedUnixMs != null && now - selected.lastCheckedUnixMs <= 5 * 60_000;
+    const failureKind = fresh ? effectiveFailureKind(selected) : undefined;
+    const remoteFailed = fresh && isRemoteProbeFailure(selected);
+    const health = !fresh
+      ? '未取得近期探测'
+      : selected?.alive === false
+        ? (failureKind === 'local_recovering'
+          ? '本地恢复中'
+          : failureKind === 'not_submitted'
+            ? '测速未提交'
+            : failureKind === 'cancelled'
+              ? '测速已取消'
+              : '最近探测失败')
+        : selected?.alive === true
+          ? '最近探测成功'
+          : '探测结果未知';
     return {
       name: g.name, kind: g.kind ?? '策略组', selected: groupsReady ? g.selected ?? '等待选择' : '待内核确认',
-      health: !fresh ? '未取得近期探测' : selected?.alive === false ? '最近探测失败' : selected?.alive === true ? '最近探测成功' : '探测结果未知',
+      health,
       delay: fresh && selected?.alive === true && selected.delayMs != null ? `${selected.delayMs} ms` : '—',
-      failed: fresh && selected?.alive === false,
+      failed: remoteFailed,
       selectionLabel: groupsReady ? resolved.path.join(' → ') || '等待选择' : '待内核确认',
       selectedTag: groupsReady ? g.selected ?? '' : '',
       switchable: g.kind?.toLowerCase() === 'selector',

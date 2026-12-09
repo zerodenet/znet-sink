@@ -173,6 +173,13 @@ export type NodeObservationSource =
   | 'manual_policy'
   | 'scheduled_policy';
 
+export type ProbeFailureKind =
+  | 'remote_unreachable'
+  | 'local_recovering'
+  | 'cancelled'
+  | 'not_submitted'
+  | 'unknown';
+
 export interface NodeSnapshot {
   id: StableNodeId;
   tag: string;
@@ -192,6 +199,7 @@ export interface NodeSnapshot {
   latencyMs?: number;
   lastObservedAtUnixMs?: number;
   lastObservationSource?: NodeObservationSource;
+  lastFailureKind?: ProbeFailureKind;
   activeProbeJobIds: number[];
   history: ProbeObservation[];
   actionValid: boolean;
@@ -297,6 +305,7 @@ export interface PolicyOutbound {
   alive?: boolean;
   lastCheckedUnixMs?: number;
   lastError?: string;
+  failureKind?: ProbeFailureKind;
 }
 
 export interface PolicyProbeCompletedEvent {

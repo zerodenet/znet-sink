@@ -255,14 +255,24 @@ pub fn policy_probe_is_automatic(trigger: Option<&str>) -> bool {
 
 fn parse_policy_probe_member(payload: &Value, selected: Option<&str>) -> Option<GuiPolicyMember> {
     let tag = string_at(payload, &["target_tag", "targetTag", "tag", "name"])?;
+    let alive = payload
+        .get("healthy")
+        .and_then(Value::as_bool)
+        .or_else(|| payload.get("alive").and_then(Value::as_bool));
+    let last_error = string_at(payload, &["error", "last_error", "lastError"]);
+    let failure_kind = if alive == Some(false) || last_error.is_some() {
+        Some(crate::client_core::classify_probe_failure(
+            None,
+            last_error.as_deref(),
+        ))
+    } else {
+        None
+    };
     Some(GuiPolicyMember {
         selected: selected.is_some_and(|selected| selected == tag),
         tag,
         kind: string_at(payload, &["kind", "type", "protocol"]),
-        alive: payload
-            .get("healthy")
-            .and_then(Value::as_bool)
-            .or_else(|| payload.get("alive").and_then(Value::as_bool)),
+        alive,
         delay_ms: u64_at(payload, &["latency_ms", "latencyMs", "delay_ms", "delayMs"]),
         last_checked_unix_ms: u64_at(
             payload,
@@ -272,7 +282,8 @@ fn parse_policy_probe_member(payload: &Value, selected: Option<&str>) -> Option<
                 "checked_at_unix_ms",
             ],
         ),
-        last_error: string_at(payload, &["error", "last_error", "lastError"]),
+        last_error,
+        failure_kind,
     })
 }
 
