@@ -210,7 +210,7 @@
 				<div class="m-divider-row flex min-h-[48px] items-center justify-between gap-3 px-4 py-3">
 					<span class="flex-none text-[16px] leading-[22px] font-normal tracking-normal text-m-text">成员</span>
 					<span class="font-num tnum text-right text-[15px] leading-[20px] font-normal tracking-normal text-m-sub">
-						{memberItems.length} 个成员
+						{memberItems.length} 个节点
 					</span>
 				</div>
 			</Card>
