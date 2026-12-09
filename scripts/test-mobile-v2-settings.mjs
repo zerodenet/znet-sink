@@ -7047,7 +7047,7 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   const byReqTrafficAsc = stageMod.buildConnectionsByRequest(sampleFlows, 'traffic', 'asc');
   assert.deepEqual(byReqTrafficAsc.map((c) => c.flowId), ['f6', 'f5', 'f4', 'f7', 'f2', 'f3', 'f1']);
 
-  // 3-column normal layout
+  // 3-column normal layout (unfocused default must NOT lock onto a single activeFlow)
   const normalModel = stageMod.buildConnectionsStageModel([
     { flowId: 'n1', host: 'youtube.com', protocol: 'TCP', processName: 'YouTube', matchedRule: '流媒体', outboundNode: '香港 01', outboundGroup: '流媒体', isDirect: false, durationSec: 20, downloadBytes: 4_000_000, uploadBytes: 100_000, throughputDownBps: 1_200_000, throughputUpBps: 30_000 },
     { flowId: 'n2', host: 'cdn.example.net', protocol: 'TCP', matchedRule: 'direct', outboundNode: '直连', outboundGroup: '直连', isDirect: true, durationSec: 12, downloadBytes: 500_000, uploadBytes: 20_000 },
@@ -7055,7 +7055,15 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.equal(normalModel.isChainedLayout, false);
   assert.equal(normalModel.hasStaticExit, false);
   assert.deepEqual(normalModel.columnCaptions.map((c) => c.label), ['应用', '规则', '节点']);
-  assert.equal(normalModel.activeSegments.length, 2);
+  assert.equal(normalModel.activeFlowId, null, 'default stage must not lock activeFlowId when unfocused');
+  assert.equal(normalModel.activeSegments.length, 0);
+  assert.equal(normalModel.activeWires.length, 0);
+  assert.equal(normalModel.flowRoutes.n1.segments.length, 2);
+  assert.deepEqual(normalModel.flowRoutes.n1.stationIds, ['proc:youtube', 'rule:流媒体', 'node:香港 01']);
+  assert.equal(normalModel.flowRoutes.n1.isDirect, false);
+  assert.equal(normalModel.flowRoutes.n2.segments.length, 2);
+  assert.deepEqual(normalModel.flowRoutes.n2.stationIds, ['host:example.net', 'rule:直连', 'node:direct']);
+  assert.equal(normalModel.flowRoutes.n2.isDirect, true);
 
   // 4-column chained layout with static exit landing + mixed-hop node (香港 01 as BOTH relay and direct exit) + direct landing with count
   const mixedChainFlows = [
@@ -7085,9 +7093,15 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.equal(directLanding.count, 1);
   assert.equal(directLanding.countLabel, '1 个连接');
   assert.equal(directLanding.width, staticLanding.width, 'chained direct landing card aligns with landing column width');
-  assert.equal(chainedModel.activeSegments.length, 3);
+  assert.equal(chainedModel.activeFlowId, null, 'unfocused chained stage does not lock onto one active flow');
+  assert.equal(chainedModel.flowRoutes.c1.segments.length, 3);
+  assert.deepEqual(chainedModel.flowRoutes.c1.stationIds, ['proc:chrome', 'rule:AI 服务', 'relay:香港 01', 'node:新加坡 静态出口']);
+  assert.equal(chainedModel.flowRoutes.c2.segments.length, 2, 'non-chained proxy on 4-col stage must not fabricate a relay');
+  assert.deepEqual(chainedModel.flowRoutes.c2.stationIds, ['proc:chrome', 'rule:自动选择', 'node:香港 01']);
+  assert.equal(chainedModel.flowRoutes.c3.segments.length, 2, 'direct flow on 4-col stage must run directly without a relay');
+  assert.deepEqual(chainedModel.flowRoutes.c3.stationIds, ['host:example.net', 'rule:直连', 'node:direct']);
 
-  // Focusing the non-chained Google flow through 香港 01 routes rule -> node directly (2 segments, no fake relay)
+  // Focusing the non-chained Google flow through 香港 01 still preserves tap-to-focus (2 segments, no fake relay)
   const focusedDirectExit = stageMod.buildConnectionsStageModel(mixedChainFlows, {
     stageWidth: 374,
     focus: { column: 'node', id: 'node:香港 01' },
@@ -7126,27 +7140,52 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.equal(staticDirectModel.nodes[0].secondaryLabel, '直接落地');
   assert.equal(staticDirectModel.nodes[1].countLabel, '国内 1 个连接');
 
-  // Dog kinematics remain intact: outbound white bone, return meat bone, articulated legs & distinct ear anchors
-  const outYellow = kinMod.computeDogChoreography(normalModel.activeSegments, 0.105, 'yellow');
+  // Shared animation-agnostic phase kinematics across Yellow, Black, and Cocoa ('brown'):
+  // outbound carries clean white bone, waiting rests at destination with glow, returning carries meat bone & departs on completion
+  assert.equal(kinMod.getStageAnimationLegDurationMs(2), 2400);
+  assert.equal(kinMod.getStageAnimationLegDurationMs(3), 3600);
+
+  const outYellow = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'outbound', 0.21, 'yellow');
   assert.equal(outYellow.showDog, true);
   assert.equal(outYellow.facing, 1);
   assert.equal(outYellow.hasMeat, false);
+  assert.equal(outYellow.phaseDone, false);
+  assert.equal(outYellow.done, false);
   assert.ok(outYellow.stride?.legs.ff.fill.startsWith('M '));
   assert.ok(outYellow.stride?.legs.fh.fill.startsWith('M '));
   assert.match(outYellow.stride?.earTransform ?? '', /^translate\(2\.5, /);
 
-  const retBlack = kinMod.computeDogChoreography(normalModel.activeSegments, 0.605, 'black');
+  const outArrived = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'outbound', 1, 'yellow');
+  assert.equal(outArrived.phaseDone, true, 'outbound arrival marks phaseDone so state machine transitions to waiting or returning');
+  assert.equal(outArrived.done, false, 'outbound arrival must NOT end the run immediately');
+  assert.ok(outArrived.stationGlows[2] > 0.5, 'destination station glows smoothly upon outbound arrival');
+
+  const waitYellow = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'waiting', 0, 'yellow', { waitElapsedMs: 60_000 });
+  assert.equal(waitYellow.showDog, false);
+  assert.equal(waitYellow.hasMeat, false);
+  assert.equal(waitYellow.phaseDone, false, 'waiting must never expire on a timer');
+  assert.equal(waitYellow.done, false);
+  assert.ok(waitYellow.stationGlows[2] > 0.3, 'destination station holds waiting glow while awaiting return data');
+
+  const retBlack = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'returning', 0.21, 'black');
   assert.equal(retBlack.showDog, true);
   assert.equal(retBlack.facing, -1);
   assert.equal(retBlack.hasMeat, true);
+  assert.equal(retBlack.phaseDone, false);
+  assert.equal(retBlack.done, false);
   assert.match(retBlack.stride?.earTransform ?? '', /^translate\(2\.4, /);
 
-  const chainReturn = kinMod.computeDogChoreography(chainedModel.activeSegments, 0.85, 'yellow');
+  const retDone = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'returning', 1, 'black');
+  assert.equal(retDone.showDog, false);
+  assert.equal(retDone.phaseDone, true);
+  assert.equal(retDone.done, true, 'return completion departs cleanly without looping');
+
+  const chainReturn = kinMod.computeStageAnimationFrame(chainedModel.flowRoutes.c1.segments, 'returning', 0.7, 'yellow');
   assert.equal(chainReturn.facing, -1);
   assert.equal(chainReturn.hasMeat, true);
 
-  // Third dog ('brown') leg-fixed kinematics: outbound white bone, return meat bone, plush rounded joints (4 Q curves per leg), ear anchor (2.0, -12.0), distinct from yellow/black
-  const outBrown = kinMod.computeDogChoreography(normalModel.activeSegments, 0.105, 'brown');
+  // Third dog ('brown' / Cocoa) leg-fixed kinematics preserved intact across outbound, waiting, and returning
+  const outBrown = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'outbound', 0.21, 'brown');
   assert.equal(outBrown.showDog, true);
   assert.equal(outBrown.facing, 1);
   assert.equal(outBrown.hasMeat, false);
@@ -7155,15 +7194,208 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.equal((outBrown.stride?.legs.fh.fill.match(/ Q /g) ?? []).length, 4, 'third dog hind leg must use leg-fixed rounded joints on both sides');
   assert.notEqual(outBrown.stride?.legs.fh.fill, outYellow.stride?.legs.fh.fill, 'third dog uses leg-fixed kinematics without modifying yellow/black');
 
-  const retBrown = kinMod.computeDogChoreography(normalModel.activeSegments, 0.855, 'brown');
+  const retBrown = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'returning', 0.71, 'brown');
   assert.equal(retBrown.showDog, true);
   assert.equal(retBrown.facing, -1);
   assert.equal(retBrown.hasMeat, true);
   assert.match(retBrown.stride?.earTransform ?? '', /^translate\(2\.0, /);
 
-  const chainBrown = kinMod.computeDogChoreography(chainedModel.activeSegments, 0.65, 'brown');
+  const chainBrown = kinMod.computeStageAnimationFrame(chainedModel.flowRoutes.c1.segments, 'returning', 0.3, 'brown');
   assert.equal(chainBrown.facing, -1);
   assert.equal(chainBrown.hasMeat, true);
+
+  // Reduced motion preserves outbound -> waiting (steady glow) -> returning (with meat) -> done
+  const rmOut = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'outbound', 0.4, 'brown', { reducedMotion: true });
+  assert.equal(rmOut.showDog, true);
+  assert.equal(rmOut.hasMeat, false);
+  const rmWait = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'waiting', 0, 'brown', { reducedMotion: true, waitElapsedMs: 10_000 });
+  assert.equal(rmWait.phaseDone, false);
+  assert.equal(rmWait.done, false);
+  assert.equal(rmWait.stationGlows[2], 0.65);
+  const rmRet = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'returning', 0.4, 'brown', { reducedMotion: true });
+  assert.equal(rmRet.showDog, true);
+  assert.equal(rmRet.hasMeat, true);
+  assert.equal(rmRet.facing, -1);
+
+  // 5b. Per-flow real-data outbound -> wait -> return-on-data -> depart state machine (shared for all animations)
+  assert.equal(stageMod.hasConnectionReturnData({ downloadBytes: 0, throughputDownBps: 0 }, 0), false);
+  assert.equal(stageMod.hasConnectionReturnData({ downloadBytes: 0, throughputDownBps: undefined }, 0), false);
+  assert.equal(stageMod.hasConnectionReturnData({ downloadBytes: 512, throughputDownBps: 0 }, 0), true);
+  assert.equal(stageMod.hasConnectionReturnData({ bytesDown: 256 }, 0), true);
+  assert.equal(stageMod.hasConnectionReturnData({ downloadBytes: 0, throughputDownBps: 128 }, 0), true);
+
+  const runQueue = stageMod.createStageAnimationQueue();
+  // Initial page entry seeds pre-existing connections without replaying animations
+  assert.deepEqual(stageMod.detectNewConnectionFlows(runQueue, mixedChainFlows, { ready: true, visible: true }), []);
+  assert.equal(runQueue.runs.length, 0);
+
+  // Scenario A: New connection with NO return data (downloadBytes = 0) goes outbound, waits at destination, ignores upload-only updates, returns only when downloadBytes increases, then leaves
+  const waitFlow0 = {
+    flowId: 'wait-flow-1',
+    host: 'baidu.com',
+    protocol: 'TCP',
+    processName: 'Chrome',
+    matchedRule: 'direct',
+    outboundNode: '直连',
+    outboundGroup: '直连',
+    isDirect: true,
+    durationSec: 1,
+    downloadBytes: 0,
+    uploadBytes: 512,
+    throughputDownBps: 0,
+    throughputUpBps: 512,
+    startedAtUnixMs: t12 + 1000,
+  };
+  const batchA = [...mixedChainFlows, waitFlow0];
+  const freshA = stageMod.detectNewConnectionFlows(runQueue, batchA, { ready: true, visible: true });
+  assert.deepEqual(freshA.map((c) => c.flowId), ['wait-flow-1']);
+  const modelA = stageMod.buildConnectionsStageModel(batchA, { stageWidth: 374, activeRunFlowIds: ['wait-flow-1'] });
+  const spawnedA = stageMod.enqueueStageAnimationRuns(runQueue, freshA, modelA.flowRoutes, 1000);
+  assert.equal(spawnedA.length, 1);
+  assert.equal(spawnedA[0].phase, 'outbound');
+  assert.equal(spawnedA[0].returnReady, false);
+  assert.deepEqual(spawnedA[0].stationIds, ['proc:chrome', 'rule:直连', 'node:direct']);
+
+  // Upload-only traffic increase must NOT trigger return
+  const batchAUploadOnly = [
+    ...mixedChainFlows,
+    { ...waitFlow0, uploadBytes: 4096, throughputUpBps: 3584, downloadBytes: 0, throughputDownBps: 0 },
+  ];
+  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchAUploadOnly, 2000), false);
+  assert.equal(runQueue.runs[0].returnReady, false);
+  assert.equal(runQueue.runs[0].phase, 'outbound');
+
+  // Outbound finishes at t=3400 (1000 + 2400): must enter 'waiting' at destination, NOT turn back and NOT disappear
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 3400), true);
+  assert.equal(runQueue.runs.length, 1);
+  assert.equal(runQueue.runs[0].phase, 'waiting');
+  assert.equal(runQueue.runs[0].returnReady, false);
+
+  // Even 30 seconds later with no return data, must STILL wait at destination (never returns on a fixed timer)
+  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchAUploadOnly, 33_400), false);
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 33_400), false);
+  assert.equal(runQueue.runs.length, 1);
+  assert.equal(runQueue.runs[0].phase, 'waiting');
+
+  // Return data arrives (downloadBytes increases 0 -> 2048): immediately transitions waiting -> returning along the exact same route
+  const batchAReturnData = [
+    ...mixedChainFlows,
+    { ...waitFlow0, downloadBytes: 2048, throughputDownBps: 0 },
+  ];
+  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchAReturnData, 35_000), true);
+  assert.equal(runQueue.runs.length, 1);
+  assert.equal(runQueue.runs[0].phase, 'returning');
+  assert.equal(runQueue.runs[0].returnReady, true);
+  assert.equal(runQueue.runs[0].phaseStartedAtMs, 35_000);
+  assert.deepEqual(runQueue.runs[0].stationIds, ['proc:chrome', 'rule:直连', 'node:direct']);
+
+  // Mid-return more download bytes arrive: must NOT restart returning or re-spawn
+  const batchAMoreData = [...mixedChainFlows, { ...waitFlow0, downloadBytes: 8192, throughputDownBps: 6144 }];
+  assert.deepEqual(stageMod.detectNewConnectionFlows(runQueue, batchAMoreData, { ready: true, visible: true }), []);
+  stageMod.reconcileStageAnimationRuns(runQueue, batchAMoreData, 36_000);
+  assert.equal(runQueue.runs[0].phase, 'returning');
+  assert.equal(runQueue.runs[0].phaseStartedAtMs, 35_000);
+
+  // Return finishes at t=37_400 (35_000 + 2400): leaves cleanly, does NOT loop back outbound
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 37_400), true);
+  assert.equal(runQueue.runs.length, 0);
+  assert.deepEqual(stageMod.detectNewConnectionFlows(runQueue, batchAMoreData, { ready: true, visible: true }), []);
+
+  // Scenario B: Return data arrives MID-OUTBOUND (via throughputDownBps > 0) -> must NOT U-turn mid-way; finishes outbound to destination FIRST, then returns
+  const earlyDataFlow = {
+    flowId: 'early-data-2',
+    host: 'chat.openai.com',
+    protocol: 'TCP',
+    processName: 'Chrome',
+    matchedRule: 'AI 服务',
+    outboundNode: '新加坡 静态出口',
+    outboundGroup: 'AI 服务',
+    isDirect: false,
+    durationSec: 1,
+    downloadBytes: 0,
+    uploadBytes: 256,
+    throughputDownBps: 0,
+    relayChain: ['香港 01', '新加坡 静态出口'],
+    startedAtUnixMs: t12 + 2000,
+  };
+  const batchB0 = [...batchAMoreData, earlyDataFlow];
+  const freshB = stageMod.detectNewConnectionFlows(runQueue, batchB0, { ready: true, visible: true });
+  const modelB = stageMod.buildConnectionsStageModel(batchB0, { stageWidth: 374, activeRunFlowIds: ['early-data-2'] });
+  stageMod.enqueueStageAnimationRuns(runQueue, freshB, modelB.flowRoutes, 40_000);
+  assert.equal(runQueue.runs.length, 1);
+  assert.equal(runQueue.runs[0].outboundDurationMs, 3600, '3-segment chained route takes 3600ms outbound');
+  assert.equal(runQueue.runs[0].phase, 'outbound');
+
+  // At t=41_000 (only 28% outbound), throughputDownBps > 0 arrives: latch returnReady, stay 'outbound' (NO mid-way U-turn!)
+  const batchB1 = [...batchAMoreData, { ...earlyDataFlow, throughputDownBps: 1024 }];
+  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchB1, 41_000), true);
+  assert.equal(runQueue.runs[0].returnReady, true);
+  assert.equal(runQueue.runs[0].phase, 'outbound', 'must NOT U-turn mid-way when return data arrives during outbound');
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 43_500), false);
+  assert.equal(runQueue.runs[0].phase, 'outbound');
+
+  // At t=43_600 (outbound reaches destination), seamlessly transitions outbound -> returning
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 43_600), true);
+  assert.equal(runQueue.runs.length, 1);
+  assert.equal(runQueue.runs[0].phase, 'returning');
+  assert.equal(runQueue.runs[0].phaseStartedAtMs, 43_600);
+  // Finishes returning at t=47_200 and leaves cleanly
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 47_200), true);
+  assert.equal(runQueue.runs.length, 0);
+
+  // Scenario C: Waiting flow that closes without ever receiving return data cleans up cleanly (no fake return, no stuck ghost)
+  const closedNoDataFlow = {
+    flowId: 'closed-nodata-3',
+    host: 'timeout.example.net',
+    protocol: 'TCP',
+    processName: 'Chrome',
+    matchedRule: '自动选择',
+    outboundNode: '香港 01',
+    outboundGroup: '自动选择',
+    isDirect: false,
+    durationSec: 1,
+    downloadBytes: 0,
+    uploadBytes: 128,
+    startedAtUnixMs: t12 + 3000,
+  };
+  const batchC = [...batchB1, closedNoDataFlow];
+  const freshC = stageMod.detectNewConnectionFlows(runQueue, batchC, { ready: true, visible: true });
+  const modelC = stageMod.buildConnectionsStageModel(batchC, { stageWidth: 374, activeRunFlowIds: ['closed-nodata-3'] });
+  stageMod.enqueueStageAnimationRuns(runQueue, freshC, modelC.flowRoutes, 50_000);
+  stageMod.advanceStageAnimationRuns(runQueue, 52_400);
+  assert.equal(runQueue.runs.length, 1);
+  assert.equal(runQueue.runs[0].phase, 'waiting');
+  // Connection disappears from active list without downloadBytes ever increasing
+  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchB1, 53_000), true);
+  assert.equal(runQueue.runs.length, 0, 'closed flow with no return data must clean up without faking return');
+
+  // Scenario D: Burst of 10 new flows caps strictly at MAX_CONCURRENT_STAGE_ANIMATIONS (8), evicting oldest
+  const burstNewFlows = Array.from({ length: 10 }, (_, idx) => ({
+    flowId: `burst-${idx + 1}`,
+    host: idx % 2 === 0 ? 'youtube.com' : 'baidu.com',
+    protocol: 'TCP',
+    processName: idx % 2 === 0 ? 'YouTube' : 'Chrome',
+    matchedRule: idx % 2 === 0 ? '流媒体' : 'direct',
+    outboundNode: idx % 2 === 0 ? '香港 01' : '直连',
+    outboundGroup: idx % 2 === 0 ? '流媒体' : '直连',
+    isDirect: idx % 2 !== 0,
+    durationSec: 1,
+    downloadBytes: 0,
+    uploadBytes: 64,
+    startedAtUnixMs: t12 + 4000 + idx * 10,
+  }));
+  const batchD = [...batchB1, ...burstNewFlows];
+  const freshD = stageMod.detectNewConnectionFlows(runQueue, batchD, { ready: true, visible: true });
+  const modelD = stageMod.buildConnectionsStageModel(batchD, {
+    stageWidth: 374,
+    activeRunFlowIds: [...freshD].reverse().map((f) => f.flowId),
+  });
+  stageMod.enqueueStageAnimationRuns(runQueue, freshD, modelD.flowRoutes, 60_000);
+  assert.equal(runQueue.runs.length, stageMod.MAX_CONCURRENT_STAGE_ANIMATIONS);
+  assert.deepEqual(
+    runQueue.runs.map((r) => r.flowId),
+    ['burst-3', 'burst-4', 'burst-5', 'burst-6', 'burst-7', 'burst-8', 'burst-9', 'burst-10'],
+  );
 
   // 6. Unused connections-close-all sheet entry and component remain removed
   assert.equal(existsSync('src/lib/components/mobile-v2/connections/CloseAllConnectionsSheet.svelte'), false);

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount, untrack } from 'svelte';
 	import { ChevronRight } from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
 	import type { MobileConnectionItem } from '$lib/features/mobile-v2/demo-data';
@@ -6,16 +7,26 @@
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
 	import { staticExitDraftStore } from '$lib/features/mobile-v2/static-exit-draft.svelte';
 	import {
+		advanceStageAnimationRuns,
 		buildAppConnectionSummaries,
 		buildConnectionsByRequest,
 		buildConnectionsStageModel,
 		buildRuleConnectionSummaries,
+		completeStageAnimationRuns,
+		createStageAnimationQueue,
+		detectNewConnectionFlows,
+		enqueueStageAnimationRuns,
 		formatConnectionActivityTime,
 		formatConnectionRateBps,
+		MAX_CONCURRENT_STAGE_ANIMATIONS,
+		reconcileStageAnimationRuns,
+		resetStageAnimationQueue,
+		snapshotStageAnimationRuns,
 		summarizeConnectionRates,
 		type ConnectionFilterMode,
 		type ConnectionSortMode,
 		type ConnectionTrafficDirection,
+		type StageAnimationRun,
 		type StageFocusTarget,
 		type StaticExitStageContext,
 	} from '$lib/features/mobile-v2/connections-stage';
@@ -33,6 +44,22 @@
 	let stageWidth = $state(366);
 	let stageFocus = $state<StageFocusTarget | null>(null);
 	let scrolled = $state(false);
+	let pageVisible = $state(
+		typeof document === 'undefined' ? true : document.visibilityState !== 'hidden',
+	);
+	let activeRuns = $state<StageAnimationRun[]>([]);
+	const runQueue = createStageAnimationQueue();
+
+	onMount(() => {
+		if (typeof document === 'undefined') return;
+		const onVisibility = () => {
+			pageVisible = document.visibilityState !== 'hidden';
+		};
+		document.addEventListener('visibilitychange', onVisibility);
+		return () => {
+			document.removeEventListener('visibilitychange', onVisibility);
+		};
+	});
 
 	const visibleConnections = $derived(mobileApp.isConnected ? mobileApp.connections : []);
 	const filterMode = $derived(mobileApp.connectionsFilterMode);
@@ -56,14 +83,84 @@
 	const totalDownLabel = $derived(formatConnectionRateBps(rateSummary.downBps) ?? '—');
 	const totalUpLabel = $derived(formatConnectionRateBps(rateSummary.upBps) ?? '—');
 
+	const activeRunFlowIds = $derived(
+		[...activeRuns].reverse().map((run) => run.flowId),
+	);
+
 	const stageModel = $derived(
 		buildConnectionsStageModel(visibleConnections, {
 			stageWidth,
 			nodeIconStyle: mobileApp.nodeIconStyle,
 			focus: stageFocus,
 			staticExit: staticExitContext,
+			activeRunFlowIds,
 		}),
 	);
+
+	function prefersReducedMotion(): boolean {
+		return (
+			typeof window !== 'undefined' &&
+			typeof window.matchMedia === 'function' &&
+			window.matchMedia('(prefers-reduced-motion: reduce)').matches
+		);
+	}
+
+	$effect(() => {
+		const conns = visibleConnections;
+		const connected = mobileApp.isConnected;
+		const ready = mobileApp.initialized;
+		const visible = pageVisible;
+
+		untrack(() => {
+			if (!connected) {
+				resetStageAnimationQueue(runQueue, { keepInitialized: ready });
+				if (activeRuns.length > 0) activeRuns = [];
+				return;
+			}
+
+			if (!visible) {
+				detectNewConnectionFlows(runQueue, conns, { ready, visible: false });
+				if (runQueue.runs.length > 0 || activeRuns.length > 0) {
+					runQueue.runs = [];
+					activeRuns = [];
+				}
+				return;
+			}
+
+			const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+			const newFlows = detectNewConnectionFlows(runQueue, conns, { ready, visible: true });
+
+			let changed = reconcileStageAnimationRuns(runQueue, conns, nowMs);
+			if (advanceStageAnimationRuns(runQueue, nowMs)) {
+				changed = true;
+			}
+
+			if (newFlows.length > 0) {
+				const priorityIds = [
+					...[...newFlows].reverse().map((item) => item.flowId),
+					...[...runQueue.runs].reverse().map((run) => run.flowId),
+				];
+				const resolvedModel = buildConnectionsStageModel(conns, {
+					stageWidth,
+					nodeIconStyle: mobileApp.nodeIconStyle,
+					focus: stageFocus,
+					staticExit: staticExitContext,
+					activeRunFlowIds: priorityIds,
+				});
+				const added = enqueueStageAnimationRuns(runQueue, newFlows, resolvedModel.flowRoutes, nowMs, {
+					maxConcurrent: MAX_CONCURRENT_STAGE_ANIMATIONS,
+					reducedMotion: prefersReducedMotion(),
+				});
+				if (added.length > 0) {
+					changed = true;
+				}
+			}
+
+			if (changed || runQueue.runs.length !== activeRuns.length) {
+				activeRuns = snapshotStageAnimationRuns(runQueue);
+			}
+		});
+	});
 
 	const appSummaries = $derived(
 		buildAppConnectionSummaries(visibleConnections, sortMode, trafficDirection),
@@ -76,7 +173,25 @@
 	);
 
 	function handleStageFocus(target: StageFocusTarget) {
-		stageFocus = target;
+		stageFocus =
+			stageFocus?.column === target.column && stageFocus?.id === target.id
+				? null
+				: target;
+	}
+
+	function handleStageTransitions(payload: { nowMs: number; droppedRunIds: number[] }) {
+		let changed = false;
+		if (payload.droppedRunIds.length > 0) {
+			if (completeStageAnimationRuns(runQueue, payload.droppedRunIds)) {
+				changed = true;
+			}
+		}
+		if (advanceStageAnimationRuns(runQueue, payload.nowMs)) {
+			changed = true;
+		}
+		if (changed || runQueue.runs.length !== activeRuns.length) {
+			activeRuns = snapshotStageAnimationRuns(runQueue);
+		}
 	}
 
 	function selectFilterMode(mode: ConnectionFilterMode) {
@@ -147,14 +262,16 @@
 				</p>
 			</Card>
 		{:else}
-			<!-- Active route dog animation stage -->
+			<!-- Live per-request connection animation stage -->
 			<ConnectionDogStage
 				model={stageModel}
+				runs={activeRuns}
 				dogStyle={mobileApp.connectionDogStyle}
 				onResize={(w) => {
 					stageWidth = w;
 				}}
 				onSelectFocus={handleStageFocus}
+				onStageTransitions={handleStageTransitions}
 			/>
 
 			<!-- Data Info section header + 按应用 / 按规则 / 按请求 filters -->

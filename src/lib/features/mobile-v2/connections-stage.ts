@@ -1,5 +1,10 @@
 import type { MobileConnectionItem } from './demo-data';
-import type { CubicSegment } from './dog-kinematics';
+import {
+  getStageAnimationLegDurationMs,
+  REDUCED_MOTION_LEG_DURATION_MS,
+  type CubicSegment,
+  type StageAnimationPhase,
+} from '$lib/features/mobile-v2/dog-kinematics';
 import { cleanNodeDisplayName, extractNodeRegion } from '$lib/features/mobile-v2/helpers';
 import type { GuiConnectionItem } from '$lib/types/gui-api';
 import type { NodeIconStyle } from './state.svelte';
@@ -92,6 +97,59 @@ export interface StageWire {
   orderIndex?: number;
 }
 
+export interface StageFlowRoute {
+  flowId: string;
+  isDirect: boolean;
+  isChained: boolean;
+  /** Ordered station card IDs: [appId, ruleId, nodeId] or [appId, ruleId, relayId, nodeId]. */
+  stationIds: string[];
+  /** Ordered canonical edge keys ("fromId->toId") matching drawn stage wires. */
+  edgeKeys: string[];
+  /** Ordered wires along this flow's exact route. */
+  wires: StageWire[];
+  /** Ordered cubic segments along this flow's exact route. */
+  segments: CubicSegment[];
+}
+
+export interface StageAnimationRun {
+  runId: number;
+  flowId: string;
+  phase: StageAnimationPhase;
+  /** Timestamp (ms) when the current phase began. */
+  phaseStartedAtMs: number;
+  /** Timestamp (ms) when this run was originally spawned. */
+  startedAtMs: number;
+  /** Duration (ms) for the outbound leg along this flow's route. */
+  outboundDurationMs: number;
+  /** Duration (ms) for the return leg along this flow's route. */
+  returnDurationMs: number;
+  /** Baseline downloadBytes when the new flow was created (0 for newly arrived flows). */
+  baselineDownloadBytes: number;
+  /** Latest observed downloadBytes for this flow. */
+  lastObservedDownloadBytes: number;
+  /** Latched true once this connection observes downloadBytes increase or throughputDownBps > 0. */
+  returnReady: boolean;
+  /** True if the flow disappeared from active connections before finishing. */
+  flowClosed: boolean;
+  isDirect: boolean;
+  isChained: boolean;
+  stationIds: string[];
+  edgeKeys: string[];
+  segments: CubicSegment[];
+  wires: StageWire[];
+}
+
+export interface StageAnimationQueueState {
+  initialized: boolean;
+  nextRunId: number;
+  seenFlowIds: Set<string>;
+  runs: StageAnimationRun[];
+}
+
+export const MAX_CONCURRENT_STAGE_ANIMATIONS = 8;
+export const SAME_ROUTE_BATCH_STAGGER_MS = 160;
+const MAX_SEEN_FLOW_IDS = 4096;
+
 export interface ConnectionsStageModel {
   width: number;
   height: number;
@@ -107,6 +165,8 @@ export interface ConnectionsStageModel {
   activeSegments: CubicSegment[];
   activeStationIds: string[];
   activeFlowId: string | null;
+  /** Per-request routes keyed by real flowId for every connection staged on screen. */
+  flowRoutes: Record<string, StageFlowRoute>;
 }
 
 export interface StageFocusTarget {
@@ -637,7 +697,7 @@ interface AggregatedEntry {
 function pickTopWithRequired(
   map: Map<string, AggregatedEntry>,
   limit: number,
-  requiredId: string | null,
+  requiredIds: readonly string[] = [],
 ): AggregatedEntry[] {
   const sorted = Array.from(map.values()).sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
@@ -645,13 +705,22 @@ function pickTopWithRequired(
     return a.label.localeCompare(b.label);
   });
   const top = sorted.slice(0, limit);
-  if (requiredId && !top.some((item) => item.id === requiredId)) {
-    const req = map.get(requiredId);
-    if (req) {
-      if (top.length >= limit) {
-        top[top.length - 1] = req;
-      } else {
-        top.push(req);
+  const pinnedIds = new Set<string>();
+  for (const reqId of requiredIds) {
+    if (!reqId || pinnedIds.has(reqId)) continue;
+    const req = map.get(reqId);
+    if (!req) continue;
+    if (pinnedIds.size >= limit) break;
+    pinnedIds.add(reqId);
+    if (top.some((item) => item.id === reqId)) continue;
+    if (top.length < limit) {
+      top.push(req);
+    } else {
+      for (let i = top.length - 1; i >= 0; i -= 1) {
+        if (!pinnedIds.has(top[i].id)) {
+          top[i] = req;
+          break;
+        }
       }
     }
   }
@@ -718,6 +787,7 @@ export function buildConnectionsStageModel(
     nodeIconStyle?: NodeIconStyle;
     focus?: StageFocusTarget | null;
     staticExit?: StaticExitStageContext | null;
+    activeRunFlowIds?: readonly string[];
   } = {},
 ): ConnectionsStageModel {
   const nodeIconStyle = options.nodeIconStyle ?? 'letter';
@@ -741,6 +811,7 @@ export function buildConnectionsStageModel(
       activeSegments: [],
       activeStationIds: [],
       activeFlowId: null,
+      flowRoutes: {},
     };
   }
 
@@ -888,33 +959,57 @@ export function buildConnectionsStageModel(
     }
   }
 
-  // Pick active highlighted connection (respecting focus if valid, else highest activity non-direct first)
-  const sortedFlows = [...enriched].sort((a, b) => {
-    if (a.hops.isDirect !== b.hops.isDirect) return a.hops.isDirect ? 1 : -1;
-    if (isChainedLayout && a.hops.isChained !== b.hops.isChained) {
-      return a.hops.isChained ? -1 : 1;
-    }
-    if (b.score !== a.score) return b.score - a.score;
-    return b.conn.durationSec - a.conn.durationSec;
-  });
-
-  let activeFlow = sortedFlows[0];
+  // Only highlight a focused path when the user explicitly tapped a stage card;
+  // never lock default stage highlight/animation onto a single high-traffic flow.
+  let focusedFlow: EnrichedFlow | null = null;
   if (focus) {
-    const matched = sortedFlows.find((item) => {
+    const matched = enriched.filter((item) => {
       if (focus.column === 'app') return item.app.groupKey === focus.id;
       if (focus.column === 'rule') return item.ruleId === focus.id;
       if (focus.column === 'relay') return item.relayId === focus.id;
       return item.nodeId === focus.id;
     });
-    if (matched) activeFlow = matched;
+    if (matched.length > 0) {
+      matched.sort((a, b) => {
+        if (a.hops.isDirect !== b.hops.isDirect) return a.hops.isDirect ? 1 : -1;
+        if (isChainedLayout && a.hops.isChained !== b.hops.isChained) {
+          return a.hops.isChained ? -1 : 1;
+        }
+        if (b.score !== a.score) return b.score - a.score;
+        return b.conn.durationSec - a.conn.durationSec;
+      });
+      focusedFlow = matched[0];
+    }
   }
 
-  const topApps = pickTopWithRequired(appMap, 4, activeFlow.app.groupKey);
-  const topRules = pickTopWithRequired(ruleMap, 3, activeFlow.ruleId);
+  const enrichedByFlowId = new Map(enriched.map((item) => [item.conn.flowId, item]));
+  const requiredAppIds: string[] = [];
+  const requiredRuleIds: string[] = [];
+  const requiredRelayIds: string[] = [];
+  const requiredNodeIds: string[] = [];
+
+  if (focusedFlow) {
+    requiredAppIds.push(focusedFlow.app.groupKey);
+    requiredRuleIds.push(focusedFlow.ruleId);
+    if (focusedFlow.relayId) requiredRelayIds.push(focusedFlow.relayId);
+    requiredNodeIds.push(focusedFlow.nodeId);
+  }
+
+  for (const flowId of options.activeRunFlowIds ?? []) {
+    const item = enrichedByFlowId.get(flowId);
+    if (!item) continue;
+    requiredAppIds.push(item.app.groupKey);
+    requiredRuleIds.push(item.ruleId);
+    if (item.relayId) requiredRelayIds.push(item.relayId);
+    requiredNodeIds.push(item.nodeId);
+  }
+
+  const topApps = pickTopWithRequired(appMap, 4, requiredAppIds);
+  const topRules = pickTopWithRequired(ruleMap, 3, requiredRuleIds);
   const topRelays = isChainedLayout
-    ? pickTopWithRequired(relayMap, 3, activeFlow.relayId)
+    ? pickTopWithRequired(relayMap, 3, requiredRelayIds)
     : [];
-  const topNodes = pickTopWithRequired(nodeMap, 4, activeFlow.nodeId);
+  const topNodes = pickTopWithRequired(nodeMap, 4, requiredNodeIds);
 
   // Move direct node to bottom when there are other nodes (matches preview convention)
   topNodes.sort((a, b) => {
@@ -996,7 +1091,7 @@ export function buildConnectionsStageModel(
       width: appW,
       height: appCardH,
       centerY: cy,
-      active: entry.id === activeFlow.app.groupKey,
+      active: focusedFlow !== null && entry.id === focusedFlow.app.groupKey,
     };
   });
 
@@ -1012,7 +1107,7 @@ export function buildConnectionsStageModel(
       width: ruleW,
       height: ruleCardH,
       centerY: cy,
-      active: entry.id === activeFlow.ruleId,
+      active: focusedFlow !== null && entry.id === focusedFlow.ruleId,
     };
   });
 
@@ -1030,7 +1125,7 @@ export function buildConnectionsStageModel(
       width: relayW,
       height: relayCardH,
       centerY: cy,
-      active: entry.id === activeFlow.relayId,
+      active: focusedFlow !== null && entry.id === focusedFlow.relayId,
     };
   });
 
@@ -1109,7 +1204,7 @@ export function buildConnectionsStageModel(
       width: cardW,
       height: box.height,
       centerY: box.centerY,
-      active: entry.id === activeFlow.nodeId,
+      active: focusedFlow !== null && entry.id === focusedFlow.nodeId,
     };
   });
 
@@ -1118,100 +1213,103 @@ export function buildConnectionsStageModel(
   const relayById = new Map(relays.map((c) => [c.id, c]));
   const nodeById = new Map(nodes.map((c) => [c.id, c]));
 
-  const inactiveWireMap = new Map<string, StageWire>();
-  const activeWires: StageWire[] = [];
-  const activeSegments: CubicSegment[] = [];
-  const activeStationIds: string[] = [];
+  interface CanonicalEdgeGeometry {
+    id: string;
+    d: string;
+    segment: CubicSegment;
+    baseKind: StageWire['kind'];
+    activeKind: StageWire['kind'];
+  }
 
-  // Build active wire path
-  const activeAppCard = appById.get(activeFlow.app.groupKey);
-  const activeRuleCard = ruleById.get(activeFlow.ruleId);
-  const activeRelayCard = activeFlow.relayId ? relayById.get(activeFlow.relayId) : undefined;
-  const activeNodeCard = nodeById.get(activeFlow.nodeId);
+  const edgeGeometryMap = new Map<string, CanonicalEdgeGeometry>();
+  const focusedEdgeKeys = new Set<string>();
 
-  const activeEdgeKeys = new Set<string>();
+  // If the user explicitly focused a stage card, reserve its canonical curve geometry first
+  if (focusedFlow) {
+    const activeAppCard = appById.get(focusedFlow.app.groupKey);
+    const activeRuleCard = ruleById.get(focusedFlow.ruleId);
+    const activeRelayCard =
+      focusedFlow.hops.isChained && focusedFlow.relayId
+        ? relayById.get(focusedFlow.relayId)
+        : undefined;
+    const activeNodeCard = nodeById.get(focusedFlow.nodeId);
 
-  if (activeAppCard && activeRuleCard) {
-    activeStationIds.push(activeAppCard.id, activeRuleCard.id);
-    const ruleJoinY = activeRuleCard.centerY - 1;
-    const w1 = makeCubicPath(
-      activeAppCard.x + activeAppCard.width - 1,
-      activeAppCard.centerY,
-      activeRuleCard.x + 1,
-      ruleJoinY,
-      0.38,
-    );
-    activeEdgeKeys.add(`${activeAppCard.id}->${activeRuleCard.id}`);
-    activeWires.push({
-      id: `active-1`,
-      d: w1.d,
-      segment: w1.segment,
-      kind: 'active-app',
-      active: true,
-      orderIndex: 0,
-    });
-    activeSegments.push(w1.segment);
-
-    if (isChainedLayout && activeFlow.hops.isChained && activeRelayCard && activeNodeCard) {
-      activeStationIds.push(activeRelayCard.id, activeNodeCard.id);
-      const w2 = makeCubicPath(
-        activeRuleCard.x + activeRuleCard.width - 1,
+    if (activeAppCard && activeRuleCard) {
+      const ruleJoinY = activeRuleCard.centerY - 1;
+      const key1 = `${activeAppCard.id}->${activeRuleCard.id}`;
+      const w1 = makeCubicPath(
+        activeAppCard.x + activeAppCard.width - 1,
+        activeAppCard.centerY,
+        activeRuleCard.x + 1,
         ruleJoinY,
-        activeRelayCard.x + 1,
-        activeRelayCard.centerY,
         0.38,
       );
-      const w3 = makeCubicPath(
-        activeRelayCard.x + activeRelayCard.width - 1,
-        activeRelayCard.centerY,
-        activeNodeCard.x + 1,
-        activeNodeCard.centerY,
-        0.38,
-      );
-      activeEdgeKeys.add(`${activeRuleCard.id}->${activeRelayCard.id}`);
-      activeEdgeKeys.add(`${activeRelayCard.id}->${activeNodeCard.id}`);
-      activeWires.push(
-        {
-          id: `active-2`,
+      focusedEdgeKeys.add(key1);
+      edgeGeometryMap.set(key1, {
+        id: key1,
+        d: w1.d,
+        segment: w1.segment,
+        baseKind: 'inactive-muted',
+        activeKind: 'active-app',
+      });
+
+      if (isChainedLayout && focusedFlow.hops.isChained && activeRelayCard && activeNodeCard) {
+        const key2 = `${activeRuleCard.id}->${activeRelayCard.id}`;
+        const key3 = `${activeRelayCard.id}->${activeNodeCard.id}`;
+        const w2 = makeCubicPath(
+          activeRuleCard.x + activeRuleCard.width - 1,
+          ruleJoinY,
+          activeRelayCard.x + 1,
+          activeRelayCard.centerY,
+          0.38,
+        );
+        const w3 = makeCubicPath(
+          activeRelayCard.x + activeRelayCard.width - 1,
+          activeRelayCard.centerY,
+          activeNodeCard.x + 1,
+          activeNodeCard.centerY,
+          0.38,
+        );
+        focusedEdgeKeys.add(key2);
+        focusedEdgeKeys.add(key3);
+        edgeGeometryMap.set(key2, {
+          id: key2,
           d: w2.d,
           segment: w2.segment,
-          kind: 'active-relay',
-          active: true,
-          orderIndex: 1,
-        },
-        {
-          id: `active-3`,
+          baseKind: 'inactive-strong',
+          activeKind: 'active-relay',
+        });
+        edgeGeometryMap.set(key3, {
+          id: key3,
           d: w3.d,
           segment: w3.segment,
-          kind: 'active-node',
-          active: true,
-          orderIndex: 2,
-        },
-      );
-      activeSegments.push(w2.segment, w3.segment);
-    } else if (activeNodeCard) {
-      activeStationIds.push(activeNodeCard.id);
-      const w2 = makeCubicPath(
-        activeRuleCard.x + activeRuleCard.width - 1,
-        ruleJoinY,
-        activeNodeCard.x + 1,
-        activeNodeCard.centerY,
-        0.38,
-      );
-      activeEdgeKeys.add(`${activeRuleCard.id}->${activeNodeCard.id}`);
-      activeWires.push({
-        id: `active-2`,
-        d: w2.d,
-        segment: w2.segment,
-        kind: 'active-node',
-        active: true,
-        orderIndex: 1,
-      });
-      activeSegments.push(w2.segment);
+          baseKind: 'inactive-strong',
+          activeKind: 'active-node',
+        });
+      } else if (activeNodeCard) {
+        const key2 = `${activeRuleCard.id}->${activeNodeCard.id}`;
+        const w2 = makeCubicPath(
+          activeRuleCard.x + activeRuleCard.width - 1,
+          ruleJoinY,
+          activeNodeCard.x + 1,
+          activeNodeCard.centerY,
+          0.38,
+        );
+        focusedEdgeKeys.add(key2);
+        edgeGeometryMap.set(key2, {
+          id: key2,
+          d: w2.d,
+          segment: w2.segment,
+          baseKind: !activeNodeCard.isDirect ? 'inactive-strong' : 'inactive-muted',
+          activeKind: 'active-node',
+        });
+      }
     }
   }
 
-  // Build inactive wires from all real flows represented on stage
+  // Build canonical wire geometry for all real flows represented on stage and resolve every staged flow's own route
+  const flowRoutes: Record<string, StageFlowRoute> = {};
+
   for (const item of enriched) {
     const aCard = appById.get(item.app.groupKey);
     const rCard = ruleById.get(item.ruleId);
@@ -1220,67 +1318,131 @@ export function buildConnectionsStageModel(
 
     if (aCard && rCard) {
       const key = `${aCard.id}->${rCard.id}`;
-      if (!activeEdgeKeys.has(key) && !inactiveWireMap.has(key)) {
+      if (!edgeGeometryMap.has(key)) {
         const targetY = rCard.active ? rCard.centerY + 7 : rCard.centerY;
-        const wire = makeCubicPath(aCard.x + aCard.width - 1, aCard.centerY, rCard.x + 1, targetY, 0.5);
-        inactiveWireMap.set(key, {
+        const wire = makeCubicPath(aCard.x + aCard.width - 1, aCard.centerY, rCard.x + 1, targetY, 0.46);
+        edgeGeometryMap.set(key, {
           id: key,
           d: wire.d,
           segment: wire.segment,
-          kind: rCard.active ? 'inactive-rose' : 'inactive-muted',
-          active: false,
+          baseKind: rCard.active ? 'inactive-rose' : 'inactive-muted',
+          activeKind: 'active-app',
         });
       }
     }
 
     if (isChainedLayout && item.hops.isChained && rCard && mCard) {
       const key = `${rCard.id}->${mCard.id}`;
-      if (!activeEdgeKeys.has(key) && !inactiveWireMap.has(key)) {
+      if (!edgeGeometryMap.has(key)) {
         const startY = rCard.active ? rCard.centerY + 7 : rCard.centerY;
-        const wire = makeCubicPath(rCard.x + rCard.width - 1, startY, mCard.x + 1, mCard.centerY, 0.5);
-        inactiveWireMap.set(key, {
+        const wire = makeCubicPath(rCard.x + rCard.width - 1, startY, mCard.x + 1, mCard.centerY, 0.46);
+        edgeGeometryMap.set(key, {
           id: key,
           d: wire.d,
           segment: wire.segment,
-          kind: !rCard.active ? 'inactive-strong' : 'inactive-muted',
-          active: false,
+          baseKind: !rCard.active ? 'inactive-strong' : 'inactive-muted',
+          activeKind: 'active-relay',
         });
       }
       if (nCard) {
         const key2 = `${mCard.id}->${nCard.id}`;
-        if (!activeEdgeKeys.has(key2) && !inactiveWireMap.has(key2)) {
+        if (!edgeGeometryMap.has(key2)) {
           const targetY =
             nCard.active && mCard.centerY > nCard.centerY
               ? nCard.centerY + Math.min(14, nCard.height * 0.2)
               : nCard.centerY;
-          const wire = makeCubicPath(mCard.x + mCard.width - 1, mCard.centerY, nCard.x + 1, targetY, 0.45);
-          inactiveWireMap.set(key2, {
+          const wire = makeCubicPath(mCard.x + mCard.width - 1, mCard.centerY, nCard.x + 1, targetY, 0.44);
+          edgeGeometryMap.set(key2, {
             id: key2,
             d: wire.d,
             segment: wire.segment,
-            kind: 'inactive-strong',
-            active: false,
+            baseKind: 'inactive-strong',
+            activeKind: 'active-node',
           });
         }
       }
-    } else if (rCard && nCard) {
+
+      if (aCard && nCard) {
+        const edgeKeys = [`${aCard.id}->${rCard.id}`, `${rCard.id}->${mCard.id}`, `${mCard.id}->${nCard.id}`];
+        const edges = edgeKeys.map((edgeKey) => edgeGeometryMap.get(edgeKey));
+        if (edges.every((edge): edge is CanonicalEdgeGeometry => Boolean(edge))) {
+          flowRoutes[item.conn.flowId] = {
+            flowId: item.conn.flowId,
+            isDirect: false,
+            isChained: true,
+            stationIds: [aCard.id, rCard.id, mCard.id, nCard.id],
+            edgeKeys,
+            wires: edges.map((edge, idx) => ({
+              id: edge.id,
+              d: edge.d,
+              segment: edge.segment,
+              kind: edge.activeKind,
+              active: true,
+              orderIndex: idx,
+            })),
+            segments: edges.map((edge) => edge.segment),
+          };
+        }
+      }
+    } else if (!item.hops.isChained && rCard && nCard) {
       const key = `${rCard.id}->${nCard.id}`;
-      if (!activeEdgeKeys.has(key) && !inactiveWireMap.has(key)) {
+      if (!edgeGeometryMap.has(key)) {
         const startY = rCard.active ? rCard.centerY + 7 : rCard.centerY;
         const targetY =
           !isChainedLayout && nCard.active && rCard.centerY > nCard.centerY
             ? nCard.centerY + Math.min(16, nCard.height * 0.22)
             : nCard.centerY;
-        const wire = makeCubicPath(rCard.x + rCard.width - 1, startY, nCard.x + 1, targetY, 0.48);
-        inactiveWireMap.set(key, {
+        const wire = makeCubicPath(rCard.x + rCard.width - 1, startY, nCard.x + 1, targetY, 0.46);
+        edgeGeometryMap.set(key, {
           id: key,
           d: wire.d,
           segment: wire.segment,
-          kind: !nCard.isDirect && !rCard.active ? 'inactive-strong' : 'inactive-muted',
-          active: false,
+          baseKind: !nCard.isDirect && !rCard.active ? 'inactive-strong' : 'inactive-muted',
+          activeKind: 'active-node',
         });
       }
+
+      if (aCard) {
+        const edgeKeys = [`${aCard.id}->${rCard.id}`, `${rCard.id}->${nCard.id}`];
+        const edges = edgeKeys.map((edgeKey) => edgeGeometryMap.get(edgeKey));
+        if (edges.every((edge): edge is CanonicalEdgeGeometry => Boolean(edge))) {
+          flowRoutes[item.conn.flowId] = {
+            flowId: item.conn.flowId,
+            isDirect: item.hops.isDirect,
+            isChained: false,
+            stationIds: [aCard.id, rCard.id, nCard.id],
+            edgeKeys,
+            wires: edges.map((edge, idx) => ({
+              id: edge.id,
+              d: edge.d,
+              segment: edge.segment,
+              kind: edge.activeKind,
+              active: true,
+              orderIndex: idx,
+            })),
+            segments: edges.map((edge) => edge.segment),
+          };
+        }
+      }
     }
+  }
+
+  const focusedRoute = focusedFlow ? flowRoutes[focusedFlow.conn.flowId] ?? null : null;
+  const activeWires: StageWire[] = focusedRoute ? focusedRoute.wires : [];
+  const activeSegments: CubicSegment[] = focusedRoute ? focusedRoute.segments : [];
+  const activeStationIds: string[] = focusedRoute ? focusedRoute.stationIds : [];
+  const activeFlowId: string | null = focusedRoute ? focusedRoute.flowId : null;
+
+  const inactiveWires: StageWire[] = [];
+  for (const edge of edgeGeometryMap.values()) {
+    if (focusedEdgeKeys.has(edge.id) && focusedRoute) continue;
+    inactiveWires.push({
+      id: edge.id,
+      d: edge.d,
+      segment: edge.segment,
+      kind: edge.baseKind,
+      active: false,
+    });
   }
 
   return {
@@ -1293,11 +1455,451 @@ export function buildConnectionsStageModel(
     rules,
     relays,
     nodes,
-    inactiveWires: Array.from(inactiveWireMap.values()),
+    inactiveWires,
     activeWires,
     activeSegments,
     activeStationIds,
-    activeFlowId: activeFlow.conn.flowId,
+    activeFlowId,
+    flowRoutes,
+  };
+}
+
+export function readConnectionDownloadBytes(
+  conn: { downloadBytes?: number; bytesDown?: number },
+): number {
+  const candidate =
+    typeof conn.downloadBytes === 'number'
+      ? conn.downloadBytes
+      : typeof conn.bytesDown === 'number'
+        ? conn.bytesDown
+        : 0;
+  return Number.isFinite(candidate) && candidate > 0 ? candidate : 0;
+}
+
+/**
+ * Determine whether a real connection has observed return (download) data:
+ * downloadBytes / bytesDown has increased above baseline, OR throughputDownBps > 0.
+ * Shared across all connection animations (Yellow, Black, Cocoa, and future actors).
+ */
+export function hasConnectionReturnData(
+  conn: { downloadBytes?: number; bytesDown?: number; throughputDownBps?: number },
+  baselineDownloadBytes = 0,
+): boolean {
+  const baseline =
+    typeof baselineDownloadBytes === 'number' &&
+    Number.isFinite(baselineDownloadBytes) &&
+    baselineDownloadBytes >= 0
+      ? baselineDownloadBytes
+      : 0;
+  const downBytes = readConnectionDownloadBytes(conn);
+  const downRate =
+    typeof conn.throughputDownBps === 'number' &&
+    Number.isFinite(conn.throughputDownBps) &&
+    conn.throughputDownBps > 0
+      ? conn.throughputDownBps
+      : 0;
+  return downBytes > baseline || downRate > 0;
+}
+
+export function createStageAnimationQueue(): StageAnimationQueueState {
+  return {
+    initialized: false,
+    nextRunId: 1,
+    seenFlowIds: new Set(),
+    runs: [],
+  };
+}
+
+export function resetStageAnimationQueue(
+  state: StageAnimationQueueState,
+  options: { keepInitialized?: boolean } = {},
+): void {
+  state.seenFlowIds.clear();
+  state.runs = [];
+  state.initialized = Boolean(options.keepInitialized);
+}
+
+export function snapshotStageAnimationRuns(
+  state: StageAnimationQueueState,
+): StageAnimationRun[] {
+  return state.runs.map((run) => ({ ...run }));
+}
+
+/**
+ * Diff incoming real connections by flowId.
+ * On first observation upon entering the page, all already-present flowIds are seeded into
+ * seenFlowIds without triggering animations. Subsequent snapshots return only newly arrived flowIds.
+ */
+export function detectNewConnectionFlows(
+  state: StageAnimationQueueState,
+  connections: readonly MobileConnectionItem[],
+  options: { ready?: boolean; visible?: boolean } = {},
+): MobileConnectionItem[] {
+  const ready = options.ready ?? true;
+  const visible = options.visible ?? true;
+
+  if (!state.initialized) {
+    if (!ready && connections.length === 0) {
+      return [];
+    }
+    for (const conn of connections) {
+      if (conn.flowId) state.seenFlowIds.add(conn.flowId);
+    }
+    state.initialized = true;
+    return [];
+  }
+
+  const freshWithIndex: Array<{ conn: MobileConnectionItem; index: number }> = [];
+  for (let i = 0; i < connections.length; i += 1) {
+    const conn = connections[i];
+    if (!conn.flowId || state.seenFlowIds.has(conn.flowId)) continue;
+    state.seenFlowIds.add(conn.flowId);
+    freshWithIndex.push({ conn, index: i });
+  }
+
+  if (state.seenFlowIds.size > MAX_SEEN_FLOW_IDS) {
+    const keepIds = new Set(connections.map((conn) => conn.flowId));
+    for (const run of state.runs) {
+      keepIds.add(run.flowId);
+    }
+    for (const id of state.seenFlowIds) {
+      if (state.seenFlowIds.size <= MAX_SEEN_FLOW_IDS) break;
+      if (!keepIds.has(id)) {
+        state.seenFlowIds.delete(id);
+      }
+    }
+  }
+
+  if (!visible || freshWithIndex.length === 0) {
+    return [];
+  }
+
+  // Sort oldest-to-newest within the same batch so when >8 arrive together,
+  // pushing sequentially lets the oldest yield and keeps the newest 8 active.
+  freshWithIndex.sort((a, b) => {
+    const ta = validTimestampMs(a.conn.startedAtUnixMs);
+    const tb = validTimestampMs(b.conn.startedAtUnixMs);
+    if (ta !== null && tb !== null && ta !== tb) return ta - tb;
+    return a.index - b.index;
+  });
+
+  return freshWithIndex.map((entry) => entry.conn);
+}
+
+/**
+ * Enqueue outbound runs for newly detected real flows along each flow's own staged route.
+ * Enforces the concurrency cap (default 8); when full, the oldest active run leaves immediately.
+ * Even if return data is already present on first poll, the run always starts in 'outbound'
+ * and completes its outbound leg before returning (never U-turns mid-way).
+ */
+export function enqueueStageAnimationRuns(
+  state: StageAnimationQueueState,
+  newFlows: readonly MobileConnectionItem[],
+  flowRoutes: Readonly<Record<string, StageFlowRoute>>,
+  nowMs: number,
+  options: {
+    maxConcurrent?: number;
+    reducedMotion?: boolean;
+    sameRouteStaggerMs?: number;
+  } = {},
+): StageAnimationRun[] {
+  const maxConcurrent = Math.max(
+    1,
+    Math.floor(options.maxConcurrent ?? MAX_CONCURRENT_STAGE_ANIMATIONS),
+  );
+  const reducedMotion = Boolean(options.reducedMotion);
+  const sameRouteStaggerMs = reducedMotion
+    ? 0
+    : Math.max(0, options.sameRouteStaggerMs ?? SAME_ROUTE_BATCH_STAGGER_MS);
+
+  const stageable: Array<{ flow: MobileConnectionItem; route: StageFlowRoute }> = [];
+  for (const flow of newFlows) {
+    const route = flowRoutes[flow.flowId];
+    if (!route || route.segments.length === 0) continue;
+    if (state.runs.some((existing) => existing.flowId === flow.flowId)) continue;
+    stageable.push({ flow, route });
+  }
+
+  if (stageable.length === 0) return [];
+
+  const toSpawn =
+    stageable.length > maxConcurrent
+      ? stageable.slice(stageable.length - maxConcurrent)
+      : stageable;
+
+  const sameRouteCounts = new Map<string, number>();
+  const added: StageAnimationRun[] = [];
+
+  for (const { flow, route } of toSpawn) {
+    while (state.runs.length >= maxConcurrent) {
+      state.runs.shift();
+    }
+    const routeKey = route.stationIds.join('->');
+    const sameRouteOrder = sameRouteCounts.get(routeKey) ?? 0;
+    sameRouteCounts.set(routeKey, sameRouteOrder + 1);
+
+    const legDurationMs = reducedMotion
+      ? REDUCED_MOTION_LEG_DURATION_MS
+      : getStageAnimationLegDurationMs(route.segments.length);
+    const startAt = nowMs + sameRouteOrder * sameRouteStaggerMs;
+    const initialDownBytes = readConnectionDownloadBytes(flow);
+    const returnReady = hasConnectionReturnData(flow, 0);
+
+    const run: StageAnimationRun = {
+      runId: state.nextRunId++,
+      flowId: route.flowId,
+      phase: 'outbound',
+      phaseStartedAtMs: startAt,
+      startedAtMs: startAt,
+      outboundDurationMs: legDurationMs,
+      returnDurationMs: legDurationMs,
+      baselineDownloadBytes: 0,
+      lastObservedDownloadBytes: initialDownBytes,
+      returnReady,
+      flowClosed: false,
+      isDirect: route.isDirect,
+      isChained: route.isChained,
+      stationIds: [...route.stationIds],
+      edgeKeys: [...route.edgeKeys],
+      segments: [...route.segments],
+      wires: [...route.wires],
+    };
+    state.runs.push(run);
+    added.push(run);
+  }
+
+  return added;
+}
+
+/**
+ * Reconcile active runs against the latest real connection snapshot.
+ * - Detects return data per flowId (downloadBytes/bytesDown increase or throughputDownBps > 0).
+ * - If a run is still in 'outbound', latches returnReady = true WITHOUT turning around mid-way.
+ * - If a run is in 'waiting' at the destination, immediately begins 'returning' along the same route.
+ * - If a waiting flow closed without ever receiving return data, cleans it up without faking a return.
+ */
+export function reconcileStageAnimationRuns(
+  state: StageAnimationQueueState,
+  connections: readonly MobileConnectionItem[],
+  nowMs: number,
+): boolean {
+  if (state.runs.length === 0) return false;
+
+  const connByFlowId = new Map<string, MobileConnectionItem>();
+  for (const conn of connections) {
+    if (conn.flowId) connByFlowId.set(conn.flowId, conn);
+  }
+
+  let changed = false;
+  const nextRuns: StageAnimationRun[] = [];
+
+  for (const run of state.runs) {
+    const conn = connByFlowId.get(run.flowId);
+    if (conn) {
+      if (run.flowClosed) {
+        run.flowClosed = false;
+        changed = true;
+      }
+      const downBytes = readConnectionDownloadBytes(conn);
+      if (downBytes > run.lastObservedDownloadBytes) {
+        run.lastObservedDownloadBytes = downBytes;
+      }
+      if (!run.returnReady && hasConnectionReturnData(conn, run.baselineDownloadBytes)) {
+        run.returnReady = true;
+        changed = true;
+        if (run.phase === 'waiting') {
+          run.phase = 'returning';
+          run.phaseStartedAtMs = nowMs;
+        }
+      }
+      nextRuns.push(run);
+    } else {
+      if (!run.flowClosed) {
+        run.flowClosed = true;
+        changed = true;
+      }
+      if (run.phase === 'waiting' && !run.returnReady) {
+        // Flow closed without ever returning data; remove cleanly without faking a return trip.
+        changed = true;
+        continue;
+      }
+      nextRuns.push(run);
+    }
+  }
+
+  state.runs = nextRuns;
+  return changed;
+}
+
+/**
+ * Advance time-based phase transitions for active runs:
+ * - 'outbound' completed -> 'returning' (if returnReady), removed (if flowClosed without data), or 'waiting' at destination.
+ * - 'waiting' -> never expires on a timer; stays at destination until returnReady or flowClosed.
+ * - 'returning' completed -> removed cleanly (never loops back outbound).
+ */
+export function advanceStageAnimationRuns(
+  state: StageAnimationQueueState,
+  nowMs: number,
+): boolean {
+  if (state.runs.length === 0) return false;
+
+  let changed = false;
+  const nextRuns: StageAnimationRun[] = [];
+
+  for (const run of state.runs) {
+    if (run.phase === 'outbound') {
+      const outboundEndMs = run.phaseStartedAtMs + run.outboundDurationMs;
+      if (nowMs >= outboundEndMs) {
+        changed = true;
+        const transitionAtMs = nowMs - outboundEndMs <= 120 ? outboundEndMs : nowMs;
+        if (run.returnReady) {
+          run.phase = 'returning';
+          run.phaseStartedAtMs = transitionAtMs;
+          nextRuns.push(run);
+        } else if (run.flowClosed) {
+          // Flow disappeared before any return data arrived; finish cleanly upon arrival.
+          continue;
+        } else {
+          run.phase = 'waiting';
+          run.phaseStartedAtMs = transitionAtMs;
+          nextRuns.push(run);
+        }
+      } else {
+        nextRuns.push(run);
+      }
+    } else if (run.phase === 'waiting') {
+      if (run.returnReady) {
+        run.phase = 'returning';
+        run.phaseStartedAtMs = nowMs;
+        changed = true;
+        nextRuns.push(run);
+      } else if (run.flowClosed) {
+        changed = true;
+        continue;
+      } else {
+        nextRuns.push(run);
+      }
+    } else {
+      const returnEndMs = run.phaseStartedAtMs + run.returnDurationMs;
+      if (nowMs >= returnEndMs) {
+        changed = true;
+        continue;
+      }
+      nextRuns.push(run);
+    }
+  }
+
+  state.runs = nextRuns;
+  return changed;
+}
+
+export function completeStageAnimationRuns(
+  state: StageAnimationQueueState,
+  completedRunIds: readonly number[],
+): boolean {
+  if (completedRunIds.length === 0 || state.runs.length === 0) return false;
+  const completedSet = new Set(completedRunIds);
+  const before = state.runs.length;
+  state.runs = state.runs.filter((run) => !completedSet.has(run.runId));
+  return state.runs.length !== before;
+}
+
+/**
+ * Resolve a running/waiting actor's live wire geometry against the current stage model.
+ * Uses model.flowRoutes[flowId] when the flow is still active; if a short-lived flow closed
+ * mid-run while all of its station cards remain on stage, rebuilds live segments between those
+ * cards; returns null if any station card left the stage so the run departs cleanly.
+ */
+export function resolveLiveRunRoute(
+  run: StageAnimationRun,
+  model: ConnectionsStageModel,
+): {
+  segments: CubicSegment[];
+  stationIds: string[];
+  edgeKeys: string[];
+  wires: StageWire[];
+} | null {
+  const staged = model.flowRoutes[run.flowId];
+  if (staged && staged.segments.length > 0) {
+    return {
+      segments: staged.segments,
+      stationIds: staged.stationIds,
+      edgeKeys: staged.edgeKeys,
+      wires: staged.wires,
+    };
+  }
+
+  const cardById = new Map<string, StageColumnCard>();
+  for (const c of model.apps) cardById.set(c.id, c);
+  for (const c of model.rules) cardById.set(c.id, c);
+  for (const c of model.relays) cardById.set(c.id, c);
+  for (const c of model.nodes) cardById.set(c.id, c);
+
+  const cards: StageColumnCard[] = [];
+  for (const id of run.stationIds) {
+    const card = cardById.get(id);
+    if (!card) return null;
+    cards.push(card);
+  }
+  if (cards.length < 2) return null;
+
+  const existingWireById = new Map<string, StageWire>();
+  for (const w of model.inactiveWires) existingWireById.set(w.id, w);
+  for (const w of model.activeWires) existingWireById.set(w.id, w);
+
+  const segments: CubicSegment[] = [];
+  const edgeKeys: string[] = [];
+  const wires: StageWire[] = [];
+
+  for (let i = 0; i < cards.length - 1; i += 1) {
+    const from = cards[i];
+    const to = cards[i + 1];
+    const key = `${from.id}->${to.id}`;
+    const existing = existingWireById.get(key);
+    const kind: StageWire['kind'] =
+      from.column === 'app'
+        ? 'active-app'
+        : to.column === 'relay'
+          ? 'active-relay'
+          : 'active-node';
+
+    if (existing) {
+      segments.push(existing.segment);
+      edgeKeys.push(key);
+      wires.push({
+        id: key,
+        d: existing.d,
+        segment: existing.segment,
+        kind,
+        active: true,
+        orderIndex: i,
+      });
+    } else {
+      const built = makeCubicPath(
+        from.x + from.width - 1,
+        from.centerY,
+        to.x + 1,
+        to.centerY,
+        0.44,
+      );
+      segments.push(built.segment);
+      edgeKeys.push(key);
+      wires.push({
+        id: key,
+        d: built.d,
+        segment: built.segment,
+        kind,
+        active: true,
+        orderIndex: i,
+      });
+    }
+  }
+
+  return {
+    segments,
+    stationIds: run.stationIds,
+    edgeKeys,
+    wires,
   };
 }
 
