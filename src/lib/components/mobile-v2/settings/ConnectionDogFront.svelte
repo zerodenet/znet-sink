@@ -1,4 +1,5 @@
 <script lang="ts">
+	import crabFrontImg from '$lib/assets/connection-crab/crab-front.png';
 	import type { ConnectionDogStyle } from '$lib/features/mobile-v2/state.svelte';
 
 	let {
@@ -123,7 +124,7 @@
 				<stop offset="46%" stop-color="#1D2028" />
 				<stop offset="100%" stop-color="#0D0F14" />
 			</radialGradient>
-		{:else}
+		{:else if style === 'brown'}
 			<clipPath id={id('head-clip')}>
 				<path
 					d="M 100 37 C 130 37 148 56 150 86 C 151.5 113 139 146 100 146.5 C 61 146 48.5 113 50 86 C 52 56 70 37 100 37 Z"
@@ -398,7 +399,7 @@
 			/>
 			<path d="M 95.5 137.8 Q 100 139.8 104.5 137.8" stroke="#C0C6D2" stroke-width="1.7" stroke-linecap="round" />
 
-		{:else}
+		{:else if style === 'brown'}
 			<!-- Cocoa: Chest / Shoulders -->
 			<g clip-path={`url(#${id('chest-clip')})`}>
 				<path
@@ -515,6 +516,17 @@
 				stroke-linejoin="round"
 			/>
 			<path d="M 95.8 139.2 Q 100 141 104.2 139.2" stroke="#D2C4B7" stroke-width="1.7" stroke-linecap="round" />
+		{:else if style === 'crab'}
+			<!-- Teacup hermit crab front three-quarter portrait (with teacup) -->
+			<image
+				data-crab-front-portrait=""
+				href={crabFrontImg}
+				x="16"
+				y="24"
+				width="168"
+				height="168"
+				preserveAspectRatio="xMidYMid meet"
+			/>
 		{/if}
 	</g>
 </svg>

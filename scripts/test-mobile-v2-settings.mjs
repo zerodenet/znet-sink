@@ -6873,30 +6873,39 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.doesNotMatch(animViewSrc, /当前效果预览|3D|寄居蟹|小黄狗|小黑狗|棕耳狗|ConnectionDogStage|Clash|Karing|示例数据|演示数据/);
   assert.doesNotMatch(animViewSrc, /<style\b|backdrop-filter|backdrop-blur|\bdemoMode\b|data-mobile-compact|\bfont-bold\b/);
   assert.doesNotMatch(dogFrontSrc, /<style\b|backdrop-filter|backdrop-blur|ConnectionDogStage/);
+  assert.match(dogFrontSrc, /crab-front\.png/);
+  assert.match(dogFrontSrc, /data-crab-front-portrait=""/);
+  assert.match(dogStageSrc, /data-crab-layer="nocup"/);
+  assert.match(dogStageSrc, /data-crab-layer="cup"/);
+  assert.match(dogStageSrc, /crab-nocup-idle\.png/);
+  assert.match(dogStageSrc, /crab-cup-idle\.png/);
 
-  // Pure options & label mapping (yellow -> Yellow, black -> Black, brown -> Cocoa)
+  // Pure options & label mapping (2x2: Yellow, Black, Cocoa, Crab)
   assert.deepEqual(
     helpers.CONNECTION_DOG_OPTIONS.map((o) => [o.id, o.label]),
     [
       ['yellow', 'Yellow'],
       ['black', 'Black'],
       ['brown', 'Cocoa'],
+      ['crab', 'Crab'],
     ],
   );
   assert.equal(helpers.getConnectionDogLabel('yellow'), 'Yellow');
   assert.equal(helpers.getConnectionDogLabel('black'), 'Black');
   assert.equal(helpers.getConnectionDogLabel('brown'), 'Cocoa');
+  assert.equal(helpers.getConnectionDogLabel('crab'), 'Crab');
   assert.equal(helpers.isConnectionDogStyle('yellow'), true);
   assert.equal(helpers.isConnectionDogStyle('black'), true);
   assert.equal(helpers.isConnectionDogStyle('brown'), true);
-  assert.equal(helpers.isConnectionDogStyle('crab'), false);
+  assert.equal(helpers.isConnectionDogStyle('crab'), true);
+  assert.equal(helpers.isConnectionDogStyle('invalid'), false);
 
   assert.match(stateSrc, /const PREF_CONNECTION_DOG_KEY = 'zero\.mobile\.connectionDogStyle';/);
-  assert.match(stateSrc, /export type ConnectionDogStyle = 'yellow' \| 'black' \| 'brown';/);
+  assert.match(stateSrc, /export type ConnectionDogStyle = 'yellow' \| 'black' \| 'brown' \| 'crab';/);
   assert.match(stateSrc, /connectionDogStyle = \$state<ConnectionDogStyle>\('yellow'\);/);
-  assert.match(stateSrc, /if \(dog === 'yellow' \|\| dog === 'black' \|\| dog === 'brown'\) this\.connectionDogStyle = dog;/);
+  assert.match(stateSrc, /if \(dog === 'yellow' \|\| dog === 'black' \|\| dog === 'brown' \|\| dog === 'crab'\) this\.connectionDogStyle = dog;/);
   assert.match(stateSrc, /setConnectionDogStyle\(style: ConnectionDogStyle\)/);
-  assert.match(stateSrc, /if \(style !== 'yellow' && style !== 'black' && style !== 'brown'\) return;/);
+  assert.match(stateSrc, /if \(style !== 'yellow' && style !== 'black' && style !== 'brown' && style !== 'crab'\) return;/);
 
   // 5. Pure connections-stage & dog-kinematics unit tests
   const stageMod = await import('../src/lib/features/mobile-v2/connections-stage.ts');
@@ -7203,6 +7212,49 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   const chainBrown = kinMod.computeStageAnimationFrame(chainedModel.flowRoutes.c1.segments, 'returning', 0.3, 'brown');
   assert.equal(chainBrown.facing, -1);
   assert.equal(chainBrown.hasMeat, true);
+
+  // Fourth connection animation ('crab' / Crab): outbound without cup, waiting at destination, return with cup, upright front-3/4 walking (no jump, no rotation)
+  const outCrab = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'outbound', 0.21, 'crab');
+  assert.equal(outCrab.showDog, true);
+  assert.equal(outCrab.facing, 1);
+  assert.equal(outCrab.hasMeat, false);
+  assert.equal(outCrab.stride, null);
+  assert.deepEqual(outCrab.crab, { pose: 'walk1', hasCup: false });
+  assert.match(outCrab.actorTransform, /^translate\([^)]+\) scale\(1, 1\)$/, 'crab stays upright front-3/4 outbound without tilt');
+  assert.doesNotMatch(outCrab.actorTransform, /rotate\(/);
+
+  const waitCrab = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'waiting', 0, 'crab', { waitElapsedMs: 12_000 });
+  assert.equal(waitCrab.showDog, false);
+  assert.equal(waitCrab.crab, null);
+  assert.equal(waitCrab.phaseDone, false);
+  assert.ok(waitCrab.stationGlows[2] > 0.3);
+
+  const retCrab = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'returning', 0.21, 'crab');
+  assert.equal(retCrab.showDog, true);
+  assert.equal(retCrab.facing, -1);
+  assert.equal(retCrab.hasMeat, false);
+  assert.equal(retCrab.stride, null);
+  assert.deepEqual(retCrab.crab, { pose: 'walk1', hasCup: true });
+  assert.match(retCrab.actorTransform, /^translate\([^)]+\) scale\(-1, 1\)$/, 'crab mirrors horizontally front-3/4 on return without tilt');
+  assert.doesNotMatch(retCrab.actorTransform, /rotate\(/);
+
+  const retCrabDone = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'returning', 1, 'crab');
+  assert.equal(retCrabDone.phaseDone, true);
+  assert.equal(retCrabDone.done, true);
+  assert.equal(retCrabDone.crab, null);
+
+  // Crab walk cycle covers idle -> walk1 -> idle -> walk2 cleanly with zero jump
+  const crabPoses = new Set(
+    [0.05, 0.25, 0.55, 0.85].map((u) => kinMod.computeCrabWalkPose(u * Math.PI * 2)),
+  );
+  assert.deepEqual([...crabPoses].sort(), ['idle', 'walk1', 'walk2']);
+
+  // Reduced motion for crab preserves cup-less outbound & with-cup return
+  const rmCrabOut = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'outbound', 0.4, 'crab', { reducedMotion: true });
+  assert.deepEqual(rmCrabOut.crab, { pose: 'idle', hasCup: false });
+  const rmCrabRet = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'returning', 0.4, 'crab', { reducedMotion: true });
+  assert.deepEqual(rmCrabRet.crab, { pose: 'idle', hasCup: true });
+  assert.equal(rmCrabRet.facing, -1);
 
   // Reduced motion preserves outbound -> waiting (steady glow) -> returning (with meat) -> done
   const rmOut = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'outbound', 0.4, 'brown', { reducedMotion: true });

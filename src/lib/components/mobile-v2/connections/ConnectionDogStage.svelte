@@ -13,6 +13,12 @@
 		type SkinnedLegPaths,
 	} from '$lib/features/mobile-v2/dog-kinematics';
 	import type { ConnectionDogStyle } from '$lib/features/mobile-v2/state.svelte';
+	import crabCupIdleImg from '$lib/assets/connection-crab/crab-cup-idle.png';
+	import crabCupWalk1Img from '$lib/assets/connection-crab/crab-cup-walk1.png';
+	import crabCupWalk2Img from '$lib/assets/connection-crab/crab-cup-walk2.png';
+	import crabNocupIdleImg from '$lib/assets/connection-crab/crab-nocup-idle.png';
+	import crabNocupWalk1Img from '$lib/assets/connection-crab/crab-nocup-walk1.png';
+	import crabNocupWalk2Img from '$lib/assets/connection-crab/crab-nocup-walk2.png';
 	import RegionBadge from '../shared/RegionBadge.svelte';
 	import AppServiceIcon from './AppServiceIcon.svelte';
 
@@ -39,6 +45,12 @@
 		toe: SVGPathElement | null;
 	}
 
+	interface CrabPoseDomRefs {
+		idle: SVGImageElement | null;
+		walk1: SVGImageElement | null;
+		walk2: SVGImageElement | null;
+	}
+
 	interface DogActorDomRefs {
 		actor: SVGGElement;
 		bodyRig: SVGGElement | null;
@@ -51,6 +63,11 @@
 		bf: DogLegDomRefs;
 		fh: DogLegDomRefs;
 		ff: DogLegDomRefs;
+		crabShadow: SVGEllipseElement | null;
+		crabNocup: SVGGElement | null;
+		crabCup: SVGGElement | null;
+		crabNocupPoses: CrabPoseDomRefs;
+		crabCupPoses: CrabPoseDomRefs;
 	}
 
 	let stageEl = $state<HTMLDivElement | null>(null);
@@ -60,6 +77,7 @@
 
 	const isBlackDog = $derived(dogStyle === 'black');
 	const isBrownDog = $derived(dogStyle === 'brown');
+	const isCrab = $derived(dogStyle === 'crab');
 
 	const waitingRunCount = $derived(runs.filter((run) => run.phase === 'waiting').length);
 
@@ -231,6 +249,11 @@
 			crease: node.querySelector<SVGPathElement>(`[data-dog-leg="${leg}-crease"]`),
 			toe: node.querySelector<SVGPathElement>(`[data-dog-leg="${leg}-toe"]`),
 		});
+		const qCrabPoses = (layer: 'nocup' | 'cup'): CrabPoseDomRefs => ({
+			idle: node.querySelector<SVGImageElement>(`[data-crab-sprite="${layer}-idle"]`),
+			walk1: node.querySelector<SVGImageElement>(`[data-crab-sprite="${layer}-walk1"]`),
+			walk2: node.querySelector<SVGImageElement>(`[data-crab-sprite="${layer}-walk2"]`),
+		});
 		return {
 			actor: node,
 			bodyRig: node.querySelector<SVGGElement>('[data-dog-part="body-rig"]'),
@@ -243,6 +266,11 @@
 			bf: qLeg('bf'),
 			fh: qLeg('fh'),
 			ff: qLeg('ff'),
+			crabShadow: node.querySelector<SVGEllipseElement>('[data-crab-part="shadow"]'),
+			crabNocup: node.querySelector<SVGGElement>('[data-crab-layer="nocup"]'),
+			crabCup: node.querySelector<SVGGElement>('[data-crab-layer="cup"]'),
+			crabNocupPoses: qCrabPoses('nocup'),
+			crabCupPoses: qCrabPoses('cup'),
 		};
 	}
 
@@ -345,7 +373,13 @@
 		for (const run of runs) {
 			const live = liveRunRoutes.get(run.runId);
 			let refs = dogActorRefs.get(run.runId);
-			if (refs && refs.ear && !refs.ear.isConnected) {
+			if (
+				refs &&
+				((refs.ear && !refs.ear.isConnected) ||
+					(refs.crabCup && !refs.crabCup.isConnected) ||
+					(dogStyle === 'crab' && !refs.crabCup) ||
+					(dogStyle !== 'crab' && !refs.bodyRig))
+			) {
 				refs = collectDogActorRefs(refs.actor);
 				dogActorRefs.set(run.runId, refs);
 			}
@@ -401,7 +435,30 @@
 				refs.meat.setAttribute('opacity', frame.hasMeat ? '1' : '0');
 			}
 
-			if (frame.showDog && frame.stride) {
+			if (frame.showDog && frame.crab) {
+				refs.actor.setAttribute('opacity', frame.opacity.toFixed(3));
+				refs.actor.setAttribute('transform', frame.actorTransform);
+				refs.actor.setAttribute('data-crab-cup', frame.crab.hasCup ? 'true' : 'false');
+				refs.actor.setAttribute('data-crab-pose', frame.crab.pose);
+
+				if (refs.crabNocup) refs.crabNocup.setAttribute('opacity', frame.crab.hasCup ? '0' : '1');
+				if (refs.crabCup) refs.crabCup.setAttribute('opacity', frame.crab.hasCup ? '1' : '0');
+				if (refs.crabShadow) {
+					refs.crabShadow.setAttribute('rx', frame.crab.hasCup ? '10.8' : '8.6');
+					refs.crabShadow.setAttribute('fill-opacity', frame.crab.hasCup ? '0.13' : '0.12');
+				}
+
+				const activePoses = frame.crab.hasCup ? refs.crabCupPoses : refs.crabNocupPoses;
+				if (activePoses.idle) {
+					activePoses.idle.setAttribute('opacity', frame.crab.pose === 'idle' ? '1' : '0');
+				}
+				if (activePoses.walk1) {
+					activePoses.walk1.setAttribute('opacity', frame.crab.pose === 'walk1' ? '1' : '0');
+				}
+				if (activePoses.walk2) {
+					activePoses.walk2.setAttribute('opacity', frame.crab.pose === 'walk2' ? '1' : '0');
+				}
+			} else if (frame.showDog && frame.stride) {
 				refs.actor.setAttribute('opacity', frame.opacity.toFixed(3));
 				refs.actor.setAttribute('transform', frame.actorTransform);
 
@@ -430,6 +487,11 @@
 				writeLegPaths(refs.ff, legs.ff);
 			} else {
 				refs.actor.setAttribute('opacity', '0');
+				if (dogStyle === 'crab') {
+					refs.actor.setAttribute('data-crab-cup', run.phase === 'returning' ? 'true' : 'false');
+					if (refs.crabNocup) refs.crabNocup.setAttribute('opacity', run.phase === 'returning' ? '0' : '1');
+					if (refs.crabCup) refs.crabCup.setAttribute('opacity', run.phase === 'returning' ? '1' : '0');
+				}
 			}
 		}
 
@@ -635,6 +697,9 @@
 			<filter id="znet-dog-soft-shadow" x="-28%" y="-28%" width="168%" height="168%">
 				<feDropShadow dx="0" dy="0.75" stdDeviation="0.80" flood-color={palette.shadowFlood} flood-opacity="0.16" />
 			</filter>
+			<filter id="znet-crab-soft-shadow" x="-24%" y="-24%" width="148%" height="148%">
+				<feDropShadow dx="0" dy="0.55" stdDeviation="0.55" flood-color="#3A2B1F" flood-opacity="0.14" />
+			</filter>
 			<filter id="znet-bone-clean-shadow" x="-28%" y="-38%" width="160%" height="180%">
 				<feDropShadow dx="0" dy="0.50" stdDeviation="0.42" flood-color="#536073" flood-opacity="0.19" />
 			</filter>
@@ -746,7 +811,88 @@
 				opacity="0"
 				transform="translate(0, 0)"
 			>
-				<g transform="scale(0.55) translate(-28.1, -41.5)">
+				{#if isCrab}
+					<ellipse
+						data-crab-part="shadow"
+						cx="0"
+						cy="1.0"
+						rx="8.6"
+						ry="1.25"
+						fill="#2C221A"
+						fill-opacity="0.12"
+					/>
+					<!-- Outbound: cup-less orange-red hermit crab walking along request route -->
+					<g data-crab-layer="nocup" opacity="1" filter="url(#znet-crab-soft-shadow)">
+						<g transform="translate(0, 0.8) scale(0.125) translate(-168, -248)">
+							<image
+								data-crab-sprite="nocup-idle"
+								href={crabNocupIdleImg}
+								x="0"
+								y="0"
+								width="280"
+								height="260"
+								opacity="1"
+								preserveAspectRatio="none"
+							/>
+							<image
+								data-crab-sprite="nocup-walk1"
+								href={crabNocupWalk1Img}
+								x="0"
+								y="0"
+								width="280"
+								height="260"
+								opacity="0"
+								preserveAspectRatio="none"
+							/>
+							<image
+								data-crab-sprite="nocup-walk2"
+								href={crabNocupWalk2Img}
+								x="0"
+								y="0"
+								width="280"
+								height="260"
+								opacity="0"
+								preserveAspectRatio="none"
+							/>
+						</g>
+					</g>
+					<!-- Return: hermit crab carrying the lying cream blue-and-white teacup -->
+					<g data-crab-layer="cup" opacity="0" filter="url(#znet-crab-soft-shadow)">
+						<g transform="translate(0, 0.8) scale(0.11071) translate(-136, -248)">
+							<image
+								data-crab-sprite="cup-idle"
+								href={crabCupIdleImg}
+								x="0"
+								y="0"
+								width="280"
+								height="260"
+								opacity="1"
+								preserveAspectRatio="none"
+							/>
+							<image
+								data-crab-sprite="cup-walk1"
+								href={crabCupWalk1Img}
+								x="0"
+								y="0"
+								width="280"
+								height="260"
+								opacity="0"
+								preserveAspectRatio="none"
+							/>
+							<image
+								data-crab-sprite="cup-walk2"
+								href={crabCupWalk2Img}
+								x="0"
+								y="0"
+								width="280"
+								height="260"
+								opacity="0"
+								preserveAspectRatio="none"
+							/>
+						</g>
+					</g>
+				{:else}
+					<g transform="scale(0.55) translate(-28.1, -41.5)">
 					<ellipse data-dog-part="shadow" cx="23.5" cy="42.1" rx="11.5" ry="1.35" fill="#1C1C1E" fill-opacity="0.10" />
 
 					<g data-dog-part="body-rig" filter="url(#znet-dog-soft-shadow)" transform="translate(0, 0)">
@@ -1095,6 +1241,7 @@
 						</g>
 					</g>
 				</g>
+				{/if}
 			</g>
 		{/each}
 	</svg>

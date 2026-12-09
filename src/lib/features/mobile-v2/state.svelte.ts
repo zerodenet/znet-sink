@@ -122,7 +122,7 @@ const PREF_BYPASS_APPS_KEY = 'zero.mobile.appBypassExcluded';
 const PREF_DEMO_KEY = 'zero.mobile.demoMode';
 
 export type NodeIconStyle = 'letter' | 'flag';
-export type ConnectionDogStyle = 'yellow' | 'black' | 'brown';
+export type ConnectionDogStyle = 'yellow' | 'black' | 'brown' | 'crab';
 export type NodeSortBy = 'latency' | 'name' | 'protocol';
 export type ConnProtocolFilter = 'all' | 'tcp' | 'udp' | 'dns';
 export type ConnectionVisualState = 'disconnected' | 'connecting' | 'connected';
@@ -169,10 +169,11 @@ export const CONNECTION_DOG_OPTIONS: readonly ConnectionDogOption[] = [
   { id: 'yellow', label: 'Yellow' },
   { id: 'black', label: 'Black' },
   { id: 'brown', label: 'Cocoa' },
+  { id: 'crab', label: 'Crab' },
 ];
 
 export function isConnectionDogStyle(value: unknown): value is ConnectionDogStyle {
-  return value === 'yellow' || value === 'black' || value === 'brown';
+  return value === 'yellow' || value === 'black' || value === 'brown' || value === 'crab';
 }
 
 export function getConnectionDogLabel(style: ConnectionDogStyle): string {
@@ -181,6 +182,8 @@ export function getConnectionDogLabel(style: ConnectionDogStyle): string {
       return 'Black';
     case 'brown':
       return 'Cocoa';
+    case 'crab':
+      return 'Crab';
     case 'yellow':
     default:
       return 'Yellow';
@@ -2519,7 +2522,7 @@ class MobileV2AppStore {
       const icon = localStorage.getItem(PREF_NODE_ICON_KEY);
       if (icon === 'letter' || icon === 'flag') this.nodeIconStyle = icon;
       const dog = localStorage.getItem(PREF_CONNECTION_DOG_KEY);
-      if (dog === 'yellow' || dog === 'black' || dog === 'brown') this.connectionDogStyle = dog;
+      if (dog === 'yellow' || dog === 'black' || dog === 'brown' || dog === 'crab') this.connectionDogStyle = dog;
       const bm = localStorage.getItem(PREF_BYPASS_MODE_KEY);
       if (bm === 'whitelist' || bm === 'blacklist') this.appBypassMode = bm;
       const savedApps = localStorage.getItem(PREF_BYPASS_APPS_KEY);
@@ -6090,7 +6093,7 @@ class MobileV2AppStore {
   }
 
   setConnectionDogStyle(style: ConnectionDogStyle) {
-    if (style !== 'yellow' && style !== 'black' && style !== 'brown') return;
+    if (style !== 'yellow' && style !== 'black' && style !== 'brown' && style !== 'crab') return;
     this.connectionDogStyle = style;
     if (browser) {
       try { localStorage.setItem(PREF_CONNECTION_DOG_KEY, style); } catch {}

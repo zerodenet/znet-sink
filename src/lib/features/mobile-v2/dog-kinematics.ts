@@ -30,6 +30,13 @@ export interface DogStrideFrame {
   shadowOpacity: string;
 }
 
+export type CrabWalkPose = 'idle' | 'walk1' | 'walk2';
+
+export interface CrabFrameState {
+  pose: CrabWalkPose;
+  hasCup: boolean;
+}
+
 export type StageAnimationPhase = 'outbound' | 'waiting' | 'returning';
 
 export interface StageAnimationFrame {
@@ -42,6 +49,7 @@ export interface StageAnimationFrame {
   facing: 1 | -1;
   slopeDir: number;
   stride: DogStrideFrame | null;
+  crab: CrabFrameState | null;
   stationGlows: number[];
   /** True when the current leg ('outbound' or 'returning') reached progress >= 1. Never true in 'waiting'. */
   phaseDone: boolean;
@@ -751,6 +759,28 @@ export function computeStrideFrame(
   };
 }
 
+const CRAB_WALK_CYCLE: readonly CrabWalkPose[] = [
+  'idle',
+  'idle',
+  'walk1',
+  'walk1',
+  'walk1',
+  'idle',
+  'idle',
+  'walk2',
+  'walk2',
+  'walk2',
+];
+
+/**
+ * Grounded front-3/4 walking cycle for the teacup hermit crab (zero jumping).
+ */
+export function computeCrabWalkPose(phaseRad: number): CrabWalkPose {
+  const u = (((phaseRad / (Math.PI * 2)) % 1) + 1) % 1;
+  const idx = Math.floor(u * CRAB_WALK_CYCLE.length) % CRAB_WALK_CYCLE.length;
+  return CRAB_WALK_CYCLE[idx];
+}
+
 export const REDUCED_MOTION_LEG_DURATION_MS = 650;
 
 /**
@@ -781,9 +811,10 @@ export function computeStageAnimationFrame(
   const n = segments.length;
   const stationCount = n + 1;
   const stationGlows = Array.from({ length: stationCount }, () => 0);
+  const isCrab = dogStyle === 'crab';
   const isReturn = phase === 'returning';
   const facing: 1 | -1 = isReturn ? -1 : 1;
-  const hasMeat = isReturn;
+  const hasMeat = !isCrab && isReturn;
 
   if (n === 0) {
     return {
@@ -796,6 +827,7 @@ export function computeStageAnimationFrame(
       facing,
       slopeDir: 0,
       stride: null,
+      crab: null,
       stationGlows,
       phaseDone: true,
       done: true,
@@ -824,6 +856,7 @@ export function computeStageAnimationFrame(
       facing: 1,
       slopeDir: 0,
       stride: null,
+      crab: null,
       stationGlows,
       phaseDone: false,
       done: false,
@@ -841,6 +874,7 @@ export function computeStageAnimationFrame(
       facing,
       slopeDir: 0,
       stride: null,
+      crab: null,
       stationGlows,
       phaseDone: false,
       done: false,
@@ -861,6 +895,7 @@ export function computeStageAnimationFrame(
       facing,
       slopeDir: 0,
       stride: null,
+      crab: null,
       stationGlows,
       phaseDone: true,
       done: isReturn,
@@ -883,10 +918,13 @@ export function computeStageAnimationFrame(
       showDog: fadeOut > 0.001,
       opacity: fadeOut,
       hasMeat,
-      actorTransform: `translate(${pos.x.toFixed(2)}, ${pos.y.toFixed(2)}) rotate(${pos.deg.toFixed(2)}) scale(${facing}, 1)`,
+      actorTransform: isCrab
+        ? `translate(${pos.x.toFixed(2)}, ${pos.y.toFixed(2)}) scale(${facing}, 1)`
+        : `translate(${pos.x.toFixed(2)}, ${pos.y.toFixed(2)}) rotate(${pos.deg.toFixed(2)}) scale(${facing}, 1)`,
       facing,
       slopeDir: pos.slopeDir,
-      stride: computeStrideFrame(0.25 * Math.PI * 2, pos.slopeDir, dogStyle),
+      stride: isCrab ? null : computeStrideFrame(0.25 * Math.PI * 2, pos.slopeDir, dogStyle),
+      crab: isCrab ? { pose: 'idle', hasCup: isReturn } : null,
       stationGlows,
       phaseDone: false,
       done: false,
@@ -913,6 +951,7 @@ export function computeStageAnimationFrame(
   let actorTransform = 'translate(0, 0)';
   let slopeDir = 0;
   let stride: DogStrideFrame | null = null;
+  let crab: CrabFrameState | null = null;
 
   if (uSlot < runRatio) {
     const local = uSlot / runRatio;
@@ -930,8 +969,15 @@ export function computeStageAnimationFrame(
     opacity = edgeOpacity;
     showDog = opacity > 0.001;
     slopeDir = pos.slopeDir;
-    actorTransform = `translate(${pos.x.toFixed(2)}, ${pos.y.toFixed(2)}) rotate(${pos.deg.toFixed(2)}) scale(${facing}, 1)`;
-    stride = computeStrideFrame(phaseRad, pos.slopeDir, dogStyle);
+    // Crab stays upright front-3/4 facing the viewer (mirrored horizontally on return), zero jump.
+    actorTransform = isCrab
+      ? `translate(${pos.x.toFixed(2)}, ${pos.y.toFixed(2)}) scale(${facing}, 1)`
+      : `translate(${pos.x.toFixed(2)}, ${pos.y.toFixed(2)}) rotate(${pos.deg.toFixed(2)}) scale(${facing}, 1)`;
+    if (isCrab) {
+      crab = { pose: computeCrabWalkPose(phaseRad), hasCup: isReturn };
+    } else {
+      stride = computeStrideFrame(phaseRad, pos.slopeDir, dogStyle);
+    }
 
     if (isFirstSegment && !isReturn && local < 0.18) {
       stationGlows[fromStation] = Math.sin((local / 0.18) * Math.PI);
@@ -965,6 +1011,7 @@ export function computeStageAnimationFrame(
     facing,
     slopeDir,
     stride,
+    crab,
     stationGlows,
     phaseDone: false,
     done: false,

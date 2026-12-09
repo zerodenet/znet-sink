@@ -7,14 +7,14 @@ interface PolishFixtureCall {
 
 async function openUiPolishFixture(
   page: Page,
-  view: 'add-sheet' | 'nodes' | 'connections' | 'settings' | 'tun' | 'advanced',
+  view: 'add-sheet' | 'nodes' | 'connections' | 'settings' | 'tun' | 'advanced' | 'connection-animation-settings',
   options?: {
     dualStackOverride?: boolean;
     sniff?: boolean;
     sniffOverrideDestination?: boolean;
     connected?: boolean;
     initialConnections?: Array<Record<string, unknown>>;
-    dogStyle?: 'yellow' | 'black' | 'brown';
+    dogStyle?: 'yellow' | 'black' | 'brown' | 'crab';
   },
 ) {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -24,7 +24,7 @@ async function openUiPolishFixture(
     sniffOverrideDestination?: boolean;
     connected?: boolean;
     initialConnections?: Array<Record<string, unknown>>;
-    dogStyle?: 'yellow' | 'black' | 'brown';
+    dogStyle?: 'yellow' | 'black' | 'brown' | 'crab';
   }) => {
     if (opts.dogStyle) {
       try {
@@ -623,5 +623,162 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(directStageCard).toHaveAttribute('data-active', 'true');
     await directStageCard.click();
     await expect(directStageCard).toHaveAttribute('data-active', 'false');
+  });
+
+  test('ConnectionAnimationSettingsView renders 2x2 grid with Crab in bottom-right, and Crab walks cup-less outbound and with teacup returning on real download data', async ({ page }) => {
+    // 1. Settings page 2x2 layout: Yellow (TL), Black (TR), Cocoa (BL), Crab (BR), default Yellow
+    await openUiPolishFixture(page, 'connection-animation-settings');
+
+    const group = page.getByRole('radiogroup', { name: '选择动画' });
+    await expect(group).toBeVisible();
+    await expect(group).toHaveClass(/grid-cols-2/);
+
+    const yellowItem = page.getByRole('radio', { name: 'Yellow' });
+    const blackItem = page.getByRole('radio', { name: 'Black' });
+    const cocoaItem = page.getByRole('radio', { name: 'Cocoa' });
+    const crabItem = page.getByRole('radio', { name: 'Crab' });
+    await expect(yellowItem).toHaveAttribute('aria-checked', 'true');
+    await expect(blackItem).toBeVisible();
+    await expect(cocoaItem).toBeVisible();
+    await expect(crabItem).toBeVisible();
+    await expect(crabItem.locator('[data-crab-front-portrait]')).toHaveCount(1);
+
+    // Verify exact 2x2 geometry (top row Yellow & Black, bottom row Cocoa & Crab)
+    const yBox = await yellowItem.boundingBox();
+    const bBox = await blackItem.boundingBox();
+    const cBox = await cocoaItem.boundingBox();
+    const crBox = await crabItem.boundingBox();
+    expect(yBox && bBox && cBox && crBox).toBeTruthy();
+    expect(Math.abs(yBox!.y - bBox!.y)).toBeLessThanOrEqual(4);
+    expect(bBox!.x).toBeGreaterThan(yBox!.x);
+    expect(Math.abs(cBox!.y - crBox!.y)).toBeLessThanOrEqual(4);
+    expect(cBox!.y).toBeGreaterThan(yBox!.y + 40);
+    expect(crBox!.x).toBeGreaterThan(cBox!.x);
+
+    // Selecting Crab updates radio state & persists 'crab' in localStorage
+    await crabItem.click();
+    await expect(crabItem).toHaveAttribute('aria-checked', 'true');
+    const savedStyle = await page.evaluate(() => window.localStorage.getItem('zero.mobile.connectionDogStyle'));
+    expect(savedStyle).toBe('crab');
+
+    // 2. Connections stage with Crab: outbound cup-less -> wait at destination -> return with teacup on real download data -> leave without looping
+    const baseTime = Date.now() - 30_000;
+    const existingYt = {
+      flowId: 'crab-existing-yt',
+      targetHost: 'youtube.com',
+      targetPort: 443,
+      network: 'tcp',
+      matchedRule: '流媒体',
+      outboundTag: '香港 01',
+      policyTag: '流媒体',
+      processName: 'YouTube',
+      bytesDown: 6_400_000,
+      bytesUp: 240_000,
+      throughputDownBps: 900_000,
+      throughputUpBps: 30_000,
+      startedAtUnixMs: baseTime,
+      durationMs: 30_000,
+    };
+    const existingIg = {
+      flowId: 'crab-existing-ig',
+      targetHost: 'instagram.com',
+      targetPort: 443,
+      network: 'tcp',
+      matchedRule: '流媒体',
+      outboundTag: '日本 02',
+      policyTag: '流媒体',
+      processName: 'Instagram',
+      bytesDown: 1_200_000,
+      bytesUp: 48_000,
+      throughputDownBps: 320_000,
+      throughputUpBps: 12_000,
+      startedAtUnixMs: baseTime + 2_000,
+      durationMs: 28_000,
+    };
+
+    const pushConnections = async (items: Array<Record<string, unknown>>) => {
+      await page.evaluate(async (nextItems) => {
+        (
+          window as unknown as {
+            __setFixtureConnections: (rows: Array<Record<string, unknown>>) => void;
+            __mobileUiPolishFixture: { refreshLiveConnections: () => Promise<void> };
+          }
+        ).__setFixtureConnections(nextItems);
+        await (
+          window as unknown as {
+            __mobileUiPolishFixture: { refreshLiveConnections: () => Promise<void> };
+          }
+        ).__mobileUiPolishFixture.refreshLiveConnections();
+      }, items);
+    };
+
+    await openUiPolishFixture(page, 'connections', {
+      connected: true,
+      initialConnections: [existingYt, existingIg],
+      dogStyle: 'crab',
+    });
+
+    const stage = page.locator('[data-connections-dog-stage]');
+    await expect(stage).toHaveAttribute('data-dog-style', 'crab');
+    await page.waitForTimeout(180);
+    await expect(stage).toHaveAttribute('data-active-dog-count', '0');
+
+    // New Instagram -> 流媒体 -> 日本 02 request with bytesDown = 0: crab walks OUTBOUND WITHOUT teacup
+    const crabFlow = {
+      flowId: 'live-crab-flow-1',
+      targetHost: 'instagram.com',
+      targetPort: 443,
+      network: 'tcp',
+      matchedRule: '流媒体',
+      outboundTag: '日本 02',
+      policyTag: '流媒体',
+      processName: 'Instagram',
+      bytesDown: 0,
+      bytesUp: 640,
+      throughputDownBps: 0,
+      throughputUpBps: 640,
+      startedAtUnixMs: Date.now(),
+      durationMs: 120,
+    };
+    await pushConnections([existingYt, existingIg, crabFlow]);
+
+    const crabActor = stage.locator('[data-dog-actor][data-flow-id="live-crab-flow-1"]');
+    await expect(crabActor).toHaveCount(1);
+    await expect(crabActor).toHaveAttribute('data-run-phase', 'outbound');
+    await expect(crabActor).toHaveAttribute('data-route-stations', 'proc:instagram|rule:流媒体|node:日本 02');
+
+    // Wait briefly into mid-wire outbound: must be cup-less, upright front-3/4 (scale(1, 1), no rotate)
+    await page.waitForTimeout(420);
+    await expect(crabActor).toHaveAttribute('data-crab-cup', 'false');
+    await expect(crabActor.locator('[data-crab-layer="nocup"]')).toHaveAttribute('opacity', '1');
+    await expect(crabActor.locator('[data-crab-layer="cup"]')).toHaveAttribute('opacity', '0');
+    const outTransform = (await crabActor.getAttribute('transform')) ?? '';
+    expect(outTransform).toContain('scale(1, 1)');
+    expect(outTransform).not.toContain('rotate(');
+
+    // Finishes outbound and WAITS at destination (no return data yet)
+    await expect(crabActor).toHaveAttribute('data-run-phase', 'waiting', { timeout: 4000 });
+    await expect(crabActor).toHaveAttribute('data-waiting-station', 'node:日本 02');
+    await page.waitForTimeout(450);
+    await expect(crabActor).toHaveAttribute('data-run-phase', 'waiting');
+
+    // Return data arrives -> immediately starts RETURNING along the exact same route WITH teacup (mirrored front-3/4)
+    await pushConnections([
+      existingYt,
+      existingIg,
+      { ...crabFlow, bytesDown: 8192, throughputDownBps: 8192 },
+    ]);
+    await expect(crabActor).toHaveAttribute('data-run-phase', 'returning');
+    await page.waitForTimeout(420);
+    await expect(crabActor).toHaveAttribute('data-crab-cup', 'true');
+    await expect(crabActor.locator('[data-crab-layer="cup"]')).toHaveAttribute('opacity', '1');
+    await expect(crabActor.locator('[data-crab-layer="nocup"]')).toHaveAttribute('opacity', '0');
+    const retTransform = (await crabActor.getAttribute('transform')) ?? '';
+    expect(retTransform).toContain('scale(-1, 1)');
+    expect(retTransform).not.toContain('rotate(');
+
+    // Departs cleanly after returning without looping
+    await expect(crabActor).toHaveCount(0, { timeout: 4500 });
+    await expect(stage).toHaveAttribute('data-active-dog-count', '0');
   });
 });
