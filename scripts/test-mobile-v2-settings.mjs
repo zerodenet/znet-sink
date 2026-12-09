@@ -1272,11 +1272,20 @@ test('P1-4: Android client update entry is reachable via Settings -> 检查更�
   assert.match(updateViewSrc, /最新版本/);
   assert.match(updateViewSrc, /切换版本/);
   assert.match(updateViewSrc, /aria-label="刷新最新内核版本"/);
-  const kernelRefreshBtnMatch = updateViewSrc.match(
-    /aria-label="刷新最新内核版本"[\s\S]*?<\/button>/,
+  const kernelRefreshLabelIdx = updateViewSrc.indexOf('aria-label="刷新最新内核版本"');
+  const kernelRefreshBtnStart = updateViewSrc.lastIndexOf('<button', kernelRefreshLabelIdx);
+  const kernelRefreshBtnEnd = updateViewSrc.indexOf('</button>', kernelRefreshLabelIdx);
+  assert.ok(
+    kernelRefreshLabelIdx > 0 && kernelRefreshBtnStart >= 0 && kernelRefreshBtnEnd > kernelRefreshLabelIdx,
+    'ClientUpdateView must render kernel refresh button',
   );
-  assert.ok(kernelRefreshBtnMatch, 'ClientUpdateView must render kernel refresh button');
-  const kernelRefreshBtn = kernelRefreshBtnMatch[0];
+  const kernelRefreshBtn = updateViewSrc.slice(kernelRefreshBtnStart, kernelRefreshBtnEnd + '</button>'.length);
+  assert.match(kernelRefreshBtn, /disabled=\{kernelRefreshAnimating\}/);
+  assert.doesNotMatch(kernelRefreshBtn, /disabled=\{kernelChecking\}/);
+  assert.match(kernelRefreshBtn, /data-animating=\{kernelRefreshAnimating \? 'true' : 'false'\}/);
+  assert.match(kernelRefreshBtn, /\{kernelRefreshAnimating \? 'is-checking' : ''\}/);
+  assert.doesNotMatch(kernelRefreshBtn, /data-animating=\{kernelChecking/);
+  assert.doesNotMatch(kernelRefreshBtn, /\{kernelChecking \? 'is-checking'/);
   assert.match(kernelRefreshBtn, /data-icon="nodes-intake"/);
   assert.match(kernelRefreshBtn, /fill="#B9D2FF"/);
   assert.match(kernelRefreshBtn, /fill="#7EAEFF"/);
@@ -1289,6 +1298,23 @@ test('P1-4: Android client update entry is reachable via Settings -> 检查更�
   assert.match(kernelRefreshBtn, /data-part="tray"/);
   assert.doesNotMatch(kernelRefreshBtn, /RotateCw/);
   assert.doesNotMatch(kernelRefreshBtn, /animate-spin/);
+  // Animation state must only activate after user clicks the refresh button, never on auto-checks
+  assert.match(updateViewSrc, /const kernelRefreshAnimating = \$derived\(kernelChecking && kernelManualCheckRequested\)/);
+  assert.match(updateViewSrc, /if \(value\.phase !== 'checking'\)\s*\{\s*kernelManualCheckRequested = false;\s*\}/);
+  const handleKernelFnMatch = updateViewSrc.match(
+    /async function handleCheckKernelUpdates\(\)[\s\S]*?\n\t\}/,
+  );
+  assert.ok(handleKernelFnMatch, 'ClientUpdateView must define handleCheckKernelUpdates');
+  assert.match(
+    handleKernelFnMatch[0],
+    /if \(kernelChecking\)\s*\{\s*kernelManualCheckRequested = true;\s*return;\s*\}/,
+  );
+  const kernelSelectMatch = updateViewSrc.match(
+    /bind:value=\{selectedKernelTag\}[\s\S]*?<Select\.Trigger aria-label="切换版本"/,
+  );
+  assert.ok(kernelSelectMatch, 'ClientUpdateView must render 切换版本 select');
+  assert.match(kernelSelectMatch[0], /void kernelBrowser\.check\(\)/);
+  assert.doesNotMatch(kernelSelectMatch[0], /handleCheckKernelUpdates/);
   // 操作 -> 检查更新 button must keep RotateCw untouched
   const clientCheckBtnMatch = updateViewSrc.match(
     /onclick=\{\(\) => void handleCheckUpdates\(\)\}[\s\S]*?<\/button>/,

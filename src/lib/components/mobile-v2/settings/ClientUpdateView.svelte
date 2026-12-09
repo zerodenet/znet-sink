@@ -65,10 +65,15 @@
 	);
 	let catalogState = $state<ReleaseBrowserState>(browser.state);
 
+	let kernelManualCheckRequested = $state(false);
+
 	const kernelBrowser = new MobileReleaseBrowser(
 		mobileReleaseGateway,
 		(value) => {
 			kernelCatalogState = value;
+			if (value.phase !== 'checking') {
+				kernelManualCheckRequested = false;
+			}
 		},
 		'kernel',
 	);
@@ -135,6 +140,7 @@
 
 	const checking = $derived(catalogState.phase === 'checking');
 	const kernelChecking = $derived(kernelCatalogState.phase === 'checking');
+	const kernelRefreshAnimating = $derived(kernelChecking && kernelManualCheckRequested);
 	const kernelCatalog = $derived(kernelCatalogState.catalog);
 	const kernelReleases = $derived(kernelCatalog?.releases ?? []);
 	const latestKernelRelease = $derived(kernelReleases[0] ?? null);
@@ -376,12 +382,22 @@
 	}
 
 	async function handleCheckKernelUpdates() {
-		if (kernelChecking) return;
 		if (!isTauriRuntime) {
 			mobileApp.showToast('请在客户端内检查内核版本');
 			return;
 		}
-		await kernelBrowser.check();
+		if (kernelChecking) {
+			kernelManualCheckRequested = true;
+			return;
+		}
+		kernelManualCheckRequested = true;
+		try {
+			await kernelBrowser.check();
+		} finally {
+			if (kernelCatalogState.phase !== 'checking') {
+				kernelManualCheckRequested = false;
+			}
+		}
 	}
 
 	async function persistPreference(
@@ -740,7 +756,7 @@
 					<button
 						data-slot="surface-button"
 						type="button"
-						disabled={kernelChecking}
+						disabled={kernelRefreshAnimating}
 						aria-label="刷新最新内核版本"
 						class="grid size-11 flex-none place-items-center rounded-full text-m-blue-text transition-opacity duration-150 active:bg-m-blue-soft/60 active:opacity-70 disabled:cursor-not-allowed disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 						onclick={() => void handleCheckKernelUpdates()}
@@ -753,8 +769,8 @@
 							fill="none"
 							aria-hidden="true"
 							data-icon="nodes-intake"
-							data-animating={kernelChecking ? 'true' : 'false'}
-							class="m-nodes-intake size-[18px] flex-none overflow-hidden {kernelChecking ? 'is-checking' : ''}"
+							data-animating={kernelRefreshAnimating ? 'true' : 'false'}
+							class="m-nodes-intake size-[18px] flex-none overflow-hidden {kernelRefreshAnimating ? 'is-checking' : ''}"
 						>
 							<defs>
 								<clipPath id="m-nodes-intake-clip">
@@ -824,7 +840,7 @@
 					bind:value={selectedKernelTag}
 					onOpenChange={(open) => {
 						if (open && !kernelCatalog && !kernelChecking && isTauriRuntime) {
-							void handleCheckKernelUpdates();
+							void kernelBrowser.check();
 						}
 					}}
 				>

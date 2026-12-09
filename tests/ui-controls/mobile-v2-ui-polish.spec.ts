@@ -18,6 +18,7 @@ async function openUiPolishFixture(
     appVersion?: string;
     coreVersion?: string;
     kernelReleaseVersion?: string;
+    holdInitialKernelCatalog?: boolean;
   },
 ) {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -31,6 +32,7 @@ async function openUiPolishFixture(
     appVersion?: string;
     coreVersion?: string;
     kernelReleaseVersion?: string;
+    holdInitialKernelCatalog?: boolean;
   }) => {
     if (opts.dogStyle) {
       try {
@@ -73,8 +75,12 @@ async function openUiPolishFixture(
     ).__setFixtureConnections = (rows) => {
       liveConnections = rows.map((item) => ({ ...item }));
     };
-    let holdNextKernelCatalog = false;
+    let holdNextKernelCatalog = Boolean(opts.holdInitialKernelCatalog);
     let resolveHeldKernelCatalog: (() => void) | null = null;
+    let rejectHeldKernelCatalog: ((reason?: unknown) => void) | null = null;
+    let savedPreferences = { clientAutoCheck: false, clientChannel: 'stable', kernelChannel: 'stable' };
+    let savedPrefRevision = 1;
+    let savedPrefOperation: Record<string, unknown> | null = null;
     const kernelVersion = opts.kernelReleaseVersion ?? '0.0.1';
     const kernelTag = kernelVersion.startsWith('v') ? kernelVersion : `v${kernelVersion}`;
     const appVersion = opts.appVersion ?? '0.0.3-dev.202610131010';
@@ -84,6 +90,7 @@ async function openUiPolishFixture(
       window as unknown as {
         __holdNextKernelCatalog: () => void;
         __resolveHeldKernelCatalog: () => void;
+        __rejectHeldKernelCatalog: () => void;
         __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: (event: string, id: number) => void };
       }
     ).__holdNextKernelCatalog = () => {
@@ -94,7 +101,16 @@ async function openUiPolishFixture(
     ).__resolveHeldKernelCatalog = () => {
       const fn = resolveHeldKernelCatalog;
       resolveHeldKernelCatalog = null;
+      rejectHeldKernelCatalog = null;
       fn?.();
+    };
+    (
+      window as unknown as { __rejectHeldKernelCatalog: () => void }
+    ).__rejectHeldKernelCatalog = () => {
+      const fn = rejectHeldKernelCatalog;
+      resolveHeldKernelCatalog = null;
+      rejectHeldKernelCatalog = null;
+      fn?.(new Error('fixture kernel catalog error'));
     };
     (
       window as unknown as {
@@ -141,11 +157,51 @@ async function openUiPolishFixture(
             };
           case 'mobile_release_preferences':
             return {
-              preferences: { clientAutoCheck: false, clientChannel: 'stable', kernelChannel: 'stable' },
-              expectedRevision: '1',
+              preferences: { ...savedPreferences },
+              expectedRevision: String(savedPrefRevision),
               schedulerState: 'native-foreground',
-              operation: null,
+              operation: savedPrefOperation,
             };
+          case 'mobile_release_preferences_save': {
+            const nextPrefs = (args?.preferences as typeof savedPreferences) ?? savedPreferences;
+            const operationId = String(args?.operationId ?? '00000000000000000000000000000001');
+            const expectedRevision = String(args?.expectedRevision ?? String(savedPrefRevision));
+            const beforeEpoch = String(savedPrefRevision);
+            savedPrefRevision += 1;
+            const afterEpoch = String(savedPrefRevision);
+            savedPreferences = { ...nextPrefs };
+            savedPrefOperation = {
+              operationId,
+              expectedRevision,
+              preferences: { ...savedPreferences },
+              state: 'saved-awaiting-confirm',
+              acknowledged: false,
+              reviewBinding: `binding-${operationId}`,
+              reason: null,
+              receipt: { ownerOperation: operationId, beforeEpoch, afterEpoch },
+            };
+            return {
+              preferences: { ...savedPreferences },
+              expectedRevision: String(savedPrefRevision),
+              schedulerState: 'native-foreground',
+              operation: savedPrefOperation,
+            };
+          }
+          case 'mobile_release_preferences_confirm': {
+            if (savedPrefOperation) {
+              savedPrefOperation = {
+                ...savedPrefOperation,
+                state: 'confirmed',
+                acknowledged: true,
+              };
+            }
+            return {
+              preferences: { ...savedPreferences },
+              expectedRevision: String(savedPrefRevision),
+              schedulerState: 'native-foreground',
+              operation: savedPrefOperation,
+            };
+          }
           case 'mobile_release_schedule':
             return {
               hostSessionId: 'host-1',
@@ -199,8 +255,9 @@ async function openUiPolishFixture(
             };
             if (source === 'kernel' && holdNextKernelCatalog) {
               holdNextKernelCatalog = false;
-              return new Promise((resolve) => {
+              return new Promise((resolve, reject) => {
                 resolveHeldKernelCatalog = () => resolve(result);
+                rejectHeldKernelCatalog = (reason?: unknown) => reject(reason);
               });
             }
             return result;
@@ -1109,14 +1166,47 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(stage).toHaveAttribute('data-active-dog-count', '0');
   });
 
-  test('ClientUpdateView kernel latest-version refresh uses Scheme B nodes-intake icon with downward intake animation', async ({ page }) => {
+  test('ClientUpdateView kernel latest-version refresh only animates after explicit button click (never on auto-checks)', async ({ page }) => {
+    const getKernelCatalogCallCount = async () =>
+      page.evaluate(() => {
+        const calls = (window as unknown as { __uiPolishCalls: PolishFixtureCall[] }).__uiPolishCalls;
+        return calls.filter(
+          (c) => c.command === 'mobile_release_catalog' && c.args?.source === 'kernel',
+        ).length;
+      });
+
+    const auditIconStatic = async (refreshBtn: ReturnType<Page['getByRole']>) => {
+      const samples = [];
+      for (let i = 0; i < 4; i += 1) {
+        samples.push(
+          await refreshBtn.evaluate((btn) => {
+            const svg = btn.querySelector('svg[data-icon="nodes-intake"]') as SVGSVGElement;
+            return ['node-left', 'node-center', 'node-right', 'arrow', 'tray'].map((name) => {
+              const el = svg.querySelector(`[data-part="${name}"]`) as SVGElement;
+              return { name, transform: getComputedStyle(el).transform, opacity: getComputedStyle(el).opacity };
+            });
+          }),
+        );
+        await page.waitForTimeout(80);
+      }
+      for (const sample of samples) {
+        for (const part of sample) {
+          expect(part.transform).toBe('none');
+          expect(part.opacity).toBe('1');
+        }
+      }
+    };
+
+    // 1. Page open auto-check in flight: icon MUST remain static Scheme B and button MUST remain enabled (clickable)
     await openUiPolishFixture(page, 'client-update', {
       appVersion: '0.0.3-dev.202610131010',
       coreVersion: '0.0.3-dev.202612070823',
       kernelReleaseVersion: '0.0.1',
+      holdInitialKernelCatalog: true,
     });
 
-    await expect(page.getByText('v0.0.1', { exact: true })).toBeVisible();
+    await expect(page.getByText('获取中…', { exact: true })).toBeVisible();
+    expect(await getKernelCatalogCallCount()).toBe(1);
 
     const refreshBtn = page.getByRole('button', { name: '刷新最新内核版本', exact: true });
     await expect(refreshBtn).toBeVisible();
@@ -1125,9 +1215,11 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     const icon = refreshBtn.locator('svg[data-icon="nodes-intake"]');
     await expect(icon).toHaveCount(1);
     await expect(icon).toHaveAttribute('data-animating', 'false');
+    await expect(icon).not.toHaveClass(/is-checking/);
     await expect(refreshBtn.locator('.animate-spin')).toHaveCount(0);
+    await auditIconStatic(refreshBtn);
 
-    // 1. Resting state geometry, vertical alignment, and exact Scheme B blue / light-blue palette
+    // Resting geometry & exact Scheme B blue / light-blue palette during auto-check
     const restAudit = await refreshBtn.evaluate((btn) => {
       const svg = btn.querySelector('svg[data-icon="nodes-intake"]') as SVGSVGElement;
       const versionEl = btn.previousElementSibling as HTMLElement;
@@ -1183,13 +1275,12 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(checkClientBtn.locator('svg[data-icon="nodes-intake"]')).toHaveCount(0);
     await expect(checkClientBtn.locator('svg.lucide-rotate-cw')).toHaveCount(1);
 
-    // 2. Refreshing state (kernelChecking = true): tray stays upright & stationary, 3 nodes + arrow descend into tray, no spin/flip
-    await page.evaluate(() => {
-      (window as unknown as { __holdNextKernelCatalog: () => void }).__holdNextKernelCatalog();
-    });
+    // 2. Clicking the button WHILE auto-check is already in flight starts animation immediately WITHOUT firing a second request
     await refreshBtn.click();
+    expect(await getKernelCatalogCallCount()).toBe(1);
     await expect(refreshBtn).toBeDisabled();
     await expect(icon).toHaveAttribute('data-animating', 'true');
+    await expect(icon).toHaveClass(/is-checking/);
     await expect(refreshBtn.locator('.animate-spin')).toHaveCount(0);
 
     const parseMatrix = (transform: string) => {
@@ -1200,88 +1291,166 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       return { a, b, c, d, tx, ty };
     };
 
-    const samples: Array<{
-      btnOpacity: string;
-      svgTransform: string;
-      trayTransform: string;
-      trayRect: { x: number; y: number; width: number; height: number };
-      btnRect: { left: number; right: number; top: number; bottom: number };
-      svgRect: { left: number; right: number; top: number; bottom: number };
-      parts: Record<string, { transform: string; opacity: string }>;
-    }> = [];
+    const verifyIntakeAnimation = async () => {
+      const samples: Array<{
+        btnOpacity: string;
+        svgTransform: string;
+        trayTransform: string;
+        trayRect: { x: number; y: number; width: number; height: number };
+        btnRect: { left: number; right: number; top: number; bottom: number };
+        svgRect: { left: number; right: number; top: number; bottom: number };
+        parts: Record<string, { transform: string; opacity: string }>;
+      }> = [];
 
-    for (let i = 0; i < 16; i += 1) {
-      const sample = await refreshBtn.evaluate((btn) => {
-        const svg = btn.querySelector('svg[data-icon="nodes-intake"]') as SVGSVGElement;
-        const tray = svg.querySelector('[data-part="tray"]') as SVGGElement;
-        const trayBox = tray.getBoundingClientRect();
-        const btnBox = btn.getBoundingClientRect();
-        const svgBox = svg.getBoundingClientRect();
-        const partNames = ['node-left', 'node-center', 'node-right', 'arrow'] as const;
-        const parts: Record<string, { transform: string; opacity: string }> = {};
-        for (const name of partNames) {
-          const el = svg.querySelector(`[data-part="${name}"]`) as SVGElement;
-          const st = getComputedStyle(el);
-          parts[name] = { transform: st.transform, opacity: st.opacity };
-        }
-        return {
-          btnOpacity: getComputedStyle(btn).opacity,
-          svgTransform: getComputedStyle(svg).transform,
-          trayTransform: getComputedStyle(tray).transform,
-          trayRect: { x: trayBox.x, y: trayBox.y, width: trayBox.width, height: trayBox.height },
-          btnRect: { left: btnBox.left, right: btnBox.right, top: btnBox.top, bottom: btnBox.bottom },
-          svgRect: { left: svgBox.left, right: svgBox.right, top: svgBox.top, bottom: svgBox.bottom },
-          parts,
-        };
-      });
-      samples.push(sample);
-      await page.waitForTimeout(85);
-    }
-
-    const firstTray = samples[0].trayRect;
-    const maxTy: Record<string, number> = { 'node-left': 0, 'node-center': 0, 'node-right': 0, arrow: 0 };
-    for (const s of samples) {
-      expect(s.btnOpacity).toBe('1');
-      expect(s.svgTransform).toBe('none');
-      expect(s.trayTransform).toBe('none');
-      expect(Math.abs(s.trayRect.x - firstTray.x)).toBeLessThanOrEqual(0.2);
-      expect(Math.abs(s.trayRect.y - firstTray.y)).toBeLessThanOrEqual(0.2);
-      expect(s.svgRect.left).toBeGreaterThanOrEqual(s.btnRect.left);
-      expect(s.svgRect.right).toBeLessThanOrEqual(s.btnRect.right);
-      expect(s.svgRect.top).toBeGreaterThanOrEqual(s.btnRect.top);
-      expect(s.svgRect.bottom).toBeLessThanOrEqual(s.btnRect.bottom);
-      for (const name of ['node-left', 'node-center', 'node-right', 'arrow'] as const) {
-        const mat = parseMatrix(s.parts[name].transform);
-        // No rotation or vertical/horizontal flip
-        expect(Math.abs(mat.b)).toBeLessThanOrEqual(0.001);
-        expect(Math.abs(mat.c)).toBeLessThanOrEqual(0.001);
-        expect(mat.a).toBeGreaterThan(0);
-        expect(mat.d).toBeGreaterThan(0);
-        if (mat.ty > maxTy[name]) maxTy[name] = mat.ty;
+      for (let i = 0; i < 16; i += 1) {
+        const sample = await refreshBtn.evaluate((btn) => {
+          const svg = btn.querySelector('svg[data-icon="nodes-intake"]') as SVGSVGElement;
+          const tray = svg.querySelector('[data-part="tray"]') as SVGGElement;
+          const trayBox = tray.getBoundingClientRect();
+          const btnBox = btn.getBoundingClientRect();
+          const svgBox = svg.getBoundingClientRect();
+          const partNames = ['node-left', 'node-center', 'node-right', 'arrow'] as const;
+          const parts: Record<string, { transform: string; opacity: string }> = {};
+          for (const name of partNames) {
+            const el = svg.querySelector(`[data-part="${name}"]`) as SVGElement;
+            const st = getComputedStyle(el);
+            parts[name] = { transform: st.transform, opacity: st.opacity };
+          }
+          return {
+            btnOpacity: getComputedStyle(btn).opacity,
+            svgTransform: getComputedStyle(svg).transform,
+            trayTransform: getComputedStyle(tray).transform,
+            trayRect: { x: trayBox.x, y: trayBox.y, width: trayBox.width, height: trayBox.height },
+            btnRect: { left: btnBox.left, right: btnBox.right, top: btnBox.top, bottom: btnBox.bottom },
+            svgRect: { left: svgBox.left, right: svgBox.right, top: svgBox.top, bottom: svgBox.bottom },
+            parts,
+          };
+        });
+        samples.push(sample);
+        await page.waitForTimeout(85);
       }
-    }
-    expect(maxTy['arrow']).toBeGreaterThan(3);
-    expect(maxTy['node-center']).toBeGreaterThan(5);
-    expect(maxTy['node-left']).toBeGreaterThan(4);
-    expect(maxTy['node-right']).toBeGreaterThan(4);
 
-    // 3. Finish refresh -> returns cleanly to idle Scheme B icon
+      const firstTray = samples[0].trayRect;
+      const maxTy: Record<string, number> = { 'node-left': 0, 'node-center': 0, 'node-right': 0, arrow: 0 };
+      for (const s of samples) {
+        expect(s.btnOpacity).toBe('1');
+        expect(s.svgTransform).toBe('none');
+        expect(s.trayTransform).toBe('none');
+        expect(Math.abs(s.trayRect.x - firstTray.x)).toBeLessThanOrEqual(0.2);
+        expect(Math.abs(s.trayRect.y - firstTray.y)).toBeLessThanOrEqual(0.2);
+        expect(s.svgRect.left).toBeGreaterThanOrEqual(s.btnRect.left);
+        expect(s.svgRect.right).toBeLessThanOrEqual(s.btnRect.right);
+        expect(s.svgRect.top).toBeGreaterThanOrEqual(s.btnRect.top);
+        expect(s.svgRect.bottom).toBeLessThanOrEqual(s.btnRect.bottom);
+        for (const name of ['node-left', 'node-center', 'node-right', 'arrow'] as const) {
+          const mat = parseMatrix(s.parts[name].transform);
+          // No rotation or vertical/horizontal flip
+          expect(Math.abs(mat.b)).toBeLessThanOrEqual(0.001);
+          expect(Math.abs(mat.c)).toBeLessThanOrEqual(0.001);
+          expect(mat.a).toBeGreaterThan(0);
+          expect(mat.d).toBeGreaterThan(0);
+          if (mat.ty > maxTy[name]) maxTy[name] = mat.ty;
+        }
+      }
+      expect(maxTy['arrow']).toBeGreaterThan(3);
+      expect(maxTy['node-center']).toBeGreaterThan(5);
+      expect(maxTy['node-left']).toBeGreaterThan(4);
+      expect(maxTy['node-right']).toBeGreaterThan(4);
+    };
+
+    await verifyIntakeAnimation();
+
+    // Resolve the in-flight check -> returns cleanly to idle Scheme B icon and clears user-clicked state
+    await page.evaluate(() => {
+      (window as unknown as { __resolveHeldKernelCatalog: () => void }).__resolveHeldKernelCatalog();
+    });
+    await expect(page.getByText('v0.0.1', { exact: true })).toBeVisible();
+    await expect(refreshBtn).toBeEnabled();
+    await expect(icon).toHaveAttribute('data-animating', 'false');
+    await expect(icon).not.toHaveClass(/is-checking/);
+    await auditIconStatic(refreshBtn);
+
+    // 3. Explicit click from idle -> starts a fresh check, plays downward intake animation, then returns to static
+    await page.evaluate(() => {
+      (window as unknown as { __holdNextKernelCatalog: () => void }).__holdNextKernelCatalog();
+    });
+    await refreshBtn.click();
+    expect(await getKernelCatalogCallCount()).toBe(2);
+    await expect(refreshBtn).toBeDisabled();
+    await expect(icon).toHaveAttribute('data-animating', 'true');
+    await verifyIntakeAnimation();
+
     await page.evaluate(() => {
       (window as unknown as { __resolveHeldKernelCatalog: () => void }).__resolveHeldKernelCatalog();
     });
     await expect(refreshBtn).toBeEnabled();
     await expect(icon).toHaveAttribute('data-animating', 'false');
+    await auditIconStatic(refreshBtn);
 
-    const afterReset = await refreshBtn.evaluate((btn) => {
-      const svg = btn.querySelector('svg[data-icon="nodes-intake"]') as SVGSVGElement;
-      return ['node-left', 'node-center', 'node-right', 'arrow', 'tray'].map((name) => {
-        const el = svg.querySelector(`[data-part="${name}"]`) as SVGElement;
-        return { name, transform: getComputedStyle(el).transform, opacity: getComputedStyle(el).opacity };
-      });
+    // 4. Subsequent auto-check from opening 切换版本 (after switching channel resets kernelCatalog) MUST NOT animate
+    const channelTrigger = page.getByRole('button', { name: '更新渠道', exact: true });
+    await channelTrigger.click();
+    await page.getByRole('option', { name: '测试版', exact: true }).click();
+    await expect(page.getByText('暂无', { exact: true })).toBeVisible();
+
+    await page.evaluate(() => {
+      (window as unknown as { __holdNextKernelCatalog: () => void }).__holdNextKernelCatalog();
     });
-    for (const part of afterReset) {
-      expect(part.transform).toBe('none');
-      expect(part.opacity).toBe('1');
-    }
+    const switchVersionTrigger = page.getByRole('button', { name: '切换版本', exact: true });
+    await switchVersionTrigger.click();
+    expect(await getKernelCatalogCallCount()).toBe(3);
+    await expect(page.getByText('获取中…', { exact: true })).toBeVisible();
+    await expect(refreshBtn).toBeEnabled();
+    await expect(icon).toHaveAttribute('data-animating', 'false');
+    await expect(icon).not.toHaveClass(/is-checking/);
+    await auditIconStatic(refreshBtn);
+
+    // Resolve the dropdown auto-check with an error so kernelCatalog stays null, then verify clicked-check error also clears animation state
+    await page.evaluate(() => {
+      (window as unknown as { __rejectHeldKernelCatalog: () => void }).__rejectHeldKernelCatalog();
+    });
+    await page.keyboard.press('Escape');
+    await expect(page.getByText('获取失败', { exact: true })).toBeVisible();
+    await expect(refreshBtn).toBeEnabled();
+    await expect(icon).toHaveAttribute('data-animating', 'false');
+    await auditIconStatic(refreshBtn);
+
+    // 5. Explicit click that ends in error -> animates during check, stops & clears clicked flag on error,
+    //    so a subsequent 切换版本 auto-check STILL does not animate
+    await page.evaluate(() => {
+      (window as unknown as { __holdNextKernelCatalog: () => void }).__holdNextKernelCatalog();
+    });
+    await refreshBtn.click();
+    expect(await getKernelCatalogCallCount()).toBe(4);
+    await expect(refreshBtn).toBeDisabled();
+    await expect(icon).toHaveAttribute('data-animating', 'true');
+
+    await page.evaluate(() => {
+      (window as unknown as { __rejectHeldKernelCatalog: () => void }).__rejectHeldKernelCatalog();
+    });
+    await expect(refreshBtn).toBeEnabled();
+    await expect(icon).toHaveAttribute('data-animating', 'false');
+    await expect(icon).not.toHaveClass(/is-checking/);
+    await auditIconStatic(refreshBtn);
+
+    await page.evaluate(() => {
+      (window as unknown as { __holdNextKernelCatalog: () => void }).__holdNextKernelCatalog();
+    });
+    await switchVersionTrigger.click();
+    expect(await getKernelCatalogCallCount()).toBe(5);
+    await expect(page.getByText('获取中…', { exact: true })).toBeVisible();
+    await expect(refreshBtn).toBeEnabled();
+    await expect(icon).toHaveAttribute('data-animating', 'false');
+    await expect(icon).not.toHaveClass(/is-checking/);
+    await auditIconStatic(refreshBtn);
+
+    await page.evaluate(() => {
+      (window as unknown as { __resolveHeldKernelCatalog: () => void }).__resolveHeldKernelCatalog();
+    });
+    await page.keyboard.press('Escape');
+    await expect(page.getByText('v0.0.1', { exact: true })).toBeVisible();
+    await expect(refreshBtn).toBeEnabled();
+    await expect(icon).toHaveAttribute('data-animating', 'false');
+    await auditIconStatic(refreshBtn);
   });
 });
