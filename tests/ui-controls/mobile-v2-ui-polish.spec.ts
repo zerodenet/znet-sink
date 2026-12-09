@@ -1974,13 +1974,14 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(rmActor).toHaveCount(0, { timeout: 1000 });
   });
 
-  test('ConnectionDogStage adapts height for many apps, keeps end-to-end route colors distinct, staggers shared edges, and dims idle wires', async ({ page }) => {
+  test('ConnectionDogStage adapts height for many apps, keeps 1:1 unique cards, colored backgrounds, and continuous active bridges', async ({ page }) => {
     const baseTime = Date.now() - 20_000;
     const rules = ['流媒体', '社交', 'AI 服务', '开发', 'direct'];
     const nodes = ['香港 01', '日本 02', '新加坡 03', '美国 04', 'direct'];
     const initial20 = Array.from({ length: 20 }, (_, i) => {
-      const rule = rules[i % rules.length];
-      const node = rule === 'direct' ? 'direct' : nodes[i % 4];
+      const rIdx = i % rules.length;
+      const rule = rules[rIdx];
+      const node = rule === 'direct' ? 'direct' : nodes[rIdx % 4];
       return {
         flowId: `init-adapt-${i + 1}`,
         targetHost: `svc-${i + 1}.example.net`,
@@ -2008,9 +2009,10 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     const stage = page.locator('[data-connections-dog-stage]');
     await expect(stage).toBeVisible();
     await expect(stage).toHaveAttribute('data-active-dog-count', '0');
-    await expect(stage).toHaveAttribute('data-rule-banded', 'true');
+    await expect(stage).toHaveAttribute('data-rule-banded', 'false');
     await expect(stage.locator('[data-stage-card="app"]')).toHaveCount(20);
     await expect(stage.locator('[data-stage-card="rule"]')).toHaveCount(5);
+    await expect(stage.locator('[data-stage-card="node"]')).toHaveCount(5);
 
     const staticAudit = await stage.evaluate((el) => {
       const sr = el.getBoundingClientRect();
@@ -2036,11 +2038,8 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
           }
         }
       }
-      const distinctNodes = new Set(
-        cards
-          .filter((c) => c.col === 'node')
-          .map((c) => (c.id.includes('@@') ? c.id.slice(0, c.id.indexOf('@@')) : c.id)),
-      ).size;
+      const nodeCards = cards.filter((c) => c.col === 'node');
+      const distinctNodes = new Set(nodeCards.map((c) => c.id)).size;
       const ruleNodeSpans = Array.from(el.querySelectorAll('path[data-wire-id]'))
         .filter((p) => (p.getAttribute('data-wire-id') ?? '').startsWith('rule:'))
         .map((p) => {
@@ -2053,6 +2052,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       return {
         stageHeight: Math.round(sr.height),
         overlaps,
+        nodeCount: nodeCards.length,
         distinctNodes,
         maxRuleNodeSpan: Math.round(Math.max(0, ...ruleNodeSpans)),
         minAppH: Math.min(...cards.filter((c) => c.col === 'app').map((c) => c.h)),
@@ -2060,8 +2060,9 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     });
     expect(staticAudit.stageHeight).toBeGreaterThan(700);
     expect(staticAudit.overlaps).toBe(0);
+    expect(staticAudit.nodeCount).toBe(5);
     expect(staticAudit.distinctNodes).toBe(5);
-    expect(staticAudit.maxRuleNodeSpan).toBeLessThan(260);
+    expect(staticAudit.maxRuleNodeSpan).toBeLessThan(120);
     expect(staticAudit.minAppH).toBeGreaterThanOrEqual(33);
 
     // Push 2 new requests from DIFFERENT apps sharing the EXACT SAME Rule -> Node edge (流媒体 -> 香港 01)
@@ -2120,16 +2121,26 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
         color: w.getAttribute('data-route-color'),
         d: w.getAttribute('d'),
       }));
+      const bridges = Array.from(el.querySelectorAll('[data-stage-wire="running-bridge"]')).map((w) => ({
+        routeKey: w.getAttribute('data-route-key'),
+        color: w.getAttribute('data-route-color'),
+      }));
+      const traversedRule = el.querySelector('[data-stage-card="rule"][data-stage-card-id="rule:流媒体"]')?.getAttribute('data-route-traversed');
       const bgEls = Array.from(el.querySelectorAll('[data-stage-wire="background"]'));
-      const minBgOpacity = bgEls.reduce((min, w) => Math.min(min, Number(w.getAttribute('opacity') ?? '1')), 1);
+      const minBgOpacity = bgEls.reduce(
+        (min, w) => Math.min(min, Number(w.getAttribute('data-effective-opacity') ?? w.getAttribute('opacity') ?? '1')),
+        1,
+      );
       const coloredBgCount = bgEls.filter((w) => (w.getAttribute('stroke') ?? '').startsWith('#')).length;
-      return { running, backgroundCount: bgEls.length, minBgOpacity, coloredBgCount };
+      return { running, bridges, traversedRule, backgroundCount: bgEls.length, minBgOpacity, coloredBgCount };
     });
 
     expect(runningAudit.backgroundCount).toBeGreaterThan(0);
     expect(runningAudit.minBgOpacity).toBeGreaterThanOrEqual(0.45);
     expect(runningAudit.coloredBgCount).toBe(runningAudit.backgroundCount);
     expect(runningAudit.running).toHaveLength(4);
+    expect(runningAudit.bridges).toHaveLength(2);
+    expect(runningAudit.traversedRule).toBe('true');
     const sharedRightWires = runningAudit.running.filter((w) =>
       (w.edgeId ?? '').startsWith('rule:流媒体->node:香港 01'),
     );
@@ -2140,6 +2151,8 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       const sameRoute = runningAudit.running.filter((w) => w.routeKey === rw.routeKey);
       expect(sameRoute).toHaveLength(2);
       expect(sameRoute[0].color).toBe(sameRoute[1].color);
+      const bridge = runningAudit.bridges.find((b) => b.routeKey === rw.routeKey);
+      expect(bridge?.color).toBe(rw.color);
     }
   });
 });

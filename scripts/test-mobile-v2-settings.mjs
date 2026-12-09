@@ -8264,11 +8264,13 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
 
   const manyRules = ['流媒体', '社交', 'AI 服务', '开发', '自动选择', 'direct'];
   const manyNodes = ['香港 01', '日本 02', '新加坡 03', '美国 04', '英国 05', 'direct'];
-  const hundredAppFlows = Array.from({ length: 100 }, (_, i) => {
-    const rule = manyRules[i % manyRules.length];
-    const node = rule === 'direct' ? 'direct' : manyNodes[(i % 5)];
+  // 1) Realistic 100-app affinity topology (each rule routes to its primary exit node): zero duplication & local spans
+  const hundredLocalizedFlows = Array.from({ length: 100 }, (_, i) => {
+    const rIdx = i % manyRules.length;
+    const rule = manyRules[rIdx];
+    const node = rule === 'direct' ? 'direct' : manyNodes[rIdx % 5];
     return {
-      flowId: `many-app-${i + 1}`,
+      flowId: `many-local-${i + 1}`,
       host: `svc-${i + 1}.example.net`,
       protocol: 'TCP',
       processName: `App${String(i + 1).padStart(3, '0')}`,
@@ -8284,16 +8286,12 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
       startedAtUnixMs: t12 + i * 10,
     };
   });
-  const hundredModel = stageMod.buildConnectionsStageModel(hundredAppFlows, { stageWidth: 366 });
-  assert.equal(hundredModel.isRuleBanded, true, '100-app multi-rule stage must group into local rule bands');
-  assert.equal(hundredModel.apps.length, 100, 'adaptive stage must display all 100 apps without truncating to 4');
-  assert.equal(hundredModel.rules.length, 6, 'adaptive stage must display all 6 rules without truncating to 3');
-  assert.equal(
-    new Set(hundredModel.nodes.map((n) => n.canonicalId ?? n.id)).size,
-    6,
-    'adaptive stage must display all 6 distinct exit nodes alongside their connected rules without truncating to 4',
-  );
-  assert.ok(hundredModel.height > 3000, `adaptive stage height (${hundredModel.height}) must grow to fit all 100 apps`);
+  const hundredModel = stageMod.buildConnectionsStageModel(hundredLocalizedFlows, { stageWidth: 366 });
+  assert.equal(hundredModel.isRuleBanded, false, 'stage must never clone nodes into duplicated rule bands');
+  assert.equal(hundredModel.apps.length, 100, 'adaptive stage must display all 100 unique apps without duplication');
+  assert.equal(hundredModel.rules.length, 6, 'adaptive stage must display all 6 unique rules without duplication');
+  assert.equal(hundredModel.nodes.length, 6, 'adaptive stage must display each of the 6 exit nodes exactly once');
+  assert.ok(hundredModel.height > 3000 && hundredModel.height < 4300, `adaptive stage height (${hundredModel.height}) must grow cleanly without card-cloning bloat`);
   assert.equal(Object.keys(hundredModel.flowRoutes).length, 100, 'every staged flow must have a live route');
   for (const col of [hundredModel.apps, hundredModel.rules, hundredModel.nodes]) {
     for (let i = 0; i < col.length; i += 1) {
@@ -8307,23 +8305,103 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.equal(Math.min(...hundredModel.apps.map((c) => c.height)), 34, 'app cards must never be squished');
   assert.ok(Math.min(...hundredModel.rules.map((c) => c.height)) >= 62, 'rule cards must never be squished');
   assert.equal(Math.min(...hundredModel.nodes.map((c) => c.height)), 54, 'node cards must never be squished');
-  // Every Rule->Node wire stays local within its band (no multi-screen vertical bundles)
+  // Localized Rule->Node routing stays right across from its rule (zero vertical multi-screen bundles)
   const hundredRuleNodeWires = hundredModel.inactiveWires.filter((w) => (w.edgeKey ?? '').startsWith('rule:'));
   assert.ok(hundredRuleNodeWires.length > 0);
   const maxHundredRuleNodeSpan = Math.max(
     ...hundredRuleNodeWires.map((w) => Math.abs(w.segment[3].y - w.segment[0].y)),
   );
   assert.ok(
-    maxHundredRuleNodeSpan < 450,
-    `rule->node vertical span (${Math.round(maxHundredRuleNodeSpan)}px) must stay local within a band instead of spanning screens`,
+    maxHundredRuleNodeSpan < 200,
+    `localized rule->node vertical span (${Math.round(maxHundredRuleNodeSpan)}px) must stay horizontal within one screen`,
   );
-  // Background wires in rule-banded mode preserve route color and band ownership so idle bands never fade to invisible grey
+  // Background wires ALWAYS preserve route colors so animation never turns the topology gray
   assert.ok(
     hundredModel.backgroundWires.every((w) => Boolean(w.color) && Boolean(w.bandRuleId)),
-    'rule-banded background wires must preserve route color and bandRuleId',
+    'background wires must preserve route color and rule ownership',
   );
 
-  // Dense few-app fan-out mesh (4 apps x 6 rules x 6 nodes) stays unified on one screen and avoids stacking 100 left-side wires
+  // 1b) 10-rule x 9-node chain with multi-rule adjacent shared nodes + disconnected direct cluster:
+  // connected-component decomposition & BFS seriation must keep 0 crossings & localized spans (no >1000px jumps)
+  const tenRules = ['流媒体', '社交', 'AI 服务', '开发', '办公', '游戏', '购物', '金融', '广告拦截', 'direct'];
+  const nineNodes = ['香港 01', '日本 02', '新加坡 03', '美国 04', '台湾 05', '韩国 06', '德国 07', '英国 08', 'direct'];
+  const hundredChainFlows = Array.from({ length: 100 }, (_, i) => {
+    const rIdx = Math.floor(i / 10);
+    const slotInRule = i % 10;
+    const rule = tenRules[rIdx];
+    const node =
+      rule === 'direct' || rule === '广告拦截'
+        ? 'direct'
+        : nineNodes[slotInRule >= 8 && rIdx < 7 ? (rIdx + 1) % 8 : rIdx % 8];
+    return {
+      flowId: `many-chain-${i + 1}`,
+      host: `chain-${i + 1}.example.net`,
+      protocol: 'TCP',
+      processName: `ChainApp${String(i + 1).padStart(3, '0')}`,
+      matchedRule: rule,
+      outboundNode: node,
+      outboundGroup: rule,
+      isDirect: node === 'direct',
+      durationSec: 10,
+      downloadBytes: 10_000,
+      uploadBytes: 2_000,
+      throughputDownBps: 0,
+      throughputUpBps: 50_000,
+      startedAtUnixMs: t12 + i * 10,
+    };
+  });
+  const hundredChainModel = stageMod.buildConnectionsStageModel(hundredChainFlows, { stageWidth: 366 });
+  assert.equal(hundredChainModel.apps.length, 100);
+  assert.equal(hundredChainModel.rules.length, 10);
+  assert.equal(hundredChainModel.nodes.length, 9, 'shared nodes across 10 rules must never be duplicated');
+  const chainRuleNodeWires = hundredChainModel.inactiveWires.filter((w) => (w.edgeKey ?? '').startsWith('rule:'));
+  const maxChainSpan = Math.max(...chainRuleNodeWires.map((w) => Math.abs(w.segment[3].y - w.segment[0].y)));
+  assert.ok(
+    maxChainSpan < 360,
+    `10-rule x 9-node shared-chain max Rule->Node span (${Math.round(maxChainSpan)}px) must stay single-screen localized`,
+  );
+  // Direct component stays grouped together at the bottom rather than splitting the proxy chain
+  assert.equal(
+    hundredChainModel.nodes[hundredChainModel.nodes.length - 1].id,
+    'node:direct',
+    'disconnected direct exit node must remain cleanly at the bottom without splitting other routing clusters',
+  );
+
+  // 2) Cross-connected 100-app stress mesh (every proxy rule hits all 5 proxy nodes): still zero node duplication + Metro-Bus rails
+  const hundredCrossFlows = Array.from({ length: 100 }, (_, i) => {
+    const rule = manyRules[i % manyRules.length];
+    const node = rule === 'direct' ? 'direct' : manyNodes[i % 5];
+    return {
+      flowId: `many-cross-${i + 1}`,
+      host: `cross-${i + 1}.example.net`,
+      protocol: 'TCP',
+      processName: `App${String(i + 1).padStart(3, '0')}`,
+      matchedRule: rule,
+      outboundNode: node,
+      outboundGroup: rule,
+      isDirect: node === 'direct',
+      durationSec: 10,
+      downloadBytes: 10_000,
+      uploadBytes: 2_000,
+      throughputDownBps: 0,
+      throughputUpBps: 50_000,
+      startedAtUnixMs: t12 + i * 10,
+    };
+  });
+  const hundredCrossModel = stageMod.buildConnectionsStageModel(hundredCrossFlows, { stageWidth: 366 });
+  assert.equal(hundredCrossModel.apps.length, 100);
+  assert.equal(hundredCrossModel.rules.length, 6);
+  assert.equal(hundredCrossModel.nodes.length, 6, 'cross-connected 100-app stage must NEVER duplicate node cards');
+  assert.ok(
+    hundredCrossModel.inactiveWires.some((w) => w.isBus === true),
+    'dense cross-connected Rule->Node corridor must upgrade to shared color-coded Metro-Bus rails',
+  );
+  assert.ok(
+    hundredCrossModel.backgroundWires.every((w) => Boolean(w.color)),
+    'cross-connected background wires must remain colored',
+  );
+
+  // 3) Dense few-app fan-out mesh (4 apps x 6 rules x 6 nodes): 1:1 cards, unified rule-family coloring (left==right), Metro-Bus right rails
   const denseMeshFlows = Array.from({ length: 100 }, (_, i) => {
     const appNames = ['YouTube', 'Chrome', 'Telegram', 'Discord'];
     const r = manyRules[Math.floor(i / 4) % manyRules.length];
@@ -8344,11 +8422,32 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
     };
   });
   const denseMeshModel = stageMod.buildConnectionsStageModel(denseMeshFlows, { stageWidth: 366 });
-  assert.equal(denseMeshModel.isRuleBanded, false, '4-app many-to-many fan-out stays unified on one screen');
+  assert.equal(denseMeshModel.apps.length, 4);
+  assert.equal(denseMeshModel.rules.length, 6);
+  assert.equal(denseMeshModel.nodes.length, 6);
   assert.ok(denseMeshModel.height < 640, `4-app fan-out stage (${denseMeshModel.height}px) stays compact`);
   assert.ok(
     denseMeshModel.inactiveWires.length <= 64,
     `dense unified static wires (${denseMeshModel.inactiveWires.length}) must collapse multi-branch app->rule duplicates`,
+  );
+  // Every Rule's incoming App->Rule wires share the EXACT SAME color as its outgoing Rule->Node wires
+  for (const rule of denseMeshModel.rules) {
+    const inColors = new Set(
+      denseMeshModel.inactiveWires.filter((w) => (w.edgeKey ?? '').endsWith(`->${rule.id}`)).map((w) => w.color),
+    );
+    const outColors = new Set(
+      denseMeshModel.inactiveWires.filter((w) => (w.edgeKey ?? '').startsWith(`${rule.id}->`)).map((w) => w.color),
+    );
+    assert.equal(inColors.size, 1, `rule ${rule.id} incoming static wires must share one consistent color`);
+    assert.deepEqual([...inColors], [...outColors], `rule ${rule.id} left and right wire colors must match`);
+  }
+  assert.ok(
+    denseMeshModel.inactiveWires.some((w) => w.isBus === true),
+    '4-app 6x6 dense Rule->Node mesh must use clean shared vertical rails',
+  );
+  assert.ok(
+    denseMeshModel.backgroundWires.every((w) => Boolean(w.color)),
+    '4-app 6x6 background wires must keep route colors during animation',
   );
 
   // Active runs sharing a Rule->Node edge get distinct end-to-end colors and staggered non-overlapping paths
@@ -8375,6 +8474,12 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.equal(new Set([r1Layout.color, r2Layout.color, r3Layout.color]).size, 3, 'concurrent active routes must use distinct colors');
   // Shared Rule->Node edge (流媒体 -> 香港 01) gets two staggered parallel paths instead of overlapping
   assert.notEqual(r1Layout.wires[1].d, r2Layout.wires[1].d, 'parallel routes sharing Rule->Node must be offset into distinct curves');
+  // Every active route also generates continuous through-rule bridge wires so routes never visually break at the rule column
+  assert.equal(r1Layout.bridges.length, 1);
+  assert.equal(r1Layout.bridges[0].color, r1Layout.color);
+  assert.equal(activeLayouts.bridges.length, 3);
+  assert.ok(activeLayouts.traversedCardIds.has('rule:流媒体'));
+  assert.ok(activeLayouts.traversedCardIds.has('rule:社交'));
 
   // Card ordering remains stable when live throughput changes mid-animation
   const boostedSharedModel = stageMod.buildConnectionsStageModel(

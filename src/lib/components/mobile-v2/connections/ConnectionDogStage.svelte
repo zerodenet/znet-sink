@@ -86,13 +86,29 @@
 
 	const runningWires = $derived(activeRunLayouts.wires);
 
+	const runningBridges = $derived(activeRunLayouts.bridges);
+
 	const runningPathKeys = $derived(new Set(runningWires.map((entry) => entry.pathKey)));
+
+	const runningRouteKeys = $derived(new Set(runningWires.map((entry) => entry.routeKey)));
 
 	const focusedOnlyWires = $derived(
 		model.activeWires.filter(
 			(wire) => !runningPathKeys.has(`${wire.routeKey ?? ''}::${wire.edgeKey ?? wire.id}`),
 		),
 	);
+
+	const focusedOnlyBridges = $derived(
+		model.activeBridges.filter((bridge) => !runningRouteKeys.has(bridge.routeKey ?? '')),
+	);
+
+	const traversedCardIds = $derived.by(() => {
+		const set = new Set<string>(activeRunLayouts.traversedCardIds);
+		for (const bridge of focusedOnlyBridges) {
+			if (bridge.bridgeCardId) set.add(bridge.bridgeCardId);
+		}
+		return set;
+	});
 
 	const highlightedEdgeKeys = $derived.by(() => {
 		const set = new Set<string>(activeRunLayouts.activeEdgeKeys);
@@ -117,7 +133,7 @@
 
 	const backgroundWires = $derived(
 		model.backgroundWires.filter((wire) => {
-			if (model.isRuleBanded && wire.routeKey && wire.routeKey.includes('|')) {
+			if (wire.routeKey && wire.routeKey.includes('|')) {
 				return !highlightedRouteKeys.has(wire.routeKey);
 			}
 			return !highlightedEdgeKeys.has(wire.edgeKey ?? wire.id);
@@ -135,38 +151,39 @@
 		return set;
 	});
 
+	const calmBackgroundWires = $derived(
+		backgroundWires.filter((wire) => !wire.bandRuleId || !activeBandRuleIds.has(wire.bandRuleId)),
+	);
+
+	const activeCorridorBackgroundWires = $derived(
+		backgroundWires.filter((wire) => Boolean(wire.bandRuleId && activeBandRuleIds.has(wire.bandRuleId))),
+	);
+
+	const calmBgOpacity = $derived(backgroundWires.length > 60 ? 0.64 : 0.56);
+
+	const activeBgOpacity = $derived(backgroundWires.length > 36 ? 0.46 : 0.50);
+
 	const staticWires = $derived(model.inactiveWires);
 
+	const staticCurveWires = $derived(staticWires.filter((wire) => !wire.isBus));
+
+	const staticBusWires = $derived(staticWires.filter((wire) => Boolean(wire.isBus)));
+
 	function backgroundWireStroke(wire: StageWire): string {
-		if (model.isRuleBanded && wire.color) return wire.color;
-		if (backgroundWires.length <= 12 && wire.color) return wire.color;
+		if (wire.color) return wire.color;
 		return 'var(--m-wire-strong)';
 	}
 
-	function backgroundWireOpacityFor(wire: StageWire): number {
-		if (model.isRuleBanded) {
-			const inActiveBand = wire.bandRuleId ? activeBandRuleIds.has(wire.bandRuleId) : false;
-			return inActiveBand ? 0.48 : 0.76;
-		}
-		if (backgroundWires.length > 36) return 0.36;
-		if (backgroundWires.length > 16) return 0.42;
-		return 0.50;
-	}
-
 	function backgroundWireWidthFor(wire: StageWire): number {
-		if (model.isRuleBanded) {
-			const inActiveBand = wire.bandRuleId ? activeBandRuleIds.has(wire.bandRuleId) : false;
-			return inActiveBand ? 1.2 : 1.3;
-		}
-		return 1.15;
+		return wire.isBus ? 1.25 : 1.2;
 	}
 
 	const staticWireWidth = $derived(
-		model.isRuleBanded ? 1.4 : staticWires.length > 44 ? 1.25 : staticWires.length > 16 ? 1.4 : 1.55,
+		staticWires.length > 56 ? 1.35 : staticWires.length > 16 ? 1.45 : 1.55,
 	);
 
 	const staticWireOpacity = $derived(
-		model.isRuleBanded ? 0.9 : staticWires.length > 44 ? 0.72 : staticWires.length > 16 ? 0.88 : 0.92,
+		staticWires.length > 56 ? 0.88 : staticWires.length > 16 ? 0.90 : 0.92,
 	);
 
 	const palette = $derived(
@@ -389,7 +406,12 @@
 	function cardNeedsTwoLines(card: StageColumnCard): boolean {
 		if (card.width > 120) return false;
 		if (card.label.includes('.') || card.label.length > 10) return true;
-		if (card.iconId && (card.label.length >= 9 || card.count >= 10)) return true;
+		if (
+			card.iconId &&
+			(card.label.length >= 9 || (card.label.length >= 8 && /[WMQ]/.test(card.label)) || card.count >= 10)
+		) {
+			return true;
+		}
 		return false;
 	}
 
@@ -716,23 +738,48 @@
 		aria-hidden="true"
 	>
 		{#if hasForegroundRoutes}
-			<!-- Receded background relationship wires stay clearly legible behind active/focused routes -->
-			{#each backgroundWires as wire (wire.id)}
-				<path
-					data-stage-wire="background"
-					data-wire-id={wire.edgeKey ?? wire.id}
-					data-route-key={wire.routeKey}
-					data-route-color={wire.color}
-					d={wire.d}
-					stroke={backgroundWireStroke(wire)}
-					stroke-width={backgroundWireWidthFor(wire)}
-					opacity={backgroundWireOpacityFor(wire)}
-					stroke-linecap="round"
-				/>
-			{/each}
+			<!-- Receded background relationship wires stay colored & uniform (group opacity prevents bus alpha stacking) -->
+			{#if calmBackgroundWires.length > 0}
+				<g data-stage-wire-group="background-calm" opacity={calmBgOpacity}>
+					{#each calmBackgroundWires as wire (wire.id)}
+						<path
+							data-stage-wire="background"
+							data-wire-bus={wire.isBus ? 'true' : undefined}
+							data-wire-id={wire.edgeKey ?? wire.id}
+							data-route-key={wire.routeKey}
+							data-route-color={wire.color}
+							data-effective-opacity={calmBgOpacity}
+							d={wire.d}
+							stroke={backgroundWireStroke(wire)}
+							stroke-width={backgroundWireWidthFor(wire)}
+							stroke-linecap="round"
+							stroke-linejoin="round"
+						/>
+					{/each}
+				</g>
+			{/if}
+			{#if activeCorridorBackgroundWires.length > 0}
+				<g data-stage-wire-group="background-active" opacity={activeBgOpacity}>
+					{#each activeCorridorBackgroundWires as wire (wire.id)}
+						<path
+							data-stage-wire="background"
+							data-wire-bus={wire.isBus ? 'true' : undefined}
+							data-wire-id={wire.edgeKey ?? wire.id}
+							data-route-key={wire.routeKey}
+							data-route-color={wire.color}
+							data-effective-opacity={activeBgOpacity}
+							d={wire.d}
+							stroke={backgroundWireStroke(wire)}
+							stroke-width={backgroundWireWidthFor(wire)}
+							stroke-linecap="round"
+							stroke-linejoin="round"
+						/>
+					{/each}
+				</g>
+			{/if}
 		{:else}
-			<!-- Static mode: traceable route-colored lines with subtle crossing halo -->
-			{#each staticWires as wire (wire.id)}
+			<!-- Static mode: traceable route-colored curves + crisp uniform Metro-Bus rails -->
+			{#each staticCurveWires as wire (wire.id)}
 				{#if (wire.orderIndex ?? 0) > 0 || staticWires.length <= 24}
 					<path
 						data-stage-wire="halo"
@@ -755,6 +802,24 @@
 					stroke-linecap="round"
 				/>
 			{/each}
+			{#if staticBusWires.length > 0}
+				<g data-stage-wire-group="static-bus" opacity={staticWireOpacity}>
+					{#each staticBusWires as wire (wire.id)}
+						<path
+							data-stage-wire="base"
+							data-wire-bus="true"
+							data-wire-id={wire.edgeKey ?? wire.id}
+							data-route-key={wire.routeKey}
+							data-route-color={wire.color}
+							d={wire.d}
+							stroke={inactiveWireStroke(wire)}
+							stroke-width={Math.min(1.35, staticWireWidth)}
+							stroke-linecap="round"
+							stroke-linejoin="round"
+						/>
+					{/each}
+				</g>
+			{/if}
 		{/if}
 
 		{#each focusedOnlyWires as wire (wire.id)}
@@ -779,6 +844,20 @@
 			/>
 		{/each}
 
+		{#each focusedOnlyBridges as bridge (bridge.id)}
+			<path
+				data-stage-wire="focused-bridge"
+				data-wire-id={bridge.edgeKey ?? bridge.id}
+				data-route-key={bridge.routeKey}
+				data-route-color={bridge.color}
+				d={bridge.d}
+				stroke={activeWireStroke(bridge)}
+				stroke-width="2.0"
+				stroke-dasharray="4.2 3.2"
+				stroke-linecap="round"
+			/>
+		{/each}
+
 		{#each runningWires as entry (entry.pathKey)}
 			<path
 				data-stage-wire="running-halo"
@@ -797,6 +876,21 @@
 				d={entry.wire.d}
 				stroke={entry.color}
 				stroke-width="2.1"
+				stroke-dasharray="4.4 3.2"
+				stroke-linecap="round"
+			/>
+		{/each}
+
+		{#each runningBridges as entry (entry.pathKey)}
+			<path
+				use:registerRunningWire={entry.pathKey}
+				data-stage-wire="running-bridge"
+				data-wire-id={entry.edgeKey}
+				data-route-key={entry.routeKey}
+				data-route-color={entry.color}
+				d={entry.wire.d}
+				stroke={entry.color}
+				stroke-width="2.2"
 				stroke-dasharray="4.4 3.2"
 				stroke-linecap="round"
 			/>
@@ -1432,6 +1526,7 @@
 
 	<!-- Middle column: Matched Rules (no redundant "规则" subtitle inside card) -->
 	{#each model.rules as card (card.id)}
+		{@const traversed = traversedCardIds.has(card.id)}
 		<button
 			use:registerStationCard={card.id}
 			data-slot="surface-button"
@@ -1439,17 +1534,26 @@
 			data-stage-card="rule"
 			data-stage-card-id={card.id}
 			data-active={card.active ? 'true' : 'false'}
+			data-route-traversed={traversed ? 'true' : 'false'}
 			type="button"
 			onclick={() => onSelectFocus?.({ column: 'rule', id: card.id })}
-			style="left: {card.x}px; top: {card.y}px; width: {card.width}px; height: {card.height}px;"
+			style="left: {card.x}px; top: {card.y}px; width: {card.width}px; height: {card.height}px;{traversed
+				? ' background-color: color-mix(in srgb, var(--m-stage-card) 68%, transparent);'
+				: ''}"
 			class="absolute z-[3] flex flex-col items-center justify-center gap-[3px] overflow-hidden rounded-[16px] border-[0.5px] bg-[var(--m-stage-card)] px-[4px] text-center transition-shadow focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-m-blue {card.active
 				? 'border-[var(--m-stage-active-border)] shadow-[var(--m-stage-active-shadow)]'
 				: 'border-[var(--m-stage-card-border)] shadow-[var(--m-stage-card-shadow)]'}"
 		>
-			<span class="max-w-full truncate font-medium text-m-text {card.label.length > 5 ? 'text-[11px] leading-[14px]' : 'text-[12.5px] leading-[16px]'}">
+			<span
+				style={traversed ? 'text-shadow: 0 0 7px var(--m-stage-card), 0 0 3px var(--m-stage-card), 0 0 1px var(--m-stage-card);' : undefined}
+				class="max-w-full truncate font-medium text-m-text {card.label.length > 5 ? 'text-[11px] leading-[14px]' : 'text-[12.5px] leading-[16px]'}"
+			>
 				{card.label}
 			</span>
-			<span class="font-num tnum whitespace-nowrap text-[10px] leading-[12px] text-m-muted">
+			<span
+				style={traversed ? 'text-shadow: 0 0 6px var(--m-stage-card), 0 0 3px var(--m-stage-card), 0 0 1px var(--m-stage-card);' : undefined}
+				class="font-num tnum whitespace-nowrap text-[10px] leading-[12px] text-m-muted"
+			>
 				{card.count} 个连接
 			</span>
 		</button>
@@ -1457,6 +1561,7 @@
 
 	<!-- Optional relay column for chained proxy routes (smaller badge, no count, no redundant "中转" text) -->
 	{#each model.relays as card (card.id)}
+		{@const traversed = traversedCardIds.has(card.id)}
 		<button
 			use:registerStationCard={card.id}
 			data-slot="surface-button"
@@ -1464,15 +1569,21 @@
 			data-stage-card="relay"
 			data-stage-card-id={card.id}
 			data-active={card.active ? 'true' : 'false'}
+			data-route-traversed={traversed ? 'true' : 'false'}
 			type="button"
 			onclick={() => onSelectFocus?.({ column: 'relay', id: card.id })}
-			style="left: {card.x}px; top: {card.y}px; width: {card.width}px; height: {card.height}px;"
+			style="left: {card.x}px; top: {card.y}px; width: {card.width}px; height: {card.height}px;{traversed
+				? ' background-color: color-mix(in srgb, var(--m-stage-card) 68%, transparent);'
+				: ''}"
 			class="absolute z-[3] flex flex-col items-center justify-center gap-[3px] overflow-hidden rounded-[14px] border-[0.5px] bg-[var(--m-stage-card)] px-[3px] py-[5px] text-center transition-shadow focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-m-blue {card.active
 				? 'border-[var(--m-stage-active-border)] shadow-[var(--m-stage-active-shadow)]'
 				: 'border-[var(--m-stage-card-border)] shadow-[var(--m-stage-app-shadow)]'}"
 		>
 			<RegionBadge name={card.rawNodeName ?? card.label} size="relay" />
-			<span class="max-w-full truncate text-[11px] leading-[14px] font-semibold text-m-text">
+			<span
+				style={traversed ? 'text-shadow: 0 0 6px var(--m-stage-card), 0 0 3px var(--m-stage-card), 0 0 1px var(--m-stage-card);' : undefined}
+				class="max-w-full truncate text-[11px] leading-[14px] font-semibold text-m-text"
+			>
 				{card.label}
 			</span>
 		</button>
