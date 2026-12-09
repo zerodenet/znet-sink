@@ -242,6 +242,14 @@ export function formatProfileTimestamp(profile: {
   return base.replace(/更新$/, '保存');
 }
 
+export function formatLocalProfileImportTime(timestampMs?: number | null): string {
+  if (!timestampMs || !Number.isFinite(timestampMs)) return '本地导入';
+  const d = new Date(timestampMs);
+  if (Number.isNaN(d.getTime())) return '本地导入';
+  const minutes = String(d.getMinutes()).padStart(2, '0');
+  return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${minutes}`;
+}
+
 export const MAX_PROFILE_NAME_LENGTH = 32;
 
 export interface SubscriptionUserAgentPreset {

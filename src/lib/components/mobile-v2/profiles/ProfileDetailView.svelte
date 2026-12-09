@@ -17,6 +17,7 @@
 	import { openExternalUrl } from '$lib/services/platform';
 	import {
 		AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY,
+		formatLocalProfileImportTime,
 		formatRelativeUpdated,
 		formatSubscriptionTraffic,
 		formatSubscriptionUserAgentLabel,
@@ -167,12 +168,8 @@
 	}
 
 	function formatProfileTimestamp(updatedAtMs?: number | null): string {
-		const base = formatRelativeUpdated(updatedAtMs);
-		if (!isSubscription) {
-			if (base === '未更新') return '本地导入';
-			return base.replace(/更新$/, '导入');
-		}
-		return base;
+		if (!isSubscription) return formatLocalProfileImportTime(updatedAtMs);
+		return formatRelativeUpdated(updatedAtMs);
 	}
 
 	const urlValid = $derived.by(() => {

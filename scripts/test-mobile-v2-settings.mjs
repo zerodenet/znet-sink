@@ -2830,7 +2830,12 @@ test('DeepSeek QA fixes (#1, #2, #3, #4, #6, #7), AppBypassView segmented height
   // #7: ProfileDetailView local profile uses 导入 suffix & formatMobileErrorMessage
   const profileDetailView = readFileSync('src/lib/components/mobile-v2/profiles/ProfileDetailView.svelte', 'utf8');
   assert.match(profileDetailView, /formatProfileTimestamp\(profile\.updatedAtMs\)/);
-  assert.match(profileDetailView, /replace\(\/更新\$\/, '导入'\)/);
+  assert.match(
+    profileDetailView,
+    /if \(!isSubscription\) return formatLocalProfileImportTime\(updatedAtMs\);/,
+    'local profile import time must render as an absolute date-time, subscriptions stay relative',
+  );
+  assert.match(profileDetailView, /return formatRelativeUpdated\(updatedAtMs\);/);
   assert.match(profileDetailView, /formatMobileErrorMessage\(err,/);
 });
 
@@ -6878,8 +6883,13 @@ test('HomeView profile info card, inline refresh beside name, conditional traffi
     /\bexport\s+(?=(?:function|const)\b)/g,
     '',
   );
-  const { formatProfileTimestamp, isManagedProfileSource, canRefreshProfileSubscription } = new Function(
-    `${tsJs}\nreturn { formatProfileTimestamp, isManagedProfileSource, canRefreshProfileSubscription };`,
+  const {
+    formatProfileTimestamp,
+    formatLocalProfileImportTime,
+    isManagedProfileSource,
+    canRefreshProfileSubscription,
+  } = new Function(
+    `${tsJs}\nreturn { formatProfileTimestamp, formatLocalProfileImportTime, isManagedProfileSource, canRefreshProfileSubscription };`,
   )();
   const twoMinAgo = Date.now() - 2 * 60 * 1000;
   const twoHoursAgo = Date.now() - 2 * 60 * 60 * 1000;
@@ -6893,6 +6903,16 @@ test('HomeView profile info card, inline refresh beside name, conditional traffi
   );
   assert.equal(formatProfileTimestamp({ kind: 'local', updatedAtMs: twoMinAgo }), '2 分钟前保存');
   assert.equal(formatProfileTimestamp({ kind: 'local', updatedAtMs: null }), '本地配置');
+  // 1b. Local config import time renders as an absolute local date-time (App date style + H:mm)
+  const localImportAt = new Date(2026, 11, 7, 14, 32, 5).getTime();
+  assert.equal(formatLocalProfileImportTime(localImportAt), '2026/12/7 14:32');
+  assert.equal(
+    formatLocalProfileImportTime(new Date(2026, 0, 1, 9, 5, 0).getTime()),
+    '2026/1/1 9:05',
+  );
+  assert.equal(formatLocalProfileImportTime(null), '本地导入');
+  assert.equal(formatLocalProfileImportTime(Number.NaN), '本地导入');
+  assert.equal(formatLocalProfileImportTime(0), '本地导入');
   assert.equal(
     canRefreshProfileSubscription({ kind: 'subscription', managedSource: null }),
     true,
