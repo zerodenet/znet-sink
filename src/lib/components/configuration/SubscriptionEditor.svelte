@@ -35,7 +35,6 @@
         websiteUrl: source?.websiteUrl,
         reloadAfterUpdate: source?.reloadAfterUpdate,
         probeAfterUpdate: source?.probeAfterUpdate,
-        removeFailedNodesAfterProbe: source?.removeFailedNodesAfterProbe,
         sendDeviceId: source?.sendDeviceId,
         preserveRules: source?.preserveRules,
         preferProfileDns: source?.preferProfileDns,

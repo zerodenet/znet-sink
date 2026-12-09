@@ -58,9 +58,6 @@ pub struct SubscriptionProfile {
     /// Whether to probe node latency after a successful update (defaults to `false`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub probe_after_update: Option<bool>,
-    /// Whether to remove nodes that fail the post-update latency probe (defaults to `false`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub remove_failed_nodes_after_probe: Option<bool>,
     /// Whether to send anonymous device headers (`x-hwid`, etc.) when fetching (defaults to `false`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub send_device_id: Option<bool>,
@@ -140,10 +137,6 @@ impl std::fmt::Debug for SubscriptionProfile {
             .field("has_decrypt_password", &self.has_decrypt_password)
             .field("reload_after_update", &self.reload_after_update)
             .field("probe_after_update", &self.probe_after_update)
-            .field(
-                "remove_failed_nodes_after_probe",
-                &self.remove_failed_nodes_after_probe,
-            )
             .field("send_device_id", &self.send_device_id)
             .field("preserve_rules", &self.preserve_rules)
             .field("prefer_profile_dns", &self.prefer_profile_dns)
@@ -253,8 +246,6 @@ pub struct SubscriptionUpsert {
     #[serde(default)]
     pub probe_after_update: Option<bool>,
     #[serde(default)]
-    pub remove_failed_nodes_after_probe: Option<bool>,
-    #[serde(default)]
     pub send_device_id: Option<bool>,
     #[serde(default)]
     pub preserve_rules: Option<bool>,
@@ -286,10 +277,6 @@ impl std::fmt::Debug for SubscriptionUpsert {
             .field("clear_decrypt_password", &self.clear_decrypt_password)
             .field("reload_after_update", &self.reload_after_update)
             .field("probe_after_update", &self.probe_after_update)
-            .field(
-                "remove_failed_nodes_after_probe",
-                &self.remove_failed_nodes_after_probe,
-            )
             .field("send_device_id", &self.send_device_id)
             .field("preserve_rules", &self.preserve_rules)
             .field("prefer_profile_dns", &self.prefer_profile_dns)
@@ -334,4 +321,59 @@ pub struct SyncMetadata {
     pub expire_at_unix_ms: Option<u64>,
     pub site_icon_data_url: Option<String>,
     pub last_resolved_user_agent: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Minimal legacy payload as persisted before the failed-node pruning
+    /// option was removed. The extra camelCase key must be ignored.
+    fn legacy_profile_json() -> serde_json::Value {
+        serde_json::json!({
+            "id": "sub-legacy",
+            "name": "Legacy",
+            "url": "https://example.com/sub",
+            "enabled": true,
+            "kernel": "zero",
+            "format": "auto",
+            "targetProxyConfigId": null,
+            "updatedAtUnixMs": 1,
+            "lastSyncAtUnixMs": null,
+            "lastError": null,
+            "probeAfterUpdate": true,
+            "removeFailedNodesAfterProbe": true
+        })
+    }
+
+    #[test]
+    fn legacy_profile_with_removed_probe_option_deserializes() {
+        let profile: SubscriptionProfile =
+            serde_json::from_value(legacy_profile_json()).expect("legacy payload must deserialize");
+        assert_eq!(profile.id, "sub-legacy");
+        assert_eq!(profile.probe_after_update, Some(true));
+    }
+
+    #[test]
+    fn legacy_upsert_with_removed_probe_option_deserializes() {
+        let upsert: SubscriptionUpsert = serde_json::from_value(serde_json::json!({
+            "id": null,
+            "name": "Legacy",
+            "url": "https://example.com/sub",
+            "probeAfterUpdate": true,
+            "removeFailedNodesAfterProbe": true
+        }))
+        .expect("legacy upsert payload must deserialize");
+        assert_eq!(upsert.name, "Legacy");
+        assert_eq!(upsert.probe_after_update, Some(true));
+    }
+
+    #[test]
+    fn reserialized_profile_drops_removed_probe_option() {
+        let profile: SubscriptionProfile =
+            serde_json::from_value(legacy_profile_json()).expect("legacy payload must deserialize");
+        let json = serde_json::to_value(&profile).expect("profile must serialize");
+        assert!(json.get("removeFailedNodesAfterProbe").is_none());
+        assert!(json.get("probeAfterUpdate").is_some());
+    }
 }

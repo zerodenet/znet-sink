@@ -40,7 +40,6 @@ export interface MobileProfileItem {
   hasDecryptPassword?: boolean;
   reloadAfterUpdate?: boolean;
   probeAfterUpdate?: boolean;
-  removeFailedNodesAfterProbe?: boolean;
   sendDeviceId?: boolean;
   preserveRules?: boolean;
   preferProfileDns?: boolean;

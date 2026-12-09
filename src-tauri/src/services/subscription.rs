@@ -237,13 +237,6 @@ fn upsert_with_relational_persist(
                 .as_deref()
                 .is_some_and(|value| !value.is_empty());
             let probe_after_update = input.probe_after_update.or(existing.probe_after_update);
-            let remove_failed_nodes_after_probe = if probe_after_update == Some(true) {
-                input
-                    .remove_failed_nodes_after_probe
-                    .or(existing.remove_failed_nodes_after_probe)
-            } else {
-                Some(false)
-            };
             let next_prefer_profile_dns = input.prefer_profile_dns.or(existing.prefer_profile_dns);
             let prefer_dns_changed = existing.prefer_profile_dns != next_prefer_profile_dns;
             let next_fetch_site_icon = input.fetch_site_icon.or(existing.fetch_site_icon);
@@ -274,7 +267,6 @@ fn upsert_with_relational_persist(
             existing.reload_after_update =
                 input.reload_after_update.or(existing.reload_after_update);
             existing.probe_after_update = probe_after_update;
-            existing.remove_failed_nodes_after_probe = remove_failed_nodes_after_probe;
             existing.send_device_id = input.send_device_id.or(existing.send_device_id);
             existing.preserve_rules = input.preserve_rules.or(existing.preserve_rules);
             existing.prefer_profile_dns = next_prefer_profile_dns;
@@ -302,11 +294,6 @@ fn upsert_with_relational_persist(
                 .as_deref()
                 .is_some_and(|value| !value.is_empty());
             let probe_after_update = input.probe_after_update;
-            let remove_failed_nodes_after_probe = if probe_after_update == Some(true) {
-                input.remove_failed_nodes_after_probe
-            } else {
-                Some(false)
-            };
             let profile = SubscriptionProfile {
                 id: id.clone(),
                 name,
@@ -327,7 +314,6 @@ fn upsert_with_relational_persist(
                 has_decrypt_password,
                 reload_after_update: input.reload_after_update,
                 probe_after_update,
-                remove_failed_nodes_after_probe,
                 send_device_id: input.send_device_id,
                 preserve_rules: input.preserve_rules,
                 prefer_profile_dns: input.prefer_profile_dns,
@@ -921,7 +907,6 @@ fn matches_due_snapshot(
         && current.decrypt_password == expected.decrypt_password
         && current.reload_after_update == expected.reload_after_update
         && current.probe_after_update == expected.probe_after_update
-        && current.remove_failed_nodes_after_probe == expected.remove_failed_nodes_after_probe
         && current.send_device_id == expected.send_device_id
         && current.preserve_rules == expected.preserve_rules
         && current.prefer_profile_dns == expected.prefer_profile_dns
@@ -1038,43 +1023,21 @@ async fn sync_subscription(
     ))
     .await?;
 
-    let final_profile =
-        if updated.probe_after_update == Some(true) && updated.reload_after_update != Some(false) {
-            match Box::pin(post_update_probe_and_prune(app_handle, state, &updated)).await {
-                Some(refreshed) => refreshed,
-                None => updated,
-            }
-        } else {
-            updated
-        };
-    emit_sync_progress(
-        Some(app_handle),
-        &final_profile.id,
-        "completed",
-        None,
-        None,
-        100,
-    );
-    Ok(final_profile)
+    if updated.probe_after_update == Some(true) && updated.reload_after_update != Some(false) {
+        Box::pin(post_update_probe(app_handle, state, &updated)).await;
+    }
+    emit_sync_progress(Some(app_handle), &updated.id, "completed", None, None, 100);
+    Ok(updated)
 }
 
 #[cfg(feature = "tool-node-probe")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PostProbeOutcome {
-    Reachable,
-    Unreachable,
-    IpcError,
-}
-
-#[cfg(feature = "tool-node-probe")]
-async fn post_update_probe_and_prune(
+async fn post_update_probe(
     app_handle: &AppHandle,
     state: &AppState,
     subscription: &SubscriptionProfile,
-) -> Option<SubscriptionProfile> {
+) -> Option<()> {
     use crate::client_core::{ProbeJobKind, ProbeObservation, ProbeObservationSource};
     use crate::models::core_process::CoreProcessState;
-    use std::collections::HashSet;
 
     if subscription.reload_after_update == Some(false) {
         return None;
@@ -1125,18 +1088,9 @@ async fn post_update_probe_and_prune(
             )
             .await;
             let now = now_unix_ms();
-            let (probe_outcome, reachable, latency_ms, message) = match outcome {
-                Ok(resp) => (
-                    if resp.reachable {
-                        PostProbeOutcome::Reachable
-                    } else {
-                        PostProbeOutcome::Unreachable
-                    },
-                    resp.reachable,
-                    resp.latency_ms,
-                    resp.message,
-                ),
-                Err(err) => (PostProbeOutcome::IpcError, false, None, Some(err.message)),
+            let (reachable, latency_ms, message) = match outcome {
+                Ok(resp) => (resp.reachable, resp.latency_ms, resp.message),
+                Err(err) => (false, None, Some(err.message)),
             };
             state_cloned.record_client_probe_observation(ProbeObservation {
                 scope: scope_cloned,
@@ -1150,187 +1104,27 @@ async fn post_update_probe_and_prune(
                 policy_tag: None,
                 selected_tag: None,
             });
-            (tag, probe_outcome)
+            tag
         }));
     }
 
-    let mut failed_tags = HashSet::new();
-    let mut reachable_count = 0usize;
-    let mut had_ipc_error = false;
     for handle in handles {
-        match handle.await {
-            Ok((_, PostProbeOutcome::Reachable)) => {
-                reachable_count += 1;
-            }
-            Ok((tag, PostProbeOutcome::Unreachable)) => {
-                failed_tags.insert(tag);
-            }
-            Ok((_, PostProbeOutcome::IpcError)) | Err(_) => {
-                had_ipc_error = true;
-            }
-        }
+        let _ = handle.await;
     }
     let _ = app_handle.emit(
         crate::services::probe::CLIENT_CORE_UPDATED_EVENT,
         state.client_core_snapshot(),
     );
-
-    if had_ipc_error
-        || subscription.remove_failed_nodes_after_probe != Some(true)
-        || reachable_count == 0
-        || failed_tags.is_empty()
-    {
-        return None;
-    }
-
-    match apply_post_update_pruned_nodes(app_handle, state, subscription, &failed_tags).await {
-        Ok(updated) => updated,
-        Err(err) => {
-            crate::services::file_logger::emit(
-                "warn",
-                "subscription",
-                "subscription.post_update_prune_skipped",
-                Some(json!({
-                    "subscriptionId": subscription.id,
-                    "code": err.code,
-                })),
-            );
-            None
-        }
-    }
+    Some(())
 }
 
 #[cfg(not(feature = "tool-node-probe"))]
-async fn post_update_probe_and_prune(
+async fn post_update_probe(
     _app_handle: &AppHandle,
     _state: &AppState,
     _subscription: &SubscriptionProfile,
-) -> Option<SubscriptionProfile> {
+) -> Option<()> {
     None
-}
-
-async fn apply_post_update_pruned_nodes(
-    app_handle: &AppHandle,
-    state: &AppState,
-    subscription: &SubscriptionProfile,
-    failed_tags: &std::collections::HashSet<String>,
-) -> AppResult<Option<SubscriptionProfile>> {
-    let now = now_unix_ms();
-    let previous_profile = subscription
-        .target_proxy_config_id
-        .as_deref()
-        .and_then(|target_id| {
-            lock(state.proxy_configs(), "proxy_config")
-                .ok()
-                .and_then(|profiles| profiles.iter().find(|p| p.id == target_id).cloned())
-        });
-    let Some((upsert, next_source, metadata)) =
-        build_pruned_subscription_update_with_metadata(state, subscription, failed_tags, now)?
-    else {
-        return Ok(None);
-    };
-    let (published_profile, confirmed) = proxy_config::upsert_ordinary_subscription_runtime(
-        app_handle.clone(),
-        upsert,
-        subscription,
-        next_source.clone(),
-    )
-    .await?;
-    let persisted_source = match confirmed {
-        Some(source) => source,
-        None => update_sync_success(
-            state,
-            &subscription.id,
-            published_profile.id.clone(),
-            metadata,
-            now,
-        )?,
-    };
-    // Keep conditional_sync cache synchronized with the pruned material and updated revisions.
-    if let Ok((Some(existing_cache), cache_revision)) =
-        conditional_sync::load(state.capabilities().clone(), persisted_source.id.clone()).await
-    {
-        let user_agent = if is_auto_user_agent_setting(persisted_source.user_agent.as_deref()) {
-            find_cached_auto_user_agent(
-                subscription,
-                Some(&existing_cache),
-                previous_profile.as_ref(),
-            )
-            .map(str::to_string)
-            .unwrap_or_else(|| default_user_agent_for_format(&persisted_source.format).to_string())
-        } else {
-            persisted_source.user_agent.clone().unwrap_or_else(|| {
-                default_user_agent_for_format(&persisted_source.format).to_string()
-            })
-        };
-        if let Ok(refreshed) = conditional_sync::Cache::confirmed(
-            &persisted_source,
-            &user_agent,
-            &published_profile,
-            &existing_cache.validators(),
-        ) {
-            let _ = conditional_sync::save(
-                state.capabilities().clone(),
-                persisted_source.id.clone(),
-                refreshed,
-                cache_revision,
-            )
-            .await;
-        }
-    }
-    Ok(Some(persisted_source))
-}
-
-#[cfg(test)]
-fn build_pruned_subscription_update(
-    state: &AppState,
-    subscription: &SubscriptionProfile,
-    failed_tags: &std::collections::HashSet<String>,
-    now: u64,
-) -> AppResult<Option<(ProxyConfigUpsert, SubscriptionProfile)>> {
-    Ok(
-        build_pruned_subscription_update_with_metadata(state, subscription, failed_tags, now)?
-            .map(|(upsert, next_source, _)| (upsert, next_source)),
-    )
-}
-
-fn build_pruned_subscription_update_with_metadata(
-    state: &AppState,
-    subscription: &SubscriptionProfile,
-    failed_tags: &std::collections::HashSet<String>,
-    now: u64,
-) -> AppResult<Option<(ProxyConfigUpsert, SubscriptionProfile, SyncMetadata)>> {
-    let Some(target_id) = subscription.target_proxy_config_id.as_deref() else {
-        return Ok(None);
-    };
-    let target = lock(state.proxy_configs(), "proxy_config")?
-        .iter()
-        .find(|profile| profile.id == target_id)
-        .cloned();
-    let Some(target) = target else {
-        return Ok(None);
-    };
-    let Some(mut content) = target.content.clone() else {
-        return Ok(None);
-    };
-    let removed = advanced::prune_failed_nodes(&mut content, failed_tags);
-    if removed == 0 {
-        return Ok(None);
-    }
-    let metadata = SyncMetadata {
-        node_count: Some(count_proxy_nodes(&content)),
-        upload_bytes: subscription.upload_bytes,
-        download_bytes: subscription.download_bytes,
-        total_bytes: subscription.total_bytes,
-        expire_at_unix_ms: subscription.expire_at_unix_ms,
-        site_icon_data_url: subscription.site_icon_data_url.clone(),
-        last_resolved_user_agent: subscription.last_resolved_user_agent.clone(),
-    };
-    let upsert =
-        build_synced_proxy_config_upsert(subscription, target_id, content.clone(), target.active);
-    let next_source =
-        synced_source_candidate(subscription, target_id, Some(&content), &metadata, now);
-    Ok(Some((upsert, next_source, metadata)))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2717,7 +2511,6 @@ fn stage_managed_subscription(
                 has_decrypt_password: false,
                 reload_after_update: None,
                 probe_after_update: None,
-                remove_failed_nodes_after_probe: None,
                 send_device_id: None,
                 preserve_rules: None,
                 prefer_profile_dns: None,
@@ -3399,7 +3192,6 @@ fn ensure_subscription_unchanged(
         || current.decrypt_password != snapshot.decrypt_password
         || current.reload_after_update != snapshot.reload_after_update
         || current.probe_after_update != snapshot.probe_after_update
-        || current.remove_failed_nodes_after_probe != snapshot.remove_failed_nodes_after_probe
         || current.send_device_id != snapshot.send_device_id
         || current.preserve_rules != snapshot.preserve_rules
         || current.prefer_profile_dns != snapshot.prefer_profile_dns
@@ -8781,7 +8573,6 @@ mod tests {
             has_decrypt_password: false,
             reload_after_update: None,
             probe_after_update: None,
-            remove_failed_nodes_after_probe: None,
             send_device_id: None,
             preserve_rules: None,
             prefer_profile_dns: None,
@@ -9278,7 +9069,6 @@ rule-providers:
             has_decrypt_password: false,
             reload_after_update: None,
             probe_after_update: None,
-            remove_failed_nodes_after_probe: None,
             send_device_id: None,
             preserve_rules: None,
             prefer_profile_dns: None,
@@ -9517,7 +9307,6 @@ proxy-groups:
                 has_decrypt_password: false,
                 reload_after_update: None,
                 probe_after_update: None,
-                remove_failed_nodes_after_probe: None,
                 send_device_id: None,
                 preserve_rules: None,
                 prefer_profile_dns: None,
@@ -9593,7 +9382,6 @@ proxy-groups:
                 has_decrypt_password: false,
                 reload_after_update: None,
                 probe_after_update: None,
-                remove_failed_nodes_after_probe: None,
                 send_device_id: None,
                 preserve_rules: None,
                 prefer_profile_dns: None,
@@ -9703,7 +9491,6 @@ proxy-groups:
                 has_decrypt_password: false,
                 reload_after_update: None,
                 probe_after_update: None,
-                remove_failed_nodes_after_probe: None,
                 send_device_id: None,
                 preserve_rules: None,
                 prefer_profile_dns: None,
@@ -10545,7 +10332,6 @@ proxy-groups:
                 clear_decrypt_password: None,
                 reload_after_update: None,
                 probe_after_update: None,
-                remove_failed_nodes_after_probe: None,
                 send_device_id: None,
                 preserve_rules: None,
                 prefer_profile_dns: None,
@@ -10575,7 +10361,6 @@ proxy-groups:
                 clear_decrypt_password: None,
                 reload_after_update: None,
                 probe_after_update: None,
-                remove_failed_nodes_after_probe: None,
                 send_device_id: None,
                 preserve_rules: None,
                 prefer_profile_dns: None,
@@ -10585,7 +10370,7 @@ proxy-groups:
         );
         assert!(bad_filter.is_err());
 
-        // Create subscription with password + probe=false + remove_failed=true (must force remove_failed=false).
+        // Create subscription with password + probe=false.
         let created = upsert_with_persist(
             &state,
             SubscriptionUpsert {
@@ -10605,7 +10390,6 @@ proxy-groups:
                 clear_decrypt_password: None,
                 reload_after_update: Some(false),
                 probe_after_update: Some(false),
-                remove_failed_nodes_after_probe: Some(true),
                 send_device_id: Some(true),
                 preserve_rules: Some(false),
                 prefer_profile_dns: Some(true),
@@ -10618,7 +10402,6 @@ proxy-groups:
         // Returned IPC DTO is redacted: no plaintext password, has_decrypt_password == true.
         assert_eq!(created.decrypt_password, None);
         assert!(created.has_decrypt_password);
-        assert_eq!(created.remove_failed_nodes_after_probe, Some(false));
         assert_eq!(created.reload_after_update, Some(false));
         assert_eq!(created.send_device_id, Some(true));
         assert_eq!(created.preserve_rules, Some(false));
@@ -10668,7 +10451,6 @@ proxy-groups:
                 clear_decrypt_password: None,
                 reload_after_update: Some(false),
                 probe_after_update: Some(true),
-                remove_failed_nodes_after_probe: Some(true),
                 send_device_id: Some(true),
                 preserve_rules: Some(false),
                 prefer_profile_dns: Some(true),
@@ -10679,7 +10461,6 @@ proxy-groups:
         .unwrap();
         assert!(edited.has_decrypt_password);
         assert_eq!(edited.decrypt_password, None);
-        assert_eq!(edited.remove_failed_nodes_after_probe, Some(true));
         assert_eq!(edited.fetch_site_icon, Some(true));
         assert_eq!(
             edited.site_icon_data_url.as_deref(),
@@ -10712,7 +10493,6 @@ proxy-groups:
                 clear_decrypt_password: Some(true),
                 reload_after_update: None,
                 probe_after_update: None,
-                remove_failed_nodes_after_probe: None,
                 send_device_id: None,
                 preserve_rules: None,
                 prefer_profile_dns: None,
@@ -10755,7 +10535,6 @@ proxy-groups:
                 clear_decrypt_password: None,
                 reload_after_update: None,
                 probe_after_update: None,
-                remove_failed_nodes_after_probe: None,
                 send_device_id: None,
                 preserve_rules: None,
                 prefer_profile_dns: None,
@@ -10766,70 +10545,6 @@ proxy-groups:
         .unwrap();
         assert_eq!(blanked.node_filter, None);
         assert_eq!(blanked.website_url, None);
-    }
-
-    #[test]
-    fn post_update_prune_removes_failed_nodes_and_guards_against_emptying_all() {
-        use std::collections::HashSet;
-
-        let config = json!({
-            "inbounds": [{
-                "tag": "mixed-in",
-                "listen": { "address": "127.0.0.1", "port": 10808 },
-                "protocol": { "type": "mixed" }
-            }],
-            "outbounds": [
-                { "tag": "direct", "protocol": { "type": "direct" } },
-                { "tag": "HK-1", "protocol": { "type": "socks5", "server": "1.1.1.1", "port": 1080 } },
-                { "tag": "US-Dead", "protocol": { "type": "socks5", "server": "1.1.1.2", "port": 1080 } }
-            ],
-            "outbound_groups": [
-                { "tag": "Proxy", "type": "selector", "outbounds": ["HK-1", "US-Dead"] }
-            ],
-            "route": { "final": { "type": "route", "outbound": "Proxy" } }
-        });
-        let mut profile = proxy_profile("cfg-prune", true, None);
-        profile.content = Some(config);
-        let mut sub = subscription_with_target("sub-prune", Some("cfg-prune"));
-        sub.probe_after_update = Some(true);
-        sub.remove_failed_nodes_after_probe = Some(true);
-        sub.reload_after_update = Some(false);
-        sub.prefer_profile_dns = Some(true);
-        let state = AppState::with_domain_data(
-            Default::default(),
-            vec![profile],
-            vec![sub.clone()],
-            vec![],
-            vec![],
-        );
-
-        // Partial failure prunes only failed node, updates node_count, and keeps options.
-        let (upsert, next_source) = build_pruned_subscription_update(
-            &state,
-            &sub,
-            &HashSet::from(["US-Dead".to_string()]),
-            12345,
-        )
-        .unwrap()
-        .expect("should produce pruned update");
-        assert_eq!(next_source.node_count, Some(1));
-        assert_eq!(upsert.prefer_profile_dns, Some(true));
-        let pruned_content = upsert.content.unwrap();
-        assert_eq!(advanced::proxy_node_tags(&pruned_content), vec!["HK-1"]);
-        assert_eq!(
-            pruned_content["outbound_groups"][0]["outbounds"],
-            json!(["HK-1"])
-        );
-
-        // Total failure (all nodes failed) triggers 0-node guard and returns None.
-        let guarded = build_pruned_subscription_update(
-            &state,
-            &sub,
-            &HashSet::from(["HK-1".to_string(), "US-Dead".to_string()]),
-            12345,
-        )
-        .unwrap();
-        assert!(guarded.is_none());
     }
 
     #[tokio::test]
@@ -11037,7 +10752,6 @@ rules:
             prefer_profile_dns: Some(false),
             reload_after_update: None,
             probe_after_update: None,
-            remove_failed_nodes_after_probe: None,
             website_url: Some("https://portal.example.com".into()),
             fetch_site_icon: Some(true),
             site_icon_data_url: Some("data:image/png;base64,iVBORw0KGgo=".into()),
@@ -11073,7 +10787,6 @@ rules:
                 prefer_profile_dns: Some(true),
                 reload_after_update: None,
                 probe_after_update: None,
-                remove_failed_nodes_after_probe: None,
                 website_url: None,
                 fetch_site_icon: None,
             },
@@ -11118,7 +10831,6 @@ rules:
                 prefer_profile_dns: None,
                 reload_after_update: None,
                 probe_after_update: None,
-                remove_failed_nodes_after_probe: None,
                 website_url: Some("  ".into()),
                 fetch_site_icon: Some(false),
             },
@@ -15432,7 +15144,6 @@ rules:
                 clear_decrypt_password: None,
                 reload_after_update: None,
                 probe_after_update: None,
-                remove_failed_nodes_after_probe: None,
                 send_device_id: None,
                 preserve_rules: None,
                 prefer_profile_dns: None,
@@ -15466,7 +15177,6 @@ rules:
                 clear_decrypt_password: None,
                 reload_after_update: None,
                 probe_after_update: None,
-                remove_failed_nodes_after_probe: None,
                 send_device_id: None,
                 preserve_rules: None,
                 prefer_profile_dns: None,

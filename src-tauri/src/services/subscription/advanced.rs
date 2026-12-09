@@ -6,7 +6,6 @@
 //! 3. Authenticated decryption (`AES-256-GCM` / `ChaCha20-Poly1305` + `PBKDF2-HMAC-SHA256` / `SHA-256`).
 //! 4. Privacy-first anonymous device headers (`x-hwid`, `x-device-os`, `x-ver-os`, `x-device-model`).
 //! 5. Stripping imported routing rules & rule-sets when `preserve_rules == Some(false)`.
-//! 6. Safe failed-node pruning after post-update latency probes (with 0-node guard).
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -1990,75 +1989,6 @@ pub(crate) fn strip_imported_route_rules(config: &mut Value) {
     }
 }
 
-// ── ⑥ Safe post-probe failed-node pruning ────────────────────────────────────
-
-/// Remove confirmed timed-out/failed proxy nodes from `config` and synchronize
-/// `outbound_groups` and route/DNS/mode/WireGuard references.
-///
-/// Safety guard: if pruning would leave 0 usable proxy nodes (e.g. device offline)
-/// or fail native validation, refuses to mutate `config` and returns `0`.
-pub(crate) fn prune_failed_nodes(config: &mut Value, failed_tags: &HashSet<String>) -> usize {
-    if failed_tags.is_empty() {
-        return 0;
-    }
-    let Some(outbounds) = config.get("outbounds").and_then(Value::as_array) else {
-        return 0;
-    };
-
-    let mut total_proxy_nodes = 0usize;
-    let mut removable_tags = HashSet::new();
-    for node in outbounds {
-        if is_builtin_or_special_outbound(node) {
-            continue;
-        }
-        total_proxy_nodes += 1;
-        if let Some(tag) = node.get("tag").and_then(Value::as_str) {
-            if failed_tags.contains(tag) {
-                removable_tags.insert(tag.to_string());
-            }
-        }
-    }
-
-    if removable_tags.is_empty() || removable_tags.len() >= total_proxy_nodes {
-        return 0;
-    }
-
-    let mut candidate = config.clone();
-    let mut removed_count = 0usize;
-    if let Some(outbounds_mut) = candidate.get_mut("outbounds").and_then(Value::as_array_mut) {
-        outbounds_mut.retain(|node| {
-            if is_builtin_or_special_outbound(node) {
-                return true;
-            }
-            let drop_node = node
-                .get("tag")
-                .and_then(Value::as_str)
-                .is_some_and(|tag| removable_tags.contains(tag));
-            if drop_node {
-                removed_count += 1;
-                false
-            } else {
-                true
-            }
-        });
-    }
-
-    if removed_count == 0 {
-        return 0;
-    }
-    if cleanup_removed_outbound_references_with_pending_rule_sets(
-        &mut candidate,
-        &removable_tags,
-        &[],
-    )
-    .is_err()
-    {
-        return 0;
-    }
-    *config = candidate;
-    removed_count
-}
-
 /// Extract all countable proxy node tags from a Zero JSON configuration.
 pub(crate) fn proxy_node_tags(config: &Value) -> Vec<String> {
     config
@@ -2488,23 +2418,6 @@ mod tests {
         assert!(cfg.pointer("/route/geoip_database").is_none());
         assert!(cfg.pointer("/route/final").is_some());
         crate::services::route_integrity::validate(&cfg).unwrap();
-    }
-
-    #[test]
-    fn prune_failed_nodes_removes_failed_nodes_but_refuses_to_empty_all() {
-        let mut cfg = sample_config();
-        let failed = HashSet::from(["US-01-Slow".to_string(), "HK-02-Expired".to_string()]);
-        let removed = prune_failed_nodes(&mut cfg, &failed);
-        assert_eq!(removed, 2);
-        assert_eq!(proxy_node_tags(&cfg), vec!["HK-01-IEPL", "JP-01-Fast"]);
-        assert_eq!(cfg["outbound_groups"].as_array().unwrap().len(), 1);
-        assert_eq!(cfg["outbound_groups"][0]["tag"], json!("Proxy"));
-
-        // Attempting to prune all remaining nodes must be refused (0-node safety guard).
-        let before = cfg.clone();
-        let all_remaining = HashSet::from(["HK-01-IEPL".to_string(), "JP-01-Fast".to_string()]);
-        assert_eq!(prune_failed_nodes(&mut cfg, &all_remaining), 0);
-        assert_eq!(cfg, before);
     }
 
     #[test]

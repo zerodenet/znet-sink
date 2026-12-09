@@ -1058,7 +1058,6 @@ mod tests {
             has_decrypt_password: false,
             reload_after_update: None,
             probe_after_update: None,
-            remove_failed_nodes_after_probe: None,
             send_device_id: None,
             preserve_rules: None,
             prefer_profile_dns: None,

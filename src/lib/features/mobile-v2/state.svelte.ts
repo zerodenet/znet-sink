@@ -1303,7 +1303,6 @@ export interface ImportSubscriptionOptions {
   decryptPassword?: string;
   reloadAfterUpdate?: boolean;
   probeAfterUpdate?: boolean;
-  removeFailedNodesAfterProbe?: boolean;
   sendDeviceId?: boolean;
   preserveRules?: boolean;
   preferProfileDns?: boolean;
@@ -1326,7 +1325,6 @@ export interface UpdateSubscriptionOptionsInput {
   clearDecryptPassword?: boolean;
   reloadAfterUpdate?: boolean;
   probeAfterUpdate?: boolean;
-  removeFailedNodesAfterProbe?: boolean;
   sendDeviceId?: boolean;
   preserveRules?: boolean;
   preferProfileDns?: boolean;
@@ -1410,7 +1408,6 @@ export function buildSubscriptionImportPayload(
   decryptPassword?: string;
   reloadAfterUpdate?: boolean;
   probeAfterUpdate?: boolean;
-  removeFailedNodesAfterProbe?: boolean;
   sendDeviceId?: boolean;
   preserveRules?: boolean;
   preferProfileDns?: boolean;
@@ -1446,17 +1443,8 @@ export function buildSubscriptionImportPayload(
       : undefined;
   const reloadAfterUpdate =
     typeof options?.reloadAfterUpdate === 'boolean' ? options.reloadAfterUpdate : undefined;
-  let probeAfterUpdate =
+  const probeAfterUpdate =
     typeof options?.probeAfterUpdate === 'boolean' ? options.probeAfterUpdate : undefined;
-  let removeFailedNodesAfterProbe =
-    typeof options?.removeFailedNodesAfterProbe === 'boolean'
-      ? options.removeFailedNodesAfterProbe
-      : undefined;
-  if (probeAfterUpdate === false && removeFailedNodesAfterProbe === true) {
-    removeFailedNodesAfterProbe = false;
-  } else if (removeFailedNodesAfterProbe === true && probeAfterUpdate === undefined) {
-    probeAfterUpdate = true;
-  }
   const sendDeviceId =
     typeof options?.sendDeviceId === 'boolean' ? options.sendDeviceId : undefined;
   const preserveRules =
@@ -1478,7 +1466,6 @@ export function buildSubscriptionImportPayload(
     ...(decryptPassword !== undefined ? { decryptPassword } : {}),
     ...(reloadAfterUpdate !== undefined ? { reloadAfterUpdate } : {}),
     ...(probeAfterUpdate !== undefined ? { probeAfterUpdate } : {}),
-    ...(removeFailedNodesAfterProbe !== undefined ? { removeFailedNodesAfterProbe } : {}),
     ...(sendDeviceId !== undefined ? { sendDeviceId } : {}),
     ...(preserveRules !== undefined ? { preserveRules } : {}),
     ...(preferProfileDns !== undefined ? { preferProfileDns } : {}),
@@ -2384,8 +2371,6 @@ export function applySubscriptionReceiptToProfile(
     hasDecryptPassword: synced.hasDecryptPassword ?? profile.hasDecryptPassword,
     reloadAfterUpdate: synced.reloadAfterUpdate ?? profile.reloadAfterUpdate,
     probeAfterUpdate: synced.probeAfterUpdate ?? profile.probeAfterUpdate,
-    removeFailedNodesAfterProbe:
-      synced.removeFailedNodesAfterProbe ?? profile.removeFailedNodesAfterProbe,
     sendDeviceId: synced.sendDeviceId ?? profile.sendDeviceId,
     preserveRules: synced.preserveRules ?? profile.preserveRules,
     preferProfileDns: synced.preferProfileDns ?? profile.preferProfileDns,
@@ -2457,7 +2442,6 @@ export function mergeProxyConfigsWithSubscriptions(params: {
       hasDecryptPassword: linkedSub?.hasDecryptPassword,
       reloadAfterUpdate: linkedSub?.reloadAfterUpdate,
       probeAfterUpdate: linkedSub?.probeAfterUpdate,
-      removeFailedNodesAfterProbe: linkedSub?.removeFailedNodesAfterProbe,
       sendDeviceId: linkedSub?.sendDeviceId,
       preserveRules: linkedSub ? linkedSub.preserveRules : p.preserveRules,
       preferProfileDns: linkedSub ? linkedSub.preferProfileDns : p.preferProfileDns,
@@ -5717,20 +5701,10 @@ class MobileV2AppStore {
       this.profiles = this.profiles.map((p) => {
         if (p.id !== id) return p;
         if (p.kind === 'subscription') {
-          let nextProbe =
+          const nextProbe =
             typeof options.probeAfterUpdate === 'boolean'
               ? options.probeAfterUpdate
               : p.probeAfterUpdate;
-          let nextRemove =
-            typeof options.removeFailedNodesAfterProbe === 'boolean'
-              ? options.removeFailedNodesAfterProbe
-              : p.removeFailedNodesAfterProbe;
-          if (nextRemove === true && options.probeAfterUpdate === undefined) {
-            nextProbe = true;
-          }
-          if (nextProbe === false) {
-            nextRemove = false;
-          }
           return {
             ...p,
             name: trimmedName,
@@ -5755,7 +5729,6 @@ class MobileV2AppStore {
               ? { reloadAfterUpdate: options.reloadAfterUpdate }
               : {}),
             ...(nextProbe !== undefined ? { probeAfterUpdate: nextProbe } : {}),
-            ...(nextRemove !== undefined ? { removeFailedNodesAfterProbe: nextRemove } : {}),
             ...(typeof options.sendDeviceId === 'boolean'
               ? { sendDeviceId: options.sendDeviceId }
               : {}),
@@ -5791,20 +5764,10 @@ class MobileV2AppStore {
     try {
       if (profile.subscriptionId) {
         const existingSub = await getSubscription(profile.subscriptionId);
-        let nextProbe =
+        const nextProbe =
           typeof options.probeAfterUpdate === 'boolean'
             ? options.probeAfterUpdate
             : existingSub.probeAfterUpdate;
-        let nextRemove =
-          typeof options.removeFailedNodesAfterProbe === 'boolean'
-            ? options.removeFailedNodesAfterProbe
-            : existingSub.removeFailedNodesAfterProbe;
-        if (options.removeFailedNodesAfterProbe === true && options.probeAfterUpdate === undefined) {
-          nextProbe = true;
-        }
-        if (nextProbe === false) {
-          nextRemove = false;
-        }
         const nextPreserveRules =
           typeof options.preserveRules === 'boolean'
             ? options.preserveRules
@@ -5841,7 +5804,6 @@ class MobileV2AppStore {
               ? options.reloadAfterUpdate
               : existingSub.reloadAfterUpdate,
           probeAfterUpdate: nextProbe,
-          removeFailedNodesAfterProbe: nextRemove,
           sendDeviceId:
             typeof options.sendDeviceId === 'boolean'
               ? options.sendDeviceId
@@ -6136,7 +6098,6 @@ class MobileV2AppStore {
         hasDecryptPassword: Boolean(payload.decryptPassword),
         reloadAfterUpdate: payload.reloadAfterUpdate,
         probeAfterUpdate: payload.probeAfterUpdate,
-        removeFailedNodesAfterProbe: payload.removeFailedNodesAfterProbe,
         sendDeviceId: payload.sendDeviceId,
         preserveRules: payload.preserveRules,
         preferProfileDns: payload.preferProfileDns,
@@ -6424,7 +6385,6 @@ class MobileV2AppStore {
         websiteUrl: existing.websiteUrl,
         reloadAfterUpdate: existing.reloadAfterUpdate,
         probeAfterUpdate: existing.probeAfterUpdate,
-        removeFailedNodesAfterProbe: existing.removeFailedNodesAfterProbe,
         sendDeviceId: existing.sendDeviceId,
         preserveRules: existing.preserveRules,
         preferProfileDns: existing.preferProfileDns,

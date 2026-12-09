@@ -176,8 +176,8 @@ fn import_to_upsert(
 }
 
 /// Compose and natively validate a candidate Zero profile BEFORE persisting it
-/// over previously confirmed material (covers `reload_after_update == false`,
-/// non-running updates, and post-prune writebacks).
+/// over previously confirmed material (covers `reload_after_update == false`
+/// and non-running updates).
 pub(crate) fn validate_profile_before_persist(
     state: &AppState,
     next_profiles: &[ProxyConfigProfile],

@@ -94,8 +94,6 @@ export interface SubscriptionProfile {
   reloadAfterUpdate?: boolean;
   /** Whether to probe node latency after subscription update (default false). */
   probeAfterUpdate?: boolean;
-  /** Whether to remove nodes that fail post-update latency probe (default false). */
-  removeFailedNodesAfterProbe?: boolean;
   /** Whether to send an anonymous device identifier header when fetching (default false). */
   sendDeviceId?: boolean;
   /** Whether to preserve routing rules bundled in this subscription (default true). */
@@ -137,7 +135,6 @@ export interface SubscriptionUpsert {
   clearDecryptPassword?: boolean;
   reloadAfterUpdate?: boolean;
   probeAfterUpdate?: boolean;
-  removeFailedNodesAfterProbe?: boolean;
   sendDeviceId?: boolean;
   preserveRules?: boolean;
   preferProfileDns?: boolean;

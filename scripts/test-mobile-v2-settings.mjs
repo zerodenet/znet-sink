@@ -2850,7 +2850,6 @@ test('DeepSeek QA fixes (#1, #2, #3, #4, #6, #7), AppBypassView segmented height
 
 test('Profile Advanced Options (8 remote + 2 local): payload forwarding, validation, zero pending placeholders, and Plan A compliance', () => {
   // 1. Pure buildSubscriptionImportPayload forwards the remote advanced options accurately
-  // (removeFailedNodesAfterProbe stays a passthrough-only field: the Android profile pages no longer expose it)
   const allOptions = helpers.buildSubscriptionImportPayload(
     '  https://sub.example.com/feed?token=xyz  ',
     '  主力机场  ',
@@ -2863,7 +2862,6 @@ test('Profile Advanced Options (8 remote + 2 local): payload forwarding, validat
       decryptPassword: 's3cr3t-password',
       reloadAfterUpdate: true,
       probeAfterUpdate: true,
-      removeFailedNodesAfterProbe: true,
       sendDeviceId: true,
       preserveRules: false,
       preferProfileDns: true,
@@ -2881,25 +2879,18 @@ test('Profile Advanced Options (8 remote + 2 local): payload forwarding, validat
     decryptPassword: 's3cr3t-password',
     reloadAfterUpdate: true,
     probeAfterUpdate: true,
-    removeFailedNodesAfterProbe: true,
     sendDeviceId: true,
     preserveRules: false,
     preferProfileDns: true,
   });
 
-  // Linkage invariant: enabling removeFailedNodesAfterProbe implies probeAfterUpdate; disabling probeAfterUpdate forces removeFailedNodesAfterProbe=false
-  const impliedProbe = helpers.buildSubscriptionImportPayload('https://sub.example.com/a', 'A', {
+  // The removed failed-node pruning option is no longer part of the payload.
+  const removedOption = helpers.buildSubscriptionImportPayload('https://sub.example.com/a', 'A', {
+    probeAfterUpdate: true,
     removeFailedNodesAfterProbe: true,
   });
-  assert.equal(impliedProbe.probeAfterUpdate, true);
-  assert.equal(impliedProbe.removeFailedNodesAfterProbe, true);
-
-  const probeOffOverridesRemove = helpers.buildSubscriptionImportPayload('https://sub.example.com/b', 'B', {
-    probeAfterUpdate: false,
-    removeFailedNodesAfterProbe: true,
-  });
-  assert.equal(probeOffOverridesRemove.probeAfterUpdate, false);
-  assert.equal(probeOffOverridesRemove.removeFailedNodesAfterProbe, false);
+  assert.equal('removeFailedNodesAfterProbe' in removedOption, false);
+  assert.equal(removedOption.probeAfterUpdate, true);
 
   // Blank optional strings are omitted cleanly
   const blankStrings = helpers.buildSubscriptionImportPayload('https://sub.example.com/c', 'C', {
@@ -2936,7 +2927,6 @@ test('Profile Advanced Options (8 remote + 2 local): payload forwarding, validat
     'hasDecryptPassword?: boolean;',
     'reloadAfterUpdate?: boolean;',
     'probeAfterUpdate?: boolean;',
-    'removeFailedNodesAfterProbe?: boolean;',
     'sendDeviceId?: boolean;',
     'preserveRules?: boolean;',
     'preferProfileDns?: boolean;',
@@ -2954,7 +2944,6 @@ test('Profile Advanced Options (8 remote + 2 local): payload forwarding, validat
     'hasDecryptPassword: linkedSub?.hasDecryptPassword',
     'reloadAfterUpdate: linkedSub?.reloadAfterUpdate',
     'probeAfterUpdate: linkedSub?.probeAfterUpdate',
-    'removeFailedNodesAfterProbe: linkedSub?.removeFailedNodesAfterProbe',
     'sendDeviceId: linkedSub?.sendDeviceId',
     'preserveRules: linkedSub ? linkedSub.preserveRules : p.preserveRules',
     'preferProfileDns: linkedSub ? linkedSub.preferProfileDns : p.preferProfileDns',
