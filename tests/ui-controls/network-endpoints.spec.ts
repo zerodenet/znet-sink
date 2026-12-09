@@ -402,6 +402,17 @@ for (const [width, height] of [[900, 650], [1200, 800]]) {
       await expect(dns).toContainText('Starters');
       await expect(dns).toContainText('UDP 192.168.1.180:53');
       await expect(dns).toContainText('非默认 · 需 DNS 分流规则');
+      const layout = await page.evaluate(() => {
+        const content = document.querySelector('.endpoint-content');
+        const bar = document.querySelector('[aria-label="端点 DNS 声明"]');
+        return {
+          insideContent: Boolean(content && bar && content.contains(bar)),
+          barBottom: bar?.getBoundingClientRect().bottom ?? 0,
+          contentTop: content?.getBoundingClientRect().top ?? 0,
+        };
+      });
+      expect(layout.insideContent).toBe(false);
+      expect(layout.barBottom).toBeLessThanOrEqual(layout.contentTop);
       await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-endpoint-read-state', {detail: {catalogError: true}})));
       await page.getByRole('button', {name: '刷新端点', exact: true}).click();
       await expect(page.getByLabel('端点目录状态')).toContainText('同步失败');

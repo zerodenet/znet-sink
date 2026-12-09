@@ -24,6 +24,7 @@
   let userEndpoints = $state<UserEndpoint[]>([]);
   let userBusy = $state(false);
   let editor = $state<EndpointEditor | null>(null);
+  let dnsSummary = $state<EndpointDnsSummary | null>(null);
   let trafficReturnError = $state<string | null>(null);
   let returnSequence = 0;
   function showTraffic(visit: import('$lib/features/endpoints/traffic-navigation').EndpointTrafficVisit) {
@@ -157,8 +158,8 @@
       </Button>
     </div>
   </header>
+  <EndpointDnsSummary bind:this={dnsSummary} />
   <div class="endpoint-content desk-card">
-    <EndpointDnsSummary />
     {#if view.busy}<p role="status" class="sr-only">正在等待内核确认</p>{/if}
     {#if panelError}
       <div role="alert" class="panel-error-banner">
@@ -225,7 +226,7 @@
     bind:busy={userBusy}
     disabled={!!view.busy}
     onChange={(rows) => (userEndpoints = rows)}
-    onSaved={() => void refreshHostAndDirectory()}
+    onSaved={() => { void dnsSummary?.refresh(); void refreshHostAndDirectory(); }}
   />
 </section>
 <style>
