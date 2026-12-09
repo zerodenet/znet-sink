@@ -358,10 +358,10 @@
 					{@const traffic = formatSubscriptionTraffic(activeProfile)}
 					<section
 						aria-label={`当前配置 ${activeProfile.name}`}
-						class="overflow-hidden rounded-[var(--m-r-card)] bg-m-card shadow-(--m-card-shadow)"
+						class="overflow-hidden rounded-[var(--m-r-card)] bg-m-card shadow-(--m-card-current-shadow)"
 					>
-						<!-- Level 1 Header (Subtle tinted band seamlessly attached to content) -->
-						<div class="bg-m-blue-soft/35 {activeTreeCollapsed ? '' : 'border-b-[0.5px] border-m-line'}">
+						<!-- Level 1 Header (faint blue wash + slim rounded accent capsule beside the avatar) -->
+						<div class="m-current-head {activeTreeCollapsed ? '' : 'border-b-[0.5px] border-m-line'}">
 							<div class="flex items-start gap-2 px-4 pt-3 {traffic ? 'pb-2' : 'pb-3'}">
 								<button
 									data-slot="surface-button"

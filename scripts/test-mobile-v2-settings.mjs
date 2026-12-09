@@ -2686,7 +2686,8 @@ test('Profiles UX polish: URL auto-fills empty name intelligently (<=32 chars) &
   const nodesView = readFileSync('src/lib/components/mobile-v2/nodes/NodesView.svelte', 'utf8');
   assert.match(nodesView, /activeTreeCollapsed/);
   assert.match(nodesView, /shadow-\(--m-card-shadow\)/);
-  assert.match(nodesView, /bg-m-blue-soft\/35/);
+  assert.match(nodesView, /shadow-\(--m-card-current-shadow\)/);
+  assert.doesNotMatch(nodesView, /bg-m-blue-soft\/35/);
   assert.match(nodesView, /ProfileAvatar/);
   assert.match(nodesView, /RefreshArrowIcon/);
   assert.match(nodesView, /Ellipsis/);

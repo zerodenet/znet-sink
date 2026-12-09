@@ -196,6 +196,7 @@
   --m-elev: #FFFFFF;
   --m-edge: rgba(0, 0, 0, 0.06);
   --m-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+  --m-card-current-shadow: var(--m-card-shadow), 0 8px 24px -10px color-mix(in srgb, var(--m-blue) 30%, transparent);
   --m-chip-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
   --m-card-active-ring: 0 0 0 1px rgba(0, 122, 255, 0.45), 0 0 0 4px rgba(0, 122, 255, 0.12);
   --m-nav-shadow: 0 8px 24px rgba(0, 0, 0, 0.09);
@@ -310,6 +311,7 @@
   --m-elev: #1E1E22;
   --m-edge: rgba(255, 255, 255, 0.08);
   --m-card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --m-card-current-shadow: var(--m-card-shadow), 0 8px 24px -10px color-mix(in srgb, var(--m-blue) 30%, transparent);
   --m-chip-shadow: 0 0 0 1px var(--m-edge);
   --m-card-active-ring: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 0 1px rgba(61, 155, 255, 0.55), 0 0 0 3.5px rgba(61, 155, 255, 0.22);
   --m-nav-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
@@ -1762,4 +1764,21 @@ body .about-root .update-banner-body {
   :root[data-znet-presentation="mobile"] button:not([data-slot="switch"]):not([data-mobile-compact]) { min-width: 44px; }
   :root[data-znet-presentation="mobile"] input:not([type="checkbox"]):not([type="radio"]),
   :root[data-znet-presentation="mobile"] textarea { min-height: 44px; font-size: 1rem; }
+}
+
+/* Mobile v2 nodes page: current subscription card (faint blue wash, soft blue-tinted shadow, slim capsule accent beside the avatar) */
+.m-current-head {
+  position: relative;
+  background: color-mix(in srgb, var(--m-blue-soft) 30%, var(--m-card));
+}
+.m-current-head::before {
+  content: '';
+  position: absolute;
+  top: 22px;
+  left: 7px;
+  width: 3px;
+  height: 28px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--m-blue) 75%, transparent);
+  pointer-events: none;
 }
