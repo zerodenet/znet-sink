@@ -187,10 +187,6 @@
 		{:else}
 			<Card variant="mobile" class="m-divider-list m-divider-inset-text mx-4 mb-3">
 				<div class="m-divider-row flex min-h-[48px] items-center justify-between gap-3 px-4 py-3">
-					<span class="flex-none text-[16px] leading-[22px] font-normal tracking-normal text-m-text">类型</span>
-					<span class="text-right text-[15px] leading-[20px] font-normal tracking-normal text-m-sub">{formatGroupKindLabel(group.kind)}</span>
-				</div>
-				<div class="m-divider-row flex min-h-[48px] items-center justify-between gap-3 px-4 py-3">
 					<span class="flex-none text-[16px] leading-[22px] font-normal tracking-normal text-m-text">当前节点</span>
 					<span class="min-w-0 truncate text-right text-[15px] leading-[20px] font-normal tracking-normal text-m-sub">
 						{selectedName} ·
