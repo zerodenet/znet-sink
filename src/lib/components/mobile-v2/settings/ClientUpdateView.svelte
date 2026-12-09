@@ -745,12 +745,71 @@
 						class="grid size-11 flex-none place-items-center rounded-full text-m-blue-text transition-opacity duration-150 active:bg-m-blue-soft/60 active:opacity-70 disabled:cursor-not-allowed disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 						onclick={() => void handleCheckKernelUpdates()}
 					>
-						<RotateCw
-							size={16}
-							strokeWidth={1.75}
-							class={kernelChecking ? 'animate-spin' : ''}
+						<svg
+							xmlns="http://www.w3.org/2000/svg"
+							viewBox="0 0 24 24"
+							width="18"
+							height="18"
+							fill="none"
 							aria-hidden="true"
-						/>
+							data-icon="nodes-intake"
+							data-animating={kernelChecking ? 'true' : 'false'}
+							class="m-nodes-intake size-[18px] flex-none overflow-hidden {kernelChecking ? 'is-checking' : ''}"
+						>
+							<defs>
+								<clipPath id="m-nodes-intake-clip">
+									<rect x="0" y="0" width="24" height="16.8" />
+								</clipPath>
+							</defs>
+							<g clip-path="url(#m-nodes-intake-clip)">
+								<circle
+									data-part="node-left"
+									class="m-nodes-intake-dot m-nodes-intake-dot-left"
+									cx="6.1"
+									cy="6.2"
+									r="2.15"
+									fill="#B9D2FF"
+								/>
+								<circle
+									data-part="node-center"
+									class="m-nodes-intake-dot m-nodes-intake-dot-center"
+									cx="12"
+									cy="4.7"
+									r="2.15"
+									fill="#7EAEFF"
+								/>
+								<circle
+									data-part="node-right"
+									class="m-nodes-intake-dot m-nodes-intake-dot-right"
+									cx="17.9"
+									cy="6.2"
+									r="2.15"
+									fill="#B9D2FF"
+								/>
+								<g data-part="arrow" class="m-nodes-intake-arrow">
+									<path d="M12 8.4v5.3" stroke="#0A66FF" stroke-width="2.1" stroke-linecap="round" />
+									<path
+										d="M9.15 11.15 12 14.05 14.85 11.15"
+										stroke="#0A66FF"
+										stroke-width="2.1"
+										stroke-linecap="round"
+										stroke-linejoin="round"
+									/>
+								</g>
+							</g>
+							<g data-part="tray" class="m-nodes-intake-tray">
+								<path
+									d="M4.1 16.3c0 2.3 1.5 3.7 3.6 3.7h8.6c2.1 0 3.6-1.4 3.6-3.7"
+									stroke="#0A66FF"
+									stroke-width="2.1"
+									stroke-linecap="round"
+								/>
+								<path
+									d="M5.4 16.6h13.2v2.2c0 1.2-.8 1.9-2 1.9H7.4c-1.2 0-2-.7-2-1.9v-2.2Z"
+									fill="#D7E6FF"
+								/>
+							</g>
+						</svg>
 					</button>
 				</div>
 			</div>

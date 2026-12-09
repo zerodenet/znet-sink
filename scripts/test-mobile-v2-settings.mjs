@@ -1272,6 +1272,36 @@ test('P1-4: Android client update entry is reachable via Settings -> 检查更�
   assert.match(updateViewSrc, /最新版本/);
   assert.match(updateViewSrc, /切换版本/);
   assert.match(updateViewSrc, /aria-label="刷新最新内核版本"/);
+  const kernelRefreshBtnMatch = updateViewSrc.match(
+    /aria-label="刷新最新内核版本"[\s\S]*?<\/button>/,
+  );
+  assert.ok(kernelRefreshBtnMatch, 'ClientUpdateView must render kernel refresh button');
+  const kernelRefreshBtn = kernelRefreshBtnMatch[0];
+  assert.match(kernelRefreshBtn, /data-icon="nodes-intake"/);
+  assert.match(kernelRefreshBtn, /fill="#B9D2FF"/);
+  assert.match(kernelRefreshBtn, /fill="#7EAEFF"/);
+  assert.match(kernelRefreshBtn, /stroke="#0A66FF"/);
+  assert.match(kernelRefreshBtn, /fill="#D7E6FF"/);
+  assert.match(kernelRefreshBtn, /data-part="node-left"/);
+  assert.match(kernelRefreshBtn, /data-part="node-center"/);
+  assert.match(kernelRefreshBtn, /data-part="node-right"/);
+  assert.match(kernelRefreshBtn, /data-part="arrow"/);
+  assert.match(kernelRefreshBtn, /data-part="tray"/);
+  assert.doesNotMatch(kernelRefreshBtn, /RotateCw/);
+  assert.doesNotMatch(kernelRefreshBtn, /animate-spin/);
+  // 操作 -> 检查更新 button must keep RotateCw untouched
+  const clientCheckBtnMatch = updateViewSrc.match(
+    /onclick=\{\(\) => void handleCheckUpdates\(\)\}[\s\S]*?<\/button>/,
+  );
+  assert.ok(clientCheckBtnMatch, 'ClientUpdateView must render 操作 -> 检查更新 button');
+  assert.match(clientCheckBtnMatch[0], /<RotateCw\b/);
+  assert.doesNotMatch(clientCheckBtnMatch[0], /nodes-intake/);
+  const appCssForNodesIntake = readFileSync('src/app.css', 'utf8');
+  assert.match(appCssForNodesIntake, /@keyframes m-nodes-intake-arrow/);
+  assert.match(appCssForNodesIntake, /@keyframes m-nodes-intake-dot-center/);
+  assert.match(appCssForNodesIntake, /@keyframes m-nodes-intake-dot-left/);
+  assert.match(appCssForNodesIntake, /@keyframes m-nodes-intake-dot-right/);
+  assert.match(appCssForNodesIntake, /\.m-nodes-intake-tray\s*\{\s*transform:\s*none;/);
   assert.match(updateViewSrc, /void kernelBrowser\.check\(\)/);
   assert.match(updateViewSrc, /aria-label="更新渠道"/);
   assert.match(updateViewSrc, /from '\$lib\/components\/ui\/select'/);

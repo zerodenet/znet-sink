@@ -948,6 +948,162 @@ body {
   animation: m-live-blink 1.2s ease-in-out infinite;
 }
 
+/* Mobile v2 ClientUpdateView kernel refresh ("nodes-intake") download animation:
+   tray stays upright and stationary; 3 node dots + arrow drop into the tray and reset. */
+.m-nodes-intake-dot,
+.m-nodes-intake-arrow {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.m-nodes-intake-tray {
+  transform: none;
+}
+
+.m-nodes-intake.is-checking .m-nodes-intake-arrow {
+  will-change: transform, opacity;
+  animation: m-nodes-intake-arrow 1.28s linear infinite;
+}
+
+.m-nodes-intake.is-checking .m-nodes-intake-dot-center {
+  will-change: transform, opacity;
+  animation: m-nodes-intake-dot-center 1.28s linear infinite;
+}
+
+.m-nodes-intake.is-checking .m-nodes-intake-dot-left {
+  will-change: transform, opacity;
+  animation: m-nodes-intake-dot-left 1.28s linear infinite;
+}
+
+.m-nodes-intake.is-checking .m-nodes-intake-dot-right {
+  will-change: transform, opacity;
+  animation: m-nodes-intake-dot-right 1.28s linear infinite;
+}
+
+@keyframes m-nodes-intake-arrow {
+  0%, 6% {
+    opacity: 1;
+    transform: translateY(0px);
+    animation-timing-function: cubic-bezier(0.32, 0, 0.72, 0.45);
+  }
+  26% {
+    opacity: 1;
+    transform: translateY(2.8px);
+    animation-timing-function: cubic-bezier(0.38, 0.08, 0.82, 0.55);
+  }
+  44% {
+    opacity: 0.92;
+    transform: translateY(6.8px);
+    animation-timing-function: ease-in;
+  }
+  54% {
+    opacity: 0;
+    transform: translateY(10.2px);
+  }
+  54.01%, 72% {
+    opacity: 0;
+    transform: translateY(-2px);
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  90%, 100% {
+    opacity: 1;
+    transform: translateY(0px);
+  }
+}
+
+@keyframes m-nodes-intake-dot-center {
+  0%, 10% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1);
+    animation-timing-function: cubic-bezier(0.34, 0, 0.74, 0.48);
+  }
+  32% {
+    opacity: 1;
+    transform: translate(0px, 6.2px) scale(0.96);
+    animation-timing-function: cubic-bezier(0.36, 0.1, 0.82, 0.6);
+  }
+  49% {
+    opacity: 0.95;
+    transform: translate(0px, 11.6px) scale(0.86);
+    animation-timing-function: ease-in;
+  }
+  59% {
+    opacity: 0;
+    transform: translate(0px, 15px) scale(0.76);
+  }
+  59.01%, 70% {
+    opacity: 0;
+    transform: translate(0px, -1.8px) scale(0.86);
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  88%, 100% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1);
+  }
+}
+
+@keyframes m-nodes-intake-dot-left {
+  0%, 14% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1);
+    animation-timing-function: cubic-bezier(0.34, 0, 0.74, 0.48);
+  }
+  36% {
+    opacity: 1;
+    transform: translate(0.95px, 5.4px) scale(0.96);
+    animation-timing-function: cubic-bezier(0.36, 0.1, 0.82, 0.6);
+  }
+  52% {
+    opacity: 0.95;
+    transform: translate(1.75px, 10.3px) scale(0.86);
+    animation-timing-function: ease-in;
+  }
+  62% {
+    opacity: 0;
+    transform: translate(1.95px, 13.6px) scale(0.76);
+  }
+  62.01%, 70% {
+    opacity: 0;
+    transform: translate(0px, -1.6px) scale(0.86);
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  88%, 100% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1);
+  }
+}
+
+@keyframes m-nodes-intake-dot-right {
+  0%, 14% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1);
+    animation-timing-function: cubic-bezier(0.34, 0, 0.74, 0.48);
+  }
+  36% {
+    opacity: 1;
+    transform: translate(-0.95px, 5.4px) scale(0.96);
+    animation-timing-function: cubic-bezier(0.36, 0.1, 0.82, 0.6);
+  }
+  52% {
+    opacity: 0.95;
+    transform: translate(-1.75px, 10.3px) scale(0.86);
+    animation-timing-function: ease-in;
+  }
+  62% {
+    opacity: 0;
+    transform: translate(-1.95px, 13.6px) scale(0.76);
+  }
+  62.01%, 70% {
+    opacity: 0;
+    transform: translate(0px, -1.6px) scale(0.86);
+    animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  88%, 100% {
+    opacity: 1;
+    transform: translate(0px, 0px) scale(1);
+  }
+}
+
 /* Mobile v2 Home PowerOrb — connected outward network pulse */
 .m-power-layer {
   position: absolute;
@@ -1295,6 +1451,15 @@ body {
   .m-live-dot-blink {
     animation: none !important;
     opacity: 1;
+  }
+  .m-nodes-intake.is-checking .m-nodes-intake-arrow,
+  .m-nodes-intake.is-checking .m-nodes-intake-dot-center,
+  .m-nodes-intake.is-checking .m-nodes-intake-dot-left,
+  .m-nodes-intake.is-checking .m-nodes-intake-dot-right {
+    animation: none !important;
+    opacity: 1;
+    transform: none;
+    will-change: auto;
   }
 }
 

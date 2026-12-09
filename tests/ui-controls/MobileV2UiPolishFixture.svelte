@@ -6,6 +6,7 @@
   import SettingsView from '$lib/components/mobile-v2/settings/SettingsView.svelte';
   import TunDetailView from '$lib/components/mobile-v2/home/TunDetailView.svelte';
   import AdvancedSettingsView from '$lib/components/mobile-v2/settings/AdvancedSettingsView.svelte';
+  import ClientUpdateView from '$lib/components/mobile-v2/settings/ClientUpdateView.svelte';
   import ConnectionAnimationSettingsView from '$lib/components/mobile-v2/settings/ConnectionAnimationSettingsView.svelte';
   import { mobileApp, type ConnectionDogStyle } from '$lib/features/mobile-v2/state.svelte';
   import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
@@ -64,5 +65,7 @@
     <TunDetailView />
   {:else if view === 'advanced'}
     <AdvancedSettingsView />
+  {:else if view === 'client-update'}
+    <ClientUpdateView />
   {/if}
 </div>

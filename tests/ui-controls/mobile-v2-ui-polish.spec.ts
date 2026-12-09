@@ -7,7 +7,7 @@ interface PolishFixtureCall {
 
 async function openUiPolishFixture(
   page: Page,
-  view: 'add-sheet' | 'nodes' | 'connections' | 'settings' | 'tun' | 'advanced' | 'connection-animation-settings',
+  view: 'add-sheet' | 'nodes' | 'connections' | 'settings' | 'tun' | 'advanced' | 'connection-animation-settings' | 'client-update',
   options?: {
     dualStackOverride?: boolean;
     sniff?: boolean;
@@ -15,6 +15,9 @@ async function openUiPolishFixture(
     connected?: boolean;
     initialConnections?: Array<Record<string, unknown>>;
     dogStyle?: 'yellow' | 'black' | 'brown' | 'crab';
+    appVersion?: string;
+    coreVersion?: string;
+    kernelReleaseVersion?: string;
   },
 ) {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -25,6 +28,9 @@ async function openUiPolishFixture(
     connected?: boolean;
     initialConnections?: Array<Record<string, unknown>>;
     dogStyle?: 'yellow' | 'black' | 'brown' | 'crab';
+    appVersion?: string;
+    coreVersion?: string;
+    kernelReleaseVersion?: string;
   }) => {
     if (opts.dogStyle) {
       try {
@@ -60,20 +66,145 @@ async function openUiPolishFixture(
     (
       window as unknown as {
         __setFixtureConnections: (rows: Array<Record<string, unknown>>) => void;
+        __holdNextKernelCatalog?: () => void;
+        __resolveHeldKernelCatalog?: () => void;
+        __TAURI_EVENT_PLUGIN_INTERNALS__?: { unregisterListener: (event: string, id: number) => void };
       }
     ).__setFixtureConnections = (rows) => {
       liveConnections = rows.map((item) => ({ ...item }));
     };
+    let holdNextKernelCatalog = false;
+    let resolveHeldKernelCatalog: (() => void) | null = null;
+    const kernelVersion = opts.kernelReleaseVersion ?? '0.0.1';
+    const kernelTag = kernelVersion.startsWith('v') ? kernelVersion : `v${kernelVersion}`;
+    const appVersion = opts.appVersion ?? '0.0.3-dev.202610131010';
+    const coreVersion = opts.coreVersion ?? '0.0.3-fixture';
+    let callbackId = 0;
+    (
+      window as unknown as {
+        __holdNextKernelCatalog: () => void;
+        __resolveHeldKernelCatalog: () => void;
+        __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: (event: string, id: number) => void };
+      }
+    ).__holdNextKernelCatalog = () => {
+      holdNextKernelCatalog = true;
+    };
+    (
+      window as unknown as { __resolveHeldKernelCatalog: () => void }
+    ).__resolveHeldKernelCatalog = () => {
+      const fn = resolveHeldKernelCatalog;
+      resolveHeldKernelCatalog = null;
+      fn?.();
+    };
+    (
+      window as unknown as {
+        __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: (event: string, id: number) => void };
+      }
+    ).__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+      unregisterListener: () => {},
+    };
     (
       window as unknown as {
         __TAURI_INTERNALS__: {
+          transformCallback: (cb: (event: unknown) => void) => number;
           invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
         };
       }
     ).__TAURI_INTERNALS__ = {
+      transformCallback: () => ++callbackId,
       invoke: async (command, args) => {
         calls.push({ command, args });
         switch (command) {
+          case 'plugin:app|version':
+            return appVersion;
+          case 'plugin:event|listen':
+            return 1;
+          case 'plugin:event|unlisten':
+            return null;
+          case 'mobile_app_update_status':
+            return {
+              state: 'idle',
+              operationId: null,
+              reason: null,
+              packageName: 'org.zerodenet.znetsink',
+              installedVersion: appVersion,
+              installedVersionCode: '1',
+              targetVersion: null,
+              targetVersionCode: null,
+              downloadedBytes: '0',
+              sizeBytes: null,
+              assetName: null,
+              sha256: null,
+              installPermission: 'allowed',
+              confirmationAvailable: false,
+              installerStatus: null,
+            };
+          case 'mobile_release_preferences':
+            return {
+              preferences: { clientAutoCheck: false, clientChannel: 'stable', kernelChannel: 'stable' },
+              expectedRevision: '1',
+              schedulerState: 'native-foreground',
+              operation: null,
+            };
+          case 'mobile_release_schedule':
+            return {
+              hostSessionId: 'host-1',
+              revision: '1',
+              foreground: true,
+              checking: false,
+              enabled: false,
+              clientChannel: 'stable',
+              lastAttemptedAtUnixMs: null,
+              lastSuccessAtUnixMs: null,
+              nextDueAtUnixMs: null,
+              retryAtUnixMs: null,
+              outcome: 'disabled',
+              reason: '自动检查已关闭。',
+              storageError: false,
+              cachedCatalog: null,
+              cacheCurrent: false,
+              preferenceOperation: null,
+              foregroundScheduling: 'native-lifecycle',
+              backgroundScheduling: 'not-adapted',
+            };
+          case 'mobile_release_catalog': {
+            const source = (args?.source as string) ?? 'kernel';
+            const channel = (args?.channel as string) ?? 'stable';
+            const result = {
+              source,
+              channel,
+              platform: 'android',
+              checkedAtUnixMs: '1788697000000',
+              catalogLimit: 30,
+              requestId: `req-${source}-${channel}`,
+              responseStatus: 200,
+              reusedValidatedCache: false,
+              targetStatus: source === 'kernel' ? 'bundled-via-client' : 'android-system-installer',
+              targetReason: '',
+              releases:
+                source === 'kernel'
+                  ? [
+                      {
+                        tagName: kernelTag,
+                        version: kernelVersion,
+                        channel,
+                        kernelChannel: channel === 'stable' ? 'stable' : channel === 'preview' ? 'beta' : 'nightly',
+                        publishedAt: null,
+                        notes: null,
+                        notesTruncated: false,
+                        releaseUrl: `https://github.com/zerodenet/core/releases/tag/${kernelTag}`,
+                      },
+                    ]
+                  : [],
+            };
+            if (source === 'kernel' && holdNextKernelCatalog) {
+              holdNextKernelCatalog = false;
+              return new Promise((resolve) => {
+                resolveHeldKernelCatalog = () => resolve(result);
+              });
+            }
+            return result;
+          }
           case 'gui_mobile_platform_snapshot':
             return {
               platform: 'android',
@@ -112,7 +243,7 @@ async function openUiPolishFixture(
               process: { state: connected ? 'running' : 'not_started', kernel: 'zero' },
               system_proxy: null,
               system_proxy_owned: false,
-              health: { healthy: connected, engine_version: '0.0.3-fixture', outbound_devices: [] },
+              health: { healthy: connected, engine_version: coreVersion, outbound_devices: [] },
               stats: { upload_bps: 0, download_bps: 0, upload_total: 0, download_total: 0 },
               active_proxy_config_id: 'prof-1',
               local_proxy_host: '127.0.0.1',
@@ -125,7 +256,7 @@ async function openUiPolishFixture(
             return {
               available: true,
               process: { state: connected ? 'running' : 'not_started', kernel: 'zero' },
-              health: { healthy: connected, engine_version: '0.0.3-fixture', outbound_devices: [] },
+              health: { healthy: connected, engine_version: coreVersion, outbound_devices: [] },
               stats: { upload_bps: 0, download_bps: 0, upload_total: 0, download_total: 0 },
               policy_groups: [],
             };
@@ -976,5 +1107,181 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await pushConnections([existingYt, existingIg]);
     await expect(closedActor).toHaveCount(0, { timeout: 1000 });
     await expect(stage).toHaveAttribute('data-active-dog-count', '0');
+  });
+
+  test('ClientUpdateView kernel latest-version refresh uses Scheme B nodes-intake icon with downward intake animation', async ({ page }) => {
+    await openUiPolishFixture(page, 'client-update', {
+      appVersion: '0.0.3-dev.202610131010',
+      coreVersion: '0.0.3-dev.202612070823',
+      kernelReleaseVersion: '0.0.1',
+    });
+
+    await expect(page.getByText('v0.0.1', { exact: true })).toBeVisible();
+
+    const refreshBtn = page.getByRole('button', { name: '刷新最新内核版本', exact: true });
+    await expect(refreshBtn).toBeVisible();
+    await expect(refreshBtn).toBeEnabled();
+
+    const icon = refreshBtn.locator('svg[data-icon="nodes-intake"]');
+    await expect(icon).toHaveCount(1);
+    await expect(icon).toHaveAttribute('data-animating', 'false');
+    await expect(refreshBtn.locator('.animate-spin')).toHaveCount(0);
+
+    // 1. Resting state geometry, vertical alignment, and exact Scheme B blue / light-blue palette
+    const restAudit = await refreshBtn.evaluate((btn) => {
+      const svg = btn.querySelector('svg[data-icon="nodes-intake"]') as SVGSVGElement;
+      const versionEl = btn.previousElementSibling as HTMLElement;
+      const svgRect = svg.getBoundingClientRect();
+      const verRect = versionEl.getBoundingClientRect();
+      const btnRect = btn.getBoundingClientRect();
+      const left = svg.querySelector('[data-part="node-left"]') as SVGCircleElement;
+      const center = svg.querySelector('[data-part="node-center"]') as SVGCircleElement;
+      const right = svg.querySelector('[data-part="node-right"]') as SVGCircleElement;
+      const arrowPaths = Array.from(svg.querySelectorAll('[data-part="arrow"] path'));
+      const trayPaths = Array.from(svg.querySelectorAll('[data-part="tray"] path'));
+      return {
+        svgWidth: svgRect.width,
+        svgHeight: svgRect.height,
+        verticalCenterDeltaPx: Math.abs(
+          svgRect.top + svgRect.height / 2 - (verRect.top + verRect.height / 2),
+        ),
+        leftOfIconGapPx: svgRect.left - verRect.right,
+        insideButton:
+          svgRect.left >= btnRect.left &&
+          svgRect.right <= btnRect.right &&
+          svgRect.top >= btnRect.top &&
+          svgRect.bottom <= btnRect.bottom,
+        leftFill: getComputedStyle(left).fill,
+        centerFill: getComputedStyle(center).fill,
+        rightFill: getComputedStyle(right).fill,
+        arrowStroke: getComputedStyle(arrowPaths[0]).stroke,
+        trayStroke: getComputedStyle(trayPaths[0]).stroke,
+        trayFill: getComputedStyle(trayPaths[1]).fill,
+        svgTransform: getComputedStyle(svg).transform,
+        trayTransform: getComputedStyle(svg.querySelector('[data-part="tray"]')!).transform,
+      };
+    });
+
+    expect(restAudit.svgWidth).toBeGreaterThanOrEqual(16);
+    expect(restAudit.svgWidth).toBeLessThanOrEqual(18);
+    expect(restAudit.svgHeight).toBeGreaterThanOrEqual(16);
+    expect(restAudit.svgHeight).toBeLessThanOrEqual(18);
+    expect(restAudit.verticalCenterDeltaPx).toBeLessThanOrEqual(1.5);
+    expect(restAudit.leftOfIconGapPx).toBeGreaterThan(4);
+    expect(restAudit.insideButton).toBe(true);
+    expect(restAudit.leftFill).toBe('rgb(185, 210, 255)');
+    expect(restAudit.centerFill).toBe('rgb(126, 174, 255)');
+    expect(restAudit.rightFill).toBe('rgb(185, 210, 255)');
+    expect(restAudit.arrowStroke).toBe('rgb(10, 102, 255)');
+    expect(restAudit.trayStroke).toBe('rgb(10, 102, 255)');
+    expect(restAudit.trayFill).toBe('rgb(215, 230, 255)');
+    expect(restAudit.svgTransform).toBe('none');
+    expect(restAudit.trayTransform).toBe('none');
+
+    // Check 操作 -> 检查更新 row still keeps RotateCw untouched
+    const checkClientBtn = page.getByRole('button', { name: '检查更新', exact: true });
+    await expect(checkClientBtn.locator('svg[data-icon="nodes-intake"]')).toHaveCount(0);
+    await expect(checkClientBtn.locator('svg.lucide-rotate-cw')).toHaveCount(1);
+
+    // 2. Refreshing state (kernelChecking = true): tray stays upright & stationary, 3 nodes + arrow descend into tray, no spin/flip
+    await page.evaluate(() => {
+      (window as unknown as { __holdNextKernelCatalog: () => void }).__holdNextKernelCatalog();
+    });
+    await refreshBtn.click();
+    await expect(refreshBtn).toBeDisabled();
+    await expect(icon).toHaveAttribute('data-animating', 'true');
+    await expect(refreshBtn.locator('.animate-spin')).toHaveCount(0);
+
+    const parseMatrix = (transform: string) => {
+      if (!transform || transform === 'none') return { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+      const m = transform.match(/matrix\(([^)]+)\)/);
+      if (!m) return { a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0 };
+      const [a, b, c, d, tx, ty] = m[1].split(',').map((v) => Number(v.trim()));
+      return { a, b, c, d, tx, ty };
+    };
+
+    const samples: Array<{
+      btnOpacity: string;
+      svgTransform: string;
+      trayTransform: string;
+      trayRect: { x: number; y: number; width: number; height: number };
+      btnRect: { left: number; right: number; top: number; bottom: number };
+      svgRect: { left: number; right: number; top: number; bottom: number };
+      parts: Record<string, { transform: string; opacity: string }>;
+    }> = [];
+
+    for (let i = 0; i < 16; i += 1) {
+      const sample = await refreshBtn.evaluate((btn) => {
+        const svg = btn.querySelector('svg[data-icon="nodes-intake"]') as SVGSVGElement;
+        const tray = svg.querySelector('[data-part="tray"]') as SVGGElement;
+        const trayBox = tray.getBoundingClientRect();
+        const btnBox = btn.getBoundingClientRect();
+        const svgBox = svg.getBoundingClientRect();
+        const partNames = ['node-left', 'node-center', 'node-right', 'arrow'] as const;
+        const parts: Record<string, { transform: string; opacity: string }> = {};
+        for (const name of partNames) {
+          const el = svg.querySelector(`[data-part="${name}"]`) as SVGElement;
+          const st = getComputedStyle(el);
+          parts[name] = { transform: st.transform, opacity: st.opacity };
+        }
+        return {
+          btnOpacity: getComputedStyle(btn).opacity,
+          svgTransform: getComputedStyle(svg).transform,
+          trayTransform: getComputedStyle(tray).transform,
+          trayRect: { x: trayBox.x, y: trayBox.y, width: trayBox.width, height: trayBox.height },
+          btnRect: { left: btnBox.left, right: btnBox.right, top: btnBox.top, bottom: btnBox.bottom },
+          svgRect: { left: svgBox.left, right: svgBox.right, top: svgBox.top, bottom: svgBox.bottom },
+          parts,
+        };
+      });
+      samples.push(sample);
+      await page.waitForTimeout(85);
+    }
+
+    const firstTray = samples[0].trayRect;
+    const maxTy: Record<string, number> = { 'node-left': 0, 'node-center': 0, 'node-right': 0, arrow: 0 };
+    for (const s of samples) {
+      expect(s.btnOpacity).toBe('1');
+      expect(s.svgTransform).toBe('none');
+      expect(s.trayTransform).toBe('none');
+      expect(Math.abs(s.trayRect.x - firstTray.x)).toBeLessThanOrEqual(0.2);
+      expect(Math.abs(s.trayRect.y - firstTray.y)).toBeLessThanOrEqual(0.2);
+      expect(s.svgRect.left).toBeGreaterThanOrEqual(s.btnRect.left);
+      expect(s.svgRect.right).toBeLessThanOrEqual(s.btnRect.right);
+      expect(s.svgRect.top).toBeGreaterThanOrEqual(s.btnRect.top);
+      expect(s.svgRect.bottom).toBeLessThanOrEqual(s.btnRect.bottom);
+      for (const name of ['node-left', 'node-center', 'node-right', 'arrow'] as const) {
+        const mat = parseMatrix(s.parts[name].transform);
+        // No rotation or vertical/horizontal flip
+        expect(Math.abs(mat.b)).toBeLessThanOrEqual(0.001);
+        expect(Math.abs(mat.c)).toBeLessThanOrEqual(0.001);
+        expect(mat.a).toBeGreaterThan(0);
+        expect(mat.d).toBeGreaterThan(0);
+        if (mat.ty > maxTy[name]) maxTy[name] = mat.ty;
+      }
+    }
+    expect(maxTy['arrow']).toBeGreaterThan(3);
+    expect(maxTy['node-center']).toBeGreaterThan(5);
+    expect(maxTy['node-left']).toBeGreaterThan(4);
+    expect(maxTy['node-right']).toBeGreaterThan(4);
+
+    // 3. Finish refresh -> returns cleanly to idle Scheme B icon
+    await page.evaluate(() => {
+      (window as unknown as { __resolveHeldKernelCatalog: () => void }).__resolveHeldKernelCatalog();
+    });
+    await expect(refreshBtn).toBeEnabled();
+    await expect(icon).toHaveAttribute('data-animating', 'false');
+
+    const afterReset = await refreshBtn.evaluate((btn) => {
+      const svg = btn.querySelector('svg[data-icon="nodes-intake"]') as SVGSVGElement;
+      return ['node-left', 'node-center', 'node-right', 'arrow', 'tray'].map((name) => {
+        const el = svg.querySelector(`[data-part="${name}"]`) as SVGElement;
+        return { name, transform: getComputedStyle(el).transform, opacity: getComputedStyle(el).opacity };
+      });
+    });
+    for (const part of afterReset) {
+      expect(part.transform).toBe('none');
+      expect(part.opacity).toBe('1');
+    }
   });
 });
