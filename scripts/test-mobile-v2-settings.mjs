@@ -1690,7 +1690,17 @@ test('AboutView: displays real repository/runtime metadata, refined 开源与支
 
   assert.match(bottomNavSrc, /border-t-\[0\.5px\] border-m-line bg-m-card/);
   assert.match(bottomNavSrc, /\bh-14\b/);
-  assert.match(bottomNavSrc, /size=\{24\}/);
+  assert.match(bottomNavSrc, /\bsize-5\b/);
+  assert.match(bottomNavSrc, /gap-\[3px\]/);
+  assert.match(bottomNavSrc, /text-\[13px\] leading-\[16px\]/);
+  assert.equal((bottomNavSrc.match(/size=\{20\}/g) ?? []).length, 4);
+  assert.match(bottomNavSrc, /<Home size=\{20\}/);
+  assert.match(bottomNavSrc, /<NodesNetIcon size=\{20\}/);
+  assert.match(bottomNavSrc, /<Activity size=\{20\}/);
+  assert.match(bottomNavSrc, /<Settings size=\{20\}/);
+  assert.doesNotMatch(bottomNavSrc, /size=\{24\}/);
+  assert.doesNotMatch(bottomNavSrc, /\bsize-6\b/);
+  assert.doesNotMatch(bottomNavSrc, /text-\[11px\]/);
   assert.match(bottomNavSrc, /text-m-sub/);
   assert.doesNotMatch(bottomNavSrc, /\babsolute\b/);
   assert.doesNotMatch(bottomNavSrc, /rounded-\[28px\]/);

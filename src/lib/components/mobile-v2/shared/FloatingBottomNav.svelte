@@ -3,8 +3,8 @@
 
 	const navItemVariants = tv({
 		slots: {
-			btn: 'relative flex h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 text-[11px] leading-[14px] font-medium tracking-[0.02em] transition-colors duration-150 active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue',
-			icon: 'grid size-6 place-items-center',
+			btn: 'relative flex h-14 min-w-0 flex-1 flex-col items-center justify-center gap-[3px] text-[13px] leading-[16px] font-medium tracking-[0.02em] transition-colors duration-150 active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue',
+			icon: 'grid size-5 place-items-center',
 		},
 		variants: {
 			active: {
@@ -57,13 +57,13 @@
 		>
 			<span class={styles.icon()}>
 				{#if tab.id === 'home'}
-					<Home size={24} strokeWidth={1.75} aria-hidden="true" />
+					<Home size={20} strokeWidth={1.75} aria-hidden="true" />
 				{:else if tab.id === 'nodes'}
-					<NodesNetIcon size={24} strokeWidth={1.75} />
+					<NodesNetIcon size={20} strokeWidth={1.75} />
 				{:else if tab.id === 'connections'}
-					<Activity size={24} strokeWidth={1.75} aria-hidden="true" />
+					<Activity size={20} strokeWidth={1.75} aria-hidden="true" />
 				{:else}
-					<Settings size={24} strokeWidth={1.75} aria-hidden="true" />
+					<Settings size={20} strokeWidth={1.75} aria-hidden="true" />
 				{/if}
 			</span>
 			<span>{tab.label}</span>

@@ -8,6 +8,7 @@
   import AdvancedSettingsView from '$lib/components/mobile-v2/settings/AdvancedSettingsView.svelte';
   import ClientUpdateView from '$lib/components/mobile-v2/settings/ClientUpdateView.svelte';
   import ConnectionAnimationSettingsView from '$lib/components/mobile-v2/settings/ConnectionAnimationSettingsView.svelte';
+  import FloatingBottomNav from '$lib/components/mobile-v2/shared/FloatingBottomNav.svelte';
   import { mobileApp, type ConnectionDogStyle } from '$lib/features/mobile-v2/state.svelte';
   import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
   import { guiState } from '$lib/services/gui-state.svelte';
@@ -67,5 +68,11 @@
     <AdvancedSettingsView />
   {:else if view === 'client-update'}
     <ClientUpdateView />
+  {:else if view === 'bottom-nav'}
+    <div class="flex-1"></div>
+    <FloatingBottomNav
+      activeTab={mobileNav.activeTab}
+      onSelect={(tab) => mobileNav.selectTab(tab)}
+    />
   {/if}
 </div>

@@ -7,7 +7,7 @@ interface PolishFixtureCall {
 
 async function openUiPolishFixture(
   page: Page,
-  view: 'add-sheet' | 'nodes' | 'connections' | 'settings' | 'tun' | 'advanced' | 'connection-animation-settings' | 'client-update',
+  view: 'add-sheet' | 'nodes' | 'connections' | 'settings' | 'tun' | 'advanced' | 'connection-animation-settings' | 'client-update' | 'bottom-nav',
   options?: {
     dualStackOverride?: boolean;
     sniff?: boolean;
@@ -1653,5 +1653,76 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
         }),
       )
       .toEqual({ btnColor: 'rgb(0, 102, 214)', pathStroke: 'rgb(0, 102, 214)' });
+  });
+
+  test('FloatingBottomNav renders 20px icons, 13px/16px labels, 3px gap, unchanged 56px button height, and stable 4-tab geometry', async ({
+    page,
+  }) => {
+    await openUiPolishFixture(page, 'bottom-nav');
+
+    const nav = page.getByRole('navigation', { name: '主导航' });
+    await expect(nav).toBeVisible();
+
+    const audit = await nav.evaluate((el) => {
+      const navRect = el.getBoundingClientRect();
+      const buttons = Array.from(el.querySelectorAll('button'));
+      return {
+        navWidth: Number(navRect.width.toFixed(2)),
+        navHeight: Number(navRect.height.toFixed(2)),
+        items: buttons.map((btn) => {
+          const btnRect = btn.getBoundingClientRect();
+          const btnStyle = getComputedStyle(btn);
+          const spans = btn.querySelectorAll(':scope > span');
+          const iconWrap = spans[0] as HTMLElement;
+          const label = spans[1] as HTMLElement;
+          const svg = iconWrap.querySelector('svg') as SVGSVGElement;
+          const iconWrapRect = iconWrap.getBoundingClientRect();
+          const svgRect = svg.getBoundingClientRect();
+          const labelRect = label.getBoundingClientRect();
+          const labelStyle = getComputedStyle(label);
+          return {
+            label: label.textContent?.trim() ?? '',
+            active: btn.getAttribute('aria-current') === 'page',
+            btnLeft: Number(btnRect.left.toFixed(2)),
+            btnWidth: Number(btnRect.width.toFixed(2)),
+            btnHeight: Number(btnRect.height.toFixed(2)),
+            rowGap: btnStyle.rowGap,
+            iconWrapWidth: Number(iconWrapRect.width.toFixed(2)),
+            iconWrapHeight: Number(iconWrapRect.height.toFixed(2)),
+            svgWidth: Number(svgRect.width.toFixed(2)),
+            svgHeight: Number(svgRect.height.toFixed(2)),
+            strokeWidth: svg.getAttribute('stroke-width'),
+            fontSize: labelStyle.fontSize,
+            lineHeight: labelStyle.lineHeight,
+            iconToLabelGapPx: Number((labelRect.top - iconWrapRect.bottom).toFixed(2)),
+          };
+        }),
+      };
+    });
+
+    expect(audit.navWidth).toBe(390);
+    expect(audit.navHeight).toBeGreaterThanOrEqual(56);
+    expect(audit.navHeight).toBeLessThanOrEqual(57);
+    expect(audit.items.map((item) => item.label)).toEqual(['首页', '节点', '连接', '设置']);
+    expect(audit.items[0].active).toBe(true);
+
+    for (const item of audit.items) {
+      expect(item.btnHeight).toBe(56);
+      expect(item.btnWidth).toBe(93.5);
+      expect(item.rowGap).toBe('3px');
+      expect(item.iconWrapWidth).toBe(20);
+      expect(item.iconWrapHeight).toBe(20);
+      expect(item.svgWidth).toBe(20);
+      expect(item.svgHeight).toBe(20);
+      expect(item.strokeWidth).toBe('1.75');
+      expect(item.fontSize).toBe('13px');
+      expect(item.lineHeight).toBe('16px');
+      expect(item.iconToLabelGapPx).toBe(3);
+    }
+
+    expect(audit.items.map((item) => item.btnLeft)).toEqual([8, 101.5, 195, 288.5]);
+
+    await nav.getByRole('button', { name: '节点', exact: true }).click();
+    await expect(nav.getByRole('button', { name: '节点', exact: true })).toHaveAttribute('aria-current', 'page');
   });
 });
