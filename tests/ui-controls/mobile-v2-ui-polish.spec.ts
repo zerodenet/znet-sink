@@ -1973,4 +1973,148 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await pushConnections([seedYt, seedChrome]);
     await expect(rmActor).toHaveCount(0, { timeout: 1000 });
   });
+
+  test('ConnectionDogStage adapts height for many apps, keeps end-to-end route colors distinct, staggers shared edges, and dims idle wires', async ({ page }) => {
+    const baseTime = Date.now() - 20_000;
+    const rules = ['流媒体', '社交', 'AI 服务', '开发', 'direct'];
+    const nodes = ['香港 01', '日本 02', '新加坡 03', '美国 04', 'direct'];
+    const initial20 = Array.from({ length: 20 }, (_, i) => {
+      const rule = rules[i % rules.length];
+      const node = rule === 'direct' ? 'direct' : nodes[i % 4];
+      return {
+        flowId: `init-adapt-${i + 1}`,
+        targetHost: `svc-${i + 1}.example.net`,
+        targetPort: 443,
+        network: 'tcp',
+        matchedRule: rule,
+        outboundTag: node,
+        policyTag: rule,
+        processName: `App${String(i + 1).padStart(2, '0')}`,
+        bytesDown: 12_000,
+        bytesUp: 2_000,
+        throughputDownBps: 0,
+        throughputUpBps: 0,
+        startedAtUnixMs: baseTime + i * 20,
+        durationMs: 20_000,
+      };
+    });
+
+    await openUiPolishFixture(page, 'connections', {
+      connected: true,
+      initialConnections: initial20,
+      dogStyle: 'yellow',
+    });
+
+    const stage = page.locator('[data-connections-dog-stage]');
+    await expect(stage).toBeVisible();
+    await expect(stage).toHaveAttribute('data-active-dog-count', '0');
+    await expect(stage.locator('[data-stage-card="app"]')).toHaveCount(20);
+    await expect(stage.locator('[data-stage-card="rule"]')).toHaveCount(5);
+    await expect(stage.locator('[data-stage-card="node"]')).toHaveCount(5);
+
+    const staticAudit = await stage.evaluate((el) => {
+      const sr = el.getBoundingClientRect();
+      const cards = Array.from(el.querySelectorAll('[data-stage-card]')).map((c) => {
+        const r = c.getBoundingClientRect();
+        return {
+          col: c.getAttribute('data-stage-card'),
+          x: r.left - sr.left,
+          y: r.top - sr.top,
+          w: r.width,
+          h: r.height,
+        };
+      });
+      let overlaps = 0;
+      for (let i = 0; i < cards.length; i += 1) {
+        for (let j = i + 1; j < cards.length; j += 1) {
+          const a = cards[i];
+          const b = cards[j];
+          if (Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) > 0.5 &&
+              Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) > 0.5) {
+            overlaps += 1;
+          }
+        }
+      }
+      return {
+        stageHeight: Math.round(sr.height),
+        overlaps,
+        minAppH: Math.min(...cards.filter((c) => c.col === 'app').map((c) => c.h)),
+      };
+    });
+    expect(staticAudit.stageHeight).toBeGreaterThan(700);
+    expect(staticAudit.overlaps).toBe(0);
+    expect(staticAudit.minAppH).toBeGreaterThanOrEqual(33);
+
+    // Push 2 new requests from DIFFERENT apps sharing the EXACT SAME Rule -> Node edge (流媒体 -> 香港 01)
+    const liveSharedA = {
+      flowId: 'shared-live-a',
+      targetHost: 'youtube.com',
+      targetPort: 443,
+      network: 'tcp',
+      matchedRule: '流媒体',
+      outboundTag: '香港 01',
+      policyTag: '流媒体',
+      processName: 'App01',
+      bytesDown: 0,
+      bytesUp: 1024,
+      throughputDownBps: 0,
+      throughputUpBps: 80_000,
+      startedAtUnixMs: Date.now(),
+      durationMs: 100,
+    };
+    const liveSharedB = {
+      flowId: 'shared-live-b',
+      targetHost: 'chrome.com',
+      targetPort: 443,
+      network: 'tcp',
+      matchedRule: '流媒体',
+      outboundTag: '香港 01',
+      policyTag: '流媒体',
+      processName: 'App02',
+      bytesDown: 0,
+      bytesUp: 1024,
+      throughputDownBps: 0,
+      throughputUpBps: 80_000,
+      startedAtUnixMs: Date.now() + 10,
+      durationMs: 100,
+    };
+
+    await page.evaluate(async (nextItems) => {
+      (
+        window as unknown as {
+          __setFixtureConnections: (rows: Array<Record<string, unknown>>) => void;
+          __mobileUiPolishFixture: { refreshLiveConnections: () => Promise<void> };
+        }
+      ).__setFixtureConnections(nextItems);
+      await (
+        window as unknown as {
+          __mobileUiPolishFixture: { refreshLiveConnections: () => Promise<void> };
+        }
+      ).__mobileUiPolishFixture.refreshLiveConnections();
+    }, [...initial20, liveSharedA, liveSharedB]);
+
+    await expect(stage).toHaveAttribute('data-active-dog-count', '2');
+    const runningAudit = await stage.evaluate((el) => {
+      const running = Array.from(el.querySelectorAll('[data-stage-wire="running"]')).map((w) => ({
+        edgeId: w.getAttribute('data-wire-id'),
+        routeKey: w.getAttribute('data-route-key'),
+        color: w.getAttribute('data-route-color'),
+        d: w.getAttribute('d'),
+      }));
+      const backgroundCount = el.querySelectorAll('[data-stage-wire="background"]').length;
+      return { running, backgroundCount };
+    });
+
+    expect(runningAudit.backgroundCount).toBeGreaterThan(0);
+    expect(runningAudit.running).toHaveLength(4);
+    const sharedRightWires = runningAudit.running.filter((w) => w.edgeId === 'rule:流媒体->node:香港 01');
+    expect(sharedRightWires).toHaveLength(2);
+    expect(sharedRightWires[0].color).not.toBe(sharedRightWires[1].color);
+    expect(sharedRightWires[0].d).not.toBe(sharedRightWires[1].d);
+    for (const rw of sharedRightWires) {
+      const sameRoute = runningAudit.running.filter((w) => w.routeKey === rw.routeKey);
+      expect(sameRoute).toHaveLength(2);
+      expect(sameRoute[0].color).toBe(sameRoute[1].color);
+    }
+  });
 });

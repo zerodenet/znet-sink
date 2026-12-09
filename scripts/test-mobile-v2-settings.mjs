@@ -8257,6 +8257,93 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.equal(rmQueue.runs[0].phase, 'returning');
   assert.equal(rmQueue.runs[0].returnDurationMs, kinMod.REDUCED_MOTION_LEG_DURATION_MS);
 
+  // 5d. Adaptive topology height, end-to-end per-route coloring, parallel lane staggering, and stable ordering under 100 apps/routes
+  assert.doesNotMatch(dogStageSrc, /\bh-\[312px\]\b/, 'ConnectionDogStage must use adaptive height instead of fixed h-[312px]');
+  assert.match(dogStageSrc, /style="height:\s*\{model\.height\}px;"/);
+  assert.match(dogStageSrc, /buildActiveRunLayouts\(/);
+
+  const manyRules = ['流媒体', '社交', 'AI 服务', '开发', '自动选择', 'direct'];
+  const manyNodes = ['香港 01', '日本 02', '新加坡 03', '美国 04', '英国 05', 'direct'];
+  const hundredAppFlows = Array.from({ length: 100 }, (_, i) => {
+    const rule = manyRules[i % manyRules.length];
+    const node = rule === 'direct' ? 'direct' : manyNodes[(i % 5)];
+    return {
+      flowId: `many-app-${i + 1}`,
+      host: `svc-${i + 1}.example.net`,
+      protocol: 'TCP',
+      processName: `App${String(i + 1).padStart(3, '0')}`,
+      matchedRule: rule,
+      outboundNode: node,
+      outboundGroup: rule,
+      isDirect: node === 'direct',
+      durationSec: 10,
+      downloadBytes: 10_000,
+      uploadBytes: 2_000,
+      throughputDownBps: 0,
+      throughputUpBps: 50_000,
+      startedAtUnixMs: t12 + i * 10,
+    };
+  });
+  const hundredModel = stageMod.buildConnectionsStageModel(hundredAppFlows, { stageWidth: 366 });
+  assert.equal(hundredModel.apps.length, 100, 'adaptive stage must display all 100 apps without truncating to 4');
+  assert.equal(hundredModel.rules.length, 6, 'adaptive stage must display all 6 rules without truncating to 3');
+  assert.equal(hundredModel.nodes.length, 6, 'adaptive stage must display all 6 nodes without truncating to 4');
+  assert.ok(hundredModel.height > 3000, `adaptive stage height (${hundredModel.height}) must grow to fit all 100 apps`);
+  assert.equal(Object.keys(hundredModel.flowRoutes).length, 100, 'every staged flow must have a live route');
+  for (const col of [hundredModel.apps, hundredModel.rules, hundredModel.nodes]) {
+    for (let i = 0; i < col.length; i += 1) {
+      const c = col[i];
+      assert.ok(c.y >= 32 && c.y + c.height <= hundredModel.height, `card ${c.id} must stay inside adaptive stage bounds`);
+      if (i > 0) {
+        assert.ok(c.y >= col[i - 1].y + col[i - 1].height + 4, `cards ${col[i - 1].id} and ${c.id} must never overlap`);
+      }
+    }
+  }
+  assert.equal(Math.min(...hundredModel.apps.map((c) => c.height)), 34, 'app cards must never be squished');
+  assert.ok(Math.min(...hundredModel.rules.map((c) => c.height)) >= 62, 'rule cards must never be squished');
+  assert.equal(Math.min(...hundredModel.nodes.map((c) => c.height)), 54, 'node cards must never be squished');
+
+  // Active runs sharing a Rule->Node edge get distinct end-to-end colors and staggered non-overlapping paths
+  const sharedEdgeFlows = [
+    { flowId: 'sh-1', host: 'youtube.com', protocol: 'TCP', processName: 'YouTube', matchedRule: '流媒体', outboundNode: '香港 01', outboundGroup: '流媒体', isDirect: false, durationSec: 1, downloadBytes: 0, uploadBytes: 1000, throughputUpBps: 100_000, startedAtUnixMs: t12 + 1 },
+    { flowId: 'sh-2', host: 'google.com', protocol: 'TCP', processName: 'Chrome', matchedRule: '流媒体', outboundNode: '香港 01', outboundGroup: '流媒体', isDirect: false, durationSec: 1, downloadBytes: 0, uploadBytes: 1000, throughputUpBps: 100_000, startedAtUnixMs: t12 + 2 },
+    { flowId: 'sh-3', host: 'youtube.com', protocol: 'TCP', processName: 'YouTube', matchedRule: '社交', outboundNode: '日本 02', outboundGroup: '社交', isDirect: false, durationSec: 1, downloadBytes: 0, uploadBytes: 1000, throughputUpBps: 100_000, startedAtUnixMs: t12 + 3 },
+  ];
+  const sharedModel = stageMod.buildConnectionsStageModel(sharedEdgeFlows, { stageWidth: 366 });
+  const sharedQueue = stageMod.createStageAnimationQueue();
+  stageMod.detectNewConnectionFlows(sharedQueue, [], { ready: true, visible: true });
+  const freshShared = stageMod.detectNewConnectionFlows(sharedQueue, sharedEdgeFlows, { ready: true, visible: true });
+  stageMod.enqueueStageAnimationRuns(sharedQueue, freshShared, sharedModel.flowRoutes, 1000);
+  const activeLayouts = stageMod.buildActiveRunLayouts(sharedQueue.runs, sharedModel);
+  assert.equal(activeLayouts.byRunId.size, 3);
+  const r1Layout = activeLayouts.byRunId.get(sharedQueue.runs[0].runId);
+  const r2Layout = activeLayouts.byRunId.get(sharedQueue.runs[1].runId);
+  const r3Layout = activeLayouts.byRunId.get(sharedQueue.runs[2].runId);
+  assert.ok(r1Layout && r2Layout && r3Layout);
+  // End-to-end color continuity for every active route + distinct colors across all 3 active routes
+  assert.equal(r1Layout.wires[0].color, r1Layout.wires[1].color, 'same route keeps one color from app through rule to node');
+  assert.equal(r2Layout.wires[0].color, r2Layout.wires[1].color);
+  assert.equal(r3Layout.wires[0].color, r3Layout.wires[1].color);
+  assert.equal(new Set([r1Layout.color, r2Layout.color, r3Layout.color]).size, 3, 'concurrent active routes must use distinct colors');
+  // Shared Rule->Node edge (流媒体 -> 香港 01) gets two staggered parallel paths instead of overlapping
+  assert.notEqual(r1Layout.wires[1].d, r2Layout.wires[1].d, 'parallel routes sharing Rule->Node must be offset into distinct curves');
+
+  // Card ordering remains stable when live throughput changes mid-animation
+  const boostedSharedModel = stageMod.buildConnectionsStageModel(
+    sharedEdgeFlows.map((f, idx) => ({ ...f, throughputDownBps: idx === 2 ? 25_000_000 : 100 })),
+    { stageWidth: 366 },
+  );
+  assert.deepEqual(
+    boostedSharedModel.apps.map((c) => c.id),
+    sharedModel.apps.map((c) => c.id),
+    'app card ordering must not jump when throughput fluctuates',
+  );
+  assert.deepEqual(
+    boostedSharedModel.nodes.map((c) => c.id),
+    sharedModel.nodes.map((c) => c.id),
+    'node card ordering must not jump when throughput fluctuates',
+  );
+
   // 6. Unused connections-close-all sheet entry and component remain removed
   assert.equal(existsSync('src/lib/components/mobile-v2/connections/CloseAllConnectionsSheet.svelte'), false);
   assert.doesNotMatch(shellSrc, /CloseAllConnectionsSheet|connections-close-all/);

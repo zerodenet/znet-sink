@@ -3141,7 +3141,7 @@ class MobileV2AppStore {
         listProxyConfigs(),
         listSubscriptions(),
         listRuleSets(),
-        getGuiConnections({ limit: 80 }),
+        getGuiConnections({ limit: 200 }),
         getLogs({ limit: 60 }),
         guiState.refreshConfigNodes(),
         guiState.refreshConfigPolicyGroups(),
@@ -3526,7 +3526,7 @@ class MobileV2AppStore {
     const epoch = this.liveSessionEpoch;
     this.liveConnectionsInFlight = true;
     try {
-      const res = await getGuiConnections({ limit: 80 });
+      const res = await getGuiConnections({ limit: 200 });
       if (
         !shouldApplyLiveSessionUpdate({
           capturedEpoch: epoch,

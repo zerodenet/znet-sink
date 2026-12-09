@@ -1,8 +1,8 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import {
+		buildActiveRunLayouts,
 		evaluateStageRunMotion,
-		resolveLiveRunRoute,
 		type ConnectionsStageModel,
 		type StageAnimationRun,
 		type StageColumnCard,
@@ -82,47 +82,45 @@
 
 	const waitingRunCount = $derived(runs.filter((run) => run.phase === 'waiting').length);
 
-	const liveRunRoutes = $derived.by(() => {
-		const map = new Map<number, NonNullable<ReturnType<typeof resolveLiveRunRoute>>>();
-		for (const run of runs) {
-			const live = resolveLiveRunRoute(run, model);
-			if (live) map.set(run.runId, live);
-		}
-		return map;
-	});
+	const activeRunLayouts = $derived(buildActiveRunLayouts(runs, model));
 
-	const runningEdgeMap = $derived.by(() => {
-		const map = new Map<string, { wire: StageWire; runId: number }>();
-		for (const run of runs) {
-			const live = liveRunRoutes.get(run.runId);
-			if (!live) continue;
-			for (let i = 0; i < live.wires.length; i += 1) {
-				const wire = live.wires[i];
-				const edgeKey = live.edgeKeys[i];
-				if (!edgeKey) continue;
-				map.set(edgeKey, { wire, runId: run.runId });
-			}
-		}
-		return map;
-	});
+	const runningWires = $derived(activeRunLayouts.wires);
+
+	const runningPathKeys = $derived(new Set(runningWires.map((entry) => entry.pathKey)));
+
+	const focusedOnlyWires = $derived(
+		model.activeWires.filter(
+			(wire) => !runningPathKeys.has(`${wire.routeKey ?? ''}::${wire.edgeKey ?? wire.id}`),
+		),
+	);
 
 	const highlightedEdgeKeys = $derived.by(() => {
-		const set = new Set<string>(runningEdgeMap.keys());
+		const set = new Set<string>(activeRunLayouts.activeEdgeKeys);
 		for (const wire of model.activeWires) {
-			set.add(wire.id);
+			set.add(wire.edgeKey ?? wire.id);
 		}
 		return set;
 	});
 
-	const baseWires = $derived(
-		model.inactiveWires.filter((wire) => !highlightedEdgeKeys.has(wire.id)),
+	const hasForegroundRoutes = $derived(runningWires.length > 0 || focusedOnlyWires.length > 0);
+
+	const backgroundWires = $derived(
+		model.backgroundWires.filter((wire) => !highlightedEdgeKeys.has(wire.edgeKey ?? wire.id)),
 	);
 
-	const focusedOnlyWires = $derived(
-		model.activeWires.filter((wire) => !runningEdgeMap.has(wire.id)),
+	const staticWires = $derived(model.inactiveWires);
+
+	const backgroundWireOpacity = $derived(
+		backgroundWires.length > 48 ? 0.24 : backgroundWires.length > 16 ? 0.34 : 0.48,
 	);
 
-	const runningWires = $derived(Array.from(runningEdgeMap.entries()));
+	const staticWireWidth = $derived(
+		staticWires.length > 56 ? 1.25 : staticWires.length > 16 ? 1.4 : 1.55,
+	);
+
+	const staticWireOpacity = $derived(
+		staticWires.length > 56 ? 0.78 : staticWires.length > 16 ? 0.84 : 0.9,
+	);
 
 	const palette = $derived(
 		isBrownDog
@@ -327,20 +325,25 @@
 		};
 	}
 
-	function inactiveWireStroke(kind: StageWire['kind']): string {
-		if (kind === 'inactive-rose') return 'var(--m-wire-rose-soft)';
-		if (kind === 'inactive-strong') return 'var(--m-wire-strong)';
+	function inactiveWireStroke(wire: StageWire): string {
+		if (wire.color) return wire.color;
+		if (wire.kind === 'inactive-rose') return 'var(--m-wire-rose-soft)';
+		if (wire.kind === 'inactive-strong') return 'var(--m-wire-strong)';
 		return 'var(--m-wire-muted)';
 	}
 
-	function activeWireStroke(kind: StageWire['kind']): string {
-		if (kind === 'active-app') return 'var(--m-wire-app)';
-		if (kind === 'active-relay') return 'var(--m-wire-relay)';
+	function activeWireStroke(wire: StageWire): string {
+		if (wire.color) return wire.color;
+		if (wire.kind === 'active-app') return 'var(--m-wire-app)';
+		if (wire.kind === 'active-relay') return 'var(--m-wire-relay)';
 		return 'var(--m-blue)';
 	}
 
 	function cardNeedsTwoLines(card: StageColumnCard): boolean {
-		return card.width <= 120 && (card.label.includes('.') || card.label.length > 10);
+		if (card.width > 120) return false;
+		if (card.label.includes('.') || card.label.length > 10) return true;
+		if (card.iconId && (card.label.length >= 9 || card.count >= 10)) return true;
+		return false;
 	}
 
 	function isReducedMotion(): boolean {
@@ -369,10 +372,10 @@
 		const droppedRunIds: number[] = [];
 		let needsTransition = false;
 		const glowByStation = new Map<string, number>();
-		const dashOffsetByEdge = new Map<string, { offset: string; moving: boolean }>();
+		const dashOffsetByPath = new Map<string, { offset: string; moving: boolean }>();
 
 		for (const run of runs) {
-			const live = liveRunRoutes.get(run.runId);
+			const live = activeRunLayouts.byRunId.get(run.runId);
 			let refs = dogActorRefs.get(run.runId);
 			if (
 				refs &&
@@ -412,10 +415,10 @@
 
 			const isMoving = run.phase !== 'waiting' && !frame.done;
 			if (!frame.done) {
-				for (const edgeKey of live.edgeKeys) {
-					const existing = dashOffsetByEdge.get(edgeKey);
+				for (const pathKey of live.pathKeys) {
+					const existing = dashOffsetByPath.get(pathKey);
 					if (!existing || isMoving || !existing.moving) {
-						dashOffsetByEdge.set(edgeKey, { offset: frame.dashOffset, moving: isMoving });
+						dashOffsetByPath.set(pathKey, { offset: frame.dashOffset, moving: isMoving });
 					}
 				}
 
@@ -507,8 +510,8 @@
 			}
 		}
 
-		for (const [edgeKey, el] of runningWireEls.entries()) {
-			const entry = dashOffsetByEdge.get(edgeKey);
+		for (const [pathKey, el] of runningWireEls.entries()) {
+			const entry = dashOffsetByPath.get(pathKey);
 			if (entry !== undefined) {
 				el.setAttribute('stroke-dashoffset', entry.offset);
 			}
@@ -648,9 +651,12 @@
 	data-dog-style={dogStyle}
 	data-active-dog-count={runs.length}
 	data-waiting-dog-count={waitingRunCount}
+	data-stage-height={model.height}
+	data-route-count={model.routeCount}
 	data-chained-layout={model.isChainedLayout ? 'true' : 'false'}
 	data-has-static-exit={model.hasStaticExit ? 'true' : 'false'}
-	class="relative h-[312px] overflow-hidden rounded-[22px] border-[0.5px] border-[var(--m-stage-card-border)] bg-[var(--m-stage-bg)] {model.isChainedLayout
+	style="height: {model.height}px;"
+	class="relative overflow-hidden rounded-[22px] border-[0.5px] border-[var(--m-stage-card-border)] bg-[var(--m-stage-bg)] {model.isChainedLayout
 		? 'mx-2'
 		: 'mx-3'}"
 >
@@ -661,38 +667,87 @@
 		fill="none"
 		aria-hidden="true"
 	>
-		{#each baseWires as wire (wire.id)}
-			<path
-				data-stage-wire="base"
-				data-wire-id={wire.id}
-				d={wire.d}
-				stroke={inactiveWireStroke(wire.kind)}
-				stroke-width="1.6"
-				stroke-linecap="round"
-			/>
-		{/each}
+		{#if hasForegroundRoutes}
+			<!-- Quiet background relationship wires recede softly behind active/focused routes -->
+			{#each backgroundWires as wire (wire.edgeKey ?? wire.id)}
+				<path
+					data-stage-wire="background"
+					data-wire-id={wire.edgeKey ?? wire.id}
+					d={wire.d}
+					stroke="var(--m-wire-muted)"
+					stroke-width="1.15"
+					opacity={backgroundWireOpacity}
+					stroke-linecap="round"
+				/>
+			{/each}
+		{:else}
+			<!-- Static mode: traceable route-colored lines with subtle crossing halo -->
+			{#each staticWires as wire (wire.id)}
+				{#if (wire.orderIndex ?? 0) > 0 || staticWires.length <= 24}
+					<path
+						data-stage-wire="halo"
+						d={wire.d}
+						stroke="var(--m-stage-bg)"
+						stroke-width={staticWireWidth + 1.5}
+						opacity="0.74"
+						stroke-linecap="round"
+					/>
+				{/if}
+				<path
+					data-stage-wire="base"
+					data-wire-id={wire.edgeKey ?? wire.id}
+					data-route-key={wire.routeKey}
+					data-route-color={wire.color}
+					d={wire.d}
+					stroke={inactiveWireStroke(wire)}
+					stroke-width={staticWireWidth}
+					opacity={staticWireOpacity}
+					stroke-linecap="round"
+				/>
+			{/each}
+		{/if}
 
 		{#each focusedOnlyWires as wire (wire.id)}
 			<path
-				data-stage-wire="focused"
-				data-wire-id={wire.id}
+				data-stage-wire="focused-halo"
 				d={wire.d}
-				stroke={activeWireStroke(wire.kind)}
-				stroke-width="1.9"
-				stroke-dasharray="3.6 3.2"
+				stroke="var(--m-stage-bg)"
+				stroke-width="3.4"
+				opacity="0.78"
+				stroke-linecap="round"
+			/>
+			<path
+				data-stage-wire="focused"
+				data-wire-id={wire.edgeKey ?? wire.id}
+				data-route-key={wire.routeKey}
+				data-route-color={wire.color}
+				d={wire.d}
+				stroke={activeWireStroke(wire)}
+				stroke-width="1.85"
+				stroke-dasharray="4.2 3.2"
 				stroke-linecap="round"
 			/>
 		{/each}
 
-		{#each runningWires as [edgeKey, entry] (edgeKey)}
+		{#each runningWires as entry (entry.pathKey)}
 			<path
-				use:registerRunningWire={edgeKey}
-				data-stage-wire="running"
-				data-wire-id={edgeKey}
+				data-stage-wire="running-halo"
 				d={entry.wire.d}
-				stroke={activeWireStroke(entry.wire.kind)}
+				stroke="var(--m-stage-bg)"
+				stroke-width="3.6"
+				opacity="0.82"
+				stroke-linecap="round"
+			/>
+			<path
+				use:registerRunningWire={entry.pathKey}
+				data-stage-wire="running"
+				data-wire-id={entry.edgeKey}
+				data-route-key={entry.routeKey}
+				data-route-color={entry.color}
+				d={entry.wire.d}
+				stroke={entry.color}
 				stroke-width="1.9"
-				stroke-dasharray="3.6 3.2"
+				stroke-dasharray="4.2 3.2"
 				stroke-linecap="round"
 			/>
 		{/each}
