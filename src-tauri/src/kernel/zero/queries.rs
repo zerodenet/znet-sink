@@ -16,8 +16,8 @@ use crate::models::gui_core::{
 
 use super::parsing::{
     normalize_optional, parse_capabilities, parse_connection, parse_connection_list,
-    parse_feature_runtime_status, parse_health, parse_policy_groups, parse_stats, string_at,
-    unwrap_call_result,
+    parse_feature_runtime_status, parse_health_response, parse_policy_groups, parse_stats,
+    response_kernel_version, string_at, unwrap_call_result,
 };
 
 const DEFAULT_CONNECTION_LIMIT: u32 = 100;
@@ -45,20 +45,23 @@ pub(crate) fn parse_runtime_identity(value: &Value) -> AppResult<KernelRuntimeId
 
 /// Query detailed kernel health (version, uptime, etc.).
 pub async fn core_health(options: Option<CoreIpcOptions>) -> AppResult<GuiCoreHealth> {
-    let value = query_variant(json!({"health": {}}), "health", options).await?;
-    Ok(parse_health(&value))
+    let call = protocol::get_health(options).await?;
+    parse_health_response(call.response, call.error)
 }
 
 /// Fast liveness check — ping first, then optionally enrich with health.
 pub async fn core_readiness_health(options: Option<CoreIpcOptions>) -> AppResult<GuiCoreHealth> {
     let ping = protocol::ping(options.clone()).await?;
+    let ping_version = ping.response.as_ref().and_then(response_kernel_version);
     unwrap_call_result(ping.response, ping.error)?;
 
-    match query_variant_with_timeout(json!({"health": {}}), "health", 2_000, options).await {
-        Ok(value) => Ok(parse_health(&value)),
+    let mut options = options.unwrap_or_default();
+    options.timeout_ms = Some(2_000);
+    match core_health(Some(options)).await {
+        Ok(health) => Ok(health),
         Err(_) => Ok(GuiCoreHealth {
             healthy: true,
-            engine_version: None,
+            engine_version: ping_version,
             started_at_unix_ms: None,
             outbound_devices: Vec::new(),
         }),
@@ -295,19 +298,6 @@ async fn query_variant(
     options: Option<CoreIpcOptions>,
 ) -> AppResult<Value> {
     query_value(request, variant, options).await
-}
-
-async fn query_variant_with_timeout(
-    request: Value,
-    variant: &str,
-    timeout_ms: u64,
-    options: Option<CoreIpcOptions>,
-) -> AppResult<Value> {
-    let mut opts = options.unwrap_or_default();
-    opts.timeout_ms = Some(timeout_ms);
-    let call = protocol::query(request, Some(opts)).await?;
-    let response = unwrap_call_result(call.response, call.error)?;
-    unwrap_query_variant_wrapped(response, variant)
 }
 
 /// Unwrap the externally-tagged QueryResponse variant from a `result` value.

@@ -120,3 +120,80 @@ fn real_kernel_version_matrix() {
         );
     }
 }
+
+#[test]
+fn health_response_uses_running_kernel_envelope_version() {
+    let health = parse_health_response(
+        Some(json!({
+            "ok": true, "version": "v0.0.3-dev.202612090001",
+            "result": {"health": {"healthy": false, "engine_build_id": "old",
+                "started_at_unix_ms": 42}}
+        })),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        health.engine_version.as_deref(),
+        Some("0.0.3-dev.202612090001")
+    );
+    assert!(!health.healthy);
+    assert_eq!(health.started_at_unix_ms, Some(42));
+}
+
+#[test]
+fn health_response_preserves_old_kernel_versions_and_unknown_state() {
+    for version in [Value::Null, json!(""), json!("  "), json!(7), json!("v")] {
+        let health = parse_health_response(
+            Some(json!({
+                "ok": true, "version": version,
+                "result": {"health": {"engine_build_id": "v0.0.2"}}
+            })),
+            None,
+        )
+        .unwrap();
+        assert_eq!(health.engine_version.as_deref(), Some("0.0.2"));
+    }
+    let health = parse_health_response(Some(json!({"healthy": true})), None).unwrap();
+    assert_eq!(health.engine_version, None);
+    let health = parse_health_response(
+        Some(json!({
+            "ok": true, "result": {"healthy": true, "engine_version": "0.0.2"}
+        })),
+        None,
+    )
+    .unwrap();
+    assert_eq!(health.engine_version.as_deref(), Some("0.0.2"));
+}
+
+#[test]
+fn health_response_version_does_not_hide_failed_requests() {
+    assert!(parse_health_response(
+        Some(json!({
+            "ok": false, "version": "0.0.3", "error": {"message": "failed"}
+        })),
+        None
+    )
+    .is_err());
+    assert!(parse_health_response(
+        Some(json!({"ok": true, "version": "0.0.3"})),
+        Some(AppError::internal("transport failed"))
+    )
+    .is_err());
+    assert!(parse_health_response(None, None).is_err());
+}
+
+#[test]
+fn ping_version_is_available_without_health_payload() {
+    assert_eq!(
+        response_kernel_version(&json!({
+            "ok": true, "version": "0.0.3", "result": {"pong": true}
+        }))
+        .as_deref(),
+        Some("0.0.3")
+    );
+    assert_eq!(response_kernel_version(&json!({"ok": true})), None);
+    assert_eq!(
+        response_kernel_version(&json!({"ok": false, "version": "0.0.3"})),
+        None
+    );
+}

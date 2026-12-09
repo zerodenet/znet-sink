@@ -80,6 +80,32 @@ pub fn unwrap_query_variant(response: Value, variant: &str) -> AppResult<Value> 
 
 // ── Parsers ─────────────────────────────────────────────────────────
 
+/// Read product metadata before the generic envelope decoder discards it.
+/// Never use locally compiled API constants as the connected kernel's version.
+pub(super) fn response_kernel_version(response: &Value) -> Option<String> {
+    if response.get("ok").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    normalize_version(normalize_optional(
+        response
+            .get("version")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    ))
+    .filter(|version| !version.is_empty())
+}
+
+pub(super) fn parse_health_response(
+    response: Option<Value>,
+    error: Option<AppError>,
+) -> AppResult<GuiCoreHealth> {
+    let version = response.as_ref().and_then(response_kernel_version);
+    let result = unwrap_call_result(response, error)?;
+    let mut health = parse_health(result.get("health").unwrap_or(&result));
+    health.engine_version = version.or(health.engine_version);
+    Ok(health)
+}
+
 pub fn parse_health(value: &Value) -> GuiCoreHealth {
     GuiCoreHealth {
         healthy: bool_at(value, &["healthy"]).unwrap_or(true),
