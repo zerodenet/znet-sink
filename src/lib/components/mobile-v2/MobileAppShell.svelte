@@ -62,6 +62,7 @@
 	import StaticExitProxyView from './settings/StaticExitProxyView.svelte';
 	import BatteryView from './settings/BatteryView.svelte';
 	import ThemeSettingsView from './settings/ThemeSettingsView.svelte';
+	import ConnectionAnimationSettingsView from './settings/ConnectionAnimationSettingsView.svelte';
 	import ClientUpdateView from './settings/ClientUpdateView.svelte';
 	import AboutView from './settings/AboutView.svelte';
 	import LogsView from './settings/LogsView.svelte';
@@ -477,6 +478,8 @@
 					<BatteryView />
 				{:else if activeRoute.page === 'theme-settings'}
 					<ThemeSettingsView />
+				{:else if activeRoute.page === 'connection-animation-settings'}
+					<ConnectionAnimationSettingsView />
 				{:else if activeRoute.page === 'client-update'}
 					<ClientUpdateView />
 				{:else if activeRoute.page === 'about'}

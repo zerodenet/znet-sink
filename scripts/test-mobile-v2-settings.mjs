@@ -74,7 +74,7 @@ function loadPureHelpersFromState(dnsConfigHelpers, coreErrorHelpers) {
     'setDnsMode',
     'validateDnsDraft',
     'getAppErrorInfo',
-    `${jsSlice}\nreturn { validateRemoteDnsInput, validateOptionalDnsInput, formatDnsServerToRemoteDns, parseDnsExcludeDomains, formatMobileDnsSummary, readMobileDnsFromConfig, createRecommendedMobileDnsDraft, buildMobileDnsDraft, computeDnsSnapshotDigest, checkDnsConcurrency, buildMobileDnsPatch, readEffectiveTunDualStack, readEffectiveTunMtu, readEffectiveTunSniff, readEffectiveTunSniffOverrideDestination, readTunBypassLanFromConfig, mergeBypassLanRules, DEFAULT_URL_TEST_URL, DEFAULT_URL_TEST_TOLERANCE_MS, DEFAULT_LOCAL_PROXY_HOST, DEFAULT_LOCAL_PROXY_PORT, DEFAULT_TUN_MTU, MIN_TUN_MTU, MAX_TUN_MTU, URL_TEST_PRESETS, validateUrlTestUrl, validateUrlTestTolerance, formatUrlTestHostSubtitle, isValidLocalProxyHost, validateLocalProxyEndpoint, buildLocalProxyPartialPatch, buildUrlTestPartialPatch, formatLocalProxyEndpoint, formatMixedEndpointSummary, validateTunMtu, parseCustomBypassRules, extractCustomBypassRules, buildBypassConfigWithCustomRules, OVERVIEW_MBPS_TO_BPS, overviewRateMbToBps, extractMobileSpeedSeries, validateProfileWebsiteUrl, validateSubscriptionHttpUrl, buildSubscriptionImportPayload, formatFlowCloseError, summarizeFlowCloseReceipt, resolvePowerOrbTapAction, summarizeCloseConnectionsOutcome, isDnsConflictError, validateDnsSavePreconditions, validateBatchCloseInventoryId, formatMobileErrorMessage, resolveMobileLivePollingScope, resolveMobileSessionBytes, resolveMobileConnectionVisualState, shouldApplyLiveSessionUpdate, resolveMobileProxyMode, shouldMobilePowerToggleDisconnect, resolveMobilePowerOpAction, commitPlatformSnapshot, MOBILE_TOAST_DURATION_MS, inferMobileToastTone, createMobileToastPayload, resolveAndroidTunToggleOutcome, applySubscriptionReceiptToProfile, mergeProxyConfigsWithSubscriptions };`,
+    `${jsSlice}\nreturn { CONNECTION_DOG_OPTIONS, isConnectionDogStyle, getConnectionDogLabel, validateRemoteDnsInput, validateOptionalDnsInput, formatDnsServerToRemoteDns, parseDnsExcludeDomains, formatMobileDnsSummary, readMobileDnsFromConfig, createRecommendedMobileDnsDraft, buildMobileDnsDraft, computeDnsSnapshotDigest, checkDnsConcurrency, buildMobileDnsPatch, readEffectiveTunDualStack, readEffectiveTunMtu, readEffectiveTunSniff, readEffectiveTunSniffOverrideDestination, readTunBypassLanFromConfig, mergeBypassLanRules, DEFAULT_URL_TEST_URL, DEFAULT_URL_TEST_TOLERANCE_MS, DEFAULT_LOCAL_PROXY_HOST, DEFAULT_LOCAL_PROXY_PORT, DEFAULT_TUN_MTU, MIN_TUN_MTU, MAX_TUN_MTU, URL_TEST_PRESETS, validateUrlTestUrl, validateUrlTestTolerance, formatUrlTestHostSubtitle, isValidLocalProxyHost, validateLocalProxyEndpoint, buildLocalProxyPartialPatch, buildUrlTestPartialPatch, formatLocalProxyEndpoint, formatMixedEndpointSummary, validateTunMtu, parseCustomBypassRules, extractCustomBypassRules, buildBypassConfigWithCustomRules, OVERVIEW_MBPS_TO_BPS, overviewRateMbToBps, extractMobileSpeedSeries, validateProfileWebsiteUrl, validateSubscriptionHttpUrl, buildSubscriptionImportPayload, formatFlowCloseError, summarizeFlowCloseReceipt, resolvePowerOrbTapAction, summarizeCloseConnectionsOutcome, isDnsConflictError, validateDnsSavePreconditions, validateBatchCloseInventoryId, formatMobileErrorMessage, resolveMobileLivePollingScope, resolveMobileSessionBytes, resolveMobileConnectionVisualState, shouldApplyLiveSessionUpdate, resolveMobileProxyMode, shouldMobilePowerToggleDisconnect, resolveMobilePowerOpAction, commitPlatformSnapshot, MOBILE_TOAST_DURATION_MS, inferMobileToastTone, createMobileToastPayload, resolveAndroidTunToggleOutcome, applySubscriptionReceiptToProfile, mergeProxyConfigsWithSubscriptions };`,
   );
   return factory(
     bypassDefaults,
@@ -6740,18 +6740,65 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.match(stateSrc, /connectionsSortMode = \$state<ConnectionSortMode>\('latest'\);/);
   assert.match(stateSrc, /connectionsTrafficSortDir = \$state<ConnectionTrafficDirection>\('desc'\);/);
 
-  // 4. SettingsView places 连接动画 directly below 节点图标 under 外观 with 小黄狗 / 小黑狗 / 棕耳狗 persisted via localStorage
+  // 4. SettingsView places 连接动画 directly below 节点图标 under 外观 as a standalone entry row (no segmented control), routing to ConnectionAnimationSettingsView with Yellow / Black / Cocoa persisted via localStorage
+  const animViewSrc = readFileSync('src/lib/components/mobile-v2/settings/ConnectionAnimationSettingsView.svelte', 'utf8');
+  const dogFrontSrc = readFileSync('src/lib/components/mobile-v2/settings/ConnectionDogFront.svelte', 'utf8');
+
   const iconIdx = settingsSrc.indexOf('节点图标');
   const animIdx = settingsSrc.indexOf('连接动画');
   const aboutIdx = settingsSrc.indexOf('<!-- 关于 -->');
   assert.ok(iconIdx > 0 && animIdx > iconIdx && animIdx < aboutIdx, '连接动画 must appear directly below 节点图标 inside 外观');
   assert.match(settingsSrc, /选择连接页的跑动动画/);
-  assert.doesNotMatch(settingsSrc, /连接页小狗|黑白狗|默认小黄狗/);
-  assert.match(settingsSrc, /mobileApp\.connectionDogStyle/);
-  assert.match(settingsSrc, /mobileApp\.setConnectionDogStyle/);
-  assert.match(settingsSrc, /value="yellow"[^>]*>小黄狗</);
-  assert.match(settingsSrc, /value="black"[^>]*>小黑狗</);
-  assert.match(settingsSrc, /value="brown"[^>]*>棕耳狗</);
+  assert.match(settingsSrc, /mobileNav\.open\('connection-animation-settings'\)/);
+  assert.match(settingsSrc, /getConnectionDogLabel\(mobileApp\.connectionDogStyle\)/);
+  assert.match(settingsSrc, /bg-m-tile-orange/);
+  assert.match(settingsSrc, /<Dog\b/);
+  assert.doesNotMatch(settingsSrc, /连接页小狗|黑白狗|默认小黄狗|小黄狗|小黑狗|棕耳狗/);
+  assert.doesNotMatch(settingsSrc, /aria-label="连接动画"/, '连接动画 row must not render an inline segmented control');
+  // 节点图标 row stays untouched with 字母 / 国旗
+  assert.match(settingsSrc, /aria-label="节点图标"/);
+  assert.match(settingsSrc, /value="letter">字母</);
+  assert.match(settingsSrc, /value="flag">国旗</);
+
+  // Navigation, history sync, and MobileAppShell wiring
+  assert.match(navSrc, /'connection-animation-settings'/);
+  assert.match(historySyncSrc, /'connection-animation-settings'/);
+  assert.match(shellSrc, /import ConnectionAnimationSettingsView from '\.\/settings\/ConnectionAnimationSettingsView\.svelte'/);
+  assert.match(shellSrc, /activeRoute\.page === 'connection-animation-settings'/);
+  assert.match(shellSrc, /<ConnectionAnimationSettingsView \/>/);
+
+  // Standalone ConnectionAnimationSettingsView contract
+  assert.match(animViewSrc, /<MobileSubHeader title="连接动画" \/>/);
+  assert.match(animViewSrc, /选择动画/);
+  assert.match(animViewSrc, /RadioGroup\.Root/);
+  assert.match(animViewSrc, /RadioGroup\.Item/);
+  assert.match(animViewSrc, /grid-cols-3/);
+  assert.match(animViewSrc, /<ConnectionDogFront\b/);
+  assert.match(animViewSrc, /mobileApp\.connectionDogStyle/);
+  assert.match(animViewSrc, /mobileApp\.setConnectionDogStyle/);
+  assert.match(animViewSrc, /ring-2 ring-m-blue/);
+  assert.match(animViewSrc, /<Check\b/);
+  assert.doesNotMatch(animViewSrc, /当前效果预览|3D|寄居蟹|小黄狗|小黑狗|棕耳狗|ConnectionDogStage|Clash|Karing|示例数据|演示数据/);
+  assert.doesNotMatch(animViewSrc, /<style\b|backdrop-filter|backdrop-blur|\bdemoMode\b|data-mobile-compact|\bfont-bold\b/);
+  assert.doesNotMatch(dogFrontSrc, /<style\b|backdrop-filter|backdrop-blur|ConnectionDogStage/);
+
+  // Pure options & label mapping (yellow -> Yellow, black -> Black, brown -> Cocoa)
+  assert.deepEqual(
+    helpers.CONNECTION_DOG_OPTIONS.map((o) => [o.id, o.label]),
+    [
+      ['yellow', 'Yellow'],
+      ['black', 'Black'],
+      ['brown', 'Cocoa'],
+    ],
+  );
+  assert.equal(helpers.getConnectionDogLabel('yellow'), 'Yellow');
+  assert.equal(helpers.getConnectionDogLabel('black'), 'Black');
+  assert.equal(helpers.getConnectionDogLabel('brown'), 'Cocoa');
+  assert.equal(helpers.isConnectionDogStyle('yellow'), true);
+  assert.equal(helpers.isConnectionDogStyle('black'), true);
+  assert.equal(helpers.isConnectionDogStyle('brown'), true);
+  assert.equal(helpers.isConnectionDogStyle('crab'), false);
+
   assert.match(stateSrc, /const PREF_CONNECTION_DOG_KEY = 'zero\.mobile\.connectionDogStyle';/);
   assert.match(stateSrc, /export type ConnectionDogStyle = 'yellow' \| 'black' \| 'brown';/);
   assert.match(stateSrc, /connectionDogStyle = \$state<ConnectionDogStyle>\('yellow'\);/);

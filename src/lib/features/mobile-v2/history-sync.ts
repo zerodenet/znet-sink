@@ -104,6 +104,7 @@ const VALID_PAGES = new Set<MobileV2Page>([
 	'static-exit-proxy',
 	'battery',
 	'theme-settings',
+	'connection-animation-settings',
 	'client-update',
 	'about',
 	'logs',

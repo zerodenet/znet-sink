@@ -160,6 +160,33 @@ export type OptionalDnsValidationResult =
   | { ok: true; empty: false; normalized: string; server: DnsServerConfig }
   | { ok: false; error: string };
 
+export interface ConnectionDogOption {
+  id: ConnectionDogStyle;
+  label: string;
+}
+
+export const CONNECTION_DOG_OPTIONS: readonly ConnectionDogOption[] = [
+  { id: 'yellow', label: 'Yellow' },
+  { id: 'black', label: 'Black' },
+  { id: 'brown', label: 'Cocoa' },
+];
+
+export function isConnectionDogStyle(value: unknown): value is ConnectionDogStyle {
+  return value === 'yellow' || value === 'black' || value === 'brown';
+}
+
+export function getConnectionDogLabel(style: ConnectionDogStyle): string {
+  switch (style) {
+    case 'black':
+      return 'Black';
+    case 'brown':
+      return 'Cocoa';
+    case 'yellow':
+    default:
+      return 'Yellow';
+  }
+}
+
 export interface MobileDnsSnapshot {
   mode: DnsMode;
   dnsHijack: boolean;

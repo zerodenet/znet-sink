@@ -29,8 +29,8 @@
 	import {
 		formatMixedEndpointSummary,
 		formatMobileDnsSummary,
+		getConnectionDogLabel,
 		mobileApp,
-		type ConnectionDogStyle,
 		type NodeIconStyle,
 	} from '$lib/features/mobile-v2/state.svelte';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
@@ -80,6 +80,7 @@
 			'内核未接入'
 		);
 	});
+	const connectionDogLabel = $derived(getConnectionDogLabel(mobileApp.connectionDogStyle));
 	let scrolled = $state(false);
 </script>
 
@@ -537,33 +538,26 @@
 			</SegmentedControl.Root>
 		</div>
 
-		<div class="m-divider-row flex flex-col gap-2.5 px-4 py-2.5">
-			<div class="flex items-center gap-3">
-				<span class="grid size-[30px] flex-none place-items-center rounded-[var(--m-r-tile)] bg-m-tile-orange text-m-tile-fg" aria-hidden="true">
-					<Dog size={18} strokeWidth={1.75} />
+		<button
+			data-slot="surface-button"
+			type="button"
+			class="m-divider-row flex min-h-[60px] w-full items-center gap-3 px-4 py-2.5 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+			onclick={() => mobileNav.open('connection-animation-settings')}
+		>
+			<span class="grid size-[30px] flex-none place-items-center rounded-[var(--m-r-tile)] bg-m-tile-orange text-m-tile-fg" aria-hidden="true">
+				<Dog size={18} strokeWidth={1.75} />
+			</span>
+			<span class="min-w-0 flex-1">
+				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">连接动画</span>
+				<span class="block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+					选择连接页的跑动动画
 				</span>
-				<div class="min-w-0 flex-1">
-					<div class="text-[16px] leading-[22px] font-normal tracking-normal text-m-text">连接动画</div>
-					<div class="truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-						选择连接页的跑动动画
-					</div>
-				</div>
-			</div>
-			<div class="pl-[42px]">
-				<SegmentedControl.Root
-					variant="mobile"
-					compact={true}
-					class="grid w-full grid-cols-3"
-					value={mobileApp.connectionDogStyle}
-					onValueChange={(v) => mobileApp.setConnectionDogStyle(v as ConnectionDogStyle)}
-					aria-label="连接动画"
-				>
-					<SegmentedControl.Item size="mobile-compact" value="yellow" class="min-w-0 px-2">小黄狗</SegmentedControl.Item>
-					<SegmentedControl.Item size="mobile-compact" value="black" class="min-w-0 px-2">小黑狗</SegmentedControl.Item>
-					<SegmentedControl.Item size="mobile-compact" value="brown" class="min-w-0 px-2">棕耳狗</SegmentedControl.Item>
-				</SegmentedControl.Root>
-			</div>
-		</div>
+			</span>
+			<span class="flex-none text-[15px] leading-[20px] font-normal text-m-sub">
+				{connectionDogLabel}
+			</span>
+			<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
+		</button>
 	</Card>
 
 	<!-- 关于 -->
