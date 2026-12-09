@@ -9486,6 +9486,22 @@ test('mobile-v2 node probe uses outbound kind, filters invalid tags, and reports
   assert.match(groupDetailSrc, /resolveGroupSelectedNode\(/);
   assert.match(groupDetailSrc, /mobileApp\.isGroupProbing\(member\.subGroup\.name\)/);
   assert.match(groupDetailSrc, /formatLatencyText\(member\.node\.delayMs,\s*member\.node\.alive,\s*member\.node\.probeErrorKind\)/);
+
+  // GroupDetailView: in-page member search (entry icon, query filter, clear/exit, empty state, total count kept)
+  assert.match(groupDetailSrc, /aria-label="搜索成员"/);
+  assert.match(groupDetailSrc, /aria-label="清空搜索"/);
+  // Compact inline search lives in the member card header row: an icon when closed, a small pill when open.
+  // No separate full-width search row and no 取消 button.
+  assert.match(groupDetailSrc, /data-group-member-search="closed"/);
+  assert.match(groupDetailSrc, /data-group-member-search="open"/);
+  assert.match(groupDetailSrc, /rounded-full border-0 bg-m-fill/);
+  assert.match(groupDetailSrc, /onblur=\{handleSearchBlur\}/);
+  assert.doesNotMatch(groupDetailSrc, /取消/);
+  assert.match(groupDetailSrc, /#each filteredMembers as member \(member\.tag\)/);
+  assert.match(groupDetailSrc, /没有匹配的节点/);
+  assert.match(groupDetailSrc, /const filteredMembers = \$derived\.by\(\(\): DetailMember\[\]/);
+  // unit-agnostic: "个成员" (this branch) and "个节点" (feat/mobile-group-count) are both acceptable
+  assert.match(groupDetailSrc, /\{memberItems\.length\} 个(成员|节点)/);
 });
 
 test('mobile-v2 Android 10+ system proxy capability and toggle outcome are authoritative', () => {

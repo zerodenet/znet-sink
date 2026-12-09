@@ -1,6 +1,7 @@
 <script lang="ts">
-	import { Check, Layers, LoaderCircle } from '@lucide/svelte';
+	import { Check, Layers, LoaderCircle, Search, X } from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
+	import { Input } from '$lib/components/ui/input';
 	import MobileSubHeader from '$lib/components/mobile-v2/shared/MobileSubHeader.svelte';
 	import RegionBadge from '$lib/components/mobile-v2/shared/RegionBadge.svelte';
 	import type { MobileNodeItem, MobilePolicyGroup } from '$lib/features/mobile-v2/demo-data';
@@ -19,6 +20,24 @@
 	}: {
 		groupName?: string;
 	} = $props();
+
+	let searchOpen = $state(false);
+	let query = $state('');
+	let inputRef = $state<HTMLInputElement | null>(null);
+
+	$effect(() => {
+		if (searchOpen && inputRef) inputRef.focus();
+	});
+
+	function exitSearch() {
+		searchOpen = false;
+		query = '';
+	}
+
+	function handleSearchBlur() {
+		// Keep the inline field open while it still filters; collapse only when empty.
+		if (!query.trim()) exitSearch();
+	}
 
 	type DetailMember =
 		| { kind: 'node'; tag: string; node: MobileNodeItem }
@@ -131,6 +150,22 @@
 		];
 	});
 
+	const filteredMembers = $derived.by((): DetailMember[] => {
+		const keyword = query.trim().toLowerCase();
+		if (!keyword) return memberItems;
+		return memberItems.filter((member) => {
+			const displayName =
+				member.kind === 'subgroup'
+					? member.subGroup.name
+					: cleanNodeDisplayName(member.tag);
+			return (
+				displayName.toLowerCase().includes(keyword) ||
+				cleanNodeDisplayName(member.tag).toLowerCase().includes(keyword) ||
+				member.tag.toLowerCase().includes(keyword)
+			);
+		});
+	});
+
 	const isProbingGroup = $derived(group ? mobileApp.isGroupProbing(group.name) : false);
 	const hasProbeRecord = $derived(group ? group.lastProbeAtMs > 0 : false);
 	const selectedNode = $derived(resolveGroupSelectedNode(group));
@@ -146,6 +181,60 @@
 			: '—',
 	);
 </script>
+
+{#snippet searchBtn()}
+	{#if !searchOpen}
+		<button
+			data-slot="surface-button"
+			data-mobile-compact=""
+			data-group-member-search="closed"
+			type="button"
+			aria-label="搜索成员"
+			class="relative -mr-[1.5px] flex h-8 w-8 flex-none items-center justify-end rounded-full text-m-muted after:absolute after:-inset-1 after:content-[''] active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+			onclick={() => {
+				searchOpen = true;
+			}}
+		>
+			<Search size={17} strokeWidth={1.9} aria-hidden="true" />
+		</button>
+	{/if}
+{/snippet}
+
+{#snippet searchField()}
+	<div
+		data-group-member-search="open"
+		class="relative flex h-[30px] w-[152px] max-w-[58%] flex-none items-center"
+	>
+		<Search
+			size={13}
+			strokeWidth={2}
+			class="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-m-muted"
+			aria-hidden="true"
+		/>
+		<Input
+			bind:ref={inputRef}
+			type="search"
+			bind:value={query}
+			placeholder="搜索成员"
+			aria-label="搜索成员"
+			class="h-[30px] w-full rounded-full border-0 bg-m-fill pr-7 pl-7 text-[13px] leading-[18px] font-normal tracking-normal text-m-text shadow-none placeholder:text-m-placeholder focus-visible:border-transparent focus-visible:shadow-none focus-visible:outline-none"
+			onblur={handleSearchBlur}
+		/>
+		{#if query.length > 0}
+			<button
+				data-slot="surface-button"
+				data-mobile-compact=""
+				type="button"
+				aria-label="清空搜索"
+				class="absolute top-1/2 right-0.5 grid size-6 -translate-y-1/2 place-items-center rounded-full text-m-muted active:bg-m-line focus-visible:outline-none"
+				onpointerdown={(event) => event.preventDefault()}
+				onclick={exitSearch}
+			>
+				<X size={13} strokeWidth={2} aria-hidden="true" />
+			</button>
+		{/if}
+	</div>
+{/snippet}
 
 {#snippet probeBtn()}
 	{#if group}
@@ -212,20 +301,31 @@
 			</Card>
 
 			<Card variant="mobile" class="mx-4 pb-1.5">
-				<div class="px-4 pt-3 pb-2">
-					<div class="text-[17px] leading-[22px] font-semibold tracking-normal text-m-text">成员</div>
-					<div class="mt-0.5 text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-						点选即可切换当前出站
+				<div class="flex items-center justify-between gap-3 px-4 pt-3 pb-2">
+					<div class="min-w-0 flex-1">
+						<div class="truncate text-[17px] leading-[22px] font-semibold tracking-normal text-m-text">成员</div>
+						<div class="mt-0.5 truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+							点选即可切换当前出站
+						</div>
 					</div>
+					{#if searchOpen}
+						{@render searchField()}
+					{:else}
+						{@render searchBtn()}
+					{/if}
 				</div>
 
 				{#if memberItems.length === 0}
 					<p class="px-4 py-5 text-center text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
 						该策略组暂无成员节点
 					</p>
+				{:else if filteredMembers.length === 0}
+					<p class="px-4 py-5 text-center text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+						没有匹配的节点
+					</p>
 				{:else}
 					<div class="m-divider-list m-divider-inset-badge">
-						{#each memberItems as member (member.tag)}
+						{#each filteredMembers as member (member.tag)}
 							{@const isSelected = group.selected === member.tag}
 							<div class="m-divider-row px-2 py-0.5">
 								<button
