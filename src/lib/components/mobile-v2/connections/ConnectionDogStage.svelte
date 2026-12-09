@@ -819,6 +819,7 @@
 				data-return-ready={run.returnReady ? 'true' : 'false'}
 				data-continue-transferring={run.continueTransferring ? 'true' : 'false'}
 				data-speed-multiplier={run.speedMultiplier.toFixed(3)}
+				data-segment-duration-ms={run.lockedSegmentDurationMs}
 				data-effective-rate-bps={run.effectiveRateBps !== null ? String(Math.round(run.effectiveRateBps)) : ''}
 				data-waiting-station={run.phase === 'waiting'
 					? run.stationIds[run.stationIds.length - 1]

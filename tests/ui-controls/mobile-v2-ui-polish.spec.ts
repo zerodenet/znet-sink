@@ -677,8 +677,8 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     ]);
     await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'returning');
     await expect(blackChainedDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '1');
-    // Because throughputDownBps > 0 remains active, Black chained dog starts Trip 2 outbound along the exact same 4-col route
-    await expect(blackChainedDog).toHaveAttribute('data-trip-count', '2', { timeout: 6000 });
+    // Because throughputDownBps > 0 remains active, Black chained dog keeps its Trip 1 locked speed (~6600ms) on return, then starts Trip 2 outbound along the exact same 4-col route
+    await expect(blackChainedDog).toHaveAttribute('data-trip-count', '2', { timeout: 8500 });
     await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'outbound');
     await expect(blackChainedDog).toHaveAttribute(
       'data-route-stations',
@@ -939,7 +939,8 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(stage).toHaveAttribute('data-active-dog-count', '0');
   });
 
-  test('ConnectionDogStage scales animal speed, gait cadence, and smooth transitions continuously with per-connection network speed across all 4 styles (and honors reduced motion)', async ({ page }) => {
+  test('ConnectionDogStage locks per-trip speed & gait at departure across outbound and return, ignores mid-trip speed swings, and re-locks on next trip across all 4 styles (and honors reduced motion)', async ({ page }) => {
+    test.setTimeout(75_000);
     const baseTime = Date.now() - 30_000;
     const seedYt = {
       flowId: 'speed-seed-yt',
@@ -999,7 +1000,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     const stage = page.locator('[data-connections-dog-stage]');
     await expect(stage).toBeVisible();
 
-    // Verify per-connection speed contrast & gait scaling across all 4 styles: Yellow, Black, Cocoa ('brown'), Crab
+    // Verify departure speed contrast, strict mid-trip speed lock (outbound + return), and Trip 2 re-lock across all 4 styles
     for (const style of ['yellow', 'black', 'brown', 'crab'] as const) {
       await page.evaluate((nextStyle) => {
         (
@@ -1051,12 +1052,16 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       await expect(slowActor).toHaveCount(1);
       await expect(fastActor).toHaveCount(1);
 
-      // Sample at ~320ms while both are running across wire 1: fast actor leads far ahead with much higher speed & gait cadence
+      // Sample at ~320ms while both run across wire 1: fast actor leads far ahead with much higher locked speed & gait cadence
       await page.waitForTimeout(320);
-      const slowSpeed = Number(await slowActor.getAttribute('data-speed-multiplier'));
-      const fastSpeed = Number(await fastActor.getAttribute('data-speed-multiplier'));
-      const slowSegMs = Number(await slowActor.getAttribute('data-segment-duration-ms'));
-      const fastSegMs = Number(await fastActor.getAttribute('data-segment-duration-ms'));
+      const slowLockedSpeedAttr = await slowActor.getAttribute('data-speed-multiplier');
+      const slowLockedSegAttr = await slowActor.getAttribute('data-segment-duration-ms');
+      const fastLockedSpeedAttr = await fastActor.getAttribute('data-speed-multiplier');
+      const fastLockedSegAttr = await fastActor.getAttribute('data-segment-duration-ms');
+      const slowSpeed = Number(slowLockedSpeedAttr);
+      const fastSpeed = Number(fastLockedSpeedAttr);
+      const slowSegMs = Number(slowLockedSegAttr);
+      const fastSegMs = Number(fastLockedSegAttr);
       const slowProg = Number(await slowActor.getAttribute('data-leg-progress'));
       const fastProg = Number(await fastActor.getAttribute('data-leg-progress'));
       const slowGait = Number(await slowActor.getAttribute('data-gait-phase'));
@@ -1068,41 +1073,88 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       expect(fastProg).toBeGreaterThan(slowProg * 2.5);
       expect(fastGait).toBeGreaterThan(slowGait * 2.5);
 
-      // Fast actor finishes 2-segment outbound (~1073ms) and waits visibly while slow actor (~3883ms) is still outbound!
+      // Fast actor finishes 2-segment outbound (~1073ms) and waits visibly while slow actor (~3872ms) is still outbound!
       await expect(fastActor).toHaveAttribute('data-run-phase', 'waiting', { timeout: 1800 });
       await expect(slowActor).toHaveAttribute('data-run-phase', 'outbound');
 
-      // Mid-leg speed surge on the slow actor (2 KB/s -> 12 MB/s): sample continuously across the change to verify ZERO teleport / ZERO reversal
+      // Mid-outbound extreme speed swing on slowActor (2 KB/s -> 15 MB/s -> 500 B/s):
+      // speed & segment duration MUST stay strictly locked, progress MUST stay monotonic without jumping or speeding up
       const progressSamples: number[] = [];
-      const speedSamples: number[] = [];
+      const speedSamples: string[] = [];
+      const segSamples: string[] = [];
+      await pushConnections([
+        seedYt,
+        seedChrome,
+        { ...slowFlow, throughputUpBps: 15_000_000 },
+        fastFlow,
+      ]);
       for (let i = 0; i < 4; i += 1) {
         progressSamples.push(Number(await slowActor.getAttribute('data-leg-progress')));
-        speedSamples.push(Number(await slowActor.getAttribute('data-speed-multiplier')));
-        await page.waitForTimeout(35);
+        speedSamples.push((await slowActor.getAttribute('data-speed-multiplier')) ?? '');
+        segSamples.push((await slowActor.getAttribute('data-segment-duration-ms')) ?? '');
+        await page.waitForTimeout(45);
       }
       await pushConnections([
         seedYt,
         seedChrome,
-        { ...slowFlow, throughputUpBps: 12_000_000 },
+        { ...slowFlow, throughputUpBps: 500 },
         fastFlow,
       ]);
-      for (let i = 0; i < 8; i += 1) {
+      for (let i = 0; i < 4; i += 1) {
         const phase = await slowActor.getAttribute('data-run-phase');
         if (phase !== 'outbound') break;
         progressSamples.push(Number(await slowActor.getAttribute('data-leg-progress')));
-        speedSamples.push(Number(await slowActor.getAttribute('data-speed-multiplier')));
+        speedSamples.push((await slowActor.getAttribute('data-speed-multiplier')) ?? '');
+        segSamples.push((await slowActor.getAttribute('data-segment-duration-ms')) ?? '');
         await page.waitForTimeout(45);
       }
       for (let i = 1; i < progressSamples.length; i += 1) {
         expect(progressSamples[i]).toBeGreaterThanOrEqual(progressSamples[i - 1]);
-        expect(progressSamples[i] - progressSamples[i - 1]).toBeLessThan(0.22);
+        expect(progressSamples[i] - progressSamples[i - 1]).toBeLessThan(0.08);
       }
-      expect(speedSamples[speedSamples.length - 1]).toBeGreaterThan(speedSamples[0] * 1.4);
+      for (const s of speedSamples) expect(s).toBe(slowLockedSpeedAttr);
+      for (const seg of segSamples) expect(seg).toBe(slowLockedSegAttr);
 
-      // Clean up both flows by closing them while waiting/finishing
-      await expect(slowActor).toHaveAttribute('data-run-phase', 'waiting', { timeout: 3000 });
+      // Slow actor finishes outbound at locked slow speed and enters 'waiting'
+      await expect(slowActor).toHaveAttribute('data-run-phase', 'waiting', { timeout: 4500 });
+      await expect(slowActor).toHaveAttribute('data-speed-multiplier', slowLockedSpeedAttr!);
+
+      // Return data arrives at opposite speeds (slowActor gets 20 MB/s, fastActor gets 1 KB/s):
+      // BOTH must return at their own Trip 1 locked starting speeds!
+      await pushConnections([
+        seedYt,
+        seedChrome,
+        { ...slowFlow, bytesDown: 4_000_000, throughputDownBps: 20_000_000, throughputUpBps: 0 },
+        { ...fastFlow, bytesDown: 4_096, throughputDownBps: 1_000, throughputUpBps: 0 },
+      ]);
+      await expect(slowActor).toHaveAttribute('data-run-phase', 'returning');
+      await expect(fastActor).toHaveAttribute('data-run-phase', 'returning');
+      await expect(slowActor).toHaveAttribute('data-speed-multiplier', slowLockedSpeedAttr!);
+      await expect(slowActor).toHaveAttribute('data-segment-duration-ms', slowLockedSegAttr!);
+      await expect(fastActor).toHaveAttribute('data-speed-multiplier', fastLockedSpeedAttr!);
+      await expect(fastActor).toHaveAttribute('data-segment-duration-ms', fastLockedSegAttr!);
+
+      // Fast actor finishes Trip 1 return quickly (~1073ms) and starts Trip 2 locked at its now-slow 1 KB/s rate!
+      await expect(fastActor).toHaveAttribute('data-trip-count', '2', { timeout: 2200 });
+      await expect(fastActor).toHaveAttribute('data-run-phase', 'outbound');
+      const fastTrip2Speed = Number(await fastActor.getAttribute('data-speed-multiplier'));
+      const fastTrip2SegMs = Number(await fastActor.getAttribute('data-segment-duration-ms'));
+      expect(fastTrip2Speed).toBeLessThan(0.7);
+      expect(fastTrip2SegMs).toBeGreaterThan(1800);
+
+      // Slow actor is still returning at its locked slow speed until Trip 1 finishes, then starts Trip 2 locked at 20 MB/s!
+      await expect(slowActor).toHaveAttribute('data-trip-count', '1');
+      await expect(slowActor).toHaveAttribute('data-speed-multiplier', slowLockedSpeedAttr!);
+      await expect(slowActor).toHaveAttribute('data-trip-count', '2', { timeout: 4500 });
+      await expect(slowActor).toHaveAttribute('data-run-phase', 'outbound');
+      const slowTrip2Speed = Number(await slowActor.getAttribute('data-speed-multiplier'));
+      const slowTrip2SegMs = Number(await slowActor.getAttribute('data-segment-duration-ms'));
+      expect(slowTrip2Speed).toBeGreaterThan(2.2);
+      expect(slowTrip2SegMs).toBeLessThan(560);
+
+      // Clean up both flows cleanly
       await pushConnections([seedYt, seedChrome]);
-      await expect(stage.locator('[data-dog-actor]')).toHaveCount(0, { timeout: 1500 });
+      await expect(stage.locator('[data-dog-actor]')).toHaveCount(0, { timeout: 5500 });
     }
 
     // Reduced motion keeps fixed calm timing (650ms/leg) even for a 50 MB/s connection

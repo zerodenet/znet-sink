@@ -1,10 +1,9 @@
 import type { MobileConnectionItem } from './demo-data';
 import {
   getStageAnimationLegDurationMs,
+  getStageAnimationSegmentDurationMs,
   getStageAnimationSpeedMultiplier,
-  integrateStageSpeedMotion,
   REDUCED_MOTION_LEG_DURATION_MS,
-  solveStageSpeedCrossingDtMs,
   STAGE_BASE_SEGMENT_DURATION_MS,
   type CubicSegment,
   type StageAnimationPhase,
@@ -127,19 +126,15 @@ export interface StageAnimationRun {
   startedAtMs: number;
   /** Whether this run runs under prefers-reduced-motion (fixed calm timing, independent of speed). */
   reducedMotion: boolean;
-  /** Checkpoint timestamp (ms) at which phaseProgress and speedMultiplier were committed. */
-  stateAtMs: number;
-  /** Committed normalized progress in [0, 1] along the current moving leg at stateAtMs. */
-  phaseProgress: number;
-  /** Instantaneous speed multiplier (relative to 1200ms/segment baseline) at stateAtMs. */
+  /** Locked speed multiplier (relative to 1200ms/segment baseline) fixed when the current trip departed. */
   speedMultiplier: number;
-  /** Target speed multiplier derived from this flow's current directional rate. */
-  targetSpeedMultiplier: number;
-  /** Effective single-connection directional rate (B/s) driving targetSpeedMultiplier, or null if unknown. */
+  /** Locked per-segment duration (ms) fixed when the current trip departed. */
+  lockedSegmentDurationMs: number;
+  /** Single-connection rate (B/s) sampled when the current trip departed, or null if unknown / reduced-motion. */
   effectiveRateBps: number | null;
-  /** Projected duration (ms) for the outbound leg along this flow's route at its current rate. */
+  /** Locked duration (ms) for the outbound leg of the current trip. */
   outboundDurationMs: number;
-  /** Projected duration (ms) for the return leg along this flow's route at its current rate. */
+  /** Locked duration (ms) for the return leg of the current trip (matches outboundDurationMs). */
   returnDurationMs: number;
   /** Baseline downloadBytes for detecting return data on the current trip (0 on trip 1; latest observed on subsequent trips). */
   baselineDownloadBytes: number;
@@ -1603,55 +1598,41 @@ export function hasConnectionOngoingTransfer(
 }
 
 const RATE_ZERO_HOLD_MIN_DT_MS = 250;
-const SPEED_CHANGE_EPSILON = 0.005;
 
 /**
- * Resolve the single-connection effective throughput (B/s) driving a stage animation leg:
- * - 'outbound': tracks upload or overall transfer speed (up + down when active; equals up
- *   when down is 0/absent and seamlessly uses active down when up is 0/absent).
- * - 'returning': tracks download speed (down when > 0, falling back to active up if
- *   download rate is temporarily 0 or absent).
- * - 'waiting': returns active download or upload rate (informational only; actor stays stationary).
- * Returns null when neither direction has an explicit or byte-delta rate yet.
+ * Resolve the single-connection throughput (B/s) sampled when a trip departs to lock
+ * constant movement speed and gait cadence across the entire outbound -> waiting -> returning trip:
+ * - Uses active upload + download throughput (up + down) so upload-only starts,
+ *   download-heavy subsequent trips, and bidirectional flows start at their real pace.
+ * - Returns null when neither direction has an explicit or byte-delta rate yet
+ *   (uses the neutral 1200ms/segment baseline).
  */
-export function resolveStageDirectionalRateBps(
-  phase: StageAnimationPhase,
+export function resolveTripStartRateBps(
   downBps: number | null,
   upBps: number | null,
 ): number | null {
   const d = validRateBps(downBps);
   const u = validRateBps(upBps);
   if (d === null && u === null) return null;
-  const down = d ?? 0;
-  const up = u ?? 0;
-  if (phase === 'returning') {
-    if (down > 0) return down;
-    if (up > 0) return up;
-    return 0;
-  }
-  if (phase === 'outbound') {
-    return up + down;
-  }
-  if (down > 0) return down;
-  if (up > 0) return up;
-  return 0;
+  return (d ?? 0) + (u ?? 0);
 }
 
 /**
- * Evaluate continuous progress and smoothed speed for a stage run at timestamp nowMs.
- * Uses exact closed-form integration from the run's last committed checkpoint so mid-leg
- * speed changes never teleport, skip progress, or reverse direction.
+ * Evaluate constant-speed progress and locked speed telemetry for a stage run at timestamp nowMs.
+ * Because each trip locks its speed at departure and never changes mid-trip or on return start,
+ * progress and gait cadence advance strictly linearly with zero acceleration, deceleration,
+ * teleporting, or direction reversal.
  */
 export function evaluateStageRunMotion(
   run: Pick<
     StageAnimationRun,
     | 'phase'
     | 'phaseStartedAtMs'
-    | 'stateAtMs'
-    | 'phaseProgress'
     | 'speedMultiplier'
-    | 'targetSpeedMultiplier'
+    | 'lockedSegmentDurationMs'
     | 'effectiveRateBps'
+    | 'outboundDurationMs'
+    | 'returnDurationMs'
     | 'reducedMotion'
     | 'segments'
   >,
@@ -1660,27 +1641,27 @@ export function evaluateStageRunMotion(
 ): StageRunMotionState {
   const reducedMotion = Boolean(options.reducedMotion || run.reducedMotion);
   const segCount = Math.max(1, run.segments.length);
+  const lockedSpeed = reducedMotion ? 1 : Math.max(0.01, run.speedMultiplier || 1);
+  const lockedSegDurationMs = reducedMotion
+    ? REDUCED_MOTION_LEG_DURATION_MS
+    : run.lockedSegmentDurationMs > 0
+      ? run.lockedSegmentDurationMs
+      : Math.round(STAGE_BASE_SEGMENT_DURATION_MS / lockedSpeed);
 
   if (run.phase === 'waiting') {
-    const targetSpeed = reducedMotion ? 1 : Math.max(0.01, run.targetSpeedMultiplier || 1);
     return {
       progress: 0,
-      speedMultiplier: 0,
-      segmentDurationMs: reducedMotion
-        ? REDUCED_MOTION_LEG_DURATION_MS
-        : Math.round(STAGE_BASE_SEGMENT_DURATION_MS / targetSpeed),
+      speedMultiplier: lockedSpeed,
+      segmentDurationMs: lockedSegDurationMs,
       effectiveRateBps: reducedMotion ? null : run.effectiveRateBps,
     };
   }
 
   if (!Number.isFinite(nowMs) || nowMs < run.phaseStartedAtMs) {
-    const speed = reducedMotion ? 1 : Math.max(0.01, run.speedMultiplier || 1);
     return {
       progress: -1,
-      speedMultiplier: speed,
-      segmentDurationMs: reducedMotion
-        ? REDUCED_MOTION_LEG_DURATION_MS
-        : Math.round(STAGE_BASE_SEGMENT_DURATION_MS / speed),
+      speedMultiplier: lockedSpeed,
+      segmentDurationMs: lockedSegDurationMs,
       effectiveRateBps: reducedMotion ? null : run.effectiveRateBps,
     };
   }
@@ -1694,123 +1675,66 @@ export function evaluateStageRunMotion(
     };
   }
 
-  const baseLegMs = STAGE_BASE_SEGMENT_DURATION_MS * segCount;
-  const anchorMs = Math.max(run.stateAtMs, run.phaseStartedAtMs);
-  const dtMs = Math.max(0, nowMs - anchorMs);
-  const integrated = integrateStageSpeedMotion(
-    run.speedMultiplier,
-    run.targetSpeedMultiplier,
-    dtMs,
-  );
+  const legDurationMs =
+    run.phase === 'returning' ? run.returnDurationMs : run.outboundDurationMs;
+  const effectiveLegMs =
+    legDurationMs > 0 ? legDurationMs : Math.round(lockedSegDurationMs * segCount);
+
   return {
-    progress: run.phaseProgress + integrated.integratedBaseMs / baseLegMs,
-    speedMultiplier: integrated.speedMultiplier,
-    segmentDurationMs: Math.round(STAGE_BASE_SEGMENT_DURATION_MS / integrated.speedMultiplier),
+    progress: effectiveLegMs > 0 ? (nowMs - run.phaseStartedAtMs) / effectiveLegMs : 1,
+    speedMultiplier: lockedSpeed,
+    segmentDurationMs: lockedSegDurationMs,
     effectiveRateBps: run.effectiveRateBps,
   };
 }
 
-function commitStageRunMotion(run: StageAnimationRun, nowMs: number): void {
-  if (run.phase === 'waiting' || run.reducedMotion) return;
-  if (!Number.isFinite(nowMs) || nowMs <= run.phaseStartedAtMs) return;
-  const anchorMs = Math.max(run.stateAtMs, run.phaseStartedAtMs);
-  if (nowMs <= anchorMs) return;
-  const motion = evaluateStageRunMotion(run, nowMs);
-  run.phaseProgress = Math.max(run.phaseProgress, motion.progress);
-  run.speedMultiplier = motion.speedMultiplier;
-  run.stateAtMs = nowMs;
-}
-
-function syncRunTargetSpeed(
-  run: StageAnimationRun,
-  nowMs: number,
-  options: { immediate?: boolean } = {},
-): boolean {
+function lockRunTripSpeed(run: StageAnimationRun, rateBps: number | null): void {
   if (run.reducedMotion) {
     run.effectiveRateBps = null;
     run.speedMultiplier = 1;
-    run.targetSpeedMultiplier = 1;
+    run.lockedSegmentDurationMs = REDUCED_MOTION_LEG_DURATION_MS;
     run.outboundDurationMs = REDUCED_MOTION_LEG_DURATION_MS;
     run.returnDurationMs = REDUCED_MOTION_LEG_DURATION_MS;
-    return false;
+    return;
   }
-
   const segCount = Math.max(1, run.segments.length);
-  const effectiveRate = resolveStageDirectionalRateBps(
-    run.phase,
-    run.resolvedDownBps,
-    run.resolvedUpBps,
-  );
-  const nextTargetSpeed = getStageAnimationSpeedMultiplier(effectiveRate);
-  const nextLegDurationMs = getStageAnimationLegDurationMs(segCount, effectiveRate);
-
-  if (run.phase === 'waiting') {
-    run.effectiveRateBps = effectiveRate;
-    run.targetSpeedMultiplier = nextTargetSpeed;
-    run.returnDurationMs = getStageAnimationLegDurationMs(
-      segCount,
-      resolveStageDirectionalRateBps('returning', run.resolvedDownBps, run.resolvedUpBps),
-    );
-    return false;
-  }
-
-  const speedChanged = Math.abs(nextTargetSpeed - run.targetSpeedMultiplier) > SPEED_CHANGE_EPSILON;
-  const rateChanged = run.effectiveRateBps !== effectiveRate;
-
-  if (options.immediate || nowMs <= run.phaseStartedAtMs) {
-    run.speedMultiplier = nextTargetSpeed;
-    run.targetSpeedMultiplier = nextTargetSpeed;
-    run.effectiveRateBps = effectiveRate;
-    if (run.phase === 'returning') {
-      run.returnDurationMs = nextLegDurationMs;
-    } else {
-      run.outboundDurationMs = nextLegDurationMs;
-    }
-    return speedChanged;
-  }
-
-  if (!speedChanged) {
-    if (rateChanged) {
-      run.effectiveRateBps = effectiveRate;
-    }
-    return false;
-  }
-
-  commitStageRunMotion(run, nowMs);
-  run.targetSpeedMultiplier = nextTargetSpeed;
-  run.effectiveRateBps = effectiveRate;
-  if (run.phase === 'returning') {
-    run.returnDurationMs = nextLegDurationMs;
-  } else {
-    run.outboundDurationMs = nextLegDurationMs;
-  }
-  return true;
+  const segmentDurationMs = getStageAnimationSegmentDurationMs(rateBps);
+  const legDurationMs = getStageAnimationLegDurationMs(segCount, rateBps);
+  run.effectiveRateBps = rateBps;
+  run.lockedSegmentDurationMs = Math.round(segmentDurationMs);
+  run.speedMultiplier = getStageAnimationSpeedMultiplier(rateBps);
+  run.outboundDurationMs = legDurationMs;
+  run.returnDurationMs = legDurationMs;
 }
 
 function beginReturnPhase(run: StageAnimationRun, startedAtMs: number): void {
   run.phase = 'returning';
   run.phaseStartedAtMs = startedAtMs;
-  run.stateAtMs = startedAtMs;
-  run.phaseProgress = 0;
   run.returnBaselineDownloadBytes = run.lastObservedDownloadBytes;
   run.returnBaselineUploadBytes = run.lastObservedUploadBytes;
   run.continueTransferring =
     !run.flowClosed && (run.lastThroughputDownBps > 0 || run.lastThroughputUpBps > 0);
-  syncRunTargetSpeed(run, startedAtMs, { immediate: true });
+  // Keep this trip's locked speed (speedMultiplier, lockedSegmentDurationMs, effectiveRateBps,
+  // outboundDurationMs, returnDurationMs) strictly unchanged across outbound and return.
 }
 
-function beginNextOutboundTrip(run: StageAnimationRun, startedAtMs: number): void {
+function beginNextOutboundTrip(
+  run: StageAnimationRun,
+  startedAtMs: number,
+  reducedMotion = false,
+): void {
   run.phase = 'outbound';
   run.tripCount += 1;
   run.phaseStartedAtMs = startedAtMs;
-  run.stateAtMs = startedAtMs;
-  run.phaseProgress = 0;
+  if (reducedMotion) {
+    run.reducedMotion = true;
+  }
   run.baselineDownloadBytes = run.lastObservedDownloadBytes;
   run.returnBaselineDownloadBytes = run.lastObservedDownloadBytes;
   run.returnBaselineUploadBytes = run.lastObservedUploadBytes;
   run.returnReady = false;
   run.continueTransferring = false;
-  syncRunTargetSpeed(run, startedAtMs, { immediate: true });
+  lockRunTripSpeed(run, resolveTripStartRateBps(run.resolvedDownBps, run.resolvedUpBps));
 }
 
 export function createStageAnimationQueue(): StageAnimationQueueState {
@@ -1957,17 +1881,16 @@ export function enqueueStageAnimationRuns(
     const explicitUp = validRateBps(flow.throughputUpBps);
     const initialDownRate = readPositiveRateBps(flow.throughputDownBps);
     const initialUpRate = readPositiveRateBps(flow.throughputUpBps);
-    const outboundRate = resolveStageDirectionalRateBps('outbound', explicitDown, explicitUp);
-    const returnRate = resolveStageDirectionalRateBps('returning', explicitDown, explicitUp);
+    const tripStartRate = resolveTripStartRateBps(explicitDown, explicitUp);
+    const lockedSegmentDurationMs = reducedMotion
+      ? REDUCED_MOTION_LEG_DURATION_MS
+      : Math.round(getStageAnimationSegmentDurationMs(tripStartRate));
     const initialSpeedMultiplier = reducedMotion
       ? 1
-      : getStageAnimationSpeedMultiplier(outboundRate);
-    const outboundDurationMs = reducedMotion
+      : getStageAnimationSpeedMultiplier(tripStartRate);
+    const lockedLegDurationMs = reducedMotion
       ? REDUCED_MOTION_LEG_DURATION_MS
-      : getStageAnimationLegDurationMs(route.segments.length, outboundRate);
-    const returnDurationMs = reducedMotion
-      ? REDUCED_MOTION_LEG_DURATION_MS
-      : getStageAnimationLegDurationMs(route.segments.length, returnRate);
+      : getStageAnimationLegDurationMs(route.segments.length, tripStartRate);
     const returnReady = hasConnectionReturnData(flow, 0);
 
     const run: StageAnimationRun = {
@@ -1978,13 +1901,11 @@ export function enqueueStageAnimationRuns(
       phaseStartedAtMs: startAt,
       startedAtMs: startAt,
       reducedMotion,
-      stateAtMs: startAt,
-      phaseProgress: 0,
       speedMultiplier: initialSpeedMultiplier,
-      targetSpeedMultiplier: initialSpeedMultiplier,
-      effectiveRateBps: reducedMotion ? null : outboundRate,
-      outboundDurationMs,
-      returnDurationMs,
+      lockedSegmentDurationMs,
+      effectiveRateBps: reducedMotion ? null : tripStartRate,
+      outboundDurationMs: lockedLegDurationMs,
+      returnDurationMs: lockedLegDurationMs,
       baselineDownloadBytes: 0,
       lastObservedDownloadBytes: initialDownBytes,
       lastObservedUploadBytes: initialUpBytes,
@@ -2124,7 +2045,6 @@ export function reconcileStageAnimationRuns(
       run.lastThroughputDownBps = downRate;
       run.lastThroughputUpBps = upRate;
 
-      let transitionedToReturn = false;
       if (run.phase === 'returning') {
         let nextContinue = run.continueTransferring;
         if (bytesGrewThisSample || hasPositiveRate) {
@@ -2149,13 +2069,11 @@ export function reconcileStageAnimationRuns(
         changed = true;
         if (run.phase === 'waiting') {
           beginReturnPhase(run, nowMs);
-          transitionedToReturn = true;
         }
       }
 
-      if (!transitionedToReturn && syncRunTargetSpeed(run, nowMs)) {
-        changed = true;
-      }
+      // Intentionally do NOT modify the current trip's locked speed during outbound, waiting,
+      // or returning; resolvedDownBps/resolvedUpBps are sampled only when a new trip departs.
       nextRuns.push(run);
     } else {
       if (!run.flowClosed) {
@@ -2204,26 +2122,9 @@ export function advanceStageAnimationRuns(
       const motion = evaluateStageRunMotion(run, nowMs, { reducedMotion: isReduced });
       if (motion.progress >= 1) {
         changed = true;
-        let transitionAtMs = nowMs;
-        if (isReduced) {
-          const endMs = run.phaseStartedAtMs + REDUCED_MOTION_LEG_DURATION_MS;
-          transitionAtMs = nowMs - endMs <= 120 ? endMs : nowMs;
-        } else {
-          const segCount = Math.max(1, run.segments.length);
-          const baseLegMs = STAGE_BASE_SEGMENT_DURATION_MS * segCount;
-          const anchorMs = Math.max(run.stateAtMs, run.phaseStartedAtMs);
-          const neededBaseMs = Math.max(0, 1 - run.phaseProgress) * baseLegMs;
-          const crossDt = solveStageSpeedCrossingDtMs(
-            neededBaseMs,
-            run.speedMultiplier,
-            run.targetSpeedMultiplier,
-            Math.max(0, nowMs - anchorMs),
-          );
-          if (crossDt !== null) {
-            const endMs = anchorMs + crossDt;
-            transitionAtMs = nowMs - endMs <= 120 ? endMs : nowMs;
-          }
-        }
+        const legDurationMs = isReduced ? REDUCED_MOTION_LEG_DURATION_MS : run.outboundDurationMs;
+        const endMs = run.phaseStartedAtMs + legDurationMs;
+        const transitionAtMs = nowMs - endMs <= 120 ? endMs : nowMs;
         if (run.returnReady) {
           beginReturnPhase(run, transitionAtMs);
           nextRuns.push(run);
@@ -2233,9 +2134,6 @@ export function advanceStageAnimationRuns(
         } else {
           run.phase = 'waiting';
           run.phaseStartedAtMs = transitionAtMs;
-          run.stateAtMs = transitionAtMs;
-          run.phaseProgress = 0;
-          run.speedMultiplier = 0;
           nextRuns.push(run);
         }
       } else {
@@ -2257,27 +2155,10 @@ export function advanceStageAnimationRuns(
       if (motion.progress >= 1) {
         changed = true;
         if (!run.flowClosed && run.continueTransferring) {
-          let transitionAtMs = nowMs;
-          if (isReduced) {
-            const endMs = run.phaseStartedAtMs + REDUCED_MOTION_LEG_DURATION_MS;
-            transitionAtMs = nowMs - endMs <= 120 ? endMs : nowMs;
-          } else {
-            const segCount = Math.max(1, run.segments.length);
-            const baseLegMs = STAGE_BASE_SEGMENT_DURATION_MS * segCount;
-            const anchorMs = Math.max(run.stateAtMs, run.phaseStartedAtMs);
-            const neededBaseMs = Math.max(0, 1 - run.phaseProgress) * baseLegMs;
-            const crossDt = solveStageSpeedCrossingDtMs(
-              neededBaseMs,
-              run.speedMultiplier,
-              run.targetSpeedMultiplier,
-              Math.max(0, nowMs - anchorMs),
-            );
-            if (crossDt !== null) {
-              const endMs = anchorMs + crossDt;
-              transitionAtMs = nowMs - endMs <= 120 ? endMs : nowMs;
-            }
-          }
-          beginNextOutboundTrip(run, transitionAtMs);
+          const legDurationMs = isReduced ? REDUCED_MOTION_LEG_DURATION_MS : run.returnDurationMs;
+          const endMs = run.phaseStartedAtMs + legDurationMs;
+          const transitionAtMs = nowMs - endMs <= 120 ? endMs : nowMs;
+          beginNextOutboundTrip(run, transitionAtMs, isReduced);
           nextRuns.push(run);
         }
         continue;
