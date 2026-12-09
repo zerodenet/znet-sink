@@ -225,6 +225,20 @@ fn windows_restore_server(backup: &ProxyBackup) -> Option<String> {
 }
 
 #[cfg(any(target_os = "windows", test))]
+fn windows_proxy_override_value(bypass: &[String]) -> AppResult<String> {
+    let value = bypass.join(";");
+    let max_len = crate::services::bypass::MAX_WINDOWS_PROXY_OVERRIDE_LEN;
+    if value.len() > max_len {
+        return Err(AppError::invalid_argument(format!(
+            "Windows 系统代理绕过列表展开后共 {} 字符，超过 WinINET 上限（{} 字符），已取消写入以避免系统代理配置被清空",
+            value.len(),
+            max_len
+        )));
+    }
+    Ok(value)
+}
+
+#[cfg(any(target_os = "windows", test))]
 fn windows_bypass_equal(actual: Option<&str>, expected: &[String]) -> bool {
     let entries = |value: &str| -> std::collections::BTreeSet<String> {
         value
@@ -658,6 +672,12 @@ fn set_proxy_platform(
     bypass: &[String],
 ) -> AppResult<()> {
     if enable {
+        let override_value = if bypass.is_empty() {
+            None
+        } else {
+            Some(windows_proxy_override_value(bypass)?)
+        };
+
         // Windows Settings exposes one manual proxy endpoint. A protocol map
         // such as `http=...;https=...;socks=...` is only partially supported
         // by consumers and is not round-trippable through the Settings UI.
@@ -666,10 +686,10 @@ fn set_proxy_platform(
         // Never send loopback or LAN traffic back into the local mixed
         // listener. This also protects adapters that appear after Wi-Fi is
         // enabled while the application proxy is already active.
-        if bypass.is_empty() {
-            delete_internet_setting("ProxyOverride");
+        if let Some(override_value) = override_value {
+            write_internet_setting_sz("ProxyOverride", &override_value)?;
         } else {
-            write_internet_setting_sz("ProxyOverride", &bypass.join(";"))?;
+            delete_internet_setting("ProxyOverride");
         }
 
         // A PAC script can take precedence over the manual proxy for some
@@ -1202,7 +1222,8 @@ mod tests {
     use super::{
         checked_gsettings_output, linux_bypass_literal, linux_bypass_values, macos_proxy_commands,
         networksetup_requires_admin, parse_linux_bypass_literal, parse_network_services,
-        windows_bypass_equal, windows_proxy_server, windows_restore_server, ProxyBackup,
+        windows_bypass_equal, windows_proxy_override_value, windows_proxy_server,
+        windows_restore_server, ProxyBackup,
     };
 
     #[test]
@@ -1282,6 +1303,20 @@ mod tests {
         assert!(!windows_bypass_equal(Some("<local>;127.*"), &expected));
         assert!(!windows_bypass_equal(None, &expected));
         assert!(windows_bypass_equal(None, &[]));
+    }
+
+    #[test]
+    fn windows_proxy_override_rejects_strings_exceeding_wininet_2064_char_limit() {
+        let ok_entries = vec!["localhost".into(), "127.*".into(), "<local>".into()];
+        assert_eq!(
+            windows_proxy_override_value(&ok_entries).unwrap(),
+            "localhost;127.*;<local>"
+        );
+        let oversized: Vec<String> = (0..220)
+            .map(|i| format!("host-{i:03}.internal.example"))
+            .collect();
+        let err = windows_proxy_override_value(&oversized).unwrap_err();
+        assert!(err.message.contains("2064"));
     }
 
     #[test]

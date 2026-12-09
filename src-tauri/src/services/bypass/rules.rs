@@ -243,7 +243,12 @@ pub(super) enum NativeProjection {
     Unsupported(String),
 }
 
-const MAX_WINDOWS_WILDCARD_EXPANSION: usize = 128;
+/// Per-CIDR wildcard expansion cap for Windows WinINET `ProxyOverride`.
+/// WinINET enforces a 2064-character total limit on `ProxyOverride`; expanding
+/// `/17` (128 entries, ~1664 chars) or `/18` (64 entries, ~832 chars) would
+/// rapidly exhaust or overflow that budget and cause Windows to wipe proxy
+/// settings. Cap single-CIDR expansion at 32 entries (`/11`–`/15`, `/19`–`/23`).
+const MAX_WINDOWS_WILDCARD_EXPANSION: usize = 32;
 
 pub(super) fn native_patterns_for(rule: &str, platform: SystemProxyPlatform) -> NativeProjection {
     let Ok(Some(cidr)) = parse_cidr_net(rule) else {

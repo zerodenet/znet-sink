@@ -20,6 +20,11 @@ use rules::{
 /// network side effects.
 pub const MAX_TUN_EXCLUDE_CIDRS: usize = 128;
 
+/// Hard WinINET character limit for `HKCU\...\Internet Settings\ProxyOverride`.
+/// Writing a longer value succeeds in the registry but causes Windows/WinINET
+/// to silently reject or clear proxy settings on refresh.
+pub const MAX_WINDOWS_PROXY_OVERRIDE_LEN: usize = 2064;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SystemProxyBypassProjection {
     pub patterns: Vec<String>,
@@ -89,14 +94,33 @@ pub fn project_system_proxy_bypass(
     let normalized = normalize_rules(&app.system_proxy.bypass_rules)?;
     let mut patterns = Vec::new();
     let mut unsupported = Vec::new();
+    let mut projected_len = 0usize;
     for rule in &normalized {
         match native_patterns_for(rule, platform) {
             NativeProjection::Patterns(items) => {
-                for item in items {
-                    if !patterns.contains(&item) {
-                        patterns.push(item);
-                    }
+                let new_items: Vec<String> = items
+                    .into_iter()
+                    .filter(|item| !patterns.contains(item))
+                    .collect();
+                if new_items.is_empty() {
+                    continue;
                 }
+                if platform == SystemProxyPlatform::Windows {
+                    let added_len: usize = new_items.iter().map(String::len).sum::<usize>()
+                        + new_items.len().saturating_sub(1)
+                        + usize::from(!patterns.is_empty());
+                    if projected_len + added_len > MAX_WINDOWS_PROXY_OVERRIDE_LEN {
+                        if let Ok(Some(cidr)) = parse_cidr_net(rule) {
+                            let canonical = cidr.format();
+                            if !unsupported.contains(&canonical) {
+                                unsupported.push(canonical);
+                            }
+                            continue;
+                        }
+                    }
+                    projected_len += added_len;
+                }
+                patterns.extend(new_items);
             }
             NativeProjection::Unsupported(cidr) => {
                 if !unsupported.contains(&cidr) {
@@ -245,10 +269,41 @@ mod tests {
         assert!(win.patterns.contains(&"192.168.0.*".to_string()));
         assert!(win.patterns.contains(&"192.168.2.*".to_string()));
         assert!(win.patterns.contains(&"192.168.3.*".to_string()));
-        assert!(win.patterns.contains(&"192.168.128.*".to_string()));
-        assert!(win.patterns.contains(&"192.168.255.*".to_string()));
         assert!(!win.patterns.contains(&"192.168.1.*".to_string()));
-        // Unrepresentable /28 and IPv6 prefix are explicitly reported, never silently dropped.
-        assert_eq!(win.unsupported, vec!["10.0.0.0/28", "fe80::/10"]);
+        assert!(win.patterns.join(";").len() <= MAX_WINDOWS_PROXY_OVERRIDE_LEN);
+        // Oversized /17 expansion (128 entries), unrepresentable /28, and IPv6
+        // prefix are explicitly reported so WinINET's 2064-char limit is never breached.
+        assert_eq!(
+            win.unsupported,
+            vec!["192.168.128.0/17", "10.0.0.0/28", "fe80::/10"]
+        );
+    }
+
+    #[test]
+    fn windows_projection_never_exceeds_wininet_2064_char_budget_for_cidrs() {
+        let mut app = AppConfig::default();
+        // Full 192.168.0.0/16 \ 192.168.1.0/24 split + defaults must stay <= 2064 chars.
+        let mut rules = vec![
+            "127.0.0.0/8".into(),
+            "::1/128".into(),
+            "10.0.0.0/8".into(),
+            "172.16.0.0/12".into(),
+            "169.254.0.0/16".into(),
+            "localhost".into(),
+            "<local>".into(),
+        ];
+        rules.extend(
+            subtract_cidrs(&["192.168.0.0/16".into()], &["192.168.1.0/24".into()]).unwrap(),
+        );
+        app.system_proxy.bypass_rules = rules;
+
+        let win = project_system_proxy_bypass(&app, SystemProxyPlatform::Windows).unwrap();
+        assert!(win.patterns.join(";").len() <= MAX_WINDOWS_PROXY_OVERRIDE_LEN);
+        assert!(win.patterns.contains(&"192.168.0.*".to_string()));
+        assert!(win.patterns.contains(&"192.168.2.*".to_string()));
+        assert!(win.patterns.contains(&"192.168.32.*".to_string()));
+        assert!(!win.patterns.contains(&"192.168.1.*".to_string()));
+        assert!(win.unsupported.contains(&"192.168.64.0/18".to_string()));
+        assert!(win.unsupported.contains(&"192.168.128.0/17".to_string()));
     }
 }
