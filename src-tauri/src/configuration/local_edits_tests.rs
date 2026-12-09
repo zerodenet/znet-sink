@@ -821,9 +821,13 @@ fn candidate_for_context_heals_untouched_corrupt_edits_while_rejecting_bad_new_i
     assert!(settings_strict(&healed, None, &json!({})).is_ok());
 
     // Resetting an unrelated card also self-heals untouched corrupt edits.
-    let reset_healed =
-        candidate_for_context(&corrupt, None, Edits::new(), &["urlTest.toleranceMs".into()])
-            .unwrap();
+    let reset_healed = candidate_for_context(
+        &corrupt,
+        None,
+        Edits::new(),
+        &["urlTest.toleranceMs".into()],
+    )
+    .unwrap();
     assert!(reset_healed.client_edits.as_ref().unwrap().is_empty());
 }
 
@@ -923,7 +927,8 @@ fn tun_dual_stack_fake_ip_validation_trims_cidrs_and_isolates_corrupt_bypass() {
         local_networks: true,
         rules: vec!["not a valid entry !!!".into()],
     });
-    let patch: AppConfigPatch = serde_json::from_value(json!({ "ui": { "theme": "dark" } })).unwrap();
+    let patch: AppConfigPatch =
+        serde_json::from_value(json!({ "ui": { "theme": "dark" } })).unwrap();
     let updated = crate::services::app_config::prepare_update(&corrupt_bypass, patch).unwrap();
     assert_eq!(updated.ui.theme, "dark");
 
@@ -961,9 +966,8 @@ fn tun_dual_stack_fake_ip_validation_trims_cidrs_and_isolates_corrupt_bypass() {
             }
         }
     });
-    let view =
-        settings_with_options(&AppConfig::default(), Some("p1"), &profile_dns_source, true)
-            .unwrap();
+    let view = settings_with_options(&AppConfig::default(), Some("p1"), &profile_dns_source, true)
+        .unwrap();
     assert_eq!(view["dns"]["enabled"], json!(true));
     assert_eq!(view["dns"]["config"]["default_server"], json!("prof"));
 }

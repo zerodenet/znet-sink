@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { tick } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import {
 		Check,
 		ChevronDown,
@@ -17,6 +17,7 @@
 	import * as Sheet from '$lib/components/ui/sheet';
 	import { Switch } from '$lib/components/ui/switch';
 	import {
+		AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY,
 		clampProfileName,
 		deriveSubscriptionNameFromUrl,
 		formatSubscriptionUserAgentLabel,
@@ -33,6 +34,7 @@
 		mobileApp,
 		validateProfileWebsiteUrl,
 	} from '$lib/features/mobile-v2/state.svelte';
+	import { readTextFromClipboard } from '$lib/services/clipboard';
 	import QrScanSheet from './QrScanSheet.svelte';
 
 	type AddTab = 'remote' | 'local';
@@ -70,8 +72,8 @@
 		onOpenChange?: (v: boolean) => void;
 	} = $props();
 
-	let activeTab = $state<AddTab>('remote');
-	let activeCard = $state<ActiveCardId | null>('remote-source');
+	let activeTab = $state<AddTab>(untrack(() => initialTab));
+	let activeCard = $state<ActiveCardId | null>(defaultCardForTab(untrack(() => initialTab)));
 	let remoteFooterHasBorder = $state(false);
 	let localFooterHasBorder = $state(false);
 	let remoteSource = $state('');
@@ -97,6 +99,7 @@
 
 	// Local tab state
 	let localName = $state('');
+	let autoLocalName = '';
 	let localAdvancedOpen = $state(false);
 	let localPreserveRules = $state(true);
 	let localPreferProfileDns = $state(false);
@@ -109,6 +112,22 @@
 	let clipboardError = $state<string | null>(null);
 	let submitError = $state<string | null>(null);
 	let submitting = $state(false);
+	let pasteSeq = 0;
+	let fileSeq = 0;
+	const feedback = $derived(submitError ?? clipboardError);
+
+	function clearFeedback() {
+		pasteSeq++;
+		pasting = false;
+		clipboardError = null;
+		submitError = null;
+	}
+
+	function clearPickedFile() {
+		pickedFile = null;
+		if (localName === autoLocalName) localName = '';
+		autoLocalName = '';
+	}
 
 	function defaultCardForTab(tab: AddTab): ActiveCardId | null {
 		return tab === 'local' ? null : 'remote-source';
@@ -153,22 +172,44 @@
 	}
 
 	function trackFooterBorder(node: HTMLElement, onChange: (visible: boolean) => void) {
-		const update = () => {
-			const hasOverflow = node.scrollHeight - node.clientHeight > 1;
-			const atBottom = node.scrollTop + node.clientHeight >= node.scrollHeight - 1;
-			onChange(hasOverflow && !atBottom);
+		let rafId: number | null = null;
+		let lastVisible: boolean | null = null;
+		const measure = () => {
+			const overflow = node.scrollHeight - node.clientHeight;
+			const remaining = node.scrollHeight - (node.scrollTop + node.clientHeight);
+			const nextVisible =
+				lastVisible === true ? overflow > 1 && remaining > 1 : overflow > 2 && remaining > 2;
+			if (nextVisible !== lastVisible) {
+				lastVisible = nextVisible;
+				onChange(nextVisible);
+			}
 		};
-		update();
-		node.addEventListener('scroll', update, { passive: true });
+		const scheduleUpdate = () => {
+			if (rafId !== null) return;
+			if (typeof requestAnimationFrame === 'undefined') {
+				measure();
+				return;
+			}
+			rafId = requestAnimationFrame(() => {
+				rafId = null;
+				measure();
+			});
+		};
+		measure();
+		node.addEventListener('scroll', scheduleUpdate, { passive: true });
 		const resizeObserver =
-			typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null;
+			typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleUpdate) : null;
 		resizeObserver?.observe(node);
 		const mutationObserver =
-			typeof MutationObserver !== 'undefined' ? new MutationObserver(update) : null;
+			typeof MutationObserver !== 'undefined' ? new MutationObserver(scheduleUpdate) : null;
 		mutationObserver?.observe(node, { childList: true, subtree: true });
 		return {
 			destroy() {
-				node.removeEventListener('scroll', update);
+				if (rafId !== null && typeof cancelAnimationFrame !== 'undefined') {
+					cancelAnimationFrame(rafId);
+					rafId = null;
+				}
+				node.removeEventListener('scroll', scheduleUpdate);
 				resizeObserver?.disconnect();
 				mutationObserver?.disconnect();
 				onChange(false);
@@ -180,12 +221,15 @@
 		if (open) {
 			activeTab = initialTab;
 			activeCard = defaultCardForTab(initialTab);
-			clipboardError = null;
-			submitError = null;
+			clearFeedback();
 			intervalPickerOpen = false;
 			uaPickerOpen = false;
 			qrScanOpen = false;
 		}
+		return () => {
+			pasteSeq++;
+			fileSeq++;
+		};
 	});
 
 	function closeSheet() {
@@ -219,6 +263,12 @@
 	}
 
 	const detected = $derived(detectSourceFormat(remoteSource));
+
+	$effect(() => {
+		if (detected?.valid && clipboardError) {
+			clipboardError = null;
+		}
+	});
 	const isRemoteUrlMode = $derived(!detected || detected.kind === 'url');
 	const websiteUrlValidation = $derived(validateProfileWebsiteUrl(websiteUrl));
 	const effectiveRemoteName = $derived(
@@ -264,53 +314,71 @@
 		intervalPickerOpen = false;
 		advancedOpen = false;
 		localName = '';
+		autoLocalName = '';
 		localAdvancedOpen = false;
 		localPreserveRules = true;
 		localPreferProfileDns = false;
 		pickedFile = null;
 		qrScanOpen = false;
-		clipboardError = null;
-		submitError = null;
+		clearFeedback();
+		fileSeq++;
 		activeCard = defaultCardForTab(activeTab);
 	}
 
-	function handleQrDetected(text: string) {
-		clipboardError = null;
-		submitError = null;
+	function setRemoteSource(text: string) {
+		if (remoteSource.trim() !== text.trim()) pendingSubscriptionId = null;
 		remoteSource = text;
 		syncRemoteNameFromSource(text);
 	}
 
+	function handleQrDetected(text: string) {
+		clearFeedback();
+		setRemoteSource(text);
+	}
+
 	async function handlePasteFromClipboard() {
-		if (pasting) return;
-		clipboardError = null;
-		submitError = null;
-		if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
-			clipboardError = '当前环境不支持读取系统剪贴板，请手动粘贴。';
-			mobileApp.showToast('当前环境不支持读取系统剪贴板');
-			return;
-		}
+		if (pasting || submitting) return;
+		clearFeedback();
+		const seq = pasteSeq;
 		pasting = true;
 		try {
-			const text = (await navigator.clipboard.readText()).trim();
-			if (!text) {
-				clipboardError = '系统剪贴板为空，请先复制订阅链接或配置内容。';
-				mobileApp.showToast('系统剪贴板为空');
+			const result = await readTextFromClipboard();
+			if (seq !== pasteSeq) return;
+			if (result.status === 'ok') {
+				const text = result.text.trim();
+				if (!text) {
+					clipboardError = '剪贴板为空，请先复制订阅链接或配置内容。';
+					return;
+				}
+				setRemoteSource(text);
 				return;
 			}
-			remoteSource = text;
-			syncRemoteNameFromSource(text);
-			mobileApp.showToast('已从剪贴板粘贴');
-		} catch {
-			clipboardError = '无法读取系统剪贴板，请检查权限或长按输入框粘贴。';
-			mobileApp.showToast('读取剪贴板失败，请检查权限');
+			if (result.status === 'empty') {
+				clipboardError = '剪贴板为空，请先复制订阅链接或配置内容。';
+				return;
+			}
+			if (result.status === 'unsupported') {
+				clipboardError = '当前环境不支持自动读取剪贴板，请长按输入框手动粘贴。';
+				return;
+			}
+			clipboardError =
+				result.reason === 'clipboard-too-large'
+					? '剪贴板内容过大，请改用本地文件导入。'
+					: '系统限制了剪贴板读取，请长按输入框手动粘贴。';
+		} catch (err) {
+			if (seq !== pasteSeq) return;
+			if (import.meta.env.DEV) {
+				console.debug('[profile-add] clipboard read failed', err instanceof Error ? err.name : 'unknown');
+			}
+			clipboardError = '读取剪贴板失败，请长按输入框手动粘贴。';
 		} finally {
-			pasting = false;
+			if (seq === pasteSeq) pasting = false;
 		}
 	}
 
 	async function handleSubmitRemote() {
 		if (!canSubmitRemote || !detected) return;
+		clearFeedback();
 		const trimmed = remoteSource.trim();
 		if (detected.kind === 'url' && !websiteUrlValidation.ok) {
 			advancedOpen = true;
@@ -326,7 +394,6 @@
 			}
 			return;
 		}
-		submitError = null;
 		submitting = true;
 		try {
 			let ok = false;
@@ -377,23 +444,27 @@
 	}
 
 	async function handleLocalFileChange(event: Event) {
-		const input = event.currentTarget as HTMLInputElement | null;
-		const file = input?.files?.[0];
-		if (!file) return;
-		submitError = null;
+		const input = event.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		if (!file || submitting) return;
+		input.value = '';
+		const seq = ++fileSeq;
+		clearFeedback();
+		clearPickedFile();
 		try {
 			const content = await file.text();
+			if (seq !== fileSeq) return;
 			const sizeKb = Math.max(1, Math.round(file.size / 1024));
 			pickedFile = { name: file.name, content, sizeKb };
 			if (!localName.trim()) {
-				localName = clampProfileName(file.name.replace(/\.(yaml|yml|json|txt)$/i, ''));
+				autoLocalName = clampProfileName(file.name.replace(/\.(yaml|yml|json|txt)$/i, ''));
+				localName = autoLocalName;
 			}
 			mobileApp.showToast('已选择文件', file.name);
 		} catch {
+			if (seq !== fileSeq) return;
+			clearPickedFile();
 			submitError = '读取本地文件失败，请重新选择文件。';
-			mobileApp.showToast('读取本地文件失败，请重试');
-		} finally {
-			if (input) input.value = '';
 		}
 	}
 
@@ -427,6 +498,7 @@
 
 	async function handleCreateEmptyLocal() {
 		if (submitting) return;
+		fileSeq++;
 		submitError = null;
 		submitting = true;
 		try {
@@ -449,6 +521,14 @@
 	}
 </script>
 
+{#snippet formFeedback()}
+	{#if feedback}
+		<p class="mb-2 rounded-xl bg-m-red-soft px-3 py-1.5 text-[12px] leading-[17px] font-medium text-m-red-text" role="alert">
+			{feedback}
+		</p>
+	{/if}
+{/snippet}
+
 <Sheet.Root
 	{open}
 	onOpenChange={(next) => {
@@ -460,8 +540,9 @@
 		onOpenChange?.(next);
 	}}
 >
-	<Sheet.Content variant="mobile" class="flex max-h-[88dvh] flex-col overflow-hidden">
-		<Sheet.Title class="mb-3 text-center text-[17px] leading-[22px] font-semibold tracking-[-0.015em] text-m-text">
+	<!-- Keep the slide animation, but never interpolate the form height when Android resizes for its keyboard. -->
+	<Sheet.Content variant="mobile" data-profile-add-sheet="" class="flex h-[88dvh] max-h-none flex-col overflow-hidden transition-none">
+		<Sheet.Title class="mb-3 shrink-0 text-center text-[17px] leading-[22px] font-semibold tracking-[-0.015em] text-m-text">
 			添加配置
 		</Sheet.Title>
 
@@ -471,28 +552,19 @@
 				variant="mobile"
 				value={activeTab}
 				onValueChange={(val) => {
-					if (val === 'remote' || val === 'local') {
+					if (!submitting && val !== activeTab && (val === 'remote' || val === 'local')) {
 						activeTab = val;
 						activeCard = defaultCardForTab(val);
-						clipboardError = null;
-						submitError = null;
+						clearFeedback();
+						fileSeq++;
 					}
 				}}
 				aria-label="配置来源"
 			>
-				<Segmented.Item value="remote" size="mobile">远程</Segmented.Item>
-				<Segmented.Item value="local" size="mobile">本地</Segmented.Item>
+				<Segmented.Item value="remote" size="mobile" disabled={submitting}>远程</Segmented.Item>
+				<Segmented.Item value="local" size="mobile" disabled={submitting}>本地</Segmented.Item>
 			</Segmented.Root>
 		</div>
-
-		{#if submitError}
-			<p
-				class="mb-2.5 shrink-0 rounded-xl bg-m-red-soft px-3.5 py-2.5 text-[12px] leading-[17px] font-medium text-m-red-text"
-				role="alert"
-			>
-				{submitError}
-			</p>
-		{/if}
 
 		{#if activeTab === 'remote'}
 			<div
@@ -519,7 +591,12 @@
 								id="profile-add-remote-source"
 								rows={1}
 								bind:value={remoteSource}
-								oninput={() => syncRemoteNameFromSource(remoteSource)}
+								oninput={() => {
+									clearFeedback();
+									pendingSubscriptionId = null;
+									syncRemoteNameFromSource(remoteSource);
+								}}
+								disabled={submitting}
 								placeholder="https://example.com/sub"
 								autocomplete="off"
 								autocapitalize="off"
@@ -543,8 +620,7 @@
 								aria-label="扫码添加订阅"
 								class="relative grid size-10 flex-none place-items-center rounded-xl text-m-blue transition-opacity duration-150 after:absolute after:-inset-0.5 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 								onclick={() => {
-									clipboardError = null;
-									submitError = null;
+									clearFeedback();
 									qrScanOpen = true;
 								}}
 							>
@@ -552,12 +628,6 @@
 							</button>
 						</div>
 					</div>
-
-					{#if clipboardError}
-						<p class="mb-2.5 px-1.5 text-[12px] leading-[17px] font-medium text-m-red-text" role="alert">
-							{clipboardError}
-						</p>
-					{/if}
 
 					<!-- Name Card -->
 					<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -587,6 +657,7 @@
 							bind:value={remoteName}
 							oninput={() => {
 								lastAutoFilledRemoteName = '';
+								submitError = null;
 							}}
 							placeholder="留空自动从链接识别"
 							autocomplete="off"
@@ -670,6 +741,10 @@
 								size="ios"
 								aria-label="使用代理拉取订阅"
 								bind:checked={useProxy}
+								onCheckedChange={() => {
+									submitError = null;
+								}}
+								disabled={submitting}
 							/>
 						</div>
 					</div>
@@ -784,8 +859,13 @@
 								<span class="min-w-0 flex-1">
 									<span class="block text-[16px] leading-[22px] font-normal text-m-text">User-Agent</span>
 									<span class="font-num tnum block truncate text-[13px] leading-[18px] font-normal text-m-sub">
-										{formatSubscriptionUserAgentLabel(userAgent)}
+										{formatSubscriptionUserAgentLabel(userAgent, { url: remoteSource })}
 									</span>
+									{#if !userAgent.trim()}
+										<span class="mt-0.5 block text-[12px] leading-[17px] font-normal text-m-muted">
+											可识别：{AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY}
+										</span>
+									{/if}
 								</span>
 								<ChevronRight
 									size={16}
@@ -802,15 +882,24 @@
 											data-slot="surface-button"
 											type="button"
 											aria-pressed={selected}
-											class="m-divider-row flex min-h-[44px] w-full items-center justify-between gap-3 px-4 py-2 text-left text-[14px] leading-[20px] transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 {selected
-												? 'font-medium text-m-blue-text'
-												: 'font-normal text-m-text'}"
+											class="m-divider-row flex min-h-[48px] w-full items-center justify-between gap-3 px-4 py-2 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
 											onclick={() => {
 												userAgent = preset.value;
 												uaPickerOpen = false;
 											}}
 										>
-											<span class="min-w-0 flex-1 truncate">{preset.label}</span>
+											<span class="min-w-0 flex-1">
+												<span
+													class="block truncate text-[14px] leading-[20px] {selected
+														? 'font-medium text-m-blue-text'
+														: 'font-normal text-m-text'}"
+												>
+													{preset.label}
+												</span>
+												<span class="font-num tnum mt-0.5 block text-[12px] leading-[17px] font-normal text-m-muted">
+													{preset.description}
+												</span>
+											</span>
 											{#if selected}
 												<Check size={16} strokeWidth={2} class="flex-none text-m-blue" aria-hidden="true" />
 											{/if}
@@ -1007,6 +1096,7 @@
 						aria-hidden="true"
 					></div>
 				{/if}
+				{@render formFeedback()}
 				<button
 					data-slot="surface-button"
 					type="button"
@@ -1014,7 +1104,7 @@
 					class="flex h-[50px] w-full items-center justify-center rounded-[var(--m-r-cta)] bg-m-accent-solid text-[16px] leading-[22px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg"
 					onclick={() => void handleSubmitRemote()}
 				>
-					{submitting ? '正在添加…' : '添加'}
+					{submitting ? (mobileApp.activeImportStageLabel ?? '正在添加…') : '添加'}
 				</button>
 			</div>
 		{:else}
@@ -1030,6 +1120,7 @@
 						data-slot="surface-button"
 						type="button"
 						class="m-divider-row flex min-h-[60px] w-full items-center gap-3.5 px-4 py-2.5 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
+						disabled={submitting}
 						onclick={() => fileInputRef?.click()}
 					>
 						<span
@@ -1137,6 +1228,7 @@
 						type="text"
 						maxlength={MAX_PROFILE_NAME_LENGTH}
 						bind:value={localName}
+						oninput={() => { autoLocalName = ''; submitError = null; }}
 						placeholder="可选，选文件后默认使用文件名"
 						autocomplete="off"
 						class="mt-1 h-7 min-h-7 border-0 bg-transparent px-0 py-0 text-[16px] leading-[22px] font-normal text-m-text shadow-none placeholder:font-normal placeholder:text-m-placeholder focus-visible:border-transparent focus-visible:shadow-none"
@@ -1209,7 +1301,7 @@
 				</p>
 			</div>
 
-			{#if pickedFile}
+			{#if pickedFile || feedback}
 				<div
 					class="relative shrink-0 border-t-[0.5px] {localFooterHasBorder
 						? 'border-m-edge'
@@ -1221,15 +1313,18 @@
 							aria-hidden="true"
 						></div>
 					{/if}
-					<button
-						data-slot="surface-button"
-						type="button"
-						disabled={!canSubmitLocalFile}
-						class="flex h-[50px] w-full items-center justify-center rounded-[var(--m-r-cta)] bg-m-accent-solid text-[16px] leading-[22px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg"
-						onclick={() => void handleSubmitLocalFile()}
-					>
-						{submitting ? '正在导入…' : '添加所选文件'}
-					</button>
+					{@render formFeedback()}
+					{#if pickedFile}
+						<button
+							data-slot="surface-button"
+							type="button"
+							disabled={!canSubmitLocalFile}
+							class="flex h-[50px] w-full items-center justify-center rounded-[var(--m-r-cta)] bg-m-accent-solid text-[16px] leading-[22px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg"
+							onclick={() => void handleSubmitLocalFile()}
+						>
+							{submitting ? (mobileApp.activeImportStageLabel ?? '正在导入…') : '添加所选文件'}
+						</button>
+					{/if}
 				</div>
 			{/if}
 		{/if}

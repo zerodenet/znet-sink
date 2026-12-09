@@ -268,7 +268,7 @@
 						autocapitalize="off"
 						spellcheck={false}
 						inputmode="url"
-						placeholder="https://example.com/generate_204"
+						placeholder="http://example.com/generate_204"
 						disabled={controlsDisabled}
 						aria-invalid={urlDirty && !urlValidation.ok}
 						aria-describedby="mobile-url-test-url-note"

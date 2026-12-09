@@ -69,6 +69,21 @@ mod proxy_mode_tests;
 use crate::errors::{AppError, AppResult};
 use std::path::PathBuf;
 
+#[cfg(test)]
+thread_local! {
+    static TEST_DATA_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_test_data_dir<T>(dir: &std::path::Path, action: impl FnOnce() -> T) -> T {
+    let previous = TEST_DATA_DIR.with(|slot| slot.borrow_mut().replace(dir.to_path_buf()));
+    let result = action();
+    TEST_DATA_DIR.with(|slot| {
+        *slot.borrow_mut() = previous;
+    });
+    result
+}
+
 /// Single source of truth for the application data directory.
 ///
 /// Resolution order:
@@ -84,6 +99,11 @@ use std::path::PathBuf;
 /// production installs. If none of the above paths resolve, this returns
 /// an error so callers can decide how to handle the missing directory.
 pub(crate) fn data_dir() -> AppResult<PathBuf> {
+    #[cfg(test)]
+    if let Some(dir) = TEST_DATA_DIR.with(|slot| slot.borrow().clone()) {
+        return Ok(dir);
+    }
+
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         return MOBILE_DATA_DIR

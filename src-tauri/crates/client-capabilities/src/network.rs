@@ -12,6 +12,7 @@ pub const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_RESOURCE_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_STREAM_BYTES: u64 = 512 * 1024 * 1024;
 const DEFAULT_CROSS_ORIGIN_USER_AGENT: &str = "ZNet-Sink/1";
+const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[cfg(feature = "acceptance-test-utils")]
 static ACCEPTANCE_ROOT_CERTIFICATE: OnceLock<Vec<u8>> = OnceLock::new();
@@ -74,6 +75,21 @@ pub enum TargetAddressPolicy {
     /// IPv6, reserved local hostnames (`localhost`, `.local`, `.internal`, etc.),
     /// and DNS rebinding to non-public IP addresses.
     PublicOnly,
+    /// Require a publicly routable target host on every hop and redirect while
+    /// supporting real proxy-client environments (for subscription-derived
+    /// `rule-providers` and `proxy-providers`):
+    /// - Every initial URL and redirect target must pass `validate_public_target_url`
+    ///   (rejecting all non-public literal IPs including literal `198.18.0.0/15`,
+    ///   loopback, private, link-local, metadata, ULA, single-label, and reserved
+    ///   local/internal hostnames).
+    /// - Direct hops (`Route::Direct`) verify DNS and pin resolved addresses,
+    ///   permitting public IPs or Fake-IP TUN addresses (`198.18.0.0/15`) for
+    ///   validated public domains while still blocking DNS rebinding to any
+    ///   private/loopback/link-local/CGNAT/ULA/unspecified IP.
+    /// - Explicit proxy hops (`Route::Proxy` / `HopRoute::GuardedProxy`) and
+    ///   `Route::System` permit validated public domains so the proxy can resolve
+    ///   them remotely, while still rejecting non-public/local targets before dial.
+    PublicDomainsAllowProxied,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -343,6 +359,16 @@ pub fn is_public_ip(ip: std::net::IpAddr) -> bool {
     }
 }
 
+fn is_fake_ip_tun_v4(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            o[0] == 198 && (o[1] & 0xfe) == 18
+        }
+        std::net::IpAddr::V6(_) => false,
+    }
+}
+
 fn is_public_ipv4(ip: std::net::Ipv4Addr) -> bool {
     let o = ip.octets();
     !(o[0] == 0 // 0.0.0.0/8 ("This network", includes 0.0.0.0)
@@ -361,10 +387,7 @@ fn is_public_ipv4(ip: std::net::Ipv4Addr) -> bool {
 }
 
 fn is_public_ipv6(ip: std::net::Ipv6Addr) -> bool {
-    if ip.is_unspecified()
-        || ip.is_loopback()
-        || ip.is_multicast()
-        || ip.to_ipv4_mapped().is_some()
+    if ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() || ip.to_ipv4_mapped().is_some()
     {
         return false;
     }
@@ -393,12 +416,8 @@ fn is_public_ipv6(ip: std::net::Ipv6Addr) -> bool {
     }
     // 6to4 (2002::/16) embeds an IPv4 address in segments 1..=2.
     if s[0] == 0x2002 {
-        let embedded = std::net::Ipv4Addr::new(
-            (s[1] >> 8) as u8,
-            s[1] as u8,
-            (s[2] >> 8) as u8,
-            s[2] as u8,
-        );
+        let embedded =
+            std::net::Ipv4Addr::new((s[1] >> 8) as u8, s[1] as u8, (s[2] >> 8) as u8, s[2] as u8);
         return is_public_ipv4(embedded);
     }
     true
@@ -451,9 +470,8 @@ fn validate_public_target_url(url: &Url) -> Result<(), Error> {
 }
 
 #[cfg(test)]
-type TestDnsResolver = std::sync::Arc<
-    dyn Fn(&str, u16) -> std::io::Result<Vec<std::net::SocketAddr>> + Send + Sync,
->;
+type TestDnsResolver =
+    std::sync::Arc<dyn Fn(&str, u16) -> std::io::Result<Vec<std::net::SocketAddr>> + Send + Sync>;
 
 #[cfg(test)]
 thread_local! {
@@ -469,11 +487,12 @@ fn resolve_host_addrs(host: &str, port: u16) -> std::io::Result<Vec<std::net::So
     std::net::ToSocketAddrs::to_socket_addrs(&(host, port)).map(|iter| iter.collect())
 }
 
-/// Validate a hop target for direct/system connections under `TargetAddressPolicy::PublicOnly`.
-/// Returns `Some((domain, verified_public_addrs))` when DNS pinning must be applied to the
+/// Validate a hop target for direct/system connections under public-target policies.
+/// Returns `Some((domain, verified_addrs))` when DNS pinning must be applied to the
 /// HTTP client to prevent DNS rebinding between validation and TCP connect.
 fn verify_and_pin_direct_public_target(
     url: &Url,
+    allow_fake_ip_tun: bool,
     transport_failure: &mut Option<TransportFailure>,
 ) -> Result<Option<(String, Vec<std::net::SocketAddr>)>, Error> {
     validate_public_target_url(url)?;
@@ -490,7 +509,10 @@ fn verify_and_pin_direct_public_target(
         *transport_failure = Some(TransportFailure::Connect);
         return Err(Error::Transport);
     }
-    if !addrs.iter().all(|addr| is_public_ip(addr.ip())) {
+    let all_allowed = addrs
+        .iter()
+        .all(|addr| is_public_ip(addr.ip()) || (allow_fake_ip_tun && is_fake_ip_tun_v4(addr.ip())));
+    if !all_allowed {
         return Err(Error::PermissionDenied);
     }
     Ok(Some((host, addrs)))
@@ -960,12 +982,8 @@ pub fn get_conditional_in_batch_with_route_and_policy(
 /// Strict allowlist of optional subscription metadata headers that callers may
 /// attach when `send_device_id` is explicitly enabled. Any other header name is
 /// rejected at the capability boundary with `Error::PermissionDenied`.
-pub const ALLOWED_SUBSCRIPTION_EXTRA_HEADERS: &[&str] = &[
-    "x-hwid",
-    "x-device-os",
-    "x-ver-os",
-    "x-device-model",
-];
+pub const ALLOWED_SUBSCRIPTION_EXTRA_HEADERS: &[&str] =
+    &["x-hwid", "x-device-os", "x-ver-os", "x-device-model"];
 
 /// Conditional GET that resolves and verifies the concrete network route right before
 /// EVERY HTTP send — both the initial target URL and every manual redirect hop.
@@ -1337,10 +1355,12 @@ fn exchange_diagnosed_with_hop_resolver<E: Send + Sync + 'static>(
         };
         let build_client = |hop_route: &Route,
                             ua: &str,
-                            pinned_addrs: Option<(&str, &[std::net::SocketAddr])>| {
+                            pinned_addrs: Option<(&str, &[std::net::SocketAddr])>,
+                            connect_timeout: Duration| {
             let mut builder = add_acceptance_root(Client::builder())?
                 .redirect(Policy::none())
-                .user_agent(ua);
+                .user_agent(ua)
+                .connect_timeout(connect_timeout.max(Duration::from_millis(1)));
             if let Some((host, addrs)) = pinned_addrs {
                 builder = builder.resolve_to_addrs(host, addrs);
             }
@@ -1361,15 +1381,22 @@ fn exchange_diagnosed_with_hop_resolver<E: Send + Sync + 'static>(
         };
         let resolve_client = |hop_route: &Route,
                               ua: &str,
-                              pinned_addrs: Option<(&str, &[std::net::SocketAddr])>|
+                              pinned_addrs: Option<(&str, &[std::net::SocketAddr])>,
+                              request_timeout: Option<Duration>|
          -> Result<Client, Error> {
             let effective = effective_route(hop_route);
+            let connect_timeout = match (pinned_addrs, request_timeout) {
+                (Some(_), Some(limit)) => DEFAULT_CONNECT_TIMEOUT.min(limit),
+                (_, _) => timeout.map_or(DEFAULT_CONNECT_TIMEOUT, |limit| {
+                    DEFAULT_CONNECT_TIMEOUT.min(limit)
+                }),
+            };
             if pinned_addrs.is_none() {
                 if let Some(cached) = batch.and_then(|batch| batch.get_cached(ua, &effective)) {
                     return Ok(cached);
                 }
             }
-            let client = build_client(&effective, ua, pinned_addrs)?;
+            let client = build_client(&effective, ua, pinned_addrs, connect_timeout)?;
             if pinned_addrs.is_none() {
                 if let Some(batch) = batch {
                     batch.insert_cached(ua, &effective, &client);
@@ -1378,13 +1405,12 @@ fn exchange_diagnosed_with_hop_resolver<E: Send + Sync + 'static>(
             Ok(client)
         };
         let mut current_user_agent = user_agent;
-        let mut static_client = if hop_resolver.is_none()
-            && target_policy == TargetAddressPolicy::Any
-        {
-            Some(resolve_client(&route, current_user_agent, None)?)
-        } else {
-            None
-        };
+        let mut static_client =
+            if hop_resolver.is_none() && target_policy == TargetAddressPolicy::Any {
+                Some(resolve_client(&route, current_user_agent, None, None)?)
+            } else {
+                None
+            };
         for hop in 0..=10 {
             let mut request_timeout = lease.remaining()?;
             if let Some(deadline) = request_deadline {
@@ -1405,24 +1431,43 @@ fn exchange_diagnosed_with_hop_resolver<E: Send + Sync + 'static>(
             let (client, mut hop_bridge) = if let Some(resolver) = hop_resolver.as_mut() {
                 match resolver(url.as_str()) {
                     Ok(HopRoute::Static(hop_route)) => {
-                        let pinned = if target_policy == TargetAddressPolicy::PublicOnly {
-                            match hop_route {
+                        let pinned = match target_policy {
+                            TargetAddressPolicy::Any => None,
+                            TargetAddressPolicy::PublicOnly => match hop_route {
                                 Route::Direct | Route::System => {
-                                    verify_and_pin_direct_public_target(&url, transport_failure)?
+                                    verify_and_pin_direct_public_target(
+                                        &url,
+                                        false,
+                                        transport_failure,
+                                    )?
                                 }
                                 Route::Proxy(_) => {
                                     verify_proxied_public_target(&url)?;
                                     None
                                 }
-                            }
-                        } else {
-                            None
+                            },
+                            TargetAddressPolicy::PublicDomainsAllowProxied => match hop_route {
+                                Route::Direct => verify_and_pin_direct_public_target(
+                                    &url,
+                                    true,
+                                    transport_failure,
+                                )?,
+                                Route::System | Route::Proxy(_) => {
+                                    validate_public_target_url(&url)?;
+                                    None
+                                }
+                            },
                         };
                         let pinned_ref = pinned
                             .as_ref()
                             .map(|(host, addrs)| (host.as_str(), addrs.as_slice()));
                         (
-                            resolve_client(&hop_route, current_user_agent, pinned_ref)?,
+                            resolve_client(
+                                &hop_route,
+                                current_user_agent,
+                                pinned_ref,
+                                Some(request_timeout),
+                            )?,
                             None,
                         )
                     }
@@ -1432,8 +1477,14 @@ fn exchange_diagnosed_with_hop_resolver<E: Send + Sync + 'static>(
                         acquire_dial_lease,
                         verify_after_transfer,
                     }) => {
-                        if target_policy == TargetAddressPolicy::PublicOnly {
-                            verify_proxied_public_target(&url)?;
+                        match target_policy {
+                            TargetAddressPolicy::Any => {}
+                            TargetAddressPolicy::PublicOnly => {
+                                verify_proxied_public_target(&url)?;
+                            }
+                            TargetAddressPolicy::PublicDomainsAllowProxied => {
+                                validate_public_target_url(&url)?;
+                            }
                         }
                         let bridge = GuardedDialBridge::start(
                             host,
@@ -1444,6 +1495,11 @@ fn exchange_diagnosed_with_hop_resolver<E: Send + Sync + 'static>(
                         let guarded_client = add_acceptance_root(Client::builder())?
                             .redirect(Policy::none())
                             .user_agent(current_user_agent)
+                            .connect_timeout(
+                                DEFAULT_CONNECT_TIMEOUT
+                                    .min(request_timeout)
+                                    .max(Duration::from_millis(1)),
+                            )
                             .pool_max_idle_per_host(0)
                             .no_proxy()
                             .proxy(
@@ -1459,20 +1515,40 @@ fn exchange_diagnosed_with_hop_resolver<E: Send + Sync + 'static>(
                         return Err(Error::Transport);
                     }
                 }
-            } else if target_policy == TargetAddressPolicy::PublicOnly {
-                let pinned = match route {
-                    Route::Direct | Route::System => {
-                        verify_and_pin_direct_public_target(&url, transport_failure)?
-                    }
-                    Route::Proxy(_) => {
-                        verify_proxied_public_target(&url)?;
-                        None
-                    }
+            } else if target_policy != TargetAddressPolicy::Any {
+                let pinned = match target_policy {
+                    TargetAddressPolicy::Any => None,
+                    TargetAddressPolicy::PublicOnly => match route {
+                        Route::Direct | Route::System => {
+                            verify_and_pin_direct_public_target(&url, false, transport_failure)?
+                        }
+                        Route::Proxy(_) => {
+                            verify_proxied_public_target(&url)?;
+                            None
+                        }
+                    },
+                    TargetAddressPolicy::PublicDomainsAllowProxied => match route {
+                        Route::Direct => {
+                            verify_and_pin_direct_public_target(&url, true, transport_failure)?
+                        }
+                        Route::System | Route::Proxy(_) => {
+                            validate_public_target_url(&url)?;
+                            None
+                        }
+                    },
                 };
                 let pinned_ref = pinned
                     .as_ref()
                     .map(|(host, addrs)| (host.as_str(), addrs.as_slice()));
-                (resolve_client(&route, current_user_agent, pinned_ref)?, None)
+                (
+                    resolve_client(
+                        &route,
+                        current_user_agent,
+                        pinned_ref,
+                        Some(request_timeout),
+                    )?,
+                    None,
+                )
             } else {
                 (
                     static_client
@@ -1533,12 +1609,12 @@ fn exchange_diagnosed_with_hop_resolver<E: Send + Sync + 'static>(
                         current_user_agent = DEFAULT_CROSS_ORIGIN_USER_AGENT;
                         if hop_resolver.is_none() && target_policy == TargetAddressPolicy::Any {
                             static_client =
-                                Some(resolve_client(&route, current_user_agent, None)?);
+                                Some(resolve_client(&route, current_user_agent, None, None)?);
                         }
                     }
                 }
                 let next_url = parse(next.as_str())?;
-                if target_policy == TargetAddressPolicy::PublicOnly {
+                if target_policy != TargetAddressPolicy::Any {
                     validate_public_target_url(&next_url)?;
                 }
                 url = next_url;
@@ -1618,7 +1694,12 @@ mod subscription_extra_header_tests {
         let manager = Manager::default();
         let grants = BTreeSet::from([Permission::new("network.get", origin)]);
         let policy = manager
-            .admit("test.subscription.headers".into(), grants.clone(), grants.clone(), &grants)
+            .admit(
+                "test.subscription.headers".into(),
+                grants.clone(),
+                grants.clone(),
+                &grants,
+            )
             .unwrap();
         policy.authorize(grants, Duration::from_secs(30)).unwrap();
         policy
@@ -1657,7 +1738,10 @@ mod subscription_extra_header_tests {
         )
         .err()
         .expect("disallowed header must fail");
-        assert!(matches!(err, RouteResolveError::Capability(Error::PermissionDenied)));
+        assert!(matches!(
+            err,
+            RouteResolveError::Capability(Error::PermissionDenied)
+        ));
 
         // Control characters in header values are rejected as InvalidRequest.
         let lease = test_lease(&origin);
@@ -1676,7 +1760,10 @@ mod subscription_extra_header_tests {
         )
         .err()
         .expect("disallowed header must fail");
-        assert!(matches!(err, RouteResolveError::Capability(Error::InvalidRequest)));
+        assert!(matches!(
+            err,
+            RouteResolveError::Capability(Error::InvalidRequest)
+        ));
 
         // Now verify whitelisted headers are forwarded cleanly.
         let server = std::thread::spawn(move || {
@@ -1727,7 +1814,10 @@ mod subscription_extra_header_tests {
         );
         assert_eq!(seen.get("x-device-os").map(String::as_str), Some("macos"));
         assert_eq!(seen.get("x-ver-os").map(String::as_str), Some("1"));
-        assert_eq!(seen.get("x-device-model").map(String::as_str), Some("ZNet-Sink"));
+        assert_eq!(
+            seen.get("x-device-model").map(String::as_str),
+            Some("ZNet-Sink")
+        );
     }
 
     #[test]
@@ -1790,7 +1880,12 @@ mod subscription_extra_header_tests {
             Permission::new("network.get", &target_origin),
         ]);
         let policy = manager
-            .admit("test.cross.origin.ua".into(), grants.clone(), grants.clone(), &grants)
+            .admit(
+                "test.cross.origin.ua".into(),
+                grants.clone(),
+                grants.clone(),
+                &grants,
+            )
             .unwrap();
         policy.authorize(grants, Duration::from_secs(30)).unwrap();
         let lease = policy
@@ -1908,7 +2003,12 @@ mod subscription_extra_header_tests {
         let manager = Manager::default();
         let grants = BTreeSet::from([Permission::new("network.get", "*")]);
         let policy = manager
-            .admit("test.ssrf.dns".into(), grants.clone(), grants.clone(), &grants)
+            .admit(
+                "test.ssrf.dns".into(),
+                grants.clone(),
+                grants.clone(),
+                &grants,
+            )
             .unwrap();
         policy.authorize(grants, Duration::from_secs(30)).unwrap();
         let lease = policy
@@ -2039,7 +2139,9 @@ mod subscription_extra_header_tests {
             |_| Ok(HopRoute::Static(Route::System)),
         )
         .err()
-        .expect("Route::System under PublicOnly must reject loopback DNS instead of using HTTP_PROXY");
+        .expect(
+            "Route::System under PublicOnly must reject loopback DNS instead of using HTTP_PROXY",
+        );
         assert!(matches!(
             err,
             RouteResolveError::Capability(Error::PermissionDenied)
@@ -2144,5 +2246,412 @@ mod subscription_extra_header_tests {
             verify_proxied_public_target(&parse("https://example.com/feed").unwrap()),
             Err(Error::PermissionDenied)
         );
+    }
+
+    #[test]
+    fn public_domains_allow_proxied_direct_allows_fake_ip_tun_while_blocking_literal_fake_ip_and_rebinding(
+    ) {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
+
+        struct ResetDns;
+        impl Drop for ResetDns {
+            fn drop(&mut self) {
+                TEST_DNS_RESOLVER.with(|slot| *slot.borrow_mut() = None);
+            }
+        }
+        let _reset = ResetDns;
+
+        // 1. Direct verification accepts Fake-IP 198.18.0.0/15 for validated public domains
+        //    under PublicDomainsAllowProxied, while PublicOnly still rejects it.
+        for fake_ip in [
+            Ipv4Addr::new(198, 18, 0, 1),
+            Ipv4Addr::new(198, 18, 3, 236),
+            Ipv4Addr::new(198, 19, 255, 254),
+        ] {
+            TEST_DNS_RESOLVER.with(|slot| {
+                *slot.borrow_mut() = Some(Arc::new(move |_host, p| {
+                    Ok(vec![SocketAddr::new(IpAddr::V4(fake_ip), p)])
+                }));
+            });
+            let url = parse("https://rules.example.com/list.yaml").unwrap();
+            let mut tf = None;
+            let pinned = verify_and_pin_direct_public_target(&url, true, &mut tf)
+                .expect("Fake-IP TUN DNS answer must be allowed for validated public domain");
+            assert_eq!(
+                pinned,
+                Some((
+                    "rules.example.com".to_string(),
+                    vec![SocketAddr::new(IpAddr::V4(fake_ip), 443)]
+                ))
+            );
+            assert_eq!(
+                verify_and_pin_direct_public_target(&url, false, &mut tf),
+                Err(Error::PermissionDenied),
+                "PublicOnly must still reject Fake-IP DNS answers"
+            );
+        }
+
+        // 2. Literal 198.18.x.x URLs remain strictly rejected by validate_public_target_url
+        //    and by direct verification even when allow_fake_ip_tun == true.
+        for literal_fake in [
+            "http://198.18.0.1/list.yaml",
+            "https://198.18.3.236/list.yaml",
+            "https://198.19.10.20/list.yaml",
+        ] {
+            let url = parse(literal_fake).unwrap();
+            assert_eq!(
+                validate_public_target_url(&url),
+                Err(Error::PermissionDenied)
+            );
+            let mut tf = None;
+            assert_eq!(
+                verify_and_pin_direct_public_target(&url, true, &mut tf),
+                Err(Error::PermissionDenied),
+                "literal Fake-IP URL {literal_fake} must remain blocked"
+            );
+        }
+
+        // 3. Direct DNS rebinding to any private/loopback/link-local/CGNAT/ULA/unspecified IP
+        //    is still rejected with 0 connections.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let target_url = format!("http://rebind.example.com:{port}/rules.yaml");
+
+        let manager = Manager::default();
+        let grants = BTreeSet::from([Permission::new("network.get", "*")]);
+        let policy = manager
+            .admit(
+                "test.ssrf.fakeip.rebind".into(),
+                grants.clone(),
+                grants.clone(),
+                &grants,
+            )
+            .unwrap();
+        policy.authorize(grants, Duration::from_secs(30)).unwrap();
+        let lease = policy
+            .begin(
+                Budget {
+                    calls: 16,
+                    resource_bytes: MAX_BODY_BYTES,
+                    timeout: Duration::from_secs(5),
+                },
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap();
+
+        for forbidden_ip in [
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
+            IpAddr::V4(Ipv4Addr::new(172, 16, 0, 1)),
+            IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1)),
+            IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+            IpAddr::V4(Ipv4Addr::new(0, 0, 0, 0)),
+            IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1)),
+            IpAddr::V6(Ipv6Addr::LOCALHOST),
+            IpAddr::V6("fc00::1".parse().unwrap()),
+            IpAddr::V6("fe80::1".parse().unwrap()),
+        ] {
+            TEST_DNS_RESOLVER.with(|slot| {
+                *slot.borrow_mut() = Some(Arc::new(move |_host, p| {
+                    Ok(vec![
+                        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 18, 1, 1)), p),
+                        SocketAddr::new(forbidden_ip, p),
+                    ])
+                }));
+            });
+            let err = get_conditional_in_batch_with_route_resolver_and_policy::<(), _>(
+                &lease,
+                &target_url,
+                "ZNet-Sink/test",
+                1024,
+                &[],
+                &Validators::default(),
+                TargetAddressPolicy::PublicDomainsAllowProxied,
+                None,
+                |_| Ok(HopRoute::Static(Route::Direct)),
+            )
+            .err()
+            .expect("DNS rebinding to non-public non-Fake-IP must be rejected");
+            assert!(
+                matches!(err, RouteResolveError::Capability(Error::PermissionDenied)),
+                "expected PermissionDenied for {forbidden_ip}, got {err:?}"
+            );
+        }
+        assert!(
+            matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "loopback listener must receive 0 connections on DNS rebinding rejection"
+        );
+    }
+
+    #[test]
+    fn public_domains_allow_proxied_permits_public_domains_via_proxy_and_blocks_private_targets_and_redirects(
+    ) {
+        use std::net::TcpListener;
+
+        let secret_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        secret_listener.set_nonblocking(true).unwrap();
+        let secret_addr = secret_listener.local_addr().unwrap();
+        let secret_url = format!("http://{secret_addr}/secret");
+
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let proxy_url = format!("http://{proxy_addr}");
+
+        let proxy_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let proxy_hits_thread = proxy_hits.clone();
+        let secret_url_thread = secret_url.clone();
+        let proxy_server = std::thread::spawn(move || {
+            // Serve 4 legitimate proxied hops:
+            // 1. Route::Proxy public domain -> 200 OK
+            // 2. HopRoute::GuardedProxy public domain -> 200 OK
+            // 3. Route::Proxy public domain -> 302 redirect to loopback (must block hop 1)
+            // 4. Route::Proxy public domain -> 302 redirect to metadata.internal (must block hop 1)
+            for idx in 0..4 {
+                let (mut stream, _) = proxy_listener.accept().unwrap();
+                proxy_hits_thread.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let resp = match idx {
+                    0 | 1 => "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\npayload-ok".to_string(),
+                    2 => format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {secret_url_thread}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    ),
+                    _ => "HTTP/1.1 302 Found\r\nLocation: http://metadata.internal/latest\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+                };
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let manager = Manager::default();
+        let grants = BTreeSet::from([Permission::new("network.get", "*")]);
+        let policy = manager
+            .admit(
+                "test.ssrf.proxied.domains".into(),
+                grants.clone(),
+                grants.clone(),
+                &grants,
+            )
+            .unwrap();
+        policy.authorize(grants, Duration::from_secs(30)).unwrap();
+        let lease = policy
+            .begin(
+                Budget {
+                    calls: 16,
+                    resource_bytes: MAX_BODY_BYTES,
+                    timeout: Duration::from_secs(10),
+                },
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap();
+
+        // 1. Blocked non-public/local targets fail BEFORE touching the proxy (0 proxy connections).
+        for blocked in [
+            secret_url.as_str(),
+            "http://127.0.0.1/rules.yaml",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://198.18.1.2/rules.yaml",
+            "http://metadata.internal/rules.yaml",
+            "http://localhost/rules.yaml",
+            "http://printer.local/rules.yaml",
+            "http://intranet/rules.yaml",
+        ] {
+            let p_url = proxy_url.clone();
+            let err = get_conditional_in_batch_with_route_resolver_and_policy::<(), _>(
+                &lease,
+                blocked,
+                "ZNet-Sink/test",
+                1024,
+                &[],
+                &Validators::default(),
+                TargetAddressPolicy::PublicDomainsAllowProxied,
+                None,
+                move |_| Ok(HopRoute::Static(Route::Proxy(p_url.clone()))),
+            )
+            .err()
+            .expect("non-public target must be rejected before proxy dial");
+            assert!(
+                matches!(err, RouteResolveError::Capability(Error::PermissionDenied)),
+                "expected PermissionDenied for {blocked}, got {err:?}"
+            );
+        }
+        assert_eq!(proxy_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // 2. Validated public domain succeeds through Route::Proxy.
+        let p_url = proxy_url.clone();
+        let resp = get_conditional_in_batch_with_route_resolver_and_policy::<(), _>(
+            &lease,
+            "http://provider.example.com/rules.yaml",
+            "ZNet-Sink/test",
+            1024,
+            &[],
+            &Validators::default(),
+            TargetAddressPolicy::PublicDomainsAllowProxied,
+            None,
+            move |_| Ok(HopRoute::Static(Route::Proxy(p_url.clone()))),
+        )
+        .unwrap()
+        .take(&lease)
+        .unwrap();
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.body, b"payload-ok");
+
+        // 3. Validated public domain succeeds through HopRoute::GuardedProxy.
+        let guarded_resp = get_conditional_in_batch_with_route_resolver_and_policy::<(), _>(
+            &lease,
+            "http://provider.example.com/guarded-rules.yaml",
+            "ZNet-Sink/test",
+            1024,
+            &[],
+            &Validators::default(),
+            TargetAddressPolicy::PublicDomainsAllowProxied,
+            None,
+            move |_| {
+                Ok(HopRoute::GuardedProxy {
+                    host: "127.0.0.1".to_string(),
+                    port: proxy_addr.port(),
+                    acquire_dial_lease: Arc::new(|| Ok(Box::new(()) as DialLease)),
+                    verify_after_transfer: Arc::new(|| Ok(())),
+                })
+            },
+        )
+        .unwrap()
+        .take(&lease)
+        .unwrap();
+        assert_eq!(guarded_resp.status, 200);
+        assert_eq!(guarded_resp.body, b"payload-ok");
+
+        // 4. Redirects to private/loopback/internal hosts are rejected before dialing hop 1.
+        for _ in 0..2 {
+            let p_url = proxy_url.clone();
+            let err = get_conditional_in_batch_with_route_resolver_and_policy::<(), _>(
+                &lease,
+                "http://provider.example.com/redirect",
+                "ZNet-Sink/test",
+                1024,
+                &[],
+                &Validators::default(),
+                TargetAddressPolicy::PublicDomainsAllowProxied,
+                None,
+                move |_| Ok(HopRoute::Static(Route::Proxy(p_url.clone()))),
+            )
+            .err()
+            .expect("redirect to private/internal host must be rejected");
+            assert!(matches!(
+                err,
+                RouteResolveError::Capability(Error::PermissionDenied)
+            ));
+        }
+
+        proxy_server.join().unwrap();
+        assert_eq!(proxy_hits.load(std::sync::atomic::Ordering::SeqCst), 4);
+        assert!(
+            matches!(secret_listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "secret loopback listener must receive 0 connections"
+        );
+    }
+
+    #[test]
+    fn public_domains_allow_proxied_system_route_preserves_env_proxy_for_public_domains() {
+        const CHILD: &str = "ZNET_TEST_PUBLIC_DOMAINS_SYSTEM_PROXY";
+        if std::env::var_os(CHILD).is_none() {
+            let proxy_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let proxy_url = format!("http://{}", proxy_listener.local_addr().unwrap());
+            let proxy_server = std::thread::spawn(move || {
+                let (mut stream, _) = proxy_listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nsystem-ok",
+                );
+            });
+            let name = std::thread::current().name().unwrap().to_owned();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &name, "--nocapture"])
+                .env(CHILD, "1")
+                .env("HTTP_PROXY", &proxy_url)
+                .env("http_proxy", &proxy_url)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            proxy_server.join().unwrap();
+            return;
+        }
+
+        let manager = Manager::default();
+        let grants = BTreeSet::from([Permission::new("network.get", "*")]);
+        let policy = manager
+            .admit(
+                "test.ssrf.system.proxy.allow".into(),
+                grants.clone(),
+                grants.clone(),
+                &grants,
+            )
+            .unwrap();
+        policy.authorize(grants, Duration::from_secs(30)).unwrap();
+        let lease = policy
+            .begin(
+                Budget {
+                    calls: 4,
+                    resource_bytes: MAX_BODY_BYTES,
+                    timeout: Duration::from_secs(10),
+                },
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap();
+
+        // Private target is rejected before touching HTTP_PROXY.
+        let err = get_conditional_in_batch_with_route_resolver_and_policy::<(), _>(
+            &lease,
+            "http://127.0.0.1/secret",
+            "ZNet-Sink/test",
+            1024,
+            &[],
+            &Validators::default(),
+            TargetAddressPolicy::PublicDomainsAllowProxied,
+            None,
+            |_| Ok(HopRoute::Static(Route::System)),
+        )
+        .err()
+        .expect("private IP must be rejected under Route::System");
+        assert!(matches!(
+            err,
+            RouteResolveError::Capability(Error::PermissionDenied)
+        ));
+
+        // Public domain uses HTTP_PROXY under Route::System.
+        let resp = get_conditional_in_batch_with_route_resolver_and_policy::<(), _>(
+            &lease,
+            "http://provider.example.com/rules.yaml",
+            "ZNet-Sink/test",
+            1024,
+            &[],
+            &Validators::default(),
+            TargetAddressPolicy::PublicDomainsAllowProxied,
+            None,
+            |_| Ok(HopRoute::Static(Route::System)),
+        )
+        .unwrap()
+        .take(&lease)
+        .unwrap();
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.body, b"system-ok");
     }
 }

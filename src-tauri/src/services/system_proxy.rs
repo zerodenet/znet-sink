@@ -1668,10 +1668,16 @@ mod tests {
         assert_eq!(windows_proxy_server("::1", 7890), "[::1]:7890");
         assert_eq!(windows_proxy_server("[::1]", 7890), "[::1]:7890");
         assert_eq!(format_host_port("2001:db8::1", 8080), "[2001:db8::1]:8080");
-        assert_eq!(format_proxy_url("socks5h", "::1", 7890), "socks5h://[::1]:7890");
+        assert_eq!(
+            format_proxy_url("socks5h", "::1", 7890),
+            "socks5h://[::1]:7890"
+        );
         assert_eq!(format_http_proxy_url("::1", 7890), "http://[::1]:7890");
         assert_eq!(parse_server("[::1]:7890"), ("::1".to_string(), 7890));
-        assert_eq!(parse_server("127.0.0.1:7890"), ("127.0.0.1".to_string(), 7890));
+        assert_eq!(
+            parse_server("127.0.0.1:7890"),
+            ("127.0.0.1".to_string(), 7890)
+        );
     }
 
     #[test]
@@ -2053,7 +2059,13 @@ mod tests {
         );
 
         // Portless bare IPv6, zero port, and SOCKS-only entries are rejected
-        for rejected in ["::1", "2001:db8::1", "::1:0", "socks=::1:1080", "socks5://[::1]:1080"] {
+        for rejected in [
+            "::1",
+            "2001:db8::1",
+            "::1:0",
+            "socks=::1:1080",
+            "socks5://[::1]:1080",
+        ] {
             assert_eq!(
                 resolve_windows_http_proxy(&https_target, true, Some(rejected), None),
                 None,
@@ -2062,7 +2074,10 @@ mod tests {
         }
 
         // Direct unit check on split_windows_host_port: bare portless IPv6 must never split a bogus port.
-        assert_eq!(super::split_windows_host_port("::1"), ("::1".to_string(), 0));
+        assert_eq!(
+            super::split_windows_host_port("::1"),
+            ("::1".to_string(), 0)
+        );
         assert_eq!(
             super::split_windows_host_port("2001:db8::1"),
             ("2001:db8::1".to_string(), 0)

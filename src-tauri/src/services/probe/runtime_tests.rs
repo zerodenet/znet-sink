@@ -72,7 +72,10 @@ async fn cancelling_queued_work_wakes_waiters_without_releasing_submitted_capaci
     let runtime = ProbeRuntime::default();
     let id = start(&runtime, &["sent", "queued"]);
     let running = runtime.acquire(id, "sent").await.unwrap();
-    let occupied = runtime.semaphore().try_acquire_many_owned(7).unwrap();
+    let occupied = runtime
+        .semaphore()
+        .try_acquire_many_owned((MAX_CONCURRENT_PROBES - 1) as u32)
+        .unwrap();
     let waiting = runtime.acquire(id, "queued");
     tokio::pin!(waiting);
     assert!(
@@ -142,14 +145,20 @@ async fn config_invalidation_stops_queue_but_preserves_inflight_operation_until_
     drop(lease);
     assert_eq!(runtime.expected(id, "sent"), None);
     assert_eq!(runtime.snapshot().jobs, 0);
-    assert_eq!(runtime.semaphore().available_permits(), 8);
+    assert_eq!(
+        runtime.semaphore().available_permits(),
+        MAX_CONCURRENT_PROBES
+    );
 }
 
 #[tokio::test]
 async fn dropping_waiter_reclaims_queue_and_core_loss_retires_policy_wait() {
     let runtime = ProbeRuntime::default();
     let id = start(&runtime, &["pending"]);
-    let occupied = runtime.semaphore().try_acquire_many_owned(8).unwrap();
+    let occupied = runtime
+        .semaphore()
+        .try_acquire_many_owned(MAX_CONCURRENT_PROBES as u32)
+        .unwrap();
     assert!(tokio::time::timeout(
         std::time::Duration::from_millis(10),
         runtime.acquire(id, "pending")

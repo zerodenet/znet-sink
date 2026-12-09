@@ -22,6 +22,7 @@ pub(crate) fn compose_with(
 ) -> AppResult<ComposeResult> {
     let mut config = base.clone();
     strip_common_overlay(&mut config)?;
+    materialize_builtin_route_rule_sets(&mut config, profiles, &verify_artifact)?;
     let mode = proxy_mode::detect_route_mode(base).map(|detected| match detected.mode {
         GuiProxyMode::Global => "global".to_string(),
         GuiProxyMode::Rule => "rule".to_string(),
@@ -184,6 +185,102 @@ fn strip_common_overlay(config: &mut Value) -> AppResult<()> {
         }
     }
     Ok(())
+}
+
+pub(crate) fn materialize_builtin_route_rule_sets(
+    config: &mut Value,
+    profiles: &[RuleSetProfile],
+    verify_artifact: impl Fn(&RuleSetProfile, &crate::models::rule_set::ZrsArtifact) -> AppResult<()>,
+) -> AppResult<()> {
+    let mut referenced = std::collections::BTreeSet::new();
+    if let Some(rules) = config.pointer("/route/rules").and_then(Value::as_array) {
+        for rule in rules {
+            if let Some(condition) = rule.get("condition") {
+                collect_builtin_subscription_rule_set_tags(condition, &mut referenced);
+            }
+        }
+    }
+    if let Some(bypass) = config.pointer("/route/bypass").and_then(Value::as_array) {
+        for condition in bypass {
+            collect_builtin_subscription_rule_set_tags(condition, &mut referenced);
+        }
+    }
+    if referenced.is_empty() {
+        return Ok(());
+    }
+
+    let mut updates = Vec::with_capacity(referenced.len());
+    for tag in referenced {
+        let Some(builtin_id) =
+            crate::services::builtin_rules::builtin_id_for_subscription_tag(&tag)
+        else {
+            continue;
+        };
+        let profile = profiles
+            .iter()
+            .find(|profile| profile.built_in && profile.id == builtin_id)
+            .ok_or_else(|| {
+                AppError::invalid_argument(format!(
+                    "规则集 '{builtin_id}' 的 ZRS 资产不可用，请先检查内置规则"
+                ))
+            })?;
+        let artifact = profile.artifact.as_ref().ok_or_else(|| {
+            AppError::invalid_argument(format!("规则集 '{}' 的 ZRS 资产尚未就绪", profile.name))
+        })?;
+        verify_artifact(profile, artifact)?;
+        updates.push((tag, artifact.path.clone()));
+    }
+
+    let root = config
+        .as_object_mut()
+        .ok_or_else(|| AppError::invalid_argument("proxy config must be a JSON object"))?;
+    let route = object_field(root, "route")?;
+    let definitions = array_field(route, "rule_sets")?;
+    for (tag, path) in updates {
+        let definition = json!({
+            "tag": tag,
+            "type": "file",
+            "path": path,
+            "format": "zrs",
+        });
+        if let Some(existing) = definitions
+            .iter_mut()
+            .find(|item| item.get("tag").and_then(Value::as_str) == Some(tag.as_str()))
+        {
+            *existing = definition;
+        } else {
+            definitions.push(definition);
+        }
+    }
+    Ok(())
+}
+
+fn collect_builtin_subscription_rule_set_tags(
+    value: &Value,
+    tags: &mut std::collections::BTreeSet<String>,
+) {
+    match value {
+        Value::Object(object) => {
+            if object.get("type").and_then(Value::as_str) == Some("rule_set") {
+                if let Some(tag) = object.get("tag").and_then(Value::as_str) {
+                    if crate::services::builtin_rules::builtin_id_for_subscription_tag(tag)
+                        .is_some()
+                    {
+                        tags.insert(tag.to_string());
+                    }
+                }
+            }
+            for child in object.values() {
+                collect_builtin_subscription_rule_set_tags(child, tags);
+            }
+        }
+        Value::Array(values) => {
+            for child in values {
+                collect_builtin_subscription_rule_set_tags(child, tags);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn object_field<'a>(

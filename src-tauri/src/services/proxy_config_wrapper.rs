@@ -1,13 +1,13 @@
 #[path = "proxy_config.rs"]
 mod original;
 
-#[cfg(test)]
-pub(crate) use original::build_upsert_profiles;
 pub use original::{
     activate_runtime, analyze_capabilities, extract_local_http_proxy, extract_local_proxy, get,
     import, import_runtime, list, parse_config_content, remove, remove_runtime, set_active,
     update_active_content, upsert, LocalProxyEndpoint,
 };
+#[cfg(test)]
+pub(crate) use original::{build_upsert_profiles, validate_profile_before_persist};
 pub(crate) use original::{
     ensure_managed_system_proxy_compatible, parse_config_content_with_options,
     remove_managed_runtime, upsert_runtime_locked,
@@ -92,10 +92,13 @@ pub(crate) fn project_endpoint(
         if root.is_empty() {
             return Ok(());
         }
-        root.insert("inbounds".into(), json!([{
-            "tag": MANAGED_MIXED_TAG, "listen": {"address": host, "port": settings.port},
-            "protocol": {"type": "mixed"}
-        }]));
+        root.insert(
+            "inbounds".into(),
+            json!([{
+                "tag": MANAGED_MIXED_TAG, "listen": {"address": host, "port": settings.port},
+                "protocol": {"type": "mixed"}
+            }]),
+        );
         return Ok(());
     }
     let inbounds = root
@@ -112,10 +115,7 @@ pub(crate) fn project_endpoint(
         let listen = listen
             .as_object_mut()
             .ok_or_else(|| AppError::invalid_argument("listen must be an object"))?;
-        for (key, value) in [
-            ("address", json!(host)),
-            ("port", json!(settings.port)),
-        ] {
+        for (key, value) in [("address", json!(host)), ("port", json!(settings.port))] {
             if force || !listen.contains_key(key) {
                 listen.insert(key.into(), value);
             }

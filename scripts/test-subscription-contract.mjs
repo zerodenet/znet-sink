@@ -10,10 +10,10 @@ assert.match(parser, /"zero" \| "zero-base64-json" \| "base64-json" \| "znet-sin
 assert.doesNotMatch(parser, /return Ok\(ParsedSubscriptionConfig \{\s*content: value,\s*format: "zero-json"/s);
 
 assert.match(wrapper, /"auto" =>/);
-assert.match(wrapper, /"zero" => original::parse_subscription_content\(content, "zero-base64-json"\)/);
+assert.match(wrapper, /"zero" => original::parse_subscription_content_with_options\(\s*content,\s*"zero-base64-json",\s*preserve_rules,?\s*\)/);
 assert.match(wrapper, /CLIENT_USER_AGENT/);
 assert.match(wrapper, /CLIENT_USER_AGENT_PREFIX/);
-assert.match(wrapper, /fn effective_user_agent/);
+assert.match(wrapper, /input\.user_agent = normalized_manual_user_agent\(input\.user_agent\.as_deref\(\)\)/);
 assert.doesNotMatch(wrapper, /format\s*=\s*Some\("zero-json"/);
 
 assert.match(editor, /\{ value: 'auto', label: '自动检测' \}/);

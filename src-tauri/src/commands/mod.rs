@@ -43,6 +43,7 @@ pub mod traffic_observation;
 pub mod connection_export;
 pub mod endpoint_restoration;
 pub mod license_inventory;
+pub mod mobile_app_bypass;
 pub mod mobile_dns;
 pub mod mobile_notifications;
 pub mod mobile_release;

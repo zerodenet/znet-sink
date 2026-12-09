@@ -78,6 +78,8 @@ export interface SubscriptionProfile {
   updateIntervalSecs?: number;
   /** Custom User-Agent used when fetching this subscription. */
   userAgent?: string;
+  /** Safe User-Agent actually resolved on the last successful sync. */
+  lastResolvedUserAgent?: string;
   /** Whether to fetch this subscription through the local/system proxy. */
   useProxy?: boolean;
   /** Node filter expression (keywords / exclusions / wildcards, e.g. `香港|日本,!过期`). */

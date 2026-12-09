@@ -29,9 +29,9 @@ async fn manual_probe_sends_the_client_url_on_the_real_ipc_boundary() {
             let command = request["type"] == "command";
             let result = if command {
                 assert_eq!(request["method"], "diagnostics.probe_outbound");
-                assert_eq!(request["params"]["url"], "https://client.example/204");
+                assert_eq!(request["params"]["url"], "http://client.example/204");
                 assert_eq!(request["params"]["target_tag"], "node-a");
-                json!({"reachable":true,"latency_ms":12})
+                json!({"reachable":true,"latency_ms":12,"latency_kind":"unified","cold_latency_ms":81,"transport_setup_ms":64,"admission_wait_ms":5})
             } else {
                 assert_eq!(request["type"], "subscribe");
                 json!("subscribed")
@@ -49,9 +49,14 @@ async fn manual_probe_sends_the_client_url_on_the_real_ipc_boundary() {
     });
     let mut config = AppConfig::default();
     config.core.socket = Some(path.to_string_lossy().into_owned());
-    config.url_test.url = " https://client.example/204 ".into();
+    config.url_test.url = " http://client.example/204 ".into();
     let state = AppState::new(config);
     let result = probe_single(&state, ProbeJobId(1), "node-a").await;
     worker.join().unwrap();
     assert!(result.reachable, "{:?}", result.message);
+    let timing = result.timing.unwrap();
+    assert_eq!(timing.latency_kind.as_deref(), Some("unified"));
+    assert_eq!(timing.cold_latency_ms, Some(81));
+    assert_eq!(timing.transport_setup_ms, Some(64));
+    assert_eq!(timing.admission_wait_ms, Some(5));
 }

@@ -8,10 +8,16 @@ mod shutdown;
 use crate::lifecycle::{self, phases};
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::services::{core_process, network_probe, system_proxy_guard};
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use crate::state::app_state::AppState;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tauri::Manager;
+
+#[cfg(all(
+    test,
+    feature = "tool-node-probe",
+    any(feature = "tool-dns", feature = "tool-route")
+))]
+mod runtime_persistence_tests;
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn run() {
@@ -38,47 +44,7 @@ pub fn run() {
         data.domain_data.rule_sets,
         data.logs,
     );
-    if let Ok(observations) = crate::services::probe_history::load() {
-        app_state.restore_client_probe_observations(observations);
-    }
-    #[cfg(feature = "tool-node-probe")]
-    match crate::services::probe_job_store::load(app_state.capabilities()) {
-        Ok((jobs, revision)) => {
-            app_state.probe_runtime().restore(
-                jobs,
-                revision,
-                crate::services::common::now_unix_ms(),
-            );
-            app_state.checkpoint_probe_jobs();
-        }
-        Err(error) => crate::services::file_logger::line(&format!(
-            "probe jobs: failed to restore history: {}",
-            error.message
-        )),
-    }
-    #[cfg(any(feature = "tool-dns", feature = "tool-route"))]
-    match crate::services::tool_job_store::load(app_state.capabilities()) {
-        Ok((jobs, revision)) => {
-            app_state.tool_runtime().restore(
-                jobs,
-                revision,
-                crate::services::common::now_unix_ms(),
-            );
-            if let Err(error) = app_state
-                .tool_runtime()
-                .checkpoint(app_state.capabilities())
-            {
-                crate::services::file_logger::line(&format!(
-                    "tool jobs: failed to persist recovered state: {}",
-                    error.message
-                ));
-            }
-        }
-        Err(error) => crate::services::file_logger::line(&format!(
-            "tool jobs: failed to restore history: {}",
-            error.message
-        )),
-    }
+    restore_persisted_runtime_state(&app_state);
     crate::services::file_logger::line("lifecycle:   → app_state");
 
     // 0 = running, 1 = graceful cleanup in progress, 2 = cleanup complete.
@@ -342,4 +308,51 @@ pub fn run() {
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub fn run() {
     crate::mobile_host::application::run();
+}
+
+pub(crate) fn restore_persisted_runtime_state(app_state: &AppState) {
+    match crate::services::probe_history::load() {
+        Ok(observations) => app_state.restore_client_probe_observations(observations),
+        Err(_) => {
+            crate::services::file_logger::line("probe observations: failed to restore history")
+        }
+    }
+    #[cfg(feature = "tool-node-probe")]
+    match crate::services::probe_job_store::load(app_state.capabilities()) {
+        Ok((jobs, revision)) => {
+            app_state.probe_runtime().restore(
+                jobs,
+                revision,
+                crate::services::common::now_unix_ms(),
+            );
+            app_state.checkpoint_probe_jobs();
+        }
+        Err(error) => crate::services::file_logger::line(&format!(
+            "probe jobs: failed to restore history: {}",
+            error.message
+        )),
+    }
+    #[cfg(any(feature = "tool-dns", feature = "tool-route"))]
+    match crate::services::tool_job_store::load(app_state.capabilities()) {
+        Ok((jobs, revision)) => {
+            app_state.tool_runtime().restore(
+                jobs,
+                revision,
+                crate::services::common::now_unix_ms(),
+            );
+            if let Err(error) = app_state
+                .tool_runtime()
+                .checkpoint(app_state.capabilities())
+            {
+                crate::services::file_logger::line(&format!(
+                    "tool jobs: failed to persist recovered state: {}",
+                    error.message
+                ));
+            }
+        }
+        Err(error) => crate::services::file_logger::line(&format!(
+            "tool jobs: failed to restore history: {}",
+            error.message
+        )),
+    }
 }

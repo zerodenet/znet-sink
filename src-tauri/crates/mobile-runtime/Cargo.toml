@@ -50,5 +50,6 @@ quinn-proto = { path = "../../../../core/vendor/quinn-proto" }
 
 [profile.release]
 panic = "unwind"
-opt-level = "s"
+opt-level = 3
+lto = "thin"
 strip = "debuginfo"

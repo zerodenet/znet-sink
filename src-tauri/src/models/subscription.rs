@@ -28,6 +28,12 @@ pub struct SubscriptionProfile {
     /// When `None`, a sensible default is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_agent: Option<String>,
+    /// Safe User-Agent recorded from the last successful subscription sync.
+    /// In auto mode this is the matched preset from `ALL_KNOWN_AUTO_USER_AGENTS`;
+    /// in manual mode this is the configured User-Agent. Cleared when `user_agent`
+    /// is edited until the next sync completes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_resolved_user_agent: Option<String>,
     /// Whether to fetch this subscription through the local/system proxy.
     /// `None` keeps legacy system-proxy behavior; `Some(false)` forces direct;
     /// `Some(true)` requires an active local or system proxy.
@@ -123,6 +129,7 @@ impl std::fmt::Debug for SubscriptionProfile {
             .field("policy_selections", &self.policy_selections)
             .field("update_interval_secs", &self.update_interval_secs)
             .field("user_agent", &self.user_agent)
+            .field("last_resolved_user_agent", &self.last_resolved_user_agent)
             .field("use_proxy", &self.use_proxy)
             .field("node_filter", &self.node_filter)
             .field("website_url", &self.website_url)
@@ -326,4 +333,5 @@ pub struct SyncMetadata {
     pub total_bytes: Option<u64>,
     pub expire_at_unix_ms: Option<u64>,
     pub site_icon_data_url: Option<String>,
+    pub last_resolved_user_agent: Option<String>,
 }

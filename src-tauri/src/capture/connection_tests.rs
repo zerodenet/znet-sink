@@ -144,14 +144,12 @@ fn local_proxy_endpoint_falls_back_to_empty_when_no_proxy_inbound_and_preserves_
     );
 
     // No active profile must NOT fabricate a phantom 127.0.0.1:7890 endpoint.
-    let no_active = AppState::with_domain_data(
-        AppConfig::default(),
-        vec![],
-        vec![],
-        vec![],
-        vec![],
+    let no_active =
+        AppState::with_domain_data(AppConfig::default(), vec![], vec![], vec![], vec![]);
+    assert_eq!(
+        local_proxy_endpoint(&no_active).unwrap(),
+        (String::new(), 0)
     );
-    assert_eq!(local_proxy_endpoint(&no_active).unwrap(), (String::new(), 0));
 
     // Historical corrupt client_edits must be sanitized on read rather than blocking
     // status queries, disconnect, or idle system proxy recovery.

@@ -108,8 +108,15 @@ fn walk(
                 )?;
             }
         }
-        Some("inbound" | "domain" | "domain_keyword" | "domain_regex" | "ip" | "geoip" | "sni") => {
+        Some("not") => {
+            let child = object.get("item").ok_or_else(invalid)?;
+            walk(child, &format!("{path}.item"), kind, depth + 1, refs)?;
         }
+        Some(
+            "inbound" | "domain" | "domain_keyword" | "domain_regex" | "ip" | "geoip" | "sni"
+            | "port" | "source_ip" | "source_port" | "network" | "protocol" | "process_name"
+            | "process_path" | "user",
+        ) => {}
         _ => return Err(invalid()),
     }
     Ok(())
@@ -258,6 +265,11 @@ fn rewrite_condition(value: &mut Value, values: &[Replacement]) {
                 .find(|v| value.get("tag").and_then(Value::as_str) == Some(v.from_tag.as_str()))
             {
                 value["tag"] = json!(next.to_tag);
+            }
+        }
+        Some("not") => {
+            if let Some(child) = value.get_mut("item") {
+                rewrite_condition(child, values);
             }
         }
         Some("and" | "or") => {

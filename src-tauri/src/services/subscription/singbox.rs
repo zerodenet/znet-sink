@@ -816,7 +816,11 @@ fn build_singbox_hysteria2(obj: &Map<String, Value>) -> Option<Map<String, Value
     p.insert("port".to_string(), json!(port));
     p.insert("password".to_string(), json!(password));
 
-    if let Some(up_mbps) = obj.get("up_mbps").and_then(Value::as_u64).filter(|v| *v > 0) {
+    if let Some(up_mbps) = obj
+        .get("up_mbps")
+        .and_then(Value::as_u64)
+        .filter(|v| *v > 0)
+    {
         p.insert("up_bps".to_string(), json!(up_mbps.saturating_mul(125_000)));
     }
     if let Some(down_mbps) = obj
@@ -925,7 +929,10 @@ fn build_singbox_wireguard(obj: &Map<String, Value>) -> Option<Map<String, Value
             };
             let mut peer = Map::new();
             peer.insert("public_key".to_string(), json!(public_key));
-            peer.insert("endpoint".to_string(), json!(format_endpoint(&server, port)));
+            peer.insert(
+                "endpoint".to_string(),
+                json!(format_endpoint(&server, port)),
+            );
             peer.insert("allowed_ips".to_string(), json!(allowed_ips));
             if let Some(psk) = string_field(peer_obj, "pre_shared_key") {
                 peer.insert("pre_shared_key".to_string(), json!(psk));
@@ -949,11 +956,11 @@ fn build_singbox_wireguard(obj: &Map<String, Value>) -> Option<Map<String, Value
     ) {
         let mut peer = Map::new();
         peer.insert("public_key".to_string(), json!(public_key));
-        peer.insert("endpoint".to_string(), json!(format_endpoint(&server, port)));
         peer.insert(
-            "allowed_ips".to_string(),
-            json!(["0.0.0.0/0", "::/0"]),
+            "endpoint".to_string(),
+            json!(format_endpoint(&server, port)),
         );
+        peer.insert("allowed_ips".to_string(), json!(["0.0.0.0/0", "::/0"]));
         if let Some(psk) = string_field(obj, "pre_shared_key") {
             peer.insert("pre_shared_key".to_string(), json!(psk));
         }

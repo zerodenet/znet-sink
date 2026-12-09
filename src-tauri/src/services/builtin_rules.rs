@@ -53,11 +53,56 @@ struct ManifestAsset {
     default_order: u32,
 }
 
+pub(crate) const SUBSCRIPTION_TAG_PRIVATE_IP: &str = "znet-builtin-private-ip";
+pub(crate) const SUBSCRIPTION_TAG_CN_IP: &str = "znet-builtin-cn-ip";
+pub(crate) const SUBSCRIPTION_TAG_CN_DOMAIN: &str = "znet-builtin-cn-domain";
+pub(crate) const SUBSCRIPTION_TAG_GFW_DOMAIN: &str = "znet-builtin-gfw-domain";
+
+pub(crate) fn builtin_id_for_subscription_tag(tag: &str) -> Option<&'static str> {
+    match tag {
+        SUBSCRIPTION_TAG_PRIVATE_IP => Some("builtin-private-ip"),
+        SUBSCRIPTION_TAG_CN_IP => Some("builtin-cn-ip"),
+        SUBSCRIPTION_TAG_CN_DOMAIN => Some("builtin-cn-domain"),
+        SUBSCRIPTION_TAG_GFW_DOMAIN => Some("builtin-gfw-domain"),
+        _ => None,
+    }
+}
+
+pub(crate) fn ensure_builtin_artifact_path(
+    state: &AppState,
+    builtin_id: &str,
+) -> AppResult<String> {
+    let mut items = lock(state.rule_sets(), "rule_set")?;
+    if let Some(path) = find_ready_builtin_artifact_path(&items, builtin_id) {
+        return Ok(path);
+    }
+    let _ = install_defaults(&mut items)?;
+    find_ready_builtin_artifact_path(&items, builtin_id).ok_or_else(|| {
+        AppError::invalid_argument(format!(
+            "内置规则集 '{builtin_id}' 的 ZRS 资产不可用，未应用新配置"
+        ))
+    })
+}
+
+fn find_ready_builtin_artifact_path(items: &[RuleSetProfile], builtin_id: &str) -> Option<String> {
+    let profile = items
+        .iter()
+        .find(|item| item.built_in && item.id == builtin_id)?;
+    let artifact = profile.artifact.as_ref()?;
+    let bytes = fs::read(&artifact.path).ok()?;
+    let metadata = verify(&bytes, VerifyMode::FullChecksum).ok()?;
+    if metadata.body_checksum == artifact.checksum {
+        Some(artifact.path.clone())
+    } else {
+        None
+    }
+}
+
 pub(crate) fn install_defaults(items: &mut Vec<RuleSetProfile>) -> AppResult<bool> {
     install_defaults_in(&data_dir()?, items)
 }
 
-fn install_defaults_in(base: &Path, items: &mut Vec<RuleSetProfile>) -> AppResult<bool> {
+pub(crate) fn install_defaults_in(base: &Path, items: &mut Vec<RuleSetProfile>) -> AppResult<bool> {
     let manifest: Manifest = serde_json::from_str(MANIFEST_JSON)
         .map_err(|error| AppError::internal(format!("invalid built-in rule manifest: {error}")))?;
     if manifest.schema != "znet.builtin-rules/v1" || manifest.version != 2 {

@@ -457,9 +457,10 @@ impl Host {
             return Some(endpoint);
         }
         match process.managed_http_proxy.as_ref() {
-            Some(crate::configuration::preferences::LocalHttpProxyEndpoint::Http { host, port }) => {
-                Some((host.clone(), *port))
-            }
+            Some(crate::configuration::preferences::LocalHttpProxyEndpoint::Http {
+                host,
+                port,
+            }) => Some((host.clone(), *port)),
             _ => None,
         }
     }

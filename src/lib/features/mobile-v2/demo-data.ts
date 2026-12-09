@@ -8,6 +8,7 @@ export interface MobileNodeItem {
   security: string;
   delayMs: number | null;
   alive: boolean;
+  probeErrorKind?: 'timeout' | 'unreachable' | 'failed' | null;
   groups: string[];
   sessionUploadBytes: number;
   sessionDownloadBytes: number;
@@ -18,7 +19,7 @@ export interface MobileNodeItem {
 
 export interface MobilePolicyGroup {
   name: string;
-  kind: 'URLTEST' | 'SELECTOR' | 'FALLBACK';
+  kind: 'URLTEST' | 'SELECTOR' | 'FALLBACK' | 'LOADBALANCE';
   selected: string;
   lastProbeAtMs: number;
   members: string[];
@@ -32,6 +33,7 @@ export interface MobileProfileItem {
   nodeCount: number;
   autoUpdateHours?: number;
   userAgent?: string;
+  lastResolvedUserAgent?: string;
   useProxy?: boolean;
   nodeFilter?: string;
   websiteUrl?: string;

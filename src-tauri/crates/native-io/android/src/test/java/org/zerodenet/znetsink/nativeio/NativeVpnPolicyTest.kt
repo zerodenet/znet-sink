@@ -1,5 +1,9 @@
 package org.zerodenet.znetsink.nativeio
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -8,6 +12,68 @@ import org.junit.Test
 
 class NativeVpnPolicyTest {
     private val sampleConfig = """{"route":{"final":{"type":"direct"}}}"""
+
+    @Test
+    fun probeWorkerBoundsAdmissionAndDoesNotBlockControl() {
+        val destroyed = AtomicBoolean(false)
+        val workers = NativeVpnPolicy.VpnCommandWorkers(destroyed)
+        val release = CountDownLatch(1)
+        val probesStarted = CountDownLatch(24)
+        val commandsStarted = CountDownLatch(8)
+        val finished = CountDownLatch(32)
+        val refused = AtomicInteger()
+        val unexpected = AtomicInteger()
+        val probe = "diagnostics.probe_outbound"
+        val nonProbes = listOf(
+            "diagnostics.probe_outbound_extra", "x$probe", " $probe", "$probe ",
+            "diagnostics.PROBE_OUTBOUND", "runtime.reload", "", null,
+        )
+        try {
+            repeat(24) {
+                workers.submit(probe, { unexpected.incrementAndGet() }) {
+                    probesStarted.countDown()
+                    release.await()
+                    finished.countDown()
+                }
+            }
+            assertTrue(probesStarted.await(5, TimeUnit.SECONDS))
+            repeat(24) {
+                workers.submit(probe, { refused.incrementAndGet() }) { unexpected.incrementAndGet() }
+            }
+            assertEquals(0, refused.get())
+            workers.submit(probe, { refused.incrementAndGet() }) { unexpected.incrementAndGet() }
+            assertEquals(1, refused.get())
+
+            for (method in nonProbes) {
+                workers.submit(method, { unexpected.incrementAndGet() }) {
+                    commandsStarted.countDown()
+                    release.await()
+                    finished.countDown()
+                }
+            }
+            assertTrue(commandsStarted.await(5, TimeUnit.SECONDS))
+            workers.submit(null, { refused.incrementAndGet() }) { unexpected.incrementAndGet() }
+            for (control in listOf("query", "stop")) {
+                assertEquals(control, workers.control.submit<String> { control }.get(5, TimeUnit.SECONDS))
+            }
+            assertEquals(1, refused.get())
+
+            destroyed.set(true)
+            workers.shutdown()
+            assertEquals(26, refused.get()) // overflow + 24 queued probes + 1 queued command
+            for (method in listOf(probe, null)) {
+                workers.submit(method, { refused.incrementAndGet() }) { unexpected.incrementAndGet() }
+            }
+            assertEquals(28, refused.get())
+            assertEquals(32L, finished.count) // In-flight calls still own their replies.
+        } finally {
+            destroyed.set(true)
+            workers.shutdown()
+            release.countDown()
+        }
+        assertTrue(finished.await(5, TimeUnit.SECONDS))
+        assertEquals(0, unexpected.get())
+    }
 
     @Test
     fun builderPlanClampsMtuDerivesDnsAndPreservesOwnPackageInTunnel() {
@@ -228,6 +294,25 @@ class NativeVpnPolicyTest {
         )
         assertFalse(withFallback.dnsServers.contains("10.66.0.2"))
         assertFalse(withFallback.dnsServers.contains(NativeVpnPolicy.DEFAULT_TUN_IPV6_DNS))
+    }
+
+    @Test
+    fun systemProxyCommitDoesNotClaimTunAndCannotCommitAfterRevocation() {
+        val gate = NativeVpnPolicy.VpnLifecycleGate()
+        val revoked = gate.beginStart()
+        gate.recordRevoke()
+        var commits = 0
+        assertFalse(gate.tryCommitSystemProxy(revoked) { commits++ })
+        assertEquals(0, commits)
+        assertFalse(gate.isEstablished())
+
+        val valid = gate.beginStart { _, _ -> error("committed start must be retired") }
+        assertTrue(gate.tryCommitSystemProxy(valid) { commits++ })
+        assertFalse(gate.tryCommitSystemProxy(valid) { commits++ })
+        assertEquals(1, commits)
+        assertFalse(gate.isEstablished())
+        gate.recordRevoke()
+        assertFalse(gate.tryCommitSystemProxy(valid) { commits++ })
     }
 
     @Test
@@ -617,5 +702,263 @@ class NativeVpnPolicyTest {
         for (raw in leakedSamples) {
             assertEquals("runtime_error", NativeVpnPolicy.sanitizeSnapshotLastError(raw))
         }
+    }
+
+    @Test
+    fun builderPlanSupportsAllModeAndRejectsEmptyWhitelistOrInvalidBypassMode() {
+        val allPlan = NativeVpnPolicy.buildBuilderPlan(
+            NativeVpnPolicy.VpnStartSpec(
+                profileId = "p-all",
+                configJson = sampleConfig,
+                bypassMode = "all",
+                bypassPackages = listOf("com.example.ignored"),
+            ),
+        ).getOrThrow()
+        assertEquals(emptyList<String>(), allPlan.allowedPackages)
+        assertEquals(emptyList<String>(), allPlan.disallowedPackages)
+
+        val emptyWhitelist = NativeVpnPolicy.buildBuilderPlan(
+            NativeVpnPolicy.VpnStartSpec(
+                profileId = "p-empty-wl",
+                configJson = sampleConfig,
+                bypassMode = "whitelist",
+                bypassPackages = emptyList(),
+            ),
+        )
+        assertTrue(emptyWhitelist.isFailure)
+        assertEquals("empty-whitelist-packages", emptyWhitelist.exceptionOrNull()?.message)
+
+        val onlyInvalidWhitelist = NativeVpnPolicy.buildBuilderPlan(
+            NativeVpnPolicy.VpnStartSpec(
+                profileId = "p-invalid-wl",
+                configJson = sampleConfig,
+                bypassMode = "whitelist",
+                bypassPackages = listOf("not a pkg", "123.bad"),
+            ),
+        )
+        assertTrue(onlyInvalidWhitelist.isFailure)
+        assertEquals("empty-whitelist-packages", onlyInvalidWhitelist.exceptionOrNull()?.message)
+
+        val invalidMode = NativeVpnPolicy.buildBuilderPlan(
+            NativeVpnPolicy.VpnStartSpec(
+                profileId = "p-bad-mode",
+                configJson = sampleConfig,
+                bypassMode = "direct",
+                bypassPackages = listOf("com.example.app"),
+            ),
+        )
+        assertTrue(invalidMode.isFailure)
+        assertEquals("invalid-bypass-mode", invalidMode.exceptionOrNull()?.message)
+    }
+
+    @Test
+    fun installedAppsPolicyExcludesSelfDeduplicatesValidatesAndSortsUserAppsFirst() {
+        val normalized = NativeInstalledAppsPolicy.normalizeAndSort(
+            entries = listOf(
+                InstalledAppEntry("org.zerodenet.znetsink.debug", "ZNet Sink", isSystem = false, iconDataUrl = null),
+                InstalledAppEntry("com.android.settings", "Settings", isSystem = true, iconDataUrl = "data:image/webp;base64,AAA"),
+                InstalledAppEntry("com.example.zeta", "Zeta", isSystem = false, iconDataUrl = "javascript:alert(1)"),
+                InstalledAppEntry("com.example.alpha", "Alpha", isSystem = false, iconDataUrl = "data:image/png;base64,BBB"),
+                InstalledAppEntry("com.example.alpha", "Alpha Dup", isSystem = true, iconDataUrl = null),
+                InstalledAppEntry("invalid pkg", "Invalid", isSystem = false, iconDataUrl = null),
+            ),
+            ownPackageName = "org.zerodenet.znetsink.debug",
+        )
+        assertEquals(
+            listOf("com.example.alpha", "com.example.zeta", "com.android.settings"),
+            normalized.map { it.packageName },
+        )
+        assertFalse(normalized[0].isSystem)
+        assertEquals("data:image/png;base64,BBB", normalized[0].iconDataUrl)
+        assertNull(normalized[1].iconDataUrl)
+        assertTrue(normalized[2].isSystem)
+    }
+
+    @Test
+    fun systemProxySupportRequiresAndroidApi29OrHigher() {
+        for (api in 24..28) {
+            assertFalse("API $api must not advertise system proxy", NativeVpnPolicy.isSystemProxySupported(api))
+        }
+        for (api in 29..36) {
+            assertTrue("API $api must support Android VpnService.setHttpProxy", NativeVpnPolicy.isSystemProxySupported(api))
+        }
+    }
+
+    @Test
+    fun httpProxyPortValidationEnforcesBoundsAndApiGate() {
+        val baseSpec = NativeVpnPolicy.VpnStartSpec(
+            profileId = "profile-sysproxy",
+            configJson = """{"route":{"final":{"type":"direct"}}}""",
+        )
+
+        // Null httpProxyPort is valid on all supported Android API levels (TUN-only / proxy-only).
+        assertNull(NativeVpnPolicy.buildBuilderPlan(baseSpec, sdkInt = 24).getOrThrow().httpProxyPort)
+        assertNull(NativeVpnPolicy.buildBuilderPlan(baseSpec, sdkInt = 35).getOrThrow().httpProxyPort)
+
+        // Valid port bounds (1..65535) succeed on Android 10+ (API 29+).
+        for (port in listOf(1, 7890, 10808, 65535)) {
+            val plan = NativeVpnPolicy.buildBuilderPlan(baseSpec.copy(httpProxyPort = port), sdkInt = 29).getOrThrow()
+            assertEquals(port, plan.httpProxyPort)
+        }
+
+        // Out-of-range ports fail closed regardless of API level.
+        for (badPort in listOf(-1, 0, 65536, 99999)) {
+            val err = NativeVpnPolicy.buildBuilderPlan(baseSpec.copy(httpProxyPort = badPort), sdkInt = 34)
+                .exceptionOrNull()
+            assertEquals("invalid-http-proxy-port", err?.message)
+        }
+
+        // Valid port on Android < 10 (API 28) fails with system-proxy-unsupported.
+        val apiErr = NativeVpnPolicy.buildBuilderPlan(baseSpec.copy(httpProxyPort = 7890), sdkInt = 28)
+            .exceptionOrNull()
+        assertEquals("system-proxy-unsupported", apiErr?.message)
+
+        assertEquals(
+            "invalid-http-proxy-port",
+            NativeVpnPolicy.sanitizeVpnStartReason("invalid-http-proxy-port", "fallback"),
+        )
+        assertEquals(
+            "system-proxy-unsupported",
+            NativeVpnPolicy.sanitizeVpnStartReason("system-proxy-unsupported", "fallback"),
+        )
+    }
+
+    @Test
+    fun nativeIoVpnWorkerPoolsProvideDedicatedProbeConcurrency() {
+        assertTrue(
+            "vpnCommandWorker must allow at least 8 concurrent probes",
+            NativeVpnPolicy.VPN_COMMAND_WORKER_THREADS >= 8,
+        )
+        assertTrue(
+            "vpnWorker must remain dedicated and multi-threaded so queries/snapshots are never starved",
+            NativeVpnPolicy.VPN_QUERY_WORKER_THREADS >= 2,
+        )
+    }
+
+    @Test
+    fun perAppBypassAndSystemProxyCoexistInBuilderPlan() {
+        val blacklistPlan = NativeVpnPolicy.buildBuilderPlan(
+            NativeVpnPolicy.VpnStartSpec(
+                profileId = "p-coexist-bl",
+                configJson = sampleConfig,
+                bypassMode = "blacklist",
+                bypassPackages = listOf("com.example.bank", "com.example.chat"),
+                httpProxyPort = 7890,
+            ),
+            sdkInt = 34,
+        ).getOrThrow()
+        assertEquals(7890, blacklistPlan.httpProxyPort)
+        assertEquals(emptyList<String>(), blacklistPlan.allowedPackages)
+        assertEquals(listOf("com.example.bank", "com.example.chat"), blacklistPlan.disallowedPackages)
+
+        val whitelistPlan = NativeVpnPolicy.buildBuilderPlan(
+            NativeVpnPolicy.VpnStartSpec(
+                profileId = "p-coexist-wl",
+                configJson = sampleConfig,
+                bypassMode = "whitelist",
+                bypassPackages = listOf("com.example.browser"),
+                httpProxyPort = 10808,
+            ),
+            sdkInt = 29,
+        ).getOrThrow()
+        assertEquals(10808, whitelistPlan.httpProxyPort)
+        assertEquals(listOf("com.example.browser"), whitelistPlan.allowedPackages)
+        assertEquals(emptyList<String>(), whitelistPlan.disallowedPackages)
+
+        val emptyWhitelistWithProxy = NativeVpnPolicy.buildBuilderPlan(
+            NativeVpnPolicy.VpnStartSpec(
+                profileId = "p-coexist-empty-wl",
+                configJson = sampleConfig,
+                bypassMode = "whitelist",
+                bypassPackages = emptyList(),
+                httpProxyPort = 7890,
+            ),
+            sdkInt = 34,
+        )
+        assertTrue(emptyWhitelistWithProxy.isFailure)
+        assertEquals("empty-whitelist-packages", emptyWhitelistWithProxy.exceptionOrNull()?.message)
+    }
+
+    @Test
+    fun installedAppsPolicyKeepsNonLaunchableUpdatedSystemAppsAsSystem() {
+        val flagSystem = android.content.pm.ApplicationInfo.FLAG_SYSTEM
+        val flagUpdatedSystem = android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
+
+        // User-installed app: always non-system regardless of launch intent
+        assertFalse(NativeInstalledAppsPolicy.isSystemApp(0, hasLaunchIntent = true))
+        assertFalse(NativeInstalledAppsPolicy.isSystemApp(0, hasLaunchIntent = false))
+
+        // Pure system app (not updated): always system
+        assertTrue(NativeInstalledAppsPolicy.isSystemApp(flagSystem, hasLaunchIntent = true))
+        assertTrue(NativeInstalledAppsPolicy.isSystemApp(flagSystem, hasLaunchIntent = false))
+
+        // Updated system component WITHOUT launcher intent (e.g. com.android.webview): MUST stay isSystem = true
+        assertTrue(
+            "Non-launchable updated system component like WebView must remain classified as system",
+            NativeInstalledAppsPolicy.isSystemApp(flagSystem or flagUpdatedSystem, hasLaunchIntent = false),
+        )
+
+        // Updated system app WITH launcher intent (e.g. Chrome, Gmail, YouTube): user-facing (isSystem = false)
+        assertFalse(
+            "Launchable updated system app like Chrome/Gmail must remain classified as user app",
+            NativeInstalledAppsPolicy.isSystemApp(flagSystem or flagUpdatedSystem, hasLaunchIntent = true),
+        )
+    }
+
+    @Test
+    fun vpnConsentStateMachineStartsOnFirstTapCancelRecoversAndReconcilesDroppedResult() {
+        val sm = NativeVpnPolicy.VpnConsentStateMachine()
+
+        // 1. Normal first-tap consent: begin -> pause (dialog shown) -> RESULT_OK -> GRANTED
+        assertNull(sm.begin(101L))
+        assertTrue(sm.isDialogInFlight())
+        assertEquals("vpn-prepare-busy", sm.begin(102L))
+        sm.onActivityPaused()
+        assertEquals(101L to NativeVpnPolicy.VpnConsentOutcome.GRANTED, sm.onActivityResult(resultOk = true))
+        assertFalse(sm.isDialogInFlight())
+        assertNull(sm.activeId())
+        assertNull(sm.onActivityResumed())
+
+        // 2. Explicit cancel: RESULT_CANCELED -> CANCELLED and clears guard immediately
+        assertNull(sm.begin(201L))
+        sm.onActivityPaused()
+        assertEquals(201L to NativeVpnPolicy.VpnConsentOutcome.CANCELLED, sm.onActivityResult(resultOk = false))
+        assertFalse(sm.isDialogInFlight())
+        assertEquals("已取消 VPN 授权，再次开启可重新申请", NativeVpnPolicy.VPN_NOT_AUTHORIZED_MESSAGE)
+
+        // 3. Dropped ActivityResult after user tapped OK: onResume triggers reconcile -> alreadyPrepared=true -> GRANTED
+        assertNull(sm.begin(301L))
+        sm.onActivityPaused()
+        assertEquals(301L, sm.onActivityResumed())
+        assertEquals(
+            NativeVpnPolicy.VpnConsentOutcome.GRANTED,
+            sm.reconcileAfterResume(301L, alreadyPrepared = true),
+        )
+        assertFalse(sm.isDialogInFlight())
+        assertNull(sm.activeId())
+
+        // 4. Abandoned dialog (user dismissed without ActivityResult): onResume reconcile -> alreadyPrepared=false -> CANCELLED
+        assertNull(sm.begin(401L))
+        sm.onActivityPaused()
+        assertEquals(401L, sm.onActivityResumed())
+        assertEquals(
+            NativeVpnPolicy.VpnConsentOutcome.CANCELLED,
+            sm.reconcileAfterResume(401L, alreadyPrepared = false),
+        )
+        assertFalse(sm.isDialogInFlight())
+        // Subsequent tap succeeds immediately without getting stuck behind a stale guard
+        assertNull(sm.begin(402L))
+        assertTrue(sm.abortLaunch(402L))
+        assertFalse(sm.isDialogInFlight())
+
+        // 5. Hard timeout ceiling is generous (>= 300s) and keeps dialog guard until resume clears it
+        assertTrue(NativeVpnPolicy.VPN_PREPARE_HARD_TIMEOUT_SECONDS >= 300L)
+        assertNull(sm.begin(501L))
+        assertEquals(NativeVpnPolicy.VpnConsentOutcome.TIMED_OUT, sm.onHardTimeout(501L))
+        assertTrue(sm.isDialogInFlight())
+        assertEquals("vpn-prepare-dialog-still-active", sm.begin(502L))
+        assertNull(sm.onActivityResumed())
+        assertFalse(sm.isDialogInFlight())
+        assertNull(sm.begin(503L))
     }
 }

@@ -267,14 +267,12 @@ async fn managed_config_command(
     .await
     {
         Ok(identity) => {
-            state
-                .runtime_host()
-                .update_managed_http_proxy_for_endpoint(
-                    &endpoint_path,
-                    Some(identity.core_instance_id.as_str()),
-                    None,
-                    &config,
-                );
+            state.runtime_host().update_managed_http_proxy_for_endpoint(
+                &endpoint_path,
+                Some(identity.core_instance_id.as_str()),
+                None,
+                &config,
+            );
             Ok(serde_json::json!({
                 "api_id":"zero.api.v1", "id":id, "ok":true,
                 "result":{"accepted":true,"result":{"applied":true,"persistence":"runtime_only","core_instance_id":identity.core_instance_id,"config_revision":identity.config_revision}}

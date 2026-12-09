@@ -60,13 +60,45 @@ pub(crate) fn save(
     status(app, false)
 }
 
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(target_os = "android")]
+fn platform_permission(app: &AppHandle, request: bool) -> (&'static str, Option<&'static str>) {
+    use tauri_plugin_znet_native_io::{NativeIoExt, RuntimePermission, RuntimePermissionStatus};
+    let result = if request {
+        app.native_io()
+            .request_runtime_permission(RuntimePermission::Notifications)
+    } else {
+        app.native_io()
+            .check_runtime_permission(RuntimePermission::Notifications)
+    };
+    match result {
+        Ok(res) => match res.status {
+            RuntimePermissionStatus::Granted => ("granted", None),
+            RuntimePermissionStatus::Prompt => {
+                ("prompt", Some("只有点击请求系统授权时才显示系统权限流程。"))
+            }
+            RuntimePermissionStatus::Denied => (
+                "prompt-with-rationale",
+                Some("通知权限已被拒绝，可重新请求系统通知授权；不影响 VPN 或代理核心使用。"),
+            ),
+            RuntimePermissionStatus::PermanentlyDenied => (
+                "denied",
+                Some("系统通知权限已被禁止，请前往系统设置开启后重新核对。"),
+            ),
+            RuntimePermissionStatus::Unsupported => {
+                ("unsupported", Some("当前宿主不支持运行时通知授权。"))
+            }
+        },
+        Err(_) => (
+            "unknown",
+            Some("系统授权读取或请求回执未确认；请重新核对，不自动重复授权。"),
+        ),
+    }
+}
+#[cfg(target_os = "ios")]
 fn platform_permission(app: &AppHandle, request: bool) -> (&'static str, Option<&'static str>) {
     use tauri_plugin_notification::{NotificationExt, PermissionState};
     let read = || app.notification().permission_state();
     let result = read().and_then(|before| {
-        // Upstream Android requestPermissions does not resolve when already
-        // granted. A permission is never requested merely by viewing settings.
         if request && before != PermissionState::Granted {
             app.notification().request_permission()?;
         }

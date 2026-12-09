@@ -256,6 +256,12 @@ pub(crate) fn prepare_update(current: &AppConfig, patch: AppConfigPatch) -> AppR
         if let Some(sniff_override_destination) = tun.sniff_override_destination {
             config.tun.sniff_override_destination = sniff_override_destination;
         }
+        if let Some(app_bypass_mode) = tun.app_bypass_mode {
+            config.tun.app_bypass_mode = normalize_app_bypass_mode(&app_bypass_mode)?;
+        }
+        if let Some(app_bypass_packages) = tun.app_bypass_packages {
+            config.tun.app_bypass_packages = normalize_app_bypass_packages(app_bypass_packages)?;
+        }
     }
 
     if let Some(dns) = patch.dns {
@@ -368,6 +374,42 @@ fn normalize_proxy_bypass_entry(value: &str) -> AppResult<String> {
         32 => address.to_string(),
         _ => unreachable!(),
     })
+}
+
+pub(crate) fn normalize_app_bypass_mode(mode: &str) -> AppResult<String> {
+    let normalized = mode.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "all" | "blacklist" | "whitelist" => Ok(normalized),
+        _ => Err(AppError::invalid_argument(
+            "tun.appBypassMode must be one of all, blacklist, whitelist",
+        )),
+    }
+}
+
+pub(crate) fn normalize_app_bypass_packages(values: Vec<String>) -> AppResult<Vec<String>> {
+    let max_packages = tauri_plugin_znet_native_io::MAX_VPN_BYPASS_PACKAGES;
+    let mut seen = BTreeSet::new();
+    let mut normalized = Vec::new();
+    for raw in values {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !tauri_plugin_znet_native_io::is_valid_android_package_name(trimmed) {
+            return Err(AppError::invalid_argument(format!(
+                "tun.appBypassPackages contains an invalid Android package name: {trimmed}"
+            )));
+        }
+        if seen.insert(trimmed.to_string()) {
+            if normalized.len() >= max_packages {
+                return Err(AppError::invalid_argument(format!(
+                    "tun.appBypassPackages supports at most {max_packages} entries"
+                )));
+            }
+            normalized.push(trimmed.to_string());
+        }
+    }
+    Ok(normalized)
 }
 
 pub(crate) fn normalize_tun_cidrs(values: Vec<String>, field: &str) -> AppResult<Vec<String>> {
@@ -533,9 +575,9 @@ pub fn validate_local_proxy_host(raw: &str) -> AppResult<String> {
             .ok_or_else(|| {
                 AppError::invalid_argument("监听地址必须是有效的 IP 地址或 localhost")
             })?;
-        let ipv6 = bracketed.parse::<Ipv6Addr>().map_err(|_| {
-            AppError::invalid_argument("监听地址必须是有效的 IP 地址或 localhost")
-        })?;
+        let ipv6 = bracketed
+            .parse::<Ipv6Addr>()
+            .map_err(|_| AppError::invalid_argument("监听地址必须是有效的 IP 地址或 localhost"))?;
         if is_multicast_ip(IpAddr::V6(ipv6)) {
             return Err(AppError::invalid_argument("监听地址不能是组播地址"));
         }
@@ -764,6 +806,41 @@ mod tests {
             vec!["16.0.0.0/8", "fd00::/8"]
         );
         assert!(normalize_tun_cidrs(vec!["16.0.0.0/99".to_string()], "tun.excludeCidrs").is_err());
+    }
+
+    #[test]
+    fn app_bypass_patch_normalizes_packages_and_rejects_invalid_values() {
+        let current = AppConfig::default();
+        let patch: AppConfigPatch = serde_json::from_value(serde_json::json!({
+            "tun": {
+                "appBypassMode": "blacklist",
+                "appBypassPackages": [
+                    " com.android.chrome ",
+                    "com.android.chrome",
+                    "",
+                    "org.mozilla.firefox"
+                ]
+            }
+        }))
+        .unwrap();
+        let updated = prepare_update(&current, patch).unwrap();
+        assert_eq!(updated.tun.app_bypass_mode, "blacklist");
+        assert_eq!(
+            updated.tun.app_bypass_packages,
+            vec!["com.android.chrome", "org.mozilla.firefox"]
+        );
+
+        let bad_mode: AppConfigPatch = serde_json::from_value(serde_json::json!({
+            "tun": { "appBypassMode": "direct" }
+        }))
+        .unwrap();
+        assert!(prepare_update(&current, bad_mode).is_err());
+
+        let bad_pkg: AppConfigPatch = serde_json::from_value(serde_json::json!({
+            "tun": { "appBypassPackages": ["bad pkg"] }
+        }))
+        .unwrap();
+        assert!(prepare_update(&current, bad_pkg).is_err());
     }
 
     #[test]

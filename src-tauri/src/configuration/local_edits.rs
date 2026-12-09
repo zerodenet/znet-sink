@@ -460,9 +460,7 @@ pub(super) fn prune_invalid_client_edits(app: &mut AppConfig) {
     if let Some(edits) = app.client_edits.take() {
         let valid = edits
             .into_iter()
-            .filter(|(key, value)| {
-                !profile_scoped(key) && validate_field(app, key, value).is_ok()
-            })
+            .filter(|(key, value)| !profile_scoped(key) && validate_field(app, key, value).is_ok())
             .collect();
         app.client_edits = Some(valid);
     }
@@ -563,10 +561,7 @@ pub(crate) fn validate_combined_tun_and_dns(
     let (app, source) = resolve(saved, id, base)?;
     let params = super::preferences::tun_params_for(&app, &source, app.tun.clone())?;
     let dual_stack = params["dual_stack"].as_bool().unwrap_or(app.tun.dual_stack);
-    let primary_raw = params["addr"]
-        .as_str()
-        .unwrap_or(&app.tun.addr)
-        .trim();
+    let primary_raw = params["addr"].as_str().unwrap_or(&app.tun.addr).trim();
     let (primary_ip, primary_prefix) =
         crate::services::kernel_settings::validate_cidr(primary_raw, "tun.addr")?;
     let mut tun_cidrs = vec![(primary_ip, primary_prefix)];
@@ -769,7 +764,8 @@ pub(crate) fn view(state: &AppState) -> AppResult<Value> {
         .map(|edits| edits.keys().cloned().collect())
         .unwrap_or_default();
     let cleaned = sanitize_for_read_with_source(&saved, id.as_deref(), Some(&base));
-    let settings = settings_strict_with_options(&cleaned, id.as_deref(), &base, prefer_profile_dns)?;
+    let settings =
+        settings_strict_with_options(&cleaned, id.as_deref(), &base, prefer_profile_dns)?;
     let (app, source) = resolve(&cleaned, id.as_deref(), &base)?;
     let tolerances: Vec<Value> = source
         .get("outbound_groups")

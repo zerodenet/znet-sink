@@ -19,6 +19,7 @@
 		buildSmoothChartPaths,
 		canRefreshProfileSubscription,
 		cleanNodeDisplayName,
+		formatLatencyText,
 		formatMobileBytes,
 		formatProfileTimestamp,
 		formatProtocolSummary,
@@ -83,7 +84,13 @@
 	const systemProxyUnsupported = $derived(!mobileApp.systemProxySupported);
 
 	const systemProxyStatusText = $derived(
-		systemProxyUnsupported ? '暂不支持' : mobileApp.systemProxyEnabled ? '已开启' : '未开启',
+		systemProxyUnsupported
+			? mobileApp.platform?.platform === 'android' && mobileApp.platform.bundledKernelAvailable
+				? '需 Android 10+'
+				: '暂不支持'
+			: mobileApp.systemProxyEnabled
+				? `已开启 · ${mobileApp.systemProxyEndpointLabel}`
+				: '未开启',
 	);
 
 	const tunStatusText = $derived(
@@ -97,8 +104,8 @@
 			profileCount: mobileApp.profiles.length,
 		});
 		if (action === 'open-import') {
-			mobileApp.showToast('请先导入配置');
-			mobileNav.openProfiles({ openAdd: true });
+			mobileApp.showToast('请先导入配置文件');
+			mobileNav.openProfileAddSheet('remote');
 			return;
 		}
 		void mobileApp.togglePower();
@@ -198,11 +205,7 @@
 									上次延迟
 								</span>
 							{/if}
-							<span
-								class="font-num tnum flex-none {mobileApp.isConnected
-									? latencyColorClass
-									: 'text-m-muted'}"
-							>
+							<span class="font-num tnum flex-none {latencyColorClass}">
 								{Math.round(currentNode.delayMs)} ms
 							</span>
 						{:else if isTimedOut}
@@ -212,8 +215,8 @@
 									上次
 								</span>
 							{/if}
-							<span class="flex-none {mobileApp.isConnected ? 'text-m-red-text' : 'text-m-muted'}">
-								超时
+							<span class="flex-none text-m-red-text">
+								{formatLatencyText(currentNode.delayMs, currentNode.alive, currentNode.probeErrorKind)}
 							</span>
 						{/if}
 					</span>
@@ -262,7 +265,7 @@
 											e.stopPropagation();
 											void handleUpdateActiveProfile(activeProfile);
 										}}
-										class="pointer-events-auto relative -my-0.5 inline-grid size-6 flex-none place-items-center rounded-full text-m-blue transition-opacity duration-150 after:absolute after:-inset-y-2.5 after:-left-1 after:-right-3 after:content-[''] active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+										class="pointer-events-auto relative -my-0.5 inline-grid size-6 flex-none place-items-center rounded-full text-m-blue transition-colors duration-150 after:absolute after:-inset-y-2.5 after:-left-1 after:-right-3 after:content-[''] active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:bg-m-blue-soft/70 disabled:text-m-blue disabled:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 									>
 										<svg
 											viewBox="0 0 24 24"
@@ -358,7 +361,7 @@
 				<button
 					data-slot="surface-button"
 					type="button"
-					onclick={() => mobileNav.openProfiles({ openAdd: true })}
+					onclick={() => mobileNav.openProfileAddSheet('remote')}
 					class="mt-3 flex h-11 w-full items-center justify-center gap-1.5 rounded-[14px] bg-m-accent-solid text-[16px] leading-[22px] font-semibold tracking-normal text-white transition-transform active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 				>
 					<Plus size={18} strokeWidth={1.75} aria-hidden="true" />
@@ -403,6 +406,7 @@
 	<div class="mx-4 mb-3 grid flex-none grid-cols-2 gap-2.5">
 		<Card
 			variant="mobile"
+			data-tour-target="system-proxy"
 			class="min-w-0 px-3.5 py-3 {systemProxyUnsupported ? 'opacity-65' : ''}"
 		>
 			<div class="flex items-center justify-between gap-2">

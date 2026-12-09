@@ -7,6 +7,7 @@
 		ChevronUp,
 		Ellipsis,
 		Layers,
+		LoaderCircle,
 		Plus,
 		RotateCw,
 		Search,
@@ -30,6 +31,7 @@
 		latencyTone,
 	} from '$lib/features/mobile-v2/helpers';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
+	import { mobileOnboarding } from '$lib/features/mobile-v2/onboarding.svelte';
 	import { mobileApp, type NodeSortBy } from '$lib/features/mobile-v2/state.svelte';
 
 	type Level3Member =
@@ -61,6 +63,16 @@
 		const current = isGroupExpanded(name, index);
 		expandedGroups = { ...expandedGroups, [name]: !current };
 	}
+
+	// Ensure active profile card & first policy group are expanded during onboarding step 4/7 (node-select)
+	$effect(() => {
+		if (mobileOnboarding.activeTarget !== 'node-select') return;
+		activeTreeCollapsed = false;
+		const firstGroup = mobileApp.groups[0];
+		if (firstGroup && expandedGroups[firstGroup.name] === false) {
+			expandedGroups = { ...expandedGroups, [firstGroup.name]: true };
+		}
+	});
 
 	function isReachable(node: MobileNodeItem): boolean {
 		return (
@@ -231,15 +243,31 @@
 					<button
 						data-slot="surface-button"
 						data-mobile-compact=""
+						data-tour-target="node-probe"
 						type="button"
-						aria-label="全部测速"
+						aria-label={mobileApp.probe.running ? '停止测速' : '全部测速'}
+						aria-pressed={mobileApp.probe.running}
 						class="relative grid h-8 w-8 place-items-center rounded-full text-m-blue after:absolute after:-inset-y-1.5 after:-inset-x-0.5 after:content-[''] active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 						onclick={() => {
-							mobileApp.startNodeProbe();
-							mobileNav.open('node-probe');
+							if (mobileApp.probe.running) {
+								mobileApp.stopNodeProbe(true, true);
+							} else {
+								mobileApp.startNodeProbe();
+							}
 						}}
 					>
-						<Zap size={20} strokeWidth={1.75} aria-hidden="true" />
+						<span
+							class="grid size-[26px] place-items-center rounded-full {mobileApp.probe.running
+								? 'bg-m-blue-soft text-m-blue'
+								: ''}"
+							aria-hidden="true"
+						>
+							<Zap
+								size={20}
+								strokeWidth={1.75}
+								class={mobileApp.probe.running ? 'animate-pulse' : ''}
+							/>
+						</span>
 					</button>
 					<button
 						data-slot="surface-button"
@@ -379,14 +407,15 @@
 											data-slot="surface-button"
 											type="button"
 											disabled={isUpdating}
+											aria-busy={isUpdating}
 											aria-label={`刷新订阅 ${activeProfile.name}`}
-											class="grid size-11 place-items-center rounded-full text-m-blue transition-opacity duration-150 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+											class="grid size-11 place-items-center rounded-full text-m-blue transition-colors duration-150 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:bg-m-blue-soft/70 disabled:text-m-blue disabled:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 											onclick={() => void handleUpdateProfile(activeProfile)}
 										>
 											<RotateCw
 												size={18}
 												strokeWidth={1.75}
-												class={isUpdating ? 'animate-spin' : ''}
+												class={isUpdating ? 'm-progress-spin' : ''}
 												aria-hidden="true"
 											/>
 										</button>
@@ -432,9 +461,13 @@
 									{#each mobileApp.groups as group, index (group.name)}
 										{@const expanded = isGroupExpanded(group.name, index)}
 										{@const selectedNode = resolveGroupSelectedNode(group)}
+										{@const groupProbing = mobileApp.isGroupProbing(group.name)}
 										{@const allMembers = expanded ? getLevel3Members(group) : []}
 										{@const previewMembers = expanded ? pickPreviewMembers(allMembers, group.selected, 6) : []}
-										<div class="m-divider-row">
+										<div
+											class="m-divider-row"
+											data-tour-target={index === 0 ? 'node-select' : undefined}
+										>
 											<div class="flex items-center justify-between gap-1 px-4 py-2">
 												<button
 													data-slot="surface-button"
@@ -471,11 +504,15 @@
 																	? `当前 ${cleanNodeDisplayName(group.selected)}`
 																	: '点按展开选择'}
 															</span>
-															{#if selectedNode}
+															{#if groupProbing}
+																<span class="flex-none text-[12px] leading-[17px] font-medium text-m-blue-text">
+																	测速中
+																</span>
+															{:else if selectedNode}
 																<span
 																	class="font-num tnum flex-none text-[12px] leading-[17px] font-normal {latencyColorClass(selectedNode.delayMs, selectedNode.alive)}"
 																>
-																	{formatLatencyText(selectedNode.delayMs, selectedNode.alive)}
+																	{formatLatencyText(selectedNode.delayMs, selectedNode.alive, selectedNode.probeErrorKind)}
 																</span>
 															{/if}
 														</span>
@@ -485,14 +522,11 @@
 												<button
 													data-slot="surface-button"
 													type="button"
-													aria-label={`测速分组 ${group.name}`}
-													class="-mr-1.5 grid size-11 flex-none place-items-center rounded-full text-m-blue active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
-													onclick={() => {
-														mobileApp.startNodeProbe(group.name);
-														mobileNav.open('node-probe', { group: group.name });
-													}}
+													aria-label={`查看分组详情 ${group.name}`}
+													class="-mr-1.5 grid size-11 flex-none place-items-center rounded-full text-m-muted active:bg-m-fill focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+													onclick={() => mobileNav.open('group-detail', { group: group.name })}
 												>
-													<Zap size={16} strokeWidth={2} aria-hidden="true" />
+													<ChevronRight size={18} strokeWidth={2} aria-hidden="true" />
 												</button>
 											</div>
 
@@ -532,11 +566,21 @@
 																				{formatProtocolSummary(member.node.protocol, member.node.transport, member.node.security)}
 																			</span>
 																		</span>
-																		<span
-																			class="font-num tnum flex-none text-[13px] leading-[18px] font-normal {latencyColorClass(member.node.delayMs, member.node.alive)}"
-																		>
-																			{formatLatencyText(member.node.delayMs, member.node.alive)}
-																		</span>
+																		{#if mobileApp.isNodeProbing(member.node.tag)}
+																			<span
+																				data-node-probing="true"
+																				class="inline-flex flex-none items-center gap-1 text-[12px] leading-[17px] font-medium text-m-blue-text"
+																			>
+																				<LoaderCircle size={12} strokeWidth={2.2} class="animate-spin" aria-hidden="true" />
+																				<span>测速中</span>
+																			</span>
+																		{:else}
+																			<span
+																				class="font-num tnum flex-none text-[13px] leading-[18px] font-normal {latencyColorClass(member.node.delayMs, member.node.alive)}"
+																			>
+																				{formatLatencyText(member.node.delayMs, member.node.alive, member.node.probeErrorKind)}
+																			</span>
+																		{/if}
 																	{:else if member.kind === 'subgroup'}
 																		<span
 																			class="grid size-[34px] flex-none place-items-center rounded-[10px] bg-m-blue-soft text-m-blue"
@@ -554,11 +598,23 @@
 																					: ''}
 																			</span>
 																		</span>
-																		{#if member.selectedNode}
+																		{#if mobileApp.isGroupProbing(member.subGroup.name)}
+																			<span
+																				data-node-probing="true"
+																				class="inline-flex flex-none items-center gap-1 text-[12px] leading-[17px] font-medium text-m-blue-text"
+																			>
+																				<LoaderCircle size={12} strokeWidth={2.2} class="animate-spin" aria-hidden="true" />
+																				<span>测速中</span>
+																			</span>
+																		{:else if member.selectedNode}
 																			<span
 																				class="font-num tnum flex-none text-[13px] leading-[18px] font-normal {latencyColorClass(member.selectedNode.delayMs, member.selectedNode.alive)}"
 																			>
-																				{formatLatencyText(member.selectedNode.delayMs, member.selectedNode.alive)}
+																				{formatLatencyText(member.selectedNode.delayMs, member.selectedNode.alive, member.selectedNode.probeErrorKind)}
+																			</span>
+																		{:else}
+																			<span class="font-num tnum flex-none text-[13px] leading-[18px] font-normal text-m-muted">
+																				—
 																			</span>
 																		{/if}
 																	{:else}
@@ -590,7 +646,7 @@
 								</div>
 							{:else if fallbackNodes.length > 0}
 								<!-- Auto-degraded 2-Level Flat Node List (No Policy Groups, Direct on White Card) -->
-								<div class="px-2 py-2">
+								<div class="px-2 py-2" data-tour-target="node-select">
 									<div class="flex flex-col gap-0.5">
 										{#each visibleFlatNodes as node (node.tag)}
 											{@const isSelected = mobileApp.currentNode?.tag === node.tag}
@@ -621,11 +677,21 @@
 														{formatProtocolSummary(node.protocol, node.transport, node.security)}
 													</span>
 												</span>
-												<span
-													class="font-num tnum flex-none text-[13px] leading-[18px] font-normal {latencyColorClass(node.delayMs, node.alive)}"
-												>
-													{formatLatencyText(node.delayMs, node.alive)}
-												</span>
+												{#if mobileApp.isNodeProbing(node.tag)}
+													<span
+														data-node-probing="true"
+														class="inline-flex flex-none items-center gap-1 text-[12px] leading-[17px] font-medium text-m-blue-text"
+													>
+														<LoaderCircle size={12} strokeWidth={2.2} class="animate-spin" aria-hidden="true" />
+														<span>测速中</span>
+													</span>
+												{:else}
+													<span
+														class="font-num tnum flex-none text-[13px] leading-[18px] font-normal {latencyColorClass(node.delayMs, node.alive)}"
+													>
+														{formatLatencyText(node.delayMs, node.alive, node.probeErrorKind)}
+													</span>
+												{/if}
 											</button>
 										{/each}
 									</div>
@@ -694,14 +760,15 @@
 										data-slot="surface-button"
 										type="button"
 										disabled={isUpdating}
+										aria-busy={isUpdating}
 										aria-label={`刷新订阅 ${profile.name}`}
-										class="grid size-11 place-items-center rounded-full text-m-blue transition-opacity duration-150 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+										class="grid size-11 place-items-center rounded-full text-m-blue transition-colors duration-150 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:bg-m-blue-soft/70 disabled:text-m-blue disabled:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 										onclick={() => void handleUpdateProfile(profile)}
 									>
 										<RotateCw
 											size={18}
 											strokeWidth={1.75}
-											class={isUpdating ? 'animate-spin' : ''}
+											class={isUpdating ? 'm-progress-spin' : ''}
 											aria-hidden="true"
 										/>
 									</button>

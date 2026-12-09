@@ -189,7 +189,7 @@
   --m-note-fg: #8A5A00;
   --m-note-chip: #FFE8BC;
   --m-disabled-bg: #E9E9EB;
-  --m-disabled-fg: #7C7C80;
+  --m-disabled-fg: #636368;
   --m-current-outline: rgba(0, 122, 255, 0.28);
   --m-accent-solid: #0066D6;
   --m-accent-vivid: #007AFF;
@@ -303,7 +303,7 @@
   --m-note-fg: #F2C46B;
   --m-note-chip: #3A2C12;
   --m-disabled-bg: #26262B;
-  --m-disabled-fg: #7C7C84;
+  --m-disabled-fg: #92929A;
   --m-current-outline: rgba(61, 155, 255, 0.40);
   --m-accent-solid: #1A6AE0;
   --m-accent-vivid: #3D9BFF;
@@ -377,7 +377,7 @@
   --m-note-fg: #7A5200;
   --m-note-chip: #F2DFB2;
   --m-disabled-bg: #E8E1D9;
-  --m-disabled-fg: #6E655C;
+  --m-disabled-fg: #655C53;
   --m-current-outline: rgba(191, 63, 10, 0.28);
   --m-accent-solid: #BF3F0A;
   --m-accent-vivid: #F2561D;
@@ -569,7 +569,7 @@
   --m-note-fg: #7A4E0C;
   --m-note-chip: #F3DFBE;
   --m-disabled-bg: #D8EAE3;
-  --m-disabled-fg: #537066;
+  --m-disabled-fg: #48645A;
   --m-current-outline: rgba(21, 130, 99, 0.30);
   --m-accent-solid: #158263;
   --m-accent-vivid: #1FA07B;
@@ -727,6 +727,12 @@ button[class*="disabled:bg-m-disabled-bg"]:disabled [class*="bg-m-tile-"],
 button[class*="disabled:text-m-disabled-fg"]:disabled [class*="bg-m-tile-"] {
   background-color: var(--m-fill);
   color: var(--m-disabled-fg);
+}
+
+/* Busy subscription refresh buttons stay vivid blue while disabled to prevent duplicate clicks */
+button[data-slot="surface-button"][aria-busy="true"]:disabled,
+button[data-slot="surface-button"][class*="disabled:text-m-blue"]:disabled {
+  opacity: 1;
 }
 
 /* Mobile v2 inset row dividers (G-09) */
@@ -1104,6 +1110,101 @@ body {
   }
 }
 
+/* Essential progress spinner & Kubai circular ring -> checkmark animations */
+@keyframes m-progress-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.m-progress-spin {
+  animation: m-progress-spin 0.85s linear infinite;
+}
+
+.m-kubai-ring-arc {
+  transition: stroke-dashoffset 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes m-kubai-ring-exit {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.62);
+  }
+}
+
+.m-kubai-ring-exit {
+  animation: m-kubai-ring-exit 200ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes m-kubai-check-pop {
+  from {
+    opacity: 0;
+    transform: rotate(-40deg) scale(0.5);
+  }
+  to {
+    opacity: 1;
+    transform: rotate(0deg) scale(1);
+  }
+}
+
+.m-kubai-check-badge {
+  animation: m-kubai-check-pop 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes m-kubai-check-draw {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.m-kubai-check-draw {
+  stroke-dasharray: 24;
+  stroke-dashoffset: 24;
+  animation: m-kubai-check-draw 380ms cubic-bezier(0.22, 1, 0.36, 1) 80ms both;
+}
+
+@keyframes m-kubai-sheen {
+  0% {
+    transform: translateX(-130%) skewX(-18deg);
+    opacity: 0;
+  }
+  18% {
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(230%) skewX(-18deg);
+    opacity: 0;
+  }
+}
+
+.m-kubai-sheen {
+  animation: m-kubai-sheen 900ms cubic-bezier(0.22, 1, 0.36, 1) 100ms 1 both;
+}
+
+@keyframes m-kubai-text-swap {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.m-kubai-text-swap {
+  animation: m-kubai-text-swap 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
 /* Mobile v2 Home PowerOrb — connected outward network pulse */
 .m-power-layer {
   position: absolute;
@@ -1412,6 +1513,19 @@ body {
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+  [data-slot="sheet-overlay"],
+  [data-slot="sheet-content"],
+  [data-slot="dialog-overlay"],
+  [data-slot="dialog-content"],
+  .animate-in,
+  .animate-out,
+  .animate-m-toast-in,
+  [class*="animate-in"],
+  [class*="animate-out"] {
+    animation: none !important;
+    transition: none !important;
+    will-change: auto !important;
+  }
   ::view-transition-old(root),
   ::view-transition-new(root) {
     animation-duration: 0.01ms !important;
@@ -1460,6 +1574,39 @@ body {
     opacity: 1;
     transform: none;
     will-change: auto;
+  }
+  /* Preserve essential progress & completion feedback under reduced motion (.engineering/ui-design.md) */
+  .m-progress-spin {
+    animation: m-progress-spin 0.85s linear infinite !important;
+    animation-duration: 0.85s !important;
+    animation-iteration-count: infinite !important;
+  }
+  .m-kubai-ring-arc {
+    transition: stroke-dashoffset 280ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+    transition-duration: 280ms !important;
+  }
+  .m-kubai-ring-exit {
+    animation: m-kubai-ring-exit 200ms cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
+    animation-duration: 200ms !important;
+    animation-iteration-count: 1 !important;
+  }
+  .m-kubai-check-badge {
+    animation: m-kubai-check-pop 340ms cubic-bezier(0.22, 1, 0.36, 1) both !important;
+    animation-duration: 340ms !important;
+    animation-iteration-count: 1 !important;
+  }
+  .m-kubai-check-draw {
+    animation: m-kubai-check-draw 380ms cubic-bezier(0.22, 1, 0.36, 1) 80ms both !important;
+    animation-duration: 380ms !important;
+    animation-iteration-count: 1 !important;
+  }
+  .m-kubai-sheen {
+    animation: m-kubai-sheen 900ms cubic-bezier(0.22, 1, 0.36, 1) 100ms 1 both !important;
+    animation-duration: 900ms !important;
+    animation-iteration-count: 1 !important;
+  }
+  .m-kubai-text-swap {
+    animation: none !important;
   }
 }
 

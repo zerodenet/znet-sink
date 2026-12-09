@@ -623,7 +623,12 @@ fn public_only_rejects_loopback_and_redirect_to_private_target_with_zero_connect
     let manager = Manager::default();
     let grants = BTreeSet::from([Permission::new("network.get", "*")]);
     let policy = manager
-        .admit("ssrf-public-only-test".into(), grants.clone(), grants.clone(), &grants)
+        .admit(
+            "ssrf-public-only-test".into(),
+            grants.clone(),
+            grants.clone(),
+            &grants,
+        )
         .unwrap();
     policy.authorize(grants, Duration::from_secs(60)).unwrap();
     let lease = policy
@@ -668,23 +673,24 @@ fn public_only_rejects_loopback_and_redirect_to_private_target_with_zero_connect
         "http://public-cdn.example.com/start",
     ] {
         let proxy_for_blocked = proxy_url.clone();
-        let blocked_err = network::get_conditional_in_batch_with_route_resolver_and_policy::<(), _>(
-            &lease,
-            blocked_proxied,
-            "ZNet-Sink/1",
-            1024,
-            &[],
-            &network::Validators::default(),
-            network::TargetAddressPolicy::PublicOnly,
-            None,
-            move |_| {
-                Ok(network::HopRoute::Static(network::Route::Proxy(
-                    proxy_for_blocked.clone(),
-                )))
-            },
-        )
-        .err()
-        .expect("non-public or domain proxied target must be rejected under PublicOnly");
+        let blocked_err =
+            network::get_conditional_in_batch_with_route_resolver_and_policy::<(), _>(
+                &lease,
+                blocked_proxied,
+                "ZNet-Sink/1",
+                1024,
+                &[],
+                &network::Validators::default(),
+                network::TargetAddressPolicy::PublicOnly,
+                None,
+                move |_| {
+                    Ok(network::HopRoute::Static(network::Route::Proxy(
+                        proxy_for_blocked.clone(),
+                    )))
+                },
+            )
+            .err()
+            .expect("non-public or domain proxied target must be rejected under PublicOnly");
         assert!(matches!(
             blocked_err,
             network::RouteResolveError::Capability(Error::PermissionDenied)
@@ -723,7 +729,10 @@ fn public_only_rejects_loopback_and_redirect_to_private_target_with_zero_connect
     let proxy_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let proxy_hits_for_server = proxy_hits.clone();
     let proxy_server = std::thread::spawn(move || {
-        for loc in [redirect_target, "http://rebind.example.com/next".to_string()] {
+        for loc in [
+            redirect_target,
+            "http://rebind.example.com/next".to_string(),
+        ] {
             let (mut stream, _) = proxy_listener.accept().unwrap();
             proxy_hits_for_server.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let mut buf = [0u8; 4096];
@@ -737,23 +746,24 @@ fn public_only_rejects_loopback_and_redirect_to_private_target_with_zero_connect
 
     for _ in 0..2 {
         let proxy_url_for_hop = proxy_url.clone();
-        let redirect_err = network::get_conditional_in_batch_with_route_resolver_and_policy::<(), _>(
-            &lease,
-            "http://1.1.1.1/start",
-            "ZNet-Sink/1",
-            1024,
-            &[],
-            &network::Validators::default(),
-            network::TargetAddressPolicy::PublicOnly,
-            None,
-            move |_| {
-                Ok(network::HopRoute::Static(network::Route::Proxy(
-                    proxy_url_for_hop.clone(),
-                )))
-            },
-        )
-        .err()
-        .expect("redirect to 127.0.0.1 or unpinned domain must be rejected under PublicOnly");
+        let redirect_err =
+            network::get_conditional_in_batch_with_route_resolver_and_policy::<(), _>(
+                &lease,
+                "http://1.1.1.1/start",
+                "ZNet-Sink/1",
+                1024,
+                &[],
+                &network::Validators::default(),
+                network::TargetAddressPolicy::PublicOnly,
+                None,
+                move |_| {
+                    Ok(network::HopRoute::Static(network::Route::Proxy(
+                        proxy_url_for_hop.clone(),
+                    )))
+                },
+            )
+            .err()
+            .expect("redirect to 127.0.0.1 or unpinned domain must be rejected under PublicOnly");
         assert!(matches!(
             redirect_err,
             network::RouteResolveError::Capability(Error::PermissionDenied)
@@ -814,7 +824,12 @@ fn cross_origin_redirect_marks_sent_conditional_headers_false_while_same_origin_
     let manager = Manager::default();
     let grants = BTreeSet::from([Permission::new("network.get", "*")]);
     let policy = manager
-        .admit("conditional-304-flag-test".into(), grants.clone(), grants.clone(), &grants)
+        .admit(
+            "conditional-304-flag-test".into(),
+            grants.clone(),
+            grants.clone(),
+            &grants,
+        )
         .unwrap();
     policy.authorize(grants, Duration::from_secs(60)).unwrap();
     let lease = policy

@@ -133,7 +133,9 @@ pub(crate) struct Candidate {
 
 #[allow(dead_code)]
 pub(crate) fn finalize(base: &Value, config: Value, inputs: &Inputs) -> AppResult<Candidate> {
-    finalize_with_assets_and_options(base, config, inputs, CompositionOptions::default(), |_| Ok(()))
+    finalize_with_assets_and_options(base, config, inputs, CompositionOptions::default(), |_| {
+        Ok(())
+    })
 }
 
 #[allow(dead_code)]
@@ -379,12 +381,10 @@ mod prefer_profile_dns_tests {
                 .is_some(),
             "with prefer_profile_dns=true, profile DNS must be preserved"
         );
-        assert!(
-            preferred_candidate
-                .config
-                .pointer("/runtime/dns/servers/global")
-                .is_none()
-        );
+        assert!(preferred_candidate
+            .config
+            .pointer("/runtime/dns/servers/global")
+            .is_none());
     }
 
     #[test]
@@ -420,7 +420,8 @@ mod prefer_profile_dns_tests {
     }
 
     #[test]
-    fn tun_sniff_and_override_propagate_to_managed_inbounds_and_tun_params_and_parse_in_zero_core() {
+    fn tun_sniff_and_override_propagate_to_managed_inbounds_and_tun_params_and_parse_in_zero_core()
+    {
         let base = json!({
             "inbounds": [{
                 "tag": "mixed-in",

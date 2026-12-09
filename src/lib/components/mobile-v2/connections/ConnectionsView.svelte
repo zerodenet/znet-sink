@@ -2,6 +2,7 @@
 	import { onMount, untrack } from 'svelte';
 	import { ChevronRight } from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
+	import * as AppTabs from '$lib/components/AppTabs';
 	import type { MobileConnectionItem } from '$lib/features/mobile-v2/demo-data';
 	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
@@ -226,6 +227,7 @@
 		}}
 		class="min-h-0 flex-1 overflow-y-auto pb-6 [&::-webkit-scrollbar]:hidden [scrollbar-width:none]"
 	>
+		<div data-tour-target="connections">
 		<!-- Live status & throughput strip -->
 		<div class="mx-[14px] mb-2 flex items-center gap-[5px] whitespace-nowrap text-[12.5px] leading-[18px] text-m-sub">
 			<span
@@ -274,28 +276,36 @@
 				onSelectFocus={handleStageFocus}
 				onStageTransitions={handleStageTransitions}
 			/>
+		{/if}
+		</div>
 
+		{#if visibleConnections.length > 0}
 			<!-- Data Info section header + 按应用 / 按规则 / 按请求 filters -->
 			<div class="flex items-baseline justify-between px-5 pt-[15px] pb-2">
 				<h2 class="text-[15px] leading-[20px] font-semibold text-m-text">数据信息</h2>
-				<div class="flex items-baseline gap-[14px]" role="tablist" aria-label="数据信息筛选">
-					{#each FILTER_TABS as tab (tab.id)}
-						{@const active = filterMode === tab.id}
-						<button
-							data-slot="surface-button"
-							data-mobile-compact=""
-							type="button"
-							role="tab"
-							aria-selected={active}
-							onclick={() => selectFilterMode(tab.id)}
-							class="relative whitespace-nowrap pb-1 text-[12.5px] leading-[18px] transition-colors after:absolute after:inset-x-[1px] after:bottom-0 after:h-[1.5px] after:rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue {active
-								? 'font-semibold text-m-text after:bg-m-text'
-								: 'font-medium text-m-muted after:bg-transparent'}"
-						>
-							{tab.label}
-						</button>
-					{/each}
-				</div>
+				<AppTabs.Root
+					value={filterMode}
+					onValueChange={(value) => selectFilterMode(value as ConnectionFilterMode)}
+				>
+					<AppTabs.List
+						surface="transparent"
+						aria-label="数据信息筛选"
+						class="h-auto gap-[14px] rounded-none border-0 bg-transparent p-0"
+					>
+						{#each FILTER_TABS as tab (tab.id)}
+							{@const active = filterMode === tab.id}
+							<AppTabs.Trigger
+								value={tab.id}
+								data-mobile-compact=""
+								class="relative h-auto min-h-0 flex-none rounded-none border-0 bg-transparent px-0 pt-0 pb-1 text-[12.5px] leading-[18px] shadow-none transition-colors after:absolute after:inset-x-[1px] after:bottom-0 after:h-[1.5px] after:rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue data-[state=active]:bg-transparent data-[state=active]:shadow-none {active
+									? 'font-semibold text-m-text after:bg-m-text'
+									: 'font-medium text-m-muted after:bg-transparent'}"
+							>
+								{tab.label}
+							</AppTabs.Trigger>
+						{/each}
+					</AppTabs.List>
+				</AppTabs.Root>
 			</div>
 
 			<!-- Sort bar: 最新请求 / 连接数 / 流量 (double-click 流量 toggles ↓/↑) -->

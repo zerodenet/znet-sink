@@ -38,13 +38,15 @@ fn initialize_mobile_app(app: &tauri::App) -> Result<(), Box<dyn std::error::Err
             .expect("mobile startup lock")
             .take()
             .expect("mobile config phase should provide startup data");
-        app.manage(crate::state::app_state::AppState::with_domain_data(
+        let state = crate::state::app_state::AppState::with_domain_data(
             startup.app_config,
             startup.domain_data.proxy_configs,
             startup.domain_data.subscriptions,
             startup.domain_data.rule_sets,
             startup.logs,
-        ));
+        );
+        crate::application::restore_persisted_runtime_state(&state);
+        app.manage(state);
     }
     Ok(())
 }

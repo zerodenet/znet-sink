@@ -8,6 +8,7 @@
 		class: className,
 		variant = "default",
 		title,
+		onOpenAutoFocus,
 		children,
 		...restProps
 	}: WithoutChildrenOrChild<DialogPrimitive.ContentProps> & {
@@ -15,6 +16,17 @@
 		title?: string;
 		children: Snippet;
 	} = $props();
+
+	function handleOpenAutoFocus(event: Event) {
+		if (onOpenAutoFocus) {
+			onOpenAutoFocus(event);
+			return;
+		}
+		if (variant === "mobile") {
+			event.preventDefault();
+			ref?.focus({ preventScroll: true });
+		}
+	}
 </script>
 
 <DialogPrimitive.Portal>
@@ -30,10 +42,11 @@
 		bind:ref
 		data-slot="sheet-content"
 		data-variant={variant}
+		onOpenAutoFocus={handleOpenAutoFocus}
 		class={cn(
 			"fixed inset-x-0 bottom-0 z-[var(--layer-dialog)] mx-auto max-h-[84dvh] w-full max-w-[540px] overflow-y-auto rounded-t-[var(--m-r-sheet)] px-4 pt-2 pb-[max(16px,env(safe-area-inset-bottom,0px))] outline-none data-[state=open]:animate-in data-[state=open]:slide-in-from-bottom data-[state=closed]:animate-out data-[state=closed]:slide-out-to-bottom duration-200",
 			variant === "mobile"
-				? "bg-m-sheet text-m-text shadow-[0_-12px_40px_rgba(0,0,0,0.16)] m-dark:shadow-[0_-12px_40px_rgba(0,0,0,0.65),inset_0_1px_0_rgba(255,255,255,0.08)]"
+				? "motion-safe:will-change-transform bg-m-sheet text-m-text shadow-[0_-12px_40px_rgba(0,0,0,0.16)] m-dark:shadow-[0_-12px_40px_rgba(0,0,0,0.65),inset_0_1px_0_rgba(255,255,255,0.08)]"
 				: "border-t border-border bg-background text-foreground shadow-lg",
 			className
 		)}

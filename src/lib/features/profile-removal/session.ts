@@ -9,6 +9,7 @@ export class RemovalSession {
   private removed: (result: RemovalResult) => void;
   constructor(gateway: RemovalGateway, changed: (view: RemovalView) => void, removed: (result: RemovalResult) => void) { this.gateway = gateway; this.changed = changed; this.removed = removed; }
   private publish(patch: Partial<RemovalView>) { this.view = { ...this.view, ...patch }; this.changed(this.view); }
+  clearError() { if (!this.view.busy && !this.view.unconfirmed) this.publish({ error: null }); }
   close() { this.epoch++; this.publish({ targetId: null, preview: null, loading: false, busy: false, error: null, result: null, unconfirmed: false }); }
   async open(id: string) {
     const epoch = ++this.epoch;

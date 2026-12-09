@@ -772,7 +772,10 @@
 	</div>
 
 	{#if statusHint && visualPhase === 'disconnected'}
-		<p class="relative z-10 mt-1.5 text-[12px] leading-[1.45] font-normal text-m-muted">
+		<p
+			data-power-status-hint=""
+			class="relative z-10 mt-1.5 max-w-[320px] px-4 text-center text-[12px] leading-[1.45] font-normal text-m-muted"
+		>
 			{statusHint}
 		</p>
 	{/if}

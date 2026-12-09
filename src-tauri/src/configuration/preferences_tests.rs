@@ -60,7 +60,9 @@ fn missing_entry_is_filled_but_explicit_empty_or_zero_is_not() {
     assert!(endpoint_for(&app, &json!({})).is_err());
     // A real profile omitting `inbounds` gets filled with the client's managed mixed listener.
     assert_eq!(
-        endpoint_for(&app, &json!({"route":{"final":{"type":"direct"}}})).unwrap().1,
+        endpoint_for(&app, &json!({"route":{"final":{"type":"direct"}}}))
+            .unwrap()
+            .1,
         7890
     );
     let empty = compose(&json!({"inbounds":[]}), app.clone());

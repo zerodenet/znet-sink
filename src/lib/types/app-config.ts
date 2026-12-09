@@ -76,6 +76,10 @@ export interface AppTunConfig {
   dnsHijack: boolean;
   sniff?: boolean;
   sniffOverrideDestination?: boolean;
+  /** Android per-app VPN routing mode: "all" | "blacklist" | "whitelist". */
+  appBypassMode?: 'all' | 'blacklist' | 'whitelist';
+  /** Android package names for per-app VPN routing. */
+  appBypassPackages?: string[];
 }
 
 export interface AppDnsConfig {
@@ -168,6 +172,8 @@ export interface AppTunConfigPatch {
   dnsHijack?: boolean;
   sniff?: boolean;
   sniffOverrideDestination?: boolean;
+  appBypassMode?: 'all' | 'blacklist' | 'whitelist';
+  appBypassPackages?: string[];
 }
 
 export interface AppDnsConfigPatch {

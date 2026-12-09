@@ -7,7 +7,19 @@ interface PolishFixtureCall {
 
 async function openUiPolishFixture(
   page: Page,
-  view: 'add-sheet' | 'nodes' | 'connections' | 'settings' | 'tun' | 'advanced' | 'connection-animation-settings' | 'client-update' | 'bottom-nav',
+  view:
+    | 'add-sheet'
+    | 'import-link'
+    | 'nodes'
+    | 'connections'
+    | 'settings'
+    | 'tun'
+    | 'advanced'
+    | 'connection-animation-settings'
+    | 'client-update'
+    | 'bottom-nav'
+    | 'app-bypass'
+    | 'shell-toast',
   options?: {
     dualStackOverride?: boolean;
     sniff?: boolean;
@@ -19,6 +31,11 @@ async function openUiPolishFixture(
     coreVersion?: string;
     kernelReleaseVersion?: string;
     holdInitialKernelCatalog?: boolean;
+    tunEnabled?: boolean;
+    appBypassMode?: 'all' | 'blacklist' | 'whitelist';
+    appBypassPackages?: string[];
+    probeFixture?: boolean;
+    forceGuide?: boolean;
   },
 ) {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -33,10 +50,21 @@ async function openUiPolishFixture(
     coreVersion?: string;
     kernelReleaseVersion?: string;
     holdInitialKernelCatalog?: boolean;
+    tunEnabled?: boolean;
+    appBypassMode?: 'all' | 'blacklist' | 'whitelist';
+    appBypassPackages?: string[];
+    probeFixture?: boolean;
   }) => {
     if (opts.dogStyle) {
       try {
         window.localStorage.setItem('zero.mobile.connectionDogStyle', opts.dogStyle);
+      } catch {
+        // Ignore storage errors in restricted contexts
+      }
+    }
+    if (opts.probeFixture) {
+      try {
+        window.localStorage.setItem('zero_mobile_v2_onboarding_enabled', 'false');
       } catch {
         // Ignore storage errors in restricted contexts
       }
@@ -47,7 +75,7 @@ async function openUiPolishFixture(
       ? opts.initialConnections.map((item) => ({ ...item }))
       : [];
     const tunState = {
-      enabled: false,
+      enabled: opts.tunEnabled ?? false,
       mtu: 1500,
       dualStack: opts.dualStackOverride ?? true,
       dnsHijack: true,
@@ -58,7 +86,29 @@ async function openUiPolishFixture(
       bypassCidrs: [] as string[],
       bypassDomains: [] as string[],
       excludePackages: [] as string[],
+      appBypassMode: opts.appBypassMode ?? 'all',
+      appBypassPackages: [...(opts.appBypassPackages ?? [])],
     };
+    const fixtureInstalledApps = [
+      {
+        packageName: 'com.android.chrome',
+        label: 'Chrome',
+        isSystem: false,
+        iconDataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      },
+      {
+        packageName: 'org.mozilla.firefox',
+        label: 'Firefox',
+        isSystem: false,
+        iconDataUrl: null,
+      },
+      {
+        packageName: 'com.android.settings',
+        label: '系统设置',
+        isSystem: true,
+        iconDataUrl: null,
+      },
+    ];
     const clientEdits: Record<string, unknown> = {};
     if (typeof opts.dualStackOverride === 'boolean') {
       clientEdits['tun.dualStack'] = opts.dualStackOverride;
@@ -297,9 +347,9 @@ async function openUiPolishFixture(
               adaptationState: 'adapted',
               vpnSupported: true,
               reason: null,
-              kernelState: connected ? 'ready' : 'idle',
-              vpnState: connected ? 'taken-over' : 'off',
-              observationState: connected ? 'active' : 'idle',
+              kernelState: connected || tunState.enabled ? 'ready' : 'idle',
+              vpnState: connected || tunState.enabled ? 'taken-over' : 'off',
+              observationState: connected ? 'active' : tunState.enabled ? 'live' : 'idle',
               coreInstanceId: connected ? 'fixture-core-1' : null,
               profileId: connected ? 'prof-1' : null,
               configRevision: connected ? 'rev-1' : null,
@@ -348,6 +398,7 @@ async function openUiPolishFixture(
               limit: 80,
             };
           case 'app_config_get':
+          case 'client_settings_get':
             return {
               version: 1,
               activeProxyConfigId: 'prof-1',
@@ -388,34 +439,220 @@ async function openUiPolishFixture(
           }
           case 'proxy_configs_list':
           case 'proxy_config_list':
+            if (opts.probeFixture) {
+              return [
+                {
+                  id: 'prof-1',
+                  name: 'Test Sub',
+                  format: 'zero',
+                  active: true,
+                  updatedAtUnixMs: Date.now(),
+                  content: {
+                    outbounds: [
+                      { tag: 'HK-01', protocol: { type: 'vless' } },
+                      { tag: 'SG-01', protocol: { type: 'trojan' } },
+                      { tag: 'US-01', protocol: { type: 'shadowsocks' } },
+                    ],
+                  },
+                },
+              ];
+            }
+            return [];
           case 'subscriptions_list':
           case 'subscription_list':
           case 'rule_set_list':
           case 'plugins_list':
           case 'gui_list_rules':
+            return [];
           case 'gui_list_policy_groups':
           case 'gui_policy_groups':
           case 'gui_config_policy_groups':
-          case 'gui_proxy_nodes':
+            if (opts.probeFixture) {
+              return [
+                {
+                  name: '节点选择',
+                  kind: 'selector',
+                  selected: '亚太自动',
+                  outbounds: [
+                    { tag: '亚太自动', type: 'urltest' },
+                    { tag: '美国优选', type: 'selector' },
+                  ],
+                },
+                {
+                  name: '亚太自动',
+                  kind: 'urltest',
+                  selected: 'HK-01',
+                  outbounds: [
+                    { tag: 'HK-01', type: 'vless' },
+                    { tag: 'SG-01', type: 'trojan' },
+                  ],
+                },
+                {
+                  name: '美国优选',
+                  kind: 'selector',
+                  selected: 'US-01',
+                  outbounds: [{ tag: 'US-01', type: 'shadowsocks' }],
+                },
+              ];
+            }
             return [];
+          case 'gui_proxy_nodes':
+            if (opts.probeFixture) {
+              return [
+                { tag: 'HK-01', protocol: 'vless', transport: 'TCP', security: 'TLS' },
+                { tag: 'SG-01', protocol: 'trojan', transport: 'TCP', security: 'TLS' },
+                { tag: 'US-01', protocol: 'shadowsocks', transport: 'TCP', security: 'none' },
+              ];
+            }
+            return [];
+          case 'platform_clipboard_read':
+            return await new Promise((resolve) => {
+              (window as any).__finishFixturePaste = resolve;
+            });
+          case 'subscription_upsert':
+            throw { code: 'permission_denied', message: '测试拒绝添加配置' };
+          case 'gui_probe_job_start': {
+            const req = (args?.request ?? {}) as { targetTags?: string[] };
+            const tags = Array.isArray(req.targetTags) ? req.targetTags : [];
+            const nextId = (((window as any).__probeJobSeq ?? 0) as number) + 1;
+            (window as any).__probeJobSeq = nextId;
+            (window as any).__probeJobs = (window as any).__probeJobs ?? {};
+            (window as any).__probeJobs[nextId] = { tags, polls: 0, cancelled: false };
+            return {
+              id: nextId,
+              kind: 'outbound',
+              state: 'running',
+              targetTags: tags,
+              completed: 0,
+              succeeded: 0,
+              failed: 0,
+              results: [],
+            };
+          }
+          case 'gui_probe_job_get': {
+            const id = Number(args?.jobId ?? 0);
+            const rec = ((window as any).__probeJobs ?? {})[id];
+            if (!rec) return null;
+            rec.polls += 1;
+            if (rec.cancelled) {
+              return {
+                id,
+                kind: 'outbound',
+                state: 'cancelled',
+                targetTags: rec.tags,
+                completed: 1,
+                succeeded: 1,
+                failed: 0,
+                results: [
+                  { targetTag: rec.tags[0], reachable: true, latencyMs: 42 },
+                ],
+              };
+            }
+            if (rec.polls === 1) {
+              return {
+                id,
+                kind: 'outbound',
+                state: 'running',
+                targetTags: rec.tags,
+                completed: 1,
+                succeeded: 1,
+                failed: 0,
+                results: [
+                  { targetTag: rec.tags[0], reachable: true, latencyMs: 42 },
+                ],
+              };
+            }
+            return {
+              id,
+              kind: 'outbound',
+              state: 'completed',
+              targetTags: rec.tags,
+              completed: rec.tags.length,
+              succeeded: rec.tags.length,
+              failed: 0,
+              results: rec.tags.map((tag: string, idx: number) => ({
+                targetTag: tag,
+                reachable: true,
+                latencyMs: 42 + idx * 23,
+              })),
+            };
+          }
+          case 'gui_probe_job_cancel': {
+            const id = Number(args?.jobId ?? 0);
+            const rec = ((window as any).__probeJobs ?? {})[id];
+            if (rec) rec.cancelled = true;
+            return { id, state: 'cancelled' };
+          }
           case 'logs_list':
           case 'logs_query':
             return { items: [], hasMore: false };
           case 'gui_traffic_snapshot':
             return { upload_bps: 0, download_bps: 0, upload_total: 0, download_total: 0 };
           case 'tun_get_status':
+          case 'gui_tun_status':
             return {
               supported: true,
-              enabled: false,
-              running: false,
+              enabled: tunState.enabled,
+              running: tunState.enabled,
+              healthy: tunState.enabled,
+              state: tunState.enabled ? 'running' : 'stopped',
               available: true,
-              interface_name: null,
+              interface_name: tunState.enabled ? 'tun0' : null,
               system_proxy_supported: false,
               system_proxy_enabled: false,
               dual_stack: tunState.dualStack,
               mtu: tunState.mtu,
               bypass_lan: tunState.bypassLan,
             };
+          case 'mobile_list_installed_apps':
+            return fixtureInstalledApps;
+          case 'mobile_get_app_bypass_config':
+            return {
+              mode: tunState.appBypassMode,
+              packages: [...tunState.appBypassPackages],
+            };
+          case 'mobile_save_app_bypass_config': {
+            const nextMode = String(args?.mode ?? 'all') as 'all' | 'blacklist' | 'whitelist';
+            const nextPackages = Array.isArray(args?.packages)
+              ? (args.packages as unknown[]).filter((v): v is string => typeof v === 'string')
+              : [];
+            tunState.appBypassMode = nextMode;
+            tunState.appBypassPackages = [...nextPackages];
+            const requiresSelection = nextMode === 'whitelist' && nextPackages.length === 0;
+            return {
+              config: { mode: tunState.appBypassMode, packages: [...tunState.appBypassPackages] },
+              applied: false,
+              tunRunning: tunState.enabled,
+              status: requiresSelection
+                ? 'requires_selection'
+                : tunState.enabled
+                  ? 'saved_pending_apply'
+                  : 'saved_pending_tun',
+              message: requiresSelection
+                ? '「经过代理」模式请至少选择 1 个应用后生效'
+                : tunState.enabled
+                  ? '规则已保存，点击「立即应用」生效'
+                  : '已保存，开启 TUN 后生效',
+            };
+          }
+          case 'mobile_apply_app_bypass_rules': {
+            const requiresSelection =
+              tunState.appBypassMode === 'whitelist' && tunState.appBypassPackages.length === 0;
+            if (requiresSelection) {
+              return {
+                applied: false,
+                tunRunning: tunState.enabled,
+                status: 'requires_selection',
+                message: '「经过代理」模式至少需要选择 1 个应用',
+              };
+            }
+            return {
+              applied: tunState.enabled,
+              tunRunning: tunState.enabled,
+              status: tunState.enabled ? 'applied' : 'saved_pending_tun',
+              message: tunState.enabled ? '已应用分应用规则' : '已保存，开启 TUN 后生效',
+            };
+          }
           case 'gui_probe_settings_get':
             return { url: 'https://www.gstatic.com/generate_204', timeoutMs: 5000 };
           case 'mobile_get_effective_dns_snapshot':
@@ -447,13 +684,76 @@ async function openUiPolishFixture(
     };
   }, options ?? {});
 
-  await page.goto(`/mobile-v2-ui-polish.html?view=${view}`);
+  await page.goto(`/mobile-v2-ui-polish.html?view=${view}${options?.forceGuide ? '&onboarding=1' : ''}`);
   await expect(page.locator('[data-fixture-ready="true"]')).toBeVisible();
 }
 
 test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () => {
+  test('step 5 spotlight follows sibling layout shifts and scrolling without resizing the target', async ({ page }) => {
+    await openUiPolishFixture(page, 'shell-toast', { probeFixture: true, forceGuide: true });
+    const tour = page.locator('[data-onboarding-step]');
+    for (let step = 1; step < 5; step++) {
+      await expect(tour).toHaveAttribute('data-onboarding-step', String(step));
+      await tour.getByRole('button', { name: '下一步', exact: true }).click();
+    }
+    await expect(tour).toHaveAttribute('data-onboarding-step', '5');
+    const target = page.locator('[data-tour-target="system-proxy"]');
+    const geometry = () => target.evaluate((el) => {
+      const target = el.getBoundingClientRect();
+      const marker = document.querySelector<SVGRectElement>('[data-tour-spotlight]')!;
+      const overlay = marker.ownerSVGElement!.getBoundingClientRect();
+      const x = overlay.left + marker.x.baseVal.value;
+      const y = overlay.top + marker.y.baseVal.value;
+      return {
+        y: target.y, height: target.height,
+        error: Math.max(...[target.left - x, target.top - y,
+          x + marker.width.baseVal.value - target.right,
+          y + marker.height.baseVal.value - target.bottom].map((gap) => Math.abs(gap - 6))),
+      };
+    });
+    await expect.poll(async () => (await geometry()).error).toBeLessThan(0.5);
+    const initial = await geometry();
+    await target.evaluate((el) => {
+      const hint = document.createElement('div');
+      hint.id = 'fixture-late-hint';
+      hint.style.cssText = 'height:45px; flex:none';
+      el.parentElement!.before(hint);
+      const filler = document.createElement('div');
+      filler.style.cssText = 'height:180px;flex:none';
+      el.closest('.overflow-y-auto')!.append(filler);
+    });
+    await expect.poll(async () => (await geometry()).y - initial.y).toBe(45);
+    expect((await geometry()).height).toBe(initial.height);
+    await expect.poll(async () => (await geometry()).error).toBeLessThan(0.5);
+    await target.evaluate((el) => { el.closest('.overflow-y-auto')!.scrollTop += 20; });
+    await expect.poll(async () => (await geometry()).y - initial.y).toBe(25);
+    await expect.poll(async () => (await geometry()).error).toBeLessThan(0.5);
+    await target.evaluate(() => document.querySelector('#fixture-late-hint')!.remove());
+    await expect.poll(async () => (await geometry()).error).toBeLessThan(0.5);
+  });
+
   test('ProfileAddSheet active blue ring follows user selection cleanly across remote & local cards', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
     await openUiPolishFixture(page, 'add-sheet');
+
+    // Under reduced motion, sheet content and overlay must settle immediately with animation: none and opacity: 1
+    // and mobile Sheet.Content must NOT steal focus onto the inner "远程" segmented button.
+    const sheetState = await page.evaluate(() => {
+      const content = document.querySelector('[data-slot="sheet-content"]');
+      const overlay = document.querySelector('[data-slot="sheet-overlay"]');
+      const active = document.activeElement;
+      return {
+        contentAnim: content ? getComputedStyle(content).animationName : null,
+        overlayAnim: overlay ? getComputedStyle(overlay).animationName : null,
+        overlayOpacity: overlay ? getComputedStyle(overlay).opacity : null,
+        activeSlot: active?.getAttribute('data-slot') ?? null,
+        activeText: active?.textContent?.trim() ?? null,
+      };
+    });
+    expect(sheetState.contentAnim).toBe('none');
+    expect(sheetState.overlayAnim).toBe('none');
+    expect(sheetState.overlayOpacity).toBe('1');
+    expect(sheetState.activeText).not.toBe('远程');
 
     // Default active card on open is "订阅链接或内容"
     const activeCards = page.locator('[data-active-card="true"]');
@@ -491,6 +791,120 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await page.locator('#profile-add-local-name').click();
     await expect(activeCards).toHaveCount(1);
     await expect(activeCards.first()).toContainText('名称');
+  });
+
+  for (const view of ['add-sheet', 'import-link'] as const) {
+    test(`${view}: manual input clears empty clipboard feedback and wins against a late paste`, async ({ page }) => {
+      await openUiPolishFixture(page, view);
+      const addSheet = view === 'add-sheet';
+      const source = page.locator(addSheet ? '#profile-add-remote-source' : '#mobile-import-sub-url');
+      const paste = page.getByRole('button', {
+        name: addSheet ? '从剪贴板粘贴' : '从剪贴板粘贴订阅地址', exact: true,
+      });
+      const warning = page.getByText('剪贴板为空，请先复制订阅链接或配置内容。', { exact: true });
+      const manual = 'https://example.com/new-subscription';
+      const finishPaste = async (status: 'empty' | 'ok', text = '') => {
+        await page.waitForFunction(() => typeof (window as any).__finishFixturePaste === 'function');
+        await page.evaluate(([resultStatus, value]) => {
+          const w = window as any;
+          const finish = w.__finishFixturePaste;
+          delete w.__finishFixturePaste;
+          finish({ status: resultStatus, text: value });
+        }, [status, text]);
+      };
+
+      if (addSheet) {
+        // Observe each frame through the banner, editing, tab changes and a rejected submit.
+        await page.locator('[data-profile-add-sheet]').evaluate(async (el) => {
+          await Promise.allSettled(el.getAnimations().map((animation) => animation.finished));
+        });
+        await page.evaluate(() => {
+          const w = window as any;
+          w.__sheetFrames = [];
+          const frame = () => {
+            const sheet = document.querySelector('[data-profile-add-sheet]');
+            const bounds = sheet?.getBoundingClientRect();
+            w.__sheetFrames.push(bounds ? [bounds.y, bounds.height, Number(getComputedStyle(sheet!).opacity)] : []);
+            w.__sheetRaf = requestAnimationFrame(frame);
+          };
+          frame();
+        });
+      }
+
+      await paste.click();
+      await finishPaste('empty');
+      await expect(warning).toBeVisible();
+      await source.fill(manual);
+      await expect(warning).toHaveCount(0);
+
+      await paste.click();
+      const edited = `${manual}-edited`;
+      await source.fill(edited);
+      await finishPaste('ok', 'https://example.com/obsolete');
+      await expect(source).toHaveValue(edited);
+      await expect(warning).toHaveCount(0);
+
+      if (addSheet) {
+        const add = page.getByRole('button', { name: '添加', exact: true });
+        await add.click();
+        await expect(page.getByRole('alert')).toContainText('测试拒绝添加配置');
+        await page.getByRole('radio', { name: '本地' }).click();
+        await expect(page.getByRole('alert')).toHaveCount(0);
+        await page.getByRole('radio', { name: '远程' }).click();
+        await expect(source).toHaveValue(edited);
+        const samples: number[][] = await page.evaluate(() => {
+          const w = window as any;
+          cancelAnimationFrame(w.__sheetRaf);
+          return w.__sheetFrames;
+        });
+        expect(samples.length).toBeGreaterThan(3);
+        expect(samples).toEqual(samples.map(() => samples[0]));
+        expect(samples[0][2]).toBe(1);
+      }
+    });
+  }
+
+  test('ProfileAddSheet drops the old file and autogenerated name when a replacement cannot be read', async ({ page }) => {
+    await openUiPolishFixture(page, 'add-sheet');
+    await page.getByRole('radio', { name: '本地' }).click();
+    const file = page.locator('[data-profile-add-sheet] input[type=file]');
+    await file.setInputFiles({ name: 'first.yaml', mimeType: 'text/yaml', buffer: Buffer.from('test: true') });
+    await expect(page.getByText(/已选：first\.yaml/)).toBeVisible();
+    await expect(page.locator('#profile-add-local-name')).toHaveValue('first');
+    await page.evaluate(() => {
+      const read = File.prototype.text;
+      File.prototype.text = function () {
+        return this.name === 'bad.yaml' ? Promise.reject(new Error('read failed')) : read.call(this);
+      };
+    });
+    await file.setInputFiles({ name: 'bad.yaml', mimeType: 'text/yaml', buffer: Buffer.from('bad') });
+    await expect(page.getByRole('alert')).toHaveText('读取本地文件失败，请重新选择文件。');
+    await expect(page.getByText(/已选：first\.yaml/)).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '添加所选文件' })).toHaveCount(0);
+    await expect(page.locator('#profile-add-local-name')).toHaveValue('');
+  });
+
+  test('ProfileAddSheet follows viewport resize without a second height transition', async ({ page }) => {
+    await openUiPolishFixture(page, 'add-sheet');
+    const sheet = page.locator('[data-profile-add-sheet]');
+    await sheet.evaluate(async (el) => {
+      await Promise.allSettled(el.getAnimations().map((animation) => animation.finished));
+    });
+    for (const height of [550, 844]) {
+      await page.setViewportSize({ width: 390, height });
+      const sizes = await sheet.evaluate(async (el) => {
+        const samples = [];
+        for (let i = 0; i < 5; i++) {
+          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+          samples.push({ vh: innerHeight, height: el.getBoundingClientRect().height });
+        }
+        return samples;
+      });
+      for (const sample of sizes) {
+        expect(sample.vh).toBe(height);
+        expect(Math.abs(sample.height - 0.88 * height)).toBeLessThan(1);
+      }
+    }
   });
 
   test('SettingsView groups Logs under Tools, renders inline node-icon subtitle, and opens Advanced Settings with real sniffing', async ({ page }) => {
@@ -595,7 +1009,6 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
   });
 
   test('ConnectionDogStage runs bidirectional round-trips while transferring across Yellow/Black/Cocoa (outbound -> visible wait -> return -> re-depart -> stop on idle/close, max 8 concurrent)', async ({ page }) => {
-    test.setTimeout(75_000);
     const baseTime = Date.now() - 30_000;
     const existingProxy = {
       flowId: 'existing-yt-1',
@@ -727,8 +1140,8 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(waitDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '0');
     await expect(stage.locator('[data-stage-wire="running"][data-wire-id="rule:直连->node:direct"]')).toHaveCount(1);
 
-    // Wait for slow 2-segment outbound (~4120ms at 512 B/s) to finish and enter waiting at destination station
-    await expect(waitDog).toHaveAttribute('data-run-phase', 'waiting', { timeout: 6500 });
+    // Wait for 2-segment outbound (2400ms) to finish and enter waiting at destination station
+    await expect(waitDog).toHaveAttribute('data-run-phase', 'waiting', { timeout: 4000 });
     await expect(waitDog).toHaveAttribute('data-waiting-station', 'node:direct');
     await expect(stage).toHaveAttribute('data-waiting-dog-count', '1');
     await expect(waitDog).toHaveAttribute('opacity', '1.000');
@@ -781,7 +1194,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(waitDog).toHaveAttribute('data-continue-transferring', 'true');
 
     // Trip 1 return completes -> launches Trip 2 outbound along the exact same route (white bone, facing right)
-    await expect(waitDog).toHaveAttribute('data-trip-count', '2', { timeout: 6500 });
+    await expect(waitDog).toHaveAttribute('data-trip-count', '2', { timeout: 4500 });
     await expect(waitDog).toHaveAttribute('data-run-phase', 'outbound');
     await expect(waitDog).toHaveAttribute('data-route-stations', 'proc:chrome|rule:直连|node:direct');
     await expect(waitDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '0');
@@ -792,7 +1205,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       existingDirect,
       { ...waitingDirect, bytesDown: 8192, bytesUp: 4096, throughputDownBps: 0, throughputUpBps: 0 },
     ]);
-    await expect(waitDog).toHaveAttribute('data-run-phase', 'waiting', { timeout: 6500 });
+    await expect(waitDog).toHaveAttribute('data-run-phase', 'waiting', { timeout: 4000 });
     await expect(waitDog).toHaveAttribute('data-trip-count', '2');
     await expect(waitDog).toHaveAttribute('opacity', '1.000');
     await expect(waitDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '0');
@@ -805,7 +1218,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     ]);
     await expect(waitDog).toHaveAttribute('data-run-phase', 'returning');
     await expect(waitDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '1');
-    await expect(waitDog).toHaveCount(0, { timeout: 6500 });
+    await expect(waitDog).toHaveCount(0, { timeout: 4500 });
     await expect(stage).toHaveAttribute('data-active-dog-count', '0');
     await page.waitForTimeout(300);
     await expect(stage.locator('[data-dog-actor]')).toHaveCount(0);
@@ -860,20 +1273,20 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(cocoaDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '0');
 
     // After finishing outbound, Cocoa enters returning with meat-bone; upload continues mid-return -> launches Trip 2 outbound
-    await expect(cocoaDog).toHaveAttribute('data-run-phase', 'returning', { timeout: 6500 });
+    await expect(cocoaDog).toHaveAttribute('data-run-phase', 'returning', { timeout: 3500 });
     await expect(cocoaDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '1');
     await pushConnections([
       ...baseList,
       { ...earlyDataProxy, bytesDown: 2048, bytesUp: 2048, throughputDownBps: 0, throughputUpBps: 1024 },
     ]);
     await expect(cocoaDog).toHaveAttribute('data-continue-transferring', 'true');
-    await expect(cocoaDog).toHaveAttribute('data-trip-count', '2', { timeout: 6500 });
+    await expect(cocoaDog).toHaveAttribute('data-trip-count', '2', { timeout: 4500 });
     await expect(cocoaDog).toHaveAttribute('data-run-phase', 'outbound');
     await expect(cocoaDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '0');
 
     // Connection ends mid-outbound on Trip 2 without Trip 2 return data -> finishes current outbound leg and leaves cleanly
     await pushConnections(baseList);
-    await expect(cocoaDog).toHaveCount(0, { timeout: 6500 });
+    await expect(cocoaDog).toHaveCount(0, { timeout: 4500 });
 
     // 5. Switch to Black ('black'), verify concurrent distinct routes (chained + direct), max-8 cap,
     //    bidirectional Trip 2 via throughputDownBps > 0, and clean exit when closed mid-return
@@ -915,22 +1328,22 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       'proc:discord|rule:AI 服务|relay:香港 01|node:新加坡 静态出口',
     );
 
-    // Wait for Black chained dog (3-seg at 0 B/s = ~6600ms) to reach destination and wait, then trigger return via throughputDownBps > 0 alone
-    await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'waiting', { timeout: 8500 });
+    // Wait for Black chained dog to reach destination and wait, then trigger return via throughputDownBps > 0 alone (bytesDown still 0)
+    await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'waiting', { timeout: 5000 });
     await expect(blackChainedDog).toHaveAttribute('data-waiting-station', 'node:新加坡 静态出口');
 
     await pushConnections([
       ...baseList,
       ...burstFlows.map((flow) =>
         flow.flowId === 'burst-black-9'
-          ? { ...flow, bytesDown: 0, throughputDownBps: 120_000 }
+          ? { ...flow, bytesDown: 0, throughputDownBps: 2048 }
           : flow,
       ),
     ]);
     await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'returning');
     await expect(blackChainedDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '1');
-    // Because throughputDownBps > 0 remains active, Black chained dog keeps its Trip 1 locked speed (~6600ms) on return, then starts Trip 2 outbound along the exact same 4-col route
-    await expect(blackChainedDog).toHaveAttribute('data-trip-count', '2', { timeout: 8500 });
+    // Because throughputDownBps > 0 remains active, Black chained dog starts Trip 2 outbound along the exact same 4-col route
+    await expect(blackChainedDog).toHaveAttribute('data-trip-count', '2', { timeout: 5500 });
     await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'outbound');
     await expect(blackChainedDog).toHaveAttribute(
       'data-route-stations',
@@ -941,16 +1354,16 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       ...baseList,
       ...burstFlows.map((flow) =>
         flow.flowId === 'burst-black-9'
-          ? { ...flow, bytesDown: 4096, throughputDownBps: 120_000 }
+          ? { ...flow, bytesDown: 4096, throughputDownBps: 2048 }
           : flow,
       ),
     ]);
-    await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'returning', { timeout: 6000 });
+    await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'returning', { timeout: 5500 });
     await pushConnections([
       ...baseList,
       ...burstFlows.filter((flow) => flow.flowId !== 'burst-black-9'),
     ]);
-    await expect(blackChainedDog).toHaveCount(0, { timeout: 6000 });
+    await expect(blackChainedDog).toHaveCount(0, { timeout: 5500 });
 
     // Tap-to-focus still works and toggles off cleanly on second tap
     const directStageCard = stage.locator('[data-stage-card="node"][data-stage-card-id="node:direct"]');
@@ -1092,7 +1505,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     expect(outTransform).not.toContain('rotate(');
 
     // Finishes outbound and WAITS VISIBLY at destination (no return data yet, still cup-less & stationary)
-    await expect(crabActor).toHaveAttribute('data-run-phase', 'waiting', { timeout: 6500 });
+    await expect(crabActor).toHaveAttribute('data-run-phase', 'waiting', { timeout: 4000 });
     await expect(crabActor).toHaveAttribute('data-waiting-station', 'node:日本 02');
     await expect(crabActor).toHaveAttribute('opacity', '1.000');
     await expect(crabActor).toHaveAttribute('data-crab-cup', 'false');
@@ -1134,7 +1547,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     expect(retTransform).not.toContain('rotate(');
 
     // Return completes while still transferring -> launches Trip 2 outbound along the exact same route WITHOUT teacup (no jump, upright)
-    await expect(crabActor).toHaveAttribute('data-trip-count', '2', { timeout: 6500 });
+    await expect(crabActor).toHaveAttribute('data-trip-count', '2', { timeout: 4500 });
     await expect(crabActor).toHaveAttribute('data-run-phase', 'outbound');
     await expect(crabActor).toHaveAttribute('data-route-stations', 'proc:instagram|rule:流媒体|node:日本 02');
     await page.waitForTimeout(420);
@@ -1149,11 +1562,11 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await pushConnections([
       existingYt,
       existingIg,
-      { ...crabFlow, bytesDown: 16_384, throughputDownBps: 120_000, throughputUpBps: 0 },
+      { ...crabFlow, bytesDown: 16_384, throughputDownBps: 4096, throughputUpBps: 0 },
     ]);
     await expect(crabActor).toHaveAttribute('data-return-ready', 'true');
     await expect(crabActor).toHaveAttribute('data-run-phase', 'outbound');
-    await expect(crabActor).toHaveAttribute('data-run-phase', 'returning', { timeout: 6000 });
+    await expect(crabActor).toHaveAttribute('data-run-phase', 'returning', { timeout: 4000 });
     await expect(crabActor).toHaveAttribute('data-crab-cup', 'true');
 
     // Transfer stops during Trip 2 returning -> finishes returning and departs cleanly without looping again
@@ -1162,7 +1575,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       existingIg,
       { ...crabFlow, bytesDown: 16_384, throughputDownBps: 0, throughputUpBps: 0 },
     ]);
-    await expect(crabActor).toHaveCount(0, { timeout: 6500 });
+    await expect(crabActor).toHaveCount(0, { timeout: 4500 });
     await expect(stage).toHaveAttribute('data-active-dog-count', '0');
 
     // 3. Closing a waiting connection without return data removes the waiting crab cleanly without faking a return
@@ -1183,7 +1596,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     };
     await pushConnections([existingYt, existingIg, closedCrabFlow]);
     const closedActor = stage.locator('[data-dog-actor][data-flow-id="live-crab-closed-2"]');
-    await expect(closedActor).toHaveAttribute('data-run-phase', 'waiting', { timeout: 6500 });
+    await expect(closedActor).toHaveAttribute('data-run-phase', 'waiting', { timeout: 4000 });
     await expect(closedActor).toHaveAttribute('opacity', '1.000');
     await expect(closedActor).toHaveAttribute('data-crab-cup', 'false');
     await pushConnections([existingYt, existingIg]);
@@ -1191,6 +1604,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(stage).toHaveAttribute('data-active-dog-count', '0');
   });
 
+    // ClientUpdateView & bottom-nav tests from upstream
   test('ClientUpdateView kernel latest-version refresh only animates after explicit button click (never on auto-checks)', async ({ page }) => {
     const getKernelCatalogCallCount = async () =>
       page.evaluate(() => {
@@ -1727,6 +2141,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(nav.getByRole('button', { name: '节点', exact: true })).toHaveAttribute('aria-current', 'page');
   });
 
+
   test('ConnectionDogStage locks per-trip speed & gait at departure across outbound and return, ignores mid-trip speed swings, and re-locks on next trip across all 4 styles (and honors reduced motion)', async ({ page }) => {
     test.setTimeout(75_000);
     const baseTime = Date.now() - 30_000;
@@ -2251,5 +2666,225 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       expect(card.inlineBg).toBe('');
       expect(card.hasTraversedAttr).toBe(false);
     }
+  });
+  test('AppBypassView replaces legacy segmented control with 3-state Select dropdown, loads real apps, and applies to running TUN', async ({ page }) => {
+    await openUiPolishFixture(page, 'app-bypass', { tunEnabled: true });
+
+    // Old segmented control and placeholder warning copy are completely gone
+    await expect(page.getByText('该功能暂未开放，当前选项仅保存在本机。')).toHaveCount(0);
+    await expect(page.getByText('分应用代理暂未开放')).toHaveCount(0);
+    await expect(page.getByRole('radio', { name: '黑名单' })).toHaveCount(0);
+    await expect(page.getByRole('radio', { name: '白名单' })).toHaveCount(0);
+
+    // Default mode is "全部" with clean summary card
+    const trigger = page.getByRole('button', { name: '代理模式' });
+    await expect(trigger).toBeVisible();
+    await expect(trigger).toContainText('全部');
+    await expect(page.getByText('全部应用走代理')).toBeVisible();
+
+    // Open dropdown -> strictly 3 options: 全部 / 直连 / 经过代理
+    await trigger.click();
+    await expect(page.getByRole('option', { name: '全部', exact: true })).toBeVisible();
+    await expect(page.getByRole('option', { name: '直连', exact: true })).toBeVisible();
+    await expect(page.getByRole('option', { name: '经过代理', exact: true })).toBeVisible();
+
+    // Switch to "直连" -> loads installed apps, hides system apps by default
+    await page.getByRole('option', { name: '直连', exact: true }).click();
+    await expect(trigger).toContainText('直连');
+    await expect(page.getByText('Chrome', { exact: true })).toBeVisible();
+    await expect(page.getByText('Firefox', { exact: true })).toBeVisible();
+    await expect(page.getByText('系统设置', { exact: true })).toHaveCount(0);
+
+    // Toggle "显示系统应用" -> system app appears with badge
+    await page.getByRole('button', { name: /显示系统应用/ }).click();
+    await expect(page.getByText('系统设置', { exact: true })).toBeVisible();
+
+    // Select Chrome -> saves blacklist with com.android.chrome and shows live apply bar
+    const chromeSwitch = page.getByRole('switch', { name: /Chrome/ });
+    await chromeSwitch.click();
+    await expect(chromeSwitch).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByText('已选 1 个')).toBeVisible();
+
+    const applyBtn = page.getByRole('button', { name: '立即应用' });
+    await expect(applyBtn).toBeVisible();
+    await applyBtn.click();
+
+    // Verify IPC calls persisted blacklist & applied live to running TUN
+    const callsAfterDirect = await page.evaluate(
+      () => (window as unknown as { __uiPolishCalls: PolishFixtureCall[] }).__uiPolishCalls,
+    );
+    expect(
+      callsAfterDirect.some(
+        (c) =>
+          c.command === 'mobile_save_app_bypass_config' &&
+          c.args?.mode === 'blacklist' &&
+          Array.isArray(c.args?.packages) &&
+          (c.args.packages as string[]).includes('com.android.chrome'),
+      ),
+    ).toBe(true);
+    expect(callsAfterDirect.some((c) => c.command === 'mobile_apply_app_bypass_rules')).toBe(true);
+
+    // Clear selection and switch to "经过代理" -> empty whitelist warning banner MUST appear
+    await page.getByRole('button', { name: '清空已选' }).click();
+    await trigger.click();
+    await page.getByRole('option', { name: '经过代理', exact: true }).click();
+    await expect(page.getByText(/请至少选择 1 个应用/)).toBeVisible();
+    await expect(page.getByRole('button', { name: '立即应用' })).toHaveCount(0);
+  });
+
+  test('Kubai progress toast keeps text DOM identity and pill/ring X-position rock-steady across rule ticks and morphs cleanly on completion', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await openUiPolishFixture(page, 'shell-toast');
+
+    // Stage 1: fetching_config
+    await page.evaluate(() => {
+      (window as any).__mobileToastHarness.begin('sync-1', '正在加载配置文件…', null, 'fetching_config');
+    });
+    const toastRoot = page.locator('[data-slot="mobile-status-toast"]');
+    const pill = page.locator('[data-kubai-toast-pill]');
+    const ring = page.locator('[data-kubai-progress-ring]');
+    const textEl = page.locator('[data-kubai-toast-text]');
+    await expect(toastRoot).toBeVisible();
+    await expect(textEl).toHaveText('正在加载配置文件…');
+
+    // Under reduced motion, .m-kubai-text-swap MUST have animationName === 'none' (zero blink)
+    const textAnim = await textEl.evaluate((el) => getComputedStyle(el).animationName);
+    expect(textAnim).toBe('none');
+
+    // Stage 2: loading_rules (1/43) -> mark text DOM node identity & baseline geometry
+    await page.evaluate(() => {
+      (window as any).__mobileToastHarness.update('sync-1', '正在加载规则 1/43', 20, 'loading_rules');
+    });
+    await expect(textEl).toHaveText('正在加载规则 1/43');
+    const baseline = await page.evaluate(() => {
+      const span = document.querySelector('[data-kubai-toast-text]') as HTMLElement | null;
+      const p = document.querySelector('[data-kubai-toast-pill]') as HTMLElement | null;
+      const r = document.querySelector('[data-kubai-progress-ring]') as HTMLElement | null;
+      (window as any).__ruleTextNodeRef = span;
+      return {
+        messageSeq: (window as any).__mobileToastHarness.getToast()?.messageSeq ?? null,
+        pillX: p?.getBoundingClientRect().x ?? 0,
+        ringX: r?.getBoundingClientRect().x ?? 0,
+      };
+    });
+    expect(baseline.messageSeq).toBe(2);
+
+    // Ticks 7/43 -> 10/43 -> 43/43: SAME DOM node, SAME messageSeq, pill X & ring X delta <= 1px
+    for (const [label, pct] of [
+      ['正在加载规则 7/43', 36],
+      ['正在加载规则 10/43', 44],
+      ['正在加载规则 43/43', 88],
+    ] as const) {
+      await page.evaluate(
+        ([msg, p]) => {
+          (window as any).__mobileToastHarness.update('sync-1', msg, p, 'loading_rules');
+        },
+        [label, pct] as const,
+      );
+      await expect(textEl).toHaveText(label);
+      const snap = await page.evaluate(() => {
+        const span = document.querySelector('[data-kubai-toast-text]') as HTMLElement | null;
+        const p = document.querySelector('[data-kubai-toast-pill]') as HTMLElement | null;
+        const r = document.querySelector('[data-kubai-progress-ring]') as HTMLElement | null;
+        return {
+          sameNode: span === (window as any).__ruleTextNodeRef,
+          messageSeq: (window as any).__mobileToastHarness.getToast()?.messageSeq ?? null,
+          pillX: p?.getBoundingClientRect().x ?? 0,
+          ringX: r?.getBoundingClientRect().x ?? 0,
+        };
+      });
+      expect(snap.sameNode).toBe(true);
+      expect(snap.messageSeq).toBe(baseline.messageSeq);
+      expect(Math.abs(snap.pillX - baseline.pillX)).toBeLessThanOrEqual(1);
+      expect(Math.abs(snap.ringX - baseline.ringX)).toBeLessThanOrEqual(1);
+    }
+
+    // Stage 3: applying_config -> advances messageSeq cleanly
+    await page.evaluate(() => {
+      (window as any).__mobileToastHarness.update('sync-1', '正在校验并保存配置…', 95, 'applying_config');
+    });
+    await expect(textEl).toHaveText('正在校验并保存配置…');
+    const applyingSeq = await page.evaluate(
+      () => (window as any).__mobileToastHarness.getToast()?.messageSeq ?? null,
+    );
+    expect(applyingSeq).toBe(baseline.messageSeq + 1);
+
+    // Stage 4: completed -> in-place green checkmark badge + draw
+    await page.evaluate(() => {
+      (window as any).__mobileToastHarness.complete('sync-1', '配置添加成功');
+    });
+    await expect(toastRoot).toHaveAttribute('data-toast-state', 'completed');
+    await expect(page.locator('[data-kubai-check-badge]')).toBeVisible();
+    await expect(textEl).toHaveText('配置添加成功');
+    await expect(ring).toHaveCount(0);
+    await expect(pill).toBeVisible();
+  });
+
+  test('NodesView chevron opens GroupDetailView, in-place probe updates Kubai progress toast & row states, and button transitions 测速 -> 测速中 -> 重测', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await openUiPolishFixture(page, 'shell-toast', { connected: false, probeFixture: true });
+
+    // Switch to Nodes tab
+    await page.getByRole('button', { name: '节点', exact: true }).click();
+    await expect(page.getByRole('heading', { name: '节点', exact: true })).toBeVisible();
+
+    // Group row right button opens group-detail (not a probe page)
+    const detailBtn = page.getByRole('button', { name: '查看分组详情 节点选择' });
+    await expect(detailBtn).toBeVisible();
+    await detailBtn.click();
+
+    const fixtureRoot = page.locator('[data-fixture-ready="true"]');
+    await expect(fixtureRoot).toHaveAttribute('data-active-route', 'group-detail');
+
+    // Initial state before probe: button displays 测速
+    const groupProbeBtn = page.locator('[data-group-probe-state]');
+    await expect(groupProbeBtn).toHaveAttribute('data-group-probe-state', 'idle');
+    await expect(groupProbeBtn).toHaveText('测速');
+
+    // Click 测速 -> stays on group-detail, probes nested subgroups (3 unique leaf outbounds), shows Kubai progress toast & 测速中
+    await groupProbeBtn.click();
+    await expect(fixtureRoot).toHaveAttribute('data-active-route', 'group-detail');
+
+    const toastRoot = page.locator('[data-slot="mobile-status-toast"]');
+    const toastText = page.locator('[data-kubai-toast-text]');
+    await expect(toastRoot).toBeVisible();
+    await expect(toastText).toContainText('正在测速');
+    await expect(groupProbeBtn).toHaveAttribute('data-group-probe-state', 'probing');
+    await expect(groupProbeBtn).toContainText('测速中');
+    await expect(page.locator('[data-node-probing="true"]').first()).toBeVisible();
+
+    // Wait for completion -> Kubai checkmark + 3/3 可用 + button changes to 重测 + subgroup rows display resolved latencies
+    await expect(toastRoot).toHaveAttribute('data-toast-state', 'completed', { timeout: 10_000 });
+    await expect(page.locator('[data-kubai-check-badge]')).toBeVisible();
+    await expect(toastText).toHaveText('测速完成 · 3/3 可用');
+    await expect(groupProbeBtn).toHaveAttribute('data-group-probe-state', 'reprobe');
+    await expect(groupProbeBtn).toHaveText('重测');
+    await expect(page.locator('[data-node-probing="true"]')).toHaveCount(0);
+    await expect(page.getByText('42ms').first()).toBeVisible();
+    await expect(page.getByText('88ms').first()).toBeVisible();
+
+    // Retest while the completed checkmark is still displayed. The new SVG
+    // starts almost empty, then grows with the second job's own counters.
+    await groupProbeBtn.click();
+    const arc = toastRoot.locator('[data-kubai-progress-ring] circle[stroke-dashoffset]');
+    await expect(toastRoot).toHaveAttribute('data-toast-state', 'progress');
+    await expect(page.locator('[data-kubai-check-badge]')).toHaveCount(0);
+    await expect(toastText).toHaveText('正在测速 0/3');
+    const startingOffset = Number(await arc.getAttribute('stroke-dashoffset'));
+    expect(startingOffset).toBeGreaterThan(50);
+    await expect(toastText).toHaveText('正在测速 1/3');
+    const advancedOffset = Number(await arc.getAttribute('stroke-dashoffset'));
+    expect(advancedOffset).toBeGreaterThan(0);
+    expect(advancedOffset).toBeLessThan(startingOffset);
+    await expect(toastRoot).toHaveAttribute('data-toast-state', 'completed');
+
+    // Go back to NodesView and click top-right ⚡ -> probes in-place without leaving root, second click stops cleanly
+    await page.getByRole('button', { name: '返回' }).click();
+    await expect(fixtureRoot).toHaveAttribute('data-active-route', 'root');
+    await page.getByRole('button', { name: '全部测速' }).click();
+    await expect(fixtureRoot).toHaveAttribute('data-active-route', 'root');
+    await expect(toastText).toContainText('正在测速');
+    await page.getByRole('button', { name: '停止测速' }).click();
+    await expect(toastText).toContainText('已停止测速');
   });
 });

@@ -9,6 +9,7 @@ export interface MobilePlatformSnapshot {
   bundledKernelAvailable?: boolean;
   adaptationState: string;
   vpnSupported: boolean;
+  systemProxySupported?: boolean;
   reason: string | null;
   kernelState: string;
   vpnState: string;

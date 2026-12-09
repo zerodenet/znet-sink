@@ -102,7 +102,10 @@ pub async fn core_process_start(app_handle: AppHandle) -> AppResult<CoreProcessT
 pub async fn core_process_stop(app_handle: AppHandle) -> AppResult<CoreProcessStatus> {
     let state = app_handle.state::<AppState>();
     let _operation = state.proxy_config_operation().lock().await;
-    if app_tun_runtime_enabled(state.inner()).await.unwrap_or(false) {
+    if app_tun_runtime_enabled(state.inner())
+        .await
+        .unwrap_or(false)
+    {
         let options = {
             let config = common::lock(state.app_config(), "app_config")?;
             crate::services::core_config::ipc_options_from_app_config(&config.core)

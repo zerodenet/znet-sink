@@ -130,7 +130,10 @@ rules:
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
-    assert!(rules.is_empty(), "expected imported route rules to be stripped");
+    assert!(
+        rules.is_empty(),
+        "expected imported route rules to be stripped"
+    );
     assert!(stripped.pointer("/route/rule_sets").is_none());
     assert!(stripped.pointer("/route/geoip_database").is_none());
     let serialized = serde_json::to_string(&stripped).unwrap();

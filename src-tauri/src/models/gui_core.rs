@@ -462,6 +462,14 @@ pub struct GuiTargetProbeResult {
     pub server: Option<String>,
     pub port: Option<u64>,
     pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latency_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cold_latency_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transport_setup_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub admission_wait_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize)]

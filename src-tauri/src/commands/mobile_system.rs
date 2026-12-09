@@ -1,8 +1,9 @@
 use crate::errors::{AppError, AppResult};
 use tauri::{AppHandle, Window};
 use tauri_plugin_znet_native_io::{
-    Error as NativeError, MobileSystemIntegrationStatus, NativeIoExt, OpenBatterySettingsResult,
-    OpenSettingsResult, SetAutoStartResult,
+    AppSettingsTarget, Error as NativeError, MobileSystemIntegrationStatus, NativeIoExt,
+    OpenAppSettingsResult, OpenBatterySettingsResult, OpenSettingsResult, RuntimePermission,
+    RuntimePermissionResult, SetAutoStartResult,
 };
 
 #[tauri::command]
@@ -148,4 +149,100 @@ pub async fn set_mobile_system_bar_style(
     })
     .await
     .map_err(|_| AppError::internal("设置系统栏外观未完成"))?
+}
+
+#[tauri::command]
+pub async fn mobile_check_runtime_permission(
+    app_handle: AppHandle,
+    window: Window,
+    permission: String,
+) -> AppResult<RuntimePermissionResult> {
+    crate::services::native_documents::require_host(window.label())?;
+    let parsed = RuntimePermission::parse(&permission)
+        .map_err(|_| AppError::invalid_argument("不支持的运行时权限类型"))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        app_handle
+            .native_io()
+            .check_runtime_permission(parsed)
+            .map_err(|_| AppError::internal("检查系统权限状态失败"))
+    })
+    .await
+    .map_err(|_| AppError::internal("检查系统权限状态未完成"))?
+}
+
+#[tauri::command]
+pub async fn mobile_request_runtime_permission(
+    app_handle: AppHandle,
+    window: Window,
+    permission: String,
+) -> AppResult<RuntimePermissionResult> {
+    crate::services::native_documents::require_host(window.label())?;
+    let parsed = RuntimePermission::parse(&permission)
+        .map_err(|_| AppError::invalid_argument("不支持的运行时权限类型"))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        app_handle
+            .native_io()
+            .request_runtime_permission(parsed)
+            .map_err(|_| AppError::internal("发起系统权限申请失败"))
+    })
+    .await
+    .map_err(|_| AppError::internal("发起系统权限申请未完成"))?
+}
+
+#[tauri::command]
+pub async fn mobile_open_app_settings(
+    app_handle: AppHandle,
+    window: Window,
+    target: Option<String>,
+) -> AppResult<OpenAppSettingsResult> {
+    crate::services::native_documents::require_host(window.label())?;
+    let parsed = AppSettingsTarget::parse_optional(target.as_deref())
+        .map_err(|_| AppError::invalid_argument("不支持的系统设置页面目标"))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        app_handle
+            .native_io()
+            .open_app_settings(parsed)
+            .map_err(|err| match err {
+                NativeError::Unavailable => AppError {
+                    code: "unsupported",
+                    message: "应用系统设置跳转仅在 Android 设备上可用".into(),
+                    details: None,
+                },
+                _ => AppError::internal("无法打开应用系统设置页面"),
+            })
+    })
+    .await
+    .map_err(|_| AppError::internal("打开应用系统设置未完成"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runtime_permission_and_settings_target_validation_matches_host_allowlist() {
+        assert_eq!(
+            RuntimePermission::parse("camera").unwrap(),
+            RuntimePermission::Camera
+        );
+        assert_eq!(
+            RuntimePermission::parse("notifications").unwrap(),
+            RuntimePermission::Notifications
+        );
+        assert!(RuntimePermission::parse("contacts").is_err());
+
+        assert_eq!(
+            AppSettingsTarget::parse_optional(None).unwrap(),
+            AppSettingsTarget::AppDetails
+        );
+        assert_eq!(
+            AppSettingsTarget::parse_optional(Some("notifications")).unwrap(),
+            AppSettingsTarget::Notifications
+        );
+        assert_eq!(
+            AppSettingsTarget::parse_optional(Some("unknown_sources")).unwrap(),
+            AppSettingsTarget::UnknownSources
+        );
+        assert!(AppSettingsTarget::parse_optional(Some("bluetooth")).is_err());
+    }
 }

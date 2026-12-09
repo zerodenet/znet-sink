@@ -203,6 +203,7 @@
 									checked={mode === 'replace'}
 									onchange={() => {
 										mode = 'replace';
+										session.clearError();
 									}}
 								/>
 								<span>切换为其他配置并删除</span>
@@ -217,6 +218,7 @@
 										disabled={view.busy}
 										onValueChange={(value) => {
 											replacementId = value;
+											session.clearError();
 										}}
 									/>
 								</div>
@@ -235,7 +237,10 @@
 									disabled={view.busy || stopActionBlocked}
 									checked={mode === 'stop'}
 									onchange={() => {
-										if (!stopActionBlocked) mode = 'stop';
+										if (!stopActionBlocked) {
+											mode = 'stop';
+											session.clearError();
+										}
 									}}
 								/>
 							</span>

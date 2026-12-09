@@ -153,7 +153,9 @@ impl ControlHandle {
         receive.await.map_err(|_| Error::ResultUnknown)?
     }
 
-    pub(crate) async fn detach_external_tun(&self) -> Result<crate::RuntimeEvidenceSnapshot, Error> {
+    pub(crate) async fn detach_external_tun(
+        &self,
+    ) -> Result<crate::RuntimeEvidenceSnapshot, Error> {
         let (reply, receive) = oneshot::channel();
         self.submit(Request {
             expected: None,

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Check, Layers } from '@lucide/svelte';
+	import { Check, Layers, LoaderCircle } from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
 	import MobileSubHeader from '$lib/components/mobile-v2/shared/MobileSubHeader.svelte';
 	import RegionBadge from '$lib/components/mobile-v2/shared/RegionBadge.svelte';
@@ -12,7 +12,6 @@
 		formatRelativeUpdated,
 		latencyTone,
 	} from '$lib/features/mobile-v2/helpers';
-	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
 	import { mobileApp, type NodeSortBy } from '$lib/features/mobile-v2/state.svelte';
 
 	let {
@@ -23,7 +22,7 @@
 
 	type DetailMember =
 		| { kind: 'node'; tag: string; node: MobileNodeItem }
-		| { kind: 'subgroup'; tag: string; subGroup: MobilePolicyGroup }
+		| { kind: 'subgroup'; tag: string; subGroup: MobilePolicyGroup; selectedNode?: MobileNodeItem }
 		| { kind: 'builtin'; tag: string };
 
 	const nodesByTag = $derived(new Map(mobileApp.nodes.map((node) => [node.tag, node])));
@@ -83,6 +82,20 @@
 		return 'text-m-muted';
 	}
 
+	function resolveGroupSelectedNode(
+		target: MobilePolicyGroup | undefined,
+		visited = new Set<string>(),
+	): MobileNodeItem | undefined {
+		if (!target || visited.has(target.name)) return undefined;
+		visited.add(target.name);
+		if (!target.selected) return undefined;
+		const direct = nodesByTag.get(target.selected);
+		if (direct) return direct;
+		const nested = groupsByName.get(target.selected);
+		if (nested) return resolveGroupSelectedNode(nested, visited);
+		return undefined;
+	}
+
 	const memberItems = $derived.by((): DetailMember[] => {
 		if (!group) return [];
 		const leafNodes: MobileNodeItem[] = [];
@@ -98,7 +111,12 @@
 			}
 			const subGroup = groupsByName.get(tag);
 			if (subGroup) {
-				nonLeaf.push({ kind: 'subgroup', tag, subGroup });
+				nonLeaf.push({
+					kind: 'subgroup',
+					tag,
+					subGroup,
+					selectedNode: resolveGroupSelectedNode(subGroup),
+				});
 				continue;
 			}
 			nonLeaf.push({ kind: 'builtin', tag });
@@ -113,12 +131,19 @@
 		];
 	});
 
-	const selectedNode = $derived(group?.selected ? nodesByTag.get(group.selected) : undefined);
+	const isProbingGroup = $derived(group ? mobileApp.isGroupProbing(group.name) : false);
+	const hasProbeRecord = $derived(group ? group.lastProbeAtMs > 0 : false);
+	const selectedNode = $derived(resolveGroupSelectedNode(group));
+	const isSelectedNodeProbing = $derived(
+		selectedNode ? mobileApp.isNodeProbing(selectedNode.tag) : isProbingGroup,
+	);
 	const selectedName = $derived(
 		group?.selected ? cleanNodeDisplayName(group.selected) : '未选择',
 	);
 	const latencyText = $derived(
-		selectedNode ? formatLatencyText(selectedNode.delayMs, selectedNode.alive) : '—',
+		selectedNode
+			? formatLatencyText(selectedNode.delayMs, selectedNode.alive, selectedNode.probeErrorKind)
+			: '—',
 	);
 </script>
 
@@ -126,14 +151,26 @@
 	{#if group}
 		<button
 			data-slot="surface-button"
+			data-group-probe-state={isProbingGroup ? 'probing' : hasProbeRecord ? 'reprobe' : 'idle'}
 			type="button"
-			class="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full px-2.5 text-[16px] leading-[22px] font-normal tracking-normal text-m-blue-text active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+			aria-label={isProbingGroup ? '停止测速' : hasProbeRecord ? `重新测速 ${group.name}` : `测速分组 ${group.name}`}
+			class="inline-flex min-h-11 min-w-11 items-center justify-center gap-1 rounded-full px-2.5 text-[16px] leading-[22px] font-normal tracking-normal text-m-blue-text active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 			onclick={() => {
-				mobileApp.startNodeProbe(group.name);
-				mobileNav.open('node-probe', { group: group.name });
+				if (isProbingGroup) {
+					mobileApp.stopNodeProbe(true, true);
+				} else {
+					mobileApp.startNodeProbe(group.name);
+				}
 			}}
 		>
-			测速
+			{#if isProbingGroup}
+				<LoaderCircle size={14} strokeWidth={2.2} class="animate-spin" aria-hidden="true" />
+				<span>测速中</span>
+			{:else if hasProbeRecord}
+				<span>重测</span>
+			{:else}
+				<span>测速</span>
+			{/if}
 		</button>
 	{/if}
 {/snippet}
@@ -156,7 +193,12 @@
 				<div class="m-divider-row flex min-h-[48px] items-center justify-between gap-3 px-4 py-3">
 					<span class="flex-none text-[16px] leading-[22px] font-normal tracking-normal text-m-text">当前节点</span>
 					<span class="min-w-0 truncate text-right text-[15px] leading-[20px] font-normal tracking-normal text-m-sub">
-						{selectedName} · <span class="font-num tnum font-normal">{latencyText}</span>
+						{selectedName} ·
+						{#if isSelectedNodeProbing}
+							<span class="font-medium text-m-blue-text">测速中</span>
+						{:else}
+							<span class="font-num tnum font-normal {latencyColorClass(selectedNode?.delayMs, selectedNode?.alive)}">{latencyText}</span>
+						{/if}
 					</span>
 				</div>
 				<div class="m-divider-row flex min-h-[48px] items-center justify-between gap-3 px-4 py-3">
@@ -214,11 +256,21 @@
 												{formatProtocolSummary(member.node.protocol, member.node.transport, member.node.security)}
 											</span>
 										</span>
-										<span
-											class="font-num tnum flex-none text-[13px] leading-[18px] font-normal tracking-normal {latencyColorClass(member.node.delayMs, member.node.alive)}"
-										>
-											{formatLatencyText(member.node.delayMs, member.node.alive)}
-										</span>
+										{#if mobileApp.isNodeProbing(member.node.tag)}
+											<span
+												data-node-probing="true"
+												class="inline-flex flex-none items-center gap-1 text-[12px] leading-[17px] font-medium text-m-blue-text"
+											>
+												<LoaderCircle size={12} strokeWidth={2.2} class="animate-spin" aria-hidden="true" />
+												<span>测速中</span>
+											</span>
+										{:else}
+											<span
+												class="font-num tnum flex-none text-[13px] leading-[18px] font-normal tracking-normal {latencyColorClass(member.node.delayMs, member.node.alive)}"
+											>
+												{formatLatencyText(member.node.delayMs, member.node.alive, member.node.probeErrorKind)}
+											</span>
+										{/if}
 									{:else if member.kind === 'subgroup'}
 										<span
 											class="grid size-[34px] flex-none place-items-center rounded-[10px] bg-m-blue-soft text-m-blue"
@@ -236,6 +288,25 @@
 													: ''}
 											</span>
 										</span>
+										{#if mobileApp.isGroupProbing(member.subGroup.name)}
+											<span
+												data-node-probing="true"
+												class="inline-flex flex-none items-center gap-1 text-[12px] leading-[17px] font-medium text-m-blue-text"
+											>
+												<LoaderCircle size={12} strokeWidth={2.2} class="animate-spin" aria-hidden="true" />
+												<span>测速中</span>
+											</span>
+										{:else if member.selectedNode}
+											<span
+												class="font-num tnum flex-none text-[13px] leading-[18px] font-normal tracking-normal {latencyColorClass(member.selectedNode.delayMs, member.selectedNode.alive)}"
+											>
+												{formatLatencyText(member.selectedNode.delayMs, member.selectedNode.alive, member.selectedNode.probeErrorKind)}
+											</span>
+										{:else}
+											<span class="font-num tnum flex-none text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
+												—
+											</span>
+										{/if}
 									{:else}
 										<RegionBadge name={member.tag} size="sm" />
 										<span class="min-w-0 flex-1 truncate text-[16px] leading-[22px] font-medium tracking-normal text-m-text">

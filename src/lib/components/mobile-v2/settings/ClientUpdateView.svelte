@@ -27,6 +27,7 @@
 	import { formatMobileBytes } from '$lib/features/mobile-v2/helpers';
 	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
 	import { androidUpdateGateway, mobileReleaseGateway } from '$lib/services/mobile-release';
+	import { resolveInstallPermissionReturnOutcome } from '$lib/services/mobile-permissions';
 	import { openExternalUrl } from '$lib/services/platform';
 	import type {
 		AndroidReleaseAsset,
@@ -99,6 +100,8 @@
 	let platform = $state<MobilePlatformSnapshot | null>(null);
 	let fallbackChannel = $state<MobileReleaseChannel>('stable');
 	let fallbackAutoCheck = $state(false);
+	let awaitingInstallPermissionReturn = $state(false);
+	let installPermissionDeniedHint = $state<string | null>(null);
 	let destroyed = false;
 
 	const currentVersionRaw = $derived((runtimeVersion ?? mobileApp.appVersion ?? '').trim() || null);
@@ -471,10 +474,34 @@
 		await androidOwner.download(activeChannel, latestRelease.tagName, latestApkAsset, createOperationId());
 	}
 
+	async function handleRequestInstallPermission() {
+		if (!androidReady) return;
+		installPermissionDeniedHint = null;
+		awaitingInstallPermissionReturn = true;
+		await androidOwner.action('settings');
+		if (destroyed) return;
+		if (androidView.phase === 'unknown' || androidView.phase === 'error') {
+			awaitingInstallPermissionReturn = false;
+			mobileApp.showToast('无法打开系统安装权限页，请稍后重试');
+		}
+	}
+
 	async function handleInstallApk() {
 		const opId = androidSnapshot?.operationId;
 		if (!opId || !androidReady || androidSnapshot?.state !== 'ready') return;
+		if (androidSnapshot.installPermission === 'blocked') {
+			await handleRequestInstallPermission();
+			return;
+		}
+		installPermissionDeniedHint = null;
 		await androidOwner.action('install', opId);
+		if (destroyed) return;
+		if (
+			androidView.snapshot?.state === 'ready' &&
+			androidView.snapshot.installPermission === 'blocked'
+		) {
+			awaitingInstallPermissionReturn = true;
+		}
 	}
 
 	async function handleOpenReleasePage(
@@ -532,18 +559,39 @@
 			}, 2000);
 		}
 
-		const handleVisibility = () => {
-			if (destroyed || !isTauriRuntime || document.visibilityState !== 'visible') return;
+		const handleReturnToForeground = () => {
+			if (destroyed || !isTauriRuntime || document.visibilityState === 'hidden') return;
 			void schedule.read();
 			void preferences.read();
-			if (isAndroid) void androidOwner.read();
+			if (isAndroid) {
+				const wasAwaitingInstallPerm = awaitingInstallPermissionReturn;
+				void androidOwner.read().then(() => {
+					if (destroyed) return;
+					if (!wasAwaitingInstallPerm) {
+						if (androidView.snapshot?.installPermission !== 'blocked') {
+							installPermissionDeniedHint = null;
+						}
+						return;
+					}
+					awaitingInstallPermissionReturn = false;
+					const outcome = resolveInstallPermissionReturnOutcome(androidView.snapshot);
+					if (outcome.status === 'still_blocked') {
+						installPermissionDeniedHint = outcome.message;
+					} else if (outcome.status === 'granted') {
+						installPermissionDeniedHint = null;
+						mobileApp.showToast(outcome.message);
+					}
+				});
+			}
 		};
-		document.addEventListener('visibilitychange', handleVisibility);
+		document.addEventListener('visibilitychange', handleReturnToForeground);
+		window.addEventListener('focus', handleReturnToForeground);
 
 		return () => {
 			destroyed = true;
 			if (pollTimer !== null) clearInterval(pollTimer);
-			document.removeEventListener('visibilitychange', handleVisibility);
+			document.removeEventListener('visibilitychange', handleReturnToForeground);
+			window.removeEventListener('focus', handleReturnToForeground);
 			unlisten?.();
 			browser.destroy();
 			kernelBrowser.destroy();
@@ -656,10 +704,18 @@
 							type="button"
 							disabled={!androidReady}
 							class="inline-flex min-h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-accent-solid px-4 text-[16px] leading-[22px] font-semibold text-white transition-opacity duration-150 active:opacity-80 disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
-							onclick={() => void androidOwner.action('settings')}
+							onclick={() => void handleRequestInstallPermission()}
 						>
 							<span>前往系统设置允许安装</span>
 						</button>
+						{#if installPermissionDeniedHint}
+							<p
+								role="alert"
+								class="rounded-xl bg-m-red-soft px-3.5 py-2.5 text-[12px] leading-[17px] font-medium text-m-red-text"
+							>
+								{installPermissionDeniedHint}
+							</p>
+						{/if}
 					{:else}
 						<button
 							data-slot="surface-button"

@@ -662,7 +662,10 @@ fn validate_subscribe_ack(frame: &Value) -> AppResult<()> {
     if frame.get("ok").and_then(Value::as_bool) != Some(true) {
         return Err(AppError::core_response(frame.clone()));
     }
-    if frame.get("api_id").and_then(Value::as_str) != Some("zero.api.v1") {
+    if !matches!(
+        frame.get("api_id").and_then(Value::as_str),
+        Some("zero.api.v1" | "zero.api.v2")
+    ) {
         return Err(AppError {
             code: "invalid_response",
             message: "core IPC subscribe acknowledgement has an invalid api_id".to_string(),
@@ -867,10 +870,17 @@ mod tests {
     }
 
     #[test]
-    fn subscribe_ack_rejects_wrong_api_or_result() {
+    fn subscribe_ack_rejects_wrong_api_or_result_and_accepts_v2() {
+        assert!(validate_subscribe_ack(&json!({
+            "api_id": "zero.api.v2",
+            "ok": true,
+            "result": "subscribed"
+        }))
+        .is_ok());
         for frame in [
             json!({"api_id":"other", "ok":true, "result":"subscribed"}),
             json!({"api_id":"zero.api.v1", "ok":true, "result":"unexpected"}),
+            json!({"api_id":"zero.api.v2", "ok":true, "result":"unexpected"}),
         ] {
             assert_eq!(
                 validate_subscribe_ack(&frame).unwrap_err().code,

@@ -277,6 +277,7 @@ mod tests {
             dns_hijack: true,
             sniff: false,
             sniff_override_destination: false,
+            ..AppTunConfig::default()
         };
 
         let params = build_tun_start_params(tun);

@@ -208,6 +208,13 @@ pub struct AppTunConfig {
     pub sniff: bool,
     #[serde(default = "default_true")]
     pub sniff_override_destination: bool,
+    /// Android per-app VPN routing mode: `"all"` (proxy all apps), `"blacklist"`
+    /// (bypass selected apps), or `"whitelist"` (proxy only selected apps).
+    #[serde(default = "default_tun_app_bypass_mode")]
+    pub app_bypass_mode: String,
+    /// Android package names associated with `app_bypass_mode`.
+    #[serde(default)]
+    pub app_bypass_packages: Vec<String>,
 }
 
 /// Global DNS/Fake-IP settings owned by ZNet-Sink and injected into the
@@ -308,6 +315,8 @@ impl Default for AppTunConfig {
             dns_hijack: false,
             sniff: true,
             sniff_override_destination: true,
+            app_bypass_mode: default_tun_app_bypass_mode(),
+            app_bypass_packages: Vec::new(),
         }
     }
 }
@@ -487,6 +496,8 @@ pub struct AppTunConfigPatch {
     pub dns_hijack: Option<bool>,
     pub sniff: Option<bool>,
     pub sniff_override_destination: Option<bool>,
+    pub app_bypass_mode: Option<String>,
+    pub app_bypass_packages: Option<Vec<String>>,
 }
 
 fn deserialize_nullable_tun_patch<'de, D>(
@@ -600,6 +611,10 @@ where
 
 fn default_tun_mtu() -> u16 {
     1500
+}
+
+pub fn default_tun_app_bypass_mode() -> String {
+    "all".to_string()
 }
 
 pub fn default_url_test_url() -> String {
@@ -799,6 +814,30 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(custom.tun.tag, "custom-tun-in");
+    }
+
+    #[test]
+    fn app_bypass_defaults_to_all_for_new_and_legacy_configs_and_round_trips() {
+        let fresh = AppConfig::default();
+        assert_eq!(fresh.tun.app_bypass_mode, "all");
+        assert!(fresh.tun.app_bypass_packages.is_empty());
+
+        let legacy: AppConfig = serde_json::from_value(json!({ "tun": {} })).unwrap();
+        assert_eq!(legacy.tun.app_bypass_mode, "all");
+        assert!(legacy.tun.app_bypass_packages.is_empty());
+
+        let configured: AppConfig = serde_json::from_value(json!({
+            "tun": {
+                "appBypassMode": "whitelist",
+                "appBypassPackages": ["com.android.chrome", "org.mozilla.firefox"]
+            }
+        }))
+        .unwrap();
+        assert_eq!(configured.tun.app_bypass_mode, "whitelist");
+        assert_eq!(
+            configured.tun.app_bypass_packages,
+            vec!["com.android.chrome", "org.mozilla.firefox"]
+        );
     }
 
     #[test]

@@ -1,16 +1,16 @@
 #[path = "subscription.rs"]
 mod original;
 
+pub(crate) use original::{
+    advanced, convert_singbox_config, looks_like_singbox_config, looks_like_surge_config,
+    parse_base64_third_party_config_if_applicable, parse_surge_config_value,
+    parse_uri_list_if_applicable, scheduled, RouteResolver,
+};
 #[cfg(test)]
 pub(crate) use original::{
     apply_managed_to_acceptance_store, build_subscription_route_resolver_with_probes,
     complete_managed_sync_in_acceptance_store, remove_managed_from_acceptance_store,
     should_publish_sync_error, update_managed_metadata_in_acceptance_store,
-};
-pub(crate) use original::{
-    advanced, convert_singbox_config, looks_like_singbox_config, looks_like_surge_config,
-    parse_base64_third_party_config_if_applicable, parse_surge_config_value,
-    parse_uri_list_if_applicable, scheduled, RouteResolver,
 };
 pub use original::{
     reset_conditional_cache, ConditionalCacheReset, ParsedSubscriptionConfig, SyncAllOutcome,
@@ -424,18 +424,16 @@ pub(crate) fn parse_subscription_content_with_options(
             "zero-base64-json",
             preserve_rules,
         ),
-        "clash" => original::parse_subscription_content_with_options(
-            content,
-            "clash-yaml",
-            preserve_rules,
-        )
-        .or_else(|_| {
-            original::parse_subscription_content_with_options(
-                content,
-                "clash-base64-yaml",
-                preserve_rules,
-            )
-        }),
+        "clash" => {
+            original::parse_subscription_content_with_options(content, "clash-yaml", preserve_rules)
+                .or_else(|_| {
+                    original::parse_subscription_content_with_options(
+                        content,
+                        "clash-base64-yaml",
+                        preserve_rules,
+                    )
+                })
+        }
         "uri" => original::parse_subscription_content_with_options(
             content,
             "base64-uri-list",

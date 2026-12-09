@@ -377,6 +377,7 @@
 
 	async function handleSave() {
 		if (formDisabled) return;
+		resetNotice = null;
 		if (!dnsReady || !loadedDigest || !activeBaseConfig) {
 			saveError = mobileApp.dnsLoadError || '当前有效 DNS 配置尚未加载完成，请先重新加载后再保存。';
 			return;

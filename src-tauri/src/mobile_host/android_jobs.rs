@@ -53,6 +53,7 @@ pub(crate) fn shared_state() -> AppResult<AppState> {
         data.domain_data.rule_sets,
         data.logs,
     );
+    crate::application::restore_persisted_runtime_state(&state);
     STATE.set(state.clone()).map_err(|_| bridge_error())?;
     Ok(state)
 }

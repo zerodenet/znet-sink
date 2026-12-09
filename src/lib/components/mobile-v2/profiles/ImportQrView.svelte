@@ -5,7 +5,7 @@
 	import { setPendingImportDraft } from '$lib/features/mobile-v2/import-draft';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
 	import { detectMobileImportSourceFormat } from '$lib/features/mobile-v2/qr-scanner';
-	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
+	import { formatMobileErrorMessage, mobileApp } from '$lib/features/mobile-v2/state.svelte';
 	import MobileSubHeader from '../shared/MobileSubHeader.svelte';
 	import QrScanSheet from './QrScanSheet.svelte';
 
@@ -35,6 +35,11 @@
 			if (!ok) {
 				scanError = mobileApp.lastActionError || '扫码导入失败，请检查二维码内容或网络后重试。';
 			}
+		} catch (err) {
+			if (import.meta.env.DEV) {
+				console.debug('[import-qr] import failed', err instanceof Error ? err.name : 'unknown');
+			}
+			scanError = formatMobileErrorMessage(err, '扫码导入失败，请检查二维码内容或网络后重试。');
 		} finally {
 			importing = false;
 		}

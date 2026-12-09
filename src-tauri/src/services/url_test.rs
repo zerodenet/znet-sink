@@ -97,7 +97,8 @@ pub fn apply_tolerance(config: &mut Value, tolerance_ms: u64, force: bool) -> Ap
     Ok(applied)
 }
 
-/// One validation boundary for settings, imports, composition and manual requests.
+/// Preserve legacy HTTPS settings on read/import; report their incompatibility
+/// at diagnostic admission rather than rewriting an explicit endpoint.
 pub fn normalize_url(raw: &str) -> AppResult<String> {
     let url = reqwest::Url::parse(raw.trim())
         .map_err(|_| AppError::invalid_argument("公共测速地址必须是完整的 HTTP(S) URL"))?;
@@ -115,16 +116,27 @@ pub fn normalize_url(raw: &str) -> AppResult<String> {
 }
 
 #[cfg(feature = "tool-node-probe")]
+fn normalize_diagnostic_url(raw: &str) -> AppResult<String> {
+    let url = normalize_url(raw)?;
+    if !url.starts_with("http://") {
+        return Err(AppError::invalid_argument(
+            "当前内核测速只支持 http://；已保留原地址，请在测速设置中选择 HTTP 地址",
+        ));
+    }
+    Ok(url)
+}
+
+#[cfg(feature = "tool-node-probe")]
 pub fn configured_url(state: &AppState) -> AppResult<String> {
     let (config, source) = crate::configuration::preferences::current_for_read(state)?;
     if !config.overrides.url_test {
         if let Some(value) = source.pointer("/runtime/latency_test_url") {
-            return normalize_url(value.as_str().ok_or_else(|| {
+            return normalize_diagnostic_url(value.as_str().ok_or_else(|| {
                 AppError::invalid_argument("runtime.latency_test_url must be a URL string")
             })?);
         }
     }
-    normalize_url(&config.url_test.url)
+    normalize_diagnostic_url(&config.url_test.url)
 }
 
 pub fn apply_url(config: &mut Value, url: &str) -> AppResult<()> {

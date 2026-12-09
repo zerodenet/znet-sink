@@ -82,7 +82,6 @@ const VALID_PAGES = new Set<MobileV2Page>([
 	'traffic-detail',
 	'traffic-requests',
 	'group-detail',
-	'node-probe',
 	'node-search',
 	'rules',
 	'rule-detail',

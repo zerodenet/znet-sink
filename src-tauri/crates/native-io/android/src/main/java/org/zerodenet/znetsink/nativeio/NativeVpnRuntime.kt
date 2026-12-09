@@ -1,10 +1,29 @@
 package org.zerodenet.znetsink.nativeio
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
 import androidx.annotation.Keep
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+
+@Keep
+class DefaultNetworkProtector(context: Context) {
+    private val connectivity = context.applicationContext.getSystemService(ConnectivityManager::class.java)
+
+    // Bind only this socket, not the process. Never select a network underneath another app's VPN.
+    fun protect(fd: Int): Boolean {
+        ZNetVpnService.protectHttpProxySocket(fd)?.let { return it }
+        val network = connectivity?.activeNetwork ?: return false
+        if (connectivity.getNetworkCapabilities(network)
+                ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) != true) return false
+        // fromFd duplicates the descriptor; closing the duplicate leaves ownership with Rust.
+        ParcelFileDescriptor.fromFd(fd).use { network.bindSocket(it.fileDescriptor) }
+        return true
+    }
+}
 
 /**
  * JNI bridge to the embedded Zero Core mobile runtime (`libznet_mobile_runtime.so`).
@@ -26,6 +45,7 @@ object NativeVpnRuntime {
         tunIpv4: String,
         tunIpv6: String?,
         dnsHijack: Int,
+        defaultNetwork: DefaultNetworkProtector,
     ): String
     @JvmStatic external fun nativeAttachTun(
         vpnService: VpnService,
@@ -41,6 +61,9 @@ object NativeVpnRuntime {
     @JvmStatic external fun nativeSnapshot(): String
     @JvmStatic external fun nativeQuery(requestJson: String): String
     @JvmStatic external fun nativeCommand(requestJson: String): String
+    @JvmStatic external fun nativeProbeStart(profileId: String, configJson: String, defaultNetwork: DefaultNetworkProtector): String
+    @JvmStatic external fun nativeProbeCommand(method: String, paramsJson: String): String
+    @JvmStatic external fun nativeProbeStop(): String
 
     const val LOAD_ERROR_UNSATISFIED_LINK = "runtime_library_load_failed"
     const val LOAD_ERROR_SECURITY_DENIED = "runtime_library_security_denied"
@@ -141,6 +164,39 @@ object NativeVpnRuntime {
             nativeCommand(requestJson)
         } catch (_: Throwable) {
             """{"ok":false,"error":{"code":"internal","message":"native command call failed"}}"""
+        }
+    }
+
+    fun safeProbeStart(context: Context, profileId: String, configJson: String): String {
+        if (!ensureLoaded()) {
+            return """{"ok":false,"reason":"bundled-kernel-unavailable","error":"mobile runtime library is unavailable"}"""
+        }
+        return try {
+            nativeProbeStart(profileId, configJson, DefaultNetworkProtector(context))
+        } catch (_: Throwable) {
+            """{"ok":false,"error":"native-probe-start-failed"}"""
+        }
+    }
+
+    fun safeProbeCommand(method: String, paramsJson: String): String {
+        if (!ensureLoaded()) {
+            return """{"ok":false,"error":{"code":"unavailable","message":"mobile runtime library is unavailable"}}"""
+        }
+        return try {
+            nativeProbeCommand(method, paramsJson)
+        } catch (_: Throwable) {
+            """{"ok":false,"error":{"code":"internal","message":"native probe command call failed"}}"""
+        }
+    }
+
+    fun safeProbeStop(): String {
+        if (!ensureLoaded()) {
+            return """{"ok":true,"stopped":true,"wasRunning":false}"""
+        }
+        return try {
+            nativeProbeStop()
+        } catch (_: Throwable) {
+            """{"ok":false,"stopped":false,"wasRunning":false,"error":"native-probe-stop-failed"}"""
         }
     }
 }

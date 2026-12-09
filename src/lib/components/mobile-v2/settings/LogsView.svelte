@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { Card } from '$lib/components/ui/card';
 	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
+	import { copyTextToClipboard } from '$lib/services/clipboard';
 	import MobileSubHeader from '../shared/MobileSubHeader.svelte';
 
 	type LogLevelFilter = 'all' | 'error' | 'warn' | 'info';
@@ -20,7 +21,6 @@
 
 	let levelFilter = $state<LogLevelFilter>('all');
 	let copying = $state(false);
-	let copyError = $state<string | null>(null);
 	let listScrolled = $state(false);
 
 	const filteredLogs = $derived(
@@ -33,7 +33,6 @@
 	async function copyLogs() {
 		if (!canCopy) return;
 		copying = true;
-		copyError = null;
 		const text = filteredLogs
 			.map(
 				(item) =>
@@ -41,16 +40,10 @@
 			)
 			.join('\n');
 		try {
-			if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
-				copyError = '复制失败，请手动长按复制';
-				mobileApp.showToast('复制失败，请手动长按复制');
-				return;
-			}
-			await navigator.clipboard.writeText(text);
+			await copyTextToClipboard(text);
 			mobileApp.showToast('已复制日志摘要到剪贴板');
 		} catch {
-			copyError = '复制失败，请手动长按复制';
-			mobileApp.showToast('复制失败，请手动长按复制');
+			mobileApp.showToast('复制失败，请手动长按复制', { tone: 'error' });
 		} finally {
 			copying = false;
 		}
@@ -83,24 +76,13 @@
 				class="relative inline-flex h-[32px] min-h-0 items-center justify-center gap-1 rounded-full px-3.5 text-[14px] leading-[20px] transition-colors duration-150 after:absolute after:-inset-y-1.5 after:inset-x-0 after:content-[''] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue {active
 					? 'bg-m-seg-active font-medium text-m-blue-text shadow-(--m-chip-shadow)'
 					: 'bg-m-seg font-normal text-m-body active:opacity-75'}"
-				onclick={() => {
-					levelFilter = filter.id;
-					copyError = null;
-				}}
+				onclick={() => { levelFilter = filter.id; }}
 			>
 				{filter.label}
 			</button>
 		{/each}
 	</div>
 
-	{#if copyError}
-		<p
-			role="alert"
-			class="shrink-0 px-8 pb-2 text-[12px] leading-[17px] font-medium text-m-red-text"
-		>
-			{copyError}
-		</p>
-	{/if}
 
 	<div
 		class="flex min-h-0 flex-1 flex-col overflow-y-auto pb-[max(28px,env(safe-area-inset-bottom,0px))] [&::-webkit-scrollbar]:hidden [scrollbar-width:none]"

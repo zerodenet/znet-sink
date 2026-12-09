@@ -2,8 +2,8 @@ use super::badge_icon::{
     render_badged_rgba, resolve_badge_visual, TrayBadgeIconState, TrayIconBase,
 };
 use super::environment::{
-    proxy_environment_command, proxy_environment_command_powershell,
-    proxy_environment_command_posix, proxy_environment_no_proxy, quote_posix_single,
+    proxy_environment_command, proxy_environment_command_posix,
+    proxy_environment_command_powershell, proxy_environment_no_proxy, quote_posix_single,
     quote_powershell_single,
 };
 use super::presentation::{format_tray_status_summary, tray_presentation};
@@ -57,10 +57,7 @@ fn copied_proxy_environment_brackets_ipv6_hosts_for_posix_and_powershell() {
 
 #[test]
 fn copied_proxy_environment_strictly_escapes_posix_and_powershell_values() {
-    assert_eq!(
-        quote_posix_single("a'b\r\nc\0d"),
-        "'a'\\''bcd'"
-    );
+    assert_eq!(quote_posix_single("a'b\r\nc\0d"), "'a'\\''bcd'");
     assert_eq!(
         quote_powershell_single("a'b\u{2018}c\u{2019}d\u{201A}e\u{201B}f\r\ng\0h"),
         "'a''b\u{2018}\u{2018}c\u{2019}\u{2019}d\u{201A}\u{201A}e\u{201B}\u{201B}fgh'"
@@ -79,9 +76,8 @@ fn copied_proxy_environment_strictly_escapes_posix_and_powershell_values() {
 
     #[cfg(unix)]
     {
-        let script = format!(
-            "{posix}; printf '%s\\n%s\\n%s' \"$HTTP_PROXY\" \"$ALL_PROXY\" \"$NO_PROXY\""
-        );
+        let script =
+            format!("{posix}; printf '%s\\n%s\\n%s' \"$HTTP_PROXY\" \"$ALL_PROXY\" \"$NO_PROXY\"");
         let output = std::process::Command::new("sh")
             .args(["-c", &script])
             .output()

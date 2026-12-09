@@ -39,9 +39,8 @@ const MAX_SALT_BYTES: usize = 64;
 const COMPACT_ENVELOPE_PREFIX: &str = "znet-enc:v1:";
 const ANONYMOUS_SEED_FILE: &str = "anonymous-device-seed.bin";
 
-const DECRYPT_FAILURE_MESSAGE: &str =
-    "订阅内容解密失败：密码错误或加密格式不受支持，已保留旧材料";
-const FILTER_EMPTY_MATCH_MESSAGE: &str = "节点过滤规则未匹配到任何节点，已保留旧材料";
+const DECRYPT_FAILURE_MESSAGE: &str = "订阅内容解密失败：密码错误或加密格式不受支持，未应用新配置";
+const FILTER_EMPTY_MATCH_MESSAGE: &str = "节点过滤规则未匹配到任何节点，未应用新配置";
 
 // ── ① Bounded anti-ReDoS node filter ─────────────────────────────────────────
 
@@ -275,7 +274,9 @@ impl CompiledNodeFilter {
             for raw_branch in body.split('|') {
                 let branch = raw_branch.trim();
                 if branch.is_empty() {
-                    return Err(AppError::invalid_argument("节点过滤规则中 `|` 两侧不能为空"));
+                    return Err(AppError::invalid_argument(
+                        "节点过滤规则中 `|` 两侧不能为空",
+                    ));
                 }
                 if branches.len() >= MAX_CLAUSE_BRANCHES {
                     return Err(AppError::invalid_argument(format!(
@@ -328,7 +329,10 @@ pub(crate) const MAX_CLASH_TOTAL_GROUP_EXPANSIONS: usize = 131_072;
 #[derive(Clone, Debug)]
 enum CharMatcher {
     Any,
-    Literal { ch: char, case_insensitive: bool },
+    Literal {
+        ch: char,
+        case_insensitive: bool,
+    },
     Class {
         negated: bool,
         case_insensitive: bool,
@@ -397,9 +401,7 @@ impl CharMatcher {
                 case_insensitive,
                 items,
             } => {
-                let matched = items
-                    .iter()
-                    .any(|item| item.matches(ch, *case_insensitive));
+                let matched = items.iter().any(|item| item.matches(ch, *case_insensitive));
                 if *negated {
                     !matched
                 } else {
@@ -511,7 +513,11 @@ impl ClashRegex {
                 if !active {
                     continue;
                 }
-                if let NfaState::Char { matcher, next: target } = &self.states[state_id] {
+                if let NfaState::Char {
+                    matcher,
+                    next: target,
+                } = &self.states[state_id]
+                {
                     if matcher.matches(ch) {
                         self.add_epsilon_closure(&mut next, *target, next_pos, len, &mut stack);
                     }
@@ -883,9 +889,9 @@ impl<'a> ClashRegexCompiler<'a> {
             return Ok(None);
         };
         match ch {
-            '*' | '+' | '?' | '{' => Err(AppError::invalid_argument(
-                "Clash 过滤正则量词缺少前导原子",
-            )),
+            '*' | '+' | '?' | '{' => {
+                Err(AppError::invalid_argument("Clash 过滤正则量词缺少前导原子"))
+            }
             '^' => {
                 self.pos += 1;
                 let end = self.push_state(NfaState::Jump { next: 0 })?;
@@ -926,9 +932,7 @@ impl<'a> ClashRegexCompiler<'a> {
     fn parse_group(&mut self) -> AppResult<Option<NfaFragment>> {
         self.pos += 1; // consume '('
         if self.depth >= MAX_CLASH_REGEX_DEPTH {
-            return Err(AppError::invalid_argument(
-                "Clash 过滤正则括号嵌套层级过深",
-            ));
+            return Err(AppError::invalid_argument("Clash 过滤正则括号嵌套层级过深"));
         }
         let saved_ci = self.case_insensitive;
         if self.peek() == Some('?') {
@@ -982,9 +986,7 @@ impl<'a> ClashRegexCompiler<'a> {
         self.depth -= 1;
         self.case_insensitive = saved_ci;
         if self.peek() != Some(')') {
-            return Err(AppError::invalid_argument(
-                "Clash 过滤正则存在未闭合的 `(`",
-            ));
+            return Err(AppError::invalid_argument("Clash 过滤正则存在未闭合的 `(`"));
         }
         self.pos += 1;
         Ok(Some(inner))
@@ -1006,9 +1008,7 @@ impl<'a> ClashRegexCompiler<'a> {
             's' => Some(ClassItem::Space),
             'S' => Some(ClassItem::NonSpace),
             '1'..='9' => {
-                return Err(AppError::invalid_argument(
-                    "Clash 过滤正则不支持反向引用",
-                ));
+                return Err(AppError::invalid_argument("Clash 过滤正则不支持反向引用"));
             }
             'b' | 'B' | 'p' | 'P' | 'k' | 'A' | 'z' | 'Z' | 'G' => {
                 return Err(AppError::invalid_argument(format!(
@@ -1069,8 +1069,7 @@ impl<'a> ClashRegexCompiler<'a> {
                 continue;
             }
             self.pos += 1;
-            if self.peek() == Some('-') && self.chars.get(self.pos + 1).is_some_and(|&c| c != ']')
-            {
+            if self.peek() == Some('-') && self.chars.get(self.pos + 1).is_some_and(|&c| c != ']') {
                 self.pos += 1; // consume '-'
                 let end = match self.peek() {
                     Some('\\') => {
@@ -1185,10 +1184,7 @@ pub(crate) fn apply_node_filter_with_pending_rule_sets(
             if is_builtin_or_special_outbound(node) {
                 return true;
             }
-            let tag = node
-                .get("tag")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
+            let tag = node.get("tag").and_then(Value::as_str).unwrap_or_default();
             if compiled.matches_tag(tag) {
                 surviving_proxy_count += 1;
                 true
@@ -1219,7 +1215,6 @@ pub(crate) fn apply_node_filter_with_pending_rule_sets(
 }
 
 fn validate_cleaned_config(candidate: &Value, pending_rule_set_tags: &[String]) -> AppResult<()> {
-    crate::services::route_integrity::validate(candidate)?;
     let check = if pending_rule_set_tags.is_empty() {
         candidate.clone()
     } else {
@@ -1233,9 +1228,9 @@ fn validate_cleaned_config(candidate: &Value, pending_rule_set_tags: &[String]) 
                 .or_insert_with(|| Value::Array(Vec::new()));
             if let Some(arr) = rule_sets.as_array_mut() {
                 for tag in pending_rule_set_tags {
-                    let exists = arr
-                        .iter()
-                        .any(|entry| entry.get("tag").and_then(Value::as_str) == Some(tag.as_str()));
+                    let exists = arr.iter().any(|entry| {
+                        entry.get("tag").and_then(Value::as_str) == Some(tag.as_str())
+                    });
                     if !exists {
                         arr.push(json!({
                             "tag": tag,
@@ -1249,9 +1244,10 @@ fn validate_cleaned_config(candidate: &Value, pending_rule_set_tags: &[String]) 
         }
         with_placeholders
     };
+    crate::services::route_integrity::validate(&check)?;
     zero_config::RuntimeConfig::parse(&check.to_string()).map_err(|err| {
         AppError::invalid_argument(format!(
-            "移除节点后配置引用或策略组校验未通过，已保留旧材料: {err}"
+            "移除节点后配置引用或策略组校验未通过，未应用新配置: {err}"
         ))
     })?;
     Ok(())
@@ -1315,18 +1311,17 @@ fn cleanup_removed_outbound_references_with_pending_rule_sets(
                     "outbounds"
                 };
                 let min_members = if is_relay_group(obj) { 2 } else { 1 };
-                let remaining_len = if let Some(members) =
-                    obj.get_mut(members_key).and_then(Value::as_array_mut)
-                {
-                    members.retain(|member| {
-                        member
-                            .as_str()
-                            .is_none_or(|tag| !removed_tags.contains(tag))
-                    });
-                    members.len()
-                } else {
-                    0
-                };
+                let remaining_len =
+                    if let Some(members) = obj.get_mut(members_key).and_then(Value::as_array_mut) {
+                        members.retain(|member| {
+                            member
+                                .as_str()
+                                .is_none_or(|tag| !removed_tags.contains(tag))
+                        });
+                        members.len()
+                    } else {
+                        0
+                    };
                 if remaining_len < min_members {
                     if let Some(tag) = obj.get("tag").and_then(Value::as_str) {
                         if !tag.is_empty() && !removed_tags.contains(tag) {
@@ -1379,15 +1374,15 @@ fn cleanup_removed_outbound_references_with_pending_rule_sets(
             } else {
                 "outbounds"
             };
-            let has_proxy_member = obj
-                .get(members_key)
-                .and_then(Value::as_array)
-                .is_some_and(|members| {
-                    members
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .any(|member| !is_builtin_tag(member))
-                });
+            let has_proxy_member =
+                obj.get(members_key)
+                    .and_then(Value::as_array)
+                    .is_some_and(|members| {
+                        members
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .any(|member| !is_builtin_tag(member))
+                    });
             (has_proxy_member && !is_builtin_tag(tag)).then(|| tag.to_owned())
         })
         .collect();
@@ -1432,11 +1427,8 @@ fn cleanup_removed_outbound_references_with_pending_rule_sets(
             .get_mut("auto_outbounds")
             .and_then(Value::as_array_mut)
         {
-            auto_outbounds.retain(|entry| {
-                entry
-                    .as_str()
-                    .is_none_or(|tag| !removed_tags.contains(tag))
-            });
+            auto_outbounds
+                .retain(|entry| entry.as_str().is_none_or(|tag| !removed_tags.contains(tag)));
         }
     }
 
@@ -1466,10 +1458,7 @@ fn cleanup_removed_outbound_references_with_pending_rule_sets(
                     .and_then(Value::as_str)
                     .is_some_and(|tag| removed_tags.contains(tag))
                 {
-                    obj.insert(
-                        "detour".to_string(),
-                        Value::String(fallback_target.clone()),
-                    );
+                    obj.insert("detour".to_string(), Value::String(fallback_target.clone()));
                 }
             }
         }
@@ -1513,9 +1502,7 @@ fn cleanup_removed_outbound_references_with_pending_rule_sets(
             .or_else(|| {
                 concrete_relay_groups
                     .iter()
-                    .find(|(_, members)| {
-                        self_tag.is_none_or(|st| !members.iter().any(|m| m == st))
-                    })
+                    .find(|(_, members)| self_tag.is_none_or(|st| !members.iter().any(|m| m == st)))
                     .map(|(tag, _)| tag.clone())
             })
     };
@@ -1523,10 +1510,7 @@ fn cleanup_removed_outbound_references_with_pending_rule_sets(
     for section in ["outbounds", "endpoints"] {
         if let Some(items) = config.get_mut(section).and_then(Value::as_array_mut) {
             for item in items.iter_mut() {
-                let self_tag = item
-                    .get("tag")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
+                let self_tag = item.get("tag").and_then(Value::as_str).map(str::to_owned);
                 if let Some(protocol) = item.get_mut("protocol").and_then(Value::as_object_mut) {
                     if protocol
                         .get("outer_udp_proxy")
@@ -1540,10 +1524,7 @@ fn cleanup_removed_outbound_references_with_pending_rule_sets(
                                 )
                             },
                         )?;
-                        protocol.insert(
-                            "outer_udp_proxy".to_string(),
-                            Value::String(replacement),
-                        );
+                        protocol.insert("outer_udp_proxy".to_string(), Value::String(replacement));
                     }
                 }
             }
@@ -1623,9 +1604,7 @@ pub(crate) fn encode_verified_site_icon(bytes: &[u8]) -> Option<String> {
     }
     let mime = if bytes.len() >= 4 && bytes[0..4] == [0x00, 0x00, 0x01, 0x00] {
         "image/x-icon"
-    } else if bytes.len() >= 8
-        && bytes[0..8] == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
-    {
+    } else if bytes.len() >= 8 && bytes[0..8] == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] {
         "image/png"
     } else if bytes.len() >= 3 && bytes[0..3] == [0xFF, 0xD8, 0xFF] {
         "image/jpeg"
@@ -1830,10 +1809,7 @@ fn open_aead_payload(
 /// Fails closed without leaking passwords or plaintext fragments.
 pub(crate) fn decrypt_subscription_payload(raw_payload: &str, password: &str) -> AppResult<String> {
     let trimmed = raw_payload.trim();
-    if password.is_empty()
-        || trimmed.is_empty()
-        || trimmed.len() > MAX_ENCRYPTED_PAYLOAD_BYTES
-    {
+    if password.is_empty() || trimmed.is_empty() || trimmed.len() > MAX_ENCRYPTED_PAYLOAD_BYTES {
         return Err(decrypt_error());
     }
 
@@ -1917,8 +1893,7 @@ fn load_or_create_anonymous_seed(dir: &Path) -> AppResult<Zeroizing<[u8; 32]>> {
     }
 
     let mut seed = Zeroizing::new([0u8; 32]);
-    getrandom::fill(&mut *seed)
-        .map_err(|_| AppError::internal("无法生成安全随机匿名设备种子"))?;
+    getrandom::fill(&mut *seed).map_err(|_| AppError::internal("无法生成安全随机匿名设备种子"))?;
 
     #[cfg(unix)]
     {
@@ -2119,8 +2094,7 @@ pub(crate) fn encrypt_subscription_payload_json(
         "chacha20-poly1305" => &CHACHA20_POLY1305,
         other => panic!("unsupported test alg: {other}"),
     };
-    let sealing_key =
-        LessSafeKey::new(UnboundKey::new(algorithm, &key[..]).expect("unbound key"));
+    let sealing_key = LessSafeKey::new(UnboundKey::new(algorithm, &key[..]).expect("unbound key"));
     let nonce = Nonce::assume_unique_for_key(nonce_bytes);
     let mut buf = plaintext.as_bytes().to_vec();
     sealing_key
@@ -2241,7 +2215,10 @@ mod tests {
         assert_eq!(cfg["outbound_groups"][0]["tag"], json!("Proxy"));
 
         // Route rule pointing directly at removed node was safely redirected to surviving proxy group.
-        assert_eq!(cfg["route"]["rules"][1]["action"]["outbound"], json!("Proxy"));
+        assert_eq!(
+            cfg["route"]["rules"][1]["action"]["outbound"],
+            json!("Proxy")
+        );
     }
 
     #[test]
@@ -2304,7 +2281,10 @@ mod tests {
         // Mode, route.final, DNS detour, route.auto_outbounds, and WireGuard outer_udp_proxy repaired.
         assert_eq!(cfg["mode"]["outbound"], json!("Proxy"));
         assert_eq!(cfg["route"]["final"]["outbound"], json!("Proxy"));
-        assert_eq!(cfg["runtime"]["dns"]["servers"]["remote"]["detour"], json!("Proxy"));
+        assert_eq!(
+            cfg["runtime"]["dns"]["servers"]["remote"]["detour"],
+            json!("Proxy")
+        );
         assert_eq!(cfg["route"]["auto_outbounds"], json!(["WG-Keep"]));
         let wg = cfg["outbounds"]
             .as_array()
@@ -2329,14 +2309,18 @@ mod tests {
             Some("http://sub.example.net:8443/favicon.ico".to_string())
         );
         assert_eq!(
-            site_icon_url_for(Some("https://user:pass@portal.example.com"), "javascript:alert(1)"),
+            site_icon_url_for(
+                Some("https://user:pass@portal.example.com"),
+                "javascript:alert(1)"
+            ),
             None
         );
 
         let ico = encode_verified_site_icon(&[0x00, 0x00, 0x01, 0x00, 0x01, 0x00]).unwrap();
         assert!(ico.starts_with("data:image/x-icon;base64,"));
-        let png = encode_verified_site_icon(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00])
-            .unwrap();
+        let png =
+            encode_verified_site_icon(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00])
+                .unwrap();
         assert!(png.starts_with("data:image/png;base64,"));
         let jpeg = encode_verified_site_icon(&[0xFF, 0xD8, 0xFF, 0xE0]).unwrap();
         assert!(jpeg.starts_with("data:image/jpeg;base64,"));
@@ -2394,7 +2378,9 @@ mod tests {
         assert!(validate_website_url("javascript:alert(1)").is_err());
         assert!(validate_website_url("file:///etc/passwd").is_err());
         assert!(validate_website_url("https://user:pass@example.com").is_err());
-        assert!(validate_website_url(&format!("https://example.com/{}", "a".repeat(2050))).is_err());
+        assert!(
+            validate_website_url(&format!("https://example.com/{}", "a".repeat(2050))).is_err()
+        );
     }
 
     #[test]
@@ -2402,20 +2388,20 @@ mod tests {
         let secret = "correct-horse-battery-staple";
         let plaintext = "proxies:\n  - name: HK-1\n";
 
-        let json_aes =
-            encrypt_subscription_payload_json(plaintext, secret, "aes-256-gcm", "pbkdf2-sha256", 1000);
+        let json_aes = encrypt_subscription_payload_json(
+            plaintext,
+            secret,
+            "aes-256-gcm",
+            "pbkdf2-sha256",
+            1000,
+        );
         assert_eq!(
             decrypt_subscription_payload(&format!("  {json_aes}\n"), secret).unwrap(),
             plaintext
         );
 
-        let json_chacha = encrypt_subscription_payload_json(
-            plaintext,
-            secret,
-            "chacha20-poly1305",
-            "sha256",
-            1,
-        );
+        let json_chacha =
+            encrypt_subscription_payload_json(plaintext, secret, "chacha20-poly1305", "sha256", 1);
         assert_eq!(
             decrypt_subscription_payload(&json_chacha, secret).unwrap(),
             plaintext
@@ -2462,7 +2448,9 @@ mod tests {
 
         let hwid = first.get("x-hwid").unwrap();
         assert_eq!(hwid.len(), 32);
-        assert!(hwid.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
+        assert!(hwid
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
         assert_eq!(first.get("x-ver-os").map(String::as_str), Some("1"));
         assert_eq!(
             first.get("x-device-model").map(String::as_str),
@@ -2562,10 +2550,14 @@ mod tests {
         // Step budget and input length caps reject oversized inputs cleanly.
         let overlong = "a".repeat(MAX_CLASH_REGEX_INPUT_CHARS + 1);
         let mut budget = MAX_CLASH_REGEX_STEPS_PER_GROUP;
-        assert!(exact_rep.is_match_with_budget(&overlong, &mut budget).is_err());
+        assert!(exact_rep
+            .is_match_with_budget(&overlong, &mut budget)
+            .is_err());
 
         let mut tiny_budget = 1usize;
-        assert!(exact_rep.is_match_with_budget("HKK-01", &mut tiny_budget).is_err());
+        assert!(exact_rep
+            .is_match_with_budget("HKK-01", &mut tiny_budget)
+            .is_err());
     }
 
     #[test]
@@ -2598,7 +2590,8 @@ mod tests {
     }
 
     #[test]
-    fn fetch_site_icon_degrades_to_none_on_proxied_domain_under_public_only_with_zero_connections() {
+    fn fetch_site_icon_degrades_to_none_on_proxied_domain_under_public_only_with_zero_connections()
+    {
         use std::net::TcpListener;
 
         let proxy_listener = TcpListener::bind("127.0.0.1:0").unwrap();

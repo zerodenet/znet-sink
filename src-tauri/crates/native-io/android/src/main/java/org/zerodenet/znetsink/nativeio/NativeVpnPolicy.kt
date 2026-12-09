@@ -3,6 +3,14 @@ package org.zerodenet.znetsink.nativeio
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.BlockingQueue
+import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Pure JVM-testable VPN configuration policy, CIDR validation, and receipt parsing. */
 internal object NativeVpnPolicy {
@@ -18,8 +26,189 @@ internal object NativeVpnPolicy {
     const val DEFAULT_SESSION_NAME = "ZNet Sink"
     const val MAX_CONFIG_BYTES = 4 * 1024 * 1024
     const val MAX_CONTROL_JSON_BYTES = 2 * 1024 * 1024
-    const val MAX_BYPASS_PACKAGES = 256
+    const val MAX_BYPASS_PACKAGES = 512
     const val MAX_DNS_SERVERS = 8
+    const val MIN_SYSTEM_PROXY_API = 29
+    const val MIN_HTTP_PROXY_PORT = 1
+    const val MAX_HTTP_PROXY_PORT = 65535
+    const val VPN_QUERY_WORKER_THREADS = 4
+    const val VPN_COMMAND_WORKER_THREADS = 8
+    const val VPN_PROBE_WORKER_THREADS = 24
+    const val VPN_PROBE_QUEUE_CAPACITY = 24
+    const val VPN_OUTBOUND_PROBE_METHOD = "diagnostics.probe_outbound"
+    const val VPN_PREPARE_HARD_TIMEOUT_SECONDS = 300L
+    const val VPN_PREPARE_RESUME_RECONCILE_MS = 1000L
+    const val VPN_NOT_AUTHORIZED_MESSAGE = "已取消 VPN 授权，再次开启可重新申请"
+
+    class VpnCommandWorkers(private val destroyed: AtomicBoolean) {
+        val control = Executors.newFixedThreadPool(VPN_QUERY_WORKER_THREADS) { runnable ->
+            Thread(runnable, "znet-native-io-vpn").apply { isDaemon = true }
+        }
+        private val commands = worker(VPN_COMMAND_WORKER_THREADS, LinkedBlockingQueue(), "znet-native-io-vpn-cmd")
+        private val probes = worker(
+            VPN_PROBE_WORKER_THREADS, ArrayBlockingQueue(VPN_PROBE_QUEUE_CAPACITY), "znet-native-io-vpn-probe",
+        )
+
+        fun submit(method: String?, reject: () -> Unit, execute: () -> Unit) {
+            val pool = if (method == VPN_OUTBOUND_PROBE_METHOD) probes else commands
+            if (destroyed.get()) {
+                reject()
+                return
+            }
+            try {
+                pool.execute(PendingCommand(reject) {
+                    if (destroyed.get() || pool.isShutdown) reject() else execute()
+                })
+            } catch (_: RejectedExecutionException) {
+                reject()
+            }
+        }
+
+        fun shutdown() {
+            control.shutdown()
+            commands.shutdown()
+            probes.shutdown()
+            // Reject queued invokes without interrupting a JNI call that already owns its reply.
+            for (pool in listOf(commands, probes)) {
+                for (pending in pool.queue) {
+                    if (pool.remove(pending)) (pending as PendingCommand).reject()
+                }
+            }
+        }
+
+        private class PendingCommand(val reject: () -> Unit, private val execute: () -> Unit) : Runnable {
+            override fun run() = execute()
+        }
+
+        private fun worker(threads: Int, queue: BlockingQueue<Runnable>, name: String) = ThreadPoolExecutor(
+            threads, threads, 0L, TimeUnit.MILLISECONDS, queue,
+            { runnable -> Thread(runnable, name).apply { isDaemon = true } },
+            ThreadPoolExecutor.AbortPolicy(),
+        )
+    }
+
+    enum class VpnConsentOutcome {
+        GRANTED,
+        CANCELLED,
+        TIMED_OUT,
+        IGNORED,
+    }
+
+    /**
+     * Pure JVM-testable state machine for Android's `VpnService.prepare` consent dialog.
+     *
+     * Rules:
+     * - While the Activity is paused behind `com.android.vpndialogs/.ConfirmDialog`, the
+     *   pending consent request remains alive up to `VPN_PREPARE_HARD_TIMEOUT_SECONDS` (300s)
+     *   so users who read the dialog for > 60s still start TUN on the VERY FIRST tap.
+     * - `ActivityResult(RESULT_OK)` transitions immediately to `GRANTED` and releases the
+     *   in-flight dialog guard.
+     * - `ActivityResult(RESULT_CANCELED)` transitions to `CANCELLED` (`vpn-not-authorized`)
+     *   and releases the in-flight dialog guard.
+     * - If `Activity.onResume()` fires after the dialog paused the Activity without delivering
+     *   an `ActivityResult` (e.g., OEM drops/delays the callback or the user abandons the dialog),
+     *   a short post-resume reconciliation re-checks `VpnService.prepare(activity)`:
+     *   - `alreadyPrepared == true` -> `GRANTED` (starts TUN immediately on first tap).
+     *   - `alreadyPrepared == false` -> `CANCELLED` (non-blocking recovery).
+     */
+    class VpnConsentStateMachine {
+        private val lock = Any()
+        private var activeRequestId: Long? = null
+        private var dialogInFlight: Boolean = false
+        private var activityPausedAfterLaunch: Boolean = false
+
+        fun isDialogInFlight(): Boolean = synchronized(lock) { dialogInFlight }
+
+        fun activeId(): Long? = synchronized(lock) { activeRequestId }
+
+        fun begin(requestId: Long): String? = synchronized(lock) {
+            if (activeRequestId != null) return@synchronized "vpn-prepare-busy"
+            if (dialogInFlight) return@synchronized "vpn-prepare-dialog-still-active"
+            activeRequestId = requestId
+            dialogInFlight = true
+            activityPausedAfterLaunch = false
+            null
+        }
+
+        fun clearStaleDialogGuardIfIdle() = synchronized(lock) {
+            if (activeRequestId == null) {
+                dialogInFlight = false
+                activityPausedAfterLaunch = false
+            }
+        }
+
+        fun abortLaunch(requestId: Long): Boolean = synchronized(lock) {
+            if (activeRequestId != requestId) return@synchronized false
+            activeRequestId = null
+            dialogInFlight = false
+            activityPausedAfterLaunch = false
+            true
+        }
+
+        fun onActivityPaused() = synchronized(lock) {
+            if (activeRequestId != null) {
+                activityPausedAfterLaunch = true
+            }
+        }
+
+        fun onActivityResumed(): Long? = synchronized(lock) {
+            val active = activeRequestId
+            if (active == null) {
+                dialogInFlight = false
+                activityPausedAfterLaunch = false
+                return@synchronized null
+            }
+            if (activityPausedAfterLaunch) active else null
+        }
+
+        fun onActivityResult(
+            resultOk: Boolean,
+            expectedRequestId: Long? = null,
+        ): Pair<Long?, VpnConsentOutcome> = synchronized(lock) {
+            dialogInFlight = false
+            val active = activeRequestId ?: return@synchronized (null to VpnConsentOutcome.IGNORED)
+            if (expectedRequestId != null && active != expectedRequestId) {
+                return@synchronized (null to VpnConsentOutcome.IGNORED)
+            }
+            activeRequestId = null
+            activityPausedAfterLaunch = false
+            active to if (resultOk) VpnConsentOutcome.GRANTED else VpnConsentOutcome.CANCELLED
+        }
+
+        fun reconcileAfterResume(
+            requestId: Long,
+            alreadyPrepared: Boolean,
+        ): VpnConsentOutcome = synchronized(lock) {
+            if (activeRequestId != requestId) return@synchronized VpnConsentOutcome.IGNORED
+            activeRequestId = null
+            dialogInFlight = false
+            activityPausedAfterLaunch = false
+            if (alreadyPrepared) VpnConsentOutcome.GRANTED else VpnConsentOutcome.CANCELLED
+        }
+
+        fun onHardTimeout(requestId: Long): VpnConsentOutcome = synchronized(lock) {
+            if (activeRequestId != requestId) return@synchronized VpnConsentOutcome.IGNORED
+            activeRequestId = null
+            activityPausedAfterLaunch = false
+            VpnConsentOutcome.TIMED_OUT
+        }
+
+        fun cancel(requestId: Long, clearDialogGuard: Boolean = false): Boolean = synchronized(lock) {
+            if (activeRequestId != requestId) return@synchronized false
+            activeRequestId = null
+            activityPausedAfterLaunch = false
+            if (clearDialogGuard) {
+                dialogInFlight = false
+            }
+            true
+        }
+
+        fun resetForDestroy() = synchronized(lock) {
+            activeRequestId = null
+            dialogInFlight = false
+            activityPausedAfterLaunch = false
+        }
+    }
 
     private val PACKAGE_NAME_PATTERN = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
     private val KNOWN_VIRTUAL_TUN_PEER_DNS = listOf(
@@ -50,6 +239,7 @@ internal object NativeVpnPolicy {
         "runtime_error",
         "runtime_start_in_progress",
         "previous_runtime_stop_in_progress",
+        "previous_runtime_stop_unconfirmed",
         "previous_runtime_still_running",
         "stop_timeout_in_progress",
         "start_timeout_in_progress",
@@ -69,11 +259,15 @@ internal object NativeVpnPolicy {
         "missing-profile-id",
         "missing-config-json",
         "invalid-tun-mtu",
+        "invalid-bypass-mode",
+        "empty-whitelist-packages",
         "invalid-bypass-packages",
         "invalid-bypass-package-entry",
         "invalid-dns-hijack",
         "invalid-dns-servers",
         "invalid-dns-server-entry",
+        "invalid-http-proxy-port",
+        "system-proxy-unsupported",
     )
 
     /**
@@ -102,12 +296,26 @@ internal object NativeVpnPolicy {
         val tunMtu: Int = DEFAULT_TUN_MTU,
         val tunIpv4: String = DEFAULT_TUN_IPV4,
         val tunIpv6: String? = null,
-        val bypassMode: String = "blacklist",
+        val bypassMode: String = "all",
         val bypassPackages: List<String> = emptyList(),
         val sessionName: String = DEFAULT_SESSION_NAME,
         val dnsHijack: Boolean? = null,
         val dnsServers: List<String> = emptyList(),
+        val httpProxyPort: Int? = null,
     )
+
+    fun isSystemProxySupported(sdkInt: Int): Boolean = sdkInt >= MIN_SYSTEM_PROXY_API
+
+    fun validateHttpProxyPort(port: Int?, sdkInt: Int = MIN_SYSTEM_PROXY_API): Result<Int?> {
+        if (port == null) return Result.success(null)
+        if (port !in MIN_HTTP_PROXY_PORT..MAX_HTTP_PROXY_PORT) {
+            return Result.failure(IllegalArgumentException("invalid-http-proxy-port"))
+        }
+        if (!isSystemProxySupported(sdkInt)) {
+            return Result.failure(IllegalArgumentException("system-proxy-unsupported"))
+        }
+        return Result.success(port)
+    }
 
     fun encodeDnsHijackFlag(dnsHijack: Boolean?): Int = when (dnsHijack) {
         true -> 1
@@ -174,6 +382,21 @@ internal object NativeVpnPolicy {
                 } else {
                     false
                 }
+            }
+
+        // A proxy-only VPN interface is not an external TUN. Commit its receipt
+        // under the same revoke/stop fence, without changing the TUN state.
+        fun tryCommitSystemProxy(expectedEpoch: Long, onCommit: () -> Unit): Boolean =
+            synchronized(lock) {
+                if (epoch != expectedEpoch || inFlightStartEpoch != expectedEpoch ||
+                    revoked || revokedAtEpoch >= expectedEpoch
+                ) {
+                    return@synchronized false
+                }
+                onCommit()
+                inFlightStartEpoch = null
+                inFlightStartCancel = null
+                true
             }
 
         /**
@@ -320,6 +543,7 @@ internal object NativeVpnPolicy {
         val dnsServers: List<String>,
         val allowedPackages: List<String>,
         val disallowedPackages: List<String>,
+        val httpProxyPort: Int? = null,
     )
 
     data class StartReceipt(
@@ -415,10 +639,14 @@ internal object NativeVpnPolicy {
     fun validPackageName(name: String): Boolean =
         name.length in 3..192 && PACKAGE_NAME_PATTERN.matches(name)
 
-    fun normalizeBypassMode(mode: String?): String = when (mode?.trim()?.lowercase()) {
+    fun parseBypassMode(mode: String?): String? = when (mode?.trim()?.lowercase()) {
+        null, "", "all" -> "all"
+        "blacklist" -> "blacklist"
         "whitelist" -> "whitelist"
-        else -> "blacklist"
+        else -> null
     }
+
+    fun normalizeBypassMode(mode: String?): String = parseBypassMode(mode) ?: "all"
 
     fun normalizeBypassPackages(packages: List<String>): List<String> = packages
         .asSequence()
@@ -523,7 +751,10 @@ internal object NativeVpnPolicy {
      *   would blackhole all system DNS queries); instead advertise reachable real IP
      *   upstream DNS servers extracted from config or safe public fallbacks.
      */
-    fun buildBuilderPlan(spec: VpnStartSpec): Result<VpnBuilderPlan> {
+    fun buildBuilderPlan(
+        spec: VpnStartSpec,
+        sdkInt: Int = MIN_SYSTEM_PROXY_API,
+    ): Result<VpnBuilderPlan> {
         val profileId = spec.profileId.trim()
         if (profileId.isEmpty() || profileId.length > 128) {
             return Result.failure(IllegalArgumentException("invalid-profile-id"))
@@ -532,6 +763,8 @@ internal object NativeVpnPolicy {
         if (configBytes <= 2 || configBytes > MAX_CONFIG_BYTES) {
             return Result.failure(IllegalArgumentException("invalid-config-json"))
         }
+        val validatedHttpProxyPort = validateHttpProxyPort(spec.httpProxyPort, sdkInt)
+            .getOrElse { return Result.failure(it) }
         val ipv4 = parseIpv4Cidr(spec.tunIpv4.ifBlank { DEFAULT_TUN_IPV4 })
             ?: return Result.failure(IllegalArgumentException("invalid-tun-ipv4"))
         val ipv6 = spec.tunIpv6?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
@@ -572,8 +805,12 @@ internal object NativeVpnPolicy {
             }
             resolved.toList()
         }
-        val mode = normalizeBypassMode(spec.bypassMode)
+        val mode = parseBypassMode(spec.bypassMode)
+            ?: return Result.failure(IllegalArgumentException("invalid-bypass-mode"))
         val packages = normalizeBypassPackages(spec.bypassPackages)
+        if (mode == "whitelist" && packages.isEmpty()) {
+            return Result.failure(IllegalArgumentException("empty-whitelist-packages"))
+        }
         val allowed = if (mode == "whitelist") packages else emptyList()
         val disallowed = if (mode == "blacklist") packages else emptyList()
         val sessionName = spec.sessionName.trim().ifEmpty { DEFAULT_SESSION_NAME }.take(64)
@@ -587,6 +824,7 @@ internal object NativeVpnPolicy {
                 dnsServers = dnsServers,
                 allowedPackages = allowed,
                 disallowedPackages = disallowed,
+                httpProxyPort = validatedHttpProxyPort,
             ),
         )
     }

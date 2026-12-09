@@ -82,17 +82,49 @@ export function formatProtocolSummary(protocol?: string, transport?: string, sec
 }
 
 export type LatencyTone = 'ok' | 'mid' | 'slow' | 'bad';
+export type NodeProbeErrorKind = 'timeout' | 'unreachable' | 'failed';
+
+export function classifyProbeFailure(message?: string | null): NodeProbeErrorKind {
+  const raw = (message ?? '').trim();
+  if (!raw) return 'unreachable';
+  const lower = raw.toLowerCase();
+  if (lower.includes('超时') || /timed?\s*out|deadline/.test(lower)) {
+    return 'timeout';
+  }
+  if (
+    /not[\s_]*running|core_not_running|connection_closed/.test(lower) ||
+    lower.includes('未启动') ||
+    lower.includes('未运行') ||
+    lower.includes('请先开启代理连接')
+  ) {
+    return 'failed';
+  }
+  if (
+    /not\s*found|invalid|unsupported|ipc|api_error|denied|forbidden|rejected/.test(lower) &&
+    !/connect|handshake|tls|refused|reset|eof|unreachable|dns|network/.test(lower)
+  ) {
+    return 'failed';
+  }
+  return 'unreachable';
+}
 
 export function latencyTone(ms?: number | null, alive?: boolean): LatencyTone {
   if (alive === false || (typeof ms === 'number' && ms < 0)) return 'bad';
   if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return 'bad';
-  if (ms <= 100) return 'ok';
-  if (ms <= 200) return 'mid';
+  if (ms < 500) return 'ok';
+  if (ms <= 1000) return 'mid';
   return 'slow';
 }
 
-export function formatLatencyText(ms?: number | null, alive?: boolean): string {
-  if (alive === false || (typeof ms === 'number' && ms < 0)) return '超时';
+export function formatLatencyText(
+  ms?: number | null,
+  alive?: boolean,
+  errorKind?: NodeProbeErrorKind | null,
+): string {
+  if (alive === false || (typeof ms === 'number' && ms < 0)) {
+    if (errorKind === 'failed') return '失败';
+    return '超时';
+  }
   if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return '—';
   return `${Math.round(ms)}ms`;
 }
@@ -215,29 +247,118 @@ export const MAX_PROFILE_NAME_LENGTH = 32;
 export interface SubscriptionUserAgentPreset {
   value: string;
   label: string;
+  description: string;
 }
 
-export const SUBSCRIPTION_USER_AGENT_PRESETS: readonly SubscriptionUserAgentPreset[] = [
-  { value: '', label: '自动（智能识别主流客户端）' },
-  { value: 'Clash.Meta', label: 'Clash Meta / Mihomo' },
-  { value: 'mihomo/1.19.28', label: 'Mihomo (1.19)' },
-  { value: 'clash-verge/v2.2.3', label: 'Clash Verge' },
-  { value: 'sing-box/1.11.0', label: 'sing-box' },
-  { value: 'v2rayN/7.0', label: 'v2rayN' },
-  { value: 'Shadowrocket/2099', label: 'Shadowrocket' },
-  { value: 'Zero/0.0.3', label: 'Zero/0.0.3' },
+export const AUTO_SUBSCRIPTION_USER_AGENT_CLIENTS: readonly string[] = [
+  'Clash.Meta',
+  'Mihomo',
+  'Clash Verge',
+  'sing-box',
+  'v2rayN',
+  'Shadowrocket',
+  'Surge',
+  'Zero',
 ];
+
+export const AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY =
+  AUTO_SUBSCRIPTION_USER_AGENT_CLIENTS.join(' · ');
+
+export const SUBSCRIPTION_USER_AGENT_PRESETS: readonly SubscriptionUserAgentPreset[] = [
+  {
+    value: '',
+    label: '自动（智能识别主流客户端）',
+    description: `可识别：${AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY}`,
+  },
+  { value: 'Clash.Meta', label: 'Clash Meta / Mihomo', description: 'Clash.Meta' },
+  { value: 'mihomo/1.19.28', label: 'Mihomo (1.19)', description: 'mihomo/1.19.28' },
+  { value: 'clash-verge/v2.2.3', label: 'Clash Verge', description: 'clash-verge/v2.2.3' },
+  { value: 'sing-box/1.11.0', label: 'sing-box', description: 'sing-box/1.11.0' },
+  { value: 'v2rayN/7.0', label: 'v2rayN', description: 'v2rayN/7.0' },
+  { value: 'Shadowrocket/2099', label: 'Shadowrocket', description: 'Shadowrocket/2099' },
+  { value: 'Surge/5', label: 'Surge', description: 'Surge/5' },
+  { value: 'Zero/0.0.3', label: 'Zero', description: 'Zero/0.0.3' },
+];
+
+function urlHasQueryToken(urlLower: string, token: string): boolean {
+  const hashIndex = urlLower.indexOf('#');
+  const withoutFragment = hashIndex >= 0 ? urlLower.slice(0, hashIndex) : urlLower;
+  const queryIndex = withoutFragment.indexOf('?');
+  if (queryIndex >= 0) {
+    const query = withoutFragment.slice(queryIndex + 1);
+    return query
+      .split('&')
+      .some((segment) => segment === token || segment.startsWith(`${token}=`));
+  }
+  const needle = `&${token}`;
+  let search = withoutFragment;
+  while (true) {
+    const idx = search.indexOf(needle);
+    if (idx < 0) return false;
+    const after = search.slice(idx + needle.length);
+    if (after === '' || after.startsWith('&') || after.startsWith('=')) {
+      return true;
+    }
+    search = after;
+  }
+}
+
+export function predictAutoSubscriptionUserAgent(url: string | null | undefined): string {
+  const lower = (url ?? '').trim().toLowerCase();
+  if (!lower) return 'Clash.Meta';
+  if (
+    lower.includes('sing-box') ||
+    lower.includes('singbox') ||
+    lower.includes('target=singbox') ||
+    urlHasQueryToken(lower, 'sb')
+  ) {
+    return 'sing-box/1.11.0';
+  }
+  if (
+    lower.includes('v2ray') ||
+    lower.includes('sub=v2ray') ||
+    urlHasQueryToken(lower, 'b64')
+  ) {
+    return 'v2rayN/7.0';
+  }
+  if (lower.includes('shadowrocket')) {
+    return 'Shadowrocket/2099';
+  }
+  if (lower.includes('surge')) {
+    return 'Surge/5';
+  }
+  return 'Clash.Meta';
+}
+
+export interface SubscriptionUserAgentDisplayContext {
+  url?: string | null;
+  lastResolvedUserAgent?: string | null;
+}
 
 export function isSubscriptionUserAgentPreset(value: string | null | undefined): boolean {
   const trimmed = (value ?? '').trim();
   return SUBSCRIPTION_USER_AGENT_PRESETS.some((item) => item.value === trimmed);
 }
 
-export function formatSubscriptionUserAgentLabel(value: string | null | undefined): string {
+export function formatSubscriptionUserAgentLabel(
+  value: string | null | undefined,
+  context?: SubscriptionUserAgentDisplayContext,
+): string {
   const trimmed = (value ?? '').trim();
-  if (!trimmed) return SUBSCRIPTION_USER_AGENT_PRESETS[0].label;
+  if (!trimmed) {
+    const resolved = context?.lastResolvedUserAgent?.trim();
+    if (resolved) {
+      return `自动 · 已识别 ${resolved}`;
+    }
+    if (context !== undefined) {
+      const rawUrl = context.url?.trim() ?? '';
+      const predicted = predictAutoSubscriptionUserAgent(rawUrl);
+      return rawUrl ? `自动 · 优先 ${predicted}` : `自动 · 默认优先 ${predicted}`;
+    }
+    return SUBSCRIPTION_USER_AGENT_PRESETS[0].label;
+  }
   const preset = SUBSCRIPTION_USER_AGENT_PRESETS.find((item) => item.value === trimmed);
-  return preset ? preset.label : trimmed;
+  return preset ? `${preset.label}（${preset.value}）` : trimmed;
 }
 
 export function clampProfileName(raw: string): string {
@@ -445,10 +566,11 @@ export function formatSubscriptionTraffic(
   };
 }
 
-export function formatGroupKindLabel(kind: 'URLTEST' | 'SELECTOR' | 'FALLBACK' | string): string {
+export function formatGroupKindLabel(kind: 'URLTEST' | 'SELECTOR' | 'FALLBACK' | 'LOADBALANCE' | string): string {
   const upper = (kind || '').trim().toUpperCase();
-  if (upper === 'URLTEST' || upper === 'URL-TEST') return '自动测速';
+  if (upper === 'URLTEST' || upper === 'URL-TEST' || upper === 'URL_TEST') return '自动测速';
   if (upper === 'FALLBACK') return '故障转移';
+  if (upper === 'LOADBALANCE' || upper === 'LOAD-BALANCE' || upper === 'LOAD_BALANCE') return '负载均衡';
   return '手动选择';
 }
 

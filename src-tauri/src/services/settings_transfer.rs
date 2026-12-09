@@ -288,8 +288,13 @@ pub(crate) fn preview(state: &AppState, owner: &str, content: &str) -> AppResult
         profile.as_deref(),
         Some(&source),
     )?;
-    let candidate =
-        candidate_with_options(&current, &document, profile.as_deref(), &source, prefer_profile_dns)?;
+    let candidate = candidate_with_options(
+        &current,
+        &document,
+        profile.as_deref(),
+        &source,
+        prefer_profile_dns,
+    )?;
     let mut changed = Vec::new();
     let mut unchanged = Vec::new();
     for key in document.client_edits.keys() {

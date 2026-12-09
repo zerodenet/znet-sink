@@ -37,89 +37,90 @@ pub async fn connect(
     }
     #[cfg(not(target_os = "android"))]
     {
-    let _operation = state.proxy_config_operation().lock().await;
-    let active_proxy_config_id = Some(require_active_proxy_config_id(state.inner())?);
+        let _operation = state.proxy_config_operation().lock().await;
+        let active_proxy_config_id = Some(require_active_proxy_config_id(state.inner())?);
 
-    let managed_running =
-        core_process::refresh_status(state.inner())?.state == CoreProcessState::Running;
+        let managed_running =
+            core_process::refresh_status(state.inner())?.state == CoreProcessState::Running;
 
-    if managed_running {
-        // We already manage a running core — no need to start another one.
-    } else {
-        let start_app = app_handle.clone();
-        let process = tauri::async_runtime::spawn_blocking(move || {
-            let state = start_app.state::<AppState>();
-            core_process::start(start_app.clone(), state)
+        if managed_running {
+            // We already manage a running core — no need to start another one.
+        } else {
+            let start_app = app_handle.clone();
+            let process = tauri::async_runtime::spawn_blocking(move || {
+                let state = start_app.state::<AppState>();
+                core_process::start(start_app.clone(), state)
+            })
+            .await
+            .map_err(|error| AppError::internal(format!("core start task failed: {error}")))??;
+            if process.state != CoreProcessState::Running {
+                return Err(AppError::internal(
+                    "core process did not enter running state",
+                ));
+            }
+        }
+
+        let health = match wait_for_health(state.inner()).await {
+            Ok(health) => health,
+            Err(error) => {
+                cleanup_failed_connect(state.clone());
+                return Err(AppError::internal(format!(
+                    "core readiness check failed: {}",
+                    error.message
+                )));
+            }
+        };
+        if !health.healthy {
+            cleanup_failed_connect(state.clone());
+            return Err(AppError::internal("core health check reported unhealthy"));
+        }
+
+        let (configured_host, configured_port, bypass) =
+            crate::configuration::preferences::proxy_settings(state.inner())?;
+        let (host, port) = state
+            .runtime_host()
+            .running_local_proxy_endpoint()
+            .unwrap_or((configured_host, configured_port));
+        if let Err(error) = tauri::async_runtime::spawn_blocking({
+            let host = host.clone();
+            move || local_proxy::wait_until_listening(&host, port)
         })
         .await
-        .map_err(|error| AppError::internal(format!("core start task failed: {error}")))??;
-        if process.state != CoreProcessState::Running {
-            return Err(AppError::internal(
-                "core process did not enter running state",
-            ));
-        }
-    }
-
-    let health = match wait_for_health(state.inner()).await {
-        Ok(health) => health,
-        Err(error) => {
+        .map_err(|error| {
+            AppError::internal(format!("local proxy probe thread panicked: {error}"))
+        })? {
             cleanup_failed_connect(state.clone());
             return Err(AppError::internal(format!(
-                "core readiness check failed: {}",
+                "local proxy endpoint is not ready: {}",
                 error.message
             )));
         }
-    };
-    if !health.healthy {
-        cleanup_failed_connect(state.clone());
-        return Err(AppError::internal("core health check reported unhealthy"));
-    }
 
-    let (configured_host, configured_port, bypass) =
-        crate::configuration::preferences::proxy_settings(state.inner())?;
-    let (host, port) = state
-        .runtime_host()
-        .running_local_proxy_endpoint()
-        .unwrap_or((configured_host, configured_port));
-    if let Err(error) = tauri::async_runtime::spawn_blocking({
-        let host = host.clone();
-        move || local_proxy::wait_until_listening(&host, port)
-    })
-    .await
-    .map_err(|error| AppError::internal(format!("local proxy probe thread panicked: {error}")))?
-    {
-        cleanup_failed_connect(state.clone());
-        return Err(AppError::internal(format!(
-            "local proxy endpoint is not ready: {}",
-            error.message
-        )));
-    }
+        if let Err(error) = system_proxy_guard::enable_with_guard_and_bypass(&host, port, &bypass) {
+            cleanup_failed_connect(state.clone());
+            return Err(AppError::internal(format!(
+                "failed to enable system proxy: {}",
+                error.message
+            )));
+        }
 
-    if let Err(error) = system_proxy_guard::enable_with_guard_and_bypass(&host, port, &bypass) {
-        cleanup_failed_connect(state.clone());
-        return Err(AppError::internal(format!(
-            "failed to enable system proxy: {}",
-            error.message
-        )));
-    }
+        let status = build_status(state.inner(), "connected", None)
+            .await
+            .map(|status| GuiConnectionStatus {
+                active_proxy_config_id,
+                ..status
+            })?;
+        if !status.connected {
+            cleanup_failed_connect(state.clone());
+            return Err(AppError::internal(
+                status.last_error.clone().unwrap_or_else(|| {
+                    "system proxy did not enter the managed connected state".to_string()
+                }),
+            ));
+        }
 
-    let status = build_status(state.inner(), "connected", None)
-        .await
-        .map(|status| GuiConnectionStatus {
-            active_proxy_config_id,
-            ..status
-        })?;
-    if !status.connected {
-        cleanup_failed_connect(state.clone());
-        return Err(AppError::internal(
-            status.last_error.clone().unwrap_or_else(|| {
-                "system proxy did not enter the managed connected state".to_string()
-            }),
-        ));
-    }
-
-    network_probe::emit_host_network_changed(&app_handle, "system_proxy.enabled");
-    Ok(status)
+        network_probe::emit_host_network_changed(&app_handle, "system_proxy.enabled");
+        Ok(status)
     }
 }
 
@@ -133,15 +134,15 @@ pub async fn disconnect(
     }
     #[cfg(not(target_os = "android"))]
     {
-    let _operation = state.proxy_config_operation().lock().await;
-    // Disconnect is intentionally proxy-only. The managed kernel remains
-    // available so Lite can reconnect quickly; kernel lifecycle is not tied
-    // to the big proxy switch.
-    system_proxy_guard::disable_with_guard()?;
+        let _operation = state.proxy_config_operation().lock().await;
+        // Disconnect is intentionally proxy-only. The managed kernel remains
+        // available so Lite can reconnect quickly; kernel lifecycle is not tied
+        // to the big proxy switch.
+        system_proxy_guard::disable_with_guard()?;
 
-    let status = build_status(state.inner(), "disconnected", None).await?;
-    network_probe::emit_host_network_changed(&app_handle, "system_proxy.disabled");
-    Ok(status)
+        let status = build_status(state.inner(), "disconnected", None).await?;
+        network_probe::emit_host_network_changed(&app_handle, "system_proxy.disabled");
+        Ok(status)
     }
 }
 

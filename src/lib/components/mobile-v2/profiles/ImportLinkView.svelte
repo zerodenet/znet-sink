@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { Check, ChevronRight, ClipboardPaste, QrCode } from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
 	import { Input } from '$lib/components/ui/input';
@@ -6,6 +7,7 @@
 	import { Textarea } from '$lib/components/ui/textarea';
 	import MobileSubHeader from '../shared/MobileSubHeader.svelte';
 	import {
+		AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY,
 		deriveSubscriptionNameFromUrl,
 		formatSubscriptionUserAgentLabel,
 		MAX_PROFILE_NAME_LENGTH,
@@ -15,6 +17,7 @@
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
 	import { detectMobileImportSourceFormat } from '$lib/features/mobile-v2/qr-scanner';
 	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
+	import { readTextFromClipboard } from '$lib/services/clipboard';
 	import QrScanSheet from './QrScanSheet.svelte';
 
 	const initialSource = takePendingImportDraft(mobileNav.currentRoute?.params?.draftId) ?? '';
@@ -30,6 +33,15 @@
 	let pasting = $state(false);
 	let qrScanOpen = $state(false);
 	let clipboardError = $state<string | null>(null);
+	let pasteSeq = 0;
+
+	function clearClipboardFeedback() {
+		pasteSeq++;
+		pasting = false;
+		clipboardError = null;
+	}
+
+	onDestroy(() => { pasteSeq++; });
 
 	const detected = $derived(detectMobileImportSourceFormat(source));
 	const isRemoteUrlMode = $derived(!detected || detected.kind === 'url');
@@ -51,34 +63,44 @@
 	}
 
 	async function handlePaste() {
-		if (pasting) return;
-		clipboardError = null;
-		if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
-			clipboardError = '当前环境不支持读取系统剪贴板，请手动粘贴链接或配置内容。';
-			mobileApp.showToast('当前环境不支持读取系统剪贴板');
-			return;
-		}
+		if (pasting || submitting) return;
+		clearClipboardFeedback();
+		const seq = pasteSeq;
 		pasting = true;
 		try {
-			const raw = (await navigator.clipboard.readText()).trim();
-			if (!raw) {
-				clipboardError = '系统剪贴板为空，请先复制订阅链接或配置内容。';
-				mobileApp.showToast('系统剪贴板为空');
+			const result = await readTextFromClipboard();
+			if (seq !== pasteSeq) return;
+			if (result.status === 'ok') {
+				const raw = result.text.trim();
+				if (!raw) {
+					clipboardError = '剪贴板为空，请先复制订阅链接或配置内容。';
+					return;
+				}
+				source = raw;
+				syncNameFromSource(raw);
 				return;
 			}
-			source = raw;
-			syncNameFromSource(raw);
-			mobileApp.showToast('已从剪贴板粘贴');
+			if (result.status === 'empty') {
+				clipboardError = '剪贴板为空，请先复制订阅链接或配置内容。';
+				return;
+			}
+			if (result.status === 'unsupported') {
+				clipboardError = '当前环境不支持自动读取剪贴板，请长按输入框手动粘贴。';
+				return;
+			}
+			clipboardError =
+				result.reason === 'clipboard-too-large'
+					? '剪贴板内容过大，请改用本地文件导入。'
+					: '系统限制了剪贴板读取，请长按输入框手动粘贴。';
 		} catch {
-			clipboardError = '无法读取系统剪贴板，请检查权限或长按输入框粘贴。';
-			mobileApp.showToast('读取剪贴板失败，请检查权限');
+			if (seq === pasteSeq) clipboardError = '读取剪贴板失败，请长按输入框手动粘贴。';
 		} finally {
-			pasting = false;
+			if (seq === pasteSeq) pasting = false;
 		}
 	}
 
 	function handleQrDetected(text: string) {
-		clipboardError = null;
+		clearClipboardFeedback();
 		source = text;
 		syncNameFromSource(text);
 	}
@@ -88,6 +110,7 @@
 		if (!canSubmit || !detected?.valid) return;
 		const trimmed = source.trim();
 		if (!trimmed) return;
+		clearClipboardFeedback();
 		submitting = true;
 		try {
 			if (detected.kind === 'url') {
@@ -129,7 +152,11 @@
 					id="mobile-import-sub-url"
 					rows={2}
 					bind:value={source}
-					oninput={() => syncNameFromSource(source)}
+					oninput={() => {
+						clearClipboardFeedback();
+						syncNameFromSource(source);
+					}}
+					disabled={submitting}
 					placeholder="https://example.com/subscribe 或节点链接 / YAML / JSON / Base64"
 					autocomplete="off"
 					autocapitalize="off"
@@ -153,14 +180,18 @@
 					aria-label="扫码添加订阅"
 					class="grid size-11 flex-none place-items-center rounded-[var(--m-r-field)] bg-m-blue-soft text-m-blue transition-opacity duration-150 active:opacity-75 disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 					onclick={() => {
-						clipboardError = null;
+						clearClipboardFeedback();
 						qrScanOpen = true;
 					}}
 				>
 					<QrCode size={20} strokeWidth={1.75} aria-hidden="true" />
 				</button>
 			</div>
-			{#if detected}
+			{#if clipboardError}
+				<p class="mt-2 text-[12px] leading-[17px] font-medium text-m-red-text" role="alert">
+					{clipboardError}
+				</p>
+			{:else if detected}
 				<div
 					class="mt-2 flex items-center gap-1.5 text-[12px] leading-[17px] {detected.valid
 						? 'text-m-muted'
@@ -173,11 +204,6 @@
 						<span class="min-w-0">{detected.label}</span>
 					{/if}
 				</div>
-			{/if}
-			{#if clipboardError}
-				<p class="mt-2 text-[12px] leading-[17px] font-medium text-m-red-text" role="alert">
-					{clipboardError}
-				</p>
 			{/if}
 		</Card>
 
@@ -236,8 +262,13 @@
 							User-Agent
 						</span>
 						<span class="font-num tnum block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-							{formatSubscriptionUserAgentLabel(userAgent)}
+							{formatSubscriptionUserAgentLabel(userAgent, { url: source })}
 						</span>
+						{#if !userAgent.trim()}
+							<span class="mt-0.5 block text-[12px] leading-[17px] font-normal text-m-muted">
+								可识别：{AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY}
+							</span>
+						{/if}
 					</span>
 					<ChevronRight
 						size={16}
@@ -256,15 +287,24 @@
 								type="button"
 								disabled={submitting}
 								aria-pressed={selected}
-								class="m-divider-row flex min-h-[44px] w-full items-center justify-between gap-3 px-4 py-2 text-left text-[14px] leading-[20px] transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 disabled:cursor-not-allowed disabled:text-m-disabled-fg {selected
-									? 'font-medium text-m-blue-text'
-									: 'font-normal text-m-text'}"
+								class="m-divider-row flex min-h-[48px] w-full items-center justify-between gap-3 px-4 py-2 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 disabled:cursor-not-allowed disabled:text-m-disabled-fg"
 								onclick={() => {
 									userAgent = preset.value;
 									uaPickerOpen = false;
 								}}
 							>
-								<span class="min-w-0 flex-1 truncate">{preset.label}</span>
+								<span class="min-w-0 flex-1">
+									<span
+										class="block truncate text-[14px] leading-[20px] {selected
+											? 'font-medium text-m-blue-text'
+											: 'font-normal text-m-text'}"
+									>
+										{preset.label}
+									</span>
+									<span class="font-num tnum mt-0.5 block text-[12px] leading-[17px] font-normal text-m-muted">
+										{preset.description}
+									</span>
+								</span>
 								{#if selected}
 									<Check size={16} strokeWidth={2} class="flex-none text-m-blue" aria-hidden="true" />
 								{/if}
@@ -282,7 +322,7 @@
 				disabled={!canSubmit}
 				class="flex h-[50px] w-full items-center justify-center rounded-[var(--m-r-cta)] bg-m-accent-solid text-[16px] leading-[22px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg"
 			>
-				{submitting ? '正在导入…' : isRemoteUrlMode ? '导入订阅' : '导入配置'}
+				{submitting ? (mobileApp.activeImportStageLabel ?? '正在导入…') : isRemoteUrlMode ? '导入订阅' : '导入配置'}
 			</button>
 		</div>
 	</form>

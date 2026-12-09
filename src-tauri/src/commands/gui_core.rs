@@ -109,7 +109,22 @@ pub async fn gui_probe_job_start(
             "scheduled policy observations are recorded from kernel events and cannot be started manually",
         ));
     }
-    let request = probe::normalize_start_request(state.inner(), request)?;
+    #[cfg(target_os = "android")]
+    let temporary_runtime = request.kind == ProbeJobKind::Outbound
+        && !crate::mobile_host::android_vpn::is_proxy_running().await;
+    #[cfg(not(target_os = "android"))]
+    let temporary_runtime = false;
+    #[cfg(target_os = "android")]
+    if temporary_runtime {
+        // Offline Android outbound probing uses an isolated temporary Zero Core probe session
+        // and only requires an active proxy configuration.
+        let _ = crate::mobile_host::android_vpn::prepare_android_probe_start_request(
+            state.inner(),
+            &request.target_tags,
+        )?;
+    }
+    let (request, budget) =
+        probe::normalize_start_request(state.inner(), request, temporary_runtime)?;
     let outcome = state
         .start_client_probe_scoped(request, expected_scope.as_ref())
         .map_err(AppError::client_core)?;
@@ -119,7 +134,11 @@ pub async fn gui_probe_job_start(
             return Err(error);
         }
         probe::spawn_probe_timeout(app_handle.clone(), &outcome.job);
-        tauri::async_runtime::spawn(probe::run_probe_job(app_handle, outcome.job.clone()));
+        tauri::async_runtime::spawn(probe::run_probe_job(
+            app_handle,
+            outcome.job.clone(),
+            budget,
+        ));
     }
     Ok(outcome.job)
 }
@@ -140,31 +159,31 @@ pub async fn gui_core_overview(state: State<'_, AppState>) -> AppResult<GuiCoreO
     }
     #[cfg(not(target_os = "android"))]
     {
-    let process = core_process::refresh_status(state.inner())?;
-    let adapter = ZeroAdapter::new();
-    let opts = default_opts(state.inner());
-    let result = adapter
-        .core_overview(process.state == CoreProcessState::Running, opts)
-        .await;
+        let process = core_process::refresh_status(state.inner())?;
+        let adapter = ZeroAdapter::new();
+        let opts = default_opts(state.inner());
+        let result = adapter
+            .core_overview(process.state == CoreProcessState::Running, opts)
+            .await;
 
-    let health = result.health;
-    let config = result.config;
-    let capabilities = result.capabilities;
-    let stats = result.stats;
-    let policy_groups = result.policy_groups;
-    let available = result.available;
-    let last_error = result.last_error;
+        let health = result.health;
+        let config = result.config;
+        let capabilities = result.capabilities;
+        let stats = result.stats;
+        let policy_groups = result.policy_groups;
+        let available = result.available;
+        let last_error = result.last_error;
 
-    Ok(GuiCoreOverview {
-        process,
-        available,
-        health,
-        config,
-        stats,
-        policy_groups,
-        capabilities,
-        last_error,
-    })
+        Ok(GuiCoreOverview {
+            process,
+            available,
+            health,
+            config,
+            stats,
+            policy_groups,
+            capabilities,
+            last_error,
+        })
     }
 }
 
@@ -214,12 +233,10 @@ pub async fn gui_policy_groups(state: State<'_, AppState>) -> AppResult<Vec<GuiP
     let adapter = ZeroAdapter::new();
     let opts = default_opts(state.inner());
 
-    // Always extract the protocol map from config so we can enrich
-    // kernel runtime data with protocol types the kernel doesn't return.
-    let active_content = common::lock(state.proxy_configs(), "proxy_config")?
-        .iter()
-        .find(|p| p.active)
-        .and_then(|p| p.content.clone());
+    // Always extract the protocol map from config (with saved policy selections applied)
+    // so offline fallback reflects persisted selections and runtime data gets protocol types.
+    let active_content =
+        crate::services::policy_selection::active_profile_content_with_selections(state.inner())?;
     let kind_map = active_content
         .as_ref()
         .map(zero::config::outbound_kind_map)
@@ -245,6 +262,105 @@ pub async fn gui_policy_groups(state: State<'_, AppState>) -> AppResult<Vec<GuiP
     }
 }
 
+fn is_runtime_offline_error(error: &AppError) -> bool {
+    if matches!(
+        error.code,
+        "connection_closed" | "core_unavailable" | "unavailable" | "not_running"
+    ) {
+        return true;
+    }
+    if error.code == "core_error" {
+        if let Some(inner_code) = error
+            .details
+            .as_ref()
+            .and_then(|details| details.pointer("/error/code"))
+            .and_then(serde_json::Value::as_str)
+        {
+            return matches!(
+                inner_code,
+                "connection_closed" | "core_unavailable" | "unavailable" | "not_running"
+            );
+        }
+    }
+    false
+}
+
+pub(crate) async fn select_policy_inner(
+    state: &AppState,
+    policy_tag: String,
+    target_tag: String,
+    expected_scope: Option<ClientScope>,
+) -> AppResult<GuiPolicySelectionResult> {
+    let _operation = state.proxy_config_operation().lock().await;
+    state.ensure_client_scope(expected_scope.as_ref())?;
+    let policy_tag = policy_tag.trim().to_string();
+    let target_tag = target_tag.trim().to_string();
+    if policy_tag.is_empty() {
+        return Err(AppError::invalid_argument("policyTag must not be empty"));
+    }
+    if target_tag.is_empty() {
+        return Err(AppError::invalid_argument("targetTag must not be empty"));
+    }
+
+    #[cfg(target_os = "android")]
+    let (runtime_running, runtime_profile_id) =
+        crate::mobile_host::android_vpn::runtime_status_for_policy_select().await;
+    #[cfg(not(target_os = "android"))]
+    let (runtime_running, runtime_profile_id): (bool, Option<String>) = (
+        core_process::refresh_status(state)?.state == CoreProcessState::Running,
+        None,
+    );
+
+    if !runtime_running {
+        crate::services::policy_selection::record_offline_active_selection(
+            state,
+            &policy_tag,
+            &target_tag,
+        )?;
+        return Ok(GuiPolicySelectionResult {
+            policy_tag,
+            target_tag: target_tag.clone(),
+            selected: Some(target_tag),
+            accepted: true,
+            message: None,
+        });
+    }
+
+    let opts = default_opts(state);
+    match ZeroAdapter::new()
+        .select_policy(policy_tag.clone(), target_tag.clone(), opts)
+        .await
+    {
+        Ok(result) => {
+            if result.accepted {
+                let selected = result.selected.as_deref().unwrap_or(&target_tag);
+                crate::services::policy_selection::record_configuration_selection_with_fallback(
+                    state,
+                    runtime_profile_id.as_deref(),
+                    &policy_tag,
+                    selected,
+                )?;
+            }
+            Ok(result)
+        }
+        Err(error) if is_runtime_offline_error(&error) => {
+            crate::services::policy_selection::record_offline_active_selection(
+                state,
+                &policy_tag,
+                &target_tag,
+            )?;
+            Ok(GuiPolicySelectionResult {
+                policy_tag,
+                target_tag: target_tag.clone(),
+                selected: Some(target_tag),
+                accepted: true,
+                message: None,
+            })
+        }
+        Err(error) => Err(error),
+    }
+}
+
 #[tauri::command]
 pub async fn gui_select_policy(
     state: State<'_, AppState>,
@@ -252,21 +368,7 @@ pub async fn gui_select_policy(
     target_tag: String,
     expected_scope: Option<ClientScope>,
 ) -> AppResult<GuiPolicySelectionResult> {
-    let _operation = state.proxy_config_operation().lock().await;
-    state.ensure_client_scope(expected_scope.as_ref())?;
-    let opts = default_opts(state.inner());
-    let result = ZeroAdapter::new()
-        .select_policy(policy_tag.clone(), target_tag.clone(), opts)
-        .await?;
-    if result.accepted {
-        let selected = result.selected.as_deref().unwrap_or(&target_tag);
-        crate::services::policy_selection::record_active_configuration_selection(
-            state.inner(),
-            &policy_tag,
-            selected,
-        )?;
-    }
-    Ok(result)
+    select_policy_inner(state.inner(), policy_tag, target_tag, expected_scope).await
 }
 
 #[tauri::command]
@@ -342,33 +444,33 @@ pub async fn gui_tun_enable(
     }
     #[cfg(not(target_os = "android"))]
     {
-    let _operation = state.proxy_config_operation().lock().await;
-    let result = crate::services::native_operation::execute_async(
-        state.inner(),
-        "system.tun",
-        "enable",
-        Duration::from_secs(60),
-        async {
-            if !crate::configuration::preferences::has_active_content(state.inner())? {
-                return Err(AppError::invalid_argument(
-                    "当前没有可用的活动配置；请先导入或激活配置后再开启 TUN",
-                ));
-            }
-            ensure_core_ready(app_handle.clone(), state.clone()).await?;
-            let tun = { common::lock(state.app_config(), "app_config")?.tun.clone() };
-            let opts = default_opts(state.inner());
-            zero::runtime::enable_tun_params(
-                crate::configuration::preferences::tun_params(state.inner(), tun)?,
-                Some(opts),
-            )
-            .await
-        },
-    )
-    .await;
-    if result.is_ok() {
-        crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
-    }
-    result
+        let _operation = state.proxy_config_operation().lock().await;
+        let result = crate::services::native_operation::execute_async(
+            state.inner(),
+            "system.tun",
+            "enable",
+            Duration::from_secs(60),
+            async {
+                if !crate::configuration::preferences::has_active_content(state.inner())? {
+                    return Err(AppError::invalid_argument(
+                        "当前没有可用的活动配置；请先导入或激活配置后再开启 TUN",
+                    ));
+                }
+                ensure_core_ready(app_handle.clone(), state.clone()).await?;
+                let tun = { common::lock(state.app_config(), "app_config")?.tun.clone() };
+                let opts = default_opts(state.inner());
+                zero::runtime::enable_tun_params(
+                    crate::configuration::preferences::tun_params(state.inner(), tun)?,
+                    Some(opts),
+                )
+                .await
+            },
+        )
+        .await;
+        if result.is_ok() {
+            crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
+        }
+        result
     }
 }
 
@@ -403,20 +505,20 @@ pub async fn gui_tun_disable(
     }
     #[cfg(not(target_os = "android"))]
     {
-    let _operation = state.proxy_config_operation().lock().await;
-    let opts = default_opts(state.inner());
-    let result = crate::services::native_operation::execute_async(
-        state.inner(),
-        "system.tun",
-        "disable",
-        Duration::from_secs(60),
-        zero::runtime::disable_tun(Some(opts)),
-    )
-    .await;
-    if result.is_ok() {
-        crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
-    }
-    result
+        let _operation = state.proxy_config_operation().lock().await;
+        let opts = default_opts(state.inner());
+        let result = crate::services::native_operation::execute_async(
+            state.inner(),
+            "system.tun",
+            "disable",
+            Duration::from_secs(60),
+            zero::runtime::disable_tun(Some(opts)),
+        )
+        .await;
+        if result.is_ok() {
+            crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
+        }
+        result
     }
 }
 
@@ -459,21 +561,14 @@ pub fn gui_proxy_nodes(state: State<'_, AppState>) -> AppResult<Vec<ConfigProxyN
 /// with kernel runtime state (selected, latency, alive) layered on top.
 #[tauri::command]
 pub fn gui_config_policy_groups(state: State<'_, AppState>) -> AppResult<Vec<GuiPolicyGroup>> {
-    let active = common::lock(state.proxy_configs(), "proxy_config")?
-        .iter()
-        .find(|p| p.active)
-        .cloned();
-
-    let Some(active) = active else {
-        return Ok(Vec::new());
-    };
-
-    let Some(content) = &active.content else {
+    let Some(content) =
+        crate::services::policy_selection::active_profile_content_with_selections(state.inner())?
+    else {
         return Ok(Vec::new());
     };
 
     let adapter = ZeroAdapter::new();
-    adapter.policy_groups_from_config(content)
+    adapter.policy_groups_from_config(&content)
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -646,9 +741,7 @@ pub async fn gui_set_mode(
         ))
         .await?;
         crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
-        return Ok(crate::services::proxy_mode::hot_switch_response_from_status(
-            &status,
-        ));
+        return Ok(crate::services::proxy_mode::hot_switch_response_from_status(&status));
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -929,4 +1022,180 @@ pub fn gui_discard_diagnostics(
 ) -> AppResult<()> {
     diagnostic_export::admit(window.label(), crate::mobile_host::snapshot().mobile)?;
     crate::services::diagnostics::discard(state.inner(), &plan_id)
+}
+
+#[cfg(test)]
+mod policy_select_tests {
+    use super::*;
+    use crate::models::app_config::AppConfig;
+    use crate::models::proxy_config::ProxyConfigProfile;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    fn sample_profile(id: &str, active: bool) -> ProxyConfigProfile {
+        ProxyConfigProfile {
+            id: id.into(),
+            name: format!("Test {id}"),
+            kernel: "zero".into(),
+            format: "zero-json".into(),
+            path: None,
+            content: Some(json!({
+                "outbounds": [
+                    { "tag": "node-a", "protocol": { "type": "vless" } },
+                    { "tag": "node-b", "protocol": { "type": "trojan" } },
+                    { "tag": "direct", "protocol": { "type": "direct" } }
+                ],
+                "outbound_groups": [
+                    {
+                        "tag": "Proxy",
+                        "type": "selector",
+                        "outbounds": ["node-a", "node-b", "Auto"]
+                    },
+                    {
+                        "tag": "Auto",
+                        "type": "url_test",
+                        "outbounds": ["node-a", "node-b"]
+                    },
+                    {
+                        "tag": "Failover",
+                        "type": "fallback",
+                        "outbounds": ["node-a", "node-b"]
+                    }
+                ]
+            })),
+            active,
+            capabilities: Default::default(),
+            managed_source: None,
+            preserve_rules: None,
+            prefer_profile_dns: None,
+            policy_selections: BTreeMap::new(),
+            updated_at_unix_ms: 1,
+        }
+    }
+
+    #[test]
+    fn offline_select_policy_persists_selection_and_updates_static_policy_groups() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::services::with_test_data_dir(dir.path(), || {
+            let state = AppState::with_domain_data(
+                AppConfig::default(),
+                vec![sample_profile("p1", true)],
+                vec![],
+                vec![],
+                vec![],
+            );
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+
+            let result = runtime
+                .block_on(select_policy_inner(
+                    &state,
+                    "Proxy".into(),
+                    "node-b".into(),
+                    None,
+                ))
+                .unwrap();
+            assert!(result.accepted);
+            assert_eq!(result.policy_tag, "Proxy");
+            assert_eq!(result.selected.as_deref(), Some("node-b"));
+
+            let content =
+                crate::services::policy_selection::active_profile_content_with_selections(&state)
+                    .unwrap()
+                    .unwrap();
+            let groups = ZeroAdapter::new()
+                .policy_groups_from_config(&content)
+                .unwrap();
+            let proxy_group = groups.iter().find(|g| g.name == "Proxy").unwrap();
+            assert_eq!(proxy_group.selected.as_deref(), Some("node-b"));
+            assert!(
+                proxy_group
+                    .outbounds
+                    .iter()
+                    .find(|m| m.tag == "node-b")
+                    .unwrap()
+                    .selected
+            );
+        });
+    }
+
+    #[test]
+    fn offline_select_policy_rejects_automatic_groups_invalid_targets_and_missing_active_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::services::with_test_data_dir(dir.path(), || {
+            let state = AppState::with_domain_data(
+                AppConfig::default(),
+                vec![sample_profile("p1", true)],
+                vec![],
+                vec![],
+                vec![],
+            );
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+
+            let auto_err = runtime
+                .block_on(select_policy_inner(
+                    &state,
+                    "Auto".into(),
+                    "node-b".into(),
+                    None,
+                ))
+                .unwrap_err();
+            assert_eq!(auto_err.code, "invalid_argument");
+            assert!(auto_err.message.contains("自动策略组不支持手动切换节点"));
+
+            let fallback_err = runtime
+                .block_on(select_policy_inner(
+                    &state,
+                    "Failover".into(),
+                    "node-b".into(),
+                    None,
+                ))
+                .unwrap_err();
+            assert_eq!(fallback_err.code, "invalid_argument");
+            assert!(fallback_err
+                .message
+                .contains("自动策略组不支持手动切换节点"));
+
+            let invalid_target_err = runtime
+                .block_on(select_policy_inner(
+                    &state,
+                    "Proxy".into(),
+                    "non-existent-node".into(),
+                    None,
+                ))
+                .unwrap_err();
+            assert_eq!(invalid_target_err.code, "invalid_argument");
+            assert!(invalid_target_err.message.contains("is not a member"));
+
+            let empty_state = AppState::default();
+            let missing_profile_err = runtime
+                .block_on(select_policy_inner(
+                    &empty_state,
+                    "Proxy".into(),
+                    "node-a".into(),
+                    None,
+                ))
+                .unwrap_err();
+            assert_eq!(missing_profile_err.code, "invalid_argument");
+            assert!(missing_profile_err
+                .message
+                .contains("请先导入或启用配置文件后再切换节点"));
+        });
+    }
+
+    #[cfg(feature = "tool-node-probe")]
+    #[test]
+    fn offline_android_probe_request_requires_active_config_only() {
+        let empty_state = AppState::default();
+        let err =
+            crate::mobile_host::android_vpn::prepare_android_probe_start_request(&empty_state, &[])
+                .unwrap_err();
+        assert_eq!(err.code, "invalid_argument");
+        assert_eq!(err.message, "请先导入配置文件后再测速");
+    }
 }

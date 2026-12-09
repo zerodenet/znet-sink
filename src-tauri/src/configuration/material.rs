@@ -105,10 +105,11 @@ fn import_for_platform(
             if content.len() > MAX_BYTES {
                 return Err(znet_client_core::capability::Error::BudgetExceeded);
             }
-            let value = parse_config_content_with_options(&content, preserve_rules).map_err(|error| {
-                parse_error = Some(error);
-                znet_client_core::capability::Error::InvalidRequest
-            })?;
+            let value =
+                parse_config_content_with_options(&content, preserve_rules).map_err(|error| {
+                    parse_error = Some(error);
+                    znet_client_core::capability::Error::InvalidRequest
+                })?;
             let bytes = serde_json::to_vec(&value)
                 .map_err(|_| znet_client_core::capability::Error::InvalidRequest)?
                 .len();

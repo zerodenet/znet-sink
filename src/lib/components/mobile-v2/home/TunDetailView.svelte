@@ -18,21 +18,8 @@
 		Boolean(mobileApp.vpnSupported ?? mobileApp.platform?.vpnSupported ?? false),
 	);
 
-	const captureScope = $derived(
-		mobileApp.appBypassMode === 'whitelist'
-			? mobileApp.excludedBypassCount > 0
-				? `仅代理已选 ${mobileApp.excludedBypassCount} 个应用`
-				: '未选择代理应用'
-			: mobileApp.excludedBypassCount > 0
-				? '全部流量（已排除应用除外）'
-				: '全部流量',
-	);
-
-	const bypassSummary = $derived(
-		mobileApp.appBypassMode === 'whitelist'
-			? `仅代理 ${mobileApp.excludedBypassCount} 个应用`
-			: `已排除 ${mobileApp.excludedBypassCount} 个应用`,
-	);
+	const captureScope = $derived(mobileApp.appBypassCaptureScope);
+	const bypassSummary = $derived(mobileApp.appBypassSubtitle);
 
 	const interfaceModeLabel = $derived(
 		mobileApp.tunEnabled
@@ -68,7 +55,11 @@
 						系统代理
 					</div>
 					<div class="truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-						{mobileApp.systemProxySupported ? mobileApp.systemProxySubtitle : '暂未开放'}
+						{mobileApp.systemProxySupported
+							? mobileApp.systemProxySubtitle
+							: mobileApp.platform?.platform === 'android' && mobileApp.platform.bundledKernelAvailable
+								? '需 Android 10 及以上'
+								: '暂未开放'}
 					</div>
 				</div>
 				<Switch
@@ -187,7 +178,7 @@
 					</span>
 				</span>
 				<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">
-					{mobileApp.excludedBypassCount} 个
+					{mobileApp.appBypassSummary}
 				</span>
 				<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
 			</button>

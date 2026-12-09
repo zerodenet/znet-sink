@@ -53,6 +53,7 @@ fn owned(
         policy_selections: Default::default(),
         update_interval_secs: None,
         user_agent: None,
+        last_resolved_user_agent: None,
         use_proxy: None,
         node_count: None,
         upload_bytes: None,

@@ -63,11 +63,7 @@ pub fn compose_effective_config(state: &AppState, base: &Value) -> AppResult<Val
     compose_effective_config_for(state, base, id.as_deref())
 }
 
-fn resolve_prefer_profile_dns(
-    state: &AppState,
-    id: Option<&str>,
-    base: &Value,
-) -> AppResult<bool> {
+fn resolve_prefer_profile_dns(state: &AppState, id: Option<&str>, base: &Value) -> AppResult<bool> {
     crate::configuration::composition::resolve_prefer_profile_dns(state, id, Some(base))
 }
 
@@ -607,8 +603,14 @@ fn compose_rules_for(
     force: bool,
 ) -> AppResult<Value> {
     if !force && base.pointer("/route/rules").is_some() {
-        crate::configuration::route_integrity::validate(base)?;
-        return Ok(base.clone());
+        let mut config = base.clone();
+        crate::configuration::rules::materialize_builtin_route_rule_sets(
+            &mut config,
+            profiles,
+            verify_artifact,
+        )?;
+        crate::configuration::route_integrity::validate(&config)?;
+        return Ok(config);
     }
     Ok(compose_with(base, enabled, profiles)?.config)
 }
@@ -653,12 +655,16 @@ fn active_content(state: &AppState) -> AppResult<Option<Value>> {
         .cloned();
     match active {
         None => Ok(None),
-        Some(profile) => profile.content.filter(Value::is_object).map(Some).ok_or_else(|| {
-            AppError::invalid_argument(format!(
-                "active proxy config '{}' has no material",
-                profile.id
-            ))
-        }),
+        Some(profile) => profile
+            .content
+            .filter(Value::is_object)
+            .map(Some)
+            .ok_or_else(|| {
+                AppError::invalid_argument(format!(
+                    "active proxy config '{}' has no material",
+                    profile.id
+                ))
+            }),
     }
 }
 
@@ -697,7 +703,9 @@ async fn apply_live_config<F, Fut>(
 ) -> AppResult<()>
 where
     F: FnOnce(Value) -> Fut,
-    Fut: std::future::Future<Output = AppResult<crate::kernel::zero::queries::KernelRuntimeIdentity>>,
+    Fut: std::future::Future<
+        Output = AppResult<crate::kernel::zero::queries::KernelRuntimeIdentity>,
+    >,
 {
     let _config_apply_guard = state.runtime_host().lock_config_apply().await;
     let suspended = state
@@ -712,14 +720,12 @@ where
             return Err(error);
         }
     };
-    state
-        .runtime_host()
-        .update_managed_http_proxy_for_endpoint(
-            endpoint_path,
-            Some(identity.core_instance_id.as_str()),
-            None,
-            &config,
-        );
+    state.runtime_host().update_managed_http_proxy_for_endpoint(
+        endpoint_path,
+        Some(identity.core_instance_id.as_str()),
+        None,
+        &config,
+    );
     Ok(())
 }
 
@@ -1263,8 +1269,10 @@ mod tests {
             ("routing.injectCommonRules", json!(null)),
         ] {
             let mut candidate = AppConfig::default();
-            candidate.client_edits =
-                Some(std::collections::BTreeMap::from([(key.into(), value.clone())]));
+            candidate.client_edits = Some(std::collections::BTreeMap::from([(
+                key.into(),
+                value.clone(),
+            )]));
             assert!(
                 validate_app_config_candidate(&state, &candidate).is_err(),
                 "expected rejection without active profile for {key}={value}"
@@ -1307,6 +1315,52 @@ mod tests {
         let current = status(&state).unwrap();
         assert!(current.enabled);
         assert_eq!(current.mode.as_deref(), Some("rule"));
+    }
+
+    #[test]
+    fn kernel_settings_candidate_uses_imported_scope_instead_of_saved_values() {
+        let active = ProxyConfigProfile {
+            id: "settings-candidate".into(),
+            name: "Settings candidate".into(),
+            kernel: "zero".into(),
+            format: "json".into(),
+            path: None,
+            content: Some(json!({
+                "mode": { "type": "rule" },
+                "outbounds": [{ "tag": "direct", "protocol": { "type": "direct" } }],
+                "route": { "rules": [], "final": { "type": "direct" } }
+            })),
+            active: true,
+            managed_source: None,
+            preserve_rules: None,
+            prefer_profile_dns: None,
+            policy_selections: Default::default(),
+            updated_at_unix_ms: 1,
+            capabilities: Default::default(),
+        };
+        let saved = AppConfig::default();
+        let state = AppState::with_domain_data(saved.clone(), vec![active], vec![], vec![], vec![]);
+        let mut imported = saved.clone();
+        imported.client_edits = Some(std::collections::BTreeMap::from([
+            ("routing.injectCommonRules".into(), json!(false)),
+            ("urlTest.toleranceMs".into(), json!(65)),
+        ]));
+        imported.url_test.url = "http://example.com/generate_204".into();
+        validate_app_config_candidate(&state, &imported).unwrap();
+
+        imported.url_test.url = "ftp://example.com/generate_204".into();
+        assert!(
+            validate_app_config_candidate(&state, &imported).is_err(),
+            "using the valid saved URL would incorrectly accept this candidate"
+        );
+        imported.url_test.url = "http://example.com/generate_204".into();
+        imported
+            .client_edits
+            .as_mut()
+            .unwrap()
+            .insert("dns".into(), json!(null));
+        assert!(validate_app_config_candidate(&state, &imported).is_err());
+        assert_eq!(*state.app_config().lock().unwrap(), saved);
     }
 
     #[cfg(unix)]

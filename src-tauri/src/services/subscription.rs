@@ -182,7 +182,11 @@ fn upsert_with_relational_persist(
     state: &AppState,
     input: SubscriptionUpsert,
     persist: impl FnOnce(
-        Option<(&[ProxyConfigProfile], Vec<ProxyConfigProfile>, &[SubscriptionProfile])>,
+        Option<(
+            &[ProxyConfigProfile],
+            Vec<ProxyConfigProfile>,
+            &[SubscriptionProfile],
+        )>,
         &[SubscriptionProfile],
     ) -> AppResult<bool>,
 ) -> AppResult<SubscriptionProfile> {
@@ -243,7 +247,9 @@ fn upsert_with_relational_persist(
             let next_prefer_profile_dns = input.prefer_profile_dns.or(existing.prefer_profile_dns);
             let prefer_dns_changed = existing.prefer_profile_dns != next_prefer_profile_dns;
             let next_fetch_site_icon = input.fetch_site_icon.or(existing.fetch_site_icon);
-            let next_target_id = target_proxy_config_id.or_else(|| existing.target_proxy_config_id.clone());
+            let next_target_id =
+                target_proxy_config_id.or_else(|| existing.target_proxy_config_id.clone());
+            let user_agent_changed = existing.user_agent != user_agent;
 
             existing.name = name;
             existing.url = url;
@@ -251,6 +257,9 @@ fn upsert_with_relational_persist(
             existing.format = format;
             existing.update_interval_secs = update_interval_secs;
             existing.user_agent = user_agent;
+            if user_agent_changed {
+                existing.last_resolved_user_agent = None;
+            }
             existing.use_proxy = input.use_proxy.or(existing.use_proxy);
             existing.node_filter = match incoming_node_filter {
                 Some(value) => value,
@@ -310,6 +319,7 @@ fn upsert_with_relational_persist(
                 policy_selections: Default::default(),
                 update_interval_secs,
                 user_agent,
+                last_resolved_user_agent: None,
                 use_proxy: input.use_proxy,
                 node_filter: incoming_node_filter.flatten(),
                 website_url: incoming_website_url.flatten(),
@@ -785,6 +795,50 @@ pub struct SyncAllOutcome {
     pub failed: usize,
 }
 
+pub(crate) const SUBSCRIPTION_SYNC_PROGRESS_EVENT: &str = "subscription:sync-progress";
+
+/// Strictly sanitized progress event emitted during real subscription sync stages.
+/// Must never contain URLs, domains, rule-set names, tokens, or filesystem paths.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SubscriptionSyncProgressEvent {
+    pub subscription_id: String,
+    pub stage: &'static str,
+    pub completed: Option<usize>,
+    pub total: Option<usize>,
+    pub percent: u8,
+}
+
+pub(crate) fn compute_loading_rules_percent(completed: usize, total: usize) -> u8 {
+    if total == 0 {
+        return 86;
+    }
+    let clamped = completed.min(total);
+    let offset = ((clamped as u64).saturating_mul(86 - 42)) / (total as u64);
+    (42 + offset as u32).min(86) as u8
+}
+
+fn emit_sync_progress(
+    app_handle: Option<&AppHandle>,
+    subscription_id: &str,
+    stage: &'static str,
+    completed: Option<usize>,
+    total: Option<usize>,
+    percent: u8,
+) {
+    let Some(app) = app_handle else {
+        return;
+    };
+    let payload = SubscriptionSyncProgressEvent {
+        subscription_id: subscription_id.to_string(),
+        stage,
+        completed,
+        total,
+        percent,
+    };
+    let _ = app.emit(SUBSCRIPTION_SYNC_PROGRESS_EVENT, payload);
+}
+
 async fn sync_by_id(
     app_handle: &AppHandle,
     state: &AppState,
@@ -966,7 +1020,7 @@ async fn sync_subscription(
     subscription: SubscriptionProfile,
     batch: Option<std::sync::Arc<znet_client_capabilities::network::ConditionalGetBatch>>,
 ) -> AppResult<SubscriptionProfile> {
-    let updated = Box::pin(sync_with_publication(
+    let updated = Box::pin(sync_with_publication_and_progress(
         state,
         subscription,
         |input, source, next_source| async move {
@@ -980,19 +1034,28 @@ async fn sync_subscription(
         },
         false,
         batch,
+        Some(app_handle),
     ))
     .await?;
 
-    if updated.probe_after_update == Some(true)
-        && updated.reload_after_update != Some(false)
-    {
-        if let Some(refreshed) =
-            Box::pin(post_update_probe_and_prune(app_handle, state, &updated)).await
-        {
-            return Ok(refreshed);
-        }
-    }
-    Ok(updated)
+    let final_profile =
+        if updated.probe_after_update == Some(true) && updated.reload_after_update != Some(false) {
+            match Box::pin(post_update_probe_and_prune(app_handle, state, &updated)).await {
+                Some(refreshed) => refreshed,
+                None => updated,
+            }
+        } else {
+            updated
+        };
+    emit_sync_progress(
+        Some(app_handle),
+        &final_profile.id,
+        "completed",
+        None,
+        None,
+        100,
+    );
+    Ok(final_profile)
 }
 
 #[cfg(feature = "tool-node-probe")]
@@ -1196,10 +1259,9 @@ async fn apply_post_update_pruned_nodes(
             .map(str::to_string)
             .unwrap_or_else(|| default_user_agent_for_format(&persisted_source.format).to_string())
         } else {
-            persisted_source
-                .user_agent
-                .clone()
-                .unwrap_or_else(|| default_user_agent_for_format(&persisted_source.format).to_string())
+            persisted_source.user_agent.clone().unwrap_or_else(|| {
+                default_user_agent_for_format(&persisted_source.format).to_string()
+            })
         };
         if let Ok(refreshed) = conditional_sync::Cache::confirmed(
             &persisted_source,
@@ -1262,10 +1324,12 @@ fn build_pruned_subscription_update_with_metadata(
         total_bytes: subscription.total_bytes,
         expire_at_unix_ms: subscription.expire_at_unix_ms,
         site_icon_data_url: subscription.site_icon_data_url.clone(),
+        last_resolved_user_agent: subscription.last_resolved_user_agent.clone(),
     };
     let upsert =
         build_synced_proxy_config_upsert(subscription, target_id, content.clone(), target.active);
-    let next_source = synced_source_candidate(subscription, target_id, Some(&content), &metadata, now);
+    let next_source =
+        synced_source_candidate(subscription, target_id, Some(&content), &metadata, now);
     Ok(Some((upsert, next_source, metadata)))
 }
 
@@ -1360,13 +1424,37 @@ where
     P: FnOnce(ProxyConfigUpsert, SubscriptionProfile, SubscriptionProfile) -> F,
     F: std::future::Future<Output = AppResult<(ProxyConfigProfile, Option<SubscriptionProfile>)>>,
 {
-    Box::pin(sync_with_publication_and_policy(
+    Box::pin(sync_with_publication_and_progress(
         state,
         subscription,
         publish,
         rejection_has_no_effect,
         batch,
-        znet_client_capabilities::network::TargetAddressPolicy::PublicOnly,
+        None,
+    ))
+    .await
+}
+
+async fn sync_with_publication_and_progress<P, F>(
+    state: &AppState,
+    subscription: SubscriptionProfile,
+    publish: P,
+    rejection_has_no_effect: bool,
+    batch: Option<std::sync::Arc<znet_client_capabilities::network::ConditionalGetBatch>>,
+    progress_app: Option<&AppHandle>,
+) -> AppResult<SubscriptionProfile>
+where
+    P: FnOnce(ProxyConfigUpsert, SubscriptionProfile, SubscriptionProfile) -> F,
+    F: std::future::Future<Output = AppResult<(ProxyConfigProfile, Option<SubscriptionProfile>)>>,
+{
+    Box::pin(sync_with_publication_and_policy_and_progress(
+        state,
+        subscription,
+        publish,
+        rejection_has_no_effect,
+        batch,
+        znet_client_capabilities::network::TargetAddressPolicy::PublicDomainsAllowProxied,
+        progress_app,
     ))
     .await
 }
@@ -1378,6 +1466,31 @@ async fn sync_with_publication_and_policy<P, F>(
     rejection_has_no_effect: bool,
     batch: Option<std::sync::Arc<znet_client_capabilities::network::ConditionalGetBatch>>,
     derived_target_policy: znet_client_capabilities::network::TargetAddressPolicy,
+) -> AppResult<SubscriptionProfile>
+where
+    P: FnOnce(ProxyConfigUpsert, SubscriptionProfile, SubscriptionProfile) -> F,
+    F: std::future::Future<Output = AppResult<(ProxyConfigProfile, Option<SubscriptionProfile>)>>,
+{
+    Box::pin(sync_with_publication_and_policy_and_progress(
+        state,
+        subscription,
+        publish,
+        rejection_has_no_effect,
+        batch,
+        derived_target_policy,
+        None,
+    ))
+    .await
+}
+
+async fn sync_with_publication_and_policy_and_progress<P, F>(
+    state: &AppState,
+    subscription: SubscriptionProfile,
+    publish: P,
+    rejection_has_no_effect: bool,
+    batch: Option<std::sync::Arc<znet_client_capabilities::network::ConditionalGetBatch>>,
+    derived_target_policy: znet_client_capabilities::network::TargetAddressPolicy,
+    progress_app: Option<&AppHandle>,
 ) -> AppResult<SubscriptionProfile>
 where
     P: FnOnce(ProxyConfigUpsert, SubscriptionProfile, SubscriptionProfile) -> F,
@@ -1396,6 +1509,7 @@ where
         rejection_has_no_effect,
         batch,
         derived_target_policy,
+        progress_app,
     ))
     .await;
     finish_sync_publication(result, phase.get(), || {
@@ -1424,6 +1538,7 @@ fn finish_sync_publication<T>(
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn fetch_and_publish<P, F>(
     state: &AppState,
     subscription: SubscriptionProfile,
@@ -1432,11 +1547,20 @@ async fn fetch_and_publish<P, F>(
     rejection_has_no_effect: bool,
     batch: Option<std::sync::Arc<znet_client_capabilities::network::ConditionalGetBatch>>,
     derived_target_policy: znet_client_capabilities::network::TargetAddressPolicy,
+    progress_app: Option<&AppHandle>,
 ) -> AppResult<SubscriptionProfile>
 where
     P: FnOnce(ProxyConfigUpsert, SubscriptionProfile, SubscriptionProfile) -> F,
     F: std::future::Future<Output = AppResult<(ProxyConfigProfile, Option<SubscriptionProfile>)>>,
 {
+    emit_sync_progress(
+        progress_app,
+        &subscription.id,
+        "fetching_config",
+        None,
+        None,
+        18,
+    );
     let route_resolver = build_subscription_route_resolver(state, subscription.use_proxy);
     let preflight_resolver = route_resolver.clone();
     let target_url = subscription.url.clone();
@@ -1518,9 +1642,9 @@ where
                 state,
                 &subscription,
                 candidate_ua,
-                cache
-                    .as_ref()
-                    .ok_or_else(|| AppError::invalid_argument("304 没有已确认材料的条件请求记录"))?,
+                cache.as_ref().ok_or_else(|| {
+                    AppError::invalid_argument("304 没有已确认材料的条件请求记录")
+                })?,
                 &response.userinfo,
                 now_unix_ms(),
                 domain_store::save_subscriptions,
@@ -1536,35 +1660,50 @@ where
             return Ok(updated);
         }
 
+        emit_sync_progress(
+            progress_app,
+            &subscription.id,
+            "parsing_config",
+            None,
+            None,
+            36,
+        );
+
         let decoded_payload = match subscription
             .decrypt_password
             .as_deref()
             .filter(|password| !password.is_empty())
         {
-            Some(password) => match advanced::decrypt_subscription_payload(&response.content, password)
-            {
-                Ok(text) => text,
-                Err(decrypt_err) => {
-                    if auto_ua_fallback && has_more_candidates {
-                        last_retryable_error = Some(decrypt_err);
-                        continue;
+            Some(password) => {
+                match advanced::decrypt_subscription_payload(&response.content, password) {
+                    Ok(text) => text,
+                    Err(decrypt_err) => {
+                        if auto_ua_fallback && has_more_candidates {
+                            last_retryable_error = Some(decrypt_err);
+                            continue;
+                        }
+                        return Err(decrypt_err);
                     }
-                    return Err(decrypt_err);
                 }
-            },
+            }
             None => response.content.clone(),
         };
 
-        let parsed = match parse_subscription_content_with_options(
-            &decoded_payload,
-            &subscription.format,
-            preserve_rules,
-        ) {
+        let payload_owned = decoded_payload.clone();
+        let format_owned = subscription.format.clone();
+        let parse_outcome = tauri::async_runtime::spawn_blocking(move || {
+            parse_subscription_content_with_options(&payload_owned, &format_owned, preserve_rules)
+        })
+        .await
+        .map_err(|error| {
+            AppError::internal(format!("subscription parse worker failed: {error}"))
+        })?;
+        let parsed = match parse_outcome {
             Ok(parsed) => parsed,
             Err(_) => {
                 let parse_err = AppError {
                     code: "subscription_parse_error",
-                    message: "订阅正文无法按所选格式解析或验证，已保留旧材料".into(),
+                    message: "订阅正文无法按所选格式解析或验证，未应用新配置".into(),
                     details: None,
                 };
                 if auto_ua_fallback && has_more_candidates {
@@ -1575,11 +1714,13 @@ where
             }
         };
 
-        if auto_ua_fallback && !parsed.has_proxy_providers() && count_proxy_nodes(&parsed.content) == 0
+        if auto_ua_fallback
+            && !parsed.has_proxy_providers()
+            && count_proxy_nodes(&parsed.content) == 0
         {
             let empty_err = AppError {
                 code: "subscription_parse_error",
-                message: "订阅正文无法按所选格式解析或验证，已保留旧材料".into(),
+                message: "订阅正文无法按所选格式解析或验证，未应用新配置".into(),
                 details: None,
             };
             if has_more_candidates {
@@ -1596,7 +1737,7 @@ where
     let (user_agent, response, mut parsed, attempt_index) = resolved_attempt.ok_or_else(|| {
         last_retryable_error.unwrap_or_else(|| AppError {
             code: "subscription_parse_error",
-            message: "订阅正文无法按所选格式解析或验证，已保留旧材料".into(),
+            message: "订阅正文无法按所选格式解析或验证，未应用新配置".into(),
             details: None,
         })
     })?;
@@ -1626,11 +1767,7 @@ where
             .map(str::trim)
             .filter(|value| !value.is_empty())
         {
-            let pending_rule_set_tags: Vec<String> = parsed
-                .rule_providers
-                .iter()
-                .map(|provider| provider.tag.clone())
-                .collect();
+            let pending_rule_set_tags = parsed.pending_rule_set_tags();
             let _ = advanced::apply_node_filter_with_pending_rule_sets(
                 &mut parsed.content,
                 filter,
@@ -1639,12 +1776,10 @@ where
         }
     }
     let site_icon_data_url = if subscription.fetch_site_icon == Some(true) {
-        let icon_user_agent = advanced::site_icon_url_for(
-            subscription.website_url.as_deref(),
-            &subscription.url,
-        )
-        .map(|icon_url| derived_request_user_agent(&subscription, &user_agent, &icon_url))
-        .unwrap_or_else(|| DEFAULT_USER_AGENT.to_string());
+        let icon_user_agent =
+            advanced::site_icon_url_for(subscription.website_url.as_deref(), &subscription.url)
+                .map(|icon_url| derived_request_user_agent(&subscription, &user_agent, &icon_url))
+                .unwrap_or_else(|| DEFAULT_USER_AGENT.to_string());
         advanced::fetch_site_icon(
             state.capabilities().clone(),
             subscription.website_url.clone(),
@@ -1670,6 +1805,10 @@ where
         total_bytes: response.userinfo.total,
         expire_at_unix_ms: response.userinfo.expire_ms(),
         site_icon_data_url,
+        last_resolved_user_agent: persisted_resolved_user_agent(
+            subscription.user_agent.as_deref(),
+            &user_agent,
+        ),
     };
 
     let (updated, published) = Box::pin(apply_parsed_subscription(
@@ -1685,6 +1824,7 @@ where
         phase,
         rejection_has_no_effect,
         derived_target_policy,
+        progress_app,
     ))
     .await
     .map_err(sanitized_apply_error)?;
@@ -1727,15 +1867,90 @@ fn sanitized_apply_error(error: AppError) -> AppError {
             "unconfirmed"
             | "internal"
             | "config_apply_uncertain"
-            | "subscription_local_recovery_pending" => UNKNOWN_APPLY_MESSAGE,
-            "conflict" => "订阅来源或配置版本已变化，未确认新的运行状态；请刷新后核对",
-            "managed_proxy_lost" => MANAGED_PROXY_LOST_ERROR,
-            "invalid_argument" => "订阅配置或规则依赖校验失败，旧确认材料已保留",
-            _ => "订阅材料准备或运行提交失败；请核对材料与运行状态",
-        }
-        .into(),
+            | "subscription_local_recovery_pending" => UNKNOWN_APPLY_MESSAGE.to_string(),
+            "conflict" => "订阅来源或配置版本已变化，未确认新的运行状态；请刷新后核对".to_string(),
+            "managed_proxy_lost" => MANAGED_PROXY_LOST_ERROR.to_string(),
+            "rule_set_dependency_unavailable" => {
+                if error.message.contains("远端规则集无法直连下载") {
+                    "部分远端规则集无法直连下载，请开启「使用代理拉取订阅」或稍后重试，未应用新配置"
+                        .to_string()
+                } else {
+                    "规则集依赖不可用（未能拉取或缺少内置规则资产），未应用新配置".to_string()
+                }
+            }
+            "rule_reference_invalid" => "分流规则或规则集引用校验未通过，未应用新配置".to_string(),
+            "invalid_argument" => sanitized_invalid_argument_apply_message(&error.message),
+            _ => "配置准备或应用失败，请核对配置与运行状态".to_string(),
+        },
         details: None,
     }
+}
+
+/// Map host-generated `invalid_argument` errors into curated, plain-Chinese, leak-proof
+/// diagnostics. Never echoes raw URLs, tokens, IPs, credentials, node tags, or untrusted text.
+fn sanitized_invalid_argument_apply_message(raw: &str) -> String {
+    if let Some(rest) = raw.strip_prefix("订阅第 ") {
+        if rest.contains("条规则无法完整转换") {
+            let rule_index: String = rest
+                .chars()
+                .take_while(|ch| ch.is_ascii_digit())
+                .take(10)
+                .collect();
+            if !rule_index.is_empty() {
+                return format!("第 {rule_index} 条分流规则不受支持或格式无效，未应用新配置");
+            }
+            return "存在不受支持或格式无效的分流规则，未应用新配置".to_string();
+        }
+    }
+    if raw.contains(".mrs 二进制规则集缺少可靠的 YAML 镜像") {
+        return "订阅引用的 .mrs 规则集缺少可用的文本镜像（可关闭「保留订阅规则」后重试），未应用新配置"
+            .to_string();
+    }
+    if raw.contains("subscription rule provider definitions are missing or unsupported") {
+        return "订阅引用了缺失或不受支持的规则集定义，未应用新配置".to_string();
+    }
+    if raw.contains("proxy-providers") && raw.contains("无可用代理节点") {
+        return "拉取订阅节点列表后没有可用的代理节点，未应用新配置".to_string();
+    }
+    if raw.contains("不含受支持的代理协议节点") {
+        return "配置中不含受支持的代理协议节点，未应用新配置".to_string();
+    }
+    if raw.contains("配置内容校验未通过") || raw.contains("Zero 原生校验未通过") {
+        if raw.contains("部分代理节点参数无效") {
+            return "配置内容校验未通过（部分代理节点参数无效或不受支持），未应用新配置"
+                .to_string();
+        }
+        if raw.contains("策略组配置") {
+            return "配置内容校验未通过（策略组配置或节点引用无效），未应用新配置".to_string();
+        }
+        if raw.contains("规则集定义") {
+            return "配置内容校验未通过（规则集定义缺失或不可用），未应用新配置".to_string();
+        }
+        if raw.contains("分流规则格式") {
+            return "配置内容校验未通过（分流规则格式或目标出口无效），未应用新配置".to_string();
+        }
+        if raw.contains("DNS 配置") {
+            return "配置内容校验未通过（DNS 配置参数无效），未应用新配置".to_string();
+        }
+        if raw.contains("重复的节点") {
+            return "配置内容校验未通过（存在空白或重复的节点/策略组名称），未应用新配置"
+                .to_string();
+        }
+        return "配置内容校验未通过（存在不支持的协议或字段格式错误），未应用新配置".to_string();
+    }
+    if raw.contains("不兼容的显式传输层") {
+        return "部分节点声明了不受支持或不兼容的传输层配置，未应用新配置".to_string();
+    }
+    if raw.contains("中转节点") {
+        return "中转代理链（dialer-proxy）配置无效，未应用新配置".to_string();
+    }
+    if raw.contains("节点过滤规则") {
+        return "节点过滤规则无效或未匹配到任何节点，未应用新配置".to_string();
+    }
+    if raw.contains("规则集") && raw.contains("ZRS") {
+        return "规则集文件校验失败，未应用新配置".to_string();
+    }
+    "配置内容或规则依赖校验未通过，未应用新配置".to_string()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1752,12 +1967,13 @@ async fn apply_parsed_subscription<P, F>(
     phase: &SyncPublicationState,
     rejection_has_no_effect: bool,
     derived_target_policy: znet_client_capabilities::network::TargetAddressPolicy,
+    progress_app: Option<&AppHandle>,
 ) -> AppResult<(SubscriptionProfile, ProxyConfigProfile)>
 where
     P: FnOnce(ProxyConfigUpsert, SubscriptionProfile, SubscriptionProfile) -> F,
     F: std::future::Future<Output = AppResult<(ProxyConfigProfile, Option<SubscriptionProfile>)>>,
 {
-    let parsed = Box::pin(prepare_parsed_subscription_with_policy(
+    let parsed = Box::pin(prepare_parsed_subscription_with_policy_and_progress(
         state,
         &subscription,
         parsed,
@@ -1765,10 +1981,19 @@ where
         route_resolver,
         None,
         derived_target_policy,
+        progress_app,
     ))
     .await?;
     metadata.node_count = Some(count_proxy_nodes(&parsed.content));
     ensure_subscription_unchanged(state, &subscription)?;
+    emit_sync_progress(
+        progress_app,
+        &subscription.id,
+        "applying_config",
+        None,
+        None,
+        92,
+    );
     let input =
         prepare_synced_proxy_config_upsert(state, &subscription, &target_proxy_config_id, parsed)?;
     let next_source = synced_source_candidate(
@@ -1813,7 +2038,7 @@ async fn prepare_parsed_subscription(
         user_agent,
         route_resolver,
         commit_guard,
-        znet_client_capabilities::network::TargetAddressPolicy::PublicOnly,
+        znet_client_capabilities::network::TargetAddressPolicy::PublicDomainsAllowProxied,
     ))
     .await
 }
@@ -1821,11 +2046,35 @@ async fn prepare_parsed_subscription(
 async fn prepare_parsed_subscription_with_policy(
     state: &AppState,
     subscription: &SubscriptionProfile,
+    parsed: ParsedSubscriptionConfig,
+    user_agent: String,
+    route_resolver: RouteResolver,
+    commit_guard: Option<&(dyn Fn() -> AppResult<()> + Send + Sync)>,
+    derived_target_policy: znet_client_capabilities::network::TargetAddressPolicy,
+) -> AppResult<ParsedSubscriptionConfig> {
+    Box::pin(prepare_parsed_subscription_with_policy_and_progress(
+        state,
+        subscription,
+        parsed,
+        user_agent,
+        route_resolver,
+        commit_guard,
+        derived_target_policy,
+        None,
+    ))
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn prepare_parsed_subscription_with_policy_and_progress(
+    state: &AppState,
+    subscription: &SubscriptionProfile,
     mut parsed: ParsedSubscriptionConfig,
     user_agent: String,
     route_resolver: RouteResolver,
     commit_guard: Option<&(dyn Fn() -> AppResult<()> + Send + Sync)>,
     derived_target_policy: znet_client_capabilities::network::TargetAddressPolicy,
+    progress_app: Option<&AppHandle>,
 ) -> AppResult<ParsedSubscriptionConfig> {
     let preserve_rules = subscription.preserve_rules != Some(false);
     if let Some(clash_root) = parsed.pending_clash_root.take() {
@@ -1851,17 +2100,25 @@ async fn prepare_parsed_subscription_with_policy(
             let has_provider_proxies = fetched_providers.iter().any(|(_, nodes)| !nodes.is_empty());
             if !has_inline_proxies && !has_provider_proxies {
                 return Err(AppError::invalid_argument(
-                    "订阅 proxy-providers 拉取后无可用代理节点，已保留旧材料",
+                    "订阅 proxy-providers 拉取后无可用代理节点，未应用新配置",
                 ));
             }
-            let (content, rule_providers) = convert_clash_to_zero_with_providers(
-                &clash_root,
-                preserve_rules,
-                &fetched_providers,
-            )?;
+            let clash_root_owned = clash_root;
+            let fetched_providers_owned = fetched_providers;
+            let (content, rule_providers) = tauri::async_runtime::spawn_blocking(move || {
+                convert_clash_to_zero_with_providers(
+                    &clash_root_owned,
+                    preserve_rules,
+                    &fetched_providers_owned,
+                )
+            })
+            .await
+            .map_err(|error| {
+                AppError::internal(format!("clash provider conversion worker failed: {error}"))
+            })??;
             if count_proxy_nodes(&content) == 0 {
                 return Err(AppError::invalid_argument(
-                    "订阅 proxy-providers 拉取后无可用代理节点，已保留旧材料",
+                    "订阅 proxy-providers 拉取后无可用代理节点，未应用新配置",
                 ));
             }
             parsed.content = content;
@@ -1876,11 +2133,7 @@ async fn prepare_parsed_subscription_with_policy(
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
             {
-                let pending_rule_set_tags: Vec<String> = parsed
-                    .rule_providers
-                    .iter()
-                    .map(|provider| provider.tag.clone())
-                    .collect();
+                let pending_rule_set_tags = parsed.pending_rule_set_tags();
                 let _ = advanced::apply_node_filter_with_pending_rule_sets(
                     &mut parsed.content,
                     filter,
@@ -1902,7 +2155,8 @@ async fn prepare_parsed_subscription_with_policy(
         std::mem::take(&mut parsed.rule_providers)
             .into_iter()
             .map(|provider| {
-                let provider_ua = derived_request_user_agent(subscription, &user_agent, &provider.url);
+                let provider_ua =
+                    derived_request_user_agent(subscription, &user_agent, &provider.url);
                 rule_set::ManagedRuleSetSource {
                     tag: provider.tag,
                     url: provider.url,
@@ -1923,44 +2177,92 @@ async fn prepare_parsed_subscription_with_policy(
         }
         sources
     };
-    let managed_tags = sources
+    let mut managed_tags = sources
         .iter()
         .map(|source| source.tag.clone())
         .collect::<std::collections::BTreeSet<_>>();
     if let Some(guard) = commit_guard {
         guard()?;
     }
-    let outcome = if let Some(guard) = commit_guard {
-        rule_set::sync_managed_subscription_sources_authorized_with_route_and_policy(
-            state,
+    let total_rule_sources = sources.len();
+    if total_rule_sources > 0 {
+        emit_sync_progress(
+            progress_app,
             &subscription.id,
-            &subscription.name,
-            sources,
-            Some(guard),
-            subscription.use_proxy.map(|_| route_resolver),
-            derived_target_policy,
-        )
-        .await?
-    } else {
-        rule_set::sync_managed_subscription_sources_with_route_and_policy(
-            state,
-            &subscription.id,
-            &subscription.name,
-            sources,
-            subscription.use_proxy.map(|_| route_resolver),
-            derived_target_policy,
-        )
-        .await?
+            "loading_rules",
+            Some(0),
+            Some(total_rule_sources),
+            42,
+        );
+    }
+    let subscription_id_for_progress = subscription.id.as_str();
+    let rule_progress_cb = |completed: usize, total: usize| {
+        emit_sync_progress(
+            progress_app,
+            subscription_id_for_progress,
+            "loading_rules",
+            Some(completed),
+            Some(total),
+            compute_loading_rules_percent(completed, total),
+        );
     };
+    let on_rule_progress: Option<&(dyn Fn(usize, usize) + Send + Sync)> =
+        if progress_app.is_some() && total_rule_sources > 0 {
+            Some(&rule_progress_cb)
+        } else {
+            None
+        };
+    let outcome =
+        rule_set::sync_managed_subscription_sources_authorized_with_route_and_policy_and_progress(
+            state,
+            &subscription.id,
+            &subscription.name,
+            sources,
+            commit_guard,
+            subscription.use_proxy.map(|_| route_resolver),
+            derived_target_policy,
+            on_rule_progress,
+        )
+        .await?;
     if let Some(guard) = commit_guard {
         guard()?;
     }
-    let injection = inject_synced_rule_sets(&mut parsed.content, &managed_tags, outcome.artifacts);
+    let mut artifacts = outcome.artifacts;
+    let omitted_tags: std::collections::BTreeSet<String> =
+        outcome.omitted_tags.into_iter().collect();
+    for tag in collect_referenced_builtin_rule_set_tags(&parsed.content) {
+        let Some(builtin_id) =
+            crate::services::builtin_rules::builtin_id_for_subscription_tag(&tag)
+        else {
+            continue;
+        };
+        let path = crate::services::builtin_rules::ensure_builtin_artifact_path(state, builtin_id)?;
+        managed_tags.insert(tag.clone());
+        artifacts.push(rule_set::ManagedRuleSetArtifact { tag, path });
+    }
+    let injection =
+        inject_synced_rule_sets(&mut parsed.content, &managed_tags, artifacts, &omitted_tags);
+    let has_transport_failure = outcome.failures.iter().any(|failure| {
+        !failure.used_previous_artifact
+            && classify_rule_provider_failure_kind(&failure.message) == "transport"
+    });
     for failure in outcome.failures {
         log_rule_provider_failure(state, &subscription.id, &subscription.name, &failure);
     }
 
-    injection?;
+    injection.map_err(|error| {
+        if has_transport_failure && error.code == "rule_set_dependency_unavailable" {
+            AppError {
+                code: "rule_set_dependency_unavailable",
+                message:
+                    "部分远端规则集无法直连下载，请开启「使用代理拉取订阅」或稍后重试，未应用新配置"
+                        .to_string(),
+                details: error.details,
+            }
+        } else {
+            error
+        }
+    })?;
     if let Some(guard) = commit_guard {
         guard()?;
     }
@@ -2407,6 +2709,7 @@ fn stage_managed_subscription(
                 policy_selections: Default::default(),
                 update_interval_secs: None,
                 user_agent: None,
+                last_resolved_user_agent: None,
                 use_proxy: None,
                 node_filter: None,
                 website_url: None,
@@ -2681,9 +2984,7 @@ fn preferred_user_agent_from_url(url: &str) -> &'static str {
     {
         return SINGBOX_USER_AGENT;
     }
-    if lower.contains("v2ray")
-        || lower.contains("sub=v2ray")
-        || url_has_query_token(&lower, "b64")
+    if lower.contains("v2ray") || lower.contains("sub=v2ray") || url_has_query_token(&lower, "b64")
     {
         return V2RAYN_USER_AGENT;
     }
@@ -2730,6 +3031,23 @@ fn log_safe_resolved_user_agent(
         .copied()
         .find(|&candidate| candidate == resolved_user_agent)
         .unwrap_or("manual")
+}
+
+fn persisted_resolved_user_agent(
+    configured_user_agent: Option<&str>,
+    resolved_user_agent: &str,
+) -> Option<String> {
+    if is_auto_user_agent_setting(configured_user_agent) {
+        return ALL_KNOWN_AUTO_USER_AGENTS
+            .iter()
+            .copied()
+            .find(|&candidate| candidate == resolved_user_agent)
+            .map(str::to_string);
+    }
+    configured_user_agent
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
 }
 
 fn derived_request_user_agent(
@@ -2793,12 +3111,42 @@ fn find_cached_auto_user_agent(
         .find(|candidate| cache.matches_user_agent(subscription, candidate, profile))
 }
 
+fn classify_rule_provider_failure_kind(message: &str) -> &'static str {
+    if message.contains("PermissionDenied")
+        || message.contains("AdmissionDenied")
+        || message.contains("访问策略拒绝")
+    {
+        return "permission_denied";
+    }
+    if message.contains("Transport")
+        || message.contains("Deadline")
+        || message.contains("Expired")
+        || message.contains("Busy")
+        || message.contains("返回 HTTP ")
+        || message.contains("条件验证头")
+    {
+        return "transport";
+    }
+    if message.contains("invalid")
+        || message.contains("Invalid")
+        || message.contains("unsupported")
+        || message.contains("UTF-8")
+        || message.contains("compilation failed")
+        || message.contains("YAML")
+        || message.contains("ZRS")
+    {
+        return "invalid_format";
+    }
+    "other"
+}
+
 fn log_rule_provider_failure(
     state: &AppState,
     subscription_id: &str,
     subscription_name: &str,
     failure: &rule_set::ManagedRuleSetFailure,
 ) {
+    let error_kind = classify_rule_provider_failure_kind(&failure.message);
     logs::znet_host_log_fields(
         state,
         HostEvent::RuleDependency(if failure.used_previous_artifact {
@@ -2822,6 +3170,7 @@ fn log_rule_provider_failure(
             "subscriptionName": subscription_name,
             "usedPreviousArtifact": failure.used_previous_artifact,
             "routeReferencesRemoved": false,
+            "errorKind": error_kind,
         }),
     );
 }
@@ -2830,6 +3179,7 @@ fn inject_synced_rule_sets(
     content: &mut Value,
     managed_tags: &std::collections::BTreeSet<String>,
     artifacts: Vec<rule_set::ManagedRuleSetArtifact>,
+    omitted_tags: &std::collections::BTreeSet<String>,
 ) -> AppResult<()> {
     let route = content
         .get_mut("route")
@@ -2844,7 +3194,7 @@ fn inject_synced_rule_sets(
         definition
             .get("tag")
             .and_then(Value::as_str)
-            .is_none_or(|tag| !managed_tags.contains(tag))
+            .is_none_or(|tag| !managed_tags.contains(tag) && !omitted_tags.contains(tag))
     });
     definitions.extend(artifacts.into_iter().map(|artifact| {
         json!({
@@ -2854,8 +3204,119 @@ fn inject_synced_rule_sets(
             "format": "zrs"
         })
     }));
+    if !omitted_tags.is_empty() {
+        prune_omitted_rule_set_references(content, omitted_tags);
+    }
     crate::services::route_integrity::validate(content)?;
     Ok(())
+}
+
+fn prune_omitted_rule_set_references(
+    content: &mut Value,
+    omitted_tags: &std::collections::BTreeSet<String>,
+) {
+    if let Some(rules) = content
+        .pointer_mut("/route/rules")
+        .and_then(Value::as_array_mut)
+    {
+        rules.retain_mut(|rule| {
+            let Some(condition) = rule.get_mut("condition") else {
+                return true;
+            };
+            prune_omitted_rule_set_condition(condition, omitted_tags)
+        });
+    }
+    if let Some(bypass) = content
+        .pointer_mut("/route/bypass")
+        .and_then(Value::as_array_mut)
+    {
+        bypass.retain_mut(|condition| prune_omitted_rule_set_condition(condition, omitted_tags));
+    }
+    if let Some(dispatch) = content
+        .pointer_mut("/runtime/dns/dispatch")
+        .and_then(Value::as_array_mut)
+    {
+        dispatch.retain_mut(|rule| {
+            let Some(condition) = rule.get_mut("condition") else {
+                return true;
+            };
+            prune_omitted_rule_set_condition(condition, omitted_tags)
+        });
+    }
+}
+
+fn prune_omitted_rule_set_condition(
+    condition: &mut Value,
+    omitted_tags: &std::collections::BTreeSet<String>,
+) -> bool {
+    let Some(object) = condition.as_object_mut() else {
+        return true;
+    };
+    match object.get("type").and_then(Value::as_str) {
+        Some("rule_set") => {
+            if let Some(tag) = object.get("tag").and_then(Value::as_str) {
+                return !omitted_tags.contains(tag);
+            }
+            if let Some(tags) = object.get_mut("tags").and_then(Value::as_array_mut) {
+                tags.retain(|value| value.as_str().is_none_or(|tag| !omitted_tags.contains(tag)));
+                return !tags.is_empty();
+            }
+            true
+        }
+        Some("or") => {
+            let list_key = if object.contains_key("items") {
+                "items"
+            } else if object.contains_key("conditions") {
+                "conditions"
+            } else {
+                return true;
+            };
+            let Some(children) = object.get_mut(list_key).and_then(Value::as_array_mut) else {
+                return true;
+            };
+            children.retain_mut(|child| prune_omitted_rule_set_condition(child, omitted_tags));
+            if children.is_empty() {
+                return false;
+            }
+            if children.len() == 1 {
+                let single = children.remove(0);
+                *condition = single;
+            }
+            true
+        }
+        Some("and") => {
+            let list_key = if object.contains_key("items") {
+                "items"
+            } else if object.contains_key("conditions") {
+                "conditions"
+            } else {
+                return true;
+            };
+            let Some(children) = object.get_mut(list_key).and_then(Value::as_array_mut) else {
+                return true;
+            };
+            for child in children.iter_mut() {
+                if !prune_omitted_rule_set_condition(child, omitted_tags) {
+                    return false;
+                }
+            }
+            !children.is_empty()
+        }
+        Some("not") => {
+            let inner_key = if object.contains_key("item") {
+                "item"
+            } else if object.contains_key("condition") {
+                "condition"
+            } else {
+                return true;
+            };
+            let Some(child) = object.get_mut(inner_key) else {
+                return true;
+            };
+            prune_omitted_rule_set_condition(child, omitted_tags)
+        }
+        _ => true,
+    }
 }
 
 fn zero_url_rule_set_sources(
@@ -3491,9 +3952,7 @@ fn fetch_subscription_attempt_blocking_with_route_and_headers(
             || !conditional_sync::valid_validator(&response_validators.last_modified)
         {
             return Err(FetchAttemptError {
-                error: AppError::invalid_argument(
-                    "订阅服务器返回了无效条件请求字段，旧材料已保留",
-                ),
+                error: AppError::invalid_argument("订阅服务器返回了无效条件请求字段，未应用新配置"),
                 http_status: Some(response.status),
                 retryable_body_failure: false,
             });
@@ -3518,7 +3977,7 @@ fn fetch_subscription_attempt_blocking_with_route_and_headers(
         });
     }
     let content = String::from_utf8(response.body).map_err(|_| FetchAttemptError {
-        error: AppError::invalid_argument("订阅正文不是有效 UTF-8，已保留旧材料"),
+        error: AppError::invalid_argument("订阅正文不是有效 UTF-8，未应用新配置"),
         http_status: Some(200),
         retryable_body_failure: true,
     })?;
@@ -3526,7 +3985,7 @@ fn fetch_subscription_attempt_blocking_with_route_and_headers(
         return Err(FetchAttemptError {
             error: AppError {
                 code: "subscription_parse_error",
-                message: "订阅正文为空，已保留旧材料".into(),
+                message: "订阅正文为空，未应用新配置".into(),
                 details: None,
             },
             http_status: Some(200),
@@ -3537,9 +3996,7 @@ fn fetch_subscription_attempt_blocking_with_route_and_headers(
         || !conditional_sync::valid_validator(&response_validators.last_modified)
     {
         return Err(FetchAttemptError {
-            error: AppError::invalid_argument(
-                "订阅服务器返回了无效条件请求字段，旧材料已保留",
-            ),
+            error: AppError::invalid_argument("订阅服务器返回了无效条件请求字段，旧材料已保留"),
             http_status: Some(200),
             retryable_body_failure: false,
         });
@@ -3615,6 +4072,16 @@ impl ParsedSubscriptionConfig {
 
     pub(crate) fn has_proxy_providers(&self) -> bool {
         !self.proxy_providers.is_empty()
+    }
+
+    pub(crate) fn pending_rule_set_tags(&self) -> Vec<String> {
+        let mut tags = self
+            .rule_providers
+            .iter()
+            .map(|provider| provider.tag.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        tags.extend(collect_referenced_builtin_rule_set_tags(&self.content));
+        tags.into_iter().collect()
     }
 }
 
@@ -4112,8 +4579,12 @@ fn extract_clash_proxy_providers(root: &Map<String, Value>) -> AppResult<Vec<Cla
         }
         let override_obj = provider.get("override").and_then(Value::as_object);
         let prefix = raw_non_empty_string_field(provider, "prefix")
-            .or_else(|| override_obj.and_then(|o| raw_non_empty_string_field(o, "additional-prefix")))
-            .or_else(|| override_obj.and_then(|o| raw_non_empty_string_field(o, "additional_prefix")));
+            .or_else(|| {
+                override_obj.and_then(|o| raw_non_empty_string_field(o, "additional-prefix"))
+            })
+            .or_else(|| {
+                override_obj.and_then(|o| raw_non_empty_string_field(o, "additional_prefix"))
+            });
         let filter = optional_string_filter_field(provider, "proxy-provider", name, &["filter"])?;
         let exclude_filter = optional_string_filter_field(
             provider,
@@ -4435,14 +4906,13 @@ fn convert_clash_to_zero_with_providers(
         ));
     }
 
-    let mut seen_proxy_tags = std::collections::BTreeSet::from([
-        "direct".to_string(),
-        "block".to_string(),
-    ]);
+    let mut seen_proxy_tags =
+        std::collections::BTreeSet::from(["direct".to_string(), "block".to_string()]);
     let mut skipped_outbound_tags = std::collections::BTreeSet::new();
     let mut merged_proxies: Vec<ConvertedClashProxy> = Vec::new();
     let mut inline_proxy_tags: Vec<String> = Vec::new();
     let mut skipped_incompatible_transport: usize = 0;
+    let mut skipped_unsupported_protocol: usize = 0;
 
     if let Some(proxies) = inline_proxies_array {
         for raw_proxy in proxies {
@@ -4453,12 +4923,23 @@ fn convert_clash_to_zero_with_providers(
                         merged_proxies.push(entry);
                     }
                 }
-                ClashProxyConversion::SkippedIncompatibleTransport { tag, protocol, reason } => {
+                ClashProxyConversion::SkippedIncompatibleTransport {
+                    tag,
+                    protocol,
+                    reason,
+                } => {
                     skipped_incompatible_transport += 1;
                     if !merged_proxies.iter().any(|proxy| proxy.tag == tag) {
                         skipped_outbound_tags.insert(tag.clone());
                     }
                     warn_skipped_clash_outbound(&tag, &protocol, reason);
+                }
+                ClashProxyConversion::SkippedUnsupportedProtocol { tag, protocol } => {
+                    skipped_unsupported_protocol += 1;
+                    if !merged_proxies.iter().any(|proxy| proxy.tag == tag) {
+                        skipped_outbound_tags.insert(tag.clone());
+                    }
+                    warn_skipped_clash_outbound(&tag, &protocol, "unsupported protocol");
                 }
                 ClashProxyConversion::SkippedInvalid => {
                     if let Some(tag) = raw_proxy.as_object().and_then(|o| string_field(o, "name")) {
@@ -4498,6 +4979,11 @@ fn convert_clash_to_zero_with_providers(
     if merged_proxies.is_empty() && skipped_incompatible_transport > 0 {
         return Err(AppError::invalid_argument(
             "订阅中所有节点均声明了不兼容的显式传输层（例如 VLESS REALITY 不支持 ws/grpc/httpupgrade，或传输类型不受支持），已拒绝静默降级为 TCP",
+        ));
+    }
+    if merged_proxies.is_empty() && skipped_unsupported_protocol > 0 {
+        return Err(AppError::invalid_argument(
+            "配置中不含受支持的代理协议节点，未应用新配置",
         ));
     }
 
@@ -4600,16 +5086,20 @@ fn convert_clash_to_zero_with_providers(
         ));
     }
 
-    let mut rules = Vec::new();
+    let mut rule_builder = ClashRuleCoalescer::default();
+    let mut synthesized_geo_providers =
+        std::collections::BTreeMap::<String, ClashRuleProvider>::new();
     if let Some(source_rules) = root.get("rules") {
         let source_rules = source_rules
             .as_array()
             .ok_or_else(|| AppError::invalid_argument("subscription rules must be an array"))?;
         for (index, rule) in source_rules.iter().enumerate() {
-            let parts = rule
-                .as_str()
-                .map(|raw| raw.split(',').map(str::trim).collect::<Vec<_>>())
-                .unwrap_or_default();
+            let Some(parts) = rule.as_str().and_then(split_clash_rule_parts) else {
+                return Err(AppError::invalid_argument(format!(
+                    "订阅第 {} 条规则无法完整转换：不支持的规则类型、参数或目标；已拒绝导入以保留原路由策略",
+                    index + 1
+                )));
+            };
             let is_final = parts
                 .first()
                 .is_some_and(|kind| kind.eq_ignore_ascii_case("MATCH"));
@@ -4620,32 +5110,37 @@ fn convert_clash_to_zero_with_providers(
             {
                 continue;
             }
-            if !is_final && parts.len() == 3 {
-                if let Some(converted) = convert_clash_rule(rule, &known_tags) {
-                    rules.push(converted);
+            if !is_final && parts.len() >= 3 {
+                if let Some((condition, outbound)) =
+                    convert_clash_rule_parts(&parts, &known_tags, &mut synthesized_geo_providers)
+                {
+                    rule_builder.push(condition, outbound);
                     continue;
                 }
             }
             return Err(AppError::invalid_argument(format!(
-                "订阅第 {} 条规则无法完整转换：不支持的规则类型、参数或目标；已拒绝导入以保留原路由策略", index + 1
+                "订阅第 {} 条规则无法完整转换：不支持的规则类型、参数或目标；已拒绝导入以保留原路由策略",
+                index + 1
             )));
         }
     }
-    let referenced_rule_sets = rules
+    let rules = rule_builder.finish();
+    let mut referenced_rule_sets = std::collections::BTreeSet::new();
+    for rule in &rules {
+        if let Some(condition) = rule.get("condition") {
+            collect_condition_rule_set_tags(condition, &mut referenced_rule_sets);
+        }
+    }
+    let explicit_rule_sets = referenced_rule_sets
         .iter()
-        .filter_map(|rule| {
-            rule.get("condition")
-                .and_then(|condition| condition.get("type"))
-                .and_then(Value::as_str)
-                .filter(|kind| *kind == "rule_set")
-                .and_then(|_| rule.get("condition"))
-                .and_then(|condition| condition.get("tag"))
-                .and_then(Value::as_str)
+        .filter(|tag| {
+            crate::services::builtin_rules::builtin_id_for_subscription_tag(tag).is_none()
+                && !synthesized_geo_providers.contains_key(*tag)
         })
-        .map(ToString::to_string)
+        .cloned()
         .collect::<std::collections::BTreeSet<_>>();
-    let (rule_providers, unmirrored_mrs_tags) =
-        convert_clash_rule_providers(root, &referenced_rule_sets);
+    let (mut rule_providers, unmirrored_mrs_tags) =
+        convert_clash_rule_providers(root, &explicit_rule_sets);
     if !unmirrored_mrs_tags.is_empty() {
         let missing_mrs: Vec<&str> = unmirrored_mrs_tags.iter().map(String::as_str).collect();
         return Err(AppError::invalid_argument(format!(
@@ -4653,13 +5148,13 @@ fn convert_clash_to_zero_with_providers(
             missing_mrs.join(", ")
         )));
     }
-    let available_rule_sets = rule_providers
+    let available_explicit = rule_providers
         .iter()
         .map(|provider| provider.tag.clone())
         .collect::<std::collections::BTreeSet<_>>();
-    let missing = referenced_rule_sets
+    let missing = explicit_rule_sets
         .iter()
-        .filter(|tag| !available_rule_sets.contains(*tag))
+        .filter(|tag| !available_explicit.contains(*tag))
         .cloned()
         .collect::<Vec<_>>();
     if !missing.is_empty() {
@@ -4667,6 +5162,11 @@ fn convert_clash_to_zero_with_providers(
             "subscription rule provider definitions are missing or unsupported: {}",
             missing.join(", ")
         )));
+    }
+    for (tag, provider) in synthesized_geo_providers {
+        if referenced_rule_sets.contains(&tag) && !available_explicit.contains(&tag) {
+            rule_providers.push(provider);
+        }
     }
 
     Ok((
@@ -4705,18 +5205,17 @@ fn prune_empty_clash_groups(
             } else {
                 "outbounds"
             };
-            let remaining = if let Some(members) =
-                obj.get_mut(members_key).and_then(Value::as_array_mut)
-            {
-                members.retain(|member| {
-                    member.as_str().is_some_and(|tag| {
-                        tag == "direct" || tag == "block" || valid_tags.contains(tag)
-                    })
-                });
-                members.len()
-            } else {
-                0
-            };
+            let remaining =
+                if let Some(members) = obj.get_mut(members_key).and_then(Value::as_array_mut) {
+                    members.retain(|member| {
+                        member.as_str().is_some_and(|tag| {
+                            tag == "direct" || tag == "block" || valid_tags.contains(tag)
+                        })
+                    });
+                    members.len()
+                } else {
+                    0
+                };
             if remaining == 0 {
                 removed_any = true;
                 false
@@ -4912,11 +5411,8 @@ fn apply_dialer_proxy_chains(
             };
             if let Some(members) = obj.get_mut(members_key).and_then(Value::as_array_mut) {
                 let before = members.len();
-                members.retain(|member| {
-                    member
-                        .as_str()
-                        .is_none_or(|tag| !failed_set.contains(tag))
-                });
+                members
+                    .retain(|member| member.as_str().is_none_or(|tag| !failed_set.contains(tag)));
                 if before > 0 && members.is_empty() {
                     return Err(AppError::invalid_argument(format!(
                         "代理组 '{group_tag}' 在移除校验失败的中转节点后为空，已拒绝更新并保留旧配置"
@@ -5260,6 +5756,10 @@ enum ClashProxyConversion {
         protocol: String,
         reason: &'static str,
     },
+    SkippedUnsupportedProtocol {
+        tag: String,
+        protocol: String,
+    },
     SkippedInvalid,
 }
 
@@ -5287,6 +5787,10 @@ fn convert_clash_proxy_entry(proxy: &Value) -> Option<ConvertedClashProxy> {
             warn_skipped_clash_outbound(&tag, &protocol, reason);
             None
         }
+        ClashProxyConversion::SkippedUnsupportedProtocol { tag, protocol } => {
+            warn_skipped_clash_outbound(&tag, &protocol, "unsupported protocol");
+            None
+        }
         ClashProxyConversion::SkippedInvalid => None,
     }
 }
@@ -5301,20 +5805,18 @@ fn convert_clash_proxy_entry_detailed(proxy: &Value) -> ClashProxyConversion {
     let Some(proxy_type) = string_field(source, "type").map(|s| s.to_ascii_lowercase()) else {
         return ClashProxyConversion::SkippedInvalid;
     };
-    let dialer_proxy = string_field(source, "dialer-proxy")
-        .or_else(|| string_field(source, "dialer_proxy"));
+    let dialer_proxy =
+        string_field(source, "dialer-proxy").or_else(|| string_field(source, "dialer_proxy"));
 
     // Build the nested `protocol` object per Zero's strict serde schema.
     // Each protocol accepts only a specific field set; clash-only fields
     // (udp, alterId, tfo, …) and clash aliases (skip-cert-verify, uuid, …)
-    // are normalized or dropped in the builders. See:
-    // https://docs.zerodenet.org/project/config#outbounds
+    // are normalized or dropped in the builders. Protocols not supported by
+    // Zero Core (ssr, http, hysteria v1, tuic, anytls, snell, etc.) are
+    // skipped cleanly rather than emitting broken outbounds that reject the
+    // entire profile.
     let protocol = match proxy_type.as_str() {
         "ss" | "shadowsocks" => match build_shadowsocks(source) {
-            Some(p) => p,
-            None => return ClashProxyConversion::SkippedInvalid,
-        },
-        "ssr" => match build_shadowsocksr(source) {
             Some(p) => p,
             None => return ClashProxyConversion::SkippedInvalid,
         },
@@ -5355,30 +5857,32 @@ fn convert_clash_proxy_entry_detailed(proxy: &Value) -> ClashProxyConversion {
             Some(p) => p,
             None => return ClashProxyConversion::SkippedInvalid,
         },
-        "http" | "https" => match build_http(source) {
+        "hysteria2" => match build_hysteria2(source) {
             Some(p) => p,
             None => return ClashProxyConversion::SkippedInvalid,
         },
-        "hysteria2" | "hysteria" => match build_hysteria2(source) {
+        "mieru" => match build_mieru(source) {
             Some(p) => p,
             None => return ClashProxyConversion::SkippedInvalid,
         },
         other => {
-            // Unknown protocol — emit clash's own type tag so the kernel can
-            // surface a clear "unsupported protocol" error instead of the node
-            // silently disappearing from the outbound list.
-            let mut p = Map::new();
-            p.insert("type".to_string(), Value::String(other.to_string()));
-            p
+            return ClashProxyConversion::SkippedUnsupportedProtocol {
+                tag,
+                protocol: other.to_string(),
+            };
         }
     };
 
     let mut outbound = Map::new();
     outbound.insert("tag".to_string(), Value::String(tag.clone()));
     outbound.insert("protocol".to_string(), Value::Object(protocol));
+    let outbound_value = Value::Object(outbound);
+    if serde_json::from_value::<zero_config::OutboundConfig>(outbound_value.clone()).is_err() {
+        return ClashProxyConversion::SkippedInvalid;
+    }
     ClashProxyConversion::Converted(ConvertedClashProxy {
         tag,
-        outbound: Value::Object(outbound),
+        outbound: outbound_value,
         dialer_proxy,
     })
 }
@@ -5391,11 +5895,30 @@ fn convert_clash_proxy_entry_detailed(proxy: &Value) -> ClashProxyConversion {
 
 fn server_port(source: &Map<String, Value>) -> Option<(String, u64)> {
     let server = string_field(source, "server")?;
-    let port = source.get("port").and_then(|v| {
-        v.as_u64()
-            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-    })?;
+    let port = source
+        .get("port")
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+        })
+        .filter(|&port| (1..=65_535).contains(&port))?;
     Some((server, port))
+}
+
+fn is_valid_uuid_like(raw: &str) -> bool {
+    let hex_len = raw
+        .bytes()
+        .filter(|b| *b != b'-')
+        .filter(u8::is_ascii_hexdigit)
+        .count();
+    let total_non_hyphen = raw.bytes().filter(|b| *b != b'-').count();
+    hex_len == 32 && total_non_hyphen == 32
+}
+
+fn is_valid_vless_id(raw: &str) -> bool {
+    // Matches Zero Core `vless::parse_uuid`: either a 32-hex UUID (32..=36 bytes)
+    // or an Xray custom UUIDv5 string of 1..=30 bytes.
+    is_valid_uuid_like(raw) || (1..=30).contains(&raw.len())
 }
 
 fn build_shadowsocks(s: &Map<String, Value>) -> Option<Map<String, Value>> {
@@ -5411,26 +5934,34 @@ fn build_shadowsocks(s: &Map<String, Value>) -> Option<Map<String, Value>> {
     Some(p)
 }
 
-fn build_shadowsocksr(s: &Map<String, Value>) -> Option<Map<String, Value>> {
+fn build_mieru(s: &Map<String, Value>) -> Option<Map<String, Value>> {
     let (server, port) = server_port(s)?;
     let password = string_field(s, "password")?;
-    let cipher = string_field(s, "cipher").unwrap_or_else(|| "aes-256-cfb".to_string());
     let mut p = Map::new();
-    p.insert("type".to_string(), json!("shadowsocksr"));
+    p.insert("type".to_string(), json!("mieru"));
     p.insert("server".to_string(), json!(server));
     p.insert("port".to_string(), json!(port));
     p.insert("password".to_string(), json!(password));
-    p.insert("cipher".to_string(), json!(cipher));
-    if let Some(obfs) = string_field(s, "obfs") {
-        p.insert("obfs".to_string(), json!(obfs));
+    if let Some(username) = string_field(s, "username") {
+        p.insert("username".to_string(), json!(username));
     }
-    if let Some(protocol) = string_field(s, "protocol") {
-        p.insert("protocol".to_string(), json!(protocol));
+    if let Some(transport) = string_field(s, "transport") {
+        let normalized = transport.to_ascii_lowercase();
+        if matches!(normalized.as_str(), "tcp" | "udp") {
+            p.insert("transport".to_string(), json!(normalized));
+        } else {
+            return None;
+        }
     }
-    if let Some(param) =
-        string_field(s, "protocol-param").or_else(|| string_field(s, "protocol_param"))
+    if let Some(mtu) = s
+        .get("mtu")
+        .and_then(|v| {
+            v.as_u64()
+                .or_else(|| v.as_str().and_then(|raw| raw.trim().parse().ok()))
+        })
+        .filter(|&mtu| (1280..=1500).contains(&mtu))
     {
-        p.insert("protocol_param".to_string(), json!(param));
+        p.insert("mtu".to_string(), json!(mtu));
     }
     Some(p)
 }
@@ -5547,13 +6078,24 @@ fn build_vmess(s: &Map<String, Value>) -> Result<Option<Map<String, Value>>, &'s
     let Some(id) = string_field(s, "uuid").or_else(|| string_field(s, "id")) else {
         return Ok(None);
     };
+    if !is_valid_uuid_like(&id) {
+        return Ok(None);
+    }
     let mut p = Map::new();
     p.insert("type".to_string(), json!("vmess"));
     p.insert("server".to_string(), json!(server));
     p.insert("port".to_string(), json!(port));
     p.insert("id".to_string(), json!(id));
     if let Some(cipher) = string_field(s, "cipher") {
-        p.insert("cipher".to_string(), json!(cipher));
+        let normalized = cipher.to_ascii_lowercase();
+        if matches!(
+            normalized.as_str(),
+            "auto" | "aes-128-gcm" | "chacha20-poly1305" | "none" | "zero" | "zero-plus"
+        ) {
+            p.insert("cipher".to_string(), json!(normalized));
+        } else {
+            return Ok(None);
+        }
     } else if s.get("alterId").or_else(|| s.get("alterid")).is_some() {
         // Clash vmess carries alterId; Zero is AEAD-only and normalizes
         // `cipher: auto` to its AEAD baseline.
@@ -5573,19 +6115,32 @@ fn build_vless(s: &Map<String, Value>) -> Result<Option<Map<String, Value>>, &'s
     let Some(id) = string_field(s, "uuid").or_else(|| string_field(s, "id")) else {
         return Ok(None);
     };
+    if !is_valid_vless_id(&id) {
+        return Ok(None);
+    }
     let mut p = Map::new();
     p.insert("type".to_string(), json!("vless"));
     p.insert("server".to_string(), json!(server));
     p.insert("port".to_string(), json!(port));
     p.insert("id".to_string(), json!(id));
-    if let Some(encryption) = string_field(s, "encryption") {
+    let has_encryption = if let Some(encryption) = string_field(s, "encryption") {
         if !encryption.eq_ignore_ascii_case("none") {
             p.insert("encryption".to_string(), json!(encryption));
+            true
+        } else {
+            false
         }
+    } else {
+        false
+    };
+    let flow = string_field(s, "flow");
+    if let Some(ref flow_val) = flow {
+        p.insert("flow".to_string(), json!(flow_val));
     }
-    if let Some(flow) = string_field(s, "flow") {
-        p.insert("flow".to_string(), json!(flow));
-    }
+    let is_vision = flow.as_deref().is_some_and(|f| {
+        f.eq_ignore_ascii_case("xtls-rprx-vision")
+            || f.eq_ignore_ascii_case("xtls-rprx-vision-udp443")
+    });
     if let Some(reality) = build_reality(s) {
         // Zero VLESS forbids setting both `tls` and `reality`, and `reality`
         // supports raw TCP only. Never silently strip non-TCP transport to TCP.
@@ -5594,43 +6149,38 @@ fn build_vless(s: &Map<String, Value>) -> Result<Option<Map<String, Value>>, &'s
         }
         p.insert("reality".to_string(), Value::Object(reality));
     } else {
-        if let Some(tls) = build_tls(s) {
+        let has_tls = if let Some(tls) = build_tls(s) {
             p.insert("tls".to_string(), Value::Object(tls));
-        }
+            true
+        } else {
+            false
+        };
         attach_ws_or_grpc_transport(s, &mut p)?;
+        let has_framed = p.contains_key("ws") || p.contains_key("grpc");
+        if is_vision && !has_tls && !has_encryption {
+            return Err("VLESS Vision requires TLS, REALITY or VLESS Encryption");
+        }
+        if is_vision && has_framed && !has_encryption {
+            return Err("VLESS Vision over a framed carrier requires VLESS Encryption");
+        }
     }
     Ok(Some(p))
 }
 
 fn build_socks(s: &Map<String, Value>) -> Option<Map<String, Value>> {
     let (server, port) = server_port(s)?;
+    let username = string_field(s, "username");
+    let password = string_field(s, "password");
+    if username.is_some() != password.is_some() {
+        return None;
+    }
     let mut p = Map::new();
     p.insert("type".to_string(), json!("socks5"));
     p.insert("server".to_string(), json!(server));
     p.insert("port".to_string(), json!(port));
-    if let Some(username) = string_field(s, "username") {
+    if let (Some(username), Some(password)) = (username, password) {
         p.insert("username".to_string(), json!(username));
-    }
-    if let Some(password) = string_field(s, "password") {
         p.insert("password".to_string(), json!(password));
-    }
-    Some(p)
-}
-
-fn build_http(s: &Map<String, Value>) -> Option<Map<String, Value>> {
-    let (server, port) = server_port(s)?;
-    let mut p = Map::new();
-    p.insert("type".to_string(), json!("http"));
-    p.insert("server".to_string(), json!(server));
-    p.insert("port".to_string(), json!(port));
-    if let Some(username) = string_field(s, "username") {
-        p.insert("username".to_string(), json!(username));
-    }
-    if let Some(password) = string_field(s, "password") {
-        p.insert("password".to_string(), json!(password));
-    }
-    if s.get("tls").and_then(Value::as_bool) == Some(true) {
-        p.insert("tls".to_string(), json!(true));
     }
     Some(p)
 }
@@ -5638,14 +6188,8 @@ fn build_http(s: &Map<String, Value>) -> Option<Map<String, Value>> {
 fn build_hysteria2(s: &Map<String, Value>) -> Option<Map<String, Value>> {
     let (server, port) = server_port(s)?;
     let password = string_field(s, "password")?;
-    let raw_type = string_field(s, "type").unwrap_or_default();
-    let type_tag = if raw_type == "hysteria" {
-        "hysteria"
-    } else {
-        "hysteria2"
-    };
     let mut p = Map::new();
-    p.insert("type".to_string(), json!(type_tag));
+    p.insert("type".to_string(), json!("hysteria2"));
     p.insert("server".to_string(), json!(server));
     p.insert("port".to_string(), json!(port));
     p.insert("password".to_string(), json!(password));
@@ -5657,6 +6201,26 @@ fn build_hysteria2(s: &Map<String, Value>) -> Option<Map<String, Value>> {
     }
     if let Some(fp) = resolve_client_fingerprint(s) {
         p.insert("client_fingerprint".to_string(), json!(fp));
+    }
+    if let Some(obfs) = string_field(s, "obfs") {
+        if obfs.eq_ignore_ascii_case("salamander") {
+            let obfs_pw =
+                string_field(s, "obfs-password").or_else(|| string_field(s, "obfs_password"))?;
+            if obfs_pw.len() < 4 {
+                return None;
+            }
+            p.insert(
+                "transport".to_string(),
+                json!({
+                    "obfs": {
+                        "type": "salamander",
+                        "password": obfs_pw
+                    }
+                }),
+            );
+        } else {
+            return None;
+        }
     }
     Some(p)
 }
@@ -5674,7 +6238,19 @@ fn build_tls(s: &Map<String, Value>) -> Option<Map<String, Value>> {
     }
     let server_name = resolve_sni(s);
     let insecure = resolve_insecure(s);
-    let alpn = s.get("alpn").and_then(Value::as_array).cloned();
+    let alpn = s
+        .get("alpn")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(|v| Value::String(v.to_string()))
+                .collect::<Vec<_>>()
+        })
+        .filter(|items| !items.is_empty());
     let disable_sni = s
         .get("disable-sni")
         .or_else(|| s.get("disable_sni"))
@@ -5923,12 +6499,8 @@ fn convert_clash_proxy_group(
         &tag,
         &["exclude-filter", "exclude_filter"],
     )?;
-    let include_re = compile_optional_clash_regex(
-        "proxy-group",
-        &tag,
-        "filter",
-        raw_filter.as_deref(),
-    )?;
+    let include_re =
+        compile_optional_clash_regex("proxy-group", &tag, "filter", raw_filter.as_deref())?;
     let exclude_re = compile_optional_clash_regex(
         "proxy-group",
         &tag,
@@ -6090,7 +6662,12 @@ fn convert_clash_proxy_group(
         }
         "load_balance" => {
             if let Some(strategy) = string_field(source, "strategy") {
-                converted.insert("strategy".to_string(), Value::String(strategy));
+                if let Some(normalized) = normalize_clash_load_balance_strategy(&strategy) {
+                    converted.insert(
+                        "strategy".to_string(),
+                        Value::String(normalized.to_string()),
+                    );
+                }
             }
         }
         _ => {}
@@ -6099,43 +6676,745 @@ fn convert_clash_proxy_group(
     Ok(Some(Value::Object(converted)))
 }
 
-fn convert_clash_rule(
-    rule: &Value,
-    known_tags: &std::collections::BTreeSet<String>,
-) -> Option<Value> {
-    let raw = rule.as_str()?.trim();
-    let parts = raw.split(',').map(str::trim).collect::<Vec<_>>();
-    if parts.len() < 2 {
-        return None;
+fn normalize_clash_load_balance_strategy(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "round-robin" | "round_robin" => Some("round_robin"),
+        "random" => Some("random"),
+        // Zero Core's `LoadBalanceStrategy` supports `round_robin` and `random`;
+        // normalize Clash's sticky/consistent-hashing strategies to `round_robin`
+        // rather than emitting an invalid enum variant.
+        "consistent-hashing" | "consistent_hashing" | "sticky-sessions" | "sticky_sessions" => {
+            Some("round_robin")
+        }
+        _ => None,
+    }
+}
+
+const MAX_CLASH_COMPOUND_RULE_DEPTH: usize = 16;
+const MAX_EXACT_DOMAIN_REGEX_CHUNK_ITEMS: usize = 128;
+const MAX_EXACT_DOMAIN_REGEX_CHUNK_BYTES: usize = 4096;
+
+/// Standard RFC 6761/6762/8375 + LAN router/captive-portal private domains matching
+/// Clash/Mihomo `GEOSITE,private` without requiring external network fetches.
+const GEOSITE_PRIVATE_DOMAINS: &[&str] = &[
+    "localhost",
+    "local",
+    "lan",
+    "home.arpa",
+    "internal",
+    "intranet",
+    "corp",
+    "private",
+    "localdomain",
+    "localhost.localdomain",
+    "ip6-localhost",
+    "ip6-loopback",
+    "in-addr.arpa",
+    "ip6.arpa",
+    "home",
+    "router.asus.com",
+    "miwifi.com",
+    "tplinkwifi.net",
+    "tplinklogin.net",
+    "routerlogin.net",
+    "routerlogin.com",
+    "melogin.cn",
+    "falogin.cn",
+    "tendawifi.com",
+    "hiwifi.com",
+    "mwlogin.net",
+    "fritz.box",
+    "msftconnecttest.com",
+    "msftncsi.com",
+];
+
+/// Cloudflare's official published IPv4 + IPv6 ranges (https://www.cloudflare.com/ips/).
+const CLOUDFLARE_CIDRS: &[&str] = &[
+    "173.245.48.0/20",
+    "103.21.244.0/22",
+    "103.22.200.0/22",
+    "103.31.4.0/22",
+    "141.101.64.0/18",
+    "108.162.192.0/18",
+    "190.93.240.0/20",
+    "188.114.96.0/20",
+    "197.234.240.0/22",
+    "198.41.128.0/17",
+    "162.158.0.0/15",
+    "104.16.0.0/13",
+    "104.24.0.0/14",
+    "172.64.0.0/13",
+    "131.0.72.0/22",
+    "2400:cb00::/32",
+    "2606:4700::/32",
+    "2803:f800::/32",
+    "2405:b500::/32",
+    "2405:8100::/32",
+    "2a06:98c0::/29",
+    "2c0f:f248::/32",
+];
+
+/// Telegram's official published IPv4 + IPv6 ranges (https://core.telegram.org/resources/cidr.txt).
+const TELEGRAM_CIDRS: &[&str] = &[
+    "91.108.4.0/22",
+    "91.108.8.0/22",
+    "91.108.12.0/22",
+    "91.108.16.0/22",
+    "91.108.20.0/22",
+    "91.108.56.0/22",
+    "149.154.160.0/20",
+    "185.76.151.0/24",
+    "2001:b28:f23d::/48",
+    "2001:b28:f23f::/48",
+    "2001:67c:4e8::/48",
+    "2001:b28:f23c::/48",
+    "2a0a:f280::/32",
+];
+
+#[derive(Clone, Debug)]
+enum ConvertedClashCondition {
+    ExactDomain(String),
+    DomainSuffix(Vec<String>),
+    DomainKeyword(String),
+    DomainRegex(String),
+    Ip(Vec<String>),
+    SourceIp(Vec<String>),
+    Port(Vec<Value>),
+    SourcePort(Vec<Value>),
+    Network(String),
+    ProcessName(String),
+    ProcessPath(String),
+    GeoIp(String),
+    Complex(Value),
+}
+
+impl ConvertedClashCondition {
+    fn into_value(self) -> Value {
+        match self {
+            Self::ExactDomain(domain) => {
+                json!({ "type": "domain_regex", "values": [exact_domain_regex(&domain)] })
+            }
+            Self::DomainSuffix(values) => json!({ "type": "domain", "values": values }),
+            Self::DomainKeyword(value) => json!({ "type": "domain_keyword", "values": [value] }),
+            Self::DomainRegex(value) => json!({ "type": "domain_regex", "values": [value] }),
+            Self::Ip(values) => json!({ "type": "ip", "values": values }),
+            Self::SourceIp(values) => json!({ "type": "source_ip", "values": values }),
+            Self::Port(values) => json!({ "type": "port", "values": values }),
+            Self::SourcePort(values) => json!({ "type": "source_port", "values": values }),
+            Self::Network(value) => json!({ "type": "network", "values": [value] }),
+            Self::ProcessName(value) => json!({ "type": "process_name", "values": [value] }),
+            Self::ProcessPath(value) => json!({ "type": "process_path", "values": [value] }),
+            Self::GeoIp(value) => json!({ "type": "geoip", "values": [value] }),
+            Self::Complex(value) => value,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CoalesceKind {
+    ExactDomain,
+    DomainSuffix,
+    DomainKeyword,
+    DomainRegex,
+    Ip,
+    SourceIp,
+    Port,
+    SourcePort,
+    Network,
+    ProcessName,
+    ProcessPath,
+    GeoIp,
+}
+
+struct PendingCoalescedRule {
+    kind: CoalesceKind,
+    outbound: String,
+    string_values: Vec<String>,
+    json_values: Vec<Value>,
+    seen: std::collections::HashSet<String>,
+}
+
+impl PendingCoalescedRule {
+    fn new(kind: CoalesceKind, outbound: String) -> Self {
+        Self {
+            kind,
+            outbound,
+            string_values: Vec::new(),
+            json_values: Vec::new(),
+            seen: std::collections::HashSet::new(),
+        }
     }
 
+    fn push_str(&mut self, value: String) {
+        if self.seen.insert(value.clone()) {
+            self.string_values.push(value);
+        }
+    }
+
+    fn push_port_value(&mut self, value: Value) {
+        let key = value.to_string();
+        if self.seen.insert(key) {
+            self.json_values.push(value);
+        }
+    }
+
+    fn into_rule_value(self) -> Value {
+        let condition = match self.kind {
+            CoalesceKind::ExactDomain => {
+                let patterns = build_exact_domain_regex_chunks(&self.string_values);
+                json!({ "type": "domain_regex", "values": patterns })
+            }
+            CoalesceKind::DomainSuffix => {
+                json!({ "type": "domain", "values": self.string_values })
+            }
+            CoalesceKind::DomainKeyword => {
+                json!({ "type": "domain_keyword", "values": self.string_values })
+            }
+            CoalesceKind::DomainRegex => {
+                json!({ "type": "domain_regex", "values": self.string_values })
+            }
+            CoalesceKind::Ip => json!({ "type": "ip", "values": self.string_values }),
+            CoalesceKind::SourceIp => {
+                json!({ "type": "source_ip", "values": self.string_values })
+            }
+            CoalesceKind::Port => json!({ "type": "port", "values": self.json_values }),
+            CoalesceKind::SourcePort => {
+                json!({ "type": "source_port", "values": self.json_values })
+            }
+            CoalesceKind::Network => json!({ "type": "network", "values": self.string_values }),
+            CoalesceKind::ProcessName => {
+                json!({ "type": "process_name", "values": self.string_values })
+            }
+            CoalesceKind::ProcessPath => {
+                json!({ "type": "process_path", "values": self.string_values })
+            }
+            CoalesceKind::GeoIp => json!({ "type": "geoip", "values": self.string_values }),
+        };
+        json!({
+            "condition": condition,
+            "action": { "type": "route", "outbound": self.outbound }
+        })
+    }
+}
+
+/// Coalesces strictly adjacent Clash rules sharing the same condition kind and outbound.
+/// Preserves exact top-to-bottom first-match-wins routing semantics while drastically
+/// reducing JSON size and regex compilation cost for large subscriptions.
+#[derive(Default)]
+struct ClashRuleCoalescer {
+    rules: Vec<Value>,
+    pending: Option<PendingCoalescedRule>,
+}
+
+impl ClashRuleCoalescer {
+    fn flush(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            self.rules.push(pending.into_rule_value());
+        }
+    }
+
+    fn ensure_bucket(&mut self, kind: CoalesceKind, outbound: String) -> &mut PendingCoalescedRule {
+        let matches_current = self
+            .pending
+            .as_ref()
+            .is_some_and(|current| current.kind == kind && current.outbound == outbound);
+        if !matches_current {
+            self.flush();
+            self.pending = Some(PendingCoalescedRule::new(kind, outbound));
+        }
+        self.pending.as_mut().expect("pending bucket initialized")
+    }
+
+    fn push(&mut self, condition: ConvertedClashCondition, outbound: String) {
+        match condition {
+            ConvertedClashCondition::ExactDomain(domain) => {
+                self.ensure_bucket(CoalesceKind::ExactDomain, outbound)
+                    .push_str(domain);
+            }
+            ConvertedClashCondition::DomainSuffix(values) => {
+                let bucket = self.ensure_bucket(CoalesceKind::DomainSuffix, outbound);
+                for value in values {
+                    bucket.push_str(value);
+                }
+            }
+            ConvertedClashCondition::DomainKeyword(value) => {
+                self.ensure_bucket(CoalesceKind::DomainKeyword, outbound)
+                    .push_str(value);
+            }
+            ConvertedClashCondition::DomainRegex(value) => {
+                self.ensure_bucket(CoalesceKind::DomainRegex, outbound)
+                    .push_str(value);
+            }
+            ConvertedClashCondition::Ip(values) => {
+                let bucket = self.ensure_bucket(CoalesceKind::Ip, outbound);
+                for value in values {
+                    bucket.push_str(value);
+                }
+            }
+            ConvertedClashCondition::SourceIp(values) => {
+                let bucket = self.ensure_bucket(CoalesceKind::SourceIp, outbound);
+                for value in values {
+                    bucket.push_str(value);
+                }
+            }
+            ConvertedClashCondition::Port(values) => {
+                let bucket = self.ensure_bucket(CoalesceKind::Port, outbound);
+                for value in values {
+                    bucket.push_port_value(value);
+                }
+            }
+            ConvertedClashCondition::SourcePort(values) => {
+                let bucket = self.ensure_bucket(CoalesceKind::SourcePort, outbound);
+                for value in values {
+                    bucket.push_port_value(value);
+                }
+            }
+            ConvertedClashCondition::Network(value) => {
+                self.ensure_bucket(CoalesceKind::Network, outbound)
+                    .push_str(value);
+            }
+            ConvertedClashCondition::ProcessName(value) => {
+                self.ensure_bucket(CoalesceKind::ProcessName, outbound)
+                    .push_str(value);
+            }
+            ConvertedClashCondition::ProcessPath(value) => {
+                self.ensure_bucket(CoalesceKind::ProcessPath, outbound)
+                    .push_str(value);
+            }
+            ConvertedClashCondition::GeoIp(value) => {
+                self.ensure_bucket(CoalesceKind::GeoIp, outbound)
+                    .push_str(value);
+            }
+            ConvertedClashCondition::Complex(value) => {
+                self.flush();
+                self.rules.push(json!({
+                    "condition": value,
+                    "action": { "type": "route", "outbound": outbound }
+                }));
+            }
+        }
+    }
+
+    fn finish(mut self) -> Vec<Value> {
+        self.flush();
+        self.rules
+    }
+}
+
+fn split_clash_rule_parts(raw: &str) -> Option<Vec<&str>> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (idx, ch) in trimmed.char_indices() {
+        match ch {
+            '(' => {
+                depth += 1;
+                if depth > MAX_CLASH_COMPOUND_RULE_DEPTH {
+                    return None;
+                }
+            }
+            ')' => {
+                if depth == 0 {
+                    return None;
+                }
+                depth -= 1;
+            }
+            ',' if depth == 0 => {
+                parts.push(trimmed[start..idx].trim());
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    parts.push(trimmed[start..].trim());
+    Some(parts)
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct ClashRuleOptions {
+    is_src: bool,
+}
+
+fn parse_clash_rule_options(rule_type: &str, options: &[&str]) -> Option<ClashRuleOptions> {
+    let mut parsed = ClashRuleOptions::default();
+    for raw_opt in options {
+        let opt = raw_opt.trim();
+        if opt.is_empty() {
+            return None;
+        }
+        if opt.eq_ignore_ascii_case("no-resolve") {
+            let supports_no_resolve = matches!(
+                rule_type,
+                "IP-CIDR"
+                    | "IP-CIDR6"
+                    | "SRC-IP-CIDR"
+                    | "SRC-IP-CIDR6"
+                    | "GEOIP"
+                    | "GEOSITE"
+                    | "RULE-SET"
+                    | "AND"
+                    | "OR"
+                    | "NOT"
+            );
+            if !supports_no_resolve {
+                return None;
+            }
+        } else if opt.eq_ignore_ascii_case("src") {
+            let supports_src = matches!(rule_type, "IP-CIDR" | "IP-CIDR6");
+            if !supports_src {
+                return None;
+            }
+            parsed.is_src = true;
+        } else {
+            return None;
+        }
+    }
+    Some(parsed)
+}
+
+fn convert_clash_rule_parts(
+    parts: &[&str],
+    known_tags: &std::collections::BTreeSet<String>,
+    synthesized_geo_providers: &mut std::collections::BTreeMap<String, ClashRuleProvider>,
+) -> Option<(ConvertedClashCondition, String)> {
+    if parts.len() < 3 {
+        return None;
+    }
     let rule_type = parts[0].to_ascii_uppercase();
     if rule_type == "MATCH" {
         return None;
     }
-
-    let outbound = normalize_outbound_ref(parts.last()?, known_tags)?;
-
-    let value = parts.get(1)?.to_string();
-    let condition = match rule_type.as_str() {
-        "DOMAIN" => json!({ "type": "domain_regex", "values": [exact_domain_regex(&value)] }),
-        "DOMAIN-SUFFIX" => json!({ "type": "domain", "values": [value] }),
-        "DOMAIN-KEYWORD" => json!({ "type": "domain_keyword", "values": [value] }),
-        "IP-CIDR" | "IP-CIDR6" => json!({ "type": "ip", "values": [value] }),
-        "GEOIP" => json!({ "type": "geoip", "values": [value] }),
-        "RULE-SET" => json!({ "type": "rule_set", "tag": value }),
-        _ => return None,
-    };
-
-    Some(json!({
-        "condition": condition,
-        "action": { "type": "route", "outbound": outbound }
-    }))
+    let outbound = normalize_outbound_ref(parts[2], known_tags)?;
+    let options = parse_clash_rule_options(&rule_type, &parts[3..])?;
+    let condition =
+        convert_clash_condition(&rule_type, parts[1], options, 0, synthesized_geo_providers)?;
+    Some((condition, outbound))
 }
 
-fn exact_domain_regex(domain: &str) -> String {
-    let mut escaped = String::with_capacity(domain.len() + 8);
-    escaped.push_str("(?i)^");
+fn convert_clash_condition(
+    rule_type: &str,
+    raw_value: &str,
+    options: ClashRuleOptions,
+    depth: usize,
+    synthesized_geo_providers: &mut std::collections::BTreeMap<String, ClashRuleProvider>,
+) -> Option<ConvertedClashCondition> {
+    if depth > MAX_CLASH_COMPOUND_RULE_DEPTH {
+        return None;
+    }
+    let value = raw_value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    match rule_type {
+        "DOMAIN" => Some(ConvertedClashCondition::ExactDomain(value.to_string())),
+        "DOMAIN-SUFFIX" => Some(ConvertedClashCondition::DomainSuffix(vec![
+            value.to_string()
+        ])),
+        "DOMAIN-KEYWORD" => Some(ConvertedClashCondition::DomainKeyword(value.to_string())),
+        "DOMAIN-REGEX" => Some(ConvertedClashCondition::DomainRegex(value.to_string())),
+        "IP-CIDR" | "IP-CIDR6" => {
+            if !is_valid_clash_cidr(value) {
+                return None;
+            }
+            if options.is_src {
+                Some(ConvertedClashCondition::SourceIp(vec![value.to_string()]))
+            } else {
+                Some(ConvertedClashCondition::Ip(vec![value.to_string()]))
+            }
+        }
+        "SRC-IP-CIDR" | "SRC-IP-CIDR6" => {
+            if !is_valid_clash_cidr(value) {
+                return None;
+            }
+            Some(ConvertedClashCondition::SourceIp(vec![value.to_string()]))
+        }
+        "DST-PORT" => Some(ConvertedClashCondition::Port(parse_clash_port_spec(value)?)),
+        "SRC-PORT" => Some(ConvertedClashCondition::SourcePort(parse_clash_port_spec(
+            value,
+        )?)),
+        "NETWORK" => {
+            let normalized = value.to_ascii_lowercase();
+            if matches!(normalized.as_str(), "tcp" | "udp" | "icmp") {
+                Some(ConvertedClashCondition::Network(normalized))
+            } else {
+                None
+            }
+        }
+        "PROCESS-NAME" => Some(ConvertedClashCondition::ProcessName(value.to_string())),
+        "PROCESS-PATH" => Some(ConvertedClashCondition::ProcessPath(value.to_string())),
+        "RULE-SET" => Some(ConvertedClashCondition::Complex(
+            json!({ "type": "rule_set", "tag": value }),
+        )),
+        "GEOIP" => convert_clash_geoip_condition(value),
+        "GEOSITE" => convert_clash_geosite_condition(value, synthesized_geo_providers),
+        "AND" | "OR" => {
+            let inner = strip_outer_parens(value)?;
+            let raw_items = split_clash_rule_parts(inner)?;
+            if raw_items.is_empty() {
+                return None;
+            }
+            let mut items = Vec::with_capacity(raw_items.len());
+            for item in raw_items {
+                let sub = strip_outer_parens(item)?;
+                let sub_condition =
+                    parse_clash_sub_condition(sub, depth + 1, synthesized_geo_providers)?;
+                items.push(sub_condition.into_value());
+            }
+            let kind = if rule_type == "AND" { "and" } else { "or" };
+            Some(ConvertedClashCondition::Complex(
+                json!({ "type": kind, "items": items }),
+            ))
+        }
+        "NOT" => {
+            let outer = strip_outer_parens(value)?;
+            let inner_expr = if let Some(unwrapped) = strip_outer_parens(outer) {
+                unwrapped
+            } else {
+                outer
+            };
+            let sub_condition =
+                parse_clash_sub_condition(inner_expr, depth + 1, synthesized_geo_providers)?;
+            Some(ConvertedClashCondition::Complex(
+                json!({ "type": "not", "item": sub_condition.into_value() }),
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn parse_clash_sub_condition(
+    expr: &str,
+    depth: usize,
+    synthesized_geo_providers: &mut std::collections::BTreeMap<String, ClashRuleProvider>,
+) -> Option<ConvertedClashCondition> {
+    let parts = split_clash_rule_parts(expr)?;
+    if parts.len() < 2 {
+        return None;
+    }
+    let rule_type = parts[0].to_ascii_uppercase();
+    if rule_type == "MATCH" {
+        return None;
+    }
+    let options = parse_clash_rule_options(&rule_type, &parts[2..])?;
+    convert_clash_condition(
+        &rule_type,
+        parts[1],
+        options,
+        depth,
+        synthesized_geo_providers,
+    )
+}
+
+fn strip_outer_parens(raw: &str) -> Option<&str> {
+    let trimmed = raw.trim();
+    if !(trimmed.starts_with('(') && trimmed.ends_with(')')) {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (idx, ch) in trimmed.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                if depth == 0 {
+                    return None;
+                }
+                depth -= 1;
+                if depth == 0 && idx + ch.len_utf8() != trimmed.len() {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    Some(trimmed[1..trimmed.len() - 1].trim())
+}
+
+fn convert_clash_geoip_condition(raw_value: &str) -> Option<ConvertedClashCondition> {
+    let lower = raw_value.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "private" | "lan" => Some(ConvertedClashCondition::Complex(json!({
+            "type": "rule_set",
+            "tag": crate::services::builtin_rules::SUBSCRIPTION_TAG_PRIVATE_IP,
+        }))),
+        "cn" => Some(ConvertedClashCondition::Complex(json!({
+            "type": "rule_set",
+            "tag": crate::services::builtin_rules::SUBSCRIPTION_TAG_CN_IP,
+        }))),
+        "cloudflare" => Some(ConvertedClashCondition::Ip(
+            CLOUDFLARE_CIDRS.iter().map(|s| (*s).to_string()).collect(),
+        )),
+        "telegram" => Some(ConvertedClashCondition::Ip(
+            TELEGRAM_CIDRS.iter().map(|s| (*s).to_string()).collect(),
+        )),
+        _ if lower.len() == 2 && lower.bytes().all(|b| b.is_ascii_alphabetic()) => {
+            Some(ConvertedClashCondition::GeoIp(lower.to_ascii_uppercase()))
+        }
+        _ => None,
+    }
+}
+
+fn convert_clash_geosite_condition(
+    raw_value: &str,
+    synthesized_geo_providers: &mut std::collections::BTreeMap<String, ClashRuleProvider>,
+) -> Option<ConvertedClashCondition> {
+    let lower = raw_value.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "private" => Some(ConvertedClashCondition::DomainSuffix(
+            GEOSITE_PRIVATE_DOMAINS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+        )),
+        "cn" => Some(ConvertedClashCondition::Complex(json!({
+            "type": "rule_set",
+            "tag": crate::services::builtin_rules::SUBSCRIPTION_TAG_CN_DOMAIN,
+        }))),
+        "gfw" | "geolocation-!cn" => Some(ConvertedClashCondition::Complex(json!({
+            "type": "rule_set",
+            "tag": crate::services::builtin_rules::SUBSCRIPTION_TAG_GFW_DOMAIN,
+        }))),
+        _ if is_valid_geosite_slug(&lower) => {
+            let tag = format!("znet-geosite-{lower}");
+            synthesized_geo_providers
+                .entry(tag.clone())
+                .or_insert_with(|| ClashRuleProvider {
+                    tag: tag.clone(),
+                    url: format!(
+                        "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/{lower}.yaml"
+                    ),
+                    format: "clash-domain-yaml".to_string(),
+                    update_interval_secs: Some(86_400),
+                });
+            Some(ConvertedClashCondition::Complex(
+                json!({ "type": "rule_set", "tag": tag }),
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn is_valid_geosite_slug(slug: &str) -> bool {
+    if slug.is_empty()
+        || slug.len() > 64
+        || slug.contains("..")
+        || slug.starts_with('@')
+        || slug.ends_with('@')
+    {
+        return false;
+    }
+    let at_count = slug.bytes().filter(|b| *b == b'@').count();
+    if at_count > 1 {
+        return false;
+    }
+    slug.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'!' | b'@'))
+}
+
+fn is_valid_clash_cidr(raw: &str) -> bool {
+    let Some((addr_str, prefix_str)) = raw.split_once('/') else {
+        return false;
+    };
+    let Ok(addr) = addr_str.trim().parse::<std::net::IpAddr>() else {
+        return false;
+    };
+    let Ok(prefix) = prefix_str.trim().parse::<u8>() else {
+        return false;
+    };
+    match addr {
+        std::net::IpAddr::V4(_) => prefix <= 32,
+        std::net::IpAddr::V6(_) => prefix <= 128,
+    }
+}
+
+fn parse_clash_port_spec(raw: &str) -> Option<Vec<Value>> {
+    let mut values = Vec::new();
+    for segment in raw.split('/') {
+        let item = segment.trim();
+        if item.is_empty() {
+            return None;
+        }
+        if let Some((start_str, end_str)) = item.split_once('-') {
+            if end_str.contains('-') {
+                return None;
+            }
+            let start = start_str.trim().parse::<u16>().ok()?;
+            let end = end_str.trim().parse::<u16>().ok()?;
+            if start == 0 || end == 0 || start > end {
+                return None;
+            }
+            if start == end {
+                values.push(json!(start));
+            } else {
+                values.push(Value::String(format!("{start}-{end}")));
+            }
+        } else {
+            let port = item.parse::<u16>().ok()?;
+            if port == 0 {
+                return None;
+            }
+            values.push(json!(port));
+        }
+    }
+    if values.is_empty() {
+        None
+    } else {
+        Some(values)
+    }
+}
+
+fn collect_condition_rule_set_tags(value: &Value, tags: &mut std::collections::BTreeSet<String>) {
+    match value {
+        Value::Object(object) => {
+            if object.get("type").and_then(Value::as_str) == Some("rule_set") {
+                if let Some(tag) = object.get("tag").and_then(Value::as_str) {
+                    tags.insert(tag.to_string());
+                }
+            }
+            for child in object.values() {
+                collect_condition_rule_set_tags(child, tags);
+            }
+        }
+        Value::Array(values) => {
+            for child in values {
+                collect_condition_rule_set_tags(child, tags);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_referenced_builtin_rule_set_tags(content: &Value) -> std::collections::BTreeSet<String> {
+    let mut all = std::collections::BTreeSet::new();
+    if let Some(rules) = content.pointer("/route/rules").and_then(Value::as_array) {
+        for rule in rules {
+            if let Some(condition) = rule.get("condition") {
+                collect_condition_rule_set_tags(condition, &mut all);
+            }
+        }
+    }
+    if let Some(bypass) = content.pointer("/route/bypass").and_then(Value::as_array) {
+        for condition in bypass {
+            collect_condition_rule_set_tags(condition, &mut all);
+        }
+    }
+    all.into_iter()
+        .filter(|tag| {
+            crate::services::builtin_rules::builtin_id_for_subscription_tag(tag).is_some()
+        })
+        .collect()
+}
+
+fn push_escaped_regex_literal(domain: &str, escaped: &mut String) {
     for character in domain.chars() {
         if matches!(
             character,
@@ -6145,21 +7424,66 @@ fn exact_domain_regex(domain: &str) -> String {
         }
         escaped.push(character);
     }
+}
+
+fn exact_domain_regex(domain: &str) -> String {
+    let mut escaped = String::with_capacity(domain.len() + 8);
+    escaped.push_str("(?i)^");
+    push_escaped_regex_literal(domain, &mut escaped);
     escaped.push('$');
     escaped
+}
+
+fn build_exact_domain_regex_chunks(domains: &[String]) -> Vec<String> {
+    if domains.len() <= 1 {
+        return domains.iter().map(|d| exact_domain_regex(d)).collect();
+    }
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    let mut current_count = 0usize;
+    for domain in domains {
+        let mut lit = String::with_capacity(domain.len() + 4);
+        push_escaped_regex_literal(domain, &mut lit);
+        let projected_len = if current_count == 0 {
+            "(?i)^(?:".len() + lit.len() + ")$".len()
+        } else {
+            current.len() + 1 + lit.len() + ")$".len()
+        };
+        if current_count > 0
+            && (current_count >= MAX_EXACT_DOMAIN_REGEX_CHUNK_ITEMS
+                || projected_len > MAX_EXACT_DOMAIN_REGEX_CHUNK_BYTES)
+        {
+            current.push_str(")$");
+            chunks.push(std::mem::take(&mut current));
+            current_count = 0;
+        }
+        if current_count == 0 {
+            current.push_str("(?i)^(?:");
+            current.push_str(&lit);
+        } else {
+            current.push('|');
+            current.push_str(&lit);
+        }
+        current_count += 1;
+    }
+    if current_count == 1 {
+        // Unwrap single trailing chunk to match `exact_domain_regex` canonical form.
+        let inner = current.trim_start_matches("(?i)^(?:");
+        chunks.push(format!("(?i)^{inner}$"));
+    } else if current_count > 1 {
+        current.push_str(")$");
+        chunks.push(current);
+    }
+    chunks
 }
 
 fn clash_match_outbound(
     rule: &Value,
     known_tags: &std::collections::BTreeSet<String>,
 ) -> Option<String> {
-    let raw = rule.as_str()?.trim();
-    let parts = raw.split(',').map(str::trim).collect::<Vec<_>>();
-    if parts
-        .first()
-        .is_some_and(|part| part.eq_ignore_ascii_case("MATCH"))
-    {
-        return normalize_outbound_ref(parts.last()?, known_tags);
+    let parts = split_clash_rule_parts(rule.as_str()?)?;
+    if parts.len() == 2 && parts[0].eq_ignore_ascii_case("MATCH") {
+        return normalize_outbound_ref(parts[1], known_tags);
     }
     None
 }
@@ -6252,8 +7576,7 @@ fn optional_string_filter_field(
 // Zero's strict serde needs an explicit field set per protocol, so a generic
 // key map is not enough — each protocol builds its own object.
 
-const BASE64_BUDGET_EXCEEDED_MESSAGE: &str =
-    "base64 payload exceeds maximum allowed size (8 MiB)";
+const BASE64_BUDGET_EXCEEDED_MESSAGE: &str = "base64 payload exceeds maximum allowed size (8 MiB)";
 
 pub(crate) fn is_base64_budget_exceeded_error(error: &AppError) -> bool {
     error.code == "invalid_argument"
@@ -6473,6 +7796,9 @@ fn synced_source_candidate(
         source.site_icon_data_url = None;
     } else if let Some(icon) = metadata.site_icon_data_url.as_ref() {
         source.site_icon_data_url = Some(icon.clone());
+    }
+    if let Some(resolved_ua) = metadata.last_resolved_user_agent.as_ref() {
+        source.last_resolved_user_agent = Some(resolved_ua.clone());
     }
     source
 }
@@ -7414,6 +8740,7 @@ mod tests {
             policy_selections: Default::default(),
             update_interval_secs: None,
             user_agent: None,
+            last_resolved_user_agent: None,
             use_proxy: None,
             node_count: None,
             upload_bytes: None,
@@ -7537,6 +8864,7 @@ rule-providers:
                 tag: "AI-Suite".to_string(),
                 path: "rule-artifacts/subscription-ai/current.zrs".to_string(),
             }],
+            &std::collections::BTreeSet::new(),
         )
         .unwrap();
 
@@ -7562,9 +8890,9 @@ rule-providers:
     #[test]
     fn unsupported_or_invalid_clash_rules_never_silently_disappear() {
         for rule in [
-            "PROCESS-NAME,example,REJECT",
+            "IP-ASN,13335,REJECT",
             "DOMAIN,example,Missing",
-            "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+            "IP-CIDR,10.0.0.0/8,DIRECT,unknown-option",
             "MATCH,Missing",
             "MATCH,DIRECT\n  - DOMAIN,example,REJECT",
         ] {
@@ -7602,6 +8930,7 @@ rule-providers:
             &mut content,
             &std::collections::BTreeSet::from([failure.tag.clone()]),
             vec![],
+            &std::collections::BTreeSet::new(),
         )
         .unwrap();
         assert_eq!(content["route"]["rules"], previous_rules);
@@ -7643,12 +8972,112 @@ rule-providers:
                 tag: "Available".to_string(),
                 path: "available.zrs".to_string(),
             }],
+            &std::collections::BTreeSet::new(),
         )
         .unwrap_err();
 
         assert_eq!(error.code, "rule_set_dependency_unavailable");
         assert_eq!(content["route"]["rules"].as_array().unwrap().len(), 3);
         assert_eq!(content["route"]["rules"][0]["action"]["type"], "reject");
+    }
+
+    #[test]
+    fn omitted_all_unsupported_rule_provider_prunes_references_while_real_failure_still_blocks() {
+        let mut content = json!({
+            "route": {
+                "rule_sets": [
+                    {
+                        "tag": "loyalsoldier_apps",
+                        "type": "url",
+                        "format": "zrs",
+                        "url": "https://example.invalid/applications.txt"
+                    },
+                    {
+                        "tag": "loyalsoldier_direct",
+                        "type": "url",
+                        "format": "zrs",
+                        "url": "https://example.invalid/direct.txt"
+                    }
+                ],
+                "rules": [
+                    {
+                        "condition": { "type": "rule_set", "tag": "loyalsoldier_apps" },
+                        "action": { "type": "direct" }
+                    },
+                    {
+                        "condition": {
+                            "type": "or",
+                            "items": [
+                                { "type": "rule_set", "tag": "loyalsoldier_apps" },
+                                { "type": "rule_set", "tag": "loyalsoldier_direct" }
+                            ]
+                        },
+                        "action": { "type": "direct" }
+                    },
+                    {
+                        "condition": { "type": "rule_set", "tag": "loyalsoldier_direct" },
+                        "action": { "type": "direct" }
+                    }
+                ]
+            }
+        });
+
+        let managed_tags = std::collections::BTreeSet::from([
+            "loyalsoldier_apps".to_string(),
+            "loyalsoldier_direct".to_string(),
+        ]);
+        let omitted_tags = std::collections::BTreeSet::from(["loyalsoldier_apps".to_string()]);
+        inject_synced_rule_sets(
+            &mut content,
+            &managed_tags,
+            vec![rule_set::ManagedRuleSetArtifact {
+                tag: "loyalsoldier_direct".to_string(),
+                path: "rule-artifacts/sub/loyalsoldier_direct.zrs".to_string(),
+            }],
+            &omitted_tags,
+        )
+        .unwrap();
+
+        let defs = content["route"]["rule_sets"].as_array().unwrap();
+        assert_eq!(defs.len(), 1);
+        assert_eq!(defs[0]["tag"], "loyalsoldier_direct");
+
+        let rules = content["route"]["rules"].as_array().unwrap();
+        assert_eq!(rules.len(), 2);
+        assert_eq!(
+            rules[0]["condition"],
+            json!({ "type": "rule_set", "tag": "loyalsoldier_direct" })
+        );
+        assert_eq!(
+            rules[1]["condition"],
+            json!({ "type": "rule_set", "tag": "loyalsoldier_direct" })
+        );
+
+        // Contrast: if another referenced rule-provider genuinely failed (not in omitted_tags),
+        // route_integrity::validate MUST still reject with rule_set_dependency_unavailable.
+        let mut with_real_failure = json!({
+            "route": {
+                "rule_sets": [
+                    { "tag": "loyalsoldier_apps", "type": "url", "format": "zrs", "url": "https://example.invalid/apps.txt" },
+                    { "tag": "broken_empty", "type": "url", "format": "zrs", "url": "https://example.invalid/empty.txt" }
+                ],
+                "rules": [
+                    { "condition": { "type": "rule_set", "tag": "loyalsoldier_apps" }, "action": { "type": "direct" } },
+                    { "condition": { "type": "rule_set", "tag": "broken_empty" }, "action": { "type": "reject" } }
+                ]
+            }
+        });
+        let err = inject_synced_rule_sets(
+            &mut with_real_failure,
+            &std::collections::BTreeSet::from([
+                "loyalsoldier_apps".to_string(),
+                "broken_empty".to_string(),
+            ]),
+            vec![],
+            &omitted_tags,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "rule_set_dependency_unavailable");
     }
 
     #[test]
@@ -7808,6 +9237,7 @@ rule-providers:
             policy_selections: Default::default(),
             update_interval_secs: None,
             user_agent: None,
+            last_resolved_user_agent: None,
             use_proxy: None,
             node_count: None,
             upload_bytes: None,
@@ -8046,6 +9476,7 @@ proxy-groups:
                 policy_selections: Default::default(),
                 update_interval_secs: interval,
                 user_agent: None,
+                last_resolved_user_agent: None,
                 use_proxy: None,
                 node_count: None,
                 upload_bytes: None,
@@ -8121,6 +9552,7 @@ proxy-groups:
                 policy_selections: Default::default(),
                 update_interval_secs: Some(interval_secs),
                 user_agent: None,
+                last_resolved_user_agent: None,
                 use_proxy: None,
                 node_count: None,
                 upload_bytes: None,
@@ -8230,6 +9662,7 @@ proxy-groups:
                 policy_selections: Default::default(),
                 update_interval_secs: Some(60),
                 user_agent: None,
+                last_resolved_user_agent: None,
                 use_proxy: None,
                 node_count: None,
                 upload_bytes: None,
@@ -9029,13 +10462,7 @@ proxy-groups:
 
     #[test]
     fn upsert_validates_advanced_fields_retains_or_clears_password_and_redacts_ipc() {
-        let state = AppState::with_domain_data(
-            Default::default(),
-            vec![],
-            vec![],
-            vec![],
-            vec![],
-        );
+        let state = AppState::with_domain_data(Default::default(), vec![], vec![], vec![], vec![]);
 
         // Invalid website_url rejected immediately at save time.
         let bad_site = upsert_with_persist(
@@ -9242,7 +10669,10 @@ proxy-groups:
         );
         assert_eq!(cleared.fetch_site_icon, Some(false));
         assert_eq!(cleared.site_icon_data_url, None);
-        assert_eq!(state.subscriptions().lock().unwrap()[0].decrypt_password, None);
+        assert_eq!(
+            state.subscriptions().lock().unwrap()[0].decrypt_password,
+            None
+        );
 
         // Passing explicit empty/blank strings clears node_filter and website_url symmetrically.
         let blanked = upsert_with_persist(
@@ -9325,7 +10755,10 @@ proxy-groups:
         assert_eq!(upsert.prefer_profile_dns, Some(true));
         let pruned_content = upsert.content.unwrap();
         assert_eq!(advanced::proxy_node_tags(&pruned_content), vec!["HK-1"]);
-        assert_eq!(pruned_content["outbound_groups"][0]["outbounds"], json!(["HK-1"]));
+        assert_eq!(
+            pruned_content["outbound_groups"][0]["outbounds"],
+            json!(["HK-1"])
+        );
 
         // Total failure (all nodes failed) triggers 0-node guard and returns None.
         let guarded = build_pruned_subscription_update(
@@ -9339,7 +10772,8 @@ proxy-groups:
     }
 
     #[tokio::test]
-    async fn e2e_encrypted_subscription_sync_applies_device_headers_decrypt_strip_rules_and_filter() {
+    async fn e2e_encrypted_subscription_sync_applies_device_headers_decrypt_strip_rules_and_filter()
+    {
         use std::io::{BufRead, BufReader, Write};
         use std::net::TcpListener;
 
@@ -9451,7 +10885,10 @@ rules:
         .unwrap();
         let seen_headers = server.join().unwrap();
         assert!(seen_headers.contains_key("x-hwid"));
-        assert_eq!(seen_headers.get("x-device-model").map(String::as_str), Some("ZNet-Sink"));
+        assert_eq!(
+            seen_headers.get("x-device-model").map(String::as_str),
+            Some("ZNet-Sink")
+        );
 
         let decrypted = advanced::decrypt_subscription_payload(
             &fetched.content,
@@ -9515,6 +10952,7 @@ rules:
             kernel: "zero".into(),
             format: "auto".into(),
             user_agent: None,
+            last_resolved_user_agent: None,
             use_proxy: None,
             target_proxy_config_id: Some("cfg-linked".into()),
             updated_at_unix_ms: 1,
@@ -10115,7 +11553,9 @@ rules:
             znet_client_capabilities::network::TargetAddressPolicy::Any,
         )
         .await
-        .expect("proxy-providers merge with single-source degradation and node_filter must succeed");
+        .expect(
+            "proxy-providers merge with single-source degradation and node_filter must succeed",
+        );
 
         let final_tags = advanced::proxy_node_tags(&prepared.content);
         // Provider filters removed JP-Expired-99 & US-B64-Expired; subscription node_filter kept HK & US (dropping SG).
@@ -10243,7 +11683,10 @@ proxy-groups:
         assert_eq!(sb_chain[0], "sing-box/1.11.0");
         assert_eq!(sb_chain[1], "Clash.Meta");
         assert_eq!(
-            sb_chain.iter().filter(|ua| ua.as_str() == "sing-box/1.11.0").count(),
+            sb_chain
+                .iter()
+                .filter(|ua| ua.as_str() == "sing-box/1.11.0")
+                .count(),
             1
         );
 
@@ -10387,10 +11830,11 @@ proxy-groups:
                         }
                     }
                 }
-                seen_for_server
-                    .lock()
-                    .unwrap()
-                    .push((path.clone(), ua.clone(), if_none_match.clone()));
+                seen_for_server.lock().unwrap().push((
+                    path.clone(),
+                    ua.clone(),
+                    if_none_match.clone(),
+                ));
 
                 let resp = if path == "/err503" {
                     "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndown"
@@ -10692,20 +12136,29 @@ proxy-groups:
 
         let vless_hu = find_ob("VLESS-HU");
         assert_eq!(vless_hu["protocol"]["http_upgrade"]["path"], "/up");
-        assert_eq!(vless_hu["protocol"]["http_upgrade"]["host"], "hu.example.com");
+        assert_eq!(
+            vless_hu["protocol"]["http_upgrade"]["host"],
+            "hu.example.com"
+        );
 
         let hy2 = find_ob("HY2-01");
         assert_eq!(hy2["protocol"]["type"], "hysteria2");
         assert_eq!(hy2["protocol"]["up_bps"], 50 * 125_000);
         assert_eq!(hy2["protocol"]["down_bps"], 200 * 125_000);
         assert_eq!(hy2["protocol"]["transport"]["obfs"]["type"], "salamander");
-        assert_eq!(hy2["protocol"]["transport"]["obfs"]["password"], "obfs-secret");
+        assert_eq!(
+            hy2["protocol"]["transport"]["obfs"]["password"],
+            "obfs-secret"
+        );
 
         let trojan = find_ob("TROJAN-GRPC");
         assert_eq!(trojan["protocol"]["type"], "trojan");
         assert_eq!(trojan["protocol"]["sni"], "trojan.example.com");
         assert_eq!(trojan["protocol"]["client_fingerprint"], "safari");
-        assert_eq!(trojan["protocol"]["grpc"]["service_names"], json!(["tun-grpc"]));
+        assert_eq!(
+            trojan["protocol"]["grpc"]["service_names"],
+            json!(["tun-grpc"])
+        );
 
         let vmess = find_ob("VMESS-WS");
         assert_eq!(vmess["protocol"]["type"], "vmess");
@@ -10723,7 +12176,10 @@ proxy-groups:
         let groups = parsed.content["outbound_groups"].as_array().unwrap();
         let relay = groups.iter().find(|g| g["tag"] == "LANDING-SOCKS").unwrap();
         assert_eq!(relay["type"], "relay");
-        assert_eq!(relay["proxies"], json!(["VLESS-WS", "LANDING-SOCKS__landing"]));
+        assert_eq!(
+            relay["proxies"],
+            json!(["VLESS-WS", "LANDING-SOCKS__landing"])
+        );
 
         let auto_group = groups.iter().find(|g| g["tag"] == "Auto").unwrap();
         assert_eq!(auto_group["type"], "url_test");
@@ -10808,8 +12264,14 @@ FINAL,Proxy
         let find_ob = |tag: &str| outbounds.iter().find(|o| o["tag"] == tag).unwrap();
         assert_eq!(find_ob("SS-HK")["protocol"]["type"], "shadowsocks");
         assert_eq!(find_ob("VMESS-JP")["protocol"]["type"], "vmess");
-        assert_eq!(find_ob("VMESS-JP")["protocol"]["ws"]["host"], "jp.example.com");
-        assert_eq!(find_ob("VMESS-JP")["protocol"]["ws"]["headers"]["X-Tag"], "demo");
+        assert_eq!(
+            find_ob("VMESS-JP")["protocol"]["ws"]["host"],
+            "jp.example.com"
+        );
+        assert_eq!(
+            find_ob("VMESS-JP")["protocol"]["ws"]["headers"]["X-Tag"],
+            "demo"
+        );
         assert_eq!(find_ob("TROJAN-SG")["protocol"]["type"], "trojan");
         assert_eq!(find_ob("TROJAN-SG")["protocol"]["insecure"], true);
         assert_eq!(
@@ -10904,16 +12366,12 @@ proxy-groups:
             std::sync::Arc::new(|_| None),
         );
 
-        let err = prepare_parsed_subscription(
-            &state,
-            &sub,
-            parsed,
-            "Clash.Meta".into(),
-            resolver,
-            None,
-        )
-        .await
-        .expect_err("loopback proxy-provider must be rejected under default PublicOnly policy");
+        let err =
+            prepare_parsed_subscription(&state, &sub, parsed, "Clash.Meta".into(), resolver, None)
+                .await
+                .expect_err(
+                    "loopback proxy-provider must be rejected under default PublicOnly policy",
+                );
         assert!(err.message.contains("无可用代理节点"));
         assert!(
             matches!(listener.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
@@ -11039,7 +12497,10 @@ proxies:
         })
         .to_string();
         let sb_parsed = parse_subscription_content(&sb_mixed, "sing-box").unwrap();
-        assert_eq!(advanced::proxy_node_tags(&sb_parsed.content), vec!["SB-Good-Reality"]);
+        assert_eq!(
+            advanced::proxy_node_tags(&sb_parsed.content),
+            vec!["SB-Good-Reality"]
+        );
 
         let sb_only_bad = json!({
             "outbounds": [
@@ -11131,7 +12592,8 @@ proxy-groups:
       - "Hop-B"
       - "Landing-A"
 "#;
-        let parsed = parse_subscription_content_with_options(clash_cascade, "clash", false).unwrap();
+        let parsed =
+            parse_subscription_content_with_options(clash_cascade, "clash", false).unwrap();
         let tags = advanced::proxy_node_tags(&parsed.content);
         assert_eq!(tags, vec!["Normal-HK"]);
         let proxy_members = parsed.content["outbound_groups"][0]["outbounds"]
@@ -11234,29 +12696,27 @@ proxy-groups:
                 }
             ]
         });
-        let provider_nodes = vec![
-            (
-                "PoolA".to_string(),
-                vec![
-                    ConvertedClashProxy {
-                        tag: "HKK-01".to_string(),
-                        outbound: json!({
-                            "tag": "HKK-01",
-                            "protocol": { "type": "direct" }
-                        }),
-                        dialer_proxy: None,
-                    },
-                    ConvertedClashProxy {
-                        tag: "HK-01".to_string(),
-                        outbound: json!({
-                            "tag": "HK-01",
-                            "protocol": { "type": "direct" }
-                        }),
-                        dialer_proxy: None,
-                    },
-                ],
-            ),
-        ];
+        let provider_nodes = vec![(
+            "PoolA".to_string(),
+            vec![
+                ConvertedClashProxy {
+                    tag: "HKK-01".to_string(),
+                    outbound: json!({
+                        "tag": "HKK-01",
+                        "protocol": { "type": "direct" }
+                    }),
+                    dialer_proxy: None,
+                },
+                ConvertedClashProxy {
+                    tag: "HK-01".to_string(),
+                    outbound: json!({
+                        "tag": "HK-01",
+                        "protocol": { "type": "direct" }
+                    }),
+                    dialer_proxy: None,
+                },
+            ],
+        )];
         let (converted, _) =
             convert_clash_to_zero_with_providers(&clash_root, false, &provider_nodes).unwrap();
         assert_eq!(
@@ -11378,20 +12838,25 @@ rules:
                         }
                     }
                 }
-                seen_for_server.lock().unwrap().push((path.clone(), ua.clone()));
+                seen_for_server
+                    .lock()
+                    .unwrap()
+                    .push((path.clone(), ua.clone()));
 
                 if path == "/manual" {
                     let _ = stream.write_all(
                         b"HTTP/1.1 403 Forbidden\r\nContent-Length: 9\r\nConnection: close\r\n\r\nforbidden",
                     );
                 } else if ua == "Clash.Meta" {
-                    let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
+                    let _ =
+                        stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
                 } else if ua == "mihomo/1.19.28" {
                     let _ = stream.write_all(
                         b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
                     );
                 } else if ua == "clash-verge/v2.2.3" {
-                    let header = b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n";
+                    let header =
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\n";
                     let _ = stream.write_all(header);
                     let _ = stream.write_all(&[0xff, 0xfe, 0x80, 0x81]);
                 } else {
@@ -11646,8 +13111,13 @@ rules:
         sub.user_agent = Some("SecretManualTokenUA/9.9".into());
         sub.use_proxy = Some(false);
         crate::services::app_database::save_domain_data(&dir, &[], &[sub.clone()]).unwrap();
-        let state =
-            AppState::with_domain_data(Default::default(), vec![], vec![sub.clone()], vec![], vec![]);
+        let state = AppState::with_domain_data(
+            Default::default(),
+            vec![],
+            vec![sub.clone()],
+            vec![],
+            vec![],
+        );
 
         tauri::async_runtime::block_on(async {
             let _ = sync_with_publish(&state, sub, |input| {
@@ -11879,8 +13349,9 @@ proxies:
             let yaml = format!(
                 "{base_proxies}proxy-groups:\n  - name: \"Proxy\"\n    type: select\n    include-all-proxies: true\n    {bad_group_field}\n"
             );
-            let err = parse_subscription_content_with_options(&yaml, "clash", false)
-                .expect_err(&format!("non-string proxy-group {bad_group_field} must fail"));
+            let err = parse_subscription_content_with_options(&yaml, "clash", false).expect_err(
+                &format!("non-string proxy-group {bad_group_field} must fail"),
+            );
             assert_eq!(err.code, "invalid_argument");
         }
 
@@ -11893,8 +13364,9 @@ proxies:
             let yaml = format!(
                 "proxy-providers:\n  SubA:\n    type: http\n    url: https://provider.example.com/list.yaml\n    {bad_provider_field}\nproxy-groups:\n  - name: \"Proxy\"\n    type: select\n    use:\n      - SubA\n"
             );
-            let err = parse_subscription_content_with_options(&yaml, "clash", false)
-                .expect_err(&format!("non-string proxy-provider {bad_provider_field} must fail"));
+            let err = parse_subscription_content_with_options(&yaml, "clash", false).expect_err(
+                &format!("non-string proxy-provider {bad_provider_field} must fail"),
+            );
             assert_eq!(err.code, "invalid_argument");
         }
 
@@ -11998,13 +13470,21 @@ proxies:
                 }
             })
             .await
-            .unwrap_or_else(|e| panic!("case {case_name} must fall back to next UA and succeed: {}", e.message));
+            .unwrap_or_else(|e| {
+                panic!(
+                    "case {case_name} must fall back to next UA and succeed: {}",
+                    e.message
+                )
+            });
 
             server.join().unwrap();
             assert_eq!(synced.node_count, Some(1), "case {case_name}");
             let uas = seen_uas.lock().unwrap().clone();
             assert_eq!(uas.len(), 2, "case {case_name} should attempt 2 UAs");
-            assert_ne!(uas[0], uas[1], "case {case_name} must switch UA on fallback");
+            assert_ne!(
+                uas[0], uas[1],
+                "case {case_name} must switch UA on fallback"
+            );
         }
 
         // Non-empty 200 body with empty ETag header is still rejected when adopting validators.
@@ -12143,7 +13623,14 @@ proxies:
         );
 
         // 2. sing-box: non-string or empty route.final and selector.default must fail instead of auto-deriving.
-        for bad_final in [json!(""), json!("   "), json!(["Good-SS"]), json!(123), json!(true), json!(null)] {
+        for bad_final in [
+            json!(""),
+            json!("   "),
+            json!(["Good-SS"]),
+            json!(123),
+            json!(true),
+            json!(null),
+        ] {
             let payload = json!({
                 "outbounds": [
                     {
@@ -12164,7 +13651,13 @@ proxies:
             );
         }
 
-        for bad_default in [json!(""), json!("   "), json!(["Good-SS"]), json!(42), json!(false)] {
+        for bad_default in [
+            json!(""),
+            json!("   "),
+            json!(["Good-SS"]),
+            json!(42),
+            json!(false),
+        ] {
             let payload = json!({
                 "outbounds": [
                     {
@@ -12207,7 +13700,10 @@ proxies:
         })
         .to_string();
         let sb_builtin_ok = parse_subscription_content(&sb_builtin_direct, "sing-box").unwrap();
-        assert_eq!(sb_builtin_ok.content["route"]["final"]["outbound"], "direct");
+        assert_eq!(
+            sb_builtin_ok.content["route"]["final"]["outbound"],
+            "direct"
+        );
 
         // 3. Surge: skipped proxy named DIRECT/REJECT must NOT fall back to built-in direct/block.
         let surge_skipped_direct = "\
@@ -12258,7 +13754,10 @@ Good-SS = ss, 198.51.100.10, 8388, encrypt-method=aes-256-gcm, password=secret
 FINAL,DIRECT
 ";
         let surge_builtin_ok = parse_subscription_content(surge_builtin_direct, "surge").unwrap();
-        assert_eq!(surge_builtin_ok.content["route"]["final"]["outbound"], "direct");
+        assert_eq!(
+            surge_builtin_ok.content["route"]["final"]["outbound"],
+            "direct"
+        );
     }
 
     #[test]
@@ -12577,8 +14076,8 @@ FINAL,Landing
     }
 
     #[test]
-    fn singbox_and_surge_block_order_independent_builtin_fallback_and_skipped_direct_alias_override()
-    {
+    fn singbox_and_surge_block_order_independent_builtin_fallback_and_skipped_direct_alias_override(
+    ) {
         // 1a. sing-box: earlier group referencing `pAsS` must NOT fall back to built-in `direct`
         // when a LATER group is declared as `PASS` whose members are all missing.
         let sb_pass_later_missing_with_good = json!({
@@ -12960,9 +14459,8 @@ proxies:
 rules:
   - MATCH,PASS
 ";
-        let clash_parsed =
-            parse_subscription_content(clash_valid_pass_node_case_mismatch, "clash")
-                .expect("Clash PASS remains usable when case-mismatched Landing is dropped");
+        let clash_parsed = parse_subscription_content(clash_valid_pass_node_case_mismatch, "clash")
+            .expect("Clash PASS remains usable when case-mismatched Landing is dropped");
         let clash_tags: Vec<&str> = clash_parsed.content["outbounds"]
             .as_array()
             .unwrap()
@@ -13035,6 +14533,941 @@ rules:
             }),
             "exact-case PASS must produce a relay outbound group for Landing"
         );
+    }
+
+    #[tokio::test]
+    async fn clash_omg_local_isomorphic_subscription_imports_and_validates_end_to_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::default();
+        {
+            let mut rules = state.rule_sets().lock().unwrap();
+            crate::services::builtin_rules::install_defaults_in(dir.path(), &mut rules).unwrap();
+        }
+
+        let clash_yaml = r#"
+proxies:
+  - name: "Edge-VLESS-01"
+    type: vless
+    server: 203.0.113.10
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+    tls: true
+    servername: edge1.example.com
+    client-fingerprint: chrome
+    network: ws
+    ws-opts:
+      path: "/ws"
+      headers:
+        Host: edge1.example.com
+  - name: "Edge-VLESS-02"
+    type: vless
+    server: 203.0.113.11
+    port: 443
+    uuid: 22222222-3333-4444-5555-666666666666
+    tls: true
+    servername: edge2.example.com
+proxy-groups:
+  - name: "Proxy"
+    type: select
+    proxies:
+      - "Edge-VLESS-01"
+      - "Edge-VLESS-02"
+      - "DIRECT"
+rules:
+  - IP-CIDR,127.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
+  - IP-CIDR,172.16.0.0/12,DIRECT,no-resolve
+  - IP-CIDR,192.168.0.0/16,DIRECT,no-resolve
+  - IP-CIDR,100.64.0.0/10,DIRECT,no-resolve
+  - IP-CIDR6,::1/128,DIRECT,no-resolve
+  - IP-CIDR6,fc00::/7,DIRECT,no-resolve
+  - GEOSITE,private,DIRECT
+  - GEOSITE,cn,DIRECT
+  - GEOIP,private,DIRECT,no-resolve
+  - GEOIP,CN,DIRECT,no-resolve
+  - MATCH,Proxy
+"#;
+
+        let parsed = parse_subscription_content(clash_yaml, "clash")
+            .expect("OMG-Local isomorphic Clash YAML must parse");
+        assert!(
+            parsed.rule_providers.is_empty(),
+            "built-in GEOSITE/GEOIP rules must not require external network rule-providers"
+        );
+
+        let mut sub = subscription_with_target("sub-omg-test", Some("profile-omg-test"));
+        sub.name = "OMG-Synthetic".into();
+        sub.url = "https://sub.example.com/omg.yaml".into();
+        sub.format = "clash".into();
+        sub.preserve_rules = Some(true);
+        let route_resolver = build_subscription_route_resolver(&state, Some(false));
+        let prepared = prepare_parsed_subscription(
+            &state,
+            &sub,
+            parsed,
+            "Clash.Meta".into(),
+            route_resolver,
+            None,
+        )
+        .await
+        .expect("OMG-Local isomorphic subscription must prepare offline using built-in ZRS");
+
+        // Verify built-in ZRS definitions were materialized into route.rule_sets.
+        let rule_sets = prepared.content["route"]["rule_sets"].as_array().unwrap();
+        let tags: std::collections::BTreeSet<&str> = rule_sets
+            .iter()
+            .filter_map(|rs| rs["tag"].as_str())
+            .collect();
+        assert!(tags.contains(crate::services::builtin_rules::SUBSCRIPTION_TAG_CN_DOMAIN));
+        assert!(tags.contains(crate::services::builtin_rules::SUBSCRIPTION_TAG_PRIVATE_IP));
+        assert!(tags.contains(crate::services::builtin_rules::SUBSCRIPTION_TAG_CN_IP));
+        for rs in rule_sets {
+            let path = rs["path"].as_str().unwrap();
+            assert!(
+                std::path::Path::new(path).is_file(),
+                "materialized built-in ZRS artifact must exist on disk: {path}"
+            );
+        }
+
+        // Verify route_integrity, rule_references, validate_profile_before_persist, and RuntimeConfig::parse.
+        crate::services::route_integrity::validate(&prepared.content).unwrap();
+        let mut runtime_check = prepared.content.clone();
+        ensure_clash_local_inbound(&mut runtime_check, None, "127.0.0.1", 7890).unwrap();
+        crate::configuration::rule_references::scan(&runtime_check).unwrap();
+        zero_config::RuntimeConfig::parse(&runtime_check.to_string())
+            .expect("OMG-Local isomorphic config must pass Zero Core RuntimeConfig::parse");
+
+        let profile = ProxyConfigProfile {
+            id: "profile-omg-test".into(),
+            name: "OMG-Synthetic".into(),
+            kernel: "zero".into(),
+            format: "json".into(),
+            path: None,
+            content: Some(runtime_check),
+            active: true,
+            preserve_rules: Some(true),
+            prefer_profile_dns: None,
+            policy_selections: Default::default(),
+            managed_source: None,
+            updated_at_unix_ms: 1,
+            capabilities: Default::default(),
+        };
+        crate::services::proxy_config::validate_profile_before_persist(
+            &state,
+            std::slice::from_ref(&profile),
+            std::slice::from_ref(&sub),
+            &profile,
+        )
+        .expect("OMG-Local isomorphic profile must pass validate_profile_before_persist");
+    }
+
+    #[tokio::test]
+    async fn clash_large_subscription_isomorphic_to_20k_rules_compacts_and_validates_fast() {
+        use std::fmt::Write as _;
+        use std::time::Instant;
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::default();
+        {
+            let mut rules = state.rule_sets().lock().unwrap();
+            crate::services::builtin_rules::install_defaults_in(dir.path(), &mut rules).unwrap();
+        }
+
+        let mut yaml = String::with_capacity(1_200_000);
+        yaml.push_str("port: 7890\nallow-lan: true\nmode: rule\nproxies:\n");
+        let mut proxy_names = Vec::new();
+        for idx in 0..60usize {
+            // Include unquoted colons like `1:2` in some proxy names (valid YAML 1.2 plain scalar).
+            let name = if idx % 10 == 0 {
+                format!("Region-{idx:02} | Tier 1:2 | Edge")
+            } else {
+                format!("Region-{idx:02} | Edge")
+            };
+            let _ = writeln!(
+                yaml,
+                "  - {{name: {name}, type: vless, server: 203.0.113.{}, port: 443, uuid: 11111111-2222-3333-4444-55555555{:04x}, tls: true, skip-cert-verify: false, servername: edge-{idx}.example.com, client-fingerprint: chrome, network: ws, ws-opts: {{path: \"/?ed=2048\", headers: {{Host: edge-{idx}.example.com}}}}, ech-opts: {{enable: true, query-server-name: dns.example.com}}}}",
+                (idx % 200) + 1,
+                idx
+            );
+            proxy_names.push(name);
+        }
+
+        yaml.push_str("proxy-groups:\n");
+        yaml.push_str("  - name: \"Proxy-Main\"\n    type: select\n    proxies:\n      - \"Auto-Best\"\n      - \"LB-Hash\"\n      - \"LB-RR\"\n      - \"LB-Rand\"\n");
+        for name in &proxy_names[..10] {
+            let _ = writeln!(yaml, "      - \"{name}\"");
+        }
+        yaml.push_str("  - name: \"Auto-Best\"\n    type: url-test\n    url: https://www.gstatic.com/generate_204\n    interval: 300\n    tolerance: 50\n    proxies:\n");
+        for name in &proxy_names[..20] {
+            let _ = writeln!(yaml, "      - \"{name}\"");
+        }
+        yaml.push_str("  - name: \"LB-Hash\"\n    type: load-balance\n    strategy: consistent-hashing\n    url: https://www.gstatic.com/generate_204\n    interval: 300\n    proxies:\n");
+        for name in &proxy_names[20..40] {
+            let _ = writeln!(yaml, "      - \"{name}\"");
+        }
+        yaml.push_str("  - name: \"LB-RR\"\n    type: load-balance\n    strategy: round-robin\n    proxies:\n");
+        for name in &proxy_names[40..50] {
+            let _ = writeln!(yaml, "      - \"{name}\"");
+        }
+        yaml.push_str(
+            "  - name: \"LB-Rand\"\n    type: load-balance\n    strategy: random\n    proxies:\n",
+        );
+        for name in &proxy_names[50..60] {
+            let _ = writeln!(yaml, "      - \"{name}\"");
+        }
+        yaml.push_str("  - name: \"CF-CDN\"\n    type: select\n    proxies:\n      - \"Proxy-Main\"\n      - \"DIRECT\"\n");
+        yaml.push_str("  - name: \"Global-Direct\"\n    type: select\n    proxies:\n      - \"DIRECT\"\n      - \"Proxy-Main\"\n");
+
+        yaml.push_str("rules:\n");
+        // 92 PROCESS-NAME rules
+        for i in 0..92usize {
+            let _ = writeln!(yaml, "  - PROCESS-NAME,app-{i}.exe,Global-Direct");
+        }
+        // 7847 DOMAIN rules across multiple groups
+        for i in 0..4000usize {
+            let _ = writeln!(yaml, "  - DOMAIN,host-{i}.alpha.example.com,Proxy-Main");
+        }
+        for i in 0..3847usize {
+            let _ = writeln!(yaml, "  - DOMAIN,host-{i}.beta.example.com,Global-Direct");
+        }
+        // 9984 DOMAIN-SUFFIX rules
+        for i in 0..5000usize {
+            let _ = writeln!(yaml, "  - DOMAIN-SUFFIX,svc-{i}.example.org,Proxy-Main");
+        }
+        for i in 0..4984usize {
+            let _ = writeln!(
+                yaml,
+                "  - DOMAIN-SUFFIX,local-{i}.example.net,Global-Direct"
+            );
+        }
+        // 108 DOMAIN-KEYWORD rules
+        for i in 0..108usize {
+            let _ = writeln!(yaml, "  - DOMAIN-KEYWORD,kw-{i}-token,Proxy-Main");
+        }
+        // 1804 IP-CIDR 4-segment rules with no-resolve
+        for i in 0..1804usize {
+            let a = (i / 256) % 200 + 1;
+            let b = i % 256;
+            let _ = writeln!(
+                yaml,
+                "  - IP-CIDR,198.{a}.{b}.0/24,Global-Direct,no-resolve"
+            );
+        }
+        // 14 IP-CIDR6 4-segment rules with no-resolve
+        for i in 0..14usize {
+            let _ = writeln!(
+                yaml,
+                "  - IP-CIDR6,2001:db8:{i:x}::/48,Global-Direct,no-resolve"
+            );
+        }
+        // GEOIP rules + MATCH
+        yaml.push_str("  - GEOIP,cloudflare,CF-CDN\n");
+        yaml.push_str("  - GEOIP,CN,Global-Direct\n");
+        yaml.push_str("  - MATCH,Proxy-Main\n");
+
+        let started = Instant::now();
+        let parsed = parse_subscription_content(&yaml, "clash")
+            .expect("20k-rule Clash subscription must parse");
+        let parse_ms = started.elapsed().as_millis();
+        assert!(parsed.rule_providers.is_empty());
+
+        // Adjacent coalescing must drastically compact 19,851 rules while preserving order.
+        let rules = parsed.content["route"]["rules"].as_array().unwrap();
+        assert!(
+            rules.len() <= 15,
+            "19,851 adjacent rules should coalesce into <= 15 rules, got {}",
+            rules.len()
+        );
+        assert_eq!(rules[0]["condition"]["type"], "process_name");
+        assert_eq!(
+            rules[0]["condition"]["values"].as_array().unwrap().len(),
+            92
+        );
+        // Check load-balance strategy normalization.
+        let groups = parsed.content["outbound_groups"].as_array().unwrap();
+        let lb_hash = groups.iter().find(|g| g["tag"] == "LB-Hash").unwrap();
+        assert_eq!(lb_hash["strategy"], "round_robin");
+        let lb_rr = groups.iter().find(|g| g["tag"] == "LB-RR").unwrap();
+        assert_eq!(lb_rr["strategy"], "round_robin");
+        let lb_rand = groups.iter().find(|g| g["tag"] == "LB-Rand").unwrap();
+        assert_eq!(lb_rand["strategy"], "random");
+        // Check GEOIP,cloudflare expanded to official CIDRs.
+        let cf_rule = rules
+            .iter()
+            .find(|r| r["action"]["outbound"] == "CF-CDN")
+            .unwrap();
+        assert_eq!(cf_rule["condition"]["type"], "ip");
+        assert_eq!(
+            cf_rule["condition"]["values"].as_array().unwrap().len(),
+            CLOUDFLARE_CIDRS.len()
+        );
+
+        let mut sub = subscription_with_target("sub-large-test", Some("profile-large-test"));
+        sub.name = "Large-Synthetic".into();
+        sub.url = "https://sub.example.com/large.yaml".into();
+        sub.format = "clash".into();
+        sub.preserve_rules = Some(true);
+        let route_resolver = build_subscription_route_resolver(&state, Some(false));
+        let prepared = prepare_parsed_subscription(
+            &state,
+            &sub,
+            parsed,
+            "Clash.Meta".into(),
+            route_resolver,
+            None,
+        )
+        .await
+        .expect("20k-rule subscription must prepare cleanly");
+
+        let mut runtime_check = prepared.content.clone();
+        ensure_clash_local_inbound(&mut runtime_check, None, "127.0.0.1", 7890).unwrap();
+        let serialized = runtime_check.to_string();
+        assert!(
+            serialized.len() < crate::kernel::transport::MAX_FRAME_BYTES,
+            "coalesced 20k-rule JSON ({} bytes) must fit comfortably inside kernel frame limit ({})",
+            serialized.len(),
+            crate::kernel::transport::MAX_FRAME_BYTES
+        );
+        crate::services::route_integrity::validate(&runtime_check).unwrap();
+        crate::configuration::rule_references::scan(&runtime_check).unwrap();
+
+        let validate_started = Instant::now();
+        zero_config::RuntimeConfig::parse(&serialized)
+            .expect("20k-rule config must pass Zero Core RuntimeConfig::parse");
+        let validate_ms = validate_started.elapsed().as_millis();
+
+        let profile = ProxyConfigProfile {
+            id: "profile-large-test".into(),
+            name: "Large-Synthetic".into(),
+            kernel: "zero".into(),
+            format: "json".into(),
+            path: None,
+            content: Some(runtime_check),
+            active: true,
+            preserve_rules: Some(true),
+            prefer_profile_dns: None,
+            policy_selections: Default::default(),
+            managed_source: None,
+            updated_at_unix_ms: 1,
+            capabilities: Default::default(),
+        };
+        crate::services::proxy_config::validate_profile_before_persist(
+            &state,
+            std::slice::from_ref(&profile),
+            std::slice::from_ref(&sub),
+            &profile,
+        )
+        .expect("20k-rule profile must pass validate_profile_before_persist");
+
+        // Keep an upper bound check to catch accidental O(N^2) or unchunked regex regressions.
+        assert!(
+            parse_ms < 15_000 && validate_ms < 15_000,
+            "20k-rule parse ({parse_ms}ms) and RuntimeConfig::parse ({validate_ms}ms) must stay fast"
+        );
+    }
+
+    #[test]
+    fn clash_expanded_rule_types_options_compound_rules_and_strict_rejections() {
+        let valid_yaml = r#"
+proxies:
+  - {name: "Node-A", type: ss, server: 203.0.113.1, port: 8388, cipher: aes-256-gcm, password: secret}
+proxy-groups:
+  - {name: "Proxy", type: select, proxies: ["Node-A", "DIRECT"]}
+rule-providers:
+  custom_set:
+    type: http
+    behavior: domain
+    format: yaml
+    url: "https://rules.example.com/custom.yaml"
+    interval: 3600
+rules:
+  - PROCESS-NAME,curl,DIRECT
+  - PROCESS-PATH,/usr/bin/ssh,DIRECT
+  - DST-PORT,443,Proxy
+  - DST-PORT,8000-8080/9000,Proxy
+  - SRC-PORT,5353,DIRECT
+  - SRC-IP-CIDR,192.168.1.0/24,DIRECT,no-resolve
+  - SRC-IP-CIDR6,fd00::/8,DIRECT,no-resolve
+  - IP-CIDR,10.20.0.0/16,DIRECT,no-resolve,src
+  - NETWORK,UDP,Proxy
+  - DOMAIN-REGEX,^api-[0-9]+\.example\.com$,Proxy
+  - GEOIP,US,Proxy,no-resolve
+  - GEOIP,telegram,Proxy,no-resolve
+  - GEOSITE,gfw,Proxy
+  - GEOSITE,geolocation-!cn,Proxy
+  - GEOSITE,apple,DIRECT
+  - RULE-SET,custom_set,Proxy,no-resolve
+  - AND,((DOMAIN-SUFFIX,example.com),(NETWORK,TCP)),Proxy
+  - OR,((DST-PORT,80),(DST-PORT,443)),Proxy
+  - NOT,((RULE-SET,custom_set)),DIRECT
+  - DOMAIN,first.example,Proxy
+  - DOMAIN,middle.example,DIRECT
+  - DOMAIN,third.example,Proxy
+  - MATCH,Proxy
+"#;
+        let parsed = parse_subscription_content(valid_yaml, "clash")
+            .expect("expanded Clash rules must convert cleanly");
+        let rules = parsed.content["route"]["rules"].as_array().unwrap();
+
+        // Adjacent priority preservation: Proxy -> DIRECT -> Proxy must NOT merge across outbounds.
+        let tail = &rules[rules.len() - 3..];
+        assert_eq!(tail[0]["action"]["outbound"], "Proxy");
+        assert_eq!(tail[0]["condition"]["values"][0], "(?i)^first\\.example$");
+        assert_eq!(tail[1]["action"]["outbound"], "direct");
+        assert_eq!(tail[1]["condition"]["values"][0], "(?i)^middle\\.example$");
+        assert_eq!(tail[2]["action"]["outbound"], "Proxy");
+        assert_eq!(tail[2]["condition"]["values"][0], "(?i)^third\\.example$");
+
+        // Verify IP-CIDR with `src` flag becomes `source_ip` (coalesced with preceding SRC-IP-CIDR/6).
+        let source_ip_rule = rules
+            .iter()
+            .find(|r| r["condition"]["type"] == "source_ip")
+            .unwrap();
+        let src_vals: Vec<&str> = source_ip_rule["condition"]["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        assert_eq!(src_vals, vec!["192.168.1.0/24", "fd00::/8", "10.20.0.0/16"]);
+
+        // Verify DST-PORT single + range + slash list coalescing.
+        let dst_port_rule = rules
+            .iter()
+            .find(|r| r["condition"]["type"] == "port")
+            .unwrap();
+        assert_eq!(
+            dst_port_rule["condition"]["values"],
+            json!([443, "8000-8080", 9000])
+        );
+
+        // Verify synthesized remote GEOSITE provider for non-builtin slug `apple`.
+        assert!(parsed.rule_providers.iter().any(|p| {
+            p.tag == "znet-geosite-apple"
+                && p.url
+                    == "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/apple.yaml"
+                && p.format == "clash-domain-yaml"
+        }));
+        assert!(parsed.rule_providers.iter().any(|p| p.tag == "custom_set"));
+
+        // Verify compound AND/OR/NOT conditions pass Zero Core RuntimeConfig::parse & rule_references::scan.
+        let mut runtime_check = parsed.content.clone();
+        ensure_clash_local_inbound(&mut runtime_check, None, "127.0.0.1", 7890).unwrap();
+        let mut defs = Vec::new();
+        for tag in parsed.pending_rule_set_tags() {
+            defs.push(json!({
+                "tag": tag,
+                "type": "file",
+                "path": format!("/tmp/znet-test-{tag}.zrs"),
+                "format": "zrs"
+            }));
+        }
+        runtime_check["route"]["rule_sets"] = Value::Array(defs);
+        crate::services::route_integrity::validate(&runtime_check).unwrap();
+        crate::configuration::rule_references::scan(&runtime_check).unwrap();
+        zero_config::RuntimeConfig::parse(&runtime_check.to_string())
+            .expect("expanded Clash rules must pass Zero Core RuntimeConfig::parse");
+
+        // Strict fail-closed rejection cases: never silently drop unknown flags or invalid rules.
+        let invalid_rules = [
+            "IP-CIDR,10.0.0.0/8,DIRECT,unknown-flag",
+            "IP-CIDR,10.0.0.0/8,DIRECT,",
+            "GEOIP,CN,DIRECT,src",
+            "DOMAIN,example.com,DIRECT,no-resolve",
+            "DOMAIN,example.com,DIRECT,src",
+            "IP-CIDR,not-a-cidr,DIRECT,no-resolve",
+            "IP-CIDR,10.0.0.0/33,DIRECT,no-resolve",
+            "DST-PORT,0,DIRECT",
+            "DST-PORT,9000-8000,DIRECT",
+            "DST-PORT,70000,DIRECT",
+            "NETWORK,sctp,DIRECT",
+            "GEOIP,not-a-country,DIRECT",
+            "GEOSITE,../etc/passwd,DIRECT",
+            "AND,((DOMAIN,example.com),Proxy",
+            "MATCH,Proxy,extra-segment",
+        ];
+        for bad_rule in invalid_rules {
+            let bad_yaml = format!(
+                "proxies:\n  - {{name: Node-A, type: ss, server: 203.0.113.1, port: 8388, cipher: aes-256-gcm, password: secret}}\nproxy-groups:\n  - {{name: Proxy, type: select, proxies: [Node-A, DIRECT]}}\nrules:\n  - {bad_rule}\n  - MATCH,Proxy\n"
+            );
+            assert!(
+                parse_subscription_content(&bad_yaml, "clash").is_err(),
+                "invalid Clash rule `{bad_rule}` must be rejected fail-closed"
+            );
+        }
+    }
+
+    #[test]
+    fn sanitized_apply_error_preserves_safe_diagnostics_without_leaking_secrets() {
+        let canary = "https://sub.example.com/secret?token=canary-secret-123&pass=xyz";
+        let cases = [
+            (
+                AppError::invalid_argument(format!(
+                    "订阅第 42 条规则无法完整转换：不支持的规则类型、参数或目标；{canary}"
+                )),
+                "第 42 条分流规则不受支持或格式无效，未应用新配置",
+            ),
+            (
+                AppError::invalid_argument(format!(
+                    "配置内容校验未通过（部分代理节点参数无效或不受支持），未应用新配置 {canary}"
+                )),
+                "配置内容校验未通过（部分代理节点参数无效或不受支持），未应用新配置",
+            ),
+            (
+                AppError::invalid_argument(format!(
+                    "配置组合后的 Zero 原生校验未通过，已保留旧确认材料 {canary}"
+                )),
+                "配置内容校验未通过（存在不支持的协议或字段格式错误），未应用新配置",
+            ),
+            (
+                AppError {
+                    code: "rule_set_dependency_unavailable",
+                    message: format!("规则集不可用 {canary}"),
+                    details: Some(json!({ "url": canary })),
+                },
+                "规则集依赖不可用",
+            ),
+            (
+                AppError {
+                    code: "rule_set_dependency_unavailable",
+                    message: format!(
+                        "部分远端规则集无法直连下载，请开启「使用代理拉取订阅」或稍后重试，未应用新配置 {canary}"
+                    ),
+                    details: Some(json!({ "url": canary })),
+                },
+                "部分远端规则集无法直连下载，请开启「使用代理拉取订阅」或稍后重试，未应用新配置",
+            ),
+            (
+                AppError {
+                    code: "rule_reference_invalid",
+                    message: format!("bad ref {canary}"),
+                    details: Some(json!({ "secret": canary })),
+                },
+                "分流规则或规则集引用校验未通过，未应用新配置",
+            ),
+            (
+                AppError::invalid_argument(format!("unclassified raw error with {canary}")),
+                "配置内容或规则依赖校验未通过，未应用新配置",
+            ),
+        ];
+        for (input, expected_substr) in cases {
+            let out = sanitized_apply_error(input);
+            assert!(out.details.is_none());
+            assert!(
+                out.message.contains(expected_substr),
+                "expected `{}` to contain `{expected_substr}`",
+                out.message
+            );
+            assert!(
+                !out.message.contains("旧确认材料")
+                    && !out.message.contains("Zero 原生校验")
+                    && !out.message.contains("Zero 内核原生校验"),
+                "user-facing message must not expose internal jargon: {}",
+                out.message
+            );
+            assert!(
+                !out.message.contains("canary") && !out.message.contains("https://"),
+                "sanitized message must never leak secret material: {}",
+                out.message
+            );
+        }
+    }
+
+    #[test]
+    fn local_clash_yaml_with_builtin_geo_rules_validates_through_rule_overlay() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::default();
+        {
+            let mut rules = state.rule_sets().lock().unwrap();
+            crate::services::builtin_rules::install_defaults_in(dir.path(), &mut rules).unwrap();
+        }
+        let clash_yaml = r#"
+proxies:
+  - {name: "Node-Local", type: ss, server: 203.0.113.50, port: 8388, cipher: aes-256-gcm, password: secret}
+proxy-groups:
+  - {name: "Proxy", type: select, proxies: ["Node-Local", "DIRECT"]}
+rules:
+  - GEOSITE,private,DIRECT
+  - GEOSITE,cn,DIRECT
+  - GEOIP,private,DIRECT,no-resolve
+  - GEOIP,CN,DIRECT,no-resolve
+  - MATCH,Proxy
+"#;
+        let parsed = parse_subscription_content(clash_yaml, "clash").unwrap();
+        assert!(!parsed.has_rule_providers());
+        let mut content = parsed.content;
+        ensure_clash_local_inbound(&mut content, None, "127.0.0.1", 7890).unwrap();
+        let profile = ProxyConfigProfile {
+            id: "local-clash-geo".into(),
+            name: "Local-Clash-Geo".into(),
+            kernel: "zero".into(),
+            format: "json".into(),
+            path: None,
+            content: Some(content),
+            active: true,
+            preserve_rules: Some(true),
+            prefer_profile_dns: None,
+            policy_selections: Default::default(),
+            managed_source: None,
+            updated_at_unix_ms: 1,
+            capabilities: Default::default(),
+        };
+        crate::services::proxy_config::validate_profile_before_persist(
+            &state,
+            std::slice::from_ref(&profile),
+            &[],
+            &profile,
+        )
+        .expect(
+            "local Clash YAML using built-in GEOSITE/GEOIP must materialize and pass validation",
+        );
+    }
+
+    #[test]
+    fn clash_mieru_hysteria2_obfs_and_unsupported_protocols_validate_cleanly_for_zero() {
+        let state = AppState::default();
+        let clash_yaml = r#"
+mixed-port: 7890
+proxies:
+  - name: "Mieru-TCP-01"
+    type: mieru
+    server: 203.0.113.20
+    port: 8443
+    transport: TCP
+    username: demo-user
+    password: demo-password
+    multiplexing: MULTIPLEXING_LOW
+  - name: "Mieru-UDP-02"
+    type: mieru
+    server: 203.0.113.21
+    port: 8444
+    transport: UDP
+    password: demo-password
+    mtu: 1400
+  - name: "Hy2-Obfs-01"
+    type: hysteria2
+    server: 203.0.113.22
+    port: 443
+    password: hy2-password
+    sni: hy2.example.com
+    obfs: salamander
+    obfs-password: obfs-secret-key
+  - name: "SS-01"
+    type: ss
+    server: 203.0.113.23
+    port: 8388
+    cipher: chacha20-ietf-poly1305
+    password: ss-password
+  - name: "Info-Banner-Zero-Port"
+    type: ss
+    server: 203.0.113.24
+    port: 0
+    cipher: chacha20-ietf-poly1305
+    password: banner-password
+  - name: "Info-Banner-Bad-Uuid"
+    type: vmess
+    server: 203.0.113.25
+    port: 443
+    uuid: not-a-uuid
+    cipher: auto
+  - name: "Unsupported-HTTP"
+    type: http
+    server: 203.0.113.26
+    port: 8080
+  - name: "Unsupported-SSR"
+    type: ssr
+    server: 203.0.113.27
+    port: 8388
+    cipher: aes-256-cfb
+    password: ssr-password
+  - name: "Unsupported-AnyTLS"
+    type: anytls
+    server: 203.0.113.28
+    port: 443
+    password: anytls-password
+  - name: "Unsupported-Hy1"
+    type: hysteria
+    server: 203.0.113.29
+    port: 443
+    password: hy1-password
+proxy-groups:
+  - name: "Proxy"
+    type: select
+    proxies:
+      - "Mieru-TCP-01"
+      - "Mieru-UDP-02"
+      - "Hy2-Obfs-01"
+      - "SS-01"
+      - "Info-Banner-Zero-Port"
+      - "Info-Banner-Bad-Uuid"
+      - "Unsupported-HTTP"
+      - "Unsupported-SSR"
+      - "Unsupported-AnyTLS"
+      - "Unsupported-Hy1"
+      - "DIRECT"
+rules:
+  - DOMAIN-SUFFIX,example.com,Proxy
+  - MATCH,Proxy
+"#;
+        let parsed = parse_subscription_content(clash_yaml, "clash")
+            .expect("Clash YAML mixing mieru, hysteria2 obfs, and unsupported nodes must convert");
+        let outbounds = parsed.content["outbounds"].as_array().unwrap();
+        let mieru = outbounds
+            .iter()
+            .find(|n| n["tag"] == "Mieru-TCP-01")
+            .expect("mieru node must be converted");
+        assert_eq!(mieru["protocol"]["type"], "mieru");
+        assert_eq!(mieru["protocol"]["transport"], "tcp");
+        assert_eq!(mieru["protocol"]["username"], "demo-user");
+
+        let hy2 = outbounds
+            .iter()
+            .find(|n| n["tag"] == "Hy2-Obfs-01")
+            .expect("hysteria2 obfs node must be converted");
+        assert_eq!(hy2["protocol"]["transport"]["obfs"]["type"], "salamander");
+
+        // Unsupported / malformed nodes must be cleanly omitted and scrubbed from groups.
+        for skipped in [
+            "Info-Banner-Zero-Port",
+            "Info-Banner-Bad-Uuid",
+            "Unsupported-HTTP",
+            "Unsupported-SSR",
+            "Unsupported-AnyTLS",
+            "Unsupported-Hy1",
+        ] {
+            assert!(
+                outbounds.iter().all(|n| n["tag"] != skipped),
+                "node `{skipped}` must not be emitted into Zero outbounds"
+            );
+        }
+
+        let mut content = parsed.content;
+        ensure_clash_local_inbound(&mut content, None, "127.0.0.1", 7890).unwrap();
+        zero_config::RuntimeConfig::parse(&content.to_string())
+            .expect("converted config with mieru + hysteria2 obfs must pass RuntimeConfig::parse");
+
+        let profile = ProxyConfigProfile {
+            id: "local-clash-mieru".into(),
+            name: "Local-Clash-Mieru".into(),
+            kernel: "zero".into(),
+            format: "json".into(),
+            path: None,
+            content: Some(content),
+            active: true,
+            preserve_rules: Some(true),
+            prefer_profile_dns: None,
+            policy_selections: Default::default(),
+            managed_source: None,
+            updated_at_unix_ms: 1,
+            capabilities: Default::default(),
+        };
+        crate::services::proxy_config::validate_profile_before_persist(
+            &state,
+            std::slice::from_ref(&profile),
+            &[],
+            &profile,
+        )
+        .expect("profile must pass validate_profile_before_persist");
+
+        // All-unsupported-protocol Clash YAML must fail with a clear user-facing error.
+        let only_unsupported = r#"
+proxies:
+  - {name: "Only-AnyTLS", type: anytls, server: 203.0.113.30, port: 443, password: p}
+rules:
+  - MATCH,Only-AnyTLS
+"#;
+        let err = parse_subscription_content(only_unsupported, "clash").unwrap_err();
+        assert!(err.message.contains("不含受支持的代理协议节点"));
+
+        // Invalid native profile error from validate_profile_before_persist must use plain Chinese copy.
+        let bad_profile = ProxyConfigProfile {
+            id: "bad-native".into(),
+            name: "Bad".into(),
+            kernel: "zero".into(),
+            format: "json".into(),
+            path: None,
+            content: Some(json!({
+                "inbounds": [{ "tag": "mixed-in", "listen": { "address": "127.0.0.1", "port": 7890 }, "protocol": { "type": "mixed" } }],
+                "outbounds": [{ "tag": "bad-node", "protocol": { "type": "vless", "server": "203.0.113.1", "port": 0, "id": "11111111-2222-3333-4444-555555555555" } }],
+                "route": { "final": { "type": "route", "outbound": "bad-node" } }
+            })),
+            active: true,
+            preserve_rules: Some(true),
+            prefer_profile_dns: None,
+            policy_selections: Default::default(),
+            managed_source: None,
+            updated_at_unix_ms: 1,
+            capabilities: Default::default(),
+        };
+        let persist_err = crate::services::proxy_config::validate_profile_before_persist(
+            &state,
+            std::slice::from_ref(&bad_profile),
+            &[],
+            &bad_profile,
+        )
+        .unwrap_err();
+        assert!(
+            persist_err.message.contains("配置内容校验未通过")
+                && persist_err.message.contains("代理节点参数无效")
+                && !persist_err.message.contains("旧确认材料")
+                && !persist_err.message.contains("Zero 原生校验"),
+            "unexpected user-facing validation error: {}",
+            persist_err.message
+        );
+    }
+
+    #[test]
+    fn persisted_resolved_user_agent_tracks_auto_presets_manual_ua_and_clears_on_edit() {
+        assert_eq!(
+            persisted_resolved_user_agent(None, "Clash.Meta").as_deref(),
+            Some("Clash.Meta")
+        );
+        assert_eq!(
+            persisted_resolved_user_agent(Some(""), "Surge/5").as_deref(),
+            Some("Surge/5")
+        );
+        assert_eq!(
+            persisted_resolved_user_agent(None, "ArbitraryUntrusted/1.0"),
+            None
+        );
+        assert_eq!(
+            persisted_resolved_user_agent(Some("CustomManual/2.0"), "CustomManual/2.0").as_deref(),
+            Some("CustomManual/2.0")
+        );
+
+        let mut initial = subscription_with_target("sub-ua-track", Some("cfg-ua-track"));
+        initial.last_resolved_user_agent = Some("Clash.Meta".into());
+        let state = AppState::with_domain_data(
+            crate::models::app_config::AppConfig::default(),
+            vec![],
+            vec![initial],
+            vec![],
+            vec![],
+        );
+
+        // Editing name without changing user_agent preserves last_resolved_user_agent.
+        let unchanged = upsert_with_persist(
+            &state,
+            SubscriptionUpsert {
+                id: Some("sub-ua-track".into()),
+                name: "Renamed".into(),
+                url: "https://example.com/sub-ua-track".into(),
+                enabled: Some(true),
+                kernel: None,
+                format: None,
+                target_proxy_config_id: None,
+                update_interval_secs: None,
+                user_agent: None,
+                use_proxy: None,
+                node_filter: None,
+                website_url: None,
+                decrypt_password: None,
+                clear_decrypt_password: None,
+                reload_after_update: None,
+                probe_after_update: None,
+                remove_failed_nodes_after_probe: None,
+                send_device_id: None,
+                preserve_rules: None,
+                prefer_profile_dns: None,
+                fetch_site_icon: None,
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(
+            unchanged.last_resolved_user_agent.as_deref(),
+            Some("Clash.Meta")
+        );
+
+        // Changing user_agent clears last_resolved_user_agent until next sync.
+        let edited = upsert_with_persist(
+            &state,
+            SubscriptionUpsert {
+                id: Some("sub-ua-track".into()),
+                name: "Renamed".into(),
+                url: "https://example.com/sub-ua-track".into(),
+                enabled: Some(true),
+                kernel: None,
+                format: None,
+                target_proxy_config_id: None,
+                update_interval_secs: None,
+                user_agent: Some("Surge/5".into()),
+                use_proxy: None,
+                node_filter: None,
+                website_url: None,
+                decrypt_password: None,
+                clear_decrypt_password: None,
+                reload_after_update: None,
+                probe_after_update: None,
+                remove_failed_nodes_after_probe: None,
+                send_device_id: None,
+                preserve_rules: None,
+                prefer_profile_dns: None,
+                fetch_site_icon: None,
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(edited.last_resolved_user_agent, None);
+    }
+
+    #[test]
+    fn classify_rule_provider_failure_kind_returns_sanitized_categories() {
+        assert_eq!(
+            classify_rule_provider_failure_kind("规则来源读取失败：PermissionDenied"),
+            "permission_denied"
+        );
+        assert_eq!(
+            classify_rule_provider_failure_kind("规则来源读取失败：Transport"),
+            "transport"
+        );
+        assert_eq!(
+            classify_rule_provider_failure_kind("规则来源返回 HTTP 502"),
+            "transport"
+        );
+        assert_eq!(
+            classify_rule_provider_failure_kind("Clash rule YAML is invalid: EOF"),
+            "invalid_format"
+        );
+        assert_eq!(
+            classify_rule_provider_failure_kind("secret-canary-provider-error"),
+            "other"
+        );
+    }
+
+    #[test]
+    fn sync_progress_event_payload_is_strictly_sanitized_and_percent_is_monotonic() {
+        let payload = SubscriptionSyncProgressEvent {
+            subscription_id: "sub-123".into(),
+            stage: "loading_rules",
+            completed: Some(12),
+            total: Some(37),
+            percent: compute_loading_rules_percent(12, 37),
+        };
+        let encoded = serde_json::to_value(&payload).expect("serialize progress event");
+        let obj = encoded.as_object().expect("json object");
+        let keys: std::collections::BTreeSet<&str> = obj.keys().map(String::as_str).collect();
+        let expected_keys: std::collections::BTreeSet<&str> =
+            ["subscriptionId", "stage", "completed", "total", "percent"]
+                .into_iter()
+                .collect();
+        assert_eq!(keys, expected_keys);
+        assert_eq!(obj["subscriptionId"], json!("sub-123"));
+        assert_eq!(obj["stage"], json!("loading_rules"));
+        assert_eq!(obj["completed"], json!(12));
+        assert_eq!(obj["total"], json!(37));
+
+        let mut prev = 0u8;
+        for completed in 0..=37 {
+            let p = compute_loading_rules_percent(completed, 37);
+            assert!((42..=86).contains(&p));
+            assert!(p >= prev);
+            prev = p;
+        }
+        assert_eq!(compute_loading_rules_percent(0, 37), 42);
+        assert_eq!(compute_loading_rules_percent(37, 37), 86);
+        assert_eq!(compute_loading_rules_percent(99, 37), 86);
+        assert_eq!(compute_loading_rules_percent(0, 0), 86);
     }
 }
 

@@ -171,7 +171,7 @@ fn import_to_upsert(
 /// Compose and natively validate a candidate Zero profile BEFORE persisting it
 /// over previously confirmed material (covers `reload_after_update == false`,
 /// non-running updates, and post-prune writebacks).
-fn validate_profile_before_persist(
+pub(crate) fn validate_profile_before_persist(
     state: &AppState,
     next_profiles: &[ProxyConfigProfile],
     next_subscriptions: &[SubscriptionProfile],
@@ -203,17 +203,131 @@ fn validate_profile_before_persist(
         crate::services::subscription::advanced::strip_imported_route_rules(&mut stripped);
         stripped
     };
-    let candidate = crate::services::rule_overlay::compose_effective_candidate_with_app_and_options(
-        state,
-        &effective_source,
+    let candidate =
+        crate::services::rule_overlay::compose_effective_candidate_with_app_and_options(
+            state,
+            &effective_source,
+            Some(&profile.id),
+            &app,
+            crate::configuration::composition::CompositionOptions { prefer_profile_dns },
+        )?;
+    validate_composed_zero_candidate(&candidate.config)?;
+    Ok(())
+}
+
+/// Async variant of `validate_profile_before_persist` that offloads CPU-heavy
+/// JSON serialization and `RuntimeConfig::parse` off the Tokio executor thread.
+pub(crate) async fn validate_profile_before_persist_async(
+    state: &AppState,
+    next_profiles: &[ProxyConfigProfile],
+    next_subscriptions: &[SubscriptionProfile],
+    profile: &ProxyConfigProfile,
+) -> AppResult<()> {
+    if profile.kernel != "zero" {
+        return Ok(());
+    }
+    let Some(source) = profile.content.as_ref() else {
+        return Ok(());
+    };
+    let app = lock(state.app_config(), "app_config")?.clone();
+    let prefer_profile_dns = crate::configuration::composition::resolve_prefer_profile_dns_from(
+        next_profiles,
+        next_subscriptions,
         Some(&profile.id),
-        &app,
-        crate::configuration::composition::CompositionOptions { prefer_profile_dns },
-    )?;
-    zero_config::RuntimeConfig::parse(&candidate.config.to_string()).map_err(|_| {
-        AppError::invalid_argument("配置组合后的 Zero 原生校验未通过，已保留旧确认材料")
+        Some(source),
+    );
+    let preserve_rules = crate::configuration::composition::resolve_preserve_rules_from(
+        next_profiles,
+        next_subscriptions,
+        Some(&profile.id),
+        Some(source),
+    );
+    let effective_source = if preserve_rules {
+        source.clone()
+    } else {
+        let mut stripped = source.clone();
+        crate::services::subscription::advanced::strip_imported_route_rules(&mut stripped);
+        stripped
+    };
+    let candidate =
+        crate::services::rule_overlay::compose_effective_candidate_with_app_and_options(
+            state,
+            &effective_source,
+            Some(&profile.id),
+            &app,
+            crate::configuration::composition::CompositionOptions { prefer_profile_dns },
+        )?;
+    let config_value = candidate.config;
+    tauri::async_runtime::spawn_blocking(move || validate_composed_zero_candidate(&config_value))
+        .await
+        .map_err(|error| AppError::internal(format!("profile validation worker failed: {error}")))?
+}
+
+fn validate_composed_zero_candidate(config: &Value) -> AppResult<()> {
+    zero_config::RuntimeConfig::parse(&config.to_string()).map_err(|error| {
+        crate::services::file_logger::emit(
+            "warn",
+            "proxy_config",
+            "proxy_config.zero_native_validation_failed",
+            Some(serde_json::json!({
+                "errorKind": zero_config_error_kind(&error),
+            })),
+        );
+        AppError::invalid_argument(user_facing_zero_validation_message(&error))
     })?;
     Ok(())
+}
+
+fn user_facing_zero_validation_message(error: &zero_config::ConfigError) -> &'static str {
+    use zero_config::ConfigError::*;
+    match error {
+        ParseConfig(_) | UnsupportedSchemaVersion { .. } => {
+            "配置内容校验未通过（存在不支持的协议或字段格式错误），未应用新配置"
+        }
+        InvalidOutbound(_) => "配置内容校验未通过（部分代理节点参数无效或不受支持），未应用新配置",
+        InvalidOutboundGroup(_) => "配置内容校验未通过（策略组配置或节点引用无效），未应用新配置",
+        InvalidRuleSet(_) | UndefinedRuleSetTag { .. } => {
+            "配置内容校验未通过（规则集定义缺失或不可用），未应用新配置"
+        }
+        InvalidRouteAction(_) | InvalidRuleCondition(_) | UndefinedRouteTargetTag { .. } => {
+            "配置内容校验未通过（分流规则格式或目标出口无效），未应用新配置"
+        }
+        InvalidDns(_) => "配置内容校验未通过（DNS 配置参数无效），未应用新配置",
+        InvalidInbound(_) | DuplicateInboundListen { .. } => {
+            "配置内容校验未通过（本地代理端口或入站配置无效），未应用新配置"
+        }
+        EmptyTag { .. } | DuplicateTag { .. } | DuplicateRouteTargetTag { .. } => {
+            "配置内容校验未通过（存在空白或重复的节点/策略组名称），未应用新配置"
+        }
+        InvalidRuntime(_)
+        | InvalidApi(_)
+        | InvalidMode(_)
+        | ReadConfig { .. }
+        | ReadRuleSet { .. } => "配置内容校验未通过，未应用新配置",
+    }
+}
+
+fn zero_config_error_kind(error: &zero_config::ConfigError) -> &'static str {
+    use zero_config::ConfigError::*;
+    match error {
+        ParseConfig(_) => "parse_config",
+        UnsupportedSchemaVersion { .. } => "unsupported_schema_version",
+        InvalidInbound(_) | DuplicateInboundListen { .. } => "invalid_inbound",
+        InvalidOutbound(_) => "invalid_outbound",
+        InvalidOutboundGroup(_) => "invalid_outbound_group",
+        InvalidRuntime(_) => "invalid_runtime",
+        InvalidApi(_) => "invalid_api",
+        InvalidMode(_) => "invalid_mode",
+        InvalidDns(_) => "invalid_dns",
+        InvalidRuleSet(_) | UndefinedRuleSetTag { .. } => "invalid_rule_set",
+        InvalidRouteAction(_) | InvalidRuleCondition(_) | UndefinedRouteTargetTag { .. } => {
+            "invalid_route_or_reference"
+        }
+        EmptyTag { .. } | DuplicateTag { .. } | DuplicateRouteTargetTag { .. } => {
+            "invalid_or_duplicate_tag"
+        }
+        ReadConfig { .. } | ReadRuleSet { .. } => "read_dependency",
+    }
 }
 
 pub async fn upsert_runtime(
@@ -249,10 +363,21 @@ pub(crate) async fn upsert_ordinary_subscription_runtime(
     }
     let previous_active = previous.iter().find(|profile| profile.active);
     let next_active = next.iter().find(|profile| profile.active);
-    let runtime_changed = previous_active
-        .map(|item| (&item.id, &item.content, item.prefer_profile_dns, item.preserve_rules))
-        != next_active
-            .map(|item| (&item.id, &item.content, item.prefer_profile_dns, item.preserve_rules));
+    let runtime_changed = previous_active.map(|item| {
+        (
+            &item.id,
+            &item.content,
+            item.prefer_profile_dns,
+            item.preserve_rules,
+        )
+    }) != next_active.map(|item| {
+        (
+            &item.id,
+            &item.content,
+            item.prefer_profile_dns,
+            item.preserve_rules,
+        )
+    });
     let running = core_process::refresh_status(state.inner())?.state == CoreProcessState::Running;
     // When reload_after_update is explicitly disabled, compose & validate with
     // zero_config BEFORE persisting, and if the kernel is running, preserve the
@@ -273,7 +398,8 @@ pub(crate) async fn upsert_ordinary_subscription_runtime(
                 expected_source.id.clone(),
             ));
         }
-        validate_profile_before_persist(state.inner(), &next, &next_subscriptions, &profile)?;
+        validate_profile_before_persist_async(state.inner(), &next, &next_subscriptions, &profile)
+            .await?;
         if running {
             crate::configuration::persistence::commit_relational_preserving_runtime(
                 state.inner(),
@@ -295,7 +421,8 @@ pub(crate) async fn upsert_ordinary_subscription_runtime(
     }
     if !running || !runtime_changed {
         let subscriptions = lock(state.subscriptions(), "subscription")?.clone();
-        validate_profile_before_persist(state.inner(), &next, &subscriptions, &profile)?;
+        validate_profile_before_persist_async(state.inner(), &next, &subscriptions, &profile)
+            .await?;
         let profile = upsert_runtime_locked(app_handle.clone(), input).await?;
         return Ok((profile, None));
     }
@@ -317,14 +444,15 @@ pub(crate) async fn upsert_ordinary_subscription_runtime(
         Some(&active.id),
         Some(&source),
     );
-    let effective = crate::services::rule_overlay::compose_effective_candidate_with_app_and_options(
-        state.inner(),
-        &source,
-        Some(&active.id),
-        &app,
-        crate::configuration::composition::CompositionOptions { prefer_profile_dns },
-    )?
-    .config;
+    let effective =
+        crate::services::rule_overlay::compose_effective_candidate_with_app_and_options(
+            state.inner(),
+            &source,
+            Some(&active.id),
+            &app,
+            crate::configuration::composition::CompositionOptions { prefer_profile_dns },
+        )?
+        .config;
     if !ordinary_local_recovery_has_no_proxy_retarget(state.inner(), &app, &source, &active.id)? {
         let profile = upsert_runtime_locked(app_handle.clone(), input).await?;
         return Ok((profile, None));
@@ -538,12 +666,21 @@ async fn upsert_runtime_transition(
     let previous_active = previous.iter().find(|profile| profile.active).cloned();
     let (next, profile) = prepare_owned_upsert(&previous, input, managed_owner)?;
     let next_active = next.iter().find(|item| item.active).cloned();
-    let runtime_changed = previous_active
-        .as_ref()
-        .map(|item| (&item.id, &item.content, item.prefer_profile_dns, item.preserve_rules))
-        != next_active
-            .as_ref()
-            .map(|item| (&item.id, &item.content, item.prefer_profile_dns, item.preserve_rules));
+    let runtime_changed = previous_active.as_ref().map(|item| {
+        (
+            &item.id,
+            &item.content,
+            item.prefer_profile_dns,
+            item.preserve_rules,
+        )
+    }) != next_active.as_ref().map(|item| {
+        (
+            &item.id,
+            &item.content,
+            item.prefer_profile_dns,
+            item.preserve_rules,
+        )
+    });
     let running = core_process::refresh_status(state.inner())?.state == CoreProcessState::Running;
 
     if !running || !runtime_changed {
@@ -551,7 +688,9 @@ async fn upsert_runtime_transition(
             ProfilePublication::Relational {
                 next_subscriptions, ..
             } => next_subscriptions.clone(),
-            ProfilePublication::ProfilesOnly => lock(state.subscriptions(), "subscription")?.clone(),
+            ProfilePublication::ProfilesOnly => {
+                lock(state.subscriptions(), "subscription")?.clone()
+            }
         };
         validate_profile_before_persist(state.inner(), &next, &current_subscriptions, &profile)?;
         publication.commit(state.inner(), &previous, next)?;
@@ -724,6 +863,8 @@ pub fn remove(state: State<'_, AppState>, id: String) -> AppResult<()> {
 }
 
 pub async fn activate_runtime(app_handle: AppHandle, id: String) -> AppResult<ProxyConfigProfile> {
+    #[cfg(target_os = "android")]
+    let _vpn_lifecycle = crate::mobile_host::android_vpn::lock_vpn_lifecycle().await;
     let state = app_handle.state::<AppState>();
     let _operation = state.proxy_config_operation().lock().await;
     let id = normalize_required(id, "id")?;
@@ -750,42 +891,98 @@ async fn activate_runtime_locked(
         let previous = profiles.iter().find(|profile| profile.active).cloned();
         (previous, target)
     };
-    let running = core_process::refresh_status(state.inner())?.state == CoreProcessState::Running;
-    if !running {
-        let active = set_active(state.clone(), id)?;
+    #[cfg(target_os = "android")]
+    {
+        let applied_live = crate::mobile_host::android_vpn::apply_profile_if_running_under_locks(
+            app_handle.clone(),
+            state.inner(),
+            &target,
+        )
+        .await?;
+        let active = match set_active(state.clone(), id) {
+            Ok(active) => active,
+            Err(error) => {
+                if applied_live {
+                    if let Some(prev) = previous_active.as_ref() {
+                        let _ =
+                            crate::mobile_host::android_vpn::apply_profile_if_running_under_locks(
+                                app_handle.clone(),
+                                state.inner(),
+                                prev,
+                            )
+                            .await;
+                    }
+                }
+                return Err(error);
+            }
+        };
         if let Err(error) = retarget_active(state.clone()) {
             rollback_stopped_activation(state.clone(), previous_active.as_ref());
+            if applied_live {
+                if let Some(prev) = previous_active.as_ref() {
+                    let _ = crate::mobile_host::android_vpn::apply_profile_if_running_under_locks(
+                        app_handle.clone(),
+                        state.inner(),
+                        prev,
+                    )
+                    .await;
+                }
+            }
             return Err(error);
         }
         return Ok(active);
     }
-
-    let content = target.content.clone().ok_or_else(|| {
-        AppError::invalid_argument("cannot activate a proxy config without parsed content")
-    })?;
-    let source = content.clone();
-    let content = crate::services::rule_overlay::compose_effective_config_for(
-        state.inner(),
-        &content,
-        Some(&target.id),
-    )?;
-    let options = ipc_options(state.inner())?;
-    let adapter = ZeroAdapter::new();
-    adapter
-        .validate_config(content.clone(), options.clone())
-        .await?;
-    match crate::configuration::capture_apply::apply_profile(
-        state.inner(),
-        &source,
-        Some(&target.id),
-        content,
-        options,
-    )
-    .await
+    #[cfg(not(target_os = "android"))]
     {
-        Ok(receipt) => match set_active(state.clone(), id) {
-            Ok(active) => {
-                if let Err(mut error) = retarget_active(state.clone()) {
+        let running =
+            core_process::refresh_status(state.inner())?.state == CoreProcessState::Running;
+        if !running {
+            let active = set_active(state.clone(), id)?;
+            if let Err(error) = retarget_active(state.clone()) {
+                rollback_stopped_activation(state.clone(), previous_active.as_ref());
+                return Err(error);
+            }
+            return Ok(active);
+        }
+
+        let content = target.content.clone().ok_or_else(|| {
+            AppError::invalid_argument("cannot activate a proxy config without parsed content")
+        })?;
+        let source = content.clone();
+        let content = crate::services::rule_overlay::compose_effective_config_for(
+            state.inner(),
+            &content,
+            Some(&target.id),
+        )?;
+        let options = ipc_options(state.inner())?;
+        let adapter = ZeroAdapter::new();
+        adapter
+            .validate_config(content.clone(), options.clone())
+            .await?;
+        match crate::configuration::capture_apply::apply_profile(
+            state.inner(),
+            &source,
+            Some(&target.id),
+            content,
+            options,
+        )
+        .await
+        {
+            Ok(receipt) => match set_active(state.clone(), id) {
+                Ok(active) => {
+                    if let Err(mut error) = retarget_active(state.clone()) {
+                        rollback_hot_activation(
+                            state.clone(),
+                            previous_active.as_ref(),
+                            &receipt,
+                            &mut error,
+                        )
+                        .await;
+                        return Err(error);
+                    }
+                    Ok(active)
+                }
+                Err(mut error) => {
                     rollback_hot_activation(
                         state.clone(),
                         previous_active.as_ref(),
@@ -793,22 +990,11 @@ async fn activate_runtime_locked(
                         &mut error,
                     )
                     .await;
-                    return Err(error);
+                    Err(error)
                 }
-                Ok(active)
-            }
-            Err(mut error) => {
-                rollback_hot_activation(
-                    state.clone(),
-                    previous_active.as_ref(),
-                    &receipt,
-                    &mut error,
-                )
-                .await;
-                Err(error)
-            }
-        },
-        Err(error) => Err(error),
+            },
+            Err(error) => Err(error),
+        }
     }
 }
 
@@ -1038,6 +1224,7 @@ fn ipc_options(state: &AppState) -> AppResult<crate::models::core::CoreIpcOption
     Ok(core_config::ipc_options_from_app_config(&config.core))
 }
 
+#[cfg(not(target_os = "android"))]
 async fn rollback_hot_activation(
     state: State<'_, AppState>,
     previous: Option<&ProxyConfigProfile>,
@@ -1305,10 +1492,8 @@ fn try_parse_local_clash_yaml(content: &str, preserve_rules: bool) -> Option<App
                         .or_else(|| g.get("include_all_providers"))
                         .and_then(Value::as_bool)
                         == Some(true);
-                    let uses_provider = g
-                        .get("use")
-                        .and_then(Value::as_array)
-                        .is_some_and(|uses| {
+                    let uses_provider =
+                        g.get("use").and_then(Value::as_array).is_some_and(|uses| {
                             uses.iter()
                                 .filter_map(Value::as_str)
                                 .any(|name| proxy_provider_names.contains(name.trim()))
@@ -1700,8 +1885,12 @@ mod tests {
             Some(&saved.id),
         )
         .unwrap();
-        assert!(effective.pointer("/runtime/dns/servers/profile-dns").is_some());
-        assert!(effective.pointer("/runtime/dns/servers/global-dns").is_none());
+        assert!(effective
+            .pointer("/runtime/dns/servers/profile-dns")
+            .is_some());
+        assert!(effective
+            .pointer("/runtime/dns/servers/global-dns")
+            .is_none());
     }
 
     #[test]
@@ -1747,8 +1936,13 @@ mod tests {
             vec![],
             vec![],
         );
-        super::validate_profile_before_persist(&state, &[valid_profile.clone()], &[], &valid_profile)
-            .unwrap();
+        super::validate_profile_before_persist(
+            &state,
+            &[valid_profile.clone()],
+            &[],
+            &valid_profile,
+        )
+        .unwrap();
 
         // Runtime composition honors preserve_rules=Some(false) on local profiles.
         let effective = crate::services::rule_overlay::compose_effective_config_for(
@@ -1892,12 +2086,14 @@ FINAL,Proxy
         assert!(super::parse_config_content(&non_zero_b64).is_err());
 
         // Remote subscription boundary STILL strictly rejects plaintext Zero JSON.
-        assert!(crate::services::subscription::parse_subscription_content_with_options(
-            &zero_native.to_string(),
-            "auto",
-            true,
-        )
-        .is_err());
+        assert!(
+            crate::services::subscription::parse_subscription_content_with_options(
+                &zero_native.to_string(),
+                "auto",
+                true,
+            )
+            .is_err()
+        );
 
         // A-09(b): Local Clash YAML with inline proxies + unresolved proxy-providers MUST fail
         // with a friendly error instead of silently saving an unexpanded preliminary stub.
@@ -1927,8 +2123,7 @@ rules:
         let mixed_err = super::parse_config_content(mixed_clash_yaml)
             .expect_err("local Clash YAML with unresolved proxy-providers must be rejected");
         assert!(
-            mixed_err.message.contains("proxy-providers")
-                && mixed_err.message.contains("远程订阅"),
+            mixed_err.message.contains("proxy-providers") && mixed_err.message.contains("远程订阅"),
             "unexpected error: {}",
             mixed_err.message
         );
@@ -1993,7 +2188,10 @@ rules:
   - MATCH,Proxy
 "#;
         let wrapped_b64 = wrap_b64(valid_clash_yaml);
-        assert!(wrapped_b64.contains('\n'), "fixture must be multi-line wrapped Base64");
+        assert!(
+            wrapped_b64.contains('\n'),
+            "fixture must be multi-line wrapped Base64"
+        );
 
         // preserve_rules=true imports wrapped Base64 Clash YAML with rules preserved.
         let imported = super::parse_config_content(&wrapped_b64)
@@ -2089,9 +2287,8 @@ rules:
         // Build a Base64-encoded URI list whose decoded size exceeds the 8 MiB budget.
         // Start with an intentionally malformed URI so if fallback URI decoding were ever
         // entered without the budget cap, it would fail with a URI line error instead of 8 MiB.
-        let mut raw_uri_payload = String::with_capacity(
-            znet_client_capabilities::network::MAX_BODY_BYTES + 1024,
-        );
+        let mut raw_uri_payload =
+            String::with_capacity(znet_client_capabilities::network::MAX_BODY_BYTES + 1024);
         raw_uri_payload.push_str("trojan://bad-missing-at-sign\n");
         while raw_uri_payload.len() <= znet_client_capabilities::network::MAX_BODY_BYTES {
             raw_uri_payload.push_str("trojan://secret@node.example.com:443#OversizedNode\n");
@@ -2099,13 +2296,16 @@ rules:
         let oversized_b64 = general_purpose::STANDARD.encode(raw_uri_payload.as_bytes());
 
         // 1. Third-party Base64 probe itself must surface Some(Err(budget)) rather than None.
-        let probe_err = crate::services::subscription::parse_base64_third_party_config_if_applicable(
-            &oversized_b64,
-            true,
-            super::try_parse_local_clash_yaml,
-        )
-        .expect("oversized Base64 must terminate probe with Some(Err), not fall through as None")
-        .expect_err("oversized Base64 probe must return Err");
+        let probe_err =
+            crate::services::subscription::parse_base64_third_party_config_if_applicable(
+                &oversized_b64,
+                true,
+                super::try_parse_local_clash_yaml,
+            )
+            .expect(
+                "oversized Base64 must terminate probe with Some(Err), not fall through as None",
+            )
+            .expect_err("oversized Base64 probe must return Err");
         assert_eq!(probe_err.code, "invalid_argument");
         assert!(
             probe_err.message.contains("8 MiB"),

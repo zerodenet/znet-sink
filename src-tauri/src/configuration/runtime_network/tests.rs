@@ -468,7 +468,10 @@ fn snapshot_reads_localhost_and_bracketed_ipv6_without_relaxing_write_policy() {
         reset_draft.changes.clear();
         reset_draft.reset = vec!["localProxy.host".into()];
         let reset_plan = preview(&f.state, reset_draft).unwrap();
-        assert_eq!(reset_plan.before.listener.unwrap().exposure, expected_exposure);
+        assert_eq!(
+            reset_plan.before.listener.unwrap().exposure,
+            expected_exposure
+        );
         assert_eq!(reset_plan.after.listener.unwrap().host, "127.0.0.2");
 
         // Writing a hostname through runtime_network remains rejected.
@@ -477,7 +480,12 @@ fn snapshot_reads_localhost_and_bracketed_ipv6_without_relaxing_write_policy() {
         assert!(preview(&f.state, bad_write).is_err());
     }
 
-    for rejected in ["[127.0.0.1]", "[localhost]", "[ff02::1]", "::ffff:224.0.0.1"] {
+    for rejected in [
+        "[127.0.0.1]",
+        "[localhost]",
+        "[ff02::1]",
+        "::ffff:224.0.0.1",
+    ] {
         assert!(read_exposure(rejected).is_err(), "{rejected}");
     }
 }

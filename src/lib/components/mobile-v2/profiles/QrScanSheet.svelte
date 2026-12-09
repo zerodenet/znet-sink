@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onDestroy, tick, untrack } from 'svelte';
-	import { Camera, Image as ImageIcon, RotateCw, ScanLine, ShieldAlert } from '@lucide/svelte';
+	import { Camera, Image as ImageIcon, RotateCw, ScanLine, Settings, ShieldAlert } from '@lucide/svelte';
 	import { Input } from '$lib/components/ui/input';
 	import * as Sheet from '$lib/components/ui/sheet';
 	import {
@@ -13,12 +13,19 @@
 		type BarcodeDetectorLike,
 	} from '$lib/features/mobile-v2/qr-scanner';
 	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
+	import {
+		checkRuntimePermission,
+		openAppSettings,
+		requestRuntimePermission,
+		resolveCameraPermissionOutcome,
+	} from '$lib/services/mobile-permissions';
 
 	type CameraState =
 		| 'idle'
 		| 'starting'
 		| 'active'
 		| 'permission-denied'
+		| 'permission-permanently-denied'
 		| 'no-camera'
 		| 'unsupported'
 		| 'error';
@@ -63,6 +70,7 @@
 	let decodingImage = $state(false);
 	let nativeScanning = $state(false);
 	let localDecoderAvailable = $state<boolean | null>(null);
+	let awaitingCameraSettingsReturn = $state(false);
 
 	let mounted = true;
 	let activeStream: MediaStream | null = null;
@@ -79,6 +87,7 @@
 	const canUseGalleryDecode = $derived(localDecoderAvailable === true);
 	const showCameraFallbackPrimary = $derived(
 		cameraState === 'permission-denied' ||
+			cameraState === 'permission-permanently-denied' ||
 			cameraState === 'no-camera' ||
 			cameraState === 'error',
 	);
@@ -151,7 +160,7 @@
 		open = false;
 		onOpenChange?.(false);
 		onDetected?.(text);
-		mobileApp.showToast('已识别二维码');
+		mobileApp.showToast('已识别二维码内容');
 	}
 
 	function scheduleNextScanFrame(sheetSession: number, camSession: number) {
@@ -254,35 +263,68 @@
 			localDecoderAvailable = null;
 		}
 
-		const detectorAvailable = await isQrBarcodeDetectorAvailable();
-		if (!isCameraSessionActive(sheetSession, camSession)) return;
-		const detector = detectorAvailable ? createQrBarcodeDetector() : null;
-		localDecoderAvailable = Boolean(detector);
-
-		if (!detector) {
-			cameraState = 'unsupported';
-			cameraMessage = hasNativeQrScannerBridge()
-				? '当前系统不支持本地识别二维码，可使用下方系统扫码，或返回粘贴订阅链接 / 配置文件导入。'
-				: '当前系统不支持本地识别二维码，请直接粘贴订阅链接或导入配置文件。';
-			return;
-		}
-
-		if (
-			typeof navigator === 'undefined' ||
-			!navigator.mediaDevices ||
-			typeof navigator.mediaDevices.getUserMedia !== 'function'
-		) {
-			cameraState = 'no-camera';
-			cameraMessage = '当前设备未提供摄像头访问接口，请直接从相册选择二维码图片识别。';
-			return;
-		}
-
-		cameraState = 'starting';
 		try {
-			const stream = await navigator.mediaDevices.getUserMedia({
-				video: { facingMode: { ideal: 'environment' } },
-				audio: false,
-			});
+			cameraState = 'starting';
+			// Always request runtime camera permission FIRST before checking WebView camera/decoder capabilities,
+			// so Android displays the native camera permission prompt immediately when ungranted.
+			const permResult = await requestRuntimePermission('camera');
+			if (!isCameraSessionActive(sheetSession, camSession)) return;
+			const permOutcome = resolveCameraPermissionOutcome(permResult);
+
+			const detectorAvailable = await isQrBarcodeDetectorAvailable();
+			if (!isCameraSessionActive(sheetSession, camSession)) return;
+			const detector = detectorAvailable ? createQrBarcodeDetector() : null;
+			localDecoderAvailable = Boolean(detector);
+
+			if (permOutcome.action === 'denied') {
+				cameraState = 'permission-denied';
+				cameraMessage = permOutcome.message;
+				return;
+			}
+			if (permOutcome.action === 'permanently_denied') {
+				cameraState = 'permission-permanently-denied';
+				cameraMessage = permOutcome.message;
+				return;
+			}
+
+			if (!detector) {
+				cameraState = 'unsupported';
+				cameraMessage = hasNativeQrScannerBridge()
+					? '当前系统不支持本地识别二维码，可使用下方系统扫码，或返回粘贴订阅链接 / 配置文件导入。'
+					: '当前系统不支持本地识别二维码，请直接粘贴订阅链接或导入配置文件。';
+				return;
+			}
+
+			if (
+				typeof navigator === 'undefined' ||
+				!navigator.mediaDevices ||
+				typeof navigator.mediaDevices.getUserMedia !== 'function'
+			) {
+				cameraState = 'no-camera';
+				cameraMessage = '当前设备未提供摄像头访问接口，请直接从相册选择二维码图片识别。';
+				return;
+			}
+
+			let stream: MediaStream;
+			try {
+				stream = await navigator.mediaDevices.getUserMedia({
+					video: { facingMode: { ideal: 'environment' } },
+					audio: false,
+				});
+			} catch (primaryErr) {
+				const primaryName = primaryErr instanceof Error ? primaryErr.name : '';
+				if (
+					primaryName === 'NotAllowedError' ||
+					primaryName === 'PermissionDeniedError' ||
+					primaryName === 'SecurityError'
+				) {
+					throw primaryErr;
+				}
+				stream = await navigator.mediaDevices.getUserMedia({
+					video: true,
+					audio: false,
+				});
+			}
 
 			if (!isCameraSessionActive(sheetSession, camSession)) {
 				stopMediaStream(stream);
@@ -293,13 +335,16 @@
 		} catch (err) {
 			if (!isCameraSessionActive(sheetSession, camSession)) return;
 			const errorName = err instanceof Error ? err.name : '';
+			if (import.meta.env.DEV) {
+				console.debug('[qr-scan] camera init failed', errorName || 'unknown');
+			}
 			if (
 				errorName === 'NotAllowedError' ||
 				errorName === 'PermissionDeniedError' ||
 				errorName === 'SecurityError'
 			) {
 				cameraState = 'permission-denied';
-				cameraMessage = '摄像头权限未授予，可在系统设置中开启相机权限，或直接从相册识别二维码。';
+				cameraMessage = '相机权限被拒绝，请重新授权或从相册选择二维码。';
 			} else if (
 				errorName === 'NotFoundError' ||
 				errorName === 'DevicesNotFoundError' ||
@@ -311,6 +356,19 @@
 				cameraState = 'error';
 				cameraMessage = '启动摄像头失败，请重试或改用相册选择二维码图片。';
 			}
+		}
+	}
+
+	async function handleOpenCameraSettings() {
+		try {
+			const res = await openAppSettings('app_details');
+			if (res.opened) {
+				awaitingCameraSettingsReturn = true;
+			} else {
+				mobileApp.showToast('请前往系统设置开启相机权限');
+			}
+		} catch {
+			mobileApp.showToast('无法打开系统设置，请手动前往应用权限管理开启相机权限');
 		}
 	}
 
@@ -334,6 +392,13 @@
 			} else {
 				imageError = result.error;
 			}
+		} catch (err) {
+			if (import.meta.env.DEV) {
+				console.debug('[qr-scan] gallery decode error', err instanceof Error ? err.name : 'unknown');
+			}
+			if (isSheetSessionActive(sheetSession) && taskId === galleryTaskId) {
+				imageError = '读取或解码二维码图片失败，请更换清晰的二维码图片重试。';
+			}
 		} finally {
 			if (taskId === galleryTaskId) {
 				decodingImage = false;
@@ -349,12 +414,32 @@
 		imageError = null;
 		nativeScanning = true;
 		try {
+			const permResult = await requestRuntimePermission('camera');
+			if (!isSheetSessionActive(sheetSession) || taskId !== nativeTaskId) return;
+			const permOutcome = resolveCameraPermissionOutcome(permResult);
+			if (permOutcome.action === 'denied') {
+				cameraState = 'permission-denied';
+				cameraMessage = permOutcome.message;
+				return;
+			}
+			if (permOutcome.action === 'permanently_denied') {
+				cameraState = 'permission-permanently-denied';
+				cameraMessage = permOutcome.message;
+				return;
+			}
 			const res = await invokeNativeQrScanner();
 			if (!isSheetSessionActive(sheetSession) || taskId !== nativeTaskId) return;
 			if (res.ok) {
 				handleScanSuccess(res.text, sheetSession);
 			} else {
 				imageError = res.error;
+			}
+		} catch (err) {
+			if (import.meta.env.DEV) {
+				console.debug('[qr-scan] native bridge error', err instanceof Error ? err.name : 'unknown');
+			}
+			if (isSheetSessionActive(sheetSession) && taskId === nativeTaskId) {
+				imageError = '系统扫码调用失败，请改用摄像头或粘贴链接导入。';
 			}
 		} finally {
 			if (taskId === nativeTaskId) {
@@ -369,6 +454,7 @@
 			untrack(() => {
 				invalidateSheetSession();
 				localDecoderAvailable = null;
+				awaitingCameraSettingsReturn = false;
 				cameraState = 'idle';
 				cameraMessage = null;
 				imageError = null;
@@ -389,10 +475,31 @@
 			event.stopImmediatePropagation();
 			closeSheet();
 		};
+		const onReturnFromSettings = () => {
+			if (!awaitingCameraSettingsReturn || !isSheetSessionActive(nextSheetSession)) return;
+			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+			awaitingCameraSettingsReturn = false;
+			void checkRuntimePermission('camera')
+				.then((res) => {
+					if (!isSheetSessionActive(nextSheetSession)) return;
+					if (res.status === 'granted') {
+						void startCameraScan();
+					}
+				})
+				.catch((err) => {
+					if (import.meta.env.DEV) {
+						console.debug('[qr-scan] permission recheck failed', err instanceof Error ? err.name : 'unknown');
+					}
+				});
+		};
 		window.addEventListener('mobile:back', onCaptureAndroidBack, true);
+		window.addEventListener('focus', onReturnFromSettings);
+		document.addEventListener('visibilitychange', onReturnFromSettings);
 
 		return () => {
 			window.removeEventListener('mobile:back', onCaptureAndroidBack, true);
+			window.removeEventListener('focus', onReturnFromSettings);
+			document.removeEventListener('visibilitychange', onReturnFromSettings);
 			untrack(() => {
 				if (sheetSessionId === nextSheetSession) {
 					invalidateSheetSession();
@@ -450,27 +557,29 @@
 			{:else}
 				<div class="mb-3 rounded-2xl bg-m-card px-5 py-6 text-center shadow-(--m-card-shadow)">
 					<span
-						class="mx-auto mb-3 grid size-12 place-items-center rounded-2xl {cameraState === 'permission-denied'
+						class="mx-auto mb-3 grid size-12 place-items-center rounded-2xl {cameraState === 'permission-denied' || cameraState === 'permission-permanently-denied'
 							? 'bg-m-red-soft text-m-red'
 							: 'bg-m-blue-soft text-m-blue'}"
 						aria-hidden="true"
 					>
-						{#if cameraState === 'permission-denied'}
+						{#if cameraState === 'permission-denied' || cameraState === 'permission-permanently-denied'}
 							<ShieldAlert size={22} strokeWidth={1.75} />
 						{:else}
 							<Camera size={22} strokeWidth={1.75} />
 						{/if}
 					</span>
 					<div class="text-[16px] leading-[22px] font-medium text-m-text">
-						{cameraState === 'permission-denied'
-							? '摄像头权限未开启'
-							: cameraState === 'no-camera'
-								? '未检测到可用摄像头'
-								: cameraState === 'unsupported'
-									? '当前系统不支持本地识别二维码'
-									: cameraState === 'idle'
-										? '正在检测扫码能力…'
-										: '摄像头预览不可用'}
+						{cameraState === 'permission-permanently-denied'
+							? '相机权限已被系统禁止'
+							: cameraState === 'permission-denied'
+								? '相机权限被拒绝'
+								: cameraState === 'no-camera'
+									? '未检测到可用摄像头'
+									: cameraState === 'unsupported'
+										? '当前系统不支持本地识别二维码'
+										: cameraState === 'idle'
+											? '正在检测扫码能力…'
+											: '摄像头预览不可用'}
 					</div>
 					<p class="mt-1.5 text-[13px] leading-[18px] font-normal text-m-muted">
 						{cameraMessage ||
@@ -550,7 +659,27 @@
 					</button>
 				{/if}
 
-				{#if cameraState === 'permission-denied' || cameraState === 'error'}
+				{#if cameraState === 'permission-permanently-denied'}
+					<button
+						data-slot="surface-button"
+						type="button"
+						class="flex min-h-[50px] w-full items-center justify-center gap-1.5 rounded-[var(--m-r-cta)] bg-m-accent-solid px-4 text-[16px] leading-[22px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						onclick={() => void handleOpenCameraSettings()}
+					>
+						<Settings size={17} strokeWidth={1.75} aria-hidden="true" />
+						<span>前往系统设置</span>
+					</button>
+				{:else if cameraState === 'permission-denied'}
+					<button
+						data-slot="surface-button"
+						type="button"
+						class="flex min-h-[48px] w-full items-center justify-center gap-1.5 rounded-[var(--m-r-cta)] bg-m-card px-4 text-[16px] leading-[22px] font-medium text-m-blue-text shadow-(--m-card-shadow) transition-opacity duration-150 active:opacity-75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
+						onclick={() => void startCameraScan()}
+					>
+						<RotateCw size={16} strokeWidth={2} aria-hidden="true" />
+						<span>重新申请权限</span>
+					</button>
+				{:else if cameraState === 'error'}
 					<button
 						data-slot="surface-button"
 						type="button"

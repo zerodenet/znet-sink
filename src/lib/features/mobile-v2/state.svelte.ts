@@ -1,5 +1,6 @@
 import { browser } from '$app/environment';
 import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import bypassDefaults from '$lib/constants/bypass-defaults.json';
 import { guiState } from '$lib/services/gui-state.svelte';
 import { overviewData } from '$lib/services/overview-data.svelte';
@@ -16,10 +17,26 @@ import {
   guiDisconnect,
   guiSelectPolicy,
   applyTunSettings,
+  disableSystemProxy as disableSystemProxyCommand,
+  enableSystemProxy as enableSystemProxyCommand,
   stopCoreProcess,
   updateAppConfig,
 } from '$lib/services/core';
 import { enableAndroidTun, disableAndroidTun } from '$lib/services/tun';
+import {
+  applyMobileAppBypassRules,
+  computeAppBypassFingerprint,
+  formatAppBypassCaptureScope,
+  formatAppBypassSubtitle,
+  formatAppBypassSummary,
+  fromNativeAppBypassMode,
+  getMobileAppBypassConfig,
+  listInstalledAndroidApps,
+  normalizeAndroidPackages,
+  saveMobileAppBypassConfig,
+  type AppBypassMode,
+  type InstalledAndroidApp,
+} from '$lib/services/mobile-app-bypass';
 import {
   isLocallyEdited,
   restoreProfileSettings,
@@ -63,6 +80,12 @@ import {
 } from '$lib/features/mobile/runtime';
 import { mobileAboutGateway } from '$lib/services/mobile-about';
 import {
+  checkRuntimePermission,
+  openAppSettings,
+  requestRuntimePermission,
+  type MobilePermissionStatus,
+} from '$lib/services/mobile-permissions';
+import {
   createRecommendedDnsConfig,
   getDnsAddressFamilyPolicy,
   loadGlobalDnsSettings,
@@ -100,7 +123,12 @@ import type {
 } from './demo-data';
 import { mobileNav } from './navigation.svelte';
 import { trafficGateway } from '$lib/features/traffic/client';
-import { formatRelativeTime, isManagedProfileSource } from './helpers';
+import {
+  classifyProbeFailure,
+  formatRelativeTime,
+  isManagedProfileSource,
+  type NodeProbeErrorKind,
+} from './helpers';
 import {
   deriveSampledConnectionRates,
   type ConnectionSortMode,
@@ -119,6 +147,7 @@ const PREF_NODE_ICON_KEY = 'zero.mobile.nodeIconStyle';
 const PREF_CONNECTION_DOG_KEY = 'zero.mobile.connectionDogStyle';
 const PREF_BYPASS_MODE_KEY = 'zero.mobile.appBypassMode';
 const PREF_BYPASS_APPS_KEY = 'zero.mobile.appBypassExcluded';
+const PREF_BYPASS_MIGRATED_KEY = 'zero.mobile.appBypassMigratedV2';
 const PREF_DEMO_KEY = 'zero.mobile.demoMode';
 
 export type NodeIconStyle = 'letter' | 'flag';
@@ -127,11 +156,27 @@ export type NodeSortBy = 'latency' | 'name' | 'protocol';
 export type ConnProtocolFilter = 'all' | 'tcp' | 'udp' | 'dns';
 export type ConnectionVisualState = 'disconnected' | 'connecting' | 'connected';
 
-export type MobileToastTone = 'success' | 'info' | 'off' | 'error';
+export type MobileToastTone = 'success' | 'info' | 'off' | 'error' | 'progress';
+
+export type SubscriptionSyncStage =
+  | 'fetching_config'
+  | 'parsing_config'
+  | 'loading_rules'
+  | 'applying_config'
+  | 'completed';
+
+export interface SubscriptionSyncProgressPayload {
+  subscriptionId: string;
+  stage: SubscriptionSyncStage;
+  completed?: number | null;
+  total?: number | null;
+  percent: number;
+}
 
 export interface MobileToastOptions {
   tone?: MobileToastTone;
   highlight?: string;
+  durationMs?: number;
 }
 
 export interface MobileToast {
@@ -139,15 +184,31 @@ export interface MobileToast {
   message: string;
   highlight?: string;
   tone: MobileToastTone;
+  persistentKey?: string;
+  progressPercent?: number | null;
+  progressStage?: SubscriptionSyncStage | string;
+  justCompleted?: boolean;
+  messageSeq?: number;
 }
+
+export type MobileProbeTerminalState =
+  | 'completed'
+  | 'partially_failed'
+  | 'failed'
+  | 'timed_out'
+  | 'aborted'
+  | 'invalidated';
 
 export interface MobileProbeState {
   running: boolean;
   aborted: boolean;
+  terminalState: MobileProbeTerminalState | null;
   groupName: string;
+  scopeGroupName: string | null;
   done: number;
   total: number;
   activeJobId: number | null;
+  pendingTags: string[];
   statusByTag: Record<string, 'waiting' | 'running' | 'done'>;
 }
 
@@ -873,7 +934,7 @@ export function mergeBypassLanRules(
   };
 }
 
-export const DEFAULT_URL_TEST_URL = 'https://cp.cloudflare.com/generate_204';
+export const DEFAULT_URL_TEST_URL = 'http://cp.cloudflare.com/generate_204';
 export const DEFAULT_URL_TEST_TOLERANCE_MS = 50;
 export const DEFAULT_LOCAL_PROXY_HOST = '127.0.0.1';
 export const DEFAULT_LOCAL_PROXY_PORT = 7890;
@@ -887,7 +948,7 @@ export interface UrlTestPreset {
 }
 
 export const URL_TEST_PRESETS: readonly UrlTestPreset[] = [
-  { label: 'Cloudflare', url: 'https://cp.cloudflare.com/generate_204' },
+  { label: 'Cloudflare', url: 'http://cp.cloudflare.com/generate_204' },
   { label: 'Google', url: 'http://www.gstatic.com/generate_204' },
   { label: 'Apple', url: 'http://captive.apple.com/hotspot-detect.html' },
 ];
@@ -910,23 +971,24 @@ export type TunMtuValidationResult =
 
 export function validateUrlTestUrl(raw: string): UrlTestUrlValidationResult {
   const trimmed = raw.trim();
+  const error = '测速地址必须使用完整的 http:// URL，不能包含账号密码或片段';
   if (!trimmed) {
-    return { ok: false, error: '公共测速地址必须是完整的 HTTP(S) URL，不能包含账号密码或片段' };
+    return { ok: false, error };
   }
   try {
     const normalizedUrl = new URL(trimmed);
     if (
-      !['http:', 'https:'].includes(normalizedUrl.protocol) ||
+      normalizedUrl.protocol !== 'http:' ||
       !normalizedUrl.hostname ||
       normalizedUrl.username ||
       normalizedUrl.password ||
       normalizedUrl.hash
     ) {
-      return { ok: false, error: '公共测速地址必须是完整的 HTTP(S) URL，不能包含账号密码或片段' };
+      return { ok: false, error };
     }
     return { ok: true, normalized: normalizedUrl.toString() };
   } catch {
-    return { ok: false, error: '公共测速地址必须是完整的 HTTP(S) URL，不能包含账号密码或片段' };
+    return { ok: false, error };
   }
 }
 
@@ -1808,17 +1870,103 @@ export function formatMobileLogSummary(message: unknown, fields?: unknown): stri
   return '无详细日志内容';
 }
 
+const MOBILE_INTERNAL_ERROR_MESSAGES: Record<string, string> = {
+  runtime_stop_failed: '停止代理内核时出现异常，请确认当前连接状态',
+  runtime_tun_stop_failed: '关闭 TUN 通道时出现异常，请确认当前连接状态',
+  runtime_start_failed: '启动代理内核失败，请检查配置后重试',
+  runtime_tun_failed: '创建或挂载 TUN 通道失败，请检查权限后重试',
+  runtime_config_invalid: '当前配置存在语法或字段错误，请检查配置内容',
+  runtime_feature_disabled: '当前版本内核未启用该协议或功能',
+  runtime_system_dns_disallowed: '安全模式不允许使用系统 DNS，请在 DNS 设置中配置远程 DNS',
+  runtime_protector_failed: '初始化出站套接字保护失败，请重新授权 VPN 权限',
+  runtime_executor_unavailable: '本地内核运行环境初始化失败，请稍后重试',
+  runtime_panicked: '代理内核发生异常中断，请尝试重新连接',
+  stop_timeout_in_progress: '正在等待代理内核完成退出，请稍候片刻再查看状态',
+  start_timeout_in_progress: '代理内核启动耗时较长，请稍候片刻再查看状态',
+  previous_runtime_stop_in_progress: '上一次断开操作仍在清理中，请稍候重试',
+  result_unknown: '未能确认操作结果，请刷新状态核对',
+  not_running: '代理内核当前未运行',
+  busy: '当前已有正在进行的连接操作，请稍候再试',
+  'vpn-not-authorized': '未授予 VPN 权限或权限已被系统回收',
+  'vpn-revoked': 'VPN 权限已被系统回收',
+  'vpn-start-failed': '启动 VPN 服务失败，请重试',
+  'vpn-establish-failed': '无法建立 VPN 通道，请检查系统网络设置',
+  'bundled-kernel-unavailable': '内置代理内核不可用，请重新安装应用',
+  'no active proxy config': '尚未导入可用配置',
+  'no active proxy config; import or sync a config before enabling system proxy': '请先导入配置文件后再开启系统代理',
+};
+
+const BARE_INTERNAL_ERROR_CODE_RE = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/;
+
+function normalizeMobileUserFacingError(message: string): string {
+  const trimmed = message.trim();
+  if (!trimmed) return '';
+  return trimmed
+    .replaceAll('配置组合后的 Zero 内核原生校验未通过', '配置内容校验未通过')
+    .replaceAll('配置组合后的 Zero 原生校验未通过', '配置内容校验未通过')
+    .replaceAll('，已保留旧确认材料', '，未应用新配置')
+    .replaceAll('，旧确认材料已保留', '，未应用新配置')
+    .replaceAll('；旧确认材料已保留', '，未应用新配置')
+    .replaceAll('，已保留旧材料', '，未应用新配置')
+    .replaceAll('，旧材料已保留', '，未应用新配置')
+    .replaceAll('；旧材料已保留', '，未应用新配置');
+}
+
+function normalizeMobileErrorText(raw: string, fallback: string): string {
+  const trimmed = normalizeMobileUserFacingError(raw);
+  if (!trimmed) return fallback;
+  const direct = MOBILE_INTERNAL_ERROR_MESSAGES[trimmed.toLowerCase()];
+  if (direct) return direct;
+  const colonIdx = trimmed.lastIndexOf(':');
+  if (colonIdx >= 0) {
+    const tail = trimmed.slice(colonIdx + 1).trim().toLowerCase();
+    const mappedTail = MOBILE_INTERNAL_ERROR_MESSAGES[tail];
+    if (mappedTail) return mappedTail;
+  }
+  if (BARE_INTERNAL_ERROR_CODE_RE.test(trimmed)) {
+    return fallback;
+  }
+  return trimmed;
+}
+
 export function formatMobileErrorMessage(err: unknown, fallback: string): string {
   if (typeof err === 'string') {
-    const trimmed = err.trim();
-    return trimmed || fallback;
+    return normalizeMobileErrorText(err, fallback);
   }
   if (!err || typeof err !== 'object') {
     return fallback;
   }
   const info = getAppErrorInfo(err, fallback);
   const message = typeof info.message === 'string' ? info.message.trim() : '';
-  return message || fallback;
+  return normalizeMobileErrorText(message, fallback);
+}
+
+export interface DisconnectFailureDisposition {
+  treatAsDisconnected: boolean;
+  toastMessage: string | null;
+  openErrorSheet: boolean;
+  message: string;
+}
+
+export function resolveDisconnectFailureDisposition(input: {
+  isConnected: boolean;
+  isConnecting: boolean;
+  errorMessage: string;
+}): DisconnectFailureDisposition {
+  if (!input.isConnected && !input.isConnecting) {
+    return {
+      treatAsDisconnected: true,
+      toastMessage: '代理连接已断开',
+      openErrorSheet: false,
+      message: '',
+    };
+  }
+  return {
+    treatAsDisconnected: false,
+    toastMessage: null,
+    openErrorSheet: true,
+    message: input.errorMessage,
+  };
 }
 
 export interface MobileLivePollingScope {
@@ -1933,13 +2081,51 @@ export function shouldApplyLiveSessionUpdate(input: {
   return input.capturedEpoch === input.currentEpoch && input.isConnected;
 }
 
+export function isNoActiveProxyConfigMessage(message: string | null | undefined): boolean {
+  return (message ?? '').trim().toLowerCase() === 'no active proxy config';
+}
+
 export function resolveMobileProxyMode(input: {
   demoMode: boolean;
   demoProxyMode: ProxyMode;
-  proxyModeStatus: { currentMode: ProxyMode | null } | null | undefined;
+  proxyModeStatus: { currentMode: ProxyMode | null; message?: string | null } | null | undefined;
+  hasActiveProfile?: boolean;
+  isConnected?: boolean;
 }): ProxyMode | null {
   if (input.demoMode) return input.demoProxyMode;
-  return input.proxyModeStatus?.currentMode ?? null;
+  if (input.proxyModeStatus?.currentMode) {
+    return input.proxyModeStatus.currentMode;
+  }
+  if (
+    !input.isConnected &&
+    (input.hasActiveProfile === false || isNoActiveProxyConfigMessage(input.proxyModeStatus?.message))
+  ) {
+    return 'rule';
+  }
+  return null;
+}
+
+export function resolveMobileProxyModeUnconfirmed(input: {
+  demoMode: boolean;
+  proxyModeStatus: { currentMode: ProxyMode | null; message?: string | null } | null | undefined;
+  hasActiveProfile: boolean;
+  isConnected: boolean;
+}): boolean {
+  if (input.demoMode) return false;
+  const resolved = resolveMobileProxyMode({
+    demoMode: false,
+    demoProxyMode: 'rule',
+    proxyModeStatus: input.proxyModeStatus,
+    hasActiveProfile: input.hasActiveProfile,
+    isConnected: input.isConnected,
+  });
+  if (resolved !== null) return false;
+  return (
+    (input.proxyModeStatus !== null &&
+      input.proxyModeStatus !== undefined &&
+      input.proxyModeStatus.currentMode === null) ||
+    input.isConnected
+  );
 }
 
 export function shouldMobilePowerToggleDisconnect(input: {
@@ -1956,6 +2142,81 @@ export function shouldMobilePowerToggleDisconnect(input: {
     input.connectionStage === 'recovering' ||
     input.connectionStage === 'stopping'
   );
+}
+
+export const UNEXPECTED_DISCONNECT_MESSAGE =
+  '代理服务已意外停止（可能被系统后台回收），请重新开启连接';
+const UNEXPECTED_DISCONNECT_STORAGE_KEY = 'zero_mobile_v2_was_connected';
+
+export interface UnexpectedDisconnectTransitionInput {
+  wasConfirmedConnected: boolean;
+  isNowConnected: boolean;
+  isNowConnecting?: boolean;
+  userInitiatedDisconnect: boolean;
+  activeOpKind?: MobilePowerOpKind | null;
+  captureChangePending?: boolean;
+  backendError?: string | null;
+}
+
+export interface UnexpectedDisconnectTransitionResult {
+  unexpected: boolean;
+  nextConfirmedConnected: boolean;
+  nextUserInitiatedDisconnect: boolean;
+  message: string | null;
+}
+
+export function evaluateUnexpectedDisconnectTransition(
+  input: UnexpectedDisconnectTransitionInput,
+): UnexpectedDisconnectTransitionResult {
+  // A start/rollback can briefly publish a live core before capture commits.
+  // Do not arm or report a loss from transitional observations.
+  if (input.activeOpKind || input.captureChangePending) {
+    return {
+      unexpected: false,
+      nextConfirmedConnected:
+        input.activeOpKind !== 'disconnect' && input.wasConfirmedConnected,
+      nextUserInitiatedDisconnect: input.userInitiatedDisconnect,
+      message: null,
+    };
+  }
+  if (input.isNowConnected) {
+    return {
+      unexpected: false,
+      nextConfirmedConnected: true,
+      nextUserInitiatedDisconnect: false,
+      message: null,
+    };
+  }
+  if (input.isNowConnecting) {
+    return {
+      unexpected: false,
+      nextConfirmedConnected: input.wasConfirmedConnected,
+      nextUserInitiatedDisconnect: input.userInitiatedDisconnect,
+      message: null,
+    };
+  }
+  const userStopped = input.userInitiatedDisconnect;
+  if (input.wasConfirmedConnected && !userStopped) {
+    const trimmedErr =
+      typeof input.backendError === 'string' && input.backendError.trim().length > 0
+        ? input.backendError.trim()
+        : null;
+    const message = trimmedErr
+      ? `${UNEXPECTED_DISCONNECT_MESSAGE}（${trimmedErr}）`
+      : UNEXPECTED_DISCONNECT_MESSAGE;
+    return {
+      unexpected: true,
+      nextConfirmedConnected: false,
+      nextUserInitiatedDisconnect: false,
+      message,
+    };
+  }
+  return {
+    unexpected: false,
+    nextConfirmedConnected: false,
+    nextUserInitiatedDisconnect: false,
+    message: null,
+  };
 }
 
 export type MobilePowerOpKind = 'connect' | 'disconnect';
@@ -2010,13 +2271,13 @@ export function commitPlatformSnapshot(
 export const MOBILE_TOAST_DURATION_MS = 3000;
 
 const MOBILE_TOAST_ERROR_RE =
-  /失败|超时|错误|异常|无法|不支持|暂不支持|尚未接入|未确认|未能|无效|为空|请先|请在|请重试|未检测到|未发现|不可用|中断|不能|必须|稍后再试|稍后重试|仅\s*Android|\b(?:error|failed|denied|timeout|invalid)\b/i;
-const MOBILE_TOAST_OFF_RE = /^(?:已断开|已停止|已关闭)|已关闭$|已结束$/;
+  /失败|超时|未成功|错误|异常|无法|不支持|暂不支持|尚未接入|未确认|未能|无效|为空|请先|请在|请重试|未检测到|未发现|不可用|中断|不能|必须|稍后再试|稍后重试|仅\s*Android|\b(?:error|failed|denied|timeout|invalid)\b/i;
+const MOBILE_TOAST_OFF_RE = /^(?:已断开|已停止|已关闭)|(?:已断开|已停止|已关闭|已结束)$/;
 
 export function inferMobileToastTone(message: string): MobileToastTone {
   const trimmed = message.trim();
   if (!trimmed) return 'info';
-  if (trimmed === '已连接') return 'success';
+  if (trimmed === '已连接' || trimmed === '代理连接已建立') return 'success';
   if (MOBILE_TOAST_ERROR_RE.test(trimmed)) return 'error';
   if (MOBILE_TOAST_OFF_RE.test(trimmed)) return 'off';
   return 'info';
@@ -2109,6 +2370,10 @@ export function applySubscriptionReceiptToProfile(
       ? Math.round(synced.updateIntervalSecs / 3600)
       : profile.autoUpdateHours,
     userAgent: synced.userAgent ?? profile.userAgent,
+    lastResolvedUserAgent:
+      synced.lastResolvedUserAgent !== undefined
+        ? synced.lastResolvedUserAgent
+        : profile.lastResolvedUserAgent,
     useProxy: synced.useProxy ?? profile.useProxy,
     nodeFilter: synced.nodeFilter ?? profile.nodeFilter,
     websiteUrl: synced.websiteUrl ?? profile.websiteUrl,
@@ -2141,6 +2406,7 @@ export function mergeProxyConfigsWithSubscriptions(params: {
   activeNodeCount: number;
 }): MobileProfileItem[] {
   const { configs, subscriptions, previousProfiles, activeNodeCount } = params;
+  if (!Array.isArray(configs)) return previousProfiles;
   const previousById = new Map(previousProfiles.map((item) => [item.id, item]));
 
   return configs.map((p) => {
@@ -2179,6 +2445,7 @@ export function mergeProxyConfigsWithSubscriptions(params: {
         ? Math.round(linkedSub.updateIntervalSecs / 3600)
         : undefined,
       userAgent: linkedSub?.userAgent,
+      lastResolvedUserAgent: linkedSub?.lastResolvedUserAgent,
       useProxy: linkedSub?.useProxy,
       nodeFilter: linkedSub?.nodeFilter,
       websiteUrl: linkedSub?.websiteUrl,
@@ -2203,6 +2470,271 @@ export function mergeProxyConfigsWithSubscriptions(params: {
       subscriptionId: linkedSub?.id,
     };
   });
+}
+
+const INVALID_PROBE_OUTBOUND_TAGS = new Set([
+  'direct',
+  'block',
+  'reject',
+  'blackhole',
+  'dns',
+  'dns-out',
+]);
+
+export function resolveNodeProbeTargets(params: {
+  groupName?: string;
+  targetTags?: string[];
+  groups: MobilePolicyGroup[];
+  nodes: MobileNodeItem[];
+}): string[] {
+  const { groupName, targetTags, groups, nodes } = params;
+  const groupByName = new Map(groups.map((g) => [g.name, g]));
+  const nodeTagSet = new Set(nodes.map((n) => n.tag));
+  const seen = new Set<string>();
+  const visitedGroups = new Set<string>();
+  const resolved: string[] = [];
+
+  const pushLeaf = (rawTag: unknown, requireKnownNode: boolean) => {
+    const tag = typeof rawTag === 'string' ? rawTag.trim() : '';
+    if (!tag || seen.has(tag)) return;
+    if (INVALID_PROBE_OUTBOUND_TAGS.has(tag.toLowerCase())) return;
+    if (groupByName.has(tag)) return;
+    if (requireKnownNode && nodeTagSet.size > 0 && !nodeTagSet.has(tag)) {
+      return;
+    }
+    seen.add(tag);
+    resolved.push(tag);
+  };
+
+  const collectFromGroup = (name: string) => {
+    if (visitedGroups.has(name)) return;
+    visitedGroups.add(name);
+    const group = groupByName.get(name);
+    if (!group) return;
+    for (const item of group.members) {
+      const tag = typeof item === 'string' ? item.trim() : '';
+      if (!tag) continue;
+      if (INVALID_PROBE_OUTBOUND_TAGS.has(tag.toLowerCase())) continue;
+      if (groupByName.has(tag)) {
+        collectFromGroup(tag);
+        continue;
+      }
+      pushLeaf(tag, true);
+    }
+  };
+
+  if (Array.isArray(targetTags)) {
+    for (const item of targetTags) {
+      const tag = typeof item === 'string' ? item.trim() : '';
+      if (!tag) continue;
+      if (groupByName.has(tag)) {
+        collectFromGroup(tag);
+        continue;
+      }
+      pushLeaf(tag, false);
+    }
+    return resolved;
+  }
+
+  if (groupName) {
+    collectFromGroup(groupName);
+    return resolved;
+  }
+
+  for (const node of nodes) {
+    pushLeaf(node.tag, false);
+  }
+  return resolved;
+}
+
+export function resolveNodeProbeBannerState(
+  probe: Pick<MobileProbeState, 'running' | 'aborted' | 'terminalState' | 'done' | 'total'>,
+  localAborted = false,
+): { isAborted: boolean; title: string } {
+  if (probe.running) {
+    return { isAborted: false, title: '正在测速' };
+  }
+  if (
+    localAborted ||
+    probe.aborted ||
+    probe.terminalState === 'aborted' ||
+    probe.terminalState === 'invalidated'
+  ) {
+    return { isAborted: true, title: '已中止测速' };
+  }
+  if (probe.terminalState === 'failed') {
+    return {
+      isAborted: false,
+      title: probe.total > 0 && probe.done >= probe.total ? '测速完成 · 全部超时' : '测速失败',
+    };
+  }
+  if (probe.terminalState === 'timed_out') {
+    return { isAborted: false, title: '测速超时' };
+  }
+  if (probe.total > 0 && probe.done < probe.total && probe.terminalState == null) {
+    return { isAborted: true, title: '已中止测速' };
+  }
+  return { isAborted: false, title: '测速完成' };
+}
+
+export function resolveMobileSystemProxySupported(
+  platform: Pick<MobilePlatformSnapshot, 'mobile' | 'systemProxySupported'> | null | undefined,
+  demoMode = false,
+): boolean {
+  if (demoMode) return true;
+  if (typeof platform?.systemProxySupported === 'boolean') {
+    return platform.systemProxySupported;
+  }
+  return !platform?.mobile;
+}
+
+export function resolveAndroidSystemProxyToggleOutcome(params: {
+  desiredEnabled: boolean;
+  receipt?: { enabled?: boolean; host?: string | null; port?: number | null } | null;
+  refreshedEnabled?: boolean | null;
+  refreshError?: string | null;
+}): AndroidTunToggleOutcome {
+  const {
+    desiredEnabled,
+    receipt,
+    refreshedEnabled,
+    refreshError,
+  } = params;
+  const successMessage = desiredEnabled ? '系统代理已开启' : '系统代理已关闭';
+  const successTone: MobileToastTone = desiredEnabled ? 'info' : 'off';
+  const fallbackError = desiredEnabled
+    ? '未能确认系统代理已开启，请重试'
+    : '未能确认系统代理已关闭，请重试';
+
+  if (!refreshError && typeof refreshedEnabled === 'boolean') {
+    if (refreshedEnabled === desiredEnabled) {
+      return { confirmed: true, message: successMessage, tone: successTone };
+    }
+    return { confirmed: false, message: fallbackError, tone: 'error' };
+  }
+
+  if (receipt && typeof receipt.enabled === 'boolean') {
+    if (receipt.enabled === desiredEnabled) {
+      return { confirmed: true, message: successMessage, tone: successTone };
+    }
+    return { confirmed: false, message: refreshError || fallbackError, tone: 'error' };
+  }
+
+  return { confirmed: false, message: refreshError || fallbackError, tone: 'error' };
+}
+
+export const SUBSCRIPTION_SYNC_PROGRESS_EVENT = 'subscription:sync-progress';
+
+export function shouldAutoActivateImportedSubscription(params: {
+  targetProxyConfigId?: string | null;
+  profiles: ReadonlyArray<Pick<MobileProfileItem, 'active'>>;
+  isConnected: boolean;
+}): boolean {
+  const targetId = typeof params.targetProxyConfigId === 'string'
+    ? params.targetProxyConfigId.trim()
+    : '';
+  if (!targetId) return false;
+  if (!params.profiles.some((p) => p.active)) return true;
+  return !params.isConnected;
+}
+
+export function resolveFallbackActivatableProfileId(
+  profiles: ReadonlyArray<Pick<MobileProfileItem, 'id' | 'active'>>,
+): string | null {
+  if (profiles.some((p) => p.active)) return null;
+  const candidate = profiles.find((p) => typeof p.id === 'string' && p.id.trim().length > 0);
+  return candidate ? candidate.id.trim() : null;
+}
+
+export function isAutomaticPolicyGroupKind(kind: string | null | undefined): boolean {
+  const normalized = (kind ?? '').trim().toLowerCase().replace(/[\s_-]+/g, '');
+  return (
+    normalized === 'urltest' ||
+    normalized === 'fallback' ||
+    normalized === 'loadbalance'
+  );
+}
+
+export function resolveNextProgressToastState(
+  current: MobileToast | null,
+  nextToastId: () => number,
+  key: string,
+  message: string,
+  percent?: number | null,
+  stage?: SubscriptionSyncStage | string,
+): MobileToast {
+  const incomingPercent =
+    typeof percent === 'number' && Number.isFinite(percent)
+      ? Math.max(0, Math.min(100, Math.round(percent)))
+      : null;
+
+  if (current?.persistentKey === key && current.tone === 'progress' && !current.justCompleted) {
+    const prevPercent =
+      typeof current.progressPercent === 'number' && Number.isFinite(current.progressPercent)
+        ? current.progressPercent
+        : null;
+    // Monotonic progress within the same persistent progress toast:
+    // once determinate progress starts, never jump backwards or flicker back to indeterminate.
+    const nextPercent =
+      prevPercent != null && incomingPercent != null
+        ? Math.max(prevPercent, incomingPercent)
+        : (incomingPercent ?? prevPercent);
+    const nextStage = stage ?? current.progressStage;
+    const stageChanged =
+      stage !== undefined
+        ? current.progressStage !== stage
+        : current.progressStage !== undefined || current.message !== message;
+    return {
+      ...current,
+      tone: 'progress',
+      message,
+      highlight: undefined,
+      progressPercent: nextPercent,
+      progressStage: nextStage,
+      justCompleted: false,
+      messageSeq: stageChanged ? (current.messageSeq ?? 0) + 1 : (current.messageSeq ?? 1),
+    };
+  }
+
+  return {
+    id: nextToastId(),
+    message,
+    tone: 'progress',
+    persistentKey: key,
+    progressPercent: incomingPercent,
+    progressStage: stage,
+    justCompleted: false,
+    messageSeq: 1,
+  };
+}
+
+export function formatSubscriptionSyncStageLabel(
+  payload: Pick<SubscriptionSyncProgressPayload, 'stage' | 'completed' | 'total'>,
+  mode: 'import' | 'update' = 'import',
+): string {
+  switch (payload.stage) {
+    case 'fetching_config':
+      return '正在加载配置文件…';
+    case 'parsing_config':
+      return '正在解析配置文件…';
+    case 'loading_rules':
+      if (
+        typeof payload.total === 'number' &&
+        Number.isFinite(payload.total) &&
+        payload.total > 0 &&
+        typeof payload.completed === 'number' &&
+        Number.isFinite(payload.completed) &&
+        payload.completed >= 0
+      ) {
+        const done = Math.min(Math.round(payload.completed), Math.round(payload.total));
+        return `正在加载规则 ${done}/${Math.round(payload.total)}`;
+      }
+      return '正在加载规则…';
+    case 'applying_config':
+      return '正在校验并保存配置…';
+    case 'completed':
+      return mode === 'update' ? '订阅更新成功' : '配置添加成功';
+  }
 }
 
 function hasTauriBackend(): boolean {
@@ -2338,6 +2870,7 @@ class MobileV2AppStore {
   oemBatterySettingsSupported = $state(false);
   oemLabel = $state<string | null>(null);
   lastBatterySettingsTarget = $state<'oem' | 'system_battery' | 'app_details' | null>(null);
+  notificationPermissionStatus = $state<MobilePermissionStatus>('unsupported');
 
   // Connection & runtime state
   private _demoConnState = $state<ConnectionVisualState>('connected');
@@ -2418,7 +2951,17 @@ class MobileV2AppStore {
   private prevConnectionSamples = new Map<string, ConnectionThroughputSample>();
   nodeSort = $state<NodeSortBy>('latency');
   connProtocolFilter = $state<ConnProtocolFilter>('all');
-  appBypassMode = $state<'whitelist' | 'blacklist'>('blacklist');
+  appBypassMode = $state<AppBypassMode>('all');
+  selectedBypassPackages = $state<string[]>([]);
+  installedApps = $state<InstalledAndroidApp[]>([]);
+  installedAppsState = $state<'idle' | 'loading' | 'loaded' | 'error' | 'unsupported'>('idle');
+  installedAppsError = $state<string | null>(null);
+  appBypassSaving = $state(false);
+  appBypassApplying = $state(false);
+  private appBypassPendingApply = $state(false);
+  private appBypassAppliedFingerprint = $state<string | null>(null);
+  private appBypassSaveSeq = 0;
+  private appBypassMigrationChecked = false;
   bypassApps = $state<MobileBypassAppItem[]>([]);
   private mobileOpSeq = 0;
   private activeMobileOpToken = $state<number | null>(null);
@@ -2468,15 +3011,30 @@ class MobileV2AppStore {
   probe = $state<MobileProbeState>({
     running: false,
     aborted: false,
+    terminalState: null,
     groupName: '自动选择',
+    scopeGroupName: null,
     done: 0,
     total: 0,
     activeJobId: null,
+    pendingTags: [],
     statusByTag: {},
   });
+  private pendingProbeTagSet = $derived(new Set(this.probe.pendingTags));
+  private manualProbeProfileId: string | null = null;
+  private manualProbeObservations = new Map<
+    string,
+    {
+      delayMs: number;
+      alive: boolean;
+      probeErrorKind: NodeProbeErrorKind | null;
+      observedAtMs: number;
+    }
+  >();
 
   // Top floating toast
   toast = $state<MobileToast | null>(null);
+  activeImportStageLabel = $state<string | null>(null);
   appVersion = $state<string | null>(null);
   private lastAppConfig: AppConfig | null = null;
   private pendingFlowCloseInventory: FlowCloseInventory | null = null;
@@ -2502,6 +3060,11 @@ class MobileV2AppStore {
   private pendingImportSubscriptionByUrl = new Map<string, string>();
   private lastCreatedImportSubscriptionId: string | null = null;
   private selectedFlatNodeTag = $state<string | null>(null);
+  private onboardingPreviewMode = $state<ProxyMode | null>(null);
+  private lastConfirmedConnected = false;
+  private userInitiatedDisconnect = false;
+  private localDiagnosticLogs: MobileLogItem[] = [];
+  private localDiagnosticLogSeq = 0;
 
   constructor() {
     if (browser) {
@@ -2509,6 +3072,9 @@ class MobileV2AppStore {
       // Always start in real runtime mode without auto-seeding demo/fake data.
       // When no backend/traffic data exists, pages render honest empty states.
       this.demoMode = false;
+      if (hasTauriBackend()) {
+        this.lastConfirmedConnected = this.readPersistedConnectedMarker();
+      }
     }
     this.lastRuntimeContextFingerprint = this.computeRuntimeContextFingerprint();
     this.runtimeContextTrackingReady = true;
@@ -2523,11 +3089,18 @@ class MobileV2AppStore {
       if (icon === 'letter' || icon === 'flag') this.nodeIconStyle = icon;
       const dog = localStorage.getItem(PREF_CONNECTION_DOG_KEY);
       if (dog === 'yellow' || dog === 'black' || dog === 'brown' || dog === 'crab') this.connectionDogStyle = dog;
-      const bm = localStorage.getItem(PREF_BYPASS_MODE_KEY);
-      if (bm === 'whitelist' || bm === 'blacklist') this.appBypassMode = bm;
-      const savedApps = localStorage.getItem(PREF_BYPASS_APPS_KEY);
-      if (savedApps && DEV_DEMO_ALLOWED) {
-        this.savedExcludedBypassApps = new Set<string>(JSON.parse(savedApps));
+      if (DEV_DEMO_ALLOWED && !hasTauriBackend()) {
+        const bm = localStorage.getItem(PREF_BYPASS_MODE_KEY);
+        if (bm === 'all' || bm === 'direct' || bm === 'proxy' || bm === 'whitelist' || bm === 'blacklist') {
+          this.appBypassMode = fromNativeAppBypassMode(bm);
+        }
+        const savedApps = localStorage.getItem(PREF_BYPASS_APPS_KEY);
+        if (savedApps) {
+          const parsed = JSON.parse(savedApps);
+          if (Array.isArray(parsed)) {
+            this.savedExcludedBypassApps = new Set<string>(parsed.filter((v): v is string => typeof v === 'string'));
+          }
+        }
       }
     } catch {
       // Ignore storage errors.
@@ -2566,6 +3139,17 @@ class MobileV2AppStore {
         ...a,
         excluded: this.savedExcludedBypassApps ? this.savedExcludedBypassApps.has(a.id) : a.excluded,
       }));
+      this.installedApps = demo.DEMO_BYPASS_APPS.map((a) => ({
+        packageName: a.packageName,
+        label: a.name,
+        isSystem: a.packageName.startsWith('com.android.'),
+        iconDataUrl: null,
+      }));
+      this.installedAppsState = 'loaded';
+      this.installedAppsError = null;
+      this.selectedBypassPackages = this.bypassApps
+        .filter((a) => a.excluded)
+        .map((a) => a.packageName);
       this.activeGroupName = this.groups[0]?.name ?? '自动选择';
     });
   }
@@ -2641,29 +3225,53 @@ class MobileV2AppStore {
   }
 
   get proxyMode(): ProxyMode | null {
+    if (!this.demoMode && !this.hasActiveProfile && this.onboardingPreviewMode !== null) {
+      return this.onboardingPreviewMode;
+    }
     return resolveMobileProxyMode({
       demoMode: this.demoMode,
       demoProxyMode: this.demoProxyMode,
       proxyModeStatus: guiState.proxyMode,
+      hasActiveProfile: this.hasActiveProfile,
+      isConnected: this.isConnected,
     });
   }
 
+  /**
+   * Pure UI preview mode switcher for first-launch onboarding when no profile has
+   * been imported yet. Updates SegmentedControl & PowerOrb palette locally without
+   * invoking backend setProxyMode or showing any missing-profile error toast.
+   */
+  setOnboardingPreviewMode(mode: ProxyMode): void {
+    if (this.demoMode) {
+      this.demoProxyMode = mode;
+      return;
+    }
+    this.onboardingPreviewMode = mode;
+  }
+
+  clearOnboardingPreviewMode(): void {
+    this.onboardingPreviewMode = null;
+  }
+
   get proxyModeUnconfirmed(): boolean {
-    if (this.demoMode) return false;
-    return (
-      (guiState.proxyMode !== null && guiState.proxyMode.currentMode === null) ||
-      (this.isConnected && this.proxyMode === null)
-    );
+    return resolveMobileProxyModeUnconfirmed({
+      demoMode: this.demoMode,
+      proxyModeStatus: guiState.proxyMode,
+      hasActiveProfile: this.hasActiveProfile,
+      isConnected: this.isConnected,
+    });
   }
 
   get proxyModeMessage(): string | null {
     if (this.demoMode) return null;
-    return guiState.proxyMode?.message ?? null;
+    const raw = guiState.proxyMode?.message?.trim() ?? '';
+    if (!raw) return null;
+    return normalizeMobileErrorText(raw, '请重新选择或刷新核对');
   }
 
   get systemProxySupported(): boolean {
-    if (this.demoMode) return true;
-    return !this.platform?.mobile;
+    return resolveMobileSystemProxySupported(this.platform, this.demoMode);
   }
 
   get systemProxyEnabled(): boolean {
@@ -2671,12 +3279,36 @@ class MobileV2AppStore {
     return Boolean(guiState.isSystemProxyEnabled);
   }
 
+  get systemProxyEndpointLabel(): string {
+    if (this.demoMode) {
+      return `${this.localProxyHost || '127.0.0.1'}:${this.mixedPort || 7890}`;
+    }
+    const host = (
+      guiState.connection?.systemProxyHost ||
+      guiState.connection?.localProxyHost ||
+      this.localProxyHost ||
+      '127.0.0.1'
+    ).trim() || '127.0.0.1';
+    const port =
+      (guiState.connection?.systemProxyPort && guiState.connection.systemProxyPort > 0
+        ? guiState.connection.systemProxyPort
+        : null) ??
+      (guiState.connection?.localProxyPort && guiState.connection.localProxyPort > 0
+        ? guiState.connection.localProxyPort
+        : null) ??
+      (this.mixedPort > 0 ? this.mixedPort : 7890);
+    return `${host}:${port}`;
+  }
+
   get systemProxySubtitle(): string {
     if (!this.systemProxySupported) {
+      if (this.platform?.platform === 'android' && this.platform.bundledKernelAvailable) {
+        return '需 Android 10 及以上';
+      }
       return '当前平台不支持系统代理';
     }
     if (this.systemProxyEnabled) {
-      return '已开启 · 指向本地混合端口';
+      return `已开启 · ${this.systemProxyEndpointLabel}`;
     }
     return '未开启';
   }
@@ -2845,8 +3477,44 @@ class MobileV2AppStore {
     return { total: this.rules.length, auto, direct, reject };
   }
 
+  get selectedBypassPackageSet(): Set<string> {
+    return new Set(this.selectedBypassPackages);
+  }
+
+  get selectedBypassCount(): number {
+    return this.selectedBypassPackages.length;
+  }
+
   get excludedBypassCount(): number {
-    return this.bypassApps.filter((a) => a.excluded).length;
+    return this.selectedBypassPackages.length;
+  }
+
+  get appBypassSummary(): string {
+    return formatAppBypassSummary(this.appBypassMode, this.selectedBypassPackages.length);
+  }
+
+  get appBypassSubtitle(): string {
+    return formatAppBypassSubtitle(this.appBypassMode, this.selectedBypassPackages.length);
+  }
+
+  get appBypassCaptureScope(): string {
+    return formatAppBypassCaptureScope(this.appBypassMode, this.selectedBypassPackages.length);
+  }
+
+  get appBypassRequiresSelection(): boolean {
+    return this.appBypassMode === 'proxy' && this.selectedBypassPackages.length === 0;
+  }
+
+  get appBypassHasUnappliedChanges(): boolean {
+    if (!this.tunEnabled) return false;
+    const currentFp = computeAppBypassFingerprint(
+      this.appBypassMode,
+      this.selectedBypassPackages,
+    );
+    if (this.appBypassAppliedFingerprint !== null) {
+      return this.appBypassAppliedFingerprint !== currentFp;
+    }
+    return this.appBypassPendingApply;
   }
 
   get coreVersion(): string {
@@ -2862,7 +3530,7 @@ class MobileV2AppStore {
     if (this.profileSettingsSnapshot !== null) {
       return this.profileSettingsSnapshot.profileId.trim().length > 0;
     }
-    return this.profiles.length > 0;
+    return this.profiles.some((p) => p.active);
   }
 
   get urlTestLocallyEdited(): boolean {
@@ -2897,6 +3565,9 @@ class MobileV2AppStore {
     const onSystemResume = () => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       void this.refreshMobileSystemStatus();
+      if (this.isLiveBackend) {
+        void this.refreshAuthoritativeVpnStatus();
+      }
     };
     if (browser) {
       window.addEventListener('focus', onSystemResume);
@@ -2944,6 +3615,10 @@ class MobileV2AppStore {
       this.oemAutoStartSettingsSupported = Boolean(status.oemAutoStartSettingsSupported);
       this.oemBatterySettingsSupported = Boolean(status.oemBatterySettingsSupported);
       this.oemLabel = typeof status.oemLabel === 'string' && status.oemLabel.trim() ? status.oemLabel.trim() : null;
+      const notifPerm = await checkRuntimePermission('notifications');
+      if (seq === this.systemStatusSeq) {
+        this.notificationPermissionStatus = notifPerm.status;
+      }
     } catch {
       // Preserve last known state on transient IPC failure.
     }
@@ -2977,9 +3652,61 @@ class MobileV2AppStore {
     this.tunSniffOverrideDestination = readEffectiveTunSniffOverrideDestination(cfg);
     this.tunBypassLan = readTunBypassLanFromConfig(cfg.bypass);
     this.tunCustomBypassRules = extractCustomBypassRules(cfg.bypass);
+    if (!this.appBypassSaving) {
+      const mode = fromNativeAppBypassMode(cfg.tun?.appBypassMode);
+      const packages = normalizeAndroidPackages(cfg.tun?.appBypassPackages ?? []);
+      this.appBypassMode = mode;
+      this.selectedBypassPackages = packages;
+      if (this.tunEnabled && this.appBypassAppliedFingerprint === null && !this.appBypassPendingApply) {
+        this.appBypassAppliedFingerprint = computeAppBypassFingerprint(mode, packages);
+      } else if (!this.tunEnabled) {
+        this.appBypassAppliedFingerprint = null;
+        this.appBypassPendingApply = false;
+      }
+      this.maybeMigrateLegacyAppBypassPrefs(mode, packages);
+    }
   }
 
-  private syncFromProfileSettings(snapshot: ProfileSettings) {
+  private maybeMigrateLegacyAppBypassPrefs(
+    backendMode: AppBypassMode,
+    backendPackages: readonly string[],
+  ) {
+    if (this.appBypassMigrationChecked || !browser || this.demoMode || !hasTauriBackend()) {
+      return;
+    }
+    this.appBypassMigrationChecked = true;
+    try {
+      if (localStorage.getItem(PREF_BYPASS_MIGRATED_KEY) === '1') return;
+      const legacyModeRaw = localStorage.getItem(PREF_BYPASS_MODE_KEY);
+      const legacyAppsRaw = localStorage.getItem(PREF_BYPASS_APPS_KEY);
+      localStorage.setItem(PREF_BYPASS_MIGRATED_KEY, '1');
+      localStorage.removeItem(PREF_BYPASS_MODE_KEY);
+      localStorage.removeItem(PREF_BYPASS_APPS_KEY);
+      if (backendMode !== 'all' || backendPackages.length > 0) return;
+      if (!legacyModeRaw && !legacyAppsRaw) return;
+      const legacyMode = fromNativeAppBypassMode(legacyModeRaw);
+      let legacyPackages: string[] = [];
+      if (legacyAppsRaw) {
+        const parsed = JSON.parse(legacyAppsRaw);
+        if (Array.isArray(parsed)) {
+          legacyPackages = normalizeAndroidPackages(
+            parsed.filter((item): item is string => typeof item === 'string'),
+          );
+        }
+      }
+      if (legacyMode === 'all' || legacyPackages.length === 0) return;
+      this.appBypassMode = legacyMode;
+      this.selectedBypassPackages = legacyPackages;
+      void saveMobileAppBypassConfig(legacyMode, legacyPackages, false).catch(() => {});
+    } catch {
+      // Ignore legacy storage migration errors.
+    }
+  }
+
+  private syncFromProfileSettings(snapshot: ProfileSettings | null | undefined) {
+    if (!snapshot || typeof snapshot !== 'object' || !snapshot.settings) {
+      return;
+    }
     const normalizedSnapshot: ProfileSettings = {
       ...snapshot,
       profileId: typeof snapshot.profileId === 'string' ? snapshot.profileId : '',
@@ -3225,7 +3952,13 @@ class MobileV2AppStore {
       }
 
       if (logRes.status === 'fulfilled') {
-        this.logs = this.mapLogEntries(logRes.value.items);
+        this.logs = this.mergeDiagnosticLogs(this.mapLogEntries(logRes.value.items));
+      }
+      if (hasTauriBackend()) {
+        this.reconcileConnectionState({
+          backendError: this.currentBackendDisconnectError(),
+          notifyIfUnexpected: this.activeMobileOpToken === null,
+        });
       }
     } finally {
       this.loading = false;
@@ -3356,10 +4089,102 @@ class MobileV2AppStore {
     return true;
   }
 
+  private readPersistedConnectedMarker(): boolean {
+    if (!browser) return false;
+    try {
+      return localStorage.getItem(UNEXPECTED_DISCONNECT_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  private writePersistedConnectedMarker(connected: boolean): void {
+    if (!browser) return;
+    try {
+      if (connected) {
+        localStorage.setItem(UNEXPECTED_DISCONNECT_STORAGE_KEY, '1');
+      } else {
+        localStorage.removeItem(UNEXPECTED_DISCONNECT_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore storage quota / private mode failures.
+    }
+  }
+
+  private currentBackendDisconnectError(): string | null {
+    const candidates = [
+      guiState.connection?.processExitReason,
+      this.platform?.reason,
+      guiState.connectionError,
+    ];
+    for (const item of candidates) {
+      if (typeof item === 'string' && item.trim().length > 0) {
+        return item.trim();
+      }
+    }
+    return null;
+  }
+
+  private mergeDiagnosticLogs(remoteLogs: MobileLogItem[]): MobileLogItem[] {
+    if (this.localDiagnosticLogs.length === 0) return remoteLogs;
+    return [...this.localDiagnosticLogs, ...remoteLogs]
+      .sort((a, b) => b.timestampMs - a.timestampMs)
+      .slice(0, 50);
+  }
+
+  private recordUnexpectedDisconnectLog(summary: string): void {
+    const nowMs = Date.now();
+    const entry: MobileLogItem = {
+      id: `local-unexpected-disconnect-${++this.localDiagnosticLogSeq}-${nowMs}`,
+      level: 'warn',
+      title: '连接异常中断',
+      summary,
+      timeLabel: formatRelativeTime(nowMs),
+      timestampMs: nowMs,
+    };
+    this.localDiagnosticLogs = [entry, ...this.localDiagnosticLogs].slice(0, 10);
+    this.logs = this.mergeDiagnosticLogs(
+      this.logs.filter((item) => !item.id.startsWith('local-unexpected-disconnect-')),
+    );
+  }
+
+  private reconcileConnectionState(options?: {
+    backendError?: string | null;
+    notifyIfUnexpected?: boolean;
+  }): boolean {
+    if (this.demoMode) return false;
+    const transition = evaluateUnexpectedDisconnectTransition({
+      wasConfirmedConnected: this.lastConfirmedConnected,
+      isNowConnected: this.isConnected,
+      isNowConnecting: this.isConnecting,
+      userInitiatedDisconnect: this.userInitiatedDisconnect,
+      activeOpKind: this.activeMobileOpKind,
+      captureChangePending: guiState.isSwitchingSystemProxy || guiState.isSwitchingTun,
+      backendError: options?.backendError ?? null,
+    });
+    this.lastConfirmedConnected = transition.nextConfirmedConnected;
+    this.userInitiatedDisconnect = transition.nextUserInitiatedDisconnect;
+    this.writePersistedConnectedMarker(transition.nextConfirmedConnected);
+    if (this.isConnected) {
+      this.inlineStatusHint = null;
+      return false;
+    }
+    if (transition.unexpected && transition.message && options?.notifyIfUnexpected !== false) {
+      this.resetLiveSessionTelemetry();
+      this.lastActionError = transition.message;
+      this.inlineStatusHint = transition.message;
+      this.recordUnexpectedDisconnectLog(transition.message);
+      this.showToast(transition.message, { tone: 'error', durationMs: 5200 });
+      return true;
+    }
+    return false;
+  }
+
   /**
    * Refresh authoritative platform + connection status (e.g. on foreground
    * resume or low-frequency connected poll) so system VPN revocation (`onRevoke`)
-   * immediately exits `connected`, halts uptime, and clears stale live telemetry.
+   * or unexpected kernel/background process stops immediately exit `connected`,
+   * halt uptime, clear stale live telemetry, and alert the user.
    */
   async refreshAuthoritativeVpnStatus(): Promise<void> {
     if (this.demoMode || !hasTauriBackend()) return;
@@ -3371,6 +4196,7 @@ class MobileV2AppStore {
     try {
       const [platRes] = await Promise.allSettled([
         getMobilePlatformSnapshot(),
+        guiState.refreshCoreOverview(),
         guiState.refreshConnectionStatus(),
         guiState.refreshTunStatus(),
       ]);
@@ -3382,11 +4208,12 @@ class MobileV2AppStore {
         return;
       }
       this.syncRuntimeContextRevision();
-      if (wasConnected && !this.isConnected) {
+      const unexpected = this.reconcileConnectionState({
+        backendError: this.currentBackendDisconnectError(),
+        notifyIfUnexpected: this.activeMobileOpToken === null,
+      });
+      if (!unexpected && wasConnected && !this.isConnected) {
         this.resetLiveSessionTelemetry();
-        if (this.activeMobileOpToken === null) {
-          this.showToast('已断开', { tone: 'off' });
-        }
       }
     } finally {
       this.liveVpnStatusInFlight = false;
@@ -3587,7 +4414,7 @@ class MobileV2AppStore {
     if (this.demoMode) return;
     try {
       const res = await getLogs({ limit: 60 });
-      this.logs = this.mapLogEntries(res.items);
+      this.logs = this.mergeDiagnosticLogs(this.mapLogEntries(res.items));
     } catch {
       // Preserve last known logs on transient IPC failure.
     }
@@ -3595,26 +4422,36 @@ class MobileV2AppStore {
 
   syncNodesFromGuiState() {
     if (this.demoMode) return;
-    const rawGroups = guiState.policyGroups.length > 0 ? guiState.policyGroups : guiState.configPolicyGroups;
+    const activeProfileId = this.activeProfile?.id ?? null;
+    if (this.manualProbeProfileId !== activeProfileId) {
+      this.manualProbeProfileId = activeProfileId;
+      this.manualProbeObservations.clear();
+    }
+    const livePolicyGroups = Array.isArray(guiState.policyGroups) ? guiState.policyGroups : [];
+    const configPolicyGroups = Array.isArray(guiState.configPolicyGroups) ? guiState.configPolicyGroups : [];
+    const configNodes = Array.isArray(guiState.configNodes) ? guiState.configNodes : [];
+    const rawGroups = livePolicyGroups.length > 0 ? livePolicyGroups : configPolicyGroups;
     const groupNameSet = new Set(rawGroups.map((g) => g.name));
     const previousGroupByName = new Map(this.groups.map((g) => [g.name, g]));
     const previousByTag = new Map(this.nodes.map((n) => [n.tag, n]));
     const nodeMap = new Map<string, MobileNodeItem>();
 
-    for (const cfgNode of guiState.configNodes) {
+    for (const cfgNode of configNodes) {
       if (cfgNode.isSelector) continue;
       if (groupNameSet.has(cfgNode.tag)) continue;
       if (isNonProxyOutbound(cfgNode.tag, cfgNode.protocol)) continue;
       const prev = previousByTag.get(cfgNode.tag);
       const liveTraffic = this.lookupLiveOutboundTraffic(cfgNode.tag);
+      const manual = this.manualProbeObservations.get(cfgNode.tag);
       nodeMap.set(cfgNode.tag, {
         id: cfgNode.tag,
         tag: cfgNode.tag,
         protocol: cfgNode.protocol || 'VLESS',
         transport: (cfgNode.network || 'TCP').toUpperCase(),
         security: cfgNode.tls ? 'TLS' : '',
-        delayMs: prev?.delayMs ?? null,
-        alive: prev?.alive ?? true,
+        delayMs: manual ? manual.delayMs : (prev?.delayMs ?? null),
+        alive: manual ? manual.alive : (prev?.alive ?? true),
+        probeErrorKind: manual ? manual.probeErrorKind : (prev?.probeErrorKind ?? null),
         groups: [],
         sessionUploadBytes: prev?.sessionUploadBytes ?? 0,
         sessionDownloadBytes: prev?.sessionDownloadBytes ?? 0,
@@ -3626,19 +4463,34 @@ class MobileV2AppStore {
 
     this.groups = rawGroups.map((g) => {
       const k = (g.kind ?? '').toLowerCase();
-      const kind: 'URLTEST' | 'SELECTOR' | 'FALLBACK' =
-        k.includes('url') ? 'URLTEST' : k.includes('fallback') ? 'FALLBACK' : 'SELECTOR';
+      const kind: MobilePolicyGroup['kind'] =
+        k.includes('url')
+          ? 'URLTEST'
+          : k.includes('fallback')
+            ? 'FALLBACK'
+            : k.includes('balance')
+              ? 'LOADBALANCE'
+              : 'SELECTOR';
       const members: string[] = [];
       for (const m of g.outbounds) {
         members.push(m.tag);
         if (groupNameSet.has(m.tag) || isNonProxyOutbound(m.tag, m.type)) {
           continue;
         }
+        const manual = this.manualProbeObservations.get(m.tag);
         const existing = nodeMap.get(m.tag);
         if (existing) {
           if (!existing.groups.includes(g.name)) existing.groups.push(g.name);
-          if (typeof m.delayMs === 'number') existing.delayMs = m.delayMs;
-          if (typeof m.alive === 'boolean') existing.alive = m.alive;
+          if (!manual) {
+            if (typeof m.delayMs === 'number') {
+              existing.delayMs = m.delayMs;
+              existing.probeErrorKind = m.delayMs < 0 ? (existing.probeErrorKind ?? 'timeout') : null;
+            }
+            if (typeof m.alive === 'boolean') {
+              existing.alive = m.alive;
+              if (m.alive) existing.probeErrorKind = null;
+            }
+          }
         } else {
           const prev = previousByTag.get(m.tag);
           const liveTraffic = this.lookupLiveOutboundTraffic(m.tag);
@@ -3648,8 +4500,9 @@ class MobileV2AppStore {
             protocol: m.type || 'VLESS',
             transport: 'TCP',
             security: 'TLS',
-            delayMs: m.delayMs ?? prev?.delayMs ?? null,
-            alive: m.alive ?? prev?.alive ?? true,
+            delayMs: manual ? manual.delayMs : (m.delayMs ?? prev?.delayMs ?? null),
+            alive: manual ? manual.alive : (m.alive ?? prev?.alive ?? true),
+            probeErrorKind: manual ? manual.probeErrorKind : (prev?.probeErrorKind ?? null),
             groups: [g.name],
             sessionUploadBytes: prev?.sessionUploadBytes ?? 0,
             sessionDownloadBytes: prev?.sessionDownloadBytes ?? 0,
@@ -3687,14 +4540,115 @@ class MobileV2AppStore {
     tone?: MobileToastTone,
   ) {
     this.toast = createMobileToastPayload(++this.toastSeq, message, highlightOrOptions, tone);
+    const durationMs =
+      typeof highlightOrOptions === 'object' &&
+      highlightOrOptions !== null &&
+      typeof highlightOrOptions.durationMs === 'number' &&
+      highlightOrOptions.durationMs > 0
+        ? highlightOrOptions.durationMs
+        : MOBILE_TOAST_DURATION_MS;
     if (this.toastTimer != null) window.clearTimeout(this.toastTimer);
+    this.toastTimer = window.setTimeout(() => {
+      this.toast = null;
+      this.toastTimer = null;
+    }, durationMs);
+  }
+
+  beginProgressToast(
+    key: string,
+    message: string,
+    percent: number | null = null,
+    stage?: SubscriptionSyncStage | string,
+  ) {
+    if (this.toastTimer != null) {
+      window.clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+    this.toast = resolveNextProgressToastState(
+      // The key identifies the operation type, not this invocation. A new id
+      // also remounts the SVG so its previous dash offset cannot animate back.
+      null,
+      () => ++this.toastSeq,
+      key,
+      message,
+      percent,
+      stage,
+    );
+  }
+
+  updateProgressToast(
+    key: string,
+    message: string,
+    percent?: number | null,
+    stage?: SubscriptionSyncStage | string,
+  ) {
+    if (this.toast?.persistentKey === key) {
+      if (this.toast.justCompleted) return;
+      this.toast = resolveNextProgressToastState(
+        this.toast,
+        () => ++this.toastSeq,
+        key,
+        message,
+        percent,
+        stage,
+      );
+      return;
+    }
+    this.beginProgressToast(key, message, percent ?? null, stage);
+  }
+
+  completeProgressToast(key: string, message: string, highlight?: string) {
+    if (this.toastTimer != null) {
+      window.clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+    if (this.toast?.persistentKey === key) {
+      this.toast = {
+        ...this.toast,
+        tone: 'success',
+        message,
+        ...(highlight !== undefined ? { highlight } : { highlight: undefined }),
+        progressPercent: 100,
+        progressStage: 'completed',
+        justCompleted: true,
+        messageSeq: (this.toast.messageSeq ?? 0) + 1,
+      };
+    } else {
+      this.toast = {
+        id: ++this.toastSeq,
+        message,
+        ...(highlight !== undefined ? { highlight } : {}),
+        tone: 'success',
+        persistentKey: key,
+        progressPercent: 100,
+        progressStage: 'completed',
+        justCompleted: true,
+        messageSeq: 1,
+      };
+    }
     this.toastTimer = window.setTimeout(() => {
       this.toast = null;
       this.toastTimer = null;
     }, MOBILE_TOAST_DURATION_MS);
   }
 
-  clearToast() {
+  cancelProgressToast(key: string) {
+    if (this.toast?.persistentKey !== key) return;
+    if (this.toastTimer != null) {
+      window.clearTimeout(this.toastTimer);
+      this.toastTimer = null;
+    }
+    this.toast = null;
+  }
+
+  clearToast(options?: { preserveProgress?: boolean }) {
+    if (
+      options?.preserveProgress &&
+      this.toast &&
+      (this.toast.tone === 'progress' || this.toast.justCompleted)
+    ) {
+      return;
+    }
     if (this.toastTimer != null) {
       window.clearTimeout(this.toastTimer);
       this.toastTimer = null;
@@ -3704,6 +4658,153 @@ class MobileV2AppStore {
 
   dismissToast() {
     this.clearToast();
+  }
+
+  private async subscribeSyncProgress(
+    subscriptionId: string,
+    progressKey: string,
+    mode: 'import' | 'update',
+    trackImportStage: boolean,
+  ): Promise<UnlistenFn | null> {
+    if (!hasTauriBackend()) return null;
+    try {
+      let lastAppliedStage: SubscriptionSyncStage | null = null;
+      let lastTickAppliedAt = 0;
+      let pendingTickTimer: ReturnType<typeof setTimeout> | null = null;
+      let pendingTick: { label: string; percent: number | null; stage: SubscriptionSyncStage } | null =
+        null;
+
+      const applyTick = (
+        label: string,
+        percent: number | null,
+        stage: SubscriptionSyncStage,
+      ) => {
+        lastAppliedStage = stage;
+        lastTickAppliedAt = Date.now();
+        this.updateProgressToast(progressKey, label, percent, stage);
+        if (trackImportStage) {
+          this.activeImportStageLabel = label;
+        }
+      };
+
+      const flushPendingTick = () => {
+        if (pendingTickTimer !== null) {
+          clearTimeout(pendingTickTimer);
+          pendingTickTimer = null;
+        }
+        if (pendingTick) {
+          const next = pendingTick;
+          pendingTick = null;
+          applyTick(next.label, next.percent, next.stage);
+        }
+      };
+
+      const rawUnlisten = await listen<SubscriptionSyncProgressPayload>(
+        SUBSCRIPTION_SYNC_PROGRESS_EVENT,
+        (event) => {
+          const payload = event.payload;
+          if (!payload || payload.subscriptionId !== subscriptionId) return;
+          if (payload.stage === 'completed') {
+            flushPendingTick();
+            // Keep progress toast alive until activation & refreshAll finish; the caller invokes completeProgressToast().
+            return;
+          }
+          const label = formatSubscriptionSyncStageLabel(payload, mode);
+          const percent =
+            typeof payload.percent === 'number' && Number.isFinite(payload.percent)
+              ? Math.max(0, Math.min(99, payload.percent))
+              : null;
+          const isSameStageTick =
+            payload.stage === 'loading_rules' && lastAppliedStage === 'loading_rules';
+          const isFinalCountTick =
+            typeof payload.total === 'number' &&
+            payload.total > 0 &&
+            typeof payload.completed === 'number' &&
+            payload.completed >= payload.total;
+
+          // Always apply stage transitions and final rule count immediately;
+          // coalesce rapid mid-stage rule counter bursts (60ms) to avoid layout thrashing.
+          if (!isSameStageTick || isFinalCountTick || Date.now() - lastTickAppliedAt >= 60) {
+            if (pendingTickTimer !== null) {
+              clearTimeout(pendingTickTimer);
+              pendingTickTimer = null;
+            }
+            pendingTick = null;
+            applyTick(label, percent, payload.stage);
+            return;
+          }
+
+          pendingTick = { label, percent, stage: payload.stage };
+          if (pendingTickTimer === null) {
+            const delay = Math.max(16, 60 - (Date.now() - lastTickAppliedAt));
+            pendingTickTimer = setTimeout(() => {
+              pendingTickTimer = null;
+              if (pendingTick) {
+                const next = pendingTick;
+                pendingTick = null;
+                applyTick(next.label, next.percent, next.stage);
+              }
+            }, delay);
+          }
+        },
+      );
+
+      return () => {
+        if (pendingTickTimer !== null) {
+          clearTimeout(pendingTickTimer);
+          pendingTickTimer = null;
+        }
+        pendingTick = null;
+        rawUnlisten();
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private async ensureActiveProfile(): Promise<boolean> {
+    if (this.demoMode) return this.profiles.length > 0;
+    if (this.hasActiveProfile && this.profiles.some((p) => p.active)) {
+      return true;
+    }
+    let fallbackId = resolveFallbackActivatableProfileId(this.profiles);
+    if (!fallbackId && this.profiles.length === 0 && hasTauriBackend()) {
+      try {
+        const [configs, subs] = await Promise.all([
+          listProxyConfigs(),
+          listSubscriptions().catch(() => null),
+        ]);
+        this.profiles = mergeProxyConfigsWithSubscriptions({
+          configs,
+          subscriptions: subs,
+          previousProfiles: this.profiles,
+          activeNodeCount: this.nodes.length,
+        });
+        if (this.profiles.some((p) => p.active)) {
+          await Promise.allSettled([guiState.refreshAll(), this.refreshAll()]);
+          return this.hasActiveProfile || this.profiles.some((p) => p.active);
+        }
+        fallbackId = resolveFallbackActivatableProfileId(this.profiles);
+        if (!fallbackId && subs) {
+          const syncedSub = subs.find(
+            (s) => typeof s.targetProxyConfigId === 'string' && s.targetProxyConfigId.trim().length > 0,
+          );
+          fallbackId = syncedSub?.targetProxyConfigId?.trim() || null;
+        }
+      } catch {
+        return false;
+      }
+    }
+    if (!fallbackId) {
+      return this.hasActiveProfile;
+    }
+    try {
+      await setActiveProxyConfig(fallbackId);
+      await Promise.allSettled([guiState.refreshAll(), this.refreshAll()]);
+      return this.hasActiveProfile || this.profiles.some((p) => p.active);
+    } catch {
+      return false;
+    }
   }
 
   async retryLastErrorAction(): Promise<void> {
@@ -3742,6 +4843,152 @@ class MobileV2AppStore {
     return this.togglePower();
   }
 
+  async retryDisconnect(): Promise<boolean> {
+    this.lastActionError = null;
+    this.inlineStatusHint = null;
+    this.userInitiatedDisconnect = true;
+    this.writePersistedConnectedMarker(false);
+    if (DEV_DEMO_ALLOWED && this.demoMode) {
+      if (this.demoConnectTimer != null) {
+        window.clearTimeout(this.demoConnectTimer);
+        this.demoConnectTimer = null;
+      }
+      this.demoConnState = 'disconnected';
+      if (mobileNav.sheet?.kind === 'error') {
+        mobileNav.closeSheet();
+      }
+      this.showToast('代理连接已断开', { tone: 'off' });
+      return true;
+    }
+
+    if (this.platform?.mobile && this.vpnSupported) {
+      await Promise.allSettled([guiState.refreshConnectionStatus(), this.refreshAll()]);
+      if (!this.isConnected && !this.isConnecting) {
+        this.resetLiveSessionTelemetry();
+        if (mobileNav.sheet?.kind === 'error') {
+          mobileNav.closeSheet();
+        }
+        this.showToast('代理连接已断开', { tone: 'off' });
+        return true;
+      }
+      const opToken = ++this.mobileOpSeq;
+      this.activeMobileOpToken = opToken;
+      this.activeMobileOpKind = 'disconnect';
+      this.bumpLiveSessionEpoch();
+      try {
+        await guiDisconnect();
+        this.bumpLiveSessionEpoch();
+        await Promise.allSettled([guiState.refreshAll(), this.refreshAll()]);
+        if (this.activeMobileOpToken !== opToken) {
+          return false;
+        }
+        this.activeMobileOpToken = null;
+        this.activeMobileOpKind = null;
+        if (!this.isConnected) {
+          this.reconcileConnectionState({ notifyIfUnexpected: false });
+          this.resetLiveSessionTelemetry();
+          if (mobileNav.sheet?.kind === 'error') {
+            mobileNav.closeSheet();
+          }
+          this.showToast('代理连接已断开', { tone: 'off' });
+        }
+        return !this.isConnected;
+      } catch (err) {
+        if (this.activeMobileOpToken !== opToken) {
+          return false;
+        }
+        await Promise.allSettled([guiState.refreshConnectionStatus(), this.refreshAll()]);
+        if (this.activeMobileOpToken !== opToken) {
+          return false;
+        }
+        const message = formatMobileErrorMessage(err, '断开 VPN 失败，请重试');
+        const disposition = resolveDisconnectFailureDisposition({
+          isConnected: this.isConnected,
+          isConnecting: this.isConnecting,
+          errorMessage: message,
+        });
+        this.activeMobileOpToken = null;
+        this.activeMobileOpKind = null;
+        if (disposition.treatAsDisconnected) {
+          this.resetLiveSessionTelemetry();
+          this.lastActionError = null;
+          if (mobileNav.sheet?.kind === 'error') {
+            mobileNav.closeSheet();
+          }
+          this.showToast(disposition.toastMessage ?? '代理连接已断开', { tone: 'off' });
+          return true;
+        }
+        this.lastActionError = disposition.message;
+        this.openErrorSheet({
+          title: '断开失败',
+          message: disposition.message,
+          detail: disposition.message,
+          onRetry: () => this.retryDisconnect(),
+        });
+        return false;
+      } finally {
+        if (this.activeMobileOpToken === opToken) {
+          this.activeMobileOpToken = null;
+          this.activeMobileOpKind = null;
+        }
+      }
+    }
+
+    await Promise.allSettled([guiState.refreshConnectionStatus(), this.refreshAll()]);
+    if (!this.isConnected && !this.isConnecting) {
+      this.resetLiveSessionTelemetry();
+      if (mobileNav.sheet?.kind === 'error') {
+        mobileNav.closeSheet();
+      }
+      this.showToast('代理连接已断开', { tone: 'off' });
+      return true;
+    }
+    this.bumpLiveSessionEpoch();
+    try {
+      await stopCoreProcess();
+      await Promise.allSettled([guiState.refreshAll(), this.refreshAll()]);
+      if (!this.isConnected) {
+        this.resetLiveSessionTelemetry();
+        if (mobileNav.sheet?.kind === 'error') {
+          mobileNav.closeSheet();
+        }
+        this.showToast('代理连接已断开', { tone: 'off' });
+      }
+      return !this.isConnected;
+    } catch (err) {
+      await Promise.allSettled([guiState.refreshConnectionStatus(), this.refreshAll()]);
+      const message = formatMobileErrorMessage(err, '停止代理内核失败，请重试');
+      const disposition = resolveDisconnectFailureDisposition({
+        isConnected: this.isConnected,
+        isConnecting: this.isConnecting,
+        errorMessage: message,
+      });
+      if (disposition.treatAsDisconnected) {
+        this.resetLiveSessionTelemetry();
+        this.lastActionError = null;
+        if (mobileNav.sheet?.kind === 'error') {
+          mobileNav.closeSheet();
+        }
+        this.showToast(disposition.toastMessage ?? '代理连接已断开', { tone: 'off' });
+        return true;
+      }
+      this.lastActionError = disposition.message;
+      this.openErrorSheet({
+        title: '断开失败',
+        message: disposition.message,
+        detail: disposition.message,
+        onRetry: () => this.retryDisconnect(),
+      });
+      return false;
+    }
+  }
+
+  async connect(): Promise<boolean> {
+    if (this.isConnected) return true;
+    if (this.isConnecting) return false;
+    return this.togglePower();
+  }
+
   async togglePower(): Promise<boolean> {
     this.inlineStatusHint = null;
     this.lastActionError = null;
@@ -3769,7 +5016,7 @@ class MobileV2AppStore {
           this.demoConnectTimer = null;
         }
         this.demoConnState = 'disconnected';
-        this.showToast('已断开', { tone: 'off' });
+        this.showToast('代理连接已断开', { tone: 'off' });
         return true;
       }
       this.demoConnState = 'connecting';
@@ -3780,7 +5027,7 @@ class MobileV2AppStore {
         this.demoConnectTimer = null;
         if (this.demoConnState === 'connecting') {
           this.demoConnState = 'connected';
-          this.showToast('已连接', { tone: 'success' });
+          this.showToast('代理连接已建立', { tone: 'success' });
         }
       }, 950);
       return true;
@@ -3801,6 +5048,8 @@ class MobileV2AppStore {
         return false;
       }
       if (opAction === 'disconnect') {
+        this.userInitiatedDisconnect = true;
+        this.writePersistedConnectedMarker(false);
         const opToken = ++this.mobileOpSeq;
         this.activeMobileOpToken = opToken;
         this.activeMobileOpKind = 'disconnect';
@@ -3819,7 +5068,7 @@ class MobileV2AppStore {
             if (mobileNav.sheet?.kind === 'error') {
               mobileNav.closeSheet();
             }
-            this.showToast('已断开', { tone: 'off' });
+            this.showToast('代理连接已断开', { tone: 'off' });
           }
           return !this.isConnected;
         } catch (err) {
@@ -3831,14 +5080,28 @@ class MobileV2AppStore {
             return false;
           }
           const message = formatMobileErrorMessage(err, '断开 VPN 失败，请重试');
-          this.lastActionError = message;
+          const disposition = resolveDisconnectFailureDisposition({
+            isConnected: this.isConnected,
+            isConnecting: this.isConnecting,
+            errorMessage: message,
+          });
           this.activeMobileOpToken = null;
           this.activeMobileOpKind = null;
+          if (disposition.treatAsDisconnected) {
+            this.resetLiveSessionTelemetry();
+            this.lastActionError = null;
+            if (mobileNav.sheet?.kind === 'error') {
+              mobileNav.closeSheet();
+            }
+            this.showToast(disposition.toastMessage ?? '代理连接已断开', { tone: 'off' });
+            return true;
+          }
+          this.lastActionError = disposition.message;
           this.openErrorSheet({
             title: '断开失败',
-            message,
-            detail: message,
-            onRetry: () => this.togglePower(),
+            message: disposition.message,
+            detail: disposition.message,
+            onRetry: () => this.retryDisconnect(),
           });
           return false;
         } finally {
@@ -3849,12 +5112,13 @@ class MobileV2AppStore {
         }
       }
 
-      if (!this.hasActiveProfile) {
+      if (!this.hasActiveProfile && !(await this.ensureActiveProfile())) {
         this.showToast('请先导入配置文件', { tone: 'error' });
         return false;
       }
 
       const opToken = ++this.mobileOpSeq;
+      this.userInitiatedDisconnect = false;
       this.activeMobileOpToken = opToken;
       this.activeMobileOpKind = 'connect';
       this.bumpLiveSessionEpoch();
@@ -3886,7 +5150,8 @@ class MobileV2AppStore {
         if (mobileNav.sheet?.kind === 'error') {
           mobileNav.closeSheet();
         }
-        this.showToast('已连接', { tone: 'success' });
+        this.reconcileConnectionState({ notifyIfUnexpected: false });
+        this.showToast('代理连接已建立', { tone: 'success' });
         return true;
       } catch (err) {
         if (this.activeMobileOpToken !== opToken) {
@@ -3900,6 +5165,7 @@ class MobileV2AppStore {
         this.lastActionError = message;
         this.activeMobileOpToken = null;
         this.activeMobileOpKind = null;
+        this.reconcileConnectionState({ notifyIfUnexpected: false });
         this.openErrorSheet({
           title: '连接失败',
           message,
@@ -3916,6 +5182,8 @@ class MobileV2AppStore {
     }
 
     if (this.isConnected || this.isConnecting) {
+      this.userInitiatedDisconnect = true;
+      this.writePersistedConnectedMarker(false);
       this.bumpLiveSessionEpoch();
       try {
         await stopCoreProcess();
@@ -3925,26 +5193,43 @@ class MobileV2AppStore {
           if (mobileNav.sheet?.kind === 'error') {
             mobileNav.closeSheet();
           }
-          this.showToast('已断开', { tone: 'off' });
+          this.showToast('代理连接已断开', { tone: 'off' });
         }
         return !this.isConnected;
       } catch (err) {
         await Promise.allSettled([guiState.refreshConnectionStatus(), this.refreshAll()]);
         const message = formatMobileErrorMessage(err, '停止代理内核失败，请重试');
-        this.lastActionError = message;
+        const disposition = resolveDisconnectFailureDisposition({
+          isConnected: this.isConnected,
+          isConnecting: this.isConnecting,
+          errorMessage: message,
+        });
+        if (disposition.treatAsDisconnected) {
+          this.resetLiveSessionTelemetry();
+          this.lastActionError = null;
+          if (mobileNav.sheet?.kind === 'error') {
+            mobileNav.closeSheet();
+          }
+          this.showToast(disposition.toastMessage ?? '代理连接已断开', { tone: 'off' });
+          return true;
+        }
+        this.lastActionError = disposition.message;
         this.openErrorSheet({
           title: '断开失败',
-          message,
-          detail: message,
-          onRetry: () => this.togglePower(),
+          message: disposition.message,
+          detail: disposition.message,
+          onRetry: () => this.retryDisconnect(),
         });
         return false;
       }
     }
 
     if (guiState.selfTest && !guiState.selfTest.activeProxyConfigId) {
-      this.showToast('请先导入配置文件', { tone: 'error' });
-      return false;
+      const healed = await this.ensureActiveProfile();
+      if (!healed) {
+        this.showToast('请先导入配置文件', { tone: 'error' });
+        return false;
+      }
     }
 
     if (!guiState.canStartCore) {
@@ -3974,6 +5259,7 @@ class MobileV2AppStore {
       await updateAppConfig({ tun: { enabled: false } }).catch(() => undefined);
     }
 
+    this.userInitiatedDisconnect = false;
     await guiState.startCore();
     await Promise.allSettled([guiState.refreshAll(), this.refreshAll()]);
     if (!this.isConnected) {
@@ -3997,12 +5283,13 @@ class MobileV2AppStore {
     if (mobileNav.sheet?.kind === 'error') {
       mobileNav.closeSheet();
     }
-    this.showToast('已连接', { tone: 'success' });
+    this.showToast('代理连接已建立', { tone: 'success' });
     return true;
   }
 
   async setProxyMode(mode: ProxyMode): Promise<boolean> {
     this.lastActionError = null;
+    this.onboardingPreviewMode = null;
     if (this.demoMode) {
       this.demoProxyMode = mode;
       if (this.demoConnectionsForModeFn && this.demoBaseConnections.length > 0) {
@@ -4010,9 +5297,19 @@ class MobileV2AppStore {
       }
       return true;
     }
+    if (!this.hasActiveProfile) {
+      const healed = await this.ensureActiveProfile();
+      if (!healed) {
+        if (mode === 'rule') {
+          return true;
+        }
+        this.showToast('请先导入配置文件后再切换模式', { tone: 'error' });
+        return false;
+      }
+    }
     const res = await guiState.setProxyMode(mode, { notify: false });
     if (!res.ok) {
-      const msg = res.message || '模式切换未确认，请检查内核状态';
+      const msg = formatMobileErrorMessage(res.message, '模式切换未确认，请检查内核状态');
       this.lastActionError = msg;
       this.showToast(msg, { tone: 'error' });
       return false;
@@ -4029,7 +5326,51 @@ class MobileV2AppStore {
       return;
     }
     if (!this.systemProxySupported) {
-      this.showToast('当前平台暂不支持系统代理', { tone: 'error' });
+      this.showToast(
+        this.platform?.platform === 'android' && this.platform.bundledKernelAvailable
+          ? '系统代理需要 Android 10 及以上版本'
+          : '当前平台暂不支持系统代理',
+        { tone: 'error' },
+      );
+      return;
+    }
+    if (this.platform?.mobile) {
+      if (guiState.isSwitchingSystemProxy) {
+        return;
+      }
+      if (enabled && !this.hasActiveProfile && !(await this.ensureActiveProfile())) {
+        this.showToast('请先导入配置文件', { tone: 'error' });
+        return;
+      }
+      if (enabled && this.appBypassRequiresSelection) {
+        this.showToast('分应用代理处于「经过代理」模式，请至少选择 1 个应用后再开启系统代理', {
+          tone: 'error',
+        });
+        return;
+      }
+      guiState.isSwitchingSystemProxy = true;
+      try {
+        const receipt = enabled
+          ? await enableSystemProxyCommand()
+          : await disableSystemProxyCommand();
+        await Promise.allSettled([guiState.refreshAll(), this.refreshAll()]);
+        const outcome = resolveAndroidSystemProxyToggleOutcome({
+          desiredEnabled: enabled,
+          receipt,
+          refreshedEnabled: guiState.connection ? guiState.isSystemProxyEnabled : null,
+          refreshError: guiState.connectionError,
+        });
+        this.showToast(outcome.message, { tone: outcome.tone });
+      } catch (err) {
+        await Promise.allSettled([guiState.refreshConnectionStatus(), this.refreshAll()]);
+        this.showToast(
+          formatMobileErrorMessage(err, enabled ? '开启系统代理失败' : '关闭系统代理失败'),
+          { tone: 'error' },
+        );
+      } finally {
+        guiState.isSwitchingSystemProxy = false;
+        this.reconcileConnectionState({ notifyIfUnexpected: false });
+      }
       return;
     }
     const res = enabled
@@ -4060,17 +5401,49 @@ class MobileV2AppStore {
       if (guiState.isSwitchingTun) {
         return;
       }
-      if (enabled && !this.hasActiveProfile) {
+      if (enabled && !this.hasActiveProfile && !(await this.ensureActiveProfile())) {
         this.showToast('请先导入配置文件', { tone: 'error' });
+        return;
+      }
+      if (enabled && this.appBypassRequiresSelection) {
+        this.showToast('分应用代理处于「经过代理」模式，请至少选择 1 个应用后再开启 TUN', {
+          tone: 'error',
+        });
         return;
       }
       guiState.isSwitchingTun = true;
       try {
+        if (enabled) {
+          // Proactively request Android 13+ POST_NOTIFICATIONS before launching the foreground
+          // VpnService when not yet asked; denial is non-blocking and never prevents VPN startup.
+          try {
+            const currentNotif = await checkRuntimePermission('notifications');
+            this.notificationPermissionStatus = currentNotif.status;
+            if (currentNotif.status === 'prompt') {
+              const requestedNotif = await requestRuntimePermission('notifications');
+              this.notificationPermissionStatus = requestedNotif.status;
+              if (
+                requestedNotif.status === 'denied' ||
+                requestedNotif.status === 'permanently_denied'
+              ) {
+                this.showToast('未授予通知权限，VPN 状态通知可能被隐藏，不影响代理使用', {
+                  tone: 'info',
+                });
+              }
+            }
+          } catch {
+            // Notification permission probe must never block VPN authorization or startup.
+          }
+        }
         const receipt = enabled
           ? await enableAndroidTun()
           : await disableAndroidTun();
         if (receipt && typeof receipt.enabled === 'boolean') {
           guiState.acceptTunStatusReceipt(receipt);
+          this.appBypassPendingApply = false;
+          this.appBypassAppliedFingerprint = receipt.enabled
+            ? computeAppBypassFingerprint(this.appBypassMode, this.selectedBypassPackages)
+            : null;
         }
         await Promise.allSettled([guiState.refreshAll(), this.refreshAll()]);
         const outcome = resolveAndroidTunToggleOutcome({
@@ -4088,6 +5461,7 @@ class MobileV2AppStore {
         );
       } finally {
         guiState.isSwitchingTun = false;
+        this.reconcileConnectionState({ notifyIfUnexpected: false });
       }
       return;
     }
@@ -4104,6 +5478,7 @@ class MobileV2AppStore {
   }
 
   async selectProfile(profileId: string) {
+    this.inlineStatusHint = null;
     if (this.demoMode) {
       this.profiles = this.profiles.map((p) => ({ ...p, active: p.id === profileId }));
       const target = this.profiles.find((p) => p.id === profileId);
@@ -4113,7 +5488,7 @@ class MobileV2AppStore {
     }
     try {
       await setActiveProxyConfig(profileId);
-      await this.refreshAll();
+      await Promise.allSettled([guiState.refreshAll(), this.refreshAll()]);
       mobileNav.closeSheet();
       const target = this.profiles.find((p) => p.id === profileId);
       if (target) this.showToast('已切换配置为', target.name);
@@ -4155,24 +5530,36 @@ class MobileV2AppStore {
       this.showToast('订阅已更新', profile.name);
       return;
     }
+    const progressKey = `sub-update:${profile.subscriptionId ?? profile.id}`;
+    let unlisten: UnlistenFn | null = null;
     try {
       if (profile.subscriptionId) {
+        this.beginProgressToast(progressKey, '正在加载配置文件…', null, 'fetching_config');
+        unlisten = await this.subscribeSyncProgress(
+          profile.subscriptionId,
+          progressKey,
+          'update',
+          false,
+        );
         const synced = await syncSubscription(profile.subscriptionId);
         if (synced && typeof synced === 'object') {
           this.profiles = this.profiles.map((p) =>
             p.id === profileId ? applySubscriptionReceiptToProfile(p, synced) : p,
           );
         }
-        await this.refreshAll();
-        this.showToast('订阅已更新', profile.name);
+        await Promise.allSettled([guiState.refreshAll(), this.refreshAll()]);
+        this.completeProgressToast(progressKey, '订阅更新成功');
       }
     } catch (err) {
+      this.cancelProgressToast(progressKey);
       this.openErrorSheet({
         title: '订阅更新失败',
         message: '无法从服务器获取配置，已保留上次成功的版本。',
         detail: formatMobileErrorMessage(err, '请检查订阅链接与网络连通性'),
         onRetry: () => this.updateProfileSubscription(profileId),
       });
+    } finally {
+      unlisten?.();
     }
   }
 
@@ -4250,7 +5637,14 @@ class MobileV2AppStore {
             ...p,
             name: trimmedName,
             ...(trimmedUrl !== undefined ? { url: trimmedUrl } : {}),
-            ...(options.userAgent !== undefined ? { userAgent: normalizedUserAgent } : {}),
+            ...(options.userAgent !== undefined
+              ? {
+                  userAgent: normalizedUserAgent,
+                  ...(normalizedUserAgent !== p.userAgent
+                    ? { lastResolvedUserAgent: undefined }
+                    : {}),
+                }
+              : {}),
             ...(typeof options.useProxy === 'boolean' ? { useProxy: options.useProxy } : {}),
             ...(options.nodeFilter !== undefined ? { nodeFilter: normalizedNodeFilter } : {}),
             ...(options.websiteUrl !== undefined ? { websiteUrl: normalizedWebsiteUrl } : {}),
@@ -4514,7 +5908,7 @@ class MobileV2AppStore {
     } else if (fallbackName) {
       this.showToast('已删除配置', fallbackName);
     } else {
-      this.showToast('已删除配置');
+      this.showToast('所选配置已删除');
     }
   }
 
@@ -4661,23 +6055,63 @@ class MobileV2AppStore {
       return true;
     }
     let createdSubscriptionId = reusedSubscriptionId;
+    const progressKey = `sub-import:${Date.now()}`;
+    let unlisten: UnlistenFn | null = null;
+    let progressToastTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearProgressToastTimer = () => {
+      if (progressToastTimer !== null) {
+        clearTimeout(progressToastTimer);
+        progressToastTimer = null;
+      }
+    };
     try {
+      this.activeImportStageLabel = '正在加载配置文件…';
+      // Defer initial progress toast by 150ms so immediate validation/precondition rejections
+      // (e.g. useProxy=true while proxy core is stopped) never flash the toast on/off for 1 frame.
+      if (this.toast?.justCompleted) {
+        this.beginProgressToast(progressKey, this.activeImportStageLabel, null, 'fetching_config');
+      } else {
+        progressToastTimer = setTimeout(() => {
+          progressToastTimer = null;
+          if (this.activeImportStageLabel && this.toast?.persistentKey !== progressKey) {
+            this.beginProgressToast(progressKey, this.activeImportStageLabel, null, 'fetching_config');
+          }
+        }, 150);
+      }
       const sub = await upsertSubscription(payload);
       createdSubscriptionId = sub.id;
       this.pendingImportSubscriptionByUrl.set(payload.url, sub.id);
       this.lastCreatedImportSubscriptionId = sub.id;
-      await syncSubscription(sub.id);
+      unlisten = await this.subscribeSyncProgress(sub.id, progressKey, 'import', true);
+      const synced = await syncSubscription(sub.id);
       this.pendingImportSubscriptionByUrl.delete(payload.url);
       if (this.lastCreatedImportSubscriptionId === sub.id) {
         this.lastCreatedImportSubscriptionId = null;
       }
-      await this.refreshAll();
+      const targetId = synced?.targetProxyConfigId?.trim() || null;
+      if (
+        targetId &&
+        shouldAutoActivateImportedSubscription({
+          targetProxyConfigId: targetId,
+          profiles: this.profiles,
+          isConnected: this.isConnected,
+        })
+      ) {
+        clearProgressToastTimer();
+        this.activeImportStageLabel = '正在校验并保存配置…';
+        this.updateProgressToast(progressKey, '正在校验并保存配置…', 95, 'applying_config');
+        await setActiveProxyConfig(targetId);
+      }
+      await Promise.allSettled([guiState.refreshAll(), this.refreshAll()]);
       if (!inProfileAddSheet && this.isImportSubpage()) {
         mobileNav.back();
       }
-      this.showToast('已导入订阅', payload.name);
+      clearProgressToastTimer();
+      this.completeProgressToast(progressKey, '配置添加成功');
       return true;
     } catch (err) {
+      clearProgressToastTimer();
+      this.cancelProgressToast(progressKey);
       if (createdSubscriptionId) {
         this.pendingImportSubscriptionByUrl.set(payload.url, createdSubscriptionId);
         this.lastCreatedImportSubscriptionId = createdSubscriptionId;
@@ -4695,10 +6129,11 @@ class MobileV2AppStore {
               existingSubscriptionId: createdSubscriptionId,
             }),
         });
-      } else {
-        this.showToast('导入订阅失败');
       }
       return false;
+    } finally {
+      unlisten?.();
+      this.activeImportStageLabel = null;
     }
   }
 
@@ -4739,7 +6174,10 @@ class MobileV2AppStore {
       this.showToast('已导入本地配置', displayName);
       return true;
     }
+    const progressKey = `local-import:${Date.now()}`;
     try {
+      this.activeImportStageLabel = '正在加载配置文件…';
+      this.beginProgressToast(progressKey, '正在加载配置文件…', 32, 'fetching_config');
       await importProxyConfig({
         name: displayName,
         content: trimmedContent,
@@ -4747,13 +6185,16 @@ class MobileV2AppStore {
         ...(preserveRules !== undefined ? { preserveRules } : {}),
         ...(preferProfileDns !== undefined ? { preferProfileDns } : {}),
       });
-      await this.refreshAll();
+      this.activeImportStageLabel = '正在校验并保存配置…';
+      this.updateProgressToast(progressKey, '正在校验并保存配置…', 84, 'applying_config');
+      await Promise.allSettled([guiState.refreshAll(), this.refreshAll()]);
       if (!inProfileAddSheet && this.isImportSubpage()) {
         mobileNav.back();
       }
-      this.showToast('已导入配置', displayName);
+      this.completeProgressToast(progressKey, '配置添加成功');
       return true;
     } catch (err) {
+      this.cancelProgressToast(progressKey);
       const detail = formatMobileErrorMessage(err, '配置校验未通过，请确认文件内容符合格式要求。');
       this.lastActionError = detail;
       if (!inProfileAddSheet) {
@@ -4763,10 +6204,10 @@ class MobileV2AppStore {
           detail,
           onRetry: () => this.importLocalConfig(content, name, options),
         });
-      } else {
-        this.showToast('导入本地配置失败');
       }
       return false;
+    } finally {
+      this.activeImportStageLabel = null;
     }
   }
 
@@ -4899,6 +6340,11 @@ class MobileV2AppStore {
   }
 
   async selectNodeInGroup(groupName: string, nodeTag: string): Promise<boolean> {
+    const group = this.groups.find((g) => g.name === groupName);
+    if (group && isAutomaticPolicyGroupKind(group.kind)) {
+      this.showToast('自动策略组不支持手动切换节点', { tone: 'info' });
+      return false;
+    }
     if (this.demoMode) {
       this.activeGroupName = groupName;
       if (this.groups.length === 0) {
@@ -4909,45 +6355,119 @@ class MobileV2AppStore {
       this.showToast('已切换到节点', nodeTag);
       return true;
     }
+    if (!this.hasActiveProfile && !(await this.ensureActiveProfile())) {
+      this.showToast('请先导入或启用配置文件后再切换节点', { tone: 'error' });
+      return false;
+    }
     try {
       const res = await guiSelectPolicy(groupName, nodeTag);
       if (res && res.accepted === false) {
-        this.showToast(res.message || '切换节点未确认，请检查内核状态');
+        this.showToast(
+          formatMobileErrorMessage(res.message, '切换节点未确认，请检查内核状态'),
+          { tone: 'error' },
+        );
         return false;
       }
+      const effectiveTag = res?.selected?.trim() || nodeTag;
       this.activeGroupName = groupName;
       if (this.groups.length === 0) {
-        this.selectedFlatNodeTag = nodeTag;
+        this.selectedFlatNodeTag = effectiveTag;
       } else {
-        this.groups = this.groups.map((g) => (g.name === groupName ? { ...g, selected: nodeTag } : g));
+        this.groups = this.groups.map((g) =>
+          g.name === groupName ? { ...g, selected: effectiveTag } : g,
+        );
       }
-      this.showToast('已切换到节点', nodeTag);
+      this.showToast('已切换到节点', effectiveTag);
+      await Promise.allSettled([guiState.refreshAll(), this.refreshAll()]);
       return true;
-    } catch {
-      this.showToast('切换节点失败，请检查内核状态');
+    } catch (err) {
+      this.showToast(formatMobileErrorMessage(err, '切换节点失败，请检查内核状态'), {
+        tone: 'error',
+      });
       return false;
     }
   }
 
-  private applyRealProbeSnapshot(job: ProbeJobSnapshot, members: string[], runSeq: number) {
+  isNodeProbing(tag: string): boolean {
+    return this.probe.running && this.pendingProbeTagSet.has(tag);
+  }
+
+  isGroupProbing(groupName: string): boolean {
+    if (!this.probe.running || this.pendingProbeTagSet.size === 0) return false;
+    const targets = resolveNodeProbeTargets({
+      groupName,
+      groups: this.groups,
+      nodes: this.nodes,
+    });
+    return targets.some((tag) => this.pendingProbeTagSet.has(tag));
+  }
+
+  resolveGroupSelectedNode(
+    group: MobilePolicyGroup | undefined,
+    visited = new Set<string>(),
+  ): MobileNodeItem | undefined {
+    if (!group || visited.has(group.name)) return undefined;
+    visited.add(group.name);
+    if (!group.selected) return undefined;
+    const direct = this.nodes.find((node) => node.tag === group.selected);
+    if (direct) return direct;
+    const nested = this.groups.find((g) => g.name === group.selected);
+    if (nested) return this.resolveGroupSelectedNode(nested, visited);
+    return undefined;
+  }
+
+  private stampProbedGroupsLastProbeAt(members: string[], scopeGroupName: string | null) {
+    const probedSet = new Set(members);
+    const nowMs = Date.now();
+    this.groups = this.groups.map((g) => {
+      if (!scopeGroupName) {
+        return { ...g, lastProbeAtMs: nowMs };
+      }
+      if (g.name === scopeGroupName) {
+        return { ...g, lastProbeAtMs: nowMs };
+      }
+      const groupTargets = resolveNodeProbeTargets({
+        groupName: g.name,
+        groups: this.groups,
+        nodes: this.nodes,
+      });
+      if (groupTargets.some((tag) => probedSet.has(tag))) {
+        return { ...g, lastProbeAtMs: nowMs };
+      }
+      return g;
+    });
+  }
+
+  private applyRealProbeSnapshot(
+    job: ProbeJobSnapshot,
+    members: string[],
+    runSeq: number,
+    scopeGroupName: string | null,
+  ) {
     if (this.probeRunSeq !== runSeq) return;
 
     const resultsByTag = new Map(job.results.map((r) => [r.targetTag, r]));
     const nextStatus: Record<string, 'waiting' | 'running' | 'done'> = {};
+    const pendingTags: string[] = [];
     let runningMarked = 0;
 
     for (const tag of members) {
       if (resultsByTag.has(tag)) {
         nextStatus[tag] = 'done';
-      } else if (job.state === 'running' && runningMarked < 2) {
-        nextStatus[tag] = 'running';
-        runningMarked += 1;
       } else {
-        nextStatus[tag] = 'waiting';
+        pendingTags.push(tag);
+        if (job.state === 'running' && runningMarked < 8) {
+          nextStatus[tag] = 'running';
+          runningMarked += 1;
+        } else {
+          nextStatus[tag] = 'waiting';
+        }
       }
     }
 
     if (resultsByTag.size > 0) {
+      const nowMs = Date.now();
+      this.manualProbeProfileId = this.activeProfile?.id ?? null;
       this.nodes = this.nodes.map((node) => {
         const res = resultsByTag.get(node.tag);
         if (!res) return node;
@@ -4959,17 +6479,32 @@ class MobileV2AppStore {
         ) {
           const rounded = Math.round(res.latencyMs);
           const nextHistory = [...node.latencyHistory, rounded].slice(-12);
+          this.manualProbeObservations.set(node.tag, {
+            delayMs: rounded,
+            alive: true,
+            probeErrorKind: null,
+            observedAtMs: nowMs,
+          });
           return {
             ...node,
             delayMs: rounded,
             alive: true,
+            probeErrorKind: null,
             latencyHistory: nextHistory,
           };
         }
+        const errorKind = classifyProbeFailure(res.message);
+        this.manualProbeObservations.set(node.tag, {
+          delayMs: -1,
+          alive: false,
+          probeErrorKind: errorKind,
+          observedAtMs: nowMs,
+        });
         return {
           ...node,
           delayMs: -1,
           alive: false,
+          probeErrorKind: errorKind,
         };
       });
     }
@@ -4977,14 +6512,23 @@ class MobileV2AppStore {
     const done = Math.min(members.length, Math.max(job.completed ?? 0, resultsByTag.size));
 
     if (job.state === 'running') {
+      const percent = Math.min(99, Math.round((done / Math.max(1, members.length)) * 100));
       this.probe = {
         ...this.probe,
         running: true,
         aborted: false,
+        terminalState: null,
         activeJobId: job.id,
         done,
+        pendingTags,
         statusByTag: nextStatus,
       };
+      this.updateProgressToast(
+        'node-probe',
+        `正在测速 ${done}/${members.length}`,
+        percent,
+        'probing',
+      );
       return;
     }
 
@@ -4993,70 +6537,124 @@ class MobileV2AppStore {
       window.clearInterval(this.probeTimer);
       this.probeTimer = null;
     }
-    const isCompleted = job.state === 'completed' || job.state === 'partially_failed';
+    const isInvalidated =
+      job.state === 'invalidated_by_config_change' ||
+      job.state === 'invalidated_by_core_restart';
+    const isAborted = job.state === 'cancelled' || isInvalidated;
+    const terminalState: MobileProbeTerminalState =
+      job.state === 'completed'
+        ? 'completed'
+        : job.state === 'partially_failed'
+          ? 'partially_failed'
+          : job.state === 'failed'
+            ? 'failed'
+            : job.state === 'timed_out'
+              ? 'timed_out'
+              : isInvalidated
+                ? 'invalidated'
+                : 'aborted';
     this.probe = {
       ...this.probe,
       running: false,
-      aborted: !isCompleted,
+      aborted: isAborted,
+      terminalState,
       activeJobId: null,
       done,
+      pendingTags: [],
       statusByTag: nextStatus,
     };
 
-    if (isCompleted) {
-      this.groups = this.groups.map((g) => ({ ...g, lastProbeAtMs: Date.now() }));
-      this.showToast(
-        job.state === 'partially_failed'
-          ? `测速完成（${job.succeeded} 可用，${job.failed} 超时）`
-          : '测速完成',
+    const reachableCount = Math.max(
+      job.succeeded ?? 0,
+      Array.from(resultsByTag.values()).filter((r) => r.reachable).length,
+    );
+    if (job.state === 'completed' || job.state === 'partially_failed') {
+      this.stampProbedGroupsLastProbeAt(members, scopeGroupName);
+      this.completeProgressToast(
+        'node-probe',
+        reachableCount > 0
+          ? `测速完成 · ${reachableCount}/${members.length} 可用`
+          : '测速完成 · 全部超时',
       );
     } else if (job.state === 'timed_out') {
-      this.showToast('测速超时');
+      this.showToast('节点延迟测速已超时', { tone: 'error' });
     } else if (job.state === 'failed') {
-      this.showToast('测速失败');
-    } else if (
-      job.state === 'invalidated_by_config_change' ||
-      job.state === 'invalidated_by_core_restart'
-    ) {
-      this.showToast('配置或内核变更，测速已中断');
+      const hasNetworkFailure = Array.from(resultsByTag.values()).some(
+        (res) => !res.reachable && classifyProbeFailure(res.message) !== 'failed',
+      );
+      this.stampProbedGroupsLastProbeAt(members, scopeGroupName);
+      if (done >= members.length && hasNetworkFailure) {
+        this.completeProgressToast(
+          'node-probe',
+          '测速完成 · 全部超时',
+        );
+      } else {
+        this.showToast('节点延迟测速未成功', { tone: 'error' });
+      }
+    } else if (isInvalidated) {
+      this.showToast('配置或内核变更，测速已中断', { tone: 'off' });
     }
 
-    void guiState.refreshPolicyGroups().then(() => {
-      this.syncNodesFromGuiState();
-    });
+    void guiState
+      .refreshPolicyGroups()
+      .then(() => {
+        this.syncNodesFromGuiState();
+      })
+      .catch((err) => {
+        if (import.meta.env.DEV) {
+          console.debug('[mobile-v2] refreshPolicyGroups failed', err instanceof Error ? err.name : 'unknown');
+        }
+      });
   }
 
-  startNodeProbe(groupName?: string) {
+  startNodeProbe(groupName?: string, targetTags?: string[]) {
+    const scopeGroupName = groupName ?? null;
     const targetGroup = groupName ?? this.groups[0]?.name ?? '自动选择';
-    const members = groupName
-      ? (this.groups.find((g) => g.name === groupName)?.members ?? [])
-      : this.nodes.map((n) => n.tag);
-    if (members.length === 0) return;
+    const members = resolveNodeProbeTargets({
+      groupName,
+      targetTags,
+      groups: this.groups,
+      nodes: this.nodes,
+    });
+    if (members.length === 0) {
+      this.showToast('当前分组暂无可测速节点', { tone: 'off' });
+      return;
+    }
 
     this.stopNodeProbe(false, false);
     const runSeq = ++this.probeRunSeq;
     const statusByTag: Record<string, 'waiting' | 'running' | 'done'> = {};
-    for (const tag of members) statusByTag[tag] = 'waiting';
-    if (members[0]) statusByTag[members[0]] = 'running';
+    for (let i = 0; i < members.length; i += 1) {
+      statusByTag[members[i]] = i < 8 ? 'running' : 'waiting';
+    }
 
     this.probe = {
       running: true,
       aborted: false,
+      terminalState: null,
       groupName: targetGroup,
+      scopeGroupName,
       done: 0,
       total: members.length,
       activeJobId: null,
+      pendingTags: [...members],
       statusByTag,
     };
+    this.beginProgressToast(
+      'node-probe',
+      `正在测速 0/${members.length}`,
+      0,
+      'probing',
+    );
 
     if (!this.demoMode) {
-      void startProbeJob({ kind: 'manual_policy', targetTags: members })
+      void startProbeJob({ kind: 'outbound', targetTags: members })
         .then((job) => {
           if (this.probeRunSeq !== runSeq) {
             void cancelProbeJob(job.id).catch(() => {});
             return;
           }
-          this.applyRealProbeSnapshot(job, members, runSeq);
+          this.applyRealProbeSnapshot(job, members, runSeq, scopeGroupName);
           if (job.state !== 'running') return;
 
           let inFlight = false;
@@ -5074,13 +6672,13 @@ class MobileV2AppStore {
             void getProbeJob(job.id)
               .then((snapshot) => {
                 consecutiveErrors = 0;
-                this.applyRealProbeSnapshot(snapshot, members, runSeq);
+                this.applyRealProbeSnapshot(snapshot, members, runSeq, scopeGroupName);
               })
               .catch(() => {
                 consecutiveErrors += 1;
                 if (consecutiveErrors >= 3 && this.probeRunSeq === runSeq) {
                   this.stopNodeProbe(false, true);
-                  this.showToast('获取测速进度失败');
+                  this.showToast('获取测速进度失败', { tone: 'error' });
                 }
               })
               .finally(() => {
@@ -5088,10 +6686,11 @@ class MobileV2AppStore {
               });
           }, 500);
         })
-        .catch(() => {
+        .catch((err) => {
           if (this.probeRunSeq !== runSeq) return;
+          const errMessage = formatMobileErrorMessage(err, '当前内核不可用，无法执行测速');
           this.stopNodeProbe(false, true);
-          this.showToast('当前内核不可用，无法执行测速');
+          this.showToast(errMessage, { tone: 'error' });
         });
       return;
     }
@@ -5105,18 +6704,38 @@ class MobileV2AppStore {
         cursor += 1;
         if (members[cursor]) nextStatus[members[cursor]] = 'running';
         if (members[cursor + 1]) nextStatus[members[cursor + 1]] = 'running';
+        const remainingPending = members.slice(cursor);
         this.probe = {
           ...this.probe,
           done: cursor,
+          pendingTags: remainingPending,
           statusByTag: nextStatus,
         };
+        if (cursor < members.length) {
+          const percent = Math.min(99, Math.round((cursor / Math.max(1, members.length)) * 100));
+          this.updateProgressToast(
+            'node-probe',
+            `正在测速 ${cursor}/${members.length}`,
+            percent,
+            'probing',
+          );
+        }
       }
       if (cursor >= members.length) {
         this.stopNodeProbe(false, false);
-        this.groups = this.groups.map((g) => ({ ...g, lastProbeAtMs: Date.now() }));
-        this.showToast('测速完成');
+        this.stampProbedGroupsLastProbeAt(members, scopeGroupName);
+        const reachableCount = members.filter((tag) => {
+          const n = this.nodes.find((item) => item.tag === tag);
+          return n && n.alive !== false && typeof n.delayMs === 'number' && n.delayMs > 0;
+        }).length;
+        this.completeProgressToast(
+          'node-probe',
+          reachableCount > 0
+            ? `测速完成 · ${reachableCount}/${members.length} 可用`
+            : '测速完成 · 全部超时',
+        );
       }
-    }, 450);
+    }, 320);
   }
 
   stopNodeProbe(notify = true, aborted?: boolean) {
@@ -5129,10 +6748,26 @@ class MobileV2AppStore {
       void cancelProbeJob(this.probe.activeJobId).catch(() => {});
     }
     const wasRunning = this.probe.running;
+    const prevDone = this.probe.done;
+    const prevTotal = this.probe.total;
     const isAborted =
-      aborted ?? (notify && wasRunning && this.probe.done < this.probe.total);
-    this.probe = { ...this.probe, running: false, aborted: isAborted, activeJobId: null };
-    if (notify && wasRunning) this.showToast('已停止测速');
+      aborted ?? (notify && wasRunning && prevDone < prevTotal);
+    const terminalState: MobileProbeTerminalState | null = isAborted
+      ? 'aborted'
+      : wasRunning
+        ? 'completed'
+        : this.probe.terminalState;
+    this.probe = {
+      ...this.probe,
+      running: false,
+      aborted: isAborted,
+      terminalState,
+      activeJobId: null,
+      pendingTags: [],
+    };
+    if (notify && wasRunning) {
+      this.showToast(`已停止测速 (${prevDone}/${prevTotal})`, { tone: 'off' });
+    }
   }
 
   get flowCloseSupported(): boolean {
@@ -6061,8 +7696,8 @@ class MobileV2AppStore {
 
   async openAutoStartSettings(): Promise<boolean> {
     this.lastActionError = null;
-    if (!this.oemAutoStartSettingsSupported) {
-      const msg = '当前设备不支持厂商自启动管理直达';
+    if (!this.autoStartSupported) {
+      const msg = '当前设备不支持系统自启动管理';
       this.lastActionError = msg;
       this.showToast(msg);
       return false;
@@ -6085,6 +7720,40 @@ class MobileV2AppStore {
     }
   }
 
+  async refreshNotificationPermission(): Promise<MobilePermissionStatus> {
+    const res = await checkRuntimePermission('notifications');
+    this.notificationPermissionStatus = res.status;
+    return res.status;
+  }
+
+  async requestNotificationPermissionOrOpenSettings(): Promise<MobilePermissionStatus> {
+    this.lastActionError = null;
+    const current = await checkRuntimePermission('notifications');
+    this.notificationPermissionStatus = current.status;
+    if (current.status === 'unsupported') {
+      this.showToast('通知权限管理仅 Android 设备支持');
+      return current.status;
+    }
+    if (current.status === 'granted' || current.status === 'permanently_denied') {
+      try {
+        await openAppSettings('notifications');
+      } catch {
+        this.showToast('无法打开系统通知设置，请在系统设置中手动调整');
+      }
+      return current.status;
+    }
+    const requested = await requestRuntimePermission('notifications');
+    this.notificationPermissionStatus = requested.status;
+    if (requested.status === 'granted') {
+      this.showToast('已开启系统通知权限');
+    } else if (requested.status === 'permanently_denied') {
+      this.showToast('通知权限已被系统禁止，再次点击可前往系统设置开启');
+    } else if (requested.status === 'denied') {
+      this.showToast('通知权限被拒绝，不影响 VPN 正常使用');
+    }
+    return requested.status;
+  }
+
   setNodeIconStyle(style: NodeIconStyle) {
     this.nodeIconStyle = style;
     if (browser) {
@@ -6100,23 +7769,210 @@ class MobileV2AppStore {
     }
   }
 
-  setAppBypassMode(mode: 'whitelist' | 'blacklist') {
+  async refreshAppBypassConfig(): Promise<void> {
+    if (this.demoMode || !hasTauriBackend()) return;
+    try {
+      const cfg = await getMobileAppBypassConfig();
+      if (!this.appBypassSaving) {
+        this.appBypassMode = cfg.mode;
+        this.selectedBypassPackages = cfg.packages;
+        if (this.tunEnabled && this.appBypassAppliedFingerprint === null) {
+          this.appBypassAppliedFingerprint = computeAppBypassFingerprint(cfg.mode, cfg.packages);
+        }
+      }
+    } catch {
+      // Preserve last synced AppConfig snapshot on transient IPC failure.
+    }
+  }
+
+  async loadInstalledApps(forceRefresh = false): Promise<void> {
+    if (this.demoMode) {
+      this.installedAppsState = 'loaded';
+      this.installedAppsError = null;
+      return;
+    }
+    if (!forceRefresh && this.installedAppsState === 'loaded' && this.installedApps.length > 0) {
+      return;
+    }
+    if (!hasTauriBackend()) {
+      this.installedApps = [];
+      this.installedAppsState = 'unsupported';
+      this.installedAppsError = '仅在 Android 设备上支持读取已安装应用列表';
+      return;
+    }
+    this.installedAppsState = 'loading';
+    this.installedAppsError = null;
+    try {
+      const apps = await listInstalledAndroidApps(forceRefresh);
+      this.installedApps = apps;
+      this.installedAppsState = 'loaded';
+    } catch (err) {
+      const info = getAppErrorInfo(err, '读取手机已安装应用列表失败，请重试');
+      if (info.code === 'unsupported') {
+        this.installedApps = [];
+        this.installedAppsState = 'unsupported';
+        this.installedAppsError = info.message || '仅在 Android 设备上支持读取已安装应用列表';
+      } else {
+        this.installedAppsState = 'error';
+        this.installedAppsError = formatMobileErrorMessage(
+          err,
+          '读取手机已安装应用列表失败，请重试',
+        );
+      }
+    }
+  }
+
+  private async persistAppBypassSelection(
+    mode: AppBypassMode,
+    packages: string[],
+    options?: { toastOnPendingTun?: boolean },
+  ): Promise<void> {
+    const cleanPackages = normalizeAndroidPackages(packages);
     this.appBypassMode = mode;
-    if (browser) {
-      try { localStorage.setItem(PREF_BYPASS_MODE_KEY, mode); } catch {}
+    this.selectedBypassPackages = cleanPackages;
+
+    if (this.demoMode || !hasTauriBackend()) {
+      if (browser) {
+        try {
+          localStorage.setItem(PREF_BYPASS_MODE_KEY, mode);
+          localStorage.setItem(PREF_BYPASS_APPS_KEY, JSON.stringify(cleanPackages));
+        } catch {}
+      }
+      if (options?.toastOnPendingTun && !this.tunEnabled) {
+        if (mode === 'proxy' && cleanPackages.length === 0) {
+          this.showToast('请至少选择 1 个应用后生效', { tone: 'info' });
+        } else {
+          this.showToast('已保存，开启 TUN 后生效', { tone: 'info' });
+        }
+      }
+      return;
+    }
+
+    const seq = ++this.appBypassSaveSeq;
+    this.appBypassSaving = true;
+    try {
+      const result = await saveMobileAppBypassConfig(mode, cleanPackages, false);
+      if (seq !== this.appBypassSaveSeq) return;
+      this.appBypassMode = result.config.mode;
+      this.selectedBypassPackages = result.config.packages;
+      if (!result.tunRunning) {
+        this.appBypassAppliedFingerprint = null;
+        this.appBypassPendingApply = false;
+        if (options?.toastOnPendingTun) {
+          if (result.status === 'requires_selection') {
+            this.showToast('请至少选择 1 个应用后生效', { tone: 'info' });
+          } else {
+            this.showToast('已保存，开启 TUN 后生效', { tone: 'info' });
+          }
+        }
+      } else if (result.applied) {
+        this.appBypassPendingApply = false;
+        this.appBypassAppliedFingerprint = computeAppBypassFingerprint(
+          result.config.mode,
+          result.config.packages,
+        );
+        this.showToast('已应用分应用规则', { tone: 'success' });
+      } else if (result.status === 'saved_pending_apply') {
+        this.appBypassPendingApply = true;
+      }
+    } catch (err) {
+      if (seq !== this.appBypassSaveSeq) return;
+      this.showToast(formatMobileErrorMessage(err, '保存分应用代理配置失败'), {
+        tone: 'error',
+      });
+    } finally {
+      if (seq === this.appBypassSaveSeq) {
+        this.appBypassSaving = false;
+      }
+    }
+  }
+
+  async setAppBypassMode(mode: AppBypassMode): Promise<void> {
+    if (mode === this.appBypassMode) return;
+    await this.persistAppBypassSelection(mode, this.selectedBypassPackages, {
+      toastOnPendingTun: true,
+    });
+  }
+
+  async toggleBypassPackage(packageName: string): Promise<void> {
+    const clean = packageName.trim();
+    if (!clean) return;
+    const exists = this.selectedBypassPackages.includes(clean);
+    const next = exists
+      ? this.selectedBypassPackages.filter((pkg) => pkg !== clean)
+      : [...this.selectedBypassPackages, clean];
+    await this.persistAppBypassSelection(this.appBypassMode, next);
+  }
+
+  async clearSelectedBypassPackages(): Promise<void> {
+    if (this.selectedBypassPackages.length === 0) return;
+    await this.persistAppBypassSelection(this.appBypassMode, [], {
+      toastOnPendingTun: !this.tunEnabled,
+    });
+  }
+
+  async applyAppBypassRules(options?: { silentIfPendingTun?: boolean }): Promise<boolean> {
+    if (this.appBypassApplying) return false;
+    if (this.appBypassRequiresSelection) {
+      this.showToast('「经过代理」模式请至少选择 1 个应用后生效', { tone: 'error' });
+      return false;
+    }
+    if (this.demoMode || !hasTauriBackend()) {
+      if (this.tunEnabled) {
+        this.appBypassAppliedFingerprint = computeAppBypassFingerprint(
+          this.appBypassMode,
+          this.selectedBypassPackages,
+        );
+        this.showToast('已应用分应用规则', { tone: 'success' });
+        return true;
+      }
+      if (!options?.silentIfPendingTun) {
+        this.showToast('已保存，开启 TUN 后生效', { tone: 'info' });
+      }
+      return false;
+    }
+
+    this.appBypassApplying = true;
+    try {
+      // Ensure latest in-memory selection is persisted before rebuilding TUN.
+      await saveMobileAppBypassConfig(this.appBypassMode, this.selectedBypassPackages, false);
+      const res = await applyMobileAppBypassRules();
+      if (res.applied) {
+        this.appBypassPendingApply = false;
+        this.appBypassAppliedFingerprint = computeAppBypassFingerprint(
+          this.appBypassMode,
+          this.selectedBypassPackages,
+        );
+        await Promise.allSettled([guiState.refreshTunStatus()]);
+        this.showToast(res.message || '已应用分应用规则', { tone: 'success' });
+        return true;
+      }
+      if (res.status === 'requires_selection') {
+        this.showToast(res.message || '「经过代理」模式请至少选择 1 个应用后生效', {
+          tone: 'error',
+        });
+        return false;
+      }
+      this.appBypassPendingApply = false;
+      this.appBypassAppliedFingerprint = null;
+      if (!options?.silentIfPendingTun) {
+        this.showToast(res.message || '已保存，开启 TUN 后生效', { tone: 'info' });
+      }
+      return false;
+    } catch (err) {
+      this.showToast(formatMobileErrorMessage(err, '应用分应用规则失败'), {
+        tone: 'error',
+      });
+      return false;
+    } finally {
+      this.appBypassApplying = false;
     }
   }
 
   toggleBypassApp(appId: string) {
-    this.bypassApps = this.bypassApps.map((a) =>
-      a.id === appId ? { ...a, excluded: !a.excluded } : a,
-    );
-    if (browser) {
-      try {
-        const excluded = this.bypassApps.filter((a) => a.excluded).map((a) => a.id);
-        localStorage.setItem(PREF_BYPASS_APPS_KEY, JSON.stringify(excluded));
-      } catch {}
-    }
+    const item = this.bypassApps.find((a) => a.id === appId || a.packageName === appId);
+    const pkg = item?.packageName ?? appId;
+    void this.toggleBypassPackage(pkg);
   }
 
   setNodeSort(sort: NodeSortBy) {

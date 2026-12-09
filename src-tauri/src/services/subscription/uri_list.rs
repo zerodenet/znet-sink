@@ -27,8 +27,7 @@ pub(crate) fn looks_like_uri_list_text(content: &str) -> bool {
         .is_some_and(starts_with_supported_scheme)
 }
 
-const BASE64_BUDGET_EXCEEDED_MESSAGE: &str =
-    "base64 payload exceeds maximum allowed size (8 MiB)";
+const BASE64_BUDGET_EXCEEDED_MESSAGE: &str = "base64 payload exceeds maximum allowed size (8 MiB)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Base64DecodeError {
@@ -443,9 +442,7 @@ fn parse_ss_uri(rest: &str, line_no: usize) -> AppResult<(String, Map<String, Va
             Some((cmd, opts)) => (cmd.trim(), Some(opts.trim())),
             None => (plugin_raw.trim(), None),
         };
-        if command.is_empty()
-            || command.contains('\0')
-            || options.is_some_and(|o| o.contains('\0'))
+        if command.is_empty() || command.contains('\0') || options.is_some_and(|o| o.contains('\0'))
         {
             return Err(line_error(
                 line_no,
@@ -1476,7 +1473,8 @@ mod tests {
             assert_eq!(vless_err.code, "invalid_argument");
             assert!(vless_err.message.contains("header obfuscation"));
 
-            let trojan = format!("trojan://pass@tr.example.com:443?type=tcp&{query}#ConflictTrojan");
+            let trojan =
+                format!("trojan://pass@tr.example.com:443?type=tcp&{query}#ConflictTrojan");
             let trojan_err = parse_raw_uri_list(&trojan)
                 .expect_err(&format!("Trojan must reject conflicting query: {query}"));
             assert_eq!(trojan_err.code, "invalid_argument");
@@ -1535,7 +1533,8 @@ mod tests {
     #[test]
     fn rejects_oversized_base64_payload_over_8_mib_budget() {
         // 8 MiB + 1 byte encoded as valid Base64 (11,184,812 'A's decodes to 8,388,609 bytes).
-        let oversized_b64 = "A".repeat((znet_client_capabilities::network::MAX_BODY_BYTES / 3 + 1) * 4);
+        let oversized_b64 =
+            "A".repeat((znet_client_capabilities::network::MAX_BODY_BYTES / 3 + 1) * 4);
         let detect_err = decode_base64_uri_list_text(&oversized_b64)
             .expect_err("decode_base64_uri_list_text must reject Base64 exceeding 8 MiB budget");
         assert_eq!(detect_err.code, "invalid_argument");

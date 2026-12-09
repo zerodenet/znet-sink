@@ -143,8 +143,7 @@ fn sdk_dispatcher_with_context(
                 )
                 .and_then(|outcome| serde_json::to_value(outcome).map_err(io::failure));
             }
-            let network_proxy =
-                crate::configuration::preferences::plugin_network_proxy_url(&state);
+            let network_proxy = crate::configuration::preferences::plugin_network_proxy_url(&state);
             let value = state.plugins().sdk_call_with_lease(
                 state.capabilities(),
                 &plugin_id,

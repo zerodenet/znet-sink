@@ -10,6 +10,7 @@
 		Trash2,
 	} from '@lucide/svelte';
 	import * as Sheet from '$lib/components/ui/sheet';
+	import { copyTextToClipboard } from '$lib/services/clipboard';
 	import { getProxyConfig } from '$lib/services/config';
 	import type { MobileProfileItem } from '$lib/features/mobile-v2/demo-data';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
@@ -43,13 +44,20 @@
 	let loadingContent = $state(false);
 	let exporting = $state(false);
 	let contentPreview = $state('');
+	let subViewSeq = 0;
+	function returnToMenu() {
+		subViewSeq++;
+		loadingContent = false;
+		actionError = null;
+		subView = 'menu';
+	}
 
 	$effect(() => {
 		if (open) {
-			subView = 'menu';
-			actionError = null;
+			returnToMenu();
 			contentPreview = '';
 		}
+		return () => { subViewSeq++; };
 	});
 
 	function closeSheet() {
@@ -88,19 +96,17 @@
 	}
 
 	async function copyTextHonestly(text: string, successLabel: string): Promise<boolean> {
+		const seq = subViewSeq;
 		actionError = null;
-		if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
-			actionError = '当前环境不支持写入系统剪贴板。';
-			mobileApp.showToast('当前环境不支持复制');
-			return false;
-		}
 		try {
-			await navigator.clipboard.writeText(text);
+			await copyTextToClipboard(text);
+			if (seq !== subViewSeq) return false;
 			mobileApp.showToast(successLabel);
 			return true;
 		} catch {
-			actionError = '写入系统剪贴板失败，请检查权限后重试。';
-			mobileApp.showToast('复制失败，请检查剪贴板权限');
+			if (seq !== subViewSeq) return false;
+			actionError = '写入系统剪贴板失败，请长按内容手动复制。';
+			mobileApp.showToast('复制失败，请长按手动复制');
 			return false;
 		}
 	}
@@ -115,14 +121,17 @@
 		if (!profile || profile.kind !== 'subscription' || savingInterval) return;
 		actionError = null;
 		savingInterval = true;
+		const seq = subViewSeq;
 		try {
 			const ok = await mobileApp.updateProfileAutoUpdate(profile.id, hours);
+			if (seq !== subViewSeq) return;
 			if (ok) {
-				subView = 'menu';
+				returnToMenu();
 			} else {
 				actionError = '保存自动更新间隔失败，请稍后重试。';
 			}
 		} catch (err) {
+			if (seq !== subViewSeq) return;
 			actionError =
 				err instanceof Error && /[\u4e00-\u9fff]/.test(err.message)
 					? err.message
@@ -135,21 +144,23 @@
 
 	async function handleOpenContentPreview() {
 		if (!profile) return;
+		const seq = ++subViewSeq;
 		actionError = null;
 		subView = 'content';
 		loadingContent = true;
 		contentPreview = '';
 		try {
 			const realContent = await readRealConfigContent(profile.id);
+			if (seq !== subViewSeq) return;
 			if (realContent) {
 				contentPreview = realContent;
 			} else {
 				actionError = '未读取到配置正文，请先更新或重新导入该配置。';
 			}
 		} catch {
-			actionError = '读取配置内容失败，当前环境未能访问本地配置存储。';
+			if (seq === subViewSeq) actionError = '读取配置内容失败，当前环境未能访问本地配置存储。';
 		} finally {
-			loadingContent = false;
+			if (seq === subViewSeq) loadingContent = false;
 		}
 	}
 
@@ -327,7 +338,7 @@
 						data-slot="surface-button"
 						type="button"
 						class="m-divider-row flex min-h-[48px] w-full items-center gap-2 px-3 py-2 text-left text-[15px] leading-[20px] font-medium text-m-blue-text transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
-						onclick={() => (subView = 'menu')}
+						onclick={returnToMenu}
 					>
 						<ChevronLeft size={18} strokeWidth={1.75} aria-hidden="true" />
 						<span>返回 · 自动更新间隔</span>
@@ -357,7 +368,7 @@
 						data-slot="surface-button"
 						type="button"
 						class="flex min-h-[48px] w-full items-center gap-2 border-b-[0.5px] border-m-line px-3 py-2 text-left text-[15px] leading-[20px] font-medium text-m-blue-text transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
-						onclick={() => (subView = 'menu')}
+						onclick={returnToMenu}
 					>
 						<ChevronLeft size={18} strokeWidth={1.75} aria-hidden="true" />
 						<span>返回 · 配置内容（只读）</span>

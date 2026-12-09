@@ -5,7 +5,8 @@
 	import { maskSubscriptionUrl } from '$lib/features/mobile-v2/helpers';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
 	import { detectMobileImportSourceFormat } from '$lib/features/mobile-v2/qr-scanner';
-	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
+	import { formatMobileErrorMessage, mobileApp } from '$lib/features/mobile-v2/state.svelte';
+	import { readTextFromClipboard } from '$lib/services/clipboard';
 	import MobileSubHeader from '../shared/MobileSubHeader.svelte';
 
 	let clipText = $state(mobileApp.clipboardSample);
@@ -27,28 +28,49 @@
 	async function handleReadClipboard() {
 		if (reading) return;
 		readError = null;
-		if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
-			readError = '当前环境不支持读取系统剪贴板，请改用手动粘贴或文件导入。';
-			mobileApp.showToast('当前环境不支持读取系统剪贴板');
-			return;
-		}
 		reading = true;
 		try {
-			const raw = await navigator.clipboard.readText();
-			clipText = raw.trim();
+			const result = await readTextFromClipboard();
+			if (result.status === 'empty') {
+				clipText = '';
+				readError = '剪贴板为空，请先复制订阅链接或配置内容。';
+				mobileApp.showToast('剪贴板为空');
+				return;
+			}
+			if (result.status === 'unsupported') {
+				readError = '当前环境不支持自动读取剪贴板，请改用「订阅链接」页面长按输入框粘贴或文件导入。';
+				mobileApp.showToast('请改用手动粘贴或文件导入');
+				return;
+			}
+			if (result.status === 'denied') {
+				readError =
+					result.reason === 'clipboard-too-large'
+						? '剪贴板内容过大，请改用本地文件导入。'
+						: '系统限制了剪贴板读取，请前往「订阅链接」页面长按输入框粘贴。';
+				mobileApp.showToast(
+					result.reason === 'clipboard-too-large'
+						? '剪贴板内容过大，请改用文件导入'
+						: '系统限制剪贴板读取，请长按输入框粘贴',
+				);
+				return;
+			}
+			clipText = result.text.trim();
 			const nextDetected = detectMobileImportSourceFormat(clipText);
 			if (!clipText) {
-				readError = '系统剪贴板为空，请先复制订阅链接或配置内容。';
-				mobileApp.showToast('系统剪贴板为空');
+				readError = '剪贴板为空，请先复制订阅链接或配置内容。';
+				mobileApp.showToast('剪贴板为空');
 			} else if (!nextDetected?.valid) {
 				readError = '剪贴板中未发现有效的订阅链接、节点链接、Base64、Clash YAML、sing-box、Surge 或 Zero JSON。';
 				mobileApp.showToast('未发现有效配置内容');
 			} else {
 				mobileApp.showToast('已识别剪贴板配置内容');
 			}
-		} catch {
-			readError = '无法读取系统剪贴板，请检查系统剪贴板读取权限后重试。';
-			mobileApp.showToast('无法读取系统剪贴板，请检查权限');
+		} catch (err) {
+			if (import.meta.env.DEV) {
+				console.debug('[import-clipboard] read failed', err instanceof Error ? err.name : 'unknown');
+			}
+			readError = '读取剪贴板失败，请前往「订阅链接」页面长按输入框粘贴。';
+			mobileApp.showToast('读取剪贴板失败', { tone: 'error' });
 		} finally {
 			reading = false;
 		}
@@ -56,6 +78,7 @@
 
 	async function handleImport() {
 		if (!canImport) return;
+		readError = null;
 		importing = true;
 		try {
 			if (detectedUrl) {
@@ -69,6 +92,12 @@
 					preferProfileDns,
 				});
 			}
+		} catch (err) {
+			if (import.meta.env.DEV) {
+				console.debug('[import-clipboard] import failed', err instanceof Error ? err.name : 'unknown');
+			}
+			readError = formatMobileErrorMessage(err, '导入剪贴板配置失败，请检查内容后重试。');
+			mobileApp.showToast('导入失败', { tone: 'error' });
 		} finally {
 			importing = false;
 		}

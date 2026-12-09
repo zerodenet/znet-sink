@@ -175,8 +175,13 @@ fn prepare_patch_heals_untouched_corrupt_edits_and_rejects_invalid_new_cidr_or_h
     ]));
 
     // Non-network update self-heals untouched corrupt client_edits.
-    let ui_healed = prepare_patch(&corrupt, Some("a"), &a, patch(json!({"ui":{"theme":"dark"}})))
-        .unwrap();
+    let ui_healed = prepare_patch(
+        &corrupt,
+        Some("a"),
+        &a,
+        patch(json!({"ui":{"theme":"dark"}})),
+    )
+    .unwrap();
     let ui_edits = ui_healed.client_edits.as_ref().unwrap();
     assert!(!ui_edits.contains_key("localProxy.host"));
     assert!(!ui_edits.contains_key("tun.addr"));

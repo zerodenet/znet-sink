@@ -333,6 +333,11 @@ pub fn parse_target_probe(value: &Value, target_tag: String) -> GuiTargetProbeRe
         server: string_at(result, &["server", "address", "host"]),
         port: u64_at(result, &["port"]),
         message: string_at(result, &["message", "reason", "error"]),
+        latency_kind: string_at(result, &["latency_kind", "latencyKind"])
+            .filter(|kind| matches!(kind.as_str(), "unified" | "end_to_end")),
+        cold_latency_ms: u64_at(result, &["cold_latency_ms", "coldLatencyMs"]),
+        transport_setup_ms: u64_at(result, &["transport_setup_ms", "transportSetupMs"]),
+        admission_wait_ms: u64_at(result, &["admission_wait_ms", "admissionWaitMs"]),
     }
 }
 
@@ -1107,7 +1112,10 @@ mod endpoint_display_tests {
             endpoint_display(Some("127.0.0.1"), Some(7890)).as_deref(),
             Some("127.0.0.1:7890")
         );
-        assert_eq!(endpoint_display(Some("[::1]"), None).as_deref(), Some("[::1]"));
+        assert_eq!(
+            endpoint_display(Some("[::1]"), None).as_deref(),
+            Some("[::1]")
+        );
         assert_eq!(endpoint_display(None, Some(443)).as_deref(), Some("443"));
         assert_eq!(endpoint_display(None, None), None);
     }

@@ -301,7 +301,12 @@ pub(super) fn confirm_not_modified(
             "304 的来源或配置材料已变化，请重新同步",
         ));
     }
-    let updated = checked(current, now, userinfo);
+    let mut updated = checked(current, now, userinfo);
+    if let Some(resolved_ua) =
+        super::persisted_resolved_user_agent(current.user_agent.as_deref(), user_agent)
+    {
+        updated.last_resolved_user_agent = Some(resolved_ua);
+    }
     let refreshed = Cache::confirmed(&updated, user_agent, profile, &cache.validators())?;
     let mut next = subscriptions.clone();
     *next

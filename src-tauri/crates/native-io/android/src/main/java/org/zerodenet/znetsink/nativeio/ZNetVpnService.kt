@@ -13,8 +13,11 @@ import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.ProxyInfo
 import android.net.VpnService
 import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.util.Log
 import androidx.annotation.Keep
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -23,6 +26,7 @@ import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -45,6 +49,7 @@ class ZNetVpnService : VpnService() {
             ACTION_STOP -> {
                 val stopEpoch = lifecycleGate.invalidateForStop()
                 cancelPendingStart("cancelled-by-stop", "VPN 启动已被停止请求取消")
+                cancelPendingSystemProxyStart("cancelled-by-stop", "系统代理启动已被停止请求取消")
                 val pending = pendingStop.getAndSet(null)
                 vpnExecutor.execute {
                     val stopJson = stopTunnelAndCore(revoked = false)
@@ -61,7 +66,7 @@ class ZNetVpnService : VpnService() {
                 if (request == null) {
                     // Always fulfill the API 26+ startForegroundService() fgRequired contract
                     // for ACTION_START even when another session is already starting/established.
-                    val alreadyActive = starting.get() || lifecycleGate.isEstablished()
+                    val alreadyActive = isServiceActive()
                     val fgOk = runCatching {
                         startForegroundCompat(
                             if (alreadyActive) "正在保护网络流量…" else "正在同步 VPN 状态…",
@@ -74,7 +79,7 @@ class ZNetVpnService : VpnService() {
                             stopForegroundCompat()
                             stopSelf()
                         }
-                    } else if (!starting.get() && !lifecycleGate.isEstablished()) {
+                    } else if (!isServiceActive()) {
                         stopForegroundCompat()
                         stopSelf()
                     }
@@ -103,17 +108,58 @@ class ZNetVpnService : VpnService() {
                     START_NOT_STICKY
                 }
             }
+            ACTION_START_SYSTEM_PROXY -> {
+                val request = pendingSystemProxyStart.getAndSet(null)
+                if (request == null) {
+                    val alreadyActive = isServiceActive()
+                    val fgOk = runCatching {
+                        startForegroundCompat(
+                            if (alreadyActive) "系统代理运行中…" else "正在同步系统代理状态…",
+                        )
+                    }.getOrDefault(false)
+                    if (!fgOk) {
+                        if (alreadyActive) {
+                            failClosedForegroundStart()
+                        } else {
+                            stopForegroundCompat()
+                            stopSelf()
+                        }
+                    } else if (!isServiceActive()) {
+                        stopForegroundCompat()
+                        stopSelf()
+                    }
+                    START_NOT_STICKY
+                } else {
+                    val fgOk = runCatching {
+                        startForegroundCompat("正在开启系统代理…")
+                    }.getOrDefault(false)
+                    if (!fgOk) {
+                        failSystemProxyStart(
+                            request,
+                            request.epoch,
+                            "foreground-service-start-not-allowed",
+                            "系统拒绝启动前台服务，请回到应用前台重试",
+                        )
+                        return START_NOT_STICKY
+                    }
+                    starting.set(true)
+                    vpnExecutor.execute {
+                        handleEnableSystemProxyRequest(request)
+                    }
+                    START_NOT_STICKY
+                }
+            }
             null -> {
                 // System restart with null intent: NEVER invoke startForegroundCompat here
                 // (Android 12+ forbids background FGS starts). Pure in-memory pendingStart
                 // cannot self-heal without payload, so stop self if inactive.
-                if (!starting.get() && !lifecycleGate.isEstablished()) {
+                if (!isServiceActive()) {
                     stopSelf()
                 }
                 START_NOT_STICKY
             }
             else -> {
-                if (!starting.get() && !lifecycleGate.isEstablished()) {
+                if (!isServiceActive()) {
                     stopSelf()
                 }
                 START_NOT_STICKY
@@ -128,8 +174,10 @@ class ZNetVpnService : VpnService() {
             authorized.set(false)
             starting.set(false)
             activeIdentity.set(null)
+            clearSystemProxyBookkeeping()
         }
         cancelPendingStart("vpn-revoked", "系统已回收 VPN 授权")
+        cancelPendingSystemProxyStart("vpn-revoked", "系统已回收 VPN 授权")
         vpnExecutor.execute {
             detachTunnelOnly(revoked = true)
             if (lifecycleGate.isEpochCurrent(revokeEpoch)) {
@@ -147,8 +195,10 @@ class ZNetVpnService : VpnService() {
         val destroyEpoch = lifecycleGate.invalidateForDestroy {
             starting.set(false)
             activeIdentity.set(null)
+            clearSystemProxyBookkeeping()
         }
         cancelPendingStart("service-destroyed", "VPN 服务已销毁")
+        cancelPendingSystemProxyStart("service-destroyed", "VPN 服务已销毁")
         activeService.compareAndSet(this, null)
         unregisterPhysicalNetworkCallback()
         stopForegroundCompat()
@@ -160,7 +210,313 @@ class ZNetVpnService : VpnService() {
         super.onDestroy()
     }
 
-    private fun handleStartRequest(request: PendingStart) {
+    private fun applyBypassPackages(
+        builder: Builder,
+        plan: NativeVpnPolicy.VpnBuilderPlan,
+        bypassMode: String,
+        contextLabel: String,
+    ): Boolean {
+        // Apply per-app routing only when configured; never unconditionally disallow
+        // our own package so in-app leak checks traverse the real TUN interface while
+        // Zero Core outbound sockets bypass via VpnService.protect(fd).
+        val appliedAllowed = mutableListOf<String>()
+        val appliedDisallowed = mutableListOf<String>()
+        if (plan.allowedPackages.isNotEmpty()) {
+            for (pkg in plan.allowedPackages) {
+                try {
+                    builder.addAllowedApplication(pkg)
+                    appliedAllowed.add(pkg)
+                } catch (_: PackageManager.NameNotFoundException) {
+                    // Ignore uninstalled package entries.
+                }
+            }
+            if (appliedAllowed.isEmpty()) {
+                return false
+            }
+        } else {
+            for (pkg in plan.disallowedPackages) {
+                if (pkg == packageName) continue
+                try {
+                    builder.addDisallowedApplication(pkg)
+                    appliedDisallowed.add(pkg)
+                } catch (_: PackageManager.NameNotFoundException) {
+                    // Ignore uninstalled package entries.
+                }
+            }
+        }
+        Log.i(
+            "ZNetVpnService",
+            "$contextLabel per-app policy: mode=${NativeVpnPolicy.normalizeBypassMode(bypassMode)} " +
+                "allowed=${appliedAllowed.size}${if (appliedAllowed.isNotEmpty()) " $appliedAllowed" else ""} " +
+                "disallowed=${appliedDisallowed.size}${if (appliedDisallowed.isNotEmpty()) " $appliedDisallowed" else ""}",
+        )
+        return true
+    }
+
+    /**
+     * Establish a lightweight HTTP-Proxy-Only Android 10+ VpnService session:
+     * - Registers an interface address + `setHttpProxy(127.0.0.1:port)` + `setMetered(false)` + per-app policy.
+     * - Deliberately does NOT add `0.0.0.0/0` / `::/0` routes or attach a TUN fd to Zero Core,
+     *   so non-HTTP traffic passes straight through the physical interface with zero blackhole.
+     */
+    private fun establishHttpProxyOnlyInterface(
+        plan: NativeVpnPolicy.VpnBuilderPlan,
+        proxyPort: Int,
+        bypassMode: String,
+    ): ParcelFileDescriptor? {
+        val builder = Builder()
+            .setSession(plan.sessionName)
+            .setMtu(plan.mtu)
+            .addAddress(plan.ipv4.address, plan.ipv4.prefixLength)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            builder.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", proxyPort))
+            builder.setMetered(false)
+        }
+        if (!applyBypassPackages(builder, plan, bypassMode, "SystemProxy")) {
+            throw IllegalStateException("empty-whitelist-packages")
+        }
+        return builder.establish()
+    }
+
+    private fun handleEnableSystemProxyRequest(request: PendingStart) {
+        val expectedEpoch = request.epoch
+        var startedProxyHere = false
+        var uncommittedInterface: ParcelFileDescriptor? = null
+        fun reject(reason: String, message: String) {
+            runCatching { uncommittedInterface?.close() }
+            uncommittedInterface = null
+            if (startedProxyHere) {
+                startedProxyHere = false
+                NativeVpnRuntime.safeStop()
+            }
+            failSystemProxyStart(request, expectedEpoch, reason, message)
+        }
+        try {
+            if (!lifecycleGate.isEpochCurrent(expectedEpoch)) {
+                reject("cancelled-by-stop", "系统代理开启已取消")
+                return
+            }
+            if (!NativeVpnPolicy.isSystemProxySupported(Build.VERSION.SDK_INT)) {
+                failSystemProxyStart(
+                    request,
+                    expectedEpoch,
+                    "system-proxy-unsupported",
+                    "系统代理需要 Android 10 及以上版本",
+                )
+                return
+            }
+            if (!NativeVpnRuntime.isAvailable()) {
+                failSystemProxyStart(
+                    request,
+                    expectedEpoch,
+                    "bundled-kernel-unavailable",
+                    "内置 Zero Core 动态库不可用",
+                )
+                return
+            }
+            val initialPlan = NativeVpnPolicy.buildBuilderPlan(request.spec, Build.VERSION.SDK_INT)
+                .getOrElse { error ->
+                    failSystemProxyStart(
+                        request,
+                        expectedEpoch,
+                        NativeVpnPolicy.sanitizeVpnStartReason(error.message, "invalid-vpn-spec"),
+                        "系统代理启动参数无效",
+                    )
+                    return
+                }
+
+            // Ensure the embedded Zero Core local mixed proxy is running so 127.0.0.1:<port>
+            // is actively listening before advertising HttpProxy to Android ConnectivityManager.
+            var currentSnap = try {
+                NativeVpnRuntime.safeSnapshot()?.let { JSONObject(it) }
+            } catch (_: Exception) {
+                null
+            }
+            val existingProxyRunning = currentSnap?.optBoolean("proxyRunning", false) ?: false
+            var existingExternalTun = currentSnap?.optBoolean("externalTunAttached", false) ?: false
+            val existingProfileId = currentSnap?.optString("profileId")?.takeIf { it.isNotEmpty() }
+            var managedPort = currentSnap?.optInt("managedHttpProxyPort", 0)?.takeIf { it in 1..65535 }
+
+            if (!existingProxyRunning || (!existingExternalTun && existingProfileId != request.spec.profileId)) {
+                val rawStart = try {
+                    NativeVpnRuntime.nativeStart(
+                        null,
+                        null,
+                        request.spec.profileId,
+                        request.spec.configJson,
+                        initialPlan.mtu,
+                        initialPlan.ipv4.cidr,
+                        initialPlan.ipv6?.cidr,
+                        NativeVpnPolicy.encodeDnsHijackFlag(request.spec.dnsHijack),
+                        DefaultNetworkProtector(this),
+                    )
+                } catch (_: Throwable) {
+                    failSystemProxyStart(request, expectedEpoch, "native-start-exception", "Zero Core 启动异常")
+                    return
+                }
+                val parsed = NativeVpnPolicy.parseStartReceipt(rawStart).getOrElse {
+                    NativeVpnRuntime.safeStop()
+                    failSystemProxyStart(request, expectedEpoch, "invalid-start-receipt", "Zero Core 返回了无效的启动回执")
+                    return
+                }
+                if (!parsed.ok || parsed.coreInstanceId.isNullOrBlank()) {
+                    NativeVpnRuntime.safeStop()
+                    failSystemProxyStart(
+                        request,
+                        expectedEpoch,
+                        "core-start-failed",
+                        parsed.error ?: "无法启动本地代理服务",
+                    )
+                    return
+                }
+                startedProxyHere = true
+                managedPort = parsed.managedHttpProxyPort
+                existingExternalTun = parsed.externalTunAttached
+                currentSnap = try {
+                    NativeVpnRuntime.safeSnapshot()?.let { JSONObject(it) }
+                } catch (_: Exception) {
+                    currentSnap
+                }
+            }
+
+            if (!lifecycleGate.isEpochCurrent(expectedEpoch)) {
+                reject("cancelled-by-stop", "系统代理开启已取消")
+                return
+            }
+
+            val resolvedPort = managedPort ?: initialPlan.httpProxyPort
+            if (resolvedPort == null || resolvedPort !in NativeVpnPolicy.MIN_HTTP_PROXY_PORT..NativeVpnPolicy.MAX_HTTP_PROXY_PORT) {
+                reject(
+                    "invalid-http-proxy-port",
+                    "未检测到有效的本地混合代理端口",
+                )
+                return
+            }
+            val effectiveSpec = request.spec.copy(httpProxyPort = resolvedPort)
+
+            // If TUN is already established, rebuild the TUN interface seamlessly with
+            // `setHttpProxy(127.0.0.1:resolvedPort)` and current per-app policy without restarting Zero Core.
+            if (lifecycleGate.isEstablished() && existingExternalTun) {
+                handleStartRequest(PendingStart(expectedEpoch, effectiveSpec, request.result))
+                return
+            }
+
+            val effectivePlan = NativeVpnPolicy.buildBuilderPlan(effectiveSpec, Build.VERSION.SDK_INT)
+                .getOrElse { error ->
+                    reject(
+                        NativeVpnPolicy.sanitizeVpnStartReason(error.message, "invalid-vpn-spec"),
+                        "系统代理启动参数无效",
+                    )
+                    return
+                }
+
+            val pfd = try {
+                establishHttpProxyOnlyInterface(effectivePlan, resolvedPort, effectiveSpec.bypassMode)
+            } catch (error: IllegalStateException) {
+                if (error.message == "empty-whitelist-packages") {
+                    reject(
+                        "empty-whitelist-packages",
+                        "所选代理应用均未安装在当前设备上，请至少选择一个已安装应用",
+                    )
+                    return
+                }
+                reject(
+                    "vpn-establish-failed",
+                    "无法创建系统代理会话",
+                )
+                return
+            } catch (_: SecurityException) {
+                authorized.set(false)
+                reject(
+                    "vpn-not-authorized",
+                    "未授予 VPN 权限，无法开启系统代理",
+                )
+                return
+            } catch (_: Exception) {
+                reject(
+                    "vpn-establish-failed",
+                    "无法创建系统代理会话",
+                )
+                return
+            }
+
+            if (pfd == null) {
+                authorized.set(false)
+                reject(
+                    "vpn-not-authorized",
+                    "VPN 权限未授予或已被系统回收",
+                )
+                return
+            }
+            uncommittedInterface = pfd
+            if (!startForegroundCompat("系统代理已开启")) {
+                reject("foreground-service-start-not-allowed", "系统拒绝维护代理前台服务，请回到应用前台重试")
+                return
+            }
+
+            val receiptJson = JSONObject().apply {
+                put("ok", true)
+                put("systemProxyAttached", true)
+                put("httpProxyPort", resolvedPort)
+                put("managedHttpProxyPort", resolvedPort)
+                currentSnap?.optString("coreInstanceId")?.takeIf { it.isNotEmpty() }?.let { put("coreInstanceId", it) }
+                currentSnap?.optString("profileId")?.takeIf { it.isNotEmpty() }?.let { put("profileId", it) }
+                currentSnap?.optString("configRevision")?.takeIf { it.isNotEmpty() }?.let { put("configRevision", it) }
+            }.toString()
+
+            val accepted = lifecycleGate.tryCommitSystemProxy(expectedEpoch) {
+                closeHttpProxyOnlyPfd()
+                httpProxyOnlyPfd.set(pfd)
+                uncommittedInterface = null
+                authorized.set(true)
+                systemProxyAttached.set(true)
+                activeHttpProxyPort.set(resolvedPort)
+                lastActiveSpec.set(effectiveSpec)
+                starting.set(false)
+                request.result.complete(StartOutcome(true, null, null, receiptJson))
+            }
+            if (!accepted) {
+                reject("cancelled-by-stop", "系统代理开启已取消")
+            }
+        } catch (_: Throwable) {
+            reject("vpn-start-failed", "系统代理会话启动失败，请重试")
+        } finally {
+            if (lifecycleGate.isEpochCurrent(expectedEpoch)) {
+                starting.set(false)
+            }
+        }
+    }
+
+    private fun failSystemProxyStart(
+        request: PendingStart,
+        expectedEpoch: Long,
+        reason: String,
+        message: String,
+    ) {
+        lifecycleGate.clearInFlightStart(expectedEpoch)
+        if (lifecycleGate.isEpochCurrent(expectedEpoch)) {
+            starting.set(false)
+            if (!lifecycleGate.isEstablished() && httpProxyOnlyPfd.get() == null) {
+                clearSystemProxyBookkeeping()
+            }
+        }
+        request.result.complete(
+            StartOutcome(
+                ok = false,
+                reason = reason,
+                message = message,
+                rawReceipt = null,
+            ),
+        )
+        if (lifecycleGate.isEpochCurrent(expectedEpoch) && !isServiceActive() &&
+            pendingStart.get() == null && pendingSystemProxyStart.get() == null
+        ) {
+            stopForegroundCompat()
+            stopSelf()
+        }
+    }
+
+    private fun handleStartRequest(request: PendingStart, preserveSystemProxy: Boolean = true) {
         val expectedEpoch = request.epoch
         var reuseRunningProxy = false
         try {
@@ -172,7 +528,13 @@ class ZNetVpnService : VpnService() {
                 failStart(request, expectedEpoch, "bundled-kernel-unavailable", "内置 Zero Core 动态库不可用")
                 return
             }
-            val planResult = NativeVpnPolicy.buildBuilderPlan(request.spec)
+            val effectiveHttpProxyPort = request.spec.httpProxyPort ?: if (preserveSystemProxy) {
+                activeHttpProxyPort.get().takeIf { systemProxyAttached.get() && it in 1..65535 }
+            } else {
+                null
+            }
+            val effectiveSpec = request.spec.copy(httpProxyPort = effectiveHttpProxyPort)
+            val planResult = NativeVpnPolicy.buildBuilderPlan(effectiveSpec, Build.VERSION.SDK_INT)
             val plan = planResult.getOrElse { error ->
                 failStart(
                     request,
@@ -183,9 +545,9 @@ class ZNetVpnService : VpnService() {
                 return
             }
 
-            // Inspect whether the embedded proxy runtime is already running without
-            // an attached TUN for the same profile so TUN can be attached independently
-            // without restarting Zero Core.
+            // Inspect whether the embedded proxy runtime is already running for the
+            // same profile so TUN can be attached or rebuilt (e.g. after per-app
+            // split-tunnel or system-proxy changes) without restarting or dropping the local proxy.
             val currentSnap = try {
                 NativeVpnRuntime.safeSnapshot()?.let { JSONObject(it) }
             } catch (_: Exception) {
@@ -194,11 +556,15 @@ class ZNetVpnService : VpnService() {
             val existingProxyRunning = currentSnap?.optBoolean("proxyRunning", false) ?: false
             val existingExternalTun = currentSnap?.optBoolean("externalTunAttached", false) ?: false
             val existingProfileId = currentSnap?.optString("profileId")?.takeIf { it.isNotEmpty() }
-            reuseRunningProxy = existingProxyRunning && !existingExternalTun && existingProfileId == request.spec.profileId
+            reuseRunningProxy = existingProxyRunning && existingProfileId == effectiveSpec.profileId
 
-            // Cleanly detach any prior tunnel before establishing a fresh TUN descriptor.
+            // Close any lightweight HTTP-Proxy-Only interface before establishing full TUN.
+            closeHttpProxyOnlyPfd()
+
+            // Cleanly detach any prior tunnel before establishing a fresh TUN descriptor
+            // so no zombie tun0 interface remains and the local proxy stays alive when reused.
             unregisterPhysicalNetworkCallback()
-            if (lifecycleGate.isEstablished()) {
+            if (lifecycleGate.isEstablished() || existingExternalTun) {
                 lifecycleGate.clearEstablished()
                 val priorStop = if (reuseRunningProxy) {
                     NativeVpnRuntime.safeDetachTun()
@@ -238,27 +604,19 @@ class ZNetVpnService : VpnService() {
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 builder.setMetered(false)
+                plan.httpProxyPort?.let { proxyPort ->
+                    builder.setHttpProxy(ProxyInfo.buildDirectProxy("127.0.0.1", proxyPort))
+                }
             }
 
-            // Apply per-app routing only when configured; never unconditionally disallow
-            // our own package so in-app leak checks traverse the real TUN interface while
-            // Zero Core outbound sockets bypass via VpnService.protect(fd).
-            if (plan.allowedPackages.isNotEmpty()) {
-                for (pkg in plan.allowedPackages) {
-                    try {
-                        builder.addAllowedApplication(pkg)
-                    } catch (_: PackageManager.NameNotFoundException) {
-                        // Ignore uninstalled package entries.
-                    }
-                }
-            } else {
-                for (pkg in plan.disallowedPackages) {
-                    try {
-                        builder.addDisallowedApplication(pkg)
-                    } catch (_: PackageManager.NameNotFoundException) {
-                        // Ignore uninstalled package entries.
-                    }
-                }
+            if (!applyBypassPackages(builder, plan, effectiveSpec.bypassMode, "TUN")) {
+                failStart(
+                    request,
+                    expectedEpoch,
+                    "empty-whitelist-packages",
+                    "所选代理应用均未安装在当前设备上，请至少选择一个已安装应用",
+                )
+                return
             }
 
             if (!lifecycleGate.isStartCurrent(expectedEpoch)) {
@@ -310,6 +668,7 @@ class ZNetVpnService : VpnService() {
                             plan.ipv4.cidr,
                             plan.ipv6?.cidr,
                             NativeVpnPolicy.encodeDnsHijackFlag(request.spec.dnsHijack),
+                            DefaultNetworkProtector(this),
                         )
                     }
                 }
@@ -357,18 +716,31 @@ class ZNetVpnService : VpnService() {
             // under the exact same gate lock used by `onRevoke()`.
             // `ok = true` is NEVER emitted until EVERY rollback-capable step succeeds.
             physicalNetworkAvailable.set(hasPhysicalInternetNetwork(this))
+            val connectedNotificationText = if (plan.httpProxyPort != null) {
+                "已连接 · TUN 与系统代理运行中"
+            } else {
+                "已连接 · 正在保护网络流量"
+            }
             lifecycleGate.finalizeStart(
                 expectedEpoch = expectedEpoch,
                 registerCallback = { registerPhysicalNetworkCallback() },
                 unregisterCallback = { unregisterPhysicalNetworkCallback() },
-                updateConnectedNotification = { startForegroundCompat("已连接 · 正在保护网络流量") },
+                updateConnectedNotification = { startForegroundCompat(connectedNotificationText) },
                 onCommit = {
                     authorized.set(true)
                     starting.set(false)
+                    lastActiveSpec.set(effectiveSpec)
+                    if (plan.httpProxyPort != null) {
+                        systemProxyAttached.set(true)
+                        activeHttpProxyPort.set(plan.httpProxyPort)
+                    } else {
+                        systemProxyAttached.set(false)
+                        activeHttpProxyPort.set(0)
+                    }
                     activeIdentity.set(
                         PlatformIdentity(
                             coreInstanceId = parsed.coreInstanceId,
-                            profileId = parsed.profileId ?: request.spec.profileId,
+                            profileId = parsed.profileId ?: effectiveSpec.profileId,
                             configRevision = parsed.configRevision ?: "0",
                         ),
                     )
@@ -451,7 +823,9 @@ class ZNetVpnService : VpnService() {
                 rawReceipt = null,
             ),
         )
-        if (lifecycleGate.isEpochCurrent(expectedEpoch) && !lifecycleGate.isEstablished() && pendingStart.get() == null) {
+        if (lifecycleGate.isEpochCurrent(expectedEpoch) && !isServiceActive() &&
+            pendingStart.get() == null && pendingSystemProxyStart.get() == null
+        ) {
             stopForegroundCompat()
             stopSelf()
         }
@@ -459,6 +833,7 @@ class ZNetVpnService : VpnService() {
 
     private fun stopTunnelAndCore(revoked: Boolean): String {
         unregisterPhysicalNetworkCallback()
+        clearSystemProxyBookkeeping()
         if (revoked) {
             authorized.set(false)
         }
@@ -472,6 +847,7 @@ class ZNetVpnService : VpnService() {
         unregisterPhysicalNetworkCallback()
         if (revoked) {
             authorized.set(false)
+            clearSystemProxyBookkeeping()
         }
         lifecycleGate.clearEstablished()
         starting.set(false)
@@ -613,8 +989,10 @@ class ZNetVpnService : VpnService() {
         val stopEpoch = lifecycleGate.invalidateForStop {
             starting.set(false)
             activeIdentity.set(null)
+            clearSystemProxyBookkeeping()
         }
         cancelPendingStart("foreground-service-start-not-allowed", "系统拒绝启动 VPN 前台服务")
+        cancelPendingSystemProxyStart("foreground-service-start-not-allowed", "系统拒绝启动系统代理前台服务")
         unregisterPhysicalNetworkCallback()
         stopForegroundCompat()
         stopSelf()
@@ -659,6 +1037,7 @@ class ZNetVpnService : VpnService() {
 
     companion object {
         const val ACTION_START = "org.zerodenet.znetsink.nativeio.VPN_START"
+        const val ACTION_START_SYSTEM_PROXY = "org.zerodenet.znetsink.nativeio.VPN_START_SYSTEM_PROXY"
         const val ACTION_STOP = "org.zerodenet.znetsink.nativeio.VPN_STOP"
         const val NOTIFICATION_CHANNEL_ID = "znet_vpn_channel"
         private const val NOTIFICATION_ID = 0x5a4e5310
@@ -672,15 +1051,55 @@ class ZNetVpnService : VpnService() {
         private val proxyOpEpoch = AtomicLong(0L)
         private val activeService = AtomicReference<ZNetVpnService?>(null)
         private val pendingStart = AtomicReference<PendingStart?>(null)
+        private val pendingSystemProxyStart = AtomicReference<PendingStart?>(null)
         private val pendingStop = AtomicReference<CompletableFuture<String>?>(null)
 
         private val authorized = AtomicBoolean(false)
         private val starting = AtomicBoolean(false)
         private val physicalNetworkAvailable = AtomicBoolean(true)
         private val activeIdentity = AtomicReference<PlatformIdentity?>(null)
+        private val systemProxyAttached = AtomicBoolean(false)
+        private val activeHttpProxyPort = AtomicInteger(0)
+        private val httpProxyOnlyPfd = AtomicReference<ParcelFileDescriptor?>(null)
+        private val lastActiveSpec = AtomicReference<NativeVpnPolicy.VpnStartSpec?>(null)
+
+        // The HTTP-proxy-only service registers a VPN Network even without TUN routes.
+        internal fun protectHttpProxySocket(fd: Int): Boolean? =
+            if (systemProxyAttached.get() && httpProxyOnlyPfd.get() != null) {
+                activeService.get()?.protect(fd) ?: false
+            } else null
+
+        private fun isServiceActive(): Boolean =
+            starting.get() || lifecycleGate.isEstablished() || systemProxyAttached.get()
+
+        private fun closeHttpProxyOnlyPfd() {
+            val pfd = httpProxyOnlyPfd.getAndSet(null) ?: return
+            try {
+                pfd.close()
+            } catch (_: Exception) {
+                // Best-effort descriptor close.
+            }
+        }
+
+        private fun clearSystemProxyBookkeeping() {
+            closeHttpProxyOnlyPfd()
+            systemProxyAttached.set(false)
+            activeHttpProxyPort.set(0)
+        }
 
         private fun cancelPendingStart(reason: String, message: String) {
             pendingStart.getAndSet(null)?.result?.complete(
+                StartOutcome(
+                    ok = false,
+                    reason = reason,
+                    message = message,
+                    rawReceipt = null,
+                ),
+            )
+        }
+
+        private fun cancelPendingSystemProxyStart(reason: String, message: String) {
+            pendingSystemProxyStart.getAndSet(null)?.result?.complete(
                 StartOutcome(
                     ok = false,
                     reason = reason,
@@ -695,7 +1114,7 @@ class ZNetVpnService : VpnService() {
          * policy groups, stats) WITHOUT requesting Android VPN permission or creating
          * a TUN interface.
          */
-        internal fun requestStartProxy(spec: NativeVpnPolicy.VpnStartSpec): StartOutcome {
+        internal fun requestStartProxy(context: Context, spec: NativeVpnPolicy.VpnStartSpec): StartOutcome {
             if (!NativeVpnRuntime.isAvailable()) {
                 return StartOutcome(
                     ok = false,
@@ -704,7 +1123,7 @@ class ZNetVpnService : VpnService() {
                     rawReceipt = null,
                 )
             }
-            val plan = NativeVpnPolicy.buildBuilderPlan(spec).getOrElse { error ->
+            val plan = NativeVpnPolicy.buildBuilderPlan(spec, Build.VERSION.SDK_INT).getOrElse { error ->
                 return StartOutcome(
                     ok = false,
                     reason = NativeVpnPolicy.sanitizeVpnStartReason(error.message, "invalid-vpn-spec"),
@@ -727,15 +1146,16 @@ class ZNetVpnService : VpnService() {
                         )
                         return@execute
                     }
-                    // If a previous VPN tunnel was somehow active, tear down its tunnel bookkeeping
+                    // If a previous VPN tunnel or system proxy session was active, tear it down
                     // before replacing the runtime with a fresh proxy-only instance.
-                    if (lifecycleGate.isEstablished()) {
+                    if (lifecycleGate.isEstablished() || systemProxyAttached.get() || httpProxyOnlyPfd.get() != null) {
                         val svc = activeService.get()
                         if (svc != null) {
                             svc.stopTunnelAndCore(revoked = false)
                             svc.stopForegroundCompat()
                             svc.stopSelf()
                         } else {
+                            clearSystemProxyBookkeeping()
                             lifecycleGate.clearEstablished()
                             starting.set(false)
                             activeIdentity.set(null)
@@ -763,6 +1183,7 @@ class ZNetVpnService : VpnService() {
                             plan.ipv4.cidr,
                             plan.ipv6?.cidr,
                             NativeVpnPolicy.encodeDnsHijackFlag(spec.dnsHijack),
+                            DefaultNetworkProtector(context),
                         )
                     } catch (_: Throwable) {
                         future.complete(
@@ -927,9 +1348,146 @@ class ZNetVpnService : VpnService() {
             }
         }
 
+        internal fun requestEnableSystemProxy(
+            context: Context,
+            spec: NativeVpnPolicy.VpnStartSpec,
+        ): StartOutcome {
+            if (!NativeVpnPolicy.isSystemProxySupported(Build.VERSION.SDK_INT)) {
+                return StartOutcome(
+                    ok = false,
+                    reason = "system-proxy-unsupported",
+                    message = "系统代理需要 Android 10 及以上版本",
+                    rawReceipt = null,
+                )
+            }
+            val future = CompletableFuture<StartOutcome>()
+            val epoch = lifecycleGate.beginStart { reason, message ->
+                future.complete(
+                    StartOutcome(
+                        ok = false,
+                        reason = reason,
+                        message = message,
+                        rawReceipt = null,
+                    ),
+                )
+            }
+            val pending = PendingStart(epoch, spec, future)
+            pendingSystemProxyStart.getAndSet(pending)?.result?.complete(
+                StartOutcome(
+                    ok = false,
+                    reason = "superseded",
+                    message = "新的系统代理启动请求已取代旧请求",
+                    rawReceipt = null,
+                ),
+            )
+            val intent = Intent(context.applicationContext, ZNetVpnService::class.java).apply {
+                action = ACTION_START_SYSTEM_PROXY
+            }
+            try {
+                ContextCompat.startForegroundService(context.applicationContext, intent)
+            } catch (_: Exception) {
+                pendingSystemProxyStart.compareAndSet(pending, null)
+                lifecycleGate.clearInFlightStart(epoch)
+                return StartOutcome(
+                    ok = false,
+                    reason = "vpn-service-start-failed",
+                    message = "无法启动系统代理前台服务",
+                    rawReceipt = null,
+                )
+            }
+            return try {
+                future.get(START_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            } catch (_: Exception) {
+                val rollbackEpoch = lifecycleGate.invalidateForTimeout()
+                pendingSystemProxyStart.compareAndSet(pending, null)
+                vpnExecutor.execute {
+                    if (lifecycleGate.isEpochCurrent(rollbackEpoch) && !lifecycleGate.isEstablished()) {
+                        clearSystemProxyBookkeeping()
+                        activeService.get()?.let { svc ->
+                            svc.stopForegroundCompat()
+                            svc.stopSelf()
+                        }
+                    }
+                }
+                StartOutcome(
+                    ok = false,
+                    reason = "vpn-start-timeout",
+                    message = "等待开启系统代理超时",
+                    rawReceipt = null,
+                )
+            }
+        }
+
         /**
-         * Detach ONLY the Android VPN TUN interface and stop `ZNetVpnService` while
-         * leaving the embedded Zero Core proxy runtime running.
+         * Disable Android system HTTP proxy cleanly:
+         * - If TUN is currently active, rebuild the TUN interface WITHOUT `setHttpProxy`
+         *   while keeping TUN, per-app policy, and Zero Core running.
+         * - If TUN is off, close the lightweight HTTP-Proxy-Only VPN interface and stop
+         *   `ZNetVpnService` while leaving the embedded Zero Core local proxy running.
+         */
+        fun requestDisableSystemProxy(context: Context): String {
+            cancelPendingSystemProxyStart("cancelled-by-stop", "系统代理开启已被关闭请求取消")
+            val future = CompletableFuture<String>()
+            vpnExecutor.execute {
+                val wasAttached = systemProxyAttached.get() || httpProxyOnlyPfd.get() != null
+                if (!wasAttached) {
+                    clearSystemProxyBookkeeping()
+                    if (!lifecycleGate.isEstablished() && !starting.get()) {
+                        activeService.get()?.let { svc ->
+                            svc.stopForegroundCompat()
+                            svc.stopSelf()
+                        }
+                    }
+                    future.complete("""{"ok":true,"stopped":true,"wasRunning":false}""")
+                    return@execute
+                }
+                val svc = activeService.get()
+                if (lifecycleGate.isEstablished() && svc != null) {
+                    val baseSpec = lastActiveSpec.get()
+                    if (baseSpec != null) {
+                        clearSystemProxyBookkeeping()
+                        val rebuildFuture = CompletableFuture<StartOutcome>()
+                        val rebuildEpoch = lifecycleGate.beginStart { reason, message ->
+                            rebuildFuture.complete(StartOutcome(false, reason, message, null))
+                        }
+                        svc.handleStartRequest(
+                            PendingStart(rebuildEpoch, baseSpec.copy(httpProxyPort = null), rebuildFuture),
+                            preserveSystemProxy = false,
+                        )
+                        val outcome = try {
+                            rebuildFuture.get(START_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                        } catch (_: Exception) {
+                            StartOutcome(false, "vpn-start-timeout", "重建 TUN 接口超时", null)
+                        }
+                        if (outcome.ok) {
+                            future.complete("""{"ok":true,"stopped":true,"wasRunning":true}""")
+                        } else {
+                            val err = NativeVpnPolicy.sanitizeVpnStartReason(outcome.reason, "tun-rebuild-failed")
+                            future.complete("""{"ok":false,"stopped":false,"wasRunning":true,"error":"$err"}""")
+                        }
+                        return@execute
+                    }
+                }
+                // TUN is off: tear down HTTP-Proxy-Only VPN service while keeping local Zero Core running.
+                clearSystemProxyBookkeeping()
+                if (!lifecycleGate.isEstablished()) {
+                    svc?.stopForegroundCompat()
+                    svc?.stopSelf()
+                }
+                future.complete("""{"ok":true,"stopped":true,"wasRunning":true}""")
+            }
+            return try {
+                future.get(STOP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            } catch (_: Exception) {
+                """{"ok":false,"stopped":false,"wasRunning":true,"error":"vpn-stop-timeout"}"""
+            }
+        }
+
+        /**
+         * Detach ONLY the Android VPN TUN interface while leaving the embedded Zero Core
+         * proxy runtime running. If Android System Proxy is enabled, seamlessly transition
+         * `ZNetVpnService` to a lightweight HTTP-Proxy-Only session (preserving per-app policy)
+         * instead of stopping it.
          */
         fun requestDetachTun(context: Context): String {
             val stopEpoch = lifecycleGate.invalidateForStop()
@@ -940,6 +1498,9 @@ class ZNetVpnService : VpnService() {
             )
             vpnExecutor.execute {
                 val svc = activeService.get()
+                val keepSystemProxy = systemProxyAttached.get() &&
+                    activeHttpProxyPort.get() in NativeVpnPolicy.MIN_HTTP_PROXY_PORT..NativeVpnPolicy.MAX_HTTP_PROXY_PORT &&
+                    NativeVpnPolicy.isSystemProxySupported(Build.VERSION.SDK_INT)
                 val detachJson = if (svc != null) {
                     svc.detachTunnelOnly(revoked = false)
                 } else {
@@ -949,8 +1510,39 @@ class ZNetVpnService : VpnService() {
                     NativeVpnRuntime.safeDetachTun()
                 }
                 if (lifecycleGate.isEpochCurrent(stopEpoch)) {
-                    svc?.stopForegroundCompat()
-                    svc?.stopSelf()
+                    val savedSpec = lastActiveSpec.get()
+                    val proxyPort = activeHttpProxyPort.get()
+                    val transitioned = if (keepSystemProxy && svc != null && savedSpec != null) {
+                        val plan = NativeVpnPolicy.buildBuilderPlan(
+                            savedSpec.copy(httpProxyPort = proxyPort),
+                            Build.VERSION.SDK_INT,
+                        ).getOrNull()
+                        val pfd = if (plan != null) {
+                            runCatching {
+                                svc.establishHttpProxyOnlyInterface(plan, proxyPort, savedSpec.bypassMode)
+                            }.getOrNull()
+                        } else {
+                            null
+                        }
+                        if (pfd != null) {
+                            closeHttpProxyOnlyPfd()
+                            httpProxyOnlyPfd.set(pfd)
+                            systemProxyAttached.set(true)
+                            activeHttpProxyPort.set(proxyPort)
+                            svc.startForegroundCompat("系统代理已开启 · 127.0.0.1:$proxyPort")
+                            true
+                        } else {
+                            clearSystemProxyBookkeeping()
+                            false
+                        }
+                    } else {
+                        clearSystemProxyBookkeeping()
+                        false
+                    }
+                    if (!transitioned) {
+                        svc?.stopForegroundCompat()
+                        svc?.stopSelf()
+                    }
                 }
                 pendingStop.compareAndSet(future, null)
                 future.complete(detachJson)
@@ -969,6 +1561,7 @@ class ZNetVpnService : VpnService() {
             proxyOpEpoch.incrementAndGet()
             val stopEpoch = lifecycleGate.invalidateForStop()
             cancelPendingStart("cancelled-by-stop", "VPN 启动已被停止请求取消")
+            cancelPendingSystemProxyStart("cancelled-by-stop", "系统代理启动已被停止请求取消")
             val future = CompletableFuture<String>()
             pendingStop.getAndSet(future)?.complete(
                 """{"ok":false,"stopped":false,"wasRunning":true,"error":"superseded-by-newer-stop"}""",
@@ -978,6 +1571,7 @@ class ZNetVpnService : VpnService() {
                 val stopJson = if (svc != null) {
                     svc.stopTunnelAndCore(revoked = false)
                 } else {
+                    clearSystemProxyBookkeeping()
                     lifecycleGate.clearEstablished()
                     starting.set(false)
                     activeIdentity.set(null)
@@ -1067,11 +1661,22 @@ class ZNetVpnService : VpnService() {
                 }
             }
 
+            val systemProxySupported = NativeVpnPolicy.isSystemProxySupported(Build.VERSION.SDK_INT)
+            val effectiveSystemProxyAttached =
+                systemProxySupported && effectiveAuthorized && runtimeProxyRunning && systemProxyAttached.get()
+            val effectiveHttpProxyPort = activeHttpProxyPort.get()
+                .takeIf { effectiveSystemProxyAttached && it in NativeVpnPolicy.MIN_HTTP_PROXY_PORT..NativeVpnPolicy.MAX_HTTP_PROXY_PORT }
+
             return JSONObject().apply {
                 put("bundledKernelAvailable", bundledAvailable)
                 if (coreVersion != null) put("coreVersion", coreVersion)
                 put("authorized", effectiveAuthorized)
                 put("tunnelEstablished", lifecycleGate.isEstablished())
+                put("systemProxySupported", systemProxySupported)
+                put("systemProxyAttached", effectiveSystemProxyAttached)
+                if (effectiveHttpProxyPort != null) {
+                    put("httpProxyPort", effectiveHttpProxyPort)
+                }
                 put("physicalNetworkAvailable", physicalOnline)
                 put("proxyRunning", runtimeProxyRunning)
                 put("externalTunAttached", runtimeObj?.optBoolean("externalTunAttached", false) ?: false)

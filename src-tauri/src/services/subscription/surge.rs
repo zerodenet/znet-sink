@@ -119,7 +119,11 @@ pub(crate) fn convert_surge_to_zero(content: &str) -> AppResult<Value> {
                         if !tag.is_empty() {
                             skipped_outbound_tags.insert(tag.to_string());
                         }
-                        warn_skipped_surge_line("proxy_group", tag, "empty group tag or definition");
+                        warn_skipped_surge_line(
+                            "proxy_group",
+                            tag,
+                            "empty group tag or definition",
+                        );
                     }
                 } else {
                     warn_skipped_surge_line("proxy_group", "<line>", "missing '=' separator");
@@ -779,7 +783,10 @@ fn attach_surge_transport(
     protocol: &mut Map<String, Value>,
 ) -> Option<()> {
     if let Some(net) = opt_non_empty(opts, &["network"]) {
-        if !matches!(net.to_ascii_lowercase().as_str(), "tcp" | "raw" | "ws" | "grpc") {
+        if !matches!(
+            net.to_ascii_lowercase().as_str(),
+            "tcp" | "raw" | "ws" | "grpc"
+        ) {
             return None;
         }
     }

@@ -28,13 +28,15 @@ use jni::{JNIEnv, JavaVM};
 use zero_api::{AuthContext, CommandRequest, Permission, QueryRequest};
 
 use crate::android_bridge::{
-    prepare_android_config_with_dns_hijack, runtime_error_code, sanitize_json_error,
-    sanitize_last_error, validate_tun_params, BeginStartOutcome, ControlEnvelope, RuntimeSlot,
-    RuntimeSlotState, SnapshotReceipt, StartReceipt, StartWithTimeoutError, StopOutcome,
-    StopReceipt, DEFAULT_TUN_TAG, START_TIMEOUT_IN_PROGRESS, STOP_TIMEOUT_IN_PROGRESS,
+    owner_shutdown_to_stop_outcome, prepare_android_config_with_dns_hijack,
+    prepare_android_probe_config, runtime_error_code, sanitize_json_error, sanitize_last_error,
+    validate_tun_params, BeginStartOutcome, ControlEnvelope, RuntimeSlot, RuntimeSlotState,
+    SnapshotReceipt, StartReceipt, StartWithTimeoutError, StopOutcome, StopReceipt,
+    DEFAULT_TUN_TAG, PREVIOUS_RUNTIME_STOP_UNCONFIRMED, START_TIMEOUT_IN_PROGRESS,
+    STOP_TIMEOUT_IN_PROGRESS,
 };
 use crate::{
-    core_version, ControlHandle, ExternalTunSpec, RawSocketDescriptor, RuntimeOwner,
+    core_version, ControlHandle, ExternalTunSpec, RawSocketDescriptor, RuntimeConfig, RuntimeOwner,
     SocketProtector, StartOptions,
 };
 
@@ -48,11 +50,23 @@ struct ActiveAndroidRuntime {
     managed_http_proxy_port: Option<u16>,
 }
 
+struct ActiveProbeRuntime {
+    owner: RuntimeOwner,
+    control: ControlHandle,
+    #[allow(dead_code)]
+    profile_id: String,
+}
+
 static ACTIVE: OnceLock<RuntimeSlot<ActiveAndroidRuntime>> = OnceLock::new();
+static PROBE_ACTIVE: OnceLock<RuntimeSlot<ActiveProbeRuntime>> = OnceLock::new();
 static BRIDGE_RT: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 
 fn active_slot() -> &'static RuntimeSlot<ActiveAndroidRuntime> {
     ACTIVE.get_or_init(RuntimeSlot::new)
+}
+
+fn probe_slot() -> &'static RuntimeSlot<ActiveProbeRuntime> {
+    PROBE_ACTIVE.get_or_init(RuntimeSlot::new)
 }
 
 fn bridge_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
@@ -71,10 +85,34 @@ fn bridge_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
         .ok_or_else(|| "JNI bridge runtime unavailable".to_owned())
 }
 
-/// Fail-closed Android `VpnService.protect(int fd)` socket protector.
+/// Fail-closed bridge to VpnService.protect or the default-network binder.
 struct JniSocketProtector {
     vm: JavaVM,
-    vpn_service: GlobalRef,
+    endpoint: GlobalRef,
+    label: &'static str,
+}
+
+impl JniSocketProtector {
+    fn new(
+        env: &mut JNIEnv<'_>,
+        endpoint: &JObject<'_>,
+        label: &'static str,
+    ) -> Result<Self, String> {
+        if endpoint.is_null() {
+            return Err(format!("{label} socket protector unavailable"));
+        }
+        let vm = env
+            .get_java_vm()
+            .map_err(|_| format!("{label} JavaVM unavailable"))?;
+        let endpoint = env
+            .new_global_ref(endpoint)
+            .map_err(|_| format!("{label} socket protector reference unavailable"))?;
+        Ok(Self {
+            vm,
+            endpoint,
+            label,
+        })
+    }
 }
 
 impl SocketProtector for JniSocketProtector {
@@ -91,19 +129,19 @@ impl SocketProtector for JniSocketProtector {
                 format!("JNI attach failed in protect_fd: {error}"),
             )
         })?;
-        let call_result = env.call_method(&self.vpn_service, "protect", "(I)Z", &[JValue::Int(fd)]);
+        let call_result = env.call_method(&self.endpoint, "protect", "(I)Z", &[JValue::Int(fd)]);
         if env.exception_check().unwrap_or(true) {
             let _ = env.exception_clear();
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "VpnService.protect(fd) threw a Java exception",
+                format!("{} socket protection threw a Java exception", self.label),
             ));
         }
         match call_result.and_then(|value| value.z()) {
             Ok(true) => Ok(()),
             Ok(false) => Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "VpnService.protect(fd) returned false",
+                format!("{} socket protection rejected the socket", self.label),
             )),
             Err(error) => {
                 if env.exception_check().unwrap_or(false) {
@@ -111,7 +149,7 @@ impl SocketProtector for JniSocketProtector {
                 }
                 Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
-                    format!("VpnService.protect(fd) JNI error: {error}"),
+                    format!("{} socket protection JNI error: {error}", self.label),
                 ))
             }
         }
@@ -205,35 +243,28 @@ fn detach_tun_fd<'local>(
 
 async fn shutdown_owner_outcome(mut owner: RuntimeOwner) -> StopOutcome {
     let prev_identity = owner.status().identity;
-    match owner.shutdown().await {
-        Ok(status) => {
-            let id = status.identity.or(prev_identity);
-            StopOutcome {
-                ok: true,
-                stopped: true,
-                core_instance_id: id.as_ref().map(|i| i.core_instance_id.clone()),
-                config_revision: id.as_ref().map(|i| i.config_revision.to_string()),
-                error: None,
-            }
-        }
-        Err(error) => {
-            let detail = sanitize_last_error(owner.evidence().last_error.as_deref())
-                .unwrap_or_else(|| runtime_error_code(&error).to_owned());
-            StopOutcome {
-                ok: false,
-                stopped: true,
-                core_instance_id: prev_identity.as_ref().map(|i| i.core_instance_id.clone()),
-                config_revision: prev_identity
-                    .as_ref()
-                    .map(|i| i.config_revision.to_string()),
-                error: Some(detail),
-            }
-        }
-    }
+    let shutdown_result = owner.shutdown_android().await;
+    let last_error = owner.evidence().last_error;
+    owner_shutdown_to_stop_outcome(shutdown_result, prev_identity, last_error.as_deref())
 }
 
 fn stop_active_runtime(rt: &tokio::runtime::Runtime) -> StopReceipt {
     active_slot().stop_with_timeout(
+        rt,
+        SHUTDOWN_TIMEOUT,
+        |active| {
+            let id = active.owner.status().identity;
+            (
+                id.as_ref().map(|i| i.core_instance_id.clone()),
+                id.as_ref().map(|i| i.config_revision.to_string()),
+            )
+        },
+        |active| shutdown_owner_outcome(active.owner),
+    )
+}
+
+fn stop_probe_runtime(rt: &tokio::runtime::Runtime) -> StopReceipt {
+    probe_slot().stop_with_timeout(
         rt,
         SHUTDOWN_TIMEOUT,
         |active| {
@@ -269,6 +300,7 @@ pub extern "system" fn Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nat
     tun_ipv4: JString<'local>,
     tun_ipv6: JString<'local>,
     dns_hijack: jint,
+    default_network: JObject<'local>,
 ) -> jstring {
     jni_string_guard(
         &mut env,
@@ -293,6 +325,7 @@ pub extern "system" fn Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nat
                 tun_ipv4,
                 tun_ipv6,
                 explicit_dns_hijack,
+                default_network,
             );
             serde_json::to_string(&receipt).unwrap_or_else(|_| {
                 r#"{"ok":false,"error":"failed to serialize start receipt"}"#.to_owned()
@@ -312,6 +345,7 @@ fn start_inner<'local>(
     tun_ipv4: JString<'local>,
     tun_ipv6: JString<'local>,
     explicit_dns_hijack: Option<bool>,
+    default_network: JObject<'local>,
 ) -> StartReceipt {
     // Proxy-only mode passes both `vpn_service` and `tun_pfd` as null so the
     // embedded Zero Core proxy can run independently without attaching Android VPN/TUN.
@@ -356,23 +390,18 @@ fn start_inner<'local>(
         Err(error) => return StartReceipt::err(error),
     };
 
-    let protector: Option<Arc<dyn SocketProtector>> = if proxy_only {
-        None
+    let default_protector: Arc<dyn SocketProtector> =
+        match JniSocketProtector::new(env, &default_network, "Android default network") {
+            Ok(protector) => Arc::new(protector),
+            Err(error) => return StartReceipt::err(error),
+        };
+    let protector = if proxy_only {
+        default_protector.clone()
     } else {
-        let vm = match env.get_java_vm() {
-            Ok(vm) => vm,
-            Err(error) => return StartReceipt::err(format!("failed to get JavaVM: {error}")),
-        };
-        let vpn_service_ref = match env.new_global_ref(vpn_service) {
-            Ok(reference) => reference,
-            Err(error) => {
-                return StartReceipt::err(format!("failed to retain VpnService GlobalRef: {error}"))
-            }
-        };
-        Some(Arc::new(JniSocketProtector {
-            vm,
-            vpn_service: vpn_service_ref,
-        }))
+        match JniSocketProtector::new(env, &vpn_service, "VpnService.protect(fd)") {
+            Ok(protector) => Arc::new(protector),
+            Err(error) => return StartReceipt::err(error),
+        }
     };
 
     let rt = match bridge_runtime() {
@@ -406,7 +435,7 @@ fn start_inner<'local>(
 
     let dual_stack = ipv6.is_some();
     let options = StartOptions {
-        protector,
+        protector: Some(protector),
         external_tun: fd.map(|fd| ExternalTunSpec {
             fd,
             addr: ipv4,
@@ -425,7 +454,7 @@ fn start_inner<'local>(
         start_generation,
         rt,
         BRIDGE_CALL_TIMEOUT,
-        RuntimeOwner::start_with_options(prepared.runtime_config, options),
+        RuntimeOwner::start_android(prepared.runtime_config, options, default_protector),
         shutdown_owner_outcome,
     ) {
         Ok(owner) => owner,
@@ -558,20 +587,10 @@ fn attach_tun_inner<'local>(
         Ok(validated) => validated,
         Err(error) => return StartReceipt::err(error),
     };
-    let vm = match env.get_java_vm() {
-        Ok(vm) => vm,
-        Err(error) => return StartReceipt::err(format!("failed to get JavaVM: {error}")),
+    let protector = match JniSocketProtector::new(env, &vpn_service, "VpnService.protect(fd)") {
+        Ok(protector) => Arc::new(protector),
+        Err(error) => return StartReceipt::err(error),
     };
-    let vpn_service_ref = match env.new_global_ref(vpn_service) {
-        Ok(reference) => reference,
-        Err(error) => {
-            return StartReceipt::err(format!("failed to retain VpnService GlobalRef: {error}"))
-        }
-    };
-    let protector: Arc<dyn SocketProtector> = Arc::new(JniSocketProtector {
-        vm,
-        vpn_service: vpn_service_ref,
-    });
     let rt = match bridge_runtime() {
         Ok(rt) => rt,
         Err(error) => return StartReceipt::err(error),
@@ -584,6 +603,7 @@ fn attach_tun_inner<'local>(
         )),
         RuntimeSlotState::Starting { .. } => Err("runtime_start_in_progress"),
         RuntimeSlotState::Stopping(_) => Err("previous_runtime_stop_in_progress"),
+        RuntimeSlotState::Fenced { .. } => Err(PREVIOUS_RUNTIME_STOP_UNCONFIRMED),
         RuntimeSlotState::Idle => Err("not_running"),
     });
     let (control, profile_id, managed_http_proxy_port) = match running {
@@ -639,9 +659,8 @@ pub extern "system" fn Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nat
         },
         |_env| {
             let receipt = detach_tun_inner();
-            serde_json::to_string(&receipt).unwrap_or_else(|_| {
-                r#"{"ok":false,"stopped":false,"wasRunning":false}"#.to_owned()
-            })
+            serde_json::to_string(&receipt)
+                .unwrap_or_else(|_| r#"{"ok":false,"stopped":false,"wasRunning":false}"#.to_owned())
         },
     )
 }
@@ -677,6 +696,15 @@ fn detach_tun_inner() -> StopReceipt {
             STOP_TIMEOUT_IN_PROGRESS,
             stopping.core_instance_id.clone(),
             stopping.config_revision.clone(),
+        )),
+        RuntimeSlotState::Fenced {
+            core_instance_id,
+            config_revision,
+            ..
+        } => Err((
+            PREVIOUS_RUNTIME_STOP_UNCONFIRMED,
+            core_instance_id.clone(),
+            config_revision.clone(),
         )),
     });
     let (control, had_tun, core_instance_id, config_revision) = match target {
@@ -840,6 +868,7 @@ pub extern "system" fn Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nat
                     stopping.config_revision.clone(),
                     Some(stopping.reason.clone()),
                 ),
+                RuntimeSlotState::Fenced { error, .. } => SnapshotReceipt::failed(error.clone()),
             });
             serde_json::to_string(&snapshot)
                 .unwrap_or_else(|_| r#"{"phase":"failed","proxyRunning":false}"#.to_owned())
@@ -921,6 +950,10 @@ fn active_control_handle() -> Result<ControlHandle, ControlEnvelope> {
         RuntimeSlotState::Starting { .. } => Err(ControlEnvelope::err(
             "starting",
             "mobile runtime startup is in progress",
+        )),
+        RuntimeSlotState::Fenced { error, .. } => Err(ControlEnvelope::err(
+            PREVIOUS_RUNTIME_STOP_UNCONFIRMED,
+            error.clone(),
         )),
         RuntimeSlotState::Idle => Err(ControlEnvelope::err(
             "not_running",
@@ -1013,5 +1046,323 @@ fn execute_command(request_json: &str) -> ControlEnvelope {
         }
         Ok(Err(error)) => ControlEnvelope::from_runtime_error(error),
         Err(_) => ControlEnvelope::err("timeout", "mobile runtime command timed out"),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeProbeStart<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    profile_id: JString<'local>,
+    config_json: JString<'local>,
+    default_network: JObject<'local>,
+) -> jstring {
+    jni_string_guard(
+        &mut env,
+        || {
+            serde_json::to_string(&StartReceipt::err("native panic in nativeProbeStart"))
+                .unwrap_or_else(|_| {
+                    r#"{"ok":false,"error":"native panic in nativeProbeStart"}"#.to_owned()
+                })
+        },
+        |env| {
+            let receipt = probe_start_inner(env, profile_id, config_json, default_network);
+            serde_json::to_string(&receipt).unwrap_or_else(|_| {
+                r#"{"ok":false,"error":"failed to serialize probe start receipt"}"#.to_owned()
+            })
+        },
+    )
+}
+
+fn probe_start_inner<'local>(
+    env: &mut JNIEnv<'local>,
+    profile_id: JString<'local>,
+    config_json: JString<'local>,
+    default_network: JObject<'local>,
+) -> StartReceipt {
+    let profile_id = match read_jstring(env, profile_id) {
+        Ok(value) if !value.trim().is_empty() => value.trim().to_owned(),
+        Ok(_) => return StartReceipt::err("profileId must not be empty"),
+        Err(error) => return StartReceipt::err(error),
+    };
+    let config_json = match read_jstring(env, config_json) {
+        Ok(value) => value,
+        Err(error) => return StartReceipt::err(error),
+    };
+    let probe_json = match prepare_android_probe_config(&config_json) {
+        Ok(json) => json,
+        Err(error) => return StartReceipt::err(error),
+    };
+    let runtime_config = match RuntimeConfig::parse(&probe_json) {
+        Ok(cfg) => cfg,
+        Err(_) => return StartReceipt::err("runtime_config_invalid"),
+    };
+    let rt = match bridge_runtime() {
+        Ok(rt) => rt,
+        Err(error) => return StartReceipt::err(error),
+    };
+
+    let protector = match JniSocketProtector::new(env, &default_network, "Android default network")
+    {
+        Ok(protector) => Arc::new(protector),
+        Err(error) => return StartReceipt::err(error),
+    };
+    let start_generation = match probe_slot().begin_start(profile_id.clone()) {
+        Ok(BeginStartOutcome::Ready(generation)) => generation,
+        Ok(BeginStartOutcome::MustStopRunning) => {
+            let stop_receipt = stop_probe_runtime(rt);
+            if !(stop_receipt.ok && stop_receipt.stopped) {
+                return StartReceipt::err(
+                    stop_receipt
+                        .error
+                        .unwrap_or_else(|| STOP_TIMEOUT_IN_PROGRESS.to_owned()),
+                );
+            }
+            match probe_slot().begin_start(profile_id.clone()) {
+                Ok(BeginStartOutcome::Ready(generation)) => generation,
+                Ok(BeginStartOutcome::MustStopRunning) => {
+                    return StartReceipt::err("previous_probe_runtime_still_running");
+                }
+                Err(error) => return StartReceipt::err(error),
+            }
+        }
+        Err(error) => return StartReceipt::err(error),
+    };
+
+    let options = StartOptions {
+        protector: Some(protector),
+        external_tun: None,
+        strip_desktop_tun: true,
+        wait_ready: true,
+    };
+
+    let owner = match probe_slot().start_with_timeout(
+        start_generation,
+        rt,
+        BRIDGE_CALL_TIMEOUT,
+        RuntimeOwner::start_with_options(runtime_config, options),
+        shutdown_owner_outcome,
+    ) {
+        Ok(owner) => owner,
+        Err(StartWithTimeoutError::Failed(error)) => {
+            return StartReceipt::err(runtime_error_code(&error));
+        }
+        Err(StartWithTimeoutError::TimedOut) => {
+            return StartReceipt::err(START_TIMEOUT_IN_PROGRESS);
+        }
+        Err(StartWithTimeoutError::Panicked) => {
+            return StartReceipt::err("start_task_panicked");
+        }
+    };
+
+    let evidence = owner.evidence();
+    if !evidence.proxy_running {
+        let detail = sanitize_last_error(evidence.last_error.as_deref())
+            .unwrap_or_else(|| "runtime_start_failed".to_owned());
+        let id = evidence.identity;
+        let _ = probe_slot().fail_starting_with_shutdown(
+            start_generation,
+            owner,
+            rt,
+            SHUTDOWN_TIMEOUT,
+            id.as_ref().map(|i| i.core_instance_id.clone()),
+            id.as_ref().map(|i| i.config_revision.to_string()),
+            shutdown_owner_outcome,
+        );
+        return StartReceipt::err(detail);
+    }
+
+    let receipt = StartReceipt::ok(profile_id.clone(), &evidence, None);
+    let control = owner.control();
+    let active = ActiveProbeRuntime {
+        owner,
+        control,
+        profile_id,
+    };
+    if let Err(uncommitted) = probe_slot().commit_started(start_generation, active) {
+        let id = uncommitted.owner.status().identity;
+        let _ = probe_slot().fail_starting_with_shutdown(
+            start_generation,
+            uncommitted.owner,
+            rt,
+            SHUTDOWN_TIMEOUT,
+            id.as_ref().map(|i| i.core_instance_id.clone()),
+            id.as_ref().map(|i| i.config_revision.to_string()),
+            shutdown_owner_outcome,
+        );
+        return StartReceipt::err("probe runtime start superseded before commit");
+    }
+    receipt
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeProbeCommand<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    method: JString<'local>,
+    params_json: JString<'local>,
+) -> jstring {
+    jni_string_guard(
+        &mut env,
+        || {
+            serde_json::to_string(&ControlEnvelope::err(
+                "panic",
+                "native panic in nativeProbeCommand",
+            ))
+            .unwrap_or_else(|_| {
+                r#"{"ok":false,"error":{"code":"panic","message":"native panic in nativeProbeCommand"}}"#
+                    .to_owned()
+            })
+        },
+        |env| {
+            let envelope = match (read_jstring(env, method), read_jstring(env, params_json)) {
+                (Ok(method), Ok(params_json)) => execute_probe_command(&method, &params_json),
+                (Err(error), _) | (_, Err(error)) => {
+                    ControlEnvelope::err("invalid_argument", error)
+                }
+            };
+            serde_json::to_string(&envelope).unwrap_or_else(|_| {
+                r#"{"ok":false,"error":{"code":"internal","message":"serialize failed"}}"#
+                    .to_owned()
+            })
+        },
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeProbeStop<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+) -> jstring {
+    jni_string_guard(
+        &mut env,
+        || {
+            r#"{"ok":false,"stopped":false,"wasRunning":false,"error":"native panic in nativeProbeStop"}"#
+                .to_owned()
+        },
+        |_env| {
+            let receipt = match bridge_runtime() {
+                Ok(rt) => stop_probe_runtime(rt),
+                Err(error) => StopReceipt {
+                    ok: false,
+                    stopped: false,
+                    was_running: false,
+                    core_instance_id: None,
+                    config_revision: None,
+                    error: Some(error),
+                },
+            };
+            serde_json::to_string(&receipt)
+                .unwrap_or_else(|_| r#"{"ok":false,"stopped":false,"wasRunning":false}"#.to_owned())
+        },
+    )
+}
+
+fn probe_control_handle() -> Result<ControlHandle, ControlEnvelope> {
+    probe_slot().with_state(|state| match state {
+        RuntimeSlotState::Running { runtime, .. } => Ok(runtime.control.clone()),
+        RuntimeSlotState::Stopping(_) => Err(ControlEnvelope::err(
+            "stopping",
+            "probe runtime shutdown is in progress",
+        )),
+        RuntimeSlotState::Starting { .. } => Err(ControlEnvelope::err(
+            "starting",
+            "probe runtime startup is in progress",
+        )),
+        RuntimeSlotState::Fenced { error, .. } => Err(ControlEnvelope::err(
+            PREVIOUS_RUNTIME_STOP_UNCONFIRMED,
+            error.clone(),
+        )),
+        RuntimeSlotState::Idle => Err(ControlEnvelope::err(
+            "not_running",
+            "probe runtime is not running",
+        )),
+    })
+}
+
+fn execute_probe_command(method: &str, params_json: &str) -> ControlEnvelope {
+    if method.trim() != "diagnostics.probe_outbound" {
+        return ControlEnvelope::err(
+            "forbidden",
+            "probe runtime only permits diagnostics.probe_outbound",
+        );
+    }
+    let mut params: serde_json::Map<String, serde_json::Value> =
+        match serde_json::from_str(params_json) {
+            Ok(value) => value,
+            Err(error) => {
+                return ControlEnvelope::err(
+                    "invalid_argument",
+                    sanitize_json_error("probe", &error),
+                )
+            }
+        };
+    let expected = params.remove("expected_core_instance_id");
+    let Some(expected) = expected
+        .as_ref()
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| !id.is_empty())
+    else {
+        return ControlEnvelope::err("invalid_argument", "probe session identity is required");
+    };
+    let request: CommandRequest = match serde_json::from_value(serde_json::json!({
+        "method": "diagnostics.probe_outbound",
+        "params": params,
+    })) {
+        Ok(request) => request,
+        Err(error) => {
+            return ControlEnvelope::err("invalid_argument", sanitize_json_error("probe", &error))
+        }
+    };
+    if !matches!(request, CommandRequest::DiagnosticsProbeOutbound(_)) {
+        return ControlEnvelope::err(
+            "forbidden",
+            "probe runtime only permits diagnostics.probe_outbound",
+        );
+    }
+    let rt = match bridge_runtime() {
+        Ok(rt) => rt,
+        Err(error) => return ControlEnvelope::err("executor_unavailable", error),
+    };
+    let control = match probe_control_handle() {
+        Ok(control) => control,
+        Err(envelope) => return envelope,
+    };
+    let Some(identity) = control.status().identity else {
+        return ControlEnvelope::err("not_running", "probe runtime has no active identity");
+    };
+    if identity.core_instance_id != expected {
+        return ControlEnvelope::err("stale_identity", "probe runtime identity changed");
+    }
+    let auth = AuthContext {
+        subject: Some("android-probe-host".to_owned()),
+        permissions: vec![Permission::Admin],
+    };
+    match rt.block_on(async {
+        tokio::time::timeout(
+            BRIDGE_CALL_TIMEOUT,
+            control.command(&identity, &auth, request),
+        )
+        .await
+    }) {
+        Ok(Ok(response)) => {
+            let latest = control.status().identity.unwrap_or(identity);
+            match serde_json::to_value(&response) {
+                Ok(value) => {
+                    ControlEnvelope::ok(value, latest.core_instance_id, latest.config_revision)
+                }
+                Err(error) => {
+                    ControlEnvelope::err("internal", format!("serialize command response: {error}"))
+                }
+            }
+        }
+        Ok(Err(error)) => ControlEnvelope::from_runtime_error(error),
+        Err(_) => ControlEnvelope::err("timeout", "probe runtime command timed out"),
     }
 }

@@ -385,54 +385,54 @@ async fn check_core_health(state: &AppState) -> GuiSelfTestCheck {
     }
     #[cfg(not(target_os = "android"))]
     {
-    let process = match core_process::refresh_status(state) {
-        Ok(process) => process,
-        Err(error) => {
-            return fail(
+        let process = match core_process::refresh_status(state) {
+            Ok(process) => process,
+            Err(error) => {
+                return fail(
+                    "coreHealth",
+                    format!("failed to read core process status: {}", error.message),
+                    None,
+                );
+            }
+        };
+
+        if process.state != CoreProcessState::Running {
+            return warn(
                 "coreHealth",
-                format!("failed to read core process status: {}", error.message),
-                None,
+                "core is not running yet; call gui_connect during self-test",
+                Some(json!({ "process": process })),
             );
         }
-    };
 
-    if process.state != CoreProcessState::Running {
-        return warn(
-            "coreHealth",
-            "core is not running yet; call gui_connect during self-test",
-            Some(json!({ "process": process })),
+        let opts = core_config::ipc_options_from_app_config(
+            &lock(state.app_config(), "app_config")
+                .map(|c| c.core.clone())
+                .unwrap_or_default(),
         );
-    }
+        let adapter = ZeroAdapter::new();
 
-    let opts = core_config::ipc_options_from_app_config(
-        &lock(state.app_config(), "app_config")
-            .map(|c| c.core.clone())
-            .unwrap_or_default(),
-    );
-    let adapter = ZeroAdapter::new();
-
-    match adapter.health(opts).await {
-        Ok(health) if health.healthy => pass(
-            "coreHealth",
-            "core health check is healthy",
-            Some(json!(health)),
-        ),
-        Ok(health) => warn(
-            "coreHealth",
-            "core responded but health is not healthy",
-            Some(json!(health)),
-        ),
-        Err(error) if error.is_unavailable() => warn(
-            "coreHealth",
-            format!("core IPC is unavailable: {}", error.message),
-            None,
-        ),
-        Err(error) => fail(
-            "coreHealth",
-            format!("core health check failed: {}", error.message),
-            Some(json!({ "code": error.code, "details": error.details })),
-        ),
-    }
+        match adapter.health(opts).await {
+            Ok(health) if health.healthy => pass(
+                "coreHealth",
+                "core health check is healthy",
+                Some(json!(health)),
+            ),
+            Ok(health) => warn(
+                "coreHealth",
+                "core responded but health is not healthy",
+                Some(json!(health)),
+            ),
+            Err(error) if error.is_unavailable() => warn(
+                "coreHealth",
+                format!("core IPC is unavailable: {}", error.message),
+                None,
+            ),
+            Err(error) => fail(
+                "coreHealth",
+                format!("core health check failed: {}", error.message),
+                Some(json!({ "code": error.code, "details": error.details })),
+            ),
+        }
     }
 }
 

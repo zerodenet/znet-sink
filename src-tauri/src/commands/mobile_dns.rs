@@ -123,7 +123,8 @@ fn prepare_effective_dns_cas_locked(
         id.as_deref(),
         Some(&source),
     )?;
-    let current = effective_dns_snapshot_from(&old_config, id.as_deref(), &source, prefer_profile_dns)?;
+    let current =
+        effective_dns_snapshot_from(&old_config, id.as_deref(), &source, prefer_profile_dns)?;
     if current.digest != expected_digest.trim() {
         return Err(AppError::conflict(
             "dns",
@@ -323,14 +324,10 @@ mod tests {
         let stale_mobile_dns = sample_dns_value("alidns", false);
 
         // Concurrent writer (e.g. desktop or background write) wins the lock first.
-        let winner = save_effective_dns_cas_local_at(
-            &state,
-            desktop_dns,
-            &initial.digest,
-            &config_path,
-        )
-        .await
-        .unwrap();
+        let winner =
+            save_effective_dns_cas_local_at(&state, desktop_dns, &initial.digest, &config_path)
+                .await
+                .unwrap();
         assert_eq!(winner.dns["config"]["default_server"], json!("google"));
 
         // Stale mobile writer attempts CAS save with the outdated initial.digest.
@@ -372,14 +369,10 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.code, "invalid_argument");
 
-        let err_empty = save_effective_dns_cas_local_at(
-            &state,
-            json!({}),
-            &initial.digest,
-            &config_path,
-        )
-        .await
-        .unwrap_err();
+        let err_empty =
+            save_effective_dns_cas_local_at(&state, json!({}), &initial.digest, &config_path)
+                .await
+                .unwrap_err();
         assert_eq!(err_empty.code, "invalid_argument");
 
         // State remains unchanged.
@@ -401,16 +394,14 @@ mod tests {
                 }
             }
         });
-        let snap_profile =
-            effective_dns_snapshot_from(&saved, Some("p1"), &source, true).unwrap();
+        let snap_profile = effective_dns_snapshot_from(&saved, Some("p1"), &source, true).unwrap();
         assert_eq!(snap_profile.dns["enabled"], json!(true));
         assert_eq!(
             snap_profile.dns["config"]["default_server"],
             json!("profile_udp")
         );
 
-        let snap_client =
-            effective_dns_snapshot_from(&saved, Some("p1"), &source, false).unwrap();
+        let snap_client = effective_dns_snapshot_from(&saved, Some("p1"), &source, false).unwrap();
         assert_eq!(snap_client.dns["config"]["default_server"], json!("google"));
 
         // Window host gate rejects non-main window labels.

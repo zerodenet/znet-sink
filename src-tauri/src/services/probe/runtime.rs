@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::client_core::ProbeJobId;
 
-pub const MAX_CONCURRENT_PROBES: usize = 8;
+pub const MAX_CONCURRENT_PROBES: usize = 24;
 
 pub(crate) struct ProbeRuntime {
     pub(crate) jobs: Mutex<znet_client_core::probe_jobs::ProbeJobs>,
@@ -47,15 +47,15 @@ impl ProbeRuntime {
         &self,
         manager: &crate::client_core::capability::Manager,
     ) -> crate::errors::AppResult<()> {
+        let mut revision = self
+            .storage_revision
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let jobs = self
             .jobs
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .list_probe_jobs(None);
-        let mut revision = self
-            .storage_revision
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
         crate::services::probe_job_store::save(manager, &jobs, &mut revision)
     }
 

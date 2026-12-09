@@ -65,13 +65,8 @@ mod tests {
         assert!(!dns_applied_to_runtime(true, CoreProcessState::Exited));
         assert!(!dns_applied_to_runtime(true, CoreProcessState::Failed));
 
-        let no_active = AppState::with_domain_data(
-            AppConfig::default(),
-            vec![],
-            vec![],
-            vec![],
-            vec![],
-        );
+        let no_active =
+            AppState::with_domain_data(AppConfig::default(), vec![], vec![], vec![], vec![]);
         assert!(!crate::configuration::local_edits::context(&no_active)
             .unwrap()
             .0

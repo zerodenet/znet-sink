@@ -451,8 +451,118 @@ pub fn prepare_android_config_with_dns_hijack(
     })
 }
 
+/// Prepare a minimal, port-free, rule-free Zero Core JSON config strictly for
+/// temporary offline outbound latency probing on Android (no VpnService, no TUN,
+/// no listening inbounds, no external rule-set disk I/O).
+pub fn prepare_android_probe_config(config_json: &str) -> Result<String, String> {
+    let value: Value =
+        serde_json::from_str(config_json).map_err(|error| sanitize_json_error("parse", &error))?;
+    let root = value
+        .as_object()
+        .ok_or_else(|| "config_invalid_root:field=root:category=type".to_owned())?;
+
+    let mut probe_root = serde_json::Map::new();
+    if let Some(schema_version) = root.get("schema_version").cloned() {
+        probe_root.insert("schema_version".to_owned(), schema_version);
+    }
+    probe_root.insert("inbounds".to_owned(), serde_json::json!([]));
+    if let Some(outbounds) = root.get("outbounds").cloned() {
+        probe_root.insert("outbounds".to_owned(), outbounds);
+    }
+    if let Some(groups) = root.get("outbound_groups").cloned() {
+        probe_root.insert("outbound_groups".to_owned(), groups);
+    }
+    probe_root.insert(
+        "route".to_owned(),
+        serde_json::json!({
+            "rules": [],
+            "final": { "type": "direct" }
+        }),
+    );
+    let mut runtime = serde_json::Map::new();
+    if let Some(source) = root.get("runtime").and_then(Value::as_object) {
+        for key in [
+            "latency_test_mode",
+            "latency_test_timeout_ms",
+            "diagnostic_max_operations",
+            "latency_test_url",
+        ] {
+            if let Some(value) = source.get(key) {
+                runtime.insert(key.into(), value.clone());
+            }
+        }
+    }
+    if let Some(source) = value.pointer("/runtime/dns") {
+        let source = source
+            .as_object()
+            .ok_or_else(|| "config_invalid:field=runtime.dns:category=type".to_owned())?;
+        // Probe DNS has no traffic dispatch, rule-set assets or Fake-IP state.
+        let dns: serde_json::Map<String, Value> = ["servers", "default_server", "policy"]
+            .into_iter()
+            .filter_map(|key| source.get(key).map(|value| (key.to_owned(), value.clone())))
+            .collect();
+        runtime.insert("dns".into(), Value::Object(dns));
+    }
+    if !runtime.is_empty() {
+        probe_root.insert("runtime".to_owned(), Value::Object(runtime));
+    }
+
+    let sanitized_json = serde_json::to_string(&Value::Object(probe_root))
+        .map_err(|error| sanitize_json_error("serialize", &error))?;
+    let config =
+        RuntimeConfig::parse(&sanitized_json).map_err(|error| sanitize_config_error(&error))?;
+    if config
+        .runtime
+        .dns
+        .as_ref()
+        .is_some_and(|dns| dns.uses_system_dns())
+    {
+        return Err("runtime_system_dns_disallowed".to_owned());
+    }
+    Ok(sanitized_json)
+}
+
 pub const STOP_TIMEOUT_IN_PROGRESS: &str = "stop_timeout_in_progress";
 pub const START_TIMEOUT_IN_PROGRESS: &str = "start_timeout_in_progress";
+pub const PREVIOUS_RUNTIME_STOP_UNCONFIRMED: &str = "previous_runtime_stop_unconfirmed";
+
+/// Map the authoritative `RuntimeOwner::shutdown()` result into a `StopOutcome`.
+///
+/// - Confirmed retirement (`Ok(status)` -> `Phase::Stopped`): `ok = true, stopped = true`.
+/// - Unconfirmed retirement (`Err(error)` -> `Phase::Failed` / `ResultUnknown`):
+///   `ok = false, stopped = false` so `RuntimeSlot` fences the slot fail-closed instead
+///   of falsely reporting `stopped: true` or recycling the slot to `Idle`.
+pub fn owner_shutdown_to_stop_outcome(
+    shutdown_result: Result<crate::Status, Error>,
+    prev_identity: Option<crate::Identity>,
+    last_error: Option<&str>,
+) -> StopOutcome {
+    match shutdown_result {
+        Ok(status) => {
+            let id = status.identity.or(prev_identity);
+            StopOutcome {
+                ok: true,
+                stopped: true,
+                core_instance_id: id.as_ref().map(|i| i.core_instance_id.clone()),
+                config_revision: id.as_ref().map(|i| i.config_revision.to_string()),
+                error: None,
+            }
+        }
+        Err(error) => {
+            let detail = sanitize_last_error(last_error)
+                .unwrap_or_else(|| runtime_error_code(&error).to_owned());
+            StopOutcome {
+                ok: false,
+                stopped: false,
+                core_instance_id: prev_identity.as_ref().map(|i| i.core_instance_id.clone()),
+                config_revision: prev_identity
+                    .as_ref()
+                    .map(|i| i.config_revision.to_string()),
+                error: Some(detail),
+            }
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StartWithTimeoutError<E> {
@@ -480,9 +590,24 @@ pub struct StoppingHandle {
 
 pub enum RuntimeSlotState<R> {
     Idle,
-    Starting { generation: u64, profile_id: String },
-    Running { generation: u64, runtime: R },
+    Starting {
+        generation: u64,
+        profile_id: String,
+    },
+    Running {
+        generation: u64,
+        runtime: R,
+    },
     Stopping(StoppingHandle),
+    /// Previous runtime shutdown returned without confirming retirement (`stopped == false`).
+    /// Keeps the slot fenced so no replacement runtime can overlap unretired resources and
+    /// subsequent stops never fabricate an empty-slot `stopped = true`.
+    Fenced {
+        generation: u64,
+        core_instance_id: Option<String>,
+        config_revision: Option<String>,
+        error: String,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -540,6 +665,7 @@ impl<R> RuntimeSlot<R> {
             RuntimeSlotState::Running { .. } => Ok(BeginStartOutcome::MustStopRunning),
             RuntimeSlotState::Stopping(_) => Err("previous_runtime_stop_in_progress".to_owned()),
             RuntimeSlotState::Starting { .. } => Err("runtime_start_in_progress".to_owned()),
+            RuntimeSlotState::Fenced { .. } => Err(PREVIOUS_RUNTIME_STOP_UNCONFIRMED.to_owned()),
         }
     }
 
@@ -615,6 +741,28 @@ impl<R: Send + 'static> RuntimeSlot<R> {
                         error: Some("runtime_start_in_progress".to_owned()),
                     };
                 }
+                RuntimeSlotState::Fenced {
+                    generation,
+                    core_instance_id,
+                    config_revision,
+                    error,
+                } => {
+                    let receipt = StopReceipt {
+                        ok: false,
+                        stopped: false,
+                        was_running: true,
+                        core_instance_id: core_instance_id.clone(),
+                        config_revision: config_revision.clone(),
+                        error: Some(error.clone()),
+                    };
+                    *guard = RuntimeSlotState::Fenced {
+                        generation,
+                        core_instance_id,
+                        config_revision,
+                        error,
+                    };
+                    return receipt;
+                }
                 RuntimeSlotState::Stopping(stopping) => {
                     let rx = stopping.done_rx.clone();
                     let core_instance_id = stopping.core_instance_id.clone();
@@ -637,17 +785,7 @@ impl<R: Send + 'static> RuntimeSlot<R> {
                     let slot = Arc::clone(&self.state);
                     rt.spawn(async move {
                         let outcome = shutdown_fn(runtime).await;
-                        {
-                            let mut slot_guard = slot
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            if matches!(
-                                &*slot_guard,
-                                RuntimeSlotState::Stopping(s) if s.generation == stop_gen
-                            ) {
-                                *slot_guard = RuntimeSlotState::Idle;
-                            }
-                        }
+                        finalize_stopping_slot(&slot, stop_gen, &outcome);
                         let _ = done_tx.send(Some(outcome));
                     });
                     (done_rx, core_instance_id, config_revision)
@@ -698,17 +836,7 @@ impl<R: Send + 'static> RuntimeSlot<R> {
         let slot = Arc::clone(&self.state);
         rt.spawn(async move {
             let outcome = shutdown_fn(failed_runtime).await;
-            {
-                let mut slot_guard = slot
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if matches!(
-                    &*slot_guard,
-                    RuntimeSlotState::Stopping(s) if s.generation == stop_gen
-                ) {
-                    *slot_guard = RuntimeSlotState::Idle;
-                }
-            }
+            finalize_stopping_slot(&slot, stop_gen, &outcome);
             let _ = done_tx.send(Some(outcome));
         });
         await_stop_outcome(rt, done_rx, timeout, core_instance_id, config_revision)
@@ -796,17 +924,7 @@ impl<R: Send + 'static> RuntimeSlot<R> {
                         error: None,
                     },
                 };
-                {
-                    let mut guard = task_slot
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if matches!(
-                        &*guard,
-                        RuntimeSlotState::Stopping(s) if s.generation == stop_gen
-                    ) {
-                        *guard = RuntimeSlotState::Idle;
-                    }
-                }
+                finalize_stopping_slot(&task_slot, stop_gen, &outcome);
                 let _ = task_done_tx.send(Some(outcome));
             }
         });
@@ -903,23 +1021,48 @@ impl<R: Send + 'static> RuntimeSlot<R> {
                     let cleanup_shutdown_fn = Arc::clone(&shutdown_fn);
                     rt.spawn(async move {
                         let outcome = (cleanup_shutdown_fn)(started).await;
-                        {
-                            let mut guard = cleanup_slot
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            if matches!(
-                                &*guard,
-                                RuntimeSlotState::Stopping(s) if s.generation == stop_gen
-                            ) {
-                                *guard = RuntimeSlotState::Idle;
-                            }
-                        }
+                        finalize_stopping_slot(&cleanup_slot, stop_gen, &outcome);
                         let _ = cleanup_done_tx.send(Some(outcome));
                     });
                 }
                 Err(StartWithTimeoutError::TimedOut)
             }
         }
+    }
+}
+
+fn finalize_stopping_slot<R>(
+    slot: &Arc<Mutex<RuntimeSlotState<R>>>,
+    stop_gen: u64,
+    outcome: &StopOutcome,
+) {
+    let mut guard = slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let is_matching = matches!(
+        &*guard,
+        RuntimeSlotState::Stopping(s) if s.generation == stop_gen
+    );
+    if !is_matching {
+        return;
+    }
+    if outcome.stopped {
+        *guard = RuntimeSlotState::Idle;
+    } else {
+        let (fallback_id, fallback_rev) = match &*guard {
+            RuntimeSlotState::Stopping(s) => {
+                (s.core_instance_id.clone(), s.config_revision.clone())
+            }
+            _ => (None, None),
+        };
+        let error = sanitize_last_error(outcome.error.as_deref())
+            .unwrap_or_else(|| PREVIOUS_RUNTIME_STOP_UNCONFIRMED.to_owned());
+        *guard = RuntimeSlotState::Fenced {
+            generation: stop_gen,
+            core_instance_id: outcome.core_instance_id.clone().or(fallback_id),
+            config_revision: outcome.config_revision.clone().or(fallback_rev),
+            error,
+        };
     }
 }
 
@@ -1519,6 +1662,102 @@ mod tests {
         assert_eq!(
             env.error.as_ref().unwrap().message,
             "runtime_system_dns_disallowed"
+        );
+    }
+
+    #[test]
+    fn p1_03_unconfirmed_shutdown_error_keeps_stopped_false_and_fences_slot_instead_of_idle() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let slot: RuntimeSlot<&'static str> = RuntimeSlot::new();
+
+        // 1. owner_shutdown_to_stop_outcome MUST map Err -> ok=false, stopped=false
+        let prev_id = Some(crate::Identity {
+            core_instance_id: "inst-unconfirmed".to_owned(),
+            config_revision: 9,
+        });
+        let unconfirmed_outcome = owner_shutdown_to_stop_outcome(
+            Err(Error::CoreFailure),
+            prev_id.clone(),
+            Some("runtime_stop_failed"),
+        );
+        assert!(!unconfirmed_outcome.ok);
+        assert!(
+            !unconfirmed_outcome.stopped,
+            "unconfirmed shutdown error must NEVER report stopped=true"
+        );
+        assert_eq!(
+            unconfirmed_outcome.error.as_deref(),
+            Some("runtime_stop_failed")
+        );
+
+        // 2. Confirmed shutdown Ok(Stopped) -> ok=true, stopped=true
+        let confirmed_outcome = owner_shutdown_to_stop_outcome(
+            Ok(crate::Status {
+                phase: Phase::Stopped,
+                identity: prev_id.clone(),
+                issue: None,
+            }),
+            prev_id,
+            None,
+        );
+        assert!(confirmed_outcome.ok);
+        assert!(confirmed_outcome.stopped);
+        assert_eq!(confirmed_outcome.error, None);
+
+        // 3. When shutdown_fn returns stopped=false, RuntimeSlot MUST fence the slot
+        //    and NEVER recycle to Idle.
+        let gen = match slot.begin_start("profile-fence".into()).unwrap() {
+            BeginStartOutcome::Ready(g) => g,
+            other => panic!("expected Ready, got {other:?}"),
+        };
+        slot.commit_started(gen, "inst-unconfirmed").unwrap();
+
+        let first_stop = slot.stop_with_timeout(
+            &rt,
+            Duration::from_secs(2),
+            |id| (Some((*id).to_owned()), Some("9".to_owned())),
+            |id| async move {
+                owner_shutdown_to_stop_outcome(
+                    Err(Error::CoreFailure),
+                    Some(crate::Identity {
+                        core_instance_id: id.to_owned(),
+                        config_revision: 9,
+                    }),
+                    Some("runtime_stop_failed"),
+                )
+            },
+        );
+        assert!(!first_stop.ok);
+        assert!(!first_stop.stopped);
+        assert!(first_stop.was_running);
+        assert_eq!(first_stop.error.as_deref(), Some("runtime_stop_failed"));
+
+        // Slot MUST be Fenced: new start is rejected fail-closed!
+        assert_eq!(
+            slot.begin_start("profile-overlap".into()).unwrap_err(),
+            PREVIOUS_RUNTIME_STOP_UNCONFIRMED
+        );
+
+        // Subsequent stop on Fenced slot MUST still report ok=false, stopped=false (never empty-slot ok=true!)
+        let second_stop = slot.stop_with_timeout(
+            &rt,
+            Duration::from_secs(1),
+            |_| unreachable!("slot is Fenced"),
+            |_| async move { unreachable!("slot is Fenced") },
+        );
+        assert!(!second_stop.ok);
+        assert!(!second_stop.stopped);
+        assert!(second_stop.was_running);
+        assert_eq!(second_stop.error.as_deref(), Some("runtime_stop_failed"));
+
+        // Sanitizer allows PREVIOUS_RUNTIME_STOP_UNCONFIRMED without folding it.
+        assert_eq!(
+            sanitize_last_error(Some(PREVIOUS_RUNTIME_STOP_UNCONFIRMED)).as_deref(),
+            Some(PREVIOUS_RUNTIME_STOP_UNCONFIRMED)
         );
     }
 }

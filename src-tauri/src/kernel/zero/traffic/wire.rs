@@ -48,7 +48,9 @@ pub(crate) fn snapshot(value: &Value) -> AppResult<()> {
     if value["core_instance_id"].as_str().is_none_or(str::is_empty)
         || value["stats_epoch"].as_str().is_none_or(str::is_empty)
         || value["sampled_at_monotonic_ns"].as_u64().is_none()
-        || value["config_revision"].as_u64().is_none()
+        || value
+            .get("config_revision")
+            .is_some_and(|v| v.as_u64().is_none())
     {
         return Err(AppError::internal(
             "invalid traffic snapshot identity or clock",

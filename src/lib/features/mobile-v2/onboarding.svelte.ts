@@ -64,11 +64,38 @@ class MobileOnboardingStore {
 	visible = $state<boolean>(false);
 
 	/**
+	 * Current zero-based step index (persisted across temporary import pauses).
+	 */
+	stepIndex = $state<number>(0);
+
+	/**
+	 * True while OnboardingView is temporarily suspended so the user can finish
+	 * importing a profile in ProfileAddSheet and then automatically resume.
+	 */
+	pausedForImport = $state<boolean>(false);
+
+	/**
+	 * Number of profiles present when onboarding paused for import, used to detect
+	 * whether an import actually completed when the sheet closes.
+	 */
+	profileCountAtPause = $state<number>(0);
+
+	/**
+	 * Currently highlighted tour target id (used e.g. by NodesView to ensure the
+	 * active profile and first policy group are expanded on step 4/7).
+	 */
+	activeTarget = $state<string | null>(null);
+
+	/**
 	 * Initialize once on app shell mount.
 	 */
 	init(search?: string): boolean {
 		this.enabled = readOnboardingEnabled();
 		const autoShow = shouldAutoShowOnboarding(search);
+		this.stepIndex = 0;
+		this.pausedForImport = false;
+		this.profileCountAtPause = 0;
+		this.activeTarget = null;
 		this.visible = autoShow;
 		return autoShow;
 	}
@@ -92,11 +119,48 @@ class MobileOnboardingStore {
 		this.enabled = next;
 		if (next) {
 			if (options?.openWhenEnabled ?? true) {
+				this.stepIndex = 0;
+				this.pausedForImport = false;
 				this.visible = true;
 			}
 		} else {
+			this.pausedForImport = false;
+			this.activeTarget = null;
 			this.visible = false;
 		}
+	}
+
+	/**
+	 * Temporarily suspend onboarding while the user opens ProfileAddSheet from step 1
+	 * or preview step 4, without marking onboarding completed.
+	 */
+	pauseForImport(currentProfileCount: number): void {
+		this.pausedForImport = true;
+		this.profileCountAtPause = Math.max(0, currentProfileCount);
+		this.activeTarget = null;
+		this.visible = false;
+	}
+
+	/**
+	 * Resume onboarding after ProfileAddSheet closes:
+	 * - If profile count increased (import succeeded), auto-advance to step 2 (index 1)
+	 *   in the full 7-step interactive tour.
+	 * - Otherwise, return to the paused step so the user can continue previewing or skip.
+	 */
+	resumeAfterImportSheetClosed(newProfileCount: number): {
+		resumed: boolean;
+		advancedToInteractiveStep2: boolean;
+	} {
+		if (!this.pausedForImport) {
+			return { resumed: false, advancedToInteractiveStep2: false };
+		}
+		this.pausedForImport = false;
+		const imported = newProfileCount > this.profileCountAtPause;
+		if (imported) {
+			this.stepIndex = 1;
+		}
+		this.visible = true;
+		return { resumed: true, advancedToInteractiveStep2: imported };
 	}
 
 	/**
@@ -106,12 +170,17 @@ class MobileOnboardingStore {
 		writeOnboardingEnabled(false);
 		this.enabled = false;
 		this.visible = false;
+		this.pausedForImport = false;
+		this.stepIndex = 0;
+		this.activeTarget = null;
 	}
 
 	/**
 	 * Present the onboarding flow on demand without altering persisted preference.
 	 */
 	open(): void {
+		this.stepIndex = 0;
+		this.pausedForImport = false;
 		this.visible = true;
 	}
 
@@ -119,6 +188,8 @@ class MobileOnboardingStore {
 	 * Dismiss the onboarding overlay without altering persisted preference.
 	 */
 	close(): void {
+		this.pausedForImport = false;
+		this.activeTarget = null;
 		this.visible = false;
 	}
 }

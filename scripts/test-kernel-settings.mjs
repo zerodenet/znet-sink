@@ -17,6 +17,7 @@ const commandRegistry = read('src-tauri/src/application/commands.rs');
 const model = read('src-tauri/src/models/app_config.rs');
 const migration = read('src-tauri/src/services/kernel_settings.rs');
 const overlay = read('src-tauri/src/services/rule_overlay.rs');
+const composition = read('src-tauri/src/configuration/composition.rs');
 const tunRuntime = read('src-tauri/src/kernel/zero/runtime.rs');
 const tunPanel = read('src/lib/components/settings/TunSettingsPanel.svelte');
 
@@ -109,11 +110,16 @@ assert.ok(
     migration.includes('validate_tun_owned_addresses'),
   'import must support legacy projection and reject unsupported or oversized bundles',
 );
-assert.ok(
-  overlay.includes('pub(crate) fn validate_app_config_candidate') &&
-    overlay.includes('Some(app_config.url_test.tolerance_ms)') &&
-    overlay.includes('Some(&app_config.dns)'),
-  'candidate validation must use the imported DNS, routing, and URLTest settings',
+const candidate = overlay.slice(
+  overlay.indexOf('pub(crate) fn validate_app_config_candidate('),
+  overlay.indexOf('\nfn compose_effective_with('),
 );
+assert.match(candidate, /local_edits::validate_combined_tun_and_dns\(\s*app_config,/);
+assert.match(candidate, /local_edits::resolve\(app_config,[^;]+;\s*let enabled = scoped\.routing\.inject_common_rules/);
+assert.match(candidate, /finalize_effective_config\(\s*state,\s*&effective_base,\s*config,\s*None,\s*None,\s*Some\(app_config\),/);
+assert.match(overlay, /let mut app = match app_override \{\s*Some\(app\) => app\.clone\(\)/);
+assert.match(composition, /apply_profile_dns_preference\(config, base, &inputs\.app,/);
+assert.match(composition, /url_test::apply_url_with_preference\(\s*config,\s*&inputs\.app\.url_test\.url,/);
+assert.match(composition, /url_test::apply_tolerance\(\s*config,\s*inputs\.app\.url_test\.tolerance_ms,/);
 
 console.log('kernel-settings: ok');

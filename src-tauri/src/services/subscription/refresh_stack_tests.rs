@@ -72,64 +72,65 @@ async fn run_fixture() {
             input,
             znet_client_capabilities::network::TargetAddressPolicy::Any,
             |input| {
-            let state = &state;
-            let published = &published;
-            let publishes = &publishes;
-            async move {
-                publishes.set(publishes.get() + 1);
-                assert_eq!(
-                    input.content.as_ref().unwrap()["route"]["rules"]
-                        .as_array()
-                        .unwrap()
-                        .len(),
-                    31
-                );
-                crate::services::route_integrity::validate(input.content.as_ref().unwrap())
+                let state = &state;
+                let published = &published;
+                let publishes = &publishes;
+                async move {
+                    publishes.set(publishes.get() + 1);
+                    assert_eq!(
+                        input.content.as_ref().unwrap()["route"]["rules"]
+                            .as_array()
+                            .unwrap()
+                            .len(),
+                        31
+                    );
+                    crate::services::route_integrity::validate(input.content.as_ref().unwrap())
+                        .unwrap();
+                    let effective = crate::services::rule_overlay::compose_effective_config_for(
+                        &state,
+                        input.content.as_ref().unwrap(),
+                        input.id.as_deref(),
+                    )
                     .unwrap();
-                let effective = crate::services::rule_overlay::compose_effective_config_for(
-                    &state,
-                    input.content.as_ref().unwrap(),
-                    input.id.as_deref(),
-                )
-                .unwrap();
-                assert_eq!(effective["outbounds"].as_array().unwrap().len(), 24);
-                if cycle == 4 {
-                    return Err(AppError::invalid_argument(
-                        "fixture kernel rejected candidate",
-                    ));
+                    assert_eq!(effective["outbounds"].as_array().unwrap().len(), 24);
+                    if cycle == 4 {
+                        return Err(AppError::invalid_argument(
+                            "fixture kernel rejected candidate",
+                        ));
+                    }
+                    let next = ProxyConfigProfile {
+                        preserve_rules: None,
+                        prefer_profile_dns: None,
+                        policy_selections: Default::default(),
+                        id: input.id.unwrap(),
+                        name: input.name,
+                        kernel: "zero".into(),
+                        format: "json".into(),
+                        path: None,
+                        content: input.content,
+                        active: true,
+                        managed_source: None,
+                        updated_at_unix_ms: now_unix_ms(),
+                        capabilities: Default::default(),
+                    };
+                    // Conditional material hashes require actual Zero-native schema.
+                    zero_config::RuntimeConfig::parse(
+                        &serde_json::to_string(next.content.as_ref().unwrap()).unwrap(),
+                    )
+                    .unwrap();
+                    // Native publication is a double; real source parsing, conditional
+                    // downloads, ZRS verification, composition and metadata are exercised.
+                    domain_store::save_proxy_configs_to_dir(
+                        &crate::services::data_dir().unwrap(),
+                        std::slice::from_ref(&next),
+                    )
+                    .unwrap();
+                    *lock(state.proxy_configs(), "proxy_config").unwrap() = vec![next.clone()];
+                    *published.borrow_mut() = Some(next.clone());
+                    Ok(next)
                 }
-                let next = ProxyConfigProfile {
-                    preserve_rules: None,
-                    prefer_profile_dns: None,
-                    policy_selections: Default::default(),
-                    id: input.id.unwrap(),
-                    name: input.name,
-                    kernel: "zero".into(),
-                    format: "json".into(),
-                    path: None,
-                    content: input.content,
-                    active: true,
-                    managed_source: None,
-                    updated_at_unix_ms: now_unix_ms(),
-                    capabilities: Default::default(),
-                };
-                // Conditional material hashes require actual Zero-native schema.
-                zero_config::RuntimeConfig::parse(
-                    &serde_json::to_string(next.content.as_ref().unwrap()).unwrap(),
-                )
-                .unwrap();
-                // Native publication is a double; real source parsing, conditional
-                // downloads, ZRS verification, composition and metadata are exercised.
-                domain_store::save_proxy_configs_to_dir(
-                    &crate::services::data_dir().unwrap(),
-                    std::slice::from_ref(&next),
-                )
-                .unwrap();
-                *lock(state.proxy_configs(), "proxy_config").unwrap() = vec![next.clone()];
-                *published.borrow_mut() = Some(next.clone());
-                Ok(next)
-            }
-        }))
+            },
+        ))
         .await;
         if cycle == 4 || cycle == 5 {
             assert!(result.is_err());

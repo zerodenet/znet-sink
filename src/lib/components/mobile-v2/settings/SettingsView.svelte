@@ -1,7 +1,9 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import {
 		Activity,
 		BatteryCharging,
+		Bell,
 		ChartColumn,
 		ChevronRight,
 		CirclePlay,
@@ -66,6 +68,42 @@
 	const batteryOptimizationSupported = $derived(Boolean(mobileApp.batteryOptimizationSupported ?? false));
 	const ignoringBatteryOptimizations = $derived(Boolean(mobileApp.ignoringBatteryOptimizations ?? false));
 	const oemAutoStartSettingsSupported = $derived(Boolean(mobileApp.oemAutoStartSettingsSupported ?? false));
+	const canOpenAutoStartSettings = $derived(
+		autoStartSupported && (oemAutoStartSettingsSupported || autoStartBackgroundLaunchRestricted),
+	);
+	const notificationPermissionStatus = $derived(mobileApp.notificationPermissionStatus);
+	const notificationSupported = $derived(notificationPermissionStatus !== 'unsupported');
+	const notificationStatusLabel = $derived(
+		notificationPermissionStatus === 'granted'
+			? '已开启'
+			: notificationPermissionStatus === 'permanently_denied'
+				? '前往设置'
+				: notificationPermissionStatus === 'denied'
+					? '重新授权'
+					: '去授权',
+	);
+	const notificationSubtitle = $derived(
+		notificationPermissionStatus === 'granted'
+			? '已允许展示 VPN 状态栏与运行通知'
+			: notificationPermissionStatus === 'permanently_denied'
+				? '通知权限已被系统禁止，点击前往系统设置'
+				: notificationPermissionStatus === 'denied'
+					? '通知权限被拒绝，点击重新向系统申请'
+					: '允许系统展示 VPN 隧道运行状态通知',
+	);
+
+	onMount(() => {
+		const handleReturn = () => {
+			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+			void mobileApp.refreshMobileSystemStatus();
+		};
+		window.addEventListener('focus', handleReturn);
+		document.addEventListener('visibilitychange', handleReturn);
+		return () => {
+			window.removeEventListener('focus', handleReturn);
+			document.removeEventListener('visibilitychange', handleReturn);
+		};
+	});
 	const aboutVersionLabel = $derived.by(() => {
 		const formatShortVersion = (raw: string | null | undefined): string | null => {
 			const trimmed = raw?.trim();
@@ -269,11 +307,11 @@
 			<span class="min-w-0 flex-1">
 				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">分应用代理</span>
 				<span class="block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-					按软件黑白名单设置走代理或直连绕过
+					设置全部、直连绕过或指定应用代理
 				</span>
 			</span>
 			<span class="flex-none font-num tnum text-[15px] leading-[20px] font-normal text-m-sub">
-				{mobileApp.excludedBypassCount} 个
+				{mobileApp.appBypassSummary}
 			</span>
 			<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
 		</button>
@@ -369,7 +407,7 @@
 	</div>
 	<Card variant="mobile" class="m-divider-list m-divider-inset-icon mx-4 mb-0">
 		<div class="m-divider-row flex min-h-[60px] items-center gap-2.5 px-4 py-2.5 {!autoStartSupported ? 'opacity-65' : ''}">
-			{#if oemAutoStartSettingsSupported}
+			{#if canOpenAutoStartSettings}
 				<button
 					data-slot="surface-button"
 					type="button"
@@ -382,9 +420,11 @@
 					<span class="min-w-0 flex-1">
 						<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">开机自启</span>
 						<span class="block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-							{autoStartBackgroundLaunchRestricted
-								? '重启自动启动，前往系统开启权限'
-								: '重启自动启动，点此管理自启权限'}
+							{oemAutoStartSettingsSupported
+								? autoStartBackgroundLaunchRestricted
+									? '重启自动启动，前往系统开启权限'
+									: '重启自动启动，点此管理自启权限'
+								: '重启自动启动，需在系统设置中开启'}
 						</span>
 					</span>
 					<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
@@ -399,9 +439,7 @@
 					<div class="truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
 						{!autoStartSupported
 							? '仅 Android 设备支持开机自动启动'
-							: autoStartBackgroundLaunchRestricted
-								? '重启自动启动，需在系统设置中开启'
-								: '设备重启后自动启动客户端'}
+							: '设备重启后自动启动客户端'}
 					</div>
 				</div>
 			{/if}
@@ -465,6 +503,33 @@
 			{/if}
 			<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
 		</button>
+
+		{#if notificationSupported}
+			<button
+				data-slot="surface-button"
+				type="button"
+				class="m-divider-row flex min-h-[60px] w-full items-center gap-3 px-4 py-2.5 text-left transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+				onclick={() => void mobileApp.requestNotificationPermissionOrOpenSettings()}
+			>
+				<span class="grid size-[30px] flex-none place-items-center rounded-[var(--m-r-tile)] bg-m-tile-blue text-m-tile-fg" aria-hidden="true">
+					<Bell size={18} strokeWidth={1.75} />
+				</span>
+				<span class="min-w-0 flex-1">
+					<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">系统通知</span>
+					<span class="block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
+						{notificationSubtitle}
+					</span>
+				</span>
+				<span
+					class="flex-none font-num tnum text-[15px] leading-[20px] font-normal {notificationPermissionStatus === 'granted'
+						? 'text-m-green-text'
+						: 'text-m-blue-text'}"
+				>
+					{notificationStatusLabel}
+				</span>
+				<ChevronRight size={16} strokeWidth={2} class="flex-none text-m-dim" aria-hidden="true" />
+			</button>
+		{/if}
 
 		<div class="m-divider-row flex min-h-[60px] items-center gap-3 px-4 py-2.5">
 			<span class="grid size-[30px] flex-none place-items-center rounded-[var(--m-r-tile)] bg-m-tile-blue text-m-tile-fg" aria-hidden="true">

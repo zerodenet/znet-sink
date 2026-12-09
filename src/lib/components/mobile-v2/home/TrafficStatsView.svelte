@@ -10,6 +10,7 @@
 		LayoutGrid,
 	} from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
+	import { Input } from '$lib/components/ui/input';
 	import { Progress } from '$lib/components/ui/progress';
 	import * as SegmentedControl from '$lib/components/AppSegmentedControl';
 	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
@@ -179,6 +180,7 @@
 
 			{#if periodMenuOpen}
 				<button
+					data-slot="surface-button"
 					type="button"
 					tabindex="-1"
 					aria-label="关闭统计周期菜单"
@@ -227,14 +229,14 @@
 					>
 						开始日期
 					</label>
-					<input
+					<Input
 						id="traffic-custom-start"
 						data-traffic-date-input="start"
 						type="text"
 						inputmode="numeric"
 						autocomplete="off"
 						enterkeyhint="next"
-						maxlength="10"
+						maxlength={10}
 						placeholder="年-月-日"
 						value={mobileApp.trafficCustomStartDate}
 						oninput={handleStartDateInput}
@@ -244,7 +246,7 @@
 								endDateInputEl?.focus();
 							}
 						}}
-						class="font-num tnum h-[40px] min-w-0 flex-1 rounded-[var(--m-r-field)] bg-m-fill px-3 text-[16px] leading-[22px] font-normal text-m-text placeholder:text-m-placeholder caret-m-blue outline-none focus:shadow-(--m-card-active-ring)"
+						class="font-num tnum h-[40px] min-w-0 flex-1 rounded-[var(--m-r-field)] border-0 bg-m-fill px-3 py-0 text-[16px] leading-[22px] font-normal text-m-text placeholder:text-m-placeholder caret-m-blue shadow-none outline-none focus:shadow-(--m-card-active-ring)"
 					/>
 				</div>
 				<div class="mt-2 flex items-center gap-2.5">
@@ -254,19 +256,19 @@
 					>
 						结束日期
 					</label>
-					<input
-						bind:this={endDateInputEl}
+					<Input
+						bind:ref={endDateInputEl}
 						id="traffic-custom-end"
 						data-traffic-date-input="end"
 						type="text"
 						inputmode="numeric"
 						autocomplete="off"
 						enterkeyhint="done"
-						maxlength="10"
+						maxlength={10}
 						placeholder="年-月-日"
 						value={mobileApp.trafficCustomEndDate}
 						oninput={handleEndDateInput}
-						class="font-num tnum h-[40px] min-w-0 flex-1 rounded-[var(--m-r-field)] bg-m-fill px-3 text-[16px] leading-[22px] font-normal text-m-text placeholder:text-m-placeholder caret-m-blue outline-none focus:shadow-(--m-card-active-ring)"
+						class="font-num tnum h-[40px] min-w-0 flex-1 rounded-[var(--m-r-field)] border-0 bg-m-fill px-3 py-0 text-[16px] leading-[22px] font-normal text-m-text placeholder:text-m-placeholder caret-m-blue shadow-none outline-none focus:shadow-(--m-card-active-ring)"
 					/>
 				</div>
 			</Card>

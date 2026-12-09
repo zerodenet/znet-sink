@@ -222,10 +222,7 @@ impl AppState {
             .clone()
     }
 
-    pub(crate) fn set_unconfirmed_runtime_mode(
-        &self,
-        state: Option<UnconfirmedRuntimeModeState>,
-    ) {
+    pub(crate) fn set_unconfirmed_runtime_mode(&self, state: Option<UnconfirmedRuntimeModeState>) {
         *self
             .unconfirmed_runtime_mode
             .lock()
@@ -585,7 +582,21 @@ impl AppState {
         scope: &ClientScope,
         result: ProbeTargetResult,
     ) -> Option<ProbeJobSnapshot> {
-        let (updated, observations) = {
+        let updated = self.record_client_probe_result_in_memory(id, scope, result);
+        if updated.is_some() {
+            self.persist_client_probe_results();
+        }
+        updated
+    }
+
+    #[cfg(feature = "tool-node-probe")]
+    pub(crate) fn record_client_probe_result_in_memory(
+        &self,
+        id: ProbeJobId,
+        scope: &ClientScope,
+        result: ProbeTargetResult,
+    ) -> Option<ProbeJobSnapshot> {
+        {
             let mut core = self
                 .client_core
                 .lock()
@@ -605,16 +616,16 @@ impl AppState {
             if updated.is_some() {
                 core.advance_snapshot();
             }
-            let observations = updated.is_some().then(|| core.observations(None));
-            (updated, observations)
-        };
-        if let Some(observations) = observations {
-            let _ = crate::services::probe_history::save(&observations);
+            updated
         }
-        if updated.is_some() {
-            self.checkpoint_probe_jobs();
-        }
-        updated
+    }
+
+    #[cfg(feature = "tool-node-probe")]
+    pub(crate) fn persist_client_probe_results(&self) {
+        let core = self.client_core.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = crate::services::probe_history::save(&core.observations(None));
+        drop(core);
+        self.checkpoint_probe_jobs();
     }
 
     pub(crate) fn record_client_probe_observation(&self, observation: ProbeObservation) -> bool {

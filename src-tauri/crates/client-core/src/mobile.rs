@@ -149,7 +149,7 @@ pub fn is_desktop_only_command(command: &str) -> bool {
         || command.starts_with("gui_endpoint_")
         || command.starts_with("gui_packet_route")
         || command.starts_with("gui_events_")
-        || command.starts_with("system_proxy_")
+        || command == "system_proxy_reset"
         || command.starts_with("tray_")
         || command.starts_with("app_install_")
         || command.starts_with("app_download_")
@@ -225,6 +225,9 @@ pub fn is_android_adapted_runtime_command(command: &str) -> bool {
                 | "gui_disconnect"
                 | "gui_tun_enable"
                 | "gui_tun_disable"
+                | "system_proxy_enable"
+                | "system_proxy_disable"
+                | "system_proxy_status"
                 | "kernel_detect_version"
         )
 }

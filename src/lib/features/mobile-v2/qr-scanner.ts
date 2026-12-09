@@ -1,5 +1,9 @@
+import { decodeQrFromImageData } from '$lib/features/mobile-v2/qr-pure-decoder';
+
 export const MAX_QR_IMAGE_BYTES = 15 * 1024 * 1024;
 export const MAX_QR_TEXT_BYTES = 256 * 1024;
+const MAX_CANVAS_SCAN_DIMENSION = 640;
+const MAX_CANVAS_GALLERY_DIMENSION = 1280;
 
 export type QrDecodeResult =
 	| { ok: true; text: string }
@@ -59,34 +63,148 @@ function getBarcodeDetectorCtor(): BarcodeDetectorConstructorLike | null {
 	return candidate as BarcodeDetectorConstructorLike;
 }
 
+function canUseCanvasPureQrDetector(): boolean {
+	if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+		return true;
+	}
+	return typeof OffscreenCanvas === 'function';
+}
+
+function resolveImageSourceDimensions(
+	source: ImageBitmapSource,
+): { width: number; height: number } | null {
+	if (typeof HTMLVideoElement !== 'undefined' && source instanceof HTMLVideoElement) {
+		return source.videoWidth > 0 && source.videoHeight > 0
+			? { width: source.videoWidth, height: source.videoHeight }
+			: null;
+	}
+	if (typeof HTMLImageElement !== 'undefined' && source instanceof HTMLImageElement) {
+		const width = source.naturalWidth || source.width;
+		const height = source.naturalHeight || source.height;
+		return width > 0 && height > 0 ? { width, height } : null;
+	}
+	const candidate = source as {
+		width?: number;
+		height?: number;
+		videoWidth?: number;
+		videoHeight?: number;
+		naturalWidth?: number;
+		naturalHeight?: number;
+	};
+	const width = candidate.videoWidth ?? candidate.naturalWidth ?? candidate.width ?? 0;
+	const height = candidate.videoHeight ?? candidate.naturalHeight ?? candidate.height ?? 0;
+	return width > 0 && height > 0 ? { width, height } : null;
+}
+
+class CanvasPureQrDetector implements BarcodeDetectorLike {
+	private canvas: HTMLCanvasElement | OffscreenCanvas | null = null;
+	private ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null = null;
+
+	private ensureContext(
+		width: number,
+		height: number,
+	): CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null {
+		if (!this.canvas) {
+			if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+				this.canvas = document.createElement('canvas');
+			} else if (typeof OffscreenCanvas === 'function') {
+				this.canvas = new OffscreenCanvas(width, height);
+			} else {
+				return null;
+			}
+		}
+		if (this.canvas.width !== width) this.canvas.width = width;
+		if (this.canvas.height !== height) this.canvas.height = height;
+		if (!this.ctx) {
+			this.ctx = this.canvas.getContext('2d', { willReadFrequently: true }) as
+				| CanvasRenderingContext2D
+				| OffscreenCanvasRenderingContext2D
+				| null;
+		}
+		return this.ctx;
+	}
+
+	private decodeAtMaxDimension(
+		source: ImageBitmapSource,
+		width: number,
+		height: number,
+		maxDimension: number,
+	): string | null {
+		const maxSide = Math.max(width, height);
+		const scale = maxSide > maxDimension ? maxDimension / maxSide : 1;
+		const targetWidth = Math.max(21, Math.round(width * scale));
+		const targetHeight = Math.max(21, Math.round(height * scale));
+		const ctx = this.ensureContext(targetWidth, targetHeight);
+		if (!ctx) return null;
+		ctx.drawImage(source as CanvasImageSource, 0, 0, targetWidth, targetHeight);
+		const imageData = ctx.getImageData(0, 0, targetWidth, targetHeight);
+		return decodeQrFromImageData(imageData);
+	}
+
+	async detect(source: ImageBitmapSource): Promise<BarcodeDetectorHit[]> {
+		const dims = resolveImageSourceDimensions(source);
+		if (!dims) return [];
+		const firstPass = this.decodeAtMaxDimension(
+			source,
+			dims.width,
+			dims.height,
+			MAX_CANVAS_SCAN_DIMENSION,
+		);
+		if (firstPass) {
+			return [{ rawValue: firstPass }];
+		}
+		const isVideo = typeof HTMLVideoElement !== 'undefined' && source instanceof HTMLVideoElement;
+		if (!isVideo && Math.max(dims.width, dims.height) > MAX_CANVAS_SCAN_DIMENSION) {
+			const highResPass = this.decodeAtMaxDimension(
+				source,
+				dims.width,
+				dims.height,
+				MAX_CANVAS_GALLERY_DIMENSION,
+			);
+			if (highResPass) {
+				return [{ rawValue: highResPass }];
+			}
+		}
+		return [];
+	}
+}
+
 export function isBarcodeDetectorSupported(): boolean {
 	return getBarcodeDetectorCtor() !== null;
 }
 
 export async function isQrBarcodeDetectorAvailable(): Promise<boolean> {
 	const Ctor = getBarcodeDetectorCtor();
-	if (!Ctor) return false;
-	if (typeof Ctor.getSupportedFormats === 'function') {
-		try {
-			const formats = await Ctor.getSupportedFormats();
-			if (Array.isArray(formats)) {
-				return formats.includes('qr_code');
+	if (Ctor) {
+		if (typeof Ctor.getSupportedFormats === 'function') {
+			try {
+				const formats = await Ctor.getSupportedFormats();
+				if (Array.isArray(formats) && formats.includes('qr_code')) {
+					return true;
+				}
+			} catch {
+				// Fall through to pure local canvas decoder
 			}
-		} catch {
-			return false;
+		} else {
+			return true;
 		}
 	}
-	return true;
+	return canUseCanvasPureQrDetector();
 }
 
 export function createQrBarcodeDetector(): BarcodeDetectorLike | null {
 	const Ctor = getBarcodeDetectorCtor();
-	if (!Ctor) return null;
-	try {
-		return new Ctor({ formats: ['qr_code'] });
-	} catch {
-		return null;
+	if (Ctor) {
+		try {
+			return new Ctor({ formats: ['qr_code'] });
+		} catch {
+			// Fall through to pure local canvas decoder
+		}
 	}
+	if (canUseCanvasPureQrDetector()) {
+		return new CanvasPureQrDetector();
+	}
+	return null;
 }
 
 export function getNativeQrScannerBridge(): NativeQrScannerBridge | null {
@@ -294,6 +412,71 @@ function decodeBase64Utf8(raw: string): string | null {
 	}
 }
 
+function countClashYamlProxies(content: string): number {
+	const lines = content.split(/\r?\n/);
+	let inProxiesSection = false;
+	let sectionIndent = 0;
+	let itemIndent: number | null = null;
+	let count = 0;
+
+	for (const rawLine of lines) {
+		const trimmed = rawLine.trim();
+		if (!trimmed || trimmed.startsWith('#')) {
+			continue;
+		}
+		const indent = rawLine.length - rawLine.trimStart().length;
+		const body = rawLine.trimStart();
+
+		if (!inProxiesSection) {
+			if (indent === 0) {
+				const keyMatch = /^proxies\s*:\s*(.*)$/.exec(body);
+				if (keyMatch) {
+					const rest = keyMatch[1].replace(/\s+#.*$/, '').trim();
+					if (rest.startsWith('[')) {
+						// Inline flow sequence on the `proxies:` line itself, e.g. `proxies: [{ name: A }, { name: B }]`
+						const inlineMaps = rest.match(/\{[^}]*\bname\s*:/g);
+						return inlineMaps ? inlineMaps.length : 0;
+					}
+					if (rest && rest !== '|' && rest !== '>') {
+						// e.g. `proxies: null` or scalar
+						return 0;
+					}
+					inProxiesSection = true;
+					sectionIndent = indent;
+					itemIndent = null;
+				}
+			}
+			continue;
+		}
+
+		// Stop as soon as the next top-level (non-sequence) YAML key begins (e.g. `proxy-groups:`, `rules:`, `rule-providers:`).
+		if (indent <= sectionIndent && !body.startsWith('-')) {
+			inProxiesSection = false;
+			continue;
+		}
+
+		// Match sequence item entries directly inside `proxies:` (supports both indented and flush-left `- ...` items,
+		// block mappings like `- name: ...` or `- type: ...`, and flow mappings like `- { name: ..., type: ... }`).
+		if (/^-(?:\s+|$)/.test(body)) {
+			if (itemIndent === null) {
+				itemIndent = indent;
+			}
+			if (indent === itemIndent) {
+				const itemRest = body.slice(1).trim();
+				if (
+					itemRest === '' ||
+					itemRest.startsWith('{') ||
+					/^[A-Za-z0-9_"'$-]+\s*:/.test(itemRest)
+				) {
+					count += 1;
+				}
+			}
+		}
+	}
+
+	return count;
+}
+
 function detectPlaintextImportSourceFormat(
 	trimmed: string,
 	options: { reportMalformedJson: boolean },
@@ -350,8 +533,7 @@ function detectPlaintextImportSourceFormat(
 	}
 
 	if (/(^|\n)\s*(proxies|outbounds|proxy-groups)\s*:/m.test(trimmed)) {
-		const matches = trimmed.match(/(^|\n)\s*-\s*(?:name\s*:|\{[^}\n]*\bname\s*:)/gm);
-		const count = matches ? matches.length : 0;
+		const count = countClashYamlProxies(trimmed);
 		return {
 			kind: 'yaml',
 			label: count > 0 ? `Clash YAML · ${count} 个节点` : 'Clash YAML 配置',

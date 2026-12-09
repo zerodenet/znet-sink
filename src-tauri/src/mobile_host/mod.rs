@@ -68,6 +68,7 @@ pub struct MobilePlatformSnapshot {
     pub core_distribution: &'static str,
     pub adaptation_state: &'static str,
     pub vpn_supported: bool,
+    pub system_proxy_supported: bool,
     pub reason: Option<&'static str>,
     pub kernel_state: KernelState,
     pub vpn_state: VpnState,
@@ -143,6 +144,7 @@ fn snapshot_for(platform: &'static str) -> MobilePlatformSnapshot {
             "not-applicable"
         },
         vpn_supported: false,
+        system_proxy_supported: !mobile,
         reason: mobile.then_some(MOBILE_RUNTIME_REASON),
         kernel_state: reconciled.kernel_state,
         vpn_state: reconciled.vpn_state,

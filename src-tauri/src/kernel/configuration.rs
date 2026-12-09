@@ -77,8 +77,7 @@ impl BoundControl {
         if let Some(minimum) = minimum {
             response_binding.timeout = response_binding.timeout.max(minimum);
         }
-        let result =
-            protocol::request_on_connection(frame, &response_binding, connection).await?;
+        let result = protocol::request_on_connection(frame, &response_binding, connection).await?;
         parsing::unwrap_call_result(result.response, result.error)
     }
     pub(crate) async fn identity(&self) -> AppResult<RuntimeIdentity> {

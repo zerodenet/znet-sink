@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import {
 		Check,
 		ChevronDown,
@@ -12,8 +13,10 @@
 	import { Input } from '$lib/components/ui/input';
 	import { Switch } from '$lib/components/ui/switch';
 	import MobileSubHeader from '../shared/MobileSubHeader.svelte';
+	import { copyTextToClipboard } from '$lib/services/clipboard';
 	import { openExternalUrl } from '$lib/services/platform';
 	import {
+		AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY,
 		formatRelativeUpdated,
 		formatSubscriptionTraffic,
 		formatSubscriptionUserAgentLabel,
@@ -42,8 +45,13 @@
 	let saving = $state(false);
 	let advancedOpen = $state(false);
 	let uaPickerOpen = $state(false);
-	let copyError = $state<string | null>(null);
 	let saveError = $state<string | null>(null);
+	let feedbackSeq = 0;
+	function clearSaveFeedback() {
+		feedbackSeq++;
+		saveError = null;
+	}
+	onDestroy(() => { feedbackSeq++; });
 
 	let draftName = $state('');
 	let draftUrl = $state('');
@@ -107,7 +115,7 @@
 			draftPreserveRules = profile.preserveRules ?? true;
 			draftPreferProfileDns = profile.preferProfileDns ?? false;
 			draftFetchSiteIcon = profile.fetchSiteIcon ?? false;
-			saveError = null;
+			clearSaveFeedback();
 		}
 	});
 
@@ -125,12 +133,25 @@
 		return check.ok && check.normalized ? check.normalized : null;
 	});
 
-	const userAgentDisplayLabel = $derived(formatSubscriptionUserAgentLabel(draftUserAgent));
+	const activeResolvedAutoUserAgent = $derived(
+		!draftUserAgent.trim() &&
+			!profile?.userAgent?.trim() &&
+			trimmedUrl === (profile?.url ?? '').trim()
+			? profile?.lastResolvedUserAgent
+			: undefined,
+	);
+	const userAgentDisplayLabel = $derived(
+		formatSubscriptionUserAgentLabel(draftUserAgent, {
+			url: draftUrl,
+			lastResolvedUserAgent: activeResolvedAutoUserAgent,
+		}),
+	);
 	const hasCustomUserAgent = $derived(
 		draftUserAgent.trim().length > 0 && !isSubscriptionUserAgentPreset(draftUserAgent),
 	);
 
 	function handleProbeAfterUpdateChange(checked: boolean) {
+		clearSaveFeedback();
 		draftProbeAfterUpdate = checked;
 		if (!checked) {
 			draftRemoveFailedNodesAfterProbe = false;
@@ -138,6 +159,7 @@
 	}
 
 	function handleRemoveFailedNodesChange(checked: boolean) {
+		clearSaveFeedback();
 		draftRemoveFailedNodesAfterProbe = checked;
 		if (checked) {
 			draftProbeAfterUpdate = true;
@@ -205,7 +227,8 @@
 
 	async function handleSaveEdits() {
 		if (!profile || !canSave) return;
-		saveError = null;
+		clearSaveFeedback();
+		const seq = feedbackSeq;
 		saving = true;
 		try {
 			const ok = isSubscription
@@ -236,6 +259,7 @@
 						preserveRules: draftPreserveRules,
 						preferProfileDns: draftPreferProfileDns,
 					});
+			if (seq !== feedbackSeq) return;
 			if (!ok) {
 				saveError = mobileApp.lastActionError || '保存修改失败，请检查名称或订阅链接后重试。';
 			} else {
@@ -243,7 +267,9 @@
 				draftClearDecryptPassword = false;
 			}
 		} catch (err) {
-			saveError = formatMobileErrorMessage(err, '保存修改失败，请稍后重试。');
+			if (seq === feedbackSeq) {
+				saveError = formatMobileErrorMessage(err, '保存修改失败，请稍后重试。');
+			}
 		} finally {
 			saving = false;
 		}
@@ -269,6 +295,7 @@
 
 	async function handleUpdate() {
 		if (!profile || updating) return;
+		clearSaveFeedback();
 		updating = true;
 		try {
 			await mobileApp.updateProfileSubscription(profile.id);
@@ -280,18 +307,14 @@
 	async function handleCopyUrl() {
 		const targetUrl = trimmedUrl || profile?.url;
 		if (!targetUrl) return;
-		copyError = null;
-		if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
-			copyError = '当前环境不支持写入系统剪贴板。';
-			mobileApp.showToast('当前环境不支持复制');
-			return;
-		}
+		const seq = feedbackSeq;
 		try {
-			await navigator.clipboard.writeText(targetUrl);
-			mobileApp.showToast('已复制订阅链接');
+			await copyTextToClipboard(targetUrl);
+			if (seq === feedbackSeq) mobileApp.showToast('已复制订阅链接');
 		} catch {
-			copyError = '复制订阅链接失败，请检查剪贴板权限。';
-			mobileApp.showToast('复制失败，请检查剪贴板权限');
+			if (seq === feedbackSeq) {
+				mobileApp.showToast('复制失败，请长按链接手动复制', { tone: 'error' });
+			}
 		}
 	}
 </script>
@@ -320,15 +343,6 @@
 		</p>
 	{/if}
 
-	{#if copyError}
-		<p
-			class="mx-4 mt-1 mb-2 shrink-0 rounded-xl bg-m-red-soft px-3.5 py-2.5 text-[12px] leading-[17px] font-medium text-m-red-text"
-			role="alert"
-		>
-			{copyError}
-		</p>
-	{/if}
-
 	<div class="min-h-0 flex-1 overflow-y-auto pt-2 pb-[max(28px,env(safe-area-inset-bottom,0px))] [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
 		{#if profile}
 			<!-- Editable Name & Subscription URL Card -->
@@ -350,6 +364,8 @@
 						type="text"
 						maxlength={MAX_PROFILE_NAME_LENGTH}
 						bind:value={draftName}
+						oninput={clearSaveFeedback}
+						disabled={saving}
 						placeholder="请输入配置名称"
 						autocomplete="off"
 						class="mt-0.5 h-11 border-0 bg-transparent px-0 text-[16px] leading-[22px] font-normal text-m-text shadow-none placeholder:font-normal placeholder:text-m-placeholder focus-visible:border-transparent focus-visible:shadow-none"
@@ -369,6 +385,8 @@
 								id="profile-detail-url"
 								type="url"
 								bind:value={draftUrl}
+								oninput={clearSaveFeedback}
+								disabled={saving}
 								placeholder="https://example.com/subscribe"
 								autocomplete="off"
 								autocapitalize="off"
@@ -406,6 +424,7 @@
 							aria-label="使用代理拉取订阅"
 							checked={draftUseProxy}
 							onCheckedChange={(checked) => {
+								clearSaveFeedback();
 								draftUseProxy = checked;
 								draftUseProxyTouched = true;
 							}}
@@ -453,6 +472,11 @@
 										<span class="font-num tnum block truncate text-[13px] leading-[18px] font-normal text-m-sub">
 											{userAgentDisplayLabel}
 										</span>
+										{#if !draftUserAgent.trim()}
+											<span class="mt-0.5 block text-[12px] leading-[17px] font-normal text-m-muted">
+												可识别：{AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY}
+											</span>
+										{/if}
 									</span>
 									<ChevronRight
 										size={16}
@@ -485,15 +509,25 @@
 												type="button"
 												disabled={saving}
 												aria-pressed={selected}
-												class="m-divider-row flex min-h-[44px] w-full items-center justify-between gap-3 px-4 py-2 text-left text-[14px] leading-[20px] transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 disabled:cursor-not-allowed disabled:text-m-disabled-fg {selected
-													? 'font-medium text-m-blue-text'
-													: 'font-normal text-m-text'}"
+												class="m-divider-row flex min-h-[48px] w-full items-center justify-between gap-3 px-4 py-2 text-left transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 disabled:cursor-not-allowed disabled:text-m-disabled-fg"
 												onclick={() => {
+													clearSaveFeedback();
 													draftUserAgent = preset.value;
 													uaPickerOpen = false;
 												}}
 											>
-												<span class="min-w-0 flex-1 truncate">{preset.label}</span>
+												<span class="min-w-0 flex-1">
+													<span
+														class="block truncate text-[14px] leading-[20px] {selected
+															? 'font-medium text-m-blue-text'
+															: 'font-normal text-m-text'}"
+													>
+														{preset.label}
+													</span>
+													<span class="font-num tnum mt-0.5 block text-[12px] leading-[17px] font-normal text-m-muted">
+														{preset.description}
+													</span>
+												</span>
 												{#if selected}
 													<Check size={16} strokeWidth={2} class="flex-none text-m-blue" aria-hidden="true" />
 												{/if}
@@ -510,6 +544,7 @@
 									id="profile-detail-node-filter"
 									type="text"
 									bind:value={draftNodeFilter}
+									oninput={clearSaveFeedback}
 									disabled={saving}
 									placeholder="关键词或排除规则，如 香港|日本,!过期"
 									autocomplete="off"
@@ -529,9 +564,7 @@
 									type="url"
 									inputmode="url"
 									bind:value={draftWebsiteUrl}
-									oninput={() => {
-										saveError = null;
-									}}
+									oninput={clearSaveFeedback}
 									disabled={saving}
 									placeholder="https://example.com"
 									autocomplete="off"
@@ -560,6 +593,7 @@
 											disabled={saving}
 											class="inline-flex min-h-[28px] items-center rounded-md px-1.5 text-[12px] font-medium text-m-red-text transition-opacity duration-150 active:opacity-65 disabled:cursor-not-allowed disabled:text-m-disabled-fg"
 											onclick={() => {
+												clearSaveFeedback();
 												draftClearDecryptPassword = true;
 												draftDecryptPassword = '';
 											}}
@@ -573,6 +607,7 @@
 											disabled={saving}
 											class="inline-flex min-h-[28px] items-center rounded-md px-1.5 text-[12px] font-medium text-m-blue-text transition-opacity duration-150 active:opacity-65 disabled:cursor-not-allowed disabled:text-m-disabled-fg"
 											onclick={() => {
+												clearSaveFeedback();
 												draftClearDecryptPassword = false;
 											}}
 										>
@@ -585,6 +620,7 @@
 									type="password"
 									bind:value={draftDecryptPassword}
 									oninput={() => {
+										clearSaveFeedback();
 										if (draftDecryptPassword.trim().length > 0) {
 											draftClearDecryptPassword = false;
 										}
@@ -617,6 +653,7 @@
 									size="ios"
 									aria-label="更新后重新加载"
 									bind:checked={draftReloadAfterUpdate}
+									onCheckedChange={clearSaveFeedback}
 									disabled={saving}
 								/>
 							</div>
@@ -667,6 +704,7 @@
 									size="ios"
 									aria-label="发送设备标识"
 									bind:checked={draftSendDeviceId}
+									onCheckedChange={clearSaveFeedback}
 									disabled={saving}
 								/>
 							</div>
@@ -683,6 +721,7 @@
 									size="ios"
 									aria-label="获取网站图标"
 									bind:checked={draftFetchSiteIcon}
+									onCheckedChange={clearSaveFeedback}
 									disabled={saving}
 								/>
 							</div>
@@ -699,6 +738,7 @@
 									size="ios"
 									aria-label="保留订阅自带分流规则"
 									bind:checked={draftPreserveRules}
+									onCheckedChange={clearSaveFeedback}
 									disabled={saving}
 								/>
 							</div>
@@ -715,6 +755,7 @@
 									size="ios"
 									aria-label="优先使用配置自带 DNS"
 									bind:checked={draftPreferProfileDns}
+									onCheckedChange={clearSaveFeedback}
 									disabled={saving}
 								/>
 							</div>
@@ -731,6 +772,7 @@
 									size="ios"
 									aria-label="保留配置自带分流规则"
 									bind:checked={draftPreserveRules}
+									onCheckedChange={clearSaveFeedback}
 									disabled={saving}
 								/>
 							</div>
@@ -747,6 +789,7 @@
 									size="ios"
 									aria-label="优先使用配置自带 DNS"
 									bind:checked={draftPreferProfileDns}
+									onCheckedChange={clearSaveFeedback}
 									disabled={saving}
 								/>
 							</div>
@@ -864,13 +907,14 @@
 						data-slot="surface-button"
 						type="button"
 						disabled={updating}
-						class="flex h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-card text-[16px] leading-[22px] font-medium text-m-blue-text shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg"
+						aria-busy={updating}
+						class="flex h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-card text-[16px] leading-[22px] font-medium text-m-blue-text shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-blue-soft/70 disabled:text-m-blue disabled:opacity-100"
 						onclick={handleUpdate}
 					>
 						<RotateCw
 							size={18}
 							strokeWidth={1.75}
-							class={updating ? 'animate-spin' : ''}
+							class={updating ? 'm-progress-spin' : ''}
 							aria-hidden="true"
 						/>
 						<span>{updating ? '正在更新…' : '立即更新'}</span>

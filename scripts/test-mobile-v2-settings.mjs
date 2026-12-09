@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { stripTypeScriptTypes } from 'node:module';
+import { register, stripTypeScriptTypes } from 'node:module';
 import { test } from 'node:test';
+
+register('./lib-alias-loader.mjs', import.meta.url);
 
 const stateSrc = readFileSync('src/lib/features/mobile-v2/state.svelte.ts', 'utf8');
 const coreSrc = readFileSync('src/lib/services/core.ts', 'utf8');
@@ -74,7 +76,7 @@ function loadPureHelpersFromState(dnsConfigHelpers, coreErrorHelpers) {
     'setDnsMode',
     'validateDnsDraft',
     'getAppErrorInfo',
-    `${jsSlice}\nreturn { CONNECTION_DOG_OPTIONS, isConnectionDogStyle, getConnectionDogLabel, validateRemoteDnsInput, validateOptionalDnsInput, formatDnsServerToRemoteDns, parseDnsExcludeDomains, formatMobileDnsSummary, readMobileDnsFromConfig, createRecommendedMobileDnsDraft, buildMobileDnsDraft, computeDnsSnapshotDigest, checkDnsConcurrency, buildMobileDnsPatch, readEffectiveTunDualStack, readEffectiveTunMtu, readEffectiveTunSniff, readEffectiveTunSniffOverrideDestination, readTunBypassLanFromConfig, mergeBypassLanRules, DEFAULT_URL_TEST_URL, DEFAULT_URL_TEST_TOLERANCE_MS, DEFAULT_LOCAL_PROXY_HOST, DEFAULT_LOCAL_PROXY_PORT, DEFAULT_TUN_MTU, MIN_TUN_MTU, MAX_TUN_MTU, URL_TEST_PRESETS, validateUrlTestUrl, validateUrlTestTolerance, formatUrlTestHostSubtitle, isValidLocalProxyHost, validateLocalProxyEndpoint, buildLocalProxyPartialPatch, buildUrlTestPartialPatch, formatLocalProxyEndpoint, formatMixedEndpointSummary, validateTunMtu, parseCustomBypassRules, extractCustomBypassRules, buildBypassConfigWithCustomRules, OVERVIEW_MBPS_TO_BPS, overviewRateMbToBps, extractMobileSpeedSeries, validateProfileWebsiteUrl, validateSubscriptionHttpUrl, buildSubscriptionImportPayload, formatFlowCloseError, summarizeFlowCloseReceipt, resolvePowerOrbTapAction, summarizeCloseConnectionsOutcome, isDnsConflictError, validateDnsSavePreconditions, validateBatchCloseInventoryId, formatMobileErrorMessage, resolveMobileLivePollingScope, resolveMobileSessionBytes, resolveMobileConnectionVisualState, shouldApplyLiveSessionUpdate, resolveMobileProxyMode, shouldMobilePowerToggleDisconnect, resolveMobilePowerOpAction, commitPlatformSnapshot, MOBILE_TOAST_DURATION_MS, inferMobileToastTone, createMobileToastPayload, resolveAndroidTunToggleOutcome, applySubscriptionReceiptToProfile, mergeProxyConfigsWithSubscriptions };`,
+    `${jsSlice}\nreturn { CONNECTION_DOG_OPTIONS, isConnectionDogStyle, getConnectionDogLabel, validateRemoteDnsInput, validateOptionalDnsInput, formatDnsServerToRemoteDns, parseDnsExcludeDomains, formatMobileDnsSummary, readMobileDnsFromConfig, createRecommendedMobileDnsDraft, buildMobileDnsDraft, computeDnsSnapshotDigest, checkDnsConcurrency, buildMobileDnsPatch, readEffectiveTunDualStack, readEffectiveTunMtu, readEffectiveTunSniff, readEffectiveTunSniffOverrideDestination, readTunBypassLanFromConfig, mergeBypassLanRules, DEFAULT_URL_TEST_URL, DEFAULT_URL_TEST_TOLERANCE_MS, DEFAULT_LOCAL_PROXY_HOST, DEFAULT_LOCAL_PROXY_PORT, DEFAULT_TUN_MTU, MIN_TUN_MTU, MAX_TUN_MTU, URL_TEST_PRESETS, validateUrlTestUrl, validateUrlTestTolerance, formatUrlTestHostSubtitle, isValidLocalProxyHost, validateLocalProxyEndpoint, buildLocalProxyPartialPatch, buildUrlTestPartialPatch, formatLocalProxyEndpoint, formatMixedEndpointSummary, validateTunMtu, parseCustomBypassRules, extractCustomBypassRules, buildBypassConfigWithCustomRules, OVERVIEW_MBPS_TO_BPS, overviewRateMbToBps, extractMobileSpeedSeries, validateProfileWebsiteUrl, validateSubscriptionHttpUrl, buildSubscriptionImportPayload, formatFlowCloseError, summarizeFlowCloseReceipt, resolvePowerOrbTapAction, summarizeCloseConnectionsOutcome, isDnsConflictError, validateDnsSavePreconditions, validateBatchCloseInventoryId, formatMobileErrorMessage, resolveDisconnectFailureDisposition, resolveMobileLivePollingScope, resolveMobileSessionBytes, resolveMobileConnectionVisualState, shouldApplyLiveSessionUpdate, isNoActiveProxyConfigMessage, resolveMobileProxyMode, resolveMobileProxyModeUnconfirmed, shouldMobilePowerToggleDisconnect, resolveMobilePowerOpAction, commitPlatformSnapshot, MOBILE_TOAST_DURATION_MS, inferMobileToastTone, createMobileToastPayload, resolveAndroidTunToggleOutcome, applySubscriptionReceiptToProfile, mergeProxyConfigsWithSubscriptions, resolveNodeProbeTargets, resolveNodeProbeBannerState, resolveMobileSystemProxySupported, resolveAndroidSystemProxyToggleOutcome, SUBSCRIPTION_SYNC_PROGRESS_EVENT, shouldAutoActivateImportedSubscription, resolveFallbackActivatableProfileId, isAutomaticPolicyGroupKind, resolveNextProgressToastState, formatSubscriptionSyncStageLabel, UNEXPECTED_DISCONNECT_MESSAGE, evaluateUnexpectedDisconnectTransition };`,
   );
   return factory(
     bypassDefaults,
@@ -529,8 +531,9 @@ test('F3/F5/F6/F9/F12/F13: settings views and state.svelte.ts honor data honesty
   assert.match(stateSrc, /openNativeOemBatterySettings\(\)/);
   assert.match(stateSrc, /openNativeAutoStartSettings\(\)/);
 
-  // F6: LogsView reports clipboard failure honestly
-  assert.match(logsView, /await navigator\.clipboard\.writeText/);
+  // F6: LogsView uses unified native clipboard service and reports failure honestly
+  assert.match(logsView, /await copyTextToClipboard\(/);
+  assert.doesNotMatch(logsView, /navigator\.clipboard/);
   assert.match(logsView, /复制失败，请手动长按复制/);
   assert.match(logsView, /filteredLogs\.length > 0/);
 
@@ -545,10 +548,11 @@ test('F3/F5/F6/F9/F12/F13: settings views and state.svelte.ts honor data honesty
     assert.match(src, /disabled:cursor-not-allowed/, `${name} must include disabled:cursor-not-allowed`);
   }
 
-  // F13: AppBypassView distinguishes missing native list vs search miss and hides search when empty
-  assert.match(appBypassView, /暂未获取到手机应用列表/);
+  // F13: AppBypassView supports 3-state Select (all/direct/proxy), real app states, and search miss
+  assert.match(appBypassView, /Select\.Root/);
   assert.match(appBypassView, /未找到匹配的应用/);
-  assert.match(appBypassView, /\{#if hasApps\}/);
+  assert.match(appBypassView, /暂未检测到已安装应用/);
+  assert.match(appBypassView, /\{#if mode === 'all'\}/);
 
   // F9: no data-mobile-compact shrinking buttons in non-chip settings/* (LogsView uses compact chips with 44px pseudo-target & non-overlapping wrap spacing)
   assert.match(logsView, /data-mobile-compact/);
@@ -671,13 +675,13 @@ test('Demo data & MobileAppShell contracts: mode counts, profile kinds, sheet mo
   assert.doesNotMatch(shellSrc, /class="[^"]*\btnum\b[^"]*bg-m-bg/);
   assert.match(shellSrc, /mobileNav\.sheet\.kind === 'profile-add'/);
   assert.match(shellSrc, /mobileNav\.sheet\.kind === 'profile-more'/);
-  assert.match(shellSrc, /mobileApp\.clearToast\(\)/);
+  assert.match(shellSrc, /mobileApp\.clearToast\(\{\s*preserveProgress:\s*true\s*\}\)/);
   assert.doesNotMatch(shellSrc, /<style\b/);
   assert.doesNotMatch(shellSrc, /backdrop-filter|backdrop-blur/);
 });
 
 test('PC Parity: UrlTest validation, preset URLs, tolerance, and host subtitle formatting', () => {
-  assert.equal(helpers.DEFAULT_URL_TEST_URL, 'https://cp.cloudflare.com/generate_204');
+  assert.equal(helpers.DEFAULT_URL_TEST_URL, 'http://cp.cloudflare.com/generate_204');
   assert.equal(helpers.URL_TEST_PRESETS.length, 3);
   assert.deepEqual(
     helpers.URL_TEST_PRESETS.map((p) => p.label),
@@ -689,7 +693,8 @@ test('PC Parity: UrlTest validation, preset URLs, tolerance, and host subtitle f
     assert.equal(res.ok, true, `preset ${preset.label} must be valid`);
   }
 
-  // Exact PC URL validation rejects non-HTTP(S), credentials, hash fragments, and empty strings
+  // The bundled Core only executes HTTP probes. Existing HTTPS addresses are not rewritten.
+  assert.equal(helpers.validateUrlTestUrl('https://cp.cloudflare.com/generate_204').ok, false);
   for (const bad of [
     '',
     '   ',
@@ -864,7 +869,7 @@ test('PC Parity & Plan A Contracts: UrlTestView, MixedPortView, SettingsView, Tu
   assert.doesNotMatch(settingsView, /dnsSummary\.subtitle/);
   assert.match(settingsView, /Fake-IP 模式、远程与直连上游服务器/);
   assert.match(settingsView, /本机监听地址、端口与局域网代理共享/);
-  assert.match(settingsView, /按软件黑白名单设置走代理或直连绕过/);
+  assert.match(settingsView, /设置全部、直连绕过或指定应用代理/);
   assert.match(settingsView, /formatMixedEndpointSummary\(/);
   assert.match(settingsView, /启动后自动连接/);
   assert.match(settingsView, /mobileApp\.autoConnectEnabled/);
@@ -1397,7 +1402,11 @@ test('P1-5 & P2-3: PowerOrb never blocks disconnecting when profiles list is emp
   const batterySrc = readFileSync('src/lib/components/mobile-v2/settings/BatteryView.svelte', 'utf8');
 
   assert.match(homeSrc, /resolvePowerOrbTapAction\(/);
-  assert.match(homeSrc, /mobileNav\.openProfiles\(\{ openAdd: true \}\)/);
+  assert.match(homeSrc, /mobileNav\.openProfileAddSheet\('remote'\)/);
+  assert.doesNotMatch(homeSrc, /mobileNav\.openProfiles\(\{ openAdd: true/);
+  const shellSrcForImport = readFileSync('src/lib/components/mobile-v2/MobileAppShell.svelte', 'utf8');
+  assert.match(shellSrcForImport, /mobileNav\.openProfileAddSheet\(tab \?\? 'remote'\)/);
+  assert.doesNotMatch(shellSrcForImport, /mobileNav\.openProfiles\(\{ openAdd: true/);
   assert.match(stateSrc, /if \(!this\.isConnected && !this\.isConnecting && this\.profiles\.length === 0\)/);
   assert.match(batterySrc, /lastBatterySettingsTarget === 'oem'/);
   assert.match(batterySrc, /已打开系统电池\/应用设置，请手动设为无限制/);
@@ -2067,10 +2076,10 @@ test('Re-audit P1 + P2 fixes: partial-field saves, initialLoaded gate, stale-rou
     empty: false,
   });
   assert.deepEqual(
-    helpers.buildUrlTestPartialPatch({ url: 'https://cp.cloudflare.com/generate_204' }),
+    helpers.buildUrlTestPartialPatch({ url: 'http://cp.cloudflare.com/generate_204' }),
     {
       ok: true,
-      patch: { url: 'https://cp.cloudflare.com/generate_204' },
+      patch: { url: 'http://cp.cloudflare.com/generate_204' },
       empty: false,
     },
   );
@@ -2703,7 +2712,6 @@ test('DeepSeek QA fixes (#1, #2, #3, #4, #6, #7), AppBypassView segmented height
     'src/lib/components/mobile-v2/nodes/NodesView.svelte',
     'src/lib/components/mobile-v2/nodes/NodeSearchView.svelte',
     'src/lib/components/mobile-v2/nodes/GroupDetailView.svelte',
-    'src/lib/components/mobile-v2/nodes/NodeProbeView.svelte',
     'src/lib/components/mobile-v2/home/TrafficStatsView.svelte',
   ]) {
     const src = readFileSync(file, 'utf8');
@@ -2804,13 +2812,13 @@ test('DeepSeek QA fixes (#1, #2, #3, #4, #6, #7), AppBypassView segmented height
     /@layer\s+base\s*\{\s*h1,\s*h2,\s*h3,\s*h4\s*\{\s*text-wrap:\s*balance;\s*\}\s*p\s*\{\s*text-wrap:\s*pretty;\s*\}\s*\}/,
   );
 
-  // #6: Plain-language copy & AppBypassView segmented height
+  // #6: Plain-language copy & AppBypassView 3-state Select (replaces legacy unimplemented placeholder)
   const appBypassView = readFileSync('src/lib/components/mobile-v2/settings/AppBypassView.svelte', 'utf8');
   assert.doesNotMatch(appBypassView, /SegmentedControl\.Item[^>]*\bh-11\b/);
-  assert.match(appBypassView, /暂未获取到手机应用列表/);
-  assert.match(appBypassView, /分应用代理暂未开放，后续版本将支持按应用选择走代理或直连。/);
-  assert.match(appBypassView, /该功能暂未开放，当前选项仅保存在本机。/);
-  assert.doesNotMatch(appBypassView, /Android 原生应用列表桥接|待内核支持/);
+  assert.match(appBypassView, /全部应用走代理/);
+  assert.match(appBypassView, /APP_BYPASS_MODE_OPTIONS/);
+  assert.match(appBypassView, /mobileApp\.loadInstalledApps/);
+  assert.doesNotMatch(appBypassView, /Android 原生应用列表桥接|待内核支持|分应用代理暂未开放/);
 
   const connsView = readFileSync('src/lib/components/mobile-v2/connections/ConnectionsView.svelte', 'utf8');
   const connDetailView = readFileSync('src/lib/components/mobile-v2/connections/ConnectionDetailView.svelte', 'utf8');
@@ -3141,7 +3149,6 @@ test('Merged 2A, Site ICO, 32-char limit, sing-box UpdateView, and Dual-Audit Fr
     assert.match(readFileSync(sheetCaller, 'utf8'), /<Sheet\.Content[^>]*variant="mobile"/, `${sheetCaller} must pass variant="mobile"`);
   }
   for (const progressCaller of [
-    'src/lib/components/mobile-v2/nodes/NodeProbeView.svelte',
     'src/lib/components/mobile-v2/home/TrafficStatsView.svelte',
   ]) {
     assert.match(readFileSync(progressCaller, 'utf8'), /<Progress[^>]*variant="mobile"/, `${progressCaller} must pass variant="mobile"`);
@@ -3377,26 +3384,95 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
     { mode: 'strip' },
   );
   const ua = new Function(
-    `${uaJs}\nreturn { SUBSCRIPTION_USER_AGENT_PRESETS, isSubscriptionUserAgentPreset, formatSubscriptionUserAgentLabel };`,
+    `${uaJs}\nreturn { AUTO_SUBSCRIPTION_USER_AGENT_CLIENTS, AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY, SUBSCRIPTION_USER_AGENT_PRESETS, predictAutoSubscriptionUserAgent, isSubscriptionUserAgentPreset, formatSubscriptionUserAgentLabel };`,
   )();
 
+  assert.deepEqual(ua.AUTO_SUBSCRIPTION_USER_AGENT_CLIENTS, [
+    'Clash.Meta',
+    'Mihomo',
+    'Clash Verge',
+    'sing-box',
+    'v2rayN',
+    'Shadowrocket',
+    'Surge',
+    'Zero',
+  ]);
+  assert.equal(
+    ua.AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY,
+    'Clash.Meta · Mihomo · Clash Verge · sing-box · v2rayN · Shadowrocket · Surge · Zero',
+  );
   assert.deepEqual(
-    ua.SUBSCRIPTION_USER_AGENT_PRESETS.map((p) => [p.value, p.label]),
+    ua.SUBSCRIPTION_USER_AGENT_PRESETS.map((p) => [p.value, p.label, p.description]),
     [
-      ['', '自动（智能识别主流客户端）'],
-      ['Clash.Meta', 'Clash Meta / Mihomo'],
-      ['mihomo/1.19.28', 'Mihomo (1.19)'],
-      ['clash-verge/v2.2.3', 'Clash Verge'],
-      ['sing-box/1.11.0', 'sing-box'],
-      ['v2rayN/7.0', 'v2rayN'],
-      ['Shadowrocket/2099', 'Shadowrocket'],
-      ['Zero/0.0.3', 'Zero/0.0.3'],
+      ['', '自动（智能识别主流客户端）', `可识别：${ua.AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY}`],
+      ['Clash.Meta', 'Clash Meta / Mihomo', 'Clash.Meta'],
+      ['mihomo/1.19.28', 'Mihomo (1.19)', 'mihomo/1.19.28'],
+      ['clash-verge/v2.2.3', 'Clash Verge', 'clash-verge/v2.2.3'],
+      ['sing-box/1.11.0', 'sing-box', 'sing-box/1.11.0'],
+      ['v2rayN/7.0', 'v2rayN', 'v2rayN/7.0'],
+      ['Shadowrocket/2099', 'Shadowrocket', 'Shadowrocket/2099'],
+      ['Surge/5', 'Surge', 'Surge/5'],
+      ['Zero/0.0.3', 'Zero', 'Zero/0.0.3'],
     ],
   );
+  assert.equal(ua.predictAutoSubscriptionUserAgent(''), 'Clash.Meta');
+  assert.equal(
+    ua.predictAutoSubscriptionUserAgent('https://sub.example.com/api?target=singbox&token=demo'),
+    'sing-box/1.11.0',
+  );
+  assert.equal(
+    ua.predictAutoSubscriptionUserAgent('https://sub.example.com/sing-box/profile'),
+    'sing-box/1.11.0',
+  );
+  assert.equal(
+    ua.predictAutoSubscriptionUserAgent('https://sub.example.com/api?id=1&sb'),
+    'sing-box/1.11.0',
+  );
+  assert.equal(
+    ua.predictAutoSubscriptionUserAgent('https://sub.example.com/api?sub=v2ray'),
+    'v2rayN/7.0',
+  );
+  assert.equal(
+    ua.predictAutoSubscriptionUserAgent('https://sub.example.com/api?token=demo&b64'),
+    'v2rayN/7.0',
+  );
+  assert.equal(
+    ua.predictAutoSubscriptionUserAgent('https://sub.example.com/shadowrocket/sub'),
+    'Shadowrocket/2099',
+  );
+  assert.equal(
+    ua.predictAutoSubscriptionUserAgent('https://sub.example.com/surge/profile.conf'),
+    'Surge/5',
+  );
+  assert.equal(
+    ua.predictAutoSubscriptionUserAgent('https://sub.example.com/api?token=sbox-plain'),
+    'Clash.Meta',
+  );
   assert.equal(ua.formatSubscriptionUserAgentLabel(''), '自动（智能识别主流客户端）');
-  assert.equal(ua.formatSubscriptionUserAgentLabel('Clash.Meta'), 'Clash Meta / Mihomo');
-  assert.equal(ua.formatSubscriptionUserAgentLabel('mihomo/1.19.28'), 'Mihomo (1.19)');
+  assert.equal(
+    ua.formatSubscriptionUserAgentLabel('', { url: '' }),
+    '自动 · 默认优先 Clash.Meta',
+  );
+  assert.equal(
+    ua.formatSubscriptionUserAgentLabel('', { url: 'https://sub.example.com/sub' }),
+    '自动 · 优先 Clash.Meta',
+  );
+  assert.equal(
+    ua.formatSubscriptionUserAgentLabel('', { url: 'https://sub.example.com/api?target=singbox' }),
+    '自动 · 优先 sing-box/1.11.0',
+  );
+  assert.equal(
+    ua.formatSubscriptionUserAgentLabel('', {
+      url: 'https://sub.example.com/sub',
+      lastResolvedUserAgent: 'Clash.Meta',
+    }),
+    '自动 · 已识别 Clash.Meta',
+  );
+  assert.equal(ua.formatSubscriptionUserAgentLabel('Clash.Meta'), 'Clash Meta / Mihomo（Clash.Meta）');
+  assert.equal(ua.formatSubscriptionUserAgentLabel('mihomo/1.19.28'), 'Mihomo (1.19)（mihomo/1.19.28）');
+  assert.equal(ua.formatSubscriptionUserAgentLabel('Surge/5'), 'Surge（Surge/5）');
   assert.equal(ua.isSubscriptionUserAgentPreset('mihomo/1.19.28'), true);
+  assert.equal(ua.isSubscriptionUserAgentPreset('Surge/5'), true);
   assert.equal(ua.formatSubscriptionUserAgentLabel('CustomClient/9.9'), 'CustomClient/9.9');
   assert.equal(ua.isSubscriptionUserAgentPreset('CustomClient/9.9'), false);
 
@@ -3522,7 +3598,11 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   ]) {
     assert.match(src, /SUBSCRIPTION_USER_AGENT_PRESETS/, `${name} must reuse SUBSCRIPTION_USER_AGENT_PRESETS`);
     assert.match(src, /formatSubscriptionUserAgentLabel/, `${name} must reuse formatSubscriptionUserAgentLabel`);
+    assert.match(src, /AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY/, `${name} must display AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY`);
+    assert.match(src, /可识别：\{AUTO_SUBSCRIPTION_USER_AGENT_SUMMARY\}/, `${name} must show recognizable clients directly`);
+    assert.match(src, /\{preset\.description\}/, `${name} must show each preset actual UA string or auto chain`);
   }
+  assert.match(detailViewSrc, /lastResolvedUserAgent/);
   assert.match(detailViewSrc, /isSubscriptionUserAgentPreset/);
   assert.match(detailViewSrc, /当前自定义：/);
 
@@ -5858,10 +5938,30 @@ test('Android SystemWebView BarcodeDetector crash guard & mobile connect/uptime 
       }
     };
     assert.equal(qrScanner.isBarcodeDetectorSupported(), false);
+    // In headless Node without canvas, detector is null; with a browser/WebView canvas it falls back to pure TS decoder without touching GMS BarcodeDetector.
     assert.equal(await qrScanner.isQrBarcodeDetectorAvailable(), false);
     assert.equal(qrScanner.createQrBarcodeDetector(), null);
     assert.equal(formatsCalled, 0, 'must never invoke BarcodeDetector.getSupportedFormats on Android WebView');
     assert.equal(ctorCalled, 0, 'must never construct BarcodeDetector on Android WebView');
+
+    const prevDocument = globalThis.document;
+    try {
+      globalThis.document = {
+        createElement(tag) {
+          assert.equal(tag, 'canvas');
+          return { width: 0, height: 0, getContext: () => null };
+        },
+      };
+      assert.equal(qrScanner.isBarcodeDetectorSupported(), false);
+      assert.equal(await qrScanner.isQrBarcodeDetectorAvailable(), true);
+      const localDetector = qrScanner.createQrBarcodeDetector();
+      assert.ok(localDetector && typeof localDetector.detect === 'function');
+      assert.equal(formatsCalled, 0, 'pure TS fallback must never touch GMS BarcodeDetector.getSupportedFormats');
+      assert.equal(ctorCalled, 0, 'pure TS fallback must never construct GMS BarcodeDetector');
+    } finally {
+      if (prevDocument === undefined) delete globalThis.document;
+      else globalThis.document = prevDocument;
+    }
   } finally {
     if (prevBarcodeDetector === undefined) delete globalThis.BarcodeDetector;
     else globalThis.BarcodeDetector = prevBarcodeDetector;
@@ -6070,6 +6170,80 @@ test('GPT R3-5: mapProxyModeStatus and mobileApp.proxyMode preserve null (unconf
       proxyModeStatus: mappedGlobal,
     }),
     'global',
+  );
+
+  // 3b. Idle cold-start / no active profile defaults cleanly to 'rule' (never shows "no active proxy config").
+  assert.equal(
+    helpers.resolveMobileProxyMode({
+      demoMode: false,
+      demoProxyMode: 'rule',
+      proxyModeStatus: { currentMode: null, message: 'no active proxy config' },
+      hasActiveProfile: false,
+      isConnected: false,
+    }),
+    'rule',
+  );
+  assert.equal(
+    helpers.resolveMobileProxyMode({
+      demoMode: false,
+      demoProxyMode: 'rule',
+      proxyModeStatus: null,
+      hasActiveProfile: false,
+      isConnected: false,
+    }),
+    'rule',
+  );
+  assert.equal(
+    helpers.resolveMobileProxyModeUnconfirmed({
+      demoMode: false,
+      proxyModeStatus: { currentMode: null, message: 'no active proxy config' },
+      hasActiveProfile: false,
+      isConnected: false,
+    }),
+    false,
+  );
+  // Active profile or live connection with unconfirmed mode still fails closed (null + unconfirmed=true).
+  assert.equal(
+    helpers.resolveMobileProxyMode({
+      demoMode: false,
+      demoProxyMode: 'rule',
+      proxyModeStatus: { currentMode: null, message: 'route parse error' },
+      hasActiveProfile: true,
+      isConnected: false,
+    }),
+    null,
+  );
+  assert.equal(
+    helpers.resolveMobileProxyModeUnconfirmed({
+      demoMode: false,
+      proxyModeStatus: { currentMode: null, message: 'route parse error' },
+      hasActiveProfile: true,
+      isConnected: false,
+    }),
+    true,
+  );
+  assert.equal(
+    helpers.resolveMobileProxyMode({
+      demoMode: false,
+      demoProxyMode: 'rule',
+      proxyModeStatus: { currentMode: null, message: 'no active proxy config' },
+      hasActiveProfile: false,
+      isConnected: true,
+    }),
+    null,
+  );
+  assert.equal(
+    helpers.resolveMobileProxyModeUnconfirmed({
+      demoMode: false,
+      proxyModeStatus: { currentMode: null, message: 'no active proxy config' },
+      hasActiveProfile: false,
+      isConnected: true,
+    }),
+    true,
+  );
+  assert.equal(
+    helpers.formatMobileErrorMessage('no active proxy config', 'fallback'),
+    '尚未导入可用配置',
   );
 
   // HomeView binds empty string when null (highlighting no fake segment) and displays "未确认".
@@ -6530,7 +6704,7 @@ test('HomeView plain side-by-side System Proxy + TUN toggles and independent pow
   assert.match(pairSection, /mobileApp\.setTunEnabled/);
   assert.match(pairSection, /disabled=\{systemProxyUnsupported\}/);
   assert.match(pairSection, /disabled=\{vpnUnsupported\}/);
-  assert.match(homeSrc, /systemProxyUnsupported \? '暂不支持'/);
+  assert.match(homeSrc, /systemProxyUnsupported[\s\S]*?'需 Android 10\+'[\s\S]*?'暂不支持'/);
   assert.doesNotMatch(pairSection, /ChevronRight/, 'plain capture cards must not show chevrons');
 
   // 2. Frontend independence: tunEnabled reflects runtime only; togglePower never calls desktop Lite guiState.connect/disconnect
@@ -6615,7 +6789,13 @@ test('Kubai top status toast: tone inference, 3s lifecycle, top-center visual co
   // 1. Pure toast helper semantics & 3s auto-dismiss duration
   assert.equal(helpers.MOBILE_TOAST_DURATION_MS, 3000);
   assert.equal(helpers.inferMobileToastTone('已连接'), 'success');
+  assert.equal(helpers.inferMobileToastTone('代理连接已建立'), 'success');
   assert.equal(helpers.inferMobileToastTone('已断开'), 'off');
+  assert.equal(helpers.inferMobileToastTone('代理连接已断开'), 'off');
+  assert.equal(helpers.inferMobileToastTone('已停止节点延迟测速'), 'off');
+  assert.equal(helpers.inferMobileToastTone('节点延迟测速已完成'), 'info');
+  assert.equal(helpers.inferMobileToastTone('节点延迟测速未成功'), 'error');
+  assert.equal(helpers.inferMobileToastTone('节点延迟测速已超时'), 'error');
   assert.equal(helpers.inferMobileToastTone('系统代理已开启'), 'info');
   assert.equal(helpers.inferMobileToastTone('系统代理已关闭'), 'off');
   assert.equal(helpers.inferMobileToastTone('TUN 模式已开启'), 'info');
@@ -6626,9 +6806,9 @@ test('Kubai top status toast: tone inference, 3s lifecycle, top-center visual co
   assert.equal(helpers.inferMobileToastTone('已复制订阅链接'), 'info');
   assert.equal(helpers.inferMobileToastTone('已关闭 1 条，2 条断开失败'), 'error');
 
-  assert.deepEqual(helpers.createMobileToastPayload(1, '已连接', { tone: 'success' }), {
+  assert.deepEqual(helpers.createMobileToastPayload(1, '代理连接已建立', { tone: 'success' }), {
     id: 1,
-    message: '已连接',
+    message: '代理连接已建立',
     tone: 'success',
   });
   assert.deepEqual(helpers.createMobileToastPayload(2, '已切换配置为', '主力订阅'), {
@@ -6651,15 +6831,18 @@ test('Kubai top status toast: tone inference, 3s lifecycle, top-center visual co
   assert.doesNotMatch(shellSrc, /from '@lucide\/svelte'/, 'MobileAppShell toast must replace lucide Info icon');
   assert.match(shellSrc, /\{#key activeToast\.id\}/);
   assert.match(shellSrc, /animate-m-toast-in/);
+  assert.match(shellSrc, /min-w-\[164px\]/);
   assert.match(shellSrc, /rounded-\[16px\]/);
   assert.match(shellSrc, /from-\[#FFFFFF\] to-\[#F7F9FC\]/);
   assert.match(shellSrc, /border-\[rgba\(214,219,227,0\.95\)\]/);
   assert.match(shellSrc, /bg-\[#E7F8EE\] text-\[#1F9D4D\]/);
   assert.match(shellSrc, /bg-\[#E8F1FF\] text-\[#007AFF\]/);
-  assert.match(shellSrc, /bg-\[#EEF0F3\] text-\[#8B9098\]/);
+  assert.match(shellSrc, /bg-\[#EDF0F5\] text-\[#647082\]/);
   assert.match(shellSrc, /bg-\[#FFECEA\] text-\[#D70015\]/);
   assert.match(shellSrc, /M5 12\.5l4\.2 4\.2L19 7\.2/);
-  assert.match(shellSrc, /M6\.5 12h11/);
+  assert.match(shellSrc, /M12 3\.5v7\.5/, 'off toast must render Power icon stem instead of dash');
+  assert.match(shellSrc, /M17\.2 6\.6a7\.5 7\.5 0 1 1-10\.4 0/, 'off toast must render Power icon arc');
+  assert.doesNotMatch(shellSrc, /M6\.5 12h11/, 'off toast must no longer render raw horizontal dash');
   assert.match(appCss, /@keyframes m-toast-in/);
   assert.match(appCss, /translateY\(-12px\)/);
 
@@ -6670,8 +6853,9 @@ test('Kubai top status toast: tone inference, 3s lifecycle, top-center visual co
   assert.doesNotMatch(toastMarkup, /<button\b/, 'Kubai status toast must contain no buttons');
 
   // 3. Connect / disconnect / system proxy / TUN success & preserved failure toasts in state.svelte.ts
-  assert.match(stateSrc, /this\.showToast\('已连接', \{ tone: 'success' \}\)/);
-  assert.match(stateSrc, /this\.showToast\('已断开', \{ tone: 'off' \}\)/);
+  assert.match(stateSrc, /this\.showToast\('代理连接已建立', \{ tone: 'success' \}\)/);
+  assert.match(stateSrc, /this\.showToast\('代理连接已断开', \{ tone: 'off' \}\)/);
+  assert.doesNotMatch(stateSrc, /this\.showToast\('(?:已断开|已连接|测速完成|测速失败|测速超时|已停止测速)'/);
   assert.match(stateSrc, /enabled \? '系统代理已开启' : '系统代理已关闭'/);
   assert.match(stateSrc, /enabled \? 'TUN 模式已开启' : 'TUN 模式已关闭'/);
   assert.match(stateSrc, /this\.showToast\(res\.message \|\| '系统代理切换失败', \{ tone: 'error' \}\)/);
@@ -8827,8 +9011,9 @@ test('Re-push audit fixes #1-#3 & #5: Android TUN follow-up override, partial tr
   );
   assert.match(
     nodeSummarySection,
-    /mobileApp\.isConnected\s*\?\s*latencyColorClass\s*:\s*'text-m-muted'/,
+    /data-home-node-last-latency=""[\s\S]*?class="font-num tnum flex-none \{latencyColorClass\}"/,
   );
+  assert.match(nodeSummarySection, /text-m-red-text">\s*\{formatLatencyText\(/);
 });
 
 test('Traffic Stats redesign: period dropdown, custom date inputs, node/app/rule distributions, honest empty periods, and drill-down isolation', async () => {
@@ -9096,4 +9281,981 @@ test('Traffic Stats redesign: period dropdown, custom date inputs, node/app/rule
     '香港 01': { downloadBytes: 5_800_000_000, uploadBytes: 910_000_000 },
     '日本 02': { downloadBytes: 2_920_000_000, uploadBytes: 0 },
   });
+});
+
+test('mobile-v2 node probe uses outbound kind, filters invalid tags, and reports terminal/failure states honestly', () => {
+  const dnsConfigHelpers = loadPureDnsConfigHelpers();
+  const coreErrorHelpers = loadPureCoreErrorHelpers();
+  const helpers = loadPureHelpersFromState(dnsConfigHelpers, coreErrorHelpers);
+
+  // 1. startNodeProbe must dispatch kind: 'outbound' (never 'manual_policy' for node lists)
+  assert.match(stateSrc, /startProbeJob\(\{\s*kind:\s*'outbound',\s*targetTags:\s*members\s*\}\)/);
+  assert.doesNotMatch(stateSrc, /startProbeJob\(\{\s*kind:\s*'manual_policy'/);
+
+  // 2. Target resolution recursively expands nested sub-policy groups (cycle-safe), deduplicates, and filters built-in non-proxy tags
+  const groups = [
+    { name: 'Proxy', kind: 'SELECTOR', selected: 'HK-01', lastProbeAtMs: 0, members: ['Auto', 'direct', 'block', 'reject', 'HK-01', 'JP-01', 'HK-01', ''] },
+    { name: 'Auto', kind: 'URLTEST', selected: 'HK-01', lastProbeAtMs: 0, members: ['HK-01', 'JP-01'] },
+    { name: 'NestedOnly', kind: 'SELECTOR', selected: 'SubA', lastProbeAtMs: 0, members: ['SubA', 'SubB', 'direct'] },
+    { name: 'SubA', kind: 'URLTEST', selected: 'HK-01', lastProbeAtMs: 0, members: ['HK-01', 'SubB'] },
+    { name: 'SubB', kind: 'FALLBACK', selected: 'SG-01', lastProbeAtMs: 0, members: ['SG-01', 'SubA'] },
+  ];
+  const nodes = [
+    { id: 'HK-01', tag: 'HK-01', protocol: 'vless', transport: 'TCP', security: 'TLS', delayMs: null, alive: true, groups: ['Proxy', 'Auto', 'SubA'], sessionUploadBytes: 0, sessionDownloadBytes: 0, todayUploadBytes: 0, todayDownloadBytes: 0, latencyHistory: [] },
+    { id: 'JP-01', tag: 'JP-01', protocol: 'trojan', transport: 'TCP', security: 'TLS', delayMs: null, alive: true, groups: ['Proxy', 'Auto'], sessionUploadBytes: 0, sessionDownloadBytes: 0, todayUploadBytes: 0, todayDownloadBytes: 0, latencyHistory: [] },
+    { id: 'SG-01', tag: 'SG-01', protocol: 'ss', transport: 'TCP', security: 'none', delayMs: null, alive: true, groups: ['SubB'], sessionUploadBytes: 0, sessionDownloadBytes: 0, todayUploadBytes: 0, todayDownloadBytes: 0, latencyHistory: [] },
+  ];
+  assert.deepEqual(
+    helpers.resolveNodeProbeTargets({ groupName: 'Proxy', groups, nodes }),
+    ['HK-01', 'JP-01'],
+  );
+  assert.deepEqual(
+    helpers.resolveNodeProbeTargets({ groupName: 'NestedOnly', groups, nodes }),
+    ['HK-01', 'SG-01'],
+    'nested subgroup-only policy group must recursively collect unique leaf outbounds without infinite loops',
+  );
+  assert.deepEqual(
+    helpers.resolveNodeProbeTargets({ targetTags: ['block', 'HK-01', 'HK-01', 'direct'], groups, nodes }),
+    ['HK-01'],
+  );
+
+  // 3. Banner state must NEVER claim "已中止测速" when all nodes finished with state === 'failed'
+  assert.deepEqual(
+    helpers.resolveNodeProbeBannerState({
+      running: false,
+      aborted: false,
+      terminalState: 'failed',
+      done: 5,
+      total: 5,
+    }),
+    { isAborted: false, title: '测速完成 · 全部超时' },
+  );
+  assert.deepEqual(
+    helpers.resolveNodeProbeBannerState({
+      running: false,
+      aborted: false,
+      terminalState: 'timed_out',
+      done: 2,
+      total: 5,
+    }),
+    { isAborted: false, title: '测速超时' },
+  );
+  assert.deepEqual(
+    helpers.resolveNodeProbeBannerState({
+      running: false,
+      aborted: true,
+      terminalState: 'aborted',
+      done: 2,
+      total: 5,
+    }),
+    { isAborted: true, title: '已中止测速' },
+  );
+  assert.deepEqual(
+    helpers.resolveNodeProbeBannerState(
+      { running: false, aborted: false, terminalState: 'completed', done: 5, total: 5 },
+      false,
+    ),
+    { isAborted: false, title: '测速完成' },
+  );
+
+  // 4. Failure reason classification & formatting distinguishes timeout vs unreachable vs failed
+  const helpersSrc = readFileSync('src/lib/features/mobile-v2/helpers.ts', 'utf8');
+  const clsStart = helpersSrc.indexOf('export type LatencyTone =');
+  const clsEnd = helpersSrc.indexOf('export interface SplitRate {');
+  const clsJs = stripTypeScriptTypes(
+    helpersSrc.slice(clsStart, clsEnd).replace(/\bexport\s+(?=(?:type|function)\b)/g, ''),
+    { mode: 'strip' },
+  );
+  const { classifyProbeFailure, formatLatencyText, latencyTone } = new Function(
+    `${clsJs}\nreturn { classifyProbeFailure, formatLatencyText, latencyTone };`,
+  )();
+  assert.equal(classifyProbeFailure('节点延迟测速超时'), 'timeout');
+  assert.equal(classifyProbeFailure('urltest probe timed out'), 'timeout');
+  assert.equal(classifyProbeFailure('tls handshake failed'), 'unreachable');
+  assert.equal(classifyProbeFailure('api_error:NotFound'), 'failed');
+  // Runtime-stopped / disconnected errors must NEVER impersonate network unreachability ('unreachable')
+  for (const stoppedMsg of [
+    'mobile runtime is not running',
+    'not_running',
+    'core_not_running',
+    'connection_closed',
+    '内核未启动',
+    '代理未运行',
+    '请先开启代理连接后再测速',
+  ]) {
+    const kind = classifyProbeFailure(stoppedMsg);
+    assert.notEqual(kind, 'unreachable', `expected ${stoppedMsg} not to classify as unreachable`);
+    assert.equal(kind, 'failed');
+  }
+  assert.equal(formatLatencyText(-1, false, 'timeout'), '超时');
+  assert.equal(formatLatencyText(-1, false, 'unreachable'), '超时');
+  assert.equal(formatLatencyText(-1, false, 'failed'), '失败');
+  assert.equal(formatLatencyText(88, true, null), '88ms');
+  for (const [ms, tone] of [[1, 'ok'], [453, 'ok'], [499, 'ok'], [500, 'mid'], [1000, 'mid'], [1001, 'slow'], [-1, 'bad'], [NaN, 'bad']]) {
+    assert.equal(latencyTone(ms, true), tone, `${ms} ms`);
+  }
+  assert.equal(latencyTone(453, false), 'bad');
+
+  // 5. Offline direct node probing must NOT block, standalone NodeProbeView is removed, and in-place probe UX + 3-state button + Kubai progress toast are wired
+  const startNodeProbeStart = stateSrc.indexOf('startNodeProbe(groupName?: string, targetTags?: string[])');
+  const startNodeProbeEnd = stateSrc.indexOf('stopNodeProbe(notify = true, aborted?: boolean)', startNodeProbeStart);
+  assert.ok(startNodeProbeStart > 0 && startNodeProbeEnd > startNodeProbeStart);
+  const startNodeProbeBody = stateSrc.slice(startNodeProbeStart, startNodeProbeEnd);
+  assert.doesNotMatch(startNodeProbeBody, /if\s*\(\s*!this\.demoMode\s*&&\s*!this\.isConnected\s*\)/);
+  assert.doesNotMatch(startNodeProbeBody, /requiresConnection:\s*true/);
+  assert.doesNotMatch(startNodeProbeBody, /请先开启代理连接后再测速/);
+  assert.match(startNodeProbeBody, /beginProgressToast\(/);
+  assert.match(stateSrc, /completeProgressToast\(/);
+  assert.match(stateSrc, /isNodeProbing\(tag: string\)/);
+  assert.match(stateSrc, /isGroupProbing\(groupName: string\)/);
+
+  assert.equal(
+    existsSync('src/lib/components/mobile-v2/nodes/NodeProbeView.svelte'),
+    false,
+    'standalone NodeProbeView.svelte must be deleted',
+  );
+  const navSrc = readFileSync('src/lib/features/mobile-v2/navigation.svelte.ts', 'utf8');
+  const shellSrc = readFileSync('src/lib/components/mobile-v2/MobileAppShell.svelte', 'utf8');
+  const nodesViewSrc = readFileSync('src/lib/components/mobile-v2/nodes/NodesView.svelte', 'utf8');
+  const groupDetailSrc = readFileSync('src/lib/components/mobile-v2/nodes/GroupDetailView.svelte', 'utf8');
+  assert.doesNotMatch(navSrc, /'node-probe'/);
+  assert.doesNotMatch(shellSrc, /NodeProbeView|'node-probe'/);
+  assert.doesNotMatch(nodesViewSrc, /'node-probe'/);
+  assert.doesNotMatch(groupDetailSrc, /'node-probe'/);
+
+  // NodesView: group header right icon opens group-detail with ChevronRight (not Zap), top-right Zap probes in place
+  assert.match(nodesViewSrc, /aria-label=\{`查看分组详情 \$\{group\.name\}`\}/);
+  assert.match(nodesViewSrc, /mobileNav\.open\('group-detail', \{ group: group\.name \}\)/);
+  assert.match(nodesViewSrc, /mobileApp\.isNodeProbing\(/);
+  assert.match(nodesViewSrc, /mobileApp\.isGroupProbing\(/);
+
+  // GroupDetailView: 3-state probe button (测速 -> 测速中 -> 重测), recursive selected node, subgroup probing & latency
+  assert.match(groupDetailSrc, /data-group-probe-state=\{isProbingGroup \? 'probing' : hasProbeRecord \? 'reprobe' : 'idle'\}/);
+  assert.match(groupDetailSrc, /<span>测速中<\/span>/);
+  assert.match(groupDetailSrc, /<span>重测<\/span>/);
+  assert.match(groupDetailSrc, /<span>测速<\/span>/);
+  assert.match(groupDetailSrc, /resolveGroupSelectedNode\(/);
+  assert.match(groupDetailSrc, /mobileApp\.isGroupProbing\(member\.subGroup\.name\)/);
+  assert.match(groupDetailSrc, /formatLatencyText\(member\.node\.delayMs,\s*member\.node\.alive,\s*member\.node\.probeErrorKind\)/);
+});
+
+test('mobile-v2 Android 10+ system proxy capability and toggle outcome are authoritative', () => {
+  const dnsConfigHelpers = loadPureDnsConfigHelpers();
+  const coreErrorHelpers = loadPureCoreErrorHelpers();
+  const helpers = loadPureHelpersFromState(dnsConfigHelpers, coreErrorHelpers);
+
+  // Android 10+ (API 29+) reports systemProxySupported=true from native platform snapshot
+  assert.equal(
+    helpers.resolveMobileSystemProxySupported({ mobile: true, systemProxySupported: true }, false),
+    true,
+  );
+  // Android < 10 (API < 29) reports systemProxySupported=false
+  assert.equal(
+    helpers.resolveMobileSystemProxySupported({ mobile: true, systemProxySupported: false }, false),
+    false,
+  );
+  // Desktop reports systemProxySupported=true
+  assert.equal(
+    helpers.resolveMobileSystemProxySupported({ mobile: false, systemProxySupported: true }, false),
+    true,
+  );
+  // Legacy fallback without explicit field
+  assert.equal(
+    helpers.resolveMobileSystemProxySupported({ mobile: true }, false),
+    false,
+  );
+
+  // Confirmed Android enable/disable outcomes
+  assert.deepEqual(
+    helpers.resolveAndroidSystemProxyToggleOutcome({
+      desiredEnabled: true,
+      receipt: { enabled: true, host: '127.0.0.1', port: 7890 },
+      refreshedEnabled: true,
+      refreshError: null,
+    }),
+    { confirmed: true, message: '系统代理已开启', tone: 'info' },
+  );
+  assert.deepEqual(
+    helpers.resolveAndroidSystemProxyToggleOutcome({
+      desiredEnabled: false,
+      receipt: { enabled: false, host: '', port: 0 },
+      refreshedEnabled: false,
+      refreshError: null,
+    }),
+    { confirmed: true, message: '系统代理已关闭', tone: 'off' },
+  );
+  // Fail-closed when refreshed state disagrees with desired state
+  assert.equal(
+    helpers.resolveAndroidSystemProxyToggleOutcome({
+      desiredEnabled: true,
+      receipt: { enabled: true, host: '127.0.0.1', port: 7890 },
+      refreshedEnabled: false,
+      refreshError: null,
+    }).confirmed,
+    false,
+  );
+
+  assert.doesNotMatch(stateSrc, /get systemProxySupported\(\): boolean \{\s*if \(this\.demoMode\) return true;\s*return !this\.platform\?\.mobile;/);
+  assert.match(stateSrc, /resolveMobileSystemProxySupported\(this\.platform, this\.demoMode\)/);
+  assert.match(stateSrc, /enableSystemProxyCommand\(\)/);
+  assert.match(stateSrc, /disableSystemProxyCommand\(\)/);
+});
+
+test('Disconnect error mapping hides raw internal codes and never reconnects on retry', () => {
+  const dnsConfigHelpers = loadPureDnsConfigHelpers();
+  const coreErrorHelpers = loadPureCoreErrorHelpers();
+  const helpers = loadPureHelpersFromState(dnsConfigHelpers, coreErrorHelpers);
+  const stateSrc = readFileSync('src/lib/features/mobile-v2/state.svelte.ts', 'utf8');
+
+  // 1. Raw snake_case internal codes must map to friendly Chinese copy
+  const stopMsg = helpers.formatMobileErrorMessage('runtime_stop_failed', '断开 VPN 失败，请重试');
+  assert.equal(stopMsg, '停止代理内核时出现异常，请确认当前连接状态');
+  assert.doesNotMatch(stopMsg, /runtime_stop_failed/);
+
+  const objStopMsg = helpers.formatMobileErrorMessage(
+    { code: 'result_unknown', message: 'runtime_stop_failed' },
+    '断开 VPN 失败，请重试',
+  );
+  assert.equal(objStopMsg, '停止代理内核时出现异常，请确认当前连接状态');
+
+  const prefixedStopMsg = helpers.formatMobileErrorMessage(
+    'Android VPN stop failed: runtime_tun_stop_failed',
+    '断开 VPN 失败，请重试',
+  );
+  assert.equal(prefixedStopMsg, '关闭 TUN 通道时出现异常，请确认当前连接状态');
+
+  const unknownCodeMsg = helpers.formatMobileErrorMessage(
+    'unmapped_internal_fault_code',
+    '断开 VPN 失败，请重试',
+  );
+  assert.equal(unknownCodeMsg, '断开 VPN 失败，请重试');
+
+  // 1b. W2 jargon stripping also runs through unified formatMobileErrorMessage
+  const subValidationMsg = helpers.formatMobileErrorMessage(
+    '配置组合后的 Zero 内核原生校验未通过：字段无效，已保留旧确认材料',
+    '导入订阅失败',
+  );
+  assert.equal(subValidationMsg, '配置内容校验未通过：字段无效，未应用新配置');
+  assert.doesNotMatch(subValidationMsg, /旧确认材料|Zero 内核原生校验/);
+
+  const subParseLegacyMsg = helpers.formatMobileErrorMessage(
+    '订阅正文无法按所选格式解析或验证，已保留旧材料',
+    '导入订阅失败',
+  );
+  assert.equal(subParseLegacyMsg, '订阅正文无法按所选格式解析或验证，未应用新配置');
+  assert.doesNotMatch(subParseLegacyMsg, /旧材料/);
+
+  // 1c. Bug A sheet flicker / jitter guards
+  const appCssForSheet = readFileSync('src/app.css', 'utf8');
+  const sheetContentForSheet = readFileSync('src/lib/components/ui/sheet/sheet-content.svelte', 'utf8');
+  const addSheetForRaf = readFileSync('src/lib/components/mobile-v2/profiles/ProfileAddSheet.svelte', 'utf8');
+  assert.match(
+    appCssForSheet,
+    /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?\[data-slot="sheet-content"\][\s\S]*?animation:\s*none\s*!important;/,
+  );
+  assert.match(sheetContentForSheet, /onOpenAutoFocus=\{handleOpenAutoFocus\}/);
+  assert.match(sheetContentForSheet, /ref\?\.focus\(\{\s*preventScroll:\s*true\s*\}\)/);
+  assert.match(sheetContentForSheet, /motion-safe:will-change-transform/);
+  assert.match(addSheetForRaf, /requestAnimationFrame\(/);
+  assert.match(addSheetForRaf, /cancelAnimationFrame\(/);
+  assert.match(addSheetForRaf, /overflow > 2 && remaining > 2/);
+
+  // 2. If authoritative refresh already confirms disconnected, do not show ErrorSheet
+  assert.deepEqual(
+    helpers.resolveDisconnectFailureDisposition({
+      isConnected: false,
+      isConnecting: false,
+      errorMessage: stopMsg,
+    }),
+    {
+      treatAsDisconnected: true,
+      toastMessage: '代理连接已断开',
+      openErrorSheet: false,
+      message: '',
+    },
+  );
+
+  // 3. If still connected or connecting, open ErrorSheet with friendly Chinese message
+  assert.deepEqual(
+    helpers.resolveDisconnectFailureDisposition({
+      isConnected: true,
+      isConnecting: false,
+      errorMessage: stopMsg,
+    }),
+    {
+      treatAsDisconnected: false,
+      toastMessage: null,
+      openErrorSheet: true,
+      message: stopMsg,
+    },
+  );
+
+  // 4. Disconnect ErrorSheet retry MUST invoke retryDisconnect(), NEVER togglePower()
+  const disconnectSheetBlocks = stateSrc.match(/title:\s*'断开失败'[\s\S]{0,220}onRetry:[^\n]+/g) ?? [];
+  assert.ok(disconnectSheetBlocks.length >= 2, 'disconnect error sheets must exist');
+  for (const block of disconnectSheetBlocks) {
+    assert.match(block, /onRetry:\s*\(\)\s*=>\s*this\.retryDisconnect\(\)/);
+    assert.doesNotMatch(block, /this\.togglePower\(\)/);
+  }
+});
+
+test('Remote subscription auto-activation, inactive profile self-healing, Kubai progress ring, and spin refresh buttons', () => {
+  const dnsConfigHelpers = loadPureDnsConfigHelpers();
+  const coreErrorHelpers = loadPureCoreErrorHelpers();
+  const helpers = loadPureHelpersFromState(dnsConfigHelpers, coreErrorHelpers);
+  const stateSrc = readFileSync('src/lib/features/mobile-v2/state.svelte.ts', 'utf8');
+  const shellSrc = readFileSync('src/lib/components/mobile-v2/MobileAppShell.svelte', 'utf8');
+  const appCss = readFileSync('src/app.css', 'utf8');
+  const homeSrc = readFileSync('src/lib/components/mobile-v2/home/HomeView.svelte', 'utf8');
+  const nodesSrc = readFileSync('src/lib/components/mobile-v2/nodes/NodesView.svelte', 'utf8');
+  const detailSrc = readFileSync('src/lib/components/mobile-v2/profiles/ProfileDetailView.svelte', 'utf8');
+  const addSheetSrc = readFileSync('src/lib/components/mobile-v2/profiles/ProfileAddSheet.svelte', 'utf8');
+  const importLinkSrc = readFileSync('src/lib/components/mobile-v2/profiles/ImportLinkView.svelte', 'utf8');
+
+  // 1. Task 1: Auto-activate newly imported remote subscription
+  assert.equal(
+    helpers.shouldAutoActivateImportedSubscription({
+      targetProxyConfigId: 'cfg-new',
+      profiles: [],
+      isConnected: false,
+    }),
+    true,
+  );
+  assert.equal(
+    helpers.shouldAutoActivateImportedSubscription({
+      targetProxyConfigId: 'cfg-new',
+      profiles: [{ active: false }],
+      isConnected: true,
+    }),
+    true,
+    'must activate when no profile is active even if connected flag is true',
+  );
+  assert.equal(
+    helpers.shouldAutoActivateImportedSubscription({
+      targetProxyConfigId: 'cfg-new',
+      profiles: [{ active: true }],
+      isConnected: false,
+    }),
+    true,
+    'must activate newly imported subscription when disconnected',
+  );
+  assert.equal(
+    helpers.shouldAutoActivateImportedSubscription({
+      targetProxyConfigId: 'cfg-new',
+      profiles: [{ active: true }],
+      isConnected: true,
+    }),
+    false,
+    'must not preempt an already active connected profile',
+  );
+  assert.equal(
+    helpers.shouldAutoActivateImportedSubscription({
+      targetProxyConfigId: '   ',
+      profiles: [],
+      isConnected: false,
+    }),
+    false,
+  );
+
+  // 1b. Task 1: Self-healing fallback when saved profiles exist with active: false
+  assert.equal(
+    helpers.resolveFallbackActivatableProfileId([{ id: 'cfg-1', active: false }]),
+    'cfg-1',
+  );
+  assert.equal(
+    helpers.resolveFallbackActivatableProfileId([
+      { id: 'cfg-1', active: false },
+      { id: 'cfg-2', active: true },
+    ]),
+    null,
+  );
+  assert.equal(helpers.resolveFallbackActivatableProfileId([]), null);
+
+  assert.match(stateSrc, /const synced = await syncSubscription\(sub\.id\);/);
+  assert.match(stateSrc, /shouldAutoActivateImportedSubscription\(/);
+  assert.match(stateSrc, /await setActiveProxyConfig\(targetId\);/);
+  assert.match(stateSrc, /async setProxyMode\(mode: ProxyMode\)[\s\S]{0,600}await this\.ensureActiveProfile\(\)/);
+  assert.match(stateSrc, /async setSystemProxyEnabled\(enabled: boolean\)[\s\S]{0,900}await this\.ensureActiveProfile\(\)/);
+  assert.match(stateSrc, /async setTunEnabled\(enabled: boolean\)[\s\S]{0,800}await this\.ensureActiveProfile\(\)/);
+  const togglePowerSlice = stateSrc.slice(
+    stateSrc.indexOf('async togglePower(): Promise<boolean>'),
+    stateSrc.indexOf('async setProxyMode(mode: ProxyMode)'),
+  );
+  assert.match(togglePowerSlice, /await this\.ensureActiveProfile\(\)/);
+
+  // 2. Task 2: Real stage progress labels + Kubai circular ring -> checkmark in-place morph
+  assert.equal(helpers.SUBSCRIPTION_SYNC_PROGRESS_EVENT, 'subscription:sync-progress');
+  assert.equal(
+    helpers.formatSubscriptionSyncStageLabel({ stage: 'fetching_config' }, 'import'),
+    '正在加载配置文件…',
+  );
+  assert.equal(
+    helpers.formatSubscriptionSyncStageLabel({ stage: 'parsing_config' }, 'import'),
+    '正在解析配置文件…',
+  );
+  assert.equal(
+    helpers.formatSubscriptionSyncStageLabel(
+      { stage: 'loading_rules', completed: 12, total: 37 },
+      'import',
+    ),
+    '正在加载规则 12/37',
+  );
+  assert.equal(
+    helpers.formatSubscriptionSyncStageLabel({ stage: 'loading_rules' }, 'import'),
+    '正在加载规则…',
+  );
+  assert.equal(
+    helpers.formatSubscriptionSyncStageLabel({ stage: 'applying_config' }, 'import'),
+    '正在校验并保存配置…',
+  );
+  assert.equal(
+    helpers.formatSubscriptionSyncStageLabel({ stage: 'completed' }, 'import'),
+    '配置添加成功',
+  );
+  assert.equal(
+    helpers.formatSubscriptionSyncStageLabel({ stage: 'completed' }, 'update'),
+    '订阅更新成功',
+  );
+
+  assert.match(shellSrc, /clearToast\(\{\s*preserveProgress:\s*true\s*\}\)/);
+  assert.match(shellSrc, /z-\[1300\]/);
+  assert.match(shellSrc, /data-kubai-progress-ring/);
+  assert.match(shellSrc, /m-kubai-ring-arc/);
+  assert.match(shellSrc, /m-kubai-check-badge/);
+  assert.match(shellSrc, /m-kubai-check-draw/);
+  assert.match(shellSrc, /m-kubai-sheen/);
+  assert.match(addSheetSrc, /mobileApp\.activeImportStageLabel/);
+  assert.match(importLinkSrc, /mobileApp\.activeImportStageLabel/);
+
+  // 3. Task 3: .m-progress-spin preserved under reduced motion + active blue disabled refresh buttons
+  assert.match(
+    appCss,
+    /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?\.m-progress-spin\s*\{[\s\S]*?animation-iteration-count:\s*infinite\s*!important;/,
+  );
+  assert.match(
+    appCss,
+    /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?\.m-kubai-check-draw\s*\{[\s\S]*?animation-duration:\s*380ms\s*!important;/,
+  );
+  assert.match(homeSrc, /data-home-profile-refresh=""/);
+  assert.match(homeSrc, /isUpdatingActiveProfile[\s\S]*opacity-55/);
+  assert.match(homeSrc, /disabled:text-m-blue/);
+  assert.match(nodesSrc, /m-progress-spin/);
+  assert.match(nodesSrc, /disabled:text-m-blue/);
+  assert.match(detailSrc, /m-progress-spin/);
+  assert.match(detailSrc, /disabled:text-m-blue/);
+
+  // 4. Progress toast zero-flicker: same-stage ticks keep messageSeq stable, monotonic %, reduced-motion text-swap disabled, stable pill width
+  let seqId = 0;
+  const nextId = () => ++seqId;
+  let toast = helpers.resolveNextProgressToastState(
+    null,
+    nextId,
+    'sub-sync',
+    '正在加载配置文件…',
+    null,
+    'fetching_config',
+  );
+  assert.equal(toast.id, 1);
+  assert.equal(toast.messageSeq, 1);
+  assert.equal(toast.progressStage, 'fetching_config');
+  assert.equal(toast.progressPercent, null);
+
+  // Stage transition: fetching_config -> loading_rules increments messageSeq
+  toast = helpers.resolveNextProgressToastState(
+    toast,
+    nextId,
+    'sub-sync',
+    '正在加载规则 1/43',
+    22,
+    'loading_rules',
+  );
+  assert.equal(toast.id, 1);
+  assert.equal(toast.messageSeq, 2);
+  assert.equal(toast.progressPercent, 22);
+
+  // Counter ticks within the SAME stage MUST NOT bump messageSeq
+  for (const [done, pct] of [
+    [7, 35],
+    [10, 42],
+    [43, 88],
+  ]) {
+    toast = helpers.resolveNextProgressToastState(
+      toast,
+      nextId,
+      'sub-sync',
+      `正在加载规则 ${done}/43`,
+      pct,
+      'loading_rules',
+    );
+    assert.equal(toast.id, 1);
+    assert.equal(toast.messageSeq, 2, `same-stage tick ${done}/43 must not remount text`);
+    assert.equal(toast.progressPercent, pct);
+  }
+
+  // Monotonic progress guard: lower percent or null NEVER regresses determinate ring
+  const regressed = helpers.resolveNextProgressToastState(
+    toast,
+    nextId,
+    'sub-sync',
+    '正在加载规则 43/43',
+    40,
+    'loading_rules',
+  );
+  assert.equal(regressed.progressPercent, 88);
+  assert.equal(regressed.messageSeq, 2);
+  const indeterminateRegression = helpers.resolveNextProgressToastState(
+    toast,
+    nextId,
+    'sub-sync',
+    '正在加载规则 43/43',
+    null,
+    'loading_rules',
+  );
+  assert.equal(indeterminateRegression.progressPercent, 88);
+  assert.equal(indeterminateRegression.messageSeq, 2);
+
+  // Next stage transition: loading_rules -> applying_config increments messageSeq
+  const applying = helpers.resolveNextProgressToastState(
+    toast,
+    nextId,
+    'sub-sync',
+    '正在校验并保存配置…',
+    95,
+    'applying_config',
+  );
+  assert.equal(applying.messageSeq, 3);
+  assert.equal(applying.progressPercent, 95);
+
+  const finishedProbe = {
+    ...applying, persistentKey: 'node-probe', tone: 'success',
+    justCompleted: true, progressPercent: 100, progressStage: 'completed',
+  };
+  const nextProbe = helpers.resolveNextProgressToastState(
+    finishedProbe, nextId, 'node-probe', '正在测速 0/116', 0, 'probing',
+  );
+  assert.notEqual(nextProbe.id, finishedProbe.id);
+  assert.equal(nextProbe.justCompleted, false);
+  assert.equal(nextProbe.progressPercent, 0);
+  const tick = helpers.resolveNextProgressToastState(
+    nextProbe, nextId, 'node-probe', '正在测速 90/116', 78, 'probing',
+  );
+  assert.equal(tick.id, nextProbe.id);
+  assert.equal(tick.progressPercent, 78);
+
+  assert.match(
+    appCss,
+    /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*?\.m-kubai-text-swap\s*\{\s*animation:\s*none\s*!important;/,
+  );
+  assert.match(shellSrc, /min-w-\[216px\]\s+justify-start\s+rounded-full/);
+  assert.doesNotMatch(shellSrc, /transition-\[width,max-width\]/);
+
+  // 5. Node switching guards: automatic group classification + selectNodeInGroup error formatting & sync
+  for (const autoKind of ['URLTEST', 'url_test', 'url-test', 'FALLBACK', 'fallback', 'LOADBALANCE', 'load_balance', 'load-balance']) {
+    assert.equal(helpers.isAutomaticPolicyGroupKind(autoKind), true, `${autoKind} should be automatic`);
+  }
+  for (const manualKind of ['SELECTOR', 'selector', '', null, undefined]) {
+    assert.equal(helpers.isAutomaticPolicyGroupKind(manualKind), false, `${String(manualKind)} should not be automatic`);
+  }
+  const selectNodeSlice = stateSrc.slice(
+    stateSrc.indexOf('async selectNodeInGroup('),
+    stateSrc.indexOf('async selectNodeInGroup(') + 1800,
+  );
+  assert.match(selectNodeSlice, /isAutomaticPolicyGroupKind\(group\.kind\)/);
+  assert.match(selectNodeSlice, /自动策略组不支持手动切换节点/);
+  assert.match(selectNodeSlice, /ensureActiveProfile\(\)/);
+  assert.match(selectNodeSlice, /formatMobileErrorMessage\(err,\s*'切换节点失败，请检查内核状态'\)/);
+  assert.match(selectNodeSlice, /Promise\.allSettled\(\[guiState\.refreshAll\(\),\s*this\.refreshAll\(\)\]\)/);
+});
+
+test('Real-device QA B-01/B-04/B-07: Clash YAML preview counts only top-level proxies (ignoring proxy-groups), clean subtitle, and zero unhandled promises', async () => {
+  const qrScanner = await import('../src/lib/features/mobile-v2/qr-scanner.ts');
+
+  // B-01: 6 proxies + 2 proxy-groups MUST report 6 个节点 (NOT 8 个节点!)
+  const clashWithGroups = [
+    'port: 7890',
+    'proxies:',
+    '  - name: HK-01',
+    '    type: ss',
+    '    server: 198.51.100.1',
+    '    port: 443',
+    '    alpn:',
+    '      - h2',
+    '      - http/1.1',
+    '  - { name: JP-01, type: trojan, server: 198.51.100.2, port: 443 }',
+    '  - type: vless',
+    '    name: SG-01',
+    '    server: 198.51.100.3',
+    '    port: 443',
+    '  - { name: US-01, type: vmess, server: 198.51.100.4, port: 443 }',
+    '  - name: TW-01',
+    '    type: hysteria2',
+    '  - { name: UK-01, type: ss, server: 198.51.100.6, port: 443 }',
+    'proxy-groups:',
+    '  - name: Proxy',
+    '    type: select',
+    '    proxies:',
+    '      - HK-01',
+    '      - JP-01',
+    '  - { name: Auto, type: url-test, proxies: [HK-01, JP-01] }',
+    'rules:',
+    '  - MATCH,Proxy',
+  ].join('\n');
+  const detectedStandard = qrScanner.detectMobileImportSourceFormat(clashWithGroups);
+  assert.equal(detectedStandard?.valid, true);
+  assert.equal(detectedStandard?.kind, 'yaml');
+  assert.equal(detectedStandard?.label, 'Clash YAML · 6 个节点');
+
+  // Flush-left sequence items under `proxies:` followed by `proxy-groups:`
+  const clashFlushLeft = [
+    'proxies:',
+    '- name: Node-A',
+    '  type: ss',
+    '- { name: Node-B, type: trojan }',
+    'proxy-groups:',
+    '- name: SelectGroup',
+    '  type: select',
+  ].join('\n');
+  assert.equal(
+    qrScanner.detectMobileImportSourceFormat(clashFlushLeft)?.label,
+    'Clash YAML · 2 个节点',
+  );
+
+  // Inline flow sequence on `proxies:` line + proxy-groups below
+  const clashInlineFlow = [
+    'proxies: [{ name: Flow-1, type: ss }, { name: Flow-2, type: vless }]',
+    'proxy-groups:',
+    '  - name: Group-1',
+    '    type: select',
+  ].join('\n');
+  assert.equal(
+    qrScanner.detectMobileImportSourceFormat(clashInlineFlow)?.label,
+    'Clash YAML · 2 个节点',
+  );
+
+  // YAML with ONLY proxy-groups and no proxies must report 0 (generic Clash YAML 配置, never group count)
+  const groupsOnly = [
+    'proxy-groups:',
+    '  - name: Proxy',
+    '    type: select',
+    '  - name: Auto',
+    '    type: url-test',
+  ].join('\n');
+  assert.equal(
+    qrScanner.detectMobileImportSourceFormat(groupsOnly)?.label,
+    'Clash YAML 配置',
+  );
+
+  // B-04: shortened App Bypass subtitle avoids ellipsis at 480px
+  const settingsView = readFileSync('src/lib/components/mobile-v2/settings/SettingsView.svelte', 'utf8');
+  assert.match(settingsView, /设置全部、直连绕过或指定应用代理/);
+  assert.doesNotMatch(settingsView, /设置全部、直连绕过或仅指定应用经过代理/);
+
+  // B-07: QrScanSheet, ImportClipboardView, ImportQrView, ProfileAddSheet, and state.svelte.ts catch async rejections
+  const qrSheetSrc = readFileSync('src/lib/components/mobile-v2/profiles/QrScanSheet.svelte', 'utf8');
+  const clipViewSrc = readFileSync('src/lib/components/mobile-v2/profiles/ImportClipboardView.svelte', 'utf8');
+  const qrViewSrc = readFileSync('src/lib/components/mobile-v2/profiles/ImportQrView.svelte', 'utf8');
+  const addSheetSrc = readFileSync('src/lib/components/mobile-v2/profiles/ProfileAddSheet.svelte', 'utf8');
+  assert.match(qrSheetSrc, /\[qr-scan\] gallery decode error/);
+  assert.match(qrSheetSrc, /\[qr-scan\] native bridge error/);
+  assert.match(qrSheetSrc, /\[qr-scan\] permission recheck failed/);
+  assert.match(clipViewSrc, /\[import-clipboard\] read failed/);
+  assert.match(clipViewSrc, /\[import-clipboard\] import failed/);
+  assert.match(qrViewSrc, /\[import-qr\] import failed/);
+  assert.match(addSheetSrc, /\[profile-add\] clipboard read failed/);
+  assert.doesNotMatch(stateSrc, /void guiState\.refreshAll\(\);/);
+});
+
+test('B-05 unexpected disconnect notice and B-03 disabled button WCAG AA contrast across all mobile themes', () => {
+  const {
+    UNEXPECTED_DISCONNECT_MESSAGE,
+    evaluateUnexpectedDisconnectTransition,
+  } = helpers;
+
+  // B-05: 1. Normal connect transitions into confirmed connected state without warning
+  const onConnect = evaluateUnexpectedDisconnectTransition({
+    wasConfirmedConnected: false,
+    isNowConnected: true,
+    userInitiatedDisconnect: false,
+    activeOpKind: null,
+  });
+  assert.equal(onConnect.unexpected, false);
+  assert.equal(onConnect.nextConfirmedConnected, true);
+  assert.equal(onConnect.nextUserInitiatedDisconnect, false);
+  assert.equal(onConnect.message, null);
+
+  // B-05: 2. Unexpected stop / OS process recycle while not user-initiated -> MUST alert loudly!
+  const unexpectedDrop = evaluateUnexpectedDisconnectTransition({
+    wasConfirmedConnected: true,
+    isNowConnected: false,
+    isNowConnecting: false,
+    userInitiatedDisconnect: false,
+    activeOpKind: null,
+  });
+  assert.equal(unexpectedDrop.unexpected, true);
+  assert.equal(unexpectedDrop.nextConfirmedConnected, false);
+  assert.equal(unexpectedDrop.message, UNEXPECTED_DISCONNECT_MESSAGE);
+  assert.match(unexpectedDrop.message, /意外停止|系统后台回收/);
+
+  // B-05: 3. Unexpected stop with backend error detail preserves detail
+  const unexpectedWithDetail = evaluateUnexpectedDisconnectTransition({
+    wasConfirmedConnected: true,
+    isNowConnected: false,
+    isNowConnecting: false,
+    userInitiatedDisconnect: false,
+    activeOpKind: null,
+    backendError: 'core exited unexpectedly',
+  });
+  assert.equal(unexpectedWithDetail.unexpected, true);
+  assert.match(unexpectedWithDetail.message, /core exited unexpectedly/);
+
+  // B-05: 4. User-initiated disconnect (flag or activeOpKind === 'disconnect') MUST NOT emit unexpected alert
+  const userStoppedByFlag = evaluateUnexpectedDisconnectTransition({
+    wasConfirmedConnected: true,
+    isNowConnected: false,
+    userInitiatedDisconnect: true,
+    activeOpKind: null,
+  });
+  assert.equal(userStoppedByFlag.unexpected, false);
+  assert.equal(userStoppedByFlag.nextConfirmedConnected, false);
+  assert.equal(userStoppedByFlag.nextUserInitiatedDisconnect, false);
+  assert.equal(userStoppedByFlag.message, null);
+
+  const userStoppedByOp = evaluateUnexpectedDisconnectTransition({
+    wasConfirmedConnected: true,
+    isNowConnected: false,
+    userInitiatedDisconnect: false,
+    activeOpKind: 'disconnect',
+  });
+  assert.equal(userStoppedByOp.unexpected, false);
+  assert.equal(userStoppedByOp.message, null);
+
+  // B-05: 5. Still connecting preserves prior confirmation flags without false alert
+  const whileConnecting = evaluateUnexpectedDisconnectTransition({
+    wasConfirmedConnected: false,
+    isNowConnected: false,
+    isNowConnecting: true,
+    userInitiatedDisconnect: false,
+    activeOpKind: 'connect',
+  });
+  assert.equal(whileConnecting.unexpected, false);
+  assert.equal(whileConnecting.nextConfirmedConnected, false);
+
+  for (const pending of [{ activeOpKind: 'connect' }, { captureChangePending: true }]) {
+    const transient = evaluateUnexpectedDisconnectTransition({
+      wasConfirmedConnected: false, isNowConnected: true, userInitiatedDisconnect: false, ...pending,
+    });
+    assert.equal(transient.nextConfirmedConnected, false, 'uncommitted startup must not arm the warning');
+    const rolledBack = evaluateUnexpectedDisconnectTransition({
+      wasConfirmedConnected: transient.nextConfirmedConnected, isNowConnected: false,
+      userInitiatedDisconnect: false,
+    });
+    assert.equal(rolledBack.unexpected, false);
+  }
+  assert.equal(evaluateUnexpectedDisconnectTransition({
+    wasConfirmedConnected: true, isNowConnected: false, userInitiatedDisconnect: false,
+    captureChangePending: true,
+  }).unexpected, false, 'intentional capture rollback must not look like background eviction');
+
+  // B-05: 6. Source wiring checks: foreground resume calls refreshAuthoritativeVpnStatus,
+  // refreshes core overview (local-proxy-only mode), persists connected marker, logs & surfaces error toast
+  const stateSrc = readFileSync('src/lib/features/mobile-v2/state.svelte.ts', 'utf8');
+  assert.match(stateSrc, /UNEXPECTED_DISCONNECT_STORAGE_KEY\s*=\s*'zero_mobile_v2_was_connected'/);
+  assert.match(stateSrc, /onSystemResume[\s\S]*refreshAuthoritativeVpnStatus\(\)/);
+  assert.match(stateSrc, /refreshAuthoritativeVpnStatus[\s\S]*guiState\.refreshCoreOverview\(\)/);
+  assert.match(stateSrc, /recordUnexpectedDisconnectLog\(transition\.message\)/);
+  assert.match(stateSrc, /this\.lastActionError = transition\.message/);
+  assert.doesNotMatch(stateSrc, /unexpectedDisconnectNotice/);
+  assert.match(stateSrc, /this\.inlineStatusHint = transition\.message/);
+  assert.match(stateSrc, /this\.showToast\(transition\.message,\s*\{\s*tone:\s*'error'/);
+
+  // B-03: Every mobile-v2 theme disabled button foreground must meet WCAG AA >= 4.5:1
+  // against --m-disabled-bg, --m-bg, and --m-card
+  const appCss = readFileSync('src/app.css', 'utf8');
+  const relativeLuminance = (hex) => {
+    const n = parseInt(hex.slice(1), 16);
+    const channels = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
+      const s = v / 255;
+      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+  };
+  const contrastRatio = (a, b) => {
+    const l1 = relativeLuminance(a);
+    const l2 = relativeLuminance(b);
+    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  };
+  const themeBlocks = appCss
+    .split(/(?=:root\[data-mobile-theme=|:root \{)/g)
+    .filter((b) => b.includes('--m-disabled-fg:'));
+  assert.ok(themeBlocks.length >= 7, `expected >= 7 mobile themes, got ${themeBlocks.length}`);
+  for (const block of themeBlocks) {
+    const label = block.split('\n')[0].trim();
+    const bg = block.match(/--m-bg:\s*(#[0-9a-fA-F]{6})/)?.[1];
+    const card = block.match(/--m-card:\s*(#[0-9a-fA-F]{6})/)?.[1];
+    const disabledBg = block.match(/--m-disabled-bg:\s*(#[0-9a-fA-F]{6})/)?.[1];
+    const disabledFg = block.match(/--m-disabled-fg:\s*(#[0-9a-fA-F]{6})/)?.[1];
+    assert.ok(disabledBg && disabledFg && bg && card, `missing tokens in ${label}`);
+    assert.ok(
+      contrastRatio(disabledFg, disabledBg) >= 4.5,
+      `${label}: disabledFg ${disabledFg} on disabledBg ${disabledBg} must be >= 4.5:1 (got ${contrastRatio(disabledFg, disabledBg).toFixed(2)})`,
+    );
+    assert.ok(
+      contrastRatio(disabledFg, bg) >= 4.5,
+      `${label}: disabledFg ${disabledFg} on bg ${bg} must be >= 4.5:1 (got ${contrastRatio(disabledFg, bg).toFixed(2)})`,
+    );
+    assert.ok(
+      contrastRatio(disabledFg, card) >= 4.5,
+      `${label}: disabledFg ${disabledFg} on card ${card} must be >= 4.5:1 (got ${contrastRatio(disabledFg, card).toFixed(2)})`,
+    );
+  }
+});
+
+test('Plan A Onboarding: 4-step Home preview (unimported) + 7-step cross-tab interactive follow-through (imported)', () => {
+  const onboardingViewSrc = readFileSync(
+    'src/lib/components/mobile-v2/onboarding/OnboardingView.svelte',
+    'utf8',
+  );
+  const onboardingStoreSrc = readFileSync(
+    'src/lib/features/mobile-v2/onboarding.svelte.ts',
+    'utf8',
+  );
+  const shellSrc = readFileSync('src/lib/components/mobile-v2/MobileAppShell.svelte', 'utf8');
+  const homeSrc = readFileSync('src/lib/components/mobile-v2/home/HomeView.svelte', 'utf8');
+  const nodesSrc = readFileSync('src/lib/components/mobile-v2/nodes/NodesView.svelte', 'utf8');
+  const connSrc = readFileSync(
+    'src/lib/components/mobile-v2/connections/ConnectionsView.svelte',
+    'utf8',
+  );
+
+  // Extract pure module script from OnboardingView.svelte and verify step tables
+  const modMatch = onboardingViewSrc.match(/<script lang="ts" module>([\s\S]*?)<\/script>/);
+  assert.ok(modMatch, 'OnboardingView must export module-level step definitions');
+  const modJs = stripTypeScriptTypes(
+    modMatch[1]
+      .replace(/import\s+type\s+[\s\S]*?;\n/g, '')
+      .replace(/\bexport\s+(?=(?:type|interface|function|const)\b)/g, ''),
+    { mode: 'strip' },
+  );
+  const { PREVIEW_TOUR_STEPS, INTERACTIVE_TOUR_STEPS, resolveTourSteps } = new Function(
+    `${modJs}\nreturn { PREVIEW_TOUR_STEPS, INTERACTIVE_TOUR_STEPS, resolveTourSteps };`,
+  )();
+
+  // 1. Preview mode (hasProfiles === false): 4 Home-only steps; steps 3 & 4 strictly read-only
+  assert.equal(resolveTourSteps(false), PREVIEW_TOUR_STEPS);
+  assert.equal(PREVIEW_TOUR_STEPS.length, 4);
+  assert.deepEqual(
+    PREVIEW_TOUR_STEPS.map((s) => s.tab),
+    ['home', 'home', 'home', 'home'],
+  );
+  assert.deepEqual(
+    PREVIEW_TOUR_STEPS.map((s) => s.target),
+    ['profile', 'mode', 'system-proxy', 'power'],
+  );
+  assert.deepEqual(
+    PREVIEW_TOUR_STEPS.map((s) => s.interactive),
+    ['import', 'mode', 'none', 'none'],
+    'Preview steps 3 (system-proxy) and 4 (power) must be strictly read-only (interactive: none)',
+  );
+
+  // 2. Interactive mode (hasProfiles === true): 7 cross-tab steps with node-select passthrough + 0.44 height cap
+  assert.equal(resolveTourSteps(true), INTERACTIVE_TOUR_STEPS);
+  assert.equal(INTERACTIVE_TOUR_STEPS.length, 7);
+  assert.deepEqual(
+    INTERACTIVE_TOUR_STEPS.map((s) => s.tab),
+    ['home', 'home', 'nodes', 'nodes', 'home', 'home', 'connections'],
+  );
+  assert.deepEqual(
+    INTERACTIVE_TOUR_STEPS.map((s) => s.target),
+    ['profile', 'mode', 'node-probe', 'node-select', 'system-proxy', 'power', 'connections'],
+  );
+  assert.deepEqual(
+    INTERACTIVE_TOUR_STEPS.map((s) => s.interactive),
+    ['import', 'mode', 'probe', 'passthrough', 'system-proxy', 'power', 'none'],
+  );
+  assert.equal(INTERACTIVE_TOUR_STEPS[3].maxHeightRatio, 0.44);
+  assert.equal(INTERACTIVE_TOUR_STEPS[6].maxHeightRatio, 0.44);
+
+  // 3. Template & wiring contracts
+  assert.match(onboardingViewSrc, /data-tour-mode-hitgroup=""/);
+  assert.match(onboardingViewSrc, /data-tour-blocker="top"/);
+  assert.match(onboardingViewSrc, /data-tour-blocker="bottom"/);
+  assert.match(onboardingViewSrc, /data-onboarding-preview-badge=""/);
+  assert.match(onboardingViewSrc, /isPreviewMode \? '去导入配置' : '完成'/);
+
+  // Import pause/resume linkage in store & MobileAppShell
+  assert.match(onboardingStoreSrc, /pauseForImport\(/);
+  assert.match(onboardingStoreSrc, /resumeAfterImportSheetClosed\(/);
+  assert.match(onboardingStoreSrc, /if \(imported\) \{\s*this\.stepIndex = 1;/);
+  assert.match(shellSrc, /mobileOnboarding\.pauseForImport\(mobileApp\.profiles\.length\)/);
+  assert.match(shellSrc, /mobileOnboarding\.resumeAfterImportSheetClosed\(profileCount\)/);
+  assert.match(shellSrc, /mobileApp\.setOnboardingPreviewMode\(mode\)/);
+  assert.match(shellSrc, /z-\[1300\][\s\S]*z-50/, 'Kubai toast (z-1300) must float above onboarding overlay (z-50)');
+
+  // State preview mode wiring (never triggers backend missing-profile error)
+  assert.match(stateSrc, /setOnboardingPreviewMode\(mode: ProxyMode\)/);
+  assert.match(stateSrc, /clearOnboardingPreviewMode\(\)/);
+
+  // Tour targets on HomeView, NodesView (3-level + 2-level), and ConnectionsView
+  assert.match(homeSrc, /data-tour-target="system-proxy"/);
+  assert.match(nodesSrc, /data-tour-target="node-probe"/);
+  assert.match(nodesSrc, /data-tour-target=\{index === 0 \? 'node-select' : undefined\}/);
+  assert.match(nodesSrc, /<div class="px-2 py-2" data-tour-target="node-select">/);
+  assert.match(nodesSrc, /mobileOnboarding\.activeTarget !== 'node-select'/);
+  assert.match(connSrc, /<div data-tour-target="connections">/);
+});
+
+test('Anti-flash ProfileAddSheet + DeepSeek stale-error audit P0-1 through P2-10 regression contracts', () => {
+  const addSheet = readFileSync('src/lib/components/mobile-v2/profiles/ProfileAddSheet.svelte', 'utf8');
+  const importLink = readFileSync('src/lib/components/mobile-v2/profiles/ImportLinkView.svelte', 'utf8');
+  const detailView = readFileSync('src/lib/components/mobile-v2/profiles/ProfileDetailView.svelte', 'utf8');
+  const moreSheet = readFileSync('src/lib/components/mobile-v2/profiles/ProfileMoreSheet.svelte', 'utf8');
+  const deleteSheet = readFileSync('src/lib/components/mobile-v2/profiles/ProfileDeleteSheet.svelte', 'utf8');
+  const removalSession = readFileSync('src/lib/features/profile-removal/session.ts', 'utf8');
+  const dnsView = readFileSync('src/lib/components/mobile-v2/settings/DnsView.svelte', 'utf8');
+  const logsView = readFileSync('src/lib/components/mobile-v2/settings/LogsView.svelte', 'utf8');
+  const shellSrc = readFileSync('src/lib/components/mobile-v2/MobileAppShell.svelte', 'utf8');
+
+  // Anti-flash: ProfileAddSheet fixed height, 150ms Kubai progress grace timer, and sheet-before-pause handoff
+  assert.match(addSheet, /h-\[88dvh\] max-h-none flex-col overflow-hidden/);
+  assert.match(addSheet, /aria-label="使用代理拉取订阅"[\s\S]{0,200}submitError = null/);
+  assert.match(stateSrc, /progressToastTimer = setTimeout\([\s\S]*?persistentKey !== progressKey[\s\S]*?\}, 150\)/);
+  assert.match(stateSrc, /clearProgressToastTimer\(\)/);
+  assert.match(
+    shellSrc,
+    /handleOnboardingStartImport[\s\S]{0,160}mobileNav\.openProfileAddSheet[\s\S]{0,120}mobileOnboarding\.pauseForImport/,
+  );
+
+  // P0-1 + P1-3 + P2-7: ProfileAddSheet clipboardError & paste/file async race guards
+  assert.match(addSheet, /let pasteSeq = 0;/);
+  assert.match(addSheet, /let fileSeq = 0;/);
+  assert.match(addSheet, /function clearFeedback\(\)/);
+  assert.match(addSheet, /oninput=\{\(\) => \{\s*clearFeedback\(\);[\s\S]{0,140}syncRemoteNameFromSource\(remoteSource\)/);
+  assert.match(addSheet, /const seq = pasteSeq;[\s\S]{0,200}if \(seq !== pasteSeq\) return;/);
+  assert.match(addSheet, /function clearPickedFile\(\) \{\s*pickedFile = null;/);
+  assert.match(addSheet, /const seq = \+\+fileSeq;\s*clearFeedback\(\);\s*clearPickedFile\(\);/);
+
+  // P1-2 + P1-3: ImportLinkView keeps its existing submit error sheet and discards stale clipboard feedback.
+  assert.match(importLink, /let pasteSeq = 0;/);
+  assert.match(importLink, /if \(seq !== pasteSeq\) return;/);
+  assert.match(importLink, /onDestroy\(\(\) => \{\s*pasteSeq\+\+;\s*\}\)/);
+
+  // P1-4 + P1-5: ProfileDetailView removes stale inline copyError and clears saveError on edits
+  assert.doesNotMatch(detailView, /let copyError =/);
+  assert.match(detailView, /saveError = null/);
+
+  // P2-6: DnsView clears resetNotice at top of handleSave() before early error returns
+  assert.match(dnsView, /async function handleSave\(\)\s*\{\s*if \(formDisabled\) return;\s*resetNotice = null;/);
+
+  // P2-8: ProfileMoreSheet returnToMenu clears actionError & advances subViewSeq
+  assert.match(moreSheet, /function returnToMenu\(\)[\s\S]{0,160}actionError = null;[\s\S]{0,60}subView = 'menu';/);
+
+  // P2-9: RemovalSession.clearError() wired to ProfileDeleteSheet radio & select changes
+  assert.match(removalSession, /clearError\(\)/);
+  assert.match(deleteSheet, /mode = 'replace';\s*session\.clearError\(\);/);
+  assert.match(deleteSheet, /replacementId = value;\s*session\.clearError\(\);/);
+  assert.match(deleteSheet, /mode = 'stop';\s*session\.clearError\(\);/);
+
+  // P2-10: LogsView removes persistent stale copyError banner in favor of transient error toast
+  assert.doesNotMatch(logsView, /let copyError =/);
+  assert.match(logsView, /showToast\('复制失败，请手动长按复制',\s*\{\s*tone:\s*'error'\s*\}\)/);
 });

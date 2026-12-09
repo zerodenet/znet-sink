@@ -59,6 +59,24 @@ pub(crate) struct ManagedRuleSetFailure {
 pub(crate) struct ManagedRuleSetSyncOutcome {
     pub artifacts: Vec<ManagedRuleSetArtifact>,
     pub failures: Vec<ManagedRuleSetFailure>,
+    pub omitted_tags: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ManagedRuleSourceConversion {
+    Compiled(Value),
+    OmittedAllUnsupported {
+        skipped_unsupported: usize,
+        skipped_types: Vec<String>,
+    },
+}
+
+enum ManagedSourceSyncItem {
+    Artifact(ZrsArtifact, RuleSetSourceState, Option<u64>, u64),
+    OmittedAllUnsupported {
+        skipped_unsupported: usize,
+        skipped_types: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -378,7 +396,7 @@ pub(crate) async fn sync_managed_subscription_sources_with_route(
         sources,
         None,
         route_resolver,
-        znet_client_capabilities::network::TargetAddressPolicy::PublicOnly,
+        znet_client_capabilities::network::TargetAddressPolicy::PublicDomainsAllowProxied,
     )
     .await
 }
@@ -404,14 +422,18 @@ pub(crate) async fn sync_managed_subscription_sources_with_route_and_policy(
 }
 
 // Bound both in-flight requests and completed response bodies across subscription passes.
-const RULE_FETCH_WIDTH: usize = 4;
+const RULE_FETCH_WIDTH: usize = 6;
 static RULE_FETCH_SLOTS: tokio::sync::Semaphore =
     tokio::sync::Semaphore::const_new(RULE_FETCH_WIDTH);
 
 fn independent_prefix(sources: &[ManagedRuleSetSource]) -> usize {
+    independent_segment_len(sources).min(RULE_FETCH_WIDTH)
+}
+
+fn independent_segment_len(sources: &[ManagedRuleSetSource]) -> usize {
     let mut tags = std::collections::HashSet::new();
     let mut urls = std::collections::HashSet::new();
-    for (index, source) in sources.iter().take(RULE_FETCH_WIDTH).enumerate() {
+    for (index, source) in sources.iter().enumerate() {
         let Ok(mut url) = reqwest::Url::parse(source.url.trim()) else {
             return index.max(1);
         };
@@ -420,7 +442,7 @@ fn independent_prefix(sources: &[ManagedRuleSetSource]) -> usize {
             return index;
         }
     }
-    sources.len().min(RULE_FETCH_WIDTH)
+    sources.len()
 }
 
 pub(crate) async fn sync_managed_subscription_sources_authorized(
@@ -456,7 +478,7 @@ pub(crate) async fn sync_managed_subscription_sources_authorized_with_route(
         sources,
         authorize,
         route_resolver,
-        znet_client_capabilities::network::TargetAddressPolicy::PublicOnly,
+        znet_client_capabilities::network::TargetAddressPolicy::PublicDomainsAllowProxied,
     )
     .await
 }
@@ -470,18 +492,46 @@ pub(crate) async fn sync_managed_subscription_sources_authorized_with_route_and_
     route_resolver: Option<crate::services::subscription::RouteResolver>,
     target_policy: znet_client_capabilities::network::TargetAddressPolicy,
 ) -> AppResult<ManagedRuleSetSyncOutcome> {
+    sync_managed_subscription_sources_authorized_with_route_and_policy_and_progress(
+        state,
+        subscription_id,
+        subscription_name,
+        sources,
+        authorize,
+        route_resolver,
+        target_policy,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn sync_managed_subscription_sources_authorized_with_route_and_policy_and_progress(
+    state: &AppState,
+    subscription_id: &str,
+    subscription_name: &str,
+    sources: Vec<ManagedRuleSetSource>,
+    authorize: Option<&(dyn Fn() -> AppResult<()> + Send + Sync)>,
+    route_resolver: Option<crate::services::subscription::RouteResolver>,
+    target_policy: znet_client_capabilities::network::TargetAddressPolicy,
+    on_progress: Option<&(dyn Fn(usize, usize) + Send + Sync)>,
+) -> AppResult<ManagedRuleSetSyncOutcome> {
     let check = || authorize.map_or(Ok(()), |authorize| authorize());
     check()?;
     let id_prefix = managed_rule_set_id_prefix(subscription_id);
     let current = lock(state.rule_sets(), "rule_set")?.clone();
     let previous_sources = owned_subscription_sources(&current, subscription_id)?;
     let now = now_unix_ms();
+    let total_sources = sources.len();
+    let mut completed_sources = 0usize;
     let mut prepared = Vec::with_capacity(sources.len());
     let mut artifacts = Vec::with_capacity(sources.len());
     let mut failures = Vec::new();
+    let mut omitted_tags = Vec::new();
 
     let batch =
         std::sync::Arc::new(znet_client_capabilities::network::ConditionalGetBatch::default());
+    let mirror_preference = std::sync::Arc::new(MirrorPreference::default());
     let route_policy_cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let route_resolver =
         route_resolver.map(|inner| -> crate::services::subscription::RouteResolver {
@@ -495,22 +545,16 @@ pub(crate) async fn sync_managed_subscription_sources_authorized_with_route_and_
         });
     let mut remaining = sources.as_slice();
     while !remaining.is_empty() {
-        // External authorizers and explicit route-policy syncs run sequentially so a
-        // route-policy error aborts immediately and no later source can dial.
-        let width = if authorize.is_some() || route_resolver.is_some() {
-            1
+        let (segment_len, max_concurrency) = if authorize.is_some() {
+            // External authorizers run sequentially so revocation halts before later dials.
+            (1, 1)
         } else {
-            independent_prefix(remaining)
+            (independent_segment_len(remaining), RULE_FETCH_WIDTH)
         };
-        let (group, tail) = remaining.split_at(width);
+        let (group, tail) = remaining.split_at(segment_len);
         remaining = tail;
-        let mut slots = RULE_FETCH_SLOTS
-            .acquire_many(width as u32)
-            .await
-            .map_err(|_| AppError::internal("rule download slots closed"))?;
-        // A dropped collector closes the sender side before queued workers start.
-        let (window, _) = tokio::sync::watch::channel(());
-        let mut downloads = Vec::with_capacity(width);
+
+        let mut planned = Vec::with_capacity(group.len());
         for managed in group {
             check()?;
             let id = managed_rule_set_id(&id_prefix, &managed.tag);
@@ -521,121 +565,317 @@ pub(crate) async fn sync_managed_subscription_sources_authorized_with_route_and_
                 update_interval_secs: managed.update_interval_secs,
                 user_agent: managed.user_agent.clone(),
             };
-            let (source, job) = match normalize_managed_source(raw.clone()) {
-                Err(error) => (raw, Err(error)),
-                Ok(source) => {
-                    let prior = previous
-                        .filter(|item| {
-                            item.source.as_ref().is_some_and(|old| {
-                                old.url == source.url && old.format == source.format
-                            })
+            let normalized = normalize_managed_source(raw.clone());
+            planned.push((managed, id, previous, raw, normalized));
+        }
+
+        // Pre-validate every source URL against the route policy BEFORE spawning any
+        // concurrent network workers so a route-policy rejection (e.g. NO_PROXY,
+        // scheme mismatch, or invalidated managed proxy) aborts with 0 dials.
+        if let Some(resolver) = route_resolver.as_ref() {
+            for (_, _, _, _, normalized) in &planned {
+                if let Ok(source) = normalized {
+                    if let Err(error) = resolver(&source.url) {
+                        route_policy_cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+                        return Err(error);
+                    }
+                }
+            }
+        }
+
+        let data_root = data_dir()?;
+        // A dropped collector closes the sender side before queued workers start.
+        let (window, _) = tokio::sync::watch::channel(());
+        let mut results: Vec<Option<Result<ManagedSourceSyncItem, AppError>>> =
+            (0..planned.len()).map(|_| None).collect();
+
+        if authorize.is_some() {
+            // Sequential authorized mode: check() runs between fetch and disk publish.
+            for (index, (managed, id, previous, _raw, normalized)) in planned.iter().enumerate() {
+                let source = match normalized {
+                    Ok(source) => source,
+                    Err(error) => {
+                        results[index] = Some(Err(error.clone()));
+                        completed_sources = completed_sources.saturating_add(1).min(total_sources);
+                        if let Some(cb) = on_progress {
+                            cb(completed_sources, total_sources);
+                        }
+                        continue;
+                    }
+                };
+                let prior = previous
+                    .filter(|item| {
+                        item.source
+                            .as_ref()
+                            .is_some_and(|old| old.url == source.url && old.format == source.format)
+                    })
+                    .map(|item| item.source_state.clone());
+                let slot = RULE_FETCH_SLOTS
+                    .acquire()
+                    .await
+                    .map_err(|_| AppError::internal("rule download slots closed"))?;
+                let manager = state.capabilities().clone();
+                let batch_ref = batch.clone();
+                let mirror_pref_ref = mirror_preference.clone();
+                let request = source.clone();
+                let worker_route_resolver = route_resolver.clone();
+                let cancelled = window.subscribe();
+                let fetched = tauri::async_runtime::spawn_blocking(move || {
+                    let result = if cancelled.has_changed().is_err() {
+                        Err(RuleFetchFailure::Source(AppError::internal(
+                            "rule fetch cancelled",
+                        )))
+                    } else {
+                        fetch_source_blocking_with_resolver_classified(
+                            manager,
+                            &request,
+                            prior.as_ref(),
+                            Some(&batch_ref),
+                            worker_route_resolver.as_ref(),
+                            target_policy,
+                            Some(&mirror_pref_ref),
+                        )
+                    };
+                    drop(slot);
+                    result
+                })
+                .await
+                .map_err(|error| {
+                    RuleFetchFailure::Source(AppError::internal(format!(
+                        "rule download worker failed: {error}"
+                    )))
+                });
+                let response = match fetched {
+                    Ok(Ok(outcome)) => Ok(outcome),
+                    Ok(Err(RuleFetchFailure::RoutePolicy(error)))
+                    | Err(RuleFetchFailure::RoutePolicy(error)) => {
+                        route_policy_cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+                        return Err(error);
+                    }
+                    Ok(Err(RuleFetchFailure::Source(error)))
+                    | Err(RuleFetchFailure::Source(error)) => Err(error),
+                };
+                let item_result = match response {
+                    Ok(FetchOutcome::Modified(resource)) => {
+                        check()?;
+                        let manager = state.capabilities().clone();
+                        let data_root_owned = data_root.clone();
+                        let id_owned = id.clone();
+                        let format_owned = source.format.clone();
+                        let tag_owned = managed.tag.clone();
+                        let display_name = format!("{subscription_name} / {}", managed.tag);
+                        tauri::async_runtime::spawn_blocking(move || {
+                            compile_and_publish_managed_resource(
+                                &manager,
+                                &data_root_owned,
+                                &id_owned,
+                                &tag_owned,
+                                &format_owned,
+                                &display_name,
+                                resource,
+                                now,
+                            )
                         })
-                        .map(|item| item.source_state.clone());
-                    let slot = slots.split(1).expect("one reserved slot per source");
-                    let manager = state.capabilities().clone();
-                    let batch = batch.clone();
-                    let request = source.clone();
-                    let worker_route_resolver = route_resolver.clone();
-                    let cancelled = window.subscribe();
-                    let job = tauri::async_runtime::spawn_blocking(move || {
-                        let result = if cancelled.has_changed().is_err() {
+                        .await
+                        .map_err(|error| {
+                            AppError::internal(format!("rule compile worker failed: {error}"))
+                        })
+                        .and_then(|res| res)
+                    }
+                    Ok(FetchOutcome::NotModified(source_state)) => {
+                        resolve_not_modified_managed_item(*previous, &managed.tag, source_state)
+                    }
+                    Err(error) => Err(error),
+                };
+                results[index] = Some(item_result);
+                completed_sources = completed_sources.saturating_add(1).min(total_sources);
+                if let Some(cb) = on_progress {
+                    cb(completed_sources, total_sources);
+                }
+            }
+        } else {
+            // Sliding concurrent pipeline: fetch + parse + compile + ZRS encode + disk publish
+            // all execute inside spawn_blocking workers bounded by RULE_FETCH_SLOTS.
+            let mut join_set = tokio::task::JoinSet::new();
+            for (index, (managed, id, previous, _raw, normalized)) in planned.iter().enumerate() {
+                let source = match normalized {
+                    Ok(source) => source,
+                    Err(error) => {
+                        results[index] = Some(Err(error.clone()));
+                        completed_sources = completed_sources.saturating_add(1).min(total_sources);
+                        if let Some(cb) = on_progress {
+                            cb(completed_sources, total_sources);
+                        }
+                        continue;
+                    }
+                };
+                while join_set.len() >= max_concurrency {
+                    if let Some(joined) = join_set.join_next().await {
+                        let (done_index, outcome) = joined.map_err(|error| {
+                            AppError::internal(format!("rule pipeline worker panicked: {error}"))
+                        })?;
+                        match outcome {
+                            Ok(item) => {
+                                results[done_index] = Some(Ok(item));
+                            }
+                            Err(RuleFetchFailure::RoutePolicy(error)) => {
+                                route_policy_cancelled
+                                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                                drop(window);
+                                join_set.abort_all();
+                                return Err(error);
+                            }
+                            Err(RuleFetchFailure::Source(error)) => {
+                                results[done_index] = Some(Err(error));
+                            }
+                        }
+                        completed_sources = completed_sources.saturating_add(1).min(total_sources);
+                        if let Some(cb) = on_progress {
+                            cb(completed_sources, total_sources);
+                        }
+                    }
+                }
+                let slot = RULE_FETCH_SLOTS
+                    .acquire()
+                    .await
+                    .map_err(|_| AppError::internal("rule download slots closed"))?;
+                let prior = previous
+                    .filter(|item| {
+                        item.source
+                            .as_ref()
+                            .is_some_and(|old| old.url == source.url && old.format == source.format)
+                    })
+                    .map(|item| item.source_state.clone());
+                let prev_owned = (*previous).cloned();
+                let manager = state.capabilities().clone();
+                let batch_ref = batch.clone();
+                let mirror_pref_ref = mirror_preference.clone();
+                let request = source.clone();
+                let worker_route_resolver = route_resolver.clone();
+                let cancelled = window.subscribe();
+                let data_root_owned = data_root.clone();
+                let id_owned = id.clone();
+                let tag_owned = managed.tag.clone();
+                let display_name = format!("{subscription_name} / {}", managed.tag);
+                join_set.spawn(async move {
+                    let result = tauri::async_runtime::spawn_blocking(move || {
+                        let outcome = if cancelled.has_changed().is_err() {
                             Err(RuleFetchFailure::Source(AppError::internal(
                                 "rule fetch cancelled",
                             )))
                         } else {
-                            fetch_source_blocking_with_resolver_classified(
-                                manager,
+                            match fetch_source_blocking_with_resolver_classified(
+                                manager.clone(),
                                 &request,
                                 prior.as_ref(),
-                                Some(&batch),
+                                Some(&batch_ref),
                                 worker_route_resolver.as_ref(),
                                 target_policy,
-                            )
+                                Some(&mirror_pref_ref),
+                            ) {
+                                Ok(FetchOutcome::Modified(resource)) => {
+                                    compile_and_publish_managed_resource(
+                                        &manager,
+                                        &data_root_owned,
+                                        &id_owned,
+                                        &tag_owned,
+                                        &request.format,
+                                        &display_name,
+                                        resource,
+                                        now,
+                                    )
+                                    .map_err(RuleFetchFailure::Source)
+                                }
+                                Ok(FetchOutcome::NotModified(source_state)) => {
+                                    resolve_not_modified_managed_item(
+                                        prev_owned.as_ref(),
+                                        &tag_owned,
+                                        source_state,
+                                    )
+                                    .map_err(RuleFetchFailure::Source)
+                                }
+                                Err(failure) => Err(failure),
+                            }
                         };
-                        (result, slot)
+                        drop(slot);
+                        outcome
+                    })
+                    .await
+                    .unwrap_or_else(|error| {
+                        Err(RuleFetchFailure::Source(AppError::internal(format!(
+                            "rule download worker failed: {error}"
+                        ))))
                     });
-                    (source, Ok(job))
+                    (index, result)
+                });
+            }
+            while let Some(joined) = join_set.join_next().await {
+                let (done_index, outcome) = joined.map_err(|error| {
+                    AppError::internal(format!("rule pipeline worker panicked: {error}"))
+                })?;
+                match outcome {
+                    Ok(item) => {
+                        results[done_index] = Some(Ok(item));
+                    }
+                    Err(RuleFetchFailure::RoutePolicy(error)) => {
+                        route_policy_cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+                        drop(window);
+                        join_set.abort_all();
+                        return Err(error);
+                    }
+                    Err(RuleFetchFailure::Source(error)) => {
+                        results[done_index] = Some(Err(error));
+                    }
                 }
-            };
-            downloads.push((managed, id, previous, source, job));
+                completed_sources = completed_sources.saturating_add(1).min(total_sources);
+                if let Some(cb) = on_progress {
+                    cb(completed_sources, total_sources);
+                }
+            }
         }
-        // Only the collector stages artifacts or changes state, always in input order.
-        for (managed, id, previous, source, job) in downloads {
-            let fetched = match job {
-                Ok(job) => job.await.map_err(|error| {
-                    RuleFetchFailure::Source(AppError::internal(format!(
-                        "rule download worker failed: {error}"
-                    )))
-                }),
-                Err(error) => Err(RuleFetchFailure::Source(error)),
-            };
-            let (response, _slot) = match fetched {
-                Ok((result, slot)) => (result, Some(slot)),
-                Err(error) => (Err(error), None),
-            };
-            let response = match response {
-                Ok(outcome) => Ok(outcome),
-                Err(RuleFetchFailure::RoutePolicy(error)) => {
-                    route_policy_cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
-                    return Err(error);
-                }
-                Err(RuleFetchFailure::Source(error)) => Err(error),
-            };
-            let result = (|| {
-                let values = match response? {
-                    FetchOutcome::Modified(resource) => {
-                        check()?;
-                        let display_name = format!("{subscription_name} / {}", managed.tag);
-                        let artifact = if source.format == "zrs" {
-                            let metadata = verify(&resource.bytes, VerifyMode::FullChecksum)
-                                .map_err(|error| {
-                                    AppError::invalid_argument(format!(
-                                        "downloaded ZRS for '{}' is invalid: {error}",
-                                        managed.tag
-                                    ))
-                                })?;
-                            publish_zrs_in(
-                                state.capabilities(),
-                                &data_dir()?,
-                                &id,
-                                &resource.bytes,
-                                metadata,
-                            )?
-                        } else {
-                            let semantic_ir = convert_managed_rule_source(
-                                resource_text(&resource)?,
-                                &source.format,
-                                &display_name,
-                            )?;
-                            build_zrs_artifact(state.capabilities(), &id, &semantic_ir)?
-                        };
-                        (artifact, resource.state, Some(now), now)
-                    }
-                    FetchOutcome::NotModified(source_state) => {
-                        let previous = previous.ok_or_else(|| {
-                            AppError::internal(
-                            "managed rule source returned not-modified without a stored profile",
-                        )
-                        })?;
-                        let artifact = previous.artifact.clone().ok_or_else(|| {
-                            AppError::invalid_argument(format!(
-                                "managed rule source '{}' has no verified ZRS artifact",
-                                managed.tag
-                            ))
-                        })?;
-                        (
-                            artifact,
-                            source_state,
-                            previous.last_sync_at_unix_ms,
-                            previous.updated_at_unix_ms,
-                        )
-                    }
-                };
-                Ok::<_, AppError>(values)
-            })();
 
+        // Commit prepared profiles and artifacts in exact deterministic input order.
+        for ((managed, id, previous, raw, normalized), result) in
+            planned.into_iter().zip(results.into_iter())
+        {
+            let source = normalized.unwrap_or(raw);
+            let result = result.unwrap_or_else(|| {
+                Err(AppError::internal(
+                    "missing managed rule source sync result",
+                ))
+            });
             let (artifact, source_state, last_sync_at_unix_ms, updated_at_unix_ms) = match result {
-                Ok(values) => values,
+                Ok(ManagedSourceSyncItem::Artifact(
+                    artifact,
+                    source_state,
+                    last_sync_at_unix_ms,
+                    updated_at_unix_ms,
+                )) => (
+                    artifact,
+                    source_state,
+                    last_sync_at_unix_ms,
+                    updated_at_unix_ms,
+                ),
+                Ok(ManagedSourceSyncItem::OmittedAllUnsupported {
+                    skipped_unsupported,
+                    skipped_types,
+                }) => {
+                    crate::services::file_logger::emit(
+                        "warn",
+                        "subscription",
+                        "subscription.rule_provider.omitted_all_unsupported",
+                        Some(json!({
+                            "subscriptionId": subscription_id,
+                            "subscriptionName": subscription_name,
+                            "tag": managed.tag,
+                            "skippedUnsupported": skipped_unsupported,
+                            "skippedTypes": skipped_types,
+                            "reason": "all entries in managed rule-provider use matchers unsupported by Zero Rule IR v1"
+                        })),
+                    );
+                    omitted_tags.push(managed.tag.clone());
+                    continue;
+                }
                 Err(error) => {
                     push_managed_source_failure(
                         &mut prepared,
@@ -701,6 +941,7 @@ pub(crate) async fn sync_managed_subscription_sources_authorized_with_route_and_
     Ok(ManagedRuleSetSyncOutcome {
         artifacts,
         failures,
+        omitted_tags,
     })
 }
 
@@ -1098,6 +1339,7 @@ async fn fetch_source(
     .map_err(|error| AppError::internal(format!("rule download worker failed: {error}")))?
 }
 
+#[derive(Debug)]
 enum RuleFetchFailure {
     RoutePolicy(AppError),
     Source(AppError),
@@ -1108,6 +1350,300 @@ impl RuleFetchFailure {
         match self {
             Self::RoutePolicy(error) | Self::Source(error) => error,
         }
+    }
+}
+
+const JSDELIVR_MIRROR_HOSTS: &[&str] = &[
+    "fastly.jsdelivr.net",
+    "testingcf.jsdelivr.net",
+    "gcore.jsdelivr.net",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct GithubRuleSourceRef {
+    original_host: String,
+    owner: String,
+    repo: String,
+    git_ref: String,
+    file_path: String,
+}
+
+#[derive(Default)]
+struct MirrorPreference {
+    preferred_hosts: std::sync::Mutex<HashMap<String, String>>,
+}
+
+impl MirrorPreference {
+    fn get(&self, source_host: &str) -> Option<String> {
+        let key = source_host.to_ascii_lowercase();
+        self.preferred_hosts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+            .cloned()
+    }
+
+    fn remember(&self, source_host: &str, mirror_host: &str) {
+        let key = source_host.to_ascii_lowercase();
+        self.preferred_hosts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key, mirror_host.to_ascii_lowercase());
+    }
+
+    fn clear_if_matches(&self, source_host: &str, mirror_host: &str) {
+        let key = source_host.to_ascii_lowercase();
+        let mut guard = self
+            .preferred_hosts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard
+            .get(&key)
+            .is_some_and(|existing| existing.eq_ignore_ascii_case(mirror_host))
+        {
+            guard.remove(&key);
+        }
+    }
+}
+
+fn is_valid_github_ident(segment: &str, max_len: usize) -> bool {
+    !segment.is_empty()
+        && segment.len() <= max_len
+        && segment != "."
+        && segment != ".."
+        && !segment.starts_with('.')
+        && !segment.ends_with('.')
+        && !segment.contains("..")
+        && segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+fn is_safe_path_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment != "."
+        && segment != ".."
+        && !segment.contains("..")
+        && !segment
+            .bytes()
+            .any(|b| b <= 0x20 || b == 0x7f || matches!(b, b'\\' | b'?' | b'#'))
+}
+
+fn split_ref_and_file_path(rest: &[&str]) -> Option<(String, String)> {
+    if rest.len() < 2 {
+        return None;
+    }
+    let (git_ref, file_segments) = if rest[0] == "refs" {
+        if rest.len() < 4 || !matches!(rest[1], "heads" | "tags") {
+            return None;
+        }
+        (rest[2], &rest[3..])
+    } else {
+        (rest[0], &rest[1..])
+    };
+    if !is_valid_github_ident(git_ref, 128) || file_segments.is_empty() {
+        return None;
+    }
+    if !file_segments.iter().all(|seg| is_safe_path_segment(seg)) {
+        return None;
+    }
+    Some((git_ref.to_string(), file_segments.join("/")))
+}
+
+fn parse_github_jsdelivr_rule_source(raw_url: &str) -> Option<GithubRuleSourceRef> {
+    let trimmed = raw_url.trim();
+    let parsed = reqwest::Url::parse(trimmed).ok()?;
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+    {
+        return None;
+    }
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let raw_path = parsed.path();
+    let lower_path = raw_path.to_ascii_lowercase();
+    if !raw_path.starts_with('/')
+        || raw_path.contains("//")
+        || raw_path.contains('\\')
+        || lower_path.contains("%2e")
+        || lower_path.contains("%2f")
+        || lower_path.contains("%5c")
+        || lower_path.contains("%00")
+    {
+        return None;
+    }
+    let segments: Vec<&str> = raw_path[1..].split('/').collect();
+    if segments.iter().any(|seg| !is_safe_path_segment(seg)) {
+        return None;
+    }
+
+    match host.as_str() {
+        "raw.githubusercontent.com" => {
+            if segments.len() < 4 {
+                return None;
+            }
+            let owner = segments[0];
+            let repo = segments[1];
+            if !is_valid_github_ident(owner, 100) || !is_valid_github_ident(repo, 100) {
+                return None;
+            }
+            let (git_ref, file_path) = split_ref_and_file_path(&segments[2..])?;
+            Some(GithubRuleSourceRef {
+                original_host: host,
+                owner: owner.to_string(),
+                repo: repo.to_string(),
+                git_ref,
+                file_path,
+            })
+        }
+        "github.com" => {
+            if segments.len() < 5 || segments[2] != "raw" {
+                return None;
+            }
+            let owner = segments[0];
+            let repo = segments[1];
+            if !is_valid_github_ident(owner, 100) || !is_valid_github_ident(repo, 100) {
+                return None;
+            }
+            let (git_ref, file_path) = split_ref_and_file_path(&segments[3..])?;
+            Some(GithubRuleSourceRef {
+                original_host: host,
+                owner: owner.to_string(),
+                repo: repo.to_string(),
+                git_ref,
+                file_path,
+            })
+        }
+        "cdn.jsdelivr.net"
+        | "fastly.jsdelivr.net"
+        | "testingcf.jsdelivr.net"
+        | "gcore.jsdelivr.net" => {
+            if segments.len() < 4 || segments[0] != "gh" {
+                return None;
+            }
+            let owner = segments[1];
+            let (repo, git_ref) = segments[2].split_once('@')?;
+            if git_ref.contains('@')
+                || !is_valid_github_ident(owner, 100)
+                || !is_valid_github_ident(repo, 100)
+                || !is_valid_github_ident(git_ref, 128)
+            {
+                return None;
+            }
+            let file_segments = &segments[3..];
+            if file_segments.is_empty()
+                || !file_segments.iter().all(|seg| is_safe_path_segment(seg))
+            {
+                return None;
+            }
+            Some(GithubRuleSourceRef {
+                original_host: host,
+                owner: owner.to_string(),
+                repo: repo.to_string(),
+                git_ref: git_ref.to_string(),
+                file_path: file_segments.join("/"),
+            })
+        }
+        _ => None,
+    }
+}
+
+fn derive_github_jsdelivr_fallback_urls(raw_url: &str) -> Vec<(&'static str, String)> {
+    let Some(parsed) = parse_github_jsdelivr_rule_source(raw_url) else {
+        return Vec::new();
+    };
+    JSDELIVR_MIRROR_HOSTS
+        .iter()
+        .copied()
+        .filter(|mirror_host| !mirror_host.eq_ignore_ascii_case(&parsed.original_host))
+        .map(|mirror_host| {
+            (
+                mirror_host,
+                format!(
+                    "https://{mirror_host}/gh/{}/{}@{}/{}",
+                    parsed.owner, parsed.repo, parsed.git_ref, parsed.file_path
+                ),
+            )
+        })
+        .collect()
+}
+
+enum SingleAttemptResult {
+    Response(znet_client_capabilities::network::Response),
+    RoutePolicy(AppError),
+    Capability(znet_client_core::capability::Error),
+}
+
+fn fetch_with_github_mirror_fallback<F>(
+    original_url: &str,
+    origin_validators: &znet_client_capabilities::network::Validators,
+    mirror_preference: Option<&MirrorPreference>,
+    mut attempt: F,
+) -> Result<znet_client_capabilities::network::Response, RuleFetchFailure>
+where
+    F: FnMut(&str, &znet_client_capabilities::network::Validators) -> SingleAttemptResult,
+{
+    let cap_failure = |error: znet_client_core::capability::Error| {
+        RuleFetchFailure::Source(AppError::internal(format!("规则来源读取失败：{error}")))
+    };
+    let parsed_source = parse_github_jsdelivr_rule_source(original_url);
+    let fallback_candidates = derive_github_jsdelivr_fallback_urls(original_url);
+    let empty_validators = znet_client_capabilities::network::Validators::default();
+
+    let mut tried_preferred_host: Option<&'static str> = None;
+    if let (Some(parsed), Some(pref)) = (parsed_source.as_ref(), mirror_preference) {
+        if let Some(preferred_host) = pref.get(&parsed.original_host) {
+            if let Some(&(mirror_host, ref mirror_url)) = fallback_candidates
+                .iter()
+                .find(|(host, _)| host.eq_ignore_ascii_case(&preferred_host))
+            {
+                tried_preferred_host = Some(mirror_host);
+                match attempt(mirror_url, &empty_validators) {
+                    SingleAttemptResult::Response(resp) if (200..300).contains(&resp.status) => {
+                        return Ok(resp);
+                    }
+                    SingleAttemptResult::RoutePolicy(route_error) => {
+                        return Err(RuleFetchFailure::RoutePolicy(route_error));
+                    }
+                    SingleAttemptResult::Response(_) | SingleAttemptResult::Capability(_) => {
+                        pref.clear_if_matches(&parsed.original_host, mirror_host);
+                    }
+                }
+            }
+        }
+    }
+
+    match attempt(original_url, origin_validators) {
+        SingleAttemptResult::Response(resp) => Ok(resp),
+        SingleAttemptResult::RoutePolicy(route_error) => {
+            Err(RuleFetchFailure::RoutePolicy(route_error))
+        }
+        SingleAttemptResult::Capability(znet_client_core::capability::Error::Transport) => {
+            for (mirror_host, mirror_url) in fallback_candidates {
+                if tried_preferred_host == Some(mirror_host) {
+                    continue;
+                }
+                match attempt(&mirror_url, &empty_validators) {
+                    SingleAttemptResult::Response(resp) if (200..300).contains(&resp.status) => {
+                        if let (Some(parsed), Some(pref)) =
+                            (parsed_source.as_ref(), mirror_preference)
+                        {
+                            pref.remember(&parsed.original_host, mirror_host);
+                        }
+                        return Ok(resp);
+                    }
+                    SingleAttemptResult::RoutePolicy(route_error) => {
+                        return Err(RuleFetchFailure::RoutePolicy(route_error));
+                    }
+                    SingleAttemptResult::Response(_) | SingleAttemptResult::Capability(_) => {}
+                }
+            }
+            Err(cap_failure(znet_client_core::capability::Error::Transport))
+        }
+        SingleAttemptResult::Capability(error) => Err(cap_failure(error)),
     }
 }
 
@@ -1124,6 +1660,7 @@ fn fetch_source_blocking(
         batch,
         None,
         znet_client_capabilities::network::TargetAddressPolicy::Any,
+        None,
     )
     .map_err(RuleFetchFailure::into_app_error)
 }
@@ -1143,6 +1680,7 @@ fn fetch_source_blocking_with_route(
         batch,
         route_resolver,
         znet_client_capabilities::network::TargetAddressPolicy::Any,
+        None,
     )
     .map_err(RuleFetchFailure::into_app_error)
 }
@@ -1154,6 +1692,7 @@ fn fetch_source_blocking_with_resolver_classified(
     batch: Option<&znet_client_capabilities::network::ConditionalGetBatch>,
     route_resolver: Option<&crate::services::subscription::RouteResolver>,
     target_policy: znet_client_capabilities::network::TargetAddressPolicy,
+    mirror_preference: Option<&MirrorPreference>,
 ) -> Result<FetchOutcome, RuleFetchFailure> {
     let url = source.url.clone();
     let user_agent = source
@@ -1162,47 +1701,61 @@ fn fetch_source_blocking_with_resolver_classified(
         .unwrap_or_else(|| DEFAULT_USER_AGENT.to_string());
     let previous = previous.cloned().unwrap_or_default();
     use znet_client_capabilities::{network, subscription::web_read};
-    let failure =
-        |error| RuleFetchFailure::Source(AppError::internal(format!("规则来源读取失败：{error}")));
-    let lease = web_read(&manager, "builtin.rules", MAX_INPUT_BYTES).map_err(failure)?;
     let validators = network::Validators {
         etag: previous.etag.clone(),
         last_modified: previous.last_modified.clone(),
     };
-    let response = if let Some(resolver) = route_resolver {
-        match network::get_conditional_in_batch_with_route_resolver_and_policy(
-            &lease,
-            &url,
-            &user_agent,
-            MAX_INPUT_BYTES,
-            &["etag", "last-modified"],
-            &validators,
-            target_policy,
-            batch,
-            |hop_url| resolver(hop_url),
-        ) {
-            Ok(resource) => resource.take(&lease).map_err(failure)?,
-            Err(network::RouteResolveError::Route(route_error)) => {
-                return Err(RuleFetchFailure::RoutePolicy(route_error));
+    let response = fetch_with_github_mirror_fallback(
+        &url,
+        &validators,
+        mirror_preference,
+        |target_url, attempt_validators| {
+            let lease = match web_read(&manager, "builtin.rules", MAX_INPUT_BYTES) {
+                Ok(lease) => lease,
+                Err(error) => return SingleAttemptResult::Capability(error),
+            };
+            if let Some(resolver) = route_resolver {
+                match network::get_conditional_in_batch_with_route_resolver_and_policy(
+                    &lease,
+                    target_url,
+                    &user_agent,
+                    MAX_INPUT_BYTES,
+                    &["etag", "last-modified"],
+                    attempt_validators,
+                    target_policy,
+                    batch,
+                    |hop_url| resolver(hop_url),
+                ) {
+                    Ok(resource) => match resource.take(&lease) {
+                        Ok(resp) => SingleAttemptResult::Response(resp),
+                        Err(error) => SingleAttemptResult::Capability(error),
+                    },
+                    Err(network::RouteResolveError::Route(route_error)) => {
+                        SingleAttemptResult::RoutePolicy(route_error)
+                    }
+                    Err(network::RouteResolveError::Capability(cap_error)) => {
+                        SingleAttemptResult::Capability(cap_error)
+                    }
+                }
+            } else {
+                match network::get_conditional_in_batch_with_policy(
+                    &lease,
+                    target_url,
+                    &user_agent,
+                    MAX_INPUT_BYTES,
+                    &["etag", "last-modified"],
+                    attempt_validators,
+                    target_policy,
+                    batch,
+                )
+                .and_then(|resource| resource.take(&lease))
+                {
+                    Ok(resp) => SingleAttemptResult::Response(resp),
+                    Err(error) => SingleAttemptResult::Capability(error),
+                }
             }
-            Err(network::RouteResolveError::Capability(cap_error)) => {
-                return Err(failure(cap_error));
-            }
-        }
-    } else {
-        network::get_conditional_in_batch_with_policy(
-            &lease,
-            &url,
-            &user_agent,
-            MAX_INPUT_BYTES,
-            &["etag", "last-modified"],
-            &validators,
-            target_policy,
-            batch,
-        )
-        .and_then(|resource| resource.take(&lease))
-        .map_err(failure)?
-    };
+        },
+    )?;
     let checked_at = now_unix_ms();
     if response.status == 304 {
         if !response.sent_conditional_headers {
@@ -1624,6 +2177,34 @@ pub fn convert_source(content: &str, format: &str, display_name: &str) -> AppRes
     }
 }
 
+fn convert_managed_rule_source_classified(
+    content: &str,
+    format: &str,
+    display_name: &str,
+) -> AppResult<ManagedRuleSourceConversion> {
+    if content.len() > MAX_INPUT_BYTES {
+        return Err(AppError::invalid_argument("rule source exceeds 64 MiB"));
+    }
+    match format {
+        "clash-classical-yaml" => convert_clash_with_policy_classified(content, display_name, true),
+        "clash-classical-text" => {
+            convert_clash_classical_text_classified(content, display_name, true)
+        }
+        "clash-domain-yaml" => convert_clash_domain_yaml(content, display_name)
+            .map(ManagedRuleSourceConversion::Compiled),
+        "clash-domain-text" => convert_clash_domain_text(content, display_name)
+            .map(ManagedRuleSourceConversion::Compiled),
+        "clash-ipcidr-yaml" => convert_clash_ipcidr_yaml(content, display_name)
+            .map(ManagedRuleSourceConversion::Compiled),
+        "clash-ipcidr-text" => convert_clash_ipcidr_text(content, display_name)
+            .map(ManagedRuleSourceConversion::Compiled),
+        other => {
+            convert_source(content, other, display_name).map(ManagedRuleSourceConversion::Compiled)
+        }
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn convert_managed_rule_source(
     content: &str,
     format: &str,
@@ -1651,9 +2232,147 @@ pub(crate) fn convert_managed_clash_source(content: &str, display_name: &str) ->
     convert_clash_with_policy(content, display_name, true)
 }
 
+/// Fast-path line parser for standard Clash `payload:` YAML sequence files
+/// (commonly 10,000-60,000 lines). Avoids building a full `serde_yaml` -> `serde_json::Value`
+/// AST on Android ARM64 while returning `None` to fall back to `serde_yaml::from_str`
+/// whenever ANY non-trivial YAML construct (escapes, flow arrays, anchors, tabs,
+/// non-string scalars, multi-key mappings, or empty payloads) appears.
+fn try_extract_yaml_payload_strings_fast(content: &str) -> Option<Vec<String>> {
+    let text = content.strip_prefix('\u{feff}').unwrap_or(content);
+    let mut found_payload = false;
+    let mut payload_indent = 0usize;
+    let mut item_indent: Option<usize> = None;
+    let mut entries = Vec::new();
+
+    for raw_line in text.lines() {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if line.contains('\t') {
+            return None;
+        }
+        let trimmed_start = line.trim_start_matches(' ');
+        let indent = line.len() - trimmed_start.len();
+        if trimmed_start.is_empty() || trimmed_start.starts_with('#') {
+            continue;
+        }
+        if !found_payload {
+            let after_key = trimmed_start.strip_prefix("payload:")?;
+            let after_key = after_key.trim_start_matches(' ');
+            if !after_key.is_empty() && !after_key.starts_with('#') {
+                return None;
+            }
+            found_payload = true;
+            payload_indent = indent;
+            continue;
+        }
+
+        if indent < payload_indent {
+            return None;
+        }
+        match item_indent {
+            None => item_indent = Some(indent),
+            Some(expected) if indent != expected => return None,
+            Some(_) => {}
+        }
+
+        let after_dash = trimmed_start.strip_prefix('-')?;
+        if after_dash.is_empty() || !after_dash.starts_with(' ') {
+            return None;
+        }
+        let rest = after_dash.trim_start_matches(' ');
+        if rest.is_empty() {
+            return None;
+        }
+        let first = rest.as_bytes()[0];
+        if matches!(
+            first,
+            b'&' | b'*' | b'!' | b'|' | b'>' | b'[' | b'{' | b'?' | b'%' | b'@' | b'`'
+        ) {
+            return None;
+        }
+
+        if first == b'\'' {
+            let bytes = rest.as_bytes();
+            let mut end = None;
+            for i in 1..bytes.len() {
+                if bytes[i] == b'\'' {
+                    if i + 1 < bytes.len() && bytes[i + 1] == b'\'' {
+                        // Escaped single quote inside single-quoted string -> defer to serde_yaml.
+                        return None;
+                    }
+                    end = Some(i);
+                    break;
+                }
+            }
+            let close_idx = end?;
+            let tail = rest[close_idx + 1..].trim_start_matches(' ');
+            if !tail.is_empty() && !tail.starts_with('#') {
+                return None;
+            }
+            entries.push(rest[1..close_idx].to_string());
+        } else if first == b'"' {
+            if rest.contains('\\') {
+                return None;
+            }
+            let close_idx = rest[1..].find('"').map(|offset| offset + 1)?;
+            let tail = rest[close_idx + 1..].trim_start_matches(' ');
+            if !tail.is_empty() && !tail.starts_with('#') {
+                return None;
+            }
+            entries.push(rest[1..close_idx].to_string());
+        } else {
+            // Bare unquoted scalar: strip optional inline ` # comment` only after space.
+            let scalar = match rest.find(" #") {
+                Some(pos) => rest[..pos].trim_end_matches(' '),
+                None => rest.trim_end_matches(' '),
+            };
+            if scalar.is_empty()
+                || scalar.ends_with(':')
+                || scalar.contains(": ")
+                || scalar.bytes().any(|b| {
+                    matches!(
+                        b,
+                        b'#' | b'[' | b']' | b'{' | b'}' | b'\'' | b'"' | b'&' | b'*' | b'!'
+                    )
+                })
+            {
+                return None;
+            }
+            // Reject YAML non-string scalars so serde_yaml enforces identical type checks.
+            if scalar == "~"
+                || scalar.eq_ignore_ascii_case("null")
+                || scalar.eq_ignore_ascii_case("true")
+                || scalar.eq_ignore_ascii_case("false")
+                || scalar.eq_ignore_ascii_case(".inf")
+                || scalar.eq_ignore_ascii_case("+.inf")
+                || scalar.eq_ignore_ascii_case("-.inf")
+                || scalar.eq_ignore_ascii_case(".nan")
+                || scalar.starts_with("0x")
+                || scalar.starts_with("0X")
+                || scalar.starts_with("0o")
+                || scalar.starts_with("0O")
+                || scalar.parse::<i64>().is_ok()
+                || scalar.parse::<u64>().is_ok()
+                || scalar.parse::<f64>().is_ok()
+            {
+                return None;
+            }
+            entries.push(scalar.to_string());
+        }
+    }
+
+    if !found_payload || entries.is_empty() {
+        return None;
+    }
+    Some(entries)
+}
+
 fn extract_yaml_payload_strings(content: &str, kind: &str) -> AppResult<Vec<String>> {
-    let yaml: Value = serde_yaml::from_str(content)
-        .map_err(|error| AppError::invalid_argument(format!("Clash {kind} YAML is invalid: {error}")))?;
+    if let Some(entries) = try_extract_yaml_payload_strings_fast(content) {
+        return Ok(entries);
+    }
+    let yaml: Value = serde_yaml::from_str(content).map_err(|error| {
+        AppError::invalid_argument(format!("Clash {kind} YAML is invalid: {error}"))
+    })?;
     let payload = yaml
         .get("payload")
         .and_then(Value::as_array)
@@ -1705,56 +2424,201 @@ fn convert_clash_classical_text(
     display_name: &str,
     skip_process_rules: bool,
 ) -> AppResult<Value> {
+    match convert_clash_classical_text_classified(content, display_name, skip_process_rules)? {
+        ManagedRuleSourceConversion::Compiled(ir) => Ok(ir),
+        ManagedRuleSourceConversion::OmittedAllUnsupported { .. } => {
+            canonical_ir(empty_semantic_ir(display_name), display_name)
+        }
+    }
+}
+
+fn convert_clash_classical_text_classified(
+    content: &str,
+    display_name: &str,
+    skip_process_rules: bool,
+) -> AppResult<ManagedRuleSourceConversion> {
     let entries: Vec<String> = content
         .lines()
         .map(strip_rule_line_comment_and_quotes)
         .filter(|line| !line.is_empty())
         .map(str::to_string)
         .collect();
-    convert_clash_classical_entries(&entries, display_name, skip_process_rules)
+    convert_clash_classical_entries_classified(&entries, display_name, skip_process_rules)
 }
 
-fn convert_clash_classical_entries(
+fn is_known_unsupported_clash_classical_type(source_type: &str) -> bool {
+    matches!(
+        source_type,
+        "PROCESS-NAME"
+            | "PROCESS-NAME-REGEX"
+            | "PROCESS-NAME-WILDCARD"
+            | "PROCESS-PATH"
+            | "PROCESS-PATH-REGEX"
+            | "PROCESS-PATH-WILDCARD"
+            | "UID"
+            | "DOMAIN-REGEX"
+            | "DOMAIN-WILDCARD"
+            | "GEOSITE"
+            | "GEOIP"
+            | "IP-ASN"
+            | "IP-SUFFIX"
+            | "SRC-IP-CIDR"
+            | "SRC-IP-CIDR6"
+            | "SRC-IP-SUFFIX"
+            | "SRC-GEOIP"
+            | "SRC-IP-ASN"
+            | "DST-PORT"
+            | "SRC-PORT"
+            | "IN-PORT"
+            | "IN-TYPE"
+            | "IN-USER"
+            | "IN-NAME"
+            | "NETWORK"
+            | "L4P"
+            | "PROTOCOL"
+            | "USER-AGENT"
+            | "URL-REGEX"
+            | "DSCP"
+            | "AND"
+            | "OR"
+            | "NOT"
+            | "SUB-RULE"
+            | "RULE-SET"
+            | "SCRIPT"
+            | "IP-CIDR-NO-RESOLVE"
+    )
+}
+
+fn is_supported_managed_zero_domain(domain: &str) -> bool {
+    if !is_supported_zero_domain_candidate(domain) {
+        return false;
+    }
+    if !domain.is_ascii()
+        || domain.contains("xn--")
+        || domain.contains('_')
+        || domain.starts_with('-')
+        || domain.ends_with('-')
+        || domain.contains(".-")
+        || domain.contains("-.")
+    {
+        return RuleSetCompiler
+            .compile(zero_rule::RuleSet {
+                display_name: None,
+                rules: vec![zero_rule::Rule::DomainExact(domain.to_string())],
+            })
+            .is_ok();
+    }
+    true
+}
+
+fn convert_clash_classical_entries_classified(
     entries: &[String],
     display_name: &str,
     skip_process_rules: bool,
-) -> AppResult<Value> {
+) -> AppResult<ManagedRuleSourceConversion> {
     let mut rules = Vec::with_capacity(entries.len());
-    let mut skipped_process_rules = 0usize;
+    let mut skipped_unsupported_rules = 0usize;
+    let mut skipped_invalid_entries = 0usize;
+    let mut skipped_rule_types = std::collections::BTreeSet::new();
     for raw in entries {
         let mut parts = raw.split(',').map(str::trim);
         let source_type = parts.next().unwrap_or("").to_ascii_uppercase();
-        let value = parts
-            .next()
-            .ok_or_else(|| AppError::invalid_argument(format!("Clash rule has no value: {raw}")))?;
-        let rule_type = match source_type.as_str() {
-            "DOMAIN" => "domain_exact",
-            "DOMAIN-SUFFIX" => "domain_suffix",
-            "DOMAIN-KEYWORD" => "domain_keyword",
-            "IP-CIDR" => "ipv4_cidr",
-            "IP-CIDR6" => "ipv6_cidr",
-            "PROCESS-NAME" if skip_process_rules => {
-                skipped_process_rules += 1;
+        let value = match parts.next() {
+            Some(value) if !value.is_empty() => value,
+            _ if skip_process_rules => {
+                skipped_invalid_entries += 1;
                 continue;
             }
             _ => {
                 return Err(AppError::invalid_argument(format!(
-                    "unsupported Clash rule type '{source_type}'; conversion is strict"
-                )))
+                    "Clash rule has no value: {raw}"
+                )));
             }
         };
-        rules.push(json!({ "type": rule_type, "value": value }));
+        if !skip_process_rules {
+            let rule_type = match source_type.as_str() {
+                "DOMAIN" => "domain_exact",
+                "DOMAIN-SUFFIX" => "domain_suffix",
+                "DOMAIN-KEYWORD" => "domain_keyword",
+                "IP-CIDR" => "ipv4_cidr",
+                "IP-CIDR6" => "ipv6_cidr",
+                _ => {
+                    return Err(AppError::invalid_argument(format!(
+                        "unsupported Clash rule type '{source_type}'; conversion is strict"
+                    )))
+                }
+            };
+            rules.push(json!({ "type": rule_type, "value": value }));
+            continue;
+        }
+        match source_type.as_str() {
+            "DOMAIN" | "DOMAIN-SUFFIX" => {
+                let cleaned = value.trim().trim_start_matches('.').trim_end_matches('.');
+                if !is_supported_managed_zero_domain(cleaned) {
+                    skipped_invalid_entries += 1;
+                    continue;
+                }
+                let rule_type = if source_type == "DOMAIN" {
+                    "domain_exact"
+                } else {
+                    "domain_suffix"
+                };
+                rules.push(json!({ "type": rule_type, "value": cleaned }));
+            }
+            "DOMAIN-KEYWORD" => {
+                let cleaned = value.trim();
+                if cleaned.is_empty()
+                    || cleaned.len() > zero_rule::MAX_RULE_VALUE_BYTES
+                    || !cleaned.is_ascii()
+                    || cleaned.as_bytes().contains(&0)
+                {
+                    skipped_invalid_entries += 1;
+                    continue;
+                }
+                rules.push(json!({ "type": "domain_keyword", "value": cleaned }));
+            }
+            "IP-CIDR" | "IP-CIDR6" => match parse_clash_ipcidr_entry(value) {
+                Some((rule_type, normalized)) => {
+                    rules.push(json!({ "type": rule_type, "value": normalized }));
+                }
+                None => {
+                    skipped_invalid_entries += 1;
+                }
+            },
+            _ if is_known_unsupported_clash_classical_type(source_type.as_str()) => {
+                skipped_unsupported_rules += 1;
+                if !source_type.is_empty() && skipped_rule_types.len() < 16 {
+                    skipped_rule_types.insert(source_type);
+                }
+            }
+            _ => {
+                skipped_invalid_entries += 1;
+            }
+        }
     }
-    if skipped_process_rules > 0 {
+    if skip_process_rules
+        && rules.is_empty()
+        && skipped_unsupported_rules > 0
+        && skipped_invalid_entries == 0
+    {
+        return Ok(ManagedRuleSourceConversion::OmittedAllUnsupported {
+            skipped_unsupported: skipped_unsupported_rules,
+            skipped_types: skipped_rule_types.into_iter().collect(),
+        });
+    }
+    let total_skipped = skipped_unsupported_rules + skipped_invalid_entries;
+    if total_skipped > 0 {
         crate::services::file_logger::emit(
             "warn",
             "subscription",
             "subscription.rule_provider.unsupported_rules_skipped",
             Some(json!({
                 "ruleSet": display_name,
-                "ruleType": "PROCESS-NAME",
-                "skipped": skipped_process_rules,
-                "reason": "Zero Rule IR v1 has no process matcher"
+                "skipped": total_skipped,
+                "skippedUnsupported": skipped_unsupported_rules,
+                "skippedInvalid": skipped_invalid_entries,
+                "skippedTypes": skipped_rule_types.into_iter().collect::<Vec<_>>(),
+                "reason": "skipped Clash classical entries unsupported by Zero Rule IR v1"
             })),
         );
     }
@@ -1762,11 +2626,16 @@ fn convert_clash_classical_entries(
         json!({ "version": 1, "name": display_name, "rules": rules }),
         display_name,
     )
+    .map(ManagedRuleSourceConversion::Compiled)
 }
 
 fn convert_clash_domain_yaml(content: &str, display_name: &str) -> AppResult<Value> {
     let entries = extract_yaml_payload_strings(content, "domain rule")?;
-    convert_clash_domain_entries(entries.iter().map(String::as_str), "clash-domain-yaml", display_name)
+    convert_clash_domain_entries(
+        entries.iter().map(String::as_str),
+        "clash-domain-yaml",
+        display_name,
+    )
 }
 
 fn convert_clash_domain_text(content: &str, display_name: &str) -> AppResult<Value> {
@@ -1861,7 +2730,11 @@ fn convert_clash_domain_entries<'a>(
 
 fn convert_clash_ipcidr_yaml(content: &str, display_name: &str) -> AppResult<Value> {
     let entries = extract_yaml_payload_strings(content, "ipcidr rule")?;
-    convert_clash_ipcidr_entries(entries.iter().map(String::as_str), "clash-ipcidr-yaml", display_name)
+    convert_clash_ipcidr_entries(
+        entries.iter().map(String::as_str),
+        "clash-ipcidr-yaml",
+        display_name,
+    )
 }
 
 fn convert_clash_ipcidr_text(content: &str, display_name: &str) -> AppResult<Value> {
@@ -1942,12 +2815,99 @@ fn convert_clash_with_policy(
     display_name: &str,
     skip_process_rules: bool,
 ) -> AppResult<Value> {
+    match convert_clash_with_policy_classified(content, display_name, skip_process_rules)? {
+        ManagedRuleSourceConversion::Compiled(ir) => Ok(ir),
+        ManagedRuleSourceConversion::OmittedAllUnsupported { .. } => {
+            canonical_ir(empty_semantic_ir(display_name), display_name)
+        }
+    }
+}
+
+fn convert_clash_with_policy_classified(
+    content: &str,
+    display_name: &str,
+    skip_process_rules: bool,
+) -> AppResult<ManagedRuleSourceConversion> {
     let entries = extract_yaml_payload_strings(content, "rule")?;
-    convert_clash_classical_entries(&entries, display_name, skip_process_rules)
+    convert_clash_classical_entries_classified(&entries, display_name, skip_process_rules)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_and_publish_managed_resource(
+    manager: &znet_client_core::capability::Manager,
+    data_root: &Path,
+    id: &str,
+    tag: &str,
+    format: &str,
+    display_name: &str,
+    resource: FetchedResource,
+    now: u64,
+) -> AppResult<ManagedSourceSyncItem> {
+    let artifact = if format == "zrs" {
+        let metadata = verify(&resource.bytes, VerifyMode::FullChecksum).map_err(|error| {
+            AppError::invalid_argument(format!("downloaded ZRS for '{tag}' is invalid: {error}"))
+        })?;
+        publish_zrs_in(manager, data_root, id, &resource.bytes, metadata)?
+    } else {
+        match convert_managed_rule_source_classified(
+            resource_text(&resource)?,
+            format,
+            display_name,
+        )? {
+            ManagedRuleSourceConversion::Compiled(semantic_ir) => {
+                build_zrs_artifact_in(manager, data_root, id, &semantic_ir)?
+            }
+            ManagedRuleSourceConversion::OmittedAllUnsupported {
+                skipped_unsupported,
+                skipped_types,
+            } => {
+                return Ok(ManagedSourceSyncItem::OmittedAllUnsupported {
+                    skipped_unsupported,
+                    skipped_types,
+                });
+            }
+        }
+    };
+    Ok(ManagedSourceSyncItem::Artifact(
+        artifact,
+        resource.state,
+        Some(now),
+        now,
+    ))
+}
+
+fn resolve_not_modified_managed_item(
+    previous: Option<&RuleSetProfile>,
+    tag: &str,
+    source_state: RuleSetSourceState,
+) -> AppResult<ManagedSourceSyncItem> {
+    let previous = previous.ok_or_else(|| {
+        AppError::internal("managed rule source returned not-modified without a stored profile")
+    })?;
+    let artifact = previous.artifact.clone().ok_or_else(|| {
+        AppError::invalid_argument(format!(
+            "managed rule source '{tag}' has no verified ZRS artifact"
+        ))
+    })?;
+    Ok(ManagedSourceSyncItem::Artifact(
+        artifact,
+        source_state,
+        previous.last_sync_at_unix_ms,
+        previous.updated_at_unix_ms,
+    ))
 }
 
 fn build_zrs_artifact(
     manager: &znet_client_core::capability::Manager,
+    id: &str,
+    semantic_ir: &Value,
+) -> AppResult<ZrsArtifact> {
+    build_zrs_artifact_in(manager, &data_dir()?, id, semantic_ir)
+}
+
+fn build_zrs_artifact_in(
+    manager: &znet_client_core::capability::Manager,
+    data_root: &Path,
     id: &str,
     semantic_ir: &Value,
 ) -> AppResult<ZrsArtifact> {
@@ -1963,7 +2923,7 @@ fn build_zrs_artifact(
         .map_err(|error| AppError::internal(format!("ZRS encoding failed: {error}")))?;
     let metadata = verify(&bytes, VerifyMode::FullChecksum)
         .map_err(|error| AppError::internal(format!("ZRS verification failed: {error}")))?;
-    publish_zrs_in(manager, &data_dir()?, id, &bytes, metadata)
+    publish_zrs_in(manager, data_root, id, &bytes, metadata)
 }
 
 fn publish_zrs_in(
@@ -2033,7 +2993,7 @@ mod tests {
                 user_agent: None,
             })
             .collect();
-        assert_eq!(independent_prefix(&sources), 4);
+        assert_eq!(independent_prefix(&sources), RULE_FETCH_WIDTH);
         sources[3].tag = sources[0].tag.clone();
         assert_eq!(independent_prefix(&sources), 3);
         sources[2].url = "https://EXAMPLE.invalid:443/0#reference".into();
@@ -2918,7 +3878,12 @@ payload:
         let decoded = decode_json(&serde_json::to_vec(&ir_ip_yaml).unwrap()).unwrap();
         let (compiled, _) = RuleSetCompiler.compile(decoded).unwrap();
         let zrs_bytes = encode(&compiled).unwrap();
-        assert!(verify(&zrs_bytes, VerifyMode::FullChecksum).unwrap().entry_count() >= 3);
+        assert!(
+            verify(&zrs_bytes, VerifyMode::FullChecksum)
+                .unwrap()
+                .entry_count()
+                >= 3
+        );
 
         let ipcidr_text = "\
 # ip list
@@ -2987,7 +3952,10 @@ invalid-entry
         use std::net::TcpListener;
 
         let target_listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let target_url = format!("http://{}/rules.yaml", target_listener.local_addr().unwrap());
+        let target_url = format!(
+            "http://{}/rules.yaml",
+            target_listener.local_addr().unwrap()
+        );
         let target_server = std::thread::spawn(move || {
             let (mut stream, _) = target_listener.accept().unwrap();
             let mut buf = [0u8; 4096];
@@ -2996,7 +3964,10 @@ invalid-entry
         });
 
         let origin_listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let origin_url = format!("http://{}/rules.yaml", origin_listener.local_addr().unwrap());
+        let origin_url = format!(
+            "http://{}/rules.yaml",
+            origin_listener.local_addr().unwrap()
+        );
         let loc = target_url.clone();
         let origin_server = std::thread::spawn(move || {
             let (mut stream, _) = origin_listener.accept().unwrap();
@@ -3034,6 +4005,766 @@ invalid-entry
 
         origin_server.join().unwrap();
         target_server.join().unwrap();
+    }
+
+    #[test]
+    fn managed_clash_classical_normalizes_dots_bare_ips_and_skips_unsupported_matchers() {
+        let yaml = r#"
+payload:
+  - DOMAIN,.www.example.com
+  - DOMAIN-SUFFIX,.example.org
+  - DOMAIN-SUFFIX,bad..domain.example
+  - DOMAIN-KEYWORD,streaming
+  - DOMAIN-KEYWORD,非ASCII关键词
+  - IP-CIDR,203.0.113.7,no-resolve
+  - IP-CIDR,198.51.100.0/24,no-resolve
+  - IP-CIDR6,2001:db8::42,no-resolve
+  - IP-CIDR6,2001:db8::/32,no-resolve
+  - PROCESS-NAME,Example.exe
+  - PROCESS-PATH,/usr/bin/example
+  - USER-AGENT,ExampleApp*
+  - IP-ASN,13335,no-resolve
+  - DST-PORT,443
+  - SRC-PORT,53
+  - SRC-IP-CIDR,192.0.2.0/24
+  - NETWORK,udp
+  - DOMAIN-REGEX,^ads\..*
+"#;
+        let ir = convert_managed_rule_source(yaml, "clash-classical-yaml", "Hardened").unwrap();
+        let rules = ir["rules"].as_array().unwrap();
+        assert_eq!(
+            rules,
+            &vec![
+                json!({ "type": "domain_exact", "value": "www.example.com" }),
+                json!({ "type": "domain_suffix", "value": "example.org" }),
+                json!({ "type": "domain_keyword", "value": "streaming" }),
+                json!({ "type": "ipv4_cidr", "value": "203.0.113.7/32" }),
+                json!({ "type": "ipv4_cidr", "value": "198.51.100.0/24" }),
+                json!({ "type": "ipv6_cidr", "value": "2001:db8::42/128" }),
+                json!({ "type": "ipv6_cidr", "value": "2001:db8::/32" }),
+            ]
+        );
+        let ir_bytes = serde_json::to_vec(&ir).unwrap();
+        let decoded = decode_json(&ir_bytes).unwrap();
+        let (compiled, _) = RuleSetCompiler.compile(decoded).unwrap();
+        assert!(compiled.entry_count() > 0);
+    }
+
+    #[test]
+    fn managed_clash_all_unsupported_provider_is_classified_as_omitted_while_empty_or_corrupt_fail_closed(
+    ) {
+        // Synthetic Loyalsoldier applications.txt (100% PROCESS-NAME / PROCESS-PATH)
+        let all_process_yaml = r#"
+payload:
+  - PROCESS-NAME,Thunder.exe
+  - PROCESS-NAME,qbittorrent
+  - PROCESS-NAME,aria2c
+  - PROCESS-PATH,/usr/bin/transmission-daemon
+"#;
+        assert_eq!(
+            convert_managed_rule_source_classified(
+                all_process_yaml,
+                "clash-classical-yaml",
+                "OMG / loyalsoldier_apps",
+            )
+            .unwrap(),
+            ManagedRuleSourceConversion::OmittedAllUnsupported {
+                skipped_unsupported: 4,
+                skipped_types: vec!["PROCESS-NAME".to_string(), "PROCESS-PATH".to_string()],
+            }
+        );
+
+        let all_process_text = "\
+# Applications
+PROCESS-NAME,Thunder.exe
+PROCESS-NAME,qbittorrent
+IP-ASN,13335,no-resolve
+DST-PORT,443
+";
+        assert_eq!(
+            convert_managed_rule_source_classified(
+                all_process_text,
+                "clash-classical-text",
+                "OMG / loyalsoldier_apps_txt",
+            )
+            .unwrap(),
+            ManagedRuleSourceConversion::OmittedAllUnsupported {
+                skipped_unsupported: 4,
+                skipped_types: vec![
+                    "DST-PORT".to_string(),
+                    "IP-ASN".to_string(),
+                    "PROCESS-NAME".to_string(),
+                ],
+            }
+        );
+
+        // Fail-closed contrast: empty payload, comments-only text, garbage unknown matchers,
+        // and invalid YAML must NEVER be omitted.
+        let empty_yaml = convert_managed_rule_source_classified(
+            "payload: []\n",
+            "clash-classical-yaml",
+            "EmptyYaml",
+        )
+        .unwrap();
+        match empty_yaml {
+            ManagedRuleSourceConversion::Compiled(ir) => {
+                let decoded = decode_json(&serde_json::to_vec(&ir).unwrap()).unwrap();
+                assert!(
+                    RuleSetCompiler.compile(decoded).is_err(),
+                    "empty rule set must still fail compilation"
+                );
+            }
+            ManagedRuleSourceConversion::OmittedAllUnsupported { .. } => {
+                panic!("empty payload must never be omitted as all-unsupported");
+            }
+        }
+
+        let garbage_yaml = convert_managed_rule_source_classified(
+            "payload:\n  - NOT_A_CLASH_MATCHER,garbage\n  - <html><body>404</body></html>\n",
+            "clash-classical-yaml",
+            "GarbageYaml",
+        )
+        .unwrap();
+        assert!(
+            matches!(garbage_yaml, ManagedRuleSourceConversion::Compiled(_)),
+            "garbage entries must never be omitted as all-unsupported"
+        );
+
+        let mixed_garbage_and_process = convert_managed_rule_source_classified(
+            "payload:\n  - PROCESS-NAME,Thunder.exe\n  - GARBAGE_MATCHER,bad\n",
+            "clash-classical-yaml",
+            "MixedGarbage",
+        )
+        .unwrap();
+        assert!(
+            matches!(
+                mixed_garbage_and_process,
+                ManagedRuleSourceConversion::Compiled(_)
+            ),
+            "mixed invalid/garbage entries must fail closed instead of being omitted"
+        );
+
+        assert!(
+            convert_managed_rule_source_classified(
+                "payload: [unterminated",
+                "clash-classical-yaml",
+                "BrokenYaml",
+            )
+            .is_err(),
+            "corrupted YAML syntax must error immediately"
+        );
+    }
+
+    #[test]
+    fn managed_sync_omits_all_process_name_provider_and_fails_closed_on_empty_or_corrupt_provider()
+    {
+        const CHILD: &str = "ZNET_TEST_MANAGED_OMIT_ALL_UNSUPPORTED";
+        if std::env::var_os(CHILD).is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let name = std::thread::current().name().unwrap().to_owned();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &name, "--nocapture"])
+                .env(CHILD, "1")
+                .env("ZNET_SINK_DATA_DIR", dir.path())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
+
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let body = if req.contains("GET /apps.txt ") {
+                    "payload:\n  - PROCESS-NAME,Thunder.exe\n  - PROCESS-NAME,qbittorrent\n"
+                } else if req.contains("GET /direct.txt ") {
+                    "payload:\n  - DOMAIN-SUFFIX,example.cn\n"
+                } else {
+                    "payload: []\n"
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+
+        let state = AppState::new(AppConfig::default());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let outcome = rt
+            .block_on(sync_managed_subscription_sources_with_route_and_policy(
+                &state,
+                "sub-omit-test",
+                "OMG-Synthetic",
+                vec![
+                    ManagedRuleSetSource {
+                        tag: "loyalsoldier_apps".into(),
+                        url: format!("http://{addr}/apps.txt"),
+                        format: "clash-classical-yaml".into(),
+                        update_interval_secs: None,
+                        user_agent: None,
+                    },
+                    ManagedRuleSetSource {
+                        tag: "loyalsoldier_direct".into(),
+                        url: format!("http://{addr}/direct.txt"),
+                        format: "clash-classical-yaml".into(),
+                        update_interval_secs: None,
+                        user_agent: None,
+                    },
+                    ManagedRuleSetSource {
+                        tag: "broken_empty".into(),
+                        url: format!("http://{addr}/empty.txt"),
+                        format: "clash-classical-yaml".into(),
+                        update_interval_secs: None,
+                        user_agent: None,
+                    },
+                ],
+                None,
+                znet_client_capabilities::network::TargetAddressPolicy::Any,
+            ))
+            .unwrap();
+
+        server.join().unwrap();
+
+        assert_eq!(outcome.omitted_tags, vec!["loyalsoldier_apps".to_string()]);
+        assert_eq!(outcome.artifacts.len(), 1);
+        assert_eq!(outcome.artifacts[0].tag, "loyalsoldier_direct");
+        assert_eq!(outcome.failures.len(), 1);
+        assert_eq!(outcome.failures[0].tag, "broken_empty");
+    }
+
+    #[test]
+    fn managed_subscription_sources_reports_monotonic_progress_for_compiled_and_omitted_rules() {
+        const CHILD: &str = "ZNET_TEST_MANAGED_RULE_PROGRESS";
+        if std::env::var_os(CHILD).is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let name = std::thread::current().name().unwrap().to_owned();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &name, "--nocapture"])
+                .env(CHILD, "1")
+                .env("ZNET_SINK_DATA_DIR", dir.path())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 2048];
+                let n = std::io::Read::read(&mut stream, &mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let body = if req.contains("GET /apps.txt ") {
+                    "payload:\n  - PROCESS-NAME,Slack.exe\n"
+                } else {
+                    "payload:\n  - DOMAIN-SUFFIX,example.org\n"
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = std::io::Write::write_all(&mut stream, resp.as_bytes());
+            }
+        });
+
+        let state = AppState::default();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        tauri::async_runtime::set(runtime.handle().clone());
+
+        let ticks = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(usize, usize)>::new()));
+        let ticks_cb = ticks.clone();
+        let cb = move |completed: usize, total: usize| {
+            ticks_cb.lock().unwrap().push((completed, total));
+        };
+
+        let outcome = runtime
+            .block_on(
+                sync_managed_subscription_sources_authorized_with_route_and_policy_and_progress(
+                    &state,
+                    "sub-progress-test",
+                    "Test Sub",
+                    vec![
+                        ManagedRuleSetSource {
+                            tag: "apps".into(),
+                            url: format!("http://{addr}/apps.txt"),
+                            format: "clash-classical-yaml".into(),
+                            update_interval_secs: None,
+                            user_agent: None,
+                        },
+                        ManagedRuleSetSource {
+                            tag: "direct".into(),
+                            url: format!("http://{addr}/direct.txt"),
+                            format: "clash-classical-yaml".into(),
+                            update_interval_secs: None,
+                            user_agent: None,
+                        },
+                    ],
+                    None,
+                    None,
+                    znet_client_capabilities::network::TargetAddressPolicy::Any,
+                    Some(&cb),
+                ),
+            )
+            .unwrap();
+
+        server.join().unwrap();
+        assert_eq!(outcome.omitted_tags, vec!["apps".to_string()]);
+        assert_eq!(outcome.artifacts.len(), 1);
+        assert_eq!(*ticks.lock().unwrap(), vec![(1, 2), (2, 2)]);
+    }
+
+    #[test]
+    fn fast_yaml_payload_parser_matches_serde_yaml_and_handles_large_lists_fast() {
+        use std::fmt::Write as _;
+
+        // 1. Standard Clash payload files (BOM, CRLF, comments, single/double quotes, bare scalars)
+        let standard_cases = [
+            "\u{feff}# header\r\npayload:\r\n  - '+.example.com' # inline comment\r\n  - \".sub.example.net\"\r\n  - DOMAIN-SUFFIX,google.com\r\n  - IP-CIDR,192.168.0.0/16,no-resolve\r\n  - 'exact.example.org'\r\n",
+            "payload: # rules\n- 'a.example.com'\n- \"b.example.com\"\n- c.example.com\n",
+            "  payload:\n    - 'indented.example.com'\n    - 'second.example.com'\n",
+        ];
+        for case in standard_cases {
+            let fast = try_extract_yaml_payload_strings_fast(case)
+                .expect("standard Clash payload YAML should hit fast path");
+            let yaml: Value = serde_yaml::from_str(case).unwrap();
+            let slow: Vec<String> = yaml["payload"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_string())
+                .collect();
+            assert_eq!(fast, slow);
+        }
+
+        // 2. Complex / edge YAML must fall back to serde_yaml seamlessly
+        let fallback_cases = [
+            "payload: ['a.com', 'b.com']\n",
+            "payload:\n  - \"escaped\\\"quote\"\n",
+            "payload:\n  - 'escaped''quote'\n",
+            "payload:\n  - 12345\n",
+            "payload:\n  - true\n",
+            "payload:\n",
+            "behavior: domain\npayload:\n  - 'a.com'\n",
+            "payload:\n  - &anchor 'a.com'\n  - *anchor\n",
+            "- 'root-sequence.example.com'\n",
+            "payload:\n\t- 'tab-indented.example.com'\n",
+        ];
+        for case in fallback_cases {
+            assert!(
+                try_extract_yaml_payload_strings_fast(case).is_none(),
+                "edge case should fall back to serde_yaml: {case:?}"
+            );
+        }
+        // Verify fallback cases still resolve identically through extract_yaml_payload_strings
+        assert_eq!(
+            extract_yaml_payload_strings("payload: ['a.com', 'b.com']\n", "domain").unwrap(),
+            vec!["a.com", "b.com"]
+        );
+        assert!(extract_yaml_payload_strings("payload:\n  - 12345\n", "domain").is_err());
+        assert!(extract_yaml_payload_strings("payload:\n", "domain").is_err());
+
+        // 3. Large 12,000-entry list hits fast path cleanly and rapidly
+        let mut large = String::with_capacity(400_000);
+        large.push_str("payload:\n");
+        for i in 0..12_000 {
+            let _ = writeln!(large, "  - '+.host-{i}.example.com'");
+        }
+        let started = std::time::Instant::now();
+        let parsed = try_extract_yaml_payload_strings_fast(&large)
+            .expect("12k Clash domain list must hit fast path");
+        assert_eq!(parsed.len(), 12_000);
+        assert_eq!(parsed[0], "+.host-0.example.com");
+        assert_eq!(parsed[11_999], "+.host-11999.example.com");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "12k fast YAML parse took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn concurrent_rule_provider_sync_with_direct_route_resolver_preserves_order_and_overlaps_io() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc, Mutex,
+        };
+        use znet_client_capabilities::network::{HopRoute, Route};
+
+        let dir = tempfile::tempdir().unwrap();
+        crate::services::with_test_data_dir(dir.path(), || {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let active = Arc::new(AtomicUsize::new(0));
+            let max_concurrent = Arc::new(AtomicUsize::new(0));
+            let active_srv = active.clone();
+            let max_srv = max_concurrent.clone();
+
+            let server = std::thread::spawn(move || {
+                let mut workers = Vec::new();
+                for _ in 0..6 {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    let active_c = active_srv.clone();
+                    let max_c = max_srv.clone();
+                    workers.push(std::thread::spawn(move || {
+                        let cur = active_c.fetch_add(1, Ordering::SeqCst) + 1;
+                        max_c.fetch_max(cur, Ordering::SeqCst);
+                        let mut buf = [0u8; 2048];
+                        let n = stream.read(&mut buf).unwrap_or(0);
+                        let req = String::from_utf8_lossy(&buf[..n]);
+                        let idx = req
+                            .split_whitespace()
+                            .nth(1)
+                            .and_then(|p| p.strip_prefix("/r"))
+                            .and_then(|s| s.strip_suffix(".yaml"))
+                            .unwrap_or("0");
+                        // Hold briefly so concurrent workers overlap measurably.
+                        std::thread::sleep(Duration::from_millis(80));
+                        let body = format!("payload:\n  - '+.p{idx}.example.com'\n");
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/yaml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        active_c.fetch_sub(1, Ordering::SeqCst);
+                    }));
+                }
+                for w in workers {
+                    w.join().unwrap();
+                }
+            });
+
+            let state = AppState::default();
+            let direct_resolver: crate::services::subscription::RouteResolver =
+                Arc::new(|_| Ok(HopRoute::Static(Route::Direct)));
+            let sources: Vec<_> = (0..6)
+                .map(|i| ManagedRuleSetSource {
+                    tag: format!("rule-{i}"),
+                    url: format!("http://{addr}/r{i}.yaml"),
+                    format: "clash-domain-yaml".into(),
+                    update_interval_secs: None,
+                    user_agent: None,
+                })
+                .collect();
+            let ticks = Arc::new(Mutex::new(Vec::<(usize, usize)>::new()));
+            let ticks_cb = ticks.clone();
+            let cb = move |completed: usize, total: usize| {
+                ticks_cb.lock().unwrap().push((completed, total));
+            };
+
+            let outcome = tauri::async_runtime::block_on(
+                sync_managed_subscription_sources_authorized_with_route_and_policy_and_progress(
+                    &state,
+                    "sub-concurrent",
+                    "Concurrent Sub",
+                    sources,
+                    None,
+                    Some(direct_resolver),
+                    znet_client_capabilities::network::TargetAddressPolicy::Any,
+                    Some(&cb),
+                ),
+            )
+            .unwrap();
+
+            server.join().unwrap();
+            assert!(outcome.failures.is_empty());
+            let tags: Vec<&str> = outcome.artifacts.iter().map(|a| a.tag.as_str()).collect();
+            assert_eq!(
+                tags,
+                vec!["rule-0", "rule-1", "rule-2", "rule-3", "rule-4", "rule-5"],
+                "artifacts must be committed in exact deterministic input order"
+            );
+            assert!(
+                max_concurrent.load(Ordering::SeqCst) >= 2,
+                "explicit direct route resolver must overlap concurrent rule fetches, observed max={}",
+                max_concurrent.load(Ordering::SeqCst)
+            );
+            assert_eq!(ticks.lock().unwrap().len(), 6);
+            assert_eq!(*ticks.lock().unwrap().last().unwrap(), (6, 6));
+        });
+    }
+
+    #[test]
+    fn github_jsdelivr_fallback_url_parser_covers_valid_forms_and_rejects_unsafe_inputs() {
+        // 1. raw.githubusercontent.com direct ref
+        let raw_fallbacks = derive_github_jsdelivr_fallback_urls(
+            "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.yaml",
+        );
+        assert_eq!(
+            raw_fallbacks,
+            vec![
+                (
+                    "fastly.jsdelivr.net",
+                    "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/cn.yaml"
+                        .to_string()
+                ),
+                (
+                    "testingcf.jsdelivr.net",
+                    "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/cn.yaml"
+                        .to_string()
+                ),
+                (
+                    "gcore.jsdelivr.net",
+                    "https://gcore.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/cn.yaml"
+                        .to_string()
+                ),
+            ]
+        );
+
+        // 2. raw.githubusercontent.com with refs/heads/ and refs/tags/
+        let heads = derive_github_jsdelivr_fallback_urls(
+            "https://raw.githubusercontent.com/TG-Twilight/AWAvenue-Ads-Rule/refs/heads/main/Filters/AWAvenue-Ads-Rule-Clash.yaml",
+        );
+        assert_eq!(
+            heads[0],
+            (
+                "fastly.jsdelivr.net",
+                "https://fastly.jsdelivr.net/gh/TG-Twilight/AWAvenue-Ads-Rule@main/Filters/AWAvenue-Ads-Rule-Clash.yaml"
+                    .to_string()
+            )
+        );
+        let tags = derive_github_jsdelivr_fallback_urls(
+            "https://raw.githubusercontent.com/Loyalsoldier/clash-rules/refs/tags/release/direct.txt",
+        );
+        assert_eq!(
+            tags[0].1,
+            "https://fastly.jsdelivr.net/gh/Loyalsoldier/clash-rules@release/direct.txt"
+        );
+
+        // 3. github.com/<owner>/<repo>/raw/<ref>/<path> and /raw/refs/heads/<branch>/<path>
+        let gh_raw = derive_github_jsdelivr_fallback_urls(
+            "https://github.com/MetaCubeX/meta-rules-dat/raw/meta/geo/geoip/cn.yaml",
+        );
+        assert_eq!(
+            gh_raw[0].1,
+            "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/cn.yaml"
+        );
+        let gh_raw_heads = derive_github_jsdelivr_fallback_urls(
+            "https://github.com/MetaCubeX/meta-rules-dat/raw/refs/heads/meta/geo/geoip/cn.yaml",
+        );
+        assert_eq!(
+            gh_raw_heads[0].1,
+            "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/cn.yaml"
+        );
+
+        // 4. cdn.jsdelivr.net excludes itself and yields the 3 mirrors; fastly excludes fastly
+        let cdn = derive_github_jsdelivr_fallback_urls(
+            "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/cn.yaml",
+        );
+        assert_eq!(cdn.len(), 3);
+        assert_eq!(cdn[0].0, "fastly.jsdelivr.net");
+        let fastly = derive_github_jsdelivr_fallback_urls(
+            "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/cn.yaml",
+        );
+        assert_eq!(
+            fastly.iter().map(|(h, _)| *h).collect::<Vec<_>>(),
+            vec!["testingcf.jsdelivr.net", "gcore.jsdelivr.net"]
+        );
+
+        // 5. Reject unsafe / non-matching URLs
+        let rejected = [
+            "http://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/cn.yaml",
+            "https://user:pass@raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/cn.yaml",
+            "https://raw.githubusercontent.com:8443/MetaCubeX/meta-rules-dat/meta/geo/cn.yaml",
+            "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/cn.yaml?token=secret",
+            "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/cn.yaml#frag",
+            "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/../secret.yaml",
+            "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/%2e%2e/secret.yaml",
+            "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/a%2fb.yaml",
+            "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta//geo/cn.yaml",
+            "https://cdn.jsdelivr.net/npm/pkg@1.0.0/index.js",
+            "https://cdn.jsdelivr.net/gh/MetaCubeX/meta-rules-dat/geo/cn.yaml",
+            "https://example.com/MetaCubeX/meta-rules-dat/meta/geo/cn.yaml",
+        ];
+        for bad in rejected {
+            assert!(
+                derive_github_jsdelivr_fallback_urls(bad).is_empty(),
+                "must reject unsafe or non-mirror URL: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn github_mirror_fallback_only_triggers_on_transport_and_strips_origin_validators() {
+        use znet_client_capabilities::network::{Response, Validators};
+        use znet_client_core::capability::Error as CapError;
+
+        let ok_response = |body: &str| Response {
+            status: 200,
+            body: body.as_bytes().to_vec(),
+            headers: std::collections::BTreeMap::new(),
+            sent_conditional_headers: false,
+        };
+        let origin_url =
+            "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/cn.yaml";
+        let origin_validators = Validators {
+            etag: Some("\"origin-etag\"".into()),
+            last_modified: Some("Wed, 01 Jan 2025 00:00:00 GMT".into()),
+        };
+
+        // 1. Transport error on origin falls back to fastly.jsdelivr.net with stripped validators
+        let mut seen = Vec::<(String, bool)>::new();
+        let pref = MirrorPreference::default();
+        let resp = fetch_with_github_mirror_fallback(
+            origin_url,
+            &origin_validators,
+            Some(&pref),
+            |url, validators| {
+                let has_validators =
+                    validators.etag.is_some() || validators.last_modified.is_some();
+                seen.push((url.to_string(), has_validators));
+                if url.starts_with("https://raw.githubusercontent.com/") {
+                    SingleAttemptResult::Capability(CapError::Transport)
+                } else if url.starts_with("https://fastly.jsdelivr.net/") {
+                    SingleAttemptResult::Response(ok_response("payload:\n  - '+.cn'\n"))
+                } else {
+                    SingleAttemptResult::Capability(CapError::Transport)
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(resp.status, 200);
+        assert_eq!(
+            seen,
+            vec![
+                (origin_url.to_string(), true),
+                (
+                    "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/cn.yaml"
+                        .to_string(),
+                    false
+                ),
+            ]
+        );
+        assert_eq!(
+            pref.get("raw.githubusercontent.com").as_deref(),
+            Some("fastly.jsdelivr.net")
+        );
+
+        // 2. Subsequent rule in same batch skips origin and uses remembered fastly mirror directly
+        let second_url =
+            "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geoip/cn.yaml";
+        let mut second_seen = Vec::<String>::new();
+        let resp2 = fetch_with_github_mirror_fallback(
+            second_url,
+            &origin_validators,
+            Some(&pref),
+            |url, validators| {
+                assert!(validators.etag.is_none() && validators.last_modified.is_none());
+                second_seen.push(url.to_string());
+                SingleAttemptResult::Response(ok_response("payload:\n  - '1.1.1.0/24'\n"))
+            },
+        )
+        .unwrap();
+        assert_eq!(resp2.status, 200);
+        assert_eq!(
+            second_seen,
+            vec![
+                "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/cn.yaml"
+                    .to_string()
+            ]
+        );
+
+        // 3. If remembered mirror returns 404, clear preference and fall back to origin URL
+        let mut third_seen = Vec::<String>::new();
+        let resp3 = fetch_with_github_mirror_fallback(
+            second_url,
+            &origin_validators,
+            Some(&pref),
+            |url, _| {
+                third_seen.push(url.to_string());
+                if url.starts_with("https://fastly.jsdelivr.net/") {
+                    SingleAttemptResult::Response(Response {
+                        status: 404,
+                        body: Vec::new(),
+                        headers: std::collections::BTreeMap::new(),
+                        sent_conditional_headers: false,
+                    })
+                } else {
+                    SingleAttemptResult::Response(ok_response("payload:\n  - '1.1.1.0/24'\n"))
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(resp3.status, 200);
+        assert_eq!(
+            third_seen,
+            vec![
+                "https://fastly.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geoip/cn.yaml"
+                    .to_string(),
+                second_url.to_string(),
+            ]
+        );
+        assert!(pref.get("raw.githubusercontent.com").is_none());
+
+        // 4. PermissionDenied, InvalidRequest, RoutePolicy, and HTTP 404 NEVER fall back
+        for non_fallback in ["permission", "invalid", "route_policy", "http_404"] {
+            let mut attempts = 0usize;
+            let res = fetch_with_github_mirror_fallback(
+                origin_url,
+                &origin_validators,
+                None,
+                |_url, _| {
+                    attempts += 1;
+                    match non_fallback {
+                        "permission" => SingleAttemptResult::Capability(CapError::PermissionDenied),
+                        "invalid" => SingleAttemptResult::Capability(CapError::InvalidRequest),
+                        "route_policy" => {
+                            SingleAttemptResult::RoutePolicy(AppError::internal("route blocked"))
+                        }
+                        _ => SingleAttemptResult::Response(Response {
+                            status: 404,
+                            body: Vec::new(),
+                            headers: std::collections::BTreeMap::new(),
+                            sent_conditional_headers: false,
+                        }),
+                    }
+                },
+            );
+            assert_eq!(
+                attempts, 1,
+                "case `{non_fallback}` must not attempt any fallback mirror"
+            );
+            if non_fallback == "http_404" {
+                assert_eq!(res.ok().unwrap().status, 404);
+            } else {
+                assert!(res.is_err());
+            }
+        }
     }
 }
 

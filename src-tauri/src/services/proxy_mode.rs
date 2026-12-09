@@ -1497,7 +1497,10 @@ mod android_mode_tests {
         assert_eq!(parse_mode_str("direct").unwrap(), GuiProxyMode::Direct);
         assert_eq!(parse_mode_str(" RULE ").unwrap(), GuiProxyMode::Rule);
         assert_eq!(parse_mode_str("Global").unwrap(), GuiProxyMode::Global);
-        assert_eq!(parse_mode_str("invalid").unwrap_err().code, "invalid_argument");
+        assert_eq!(
+            parse_mode_str("invalid").unwrap_err().code,
+            "invalid_argument"
+        );
 
         let status = GuiProxyModeStatus {
             mode: Some(GuiProxyMode::Direct),
@@ -1520,7 +1523,8 @@ mod android_mode_tests {
     }
 
     #[tokio::test]
-    async fn android_hot_switch_rule_direct_global_roundtrip_on_final_direct_config_reconciles_cleanly() {
+    async fn android_hot_switch_rule_direct_global_roundtrip_on_final_direct_config_reconciles_cleanly(
+    ) {
         // Reproduces Pass 7 config: 1 route rule + final: direct (both route-direct and direct-type shapes).
         let mut persisted = serde_json::json!({
             "outbounds": [
@@ -1537,11 +1541,17 @@ mod android_mode_tests {
         });
 
         // With 1 rule and no explicit top-level `mode`, config runs in Rule mode (not Direct).
-        assert_eq!(detect_route_mode(&persisted).unwrap().mode, GuiProxyMode::Rule);
+        assert_eq!(
+            detect_route_mode(&persisted).unwrap().mode,
+            GuiProxyMode::Rule
+        );
 
         // 1. Hot-switch rule -> direct (persisted + live runtime updated in lockstep)
         apply_route_mode(&mut persisted, &GuiProxyMode::Direct, None).unwrap();
-        let direct_live = readback("inst-p7", serde_json::json!({ "mode": { "kind": "direct" } }));
+        let direct_live = readback(
+            "inst-p7",
+            serde_json::json!({ "mode": { "kind": "direct" } }),
+        );
         apply_android_runtime_mode(
             &GuiProxyMode::Direct,
             None,

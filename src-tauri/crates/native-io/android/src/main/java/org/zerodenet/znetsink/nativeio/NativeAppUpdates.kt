@@ -42,18 +42,17 @@ object NativeAppUpdates {
             if (action in setOf("settings", "store", "confirm")) {
                 activity.runOnUiThread {
                     try {
-                        require(!activity.isFinishing && !activity.isDestroyed && activity.hasWindowFocus())
+                        require(!activity.isFinishing && !activity.isDestroyed)
+                        if (action != "settings") {
+                            require(activity.hasWindowFocus())
+                        }
                         synchronized(lock) {
                             // A saved confirmation token can outlive its abandoned system session.
                             // Reconcile again at the user's tap, not just at the last rendered snapshot.
                             if (action == "confirm") reconcile(activity)
                             val current = load(activity)
                             when (action) {
-                                "settings" -> {
-                                    // Open OS UI only after the user's explicit tap. Never change this setting.
-                                    if (Build.VERSION.SDK_INT >= 26) activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}")))
-                                    else activity.startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
-                                }
+                                "settings" -> openUnknownSourcesSettings(activity)
                                 "store" -> activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=${activity.packageName}")))
                                 "confirm" -> {
                                     scoped(current, raw)
@@ -72,12 +71,20 @@ object NativeAppUpdates {
             }
             worker.execute {
                 try {
+                    var openUnknownSources = false
                     synchronized(lock) {
                         when (action) {
                             "status" -> reconcile(activity)
                             "download" -> begin(activity, raw)
                             "cancel" -> cancel(activity, raw)
-                            "install" -> install(activity, raw)
+                            "install" -> openUnknownSources = install(activity, raw)
+                        }
+                    }
+                    if (openUnknownSources && !activity.isFinishing && !activity.isDestroyed) {
+                        activity.runOnUiThread {
+                            if (!activity.isFinishing && !activity.isDestroyed) {
+                                runCatching { openUnknownSourcesSettings(activity) }
+                            }
                         }
                     }
                     invoke.resolve(snapshot(activity))
@@ -210,10 +217,31 @@ object NativeAppUpdates {
         check(reason == null) { reason ?: "invalid-apk" }
         current.put("packageName", candidate.packageName).put("versionCode", candidate.code).put("minSdk", candidate.minSdk).put("signers", org.json.JSONArray(candidate.signers.toList()))
     }
-    private fun install(context: Context, raw: JSONObject) {
+    private fun openUnknownSourcesSettings(activity: Activity) {
+        // Open OS UI only after the user's explicit tap. Never change this setting.
+        val candidates = buildList {
+            if (Build.VERSION.SDK_INT >= 26) {
+                add(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${activity.packageName}")))
+            }
+            add(Intent(Settings.ACTION_SECURITY_SETTINGS))
+            add(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", activity.packageName, null)))
+        }
+        var lastError: Exception? = null
+        for (intent in candidates) {
+            try {
+                activity.startActivity(intent)
+                return
+            } catch (err: Exception) {
+                lastError = err
+            }
+        }
+        throw lastError ?: IllegalStateException("unknown-sources-settings-unavailable")
+    }
+
+    private fun install(context: Context, raw: JSONObject): Boolean {
         val current = load(context); scoped(current, raw); current!!
         require(current.getString("state") == "ready" && !storeManaged(context))
-        if (permission(context) == "blocked") { current.put("reason", "unknown-source-permission-required"); save(context, current); return }
+        if (permission(context) == "blocked") { current.put("reason", "unknown-source-permission-required"); save(context, current); return true }
         val file = apk(context, current.getString("operationId"))
         verify(context, current, file) // Revalidate after any time in the background and immediately before creating a session.
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
@@ -241,6 +269,7 @@ object NativeAppUpdates {
             if (!committed && sessionId >= 0) try { installer.abandonSession(sessionId) } catch (_: Exception) { }
             current.put("state", if (committed) "unknown" else "failed").put("reason", if (committed) "commit-result-unknown" else "session-prepare-failed"); save(context, current)
         }
+        return false
     }
     private fun confirmation(context: Context, current: JSONObject): PendingIntent? {
         val uri = current.optString("confirmationIdentity", "")

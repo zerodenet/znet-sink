@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import ProfileAddSheet from '$lib/components/mobile-v2/profiles/ProfileAddSheet.svelte';
+  import ImportLinkView from '$lib/components/mobile-v2/profiles/ImportLinkView.svelte';
   import NodesView from '$lib/components/mobile-v2/nodes/NodesView.svelte';
   import ConnectionsView from '$lib/components/mobile-v2/connections/ConnectionsView.svelte';
   import SettingsView from '$lib/components/mobile-v2/settings/SettingsView.svelte';
@@ -9,6 +10,8 @@
   import ClientUpdateView from '$lib/components/mobile-v2/settings/ClientUpdateView.svelte';
   import ConnectionAnimationSettingsView from '$lib/components/mobile-v2/settings/ConnectionAnimationSettingsView.svelte';
   import FloatingBottomNav from '$lib/components/mobile-v2/shared/FloatingBottomNav.svelte';
+  import AppBypassView from '$lib/components/mobile-v2/settings/AppBypassView.svelte';
+  import MobileAppShell from '$lib/components/mobile-v2/MobileAppShell.svelte';
   import { mobileApp, type ConnectionDogStyle } from '$lib/features/mobile-v2/state.svelte';
   import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
   import { guiState } from '$lib/services/gui-state.svelte';
@@ -22,16 +25,32 @@
   onMount(() => {
     document.documentElement.dataset.znetPresentation = 'mobile';
     document.documentElement.dataset.znetPlatform = 'android';
-    (
-      window as unknown as {
-        __mobileUiPolishFixture?: {
-          refreshLiveConnections: () => Promise<void>;
-          setConnectionDogStyle: (style: ConnectionDogStyle) => void;
-        };
-      }
-    ).__mobileUiPolishFixture = {
+    const fixtureWindow = window as unknown as {
+      __mobileUiPolishFixture?: {
+        refreshLiveConnections: () => Promise<void>;
+        setConnectionDogStyle: (style: ConnectionDogStyle) => void;
+      };
+      __mobileToastHarness?: {
+        begin: (key: string, message: string, percent?: number | null, stage?: string) => void;
+        update: (key: string, message: string, percent?: number | null, stage?: string) => void;
+        complete: (key: string, message: string, highlight?: string) => void;
+        clear: () => void;
+        getToast: () => typeof mobileApp.toast;
+      };
+    };
+    fixtureWindow.__mobileUiPolishFixture = {
       refreshLiveConnections: () => mobileApp.refreshLiveConnections(),
       setConnectionDogStyle: (style: ConnectionDogStyle) => mobileApp.setConnectionDogStyle(style),
+    };
+    fixtureWindow.__mobileToastHarness = {
+      begin: (key, message, percent = null, stage) =>
+        mobileApp.beginProgressToast(key, message, percent, stage),
+      update: (key, message, percent, stage) =>
+        mobileApp.updateProgressToast(key, message, percent, stage),
+      complete: (key, message, highlight) =>
+        mobileApp.completeProgressToast(key, message, highlight),
+      clear: () => mobileApp.clearToast(),
+      getToast: () => mobileApp.toast,
     };
     void Promise.allSettled([guiState.refreshAll(), mobileApp.refreshAll()]).finally(() => {
       ready = true;
@@ -46,6 +65,8 @@
 >
   {#if view === 'add-sheet'}
     <ProfileAddSheet bind:open={sheetOpen} />
+  {:else if view === 'import-link'}
+    <ImportLinkView />
   {:else if view === 'nodes'}
     <NodesView />
   {:else if view === 'connections'}
@@ -57,6 +78,8 @@
       <TunDetailView />
     {:else if mobileNav.currentRoute?.page === 'connection-animation-settings'}
       <ConnectionAnimationSettingsView />
+    {:else if mobileNav.currentRoute?.page === 'app-bypass'}
+      <AppBypassView />
     {:else}
       <SettingsView />
     {/if}
@@ -74,5 +97,9 @@
       activeTab={mobileNav.activeTab}
       onSelect={(tab) => mobileNav.selectTab(tab)}
     />
+  {:else if view === 'app-bypass'}
+    <AppBypassView />
+  {:else if view === 'shell-toast'}
+    <MobileAppShell />
   {/if}
 </div>

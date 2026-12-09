@@ -29,6 +29,12 @@ test('transport failure is unknown while authoritative refusal retains preview a
  const {s,g}=setup();await s.open('target');g.commit=async()=>{throw {code:'timeout',message:'lost'};};await s.commit({kind:'stop'});assert.equal(s.view.unconfirmed,true);
  await s.open('target');g.commit=async()=>{throw {code:'invalid_argument',message:'replacement invalid'};};await s.commit({kind:'replace',replacementId:'chosen'});assert.equal(s.view.unconfirmed,false);assert.equal(s.view.preview.targetId,'target');assert.equal(s.view.error.message,'replacement invalid');
 });
+test('editing a removal choice clears a refusal but not an unknown outcome',async()=>{
+ const {s,g}=setup();await s.open('target');await s.commit({kind:'replace',replacementId:''});
+ assert.ok(s.view.error);s.clearError();assert.equal(s.view.error,null);assert.equal(s.view.preview.targetId,'target');
+ g.commit=async()=>{throw {code:'timeout',message:'lost'};};await s.commit({kind:'stop'});s.clearError();
+ assert.equal(s.view.unconfirmed,true);assert.equal(s.view.error.message,'lost');
+});
 test('success requires same target/chosen replacement and confirmed actual stop',async()=>{
  const {s,g,removed}=setup();await s.open('target');g.commit=async()=>result({replacementId:'first'});await s.commit({kind:'replace',replacementId:'chosen'});assert.equal(removed.length,0);assert.equal(s.view.unconfirmed,true);
  await s.open('target');g.commit=async()=>result({replacementId:null,runtimeStopped:false});await s.commit({kind:'stop'});assert.equal(removed.length,0);

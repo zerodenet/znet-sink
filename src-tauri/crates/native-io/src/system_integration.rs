@@ -162,7 +162,9 @@ mod tests {
 
         let auto_start: SetAutoStartResult = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
         assert!(auto_start.enabled);
-        assert!(serde_json::from_str::<SetAutoStartResult>(r#"{"enabled":true,"extra":1}"#).is_err());
+        assert!(
+            serde_json::from_str::<SetAutoStartResult>(r#"{"enabled":true,"extra":1}"#).is_err()
+        );
 
         let battery: OpenBatterySettingsResult =
             serde_json::from_str(r#"{"opened":true,"ignoring":false,"target":"system_battery"}"#)
@@ -188,10 +190,10 @@ mod tests {
         assert!(oem_open.opened);
         assert_eq!(oem_open.target, SettingsOpenTarget::AppDetails);
         assert!(serde_json::from_str::<OpenSettingsResult>(r#"{"opened":true}"#).is_err());
-        assert!(
-            serde_json::from_str::<OpenSettingsResult>(r#"{"opened":true,"target":"oem","extra":1}"#)
-                .is_err()
-        );
+        assert!(serde_json::from_str::<OpenSettingsResult>(
+            r#"{"opened":true,"target":"oem","extra":1}"#
+        )
+        .is_err());
     }
 
     #[test]

@@ -625,10 +625,7 @@ mod host {
             let _config_apply_guard = state.runtime_host().lock_config_apply().await;
             let suspended = state
                 .runtime_host()
-                .suspend_managed_http_proxy_if_changing(
-                    Some(endpoint.path.as_str()),
-                    &content,
-                );
+                .suspend_managed_http_proxy_if_changing(Some(endpoint.path.as_str()), &content);
             let identity = match crate::configuration::apply::apply_authorized_for(
                 lease.host_lease(),
                 znet_client_core::capability::Permission::new(

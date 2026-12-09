@@ -674,3 +674,42 @@ fn legacy_profile_common_opt_out_is_resolved_without_publishing_unrelated_migrat
         true
     );
 }
+
+#[test]
+fn scans_and_rewrites_not_and_all_native_zero_leaf_conditions() {
+    let mut value = source();
+    value["route"]["rules"] = json!([
+        {"condition":{"type":"not","item":condition("old")},"action":{"type":"direct"}},
+        {"condition":{"type":"process_name","values":["curl"]},"action":{"type":"direct"}},
+        {"condition":{"type":"process_path","values":["/usr/bin/curl"]},"action":{"type":"direct"}},
+        {"condition":{"type":"port","values":[443,"8000-8080"]},"action":{"type":"direct"}},
+        {"condition":{"type":"source_ip","values":["10.0.0.0/8"]},"action":{"type":"direct"}},
+        {"condition":{"type":"source_port","values":[5353]},"action":{"type":"direct"}},
+        {"condition":{"type":"network","values":["tcp","udp"]},"action":{"type":"direct"}},
+        {"condition":{"type":"protocol","values":["tls"]},"action":{"type":"direct"}},
+        {"condition":{"type":"user","values":["root"]},"action":{"type":"direct"}},
+        {"condition":{"type":"and","items":[{"type":"process_name","values":["app"]},{"type":"not","item":condition("old")}]},"action":{"type":"direct"}}
+    ]);
+    let refs = scan(&value).unwrap();
+    assert_eq!(refs.len(), 2);
+    assert_eq!(refs[0].field_path, "route.rules[0].condition.item.tag");
+    assert_eq!(
+        refs[1].field_path,
+        "route.rules[9].condition.items[1].item.tag"
+    );
+
+    let rewritten = rewrite(&value, &replacement()).unwrap();
+    assert_eq!(
+        rewritten["route"]["rules"][0]["condition"]["item"]["tag"],
+        "new"
+    );
+    assert_eq!(
+        rewritten["route"]["rules"][9]["condition"]["items"][1]["item"]["tag"],
+        "new"
+    );
+    assert_eq!(
+        rewritten["route"]["rules"][1]["condition"]["type"],
+        "process_name"
+    );
+    assert_eq!(rewritten["route"]["rules"][3]["condition"]["type"], "port");
+}

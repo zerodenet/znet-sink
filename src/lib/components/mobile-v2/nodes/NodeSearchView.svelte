@@ -207,7 +207,7 @@
 							<span
 								class="font-num tnum flex-none text-[13px] leading-[18px] font-normal tracking-normal {latencyColorClass(node.delayMs, node.alive)}"
 							>
-								{formatLatencyText(node.delayMs, node.alive)}
+								{formatLatencyText(node.delayMs, node.alive, node.probeErrorKind)}
 							</span>
 						</button>
 					</div>
