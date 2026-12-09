@@ -79,7 +79,6 @@ export interface StageColumnCard {
   isStaticExit?: boolean;
   /** Compact horizontal direct card placed at bottom-right in 4-column chained layout. */
   isChainedDirectCard?: boolean;
-  sharePercent?: number;
   x: number;
   y: number;
   width: number;
@@ -1040,7 +1039,6 @@ export function buildConnectionsStageModel(
 
   const baseW = isChainedLayout ? 374 : 366;
   const scale = width / baseW;
-  const maxNodeCount = Math.max(1, ...topNodes.map((n) => n.count));
 
   let appX: number;
   let appW: number;
@@ -1212,7 +1210,6 @@ export function buildConnectionsStageModel(
       isDirect: Boolean(entry.isDirect),
       isStaticExit: Boolean(entry.isStaticExit),
       isChainedDirectCard,
-      sharePercent: Math.max(18, Math.round((entry.count / maxNodeCount) * 84)),
       x: cardX,
       y: box.y,
       width: cardW,

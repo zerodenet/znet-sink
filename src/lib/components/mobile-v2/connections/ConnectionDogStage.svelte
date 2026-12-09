@@ -1413,12 +1413,6 @@
 					<span class="font-num tnum mt-[1px] block truncate text-[10px] leading-[13px] text-m-muted">
 						{card.countLabel ?? `${card.count} 个连接`}
 					</span>
-					<span class="mt-[3px] block h-[3px] w-[50px] max-w-full overflow-hidden rounded-full bg-[var(--m-bar-track)]">
-						<span
-							class="block h-full rounded-full {card.active ? 'bg-m-blue' : 'bg-[var(--m-wire-strong)]'}"
-							style="width: {card.sharePercent ?? 50}%;"
-						></span>
-					</span>
 				</span>
 			</button>
 		{/if}

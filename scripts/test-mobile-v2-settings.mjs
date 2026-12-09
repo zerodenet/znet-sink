@@ -6807,6 +6807,7 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.doesNotMatch(dogStageSrc, /isChainedDirectCard/, 'chained direct landing card must use unified landing template with count');
   assert.doesNotMatch(dogStageSrc, /justify-between/, 't442: app card single-line row must not stretch gap with justify-between');
   assert.match(dogStageSrc, /justify-start gap-\[3px\]/, 't442: app card single-line row keeps app name and count tight');
+  assert.doesNotMatch(dogStageSrc, /--m-bar-track|sharePercent|h-\[3px\]/, 'non-chained node stage card must not render a bottom horizontal bar');
   assert.doesNotMatch(dogStageSrc, /Clash|Karing|示例数据|演示数据|Zero 枢纽|条\b|AnyTLS|TUIC/);
   assert.match(appIconSrc, /icons\/youtube\.svg/);
 
@@ -7064,6 +7065,7 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.equal(normalModel.isChainedLayout, false);
   assert.equal(normalModel.hasStaticExit, false);
   assert.deepEqual(normalModel.columnCaptions.map((c) => c.label), ['应用', '规则', '节点']);
+  assert.ok(normalModel.nodes.every((n) => !('sharePercent' in n)), 'stage node cards must not carry unused sharePercent');
   assert.equal(normalModel.activeFlowId, null, 'default stage must not lock activeFlowId when unfocused');
   assert.equal(normalModel.activeSegments.length, 0);
   assert.equal(normalModel.activeWires.length, 0);

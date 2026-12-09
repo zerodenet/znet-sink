@@ -447,6 +447,46 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(stage.locator('[data-dog-actor]')).toHaveCount(0);
     await expect(stage.locator('[data-stage-card][data-active="true"]')).toHaveCount(0);
 
+    // 1b. Non-chained node cards must not render a bottom horizontal bar, while keeping badge, label, count, and vertical centering
+    const nodeCards = stage.locator('[data-stage-card="node"]');
+    await expect(nodeCards).toHaveCount(2);
+    const nodeBarAudit = await nodeCards.evaluateAll((cards) =>
+      cards.map((card) => {
+        const cardRect = card.getBoundingClientRect();
+        const children = Array.from(card.children);
+        const textWrap = children[1] as HTMLElement | undefined;
+        const textWrapRect = textWrap?.getBoundingClientRect();
+        const nestedSpans = Array.from(card.querySelectorAll('span')).map((el) => {
+          const rect = el.getBoundingClientRect();
+          return {
+            text: (el.textContent ?? '').trim(),
+            height: rect.height,
+            width: rect.width,
+            className: el.className,
+          };
+        });
+        const barLikeSpans = nestedSpans.filter(
+          (item) => item.text === '' && item.height > 0 && item.height <= 6 && item.width >= 10,
+        );
+        return {
+          text: (card.textContent ?? '').trim(),
+          childCount: textWrap ? textWrap.children.length : 0,
+          barLikeCount: barLikeSpans.length,
+          verticalCenterDeltaPx: textWrapRect
+            ? Math.abs(
+                textWrapRect.top + textWrapRect.height / 2 - (cardRect.top + cardRect.height / 2),
+              )
+            : 999,
+        };
+      }),
+    );
+    for (const item of nodeBarAudit) {
+      expect(item.text).toContain('个连接');
+      expect(item.childCount).toBe(2);
+      expect(item.barLikeCount).toBe(0);
+      expect(item.verticalCenterDeltaPx).toBeLessThanOrEqual(1.5);
+    }
+
     // 2. New request with bytesDown = 0 runs outbound along its own direct route with white bone,
     //    reaches destination, and WAITS at destination (no fixed-timer return, no vanish)
     const waitingDirect = {
