@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { EndpointGateway } from './types';
+import type { UserEndpoint, UserEndpointLibrary } from './library';
 export const endpointGateway: EndpointGateway = {
   catalog: () => invoke('gui_endpoint_catalog'),
   control: (input) => invoke('gui_endpoint_control', { input }),
@@ -9,3 +10,12 @@ export const endpointGateway: EndpointGateway = {
   restorationReceipts: ()=>invoke('gui_endpoint_restoration_receipts'),
   details: (endpointId, coreInstanceId) => invoke('gui_endpoint_details', { endpointId, coreInstanceId }),
 };
+
+export const loadUserEndpoints = (): Promise<UserEndpointLibrary> =>
+  invoke('gui_user_endpoints');
+
+export const saveUserEndpoints = (
+  expectedRevision: string,
+  endpoints: UserEndpoint[],
+): Promise<UserEndpointLibrary> =>
+  invoke('gui_user_endpoints_save', { expectedRevision, endpoints });

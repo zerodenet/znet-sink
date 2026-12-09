@@ -354,3 +354,49 @@ test('endpoint details retain long public facts at narrow widths and distinguish
   expect(await dialog.getByLabel('端点观测详情').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await page.screenshot({path:test.info().outputPath('observation-detail-360.png')});
 });
+
+test('tailscale endpoint renders zero.endpoint.tailscale.v1 protocol details and supports local authoring', async ({page}) => {
+  await page.addInitScript(() => {
+    (window as any).savedWrites = [];
+    window.addEventListener('fixture-save', event => (window as any).savedWrites.push((event as CustomEvent).detail));
+  });
+  await open(page, '&tailscale=1');
+
+  // 1. Inspect runtime Tailscale protocol details
+  const tsCard = page.getByRole('article', { name: '端点 ts-office', exact: true });
+  await expect(tsCard).toBeVisible();
+  await expect(tsCard).toContainText('tailscale');
+  await menu(tsCard, '协议详情');
+  const detailDialog = page.getByRole('dialog');
+  await expect(detailDialog).toContainText('Tailscale 节点状态');
+  await expect(detailDialog).toContainText('100.64.0.12');
+  await expect(detailDialog).toContainText('DERP #4');
+  await expect(detailDialog).toContainText('tailnet-demo.ts.net');
+  await expect(detailDialog).toContainText('直连已验证');
+  await expect(detailDialog).toContainText('203.0.113.42:41641');
+  await detailDialog.getByRole('button', { name: '关闭', exact: true }).click();
+
+  // 2. Author a new local Tailscale endpoint
+  await page.getByRole('button', { name: '创建端点', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: '创建本地端点' });
+  await expect(editor).toBeVisible();
+  await editor.getByRole('radio', { name: 'Tailscale', exact: true }).click();
+  await editor.getByLabel('端点名称（Tag）').fill('ts-lab');
+  await editor.getByLabel('Auth Key').fill('tskey-auth-demo-123456');
+  await editor.getByLabel('节点主机名（Hostname）').fill('lab-node');
+  await editor.getByRole('button', { name: '保存端点', exact: true }).click();
+  await expect(editor).toHaveCount(0);
+
+  await expect(page.getByRole('article', { name: '本地端点 ts-lab', exact: true })).toBeVisible();
+  const writes = await page.evaluate(() => (window as any).savedWrites);
+  expect(writes.at(-1)?.userEndpoints?.[0]).toMatchObject({
+    tag: 'ts-lab',
+    enabled: true,
+    protocol: {
+      type: 'tailscale',
+      control_url: 'https://controlplane.tailscale.com',
+      auth_key: 'tskey-auth-demo-123456',
+      hostname: 'lab-node',
+    },
+  });
+});

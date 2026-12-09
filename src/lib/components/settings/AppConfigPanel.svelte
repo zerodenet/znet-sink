@@ -1,6 +1,16 @@
 <script lang="ts">
   import bypassDefaults from '$lib/constants/bypass-defaults.json';
-  import { Check } from '@lucide/svelte';
+  import {
+    Activity,
+    LayoutDashboard,
+    Layers,
+    Network,
+    Puzzle,
+    ScrollText,
+    Server,
+    Shield,
+    Terminal,
+  } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import { Textarea } from '$lib/components/ui/textarea';
   import { appendLog, getAppErrorMessage, getAppConfig, updateAppConfig, guiLogPaths, type GuiLogPaths } from '$lib/services/core';
@@ -41,6 +51,18 @@
   }
 
   const menuTabs = NAV_TABS.filter((tab) => tab.id !== 'settings');
+  const MENU_TAB_ICONS: Record<string, typeof LayoutDashboard> = {
+    overview: LayoutDashboard,
+    nodes: Server,
+    endpoints: Network,
+    profiles: Layers,
+    rules: Shield,
+    connections: Activity,
+    logs: ScrollText,
+    plugins: Puzzle,
+    debug: Terminal,
+  };
+  const visibleMenuCount = $derived(menuTabs.filter((tab) => isMenuVisible(tab.id)).length);
 
   function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
@@ -380,7 +402,12 @@
 
       <div class="menu-panel">
         <div class="menu-panel-head">
-          <div class="label-text">专业模式菜单</div>
+          <div class="menu-panel-title-row">
+            <div class="label-text">专业模式菜单</div>
+            {#if config}
+              <span class="menu-count-badge">已显示 {visibleMenuCount} / {menuTabs.length}</span>
+            {/if}
+          </div>
           <div class="label-desc">选择需要显示在主导航中的功能入口；设置入口始终保留。</div>
         </div>
 
@@ -389,23 +416,29 @@
         {:else if !config}
           <div class="config-loading error-copy">应用配置不可用，请先重试加载。</div>
         {:else}
-          <div class="menu-button-row">
+          <div class="menu-button-row" role="group" aria-label="专业模式导航入口">
             {#each menuTabs as tab}
               {@const visible = isMenuVisible(tab.id)}
-              <Button variant="outline" size="sm"
+              {@const TabIcon = MENU_TAB_ICONS[tab.id] ?? LayoutDashboard}
+              <button
                 type="button"
-                class="menu-toggle-chip"
+                data-slot="surface-button"
+                class="menu-toggle-item"
+                class:is-visible={visible}
                 onclick={() => toggleMenuVisibility(tab.id)}
                 disabled={updatingMenuKey !== null || loading}
                 aria-pressed={visible}
               >
-                {#if visible}
-                  <Check class="h-3 w-3 shrink-0" aria-hidden="true" />
-                {:else}
-                  <span class="menu-chip-dot" aria-hidden="true"></span>
-                {/if}
-                <span>{TAB_LABELS[tab.id] ?? tab.label}{tab.comingSoon ? '（敬请期待）' : ''}</span>
-              </Button>
+                <span class="menu-item-left">
+                  <span class="menu-item-icon" aria-hidden="true">
+                    <TabIcon class="h-3.5 w-3.5" />
+                  </span>
+                  <span class="menu-item-label">{TAB_LABELS[tab.id] ?? tab.label}{tab.comingSoon ? '（敬请期待）' : ''}</span>
+                </span>
+                <span class="menu-switch-track" aria-hidden="true">
+                  <span class="menu-switch-thumb"></span>
+                </span>
+              </button>
             {/each}
           </div>
         {/if}
@@ -683,42 +716,130 @@
     gap: 2px;
   }
 
-  .menu-button-row {
-    display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+  .menu-panel-title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
     gap: 8px;
   }
 
-  .menu-button-row :global(.menu-toggle-chip) {
-    width: 100%;
-    justify-content: center;
-  }
-
-  .menu-chip-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    border: 1.25px solid currentColor;
-    opacity: 0.6;
-    flex-shrink: 0;
-  }
-
-  .menu-button-row :global(.menu-toggle-chip[aria-pressed='false']) {
+  .menu-count-badge {
+    font-size: 11px;
     color: var(--muted-foreground);
-    border-style: dashed;
-    border-color: color-mix(in srgb, var(--foreground) 20%, var(--border));
-    background: transparent;
-    opacity: 0.92;
+    font-variant-numeric: tabular-nums;
   }
 
-  .menu-button-row :global(.menu-toggle-chip[aria-pressed='false']:hover:not(:disabled)) {
+  .menu-button-row {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1px;
+    background: var(--border);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+
+  .menu-toggle-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    padding: 10px 12px;
+    background: var(--card);
+    color: var(--muted-foreground);
+    border: none;
+    cursor: pointer;
+    text-align: left;
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+
+  .menu-toggle-item:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--muted) 55%, var(--card));
     color: var(--foreground);
-    border-color: color-mix(in srgb, var(--foreground) 34%, var(--border));
-    background: var(--muted);
-    opacity: 1;
   }
 
-  @media (max-width: 640px) {
+  .menu-toggle-item:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
+    position: relative;
+    z-index: 1;
+  }
+
+  .menu-toggle-item:disabled {
+    opacity: 0.55;
+    cursor: wait;
+  }
+
+  .menu-toggle-item.is-visible {
+    color: var(--foreground);
+  }
+
+  .menu-item-left {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+  }
+
+  .menu-item-icon {
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    background: var(--muted);
+    color: var(--muted-foreground);
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+
+  .menu-toggle-item.is-visible .menu-item-icon {
+    background: var(--accent);
+    color: var(--accent-foreground);
+  }
+
+  .menu-item-label {
+    font-size: 13px;
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .menu-switch-track {
+    width: 30px;
+    height: 17px;
+    border-radius: 999px;
+    padding: 2px;
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    background: var(--input);
+    border: 1px solid var(--border);
+    transition: background-color 150ms ease, border-color 150ms ease;
+  }
+
+  .menu-toggle-item.is-visible .menu-switch-track {
+    background: var(--success, #16a34a);
+    border-color: var(--success, #16a34a);
+  }
+
+  .menu-switch-thumb {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: #ffffff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+    transition: transform 150ms ease;
+  }
+
+  .menu-toggle-item.is-visible .menu-switch-thumb {
+    transform: translateX(13px);
+  }
+
+  @media (max-width: 680px) {
     .menu-button-row {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }

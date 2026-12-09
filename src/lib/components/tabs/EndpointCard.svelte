@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import { endpointTrafficTarget, endpointTrafficUnavailableReason, matchesEndpointTrafficTarget, type EndpointTrafficVisit } from '$lib/features/endpoints/traffic-navigation';
-  import { Network, MoreHorizontal, LoaderCircle, RotateCw, Info, ArrowDownToLine, ArrowUpFromLine, Cable, Boxes, Route, Pin, AlertTriangle, MapPin } from '@lucide/svelte';
+  import { Network, MoreHorizontal, LoaderCircle, RotateCw, Info, ArrowDownToLine, ArrowUpFromLine, Cable, Boxes, Route, Pin, AlertTriangle, MapPin, Pencil, Trash2 } from '@lucide/svelte';
   import EndpointObservationView from './EndpointObservationView.svelte';
   import EndpointDetailsView from './EndpointDetailsView.svelte';
   import TrafficMiniChart from './TrafficMiniChart.svelte';
@@ -15,7 +15,7 @@
   import { directionLabel, endpointStateLabel, operationReason, directionRequiresRestart, sourceRestoreReason, restorationUnresolved } from '$lib/features/endpoints/policy';
   import type { EndpointTraffic } from '$lib/features/endpoints/traffic';
   import type { EndpointAction, EndpointCatalog, EndpointDetails, NetworkEndpoint, RestorationPlan, RestorationReceipt, RestoreMode } from '$lib/features/endpoints/types';
-  let { endpoint, catalog, disabled, onAction, onInspect, details = null, detailsError = null, inspecting = false, traffic, observation, observationAvailable = false, observationStale = false, pending = false, stale = false, onPreviewRestoration, onApplyRestoration, onReconcileRestoration, restoration = null, onTraffic, clientBinding, verifyCurrent, onUserInteraction }: {
+  let { endpoint, catalog, disabled, onAction, onInspect, details = null, detailsError = null, inspecting = false, traffic, observation, observationAvailable = false, observationStale = false, pending = false, stale = false, onPreviewRestoration, onApplyRestoration, onReconcileRestoration, restoration = null, onTraffic, clientBinding, verifyCurrent, onUserInteraction, onEditLocal, onDeleteLocal, localManagementDisabled = false }: {
     verifyCurrent?: () => Promise<boolean>; onUserInteraction?: () => void;
     onTraffic?: (visit: EndpointTrafficVisit) => void; clientBinding?: string;
     endpoint: NetworkEndpoint; catalog: EndpointCatalog; disabled: boolean; details?: EndpointDetails | null; inspecting?: boolean;
@@ -28,6 +28,9 @@
     onApplyRestoration?: (plan:RestorationPlan,mode:RestoreMode)=>Promise<void>;
     onReconcileRestoration?: ()=>Promise<void>;
     restoration?: RestorationReceipt|null;
+    onEditLocal?: () => void;
+    onDeleteLocal?: () => void;
+    localManagementDisabled?: boolean;
   } = $props();
   let menuOpen = $state(false);
   let menuElement: HTMLDetailsElement | undefined = $state();
@@ -119,6 +122,15 @@
           <div class="menu-divider"></div>
           <Button variant="ghost" size="sm" disabled={disabled || inspecting || !endpoint.supported.operations.includes('details')} aria-label="协议详情" onclick={() => showDetail('protocol')}><Network size={14} />协议详情</Button>
           <Button variant="ghost" size="sm" aria-label="观测详情" onclick={() => showDetail('observation')}><Info size={14} />观测详情</Button>
+          {#if onEditLocal || onDeleteLocal}
+            <div class="menu-divider"></div>
+            {#if onEditLocal}
+              <Button variant="ghost" size="sm" disabled={localManagementDisabled} aria-label="编辑本地端点" onclick={() => { menuOpen = false; onEditLocal(); }}><Pencil size={14} />编辑本地端点</Button>
+            {/if}
+            {#if onDeleteLocal}
+              <Button variant="ghost" size="sm" disabled={localManagementDisabled} aria-label="删除本地端点" onclick={() => { menuOpen = false; onDeleteLocal(); }}><Trash2 size={14} />删除本地端点</Button>
+            {/if}
+          {/if}
         </div>
       </details>
     </div>
