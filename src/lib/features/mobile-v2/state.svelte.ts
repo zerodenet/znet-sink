@@ -125,8 +125,11 @@ import { mobileNav } from './navigation.svelte';
 import { trafficGateway } from '$lib/features/traffic/client';
 import {
   classifyProbeFailure,
+  filterGroupMemberTags,
+  filterVisibleNodes,
   formatRelativeTime,
   isManagedProfileSource,
+  isNodeProbeTimedOut,
   type NodeProbeErrorKind,
 } from './helpers';
 import {
@@ -149,6 +152,7 @@ const PREF_BYPASS_MODE_KEY = 'zero.mobile.appBypassMode';
 const PREF_BYPASS_APPS_KEY = 'zero.mobile.appBypassExcluded';
 const PREF_BYPASS_MIGRATED_KEY = 'zero.mobile.appBypassMigratedV2';
 const PREF_DEMO_KEY = 'zero.mobile.demoMode';
+const PREF_AUTO_HIDE_TIMEOUT_NODES_KEY = 'zero.mobile.autoHideTimeoutNodes';
 
 export type NodeIconStyle = 'letter' | 'flag';
 export type ConnectionDogStyle = 'yellow' | 'black' | 'brown' | 'crab';
@@ -3062,6 +3066,7 @@ class MobileV2AppStore {
   private pendingImportSubscriptionByUrl = new Map<string, string>();
   private lastCreatedImportSubscriptionId: string | null = null;
   private selectedFlatNodeTag = $state<string | null>(null);
+  private autoHideTimeoutNodesByProfile = $state<Record<string, boolean>>({});
   private onboardingPreviewMode = $state<ProxyMode | null>(null);
   private lastConfirmedConnected = false;
   private userInitiatedDisconnect = false;
@@ -3091,6 +3096,17 @@ class MobileV2AppStore {
       if (icon === 'letter' || icon === 'flag') this.nodeIconStyle = icon;
       const dog = localStorage.getItem(PREF_CONNECTION_DOG_KEY);
       if (dog === 'yellow' || dog === 'black' || dog === 'brown' || dog === 'crab') this.connectionDogStyle = dog;
+      const autoHideRaw = localStorage.getItem(PREF_AUTO_HIDE_TIMEOUT_NODES_KEY);
+      if (autoHideRaw) {
+        const parsed = JSON.parse(autoHideRaw) as Record<string, unknown>;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const restored: Record<string, boolean> = {};
+          for (const [profileId, enabled] of Object.entries(parsed)) {
+            if (profileId && enabled === true) restored[profileId] = true;
+          }
+          this.autoHideTimeoutNodesByProfile = restored;
+        }
+      }
       if (DEV_DEMO_ALLOWED && !hasTauriBackend()) {
         const bm = localStorage.getItem(PREF_BYPASS_MODE_KEY);
         if (bm === 'all' || bm === 'direct' || bm === 'proxy' || bm === 'whitelist' || bm === 'blacklist') {
@@ -3382,6 +3398,86 @@ class MobileV2AppStore {
     }
     const primaryGroup = this.groups.find((g) => g.name === this.activeGroupName) ?? this.groups[0];
     return resolveFromGroup(primaryGroup, new Set()) ?? this.nodes[0];
+  }
+
+  // ── Timed-out node visibility ──────────────────────────────────────
+  // The switch lives on each subscription profile and is stored locally by
+  // profile id. Filtering is display-only: probe target resolution keeps
+  // reading the complete `nodes`/`groups` state, so hidden nodes still get
+  // probed on every run and reappear as soon as a probe succeeds.
+
+  isAutoHideTimeoutNodesEnabled(profileId?: string | null): boolean {
+    if (!profileId) return false;
+    return this.autoHideTimeoutNodesByProfile[profileId] === true;
+  }
+
+  setAutoHideTimeoutNodes(profileId: string, enabled: boolean): void {
+    if (!profileId) return;
+    const next = { ...this.autoHideTimeoutNodesByProfile };
+    if (enabled) next[profileId] = true;
+    else delete next[profileId];
+    this.autoHideTimeoutNodesByProfile = next;
+    if (!browser) return;
+    try {
+      if (Object.keys(next).length === 0) {
+        localStorage.removeItem(PREF_AUTO_HIDE_TIMEOUT_NODES_KEY);
+      } else {
+        localStorage.setItem(PREF_AUTO_HIDE_TIMEOUT_NODES_KEY, JSON.stringify(next));
+      }
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  get autoHideTimeoutNodesActive(): boolean {
+    const profile = this.activeProfile;
+    if (!profile || profile.kind !== 'subscription') return false;
+    return this.isAutoHideTimeoutNodesEnabled(profile.id);
+  }
+
+  private collectInUseNodeTags(): Set<string> {
+    const nodeTags = new Set(this.nodes.map((node) => node.tag));
+    const groupByName = new Map(this.groups.map((group) => [group.name, group]));
+    const keep = new Set<string>();
+    const resolve = (tag: string | undefined, visited: Set<string>) => {
+      if (!tag || visited.has(tag)) return;
+      visited.add(tag);
+      if (nodeTags.has(tag)) {
+        keep.add(tag);
+        return;
+      }
+      const nested = groupByName.get(tag);
+      if (nested?.selected) resolve(nested.selected, visited);
+    };
+    for (const group of this.groups) resolve(group.selected, new Set());
+    const current = this.currentNode;
+    if (current) keep.add(current.tag);
+    if (this.selectedFlatNodeTag && nodeTags.has(this.selectedFlatNodeTag)) {
+      keep.add(this.selectedFlatNodeTag);
+    }
+    return keep;
+  }
+
+  /** Node tags hidden by the switch. The current/in-use node is always kept. */
+  get timeoutHiddenNodeTags(): Set<string> {
+    if (!this.autoHideTimeoutNodesActive) return new Set<string>();
+    const keep = this.collectInUseNodeTags();
+    const hidden = new Set<string>();
+    for (const node of this.nodes) {
+      if (!keep.has(node.tag) && isNodeProbeTimedOut(node)) hidden.add(node.tag);
+    }
+    return hidden;
+  }
+
+  get visibleNodes(): MobileNodeItem[] {
+    return filterVisibleNodes(this.nodes, {
+      autoHideTimeoutNodes: this.autoHideTimeoutNodesActive,
+      keepTags: this.collectInUseNodeTags(),
+    });
+  }
+
+  visibleGroupMemberTags(group: MobilePolicyGroup): string[] {
+    return filterGroupMemberTags(group.members, this.timeoutHiddenNodeTags);
   }
 
   get hasLiveTrafficRate(): boolean {
@@ -6705,6 +6801,22 @@ class MobileV2AppStore {
       if (this.probeRunSeq !== runSeq || !this.probe.running) return;
       const doneTag = members[cursor];
       if (doneTag) {
+        // Simulated probe: timed-out nodes recover (so the auto-hide filter can
+        // be verified end-to-end), while failed/unreachable ones stay failed.
+        this.nodes = this.nodes.map((node) => {
+          if (node.tag !== doneTag) return node;
+          if (node.probeErrorKind === 'unreachable' || node.probeErrorKind === 'failed') {
+            return node;
+          }
+          const recovered = 64 + ((cursor * 17) % 140);
+          return {
+            ...node,
+            delayMs: recovered,
+            alive: true,
+            probeErrorKind: null,
+            latencyHistory: [...node.latencyHistory, recovered].slice(-12),
+          };
+        });
         const nextStatus = { ...this.probe.statusByTag, [doneTag]: 'done' as const };
         cursor += 1;
         if (members[cursor]) nextStatus[members[cursor]] = 'running';

@@ -45,7 +45,7 @@
 	let updatingProfileId = $state<string | null>(null);
 	let scrolled = $state(false);
 
-	const nodesByTag = $derived(new Map(mobileApp.nodes.map((node) => [node.tag, node])));
+	const nodesByTag = $derived(new Map(mobileApp.visibleNodes.map((node) => [node.tag, node])));
 	const groupsByName = $derived(new Map(mobileApp.groups.map((group) => [group.name, group])));
 
 	const activeProfile = $derived(
@@ -131,7 +131,7 @@
 		const nonLeafMembers: Level3Member[] = [];
 		const seen = new Set<string>();
 
-		for (const tag of group.members) {
+		for (const tag of mobileApp.visibleGroupMemberTags(group)) {
 			if (seen.has(tag)) continue;
 			seen.add(tag);
 			const node = nodesByTag.get(tag);
@@ -192,8 +192,9 @@
 	}
 
 	function resolveNodeTotal(profile: MobileProfileItem): number {
-		if (profile.active && mobileApp.nodes.length > 0) {
-			return Math.max(profile.nodeCount, mobileApp.nodes.length);
+		if (profile.active && mobileApp.visibleNodes.length > 0) {
+			if (mobileApp.autoHideTimeoutNodesActive) return mobileApp.visibleNodes.length;
+			return Math.max(profile.nodeCount, mobileApp.visibleNodes.length);
 		}
 		return profile.nodeCount;
 	}
@@ -214,7 +215,7 @@
 		}
 	}
 
-	const fallbackNodes = $derived(sortNodes(mobileApp.nodes, mobileApp.nodeSort));
+	const fallbackNodes = $derived(sortNodes(mobileApp.visibleNodes, mobileApp.nodeSort));
 	const visibleFlatNodes = $derived(
 		showAllFlatNodes || fallbackNodes.length <= 6
 			? fallbackNodes
@@ -462,6 +463,7 @@
 										{@const expanded = isGroupExpanded(group.name, index)}
 										{@const selectedNode = resolveGroupSelectedNode(group)}
 										{@const groupProbing = mobileApp.isGroupProbing(group.name)}
+										{@const groupMemberCount = mobileApp.visibleGroupMemberTags(group).length}
 										{@const allMembers = expanded ? getLevel3Members(group) : []}
 										{@const previewMembers = expanded ? pickPreviewMembers(allMembers, group.selected, 6) : []}
 										<div
@@ -489,7 +491,7 @@
 																{group.name}
 															</span>
 															<span class="font-num tnum inline-flex h-[18px] flex-none items-center rounded-full bg-m-fill px-2 text-[11px] leading-[14px] font-medium text-m-sub">
-																{group.members.length} 个节点
+																{groupMemberCount} 个节点
 															</span>
 															<ChevronDown
 																size={16}

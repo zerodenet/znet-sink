@@ -44,7 +44,7 @@
 		| { kind: 'subgroup'; tag: string; subGroup: MobilePolicyGroup; selectedNode?: MobileNodeItem }
 		| { kind: 'builtin'; tag: string };
 
-	const nodesByTag = $derived(new Map(mobileApp.nodes.map((node) => [node.tag, node])));
+	const nodesByTag = $derived(new Map(mobileApp.visibleNodes.map((node) => [node.tag, node])));
 	const groupsByName = $derived(new Map(mobileApp.groups.map((g) => [g.name, g])));
 
 	const group = $derived(
@@ -120,7 +120,7 @@
 		const leafNodes: MobileNodeItem[] = [];
 		const nonLeaf: DetailMember[] = [];
 		const seen = new Set<string>();
-		for (const tag of group.members) {
+		for (const tag of mobileApp.visibleGroupMemberTags(group)) {
 			if (seen.has(tag)) continue;
 			seen.add(tag);
 			const item = nodesByTag.get(tag);

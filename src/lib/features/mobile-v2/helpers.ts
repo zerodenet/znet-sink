@@ -129,6 +129,55 @@ export function formatLatencyText(
   return `${Math.round(ms)}ms`;
 }
 
+export interface NodeProbeVisibilityState {
+  delayMs?: number | null;
+  alive?: boolean;
+  probeErrorKind?: NodeProbeErrorKind | null;
+}
+
+/**
+ * A node only counts as timed out / failed when the last probe explicitly failed.
+ * Nodes that were never probed (no latency result) stay visible.
+ */
+export function isNodeProbeTimedOut(node: NodeProbeVisibilityState): boolean {
+  if (
+    node.probeErrorKind === 'timeout' ||
+    node.probeErrorKind === 'unreachable' ||
+    node.probeErrorKind === 'failed'
+  ) {
+    return true;
+  }
+  return typeof node.delayMs === 'number' && Number.isFinite(node.delayMs) && node.delayMs < 0;
+}
+
+/** Display-only filter: never mutates probe sources, so hidden nodes still get probed. */
+export function filterVisibleNodes<T extends NodeProbeVisibilityState & { tag: string }>(
+  nodes: readonly T[],
+  options: { autoHideTimeoutNodes: boolean; keepTags?: ReadonlySet<string> },
+): T[] {
+  if (!options.autoHideTimeoutNodes) return [...nodes];
+  return nodes.filter(
+    (node) => options.keepTags?.has(node.tag) || !isNodeProbeTimedOut(node),
+  );
+}
+
+/** Keep non-node members (subgroups, built-ins) unless the member itself is a hidden node. */
+export function filterGroupMemberTags(
+  members: readonly string[],
+  hiddenNodeTags: ReadonlySet<string>,
+): string[] {
+  if (hiddenNodeTags.size === 0) return [...members];
+  const seen = new Set<string>();
+  const visible: string[] = [];
+  for (const tag of members) {
+    if (!tag || seen.has(tag)) continue;
+    seen.add(tag);
+    if (hiddenNodeTags.has(tag)) continue;
+    visible.push(tag);
+  }
+  return visible;
+}
+
 export interface SplitRate {
   value: string;
   unit: string;

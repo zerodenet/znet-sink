@@ -10351,3 +10351,133 @@ test('ProfileMoreSheet no longer offers the read-only config content viewer', ()
   assert.match(moreSheet, /import \{ getProxyConfig \} from '\$lib\/services\/config';/);
   assert.match(moreSheet, /function returnToMenu\(\)[\s\S]{0,160}actionError = null;[\s\S]{0,60}subView = 'menu';/);
 });
+
+test('Subscription auto-hide timed-out nodes: default off, per-profile pref, display-only filter, probes use full list', () => {
+  const helpersSrc = readFileSync('src/lib/features/mobile-v2/helpers.ts', 'utf8');
+  const helperStart = helpersSrc.indexOf('export interface NodeProbeVisibilityState');
+  const helperEnd = helpersSrc.indexOf('export interface SplitRate {');
+  assert.ok(helperStart >= 0 && helperEnd > helperStart, 'node visibility helpers must exist');
+  const helperJs = stripTypeScriptTypes(
+    helpersSrc.slice(helperStart, helperEnd).replace(/\bexport\s+(?=(?:interface|function)\b)/g, ''),
+    { mode: 'strip' },
+  );
+  const { isNodeProbeTimedOut, filterVisibleNodes, filterGroupMemberTags } = new Function(
+    `${helperJs}\nreturn { isNodeProbeTimedOut, filterVisibleNodes, filterGroupMemberTags };`,
+  )();
+
+  // 1. Only explicit probe failures count as timed out; never-probed nodes stay visible.
+  assert.equal(isNodeProbeTimedOut({ delayMs: null, alive: true }), false);
+  assert.equal(isNodeProbeTimedOut({ delayMs: 88, alive: true }), false);
+  assert.equal(isNodeProbeTimedOut({ delayMs: -1, alive: false, probeErrorKind: 'timeout' }), true);
+  assert.equal(isNodeProbeTimedOut({ delayMs: -1, alive: false, probeErrorKind: 'unreachable' }), true);
+  assert.equal(isNodeProbeTimedOut({ delayMs: -1, alive: false, probeErrorKind: 'failed' }), true);
+
+  const nodes = [
+    { tag: 'HK-01', delayMs: 88, alive: true, probeErrorKind: null },
+    { tag: 'JP-01', delayMs: null, alive: true, probeErrorKind: null },
+    { tag: 'US-01', delayMs: -1, alive: false, probeErrorKind: 'timeout' },
+  ];
+  // 2. Switch off must be byte-for-byte behavior preserving (no filtering at all).
+  assert.deepEqual(filterVisibleNodes(nodes, { autoHideTimeoutNodes: false }).map((n) => n.tag), ['HK-01', 'JP-01', 'US-01']);
+  assert.deepEqual(filterVisibleNodes(nodes, { autoHideTimeoutNodes: true }).map((n) => n.tag), ['HK-01', 'JP-01']);
+  // 3. The current/in-use node is always kept even when it timed out.
+  assert.deepEqual(
+    filterVisibleNodes(nodes, { autoHideTimeoutNodes: true, keepTags: new Set(['US-01']) }).map((n) => n.tag),
+    ['HK-01', 'JP-01', 'US-01'],
+  );
+  // 4. Group member lists drop only hidden leaf nodes, keeping subgroups and built-ins.
+  assert.deepEqual(filterGroupMemberTags(['HK-01', 'Auto', 'US-01', 'direct'], new Set(['US-01'])), ['HK-01', 'Auto', 'direct']);
+  assert.deepEqual(filterGroupMemberTags(['HK-01', 'HK-01', ''], new Set()), ['HK-01', 'HK-01', '']);
+
+  // 5. Per-profile preference: default off, persisted locally, hydrated on launch.
+  assert.match(stateSrc, /const PREF_AUTO_HIDE_TIMEOUT_NODES_KEY = 'zero\.mobile\.autoHideTimeoutNodes';/);
+  assert.match(stateSrc, /private autoHideTimeoutNodesByProfile = \$state<Record<string, boolean>>\(\{\}\);/);
+  assert.match(stateSrc, /isAutoHideTimeoutNodesEnabled\(profileId\?: string \| null\): boolean \{\s*if \(!profileId\) return false;\s*return this\.autoHideTimeoutNodesByProfile\[profileId\] === true;/);
+  assert.match(stateSrc, /setAutoHideTimeoutNodes\(profileId: string, enabled: boolean\): void/);
+  assert.match(stateSrc, /if \(enabled\) next\[profileId\] = true;\s*else delete next\[profileId\];/);
+  assert.match(stateSrc, /localStorage\.setItem\(PREF_AUTO_HIDE_TIMEOUT_NODES_KEY, JSON\.stringify\(next\)\)/);
+  assert.match(stateSrc, /get autoHideTimeoutNodesActive\(\): boolean \{[\s\S]{0,180}profile\.kind !== 'subscription'\) return false;/);
+
+  // 6. Probe paths must always resolve from the complete node/group state, never the visible subset.
+  const startNodeProbeStart = stateSrc.indexOf('startNodeProbe(groupName?: string, targetTags?: string[])');
+  const startNodeProbeEnd = stateSrc.indexOf('stopNodeProbe(notify = true, aborted?: boolean)', startNodeProbeStart);
+  assert.ok(startNodeProbeStart > 0 && startNodeProbeEnd > startNodeProbeStart);
+  const startNodeProbeBody = stateSrc.slice(startNodeProbeStart, startNodeProbeEnd);
+  assert.match(startNodeProbeBody, /resolveNodeProbeTargets\(\{[\s\S]{0,160}nodes: this\.nodes/);
+  assert.doesNotMatch(startNodeProbeBody, /visibleNodes|timeoutHiddenNodeTags/);
+  const isGroupProbingBody = stateSrc.slice(
+    stateSrc.indexOf('isGroupProbing(groupName: string): boolean'),
+    stateSrc.indexOf('resolveGroupSelectedNode('),
+  );
+  assert.match(isGroupProbingBody, /nodes: this\.nodes/);
+  assert.doesNotMatch(isGroupProbingBody, /visibleNodes|timeoutHiddenNodeTags/);
+
+  // 7. Every node listing surface shares the same filtered source / member list.
+  const nodesViewSrc = readFileSync('src/lib/components/mobile-v2/nodes/NodesView.svelte', 'utf8');
+  const groupDetailSrc = readFileSync('src/lib/components/mobile-v2/nodes/GroupDetailView.svelte', 'utf8');
+  const nodeSearchSrc = readFileSync('src/lib/components/mobile-v2/nodes/NodeSearchView.svelte', 'utf8');
+  assert.match(nodesViewSrc, /new Map\(mobileApp\.visibleNodes\.map/);
+  assert.match(nodesViewSrc, /mobileApp\.visibleGroupMemberTags\(group\)/);
+  assert.match(nodesViewSrc, /const fallbackNodes = \$derived\(sortNodes\(mobileApp\.visibleNodes/);
+  assert.match(groupDetailSrc, /new Map\(mobileApp\.visibleNodes\.map/);
+  assert.match(groupDetailSrc, /for \(const tag of mobileApp\.visibleGroupMemberTags\(group\)\)/);
+  assert.match(nodeSearchSrc, /const visibleNodes = mobileApp\.visibleNodes;/);
+  assert.match(nodeSearchSrc, /: visibleNodes;/);
+  const homeViewSrc = readFileSync('src/lib/components/mobile-v2/home/HomeView.svelte', 'utf8');
+  assert.match(homeViewSrc, /mobileApp\.autoHideTimeoutNodesActive[\s\S]{0,60}mobileApp\.visibleNodes\.length/);
+  assert.match(homeViewSrc, /\{mobileApp\.visibleNodes\.length\}/);
+
+  // 8. Switch row lives in the subscription advanced options, defaults to off, saved with the draft.
+  const detailSrc = readFileSync('src/lib/components/mobile-v2/profiles/ProfileDetailView.svelte', 'utf8');
+  assert.match(detailSrc, /let draftAutoHideTimeoutNodes = \$state\(false\);/);
+  assert.match(detailSrc, /aria-label="自动隐藏超时节点"/);
+  assert.match(detailSrc, />自动隐藏超时节点</);
+  assert.match(detailSrc, /测速超时或失败后不在列表显示，下次测速仍会参与/);
+  assert.match(detailSrc, /draftAutoHideTimeoutNodes = mobileApp\.isAutoHideTimeoutNodesEnabled\(profile\.id\);/);
+
+  // 8b. Regression: the save flow must capture the local switch value into a local
+  // constant BEFORE awaiting the backend save. The profile refresh inside
+  // updateSubscriptionOptions re-runs the sync $effect and would otherwise reset the
+  // draft to the stale stored value, persisting `false` again.
+  const saveStart = detailSrc.indexOf('async function handleSaveEdits()');
+  const saveEnd = detailSrc.indexOf('async function handleOpenWebsite(', saveStart);
+  assert.ok(saveStart > 0 && saveEnd > saveStart, 'handleSaveEdits must exist');
+  const saveBody = detailSrc.slice(saveStart, saveEnd);
+  const capturedAt = saveBody.indexOf('const autoHideNext = draftAutoHideTimeoutNodes;');
+  const firstAwaitAt = saveBody.indexOf('await mobileApp.updateSubscriptionOptions');
+  assert.ok(capturedAt > 0, 'save flow must capture draftAutoHideTimeoutNodes into a local constant');
+  assert.ok(
+    capturedAt < firstAwaitAt,
+    'auto-hide draft must be captured into a local constant BEFORE awaiting the backend save',
+  );
+  assert.match(
+    saveBody.slice(capturedAt),
+    /mobileApp\.setAutoHideTimeoutNodes\(profile\.id, autoHideNext\);/,
+    'save flow must persist the pre-await local constant, never the possibly-reset draft',
+  );
+  assert.doesNotMatch(
+    saveBody,
+    /setAutoHideTimeoutNodes\(profile\.id, draftAutoHideTimeoutNodes\)/,
+    'save flow must not read the draft after the backend await',
+  );
+
+  // 8c. Dirty tracking: the local switch counts as a draft change, but a switch-only
+  // edit persists the preference immediately and never calls the backend.
+  assert.match(detailSrc, /const hasServerDraftChanges = \$derived\.by\(\(\) => \{/);
+  assert.match(detailSrc, /const hasAutoHideDraftChange = \$derived\(/);
+  assert.match(detailSrc, /const hasDraftChanges = \$derived\(hasServerDraftChanges \|\| hasAutoHideDraftChange\);/);
+  assert.match(detailSrc, /hasDraftChanges &&/);
+  assert.match(
+    saveBody,
+    /if \(autoHideDirty && !hasServerDraftChanges\) \{[\s\S]{0,280}mobileApp\.setAutoHideTimeoutNodes\(profile\.id, autoHideNext\);[\s\S]{0,280}mobileApp\.showToast\('已保存配置修改', trimmedName\);[\s\S]{0,80}return;/,
+    'a switch-only edit must persist locally and toast success without a backend call',
+  );
+
+  // 9. Demo data carries a few explicit timeout/failure nodes and simulated probes can recover them.
+  const demoSrc = readFileSync('src/lib/features/mobile-v2/demo-data.ts', 'utf8');
+  assert.match(demoSrc, /id: 'jp-04'[^\n]*delayMs: -1, alive: false, probeErrorKind: 'timeout'/);
+  assert.match(demoSrc, /id: 'hk-05'[^\n]*delayMs: -1, alive: false, probeErrorKind: 'timeout'/);
+  assert.match(demoSrc, /id: 'tw-01'[^\n]*delayMs: -1, alive: false, probeErrorKind: 'failed'/);
+  assert.match(stateSrc, /Simulated probe: timed-out nodes recover/);
+  assert.match(stateSrc, /if \(node\.probeErrorKind === 'unreachable' \|\| node\.probeErrorKind === 'failed'\) \{/);
+});

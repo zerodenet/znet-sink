@@ -73,9 +73,10 @@
 	}
 
 	const filtered = $derived.by(() => {
+		const visibleNodes = mobileApp.visibleNodes;
 		const keyword = query.trim().toLowerCase();
 		const matched = keyword
-			? mobileApp.nodes.filter((node) => {
+			? visibleNodes.filter((node) => {
 					const displayName = cleanNodeDisplayName(node.tag).toLowerCase();
 					const regionCode = (extractNodeRegion(node.tag).code ?? '').toLowerCase();
 					const protocolSummary = formatProtocolSummary(
@@ -94,7 +95,7 @@
 						node.groups.some((groupName) => groupName.toLowerCase().includes(keyword))
 					);
 				})
-			: mobileApp.nodes;
+			: visibleNodes;
 		return sortNodes(matched, mobileApp.nodeSort);
 	});
 

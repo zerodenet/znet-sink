@@ -43,7 +43,11 @@
 		Boolean(activeProfile && updatingProfileId === activeProfile.id),
 	);
 	const activeProfileNodeCount = $derived(
-		activeProfile ? Math.max(activeProfile.nodeCount, mobileApp.nodes.length) : 0,
+		activeProfile
+			? mobileApp.autoHideTimeoutNodesActive
+				? mobileApp.visibleNodes.length
+				: Math.max(activeProfile.nodeCount, mobileApp.visibleNodes.length)
+			: 0,
 	);
 	const activeProfileTraffic = $derived(
 		activeProfile ? formatSubscriptionTraffic(activeProfile) : null,
@@ -588,7 +592,7 @@
 				</div>
 				<div class="mt-1.5 flex items-baseline gap-0.5 truncate text-[12px] leading-[17px] font-normal tracking-normal text-m-body">
 					<strong class="font-num tnum text-[17px] leading-[22px] font-medium tracking-normal text-m-text">
-						{mobileApp.nodes.length}
+						{mobileApp.visibleNodes.length}
 					</strong>
 					<span>个节点</span>
 				</div>

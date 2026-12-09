@@ -70,6 +70,7 @@
 	let draftPreserveRules = $state(true);
 	let draftPreferProfileDns = $state(false);
 	let draftFetchSiteIcon = $state(false);
+	let draftAutoHideTimeoutNodes = $state(false);
 	let syncedProfileKey = $state<string | null>(null);
 
 	const profile = $derived(
@@ -94,6 +95,7 @@
 			String(profile.preserveRules),
 			String(profile.preferProfileDns),
 			String(profile.fetchSiteIcon),
+			String(mobileApp.isAutoHideTimeoutNodesEnabled(profile.id)),
 		].join('::');
 		if (syncedProfileKey !== key) {
 			syncedProfileKey = key;
@@ -116,6 +118,7 @@
 			draftPreserveRules = profile.preserveRules ?? true;
 			draftPreferProfileDns = profile.preferProfileDns ?? false;
 			draftFetchSiteIcon = profile.fetchSiteIcon ?? false;
+			draftAutoHideTimeoutNodes = mobileApp.isAutoHideTimeoutNodesEnabled(profile.id);
 			clearSaveFeedback();
 		}
 	});
@@ -189,7 +192,9 @@
 		}
 	});
 
-	const hasDraftChanges = $derived.by(() => {
+	// Server-backed draft changes only. The auto-hide switch is a purely local
+	// preference, so it never needs a backend write and is tracked separately.
+	const hasServerDraftChanges = $derived.by(() => {
 		if (!profile) return false;
 		if (trimmedName !== profile.name) return true;
 		if (draftPreserveRules !== (profile.preserveRules ?? true)) return true;
@@ -219,6 +224,13 @@
 		return false;
 	});
 
+	const hasAutoHideDraftChange = $derived(
+		isSubscription &&
+			draftAutoHideTimeoutNodes !== mobileApp.isAutoHideTimeoutNodesEnabled(profile?.id),
+	);
+
+	const hasDraftChanges = $derived(hasServerDraftChanges || hasAutoHideDraftChange);
+
 	const canSave = $derived(
 		Boolean(profile) &&
 			hasDraftChanges &&
@@ -234,6 +246,22 @@
 		const seq = feedbackSeq;
 		saving = true;
 		try {
+			// Read the local-only switch value BEFORE awaiting the backend save. The
+			// profile refresh triggered by that save can reset every draft through the
+			// sync $effect, so reading it afterwards would persist the stale value.
+			const autoHideNext = draftAutoHideTimeoutNodes;
+			const autoHideDirty =
+				isSubscription &&
+				autoHideNext !== mobileApp.isAutoHideTimeoutNodesEnabled(profile.id);
+			// Only the local preference changed: persist it immediately and skip the
+			// backend entirely instead of issuing a no-op profile update.
+			if (autoHideDirty && !hasServerDraftChanges) {
+				mobileApp.setAutoHideTimeoutNodes(profile.id, autoHideNext);
+				draftDecryptPassword = '';
+				draftClearDecryptPassword = false;
+				mobileApp.showToast('已保存配置修改', trimmedName);
+				return;
+			}
 			const ok = isSubscription
 				? await mobileApp.updateSubscriptionOptions(profile.id, {
 						name: trimmedName,
@@ -266,6 +294,9 @@
 			if (!ok) {
 				saveError = mobileApp.lastActionError || '保存修改失败，请检查名称或订阅链接后重试。';
 			} else {
+				if (isSubscription && autoHideDirty) {
+					mobileApp.setAutoHideTimeoutNodes(profile.id, autoHideNext);
+				}
 				draftDecryptPassword = '';
 				draftClearDecryptPassword = false;
 			}
@@ -695,7 +726,24 @@
 								/>
 							</div>
 
-							<!-- 7. Send Device ID -->
+							<!-- 7. Auto Hide Timed-out Nodes -->
+							<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
+								<div class="min-w-0 flex-1">
+									<div class="text-[15px] leading-[21px] font-normal text-m-text">自动隐藏超时节点</div>
+									<div class="mt-0.5 text-[12px] leading-[17px] font-normal text-m-muted">
+										测速超时或失败后不在列表显示，下次测速仍会参与
+									</div>
+								</div>
+								<Switch
+									size="ios"
+									aria-label="自动隐藏超时节点"
+									bind:checked={draftAutoHideTimeoutNodes}
+									onCheckedChange={clearSaveFeedback}
+									disabled={saving}
+								/>
+							</div>
+
+							<!-- 8. Send Device ID -->
 							<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
 								<div class="min-w-0 flex-1">
 									<div class="text-[15px] leading-[21px] font-normal text-m-text">发送设备标识</div>
@@ -712,7 +760,7 @@
 								/>
 							</div>
 
-							<!-- 8. Fetch Site Icon -->
+							<!-- 9. Fetch Site Icon -->
 							<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
 								<div class="min-w-0 flex-1">
 									<div class="text-[15px] leading-[21px] font-normal text-m-text">获取网站图标</div>
@@ -729,7 +777,7 @@
 								/>
 							</div>
 
-							<!-- 9. Preserve Subscription Rules -->
+							<!-- 10. Preserve Subscription Rules -->
 							<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
 								<div class="min-w-0 flex-1">
 									<div class="text-[15px] leading-[21px] font-normal text-m-text">保留订阅自带分流规则</div>
@@ -746,7 +794,7 @@
 								/>
 							</div>
 
-							<!-- 9. Prefer Profile DNS -->
+							<!-- 11. Prefer Profile DNS -->
 							<div class="flex min-h-[52px] items-center justify-between gap-3 px-4 py-2.5">
 								<div class="min-w-0 flex-1">
 									<div class="text-[15px] leading-[21px] font-normal text-m-text">优先使用配置自带 DNS</div>
