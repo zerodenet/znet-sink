@@ -8285,9 +8285,14 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
     };
   });
   const hundredModel = stageMod.buildConnectionsStageModel(hundredAppFlows, { stageWidth: 366 });
+  assert.equal(hundredModel.isRuleBanded, true, '100-app multi-rule stage must group into local rule bands');
   assert.equal(hundredModel.apps.length, 100, 'adaptive stage must display all 100 apps without truncating to 4');
   assert.equal(hundredModel.rules.length, 6, 'adaptive stage must display all 6 rules without truncating to 3');
-  assert.equal(hundredModel.nodes.length, 6, 'adaptive stage must display all 6 nodes without truncating to 4');
+  assert.equal(
+    new Set(hundredModel.nodes.map((n) => n.canonicalId ?? n.id)).size,
+    6,
+    'adaptive stage must display all 6 distinct exit nodes alongside their connected rules without truncating to 4',
+  );
   assert.ok(hundredModel.height > 3000, `adaptive stage height (${hundredModel.height}) must grow to fit all 100 apps`);
   assert.equal(Object.keys(hundredModel.flowRoutes).length, 100, 'every staged flow must have a live route');
   for (const col of [hundredModel.apps, hundredModel.rules, hundredModel.nodes]) {
@@ -8302,6 +8307,49 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.equal(Math.min(...hundredModel.apps.map((c) => c.height)), 34, 'app cards must never be squished');
   assert.ok(Math.min(...hundredModel.rules.map((c) => c.height)) >= 62, 'rule cards must never be squished');
   assert.equal(Math.min(...hundredModel.nodes.map((c) => c.height)), 54, 'node cards must never be squished');
+  // Every Rule->Node wire stays local within its band (no multi-screen vertical bundles)
+  const hundredRuleNodeWires = hundredModel.inactiveWires.filter((w) => (w.edgeKey ?? '').startsWith('rule:'));
+  assert.ok(hundredRuleNodeWires.length > 0);
+  const maxHundredRuleNodeSpan = Math.max(
+    ...hundredRuleNodeWires.map((w) => Math.abs(w.segment[3].y - w.segment[0].y)),
+  );
+  assert.ok(
+    maxHundredRuleNodeSpan < 450,
+    `rule->node vertical span (${Math.round(maxHundredRuleNodeSpan)}px) must stay local within a band instead of spanning screens`,
+  );
+  // Background wires in rule-banded mode preserve route color and band ownership so idle bands never fade to invisible grey
+  assert.ok(
+    hundredModel.backgroundWires.every((w) => Boolean(w.color) && Boolean(w.bandRuleId)),
+    'rule-banded background wires must preserve route color and bandRuleId',
+  );
+
+  // Dense few-app fan-out mesh (4 apps x 6 rules x 6 nodes) stays unified on one screen and avoids stacking 100 left-side wires
+  const denseMeshFlows = Array.from({ length: 100 }, (_, i) => {
+    const appNames = ['YouTube', 'Chrome', 'Telegram', 'Discord'];
+    const r = manyRules[Math.floor(i / 4) % manyRules.length];
+    const n = manyNodes[(Math.floor(i / 24) + Math.floor(i / 4) + 1) % manyNodes.length];
+    return {
+      flowId: `mesh-${i + 1}`,
+      host: `m-${i + 1}.example.net`,
+      protocol: 'TCP',
+      processName: appNames[i % appNames.length],
+      matchedRule: r,
+      outboundNode: n,
+      outboundGroup: r,
+      isDirect: n === 'direct',
+      durationSec: 10,
+      downloadBytes: 10_000,
+      uploadBytes: 2_000,
+      startedAtUnixMs: t12 + i * 10,
+    };
+  });
+  const denseMeshModel = stageMod.buildConnectionsStageModel(denseMeshFlows, { stageWidth: 366 });
+  assert.equal(denseMeshModel.isRuleBanded, false, '4-app many-to-many fan-out stays unified on one screen');
+  assert.ok(denseMeshModel.height < 640, `4-app fan-out stage (${denseMeshModel.height}px) stays compact`);
+  assert.ok(
+    denseMeshModel.inactiveWires.length <= 64,
+    `dense unified static wires (${denseMeshModel.inactiveWires.length}) must collapse multi-branch app->rule duplicates`,
+  );
 
   // Active runs sharing a Rule->Node edge get distinct end-to-end colors and staggered non-overlapping paths
   const sharedEdgeFlows = [

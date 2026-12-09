@@ -102,24 +102,71 @@
 		return set;
 	});
 
+	const highlightedRouteKeys = $derived.by(() => {
+		const set = new Set<string>();
+		for (const entry of runningWires) {
+			if (entry.routeKey) set.add(entry.routeKey);
+		}
+		for (const wire of model.activeWires) {
+			if (wire.routeKey) set.add(wire.routeKey);
+		}
+		return set;
+	});
+
 	const hasForegroundRoutes = $derived(runningWires.length > 0 || focusedOnlyWires.length > 0);
 
 	const backgroundWires = $derived(
-		model.backgroundWires.filter((wire) => !highlightedEdgeKeys.has(wire.edgeKey ?? wire.id)),
+		model.backgroundWires.filter((wire) => {
+			if (model.isRuleBanded && wire.routeKey && wire.routeKey.includes('|')) {
+				return !highlightedRouteKeys.has(wire.routeKey);
+			}
+			return !highlightedEdgeKeys.has(wire.edgeKey ?? wire.id);
+		}),
 	);
+
+	const activeBandRuleIds = $derived.by(() => {
+		const set = new Set<string>();
+		for (const entry of runningWires) {
+			if (entry.wire.bandRuleId) set.add(entry.wire.bandRuleId);
+		}
+		for (const wire of focusedOnlyWires) {
+			if (wire.bandRuleId) set.add(wire.bandRuleId);
+		}
+		return set;
+	});
 
 	const staticWires = $derived(model.inactiveWires);
 
-	const backgroundWireOpacity = $derived(
-		backgroundWires.length > 48 ? 0.24 : backgroundWires.length > 16 ? 0.34 : 0.48,
-	);
+	function backgroundWireStroke(wire: StageWire): string {
+		if (model.isRuleBanded && wire.color) return wire.color;
+		if (backgroundWires.length <= 12 && wire.color) return wire.color;
+		return 'var(--m-wire-strong)';
+	}
+
+	function backgroundWireOpacityFor(wire: StageWire): number {
+		if (model.isRuleBanded) {
+			const inActiveBand = wire.bandRuleId ? activeBandRuleIds.has(wire.bandRuleId) : false;
+			return inActiveBand ? 0.48 : 0.76;
+		}
+		if (backgroundWires.length > 36) return 0.36;
+		if (backgroundWires.length > 16) return 0.42;
+		return 0.50;
+	}
+
+	function backgroundWireWidthFor(wire: StageWire): number {
+		if (model.isRuleBanded) {
+			const inActiveBand = wire.bandRuleId ? activeBandRuleIds.has(wire.bandRuleId) : false;
+			return inActiveBand ? 1.2 : 1.3;
+		}
+		return 1.15;
+	}
 
 	const staticWireWidth = $derived(
-		staticWires.length > 56 ? 1.25 : staticWires.length > 16 ? 1.4 : 1.55,
+		model.isRuleBanded ? 1.4 : staticWires.length > 44 ? 1.25 : staticWires.length > 16 ? 1.4 : 1.55,
 	);
 
 	const staticWireOpacity = $derived(
-		staticWires.length > 56 ? 0.78 : staticWires.length > 16 ? 0.84 : 0.9,
+		model.isRuleBanded ? 0.9 : staticWires.length > 44 ? 0.72 : staticWires.length > 16 ? 0.88 : 0.92,
 	);
 
 	const palette = $derived(
@@ -654,6 +701,7 @@
 	data-stage-height={model.height}
 	data-route-count={model.routeCount}
 	data-chained-layout={model.isChainedLayout ? 'true' : 'false'}
+	data-rule-banded={model.isRuleBanded ? 'true' : 'false'}
 	data-has-static-exit={model.hasStaticExit ? 'true' : 'false'}
 	style="height: {model.height}px;"
 	class="relative overflow-hidden rounded-[22px] border-[0.5px] border-[var(--m-stage-card-border)] bg-[var(--m-stage-bg)] {model.isChainedLayout
@@ -668,15 +716,17 @@
 		aria-hidden="true"
 	>
 		{#if hasForegroundRoutes}
-			<!-- Quiet background relationship wires recede softly behind active/focused routes -->
-			{#each backgroundWires as wire (wire.edgeKey ?? wire.id)}
+			<!-- Receded background relationship wires stay clearly legible behind active/focused routes -->
+			{#each backgroundWires as wire (wire.id)}
 				<path
 					data-stage-wire="background"
 					data-wire-id={wire.edgeKey ?? wire.id}
+					data-route-key={wire.routeKey}
+					data-route-color={wire.color}
 					d={wire.d}
-					stroke="var(--m-wire-muted)"
-					stroke-width="1.15"
-					opacity={backgroundWireOpacity}
+					stroke={backgroundWireStroke(wire)}
+					stroke-width={backgroundWireWidthFor(wire)}
+					opacity={backgroundWireOpacityFor(wire)}
 					stroke-linecap="round"
 				/>
 			{/each}
@@ -734,8 +784,8 @@
 				data-stage-wire="running-halo"
 				d={entry.wire.d}
 				stroke="var(--m-stage-bg)"
-				stroke-width="3.6"
-				opacity="0.82"
+				stroke-width="3.8"
+				opacity="0.86"
 				stroke-linecap="round"
 			/>
 			<path
@@ -746,8 +796,8 @@
 				data-route-color={entry.color}
 				d={entry.wire.d}
 				stroke={entry.color}
-				stroke-width="1.9"
-				stroke-dasharray="4.2 3.2"
+				stroke-width="2.1"
+				stroke-dasharray="4.4 3.2"
 				stroke-linecap="round"
 			/>
 		{/each}

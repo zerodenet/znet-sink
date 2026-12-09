@@ -70,6 +70,10 @@ export interface ConnectionHopInfo {
 
 export interface StageColumnCard {
   id: string;
+  /** Logical station ID when card.id is scoped to a specific rule band (e.g. "node:香港 01"). */
+  canonicalId?: string;
+  /** Rule band ID owning this card in rule-banded layout mode. */
+  bandRuleId?: string;
   column: 'app' | 'rule' | 'relay' | 'node';
   label: string;
   secondaryLabel?: string;
@@ -124,6 +128,8 @@ export interface StageWire {
   laneCount?: number;
   /** Number of flows represented by this wire. */
   flowCount?: number;
+  /** Rule band ID owning this wire in rule-banded layout mode. */
+  bandRuleId?: string;
 }
 
 export interface StageFlowRoute {
@@ -259,6 +265,8 @@ export interface ConnectionsStageModel {
   width: number;
   height: number;
   isChainedLayout: boolean;
+  /** True when multi-rule tall stages group each rule with its local apps & exit nodes into non-crossing bands. */
+  isRuleBanded: boolean;
   hasStaticExit: boolean;
   columnCaptions: Array<{ label: string; left: number; width: number }>;
   apps: StageColumnCard[];
@@ -791,7 +799,7 @@ function makeTrackedCubicPath(
 } {
   const dx = x3 - x0;
   const dy = Math.abs(y3 - y0);
-  const u = Math.max(0.16, Math.min(0.84, trackFraction));
+  const u = Math.max(0.14, Math.min(0.86, trackFraction));
   const flatC1x = x0 + dx * 0.44;
   const flatC2x = x3 - dx * 0.44;
   const trackedX = x0 + dx * u;
@@ -1016,6 +1024,69 @@ function placeCardsNearTargets(
   });
 }
 
+/**
+ * Place a column of non-overlapping cards directly at their desired local vertical centroids
+ * inside [topBound, bottomBound] without artificial full-height spreading.
+ * Ideal inside a self-contained rule band where neighbors are already ordered top-to-bottom.
+ */
+function placeCardsAtCentroids(
+  heights: readonly number[],
+  centroidYs: readonly (number | null)[],
+  minGap: number,
+  topBound: number,
+  bottomBound: number,
+): VerticalBox[] {
+  const n = heights.length;
+  if (n === 0) return [];
+  const totalH = heights.reduce((acc, h) => acc + h, 0) + Math.max(0, n - 1) * minGap;
+  if (n === 1) {
+    const h = heights[0];
+    const desired = centroidYs[0] ?? (topBound + bottomBound) / 2;
+    const y = Math.round(Math.max(topBound, Math.min(bottomBound - h, desired - h / 2)));
+    return [{ y, height: h, centerY: y + h / 2 }];
+  }
+  if (totalH >= bottomBound - topBound - 1) {
+    return placeStackedColumnBoxes(heights, minGap, topBound, bottomBound);
+  }
+
+  const fallbackStep = (bottomBound - topBound) / n;
+  const ys: number[] = heights.map((h, idx) => {
+    const c = centroidYs[idx];
+    const targetCenter =
+      c !== null && Number.isFinite(c) ? c : topBound + (idx + 0.5) * fallbackStep;
+    return Math.max(topBound, Math.min(bottomBound - h, targetCenter - h / 2));
+  });
+
+  // Forward pass: enforce minimum vertical separation
+  for (let i = 1; i < n; i += 1) {
+    const minY = ys[i - 1] + heights[i - 1] + minGap;
+    if (ys[i] < minY) ys[i] = minY;
+  }
+
+  // Backward pass: clamp bottom and pull predecessors up cleanly
+  if (ys[n - 1] + heights[n - 1] > bottomBound) {
+    ys[n - 1] = bottomBound - heights[n - 1];
+  }
+  for (let i = n - 2; i >= 0; i -= 1) {
+    const maxY = ys[i + 1] - heights[i] - minGap;
+    if (ys[i] > maxY) ys[i] = maxY;
+  }
+
+  // Final safety clamp from top
+  if (ys[0] < topBound) {
+    ys[0] = topBound;
+    for (let i = 1; i < n; i += 1) {
+      const minY = ys[i - 1] + heights[i - 1] + minGap;
+      if (ys[i] < minY) ys[i] = minY;
+    }
+  }
+
+  return heights.map((h, idx) => {
+    const y = Math.round(ys[idx]);
+    return { y, height: h, centerY: y + h / 2 };
+  });
+}
+
 interface WireLayoutSpec {
   key: string;
   edgeKey: string;
@@ -1030,6 +1101,7 @@ interface WireLayoutSpec {
   active: boolean;
   orderIndex?: number;
   flowCount?: number;
+  bandRuleId?: string;
 }
 
 /**
@@ -1105,9 +1177,9 @@ function layoutWireSpecs(
     if (k === 1) {
       list[0].y0 = card.centerY;
     } else {
-      const pad = Math.min(8, Math.max(4.5, card.height * 0.16));
+      const pad = Math.min(7, Math.max(4, card.height * 0.14));
       const usable = Math.max(0, card.height - 2 * pad);
-      const maxStep = k <= 4 ? 6.5 : 5;
+      const maxStep = k <= 3 ? 8.5 : k <= 5 ? 6.8 : 5.4;
       const step = usable > 0 ? Math.min(maxStep, usable / (k - 1)) : 0;
       for (let i = 0; i < k; i += 1) {
         list[i].y0 = card.centerY + (i - (k - 1) / 2) * step;
@@ -1126,9 +1198,9 @@ function layoutWireSpecs(
     if (k === 1) {
       list[0].y3 = card.centerY;
     } else {
-      const pad = Math.min(8, Math.max(4.5, card.height * 0.16));
+      const pad = Math.min(7, Math.max(4, card.height * 0.14));
       const usable = Math.max(0, card.height - 2 * pad);
-      const maxStep = k <= 4 ? 6.5 : 5;
+      const maxStep = k <= 3 ? 8.5 : k <= 5 ? 6.8 : 5.4;
       const step = usable > 0 ? Math.min(maxStep, usable / (k - 1)) : 0;
       for (let i = 0; i < k; i += 1) {
         list[i].y3 = card.centerY + (i - (k - 1) / 2) * step;
@@ -1191,7 +1263,7 @@ function layoutWireSpecs(
     const intervals = new Map<WorkingSpec, [number, number]>();
 
     for (const item of sloped) {
-      const iv: [number, number] = [Math.min(item.y0, item.y3) - 2, Math.max(item.y0, item.y3) + 2];
+      const iv: [number, number] = [Math.min(item.y0, item.y3) - 0.5, Math.max(item.y0, item.y3) + 0.5];
       intervals.set(item, iv);
       let assigned = -1;
       for (let t = 0; t < tracks.length; t += 1) {
@@ -1229,8 +1301,8 @@ function layoutWireSpecs(
       if (maxTrack === 0) {
         for (const item of comp) item.trackFraction = 0.48;
       } else {
-        const lo = maxTrack === 1 ? 0.34 : maxTrack === 2 ? 0.26 : 0.22;
-        const hi = maxTrack === 1 ? 0.66 : maxTrack === 2 ? 0.76 : 0.84;
+        const lo = maxTrack === 1 ? 0.32 : maxTrack === 2 ? 0.24 : 0.16;
+        const hi = maxTrack === 1 ? 0.68 : maxTrack === 2 ? 0.76 : 0.86;
         for (const item of comp) {
           item.trackFraction = lo + (item.track / maxTrack) * (hi - lo);
         }
@@ -1273,6 +1345,7 @@ function layoutWireSpecs(
       laneIndex: item.laneIndex,
       laneCount: item.laneCount,
       flowCount: item.spec.flowCount,
+      bandRuleId: item.spec.bandRuleId,
     });
   }
 
@@ -1299,6 +1372,7 @@ export function buildConnectionsStageModel(
       width: Math.max(300, Math.round(options.stageWidth ?? 366)),
       height: minHeight,
       isChainedLayout: false,
+      isRuleBanded: false,
       hasStaticExit: false,
       columnCaptions: [],
       apps: [],
@@ -1727,6 +1801,832 @@ export function buildConnectionsStageModel(
 
   const topBound = 32;
   const bottomPad = 16;
+
+  // Determine whether to lay out as per-rule local bands so rules & destination nodes stay
+  // right beside their connected apps (preventing multi-screen vertical wire bundles when
+  // 20-100 apps span multiple rules and nodes). Small / 1-screen topologies and few-app
+  // fan-out graphs (e.g. 4 apps -> 6 rules) stay in unified mode.
+  const distinctAppRulePairs = new Set<string>();
+  const distinctRuleOutPairs = new Set<string>();
+  for (const route of routeMap.values()) {
+    distinctAppRulePairs.add(`${route.appId}|${route.ruleId}`);
+    distinctRuleOutPairs.add(`${route.ruleId}|${route.relayId ?? route.nodeId}`);
+  }
+  const avgRulesPerApp = appMap.size > 0 ? distinctAppRulePairs.size / appMap.size : 1;
+  const isRuleBanded =
+    !isCompactStage &&
+    orderedRules.length >= 2 &&
+    avgRulesPerApp <= 2.0 &&
+    (appColH > 600 || (orderedRules.length >= 4 && distinctRuleOutPairs.size >= 12));
+
+  const corridorFor = (
+    from: StageColumnCard,
+    to: StageColumnCard,
+    bandPrefix?: string,
+  ): { corridor: string; corridorKind: 'fan-in' | 'fan-out' } => {
+    const base =
+      from.column === 'app'
+        ? 'app->rule'
+        : from.column === 'rule' && to.column === 'relay'
+          ? 'rule->relay'
+          : from.column === 'relay' && to.column === 'node'
+            ? 'relay->node'
+            : 'rule->node';
+    return {
+      corridor: bandPrefix ? `${bandPrefix}:${base}` : base,
+      corridorKind: from.column === 'app' ? 'fan-in' : 'fan-out',
+    };
+  };
+
+  const activeKindFor = (from: StageColumnCard, to: StageColumnCard): StageWire['kind'] =>
+    from.column === 'app' ? 'active-app' : to.column === 'relay' ? 'active-relay' : 'active-node';
+
+  const baseKindFor = (from: StageColumnCard, to: StageColumnCard): StageWire['kind'] => {
+    if (from.column === 'app') return 'inactive-muted';
+    if (to.isDirect) return 'inactive-muted';
+    return 'inactive-strong';
+  };
+
+  if (isRuleBanded) {
+    // Rule-Banded Adaptive Stage:
+    // Each rule forms a self-contained horizontal band with its own connected apps on the left,
+    // the rule card centered in the middle, and its destination (relays &) nodes directly across
+    // on the right, ordered identically top-to-bottom so wires stay short, local, and non-crossing.
+    const bandRules = Array.from(ruleMap.values()).sort((a, b) => {
+      const aDirect = a.id === 'rule:直连';
+      const bDirect = b.id === 'rule:直连';
+      if (aDirect !== bDirect) return aDirect ? 1 : -1;
+      if (b.count !== a.count) return b.count - a.count;
+      return a.label.localeCompare(b.label);
+    });
+
+    const appBandSets = new Map<string, Set<string>>();
+    const relayBandSets = new Map<string, Set<string>>();
+    const nodeBandSets = new Map<string, Set<string>>();
+    for (const item of enriched) {
+      let aBands = appBandSets.get(item.app.groupKey);
+      if (!aBands) {
+        aBands = new Set();
+        appBandSets.set(item.app.groupKey, aBands);
+      }
+      aBands.add(item.ruleId);
+
+      if (item.hops.isChained && item.relayId) {
+        let rBands = relayBandSets.get(item.relayId);
+        if (!rBands) {
+          rBands = new Set();
+          relayBandSets.set(item.relayId, rBands);
+        }
+        rBands.add(item.ruleId);
+      }
+
+      let nBands = nodeBandSets.get(item.nodeId);
+      if (!nBands) {
+        nBands = new Set();
+        nodeBandSets.set(item.nodeId, nBands);
+      }
+      nBands.add(item.ruleId);
+    }
+
+    const scopedCardId = (canonicalId: string, ruleId: string, usageMap: Map<string, Set<string>>): string =>
+      (usageMap.get(canonicalId)?.size ?? 0) > 1 ? `${canonicalId}@@${ruleId}` : canonicalId;
+
+    interface BandEnrichedFlow {
+      item: EnrichedFlow;
+      appCardId: string;
+      ruleCardId: string;
+      relayCardId: string | null;
+      nodeCardId: string;
+      stationIds: string[];
+      edgeKeys: string[];
+      routeKey: string;
+    }
+
+    const bandFlows: BandEnrichedFlow[] = enriched.map((item) => {
+      const appCardId = scopedCardId(item.app.groupKey, item.ruleId, appBandSets);
+      const ruleCardId = item.ruleId;
+      const relayCardId =
+        item.hops.isChained && item.relayId
+          ? scopedCardId(item.relayId, item.ruleId, relayBandSets)
+          : null;
+      const nodeCardId = scopedCardId(item.nodeId, item.ruleId, nodeBandSets);
+      const stationIds = relayCardId
+        ? [appCardId, ruleCardId, relayCardId, nodeCardId]
+        : [appCardId, ruleCardId, nodeCardId];
+      const edgeKeys: string[] = [];
+      for (let i = 0; i < stationIds.length - 1; i += 1) {
+        edgeKeys.push(`${stationIds[i]}->${stationIds[i + 1]}`);
+      }
+      return {
+        item,
+        appCardId,
+        ruleCardId,
+        relayCardId,
+        nodeCardId,
+        stationIds,
+        edgeKeys,
+        routeKey: stationIds.join('|'),
+      };
+    });
+
+    // Resolve card tap focus against band-scoped or canonical card IDs
+    let focusedBandFlow: BandEnrichedFlow | null = null;
+    const focusedBandRouteKeys = new Set<string>();
+    const focusedBandStations = new Set<string>();
+    if (focus) {
+      const matched = bandFlows.filter((bf) => {
+        if (focus.column === 'app') return bf.appCardId === focus.id || bf.item.app.groupKey === focus.id;
+        if (focus.column === 'rule') return bf.ruleCardId === focus.id;
+        if (focus.column === 'relay') return bf.relayCardId === focus.id || bf.item.relayId === focus.id;
+        return bf.nodeCardId === focus.id || bf.item.nodeId === focus.id;
+      });
+      if (matched.length > 0) {
+        matched.sort((a, b) => {
+          if (a.item.hops.isDirect !== b.item.hops.isDirect) return a.item.hops.isDirect ? 1 : -1;
+          if (isChainedLayout && a.item.hops.isChained !== b.item.hops.isChained) {
+            return a.item.hops.isChained ? -1 : 1;
+          }
+          if (b.item.score !== a.item.score) return b.item.score - a.item.score;
+          return b.item.conn.durationSec - a.item.conn.durationSec;
+        });
+        focusedBandFlow = matched[0];
+        for (const sid of focusedBandFlow.stationIds) focusedBandStations.add(sid);
+        for (const bf of matched) {
+          focusedBandRouteKeys.add(bf.routeKey);
+        }
+      }
+    }
+
+    const apps: StageColumnCard[] = [];
+    const rules: StageColumnCard[] = [];
+    const relays: StageColumnCard[] = [];
+    const nodes: StageColumnCard[] = [];
+
+    interface BandRouteSummary {
+      routeKey: string;
+      bandRuleId: string;
+      appCardId: string;
+      ruleCardId: string;
+      relayCardId: string | null;
+      nodeCardId: string;
+      stationIds: string[];
+      edgeKeys: string[];
+      isDirect: boolean;
+      isChained: boolean;
+      count: number;
+      score: number;
+    }
+
+    interface BandBuildInfo {
+      bandIdx: number;
+      ruleId: string;
+      routes: BandRouteSummary[];
+      nodeCount: number;
+      relayCount: number;
+    }
+
+    const bandRouteMapAll = new Map<string, BandRouteSummary>();
+    const bandInfos: BandBuildInfo[] = [];
+
+    const flowsByRule = new Map<string, BandEnrichedFlow[]>();
+    for (const bf of bandFlows) {
+      let list = flowsByRule.get(bf.ruleCardId);
+      if (!list) {
+        list = [];
+        flowsByRule.set(bf.ruleCardId, list);
+      }
+      list.push(bf);
+    }
+
+    const bandGap = 24;
+    let cursorY = topBound;
+
+    for (let bIdx = 0; bIdx < bandRules.length; bIdx += 1) {
+      const ruleEntry = bandRules[bIdx];
+      const ruleId = ruleEntry.id;
+      const bFlows = flowsByRule.get(ruleId) ?? [];
+      if (bFlows.length === 0) continue;
+
+      const bAppMap = new Map<string, AggregatedEntry & { canonicalId: string }>();
+      const bRelayMap = new Map<string, AggregatedEntry & { canonicalId: string }>();
+      const bNodeMap = new Map<string, AggregatedEntry & { canonicalId: string }>();
+      const bRouteMap = new Map<string, BandRouteSummary>();
+
+      for (const bf of bFlows) {
+        const { item } = bf;
+        const cleanHost = item.conn.host.trim();
+        const existingApp = bAppMap.get(bf.appCardId);
+        if (existingApp) {
+          existingApp.count += 1;
+          existingApp.score += item.score;
+          if (!existingApp.iconId && item.app.stageIconId) existingApp.iconId = item.app.stageIconId;
+          if (cleanHost && existingApp.hosts) existingApp.hosts.add(cleanHost);
+        } else {
+          const globalApp = appMap.get(item.app.groupKey);
+          bAppMap.set(bf.appCardId, {
+            id: bf.appCardId,
+            canonicalId: item.app.groupKey,
+            label: globalApp?.label ?? item.app.stageLabel,
+            count: 1,
+            score: item.score,
+            iconId: globalApp?.iconId ?? item.app.stageIconId,
+            hasProcessName: Boolean(item.app.processLabel),
+            hosts: cleanHost ? new Set([cleanHost]) : new Set(),
+          });
+        }
+
+        if (bf.relayCardId && item.relayId && item.relayLabel && item.hops.relayNode) {
+          const existingRelay = bRelayMap.get(bf.relayCardId);
+          if (existingRelay) {
+            existingRelay.count += 1;
+            existingRelay.score += item.score;
+          } else {
+            bRelayMap.set(bf.relayCardId, {
+              id: bf.relayCardId,
+              canonicalId: item.relayId,
+              label: item.relayLabel,
+              count: 1,
+              score: item.score,
+              rawNodeName: item.hops.relayNode,
+              isDirect: false,
+            });
+          }
+        }
+
+        const existingNode = bNodeMap.get(bf.nodeCardId);
+        if (existingNode) {
+          existingNode.count += 1;
+          existingNode.score += item.score;
+          if (item.isStaticExit) {
+            existingNode.isStaticExit = true;
+            existingNode.label = '静态出口';
+            if (item.staticExitMode === 'direct-cn' || !existingNode.staticExitMode) {
+              existingNode.staticExitMode = item.staticExitMode;
+            }
+          }
+        } else {
+          bNodeMap.set(bf.nodeCardId, {
+            id: bf.nodeCardId,
+            canonicalId: item.nodeId,
+            label: item.nodeLabel,
+            count: 1,
+            score: item.score,
+            rawNodeName: item.hops.exitNode,
+            isDirect: item.hops.isDirect,
+            isStaticExit: item.isStaticExit,
+            staticExitMode: item.staticExitMode,
+          });
+        }
+
+        const existingRoute = bRouteMap.get(bf.routeKey);
+        if (existingRoute) {
+          existingRoute.count += 1;
+          existingRoute.score += item.score;
+        } else {
+          const summary: BandRouteSummary = {
+            routeKey: bf.routeKey,
+            bandRuleId: ruleId,
+            appCardId: bf.appCardId,
+            ruleCardId: ruleId,
+            relayCardId: bf.relayCardId,
+            nodeCardId: bf.nodeCardId,
+            stationIds: bf.stationIds,
+            edgeKeys: bf.edgeKeys,
+            isDirect: item.hops.isDirect,
+            isChained: Boolean(bf.relayCardId),
+            count: 1,
+            score: item.score,
+          };
+          bRouteMap.set(bf.routeKey, summary);
+          bandRouteMapAll.set(bf.routeKey, summary);
+        }
+      }
+
+      const bNodes = Array.from(bNodeMap.values()).sort((a, b) => {
+        if (Boolean(a.isDirect) !== Boolean(b.isDirect)) return a.isDirect ? 1 : -1;
+        if (Boolean(a.isStaticExit) !== Boolean(b.isStaticExit)) return a.isStaticExit ? -1 : 1;
+        if (b.count !== a.count) return b.count - a.count;
+        return a.label.localeCompare(b.label);
+      });
+      const bNodeRank = new Map(bNodes.map((e, i) => [e.id, i]));
+
+      const bRelayAccum = new Map<string, { sum: number; weight: number }>();
+      for (const r of bRouteMap.values()) {
+        if (!r.relayCardId) continue;
+        const nRank = bNodeRank.get(r.nodeCardId) ?? 0;
+        const prev = bRelayAccum.get(r.relayCardId) ?? { sum: 0, weight: 0 };
+        prev.sum += nRank * r.count;
+        prev.weight += r.count;
+        bRelayAccum.set(r.relayCardId, prev);
+      }
+      const bRelays = isChainedLayout
+        ? Array.from(bRelayMap.values()).sort((a, b) => {
+            const ra = bRelayAccum.get(a.id);
+            const rb = bRelayAccum.get(b.id);
+            const ba = ra && ra.weight > 0 ? ra.sum / ra.weight : 0;
+            const bb = rb && rb.weight > 0 ? rb.sum / rb.weight : 0;
+            if (Math.abs(ba - bb) > 0.01) return ba - bb;
+            if (b.count !== a.count) return b.count - a.count;
+            return a.label.localeCompare(b.label);
+          })
+        : [];
+      const bRelayRank = new Map(bRelays.map((e, i) => [e.id, i]));
+
+      // Order band apps in exact destination-node rank order so App->Rule and Rule->Node are 100% parallel & non-crossing
+      const bAppAccum = new Map<string, { nodeSum: number; relaySum: number; weight: number }>();
+      for (const r of bRouteMap.values()) {
+        const nRank = bNodeRank.get(r.nodeCardId) ?? 0;
+        const rRank = r.relayCardId ? (bRelayRank.get(r.relayCardId) ?? nRank) : nRank;
+        const prev = bAppAccum.get(r.appCardId) ?? { nodeSum: 0, relaySum: 0, weight: 0 };
+        prev.nodeSum += nRank * r.count;
+        prev.relaySum += rRank * r.count;
+        prev.weight += r.count;
+        bAppAccum.set(r.appCardId, prev);
+      }
+      const bApps = Array.from(bAppMap.values()).sort((a, b) => {
+        const ba = bAppAccum.get(a.id);
+        const bb = bAppAccum.get(b.id);
+        const nA = ba && ba.weight > 0 ? ba.nodeSum / ba.weight : 0;
+        const nB = bb && bb.weight > 0 ? bb.nodeSum / bb.weight : 0;
+        if (Math.abs(nA - nB) > 0.01) return nA - nB;
+        const rA = ba && ba.weight > 0 ? ba.relaySum / ba.weight : 0;
+        const rB = bb && bb.weight > 0 ? bb.relaySum / bb.weight : 0;
+        if (Math.abs(rA - rB) > 0.01) return rA - rB;
+        if (b.count !== a.count) return b.count - a.count;
+        return a.label.localeCompare(b.label);
+      });
+
+      const bAppHeights = bApps.map(() => appCardH);
+      const bRelayHeights = bRelays.map(() => (bRelays.length <= 2 ? 68 : bRelays.length === 3 ? 62 : 56));
+      const bNodeHeights = bNodes.map((entry) => {
+        if (isChainedLayout) {
+          if (bNodes.length <= 2) return entry.isDirect ? 76 : 84;
+          if (bNodes.length === 3) return 72;
+          return entry.isStaticExit ? 66 : 62;
+        }
+        if (entry.isStaticExit) return bNodes.length <= 3 ? 78 : 68;
+        return 54;
+      });
+      const bDeg = Math.max(
+        bApps.length,
+        bRelays.length,
+        bNodes.length,
+        bRouteMap.size <= STAGE_ROUTE_PALETTE.length ? bRouteMap.size : 0,
+      );
+      const bRuleH = Math.min(92, Math.max(62, Math.round(52 + Math.min(11, bDeg) * 3.6)));
+
+      const bAppGap = 6;
+      const bRelayGap = 8;
+      const bNodeGap = 6;
+      const bAppMinH = colReqHeight(bAppHeights, bAppGap);
+      const bRelayMinH = colReqHeight(bRelayHeights, bRelayGap);
+      const bNodeMinH = colReqHeight(bNodeHeights, bNodeGap);
+      const bandH = Math.max(bAppMinH, bRuleH, bRelayMinH, bNodeMinH);
+      const bandTop = cursorY;
+      const bandBottom = bandTop + bandH;
+
+      const computeBandCentroids = (
+        ids: readonly string[],
+        neighborCenterById: ReadonlyMap<string, number>,
+        getPair: (r: BandRouteSummary) => { selfId: string | null; otherId: string | null },
+      ): Array<number | null> => {
+        const acc = new Map<string, { sum: number; weight: number }>();
+        for (const r of bRouteMap.values()) {
+          const { selfId, otherId } = getPair(r);
+          if (!selfId || !otherId) continue;
+          const otherY = neighborCenterById.get(otherId);
+          if (otherY === undefined) continue;
+          const prev = acc.get(selfId) ?? { sum: 0, weight: 0 };
+          prev.sum += otherY * r.count;
+          prev.weight += r.count;
+          acc.set(selfId, prev);
+        }
+        return ids.map((id) => {
+          const entry = acc.get(id);
+          return entry && entry.weight > 0 ? entry.sum / entry.weight : null;
+        });
+      };
+
+      const bRuleY = Math.round(bandTop + (bandH - bRuleH) / 2);
+      const bRuleBox: VerticalBox = { y: bRuleY, height: bRuleH, centerY: bRuleY + bRuleH / 2 };
+
+      let bAppBoxes: VerticalBox[];
+      let bRelayBoxes: VerticalBox[];
+      let bNodeBoxes: VerticalBox[];
+
+      if (bNodeMinH >= bAppMinH && bNodeMinH >= bRelayMinH) {
+        bNodeBoxes = placeStackedColumnBoxes(bNodeHeights, bNodeGap, bandTop, bandBottom);
+        const nodeCenterMap = new Map(bNodes.map((e, i) => [e.id, bNodeBoxes[i].centerY]));
+        const relayCentroids = computeBandCentroids(
+          bRelays.map((e) => e.id),
+          nodeCenterMap,
+          (r) => ({ selfId: r.relayCardId, otherId: r.nodeCardId }),
+        );
+        bRelayBoxes = placeCardsAtCentroids(bRelayHeights, relayCentroids, bRelayGap, bandTop, bandBottom);
+        const appTargetCentroids = computeBandCentroids(
+          bApps.map((e) => e.id),
+          nodeCenterMap,
+          (r) => ({ selfId: r.appCardId, otherId: r.nodeCardId }),
+        );
+        bAppBoxes = placeCardsAtCentroids(bAppHeights, appTargetCentroids, bAppGap, bandTop, bandBottom);
+      } else if (bAppMinH >= bRelayMinH) {
+        bAppBoxes = placeStackedColumnBoxes(bAppHeights, bAppGap, bandTop, bandBottom);
+        const appCenterMap = new Map(bApps.map((e, i) => [e.id, bAppBoxes[i].centerY]));
+        const nodeCentroids = computeBandCentroids(
+          bNodes.map((e) => e.id),
+          appCenterMap,
+          (r) => ({ selfId: r.nodeCardId, otherId: r.appCardId }),
+        );
+        bNodeBoxes = placeCardsAtCentroids(bNodeHeights, nodeCentroids, bNodeGap, bandTop, bandBottom);
+        const nodeCenterMap = new Map(bNodes.map((e, i) => [e.id, bNodeBoxes[i].centerY]));
+        const relayCentroids = computeBandCentroids(
+          bRelays.map((e) => e.id),
+          nodeCenterMap,
+          (r) => ({ selfId: r.relayCardId, otherId: r.nodeCardId }),
+        );
+        bRelayBoxes = placeCardsAtCentroids(bRelayHeights, relayCentroids, bRelayGap, bandTop, bandBottom);
+      } else {
+        bRelayBoxes = placeStackedColumnBoxes(bRelayHeights, bRelayGap, bandTop, bandBottom);
+        const relayCenterMap = new Map(bRelays.map((e, i) => [e.id, bRelayBoxes[i].centerY]));
+        const nodeCentroids = computeBandCentroids(
+          bNodes.map((e) => e.id),
+          relayCenterMap,
+          (r) => ({ selfId: r.nodeCardId, otherId: r.relayCardId }),
+        );
+        bNodeBoxes = placeCardsAtCentroids(bNodeHeights, nodeCentroids, bNodeGap, bandTop, bandBottom);
+        const nodeCenterMap = new Map(bNodes.map((e, i) => [e.id, bNodeBoxes[i].centerY]));
+        const appCentroids = computeBandCentroids(
+          bApps.map((e) => e.id),
+          nodeCenterMap,
+          (r) => ({ selfId: r.appCardId, otherId: r.nodeCardId }),
+        );
+        bAppBoxes = placeCardsAtCentroids(bAppHeights, appCentroids, bAppGap, bandTop, bandBottom);
+      }
+
+      for (let i = 0; i < bApps.length; i += 1) {
+        const entry = bApps[i];
+        const box = bAppBoxes[i];
+        apps.push({
+          id: entry.id,
+          canonicalId: entry.canonicalId,
+          bandRuleId: ruleId,
+          column: 'app',
+          label: entry.label,
+          count: entry.count,
+          iconId: entry.iconId ?? null,
+          x: appX,
+          y: box.y,
+          width: appW,
+          height: box.height,
+          centerY: box.centerY,
+          active: focusedBandStations.has(entry.id),
+        });
+      }
+
+      rules.push({
+        id: ruleId,
+        canonicalId: ruleId,
+        bandRuleId: ruleId,
+        column: 'rule',
+        label: ruleEntry.label,
+        count: ruleEntry.count,
+        x: ruleX,
+        y: bRuleBox.y,
+        width: ruleW,
+        height: bRuleBox.height,
+        centerY: bRuleBox.centerY,
+        active: focusedBandStations.has(ruleId),
+      });
+
+      for (let i = 0; i < bRelays.length; i += 1) {
+        const entry = bRelays[i];
+        const box = bRelayBoxes[i];
+        relays.push({
+          id: entry.id,
+          canonicalId: entry.canonicalId,
+          bandRuleId: ruleId,
+          column: 'relay',
+          label: entry.label,
+          count: entry.count,
+          rawNodeName: entry.rawNodeName,
+          isDirect: false,
+          x: relayX,
+          y: box.y,
+          width: relayW,
+          height: box.height,
+          centerY: box.centerY,
+          active: focusedBandStations.has(entry.id),
+        });
+      }
+
+      for (let i = 0; i < bNodes.length; i += 1) {
+        const entry = bNodes[i];
+        const box = bNodeBoxes[i];
+        const isChainedDirectCard = Boolean(isChainedLayout && entry.isDirect);
+        let secondaryLabel: string | undefined;
+        if (!isChainedLayout && entry.isStaticExit) {
+          secondaryLabel = entry.staticExitMode === 'direct-cn' ? '直接落地' : '直接转发';
+        }
+        const countLabel =
+          entry.isDirect && hasDirectCnStatic
+            ? `国内 ${entry.count} 个连接`
+            : `${entry.count} 个连接`;
+        nodes.push({
+          id: entry.id,
+          canonicalId: entry.canonicalId,
+          bandRuleId: ruleId,
+          column: 'node',
+          label: entry.label,
+          secondaryLabel,
+          countLabel,
+          count: entry.count,
+          rawNodeName: entry.rawNodeName,
+          isDirect: Boolean(entry.isDirect),
+          isStaticExit: Boolean(entry.isStaticExit),
+          isChainedDirectCard,
+          x: nodeX,
+          y: box.y,
+          width: nodeW,
+          height: box.height,
+          centerY: box.centerY,
+          active: focusedBandStations.has(entry.id),
+        });
+      }
+
+      bandInfos.push({
+        bandIdx: bIdx,
+        ruleId,
+        routes: Array.from(bRouteMap.values()),
+        nodeCount: bNodes.length,
+        relayCount: bRelays.length,
+      });
+
+      cursorY = bandBottom + bandGap;
+    }
+
+    const height = Math.max(minHeight, cursorY - bandGap + bottomPad);
+
+    const cardById = new Map<string, StageColumnCard>();
+    for (const c of apps) cardById.set(c.id, c);
+    for (const c of rules) cardById.set(c.id, c);
+    for (const c of relays) cardById.set(c.id, c);
+    for (const c of nodes) cardById.set(c.id, c);
+
+    // Assign per-band end-to-end traceable colors & lay out band-local non-crossing wires
+    const routeColorByKey = new Map<string, string>();
+    const staticSpecMap = new Map<string, WireLayoutSpec>();
+    const staticKeyPerRouteSeg = new Map<string, string[]>();
+    const allSortedRoutes: BandRouteSummary[] = [];
+
+    for (const info of bandInfos) {
+      const bRoutes = [...info.routes].sort((a, b) => {
+        const ay = cardById.get(a.appCardId)?.centerY ?? 0;
+        const by = cardById.get(b.appCardId)?.centerY ?? 0;
+        if (ay !== by) return ay - by;
+        const ny = cardById.get(a.nodeCardId)?.centerY ?? 0;
+        const bny = cardById.get(b.nodeCardId)?.centerY ?? 0;
+        if (ny !== bny) return ny - bny;
+        return a.routeKey.localeCompare(b.routeKey);
+      });
+      for (const r of bRoutes) allSortedRoutes.push(r);
+
+      const isBandSparse = bRoutes.length <= STAGE_ROUTE_PALETTE.length;
+      const bandPrefix = `band:${info.bandIdx}`;
+      const bandBranchKeyByRoute = new Map<string, string>();
+
+      if (isBandSparse) {
+        for (let i = 0; i < bRoutes.length; i += 1) {
+          const r = bRoutes[i];
+          routeColorByKey.set(r.routeKey, STAGE_ROUTE_PALETTE[i % STAGE_ROUTE_PALETTE.length]);
+          bandBranchKeyByRoute.set(r.routeKey, r.routeKey);
+        }
+      } else {
+        const useDest = info.nodeCount >= 2 || (isChainedLayout && info.relayCount + info.nodeCount >= 2);
+        const branchWithY: Array<{ branchKey: string; y: number }> = [];
+        const seen = new Set<string>();
+        for (const r of bRoutes) {
+          const bk = useDest
+            ? r.relayCardId
+              ? `${r.relayCardId}|${r.nodeCardId}`
+              : r.nodeCardId
+            : r.appCardId;
+          bandBranchKeyByRoute.set(r.routeKey, bk);
+          if (!seen.has(bk)) {
+            seen.add(bk);
+            const anchorId = useDest ? r.nodeCardId : r.appCardId;
+            branchWithY.push({ branchKey: bk, y: cardById.get(anchorId)?.centerY ?? 0 });
+          }
+        }
+        branchWithY.sort((a, b) => (a.y !== b.y ? a.y - b.y : a.branchKey.localeCompare(b.branchKey)));
+        const bColor = new Map<string, string>();
+        for (let i = 0; i < branchWithY.length; i += 1) {
+          bColor.set(branchWithY[i].branchKey, STAGE_ROUTE_PALETTE[i % STAGE_ROUTE_PALETTE.length]);
+        }
+        for (const r of bRoutes) {
+          const bk = bandBranchKeyByRoute.get(r.routeKey) ?? r.routeKey;
+          routeColorByKey.set(r.routeKey, bColor.get(bk) ?? STAGE_ROUTE_PALETTE[0]);
+        }
+      }
+
+      for (let rIdx = 0; rIdx < bRoutes.length; rIdx += 1) {
+        const route = bRoutes[rIdx];
+        const color = routeColorByKey.get(route.routeKey) ?? STAGE_ROUTE_PALETTE[0];
+        const branchKey = bandBranchKeyByRoute.get(route.routeKey) ?? route.routeKey;
+        const segKeys: string[] = [];
+
+        for (let i = 0; i < route.stationIds.length - 1; i += 1) {
+          const fromId = route.stationIds[i];
+          const toId = route.stationIds[i + 1];
+          const edgeKey = `${fromId}->${toId}`;
+          const fromCard = cardById.get(fromId);
+          const toCard = cardById.get(toId);
+          if (!fromCard || !toCard) continue;
+          const specKey = isBandSparse ? `${route.routeKey}::${edgeKey}` : `${branchKey}::${edgeKey}`;
+          segKeys.push(specKey);
+
+          const existing = staticSpecMap.get(specKey);
+          if (existing) {
+            existing.flowCount = (existing.flowCount ?? 0) + route.count;
+            continue;
+          }
+          const { corridor, corridorKind } = corridorFor(fromCard, toCard, bandPrefix);
+          const toAnchorY = cardById.get(route.nodeCardId)?.centerY ?? toCard.centerY;
+          staticSpecMap.set(specKey, {
+            key: specKey,
+            edgeKey,
+            fromId,
+            toId,
+            corridor,
+            corridorKind,
+            orderHint: isBandSparse ? rIdx : toAnchorY * 1000 + rIdx,
+            color,
+            routeKey: isBandSparse ? route.routeKey : branchKey,
+            kind: baseKindFor(fromCard, toCard),
+            active: false,
+            orderIndex: i,
+            flowCount: route.count,
+            bandRuleId: info.ruleId,
+          });
+        }
+        staticKeyPerRouteSeg.set(route.routeKey, segKeys);
+      }
+    }
+
+    const staticWireMap = layoutWireSpecs(Array.from(staticSpecMap.values()), cardById);
+    const inactiveWires: StageWire[] = [];
+    for (const [specKey, wire] of staticWireMap.entries()) {
+      inactiveWires.push({
+        ...wire,
+        id: specKey,
+        edgeKey: wire.edgeKey ?? wire.id,
+        active: false,
+      });
+    }
+
+    // In rule-banded mode every band is clean & non-crossing, so background wires reuse the exact
+    // colored per-band geometry (receding softly behind active dogs without ever vanishing into grey).
+    const backgroundWires: StageWire[] = inactiveWires.map((w) => ({ ...w }));
+
+    // Focused wires when user explicitly tapped a stage card
+    const activeWires: StageWire[] = [];
+    const focusedWireMapByRoute = new Map<string, StageWire[]>();
+    if (focusedBandRouteKeys.size > 0) {
+      const focusedRoutes = allSortedRoutes.filter((r) => focusedBandRouteKeys.has(r.routeKey));
+      const focusedSpecs: WireLayoutSpec[] = [];
+      const usedFocusColors = new Set<string>();
+      const focusRouteColors = new Map<string, string>();
+      for (const r of focusedRoutes) {
+        const preferred = routeColorByKey.get(r.routeKey);
+        const color =
+          preferred && !usedFocusColors.has(preferred)
+            ? preferred
+            : pickRoutePaletteColor(r.routeKey, usedFocusColors);
+        usedFocusColors.add(color);
+        focusRouteColors.set(r.routeKey, color);
+      }
+
+      for (let rIdx = 0; rIdx < focusedRoutes.length; rIdx += 1) {
+        const route = focusedRoutes[rIdx];
+        const color = focusRouteColors.get(route.routeKey) ?? STAGE_ROUTE_PALETTE[0];
+        for (let i = 0; i < route.stationIds.length - 1; i += 1) {
+          const fromId = route.stationIds[i];
+          const toId = route.stationIds[i + 1];
+          const edgeKey = `${fromId}->${toId}`;
+          const fromCard = cardById.get(fromId);
+          const toCard = cardById.get(toId);
+          if (!fromCard || !toCard) continue;
+          const { corridor, corridorKind } = corridorFor(fromCard, toCard, `focus:${route.bandRuleId}`);
+          focusedSpecs.push({
+            key: `focus::${route.routeKey}::${edgeKey}`,
+            edgeKey,
+            fromId,
+            toId,
+            corridor,
+            corridorKind,
+            orderHint: rIdx,
+            color,
+            routeKey: route.routeKey,
+            kind: activeKindFor(fromCard, toCard),
+            active: true,
+            orderIndex: i,
+            flowCount: route.count,
+            bandRuleId: route.bandRuleId,
+          });
+        }
+      }
+
+      const laidFocused = layoutWireSpecs(focusedSpecs, cardById);
+      for (const route of focusedRoutes) {
+        const routeWires: StageWire[] = [];
+        for (let i = 0; i < route.stationIds.length - 1; i += 1) {
+          const edgeKey = `${route.stationIds[i]}->${route.stationIds[i + 1]}`;
+          const w = laidFocused.get(`focus::${route.routeKey}::${edgeKey}`);
+          if (w) {
+            const entry: StageWire = {
+              ...w,
+              id: `focus::${route.routeKey}::${edgeKey}`,
+              edgeKey,
+              active: true,
+              bandRuleId: route.bandRuleId,
+            };
+            routeWires.push(entry);
+            activeWires.push(entry);
+          }
+        }
+        focusedWireMapByRoute.set(route.routeKey, routeWires);
+      }
+    }
+
+    const flowRoutes: Record<string, StageFlowRoute> = {};
+    for (const bf of bandFlows) {
+      const route = bandRouteMapAll.get(bf.routeKey);
+      if (!route) continue;
+      const color = routeColorByKey.get(route.routeKey) ?? STAGE_ROUTE_PALETTE[0];
+      const focusedWires = focusedWireMapByRoute.get(route.routeKey);
+      const segKeys = staticKeyPerRouteSeg.get(route.routeKey) ?? [];
+
+      let routeWires: StageWire[] = [];
+      if (focusedWires && focusedWires.length === route.edgeKeys.length) {
+        routeWires = focusedWires;
+      } else {
+        for (let i = 0; i < route.edgeKeys.length; i += 1) {
+          const edgeKey = route.edgeKeys[i];
+          const staticWire = staticWireMap.get(segKeys[i] ?? '');
+          const fromCard = cardById.get(route.stationIds[i]);
+          const toCard = cardById.get(route.stationIds[i + 1]);
+          if (!staticWire || !fromCard || !toCard) continue;
+          routeWires.push({
+            ...staticWire,
+            id: edgeKey,
+            edgeKey,
+            color,
+            routeKey: route.routeKey,
+            kind: activeKindFor(fromCard, toCard),
+            active: true,
+            orderIndex: i,
+            bandRuleId: route.bandRuleId,
+          });
+        }
+      }
+
+      if (routeWires.length === route.edgeKeys.length && routeWires.length > 0) {
+        flowRoutes[bf.item.conn.flowId] = {
+          flowId: bf.item.conn.flowId,
+          routeKey: route.routeKey,
+          color,
+          isDirect: route.isDirect,
+          isChained: route.isChained,
+          stationIds: [...route.stationIds],
+          edgeKeys: [...route.edgeKeys],
+          wires: routeWires,
+          segments: routeWires.map((w) => w.segment),
+        };
+      }
+    }
+
+    const focusedRoute = focusedBandFlow ? flowRoutes[focusedBandFlow.item.conn.flowId] ?? null : null;
+    return {
+      width,
+      height,
+      isChainedLayout,
+      isRuleBanded: true,
+      hasStaticExit,
+      columnCaptions,
+      apps,
+      rules,
+      relays,
+      nodes,
+      backgroundWires,
+      inactiveWires,
+      activeWires,
+      activeSegments: focusedRoute ? focusedRoute.segments : [],
+      activeStationIds: focusedRoute ? focusedRoute.stationIds : [],
+      activeFlowId: focusedRoute ? focusedRoute.flowId : null,
+      routeCount: allSortedRoutes.length,
+      flowRoutes,
+    };
+  }
+
   const maxColH = Math.max(appColH, ruleColH, relayColH, nodeColH);
   const height = isCompactStage ? minHeight : Math.max(minHeight, topBound + maxColH + bottomPad);
   const bottomBound = height - bottomPad;
@@ -1842,7 +2742,13 @@ export function buildConnectionsStageModel(
         upstreamCenterById,
         (r) => ({ selfId: r.nodeId, otherId: r.relayId ?? r.ruleId }),
       );
-      nodeBoxes = placeCardsNearTargets(nodeHeights, nodeCentroids, nodeGap, topBound, bottomBound);
+      if (orderedRules.length === 1 && orderedRelays.length === 0 && nodeColH < bottomBound - topBound) {
+        const singleRuleCenter = ruleBoxes[0]?.centerY ?? (topBound + bottomBound) / 2;
+        const clusterTop = Math.max(topBound, Math.min(bottomBound - nodeColH, Math.round(singleRuleCenter - nodeColH / 2)));
+        nodeBoxes = placeStackedColumnBoxes(nodeHeights, nodeGap, clusterTop, clusterTop + nodeColH);
+      } else {
+        nodeBoxes = placeCardsNearTargets(nodeHeights, nodeCentroids, nodeGap, topBound, bottomBound);
+      }
     } else if (nodeColH >= ruleColH && nodeColH >= relayColH) {
       nodeBoxes = placeStackedColumnBoxes(nodeHeights, nodeGap, topBound, bottomBound);
       const nodeCenterById = new Map(orderedNodes.map((e, i) => [e.id, nodeBoxes[i].centerY]));
@@ -1899,7 +2805,13 @@ export function buildConnectionsStageModel(
         upstreamCenterById,
         (r) => ({ selfId: r.nodeId, otherId: r.relayId ?? r.ruleId }),
       );
-      nodeBoxes = placeCardsNearTargets(nodeHeights, nodeCentroids, nodeGap, topBound, bottomBound);
+      if (orderedRules.length === 1 && orderedRelays.length === 0 && nodeColH < bottomBound - topBound) {
+        const singleRuleCenter = ruleBoxes[0]?.centerY ?? (topBound + bottomBound) / 2;
+        const clusterTop = Math.max(topBound, Math.min(bottomBound - nodeColH, Math.round(singleRuleCenter - nodeColH / 2)));
+        nodeBoxes = placeStackedColumnBoxes(nodeHeights, nodeGap, clusterTop, clusterTop + nodeColH);
+      } else {
+        nodeBoxes = placeCardsNearTargets(nodeHeights, nodeCentroids, nodeGap, topBound, bottomBound);
+      }
     }
   }
 
@@ -2072,26 +2984,11 @@ export function buildConnectionsStageModel(
     }
   }
 
-  const corridorFor = (from: StageColumnCard, to: StageColumnCard): { corridor: string; corridorKind: 'fan-in' | 'fan-out' } => {
-    if (from.column === 'app') return { corridor: 'app->rule', corridorKind: 'fan-in' };
-    if (from.column === 'rule' && to.column === 'relay') return { corridor: 'rule->relay', corridorKind: 'fan-out' };
-    if (from.column === 'relay' && to.column === 'node') return { corridor: 'relay->node', corridorKind: 'fan-out' };
-    return { corridor: 'rule->node', corridorKind: 'fan-out' };
-  };
-
-  const activeKindFor = (from: StageColumnCard, to: StageColumnCard): StageWire['kind'] =>
-    from.column === 'app' ? 'active-app' : to.column === 'relay' ? 'active-relay' : 'active-node';
-
-  const baseKindFor = (from: StageColumnCard, to: StageColumnCard): StageWire['kind'] => {
-    if (from.column === 'app') return 'inactive-muted';
-    if (to.isDirect) return 'inactive-muted';
-    return 'inactive-strong';
-  };
-
   // 1. Build deduplicated quiet background topology wires (used whenever animations or card focus are active)
   const bgSpecMap = new Map<string, WireLayoutSpec>();
   for (let rIdx = 0; rIdx < sortedRoutes.length; rIdx += 1) {
     const route = sortedRoutes[rIdx];
+    const color = routeColorByKey.get(route.routeKey);
     for (let i = 0; i < route.stationIds.length - 1; i += 1) {
       const fromId = route.stationIds[i];
       const toId = route.stationIds[i + 1];
@@ -2113,6 +3010,7 @@ export function buildConnectionsStageModel(
         corridor,
         corridorKind,
         orderHint: rIdx,
+        color,
         kind: baseKindFor(fromCard, toCard),
         active: false,
         orderIndex: i,
@@ -2125,8 +3023,32 @@ export function buildConnectionsStageModel(
 
   // 2. Build traceable static route wires (inactiveWires)
   //    - Sparse mode (<= 12 routes): one staggered colored lane per route per segment.
-  //    - Dense mode (> 12 routes): one colored lane per (edge, branchColorKey) so every app->rule wire
-  //      matches its rule->node wire end-to-end without exploding into 100 stacked Rule->Node lines.
+  //    - Dense mode (> 12 routes): one colored lane per (edge, branchColorKey) when each app->rule
+  //      maps cleanly to its branch; when a dense unified mesh fans every app across many rules &
+  //      nodes (e.g. 4 apps x 6 rules x 6 nodes), deduplicate multi-branch app->rule edges to one
+  //      app-colored wire per edge so the left corridor never tangles into 100 stacked lines.
+  const appRuleBranchSets = new Map<string, Set<string>>();
+  if (!isSparseRouteMode) {
+    for (const route of sortedRoutes) {
+      const bk = routeBranchKeyByRoute.get(route.routeKey) ?? route.routeKey;
+      const appRuleEdge = `${route.stationIds[0]}->${route.stationIds[1]}`;
+      let set = appRuleBranchSets.get(appRuleEdge);
+      if (!set) {
+        set = new Set();
+        appRuleBranchSets.set(appRuleEdge, set);
+      }
+      set.add(bk);
+    }
+  }
+  const totalBranchAppRuleSpecs = Array.from(appRuleBranchSets.values()).reduce((acc, s) => acc + s.size, 0);
+  const collapseMultiBranchAppEdges = !isSparseRouteMode && totalBranchAppRuleSpecs > 40;
+  const appColorById = new Map<string, string>();
+  if (collapseMultiBranchAppEdges) {
+    for (let i = 0; i < orderedApps.length; i += 1) {
+      appColorById.set(orderedApps[i].id, STAGE_ROUTE_PALETTE[i % STAGE_ROUTE_PALETTE.length]);
+    }
+  }
+
   const staticSpecMap = new Map<string, WireLayoutSpec>();
   const staticKeyPerRouteSeg = new Map<string, string[]>();
 
@@ -2143,7 +3065,15 @@ export function buildConnectionsStageModel(
       const fromCard = cardById.get(fromId);
       const toCard = cardById.get(toId);
       if (!fromCard || !toCard) continue;
-      const specKey = isSparseRouteMode ? `${route.routeKey}::${edgeKey}` : `${branchKey}::${edgeKey}`;
+      const collapseLeftEdge =
+        collapseMultiBranchAppEdges &&
+        i === 0 &&
+        (appRuleBranchSets.get(edgeKey)?.size ?? 0) > 1;
+      const specKey = isSparseRouteMode
+        ? `${route.routeKey}::${edgeKey}`
+        : collapseLeftEdge
+          ? `appEdge::${edgeKey}`
+          : `${branchKey}::${edgeKey}`;
       segKeys.push(specKey);
 
       const existing = staticSpecMap.get(specKey);
@@ -2160,9 +3090,9 @@ export function buildConnectionsStageModel(
         toId,
         corridor,
         corridorKind,
-        orderHint: isSparseRouteMode ? rIdx : toAnchorY * 1000 + rIdx,
-        color,
-        routeKey: isSparseRouteMode ? route.routeKey : branchKey,
+        orderHint: isSparseRouteMode ? rIdx : collapseLeftEdge ? rIdx : toAnchorY * 1000 + rIdx,
+        color: collapseLeftEdge ? (appColorById.get(fromId) ?? color) : color,
+        routeKey: isSparseRouteMode ? route.routeKey : collapseLeftEdge ? fromId : branchKey,
         kind: baseKindFor(fromCard, toCard),
         active: false,
         orderIndex: i,
@@ -2302,6 +3232,7 @@ export function buildConnectionsStageModel(
     width,
     height,
     isChainedLayout,
+    isRuleBanded: false,
     hasStaticExit,
     columnCaptions,
     apps,
@@ -3019,20 +3950,36 @@ export function resolveLiveRunRoute(
   }
 
   const cardById = new Map<string, StageColumnCard>();
-  for (const c of model.apps) cardById.set(c.id, c);
-  for (const c of model.rules) cardById.set(c.id, c);
-  for (const c of model.relays) cardById.set(c.id, c);
-  for (const c of model.nodes) cardById.set(c.id, c);
+  const cardByBandCanonical = new Map<string, StageColumnCard>();
+  const cardByCanonical = new Map<string, StageColumnCard>();
+  const registerLookup = (c: StageColumnCard) => {
+    cardById.set(c.id, c);
+    if (c.canonicalId) {
+      if (c.bandRuleId) cardByBandCanonical.set(`${c.bandRuleId}::${c.canonicalId}`, c);
+      if (!cardByCanonical.has(c.canonicalId)) cardByCanonical.set(c.canonicalId, c);
+    }
+  };
+  for (const c of model.apps) registerLookup(c);
+  for (const c of model.rules) registerLookup(c);
+  for (const c of model.relays) registerLookup(c);
+  for (const c of model.nodes) registerLookup(c);
 
+  const ruleHint = run.stationIds[1];
   const cards: StageColumnCard[] = [];
   for (const id of run.stationIds) {
-    const card = cardById.get(id);
+    const baseId = id.includes('@@') ? id.slice(0, id.indexOf('@@')) : id;
+    const card =
+      cardById.get(id) ??
+      (ruleHint ? cardByBandCanonical.get(`${ruleHint}::${baseId}`) : undefined) ??
+      cardById.get(baseId) ??
+      cardByCanonical.get(baseId);
     if (!card) return null;
     cards.push(card);
   }
   if (cards.length < 2) return null;
 
-  const routeKey = run.stationIds.join('|');
+  const resolvedStationIds = cards.map((c) => c.id);
+  const routeKey = resolvedStationIds.join('|');
   const fallbackColor = run.wires[0]?.color ?? pickRoutePaletteColor(routeKey);
 
   const existingWireByEdge = new Map<string, StageWire>();
@@ -3098,7 +4045,7 @@ export function resolveLiveRunRoute(
     routeKey,
     color: fallbackColor,
     segments,
-    stationIds: run.stationIds,
+    stationIds: resolvedStationIds,
     edgeKeys,
     wires,
   };
@@ -3121,13 +4068,23 @@ export function buildActiveRunLayouts(
   }
 
   const cardById = new Map<string, StageColumnCard>();
-  for (const c of model.apps) cardById.set(c.id, c);
-  for (const c of model.rules) cardById.set(c.id, c);
-  for (const c of model.relays) cardById.set(c.id, c);
-  for (const c of model.nodes) cardById.set(c.id, c);
+  const cardByBandCanonical = new Map<string, StageColumnCard>();
+  const cardByCanonical = new Map<string, StageColumnCard>();
+  const registerLookup = (c: StageColumnCard) => {
+    cardById.set(c.id, c);
+    if (c.canonicalId) {
+      if (c.bandRuleId) cardByBandCanonical.set(`${c.bandRuleId}::${c.canonicalId}`, c);
+      if (!cardByCanonical.has(c.canonicalId)) cardByCanonical.set(c.canonicalId, c);
+    }
+  };
+  for (const c of model.apps) registerLookup(c);
+  for (const c of model.rules) registerLookup(c);
+  for (const c of model.relays) registerLookup(c);
+  for (const c of model.nodes) registerLookup(c);
 
   interface RouteGroup {
     routeKey: string;
+    bandRuleId?: string;
     stationIds: string[];
     edgeKeys: string[];
     preferredColor: string | null;
@@ -3142,14 +4099,23 @@ export function buildActiveRunLayouts(
 
   for (const run of runs) {
     const staged = model.flowRoutes[run.flowId];
-    const stationIds = staged && staged.stationIds.length >= 2 ? staged.stationIds : run.stationIds;
-    if (stationIds.length < 2) continue;
+    const rawStationIds = staged && staged.stationIds.length >= 2 ? staged.stationIds : run.stationIds;
+    if (rawStationIds.length < 2) continue;
+    const ruleHint = rawStationIds[1];
+    const stationIds: string[] = [];
     let allPresent = true;
-    for (const sid of stationIds) {
-      if (!cardById.has(sid)) {
+    for (const sid of rawStationIds) {
+      const baseId = sid.includes('@@') ? sid.slice(0, sid.indexOf('@@')) : sid;
+      const card =
+        cardById.get(sid) ??
+        (ruleHint ? cardByBandCanonical.get(`${ruleHint}::${baseId}`) : undefined) ??
+        cardById.get(baseId) ??
+        cardByCanonical.get(baseId);
+      if (!card) {
         allPresent = false;
         break;
       }
+      stationIds.push(card.id);
     }
     if (!allPresent) continue;
 
@@ -3166,9 +4132,11 @@ export function buildActiveRunLayouts(
       if (run.runId < existing.firstRunId) existing.firstRunId = run.runId;
     } else {
       const originCard = cardById.get(stationIds[0]);
+      const ruleCard = cardById.get(stationIds[1]);
       const destCard = cardById.get(stationIds[stationIds.length - 1]);
       routeGroups.set(routeKey, {
         routeKey,
+        bandRuleId: model.isRuleBanded ? (ruleCard?.bandRuleId ?? ruleCard?.id) : undefined,
         stationIds,
         edgeKeys,
         preferredColor: run.wires[0]?.color ?? staged?.color ?? null,
@@ -3209,7 +4177,7 @@ export function buildActiveRunLayouts(
       const fromCard = cardById.get(fromId);
       const toCard = cardById.get(toId);
       if (!fromCard || !toCard) continue;
-      const corridor =
+      const baseCorridor =
         fromCard.column === 'app'
           ? 'app->rule'
           : fromCard.column === 'rule' && toCard.column === 'relay'
@@ -3217,6 +4185,7 @@ export function buildActiveRunLayouts(
             : fromCard.column === 'relay' && toCard.column === 'node'
               ? 'relay->node'
               : 'rule->node';
+      const corridor = group.bandRuleId ? `${group.bandRuleId}:${baseCorridor}` : baseCorridor;
       const corridorKind: 'fan-in' | 'fan-out' = fromCard.column === 'app' ? 'fan-in' : 'fan-out';
       const kind: StageWire['kind'] =
         fromCard.column === 'app'
@@ -3239,6 +4208,7 @@ export function buildActiveRunLayouts(
         active: true,
         orderIndex: i,
         flowCount: group.runIds.length,
+        bandRuleId: group.bandRuleId,
       });
     }
   }
