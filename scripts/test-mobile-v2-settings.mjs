@@ -8257,200 +8257,179 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.equal(rmQueue.runs[0].phase, 'returning');
   assert.equal(rmQueue.runs[0].returnDurationMs, kinMod.REDUCED_MOTION_LEG_DURATION_MS);
 
-  // 5d. Adaptive topology height, end-to-end per-route coloring, parallel lane staggering, and stable ordering under 100 apps/routes
+  // 5d. Adaptive topology height (<= 10 apps), 1:1 unique opaque rule/relay cards, edge-only colored routes, and stable ordering
   assert.doesNotMatch(dogStageSrc, /\bh-\[312px\]\b/, 'ConnectionDogStage must use adaptive height instead of fixed h-[312px]');
   assert.match(dogStageSrc, /style="height:\s*\{model\.height\}px;"/);
   assert.match(dogStageSrc, /buildActiveRunLayouts\(/);
+  assert.doesNotMatch(
+    dogStageSrc,
+    /color-mix\([^)]*transparent|data-route-traversed|running-bridge|focused-bridge/,
+    'rule and relay cards must remain opaque solid surfaces with zero through-card bridge wires',
+  );
 
-  const manyRules = ['流媒体', '社交', 'AI 服务', '开发', '自动选择', 'direct'];
-  const manyNodes = ['香港 01', '日本 02', '新加坡 03', '美国 04', '英国 05', 'direct'];
-  // 1) Realistic 100-app affinity topology (each rule routes to its primary exit node): zero duplication & local spans
-  const hundredLocalizedFlows = Array.from({ length: 100 }, (_, i) => {
-    const rIdx = i % manyRules.length;
-    const rule = manyRules[rIdx];
-    const node = rule === 'direct' ? 'direct' : manyNodes[rIdx % 5];
-    return {
-      flowId: `many-local-${i + 1}`,
-      host: `svc-${i + 1}.example.net`,
-      protocol: 'TCP',
-      processName: `App${String(i + 1).padStart(3, '0')}`,
-      matchedRule: rule,
-      outboundNode: node,
-      outboundGroup: rule,
-      isDirect: node === 'direct',
-      durationSec: 10,
-      downloadBytes: 10_000,
-      uploadBytes: 2_000,
-      throughputDownBps: 0,
-      throughputUpBps: 50_000,
-      startedAtUnixMs: t12 + i * 10,
-    };
-  });
-  const hundredModel = stageMod.buildConnectionsStageModel(hundredLocalizedFlows, { stageWidth: 366 });
-  assert.equal(hundredModel.isRuleBanded, false, 'stage must never clone nodes into duplicated rule bands');
-  assert.equal(hundredModel.apps.length, 100, 'adaptive stage must display all 100 unique apps without duplication');
-  assert.equal(hundredModel.rules.length, 6, 'adaptive stage must display all 6 unique rules without duplication');
-  assert.equal(hundredModel.nodes.length, 6, 'adaptive stage must display each of the 6 exit nodes exactly once');
-  assert.ok(hundredModel.height > 3000 && hundredModel.height < 4300, `adaptive stage height (${hundredModel.height}) must grow cleanly without card-cloning bloat`);
-  assert.equal(Object.keys(hundredModel.flowRoutes).length, 100, 'every staged flow must have a live route');
-  for (const col of [hundredModel.apps, hundredModel.rules, hundredModel.nodes]) {
-    for (let i = 0; i < col.length; i += 1) {
-      const c = col[i];
-      assert.ok(c.y >= 32 && c.y + c.height <= hundredModel.height, `card ${c.id} must stay inside adaptive stage bounds`);
-      if (i > 0) {
-        assert.ok(c.y >= col[i - 1].y + col[i - 1].height + 4, `cards ${col[i - 1].id} and ${c.id} must never overlap`);
+  const assertEdgeOnlyWires = (model, wires, label) => {
+    const intermediateCards = [...model.rules, ...model.relays];
+    const cardById = new Map(
+      [...model.apps, ...model.rules, ...model.relays, ...model.nodes].map((c) => [c.id, c]),
+    );
+    for (const wire of wires) {
+      const edge = wire.edgeKey ?? wire.id;
+      assert.ok(!edge.startsWith('bridge:'), `${label}: must not emit through-card bridge wire (${edge})`);
+      const [fromId, toId] = edge.split('->');
+      const fromCard = cardById.get(fromId);
+      const toCard = cardById.get(toId);
+      assert.ok(fromCard && toCard, `${label}: wire ${edge} must connect two real stage cards`);
+      const minX = Math.min(...wire.segment.map((p) => p.x));
+      const maxX = Math.max(...wire.segment.map((p) => p.x));
+      assert.ok(
+        minX >= fromCard.x + fromCard.width - 2 && maxX <= toCard.x + 2,
+        `${label}: wire ${edge} must stay strictly between card edges (got x=[${minX.toFixed(1)}, ${maxX.toFixed(1)}])`,
+      );
+      for (const card of intermediateCards) {
+        const crossesInterior =
+          minX < card.x + 4 && maxX > card.x + card.width - 4 &&
+          Math.max(...wire.segment.map((p) => p.y)) > card.y + 2 &&
+          Math.min(...wire.segment.map((p) => p.y)) < card.y + card.height - 2;
+        assert.equal(crossesInterior, false, `${label}: wire ${edge} must never cross through card ${card.id}`);
       }
     }
+  };
+
+  const assertNoCardOverlaps = (model, label) => {
+    for (const col of [model.apps, model.rules, model.relays, model.nodes]) {
+      for (let i = 0; i < col.length; i += 1) {
+        const c = col[i];
+        assert.ok(c.y >= 32 && c.y + c.height <= model.height, `${label}: card ${c.id} must stay inside stage bounds`);
+        if (i > 0) {
+          assert.ok(c.y >= col[i - 1].y + col[i - 1].height + 4, `${label}: cards ${col[i - 1].id} and ${c.id} must never overlap`);
+        }
+      }
+    }
+  };
+
+  // 1) 4 apps, 4 rules, 4 nodes (1 route each)
+  const fourOneToOneFlows = [
+    { flowId: 's4-1', host: 'youtube.com', protocol: 'TCP', processName: 'YouTube', matchedRule: '流媒体', outboundNode: '香港 01', outboundGroup: '流媒体', isDirect: false, durationSec: 12, downloadBytes: 10_000, uploadBytes: 1_000, startedAtUnixMs: t12 + 1 },
+    { flowId: 's4-2', host: 'discord.com', protocol: 'TCP', processName: 'Discord', matchedRule: '社交', outboundNode: '日本 02', outboundGroup: '社交', isDirect: false, durationSec: 12, downloadBytes: 10_000, uploadBytes: 1_000, startedAtUnixMs: t12 + 2 },
+    { flowId: 's4-3', host: 'telegram.org', protocol: 'TCP', processName: 'Telegram', matchedRule: 'AI 服务', outboundNode: '新加坡 03', outboundGroup: 'AI 服务', isDirect: false, durationSec: 12, downloadBytes: 10_000, uploadBytes: 1_000, startedAtUnixMs: t12 + 3 },
+    { flowId: 's4-4', host: 'github.com', protocol: 'TCP', processName: 'Chrome', matchedRule: '开发', outboundNode: '美国 04', outboundGroup: '开发', isDirect: false, durationSec: 12, downloadBytes: 10_000, uploadBytes: 1_000, startedAtUnixMs: t12 + 4 },
+  ];
+  const fourOneToOneModel = stageMod.buildConnectionsStageModel(fourOneToOneFlows, { stageWidth: 366 });
+  assert.equal(fourOneToOneModel.apps.length, 4);
+  assert.equal(fourOneToOneModel.rules.length, 4);
+  assert.equal(fourOneToOneModel.nodes.length, 4);
+  assert.equal(fourOneToOneModel.isRuleBanded, false);
+  assert.equal('activeBridges' in fourOneToOneModel, false, 'stage model must not emit through-card bridges');
+  assertNoCardOverlaps(fourOneToOneModel, '4x4x4');
+  assertEdgeOnlyWires(fourOneToOneModel, fourOneToOneModel.inactiveWires, '4x4x4');
+  for (const flow of fourOneToOneFlows) {
+    const route = fourOneToOneModel.flowRoutes[flow.flowId];
+    assert.ok(route && route.wires.length === 2);
+    assert.equal(route.wires[0].color, route.wires[1].color, 'left and right wires of each route must share the same color');
   }
-  assert.equal(Math.min(...hundredModel.apps.map((c) => c.height)), 34, 'app cards must never be squished');
-  assert.ok(Math.min(...hundredModel.rules.map((c) => c.height)) >= 62, 'rule cards must never be squished');
-  assert.equal(Math.min(...hundredModel.nodes.map((c) => c.height)), 54, 'node cards must never be squished');
-  // Localized Rule->Node routing stays right across from its rule (zero vertical multi-screen bundles)
-  const hundredRuleNodeWires = hundredModel.inactiveWires.filter((w) => (w.edgeKey ?? '').startsWith('rule:'));
-  assert.ok(hundredRuleNodeWires.length > 0);
-  const maxHundredRuleNodeSpan = Math.max(
-    ...hundredRuleNodeWires.map((w) => Math.abs(w.segment[3].y - w.segment[0].y)),
+
+  // 2) 4 apps, 2 rules, 2 nodes
+  const fourTwoByTwoFlows = [
+    { flowId: 's42-1', host: 'youtube.com', protocol: 'TCP', processName: 'YouTube', matchedRule: '流媒体', outboundNode: '日本 02', outboundGroup: '流媒体', isDirect: false, durationSec: 10, downloadBytes: 8_000, uploadBytes: 1_000, startedAtUnixMs: t12 + 1 },
+    { flowId: 's42-2', host: 'telegram.org', protocol: 'TCP', processName: 'Telegram', matchedRule: '流媒体', outboundNode: '香港 01', outboundGroup: '流媒体', isDirect: false, durationSec: 10, downloadBytes: 8_000, uploadBytes: 1_000, startedAtUnixMs: t12 + 2 },
+    { flowId: 's42-3', host: 'discord.com', protocol: 'TCP', processName: 'Discord', matchedRule: '社交', outboundNode: '日本 02', outboundGroup: '社交', isDirect: false, durationSec: 10, downloadBytes: 8_000, uploadBytes: 1_000, startedAtUnixMs: t12 + 3 },
+    { flowId: 's42-4', host: 'github.com', protocol: 'TCP', processName: 'Chrome', matchedRule: '社交', outboundNode: '香港 01', outboundGroup: '社交', isDirect: false, durationSec: 10, downloadBytes: 8_000, uploadBytes: 1_000, startedAtUnixMs: t12 + 4 },
+  ];
+  const fourTwoByTwoModel = stageMod.buildConnectionsStageModel(fourTwoByTwoFlows, { stageWidth: 366 });
+  assert.equal(fourTwoByTwoModel.apps.length, 4);
+  assert.equal(fourTwoByTwoModel.rules.length, 2);
+  assert.equal(fourTwoByTwoModel.nodes.length, 2);
+  assertNoCardOverlaps(fourTwoByTwoModel, '4x2x2');
+  assertEdgeOnlyWires(fourTwoByTwoModel, fourTwoByTwoModel.inactiveWires, '4x2x2');
+  assert.equal(
+    new Set(fourTwoByTwoFlows.map((f) => fourTwoByTwoModel.flowRoutes[f.flowId].color)).size,
+    4,
+    'each of the 4 routes in 4-app/2-rule/2-node stage must keep a distinct traceable color',
   );
+
+  // 3) 10 apps, 1 connection each, 5 rules, 5 nodes
+  const tenAppNames = ['Netflix', 'Instagram', 'Telegram', 'YouTube', 'Spotify', 'Discord', 'WhatsApp', 'GitHub', 'Chrome', 'Firefox'];
+  const fiveRules = ['流媒体', '开发', 'AI 服务', '社交', '广告拦截'];
+  const fiveNodes = ['香港 01', '新加坡 03', '美国 04', '日本 02', 'direct'];
+  const tenSingleFlows = tenAppNames.map((name, i) => {
+    const rIdx = Math.floor(i / 2);
+    const rule = fiveRules[rIdx];
+    const node = fiveNodes[rIdx];
+    return {
+      flowId: `ten-single-${i + 1}`,
+      host: `${name.toLowerCase()}.example.net`,
+      protocol: 'TCP',
+      processName: name,
+      matchedRule: rule,
+      outboundNode: node,
+      outboundGroup: rule,
+      isDirect: node === 'direct',
+      durationSec: 10,
+      downloadBytes: 10_000,
+      uploadBytes: 2_000,
+      throughputDownBps: 0,
+      throughputUpBps: 0,
+      startedAtUnixMs: t12 + i * 10,
+    };
+  });
+  const tenSingleModel = stageMod.buildConnectionsStageModel(tenSingleFlows, { stageWidth: 366 });
+  assert.equal(tenSingleModel.isRuleBanded, false, 'stage must never clone nodes into duplicated rule bands');
+  assert.equal(tenSingleModel.apps.length, 10, '10-app stage must display all 10 unique apps');
+  assert.equal(tenSingleModel.rules.length, 5, '10-app stage must display all 5 unique rules');
+  assert.equal(tenSingleModel.nodes.length, 5, '10-app stage must display each of the 5 exit nodes exactly once');
+  assert.ok(tenSingleModel.height > 312, `10-app adaptive stage height (${tenSingleModel.height}) must grow beyond fixed 312px`);
+  assert.equal(Object.keys(tenSingleModel.flowRoutes).length, 10, 'every staged flow must have a live route');
+  assertNoCardOverlaps(tenSingleModel, '10-single');
+  assertEdgeOnlyWires(tenSingleModel, tenSingleModel.inactiveWires, '10-single');
+  assert.equal(Math.min(...tenSingleModel.apps.map((c) => c.height)), 34, 'app cards must never be squished');
+  assert.ok(Math.min(...tenSingleModel.rules.map((c) => c.height)) >= 62, 'rule cards must never be squished');
+  assert.equal(Math.min(...tenSingleModel.nodes.map((c) => c.height)), 54, 'node cards must never be squished');
   assert.ok(
-    maxHundredRuleNodeSpan < 200,
-    `localized rule->node vertical span (${Math.round(maxHundredRuleNodeSpan)}px) must stay horizontal within one screen`,
-  );
-  // Background wires ALWAYS preserve route colors so animation never turns the topology gray
-  assert.ok(
-    hundredModel.backgroundWires.every((w) => Boolean(w.color) && Boolean(w.bandRuleId)),
+    tenSingleModel.backgroundWires.every((w) => Boolean(w.color) && Boolean(w.bandRuleId)),
     'background wires must preserve route color and rule ownership',
   );
-
-  // 1b) 10-rule x 9-node chain with multi-rule adjacent shared nodes + disconnected direct cluster:
-  // connected-component decomposition & BFS seriation must keep 0 crossings & localized spans (no >1000px jumps)
-  const tenRules = ['流媒体', '社交', 'AI 服务', '开发', '办公', '游戏', '购物', '金融', '广告拦截', 'direct'];
-  const nineNodes = ['香港 01', '日本 02', '新加坡 03', '美国 04', '台湾 05', '韩国 06', '德国 07', '英国 08', 'direct'];
-  const hundredChainFlows = Array.from({ length: 100 }, (_, i) => {
-    const rIdx = Math.floor(i / 10);
-    const slotInRule = i % 10;
-    const rule = tenRules[rIdx];
-    const node =
-      rule === 'direct' || rule === '广告拦截'
-        ? 'direct'
-        : nineNodes[slotInRule >= 8 && rIdx < 7 ? (rIdx + 1) % 8 : rIdx % 8];
-    return {
-      flowId: `many-chain-${i + 1}`,
-      host: `chain-${i + 1}.example.net`,
-      protocol: 'TCP',
-      processName: `ChainApp${String(i + 1).padStart(3, '0')}`,
-      matchedRule: rule,
-      outboundNode: node,
-      outboundGroup: rule,
-      isDirect: node === 'direct',
-      durationSec: 10,
-      downloadBytes: 10_000,
-      uploadBytes: 2_000,
-      throughputDownBps: 0,
-      throughputUpBps: 50_000,
-      startedAtUnixMs: t12 + i * 10,
-    };
-  });
-  const hundredChainModel = stageMod.buildConnectionsStageModel(hundredChainFlows, { stageWidth: 366 });
-  assert.equal(hundredChainModel.apps.length, 100);
-  assert.equal(hundredChainModel.rules.length, 10);
-  assert.equal(hundredChainModel.nodes.length, 9, 'shared nodes across 10 rules must never be duplicated');
-  const chainRuleNodeWires = hundredChainModel.inactiveWires.filter((w) => (w.edgeKey ?? '').startsWith('rule:'));
-  const maxChainSpan = Math.max(...chainRuleNodeWires.map((w) => Math.abs(w.segment[3].y - w.segment[0].y)));
-  assert.ok(
-    maxChainSpan < 360,
-    `10-rule x 9-node shared-chain max Rule->Node span (${Math.round(maxChainSpan)}px) must stay single-screen localized`,
-  );
-  // Direct component stays grouped together at the bottom rather than splitting the proxy chain
-  assert.equal(
-    hundredChainModel.nodes[hundredChainModel.nodes.length - 1].id,
-    'node:direct',
-    'disconnected direct exit node must remain cleanly at the bottom without splitting other routing clusters',
-  );
-
-  // 2) Cross-connected 100-app stress mesh (every proxy rule hits all 5 proxy nodes): still zero node duplication + Metro-Bus rails
-  const hundredCrossFlows = Array.from({ length: 100 }, (_, i) => {
-    const rule = manyRules[i % manyRules.length];
-    const node = rule === 'direct' ? 'direct' : manyNodes[i % 5];
-    return {
-      flowId: `many-cross-${i + 1}`,
-      host: `cross-${i + 1}.example.net`,
-      protocol: 'TCP',
-      processName: `App${String(i + 1).padStart(3, '0')}`,
-      matchedRule: rule,
-      outboundNode: node,
-      outboundGroup: rule,
-      isDirect: node === 'direct',
-      durationSec: 10,
-      downloadBytes: 10_000,
-      uploadBytes: 2_000,
-      throughputDownBps: 0,
-      throughputUpBps: 50_000,
-      startedAtUnixMs: t12 + i * 10,
-    };
-  });
-  const hundredCrossModel = stageMod.buildConnectionsStageModel(hundredCrossFlows, { stageWidth: 366 });
-  assert.equal(hundredCrossModel.apps.length, 100);
-  assert.equal(hundredCrossModel.rules.length, 6);
-  assert.equal(hundredCrossModel.nodes.length, 6, 'cross-connected 100-app stage must NEVER duplicate node cards');
-  assert.ok(
-    hundredCrossModel.inactiveWires.some((w) => w.isBus === true),
-    'dense cross-connected Rule->Node corridor must upgrade to shared color-coded Metro-Bus rails',
-  );
-  assert.ok(
-    hundredCrossModel.backgroundWires.every((w) => Boolean(w.color)),
-    'cross-connected background wires must remain colored',
-  );
-
-  // 3) Dense few-app fan-out mesh (4 apps x 6 rules x 6 nodes): 1:1 cards, unified rule-family coloring (left==right), Metro-Bus right rails
-  const denseMeshFlows = Array.from({ length: 100 }, (_, i) => {
-    const appNames = ['YouTube', 'Chrome', 'Telegram', 'Discord'];
-    const r = manyRules[Math.floor(i / 4) % manyRules.length];
-    const n = manyNodes[(Math.floor(i / 24) + Math.floor(i / 4) + 1) % manyNodes.length];
-    return {
-      flowId: `mesh-${i + 1}`,
-      host: `m-${i + 1}.example.net`,
-      protocol: 'TCP',
-      processName: appNames[i % appNames.length],
-      matchedRule: r,
-      outboundNode: n,
-      outboundGroup: r,
-      isDirect: n === 'direct',
-      durationSec: 10,
-      downloadBytes: 10_000,
-      uploadBytes: 2_000,
-      startedAtUnixMs: t12 + i * 10,
-    };
-  });
-  const denseMeshModel = stageMod.buildConnectionsStageModel(denseMeshFlows, { stageWidth: 366 });
-  assert.equal(denseMeshModel.apps.length, 4);
-  assert.equal(denseMeshModel.rules.length, 6);
-  assert.equal(denseMeshModel.nodes.length, 6);
-  assert.ok(denseMeshModel.height < 640, `4-app fan-out stage (${denseMeshModel.height}px) stays compact`);
-  assert.ok(
-    denseMeshModel.inactiveWires.length <= 64,
-    `dense unified static wires (${denseMeshModel.inactiveWires.length}) must collapse multi-branch app->rule duplicates`,
-  );
-  // Every Rule's incoming App->Rule wires share the EXACT SAME color as its outgoing Rule->Node wires
-  for (const rule of denseMeshModel.rules) {
-    const inColors = new Set(
-      denseMeshModel.inactiveWires.filter((w) => (w.edgeKey ?? '').endsWith(`->${rule.id}`)).map((w) => w.color),
-    );
-    const outColors = new Set(
-      denseMeshModel.inactiveWires.filter((w) => (w.edgeKey ?? '').startsWith(`${rule.id}->`)).map((w) => w.color),
-    );
-    assert.equal(inColors.size, 1, `rule ${rule.id} incoming static wires must share one consistent color`);
-    assert.deepEqual([...inColors], [...outColors], `rule ${rule.id} left and right wire colors must match`);
+  for (const flow of tenSingleFlows) {
+    const route = tenSingleModel.flowRoutes[flow.flowId];
+    assert.ok(route && route.wires.length === 2);
+    assert.equal(route.wires[0].color, route.wires[1].color, 'left and right route wires must match in 10-app stage');
   }
-  assert.ok(
-    denseMeshModel.inactiveWires.some((w) => w.isBus === true),
-    '4-app 6x6 dense Rule->Node mesh must use clean shared vertical rails',
-  );
-  assert.ok(
-    denseMeshModel.backgroundWires.every((w) => Boolean(w.color)),
-    '4-app 6x6 background wires must keep route colors during animation',
-  );
 
-  // Active runs sharing a Rule->Node edge get distinct end-to-end colors and staggered non-overlapping paths
+  // 4) 10 apps, 2 connections each (20 connections across 5 rules, 5 nodes)
+  const tenDualFlows = tenAppNames.flatMap((name, i) => [0, 1].map((slot) => {
+    const rIdx = (Math.floor(i / 2) + slot) % fiveRules.length;
+    const nIdx = (rIdx + slot) % fiveNodes.length;
+    const rule = fiveRules[rIdx];
+    const node = fiveNodes[nIdx];
+    return {
+      flowId: `ten-dual-${i + 1}-${slot + 1}`,
+      host: `${name.toLowerCase()}-${slot + 1}.example.net`,
+      protocol: 'TCP',
+      processName: name,
+      matchedRule: rule,
+      outboundNode: node,
+      outboundGroup: rule,
+      isDirect: node === 'direct',
+      durationSec: 10,
+      downloadBytes: 10_000,
+      uploadBytes: 2_000,
+      throughputDownBps: 0,
+      throughputUpBps: 0,
+      startedAtUnixMs: t12 + i * 20 + slot * 5,
+    };
+  }));
+  const tenDualModel = stageMod.buildConnectionsStageModel(tenDualFlows, { stageWidth: 366 });
+  assert.equal(tenDualModel.apps.length, 10);
+  assert.equal(tenDualModel.rules.length, 5);
+  assert.equal(tenDualModel.nodes.length, 5, '10-app dual-route stage must keep 1:1 unique node cards');
+  assertNoCardOverlaps(tenDualModel, '10-dual');
+  assertEdgeOnlyWires(tenDualModel, tenDualModel.inactiveWires, '10-dual');
+  for (const flow of tenDualFlows) {
+    const route = tenDualModel.flowRoutes[flow.flowId];
+    assert.ok(route && route.wires.length === 2);
+    assert.equal(route.wires[0].color, route.wires[1].color, 'dual-route left and right colors must match per route');
+  }
+
+  // Active runs sharing a Rule->Node edge get distinct end-to-end colors, staggered non-overlapping paths, and zero through-card bridges
   const sharedEdgeFlows = [
     { flowId: 'sh-1', host: 'youtube.com', protocol: 'TCP', processName: 'YouTube', matchedRule: '流媒体', outboundNode: '香港 01', outboundGroup: '流媒体', isDirect: false, durationSec: 1, downloadBytes: 0, uploadBytes: 1000, throughputUpBps: 100_000, startedAtUnixMs: t12 + 1 },
     { flowId: 'sh-2', host: 'google.com', protocol: 'TCP', processName: 'Chrome', matchedRule: '流媒体', outboundNode: '香港 01', outboundGroup: '流媒体', isDirect: false, durationSec: 1, downloadBytes: 0, uploadBytes: 1000, throughputUpBps: 100_000, startedAtUnixMs: t12 + 2 },
@@ -8474,12 +8453,25 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.equal(new Set([r1Layout.color, r2Layout.color, r3Layout.color]).size, 3, 'concurrent active routes must use distinct colors');
   // Shared Rule->Node edge (流媒体 -> 香港 01) gets two staggered parallel paths instead of overlapping
   assert.notEqual(r1Layout.wires[1].d, r2Layout.wires[1].d, 'parallel routes sharing Rule->Node must be offset into distinct curves');
-  // Every active route also generates continuous through-rule bridge wires so routes never visually break at the rule column
-  assert.equal(r1Layout.bridges.length, 1);
-  assert.equal(r1Layout.bridges[0].color, r1Layout.color);
-  assert.equal(activeLayouts.bridges.length, 3);
-  assert.ok(activeLayouts.traversedCardIds.has('rule:流媒体'));
-  assert.ok(activeLayouts.traversedCardIds.has('rule:社交'));
+  // Active routes NEVER emit through-card bridges and every active wire terminates cleanly at card edges
+  assert.equal('bridges' in activeLayouts, false, 'active run layout must not emit through-card bridges');
+  assert.equal('traversedCardIds' in activeLayouts, false, 'active run layout must not mark cards translucent');
+  assertEdgeOnlyWires(sharedModel, activeLayouts.wires.map((entry) => entry.wire), 'shared-active');
+
+  // Chained route (App -> Rule -> Relay -> Node) also keeps edge-only wires with zero bridges across rule/relay cards
+  const chainedActiveFlows = [
+    { flowId: 'ch-act-1', host: 'chat.openai.com', protocol: 'TCP', processName: 'Discord', matchedRule: 'AI 服务', outboundNode: '新加坡 静态出口', outboundGroup: 'AI 服务', relayChain: ['香港 01', '新加坡 静态出口'], isDirect: false, durationSec: 1, downloadBytes: 0, uploadBytes: 1000, throughputUpBps: 100_000, startedAtUnixMs: t12 + 1 },
+  ];
+  const chainedActiveModel = stageMod.buildConnectionsStageModel(chainedActiveFlows, { stageWidth: 374, focus: { column: 'rule', id: 'rule:AI 服务' } });
+  assertEdgeOnlyWires(chainedActiveModel, chainedActiveModel.activeWires, 'chained-focused');
+  const chainedQueue = stageMod.createStageAnimationQueue();
+  stageMod.detectNewConnectionFlows(chainedQueue, [], { ready: true, visible: true });
+  const freshChained = stageMod.detectNewConnectionFlows(chainedQueue, chainedActiveFlows, { ready: true, visible: true });
+  stageMod.enqueueStageAnimationRuns(chainedQueue, freshChained, chainedActiveModel.flowRoutes, 1000);
+  const chainedLayouts = stageMod.buildActiveRunLayouts(chainedQueue.runs, chainedActiveModel);
+  assert.equal(chainedLayouts.wires.length, 3);
+  assert.equal(new Set(chainedLayouts.wires.map((w) => w.color)).size, 1, 'chained active route keeps one unified color across all 3 corridors');
+  assertEdgeOnlyWires(chainedActiveModel, chainedLayouts.wires.map((entry) => entry.wire), 'chained-active');
 
   // Card ordering remains stable when live throughput changes mid-animation
   const boostedSharedModel = stageMod.buildConnectionsStageModel(

@@ -132,8 +132,6 @@ export interface StageWire {
   bandRuleId?: string;
   /** True when routed along a shared vertical metro-bus trunk rail in a dense corridor. */
   isBus?: boolean;
-  /** Intermediate station card ID when this wire is a continuous through-card bridge. */
-  bridgeCardId?: string;
 }
 
 export interface StageFlowRoute {
@@ -172,15 +170,12 @@ export interface ActiveRunRouteLayout {
   edgeKeys: string[];
   pathKeys: string[];
   wires: StageWire[];
-  bridges: StageWire[];
   segments: CubicSegment[];
 }
 
 export interface ActiveRunsLayoutResult {
   byRunId: Map<number, ActiveRunRouteLayout>;
   wires: ActiveRouteWireEntry[];
-  bridges: ActiveRouteWireEntry[];
-  traversedCardIds: Set<string>;
   activeEdgeKeys: Set<string>;
 }
 
@@ -285,8 +280,6 @@ export interface ConnectionsStageModel {
   /** Traceable static route wires rendered when no run or card focus is active. */
   inactiveWires: StageWire[];
   activeWires: StageWire[];
-  /** Continuous through-card pass-through bridges connecting focused routes across rule/relay cards. */
-  activeBridges: StageWire[];
   activeSegments: CubicSegment[];
   activeStationIds: string[];
   activeFlowId: string | null;
@@ -2109,46 +2102,6 @@ function layoutWireSpecs(
   return result;
 }
 
-/**
- * Build continuous smooth through-card bridge wires connecting a route's incoming edge on
- * each intermediate station card (rule / relay) to its outgoing edge on the opposite side
- * so active/focused colored routes never appear broken in two across the rule column.
- */
-function buildRouteBridges(
-  routeKey: string,
-  stationIds: readonly string[],
-  wires: readonly StageWire[],
-  color: string,
-  bandRuleId?: string,
-): StageWire[] {
-  const bridges: StageWire[] = [];
-  if (wires.length < 2) return bridges;
-  for (let i = 0; i < wires.length - 1; i += 1) {
-    const prev = wires[i];
-    const next = wires[i + 1];
-    const cardId = stationIds[i + 1];
-    if (!cardId) continue;
-    const pIn = prev.segment[3];
-    const pOut = next.segment[0];
-    const built = makeCubicPath(pIn.x, pIn.y, pOut.x, pOut.y, 0.42);
-    const bridgeId = `bridge::${routeKey}::${cardId}`;
-    bridges.push({
-      id: bridgeId,
-      edgeKey: `bridge:${cardId}`,
-      routeKey,
-      color,
-      d: built.d,
-      segment: built.segment,
-      kind: 'active-app',
-      active: true,
-      orderIndex: i,
-      bandRuleId,
-      bridgeCardId: cardId,
-    });
-  }
-  return bridges;
-}
-
 export function buildConnectionsStageModel(
   connections: readonly MobileConnectionItem[],
   options: {
@@ -2179,7 +2132,6 @@ export function buildConnectionsStageModel(
       backgroundWires: [],
       inactiveWires: [],
       activeWires: [],
-      activeBridges: [],
       activeSegments: [],
       activeStationIds: [],
       activeFlowId: null,
@@ -3198,9 +3150,8 @@ export function buildConnectionsStageModel(
   // turn into a muddy gray web when live request animations or card focus are active.
   const backgroundWires: StageWire[] = inactiveWires.map((w) => ({ ...w }));
 
-  // Build focused route wires + continuous through-card bridges (when user explicitly tapped a card)
+  // Build focused route wires (when user explicitly tapped a card); wires terminate cleanly at card edges.
   const activeWires: StageWire[] = [];
-  const activeBridges: StageWire[] = [];
   const focusedWireMapByRoute = new Map<string, StageWire[]>();
   if (focusedRouteKeys.size > 0) {
     const focusedRoutes = sortedRoutes.filter((r) => focusedRouteKeys.has(r.routeKey));
@@ -3246,7 +3197,6 @@ export function buildConnectionsStageModel(
 
     const laidFocused = layoutWireSpecs(focusedSpecs, cardById);
     for (const route of focusedRoutes) {
-      const color = focusRouteColors.get(route.routeKey) ?? STAGE_ROUTE_PALETTE[0];
       const routeWires: StageWire[] = [];
       for (let i = 0; i < route.stationIds.length - 1; i += 1) {
         const edgeKey = `${route.stationIds[i]}->${route.stationIds[i + 1]}`;
@@ -3256,10 +3206,6 @@ export function buildConnectionsStageModel(
           routeWires.push(entry);
           activeWires.push(entry);
         }
-      }
-      if (routeWires.length === route.stationIds.length - 1) {
-        const bridges = buildRouteBridges(route.routeKey, route.stationIds, routeWires, color, route.ruleId);
-        for (const b of bridges) activeBridges.push(b);
       }
       focusedWireMapByRoute.set(route.routeKey, routeWires);
     }
@@ -3332,7 +3278,6 @@ export function buildConnectionsStageModel(
     backgroundWires,
     inactiveWires,
     activeWires,
-    activeBridges,
     activeSegments,
     activeStationIds,
     activeFlowId,
@@ -4153,11 +4098,9 @@ export function buildActiveRunLayouts(
 ): ActiveRunsLayoutResult {
   const byRunId = new Map<number, ActiveRunRouteLayout>();
   const wires: ActiveRouteWireEntry[] = [];
-  const bridges: ActiveRouteWireEntry[] = [];
-  const traversedCardIds = new Set<string>();
   const activeEdgeKeys = new Set<string>();
   if (runs.length === 0) {
-    return { byRunId, wires, bridges, traversedCardIds, activeEdgeKeys };
+    return { byRunId, wires, activeEdgeKeys };
   }
 
   const cardById = new Map<string, StageColumnCard>();
@@ -4242,7 +4185,7 @@ export function buildActiveRunLayouts(
   }
 
   if (routeGroups.size === 0) {
-    return { byRunId, wires, bridges, traversedCardIds, activeEdgeKeys };
+    return { byRunId, wires, activeEdgeKeys };
   }
 
   // Assign guaranteed-distinct, maximally separated vivid hues to all concurrent active routes
@@ -4306,7 +4249,7 @@ export function buildActiveRunLayouts(
 
   const routeWiresByKey = new Map<
     string,
-    { wires: StageWire[]; bridges: StageWire[]; pathKeys: string[]; segments: CubicSegment[] }
+    { wires: StageWire[]; pathKeys: string[]; segments: CubicSegment[] }
   >();
   for (const group of orderedGroups) {
     const color = colorByRouteKey.get(group.routeKey) ?? STAGE_ROUTE_PALETTE[0];
@@ -4331,26 +4274,9 @@ export function buildActiveRunLayouts(
         runIds: [...group.runIds],
       });
     }
-    const rBridges =
-      rWires.length === group.edgeKeys.length
-        ? buildRouteBridges(group.routeKey, group.stationIds, rWires, color, group.bandRuleId)
-        : [];
-    for (const b of rBridges) {
-      if (b.bridgeCardId) traversedCardIds.add(b.bridgeCardId);
-      rPathKeys.push(b.id);
-      bridges.push({
-        pathKey: b.id,
-        edgeKey: b.edgeKey ?? b.id,
-        routeKey: group.routeKey,
-        color,
-        wire: b,
-        runIds: [...group.runIds],
-      });
-    }
     if (rWires.length === group.edgeKeys.length) {
       routeWiresByKey.set(group.routeKey, {
         wires: rWires,
-        bridges: rBridges,
         pathKeys: rPathKeys,
         segments: rSegments,
       });
@@ -4370,12 +4296,11 @@ export function buildActiveRunLayouts(
       edgeKeys: item.edgeKeys,
       pathKeys: resolved.pathKeys,
       wires: resolved.wires,
-      bridges: resolved.bridges,
       segments: resolved.segments,
     });
   }
 
-  return { byRunId, wires, bridges, traversedCardIds, activeEdgeKeys };
+  return { byRunId, wires, activeEdgeKeys };
 }
 
 function compareTimestampsDesc(a: number | null, b: number | null): number {

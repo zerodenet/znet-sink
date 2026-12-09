@@ -86,29 +86,13 @@
 
 	const runningWires = $derived(activeRunLayouts.wires);
 
-	const runningBridges = $derived(activeRunLayouts.bridges);
-
 	const runningPathKeys = $derived(new Set(runningWires.map((entry) => entry.pathKey)));
-
-	const runningRouteKeys = $derived(new Set(runningWires.map((entry) => entry.routeKey)));
 
 	const focusedOnlyWires = $derived(
 		model.activeWires.filter(
 			(wire) => !runningPathKeys.has(`${wire.routeKey ?? ''}::${wire.edgeKey ?? wire.id}`),
 		),
 	);
-
-	const focusedOnlyBridges = $derived(
-		model.activeBridges.filter((bridge) => !runningRouteKeys.has(bridge.routeKey ?? '')),
-	);
-
-	const traversedCardIds = $derived.by(() => {
-		const set = new Set<string>(activeRunLayouts.traversedCardIds);
-		for (const bridge of focusedOnlyBridges) {
-			if (bridge.bridgeCardId) set.add(bridge.bridgeCardId);
-		}
-		return set;
-	});
 
 	const highlightedEdgeKeys = $derived.by(() => {
 		const set = new Set<string>(activeRunLayouts.activeEdgeKeys);
@@ -844,20 +828,6 @@
 			/>
 		{/each}
 
-		{#each focusedOnlyBridges as bridge (bridge.id)}
-			<path
-				data-stage-wire="focused-bridge"
-				data-wire-id={bridge.edgeKey ?? bridge.id}
-				data-route-key={bridge.routeKey}
-				data-route-color={bridge.color}
-				d={bridge.d}
-				stroke={activeWireStroke(bridge)}
-				stroke-width="2.0"
-				stroke-dasharray="4.2 3.2"
-				stroke-linecap="round"
-			/>
-		{/each}
-
 		{#each runningWires as entry (entry.pathKey)}
 			<path
 				data-stage-wire="running-halo"
@@ -876,21 +846,6 @@
 				d={entry.wire.d}
 				stroke={entry.color}
 				stroke-width="2.1"
-				stroke-dasharray="4.4 3.2"
-				stroke-linecap="round"
-			/>
-		{/each}
-
-		{#each runningBridges as entry (entry.pathKey)}
-			<path
-				use:registerRunningWire={entry.pathKey}
-				data-stage-wire="running-bridge"
-				data-wire-id={entry.edgeKey}
-				data-route-key={entry.routeKey}
-				data-route-color={entry.color}
-				d={entry.wire.d}
-				stroke={entry.color}
-				stroke-width="2.2"
 				stroke-dasharray="4.4 3.2"
 				stroke-linecap="round"
 			/>
@@ -1526,7 +1481,6 @@
 
 	<!-- Middle column: Matched Rules (no redundant "规则" subtitle inside card) -->
 	{#each model.rules as card (card.id)}
-		{@const traversed = traversedCardIds.has(card.id)}
 		<button
 			use:registerStationCard={card.id}
 			data-slot="surface-button"
@@ -1534,24 +1488,19 @@
 			data-stage-card="rule"
 			data-stage-card-id={card.id}
 			data-active={card.active ? 'true' : 'false'}
-			data-route-traversed={traversed ? 'true' : 'false'}
 			type="button"
 			onclick={() => onSelectFocus?.({ column: 'rule', id: card.id })}
-			style="left: {card.x}px; top: {card.y}px; width: {card.width}px; height: {card.height}px;{traversed
-				? ' background-color: color-mix(in srgb, var(--m-stage-card) 68%, transparent);'
-				: ''}"
+			style="left: {card.x}px; top: {card.y}px; width: {card.width}px; height: {card.height}px;"
 			class="absolute z-[3] flex flex-col items-center justify-center gap-[3px] overflow-hidden rounded-[16px] border-[0.5px] bg-[var(--m-stage-card)] px-[4px] text-center transition-shadow focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-m-blue {card.active
 				? 'border-[var(--m-stage-active-border)] shadow-[var(--m-stage-active-shadow)]'
 				: 'border-[var(--m-stage-card-border)] shadow-[var(--m-stage-card-shadow)]'}"
 		>
 			<span
-				style={traversed ? 'text-shadow: 0 0 7px var(--m-stage-card), 0 0 3px var(--m-stage-card), 0 0 1px var(--m-stage-card);' : undefined}
 				class="max-w-full truncate font-medium text-m-text {card.label.length > 5 ? 'text-[11px] leading-[14px]' : 'text-[12.5px] leading-[16px]'}"
 			>
 				{card.label}
 			</span>
 			<span
-				style={traversed ? 'text-shadow: 0 0 6px var(--m-stage-card), 0 0 3px var(--m-stage-card), 0 0 1px var(--m-stage-card);' : undefined}
 				class="font-num tnum whitespace-nowrap text-[10px] leading-[12px] text-m-muted"
 			>
 				{card.count} 个连接
@@ -1561,7 +1510,6 @@
 
 	<!-- Optional relay column for chained proxy routes (smaller badge, no count, no redundant "中转" text) -->
 	{#each model.relays as card (card.id)}
-		{@const traversed = traversedCardIds.has(card.id)}
 		<button
 			use:registerStationCard={card.id}
 			data-slot="surface-button"
@@ -1569,19 +1517,15 @@
 			data-stage-card="relay"
 			data-stage-card-id={card.id}
 			data-active={card.active ? 'true' : 'false'}
-			data-route-traversed={traversed ? 'true' : 'false'}
 			type="button"
 			onclick={() => onSelectFocus?.({ column: 'relay', id: card.id })}
-			style="left: {card.x}px; top: {card.y}px; width: {card.width}px; height: {card.height}px;{traversed
-				? ' background-color: color-mix(in srgb, var(--m-stage-card) 68%, transparent);'
-				: ''}"
+			style="left: {card.x}px; top: {card.y}px; width: {card.width}px; height: {card.height}px;"
 			class="absolute z-[3] flex flex-col items-center justify-center gap-[3px] overflow-hidden rounded-[14px] border-[0.5px] bg-[var(--m-stage-card)] px-[3px] py-[5px] text-center transition-shadow focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-m-blue {card.active
 				? 'border-[var(--m-stage-active-border)] shadow-[var(--m-stage-active-shadow)]'
 				: 'border-[var(--m-stage-card-border)] shadow-[var(--m-stage-app-shadow)]'}"
 		>
 			<RegionBadge name={card.rawNodeName ?? card.label} size="relay" />
 			<span
-				style={traversed ? 'text-shadow: 0 0 6px var(--m-stage-card), 0 0 3px var(--m-stage-card), 0 0 1px var(--m-stage-card);' : undefined}
 				class="max-w-full truncate text-[11px] leading-[14px] font-semibold text-m-text"
 			>
 				{card.label}

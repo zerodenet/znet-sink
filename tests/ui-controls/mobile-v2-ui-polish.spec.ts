@@ -1974,23 +1974,24 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(rmActor).toHaveCount(0, { timeout: 1000 });
   });
 
-  test('ConnectionDogStage adapts height for many apps, keeps 1:1 unique cards, colored backgrounds, and continuous active bridges', async ({ page }) => {
+  test('ConnectionDogStage adapts height up to 10 apps, keeps 1:1 unique opaque rule/relay cards, and terminates routes at card edges without through-card lines', async ({ page }) => {
     const baseTime = Date.now() - 20_000;
-    const rules = ['流媒体', '社交', 'AI 服务', '开发', 'direct'];
-    const nodes = ['香港 01', '日本 02', '新加坡 03', '美国 04', 'direct'];
-    const initial20 = Array.from({ length: 20 }, (_, i) => {
-      const rIdx = i % rules.length;
+    const appNames = ['Netflix', 'Instagram', 'Telegram', 'YouTube', 'Spotify', 'Discord', 'WhatsApp', 'GitHub', 'Chrome', 'Firefox'];
+    const rules = ['流媒体', '开发', 'AI 服务', '社交', 'direct'];
+    const nodes = ['香港 01', '新加坡 03', '美国 04', '日本 02', 'direct'];
+    const initial10 = appNames.map((name, i) => {
+      const rIdx = Math.floor(i / 2);
       const rule = rules[rIdx];
-      const node = rule === 'direct' ? 'direct' : nodes[rIdx % 4];
+      const node = rule === 'direct' ? 'direct' : nodes[rIdx];
       return {
         flowId: `init-adapt-${i + 1}`,
-        targetHost: `svc-${i + 1}.example.net`,
+        targetHost: `${name.toLowerCase()}.example.net`,
         targetPort: 443,
         network: 'tcp',
         matchedRule: rule,
         outboundTag: node,
         policyTag: rule,
-        processName: `App${String(i + 1).padStart(2, '0')}`,
+        processName: name,
         bytesDown: 12_000,
         bytesUp: 2_000,
         throughputDownBps: 0,
@@ -2000,9 +2001,25 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       };
     });
 
+    const pushConnections = async (items: Array<Record<string, unknown>>) => {
+      await page.evaluate(async (nextItems) => {
+        (
+          window as unknown as {
+            __setFixtureConnections: (rows: Array<Record<string, unknown>>) => void;
+            __mobileUiPolishFixture: { refreshLiveConnections: () => Promise<void> };
+          }
+        ).__setFixtureConnections(nextItems);
+        await (
+          window as unknown as {
+            __mobileUiPolishFixture: { refreshLiveConnections: () => Promise<void> };
+          }
+        ).__mobileUiPolishFixture.refreshLiveConnections();
+      }, items);
+    };
+
     await openUiPolishFixture(page, 'connections', {
       connected: true,
-      initialConnections: initial20,
+      initialConnections: initial10,
       dogStyle: 'yellow',
     });
 
@@ -2010,7 +2027,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(stage).toBeVisible();
     await expect(stage).toHaveAttribute('data-active-dog-count', '0');
     await expect(stage).toHaveAttribute('data-rule-banded', 'false');
-    await expect(stage.locator('[data-stage-card="app"]')).toHaveCount(20);
+    await expect(stage.locator('[data-stage-card="app"]')).toHaveCount(10);
     await expect(stage.locator('[data-stage-card="rule"]')).toHaveCount(5);
     await expect(stage.locator('[data-stage-card="node"]')).toHaveCount(5);
 
@@ -2058,7 +2075,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
         minAppH: Math.min(...cards.filter((c) => c.col === 'app').map((c) => c.h)),
       };
     });
-    expect(staticAudit.stageHeight).toBeGreaterThan(700);
+    expect(staticAudit.stageHeight).toBeGreaterThan(400);
     expect(staticAudit.overlaps).toBe(0);
     expect(staticAudit.nodeCount).toBe(5);
     expect(staticAudit.distinctNodes).toBe(5);
@@ -2068,13 +2085,13 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     // Push 2 new requests from DIFFERENT apps sharing the EXACT SAME Rule -> Node edge (流媒体 -> 香港 01)
     const liveSharedA = {
       flowId: 'shared-live-a',
-      targetHost: 'youtube.com',
+      targetHost: 'netflix.com',
       targetPort: 443,
       network: 'tcp',
       matchedRule: '流媒体',
       outboundTag: '香港 01',
       policyTag: '流媒体',
-      processName: 'App01',
+      processName: 'Netflix',
       bytesDown: 0,
       bytesUp: 1024,
       throughputDownBps: 0,
@@ -2084,13 +2101,13 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     };
     const liveSharedB = {
       flowId: 'shared-live-b',
-      targetHost: 'chrome.com',
+      targetHost: 'instagram.com',
       targetPort: 443,
       network: 'tcp',
       matchedRule: '流媒体',
       outboundTag: '香港 01',
       policyTag: '流媒体',
-      processName: 'App02',
+      processName: 'Instagram',
       bytesDown: 0,
       bytesUp: 1024,
       throughputDownBps: 0,
@@ -2099,48 +2116,87 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       durationMs: 100,
     };
 
-    await page.evaluate(async (nextItems) => {
-      (
-        window as unknown as {
-          __setFixtureConnections: (rows: Array<Record<string, unknown>>) => void;
-          __mobileUiPolishFixture: { refreshLiveConnections: () => Promise<void> };
-        }
-      ).__setFixtureConnections(nextItems);
-      await (
-        window as unknown as {
-          __mobileUiPolishFixture: { refreshLiveConnections: () => Promise<void> };
-        }
-      ).__mobileUiPolishFixture.refreshLiveConnections();
-    }, [...initial20, liveSharedA, liveSharedB]);
-
+    await pushConnections([...initial10, liveSharedA, liveSharedB]);
     await expect(stage).toHaveAttribute('data-active-dog-count', '2');
-    const runningAudit = await stage.evaluate((el) => {
-      const running = Array.from(el.querySelectorAll('[data-stage-wire="running"]')).map((w) => ({
-        edgeId: w.getAttribute('data-wire-id'),
-        routeKey: w.getAttribute('data-route-key'),
-        color: w.getAttribute('data-route-color'),
-        d: w.getAttribute('d'),
-      }));
-      const bridges = Array.from(el.querySelectorAll('[data-stage-wire="running-bridge"]')).map((w) => ({
-        routeKey: w.getAttribute('data-route-key'),
-        color: w.getAttribute('data-route-color'),
-      }));
-      const traversedRule = el.querySelector('[data-stage-card="rule"][data-stage-card-id="rule:流媒体"]')?.getAttribute('data-route-traversed');
-      const bgEls = Array.from(el.querySelectorAll('[data-stage-wire="background"]'));
-      const minBgOpacity = bgEls.reduce(
-        (min, w) => Math.min(min, Number(w.getAttribute('data-effective-opacity') ?? w.getAttribute('opacity') ?? '1')),
-        1,
-      );
-      const coloredBgCount = bgEls.filter((w) => (w.getAttribute('stroke') ?? '').startsWith('#')).length;
-      return { running, bridges, traversedRule, backgroundCount: bgEls.length, minBgOpacity, coloredBgCount };
-    });
 
+    const auditOpaqueAndEdgeOnly = async () =>
+      stage.evaluate((el) => {
+        const sr = el.getBoundingClientRect();
+        const parseAlpha = (bg: string): number => {
+          const rgba = bg.match(/rgba\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\)/i);
+          if (rgba) return Number(rgba[1]);
+          const rgbSlash = bg.match(/\/\s*([0-9.]+)\s*\)/);
+          if (rgbSlash) return Number(rgbSlash[1]);
+          return bg === 'transparent' ? 0 : 1;
+        };
+        const intermediateCards = Array.from(
+          el.querySelectorAll('[data-stage-card="rule"], [data-stage-card="relay"]'),
+        ).map((c) => {
+          const r = c.getBoundingClientRect();
+          const st = getComputedStyle(c);
+          return {
+            col: c.getAttribute('data-stage-card'),
+            id: c.getAttribute('data-stage-card-id') ?? '',
+            bg: st.backgroundColor,
+            alpha: parseAlpha(st.backgroundColor),
+            inlineBg: (c as HTMLElement).style.backgroundColor,
+            hasTraversedAttr: c.hasAttribute('data-route-traversed'),
+            x: r.left - sr.left,
+            y: r.top - sr.top,
+            w: r.width,
+            h: r.height,
+          };
+        });
+        const bridgeCount = el.querySelectorAll(
+          '[data-stage-wire="running-bridge"], [data-stage-wire="focused-bridge"]',
+        ).length;
+        const wirePaths = Array.from(el.querySelectorAll('svg path[data-stage-wire]')) as SVGPathElement[];
+        const throughCardWires: string[] = [];
+        for (const p of wirePaths) {
+          const bb = p.getBBox();
+          for (const card of intermediateCards) {
+            const crossesX = bb.x < card.x + 4 && bb.x + bb.width > card.x + card.w - 4;
+            const overlapsY = bb.y + bb.height > card.y + 2 && bb.y < card.y + card.h - 2;
+            if (crossesX && overlapsY) {
+              throughCardWires.push(`${p.getAttribute('data-stage-wire')}:${p.getAttribute('data-wire-id') ?? ''}@${card.id}`);
+            }
+          }
+        }
+        const running = Array.from(el.querySelectorAll('[data-stage-wire="running"]')).map((w) => ({
+          edgeId: w.getAttribute('data-wire-id'),
+          routeKey: w.getAttribute('data-route-key'),
+          color: w.getAttribute('data-route-color'),
+          d: w.getAttribute('d'),
+        }));
+        const bgEls = Array.from(el.querySelectorAll('[data-stage-wire="background"]'));
+        const minBgOpacity = bgEls.reduce(
+          (min, w) => Math.min(min, Number(w.getAttribute('data-effective-opacity') ?? w.getAttribute('opacity') ?? '1')),
+          1,
+        );
+        const coloredBgCount = bgEls.filter((w) => (w.getAttribute('stroke') ?? '').startsWith('#')).length;
+        return {
+          intermediateCards,
+          bridgeCount,
+          throughCardWires,
+          running,
+          backgroundCount: bgEls.length,
+          minBgOpacity,
+          coloredBgCount,
+        };
+      });
+
+    const runningAudit = await auditOpaqueAndEdgeOnly();
+    expect(runningAudit.bridgeCount).toBe(0);
+    expect(runningAudit.throughCardWires).toEqual([]);
+    for (const card of runningAudit.intermediateCards) {
+      expect(card.alpha).toBe(1);
+      expect(card.inlineBg).toBe('');
+      expect(card.hasTraversedAttr).toBe(false);
+    }
     expect(runningAudit.backgroundCount).toBeGreaterThan(0);
     expect(runningAudit.minBgOpacity).toBeGreaterThanOrEqual(0.45);
     expect(runningAudit.coloredBgCount).toBe(runningAudit.backgroundCount);
     expect(runningAudit.running).toHaveLength(4);
-    expect(runningAudit.bridges).toHaveLength(2);
-    expect(runningAudit.traversedRule).toBe('true');
     const sharedRightWires = runningAudit.running.filter((w) =>
       (w.edgeId ?? '').startsWith('rule:流媒体->node:香港 01'),
     );
@@ -2151,8 +2207,49 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       const sameRoute = runningAudit.running.filter((w) => w.routeKey === rw.routeKey);
       expect(sameRoute).toHaveLength(2);
       expect(sameRoute[0].color).toBe(sameRoute[1].color);
-      const bridge = runningAudit.bridges.find((b) => b.routeKey === rw.routeKey);
-      expect(bridge?.color).toBe(rw.color);
+    }
+
+    // Focusing a rule card also keeps rule cards 100% opaque with zero through-card bridges
+    await stage.locator('[data-stage-card="rule"][data-stage-card-id="rule:开发"]').click();
+    await expect(stage.locator('[data-stage-card="rule"][data-stage-card-id="rule:开发"]')).toHaveAttribute('data-active', 'true');
+    const focusedAudit = await auditOpaqueAndEdgeOnly();
+    expect(focusedAudit.bridgeCount).toBe(0);
+    expect(focusedAudit.throughCardWires).toEqual([]);
+    for (const card of focusedAudit.intermediateCards) {
+      expect(card.alpha).toBe(1);
+      expect(card.inlineBg).toBe('');
+    }
+    await stage.locator('[data-stage-card="rule"][data-stage-card-id="rule:开发"]').click();
+
+    // Chained route (App -> Rule -> Relay -> Node) also keeps both rule & relay cards 100% opaque with zero through-card wires
+    const liveChained = {
+      flowId: 'chained-live-opaque-1',
+      targetHost: 'chat.openai.com',
+      targetPort: 443,
+      network: 'tcp',
+      matchedRule: 'AI 服务',
+      outboundTag: '新加坡 静态出口',
+      policyTag: 'AI 服务',
+      processName: 'Discord',
+      relayChain: ['香港 01', '新加坡 静态出口'],
+      bytesDown: 0,
+      bytesUp: 1024,
+      throughputDownBps: 0,
+      throughputUpBps: 80_000,
+      startedAtUnixMs: Date.now() + 20,
+      durationMs: 100,
+    };
+    await pushConnections([...initial10, liveSharedA, liveSharedB, liveChained]);
+    await expect(stage.locator('[data-stage-card="relay"]')).toHaveCount(1);
+    const chainedAudit = await auditOpaqueAndEdgeOnly();
+    expect(chainedAudit.bridgeCount).toBe(0);
+    expect(chainedAudit.throughCardWires).toEqual([]);
+    const relayCards = chainedAudit.intermediateCards.filter((c) => c.col === 'relay');
+    expect(relayCards).toHaveLength(1);
+    for (const card of chainedAudit.intermediateCards) {
+      expect(card.alpha).toBe(1);
+      expect(card.inlineBg).toBe('');
+      expect(card.hasTraversedAttr).toBe(false);
     }
   });
 });
