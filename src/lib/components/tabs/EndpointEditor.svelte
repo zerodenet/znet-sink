@@ -240,14 +240,18 @@
           <div class="direction-row">
             <span class="dir-caption">允许方向</span>
             <label class="dir-check">
-              <input type="checkbox" bind:checked={draft.directions.inbound} disabled={busy} />
+              <input type="checkbox" bind:checked={draft.directions.inbound} disabled={busy || (draft.directions.inbound && !draft.directions.outbound)} />
               <span>允许入站</span>
             </label>
             <label class="dir-check">
-              <input type="checkbox" bind:checked={draft.directions.outbound} disabled={busy} />
+              <input type="checkbox" bind:checked={draft.directions.outbound} disabled={busy || (draft.directions.outbound && !draft.directions.inbound)} />
               <span>允许出站</span>
             </label>
           </div>
+
+          {#if !draft.directions.inbound && !draft.directions.outbound}
+            <p class="direction-note" role="status">此端点尚未选择方向，请勾选入站或出站后保存。</p>
+          {/if}
 
           {#if activeAdapter}
             {@const FormComponent = activeAdapter.component}
@@ -312,6 +316,7 @@
 </Dialog.Root>
 
 <style>
+  .direction-note { margin:0; font-size:12px; color:var(--muted-foreground); }
   .endpoint-form { display: flex; flex-direction: column; min-height: 0; }
   :global(.endpoint-editor-body) { display: flex; flex-direction: column; gap: 12px; max-height: min(62vh, 520px); overflow: auto; scrollbar-gutter: stable; }
   .base-grid { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: end; }

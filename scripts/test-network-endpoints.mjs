@@ -14,6 +14,27 @@ const deferred = () => { let resolve; let reject; const promise = new Promise((a
 const gateway = () => ({ catalog:async () => catalog(), control:async () => endpoint(), details:async () => ({endpoint_id:'opaque:/a',generation:1,schema_id:'future',schema_version:1,details:{}}) });
 const stop = {operation:'set_state',enabled:false};
 
+test('last direction cannot be cleared; stopping and repairing an empty direction remain available', async () => {
+  const g = gateway(); let calls = 0;
+  g.control = async () => { calls++; return endpoint(); };
+  const session = new EndpointSession(g, () => {});
+  await session.refresh();
+  const none = {operation:'set_directions', directions:{inbound:false,outbound:false}};
+  await session.act(session.view.catalog.endpoints[0], none);
+  assert.equal(calls, 0);
+  assert.equal(session.view.stale, false);
+  assert.match(session.view.error.message, /至少保留一个方向/);
+  for (const allowed of [{inbound:true,outbound:false},{inbound:false,outbound:true},{inbound:false,outbound:false}]) {
+    const row = {...endpoint(), allowed};
+    assert.match(operationReason(catalog(), row, none), /端点总开关/);
+    assert.equal(operationReason(catalog(), row, stop), null);
+    assert.equal(operationReason(catalog(), row, {operation:'set_directions',directions:{inbound:false,outbound:true}}), null);
+  }
+  await session.act(session.view.catalog.endpoints[0], stop);
+  assert.equal(calls, 1);
+  session.dispose();
+});
+
 test('scope invalidation retains last-known cards but blocks stale controls until authoritative recovery',async()=>{
   const g=gateway();let controls=0;g.control=async()=>{controls++;return endpoint();};
   const session=new EndpointSession(g,()=>{});await session.refresh();

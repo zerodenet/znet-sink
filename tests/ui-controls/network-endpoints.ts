@@ -71,6 +71,9 @@ window.addEventListener('fixture-reload-config', () => {
 export const endpointGateway: EndpointGateway = {
   async catalog(): Promise<EndpointCatalog> {
     window.dispatchEvent(new Event('fixture-endpoint-catalog-read'));
+    if (params().has('invalid-local-directions') && userEndpointsStore.some(row => !row.directions.inbound && !row.directions.outbound)) {
+      throw { code: 'invalid_argument', message: '端点必须启用至少一个方向' };
+    }
     if(holdCatalog)await new Promise<void>(resolve=>{releaseCatalog=resolve;window.dispatchEvent(new Event('fixture-endpoint-held'));});
     if(readState.delay)await new Promise(resolve=>setTimeout(resolve,readState.delay));
     if(readState.catalogError)throw {code:'connection_closed',message:'端点目录连接中断。'.repeat(20)};
@@ -152,6 +155,11 @@ export const endpointGateway: EndpointGateway = {
 };
 
 let userEndpointsStore: import('../../src/lib/features/endpoints/library').UserEndpoint[] = [];
+if (params().has('invalid-local-directions')) {
+  userEndpointsStore = [{tag:'wg-a', enabled:true, directions:{inbound:false,outbound:false},
+    protocol:{type:'wireguard', private_key:btoa('a'.repeat(32)), addresses:['10.66.0.2/32'],
+      peers:[{public_key:btoa('b'.repeat(32)), endpoint:'example.test:51820', allowed_ips:['10.0.0.0/24']}]}}];
+}
 let userEndpointsRev = 1;
 export const loadUserEndpoints = async (): Promise<import('../../src/lib/features/endpoints/library').UserEndpointLibrary> => ({
   protocols: [
@@ -168,7 +176,19 @@ export const saveUserEndpoints = async (
   if (expectedRevision !== `rev-${userEndpointsRev}`) {
     throw { code: 'conflict', message: '本地端点列表已变化，请刷新后重新编辑' };
   }
+  if (nextEndpoints.some(row => !row.directions.inbound && !row.directions.outbound)) {
+    throw {code:'invalid_argument', message:'端点必须启用至少一个方向'};
+  }
   userEndpointsStore = structuredClone(nextEndpoints);
+  if (params().has('invalid-local-directions')) {
+    for (const saved of nextEndpoints) {
+      const row = endpoints.find(row => row.tag === saved.tag);
+      if (!row) continue;
+      row.allowed = {...saved.directions}; row.enabled = saved.enabled;
+      row.state = saved.enabled ? 'running' : 'stopped';
+      row.effective = saved.enabled ? {...saved.directions} : {inbound:false,outbound:false};
+    }
+  }
   userEndpointsRev += 1;
   window.dispatchEvent(new CustomEvent('fixture-save', { detail: { userEndpoints: structuredClone(userEndpointsStore) } }));
   return loadUserEndpoints();

@@ -19,6 +19,17 @@ pub struct Directions {
     pub outbound: bool,
 }
 
+impl Directions {
+    pub(crate) fn validate(&self) -> AppResult<()> {
+        if !self.inbound && !self.outbound {
+            return Err(AppError::invalid_argument(
+                "至少保留一个方向；如需停用，请使用端点总开关",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
@@ -207,6 +218,7 @@ pub fn control_params(
             directions,
             persistence,
         } => {
+            directions.validate()?;
             if (directions.inbound
                 && current
                     .pointer("/supported/directions/inbound")

@@ -25,6 +25,47 @@ fn input(action: Action) -> ControlInput {
 }
 
 #[test]
+fn empty_directions_are_rejected_before_dispatch_but_stop_and_repair_are_allowed() {
+    let action = || Action::SetDirections {
+        directions: Directions {
+            inbound: false,
+            outbound: false,
+        },
+        persistence: Persistence::RuntimeOnly,
+    };
+    for enabled in [true, false] {
+        let mut row = current();
+        row["enabled"] = json!(enabled);
+        let error = control_params(&input(action()), &row, &caps()).unwrap_err();
+        assert_eq!(error.code, "invalid_argument");
+        assert!(error.message.contains("端点总开关"));
+    }
+    let mut invalid = current();
+    invalid["allowed"] = json!({"inbound": false, "outbound": false});
+    assert!(control_params(
+        &input(Action::SetDirections {
+            directions: Directions {
+                inbound: false,
+                outbound: true
+            },
+            persistence: Persistence::RuntimeOnly,
+        }),
+        &invalid,
+        &caps()
+    )
+    .is_ok());
+    assert!(control_params(
+        &input(Action::SetState {
+            enabled: false,
+            persistence: Persistence::RuntimeOnly,
+        }),
+        &current(),
+        &caps()
+    )
+    .is_ok());
+}
+
+#[test]
 fn endpoint_control_preserves_opaque_identity_and_explicit_persistence() {
     let request = input(Action::SetState {
         enabled: false,

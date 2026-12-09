@@ -21,6 +21,7 @@ export function operationReason(catalog: EndpointCatalog | null, endpoint: Netwo
   if (action.operation === 'restart' && !endpoint.enabled) return '请先启用端点';
   if (action.operation === 'set_directions') {
     const requested = action.directions;
+    if (!requested.inbound && !requested.outbound) return '至少保留一个方向；如需停用，请使用端点总开关';
     if ((requested.inbound && !endpoint.supported.directions.inbound) || (requested.outbound && !endpoint.supported.directions.outbound)) return '此方向没有配置执行角色';
     if (directionRequiresRestart(catalog, endpoint, requested) &&
       (kernelFeatureSupport(catalog?.capabilities, 'network_endpoint_control_preconditions_v1').state !== 'supported' || !endpoint.supported.operations.includes('set_state'))) return '当前内核缺少安全切换方向的控制能力，请升级内核';

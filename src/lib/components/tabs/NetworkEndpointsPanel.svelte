@@ -137,7 +137,7 @@
 <section class="endpoints-panel" aria-label="端点管理">
   <header>
     <div class="heading"><h2>端点</h2><span class="count">{view.catalog?.endpoints.length ?? '—'}</span></div>
-    {#if view.catalog && catalogSupported(view.catalog)}
+    {#if (view.catalog && catalogSupported(view.catalog)) || userEndpoints.length}
       <label class="search"><Search size={15} aria-hidden="true" /><Input class="pl-8" aria-label="搜索端点" placeholder="搜索端点" bind:value={query} /></label>
     {/if}
     <div class="toolbar">
@@ -181,6 +181,21 @@
             localManagementDisabled={userBusy || !!view.busy}
             restoration={view.restoration?.target.endpointId === endpoint.endpoint_id && view.restoration.target.profileId === view.catalog?.profileId ? view.restoration : null} />
         {/each}
+
+        {#if !endpoints.length && !userEndpoints.length}
+          <p class="empty">{query ? '无匹配端点' : '当前内核配置没有声明端点'}</p>
+        {/if}
+      </div>
+    {:else if view.loading && !userEndpoints.length}<p class="empty">正在读取内核端点目录…</p>
+    {:else if !panelError && !userEndpoints.length}
+      <div class="empty-error">
+        <p class="empty">{panelError ?? '无法获取端点目录，请确认内核已启动后重试。'}</p>
+        <Button variant="outline" size="sm" disabled={view.loading} onclick={() => refreshHostAndDirectory()}>重新加载</Button>
+      </div>
+    {/if}
+    {#if pendingLocalEndpoints.length}
+      {#if !view.catalog || view.stale}<p role="status">运行状态未确认，仍可编辑本地端点配置。</p>{/if}
+      <div class="endpoint-grid" aria-label="本地端点配置">
         {#each pendingLocalEndpoints as row (row.tag)}
           <article class="configured-card" aria-label={`本地端点 ${row.tag}`}>
             <div class="configured-head">
@@ -199,18 +214,9 @@
                 </div>
               </details>
             </div>
-            <p class="configured-note">{row.enabled ? '已保存，将在配置应用后接入内核运行态。' : '已保存（当前为停用状态）。'}</p>
+            <p class="configured-note">{!view.catalog || view.stale ? '本地配置已保存，运行状态待核对。' : row.enabled ? '已保存，将在配置应用后接入内核运行态。' : '已保存（当前为停用状态）。'}</p>
           </article>
         {/each}
-        {#if !endpoints.length && !pendingLocalEndpoints.length}
-          <p class="empty">{query ? '无匹配端点' : '当前内核配置没有声明端点'}</p>
-        {/if}
-      </div>
-    {:else if view.loading}<p class="empty">正在读取内核端点目录…</p>
-    {:else}
-      <div class="empty-error">
-        <p class="empty">{panelError ?? '无法获取端点目录，请确认内核已启动后重试。'}</p>
-        <Button variant="outline" size="sm" disabled={view.loading} onclick={() => refreshHostAndDirectory()}>重新加载</Button>
       </div>
     {/if}
   </div>

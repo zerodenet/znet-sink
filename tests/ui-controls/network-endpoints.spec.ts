@@ -10,6 +10,44 @@ async function menu(row: import('@playwright/test').Locator, action: string) {
   await row.getByRole('button', {name:action,exact:true}).click();
 }
 
+test('the last direction is unavailable while the endpoint power switch remains usable', async ({page}) => {
+  await open(page);
+  const row = page.getByRole('article', {name:'端点 wg-a', exact:true});
+  await row.getByLabel('wg-a 允许入站').click();
+  await expect(row.getByLabel('wg-a 允许入站')).not.toBeChecked();
+  await expect(row.getByLabel('wg-a 允许出站')).toBeDisabled();
+  await expect(row.getByLabel('wg-a 允许出站')).toBeChecked();
+  await expect(row).not.toContainText('至少保留一个方向');
+  await row.getByRole('switch', {name:'停用端点',exact:true}).click();
+  await expect(row.getByText('已停止',{exact:true})).toBeVisible();
+  await expect(row.getByLabel('wg-a 允许出站')).toBeChecked();
+  await expect(row.getByLabel('wg-a 允许入站')).toBeEnabled();
+  await page.screenshot({path:test.info().outputPath('endpoint-directions.png'),fullPage:true});
+});
+
+test('invalid saved directions can be repaired through the local editor when the runtime catalog fails', async ({page}) => {
+  await open(page, '&invalid-local-directions=1');
+  await expect(page.getByLabel('端点目录状态')).toContainText('同步失败');
+  const local = page.getByRole('article', {name:'本地端点 wg-a', exact:true});
+  await expect(local).toBeVisible();
+  await local.getByLabel('wg-a 更多操作').click();
+  await local.getByRole('button', {name:'编辑端点',exact:true}).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('此端点尚未选择方向');
+  await dialog.getByRole('checkbox', {name:'允许出站',exact:true}).check();
+  await expect(dialog.getByRole('checkbox', {name:'允许出站',exact:true})).toBeDisabled();
+  await dialog.getByRole('switch', {name:'启用此本地端点',exact:true}).click();
+  await dialog.getByRole('button', {name:'保存端点',exact:true}).click();
+  await expect(dialog).toHaveCount(0);
+  const runtime = page.getByRole('article', {name:'端点 wg-a',exact:true});
+  await expect(runtime.getByText('已停止',{exact:true})).toBeVisible();
+  await expect(runtime.getByLabel('wg-a 允许出站')).toBeChecked();
+  await expect(page.getByLabel('端点目录状态')).toContainText('已同步');
+  await expect(page.getByLabel('保存结果')).toContainText('"enabled":false');
+  await expect(page.getByLabel('保存结果')).toContainText('"directions":{"inbound":false,"outbound":true}');
+  await page.screenshot({path:test.info().outputPath('endpoint-direction-recovered.png'),fullPage:true});
+});
+
 test('endpoint refresh failures and card facts keep the entire directory layout stable',async({page})=>{
   await page.clock.install();await open(page);
   const row=page.getByRole('article',{name:'端点 wg-a',exact:true});

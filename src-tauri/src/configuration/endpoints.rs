@@ -53,6 +53,9 @@ pub(crate) fn apply_action_to_target(
     endpoint: &Value,
     action: &Action,
 ) -> AppResult<EndpointUpdate> {
+    if let Action::SetDirections { directions, .. } = action {
+        directions.validate()?;
+    }
     if !owns(source, endpoint) {
         return Err(AppError::conflict(
             "endpoint",
@@ -77,6 +80,7 @@ pub(crate) fn apply_action_to_target(
             }
             _ => return Err(AppError::invalid_argument("不支持的用户端点操作")),
         }
+        super::user_endpoints::validate(&next_app.user_endpoints)?;
         return Ok(EndpointUpdate::App(next_app));
     }
 
@@ -162,3 +166,7 @@ pub(crate) fn store_update(state: &AppState, update: EndpointUpdate) -> AppResul
         }
     }
 }
+
+#[cfg(test)]
+#[path = "endpoints_tests.rs"]
+mod tests;
