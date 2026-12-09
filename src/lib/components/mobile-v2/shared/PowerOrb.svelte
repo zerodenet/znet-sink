@@ -331,6 +331,50 @@
 		bloomRing: 'rgba(82, 66, 184, 0.25)',
 	};
 
+	const MINT_OFF: OrbModePalette = {
+		...OFF_PALETTE,
+		grad: 'radial-gradient(circle at 38% 24%, #FFFFFF 0%, rgba(255, 255, 255, 0) 52%), linear-gradient(180deg, #FFFFFF 0%, #F4FBF8 55%, #DFEFE8 100%)',
+		connectingGrad:
+			'radial-gradient(circle at 38% 24%, #FFFFFF 0%, rgba(255, 255, 255, 0) 52%), linear-gradient(180deg, #FFFFFF 0%, #F4FBF8 55%, #DFEFE8 100%)',
+		backlight:
+			'radial-gradient(circle at 50% 84%, rgba(235, 252, 245, 0.68) 0%, rgba(235, 252, 245, 0) 60%)',
+		shadow:
+			'0 0 0 1px rgba(21, 94, 73, 0.085), 0 0 0 3px rgba(255, 255, 255, 0.74), 0 10px 24px rgba(21, 94, 73, 0.10), 0 3px 8px rgba(21, 94, 73, 0.05), inset 0 2px 3px rgba(255, 255, 255, 0.96), inset 0 -4px 10px rgba(82, 130, 115, 0.12)',
+		connectingShadow:
+			'0 0 0 1px rgba(21, 94, 73, 0.085), 0 0 0 3px rgba(255, 255, 255, 0.74), 0 10px 24px rgba(21, 94, 73, 0.10), 0 3px 8px rgba(21, 94, 73, 0.05), inset 0 2px 3px rgba(255, 255, 255, 0.96), inset 0 -4px 10px rgba(82, 130, 115, 0.12)',
+		fg: '#4B695F',
+		rings: ['rgba(21, 130, 99, 0.08)', 'rgba(21, 130, 99, 0.04)', 'rgba(21, 130, 99, 0.015)'],
+		connectingRings: ['rgba(21, 130, 99, 0.08)', 'rgba(21, 130, 99, 0.04)', 'rgba(21, 130, 99, 0.015)'],
+		dot: '#9AB5AC',
+		dotHalo: '0 0 0 4px rgba(75, 105, 95, 0.14)',
+		spinTrack: 'rgba(75, 105, 95, 0.16)',
+		spinArcMid: '#4B695F',
+		spinArcEnd: 'rgba(75, 105, 95, 0)',
+		bloomRing: 'rgba(21, 130, 99, 0.28)',
+	};
+
+	const PEACH_OFF: OrbModePalette = {
+		...OFF_PALETTE,
+		grad: 'radial-gradient(circle at 38% 24%, #FFFFFF 0%, rgba(255, 255, 255, 0) 52%), linear-gradient(180deg, #FFFFFF 0%, #FBF5FC 55%, #EDE5F7 100%)',
+		connectingGrad:
+			'radial-gradient(circle at 38% 24%, #FFFFFF 0%, rgba(255, 255, 255, 0) 52%), linear-gradient(180deg, #FFFFFF 0%, #FBF5FC 55%, #EDE5F7 100%)',
+		backlight:
+			'radial-gradient(circle at 50% 84%, rgba(252, 239, 245, 0.68) 0%, rgba(252, 239, 245, 0) 60%)',
+		shadow:
+			'0 0 0 1px rgba(92, 68, 138, 0.08), 0 0 0 3px rgba(255, 255, 255, 0.76), 0 10px 24px rgba(92, 68, 138, 0.10), 0 3px 8px rgba(92, 68, 138, 0.05), inset 0 2px 3px rgba(255, 255, 255, 0.96), inset 0 -4px 10px rgba(132, 114, 166, 0.12)',
+		connectingShadow:
+			'0 0 0 1px rgba(92, 68, 138, 0.08), 0 0 0 3px rgba(255, 255, 255, 0.76), 0 10px 24px rgba(92, 68, 138, 0.10), 0 3px 8px rgba(92, 68, 138, 0.05), inset 0 2px 3px rgba(255, 255, 255, 0.96), inset 0 -4px 10px rgba(132, 114, 166, 0.12)',
+		fg: '#6A5E87',
+		rings: ['rgba(106, 94, 135, 0.075)', 'rgba(106, 94, 135, 0.038)', 'rgba(106, 94, 135, 0.014)'],
+		connectingRings: ['rgba(106, 94, 135, 0.075)', 'rgba(106, 94, 135, 0.038)', 'rgba(106, 94, 135, 0.014)'],
+		dot: '#C5BBD9',
+		dotHalo: '0 0 0 4px rgba(106, 94, 135, 0.14)',
+		spinTrack: 'rgba(106, 94, 135, 0.16)',
+		spinArcMid: '#6A5E87',
+		spinArcEnd: 'rgba(106, 94, 135, 0)',
+		bloomRing: 'rgba(14, 167, 247, 0.28)',
+	};
+
 	const MIN_SPIN_MS = 560;
 	const BLOOM_SWELL_MS = 340;
 	const BLOOM_LAUNCH_MS = 540;
@@ -487,7 +531,11 @@
 					? PINK_OFF
 					: resolvedTheme === 'lavender'
 						? LAVENDER_OFF
-						: OFF_PALETTE,
+						: resolvedTheme === 'mint'
+							? MINT_OFF
+							: resolvedTheme === 'peach'
+								? PEACH_OFF
+								: OFF_PALETTE,
 	);
 	const palette = $derived(visualPhase === 'disconnected' ? offPalette : modePalette);
 	const isActive = $derived(visualPhase !== 'disconnected');

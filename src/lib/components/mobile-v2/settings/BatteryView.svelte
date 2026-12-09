@@ -93,7 +93,7 @@
 		<Card variant="mobile" class="mx-4 mt-2 mb-3 p-4">
 			<div class="flex items-start gap-2.5">
 				{#if ignoring}
-					<span class="inline-flex h-[20px] flex-none items-center rounded-[var(--m-r-tag)] bg-[#E3F7E9] px-2 text-[11px] leading-none font-semibold text-m-green-text m-dark:bg-[#13331F] m-orange:bg-[#E4F3E9] m-pink:bg-[#E4F3EC] m-lavender:bg-[#E3F1EA]">
+					<span class="inline-flex h-[20px] flex-none items-center rounded-[var(--m-r-tag)] bg-[#E3F7E9] px-2 text-[11px] leading-none font-semibold text-m-green-text m-dark:bg-[#13331F] m-orange:bg-[#E4F3E9] m-pink:bg-[#E4F3EC] m-lavender:bg-[#E3F1EA] m-mint:bg-[#DFF4E8] m-peach:bg-[#E2F6EE]">
 						已忽略
 					</span>
 					<div class="min-w-0 flex-1">

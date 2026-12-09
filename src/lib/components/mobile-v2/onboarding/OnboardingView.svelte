@@ -488,7 +488,7 @@
 							class="h-[5px] rounded-full transition-all duration-200 motion-reduce:transition-none {currentStep.step ===
 							item.step
 								? 'w-4 bg-m-accent-solid'
-								: 'w-[5px] bg-[#D1D1D6] m-dark:bg-m-dim m-orange:bg-m-dim m-pink:bg-[#EAD8E0] m-lavender:bg-m-dim'}"
+								: 'w-[5px] bg-[#D1D1D6] m-dark:bg-m-dim m-orange:bg-m-dim m-pink:bg-[#EAD8E0] m-lavender:bg-m-dim m-mint:bg-m-dim m-peach:bg-m-dim'}"
 						></span>
 					{/each}
 				</span>

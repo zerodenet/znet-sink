@@ -773,7 +773,7 @@
 
 	function toneBadgeClass(tone: AuditTone): string {
 		if (tone === 'ok') {
-			return 'bg-[#E8F8EE] text-m-green-text m-dark:bg-[#143020] m-orange:bg-[#E8F6EE] m-pink:bg-[#E7F6EE] m-lavender:bg-[#E6F4EE]';
+			return 'bg-[#E8F8EE] text-m-green-text m-dark:bg-[#143020] m-orange:bg-[#E8F6EE] m-pink:bg-[#E7F6EE] m-lavender:bg-[#E6F4EE] m-mint:bg-[#DFF4E8] m-peach:bg-[#E2F6EE]';
 		}
 		if (tone === 'risk') {
 			return 'bg-m-red-soft text-m-red-text';

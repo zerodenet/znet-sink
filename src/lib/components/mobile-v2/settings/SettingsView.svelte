@@ -507,7 +507,7 @@
 			<span class="min-w-0 flex-1">
 				<span class="block text-[16px] leading-[22px] font-normal tracking-normal text-m-text">主题设置</span>
 				<span class="block truncate text-[13px] leading-[18px] font-normal tracking-normal text-m-sub">
-					浅色、深色、暖橙、樱粉、雾紫 5 套配色
+					支持浅色、深色等 7 套配色
 				</span>
 			</span>
 			<span class="flex-none text-[15px] leading-[20px] font-normal text-m-sub">
