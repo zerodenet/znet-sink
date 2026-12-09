@@ -51,6 +51,8 @@ export interface StageAnimationFrame {
   stride: DogStrideFrame | null;
   crab: CrabFrameState | null;
   stationGlows: number[];
+  /** Current gait phase (radians) driving dog leg articulation and crab walk pose cycling. */
+  gaitPhaseRad: number;
   /** True when the current leg ('outbound' or 'returning') reached progress >= 1. Never true in 'waiting'. */
   phaseDone: boolean;
   /** True only when the current outbound -> return cycle has finished ('returning' reached progress >= 1). */
@@ -948,14 +950,58 @@ function buildStationaryWaitPose(
 }
 
 export const REDUCED_MOTION_LEG_DURATION_MS = 650;
+export const STAGE_BASE_SEGMENT_DURATION_MS = 1200;
+export const STAGE_MIN_SEGMENT_DURATION_MS = 420;
+export const STAGE_MAX_SEGMENT_DURATION_MS = 2200;
+export const STAGE_SPEED_REFERENCE_BPS = 300_000;
+
+const STAGE_SPEED_REFERENCE_SQRT = Math.sqrt(STAGE_SPEED_REFERENCE_BPS);
+
+/**
+ * Continuously map a single connection's departure throughput (bytes/sec) to per-segment
+ * duration (ms) along a smooth, strictly monotonic curve bounded in
+ * [STAGE_MIN_SEGMENT_DURATION_MS, STAGE_MAX_SEGMENT_DURATION_MS].
+ * - Higher rate -> shorter segment duration (faster run/scuttle); lower rate -> longer duration.
+ * - Medium rate (~100 KB/s) maps right around the 1200ms baseline.
+ * - Absent/NaN rate returns the neutral 1200ms baseline.
+ */
+export function getStageAnimationSegmentDurationMs(rateBps?: number | null): number {
+  if (rateBps === undefined || rateBps === null || Number.isNaN(rateBps)) {
+    return STAGE_BASE_SEGMENT_DURATION_MS;
+  }
+  if (rateBps === Number.POSITIVE_INFINITY) {
+    return STAGE_MIN_SEGMENT_DURATION_MS;
+  }
+  const clampedRate = Math.max(0, rateBps);
+  if (clampedRate <= 0) {
+    return STAGE_MAX_SEGMENT_DURATION_MS;
+  }
+  const root = Math.sqrt(clampedRate);
+  const t = root / (root + STAGE_SPEED_REFERENCE_SQRT);
+  const duration =
+    STAGE_MAX_SEGMENT_DURATION_MS *
+    Math.pow(STAGE_MIN_SEGMENT_DURATION_MS / STAGE_MAX_SEGMENT_DURATION_MS, t);
+  return clamp(duration, STAGE_MIN_SEGMENT_DURATION_MS, STAGE_MAX_SEGMENT_DURATION_MS);
+}
+
+/**
+ * Locked speed multiplier relative to the 1200ms/segment baseline.
+ */
+export function getStageAnimationSpeedMultiplier(rateBps?: number | null): number {
+  return STAGE_BASE_SEGMENT_DURATION_MS / getStageAnimationSegmentDurationMs(rateBps);
+}
 
 /**
  * Duration for a single one-way leg (outbound OR return) along N segments.
- * Preserves the exact running speed and gait cadence (1200ms per segment).
+ * When rateBps is provided, scales with per-connection departure throughput;
+ * when omitted, returns the neutral baseline (1200ms per segment).
  */
-export function getStageAnimationLegDurationMs(segmentCount: number): number {
+export function getStageAnimationLegDurationMs(
+  segmentCount: number,
+  rateBps?: number | null,
+): number {
   const n = Math.max(1, Math.floor(segmentCount));
-  return Math.round(1200 * n);
+  return Math.round(getStageAnimationSegmentDurationMs(rateBps) * n);
 }
 
 /**
@@ -998,6 +1044,7 @@ export function computeStageAnimationFrame(
       stride: null,
       crab: null,
       stationGlows,
+      gaitPhaseRad: 0,
       phaseDone: true,
       done: true,
     };
@@ -1029,6 +1076,7 @@ export function computeStageAnimationFrame(
       stride: waitPose.stride,
       crab: waitPose.crab,
       stationGlows,
+      gaitPhaseRad: 0,
       phaseDone: false,
       done: false,
     };
@@ -1047,6 +1095,7 @@ export function computeStageAnimationFrame(
       stride: null,
       crab: null,
       stationGlows,
+      gaitPhaseRad: 0,
       phaseDone: false,
       done: false,
     };
@@ -1068,6 +1117,7 @@ export function computeStageAnimationFrame(
         stride: waitPose.stride,
         crab: waitPose.crab,
         stationGlows,
+        gaitPhaseRad: 0,
         phaseDone: true,
         done: false,
       };
@@ -1084,6 +1134,7 @@ export function computeStageAnimationFrame(
       stride: null,
       crab: null,
       stationGlows,
+      gaitPhaseRad: 0,
       phaseDone: true,
       done: true,
     };
@@ -1105,6 +1156,7 @@ export function computeStageAnimationFrame(
         stride: waitPose.stride,
         crab: waitPose.crab,
         stationGlows,
+        gaitPhaseRad: 0,
         phaseDone: false,
         done: false,
       };
@@ -1126,6 +1178,7 @@ export function computeStageAnimationFrame(
       stride: isCrab ? null : computeWaitingStrideFrame(pos.slopeDir, dogStyle),
       crab: isCrab ? { pose: 'idle', hasCup: true } : null,
       stationGlows,
+      gaitPhaseRad: 0,
       phaseDone: false,
       done: false,
     };
@@ -1238,6 +1291,7 @@ export function computeStageAnimationFrame(
     stride,
     crab,
     stationGlows,
+    gaitPhaseRad: uSlot < activeRunRatio ? phaseRad : 0,
     phaseDone: false,
     done: false,
   };
