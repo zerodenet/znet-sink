@@ -781,6 +781,172 @@ export function computeCrabWalkPose(phaseRad: number): CrabWalkPose {
   return CRAB_WALK_CYCLE[idx];
 }
 
+function computeBrownWaitingStrideFrame(slopeDirDeg = 0): DogStrideFrame {
+  const slopeNorm = clamp(slopeDirDeg / 32, -1, 1);
+  const poseFront = blendPose(BROWN_FRONT_FLAT, BROWN_FRONT_UP, BROWN_FRONT_DOWN, slopeNorm, 0.25);
+  const poseHind = blendPose(BROWN_HIND_FLAT, BROWN_HIND_UP, BROWN_HIND_DOWN, slopeNorm, 0.25);
+
+  const ff = solveBrownFrontLeg({ x: 28.6, y: 24.8 }, poseFront, false);
+  const bf = solveBrownFrontLeg({ x: 31.2, y: 24.6 }, poseFront, true);
+  const fh = solveBrownHindLeg({ x: 14.3, y: 24.1 }, poseHind, false);
+  const bh = solveBrownHindLeg({ x: 17.0, y: 23.9 }, poseHind, true);
+
+  const lowestPawY = Math.max(ff.maxY, bf.maxY, fh.maxY, bh.maxY);
+  const groundAlign = 41.55 - lowestPawY;
+  const pitchDeg = -1.6 * slopeNorm;
+  const headDeg = slopeNorm >= 0 ? 11.0 * slopeNorm : 13.0 * slopeNorm;
+  const earDeg = 1.0 + 3.0 * slopeNorm;
+  const tailDeg = slopeNorm >= 0 ? 28.0 * slopeNorm : 8.0 * slopeNorm;
+
+  return {
+    legs: { ff, bf, fh, bh },
+    bodyTransform: `translate(0, ${f(groundAlign)}) rotate(${f(pitchDeg)}, 22, 23)`,
+    headTransform: `translate(30.2, 20.0) rotate(${f(headDeg)})`,
+    earTransform: `translate(2.0, -12.00) rotate(${f(earDeg)}) scale(1, 1.000)`,
+    tailTransform: `translate(12.4, 20.8) rotate(${f(tailDeg)})`,
+    shadowRx: '12.00',
+    shadowOpacity: '0.110',
+  };
+}
+
+/**
+ * Calm stationary 4-paw standing pose on the wire while waiting at the destination station.
+ * Uses each dog's own authored mid-stance (u=0.25) keyframes with zero bounce, walk, or jump.
+ */
+export function computeWaitingStrideFrame(
+  slopeDirDeg = 0,
+  dogStyle: ConnectionDogStyle = 'yellow',
+): DogStrideFrame {
+  if (dogStyle === 'brown') {
+    return computeBrownWaitingStrideFrame(slopeDirDeg);
+  }
+  const slopeNorm = clamp(slopeDirDeg / 32, -1, 1);
+  const poseFront = blendPose(FRONT_FLAT, FRONT_UP, FRONT_DOWN, slopeNorm, 0.25);
+  const poseHind = blendPose(HIND_FLAT, HIND_UP, HIND_DOWN, slopeNorm, 0.25);
+
+  const ff = solveFrontLeg({ x: 29.2, y: 25.0 }, poseFront, false);
+  const bf = solveFrontLeg({ x: 31.2, y: 24.8 }, poseFront, true);
+  const fh = solveHindLeg({ x: 14.4, y: 24.2 }, poseHind, false);
+  const bh = solveHindLeg({ x: 17.0, y: 24.0 }, poseHind, true);
+
+  const lowestPawY = Math.max(ff.maxY, bf.maxY, fh.maxY, bh.maxY);
+  const groundAlign = 41.5 - lowestPawY;
+  const pitchDeg = -1.8 * slopeNorm;
+  const headDeg = slopeNorm >= 0 ? 11.5 * slopeNorm : 13.5 * slopeNorm;
+  const earDeg = 1.2 + 3.2 * slopeNorm;
+  const tailDeg = slopeNorm >= 0 ? 28.0 * slopeNorm : 8.0 * slopeNorm;
+  const earX = dogStyle === 'black' ? 2.4 : 2.5;
+  const earBaseY = dogStyle === 'black' ? -11.7 : -11.6;
+
+  return {
+    legs: { ff, bf, fh, bh },
+    bodyTransform: `translate(0, ${f(groundAlign)}) rotate(${f(pitchDeg)}, 22, 23)`,
+    headTransform: `translate(30.2, 20.0) rotate(${f(headDeg)})`,
+    earTransform: `translate(${earX}, ${f(earBaseY)}) rotate(${f(earDeg)}) scale(1, 1.000)`,
+    tailTransform: `translate(12.4, 20.8) rotate(${f(tailDeg)})`,
+    shadowRx: '11.50',
+    shadowOpacity: '0.100',
+  };
+}
+
+const CRAB_WAIT_HALF_RIGHT_PX = 10.75;
+const CRAB_WAIT_CLEARANCE_PX = 0.8;
+const DOG_WAIT_BOUND_POINTS: readonly (readonly [number, number])[] = [
+  [-15.0, -11.0],
+  [-10.0, -9.0],
+  [-5.0, 0.0],
+  [4.0, 0.0],
+  [9.9, -12.5],
+  [14.9, -12.8],
+];
+
+/**
+ * Resolve the parameter s on the final wire segment where the waiting actor stops:
+ * right outside the destination station card on the wire end, with feet planted on the wire
+ * and the actor body kept clear of the destination card edge (or centered in very tight gaps).
+ */
+export function resolveWaitSegmentPosition(
+  seg: CubicSegment,
+  dogStyle: ConnectionDogStyle = 'yellow',
+): number {
+  const gapLeft = seg[0].x + 1;
+  const gapRight = seg[3].x - 1;
+  if (gapRight <= gapLeft + 2) {
+    return 0.5;
+  }
+  const gapMid = (gapLeft + gapRight) * 0.5;
+  const rightLimit = gapRight - CRAB_WAIT_CLEARANCE_PX;
+
+  if (dogStyle === 'crab') {
+    const targetX = Math.max(gapMid, rightLimit - CRAB_WAIT_HALF_RIGHT_PX);
+    let lo = 0.2;
+    let hi = 0.94;
+    for (let i = 0; i < 14; i += 1) {
+      const mid = (lo + hi) * 0.5;
+      if (evalCubic(seg, mid).x < targetX) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    return (lo + hi) * 0.5;
+  }
+
+  let bestFitS: number | null = null;
+  let bestCenterS = 0.5;
+  let bestCenterErr = Number.POSITIVE_INFINITY;
+  const steps = 40;
+  for (let i = 0; i <= steps; i += 1) {
+    const s = 0.35 + (0.94 - 0.35) * (i / steps);
+    const pos = sampleSeg(seg, s, 1);
+    const rad = pos.deg * DEG2RAD;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    let minX = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    for (const [px, py] of DOG_WAIT_BOUND_POINTS) {
+      const rx = pos.x + px * cos - py * sin;
+      if (rx < minX) minX = rx;
+      if (rx > maxX) maxX = rx;
+    }
+    const centerErr = Math.abs((minX + maxX) * 0.5 - gapMid);
+    if (centerErr < bestCenterErr) {
+      bestCenterErr = centerErr;
+      bestCenterS = s;
+    }
+    if (maxX <= rightLimit && minX >= gapLeft) {
+      bestFitS = s;
+    }
+  }
+
+  return bestFitS ?? bestCenterS;
+}
+
+function buildStationaryWaitPose(
+  lastSeg: CubicSegment,
+  dogStyle: ConnectionDogStyle,
+): {
+  sWait: number;
+  actorTransform: string;
+  slopeDir: number;
+  stride: DogStrideFrame | null;
+  crab: CrabFrameState | null;
+} {
+  const isCrab = dogStyle === 'crab';
+  const sWait = resolveWaitSegmentPosition(lastSeg, dogStyle);
+  const pos = sampleSeg(lastSeg, sWait, 1);
+  const actorTransform = isCrab
+    ? `translate(${pos.x.toFixed(2)}, ${pos.y.toFixed(2)}) scale(1, 1)`
+    : `translate(${pos.x.toFixed(2)}, ${pos.y.toFixed(2)}) rotate(${pos.deg.toFixed(2)}) scale(1, 1)`;
+  return {
+    sWait,
+    actorTransform,
+    slopeDir: pos.slopeDir,
+    stride: isCrab ? null : computeWaitingStrideFrame(pos.slopeDir, dogStyle),
+    crab: isCrab ? { pose: 'idle', hasCup: false } : null,
+  };
+}
+
 export const REDUCED_MOTION_LEG_DURATION_MS = 650;
 
 /**
@@ -796,10 +962,12 @@ export function getStageAnimationLegDurationMs(segmentCount: number): number {
  * Compute a phase-driven animation frame along N cubic segments
  * (N=2 for App -> Rule -> Node/Direct, N=3 for App -> Rule -> Relay -> Landing).
  *
- * Shared across all connection animations (Yellow, Black, Cocoa, and future actors):
- * - 'outbound': runs left-to-right (facing = 1, hasMeat = false) into destination station.
- * - 'waiting': rests at destination station holding destination glow until return data arrives.
- * - 'returning': runs right-to-left along the same route (facing = -1, hasMeat = true), then departs (done = true).
+ * Shared across all connection animations (Yellow, Black, Cocoa, and Crab):
+ * - 'outbound': runs left-to-right (facing = 1, white bone / cup-less) up to the destination wire end.
+ * - 'waiting': stops visibly at the outer destination wire end (facing = 1, white bone / cup-less, stationary)
+ *   holding destination glow until real return data arrives.
+ * - 'returning': starts from the waiting spot and runs right-to-left along the same route
+ *   (facing = -1, meat bone / teacup), then departs cleanly (done = true).
  */
 export function computeStageAnimationFrame(
   segments: readonly CubicSegment[],
@@ -835,6 +1003,7 @@ export function computeStageAnimationFrame(
   }
 
   const dashSpan = 6.8 * 3 * n;
+  const lastSeg = segments[n - 1];
 
   if (phase === 'waiting') {
     const waitMs =
@@ -846,17 +1015,18 @@ export function computeStageAnimationFrame(
     stationGlows[n] = options.reducedMotion
       ? 0.65
       : 0.65 + 0.2 * Math.sin((waitMs / 1000) * Math.PI * 1.2);
+    const waitPose = buildStationaryWaitPose(lastSeg, dogStyle);
     return {
       phase: 'waiting',
       dashOffset: (-dashSpan).toFixed(2),
-      showDog: false,
-      opacity: 0,
+      showDog: true,
+      opacity: 1,
       hasMeat: false,
-      actorTransform: 'translate(0, 0)',
+      actorTransform: waitPose.actorTransform,
       facing: 1,
-      slopeDir: 0,
-      stride: null,
-      crab: null,
+      slopeDir: waitPose.slopeDir,
+      stride: waitPose.stride,
+      crab: waitPose.crab,
       stationGlows,
       phaseDone: false,
       done: false,
@@ -884,10 +1054,26 @@ export function computeStageAnimationFrame(
   if (progress >= 1) {
     if (!isReturn) {
       stationGlows[n] = 0.65;
+      const waitPose = buildStationaryWaitPose(lastSeg, dogStyle);
+      return {
+        phase,
+        dashOffset: (-dashSpan).toFixed(2),
+        showDog: true,
+        opacity: 1,
+        hasMeat: false,
+        actorTransform: waitPose.actorTransform,
+        facing: 1,
+        slopeDir: waitPose.slopeDir,
+        stride: waitPose.stride,
+        crab: waitPose.crab,
+        stationGlows,
+        phaseDone: true,
+        done: false,
+      };
     }
     return {
       phase,
-      dashOffset: (isReturn ? 0 : -dashSpan).toFixed(2),
+      dashOffset: '0.00',
       showDog: false,
       opacity: 0,
       hasMeat,
@@ -898,33 +1084,46 @@ export function computeStageAnimationFrame(
       crab: null,
       stationGlows,
       phaseDone: true,
-      done: isReturn,
+      done: true,
     };
   }
 
   if (options.reducedMotion) {
-    const segIdx = isReturn ? 0 : n - 1;
-    const s = isReturn ? 0.48 : 0.52;
-    const pos = sampleSeg(segments[segIdx], s, facing);
-    const fadeOut = progress > 0.78 ? clamp(1 - (progress - 0.78) / 0.22, 0, 1) : 1;
-    if (isReturn) {
-      stationGlows[0] = 0.65 * fadeOut;
-    } else {
+    if (!isReturn) {
       stationGlows[n] = 0.65;
+      const waitPose = buildStationaryWaitPose(lastSeg, dogStyle);
+      return {
+        phase,
+        dashOffset: (-dashSpan).toFixed(2),
+        showDog: true,
+        opacity: 1,
+        hasMeat: false,
+        actorTransform: waitPose.actorTransform,
+        facing: 1,
+        slopeDir: waitPose.slopeDir,
+        stride: waitPose.stride,
+        crab: waitPose.crab,
+        stationGlows,
+        phaseDone: false,
+        done: false,
+      };
     }
+    const pos = sampleSeg(segments[0], 0.48, -1);
+    const fadeOut = progress > 0.78 ? clamp(1 - (progress - 0.78) / 0.22, 0, 1) : 1;
+    stationGlows[0] = 0.65 * fadeOut;
     return {
       phase,
-      dashOffset: (isReturn ? 0 : -dashSpan).toFixed(2),
+      dashOffset: '0.00',
       showDog: fadeOut > 0.001,
       opacity: fadeOut,
       hasMeat,
       actorTransform: isCrab
-        ? `translate(${pos.x.toFixed(2)}, ${pos.y.toFixed(2)}) scale(${facing}, 1)`
-        : `translate(${pos.x.toFixed(2)}, ${pos.y.toFixed(2)}) rotate(${pos.deg.toFixed(2)}) scale(${facing}, 1)`,
-      facing,
+        ? `translate(${pos.x.toFixed(2)}, ${pos.y.toFixed(2)}) scale(-1, 1)`
+        : `translate(${pos.x.toFixed(2)}, ${pos.y.toFixed(2)}) rotate(${pos.deg.toFixed(2)}) scale(-1, 1)`,
+      facing: -1,
       slopeDir: pos.slopeDir,
-      stride: isCrab ? null : computeStrideFrame(0.25 * Math.PI * 2, pos.slopeDir, dogStyle),
-      crab: isCrab ? { pose: 'idle', hasCup: isReturn } : null,
+      stride: isCrab ? null : computeWaitingStrideFrame(pos.slopeDir, dogStyle),
+      crab: isCrab ? { pose: 'idle', hasCup: true } : null,
       stationGlows,
       phaseDone: false,
       done: false,
@@ -940,11 +1139,14 @@ export function computeStageAnimationFrame(
   const uSlot = slotScaled - slotIdx;
 
   const runRatio = 0.84;
+  const outboundFinalRunRatio = 0.76;
   const segIdx = isReturn ? n - 1 - slotIdx : slotIdx;
   const fromStation = isReturn ? segIdx + 1 : segIdx;
   const toStation = isReturn ? segIdx : segIdx + 1;
   const isFirstSegment = slotIdx === 0;
   const isFinalSegment = slotIdx === n - 1;
+  const isOutboundArrivalSeg = !isReturn && isFinalSegment;
+  const isReturnDepartureSeg = isReturn && isFirstSegment;
 
   let showDog = false;
   let opacity = 0;
@@ -953,16 +1155,27 @@ export function computeStageAnimationFrame(
   let stride: DogStrideFrame | null = null;
   let crab: CrabFrameState | null = null;
 
-  if (uSlot < runRatio) {
-    const local = uSlot / runRatio;
-    const s = isReturn ? 1.46 - local * 1.92 : -0.46 + local * 1.92;
+  const activeRunRatio = isOutboundArrivalSeg ? outboundFinalRunRatio : runRatio;
+
+  if (uSlot < activeRunRatio) {
+    const local = uSlot / activeRunRatio;
+    let s: number;
+    if (isOutboundArrivalSeg) {
+      const sWait = resolveWaitSegmentPosition(segments[segIdx], dogStyle);
+      s = lerp(-0.46, sWait, local);
+    } else if (isReturnDepartureSeg) {
+      const sWait = resolveWaitSegmentPosition(segments[segIdx], dogStyle);
+      s = lerp(sWait, -0.46, local);
+    } else {
+      s = isReturn ? 1.46 - local * 1.92 : -0.46 + local * 1.92;
+    }
     const pos = sampleSeg(segments[segIdx], s, facing);
 
     let edgeOpacity = 1;
-    if (isFirstSegment && local < 0.08) {
+    if (!isReturn && isFirstSegment && local < 0.08) {
       edgeOpacity = Math.min(edgeOpacity, clamp(local / 0.08, 0, 1));
     }
-    if (isFinalSegment && local > 0.9) {
+    if (isReturn && isFinalSegment && local > 0.9) {
       edgeOpacity = Math.min(edgeOpacity, clamp(1 - (local - 0.9) / 0.1, 0, 1));
     }
 
@@ -987,15 +1200,26 @@ export function computeStageAnimationFrame(
       stationGlows[fromStation] = (1 - local / 0.14) * 0.35;
     }
 
-    if (local > 0.82) {
+    if (isOutboundArrivalSeg) {
+      if (local > 0.75) {
+        stationGlows[toStation] = Math.sin(((local - 0.75) / 0.25) * Math.PI * 0.5) * 0.65;
+      }
+    } else if (local > 0.82) {
       stationGlows[toStation] = Math.sin(((local - 0.82) / 0.18) * Math.PI * 0.5);
     }
+  } else if (isOutboundArrivalSeg) {
+    const waitPose = buildStationaryWaitPose(segments[segIdx], dogStyle);
+    showDog = true;
+    opacity = 1;
+    actorTransform = waitPose.actorTransform;
+    slopeDir = waitPose.slopeDir;
+    stride = waitPose.stride;
+    crab = waitPose.crab;
+    stationGlows[toStation] = 0.65;
   } else {
     const pauseLocal = (uSlot - runRatio) / (1 - runRatio);
     if (!isFinalSegment) {
       stationGlows[toStation] = Math.sin(pauseLocal * Math.PI) * 0.65 + 0.35;
-    } else if (!isReturn) {
-      stationGlows[toStation] = 0.65 + 0.35 * Math.sin(pauseLocal * Math.PI);
     } else {
       stationGlows[toStation] = Math.sin((1 - pauseLocal) * Math.PI * 0.5) * 0.9;
     }

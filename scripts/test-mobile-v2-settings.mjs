@@ -7167,14 +7167,49 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   const outArrived = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'outbound', 1, 'yellow');
   assert.equal(outArrived.phaseDone, true, 'outbound arrival marks phaseDone so state machine transitions to waiting or returning');
   assert.equal(outArrived.done, false, 'outbound arrival must NOT end the run immediately');
+  assert.equal(outArrived.showDog, true, 'actor remains visible at destination wire end on outbound arrival');
+  assert.equal(outArrived.opacity, 1);
+  assert.equal(outArrived.hasMeat, false);
   assert.ok(outArrived.stationGlows[2] > 0.5, 'destination station glows smoothly upon outbound arrival');
 
+  const waitYellow0 = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'waiting', 0, 'yellow', { waitElapsedMs: 0 });
   const waitYellow = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'waiting', 0, 'yellow', { waitElapsedMs: 60_000 });
-  assert.equal(waitYellow.showDog, false);
-  assert.equal(waitYellow.hasMeat, false);
+  assert.equal(waitYellow.showDog, true, 'waiting dog must remain visible at destination');
+  assert.equal(waitYellow.opacity, 1);
+  assert.equal(waitYellow.facing, 1);
+  assert.equal(waitYellow.hasMeat, false, 'waiting dog keeps clean white bone until return data arrives');
+  assert.ok(waitYellow.stride?.legs.ff.fill.startsWith('M '));
+  assert.equal(waitYellow.actorTransform, outArrived.actorTransform, 'outbound arrival hands off seamlessly into waiting position');
+  assert.equal(waitYellow.actorTransform, waitYellow0.actorTransform, 'waiting dog stays stationary without pacing or jumping');
+  assert.deepEqual(waitYellow.stride, waitYellow0.stride, 'waiting dog holds calm 4-paw stance without stepping');
   assert.equal(waitYellow.phaseDone, false, 'waiting must never expire on a timer');
   assert.equal(waitYellow.done, false);
   assert.ok(waitYellow.stationGlows[2] > 0.3, 'destination station holds waiting glow while awaiting return data');
+  const lastNormalSeg = normalModel.flowRoutes.n1.segments[normalModel.flowRoutes.n1.segments.length - 1];
+  const waitYellowMatch = waitYellow.actorTransform.match(/^translate\(([-\d.]+),\s*([-\d.]+)\)/);
+  assert.ok(waitYellowMatch, 'waiting dog transform must expose coordinates');
+  const waitYellowX = Number(waitYellowMatch[1]);
+  assert.ok(
+    waitYellowX > lastNormalSeg[0].x && waitYellowX < lastNormalSeg[3].x - 1,
+    `waiting dog x=${waitYellowX} must sit on the final wire outside the destination card [${lastNormalSeg[0].x}, ${lastNormalSeg[3].x - 1}]`,
+  );
+
+  // Returning starts directly from the exact waiting spot with opacity 1, facing left, carrying meat bone
+  const retYellowStart = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'returning', 0, 'yellow');
+  assert.equal(retYellowStart.showDog, true);
+  assert.equal(retYellowStart.opacity, 1);
+  assert.equal(retYellowStart.facing, -1);
+  assert.equal(retYellowStart.hasMeat, true);
+  const retYellowStartMatch = retYellowStart.actorTransform.match(/^translate\(([-\d.]+),\s*([-\d.]+)\)/);
+  assert.ok(retYellowStartMatch);
+  assert.equal(retYellowStartMatch[1], waitYellowMatch[1], 'returning starts from exact waiting x');
+  assert.equal(retYellowStartMatch[2], waitYellowMatch[2], 'returning starts from exact waiting y');
+
+  const waitBlack = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'waiting', 0, 'black', { waitElapsedMs: 15_000 });
+  assert.equal(waitBlack.showDog, true);
+  assert.equal(waitBlack.opacity, 1);
+  assert.equal(waitBlack.hasMeat, false);
+  assert.match(waitBlack.stride?.earTransform ?? '', /^translate\(2\.4, /);
 
   const retBlack = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'returning', 0.21, 'black');
   assert.equal(retBlack.showDog, true);
@@ -7203,6 +7238,13 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.equal((outBrown.stride?.legs.fh.fill.match(/ Q /g) ?? []).length, 4, 'third dog hind leg must use leg-fixed rounded joints on both sides');
   assert.notEqual(outBrown.stride?.legs.fh.fill, outYellow.stride?.legs.fh.fill, 'third dog uses leg-fixed kinematics without modifying yellow/black');
 
+  const waitBrown = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'waiting', 0, 'brown', { waitElapsedMs: 20_000 });
+  assert.equal(waitBrown.showDog, true, 'waiting Cocoa dog must remain visible at destination');
+  assert.equal(waitBrown.opacity, 1);
+  assert.equal(waitBrown.hasMeat, false);
+  assert.match(waitBrown.stride?.earTransform ?? '', /^translate\(2\.0, /);
+  assert.equal((waitBrown.stride?.legs.ff.fill.match(/ Q /g) ?? []).length, 4);
+
   const retBrown = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'returning', 0.71, 'brown');
   assert.equal(retBrown.showDog, true);
   assert.equal(retBrown.facing, -1);
@@ -7213,7 +7255,7 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.equal(chainBrown.facing, -1);
   assert.equal(chainBrown.hasMeat, true);
 
-  // Fourth connection animation ('crab' / Crab): outbound without cup, waiting at destination, return with cup, upright front-3/4 walking (no jump, no rotation)
+  // Fourth connection animation ('crab' / Crab): outbound without cup, waiting visibly at destination without cup, return with cup, upright front-3/4 walking (no jump, no rotation)
   const outCrab = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'outbound', 0.21, 'crab');
   assert.equal(outCrab.showDog, true);
   assert.equal(outCrab.facing, 1);
@@ -7223,11 +7265,45 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.match(outCrab.actorTransform, /^translate\([^)]+\) scale\(1, 1\)$/, 'crab stays upright front-3/4 outbound without tilt');
   assert.doesNotMatch(outCrab.actorTransform, /rotate\(/);
 
+  const outCrabArrived = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'outbound', 1, 'crab');
+  assert.equal(outCrabArrived.showDog, true);
+  assert.equal(outCrabArrived.opacity, 1);
+  assert.deepEqual(outCrabArrived.crab, { pose: 'idle', hasCup: false });
+  assert.equal(outCrabArrived.phaseDone, true);
+  assert.equal(outCrabArrived.done, false);
+
+  const waitCrab0 = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'waiting', 0, 'crab', { waitElapsedMs: 0 });
   const waitCrab = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'waiting', 0, 'crab', { waitElapsedMs: 12_000 });
-  assert.equal(waitCrab.showDog, false);
-  assert.equal(waitCrab.crab, null);
+  assert.equal(waitCrab.showDog, true, 'waiting crab must stay visible at destination');
+  assert.equal(waitCrab.opacity, 1);
+  assert.equal(waitCrab.facing, 1);
+  assert.equal(waitCrab.hasMeat, false);
+  assert.equal(waitCrab.stride, null);
+  assert.deepEqual(waitCrab.crab, { pose: 'idle', hasCup: false }, 'waiting crab stays cup-less and stationary');
+  assert.match(waitCrab.actorTransform, /^translate\([^)]+\) scale\(1, 1\)$/);
+  assert.doesNotMatch(waitCrab.actorTransform, /rotate\(/);
+  assert.equal(waitCrab.actorTransform, outCrabArrived.actorTransform, 'outbound arrival matches waiting spot continuously');
+  assert.equal(waitCrab.actorTransform, waitCrab0.actorTransform, 'waiting crab never paces or jumps while waiting');
   assert.equal(waitCrab.phaseDone, false);
+  assert.equal(waitCrab.done, false);
   assert.ok(waitCrab.stationGlows[2] > 0.3);
+  const waitCrabMatch = waitCrab.actorTransform.match(/^translate\(([-\d.]+),\s*([-\d.]+)\)/);
+  assert.ok(waitCrabMatch);
+  const waitCrabX = Number(waitCrabMatch[1]);
+  assert.ok(
+    waitCrabX + 10.75 <= lastNormalSeg[3].x - 1 && waitCrabX - 10.5 >= lastNormalSeg[0].x + 1,
+    `waiting crab x=${waitCrabX} must stay fully outside destination card inside [${lastNormalSeg[0].x + 1}, ${lastNormalSeg[3].x - 1}]`,
+  );
+
+  const retCrabStart = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'returning', 0, 'crab');
+  assert.equal(retCrabStart.showDog, true);
+  assert.equal(retCrabStart.opacity, 1);
+  assert.equal(retCrabStart.facing, -1);
+  assert.deepEqual(retCrabStart.crab, { pose: 'idle', hasCup: true });
+  const retCrabStartMatch = retCrabStart.actorTransform.match(/^translate\(([-\d.]+),\s*([-\d.]+)\)/);
+  assert.ok(retCrabStartMatch);
+  assert.equal(retCrabStartMatch[1], waitCrabMatch[1], 'crab return starts from exact waiting x');
+  assert.equal(retCrabStartMatch[2], waitCrabMatch[2], 'crab return starts from exact waiting y');
 
   const retCrab = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'returning', 0.21, 'crab');
   assert.equal(retCrab.showDog, true);
@@ -7249,18 +7325,29 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   );
   assert.deepEqual([...crabPoses].sort(), ['idle', 'walk1', 'walk2']);
 
-  // Reduced motion for crab preserves cup-less outbound & with-cup return
+  // Reduced motion for crab preserves cup-less outbound, visible cup-less wait, & with-cup return
   const rmCrabOut = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'outbound', 0.4, 'crab', { reducedMotion: true });
+  assert.equal(rmCrabOut.showDog, true);
+  assert.equal(rmCrabOut.opacity, 1);
   assert.deepEqual(rmCrabOut.crab, { pose: 'idle', hasCup: false });
+  const rmCrabWait = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'waiting', 0, 'crab', { reducedMotion: true, waitElapsedMs: 10_000 });
+  assert.equal(rmCrabWait.showDog, true);
+  assert.equal(rmCrabWait.opacity, 1);
+  assert.deepEqual(rmCrabWait.crab, { pose: 'idle', hasCup: false });
+  assert.equal(rmCrabWait.stationGlows[2], 0.65);
   const rmCrabRet = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'returning', 0.4, 'crab', { reducedMotion: true });
   assert.deepEqual(rmCrabRet.crab, { pose: 'idle', hasCup: true });
   assert.equal(rmCrabRet.facing, -1);
 
-  // Reduced motion preserves outbound -> waiting (steady glow) -> returning (with meat) -> done
+  // Reduced motion preserves outbound -> visible waiting (steady glow, white bone) -> returning (with meat) -> done
   const rmOut = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'outbound', 0.4, 'brown', { reducedMotion: true });
   assert.equal(rmOut.showDog, true);
   assert.equal(rmOut.hasMeat, false);
   const rmWait = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'waiting', 0, 'brown', { reducedMotion: true, waitElapsedMs: 10_000 });
+  assert.equal(rmWait.showDog, true);
+  assert.equal(rmWait.opacity, 1);
+  assert.equal(rmWait.hasMeat, false);
+  assert.ok(rmWait.stride !== null);
   assert.equal(rmWait.phaseDone, false);
   assert.equal(rmWait.done, false);
   assert.equal(rmWait.stationGlows[2], 0.65);

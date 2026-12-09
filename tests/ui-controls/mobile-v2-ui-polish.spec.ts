@@ -478,11 +478,19 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(waitDog).toHaveAttribute('data-run-phase', 'waiting', { timeout: 4000 });
     await expect(waitDog).toHaveAttribute('data-waiting-station', 'node:direct');
     await expect(stage).toHaveAttribute('data-waiting-dog-count', '1');
+    await expect(waitDog).toHaveAttribute('opacity', '1.000');
+    await expect(waitDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '0');
+    const waitDogTransform1 = (await waitDog.getAttribute('transform')) ?? '';
+    expect(waitDogTransform1).toContain('scale(1, 1)');
     const directCard = stage.locator('[data-stage-card="node"][data-stage-card-id="node:direct"]');
     const waitShadow = await directCard.evaluate((el) => el.style.boxShadow);
     expect(waitShadow).toContain('var(--m-stage-active-shadow)');
+    const directCardBox = await directCard.boundingBox();
+    const waitDogBox = await waitDog.boundingBox();
+    expect(directCardBox && waitDogBox).toBeTruthy();
+    expect(waitDogBox!.x + waitDogBox!.width).toBeLessThanOrEqual(directCardBox!.x + 1);
 
-    // Upload-only update + waiting 700ms must stay 'waiting' (never returns on upload or fixed timer)
+    // Upload-only update + waiting 700ms must stay 'waiting', remain visible & stationary (never returns on upload or fixed timer)
     await pushConnections([
       existingProxy,
       existingDirect,
@@ -491,6 +499,10 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await page.waitForTimeout(700);
     await expect(waitDog).toHaveAttribute('data-run-phase', 'waiting');
     await expect(waitDog).toHaveAttribute('data-waiting-station', 'node:direct');
+    await expect(waitDog).toHaveAttribute('opacity', '1.000');
+    await expect(waitDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '0');
+    const waitDogTransform2 = (await waitDog.getAttribute('transform')) ?? '';
+    expect(waitDogTransform2).toBe(waitDogTransform1);
 
     // 3. Return data arrives (bytesDown increases 0 -> 4096, without explicit throughputDownBps): immediately starts returning along the SAME route with meat-bone
     await pushConnections([
@@ -756,13 +768,33 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     expect(outTransform).toContain('scale(1, 1)');
     expect(outTransform).not.toContain('rotate(');
 
-    // Finishes outbound and WAITS at destination (no return data yet)
+    // Finishes outbound and WAITS VISIBLY at destination (no return data yet, still cup-less & stationary)
     await expect(crabActor).toHaveAttribute('data-run-phase', 'waiting', { timeout: 4000 });
     await expect(crabActor).toHaveAttribute('data-waiting-station', 'node:日本 02');
+    await expect(crabActor).toHaveAttribute('opacity', '1.000');
+    await expect(crabActor).toHaveAttribute('data-crab-cup', 'false');
+    await expect(crabActor).toHaveAttribute('data-crab-pose', 'idle');
+    await expect(crabActor.locator('[data-crab-layer="nocup"]')).toHaveAttribute('opacity', '1');
+    await expect(crabActor.locator('[data-crab-layer="cup"]')).toHaveAttribute('opacity', '0');
+    const waitCrabTransform1 = (await crabActor.getAttribute('transform')) ?? '';
+    expect(waitCrabTransform1).toContain('scale(1, 1)');
+    expect(waitCrabTransform1).not.toContain('rotate(');
+    const jpCard = stage.locator('[data-stage-card="node"][data-stage-card-id="node:日本 02"]');
+    const jpCardBox = await jpCard.boundingBox();
+    const waitCrabBox = await crabActor.locator('[data-crab-layer="nocup"]').boundingBox();
+    expect(jpCardBox && waitCrabBox).toBeTruthy();
+    expect(waitCrabBox!.width).toBeGreaterThan(10);
+    expect(waitCrabBox!.x).toBeLessThan(jpCardBox!.x);
+
     await page.waitForTimeout(450);
     await expect(crabActor).toHaveAttribute('data-run-phase', 'waiting');
+    await expect(crabActor).toHaveAttribute('opacity', '1.000');
+    await expect(crabActor).toHaveAttribute('data-crab-cup', 'false');
+    await expect(crabActor).toHaveAttribute('data-crab-pose', 'idle');
+    const waitCrabTransform2 = (await crabActor.getAttribute('transform')) ?? '';
+    expect(waitCrabTransform2).toBe(waitCrabTransform1);
 
-    // Return data arrives -> immediately starts RETURNING along the exact same route WITH teacup (mirrored front-3/4)
+    // Return data arrives -> immediately starts RETURNING from the waiting spot along the exact same route WITH teacup (mirrored front-3/4)
     await pushConnections([
       existingYt,
       existingIg,
@@ -779,6 +811,31 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
 
     // Departs cleanly after returning without looping
     await expect(crabActor).toHaveCount(0, { timeout: 4500 });
+    await expect(stage).toHaveAttribute('data-active-dog-count', '0');
+
+    // 3. Closing a waiting connection without return data removes the waiting crab cleanly without faking a return
+    const closedCrabFlow = {
+      flowId: 'live-crab-closed-2',
+      targetHost: 'youtube.com',
+      targetPort: 443,
+      network: 'tcp',
+      matchedRule: '流媒体',
+      outboundTag: '香港 01',
+      policyTag: '流媒体',
+      processName: 'YouTube',
+      bytesDown: 0,
+      bytesUp: 320,
+      throughputDownBps: 0,
+      startedAtUnixMs: Date.now(),
+      durationMs: 100,
+    };
+    await pushConnections([existingYt, existingIg, closedCrabFlow]);
+    const closedActor = stage.locator('[data-dog-actor][data-flow-id="live-crab-closed-2"]');
+    await expect(closedActor).toHaveAttribute('data-run-phase', 'waiting', { timeout: 4000 });
+    await expect(closedActor).toHaveAttribute('opacity', '1.000');
+    await expect(closedActor).toHaveAttribute('data-crab-cup', 'false');
+    await pushConnections([existingYt, existingIg]);
+    await expect(closedActor).toHaveCount(0, { timeout: 1000 });
     await expect(stage).toHaveAttribute('data-active-dog-count', '0');
   });
 });
