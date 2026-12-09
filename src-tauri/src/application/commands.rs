@@ -145,6 +145,7 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         core_config_commands::core_config_export_active,
         core_config_commands::core_download_latest,
         gui_core_commands::gui_core_overview,
+        gui_core_commands::gui_app_build_info,
         gui_core_commands::gui_client_core_snapshot,
         gui_core_commands::gui_node_screen_snapshot,
         traffic_commands::gui_traffic_discover,

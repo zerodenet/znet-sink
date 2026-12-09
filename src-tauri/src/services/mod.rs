@@ -2,6 +2,7 @@ pub mod android_app_update;
 pub mod app_config;
 pub mod app_database;
 pub(crate) mod atomic_file;
+pub mod build_info;
 pub mod builtin_rules;
 pub mod bypass;
 pub mod capability;

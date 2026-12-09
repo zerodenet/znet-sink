@@ -584,6 +584,7 @@
                 {#each plan.subtractedCidrs as item (`${item.endpointTag}:${item.cidr}`)}
                   <button
                     type="button"
+                    data-slot="surface-button"
                     class="effective-chip subtracted"
                     onclick={() => store.openEndpointPolicyEditor(item.endpointTag)}
                     title="点击编辑该端点接管策略"

@@ -27,9 +27,10 @@ const appConfigModel = read('src-tauri/src/models/app_config.rs');
 
 assert.ok(
   configSignal.includes('revision = $state(0)')
-    && configSignal.includes('markChanged(activeSourceMayHaveChanged = false)')
+    && configSignal.includes('markChanged(activeSourceMayHaveChanged = false, origin?: object)')
+    && configSignal.includes('listener({ origin })')
     && configSignal.includes('onActiveChanged('),
-  'proxy configs should expose one shared reactive revision across Lite and Pro surfaces',
+  'proxy configs should expose one shared reactive revision and origin-aware active listener across Lite and Pro surfaces',
 );
 
 assert.ok(

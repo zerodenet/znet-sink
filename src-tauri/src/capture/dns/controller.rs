@@ -69,20 +69,38 @@ async fn verify_probe_with_retry(
     Err(last_error.unwrap_or_else(|| AppError::internal("DNS 探测失败，未修改系统 DNS")))
 }
 
+const UNHEALTHY_TEARDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(12);
+
 async fn reconcile(
     state: &crate::state::app_state::AppState,
     tun: GuiTunStatus,
     pid: u32,
     options: CoreIpcOptions,
     probe_retries: &mut Option<(Target, std::time::Instant, u8)>,
+    unhealthy_since: &mut Option<std::time::Instant>,
 ) -> AppResult<()> {
     if state.is_shutting_down() {
         return Ok(());
     }
     let candidate = target(&tun, pid);
     let Some(next) = (match candidate {
-        Ok(next) => next,
+        Ok(next) => {
+            *unhealthy_since = None;
+            next
+        }
         Err(error) => {
+            // Avoid churning OS DNS rules during brief TUN route-repair dips
+            // while an active DNS guardian is already installed for this child.
+            let guard_active_for_child = STATE.lock().ok().is_some_and(|s| {
+                s.guard.is_some() && s.target.as_ref().is_some_and(|t| t.pid == pid)
+            });
+            if guard_active_for_child && tun.enabled && tun.dns_hijack && !tun.healthy {
+                let started = *unhealthy_since.get_or_insert_with(std::time::Instant::now);
+                if started.elapsed() < UNHEALTHY_TEARDOWN_GRACE {
+                    return Ok(());
+                }
+            }
+            *unhealthy_since = None;
             *probe_retries = None;
             let message = error.message.clone();
             tokio::task::spawn_blocking(move || record_failure(&tun, pid, message))
@@ -91,6 +109,7 @@ async fn reconcile(
             return Err(error);
         }
     }) else {
+        *unhealthy_since = None;
         *probe_retries = None;
         return tokio::task::spawn_blocking(release)
             .await
@@ -163,14 +182,22 @@ async fn reconcile(
     if state.is_shutting_down() {
         return Ok(());
     }
+    // Re-check child ownership after unlocked probe before installing/updating
+    // OS DNS rules, and never starve global config/TUN mutations.
+    if state.runtime_host().owned_endpoint().map(|(p, _)| p) != Some(pid) {
+        return Ok(());
+    }
     let ensure_result = tokio::task::spawn_blocking(move || ensure(&tun, pid))
         .await
         .map_err(|e| AppError::internal(e.to_string()))?;
     if let Err(error) = &ensure_result {
-        // If an already-installed guardian exited unexpectedly on Windows/Linux
-        // (existing == true), schedule automatic backoff recovery rather than
-        // staying permanently latched in error.
-        if existing && error.message.contains("guardian exited") {
+        // Schedule automatic backoff recovery for transient guardian exits or
+        // install timeouts without ever re-prompting on explicit user cancellation.
+        let retryable = error.code != "authorization_cancelled"
+            && ((existing && error.message.contains("guardian exited"))
+                || error.message.contains("超时")
+                || error.message.contains("timeout"));
+        if retryable {
             let next_count = match probe_retries.as_ref() {
                 Some((t, _, count)) if t == &next => count.saturating_add(1),
                 _ => 1,
@@ -181,22 +208,29 @@ async fn reconcile(
     ensure_result
 }
 
-/// Reconcile profile-owned and command-owned TUN with the same operation lock.
+/// Reconcile profile-owned and command-owned TUN without holding the global
+/// `proxy_config_operation` lock across slow UDP probes or OS helper installs.
 /// Only the GUI's current child can authorize a DNS resolver installation.
 pub(crate) fn spawn(app: tauri::AppHandle) {
     use tauri::Manager;
     tauri::async_runtime::spawn(async move {
         let mut last_error = None;
         let mut probe_retries: Option<(Target, std::time::Instant, u8)> = None;
+        let mut unhealthy_since: Option<std::time::Instant> = None;
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             let state = app.state::<crate::state::app_state::AppState>();
             if state.is_shutting_down() {
                 break;
             }
-            let Ok(_operation) = state.proxy_config_operation().try_lock() else {
-                continue;
-            };
+            // Skip polling while a config/TUN mutation actively holds the lock,
+            // then release immediately so DNS probing/install never starves
+            // user config edits or shutdown.
+            {
+                let Ok(_operation) = state.proxy_config_operation().try_lock() else {
+                    continue;
+                };
+            }
             if state.is_shutting_down() {
                 break;
             }
@@ -209,13 +243,22 @@ pub(crate) fn spawn(app: tauri::AppHandle) {
                 };
                 match observe_tun_once(options.clone()).await {
                     Ok(tun) => {
-                        reconcile(state.inner(), tun, pid, options, &mut probe_retries).await
+                        reconcile(
+                            state.inner(),
+                            tun,
+                            pid,
+                            options,
+                            &mut probe_retries,
+                            &mut unhealthy_since,
+                        )
+                        .await
                     }
                     // An IPC timeout is unknown, not permission to rewrite DNS.
                     Err(error) => Err(error),
                 }
             } else {
                 probe_retries = None;
+                unhealthy_since = None;
                 tokio::task::spawn_blocking(release)
                     .await
                     .unwrap_or_else(|e| Err(AppError::internal(e.to_string())))

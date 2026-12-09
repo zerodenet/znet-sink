@@ -45,10 +45,23 @@ function assertOk(result, label) {
   );
 }
 
+function resolveBashBinary() {
+  if (process.platform !== 'win32') return 'bash';
+  for (const candidate of [
+    'C:\\Program Files\\Git\\bin\\bash.exe',
+    'C:\\Program Files\\Git\\usr\\bin\\bash.exe',
+  ]) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return 'bash';
+}
+
+const BASH_BIN = resolveBashBinary();
+
 // 1. Validate shell syntax, executable permissions, and DMG branding assets.
 for (const scriptPath of [INSTALL_SCRIPT, HELPER_SCRIPT, FIX_COMMAND]) {
   assert.ok(existsSync(scriptPath), `missing script: ${scriptPath}`);
-  assertOk(runCommand('bash', ['-n', scriptPath]), `bash -n ${scriptPath}`);
+  assertOk(runCommand(BASH_BIN, ['-n', scriptPath]), `bash -n ${scriptPath}`);
   if (process.platform !== 'win32') {
     const mode = statSync(scriptPath).mode;
     assert.ok((mode & 0o111) !== 0, `${scriptPath} must be executable`);
@@ -88,7 +101,7 @@ assert.match(readmeText, /已损坏修复/, 'README.md must mention in-DMG repai
 assert.match(readmeText, /https:\/\/docs\.zerodenet\.org/, 'README.md must link to docs.zerodenet.org');
 
 // 3. Validate install-macos.sh CLI flags and release JSON resolution.
-const helpRes = runCommand('bash', [INSTALL_SCRIPT, '--help']);
+const helpRes = runCommand(BASH_BIN, [INSTALL_SCRIPT, '--help']);
 assertOk(helpRes, 'install-macos.sh --help');
 assert.match(helpRes.stdout, /--prerelease/);
 assert.match(helpRes.stdout, /--dmg/);
@@ -115,7 +128,7 @@ try {
     }),
   );
 
-  const armDryRun = runCommand('bash', [INSTALL_SCRIPT, '--dry-run', '--arch', 'aarch64', '--dest', '/tmp/custom-apps'], {
+  const armDryRun = runCommand(BASH_BIN, [INSTALL_SCRIPT, '--dry-run', '--arch', 'aarch64', '--dest', '/tmp/custom-apps'], {
     env: { ...process.env, ZNET_SINK_RELEASE_JSON_FILE: singleReleaseFixture },
   });
   assertOk(armDryRun, 'install-macos.sh --dry-run aarch64');
@@ -124,7 +137,7 @@ try {
   assert.match(armDryRun.stdout, /^asset=ZNet\.Sink_0\.0\.2_aarch64\.dmg$/m);
   assert.match(armDryRun.stdout, /^dest=\/tmp\/custom-apps\/ZNet Sink\.app$/m);
 
-  const x64DryRun = runCommand('bash', [INSTALL_SCRIPT, '--dry-run', '--arch', 'x64'], {
+  const x64DryRun = runCommand(BASH_BIN, [INSTALL_SCRIPT, '--dry-run', '--arch', 'x64'], {
     env: { ...process.env, ZNET_SINK_RELEASE_JSON_FILE: singleReleaseFixture },
   });
   assertOk(x64DryRun, 'install-macos.sh --dry-run x64');
@@ -160,7 +173,7 @@ try {
     ]),
   );
 
-  const listDryRun = runCommand('bash', [INSTALL_SCRIPT, '--dry-run', '--arch', 'aarch64'], {
+  const listDryRun = runCommand(BASH_BIN, [INSTALL_SCRIPT, '--dry-run', '--arch', 'aarch64'], {
     env: { ...process.env, ZNET_SINK_RELEASE_JSON_FILE: listReleaseFixture },
   });
   assertOk(listDryRun, 'install-macos.sh --dry-run release array skips draft');
@@ -169,7 +182,7 @@ try {
 
   // 4. On macOS, run real JXA fallback, codesign, 2x2 DMG enrichment, and local install tests.
   if (process.platform === 'darwin') {
-    const jxaDryRun = runCommand('bash', [INSTALL_SCRIPT, '--dry-run', '--arch', 'aarch64'], {
+    const jxaDryRun = runCommand(BASH_BIN, [INSTALL_SCRIPT, '--dry-run', '--arch', 'aarch64'], {
       env: {
         PATH: '/usr/bin:/bin',
         HOME: process.env.HOME || '/tmp',
@@ -207,11 +220,11 @@ try {
     chmodSync(execPath, 0o755);
     symlinkSync('/Applications', join(stagingDir, 'Applications'));
 
-    const signRes = runCommand('bash', [HELPER_SCRIPT, 'verify-sign', '--ensure-adhoc', appDir]);
+    const signRes = runCommand(BASH_BIN, [HELPER_SCRIPT, 'verify-sign', '--ensure-adhoc', appDir]);
     assertOk(signRes, 'macos-package-helper.sh verify-sign --ensure-adhoc');
     assert.match(signRes.stdout, /Signature=adhoc/);
 
-    const verifyOnlyRes = runCommand('bash', [HELPER_SCRIPT, 'verify-sign', appDir]);
+    const verifyOnlyRes = runCommand(BASH_BIN, [HELPER_SCRIPT, 'verify-sign', appDir]);
     assertOk(verifyOnlyRes, 'macos-package-helper.sh verify-sign');
 
     const dmgPath = join(tempRoot, 'ZNet.Sink_0.0.2_test.dmg');
@@ -230,7 +243,7 @@ try {
       'hdiutil create test DMG',
     );
 
-    const enrichRes = runCommand('bash', [HELPER_SCRIPT, 'enrich-dmg', dmgPath], {
+    const enrichRes = runCommand(BASH_BIN, [HELPER_SCRIPT, 'enrich-dmg', dmgPath], {
       env: { ...process.env, ZNET_DMG_SKIP_FINDER_LAYOUT: '1' },
     });
     assertOk(enrichRes, 'macos-package-helper.sh enrich-dmg');
@@ -271,7 +284,7 @@ try {
       'attach synthetic quarantine to test DMG',
     );
     const destDir = join(tempRoot, 'Applications');
-    const installRes = runCommand('bash', [INSTALL_SCRIPT, '--dmg', dmgPath, '--dest', destDir]);
+    const installRes = runCommand(BASH_BIN, [INSTALL_SCRIPT, '--dmg', dmgPath, '--dest', destDir]);
     assertOk(installRes, 'install-macos.sh --dmg local install');
 
     const installedApp = join(destDir, 'ZNet Sink.app');
@@ -292,7 +305,7 @@ try {
         '-format', 'UDZO', invalidDmg]),
       'create a DMG with a damaged app signature',
     );
-    const refused = runCommand('bash', [INSTALL_SCRIPT, '--dmg', invalidDmg, '--dest', destDir]);
+    const refused = runCommand(BASH_BIN, [INSTALL_SCRIPT, '--dmg', invalidDmg, '--dest', destDir]);
     assert.notEqual(refused.status, 0, 'invalid signature must stop installation');
     assert.match(refused.stderr, /code signature verification failed/);
     assert.deepEqual(readFileSync(installedExecutable), installedContents);

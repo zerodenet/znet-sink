@@ -121,7 +121,7 @@ pub async fn system_proxy_reset(
 async fn ensure_core_ready(app_handle: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
     let adapter = ZeroAdapter::new();
     let opts = default_ipc_opts(state.inner());
-    if adapter.readiness_health(opts).await.is_ok() {
+    if matches!(adapter.readiness_health(opts).await, Ok(health) if health.healthy) {
         return Ok(());
     }
 

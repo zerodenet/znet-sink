@@ -187,7 +187,8 @@ pub fn import_from_str(current: &AppConfig, content: &str) -> AppResult<AppConfi
             cleanup_proxy_on_exit: Some(bundle.system_proxy.cleanup_proxy_on_exit),
             bypass_rules: Some(bundle.system_proxy.bypass_rules),
             tun: Some(AppTunConfigPatch {
-                enabled: Some(bundle.system_proxy.tun.enabled),
+                // Importing settings must never silently enable OS TUN capture.
+                enabled: Some(false),
                 name: Some(bundle.system_proxy.tun.name),
                 tag: Some(bundle.system_proxy.tun.tag),
                 addr: Some(bundle.system_proxy.tun.addr),

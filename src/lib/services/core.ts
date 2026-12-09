@@ -869,3 +869,31 @@ export async function setDebugCapture(enabled?: boolean): Promise<DebugCaptureSt
 export async function inspectPacketLedger(): Promise<import('$lib/features/storage-inspection/model').PacketLedgerInspection> {
   return invoke('gui_packet_ledger_inspect');
 }
+
+export interface ClientBuildIdentity {
+  version: string;
+  gitCommit: string;
+  gitDirty: boolean;
+  buildTimeUtc: string;
+  profile: string;
+  target: string;
+  pid: number;
+  executablePath: string | null;
+}
+
+export interface KernelBuildIdentity {
+  version: string | null;
+  executablePath: string | null;
+  pid: number | null;
+  running: boolean;
+  managed: boolean;
+}
+
+export interface AppBuildInfo {
+  client: ClientBuildIdentity;
+  kernel: KernelBuildIdentity;
+}
+
+export async function getAppBuildInfo(): Promise<AppBuildInfo> {
+  return invoke('gui_app_build_info');
+}

@@ -51,7 +51,23 @@ impl OnPhase for ConfigPhase {
     fn run(&self) -> AppResult<()> {
         let dir = data_dir()?;
         let db = Arc::new(AppDatabase::open_in(&dir)?);
-        let loaded = db.load_all()?;
+        let mut loaded = db.load_all()?;
+
+        // Always start with OS TUN capture intent OFF so an unclean exit or crash
+        // never auto-enables TUN on next launch; users explicitly toggle TUN on.
+        if loaded.app_config.system_proxy.tun.enabled {
+            loaded.app_config.system_proxy.tun.enabled = false;
+            if let Err(e) = db.save_app_config(&loaded.app_config) {
+                crate::services::logs::znet_log(
+                    None,
+                    crate::models::logs::LogLevel::Warn,
+                    format!(
+                        "failed to clear stale TUN enabled intent on startup: {}",
+                        e.message
+                    ),
+                );
+            }
+        }
 
         let builtin_rule_sets = builtin_rules::install_embedded_catalog(&db).unwrap_or_else(|e| {
             crate::services::logs::znet_log(

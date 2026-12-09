@@ -305,6 +305,11 @@ async fn submit(
                 &bundle.system_proxy.bypass,
             )
         });
+    // Kernel already accepted the switched profile; always close stale prior
+    // flows even if post-apply local system-proxy retarget reported an error.
+    if let Some((opts, boundary)) = switch_boundary {
+        profile_switch::reconcile(state, opts, boundary).await;
+    }
     if let Err(error) = finalize {
         return Err(AppError {
             code: "config_apply_uncertain",
@@ -314,10 +319,6 @@ async fn submit(
             ),
             details: None,
         });
-    }
-
-    if let Some((opts, boundary)) = switch_boundary {
-        profile_switch::reconcile(state, opts, boundary).await;
     }
 
     Ok(ApplyOutcome::succeeded(

@@ -69,3 +69,4 @@ export async function updateAppConfigWithOutcome(
 }
 
 export { clearDebugFrames, setDebugCapture } from '../../src/lib/services/core';
+export { getAppBuildInfo } from './config';

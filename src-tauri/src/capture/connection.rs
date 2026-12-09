@@ -26,6 +26,9 @@ pub async fn connect(
     state: State<'_, AppState>,
 ) -> AppResult<GuiConnectionStatus> {
     let _operation = state.proxy_config_operation().lock().await;
+    if state.is_shutting_down() {
+        return Err(AppError::internal("application is shutting down"));
+    }
     state.runtime_host().revise_proxy_intent();
     let active_proxy_config_id = active_proxy_config_id(state.inner())?;
 
@@ -91,12 +94,16 @@ pub async fn connect(
         )));
     }
 
-    let status = build_status(state.inner(), "connected", None)
-        .await
-        .map(|status| GuiConnectionStatus {
+    let status = match build_status(state.inner(), "connected", None).await {
+        Ok(status) => GuiConnectionStatus {
             active_proxy_config_id,
             ..status
-        })?;
+        },
+        Err(error) => {
+            cleanup_failed_connect(state.clone());
+            return Err(error);
+        }
+    };
     if !status.connected {
         cleanup_failed_connect(state.clone());
         return Err(AppError::internal(
@@ -160,11 +167,18 @@ async fn build_status(
     // Status polling must not undo an in-flight start/restart/upgrade that
     // deliberately preserves the owned proxy while its endpoint is replaced.
     if !core_available && system_proxy_owned {
-        match restore_idle_proxy(
-            state,
-            &process.state,
-            system_proxy_guard::disable_with_guard,
-        ) {
+        let process_state = process.state.clone();
+        let state_for_cleanup = state.clone();
+        let restored = tauri::async_runtime::spawn_blocking(move || {
+            restore_idle_proxy(
+                &state_for_cleanup,
+                &process_state,
+                system_proxy_guard::disable_with_guard,
+            )
+        })
+        .await
+        .unwrap_or_else(|e| Err(AppError::internal(format!("proxy cleanup worker: {e}"))));
+        match restored {
             Ok(true) => {
                 system_proxy = system_proxy::status_async().await.ok();
                 system_proxy_owned =

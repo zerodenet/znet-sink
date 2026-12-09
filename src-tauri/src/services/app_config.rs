@@ -36,12 +36,13 @@ pub async fn update_and_apply(
     state: &AppState,
     patch: AppConfigPatch,
 ) -> AppResult<(AppConfig, Option<ApplyOutcome>)> {
+    let _apply_guard = state.runtime_apply_lock().lock().await;
     let old = state.get_app_config()?;
     let next = prepare_update(&old, patch)?;
     if next == old {
         return Ok((next, None));
     }
-    commit_and_apply(state, old, next).await
+    commit_and_apply_locked(state, old, next).await
 }
 
 /// Shared atomic persistence + runtime-apply boundary for all `AppConfig`
@@ -195,7 +196,19 @@ fn reconcile_post_apply(
 }
 
 pub fn requires_runtime_apply(old: &AppConfig, next: &AppConfig) -> bool {
-    old.system_proxy != next.system_proxy
+    let tun_params_changed = old.system_proxy.tun.name != next.system_proxy.tun.name
+        || old.system_proxy.tun.tag != next.system_proxy.tun.tag
+        || old.system_proxy.tun.addr != next.system_proxy.tun.addr
+        || old.system_proxy.tun.secondary_addr != next.system_proxy.tun.secondary_addr
+        || old.system_proxy.tun.mtu != next.system_proxy.tun.mtu
+        || old.system_proxy.tun.include_cidrs != next.system_proxy.tun.include_cidrs
+        || old.system_proxy.tun.dual_stack != next.system_proxy.tun.dual_stack
+        || old.system_proxy.tun.dns_hijack != next.system_proxy.tun.dns_hijack;
+    // Exclude `tun.enabled` and `cleanup_proxy_on_exit` — neither changes the
+    // generated Zero runtime config, TUN parameters, or system proxy bypass.
+    old.system_proxy.local_proxy != next.system_proxy.local_proxy
+        || old.system_proxy.bypass_rules != next.system_proxy.bypass_rules
+        || tun_params_changed
         || old.dns != next.dns
         || old.user_endpoints != next.user_endpoints
         || old.core.url_test != next.core.url_test
@@ -453,6 +466,19 @@ mod tests {
     use crate::models::app_config::{AppConfigPatch, AppSystemProxyConfigPatch};
     use crate::models::proxy_config::ProxyConfig;
     use serde_json::json;
+
+    #[test]
+    fn toggling_tun_enabled_or_cleanup_on_exit_does_not_trigger_runtime_config_apply() {
+        let old = AppConfig::default();
+        let mut next = old.clone();
+        next.system_proxy.tun.enabled = !old.system_proxy.tun.enabled;
+        next.system_proxy.cleanup_proxy_on_exit = !old.system_proxy.cleanup_proxy_on_exit;
+        assert!(!requires_runtime_apply(&old, &next));
+
+        let mut next_mtu = old.clone();
+        next_mtu.system_proxy.tun.mtu = 1400;
+        assert!(requires_runtime_apply(&old, &next_mtu));
+    }
 
     #[tokio::test]
     async fn over_budget_bypass_rules_are_rejected_before_db_write() {

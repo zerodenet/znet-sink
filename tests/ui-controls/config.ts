@@ -741,3 +741,22 @@ export const getGuiObservationSnapshot = async () => ({
   activeToolJobs: [],
   toolRuntime: [],
 });
+export const getAppBuildInfo = async () => ({
+  client: {
+    version: '0.0.3-dev.202610131010',
+    gitCommit: 'fixture000001',
+    gitDirty: false,
+    buildTimeUtc: '2026-12-10T00:00:00Z',
+    profile: 'debug',
+    target: 'x86_64-pc-windows-msvc',
+    pid: 1000,
+    executablePath: null,
+  },
+  kernel: {
+    version: '0.0.3-dev.202612070823',
+    executablePath: null,
+    pid: null,
+    running: false,
+    managed: false,
+  },
+});

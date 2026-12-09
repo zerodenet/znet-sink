@@ -159,7 +159,6 @@ class CoreEventsService {
               });
             }
             void guiState.probeNetwork();
-            void guiState.refreshSelfTest();
             void guiState.refreshTunStatus?.();
           },
         );

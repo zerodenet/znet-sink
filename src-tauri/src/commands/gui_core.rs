@@ -199,6 +199,13 @@ pub async fn gui_traffic_snapshot(state: State<'_, AppState>) -> AppResult<GuiTr
 }
 
 #[tauri::command]
+pub async fn gui_app_build_info(
+    state: State<'_, AppState>,
+) -> AppResult<crate::services::build_info::AppBuildInfo> {
+    Ok(crate::services::build_info::app_build_info(state.inner()))
+}
+
+#[tauri::command]
 pub async fn gui_policy_groups(state: State<'_, AppState>) -> AppResult<Vec<GuiPolicyGroup>> {
     crate::services::policy_screen::snapshot(state.inner()).await
 }
@@ -210,6 +217,7 @@ pub async fn gui_select_policy(
     target_tag: String,
     expected_scope: Option<ClientScope>,
 ) -> AppResult<GuiPolicySelectionResult> {
+    let _operation = state.runtime_apply_lock().lock().await;
     state.ensure_client_scope(expected_scope.as_ref())?;
     let opts = default_opts(state.inner());
     let result = ZeroAdapter::new()
@@ -897,7 +905,7 @@ pub async fn gui_diagnostics(state: State<'_, AppState>) -> AppResult<serde_json
 async fn ensure_core_ready(app_handle: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
     let adapter = ZeroAdapter::new();
     let opts = default_opts(state.inner());
-    if adapter.readiness_health(opts).await.is_ok() {
+    if matches!(adapter.readiness_health(opts).await, Ok(health) if health.healthy) {
         return Ok(());
     }
 

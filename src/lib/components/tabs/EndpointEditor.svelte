@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import * as Dialog from '$lib/components/ui/dialog';
   import { Button } from '$lib/components/ui/button';
+  import { Choice } from '$lib/components/ui/choice';
   import { Input } from '$lib/components/ui/input';
   import { Switch } from '$lib/components/ui/switch';
   import * as SegmentedControl from '$lib/components/AppSegmentedControl';
@@ -284,11 +285,11 @@
           <div class="direction-row">
             <span class="dir-caption">允许方向</span>
             <label class="dir-check">
-              <input type="checkbox" bind:checked={draft.directions.inbound} disabled={busy || (draft.directions.inbound && !draft.directions.outbound)} />
+              <Choice bind:checked={draft.directions.inbound} disabled={busy || (draft.directions.inbound && !draft.directions.outbound)} />
               <span>允许入站</span>
             </label>
             <label class="dir-check">
-              <input type="checkbox" bind:checked={draft.directions.outbound} disabled={busy || (draft.directions.outbound && !draft.directions.inbound)} />
+              <Choice bind:checked={draft.directions.outbound} disabled={busy || (draft.directions.outbound && !draft.directions.inbound)} />
               <span>允许出站</span>
             </label>
           </div>

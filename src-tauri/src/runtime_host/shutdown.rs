@@ -42,6 +42,7 @@ pub async fn shutdown_managed_runtime(app_handle: AppHandle) {
             ));
         }
     }
+    crate::services::network_probe::stop_host_network_monitor();
     state.capabilities().shutdown();
     let _operation = tokio::time::timeout(
         std::time::Duration::from_secs(4),

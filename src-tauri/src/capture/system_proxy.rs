@@ -205,7 +205,7 @@ pub fn is_enabled_by_guard() -> AppResult<bool> {
     let marker = read_marker(&path).map_err(|error| {
         crate::errors::AppError::internal(format!("failed to read proxy marker: {error}"))
     })?;
-    let status = system_proxy::status()?;
+    let status = system_proxy::status_fresh()?;
     Ok(owns_endpoint(
         status.enabled,
         &status.host,
@@ -304,12 +304,17 @@ fn retarget_with_ops(
             return Err(error);
         }
         let rollback = apply(&marker.host, marker.port, &marker.bypass);
-        let _ = write(
-            &marker.host,
-            marker.port,
-            marker.previous.clone(),
-            &marker.bypass,
-        );
+        // Only revert the ownership marker when OS rollback actually succeeded.
+        // If rollback failed, keep the marker pointing at the newly written
+        // endpoint so later cleanup/disable can still reclaim the OS proxy.
+        if rollback.is_ok() {
+            let _ = write(
+                &marker.host,
+                marker.port,
+                marker.previous.clone(),
+                &marker.bypass,
+            );
+        }
         if let Err(rollback_error) = rollback {
             return Err(AppError::internal(format!(
                 "failed to retarget guarded system proxy: {}; rollback also failed: {}",

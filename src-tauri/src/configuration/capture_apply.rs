@@ -111,8 +111,11 @@ impl Backend for Live<'_> {
                 let pinned = &self.pinned;
                 pinned.verify().await?;
                 let status = pinned.control.tun_status().await?;
-                if status.enabled || !status.supported {
+                if status.enabled {
                     return Ok(());
+                }
+                if !status.supported {
+                    return Err(AppError::invalid_argument("当前内核或平台不支持 TUN 接管"));
                 }
                 runtime::prepare_tun_runtime().await?;
                 pinned.verify().await?;
