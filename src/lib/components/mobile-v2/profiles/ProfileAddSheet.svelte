@@ -90,7 +90,6 @@
 	let decryptPassword = $state('');
 	let reloadAfterUpdate = $state(true);
 	let probeAfterUpdate = $state(false);
-	let removeFailedNodesAfterProbe = $state(false);
 	let sendDeviceId = $state(false);
 	let preserveRules = $state(true);
 	let preferProfileDns = $state(false);
@@ -279,16 +278,6 @@
 
 	function handleProbeAfterUpdateChange(checked: boolean) {
 		probeAfterUpdate = checked;
-		if (!checked) {
-			removeFailedNodesAfterProbe = false;
-		}
-	}
-
-	function handleRemoveFailedNodesChange(checked: boolean) {
-		removeFailedNodesAfterProbe = checked;
-		if (checked) {
-			probeAfterUpdate = true;
-		}
 	}
 
 	function resetForm() {
@@ -304,7 +293,6 @@
 		decryptPassword = '';
 		reloadAfterUpdate = true;
 		probeAfterUpdate = false;
-		removeFailedNodesAfterProbe = false;
 		sendDeviceId = false;
 		preserveRules = true;
 		preferProfileDns = false;
@@ -409,7 +397,6 @@
 					decryptPassword: decryptPassword.trim() ? decryptPassword : undefined,
 					reloadAfterUpdate,
 					probeAfterUpdate,
-					removeFailedNodesAfterProbe: probeAfterUpdate ? removeFailedNodesAfterProbe : false,
 					sendDeviceId,
 					preserveRules,
 					preferProfileDns,
@@ -999,24 +986,7 @@
 							/>
 						</div>
 
-						<!-- 6. Remove Failed Nodes After Probe -->
-						<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
-							<div class="min-w-0 flex-1">
-								<div class="text-[15px] leading-[21px] font-normal text-m-text">自动移除延迟失败的节点</div>
-								<div class="mt-0.5 text-[12px] leading-[17px] font-normal text-m-muted">
-									测完自动删掉连不上的节点
-								</div>
-							</div>
-							<Switch
-								size="ios"
-								aria-label="自动移除延迟失败的节点"
-								checked={removeFailedNodesAfterProbe}
-								onCheckedChange={handleRemoveFailedNodesChange}
-								disabled={submitting}
-							/>
-						</div>
-
-						<!-- 7. Send Device ID -->
+						<!-- 6. Send Device ID -->
 						<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
 							<div class="min-w-0 flex-1">
 								<div class="text-[15px] leading-[21px] font-normal text-m-text">发送设备标识</div>
@@ -1032,7 +1002,7 @@
 							/>
 						</div>
 
-						<!-- 8. Fetch Site Icon -->
+						<!-- 7. Fetch Site Icon -->
 						<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
 							<div class="min-w-0 flex-1">
 								<div class="text-[15px] leading-[21px] font-normal text-m-text">获取网站图标</div>

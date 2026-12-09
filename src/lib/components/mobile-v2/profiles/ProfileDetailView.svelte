@@ -65,7 +65,6 @@
 	let draftClearDecryptPassword = $state(false);
 	let draftReloadAfterUpdate = $state(true);
 	let draftProbeAfterUpdate = $state(false);
-	let draftRemoveFailedNodesAfterProbe = $state(false);
 	let draftSendDeviceId = $state(false);
 	let draftPreserveRules = $state(true);
 	let draftPreferProfileDns = $state(false);
@@ -90,7 +89,6 @@
 			String(profile.hasDecryptPassword),
 			String(profile.reloadAfterUpdate),
 			String(profile.probeAfterUpdate),
-			String(profile.removeFailedNodesAfterProbe),
 			String(profile.sendDeviceId),
 			String(profile.preserveRules),
 			String(profile.preferProfileDns),
@@ -110,10 +108,6 @@
 			draftClearDecryptPassword = false;
 			draftReloadAfterUpdate = profile.reloadAfterUpdate ?? true;
 			draftProbeAfterUpdate = profile.probeAfterUpdate ?? false;
-			draftRemoveFailedNodesAfterProbe =
-				(profile.probeAfterUpdate ?? false)
-					? (profile.removeFailedNodesAfterProbe ?? false)
-					: false;
 			draftSendDeviceId = profile.sendDeviceId ?? false;
 			draftPreserveRules = profile.preserveRules ?? true;
 			draftPreferProfileDns = profile.preferProfileDns ?? false;
@@ -157,17 +151,6 @@
 	function handleProbeAfterUpdateChange(checked: boolean) {
 		clearSaveFeedback();
 		draftProbeAfterUpdate = checked;
-		if (!checked) {
-			draftRemoveFailedNodesAfterProbe = false;
-		}
-	}
-
-	function handleRemoveFailedNodesChange(checked: boolean) {
-		clearSaveFeedback();
-		draftRemoveFailedNodesAfterProbe = checked;
-		if (checked) {
-			draftProbeAfterUpdate = true;
-		}
 	}
 
 	function formatProfileTimestamp(updatedAtMs?: number | null, createdAtMs?: number | null): string {
@@ -214,10 +197,6 @@
 			if (draftClearDecryptPassword && Boolean(profile.hasDecryptPassword)) return true;
 			if (draftReloadAfterUpdate !== (profile.reloadAfterUpdate ?? true)) return true;
 			if (draftProbeAfterUpdate !== (profile.probeAfterUpdate ?? false)) return true;
-			const baseRemove = (profile.probeAfterUpdate ?? false)
-				? (profile.removeFailedNodesAfterProbe ?? false)
-				: false;
-			if (draftRemoveFailedNodesAfterProbe !== baseRemove) return true;
 			if (draftSendDeviceId !== (profile.sendDeviceId ?? false)) return true;
 			if (draftFetchSiteIcon !== (profile.fetchSiteIcon ?? false)) return true;
 		}
@@ -277,9 +256,6 @@
 						clearDecryptPassword: draftClearDecryptPassword ? true : undefined,
 						reloadAfterUpdate: draftReloadAfterUpdate,
 						probeAfterUpdate: draftProbeAfterUpdate,
-						removeFailedNodesAfterProbe: draftProbeAfterUpdate
-							? draftRemoveFailedNodesAfterProbe
-							: false,
 						sendDeviceId: draftSendDeviceId,
 						preserveRules: draftPreserveRules,
 						preferProfileDns: draftPreferProfileDns,
@@ -709,24 +685,7 @@
 								/>
 							</div>
 
-							<!-- 6. Remove Failed Nodes After Probe -->
-							<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
-								<div class="min-w-0 flex-1">
-									<div class="text-[15px] leading-[21px] font-normal text-m-text">自动移除延迟失败的节点</div>
-									<div class="mt-0.5 text-[12px] leading-[17px] font-normal text-m-muted">
-										测完自动删掉连不上的节点
-									</div>
-								</div>
-								<Switch
-									size="ios"
-									aria-label="自动移除延迟失败的节点"
-									checked={draftRemoveFailedNodesAfterProbe}
-									onCheckedChange={handleRemoveFailedNodesChange}
-									disabled={saving}
-								/>
-							</div>
-
-							<!-- 7. Auto Hide Timed-out Nodes -->
+							<!-- 6. Auto Hide Timed-out Nodes -->
 							<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
 								<div class="min-w-0 flex-1">
 									<div class="text-[15px] leading-[21px] font-normal text-m-text">自动隐藏超时节点</div>
@@ -743,7 +702,7 @@
 								/>
 							</div>
 
-							<!-- 8. Send Device ID -->
+							<!-- 7. Send Device ID -->
 							<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
 								<div class="min-w-0 flex-1">
 									<div class="text-[15px] leading-[21px] font-normal text-m-text">发送设备标识</div>
@@ -760,7 +719,7 @@
 								/>
 							</div>
 
-							<!-- 9. Fetch Site Icon -->
+							<!-- 8. Fetch Site Icon -->
 							<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
 								<div class="min-w-0 flex-1">
 									<div class="text-[15px] leading-[21px] font-normal text-m-text">获取网站图标</div>
@@ -777,7 +736,7 @@
 								/>
 							</div>
 
-							<!-- 10. Preserve Subscription Rules -->
+							<!-- 9. Preserve Subscription Rules -->
 							<div class="flex min-h-[52px] items-center justify-between gap-3 border-b-[0.5px] border-m-line px-4 py-2.5">
 								<div class="min-w-0 flex-1">
 									<div class="text-[15px] leading-[21px] font-normal text-m-text">保留订阅自带分流规则</div>
@@ -794,7 +753,7 @@
 								/>
 							</div>
 
-							<!-- 11. Prefer Profile DNS -->
+							<!-- 10. Prefer Profile DNS -->
 							<div class="flex min-h-[52px] items-center justify-between gap-3 px-4 py-2.5">
 								<div class="min-w-0 flex-1">
 									<div class="text-[15px] leading-[21px] font-normal text-m-text">优先使用配置自带 DNS</div>

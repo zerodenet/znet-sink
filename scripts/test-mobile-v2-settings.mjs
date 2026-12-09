@@ -2848,8 +2848,9 @@ test('DeepSeek QA fixes (#1, #2, #3, #4, #6, #7), AppBypassView segmented height
   assert.match(profileDetailView, /formatMobileErrorMessage\(err,/);
 });
 
-test('Profile Advanced Options (9 remote + 2 local): payload forwarding, linkage, validation, zero pending placeholders, and Plan A compliance', () => {
-  // 1. Pure buildSubscriptionImportPayload forwards all 9 remote advanced options accurately
+test('Profile Advanced Options (8 remote + 2 local): payload forwarding, validation, zero pending placeholders, and Plan A compliance', () => {
+  // 1. Pure buildSubscriptionImportPayload forwards the remote advanced options accurately
+  // (removeFailedNodesAfterProbe stays a passthrough-only field: the Android profile pages no longer expose it)
   const allOptions = helpers.buildSubscriptionImportPayload(
     '  https://sub.example.com/feed?token=xyz  ',
     '  主力机场  ',
@@ -2926,7 +2927,7 @@ test('Profile Advanced Options (9 remote + 2 local): payload forwarding, linkage
     assert.equal(res.ok, false, `expected websiteUrl "${badUrl}" to be rejected`);
   }
 
-  // 3. Domain & MobileProfileItem types include all 9 remote + 2 local camelCase fields
+  // 3. Domain & MobileProfileItem types include all 8 remote + 2 local camelCase fields
   const domainSrc = readFileSync('src/lib/types/domain.ts', 'utf8');
   const demoDataSrc = readFileSync('src/lib/features/mobile-v2/demo-data.ts', 'utf8');
   for (const field of [
@@ -2946,7 +2947,7 @@ test('Profile Advanced Options (9 remote + 2 local): payload forwarding, linkage
   assert.ok(domainSrc.includes('decryptPassword?: string;'), 'domain.ts SubscriptionUpsert must declare decryptPassword');
   assert.ok(domainSrc.includes('clearDecryptPassword?: boolean;'), 'domain.ts SubscriptionUpsert must declare clearDecryptPassword');
 
-  // 4. state.svelte.ts maps and forwards all 9 remote + 2 local fields
+  // 4. state.svelte.ts maps and forwards all 8 remote + 2 local fields
   for (const token of [
     'nodeFilter: linkedSub?.nodeFilter',
     'websiteUrl: linkedSub?.websiteUrl',
@@ -2962,7 +2963,7 @@ test('Profile Advanced Options (9 remote + 2 local): payload forwarding, linkage
     assert.ok(stateSrc.includes(token), `state.svelte.ts must include ${token}`);
   }
 
-  // 5. ProfileAddSheet.svelte & ProfileDetailView.svelte: ZERO 待客户端支持 placeholders + all 9 remote & 2 local real controls + Plan A guards
+  // 5. ProfileAddSheet.svelte & ProfileDetailView.svelte: ZERO 待客户端支持 placeholders + all 8 remote & 2 local real controls + Plan A guards
   const addSheetSrc = readFileSync('src/lib/components/mobile-v2/profiles/ProfileAddSheet.svelte', 'utf8');
   const detailViewSrc = readFileSync('src/lib/components/mobile-v2/profiles/ProfileDetailView.svelte', 'utf8');
 
@@ -2978,14 +2979,13 @@ test('Profile Advanced Options (9 remote + 2 local): payload forwarding, linkage
     assert.doesNotMatch(src, /(?:^|[\s"'`])font-bold\b/m, `${name} must not use unscoped font-bold`);
     assert.doesNotMatch(src, /<(?:input|select|textarea)\b/, `${name} must not use raw <input>/<select>/<textarea>`);
 
-    // All 9 remote controls + 2 local controls present
+    // All 8 remote controls + 2 local controls present
     for (const label of [
       '节点过滤',
       '官网',
       '解密密码',
       '更新后重新加载',
       '更新后测延迟',
-      '自动移除延迟失败的节点',
       '发送设备标识',
       '保留订阅自带分流规则',
       '优先使用配置自带 DNS',
@@ -2994,8 +2994,17 @@ test('Profile Advanced Options (9 remote + 2 local): payload forwarding, linkage
       assert.ok(src.includes(label), `${name} must render real control for "${label}"`);
     }
     assert.match(src, /type="password"[\s\S]*?autocomplete="new-password"/, `${name} must use type="password" + autocomplete="new-password"`);
-    assert.match(src, /handleProbeAfterUpdateChange/, `${name} must wire probeAfterUpdate linkage handler`);
-    assert.match(src, /handleRemoveFailedNodesChange/, `${name} must wire removeFailedNodesAfterProbe linkage handler`);
+    assert.match(src, /handleProbeAfterUpdateChange/, `${name} must wire probeAfterUpdate handler`);
+    // The 自动移除延迟失败的节点 switch was removed from the Android profile pages
+    assert.ok(
+      !src.includes('自动移除延迟失败的节点'),
+      `${name} must not render the 自动移除延迟失败的节点 control anymore`,
+    );
+    assert.doesNotMatch(
+      src,
+      /handleRemoveFailedNodesChange|removeFailedNodesAfterProbe/,
+      `${name} must not reference removeFailedNodesAfterProbe anymore`,
+    );
   }
 
   // ProfileAddSheet specific checks: local options forwarded to importLocalConfig, URL auto-fill & formatMobileErrorMessage preserved
