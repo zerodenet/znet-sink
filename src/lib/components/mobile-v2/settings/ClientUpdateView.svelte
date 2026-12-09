@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import { getVersion } from '@tauri-apps/api/app';
 	import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-	import { CheckCircle2, Download, ExternalLink, RotateCw, Sparkles } from '@lucide/svelte';
+	import { CheckCircle2, Download, ExternalLink, Sparkles } from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
 	import * as Select from '$lib/components/ui/select';
 	import { Switch } from '$lib/components/ui/switch';
@@ -608,12 +608,25 @@
 				class="flex min-h-[52px] w-full items-center gap-3 px-4 py-2.5 text-left text-[16px] leading-[22px] font-normal tracking-normal text-m-blue-text transition-colors duration-150 active:bg-m-bg/60 disabled:cursor-not-allowed disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 				onclick={() => void handleCheckUpdates()}
 			>
-				<RotateCw
-					size={20}
-					strokeWidth={1.75}
-					class="flex-none {checking ? 'animate-spin' : ''}"
+				<svg
+					xmlns="http://www.w3.org/2000/svg"
+					viewBox="0 0 24 24"
+					width="20"
+					height="20"
+					fill="none"
+					stroke="currentColor"
+					stroke-width="2"
+					stroke-linecap="round"
+					stroke-linejoin="round"
+					data-icon="kubai-sync"
+					class="size-[20px] flex-none {checking ? 'animate-spin' : ''}"
 					aria-hidden="true"
-				/>
+				>
+					<path d="M4.279 11.325A7.75 7.75 0 0 1 16.445 5.652" />
+					<path d="M15.297 2.345L16.445 5.652L13.139 6.8" />
+					<path d="M19.721 12.675A7.75 7.75 0 0 1 7.555 18.348" />
+					<path d="M8.703 21.655L7.555 18.348L10.861 17.2" />
+				</svg>
 				<span>{checking ? '正在检查更新…' : '检查更新'}</span>
 			</button>
 		</Card>

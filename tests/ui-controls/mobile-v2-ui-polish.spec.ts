@@ -68,6 +68,8 @@ async function openUiPolishFixture(
         __setFixtureConnections: (rows: Array<Record<string, unknown>>) => void;
         __holdNextKernelCatalog?: () => void;
         __resolveHeldKernelCatalog?: () => void;
+        __holdNextClientCatalog?: () => void;
+        __resolveHeldClientCatalog?: () => void;
         __TAURI_EVENT_PLUGIN_INTERNALS__?: { unregisterListener: (event: string, id: number) => void };
       }
     ).__setFixtureConnections = (rows) => {
@@ -75,6 +77,8 @@ async function openUiPolishFixture(
     };
     let holdNextKernelCatalog = false;
     let resolveHeldKernelCatalog: (() => void) | null = null;
+    let holdNextClientCatalog = false;
+    let resolveHeldClientCatalog: (() => void) | null = null;
     const kernelVersion = opts.kernelReleaseVersion ?? '0.0.1';
     const kernelTag = kernelVersion.startsWith('v') ? kernelVersion : `v${kernelVersion}`;
     const appVersion = opts.appVersion ?? '0.0.3-dev.202610131010';
@@ -84,6 +88,8 @@ async function openUiPolishFixture(
       window as unknown as {
         __holdNextKernelCatalog: () => void;
         __resolveHeldKernelCatalog: () => void;
+        __holdNextClientCatalog: () => void;
+        __resolveHeldClientCatalog: () => void;
         __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: (event: string, id: number) => void };
       }
     ).__holdNextKernelCatalog = () => {
@@ -94,6 +100,18 @@ async function openUiPolishFixture(
     ).__resolveHeldKernelCatalog = () => {
       const fn = resolveHeldKernelCatalog;
       resolveHeldKernelCatalog = null;
+      fn?.();
+    };
+    (
+      window as unknown as { __holdNextClientCatalog: () => void }
+    ).__holdNextClientCatalog = () => {
+      holdNextClientCatalog = true;
+    };
+    (
+      window as unknown as { __resolveHeldClientCatalog: () => void }
+    ).__resolveHeldClientCatalog = () => {
+      const fn = resolveHeldClientCatalog;
+      resolveHeldClientCatalog = null;
       fn?.();
     };
     (
@@ -201,6 +219,12 @@ async function openUiPolishFixture(
               holdNextKernelCatalog = false;
               return new Promise((resolve) => {
                 resolveHeldKernelCatalog = () => resolve(result);
+              });
+            }
+            if (source === 'client' && holdNextClientCatalog) {
+              holdNextClientCatalog = false;
+              return new Promise((resolve) => {
+                resolveHeldClientCatalog = () => resolve(result);
               });
             }
             return result;
@@ -1178,10 +1202,11 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     expect(restAudit.svgTransform).toBe('none');
     expect(restAudit.trayTransform).toBe('none');
 
-    // Check 操作 -> 检查更新 row still keeps RotateCw untouched
+    // Check 操作 -> 检查更新 row uses Kubai line sync icon (not nodes-intake, not RotateCw)
     const checkClientBtn = page.getByRole('button', { name: '检查更新', exact: true });
     await expect(checkClientBtn.locator('svg[data-icon="nodes-intake"]')).toHaveCount(0);
-    await expect(checkClientBtn.locator('svg.lucide-rotate-cw')).toHaveCount(1);
+    await expect(checkClientBtn.locator('svg.lucide-rotate-cw')).toHaveCount(0);
+    await expect(checkClientBtn.locator('svg[data-icon="kubai-sync"]')).toHaveCount(1);
 
     // 2. Refreshing state (kernelChecking = true): tray stays upright & stationary, 3 nodes + arrow descend into tray, no spin/flip
     await page.evaluate(() => {
@@ -1283,5 +1308,181 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       expect(part.transform).toBe('none');
       expect(part.opacity).toBe('1');
     }
+  });
+
+  test('ClientUpdateView 操作 -> 检查更新 row uses Kubai line sync icon with currentColor and checking-only animate-spin', async ({ page }) => {
+    await openUiPolishFixture(page, 'client-update', {
+      appVersion: '0.0.3-dev.202610131010',
+      coreVersion: '0.0.3-dev.202612070823',
+      kernelReleaseVersion: '0.0.1',
+    });
+
+    await expect(page.getByText('v0.0.1', { exact: true })).toBeVisible();
+
+    const checkBtn = page.getByRole('button', { name: '检查更新', exact: true });
+    await expect(checkBtn).toBeVisible();
+    await expect(checkBtn).toBeEnabled();
+
+    const syncIcon = checkBtn.locator('svg[data-icon="kubai-sync"]');
+    await expect(syncIcon).toHaveCount(1);
+    await expect(checkBtn.locator('svg.lucide-rotate-cw')).toHaveCount(0);
+    await expect(checkBtn.locator('svg[data-icon="nodes-intake"]')).toHaveCount(0);
+    await expect(syncIcon).not.toHaveClass(/animate-spin/);
+
+    // Verify no automatic client check fired on mount
+    const initialClientChecks = await page.evaluate(() => {
+      const calls = (window as unknown as { __uiPolishCalls: PolishFixtureCall[] }).__uiPolishCalls;
+      return calls.filter(
+        (call) => call.command === 'mobile_release_catalog' && call.args?.source === 'client',
+      ).length;
+    });
+    expect(initialClientChecks).toBe(0);
+
+    // 1. Resting state geometry, Kubai sync paths, currentColor blue stroke, and stationary transform
+    const idleAudit = await checkBtn.evaluate((btn) => {
+      const svg = btn.querySelector('svg[data-icon="kubai-sync"]') as SVGSVGElement;
+      const label = btn.querySelector('span') as HTMLSpanElement;
+      const svgRect = svg.getBoundingClientRect();
+      const labelRect = label.getBoundingClientRect();
+      const btnRect = btn.getBoundingClientRect();
+      const paths = Array.from(svg.querySelectorAll('path'));
+      const btnStyle = getComputedStyle(btn);
+      const svgStyle = getComputedStyle(svg);
+      const pathStyle = getComputedStyle(paths[0]);
+      return {
+        svgWidth: svgRect.width,
+        svgHeight: svgRect.height,
+        verticalCenterDeltaPx: Math.abs(
+          svgRect.top + svgRect.height / 2 - (labelRect.top + labelRect.height / 2),
+        ),
+        iconToLabelGapPx: labelRect.left - svgRect.right,
+        insideButton:
+          svgRect.left >= btnRect.left &&
+          svgRect.right <= btnRect.right &&
+          svgRect.top >= btnRect.top &&
+          svgRect.bottom <= btnRect.bottom,
+        strokeAttr: svg.getAttribute('stroke'),
+        strokeWidthAttr: svg.getAttribute('stroke-width'),
+        pathDs: paths.map((p) => p.getAttribute('d')),
+        btnColor: btnStyle.color,
+        pathStroke: pathStyle.stroke,
+        svgTransform: svgStyle.transform,
+        svgAnimationName: svgStyle.animationName,
+      };
+    });
+
+    expect(idleAudit.svgWidth).toBe(20);
+    expect(idleAudit.svgHeight).toBe(20);
+    expect(idleAudit.verticalCenterDeltaPx).toBeLessThanOrEqual(1.5);
+    expect(idleAudit.iconToLabelGapPx).toBeGreaterThanOrEqual(10);
+    expect(idleAudit.iconToLabelGapPx).toBeLessThanOrEqual(14);
+    expect(idleAudit.insideButton).toBe(true);
+    expect(idleAudit.strokeAttr).toBe('currentColor');
+    expect(idleAudit.strokeWidthAttr).toBe('2');
+    expect(idleAudit.pathDs).toEqual([
+      'M4.279 11.325A7.75 7.75 0 0 1 16.445 5.652',
+      'M15.297 2.345L16.445 5.652L13.139 6.8',
+      'M19.721 12.675A7.75 7.75 0 0 1 7.555 18.348',
+      'M8.703 21.655L7.555 18.348L10.861 17.2',
+    ]);
+    expect(idleAudit.pathStroke).toBe(idleAudit.btnColor);
+    expect(idleAudit.pathStroke).toBe('rgb(0, 102, 214)');
+    expect(idleAudit.svgTransform).toBe('none');
+    expect(idleAudit.svgAnimationName).toBe('none');
+
+    // Verify icon stays stationary while idle
+    await page.waitForTimeout(220);
+    const stillIdleTransform = await syncIcon.evaluate((el) => getComputedStyle(el).transform);
+    expect(stillIdleTransform).toBe('none');
+
+    // Verify stroke follows theme color via currentColor (dark theme blue, allowing 150ms transition-colors)
+    await page.evaluate(() => {
+      document.documentElement.dataset.mobileTheme = 'dark';
+    });
+    await expect
+      .poll(() =>
+        checkBtn.evaluate((btn) => {
+          const path = btn.querySelector('svg[data-icon="kubai-sync"] path') as SVGPathElement;
+          return {
+            btnColor: getComputedStyle(btn).color,
+            pathStroke: getComputedStyle(path).stroke,
+          };
+        }),
+      )
+      .toEqual({ btnColor: 'rgb(61, 155, 255)', pathStroke: 'rgb(61, 155, 255)' });
+    await page.evaluate(() => {
+      delete document.documentElement.dataset.mobileTheme;
+    });
+    await expect
+      .poll(() =>
+        checkBtn.evaluate((btn) => {
+          const path = btn.querySelector('svg[data-icon="kubai-sync"] path') as SVGPathElement;
+          return getComputedStyle(path).stroke;
+        }),
+      )
+      .toBe('rgb(0, 102, 214)');
+
+    // Verify 最新版本 right-side icon remains Scheme B nodes-intake untouched
+    const kernelRefreshBtn = page.getByRole('button', { name: '刷新最新内核版本', exact: true });
+    await expect(kernelRefreshBtn.locator('svg[data-icon="nodes-intake"]')).toHaveCount(1);
+    await expect(kernelRefreshBtn.locator('svg[data-icon="nodes-intake"]')).toHaveAttribute('data-animating', 'false');
+
+    // 2. Click 检查更新 -> enters checking state, spins via animate-spin, and stops on completion
+    await page.evaluate(() => {
+      (window as unknown as { __holdNextClientCatalog: () => void }).__holdNextClientCatalog();
+    });
+    await checkBtn.click();
+
+    const checkingBtn = page.getByRole('button', { name: '正在检查更新…', exact: true });
+    await expect(checkingBtn).toBeDisabled();
+    const checkingIcon = checkingBtn.locator('svg[data-icon="kubai-sync"]');
+    await expect(checkingIcon).toHaveClass(/animate-spin/);
+    await expect(kernelRefreshBtn.locator('svg[data-icon="nodes-intake"]')).toHaveAttribute('data-animating', 'false');
+
+    const spinAngles: number[] = [];
+    let checkingAnimName = '';
+    for (let i = 0; i < 6; i += 1) {
+      const sample = await checkingIcon.evaluate((svg) => {
+        const st = getComputedStyle(svg);
+        return { transform: st.transform, animationName: st.animationName };
+      });
+      checkingAnimName = sample.animationName;
+      const m = sample.transform.match(/matrix\(([^)]+)\)/);
+      if (m) {
+        const [a, b] = m[1].split(',').map((v) => Number(v.trim()));
+        spinAngles.push(Math.round((Math.atan2(b, a) * 180) / Math.PI));
+      }
+      await page.waitForTimeout(110);
+    }
+    expect(checkingAnimName).toBe('spin');
+    expect(new Set(spinAngles).size).toBeGreaterThanOrEqual(3);
+
+    // 3. Complete client check -> stops spinning and restores idle blue sync icon
+    await page.evaluate(() => {
+      (window as unknown as { __resolveHeldClientCatalog: () => void }).__resolveHeldClientCatalog();
+    });
+    await expect(checkBtn).toBeEnabled();
+    await expect(syncIcon).not.toHaveClass(/animate-spin/);
+    const postCheck = await checkBtn.evaluate((btn) => {
+      const svg = btn.querySelector('svg[data-icon="kubai-sync"]') as SVGSVGElement;
+      const svgStyle = getComputedStyle(svg);
+      return {
+        transform: svgStyle.transform,
+        animationName: svgStyle.animationName,
+      };
+    });
+    expect(postCheck.transform).toBe('none');
+    expect(postCheck.animationName).toBe('none');
+    await expect
+      .poll(() =>
+        checkBtn.evaluate((btn) => {
+          const path = btn.querySelector('svg[data-icon="kubai-sync"] path') as SVGPathElement;
+          return {
+            btnColor: getComputedStyle(btn).color,
+            pathStroke: getComputedStyle(path).stroke,
+          };
+        }),
+      )
+      .toEqual({ btnColor: 'rgb(0, 102, 214)', pathStroke: 'rgb(0, 102, 214)' });
   });
 });

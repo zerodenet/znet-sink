@@ -1257,7 +1257,7 @@ test('P1-4: Android client update entry is reachable via Settings -> 检查更�
   assert.match(updateViewSrc, /查看更新日志/);
   assert.match(updateViewSrc, /版本 \{appVersionDisplay\}/);
   assert.doesNotMatch(updateViewSrc, /<div>Core \{coreVersionDisplay\}<\/div>/);
-  assert.match(updateViewSrc, /RotateCw/);
+  assert.doesNotMatch(updateViewSrc, /RotateCw/);
   assert.doesNotMatch(updateViewSrc, /RefreshCw/);
   assert.match(updateViewSrc, /操作/);
   assert.match(updateViewSrc, /hasConditionalPrimaryAction/);
@@ -1289,13 +1289,28 @@ test('P1-4: Android client update entry is reachable via Settings -> 检查更�
   assert.match(kernelRefreshBtn, /data-part="tray"/);
   assert.doesNotMatch(kernelRefreshBtn, /RotateCw/);
   assert.doesNotMatch(kernelRefreshBtn, /animate-spin/);
-  // 操作 -> 检查更新 button must keep RotateCw untouched
+  // 操作 -> 检查更新 button uses Kubai line sync icon with currentColor and checking-only animate-spin
   const clientCheckBtnMatch = updateViewSrc.match(
     /onclick=\{\(\) => void handleCheckUpdates\(\)\}[\s\S]*?<\/button>/,
   );
   assert.ok(clientCheckBtnMatch, 'ClientUpdateView must render 操作 -> 检查更新 button');
-  assert.match(clientCheckBtnMatch[0], /<RotateCw\b/);
-  assert.doesNotMatch(clientCheckBtnMatch[0], /nodes-intake/);
+  const clientCheckBtn = clientCheckBtnMatch[0];
+  assert.match(clientCheckBtn, /data-icon="kubai-sync"/);
+  assert.match(clientCheckBtn, /viewBox="0 0 24 24"/);
+  assert.match(clientCheckBtn, /width="20"/);
+  assert.match(clientCheckBtn, /height="20"/);
+  assert.match(clientCheckBtn, /stroke="currentColor"/);
+  assert.match(clientCheckBtn, /stroke-width="2"/);
+  assert.match(clientCheckBtn, /stroke-linecap="round"/);
+  assert.match(clientCheckBtn, /stroke-linejoin="round"/);
+  assert.match(clientCheckBtn, /M4\.279 11\.325A7\.75 7\.75 0 0 1 16\.445 5\.652/);
+  assert.match(clientCheckBtn, /M15\.297 2\.345L16\.445 5\.652L13\.139 6\.8/);
+  assert.match(clientCheckBtn, /M19\.721 12\.675A7\.75 7\.75 0 0 1 7\.555 18\.348/);
+  assert.match(clientCheckBtn, /M8\.703 21\.655L7\.555 18\.348L10\.861 17\.2/);
+  assert.match(clientCheckBtn, /\{checking \? 'animate-spin' : ''\}/);
+  assert.doesNotMatch(clientCheckBtn, /<RotateCw\b/);
+  assert.doesNotMatch(clientCheckBtn, /nodes-intake/);
+  assert.doesNotMatch(clientCheckBtn, /stroke="#/);
   const appCssForNodesIntake = readFileSync('src/app.css', 'utf8');
   assert.match(appCssForNodesIntake, /@keyframes m-nodes-intake-arrow/);
   assert.match(appCssForNodesIntake, /@keyframes m-nodes-intake-dot-center/);
