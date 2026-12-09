@@ -1379,8 +1379,8 @@ test('Mobile v2 7-Theme System: pure helpers resolve system/light/dark/orange/pi
   assert.deepEqual(theme.getMobileSystemBarStyle('orange'), { dark: false, barColor: '#F3EFEA', navBarColor: '#FFFFFF' });
   assert.deepEqual(theme.getMobileSystemBarStyle('pink'), { dark: false, barColor: '#FBF1F4', navBarColor: '#FFFFFF' });
   assert.deepEqual(theme.getMobileSystemBarStyle('lavender'), { dark: false, barColor: '#F1EEF9', navBarColor: '#FFFFFF' });
-  assert.deepEqual(theme.getMobileSystemBarStyle('mint'), { dark: false, barColor: '#E3F3EC', navBarColor: '#F8FCFA' });
-  assert.deepEqual(theme.getMobileSystemBarStyle('peach'), { dark: false, barColor: '#F6EEF7', navBarColor: '#FCFAFE' });
+  assert.deepEqual(theme.getMobileSystemBarStyle('mint'), { dark: false, barColor: '#E3F3EC', navBarColor: '#FFFFFF' });
+  assert.deepEqual(theme.getMobileSystemBarStyle('peach'), { dark: false, barColor: '#F6EEF7', navBarColor: '#FFFFFF' });
   assert.equal(theme.MOBILE_THEME_BAR_STYLES.pink.barColor, '#FBF1F4');
   assert.equal(theme.MOBILE_THEME_BAR_STYLES.lavender.barColor, '#F1EEF9');
   assert.equal(theme.MOBILE_THEME_BAR_STYLES.mint.barColor, '#E3F3EC');
@@ -1462,6 +1462,28 @@ test('Mobile v2 7-Theme System: ThemeSettingsView (Switch + 2+3+2 grid), Setting
   assert.match(appCss, /--m-accent-vivid:\s*#0EA7F7;/);
   assert.match(appCss, /::view-transition-old\(root\)/);
   assert.match(appCss, /data-mobile-theme-switching/);
+
+  // Theme alignment: mint and peach follow the same flat-ground + solid-white-card + system-icon-tile contract as orange/pink/lavender
+  const darkBlockForTiles = appCss.slice(appCss.indexOf(':root[data-mobile-theme="dark"]'), appCss.indexOf(':root[data-mobile-theme="orange"]'));
+  const mintBlockForAlign = appCss.slice(appCss.indexOf(':root[data-mobile-theme="mint"]'), appCss.indexOf(':root[data-mobile-theme="peach"]'));
+  const peachBlockForAlign = appCss.slice(appCss.indexOf(':root[data-mobile-theme="peach"]'), appCss.indexOf('[data-mobile-theme-bridge]'));
+  assert.doesNotMatch(appCss, /--m-bg-image/, 'mint/peach must use flat --m-bg without decorative --m-bg-image gradients');
+  assert.doesNotMatch(appCss, /header\.bg-m-bg\s*\{\s*background-color:\s*transparent;/, 'mint/peach must not override header.bg-m-bg to transparent');
+  assert.match(mintBlockForAlign, /--m-card:\s*#FFFFFF;/, 'mint cards must be solid #FFFFFF');
+  assert.match(peachBlockForAlign, /--m-card:\s*#FFFFFF;/, 'peach cards must be solid #FFFFFF');
+  assert.match(mintBlockForAlign, /--m-switch-off:\s*#CBE2D9;/, 'mint off-switch track keeps ground-matched tint');
+  assert.match(peachBlockForAlign, /--m-switch-off:\s*#E0D7EC;/, 'peach off-switch track keeps ground-matched tint');
+  assert.doesNotMatch(mintBlockForAlign, /--m-tile-/, 'mint must keep system colorful icon tiles');
+  assert.doesNotMatch(peachBlockForAlign, /--m-tile-/, 'peach must keep system colorful icon tiles');
+  assert.match(darkBlockForTiles, /--m-tile-blue:\s*#0A84FF;/, 'dark theme keeps its own icon tile overrides');
+
+  const homeViewSrc = readFileSync('src/lib/components/mobile-v2/home/HomeView.svelte', 'utf8');
+  assert.doesNotMatch(homeViewSrc, /m-peach:bg-/, 'HomeView summary cards must not apply peach-only pastel backgrounds');
+  assert.doesNotMatch(homeViewSrc, /m-mint:bg-/, 'HomeView summary cards must not apply mint-only backgrounds');
+  assert.doesNotMatch(themeViewSrc, /linear-gradient\(/, 'ThemeSettingsView tiles must use flat solid grounds');
+  assert.doesNotMatch(themeViewSrc, /pastelSwatches/, 'ThemeSettingsView peach tile must match the standard tile structure');
+  assert.match(themeViewSrc, /id:\s*'mint'[\s\S]*?ground:\s*'#E3F3EC'[\s\S]*?card:\s*'#FFFFFF'/);
+  assert.match(themeViewSrc, /id:\s*'peach'[\s\S]*?ground:\s*'#F6EEF7'[\s\S]*?card:\s*'#FFFFFF'/);
 
   // Theme store wiring
   assert.match(themeStoreSrc, /setMobileSystemBarStyle\(/);
@@ -6361,7 +6383,7 @@ test('Audit-sol fixes #3-#8: focus ring, WCAG contrast tokens, disabled children
     ['peach', peachBlock],
   ]) {
     const ph = readToken(block, '--m-placeholder');
-    for (const bgToken of ['--m-bg', '--m-fill', '--m-seg']) {
+    for (const bgToken of ['--m-card', '--m-bg', '--m-fill', '--m-seg']) {
       const bg = readToken(block, bgToken);
       assert.ok(contrast(ph, bg) >= 4.5, `${label} --m-placeholder (${ph}) on ${bgToken} (${bg}) must reach >= 4.5:1`);
     }

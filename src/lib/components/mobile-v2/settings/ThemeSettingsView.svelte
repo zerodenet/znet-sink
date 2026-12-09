@@ -22,7 +22,6 @@
 		mutedBar: string;
 		accentPill: string;
 		dot: string;
-		pastelSwatches?: readonly string[];
 	}
 
 	const THEME_TILES: readonly ThemeTileSpec[] = [
@@ -90,9 +89,9 @@
 			id: 'mint',
 			label: '青绿',
 			span: 'col-span-3',
-			ground: 'linear-gradient(128deg, #ACE5D2 0%, #D8F1E7 54%, #F4DEC9 100%)',
-			card: 'rgba(255, 255, 255, 0.84)',
-			cardBorder: 'rgba(21, 94, 73, 0.10)',
+			ground: '#E3F3EC',
+			card: '#FFFFFF',
+			cardBorder: 'rgba(21, 94, 73, 0.08)',
 			textBar: '#102A23',
 			mutedBar: '#4B695F',
 			accentPill: '#158263',
@@ -102,14 +101,13 @@
 			id: 'peach',
 			label: '桃紫',
 			span: 'col-span-3',
-			ground: 'linear-gradient(125deg, #FAE1DA 0%, #FBF5FA 50%, #DFD8F7 100%)',
-			card: 'rgba(255, 255, 255, 0.90)',
-			cardBorder: 'rgba(92, 68, 138, 0.09)',
+			ground: '#F6EEF7',
+			card: '#FFFFFF',
+			cardBorder: 'rgba(92, 68, 138, 0.08)',
 			textBar: '#211B30',
 			mutedBar: '#60577A',
-			accentPill: '#0EA7F7',
-			dot: '#8E7CF0',
-			pastelSwatches: ['#BFE7FF', '#DDD3FF', '#C2F2DC', '#FBD0E8', '#FBEAA6'],
+			accentPill: '#037AC0',
+			dot: '#0EA7F7',
 		},
 	];
 
@@ -206,7 +204,7 @@
 
 								<!-- Mini elevated card with 2 text lines -->
 								<span
-									class="block rounded-[8px] px-2 {opt.pastelSwatches ? 'py-1.5' : 'py-2'}"
+									class="block rounded-[8px] px-2 py-2"
 									style="background: {opt.card}; box-shadow: 0 0 0 1px {opt.cardBorder};"
 								>
 									<span
@@ -214,19 +212,9 @@
 										style="background: {opt.textBar};"
 									></span>
 									<span
-										class="{opt.pastelSwatches ? 'mt-1' : 'mt-1.5'} block h-[4px] w-4/5 rounded-full opacity-55"
+										class="mt-1.5 block h-[4px] w-4/5 rounded-full opacity-55"
 										style="background: {opt.mutedBar};"
 									></span>
-									{#if opt.pastelSwatches}
-										<span class="mt-1.5 flex items-center gap-1">
-											{#each opt.pastelSwatches as swatch, swatchIndex (swatchIndex)}
-												<span
-													class="h-[5px] flex-1 rounded-full"
-													style="background: {swatch};"
-												></span>
-											{/each}
-										</span>
-									{/if}
 								</span>
 
 								<!-- Bottom accent pill (left) + vivid dot (right) -->

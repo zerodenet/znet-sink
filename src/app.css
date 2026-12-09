@@ -545,11 +545,7 @@
 :root[data-mobile-theme="mint"] {
   color-scheme: light;
   --m-bg: #E3F3EC;
-  --m-bg-image:
-    radial-gradient(circle at 96% 12%, rgba(246, 217, 201, 0.78) 0%, rgba(239, 228, 206, 0.36) 38%, rgba(239, 228, 206, 0) 68%),
-    radial-gradient(circle at 6% 84%, rgba(172, 229, 210, 0.48) 0%, rgba(172, 229, 210, 0) 58%),
-    linear-gradient(128deg, #D5EFE5 0%, #E5F4EE 52%, #F4E6DA 100%);
-  --m-card: rgba(255, 255, 255, 0.84);
+  --m-card: #FFFFFF;
   --m-fill: #E1EFEA;
   --m-seg: #D6E9E2;
   --m-line: #D4E7E0;
@@ -578,26 +574,16 @@
   --m-accent-solid: #158263;
   --m-accent-vivid: #1FA07B;
   --m-elev: #FFFFFF;
-  --m-edge: rgba(21, 94, 73, 0.10);
-  --m-card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 2px 8px rgba(21, 94, 73, 0.05), 0 0 0 1px rgba(21, 94, 73, 0.06);
-  --m-chip-shadow: 0 1px 3px rgba(21, 94, 73, 0.07), 0 0 0 1px rgba(21, 94, 73, 0.06);
+  --m-edge: rgba(21, 94, 73, 0.07);
+  --m-card-shadow: 0 1px 2px rgba(21, 94, 73, 0.04), 0 0 0 1px rgba(21, 94, 73, 0.045);
+  --m-chip-shadow: var(--m-card-shadow);
   --m-card-active-ring: 0 0 0 1px rgba(21, 130, 99, 0.45), 0 0 0 4px rgba(21, 130, 99, 0.14);
   --m-nav-shadow: 0 8px 24px rgba(21, 94, 73, 0.09);
   --m-nav-active: #DCF1E9;
   --m-seg-active: #FFFFFF;
   --m-switch-off: #CBE2D9;
-  --m-sheet: #E6F4EE;
+  --m-sheet: #E3F3EC;
   --m-scrim: rgba(15, 42, 34, 0.30);
-  --m-tile-blue: #1D8F73;
-  --m-tile-green: #22A06B;
-  --m-tile-indigo: #4D74B8;
-  --m-tile-purple: #7E66BD;
-  --m-tile-pink: #D96578;
-  --m-tile-orange: #DF8A43;
-  --m-tile-teal: #1E989C;
-  --m-tile-cyan: #2A9DC4;
-  --m-tile-gray: #759087;
-  --m-tile-fg: #FFFFFF;
   --m-stage-bg: #EEF8F4;
   --m-stage-card: #FFFFFF;
   --m-stage-card-border: rgba(21, 94, 73, 0.08);
@@ -606,7 +592,7 @@
   --m-stage-card-shadow: 0 8px 18px rgba(21, 94, 73, 0.06), 0 1px 2px rgba(21, 94, 73, 0.04);
   --m-stage-app-shadow: 0 5px 14px rgba(21, 94, 73, 0.055), 0 1px 2px rgba(21, 94, 73, 0.035);
   --m-stage-active-shadow: 0 1px 2px rgba(21, 94, 73, 0.05);
-  --m-conn-card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.80), 0 6px 16px rgba(21, 94, 73, 0.05), 0 0 0 1px rgba(21, 94, 73, 0.055);
+  --m-conn-card-shadow: 0 6px 16px rgba(21, 94, 73, 0.045);
   --m-wire-muted: #C2DCD2;
   --m-wire-strong: #7EA396;
   --m-wire-rose-soft: #E5B09B;
@@ -623,12 +609,7 @@
 :root[data-mobile-theme="peach"] {
   color-scheme: light;
   --m-bg: #F6EEF7;
-  --m-bg-image:
-    radial-gradient(circle at 6% 12%, rgba(250, 225, 218, 0.92) 0%, rgba(250, 227, 219, 0.46) 38%, rgba(250, 227, 219, 0) 70%),
-    radial-gradient(circle at 94% 22%, rgba(223, 216, 247, 0.92) 0%, rgba(225, 218, 249, 0.46) 42%, rgba(225, 218, 249, 0) 74%),
-    radial-gradient(circle at 16% 90%, rgba(215, 239, 255, 0.50) 0%, rgba(215, 239, 255, 0) 56%),
-    linear-gradient(125deg, #FCE9E2 0%, #FBF5FA 48%, #EBE4FC 100%);
-  --m-card: rgba(255, 255, 255, 0.88);
+  --m-card: #FFFFFF;
   --m-fill: #F1EAF6;
   --m-seg: #EAE2F3;
   --m-line: #E9E0F1;
@@ -657,9 +638,9 @@
   --m-accent-solid: #037AC0;
   --m-accent-vivid: #0EA7F7;
   --m-elev: #FFFFFF;
-  --m-edge: rgba(92, 68, 138, 0.09);
-  --m-card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.90), 0 2px 8px rgba(92, 68, 138, 0.05), 0 0 0 1px rgba(92, 68, 138, 0.055);
-  --m-chip-shadow: 0 1px 3px rgba(92, 68, 138, 0.065), 0 0 0 1px rgba(92, 68, 138, 0.055);
+  --m-edge: rgba(92, 68, 138, 0.07);
+  --m-card-shadow: 0 1px 2px rgba(92, 68, 138, 0.04), 0 0 0 1px rgba(92, 68, 138, 0.045);
+  --m-chip-shadow: var(--m-card-shadow);
   --m-card-active-ring: 0 0 0 1px rgba(14, 167, 247, 0.50), 0 0 0 4px rgba(14, 167, 247, 0.16);
   --m-nav-shadow: 0 8px 24px rgba(92, 68, 138, 0.09);
   --m-nav-active: #E5F4FF;
@@ -667,16 +648,6 @@
   --m-switch-off: #E0D7EC;
   --m-sheet: #F6EEF7;
   --m-scrim: rgba(33, 27, 48, 0.30);
-  --m-tile-blue: #0EA7F7;
-  --m-tile-green: #2CC08A;
-  --m-tile-indigo: #7476EC;
-  --m-tile-purple: #A16EEB;
-  --m-tile-pink: #EE6AA8;
-  --m-tile-orange: #F2A23C;
-  --m-tile-teal: #25B5D8;
-  --m-tile-cyan: #38BDF8;
-  --m-tile-gray: #908AA6;
-  --m-tile-fg: #FFFFFF;
   --m-stage-bg: #FAF5FC;
   --m-stage-card: #FFFFFF;
   --m-stage-card-border: rgba(92, 68, 138, 0.075);
@@ -685,7 +656,7 @@
   --m-stage-card-shadow: 0 8px 18px rgba(92, 68, 138, 0.055), 0 1px 2px rgba(92, 68, 138, 0.04);
   --m-stage-app-shadow: 0 5px 14px rgba(92, 68, 138, 0.05), 0 1px 2px rgba(92, 68, 138, 0.035);
   --m-stage-active-shadow: 0 1px 2px rgba(92, 68, 138, 0.045);
-  --m-conn-card-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 6px 16px rgba(92, 68, 138, 0.05), 0 0 0 1px rgba(92, 68, 138, 0.055);
+  --m-conn-card-shadow: 0 6px 16px rgba(92, 68, 138, 0.045);
   --m-wire-muted: #D5CCE4;
   --m-wire-strong: #9489B0;
   --m-wire-rose-soft: #E8A7C2;
@@ -697,16 +668,6 @@
   --m-live-dot: #2AC089;
   --m-path-bg: #F6F0FA;
   --m-path-arrow: #C3B8D8;
-}
-
-:root[data-mobile-theme="mint"] div.flex-col.bg-m-bg,
-:root[data-mobile-theme="peach"] div.flex-col.bg-m-bg {
-  background-image: var(--m-bg-image);
-}
-
-:root[data-mobile-theme="mint"] header.bg-m-bg,
-:root[data-mobile-theme="peach"] header.bg-m-bg {
-  background-color: transparent;
 }
 
 /* Bridge shared desktop-token subviews hosted inside Mobile v2 (e.g. ClientUpdateView -> MobileVersions) */

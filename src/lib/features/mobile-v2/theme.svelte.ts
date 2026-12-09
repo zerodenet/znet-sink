@@ -20,8 +20,8 @@ export const MOBILE_THEME_BAR_STYLES: Record<ResolvedMobileTheme, MobileSystemBa
 	orange: { dark: false, barColor: '#F3EFEA', navBarColor: '#FFFFFF' },
 	pink: { dark: false, barColor: '#FBF1F4', navBarColor: '#FFFFFF' },
 	lavender: { dark: false, barColor: '#F1EEF9', navBarColor: '#FFFFFF' },
-	mint: { dark: false, barColor: '#E3F3EC', navBarColor: '#F8FCFA' },
-	peach: { dark: false, barColor: '#F6EEF7', navBarColor: '#FCFAFE' },
+	mint: { dark: false, barColor: '#E3F3EC', navBarColor: '#FFFFFF' },
+	peach: { dark: false, barColor: '#F6EEF7', navBarColor: '#FFFFFF' },
 };
 
 export function isMobileThemePref(value: unknown): value is MobileThemePref {
@@ -89,9 +89,9 @@ export function getMobileThemeHelper(
 		case 'lavender':
 			return '雾紫外观 · 柔雾薰衣草底色与杏桃暖调，深鸢尾紫强调';
 		case 'mint':
-			return '青绿外观 · 柔和薄荷绿与暖桃光晕，深绿强调';
+			return '青绿外观 · 清浅薄荷绿底色与高对比深绿强调';
 		case 'peach':
-			return '桃紫外观 · 蜜桃与浅薰衣草粉彩底色，亮蓝强调';
+			return '桃紫外观 · 柔雾桃紫底色与高对比天蓝强调';
 		case 'light':
 		default:
 			return '浅色外观 · 明亮通透，适合日间使用';
