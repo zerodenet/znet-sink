@@ -200,35 +200,7 @@ pub async fn gui_traffic_snapshot(state: State<'_, AppState>) -> AppResult<GuiTr
 
 #[tauri::command]
 pub async fn gui_policy_groups(state: State<'_, AppState>) -> AppResult<Vec<GuiPolicyGroup>> {
-    let adapter = ZeroAdapter::new();
-    let opts = default_opts(state.inner());
-
-    // Always extract the protocol map from config so we can enrich
-    // kernel runtime data with protocol types the kernel doesn't return.
-    let active_content = state.get_active_proxy_config()?.and_then(|p| p.content);
-    let kind_map = active_content
-        .as_ref()
-        .map(zero::config::outbound_kind_map)
-        .unwrap_or_default();
-
-    match adapter.policy_groups(opts).await {
-        Ok(mut groups) if !groups.is_empty() => {
-            // Layer config-sourced protocol types onto kernel runtime data.
-            for group in &mut groups {
-                for member in &mut group.outbounds {
-                    if member.kind.is_none() || member.kind.as_deref() == Some("unknown") {
-                        member.kind = kind_map.get(&member.tag).cloned();
-                    }
-                }
-            }
-            Ok(groups)
-        }
-        Ok(_) | Err(_) => {
-            // Fallback: extract from static config
-            let config_content = active_content.unwrap_or(serde_json::json!({}));
-            adapter.policy_groups_from_config(&config_content)
-        }
-    }
+    crate::services::policy_screen::snapshot(state.inner()).await
 }
 
 #[tauri::command]

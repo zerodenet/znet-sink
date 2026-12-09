@@ -46,6 +46,7 @@ pub mod network_probe;
 pub mod node_screen;
 pub mod packet_routes;
 pub mod plugins;
+pub(crate) mod policy_screen;
 pub mod probe;
 pub mod probe_history;
 #[cfg(feature = "tool-node-probe")]

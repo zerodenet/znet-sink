@@ -106,11 +106,16 @@ export class PolicyState {
     if (!shouldApplyPolicyProbeEvent(this.configPolicyGroups, this.policyGroups, event.policyTag)) return;
     this.policyGroupsRefreshGate.reset();
     const previousMembers = new Map(existing?.outbounds.map((member) => [member.tag, member]) ?? []);
-    const outbounds = event.members.map((member) => ({
-      ...previousMembers.get(member.tag),
-      ...member,
-      lastCheckedUnixMs: member.lastCheckedUnixMs ?? event.completedAtUnixMs,
-    }));
+    const outbounds = event.members.map((member) => {
+      const previous = previousMembers.get(member.tag);
+      const checked = member.lastCheckedUnixMs ?? event.completedAtUnixMs;
+      // A delayed automatic event must not undo a newer manual diagnostic
+      // already reconciled by the host's policy projection.
+      if (previous?.lastCheckedUnixMs != null && (checked == null
+        || previous.lastCheckedUnixMs > checked
+        || previous.lastCheckedUnixMs === checked && previous.alive === false)) return previous;
+      return { ...previous, ...member, lastCheckedUnixMs: checked };
+    });
     const updated = {
       ...existing,
       name: event.policyTag,
