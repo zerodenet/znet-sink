@@ -6837,7 +6837,8 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.match(animViewSrc, /选择动画/);
   assert.match(animViewSrc, /RadioGroup\.Root/);
   assert.match(animViewSrc, /RadioGroup\.Item/);
-  assert.match(animViewSrc, /grid-cols-3/);
+  assert.match(animViewSrc, /grid-cols-2/);
+  assert.doesNotMatch(animViewSrc, /grid-cols-3/);
   assert.match(animViewSrc, /<ConnectionDogFront\b/);
   assert.match(animViewSrc, /mobileApp\.connectionDogStyle/);
   assert.match(animViewSrc, /mobileApp\.setConnectionDogStyle/);
