@@ -60,6 +60,7 @@ let menuUi: { uiMode: string; hiddenMenuKeys: string[]; endpointsMenuVisible?: b
 const dnsEndpointFixture = () => new URLSearchParams(location.search).has('dns-endpoints');
 export const getAppConfig = async () => {
   const panel = new URLSearchParams(location.search).get('panel');
+  if (panel === 'endpoints-shell' && dnsEndpointFixture()) return { userEndpoints: [{ tag: 'Starters', enabled: true, directions: { inbound: false, outbound: true }, dns: { servers: ['192.168.1.180'], use_as_default: false } }] };
   if (panel === 'dns') return { activeProxyConfigId: 'main', systemProxy: { tun: { dnsHijack: false } }, userEndpoints: dnsEndpointFixture() ? [
     { tag: 'Mac-home', enabled: true, directions: { inbound: true, outbound: true }, protocol: {type:'wireguard'} },
     { tag: 'Starters', enabled: true, directions: { inbound: false, outbound: true }, protocol: {type:'wireguard'} },

@@ -354,3 +354,22 @@ test('endpoint details retain long public facts at narrow widths and distinguish
   expect(await dialog.getByLabel('端点观测详情').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await page.screenshot({path:test.info().outputPath('observation-detail-360.png')});
 });
+
+for (const [width, height] of [[900, 650], [1200, 800]]) {
+  for (const theme of ['light', 'dark']) {
+    test(`endpoint DNS declaration remains visible when runtime directory fails ${width} ${theme}`, async ({page}, info) => {
+      await page.setViewportSize({width, height});
+      await open(page, `&dns-endpoints&theme=${theme}`);
+      const dns = page.getByRole('region', {name: '端点 DNS 声明'});
+      await expect(dns).toContainText('Starters');
+      await expect(dns).toContainText('UDP 192.168.1.180:53');
+      await expect(dns).toContainText('非默认 · 需 DNS 分流规则');
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-endpoint-read-state', {detail: {catalogError: true}})));
+      await page.getByRole('button', {name: '刷新端点', exact: true}).click();
+      await expect(page.getByLabel('端点目录状态')).toContainText('同步失败');
+      await expect(dns).toBeVisible();
+      await expect(dns.getByRole('button', {name: 'DNS 设置与分流'})).toBeEnabled();
+      await page.screenshot({path: info.outputPath('endpoint-dns.png'), animations: 'disabled'});
+    });
+  }
+}

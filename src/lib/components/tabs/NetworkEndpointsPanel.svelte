@@ -10,6 +10,7 @@
   import { getAppErrorMessage, getClientCoreSnapshot } from '$lib/services/core';
   import type { ClientCoreSnapshot } from '$lib/types/gui-api';
   import EndpointCard from './EndpointCard.svelte';
+  import EndpointDnsSummary from './EndpointDnsSummary.svelte';
   import type { TrafficView, TrafficSession } from '$lib/features/traffic/session';
   import { endpointObservation } from '$lib/features/endpoints/observation';
   import { endpointClientBinding } from '$lib/features/endpoints/traffic-navigation';
@@ -139,6 +140,7 @@
     </div>
   </header>
   <div class="endpoint-content desk-card">
+    <EndpointDnsSummary />
     {#if view.busy}<p role="status" class="sr-only">正在等待内核确认</p>{/if}
     {#if panelError}
       <div role="alert" class="panel-error-banner">
