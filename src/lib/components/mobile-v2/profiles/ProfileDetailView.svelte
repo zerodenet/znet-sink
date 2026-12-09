@@ -846,7 +846,7 @@
 				</div>
 
 				<div class="m-divider-row flex min-h-[48px] items-center justify-between gap-4 px-4 py-3">
-					<span class="flex-none text-[16px] leading-[22px] font-normal text-m-text">节点数</span>
+					<span class="flex-none text-[16px] leading-[22px] font-normal text-m-text">节点数量</span>
 					<span class="font-num tnum text-right text-[15px] leading-[20px] font-normal text-m-sub">
 						{profile.nodeCount} 个节点
 					</span>
