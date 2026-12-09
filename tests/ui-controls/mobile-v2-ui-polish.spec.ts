@@ -383,6 +383,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
   });
 
   test('ConnectionDogStage runs bidirectional round-trips while transferring across Yellow/Black/Cocoa (outbound -> visible wait -> return -> re-depart -> stop on idle/close, max 8 concurrent)', async ({ page }) => {
+    test.setTimeout(75_000);
     const baseTime = Date.now() - 30_000;
     const existingProxy = {
       flowId: 'existing-yt-1',
@@ -474,8 +475,8 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(waitDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '0');
     await expect(stage.locator('[data-stage-wire="running"][data-wire-id="rule:直连->node:direct"]')).toHaveCount(1);
 
-    // Wait for 2-segment outbound (2400ms) to finish and enter waiting at destination station
-    await expect(waitDog).toHaveAttribute('data-run-phase', 'waiting', { timeout: 4000 });
+    // Wait for slow 2-segment outbound (~4120ms at 512 B/s) to finish and enter waiting at destination station
+    await expect(waitDog).toHaveAttribute('data-run-phase', 'waiting', { timeout: 6500 });
     await expect(waitDog).toHaveAttribute('data-waiting-station', 'node:direct');
     await expect(stage).toHaveAttribute('data-waiting-dog-count', '1');
     await expect(waitDog).toHaveAttribute('opacity', '1.000');
@@ -528,7 +529,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(waitDog).toHaveAttribute('data-continue-transferring', 'true');
 
     // Trip 1 return completes -> launches Trip 2 outbound along the exact same route (white bone, facing right)
-    await expect(waitDog).toHaveAttribute('data-trip-count', '2', { timeout: 4500 });
+    await expect(waitDog).toHaveAttribute('data-trip-count', '2', { timeout: 6500 });
     await expect(waitDog).toHaveAttribute('data-run-phase', 'outbound');
     await expect(waitDog).toHaveAttribute('data-route-stations', 'proc:chrome|rule:直连|node:direct');
     await expect(waitDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '0');
@@ -539,7 +540,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       existingDirect,
       { ...waitingDirect, bytesDown: 8192, bytesUp: 4096, throughputDownBps: 0, throughputUpBps: 0 },
     ]);
-    await expect(waitDog).toHaveAttribute('data-run-phase', 'waiting', { timeout: 4000 });
+    await expect(waitDog).toHaveAttribute('data-run-phase', 'waiting', { timeout: 6500 });
     await expect(waitDog).toHaveAttribute('data-trip-count', '2');
     await expect(waitDog).toHaveAttribute('opacity', '1.000');
     await expect(waitDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '0');
@@ -552,7 +553,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     ]);
     await expect(waitDog).toHaveAttribute('data-run-phase', 'returning');
     await expect(waitDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '1');
-    await expect(waitDog).toHaveCount(0, { timeout: 4500 });
+    await expect(waitDog).toHaveCount(0, { timeout: 6500 });
     await expect(stage).toHaveAttribute('data-active-dog-count', '0');
     await page.waitForTimeout(300);
     await expect(stage.locator('[data-dog-actor]')).toHaveCount(0);
@@ -607,20 +608,20 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(cocoaDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '0');
 
     // After finishing outbound, Cocoa enters returning with meat-bone; upload continues mid-return -> launches Trip 2 outbound
-    await expect(cocoaDog).toHaveAttribute('data-run-phase', 'returning', { timeout: 3500 });
+    await expect(cocoaDog).toHaveAttribute('data-run-phase', 'returning', { timeout: 6500 });
     await expect(cocoaDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '1');
     await pushConnections([
       ...baseList,
       { ...earlyDataProxy, bytesDown: 2048, bytesUp: 2048, throughputDownBps: 0, throughputUpBps: 1024 },
     ]);
     await expect(cocoaDog).toHaveAttribute('data-continue-transferring', 'true');
-    await expect(cocoaDog).toHaveAttribute('data-trip-count', '2', { timeout: 4500 });
+    await expect(cocoaDog).toHaveAttribute('data-trip-count', '2', { timeout: 6500 });
     await expect(cocoaDog).toHaveAttribute('data-run-phase', 'outbound');
     await expect(cocoaDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '0');
 
     // Connection ends mid-outbound on Trip 2 without Trip 2 return data -> finishes current outbound leg and leaves cleanly
     await pushConnections(baseList);
-    await expect(cocoaDog).toHaveCount(0, { timeout: 4500 });
+    await expect(cocoaDog).toHaveCount(0, { timeout: 6500 });
 
     // 5. Switch to Black ('black'), verify concurrent distinct routes (chained + direct), max-8 cap,
     //    bidirectional Trip 2 via throughputDownBps > 0, and clean exit when closed mid-return
@@ -662,22 +663,22 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       'proc:discord|rule:AI 服务|relay:香港 01|node:新加坡 静态出口',
     );
 
-    // Wait for Black chained dog to reach destination and wait, then trigger return via throughputDownBps > 0 alone (bytesDown still 0)
-    await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'waiting', { timeout: 5000 });
+    // Wait for Black chained dog (3-seg at 0 B/s = ~6600ms) to reach destination and wait, then trigger return via throughputDownBps > 0 alone
+    await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'waiting', { timeout: 8500 });
     await expect(blackChainedDog).toHaveAttribute('data-waiting-station', 'node:新加坡 静态出口');
 
     await pushConnections([
       ...baseList,
       ...burstFlows.map((flow) =>
         flow.flowId === 'burst-black-9'
-          ? { ...flow, bytesDown: 0, throughputDownBps: 2048 }
+          ? { ...flow, bytesDown: 0, throughputDownBps: 120_000 }
           : flow,
       ),
     ]);
     await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'returning');
     await expect(blackChainedDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '1');
     // Because throughputDownBps > 0 remains active, Black chained dog starts Trip 2 outbound along the exact same 4-col route
-    await expect(blackChainedDog).toHaveAttribute('data-trip-count', '2', { timeout: 5500 });
+    await expect(blackChainedDog).toHaveAttribute('data-trip-count', '2', { timeout: 6000 });
     await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'outbound');
     await expect(blackChainedDog).toHaveAttribute(
       'data-route-stations',
@@ -688,16 +689,16 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       ...baseList,
       ...burstFlows.map((flow) =>
         flow.flowId === 'burst-black-9'
-          ? { ...flow, bytesDown: 4096, throughputDownBps: 2048 }
+          ? { ...flow, bytesDown: 4096, throughputDownBps: 120_000 }
           : flow,
       ),
     ]);
-    await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'returning', { timeout: 5500 });
+    await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'returning', { timeout: 6000 });
     await pushConnections([
       ...baseList,
       ...burstFlows.filter((flow) => flow.flowId !== 'burst-black-9'),
     ]);
-    await expect(blackChainedDog).toHaveCount(0, { timeout: 5500 });
+    await expect(blackChainedDog).toHaveCount(0, { timeout: 6000 });
 
     // Tap-to-focus still works and toggles off cleanly on second tap
     const directStageCard = stage.locator('[data-stage-card="node"][data-stage-card-id="node:direct"]');
@@ -839,7 +840,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     expect(outTransform).not.toContain('rotate(');
 
     // Finishes outbound and WAITS VISIBLY at destination (no return data yet, still cup-less & stationary)
-    await expect(crabActor).toHaveAttribute('data-run-phase', 'waiting', { timeout: 4000 });
+    await expect(crabActor).toHaveAttribute('data-run-phase', 'waiting', { timeout: 6500 });
     await expect(crabActor).toHaveAttribute('data-waiting-station', 'node:日本 02');
     await expect(crabActor).toHaveAttribute('opacity', '1.000');
     await expect(crabActor).toHaveAttribute('data-crab-cup', 'false');
@@ -881,7 +882,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     expect(retTransform).not.toContain('rotate(');
 
     // Return completes while still transferring -> launches Trip 2 outbound along the exact same route WITHOUT teacup (no jump, upright)
-    await expect(crabActor).toHaveAttribute('data-trip-count', '2', { timeout: 4500 });
+    await expect(crabActor).toHaveAttribute('data-trip-count', '2', { timeout: 6500 });
     await expect(crabActor).toHaveAttribute('data-run-phase', 'outbound');
     await expect(crabActor).toHaveAttribute('data-route-stations', 'proc:instagram|rule:流媒体|node:日本 02');
     await page.waitForTimeout(420);
@@ -896,11 +897,11 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await pushConnections([
       existingYt,
       existingIg,
-      { ...crabFlow, bytesDown: 16_384, throughputDownBps: 4096, throughputUpBps: 0 },
+      { ...crabFlow, bytesDown: 16_384, throughputDownBps: 120_000, throughputUpBps: 0 },
     ]);
     await expect(crabActor).toHaveAttribute('data-return-ready', 'true');
     await expect(crabActor).toHaveAttribute('data-run-phase', 'outbound');
-    await expect(crabActor).toHaveAttribute('data-run-phase', 'returning', { timeout: 4000 });
+    await expect(crabActor).toHaveAttribute('data-run-phase', 'returning', { timeout: 6000 });
     await expect(crabActor).toHaveAttribute('data-crab-cup', 'true');
 
     // Transfer stops during Trip 2 returning -> finishes returning and departs cleanly without looping again
@@ -909,7 +910,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       existingIg,
       { ...crabFlow, bytesDown: 16_384, throughputDownBps: 0, throughputUpBps: 0 },
     ]);
-    await expect(crabActor).toHaveCount(0, { timeout: 4500 });
+    await expect(crabActor).toHaveCount(0, { timeout: 6500 });
     await expect(stage).toHaveAttribute('data-active-dog-count', '0');
 
     // 3. Closing a waiting connection without return data removes the waiting crab cleanly without faking a return
@@ -930,11 +931,206 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     };
     await pushConnections([existingYt, existingIg, closedCrabFlow]);
     const closedActor = stage.locator('[data-dog-actor][data-flow-id="live-crab-closed-2"]');
-    await expect(closedActor).toHaveAttribute('data-run-phase', 'waiting', { timeout: 4000 });
+    await expect(closedActor).toHaveAttribute('data-run-phase', 'waiting', { timeout: 6500 });
     await expect(closedActor).toHaveAttribute('opacity', '1.000');
     await expect(closedActor).toHaveAttribute('data-crab-cup', 'false');
     await pushConnections([existingYt, existingIg]);
     await expect(closedActor).toHaveCount(0, { timeout: 1000 });
     await expect(stage).toHaveAttribute('data-active-dog-count', '0');
+  });
+
+  test('ConnectionDogStage scales animal speed, gait cadence, and smooth transitions continuously with per-connection network speed across all 4 styles (and honors reduced motion)', async ({ page }) => {
+    const baseTime = Date.now() - 30_000;
+    const seedYt = {
+      flowId: 'speed-seed-yt',
+      targetHost: 'youtube.com',
+      targetPort: 443,
+      network: 'tcp',
+      matchedRule: '流媒体',
+      outboundTag: '香港 01',
+      policyTag: '流媒体',
+      processName: 'YouTube',
+      bytesDown: 4_000_000,
+      bytesUp: 120_000,
+      throughputDownBps: 500_000,
+      throughputUpBps: 20_000,
+      startedAtUnixMs: baseTime,
+      durationMs: 30_000,
+    };
+    const seedChrome = {
+      flowId: 'speed-seed-chrome',
+      targetHost: 'www.baidu.com',
+      targetPort: 443,
+      network: 'tcp',
+      matchedRule: 'direct',
+      outboundTag: 'direct',
+      policyTag: 'direct',
+      processName: 'Chrome',
+      bytesDown: 180_000,
+      bytesUp: 12_000,
+      throughputDownBps: 4_000,
+      throughputUpBps: 1_000,
+      startedAtUnixMs: baseTime + 2_000,
+      durationMs: 28_000,
+    };
+
+    const pushConnections = async (items: Array<Record<string, unknown>>) => {
+      await page.evaluate(async (nextItems) => {
+        (
+          window as unknown as {
+            __setFixtureConnections: (rows: Array<Record<string, unknown>>) => void;
+            __mobileUiPolishFixture: { refreshLiveConnections: () => Promise<void> };
+          }
+        ).__setFixtureConnections(nextItems);
+        await (
+          window as unknown as {
+            __mobileUiPolishFixture: { refreshLiveConnections: () => Promise<void> };
+          }
+        ).__mobileUiPolishFixture.refreshLiveConnections();
+      }, items);
+    };
+
+    await openUiPolishFixture(page, 'connections', {
+      connected: true,
+      initialConnections: [seedYt, seedChrome],
+      dogStyle: 'yellow',
+    });
+
+    const stage = page.locator('[data-connections-dog-stage]');
+    await expect(stage).toBeVisible();
+
+    // Verify per-connection speed contrast & gait scaling across all 4 styles: Yellow, Black, Cocoa ('brown'), Crab
+    for (const style of ['yellow', 'black', 'brown', 'crab'] as const) {
+      await page.evaluate((nextStyle) => {
+        (
+          window as unknown as {
+            __mobileUiPolishFixture: {
+              setConnectionDogStyle: (s: 'yellow' | 'black' | 'brown' | 'crab') => void;
+            };
+          }
+        ).__mobileUiPolishFixture.setConnectionDogStyle(nextStyle);
+      }, style);
+      await expect(stage).toHaveAttribute('data-dog-style', style);
+
+      const slowFlow = {
+        flowId: `speed-slow-${style}`,
+        targetHost: 'www.baidu.com',
+        targetPort: 443,
+        network: 'tcp',
+        matchedRule: 'direct',
+        outboundTag: 'direct',
+        policyTag: 'direct',
+        processName: 'Chrome',
+        bytesDown: 0,
+        bytesUp: 2_048,
+        throughputDownBps: 0,
+        throughputUpBps: 2_000,
+        startedAtUnixMs: Date.now(),
+        durationMs: 100,
+      };
+      const fastFlow = {
+        flowId: `speed-fast-${style}`,
+        targetHost: 'youtube.com',
+        targetPort: 443,
+        network: 'tcp',
+        matchedRule: '流媒体',
+        outboundTag: '香港 01',
+        policyTag: '流媒体',
+        processName: 'YouTube',
+        bytesDown: 0,
+        bytesUp: 10_000_000,
+        throughputDownBps: 0,
+        throughputUpBps: 10_000_000,
+        startedAtUnixMs: Date.now() + 5,
+        durationMs: 100,
+      };
+
+      await pushConnections([seedYt, seedChrome, slowFlow, fastFlow]);
+      const slowActor = stage.locator(`[data-dog-actor][data-flow-id="speed-slow-${style}"]`);
+      const fastActor = stage.locator(`[data-dog-actor][data-flow-id="speed-fast-${style}"]`);
+      await expect(slowActor).toHaveCount(1);
+      await expect(fastActor).toHaveCount(1);
+
+      // Sample at ~320ms while both are running across wire 1: fast actor leads far ahead with much higher speed & gait cadence
+      await page.waitForTimeout(320);
+      const slowSpeed = Number(await slowActor.getAttribute('data-speed-multiplier'));
+      const fastSpeed = Number(await fastActor.getAttribute('data-speed-multiplier'));
+      const slowSegMs = Number(await slowActor.getAttribute('data-segment-duration-ms'));
+      const fastSegMs = Number(await fastActor.getAttribute('data-segment-duration-ms'));
+      const slowProg = Number(await slowActor.getAttribute('data-leg-progress'));
+      const fastProg = Number(await fastActor.getAttribute('data-leg-progress'));
+      const slowGait = Number(await slowActor.getAttribute('data-gait-phase'));
+      const fastGait = Number(await fastActor.getAttribute('data-gait-phase'));
+
+      expect(fastSpeed).toBeGreaterThan(slowSpeed * 3);
+      expect(slowSegMs).toBeGreaterThan(1700);
+      expect(fastSegMs).toBeLessThan(620);
+      expect(fastProg).toBeGreaterThan(slowProg * 2.5);
+      expect(fastGait).toBeGreaterThan(slowGait * 2.5);
+
+      // Fast actor finishes 2-segment outbound (~1073ms) and waits visibly while slow actor (~3883ms) is still outbound!
+      await expect(fastActor).toHaveAttribute('data-run-phase', 'waiting', { timeout: 1800 });
+      await expect(slowActor).toHaveAttribute('data-run-phase', 'outbound');
+
+      // Mid-leg speed surge on the slow actor (2 KB/s -> 12 MB/s): sample continuously across the change to verify ZERO teleport / ZERO reversal
+      const progressSamples: number[] = [];
+      const speedSamples: number[] = [];
+      for (let i = 0; i < 4; i += 1) {
+        progressSamples.push(Number(await slowActor.getAttribute('data-leg-progress')));
+        speedSamples.push(Number(await slowActor.getAttribute('data-speed-multiplier')));
+        await page.waitForTimeout(35);
+      }
+      await pushConnections([
+        seedYt,
+        seedChrome,
+        { ...slowFlow, throughputUpBps: 12_000_000 },
+        fastFlow,
+      ]);
+      for (let i = 0; i < 8; i += 1) {
+        const phase = await slowActor.getAttribute('data-run-phase');
+        if (phase !== 'outbound') break;
+        progressSamples.push(Number(await slowActor.getAttribute('data-leg-progress')));
+        speedSamples.push(Number(await slowActor.getAttribute('data-speed-multiplier')));
+        await page.waitForTimeout(45);
+      }
+      for (let i = 1; i < progressSamples.length; i += 1) {
+        expect(progressSamples[i]).toBeGreaterThanOrEqual(progressSamples[i - 1]);
+        expect(progressSamples[i] - progressSamples[i - 1]).toBeLessThan(0.22);
+      }
+      expect(speedSamples[speedSamples.length - 1]).toBeGreaterThan(speedSamples[0] * 1.4);
+
+      // Clean up both flows by closing them while waiting/finishing
+      await expect(slowActor).toHaveAttribute('data-run-phase', 'waiting', { timeout: 3000 });
+      await pushConnections([seedYt, seedChrome]);
+      await expect(stage.locator('[data-dog-actor]')).toHaveCount(0, { timeout: 1500 });
+    }
+
+    // Reduced motion keeps fixed calm timing (650ms/leg) even for a 50 MB/s connection
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const rmFlow = {
+      flowId: 'speed-reduced-motion-1',
+      targetHost: 'youtube.com',
+      targetPort: 443,
+      network: 'tcp',
+      matchedRule: '流媒体',
+      outboundTag: '香港 01',
+      policyTag: '流媒体',
+      processName: 'YouTube',
+      bytesDown: 0,
+      bytesUp: 50_000_000,
+      throughputDownBps: 0,
+      throughputUpBps: 50_000_000,
+      startedAtUnixMs: Date.now(),
+      durationMs: 50,
+    };
+    await pushConnections([seedYt, seedChrome, rmFlow]);
+    const rmActor = stage.locator('[data-dog-actor][data-flow-id="speed-reduced-motion-1"]');
+    await expect(rmActor).toHaveCount(1);
+    await expect(rmActor).toHaveAttribute('data-speed-multiplier', '1.000');
+    await expect(rmActor).toHaveAttribute('data-segment-duration-ms', '650');
+    await expect(rmActor).toHaveAttribute('data-gait-phase', '0.000');
+    await expect(rmActor).toHaveAttribute('data-run-phase', 'waiting', { timeout: 1500 });
+    await pushConnections([seedYt, seedChrome]);
+    await expect(rmActor).toHaveCount(0, { timeout: 1000 });
   });
 });

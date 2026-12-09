@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import {
+		evaluateStageRunMotion,
 		resolveLiveRunRoute,
 		type ConnectionsStageModel,
 		type StageAnimationRun,
@@ -390,6 +391,7 @@
 				continue;
 			}
 
+			const motion = evaluateStageRunMotion(run, nowMs, { reducedMotion });
 			const frame =
 				run.phase === 'waiting'
 					? computeStageAnimationFrame(live.segments, 'waiting', 0, dogStyle, {
@@ -399,10 +401,7 @@
 					: computeStageAnimationFrame(
 							live.segments,
 							run.phase,
-							(run.phase === 'returning' ? run.returnDurationMs : run.outboundDurationMs) > 0
-								? (nowMs - run.phaseStartedAtMs) /
-									(run.phase === 'returning' ? run.returnDurationMs : run.outboundDurationMs)
-								: 1,
+							motion.progress,
 							dogStyle,
 							{ reducedMotion },
 						);
@@ -431,6 +430,19 @@
 			}
 
 			if (!refs) continue;
+			refs.actor.setAttribute('data-speed-multiplier', motion.speedMultiplier.toFixed(3));
+			refs.actor.setAttribute('data-segment-duration-ms', String(motion.segmentDurationMs));
+			refs.actor.setAttribute(
+				'data-effective-rate-bps',
+				motion.effectiveRateBps !== null ? String(Math.round(motion.effectiveRateBps)) : '',
+			);
+			refs.actor.setAttribute(
+				'data-leg-progress',
+				run.phase === 'waiting'
+					? '0.000'
+					: Math.max(0, Math.min(1, motion.progress)).toFixed(3),
+			);
+			refs.actor.setAttribute('data-gait-phase', frame.gaitPhaseRad.toFixed(3));
 			if (refs.meat) {
 				refs.meat.setAttribute('opacity', frame.hasMeat ? '1' : '0');
 			}
@@ -806,6 +818,8 @@
 				data-trip-count={run.tripCount}
 				data-return-ready={run.returnReady ? 'true' : 'false'}
 				data-continue-transferring={run.continueTransferring ? 'true' : 'false'}
+				data-speed-multiplier={run.speedMultiplier.toFixed(3)}
+				data-effective-rate-bps={run.effectiveRateBps !== null ? String(Math.round(run.effectiveRateBps)) : ''}
 				data-waiting-station={run.phase === 'waiting'
 					? run.stationIds[run.stationIds.length - 1]
 					: undefined}

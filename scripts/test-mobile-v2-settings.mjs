@@ -7441,24 +7441,30 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.equal(spawnedA[0].returnReady, false);
   assert.deepEqual(spawnedA[0].stationIds, ['proc:chrome', 'rule:直连', 'node:direct']);
 
-  // Upload-only traffic increase must NOT trigger return
+  // Upload-only traffic increase updates outbound speed smoothly without triggering return
   const batchAUploadOnly = [
     ...mixedChainFlows,
     { ...waitFlow0, uploadBytes: 4096, throughputUpBps: 3584, downloadBytes: 0, throughputDownBps: 0 },
   ];
-  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchAUploadOnly, 2000), false);
+  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchAUploadOnly, 2000), true);
   assert.equal(runQueue.runs[0].returnReady, false);
   assert.equal(runQueue.runs[0].phase, 'outbound');
+  assert.ok(
+    runQueue.runs[0].targetSpeedMultiplier > runQueue.runs[0].speedMultiplier,
+    'higher upload rate smoothly raises outbound target speed without triggering return',
+  );
 
-  // Outbound finishes at t=3400 (1000 + 2400): must enter 'waiting' at destination, NOT turn back and NOT disappear
-  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 3400), true);
+  // Slow outbound finishes around ~4.8s total (never early at 2400ms), then enters 'waiting' at destination
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 3400), false);
+  assert.equal(runQueue.runs[0].phase, 'outbound');
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 5200), true);
   assert.equal(runQueue.runs.length, 1);
   assert.equal(runQueue.runs[0].phase, 'waiting');
   assert.equal(runQueue.runs[0].returnReady, false);
 
   // Even 30 seconds later with no return data, must STILL wait at destination (never returns on a fixed timer)
-  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchAUploadOnly, 33_400), false);
-  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 33_400), false);
+  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchAUploadOnly, 35_200), false);
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 35_200), false);
   assert.equal(runQueue.runs.length, 1);
   assert.equal(runQueue.runs[0].phase, 'waiting');
 
@@ -7467,43 +7473,43 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
     ...mixedChainFlows,
     { ...waitFlow0, downloadBytes: 2048, uploadBytes: 4096, throughputDownBps: 0, throughputUpBps: 0 },
   ];
-  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchAReturnData, 35_000), true);
+  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchAReturnData, 36_000), true);
   assert.equal(runQueue.runs.length, 1);
   assert.equal(runQueue.runs[0].phase, 'returning');
   assert.equal(runQueue.runs[0].tripCount, 1);
   assert.equal(runQueue.runs[0].returnReady, true);
   assert.equal(runQueue.runs[0].continueTransferring, false);
-  assert.equal(runQueue.runs[0].phaseStartedAtMs, 35_000);
+  assert.equal(runQueue.runs[0].phaseStartedAtMs, 36_000);
   assert.deepEqual(runQueue.runs[0].stationIds, ['proc:chrome', 'rule:直连', 'node:direct']);
 
-  // Mid-return more download bytes arrive: must NOT restart returning, and MUST mark continueTransferring = true
+  // Mid-return more download bytes arrive: must NOT restart returning, MUST mark continueTransferring = true and adjust return speed smoothly
   const batchAMoreData = [
     ...mixedChainFlows,
     { ...waitFlow0, downloadBytes: 8192, uploadBytes: 4096, throughputDownBps: 6144, throughputUpBps: 0 },
   ];
   assert.deepEqual(stageMod.detectNewConnectionFlows(runQueue, batchAMoreData, { ready: true, visible: true }), []);
-  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchAMoreData, 36_000), true);
+  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchAMoreData, 37_000), true);
   assert.equal(runQueue.runs[0].phase, 'returning');
   assert.equal(runQueue.runs[0].continueTransferring, true);
-  assert.equal(runQueue.runs[0].phaseStartedAtMs, 35_000);
+  assert.equal(runQueue.runs[0].phaseStartedAtMs, 36_000);
 
-  // Return finishes at t=37_400 (35_000 + 2400): connection is still alive & transferring -> launches trip 2 outbound along SAME route!
-  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 37_400), true);
+  // Return finishes while connection is still alive & transferring -> launches trip 2 outbound along SAME route!
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 40_500), true);
   assert.equal(runQueue.runs.length, 1);
   assert.equal(runQueue.runs[0].phase, 'outbound');
   assert.equal(runQueue.runs[0].tripCount, 2);
   assert.equal(runQueue.runs[0].returnReady, false);
   assert.equal(runQueue.runs[0].baselineDownloadBytes, 8192);
-  assert.equal(runQueue.runs[0].phaseStartedAtMs, 37_400);
   assert.deepEqual(runQueue.runs[0].stationIds, ['proc:chrome', 'rule:直连', 'node:direct']);
 
-  // Trip 2 outbound with paused download (8192 unchanged, rates 0): arrives at t=39_800 and WAITS visibly at destination
+  // Trip 2 outbound with paused download (8192 unchanged, rates 0): slows smoothly, arrives and WAITS visibly at destination
   const batchATrip2Paused = [
     ...mixedChainFlows,
     { ...waitFlow0, downloadBytes: 8192, uploadBytes: 4096, throughputDownBps: 0, throughputUpBps: 0 },
   ];
-  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchATrip2Paused, 38_500), false);
-  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 39_800), true);
+  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchATrip2Paused, 41_500), true);
+  assert.equal(runQueue.runs[0].returnReady, false);
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 45_500), true);
   assert.equal(runQueue.runs.length, 1);
   assert.equal(runQueue.runs[0].phase, 'waiting');
   assert.equal(runQueue.runs[0].tripCount, 2);
@@ -7513,13 +7519,13 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
     ...mixedChainFlows,
     { ...waitFlow0, downloadBytes: 12_288, uploadBytes: 4096, throughputDownBps: 0, throughputUpBps: 0 },
   ];
-  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchATrip2Return, 40_500), true);
+  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchATrip2Return, 46_000), true);
   assert.equal(runQueue.runs[0].phase, 'returning');
   assert.equal(runQueue.runs[0].tripCount, 2);
   assert.equal(runQueue.runs[0].continueTransferring, false);
 
-  // Trip 2 return finishes at t=42_900 with NO further transfer -> departs cleanly (proves NO fixed-timer loop!)
-  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 42_900), true);
+  // Trip 2 return finishes (46_000 + 4400 = 50_400) with NO further transfer -> departs cleanly (proves NO fixed-timer loop!)
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 50_400), true);
   assert.equal(runQueue.runs.length, 0);
   assert.deepEqual(stageMod.detectNewConnectionFlows(runQueue, batchATrip2Return, { ready: true, visible: true }), []);
 
@@ -7543,14 +7549,14 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   const batchA2 = [...batchATrip2Return, uploadContFlow];
   const freshA2 = stageMod.detectNewConnectionFlows(runQueue, batchA2, { ready: true, visible: true });
   const modelA2 = stageMod.buildConnectionsStageModel(batchA2, { stageWidth: 374, activeRunFlowIds: ['upload-cont-1b'] });
-  stageMod.enqueueStageAnimationRuns(runQueue, freshA2, modelA2.flowRoutes, 43_000);
-  stageMod.advanceStageAnimationRuns(runQueue, 45_400);
+  stageMod.enqueueStageAnimationRuns(runQueue, freshA2, modelA2.flowRoutes, 51_000);
+  stageMod.advanceStageAnimationRuns(runQueue, 55_400);
   assert.equal(runQueue.runs[0].phase, 'waiting');
   // Return triggered with bytesDown increase and 0 rates
   stageMod.reconcileStageAnimationRuns(
     runQueue,
     [...batchATrip2Return, { ...uploadContFlow, downloadBytes: 1024, uploadBytes: 256, throughputDownBps: 0, throughputUpBps: 0 }],
-    46_000,
+    56_000,
   );
   assert.equal(runQueue.runs[0].phase, 'returning');
   assert.equal(runQueue.runs[0].continueTransferring, false);
@@ -7559,22 +7565,22 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
     stageMod.reconcileStageAnimationRuns(
       runQueue,
       [...batchATrip2Return, { ...uploadContFlow, downloadBytes: 1024, uploadBytes: 2048, throughputDownBps: 0, throughputUpBps: 0 }],
-      47_000,
+      57_000,
     ),
     true,
   );
   assert.equal(runQueue.runs[0].continueTransferring, true);
-  // Return finishes at 48_400 -> starts Trip 2 outbound!
-  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 48_400), true);
+  // Return finishes at 60_400 (56_000 + 4400) -> starts Trip 2 outbound!
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 60_400), true);
   assert.equal(runQueue.runs.length, 1);
   assert.equal(runQueue.runs[0].phase, 'outbound');
   assert.equal(runQueue.runs[0].tripCount, 2);
   assert.equal(runQueue.runs[0].returnReady, false);
-  // Trip 2 arrives at 50_800 with no new download -> waits at destination (not auto-returning!)
-  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 50_800), true);
+  // Trip 2 arrives at 64_800 (60_400 + 4400) with no new download -> waits at destination (not auto-returning!)
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 64_800), true);
   assert.equal(runQueue.runs[0].phase, 'waiting');
   // Flow closes while waiting on Trip 2 without new return data -> leaves cleanly without faking return
-  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchATrip2Return, 51_000), true);
+  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchATrip2Return, 65_000), true);
   assert.equal(runQueue.runs.length, 0);
 
   // Scenario B: Return data arrives MID-OUTBOUND (via throughputDownBps > 0) -> must NOT U-turn mid-way;
@@ -7599,45 +7605,47 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   const batchB0 = [...batchATrip2Return, earlyDataFlow];
   const freshB = stageMod.detectNewConnectionFlows(runQueue, batchB0, { ready: true, visible: true });
   const modelB = stageMod.buildConnectionsStageModel(batchB0, { stageWidth: 374, activeRunFlowIds: ['early-data-2'] });
-  stageMod.enqueueStageAnimationRuns(runQueue, freshB, modelB.flowRoutes, 55_000);
+  stageMod.enqueueStageAnimationRuns(runQueue, freshB, modelB.flowRoutes, 70_000);
   assert.equal(runQueue.runs.length, 1);
-  assert.equal(runQueue.runs[0].outboundDurationMs, 3600, '3-segment chained route takes 3600ms outbound');
+  assert.equal(runQueue.runs[0].outboundDurationMs, 6600, '3-segment chained route at 0 B/s uses slow bound (3 * 2200ms)');
   assert.equal(runQueue.runs[0].phase, 'outbound');
 
-  // At t=56_000 (only 28% outbound), throughputDownBps > 0 arrives: latch returnReady, stay 'outbound' (NO mid-way U-turn!)
-  const batchB1 = [...batchATrip2Return, { ...earlyDataFlow, throughputDownBps: 1024 }];
-  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchB1, 56_000), true);
+  // At t=71_000 (only ~15% outbound), throughputDownBps > 0 arrives: latch returnReady, stay 'outbound' (NO mid-way U-turn!)
+  const batchB1 = [...batchATrip2Return, { ...earlyDataFlow, throughputDownBps: 100_000 }];
+  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchB1, 71_000), true);
   assert.equal(runQueue.runs[0].returnReady, true);
   assert.equal(runQueue.runs[0].phase, 'outbound', 'must NOT U-turn mid-way when return data arrives during outbound');
-  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 58_500), false);
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 73_500), false);
   assert.equal(runQueue.runs[0].phase, 'outbound');
 
-  // At t=58_600 (outbound reaches destination), seamlessly transitions outbound -> returning
-  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 58_600), true);
+  // Outbound completes cleanly after smooth acceleration to 100 KB/s (~1200ms/seg), transitioning outbound -> returning
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 74_800), true);
   assert.equal(runQueue.runs.length, 1);
   assert.equal(runQueue.runs[0].phase, 'returning');
   assert.equal(runQueue.runs[0].continueTransferring, true);
-  assert.equal(runQueue.runs[0].phaseStartedAtMs, 58_600);
-  // Return finishes at t=62_200 while throughputDownBps > 0 -> launches Trip 2 outbound along SAME chained route
-  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 62_200), true);
+  const bReturnStart = runQueue.runs[0].phaseStartedAtMs;
+  // Return finishes at +3600ms (100 KB/s = 1200ms/seg * 3) while throughputDownBps > 0 -> launches Trip 2 outbound along SAME chained route
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, bReturnStart + 3620), true);
   assert.equal(runQueue.runs.length, 1);
   assert.equal(runQueue.runs[0].phase, 'outbound');
   assert.equal(runQueue.runs[0].tripCount, 2);
   assert.deepEqual(runQueue.runs[0].stationIds, ['proc:chrome', 'rule:AI 服务', 'relay:香港 01', 'node:新加坡 静态出口']);
 
-  // Mid-outbound on Trip 2, throughputDownBps > 0 arrives (still no U-turn) -> arrives at t=65_800 -> returning
-  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchB1, 63_000), true);
+  // Mid-outbound on Trip 2, throughputDownBps > 0 arrives (still no U-turn) -> arrives -> returning
+  const bTrip2Start = runQueue.runs[0].phaseStartedAtMs;
+  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchB1, bTrip2Start + 800), true);
   assert.equal(runQueue.runs[0].phase, 'outbound');
   assert.equal(runQueue.runs[0].returnReady, true);
-  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 65_800), true);
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, bTrip2Start + 3620), true);
   assert.equal(runQueue.runs[0].phase, 'returning');
   assert.equal(runQueue.runs[0].continueTransferring, true);
 
-  // Mid-return on Trip 2, rates explicitly drop to 0 with no new bytes -> continueTransferring becomes false -> departs cleanly at t=69_400
+  // Mid-return on Trip 2, rates explicitly drop to 0 with no new bytes -> continueTransferring becomes false -> departs cleanly
+  const bTrip2RetStart = runQueue.runs[0].phaseStartedAtMs;
   const batchBIdle = [...batchATrip2Return, { ...earlyDataFlow, throughputDownBps: 0, throughputUpBps: 0 }];
-  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchBIdle, 67_000), true);
+  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchBIdle, bTrip2RetStart + 1000), true);
   assert.equal(runQueue.runs[0].continueTransferring, false);
-  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 69_400), true);
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, bTrip2RetStart + 6500), true);
   assert.equal(runQueue.runs.length, 0);
 
   // Scenario C: Closing connection while waiting (no return data), while returning, and while outbound (no return data)
@@ -7658,15 +7666,15 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   const batchC = [...batchBIdle, closedNoDataFlow];
   const freshC = stageMod.detectNewConnectionFlows(runQueue, batchC, { ready: true, visible: true });
   const modelC = stageMod.buildConnectionsStageModel(batchC, { stageWidth: 374, activeRunFlowIds: ['closed-nodata-3'] });
-  stageMod.enqueueStageAnimationRuns(runQueue, freshC, modelC.flowRoutes, 70_000);
-  stageMod.advanceStageAnimationRuns(runQueue, 72_400);
+  stageMod.enqueueStageAnimationRuns(runQueue, freshC, modelC.flowRoutes, 90_000);
+  stageMod.advanceStageAnimationRuns(runQueue, 92_400);
   assert.equal(runQueue.runs.length, 1);
   assert.equal(runQueue.runs[0].phase, 'waiting');
   // Connection disappears from active list without downloadBytes ever increasing
-  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchBIdle, 73_000), true);
+  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchBIdle, 93_000), true);
   assert.equal(runQueue.runs.length, 0, 'closed flow with no return data must clean up without faking return');
 
-  // C2: Connection closes mid-returning -> finishes current returning leg, then leaves cleanly without starting a new outbound trip
+  // C2: Connection closes mid-returning -> finishes current returning leg at preserved speed, then leaves cleanly without starting a new outbound trip
   const closedMidReturnFlow = {
     flowId: 'closed-mid-return-4',
     host: 'baidu.com',
@@ -7679,24 +7687,26 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
     durationSec: 1,
     downloadBytes: 4096,
     uploadBytes: 256,
-    throughputDownBps: 4096,
-    throughputUpBps: 1024,
+    throughputDownBps: 100_000,
+    throughputUpBps: 25_000,
     startedAtUnixMs: t12 + 3200,
   };
   const batchC2 = [...batchBIdle, closedMidReturnFlow];
   const freshC2 = stageMod.detectNewConnectionFlows(runQueue, batchC2, { ready: true, visible: true });
   const modelC2 = stageMod.buildConnectionsStageModel(batchC2, { stageWidth: 374, activeRunFlowIds: ['closed-mid-return-4'] });
-  stageMod.enqueueStageAnimationRuns(runQueue, freshC2, modelC2.flowRoutes, 75_000);
-  stageMod.advanceStageAnimationRuns(runQueue, 77_400);
+  stageMod.enqueueStageAnimationRuns(runQueue, freshC2, modelC2.flowRoutes, 95_000);
+  stageMod.advanceStageAnimationRuns(runQueue, 97_400);
   assert.equal(runQueue.runs[0].phase, 'returning');
   assert.equal(runQueue.runs[0].continueTransferring, true);
-  // Connection closes mid-return at t=78_000: must finish current returning leg, then depart without starting Trip 2
-  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchBIdle, 78_000), true);
+  const c2RetSpeedBeforeClose = runQueue.runs[0].targetSpeedMultiplier;
+  // Connection closes mid-return at t=98_000: preserves current return speed, finishes leg, then departs without starting Trip 2
+  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchBIdle, 98_000), true);
   assert.equal(runQueue.runs.length, 1);
   assert.equal(runQueue.runs[0].phase, 'returning');
   assert.equal(runQueue.runs[0].flowClosed, true);
   assert.equal(runQueue.runs[0].continueTransferring, false);
-  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 79_800), true);
+  assert.equal(runQueue.runs[0].targetSpeedMultiplier, c2RetSpeedBeforeClose, 'closing mid-leg must preserve speed without sudden braking');
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 99_900), true);
   assert.equal(runQueue.runs.length, 0, 'closed flow must finish current returning leg and never start a new outbound trip');
 
   // C3: Connection closes mid-outbound without return data -> finishes current outbound leg, then departs cleanly (no wait, no fake return)
@@ -7713,18 +7723,18 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
     downloadBytes: 0,
     uploadBytes: 256,
     throughputDownBps: 0,
-    throughputUpBps: 256,
+    throughputUpBps: 100_000,
     startedAtUnixMs: t12 + 3400,
   };
   const batchC3 = [...batchBIdle, closedMidOutFlow];
   const freshC3 = stageMod.detectNewConnectionFlows(runQueue, batchC3, { ready: true, visible: true });
   const modelC3 = stageMod.buildConnectionsStageModel(batchC3, { stageWidth: 374, activeRunFlowIds: ['closed-mid-out-5'] });
-  stageMod.enqueueStageAnimationRuns(runQueue, freshC3, modelC3.flowRoutes, 80_000);
-  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchBIdle, 81_000), true);
+  stageMod.enqueueStageAnimationRuns(runQueue, freshC3, modelC3.flowRoutes, 100_000);
+  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchBIdle, 101_000), true);
   assert.equal(runQueue.runs.length, 1);
   assert.equal(runQueue.runs[0].phase, 'outbound');
   assert.equal(runQueue.runs[0].flowClosed, true);
-  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 82_400), true);
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 102_500), true);
   assert.equal(runQueue.runs.length, 0, 'closed flow mid-outbound without return data departs upon arrival without waiting or faking return');
 
   // Scenario D: Burst of 10 new flows caps strictly at MAX_CONCURRENT_STAGE_ANIMATIONS (8), evicting oldest
@@ -7748,12 +7758,276 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
     stageWidth: 374,
     activeRunFlowIds: [...freshD].reverse().map((f) => f.flowId),
   });
-  stageMod.enqueueStageAnimationRuns(runQueue, freshD, modelD.flowRoutes, 90_000);
+  stageMod.enqueueStageAnimationRuns(runQueue, freshD, modelD.flowRoutes, 110_000);
   assert.equal(runQueue.runs.length, stageMod.MAX_CONCURRENT_STAGE_ANIMATIONS);
   assert.deepEqual(
     runQueue.runs.map((r) => r.flowId),
     ['burst-3', 'burst-4', 'burst-5', 'burst-6', 'burst-7', 'burst-8', 'burst-9', 'burst-10'],
   );
+
+  // 5c. Network-speed-driven animation speed: continuous curve, directional rates, byte-delta fallback, smooth transitions, gait lock, and reduced motion
+  const sampleRates = [0, 512, 2_000, 10_000, 32_000, 100_000, 256_000, 500_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000, 25_000_000, 100_000_000];
+  const segDurations = sampleRates.map((bps) => kinMod.getStageAnimationSegmentDurationMs(bps));
+  for (let i = 1; i < segDurations.length; i += 1) {
+    assert.ok(
+      segDurations[i] < segDurations[i - 1],
+      `segment duration must strictly decrease as rate grows: ${sampleRates[i - 1]} (${segDurations[i - 1]}ms) -> ${sampleRates[i]} (${segDurations[i]}ms)`,
+    );
+  }
+  assert.equal(Math.round(kinMod.getStageAnimationSegmentDurationMs(100_000)), 1200, 'medium ~100 KB/s stays right around 1200ms/seg');
+  assert.equal(kinMod.getStageAnimationSegmentDurationMs(undefined), 1200, 'unknown rate defaults to neutral 1200ms/seg');
+  assert.equal(kinMod.getStageAnimationSegmentDurationMs(0), kinMod.STAGE_MAX_SEGMENT_DURATION_MS, '0 B/s uses lower speed bound (never frozen)');
+  assert.ok(
+    kinMod.getStageAnimationSegmentDurationMs(10_000_000_000) >= kinMod.STAGE_MIN_SEGMENT_DURATION_MS,
+    'extreme rate stays above upper speed cap (never unreadable)',
+  );
+  assert.ok(
+    kinMod.getStageAnimationSegmentDurationMs(2_000) / kinMod.getStageAnimationSegmentDurationMs(10_000_000) > 3.2,
+    'slow (2 KB/s) vs fast (10 MB/s) shows >3.2x clear speed difference',
+  );
+
+  // Directional rate selection: outbound tracks upload/overall, return tracks download with fallback to active transfer
+  assert.equal(stageMod.resolveStageDirectionalRateBps('outbound', null, null), null);
+  assert.equal(stageMod.resolveStageDirectionalRateBps('outbound', 0, 50_000), 50_000);
+  assert.equal(stageMod.resolveStageDirectionalRateBps('outbound', 5_000_000, 0), 5_000_000);
+  assert.equal(stageMod.resolveStageDirectionalRateBps('outbound', 5_000_000, 80_000), 5_080_000);
+  assert.equal(stageMod.resolveStageDirectionalRateBps('returning', 10_000_000, 50_000), 10_000_000);
+  assert.equal(stageMod.resolveStageDirectionalRateBps('returning', 10_000, 5_000_000), 10_000);
+  assert.equal(stageMod.resolveStageDirectionalRateBps('returning', 0, 2_000_000), 2_000_000);
+  assert.equal(stageMod.resolveStageDirectionalRateBps('returning', null, 2_000_000), 2_000_000);
+  assert.equal(stageMod.resolveStageDirectionalRateBps('returning', 0, 0), 0);
+
+  // Frame-rate invariance of analytical speed integration
+  const singleStep = kinMod.integrateStageSpeedMotion(0.62, 2.24, 1000);
+  let curV = 0.62;
+  let totalBase = 0;
+  for (let step = 0; step < 50; step += 1) {
+    const part = kinMod.integrateStageSpeedMotion(curV, 2.24, 20);
+    curV = part.speedMultiplier;
+    totalBase += part.integratedBaseMs;
+  }
+  assert.ok(Math.abs(curV - singleStep.speedMultiplier) < 1e-9, 'smoothed speed must be step-invariant');
+  assert.ok(Math.abs(totalBase - singleStep.integratedBaseMs) < 1e-6, 'integrated distance must be step-invariant');
+
+  // Two simultaneous connections on the same stage run strictly at their own speeds (never page total)
+  const speedQueue = stageMod.createStageAnimationQueue();
+  stageMod.detectNewConnectionFlows(speedQueue, mixedChainFlows, { ready: true, visible: true });
+  const slowConn = {
+    flowId: 'speed-slow-1',
+    host: 'baidu.com',
+    protocol: 'TCP',
+    processName: 'Chrome',
+    matchedRule: 'direct',
+    outboundNode: '直连',
+    outboundGroup: '直连',
+    isDirect: true,
+    durationSec: 1,
+    downloadBytes: 0,
+    uploadBytes: 1024,
+    throughputDownBps: 0,
+    throughputUpBps: 2_000,
+    startedAtUnixMs: t12 + 5000,
+  };
+  const fastConn = {
+    flowId: 'speed-fast-2',
+    host: 'youtube.com',
+    protocol: 'TCP',
+    processName: 'YouTube',
+    matchedRule: '流媒体',
+    outboundNode: '香港 01',
+    outboundGroup: '流媒体',
+    isDirect: false,
+    durationSec: 1,
+    downloadBytes: 0,
+    uploadBytes: 4096,
+    throughputDownBps: 0,
+    throughputUpBps: 10_000_000,
+    startedAtUnixMs: t12 + 5010,
+  };
+  const speedBatch0 = [...mixedChainFlows, slowConn, fastConn];
+  const speedFresh = stageMod.detectNewConnectionFlows(speedQueue, speedBatch0, { ready: true, visible: true });
+  const speedModel = stageMod.buildConnectionsStageModel(speedBatch0, {
+    stageWidth: 374,
+    activeRunFlowIds: ['speed-slow-1', 'speed-fast-2'],
+  });
+  stageMod.enqueueStageAnimationRuns(speedQueue, speedFresh, speedModel.flowRoutes, 1000);
+  const slowRun = speedQueue.runs.find((r) => r.flowId === 'speed-slow-1');
+  const fastRun = speedQueue.runs.find((r) => r.flowId === 'speed-fast-2');
+  assert.ok(slowRun && fastRun);
+  const slowAt350 = stageMod.evaluateStageRunMotion(slowRun, 1350);
+  const fastAt350 = stageMod.evaluateStageRunMotion(fastRun, 1350);
+  assert.ok(
+    fastAt350.progress > slowAt350.progress * 3,
+    `fast flow progress (${fastAt350.progress.toFixed(3)}) must outpace slow flow (${slowAt350.progress.toFixed(3)}) by >3x over the same 350ms`,
+  );
+
+  // Gait cadence & crab walking poses advance proportionally to actual speed across all 4 styles
+  for (const style of ['yellow', 'black', 'brown', 'crab']) {
+    const slowFrame = kinMod.computeStageAnimationFrame(slowRun.segments, 'outbound', slowAt350.progress, style);
+    const fastFrame = kinMod.computeStageAnimationFrame(fastRun.segments, 'outbound', fastAt350.progress, style);
+    assert.equal(slowFrame.showDog, true, `${style} slow actor visible on wire 1 at 350ms`);
+    assert.equal(fastFrame.showDog, true, `${style} fast actor visible on wire 1 at 350ms`);
+    assert.ok(
+      fastFrame.gaitPhaseRad > slowFrame.gaitPhaseRad * 3,
+      `${style} gait phase at 350ms must scale proportionally with actual speed (${fastFrame.gaitPhaseRad.toFixed(2)} vs ${slowFrame.gaitPhaseRad.toFixed(2)})`,
+    );
+    if (style === 'crab') {
+      let slowTransitions = 0;
+      let fastTransitions = 0;
+      let prevSlow = '';
+      let prevFast = '';
+      for (let t = 1000; t <= 1420; t += 15) {
+        const sp = stageMod.evaluateStageRunMotion(slowRun, t).progress;
+        const fp = stageMod.evaluateStageRunMotion(fastRun, t).progress;
+        const sc = kinMod.computeStageAnimationFrame(slowRun.segments, 'outbound', sp, 'crab').crab?.pose ?? '';
+        const fc = kinMod.computeStageAnimationFrame(fastRun.segments, 'outbound', fp, 'crab').crab?.pose ?? '';
+        if (sc && prevSlow && sc !== prevSlow) slowTransitions += 1;
+        if (fc && prevFast && fc !== prevFast) fastTransitions += 1;
+        prevSlow = sc;
+        prevFast = fc;
+      }
+      assert.ok(
+        fastTransitions > slowTransitions * 2,
+        `crab stepping cadence must accelerate with speed (${fastTransitions} vs ${slowTransitions} transitions in 420ms)`,
+      );
+    }
+  }
+
+  // Smooth mid-leg speed surge (2 KB/s -> 10 MB/s) & slowdown (10 MB/s -> 1 KB/s): zero teleport, zero progress jump, zero reversal
+  const progressBeforeSurge = stageMod.evaluateStageRunMotion(slowRun, 1600).progress;
+  const speedBeforeSurge = stageMod.evaluateStageRunMotion(slowRun, 1600).speedMultiplier;
+  stageMod.reconcileStageAnimationRuns(
+    speedQueue,
+    [...mixedChainFlows, { ...slowConn, throughputUpBps: 10_000_000 }, fastConn],
+    1600,
+  );
+  const motionAtSurge = stageMod.evaluateStageRunMotion(slowRun, 1600);
+  assert.ok(
+    Math.abs(motionAtSurge.progress - progressBeforeSurge) < 1e-9,
+    'mid-leg speed surge must continue from exact current progress without teleporting',
+  );
+  assert.ok(
+    Math.abs(motionAtSurge.speedMultiplier - speedBeforeSurge) < 1e-9,
+    'instantaneous velocity must be continuous at speed surge timestamp',
+  );
+  let prevP = motionAtSurge.progress;
+  let prevV = motionAtSurge.speedMultiplier;
+  for (let t = 1620; t <= 2000; t += 20) {
+    const m = stageMod.evaluateStageRunMotion(slowRun, t);
+    assert.ok(m.progress > prevP, `progress must strictly increase during acceleration at t=${t}`);
+    assert.ok(m.speedMultiplier > prevV, `speed must smoothly accelerate toward target at t=${t}`);
+    prevP = m.progress;
+    prevV = m.speedMultiplier;
+  }
+  const progressBeforeDrop = stageMod.evaluateStageRunMotion(slowRun, 2000).progress;
+  stageMod.reconcileStageAnimationRuns(
+    speedQueue,
+    [...mixedChainFlows, { ...slowConn, throughputUpBps: 1_000 }, fastConn],
+    2000,
+  );
+  const motionAtDrop = stageMod.evaluateStageRunMotion(slowRun, 2000);
+  assert.ok(
+    Math.abs(motionAtDrop.progress - progressBeforeDrop) < 1e-9,
+    'mid-leg speed drop must continue from exact current progress without jumping backwards',
+  );
+  let prevDropP = motionAtDrop.progress;
+  let prevDropV = motionAtDrop.speedMultiplier;
+  for (let t = 2020; t <= 2400; t += 20) {
+    const m = stageMod.evaluateStageRunMotion(slowRun, t);
+    assert.ok(m.progress > prevDropP, `progress must keep advancing forward during slowdown at t=${t}`);
+    assert.ok(m.speedMultiplier < prevDropV, `speed must smoothly decelerate toward slower rate at t=${t}`);
+    prevDropP = m.progress;
+    prevDropV = m.speedMultiplier;
+  }
+
+  // Byte-delta fallback when throughputDownBps / throughputUpBps are completely absent
+  const deltaQueue = stageMod.createStageAnimationQueue();
+  stageMod.detectNewConnectionFlows(deltaQueue, mixedChainFlows, { ready: true, visible: true });
+  const noRateSlow = {
+    flowId: 'delta-slow',
+    host: 'baidu.com',
+    protocol: 'TCP',
+    processName: 'Chrome',
+    matchedRule: 'direct',
+    outboundNode: '直连',
+    outboundGroup: '直连',
+    isDirect: true,
+    durationSec: 1,
+    downloadBytes: 0,
+    uploadBytes: 500,
+    startedAtUnixMs: t12 + 6000,
+  };
+  const noRateFast = {
+    flowId: 'delta-fast',
+    host: 'youtube.com',
+    protocol: 'TCP',
+    processName: 'YouTube',
+    matchedRule: '流媒体',
+    outboundNode: '香港 01',
+    outboundGroup: '流媒体',
+    isDirect: false,
+    durationSec: 1,
+    downloadBytes: 0,
+    uploadBytes: 500,
+    startedAtUnixMs: t12 + 6010,
+  };
+  const deltaBatch0 = [...mixedChainFlows, noRateSlow, noRateFast];
+  const deltaFresh = stageMod.detectNewConnectionFlows(deltaQueue, deltaBatch0, { ready: true, visible: true });
+  const deltaModel = stageMod.buildConnectionsStageModel(deltaBatch0, {
+    stageWidth: 374,
+    activeRunFlowIds: ['delta-slow', 'delta-fast'],
+  });
+  stageMod.enqueueStageAnimationRuns(deltaQueue, deltaFresh, deltaModel.flowRoutes, 10_000);
+  // After 1000ms: delta-slow grew +2 KB, delta-fast grew +8 MB (both without throughput*Bps fields)
+  stageMod.reconcileStageAnimationRuns(
+    deltaQueue,
+    [
+      ...mixedChainFlows,
+      { ...noRateSlow, uploadBytes: 2_500 },
+      { ...noRateFast, uploadBytes: 8_000_500 },
+    ],
+    11_000,
+  );
+  const deltaSlowRun = deltaQueue.runs.find((r) => r.flowId === 'delta-slow');
+  const deltaFastRun = deltaQueue.runs.find((r) => r.flowId === 'delta-fast');
+  assert.equal(deltaSlowRun.estimatedUpBps, 2_000);
+  assert.equal(deltaFastRun.estimatedUpBps, 8_000_000);
+  assert.ok(
+    deltaFastRun.targetSpeedMultiplier > deltaSlowRun.targetSpeedMultiplier * 3,
+    'missing throughput fields must fall back to per-connection byte growth estimation',
+  );
+  // Rapid duplicate poll 20ms later with unchanged bytes must NOT erase estimated rate
+  stageMod.reconcileStageAnimationRuns(
+    deltaQueue,
+    [
+      ...mixedChainFlows,
+      { ...noRateSlow, uploadBytes: 2_500 },
+      { ...noRateFast, uploadBytes: 8_000_500 },
+    ],
+    11_020,
+  );
+  assert.equal(deltaFastRun.estimatedUpBps, 8_000_000, 'sub-250ms duplicate poll must preserve estimated rate');
+
+  // Reduced motion ignores extreme network speed and stays on fixed calm timing
+  const rmQueue = stageMod.createStageAnimationQueue();
+  stageMod.detectNewConnectionFlows(rmQueue, mixedChainFlows, { ready: true, visible: true });
+  const rmFastFlow = { ...fastConn, flowId: 'rm-fast-1', throughputUpBps: 50_000_000, throughputDownBps: 50_000_000 };
+  const rmBatch = [...mixedChainFlows, rmFastFlow];
+  const rmFresh = stageMod.detectNewConnectionFlows(rmQueue, rmBatch, { ready: true, visible: true });
+  const rmModel = stageMod.buildConnectionsStageModel(rmBatch, { stageWidth: 374, activeRunFlowIds: ['rm-fast-1'] });
+  stageMod.enqueueStageAnimationRuns(rmQueue, rmFresh, rmModel.flowRoutes, 20_000, { reducedMotion: true });
+  const rmRun = rmQueue.runs[0];
+  assert.equal(rmRun.reducedMotion, true);
+  assert.equal(rmRun.outboundDurationMs, kinMod.REDUCED_MOTION_LEG_DURATION_MS);
+  assert.equal(rmRun.speedMultiplier, 1);
+  assert.equal(rmRun.targetSpeedMultiplier, 1);
+  const rmMotionHalf = stageMod.evaluateStageRunMotion(rmRun, 20_325, { reducedMotion: true });
+  assert.equal(rmMotionHalf.progress, 0.5);
+  assert.equal(rmMotionHalf.segmentDurationMs, kinMod.REDUCED_MOTION_LEG_DURATION_MS);
+  assert.equal(stageMod.advanceStageAnimationRuns(rmQueue, 20_640, { reducedMotion: true }), false);
+  assert.equal(stageMod.advanceStageAnimationRuns(rmQueue, 20_650, { reducedMotion: true }), true);
+  assert.equal(rmQueue.runs[0].phase, 'returning');
+  assert.equal(rmQueue.runs[0].returnDurationMs, kinMod.REDUCED_MOTION_LEG_DURATION_MS);
 
   // 6. Unused connections-close-all sheet entry and component remain removed
   assert.equal(existsSync('src/lib/components/mobile-v2/connections/CloseAllConnectionsSheet.svelte'), false);

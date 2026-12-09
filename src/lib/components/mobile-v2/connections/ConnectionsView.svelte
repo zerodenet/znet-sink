@@ -128,10 +128,11 @@
 			}
 
 			const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+			const reducedMotion = prefersReducedMotion();
 			const newFlows = detectNewConnectionFlows(runQueue, conns, { ready, visible: true });
 
 			let changed = reconcileStageAnimationRuns(runQueue, conns, nowMs);
-			if (advanceStageAnimationRuns(runQueue, nowMs)) {
+			if (advanceStageAnimationRuns(runQueue, nowMs, { reducedMotion })) {
 				changed = true;
 			}
 
@@ -149,7 +150,7 @@
 				});
 				const added = enqueueStageAnimationRuns(runQueue, newFlows, resolvedModel.flowRoutes, nowMs, {
 					maxConcurrent: MAX_CONCURRENT_STAGE_ANIMATIONS,
-					reducedMotion: prefersReducedMotion(),
+					reducedMotion,
 				});
 				if (added.length > 0) {
 					changed = true;
@@ -186,7 +187,7 @@
 				changed = true;
 			}
 		}
-		if (advanceStageAnimationRuns(runQueue, payload.nowMs)) {
+		if (advanceStageAnimationRuns(runQueue, payload.nowMs, { reducedMotion: prefersReducedMotion() })) {
 			changed = true;
 		}
 		if (changed || runQueue.runs.length !== activeRuns.length) {

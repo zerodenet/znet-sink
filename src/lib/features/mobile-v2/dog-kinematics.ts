@@ -51,6 +51,8 @@ export interface StageAnimationFrame {
   stride: DogStrideFrame | null;
   crab: CrabFrameState | null;
   stationGlows: number[];
+  /** Current gait phase (radians) driving dog leg articulation and crab walk pose cycling. */
+  gaitPhaseRad: number;
   /** True when the current leg ('outbound' or 'returning') reached progress >= 1. Never true in 'waiting'. */
   phaseDone: boolean;
   /** True only when the current outbound -> return cycle has finished ('returning' reached progress >= 1). */
@@ -948,14 +950,143 @@ function buildStationaryWaitPose(
 }
 
 export const REDUCED_MOTION_LEG_DURATION_MS = 650;
+export const STAGE_BASE_SEGMENT_DURATION_MS = 1200;
+export const STAGE_MIN_SEGMENT_DURATION_MS = 420;
+export const STAGE_MAX_SEGMENT_DURATION_MS = 2200;
+export const STAGE_SPEED_REFERENCE_BPS = 300_000;
+export const STAGE_SPEED_SMOOTHING_TAU_MS = 380;
+
+const STAGE_SPEED_REFERENCE_SQRT = Math.sqrt(STAGE_SPEED_REFERENCE_BPS);
+const STAGE_MIN_SPEED_MULTIPLIER = STAGE_BASE_SEGMENT_DURATION_MS / STAGE_MAX_SEGMENT_DURATION_MS;
+const STAGE_MAX_SPEED_MULTIPLIER = STAGE_BASE_SEGMENT_DURATION_MS / STAGE_MIN_SEGMENT_DURATION_MS;
+
+export interface StageSpeedIntegrationResult {
+  speedMultiplier: number;
+  integratedBaseMs: number;
+}
+
+/**
+ * Continuously map a single connection's real-time throughput (bytes/sec) to per-segment
+ * duration (ms) along a smooth, strictly monotonic curve bounded in
+ * [STAGE_MIN_SEGMENT_DURATION_MS, STAGE_MAX_SEGMENT_DURATION_MS].
+ * - Higher rate -> shorter segment duration (faster run/scuttle); lower rate -> longer duration.
+ * - Medium rate (~100 KB/s) maps right around the 1200ms baseline.
+ * - Absent/NaN rate returns the neutral 1200ms baseline.
+ */
+export function getStageAnimationSegmentDurationMs(rateBps?: number | null): number {
+  if (rateBps === undefined || rateBps === null || Number.isNaN(rateBps)) {
+    return STAGE_BASE_SEGMENT_DURATION_MS;
+  }
+  if (rateBps === Number.POSITIVE_INFINITY) {
+    return STAGE_MIN_SEGMENT_DURATION_MS;
+  }
+  const clampedRate = Math.max(0, rateBps);
+  if (clampedRate <= 0) {
+    return STAGE_MAX_SEGMENT_DURATION_MS;
+  }
+  const root = Math.sqrt(clampedRate);
+  const t = root / (root + STAGE_SPEED_REFERENCE_SQRT);
+  const duration =
+    STAGE_MAX_SEGMENT_DURATION_MS *
+    Math.pow(STAGE_MIN_SEGMENT_DURATION_MS / STAGE_MAX_SEGMENT_DURATION_MS, t);
+  return clamp(duration, STAGE_MIN_SEGMENT_DURATION_MS, STAGE_MAX_SEGMENT_DURATION_MS);
+}
+
+/**
+ * Continuous speed multiplier relative to the 1200ms/segment baseline.
+ */
+export function getStageAnimationSpeedMultiplier(rateBps?: number | null): number {
+  return STAGE_BASE_SEGMENT_DURATION_MS / getStageAnimationSegmentDurationMs(rateBps);
+}
 
 /**
  * Duration for a single one-way leg (outbound OR return) along N segments.
- * Preserves the exact running speed and gait cadence (1200ms per segment).
+ * When rateBps is provided, scales smoothly with per-connection throughput;
+ * when omitted, returns the neutral baseline (1200ms per segment).
  */
-export function getStageAnimationLegDurationMs(segmentCount: number): number {
+export function getStageAnimationLegDurationMs(
+  segmentCount: number,
+  rateBps?: number | null,
+): number {
   const n = Math.max(1, Math.floor(segmentCount));
-  return Math.round(1200 * n);
+  return Math.round(getStageAnimationSegmentDurationMs(rateBps) * n);
+}
+
+/**
+ * Analytically integrate exponentially smoothed speed v(t) governed by
+ * dv/dt = (targetSpeed - v) / tauMs over elapsed duration dtMs >= 0.
+ * Frame-rate invariant and strictly positive so progress never jumps or reverses.
+ */
+export function integrateStageSpeedMotion(
+  startSpeedMultiplier: number,
+  targetSpeedMultiplier: number,
+  dtMs: number,
+  tauMs = STAGE_SPEED_SMOOTHING_TAU_MS,
+): StageSpeedIntegrationResult {
+  const v0 = Number.isFinite(startSpeedMultiplier)
+    ? clamp(startSpeedMultiplier, STAGE_MIN_SPEED_MULTIPLIER, STAGE_MAX_SPEED_MULTIPLIER)
+    : 1;
+  const vt = Number.isFinite(targetSpeedMultiplier)
+    ? clamp(targetSpeedMultiplier, STAGE_MIN_SPEED_MULTIPLIER, STAGE_MAX_SPEED_MULTIPLIER)
+    : v0;
+  if (!Number.isFinite(dtMs) || dtMs <= 0) {
+    return { speedMultiplier: v0, integratedBaseMs: 0 };
+  }
+  if (!Number.isFinite(tauMs) || tauMs <= 0 || Math.abs(vt - v0) < 1e-6) {
+    return {
+      speedMultiplier: vt,
+      integratedBaseMs: vt * dtMs,
+    };
+  }
+  const decay = Math.exp(-dtMs / tauMs);
+  const speedMultiplier = vt + (v0 - vt) * decay;
+  const integratedBaseMs = vt * dtMs + (v0 - vt) * tauMs * (1 - decay);
+  return {
+    speedMultiplier: clamp(speedMultiplier, STAGE_MIN_SPEED_MULTIPLIER, STAGE_MAX_SPEED_MULTIPLIER),
+    integratedBaseMs: Math.max(0, integratedBaseMs),
+  };
+}
+
+/**
+ * Solve the elapsed duration dt in [0, maxDtMs] where integratedBaseMs reaches neededBaseMs.
+ * Returns null if not yet reached within maxDtMs.
+ */
+export function solveStageSpeedCrossingDtMs(
+  neededBaseMs: number,
+  startSpeedMultiplier: number,
+  targetSpeedMultiplier: number,
+  maxDtMs: number,
+  tauMs = STAGE_SPEED_SMOOTHING_TAU_MS,
+): number | null {
+  if (!Number.isFinite(neededBaseMs) || neededBaseMs <= 0) return 0;
+  if (!Number.isFinite(maxDtMs) || maxDtMs <= 0) return null;
+  const end = integrateStageSpeedMotion(startSpeedMultiplier, targetSpeedMultiplier, maxDtMs, tauMs);
+  if (end.integratedBaseMs + 1e-6 < neededBaseMs) return null;
+  if (
+    Math.abs(targetSpeedMultiplier - startSpeedMultiplier) < 1e-6 ||
+    !Number.isFinite(tauMs) ||
+    tauMs <= 0
+  ) {
+    const speed = Math.max(1e-6, end.speedMultiplier);
+    return clamp(neededBaseMs / speed, 0, maxDtMs);
+  }
+  let lo = 0;
+  let hi = maxDtMs;
+  for (let i = 0; i < 20; i += 1) {
+    const mid = (lo + hi) * 0.5;
+    const val = integrateStageSpeedMotion(
+      startSpeedMultiplier,
+      targetSpeedMultiplier,
+      mid,
+      tauMs,
+    ).integratedBaseMs;
+    if (val < neededBaseMs) {
+      lo = mid;
+    } else {
+      hi = mid;
+    }
+  }
+  return (lo + hi) * 0.5;
 }
 
 /**
@@ -998,6 +1129,7 @@ export function computeStageAnimationFrame(
       stride: null,
       crab: null,
       stationGlows,
+      gaitPhaseRad: 0,
       phaseDone: true,
       done: true,
     };
@@ -1029,6 +1161,7 @@ export function computeStageAnimationFrame(
       stride: waitPose.stride,
       crab: waitPose.crab,
       stationGlows,
+      gaitPhaseRad: 0,
       phaseDone: false,
       done: false,
     };
@@ -1047,6 +1180,7 @@ export function computeStageAnimationFrame(
       stride: null,
       crab: null,
       stationGlows,
+      gaitPhaseRad: 0,
       phaseDone: false,
       done: false,
     };
@@ -1068,6 +1202,7 @@ export function computeStageAnimationFrame(
         stride: waitPose.stride,
         crab: waitPose.crab,
         stationGlows,
+        gaitPhaseRad: 0,
         phaseDone: true,
         done: false,
       };
@@ -1084,6 +1219,7 @@ export function computeStageAnimationFrame(
       stride: null,
       crab: null,
       stationGlows,
+      gaitPhaseRad: 0,
       phaseDone: true,
       done: true,
     };
@@ -1105,6 +1241,7 @@ export function computeStageAnimationFrame(
         stride: waitPose.stride,
         crab: waitPose.crab,
         stationGlows,
+        gaitPhaseRad: 0,
         phaseDone: false,
         done: false,
       };
@@ -1126,6 +1263,7 @@ export function computeStageAnimationFrame(
       stride: isCrab ? null : computeWaitingStrideFrame(pos.slopeDir, dogStyle),
       crab: isCrab ? { pose: 'idle', hasCup: true } : null,
       stationGlows,
+      gaitPhaseRad: 0,
       phaseDone: false,
       done: false,
     };
@@ -1238,6 +1376,7 @@ export function computeStageAnimationFrame(
     stride,
     crab,
     stationGlows,
+    gaitPhaseRad: uSlot < activeRunRatio ? phaseRad : 0,
     phaseDone: false,
     done: false,
   };
