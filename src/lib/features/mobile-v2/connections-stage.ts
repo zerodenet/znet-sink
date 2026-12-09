@@ -115,6 +115,8 @@ export interface StageAnimationRun {
   runId: number;
   flowId: string;
   phase: StageAnimationPhase;
+  /** Number of outbound->return round trips started for this flow (starts at 1). */
+  tripCount: number;
   /** Timestamp (ms) when the current phase began. */
   phaseStartedAtMs: number;
   /** Timestamp (ms) when this run was originally spawned. */
@@ -123,12 +125,24 @@ export interface StageAnimationRun {
   outboundDurationMs: number;
   /** Duration (ms) for the return leg along this flow's route. */
   returnDurationMs: number;
-  /** Baseline downloadBytes when the new flow was created (0 for newly arrived flows). */
+  /** Baseline downloadBytes for detecting return data on the current trip (0 on trip 1; latest observed on subsequent trips). */
   baselineDownloadBytes: number;
   /** Latest observed downloadBytes for this flow. */
   lastObservedDownloadBytes: number;
-  /** Latched true once this connection observes downloadBytes increase or throughputDownBps > 0. */
+  /** Latest observed uploadBytes for this flow. */
+  lastObservedUploadBytes: number;
+  /** Baseline downloadBytes recorded when the current return leg began. */
+  returnBaselineDownloadBytes: number;
+  /** Baseline uploadBytes recorded when the current return leg began. */
+  returnBaselineUploadBytes: number;
+  /** Latest observed positive throughputDownBps (0 when idle or absent). */
+  lastThroughputDownBps: number;
+  /** Latest observed positive throughputUpBps (0 when idle or absent). */
+  lastThroughputUpBps: number;
+  /** Latched true once this connection observes downloadBytes increase or throughputDownBps > 0 for the current trip. */
   returnReady: boolean;
+  /** True when the live connection is still transferring data so return completion starts another outbound trip. */
+  continueTransferring: boolean;
   /** True if the flow disappeared from active connections before finishing. */
   flowClosed: boolean;
   isDirect: boolean;
@@ -1476,10 +1490,26 @@ export function readConnectionDownloadBytes(
   return Number.isFinite(candidate) && candidate > 0 ? candidate : 0;
 }
 
+export function readConnectionUploadBytes(
+  conn: { uploadBytes?: number; bytesUp?: number },
+): number {
+  const candidate =
+    typeof conn.uploadBytes === 'number'
+      ? conn.uploadBytes
+      : typeof conn.bytesUp === 'number'
+        ? conn.bytesUp
+        : 0;
+  return Number.isFinite(candidate) && candidate > 0 ? candidate : 0;
+}
+
+function readPositiveRateBps(value: number | undefined | null): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
 /**
  * Determine whether a real connection has observed return (download) data:
  * downloadBytes / bytesDown has increased above baseline, OR throughputDownBps > 0.
- * Shared across all connection animations (Yellow, Black, Cocoa, and future actors).
+ * Shared across all connection animations (Yellow, Black, Cocoa, and Crab).
  */
 export function hasConnectionReturnData(
   conn: { downloadBytes?: number; bytesDown?: number; throughputDownBps?: number },
@@ -1492,13 +1522,65 @@ export function hasConnectionReturnData(
       ? baselineDownloadBytes
       : 0;
   const downBytes = readConnectionDownloadBytes(conn);
-  const downRate =
-    typeof conn.throughputDownBps === 'number' &&
-    Number.isFinite(conn.throughputDownBps) &&
-    conn.throughputDownBps > 0
-      ? conn.throughputDownBps
-      : 0;
+  const downRate = readPositiveRateBps(conn.throughputDownBps);
   return downBytes > baseline || downRate > 0;
+}
+
+/**
+ * Determine whether a live connection is still transferring data in either direction:
+ * downloadBytes/bytesDown or uploadBytes/bytesUp increased above baseline,
+ * OR throughputDownBps > 0, OR throughputUpBps > 0.
+ * Shared across all connection animations (Yellow, Black, Cocoa, and Crab).
+ */
+export function hasConnectionOngoingTransfer(
+  conn: {
+    downloadBytes?: number;
+    bytesDown?: number;
+    uploadBytes?: number;
+    bytesUp?: number;
+    throughputDownBps?: number;
+    throughputUpBps?: number;
+  },
+  baselineDownloadBytes = 0,
+  baselineUploadBytes = 0,
+): boolean {
+  const downBase =
+    typeof baselineDownloadBytes === 'number' &&
+    Number.isFinite(baselineDownloadBytes) &&
+    baselineDownloadBytes >= 0
+      ? baselineDownloadBytes
+      : 0;
+  const upBase =
+    typeof baselineUploadBytes === 'number' &&
+    Number.isFinite(baselineUploadBytes) &&
+    baselineUploadBytes >= 0
+      ? baselineUploadBytes
+      : 0;
+  const downBytes = readConnectionDownloadBytes(conn);
+  const upBytes = readConnectionUploadBytes(conn);
+  const downRate = readPositiveRateBps(conn.throughputDownBps);
+  const upRate = readPositiveRateBps(conn.throughputUpBps);
+  return downBytes > downBase || upBytes > upBase || downRate > 0 || upRate > 0;
+}
+
+function beginReturnPhase(run: StageAnimationRun, startedAtMs: number): void {
+  run.phase = 'returning';
+  run.phaseStartedAtMs = startedAtMs;
+  run.returnBaselineDownloadBytes = run.lastObservedDownloadBytes;
+  run.returnBaselineUploadBytes = run.lastObservedUploadBytes;
+  run.continueTransferring =
+    !run.flowClosed && (run.lastThroughputDownBps > 0 || run.lastThroughputUpBps > 0);
+}
+
+function beginNextOutboundTrip(run: StageAnimationRun, startedAtMs: number): void {
+  run.phase = 'outbound';
+  run.tripCount += 1;
+  run.phaseStartedAtMs = startedAtMs;
+  run.baselineDownloadBytes = run.lastObservedDownloadBytes;
+  run.returnBaselineDownloadBytes = run.lastObservedDownloadBytes;
+  run.returnBaselineUploadBytes = run.lastObservedUploadBytes;
+  run.returnReady = false;
+  run.continueTransferring = false;
 }
 
 export function createStageAnimationQueue(): StageAnimationQueueState {
@@ -1643,19 +1725,29 @@ export function enqueueStageAnimationRuns(
       : getStageAnimationLegDurationMs(route.segments.length);
     const startAt = nowMs + sameRouteOrder * sameRouteStaggerMs;
     const initialDownBytes = readConnectionDownloadBytes(flow);
+    const initialUpBytes = readConnectionUploadBytes(flow);
+    const initialDownRate = readPositiveRateBps(flow.throughputDownBps);
+    const initialUpRate = readPositiveRateBps(flow.throughputUpBps);
     const returnReady = hasConnectionReturnData(flow, 0);
 
     const run: StageAnimationRun = {
       runId: state.nextRunId++,
       flowId: route.flowId,
       phase: 'outbound',
+      tripCount: 1,
       phaseStartedAtMs: startAt,
       startedAtMs: startAt,
       outboundDurationMs: legDurationMs,
       returnDurationMs: legDurationMs,
       baselineDownloadBytes: 0,
       lastObservedDownloadBytes: initialDownBytes,
+      lastObservedUploadBytes: initialUpBytes,
+      returnBaselineDownloadBytes: initialDownBytes,
+      returnBaselineUploadBytes: initialUpBytes,
+      lastThroughputDownBps: initialDownRate,
+      lastThroughputUpBps: initialUpRate,
       returnReady,
+      continueTransferring: false,
       flowClosed: false,
       isDirect: route.isDirect,
       isChained: route.isChained,
@@ -1673,9 +1765,12 @@ export function enqueueStageAnimationRuns(
 
 /**
  * Reconcile active runs against the latest real connection snapshot.
- * - Detects return data per flowId (downloadBytes/bytesDown increase or throughputDownBps > 0).
+ * - Detects return data per flowId (downloadBytes/bytesDown increase above current trip baseline or throughputDownBps > 0).
  * - If a run is still in 'outbound', latches returnReady = true WITHOUT turning around mid-way.
  * - If a run is in 'waiting' at the destination, immediately begins 'returning' along the same route.
+ * - If a run is in 'returning', tracks whether the connection is still actively transferring data
+ *   (downloadBytes/bytesDown or uploadBytes/bytesUp continuing to increase, or throughputDownBps/throughputUpBps > 0)
+ *   so return completion starts another outbound trip along the same route instead of departing early.
  * - If a waiting flow closed without ever receiving return data, cleans it up without faking a return.
  */
 export function reconcileStageAnimationRuns(
@@ -1701,15 +1796,53 @@ export function reconcileStageAnimationRuns(
         changed = true;
       }
       const downBytes = readConnectionDownloadBytes(conn);
+      const upBytes = readConnectionUploadBytes(conn);
+      const downRate = readPositiveRateBps(conn.throughputDownBps);
+      const upRate = readPositiveRateBps(conn.throughputUpBps);
+      const bytesGrewThisSample =
+        downBytes > run.lastObservedDownloadBytes || upBytes > run.lastObservedUploadBytes;
+      const prevHadPositiveRate = run.lastThroughputDownBps > 0 || run.lastThroughputUpBps > 0;
+      const hasPositiveRate = downRate > 0 || upRate > 0;
+      const downRateExplicitZero = conn.throughputDownBps === 0;
+      const upRateExplicitZero = conn.throughputUpBps === 0;
+      const ratesExplicitlyZero =
+        (downRateExplicitZero || conn.throughputDownBps === undefined) &&
+        (upRateExplicitZero || conn.throughputUpBps === undefined) &&
+        (downRateExplicitZero || upRateExplicitZero);
+
       if (downBytes > run.lastObservedDownloadBytes) {
         run.lastObservedDownloadBytes = downBytes;
       }
-      if (!run.returnReady && hasConnectionReturnData(conn, run.baselineDownloadBytes)) {
+      if (upBytes > run.lastObservedUploadBytes) {
+        run.lastObservedUploadBytes = upBytes;
+      }
+      run.lastThroughputDownBps = downRate;
+      run.lastThroughputUpBps = upRate;
+
+      if (run.phase === 'returning') {
+        let nextContinue = run.continueTransferring;
+        if (bytesGrewThisSample || hasPositiveRate) {
+          nextContinue = true;
+        } else if (ratesExplicitlyZero && prevHadPositiveRate) {
+          nextContinue = false;
+          run.returnBaselineDownloadBytes = run.lastObservedDownloadBytes;
+          run.returnBaselineUploadBytes = run.lastObservedUploadBytes;
+        } else {
+          nextContinue = hasConnectionOngoingTransfer(
+            conn,
+            run.returnBaselineDownloadBytes,
+            run.returnBaselineUploadBytes,
+          );
+        }
+        if (nextContinue !== run.continueTransferring) {
+          run.continueTransferring = nextContinue;
+          changed = true;
+        }
+      } else if (!run.returnReady && hasConnectionReturnData(conn, run.baselineDownloadBytes)) {
         run.returnReady = true;
         changed = true;
         if (run.phase === 'waiting') {
-          run.phase = 'returning';
-          run.phaseStartedAtMs = nowMs;
+          beginReturnPhase(run, nowMs);
         }
       }
       nextRuns.push(run);
@@ -1718,6 +1851,12 @@ export function reconcileStageAnimationRuns(
         run.flowClosed = true;
         changed = true;
       }
+      if (run.continueTransferring) {
+        run.continueTransferring = false;
+        changed = true;
+      }
+      run.lastThroughputDownBps = 0;
+      run.lastThroughputUpBps = 0;
       if (run.phase === 'waiting' && !run.returnReady) {
         // Flow closed without ever returning data; remove cleanly without faking a return trip.
         changed = true;
@@ -1735,7 +1874,8 @@ export function reconcileStageAnimationRuns(
  * Advance time-based phase transitions for active runs:
  * - 'outbound' completed -> 'returning' (if returnReady), removed (if flowClosed without data), or 'waiting' at destination.
  * - 'waiting' -> never expires on a timer; stays at destination until returnReady or flowClosed.
- * - 'returning' completed -> removed cleanly (never loops back outbound).
+ * - 'returning' completed -> starts another 'outbound' trip along the same route when the connection is
+ *   still alive and actively transferring data (download/upload continuing); otherwise departs cleanly.
  */
 export function advanceStageAnimationRuns(
   state: StageAnimationQueueState,
@@ -1753,8 +1893,7 @@ export function advanceStageAnimationRuns(
         changed = true;
         const transitionAtMs = nowMs - outboundEndMs <= 120 ? outboundEndMs : nowMs;
         if (run.returnReady) {
-          run.phase = 'returning';
-          run.phaseStartedAtMs = transitionAtMs;
+          beginReturnPhase(run, transitionAtMs);
           nextRuns.push(run);
         } else if (run.flowClosed) {
           // Flow disappeared before any return data arrived; finish cleanly upon arrival.
@@ -1769,8 +1908,7 @@ export function advanceStageAnimationRuns(
       }
     } else if (run.phase === 'waiting') {
       if (run.returnReady) {
-        run.phase = 'returning';
-        run.phaseStartedAtMs = nowMs;
+        beginReturnPhase(run, nowMs);
         changed = true;
         nextRuns.push(run);
       } else if (run.flowClosed) {
@@ -1783,6 +1921,11 @@ export function advanceStageAnimationRuns(
       const returnEndMs = run.phaseStartedAtMs + run.returnDurationMs;
       if (nowMs >= returnEndMs) {
         changed = true;
+        if (!run.flowClosed && run.continueTransferring) {
+          const transitionAtMs = nowMs - returnEndMs <= 120 ? returnEndMs : nowMs;
+          beginNextOutboundTrip(run, transitionAtMs);
+          nextRuns.push(run);
+        }
         continue;
       }
       nextRuns.push(run);

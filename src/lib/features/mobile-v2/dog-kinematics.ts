@@ -53,7 +53,7 @@ export interface StageAnimationFrame {
   stationGlows: number[];
   /** True when the current leg ('outbound' or 'returning') reached progress >= 1. Never true in 'waiting'. */
   phaseDone: boolean;
-  /** True only when the complete outbound -> return cycle has finished ('returning' reached progress >= 1). */
+  /** True only when the current outbound -> return cycle has finished ('returning' reached progress >= 1). */
   done: boolean;
 }
 
@@ -967,7 +967,8 @@ export function getStageAnimationLegDurationMs(segmentCount: number): number {
  * - 'waiting': stops visibly at the outer destination wire end (facing = 1, white bone / cup-less, stationary)
  *   holding destination glow until real return data arrives.
  * - 'returning': starts from the waiting spot and runs right-to-left along the same route
- *   (facing = -1, meat bone / teacup), then departs cleanly (done = true).
+ *   (facing = -1, meat bone / teacup), marking the current cycle complete (done = true) so
+ *   the stage queue can launch another outbound trip while data keeps flowing or depart cleanly.
  */
 export function computeStageAnimationFrame(
   segments: readonly CubicSegment[],

@@ -7222,7 +7222,7 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   const retDone = kinMod.computeStageAnimationFrame(normalModel.flowRoutes.n1.segments, 'returning', 1, 'black');
   assert.equal(retDone.showDog, false);
   assert.equal(retDone.phaseDone, true);
-  assert.equal(retDone.done, true, 'return completion departs cleanly without looping');
+  assert.equal(retDone.done, true, 'return completion marks current cycle done for queue transition');
 
   const chainReturn = kinMod.computeStageAnimationFrame(chainedModel.flowRoutes.c1.segments, 'returning', 0.7, 'yellow');
   assert.equal(chainReturn.facing, -1);
@@ -7356,19 +7356,64 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.equal(rmRet.hasMeat, true);
   assert.equal(rmRet.facing, -1);
 
-  // 5b. Per-flow real-data outbound -> wait -> return-on-data -> depart state machine (shared for all animations)
+  // 5b. Per-flow real-data bidirectional outbound -> wait -> return -> repeat-while-transferring state machine (shared for all animations)
   assert.equal(stageMod.hasConnectionReturnData({ downloadBytes: 0, throughputDownBps: 0 }, 0), false);
   assert.equal(stageMod.hasConnectionReturnData({ downloadBytes: 0, throughputDownBps: undefined }, 0), false);
   assert.equal(stageMod.hasConnectionReturnData({ downloadBytes: 512, throughputDownBps: 0 }, 0), true);
   assert.equal(stageMod.hasConnectionReturnData({ bytesDown: 256 }, 0), true);
   assert.equal(stageMod.hasConnectionReturnData({ downloadBytes: 0, throughputDownBps: 128 }, 0), true);
 
+  assert.equal(stageMod.readConnectionUploadBytes({ uploadBytes: 1024 }), 1024);
+  assert.equal(stageMod.readConnectionUploadBytes({ bytesUp: 768 }), 768);
+  assert.equal(
+    stageMod.hasConnectionOngoingTransfer(
+      { downloadBytes: 2048, uploadBytes: 512, throughputDownBps: 0, throughputUpBps: 0 },
+      2048,
+      512,
+    ),
+    false,
+  );
+  assert.equal(
+    stageMod.hasConnectionOngoingTransfer(
+      { downloadBytes: 4096, uploadBytes: 512, throughputDownBps: 0, throughputUpBps: 0 },
+      2048,
+      512,
+    ),
+    true,
+  );
+  assert.equal(
+    stageMod.hasConnectionOngoingTransfer(
+      { bytesDown: 2048, bytesUp: 1024, throughputDownBps: 0, throughputUpBps: 0 },
+      2048,
+      512,
+    ),
+    true,
+  );
+  assert.equal(
+    stageMod.hasConnectionOngoingTransfer(
+      { downloadBytes: 2048, uploadBytes: 512, throughputDownBps: 512, throughputUpBps: 0 },
+      2048,
+      512,
+    ),
+    true,
+  );
+  assert.equal(
+    stageMod.hasConnectionOngoingTransfer(
+      { downloadBytes: 2048, uploadBytes: 512, throughputDownBps: 0, throughputUpBps: 256 },
+      2048,
+      512,
+    ),
+    true,
+  );
+
   const runQueue = stageMod.createStageAnimationQueue();
   // Initial page entry seeds pre-existing connections without replaying animations
   assert.deepEqual(stageMod.detectNewConnectionFlows(runQueue, mixedChainFlows, { ready: true, visible: true }), []);
   assert.equal(runQueue.runs.length, 0);
 
-  // Scenario A: New connection with NO return data (downloadBytes = 0) goes outbound, waits at destination, ignores upload-only updates, returns only when downloadBytes increases, then leaves
+  // Scenario A: New connection with NO return data goes outbound, waits visibly at destination, ignores upload-only updates,
+  // returns on real download data, then starts trip 2 outbound when data continues transferring, waits again if paused,
+  // returns on next download data, and leaves cleanly once transfer stops (never loops on a fixed timer)
   const waitFlow0 = {
     flowId: 'wait-flow-1',
     host: 'baidu.com',
@@ -7392,6 +7437,7 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   const spawnedA = stageMod.enqueueStageAnimationRuns(runQueue, freshA, modelA.flowRoutes, 1000);
   assert.equal(spawnedA.length, 1);
   assert.equal(spawnedA[0].phase, 'outbound');
+  assert.equal(spawnedA[0].tripCount, 1);
   assert.equal(spawnedA[0].returnReady, false);
   assert.deepEqual(spawnedA[0].stationIds, ['proc:chrome', 'rule:直连', 'node:direct']);
 
@@ -7416,31 +7462,123 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.equal(runQueue.runs.length, 1);
   assert.equal(runQueue.runs[0].phase, 'waiting');
 
-  // Return data arrives (downloadBytes increases 0 -> 2048): immediately transitions waiting -> returning along the exact same route
+  // Return data arrives (downloadBytes increases 0 -> 2048, rates 0): immediately transitions waiting -> returning along the exact same route
   const batchAReturnData = [
     ...mixedChainFlows,
-    { ...waitFlow0, downloadBytes: 2048, throughputDownBps: 0 },
+    { ...waitFlow0, downloadBytes: 2048, uploadBytes: 4096, throughputDownBps: 0, throughputUpBps: 0 },
   ];
   assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchAReturnData, 35_000), true);
   assert.equal(runQueue.runs.length, 1);
   assert.equal(runQueue.runs[0].phase, 'returning');
+  assert.equal(runQueue.runs[0].tripCount, 1);
   assert.equal(runQueue.runs[0].returnReady, true);
+  assert.equal(runQueue.runs[0].continueTransferring, false);
   assert.equal(runQueue.runs[0].phaseStartedAtMs, 35_000);
   assert.deepEqual(runQueue.runs[0].stationIds, ['proc:chrome', 'rule:直连', 'node:direct']);
 
-  // Mid-return more download bytes arrive: must NOT restart returning or re-spawn
-  const batchAMoreData = [...mixedChainFlows, { ...waitFlow0, downloadBytes: 8192, throughputDownBps: 6144 }];
+  // Mid-return more download bytes arrive: must NOT restart returning, and MUST mark continueTransferring = true
+  const batchAMoreData = [
+    ...mixedChainFlows,
+    { ...waitFlow0, downloadBytes: 8192, uploadBytes: 4096, throughputDownBps: 6144, throughputUpBps: 0 },
+  ];
   assert.deepEqual(stageMod.detectNewConnectionFlows(runQueue, batchAMoreData, { ready: true, visible: true }), []);
-  stageMod.reconcileStageAnimationRuns(runQueue, batchAMoreData, 36_000);
+  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchAMoreData, 36_000), true);
   assert.equal(runQueue.runs[0].phase, 'returning');
+  assert.equal(runQueue.runs[0].continueTransferring, true);
   assert.equal(runQueue.runs[0].phaseStartedAtMs, 35_000);
 
-  // Return finishes at t=37_400 (35_000 + 2400): leaves cleanly, does NOT loop back outbound
+  // Return finishes at t=37_400 (35_000 + 2400): connection is still alive & transferring -> launches trip 2 outbound along SAME route!
   assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 37_400), true);
-  assert.equal(runQueue.runs.length, 0);
-  assert.deepEqual(stageMod.detectNewConnectionFlows(runQueue, batchAMoreData, { ready: true, visible: true }), []);
+  assert.equal(runQueue.runs.length, 1);
+  assert.equal(runQueue.runs[0].phase, 'outbound');
+  assert.equal(runQueue.runs[0].tripCount, 2);
+  assert.equal(runQueue.runs[0].returnReady, false);
+  assert.equal(runQueue.runs[0].baselineDownloadBytes, 8192);
+  assert.equal(runQueue.runs[0].phaseStartedAtMs, 37_400);
+  assert.deepEqual(runQueue.runs[0].stationIds, ['proc:chrome', 'rule:直连', 'node:direct']);
 
-  // Scenario B: Return data arrives MID-OUTBOUND (via throughputDownBps > 0) -> must NOT U-turn mid-way; finishes outbound to destination FIRST, then returns
+  // Trip 2 outbound with paused download (8192 unchanged, rates 0): arrives at t=39_800 and WAITS visibly at destination
+  const batchATrip2Paused = [
+    ...mixedChainFlows,
+    { ...waitFlow0, downloadBytes: 8192, uploadBytes: 4096, throughputDownBps: 0, throughputUpBps: 0 },
+  ];
+  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchATrip2Paused, 38_500), false);
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 39_800), true);
+  assert.equal(runQueue.runs.length, 1);
+  assert.equal(runQueue.runs[0].phase, 'waiting');
+  assert.equal(runQueue.runs[0].tripCount, 2);
+
+  // New download arrives on Trip 2 (8192 -> 12288, rates 0): transitions waiting -> returning (Trip 2)
+  const batchATrip2Return = [
+    ...mixedChainFlows,
+    { ...waitFlow0, downloadBytes: 12_288, uploadBytes: 4096, throughputDownBps: 0, throughputUpBps: 0 },
+  ];
+  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchATrip2Return, 40_500), true);
+  assert.equal(runQueue.runs[0].phase, 'returning');
+  assert.equal(runQueue.runs[0].tripCount, 2);
+  assert.equal(runQueue.runs[0].continueTransferring, false);
+
+  // Trip 2 return finishes at t=42_900 with NO further transfer -> departs cleanly (proves NO fixed-timer loop!)
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 42_900), true);
+  assert.equal(runQueue.runs.length, 0);
+  assert.deepEqual(stageMod.detectNewConnectionFlows(runQueue, batchATrip2Return, { ready: true, visible: true }), []);
+
+  // Scenario A2: Upload-only continuation during returning launches trip 2 outbound, which then waits for download data
+  const uploadContFlow = {
+    flowId: 'upload-cont-1b',
+    host: 'baidu.com',
+    protocol: 'TCP',
+    processName: 'Chrome',
+    matchedRule: 'direct',
+    outboundNode: '直连',
+    outboundGroup: '直连',
+    isDirect: true,
+    durationSec: 1,
+    downloadBytes: 0,
+    uploadBytes: 256,
+    throughputDownBps: 0,
+    throughputUpBps: 0,
+    startedAtUnixMs: t12 + 1500,
+  };
+  const batchA2 = [...batchATrip2Return, uploadContFlow];
+  const freshA2 = stageMod.detectNewConnectionFlows(runQueue, batchA2, { ready: true, visible: true });
+  const modelA2 = stageMod.buildConnectionsStageModel(batchA2, { stageWidth: 374, activeRunFlowIds: ['upload-cont-1b'] });
+  stageMod.enqueueStageAnimationRuns(runQueue, freshA2, modelA2.flowRoutes, 43_000);
+  stageMod.advanceStageAnimationRuns(runQueue, 45_400);
+  assert.equal(runQueue.runs[0].phase, 'waiting');
+  // Return triggered with bytesDown increase and 0 rates
+  stageMod.reconcileStageAnimationRuns(
+    runQueue,
+    [...batchATrip2Return, { ...uploadContFlow, downloadBytes: 1024, uploadBytes: 256, throughputDownBps: 0, throughputUpBps: 0 }],
+    46_000,
+  );
+  assert.equal(runQueue.runs[0].phase, 'returning');
+  assert.equal(runQueue.runs[0].continueTransferring, false);
+  // Upload increases during return (download unchanged, rates 0) -> marks continueTransferring = true
+  assert.equal(
+    stageMod.reconcileStageAnimationRuns(
+      runQueue,
+      [...batchATrip2Return, { ...uploadContFlow, downloadBytes: 1024, uploadBytes: 2048, throughputDownBps: 0, throughputUpBps: 0 }],
+      47_000,
+    ),
+    true,
+  );
+  assert.equal(runQueue.runs[0].continueTransferring, true);
+  // Return finishes at 48_400 -> starts Trip 2 outbound!
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 48_400), true);
+  assert.equal(runQueue.runs.length, 1);
+  assert.equal(runQueue.runs[0].phase, 'outbound');
+  assert.equal(runQueue.runs[0].tripCount, 2);
+  assert.equal(runQueue.runs[0].returnReady, false);
+  // Trip 2 arrives at 50_800 with no new download -> waits at destination (not auto-returning!)
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 50_800), true);
+  assert.equal(runQueue.runs[0].phase, 'waiting');
+  // Flow closes while waiting on Trip 2 without new return data -> leaves cleanly without faking return
+  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchATrip2Return, 51_000), true);
+  assert.equal(runQueue.runs.length, 0);
+
+  // Scenario B: Return data arrives MID-OUTBOUND (via throughputDownBps > 0) -> must NOT U-turn mid-way;
+  // finishes outbound to destination FIRST, returns, launches Trip 2 while rate stays > 0, and leaves once rate drops to 0
   const earlyDataFlow = {
     flowId: 'early-data-2',
     host: 'chat.openai.com',
@@ -7454,35 +7592,55 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
     downloadBytes: 0,
     uploadBytes: 256,
     throughputDownBps: 0,
+    throughputUpBps: 0,
     relayChain: ['香港 01', '新加坡 静态出口'],
     startedAtUnixMs: t12 + 2000,
   };
-  const batchB0 = [...batchAMoreData, earlyDataFlow];
+  const batchB0 = [...batchATrip2Return, earlyDataFlow];
   const freshB = stageMod.detectNewConnectionFlows(runQueue, batchB0, { ready: true, visible: true });
   const modelB = stageMod.buildConnectionsStageModel(batchB0, { stageWidth: 374, activeRunFlowIds: ['early-data-2'] });
-  stageMod.enqueueStageAnimationRuns(runQueue, freshB, modelB.flowRoutes, 40_000);
+  stageMod.enqueueStageAnimationRuns(runQueue, freshB, modelB.flowRoutes, 55_000);
   assert.equal(runQueue.runs.length, 1);
   assert.equal(runQueue.runs[0].outboundDurationMs, 3600, '3-segment chained route takes 3600ms outbound');
   assert.equal(runQueue.runs[0].phase, 'outbound');
 
-  // At t=41_000 (only 28% outbound), throughputDownBps > 0 arrives: latch returnReady, stay 'outbound' (NO mid-way U-turn!)
-  const batchB1 = [...batchAMoreData, { ...earlyDataFlow, throughputDownBps: 1024 }];
-  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchB1, 41_000), true);
+  // At t=56_000 (only 28% outbound), throughputDownBps > 0 arrives: latch returnReady, stay 'outbound' (NO mid-way U-turn!)
+  const batchB1 = [...batchATrip2Return, { ...earlyDataFlow, throughputDownBps: 1024 }];
+  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchB1, 56_000), true);
   assert.equal(runQueue.runs[0].returnReady, true);
   assert.equal(runQueue.runs[0].phase, 'outbound', 'must NOT U-turn mid-way when return data arrives during outbound');
-  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 43_500), false);
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 58_500), false);
   assert.equal(runQueue.runs[0].phase, 'outbound');
 
-  // At t=43_600 (outbound reaches destination), seamlessly transitions outbound -> returning
-  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 43_600), true);
+  // At t=58_600 (outbound reaches destination), seamlessly transitions outbound -> returning
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 58_600), true);
   assert.equal(runQueue.runs.length, 1);
   assert.equal(runQueue.runs[0].phase, 'returning');
-  assert.equal(runQueue.runs[0].phaseStartedAtMs, 43_600);
-  // Finishes returning at t=47_200 and leaves cleanly
-  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 47_200), true);
+  assert.equal(runQueue.runs[0].continueTransferring, true);
+  assert.equal(runQueue.runs[0].phaseStartedAtMs, 58_600);
+  // Return finishes at t=62_200 while throughputDownBps > 0 -> launches Trip 2 outbound along SAME chained route
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 62_200), true);
+  assert.equal(runQueue.runs.length, 1);
+  assert.equal(runQueue.runs[0].phase, 'outbound');
+  assert.equal(runQueue.runs[0].tripCount, 2);
+  assert.deepEqual(runQueue.runs[0].stationIds, ['proc:chrome', 'rule:AI 服务', 'relay:香港 01', 'node:新加坡 静态出口']);
+
+  // Mid-outbound on Trip 2, throughputDownBps > 0 arrives (still no U-turn) -> arrives at t=65_800 -> returning
+  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchB1, 63_000), true);
+  assert.equal(runQueue.runs[0].phase, 'outbound');
+  assert.equal(runQueue.runs[0].returnReady, true);
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 65_800), true);
+  assert.equal(runQueue.runs[0].phase, 'returning');
+  assert.equal(runQueue.runs[0].continueTransferring, true);
+
+  // Mid-return on Trip 2, rates explicitly drop to 0 with no new bytes -> continueTransferring becomes false -> departs cleanly at t=69_400
+  const batchBIdle = [...batchATrip2Return, { ...earlyDataFlow, throughputDownBps: 0, throughputUpBps: 0 }];
+  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchBIdle, 67_000), true);
+  assert.equal(runQueue.runs[0].continueTransferring, false);
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 69_400), true);
   assert.equal(runQueue.runs.length, 0);
 
-  // Scenario C: Waiting flow that closes without ever receiving return data cleans up cleanly (no fake return, no stuck ghost)
+  // Scenario C: Closing connection while waiting (no return data), while returning, and while outbound (no return data)
   const closedNoDataFlow = {
     flowId: 'closed-nodata-3',
     host: 'timeout.example.net',
@@ -7497,16 +7655,77 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
     uploadBytes: 128,
     startedAtUnixMs: t12 + 3000,
   };
-  const batchC = [...batchB1, closedNoDataFlow];
+  const batchC = [...batchBIdle, closedNoDataFlow];
   const freshC = stageMod.detectNewConnectionFlows(runQueue, batchC, { ready: true, visible: true });
   const modelC = stageMod.buildConnectionsStageModel(batchC, { stageWidth: 374, activeRunFlowIds: ['closed-nodata-3'] });
-  stageMod.enqueueStageAnimationRuns(runQueue, freshC, modelC.flowRoutes, 50_000);
-  stageMod.advanceStageAnimationRuns(runQueue, 52_400);
+  stageMod.enqueueStageAnimationRuns(runQueue, freshC, modelC.flowRoutes, 70_000);
+  stageMod.advanceStageAnimationRuns(runQueue, 72_400);
   assert.equal(runQueue.runs.length, 1);
   assert.equal(runQueue.runs[0].phase, 'waiting');
   // Connection disappears from active list without downloadBytes ever increasing
-  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchB1, 53_000), true);
+  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchBIdle, 73_000), true);
   assert.equal(runQueue.runs.length, 0, 'closed flow with no return data must clean up without faking return');
+
+  // C2: Connection closes mid-returning -> finishes current returning leg, then leaves cleanly without starting a new outbound trip
+  const closedMidReturnFlow = {
+    flowId: 'closed-mid-return-4',
+    host: 'baidu.com',
+    protocol: 'TCP',
+    processName: 'Chrome',
+    matchedRule: 'direct',
+    outboundNode: '直连',
+    outboundGroup: '直连',
+    isDirect: true,
+    durationSec: 1,
+    downloadBytes: 4096,
+    uploadBytes: 256,
+    throughputDownBps: 4096,
+    throughputUpBps: 1024,
+    startedAtUnixMs: t12 + 3200,
+  };
+  const batchC2 = [...batchBIdle, closedMidReturnFlow];
+  const freshC2 = stageMod.detectNewConnectionFlows(runQueue, batchC2, { ready: true, visible: true });
+  const modelC2 = stageMod.buildConnectionsStageModel(batchC2, { stageWidth: 374, activeRunFlowIds: ['closed-mid-return-4'] });
+  stageMod.enqueueStageAnimationRuns(runQueue, freshC2, modelC2.flowRoutes, 75_000);
+  stageMod.advanceStageAnimationRuns(runQueue, 77_400);
+  assert.equal(runQueue.runs[0].phase, 'returning');
+  assert.equal(runQueue.runs[0].continueTransferring, true);
+  // Connection closes mid-return at t=78_000: must finish current returning leg, then depart without starting Trip 2
+  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchBIdle, 78_000), true);
+  assert.equal(runQueue.runs.length, 1);
+  assert.equal(runQueue.runs[0].phase, 'returning');
+  assert.equal(runQueue.runs[0].flowClosed, true);
+  assert.equal(runQueue.runs[0].continueTransferring, false);
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 79_800), true);
+  assert.equal(runQueue.runs.length, 0, 'closed flow must finish current returning leg and never start a new outbound trip');
+
+  // C3: Connection closes mid-outbound without return data -> finishes current outbound leg, then departs cleanly (no wait, no fake return)
+  const closedMidOutFlow = {
+    flowId: 'closed-mid-out-5',
+    host: 'baidu.com',
+    protocol: 'TCP',
+    processName: 'Chrome',
+    matchedRule: 'direct',
+    outboundNode: '直连',
+    outboundGroup: '直连',
+    isDirect: true,
+    durationSec: 1,
+    downloadBytes: 0,
+    uploadBytes: 256,
+    throughputDownBps: 0,
+    throughputUpBps: 256,
+    startedAtUnixMs: t12 + 3400,
+  };
+  const batchC3 = [...batchBIdle, closedMidOutFlow];
+  const freshC3 = stageMod.detectNewConnectionFlows(runQueue, batchC3, { ready: true, visible: true });
+  const modelC3 = stageMod.buildConnectionsStageModel(batchC3, { stageWidth: 374, activeRunFlowIds: ['closed-mid-out-5'] });
+  stageMod.enqueueStageAnimationRuns(runQueue, freshC3, modelC3.flowRoutes, 80_000);
+  assert.equal(stageMod.reconcileStageAnimationRuns(runQueue, batchBIdle, 81_000), true);
+  assert.equal(runQueue.runs.length, 1);
+  assert.equal(runQueue.runs[0].phase, 'outbound');
+  assert.equal(runQueue.runs[0].flowClosed, true);
+  assert.equal(stageMod.advanceStageAnimationRuns(runQueue, 82_400), true);
+  assert.equal(runQueue.runs.length, 0, 'closed flow mid-outbound without return data departs upon arrival without waiting or faking return');
 
   // Scenario D: Burst of 10 new flows caps strictly at MAX_CONCURRENT_STAGE_ANIMATIONS (8), evicting oldest
   const burstNewFlows = Array.from({ length: 10 }, (_, idx) => ({
@@ -7523,13 +7742,13 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
     uploadBytes: 64,
     startedAtUnixMs: t12 + 4000 + idx * 10,
   }));
-  const batchD = [...batchB1, ...burstNewFlows];
+  const batchD = [...batchBIdle, ...burstNewFlows];
   const freshD = stageMod.detectNewConnectionFlows(runQueue, batchD, { ready: true, visible: true });
   const modelD = stageMod.buildConnectionsStageModel(batchD, {
     stageWidth: 374,
     activeRunFlowIds: [...freshD].reverse().map((f) => f.flowId),
   });
-  stageMod.enqueueStageAnimationRuns(runQueue, freshD, modelD.flowRoutes, 60_000);
+  stageMod.enqueueStageAnimationRuns(runQueue, freshD, modelD.flowRoutes, 90_000);
   assert.equal(runQueue.runs.length, stageMod.MAX_CONCURRENT_STAGE_ANIMATIONS);
   assert.deepEqual(
     runQueue.runs.map((r) => r.flowId),

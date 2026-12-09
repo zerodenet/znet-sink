@@ -382,7 +382,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     expect(Math.abs(stBox!.x + stBox!.width / 2 - 195)).toBeLessThanOrEqual(2);
   });
 
-  test('ConnectionDogStage runs outbound per real flow, waits at destination without return data, returns only when download data arrives (no mid-way U-turn), and leaves without looping across Yellow/Black/Cocoa', async ({ page }) => {
+  test('ConnectionDogStage runs bidirectional round-trips while transferring across Yellow/Black/Cocoa (outbound -> visible wait -> return -> re-depart -> stop on idle/close, max 8 concurrent)', async ({ page }) => {
     const baseTime = Date.now() - 30_000;
     const existingProxy = {
       flowId: 'existing-yt-1',
@@ -504,29 +504,61 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     const waitDogTransform2 = (await waitDog.getAttribute('transform')) ?? '';
     expect(waitDogTransform2).toBe(waitDogTransform1);
 
-    // 3. Return data arrives (bytesDown increases 0 -> 4096, without explicit throughputDownBps): immediately starts returning along the SAME route with meat-bone
+    // 3. Return data arrives (bytesDown increases 0 -> 4096) AND transfer keeps going: returns along SAME route with meat-bone,
+    //    then upon returning to origin starts Trip 2 outbound along the exact same route (white bone, facing right)
     await pushConnections([
       existingProxy,
       existingDirect,
-      { ...waitingDirect, bytesDown: 4096, bytesUp: 4096 },
+      { ...waitingDirect, bytesDown: 4096, bytesUp: 4096, throughputDownBps: 0, throughputUpBps: 0 },
     ]);
     await expect(waitDog).toHaveAttribute('data-run-phase', 'returning');
+    await expect(waitDog).toHaveAttribute('data-trip-count', '1');
     await expect(waitDog).toHaveAttribute('data-route-stations', 'proc:chrome|rule:直连|node:direct');
     await expect(waitDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '1');
 
-    // Verify dog faces left (scale(-1, 1)) while returning
+    // Verify dog faces left (scale(-1, 1)) while returning, and push continued download bytes mid-return
     await page.waitForTimeout(350);
     const returnTransform = await waitDog.getAttribute('transform');
     expect(returnTransform ?? '').toContain('scale(-1, 1)');
+    await pushConnections([
+      existingProxy,
+      existingDirect,
+      { ...waitingDirect, bytesDown: 8192, bytesUp: 4096, throughputDownBps: 4096, throughputUpBps: 0 },
+    ]);
+    await expect(waitDog).toHaveAttribute('data-continue-transferring', 'true');
 
-    // Return completes and dog leaves cleanly without looping back outbound
+    // Trip 1 return completes -> launches Trip 2 outbound along the exact same route (white bone, facing right)
+    await expect(waitDog).toHaveAttribute('data-trip-count', '2', { timeout: 4500 });
+    await expect(waitDog).toHaveAttribute('data-run-phase', 'outbound');
+    await expect(waitDog).toHaveAttribute('data-route-stations', 'proc:chrome|rule:直连|node:direct');
+    await expect(waitDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '0');
+
+    // Pause download on Trip 2 (bytes unchanged, rates 0) -> arrives at destination and WAITS visibly again
+    await pushConnections([
+      existingProxy,
+      existingDirect,
+      { ...waitingDirect, bytesDown: 8192, bytesUp: 4096, throughputDownBps: 0, throughputUpBps: 0 },
+    ]);
+    await expect(waitDog).toHaveAttribute('data-run-phase', 'waiting', { timeout: 4000 });
+    await expect(waitDog).toHaveAttribute('data-trip-count', '2');
+    await expect(waitDog).toHaveAttribute('opacity', '1.000');
+    await expect(waitDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '0');
+
+    // New download arrives on Trip 2 with 0 ongoing rates -> returns with meat-bone and departs cleanly when idle (no fixed-timer loop!)
+    await pushConnections([
+      existingProxy,
+      existingDirect,
+      { ...waitingDirect, bytesDown: 12_288, bytesUp: 4096, throughputDownBps: 0, throughputUpBps: 0 },
+    ]);
+    await expect(waitDog).toHaveAttribute('data-run-phase', 'returning');
+    await expect(waitDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '1');
     await expect(waitDog).toHaveCount(0, { timeout: 4500 });
     await expect(stage).toHaveAttribute('data-active-dog-count', '0');
-    await page.waitForTimeout(350);
+    await page.waitForTimeout(300);
     await expect(stage.locator('[data-dog-actor]')).toHaveCount(0);
 
-    // 4. Switch to Cocoa ('brown') and verify mid-outbound return data does NOT U-turn mid-way:
-    //    finishes outbound to destination first, then returns with meat-bone, then leaves
+    // 4. Switch to Cocoa ('brown'): mid-outbound return data does NOT U-turn mid-way;
+    //    finishes outbound -> returns -> starts Trip 2 outbound on upload continuation -> closes mid-outbound and departs upon arrival
     await page.evaluate(() => {
       (
         window as unknown as {
@@ -548,10 +580,15 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       bytesDown: 0,
       bytesUp: 300,
       throughputDownBps: 0,
+      throughputUpBps: 0,
       startedAtUnixMs: Date.now(),
       durationMs: 100,
     };
-    const baseList = [existingProxy, existingDirect, { ...waitingDirect, bytesDown: 4096 }];
+    const baseList = [
+      existingProxy,
+      existingDirect,
+      { ...waitingDirect, bytesDown: 12_288, bytesUp: 4096, throughputDownBps: 0, throughputUpBps: 0 },
+    ];
     await pushConnections([...baseList, earlyDataProxy]);
 
     const cocoaDog = stage.locator('[data-dog-actor][data-flow-id="live-early-cocoa-3"]');
@@ -559,22 +596,34 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(cocoaDog).toHaveAttribute('data-run-phase', 'outbound');
     await expect(cocoaDog).toHaveAttribute('data-return-ready', 'false');
 
-    // Push return data while outbound is only ~25% done -> must latch returnReady=true WITHOUT U-turning mid-way!
+    // Push return data while outbound is only ~20% done -> must latch returnReady=true WITHOUT U-turning mid-way!
     await page.waitForTimeout(450);
     await pushConnections([
       ...baseList,
-      { ...earlyDataProxy, bytesDown: 2048, throughputDownBps: 2048 },
+      { ...earlyDataProxy, bytesDown: 2048, bytesUp: 300, throughputDownBps: 0, throughputUpBps: 0 },
     ]);
     await expect(cocoaDog).toHaveAttribute('data-return-ready', 'true');
     await expect(cocoaDog).toHaveAttribute('data-run-phase', 'outbound');
     await expect(cocoaDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '0');
 
-    // After finishing outbound, Cocoa enters returning with meat-bone and then departs
+    // After finishing outbound, Cocoa enters returning with meat-bone; upload continues mid-return -> launches Trip 2 outbound
     await expect(cocoaDog).toHaveAttribute('data-run-phase', 'returning', { timeout: 3500 });
     await expect(cocoaDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '1');
+    await pushConnections([
+      ...baseList,
+      { ...earlyDataProxy, bytesDown: 2048, bytesUp: 2048, throughputDownBps: 0, throughputUpBps: 1024 },
+    ]);
+    await expect(cocoaDog).toHaveAttribute('data-continue-transferring', 'true');
+    await expect(cocoaDog).toHaveAttribute('data-trip-count', '2', { timeout: 4500 });
+    await expect(cocoaDog).toHaveAttribute('data-run-phase', 'outbound');
+    await expect(cocoaDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '0');
+
+    // Connection ends mid-outbound on Trip 2 without Trip 2 return data -> finishes current outbound leg and leaves cleanly
+    await pushConnections(baseList);
     await expect(cocoaDog).toHaveCount(0, { timeout: 4500 });
 
-    // 5. Switch to Black ('black'), verify concurrent distinct routes (chained + direct) and max-8 concurrency cap
+    // 5. Switch to Black ('black'), verify concurrent distinct routes (chained + direct), max-8 cap,
+    //    bidirectional Trip 2 via throughputDownBps > 0, and clean exit when closed mid-return
     await page.evaluate(() => {
       (
         window as unknown as {
@@ -598,10 +647,11 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       bytesDown: 0,
       bytesUp: 256,
       throughputDownBps: 0,
+      throughputUpBps: 0,
       startedAtUnixMs: burstBase + i * 20,
       durationMs: 100,
     }));
-    await pushConnections([...baseList, earlyDataProxy, ...burstFlows]);
+    await pushConnections([...baseList, ...burstFlows]);
 
     await expect(stage).toHaveAttribute('data-active-dog-count', '8');
     await expect(stage.locator('[data-dog-actor]')).toHaveCount(8);
@@ -618,7 +668,6 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
 
     await pushConnections([
       ...baseList,
-      earlyDataProxy,
       ...burstFlows.map((flow) =>
         flow.flowId === 'burst-black-9'
           ? { ...flow, bytesDown: 0, throughputDownBps: 2048 }
@@ -627,6 +676,27 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     ]);
     await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'returning');
     await expect(blackChainedDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '1');
+    // Because throughputDownBps > 0 remains active, Black chained dog starts Trip 2 outbound along the exact same 4-col route
+    await expect(blackChainedDog).toHaveAttribute('data-trip-count', '2', { timeout: 5500 });
+    await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'outbound');
+    await expect(blackChainedDog).toHaveAttribute(
+      'data-route-stations',
+      'proc:discord|rule:AI 服务|relay:香港 01|node:新加坡 静态出口',
+    );
+    // Close burst-black-9 after it enters Trip 2 returning -> finishes current returning leg and departs without starting Trip 3
+    await pushConnections([
+      ...baseList,
+      ...burstFlows.map((flow) =>
+        flow.flowId === 'burst-black-9'
+          ? { ...flow, bytesDown: 4096, throughputDownBps: 2048 }
+          : flow,
+      ),
+    ]);
+    await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'returning', { timeout: 5500 });
+    await pushConnections([
+      ...baseList,
+      ...burstFlows.filter((flow) => flow.flowId !== 'burst-black-9'),
+    ]);
     await expect(blackChainedDog).toHaveCount(0, { timeout: 5500 });
 
     // Tap-to-focus still works and toggles off cleanly on second tap
@@ -798,9 +868,10 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await pushConnections([
       existingYt,
       existingIg,
-      { ...crabFlow, bytesDown: 8192, throughputDownBps: 8192 },
+      { ...crabFlow, bytesDown: 8192, throughputDownBps: 8192, throughputUpBps: 0 },
     ]);
     await expect(crabActor).toHaveAttribute('data-run-phase', 'returning');
+    await expect(crabActor).toHaveAttribute('data-trip-count', '1');
     await page.waitForTimeout(420);
     await expect(crabActor).toHaveAttribute('data-crab-cup', 'true');
     await expect(crabActor.locator('[data-crab-layer="cup"]')).toHaveAttribute('opacity', '1');
@@ -809,7 +880,35 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     expect(retTransform).toContain('scale(-1, 1)');
     expect(retTransform).not.toContain('rotate(');
 
-    // Departs cleanly after returning without looping
+    // Return completes while still transferring -> launches Trip 2 outbound along the exact same route WITHOUT teacup (no jump, upright)
+    await expect(crabActor).toHaveAttribute('data-trip-count', '2', { timeout: 4500 });
+    await expect(crabActor).toHaveAttribute('data-run-phase', 'outbound');
+    await expect(crabActor).toHaveAttribute('data-route-stations', 'proc:instagram|rule:流媒体|node:日本 02');
+    await page.waitForTimeout(420);
+    await expect(crabActor).toHaveAttribute('data-crab-cup', 'false');
+    await expect(crabActor.locator('[data-crab-layer="nocup"]')).toHaveAttribute('opacity', '1');
+    await expect(crabActor.locator('[data-crab-layer="cup"]')).toHaveAttribute('opacity', '0');
+    const trip2OutTransform = (await crabActor.getAttribute('transform')) ?? '';
+    expect(trip2OutTransform).toContain('scale(1, 1)');
+    expect(trip2OutTransform).not.toContain('rotate(');
+
+    // Mid-outbound on Trip 2, new download data arrives -> finishes outbound without U-turning, then returns WITH teacup
+    await pushConnections([
+      existingYt,
+      existingIg,
+      { ...crabFlow, bytesDown: 16_384, throughputDownBps: 4096, throughputUpBps: 0 },
+    ]);
+    await expect(crabActor).toHaveAttribute('data-return-ready', 'true');
+    await expect(crabActor).toHaveAttribute('data-run-phase', 'outbound');
+    await expect(crabActor).toHaveAttribute('data-run-phase', 'returning', { timeout: 4000 });
+    await expect(crabActor).toHaveAttribute('data-crab-cup', 'true');
+
+    // Transfer stops during Trip 2 returning -> finishes returning and departs cleanly without looping again
+    await pushConnections([
+      existingYt,
+      existingIg,
+      { ...crabFlow, bytesDown: 16_384, throughputDownBps: 0, throughputUpBps: 0 },
+    ]);
     await expect(crabActor).toHaveCount(0, { timeout: 4500 });
     await expect(stage).toHaveAttribute('data-active-dog-count', '0');
 

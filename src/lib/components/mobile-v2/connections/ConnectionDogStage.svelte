@@ -686,7 +686,7 @@
 		{/each}
 	</svg>
 
-	<!-- Articulated running dogs carrying white bone outbound, waiting at destination until return data, & meat-bone returning (z-2, behind card edges, above wires) -->
+	<!-- Articulated dogs & teacup crab: outbound -> visible destination wait -> return on real download data -> repeat while still transferring (z-2, behind card edges, above wires) -->
 	<svg
 		class="pointer-events-none absolute inset-0 z-[2] h-full w-full overflow-visible"
 		viewBox="0 0 {model.width} {model.height}"
@@ -803,7 +803,9 @@
 				data-dog-run-id={run.runId}
 				data-flow-id={run.flowId}
 				data-run-phase={run.phase}
+				data-trip-count={run.tripCount}
 				data-return-ready={run.returnReady ? 'true' : 'false'}
+				data-continue-transferring={run.continueTransferring ? 'true' : 'false'}
 				data-waiting-station={run.phase === 'waiting'
 					? run.stationIds[run.stationIds.length - 1]
 					: undefined}
