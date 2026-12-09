@@ -51,9 +51,10 @@ pub(crate) async fn restore_app_tun(
     }
 
     let timeout = restoration_timeout(&options)?;
-    let mut app_for_tun = state.get_app_config()?;
+    let (mut app_for_tun, active) = state.snapshot_app_and_active()?;
     app_for_tun.system_proxy.tun = tun;
-    let params = crate::configuration::compose::build_tun_params(&app_for_tun)?;
+    let params =
+        crate::configuration::compose::build_tun_params_for_profile(&app_for_tun, active.as_ref())?;
     tun_restore::restore(
         || zero::runtime::tun_status(Some(options.clone())),
         || zero::runtime::enable_tun_params(params.clone(), Some(options.clone())),

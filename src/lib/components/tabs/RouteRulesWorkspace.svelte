@@ -39,6 +39,8 @@
     type SimpleRuleDraft,
   } from '$lib/features/route-editor/summary';
   import { getAppConfig } from '$lib/services/core';
+  import { inspectEndpointPolicies } from '$lib/features/endpoints/client';
+  import type { EndpointPoliciesInspection } from '$lib/features/endpoints/library';
   import { proxyConfigSignal } from '$lib/services/proxy-config-signal.svelte';
   import { store } from '$lib/services/store.svelte';
 
@@ -49,6 +51,7 @@
   const mobile = Boolean(navigation || route);
 
   let view = $state(editor.view);
+  let policyInspection = $state<EndpointPoliciesInspection | null>(null);
   let profileError = $state<string | null>(null);
   let leaveOpen = $state(false);
   let pendingLeave = $state<(() => void) | null>(null);
@@ -180,6 +183,21 @@
       if (outbound) editor.setFinalAction({ type: 'route', outbound });
     }
   }
+  const derivedEndpointRoutes = $derived.by(() => {
+    const routes = policyInspection?.derivedRoutes ?? [];
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return routes;
+    return routes.filter(
+      (item) =>
+        item.endpointTag.toLowerCase().includes(q) ||
+        item.cidrs.some((cidr) => cidr.toLowerCase().includes(q)) ||
+        item.outbound.toLowerCase().includes(q),
+    );
+  });
+  const routePolicyConflicts = $derived(
+    (policyInspection?.conflicts ?? []).filter((c) => c.scope === 'route' || c.scope === 'policy'),
+  );
+
   async function loadCurrent() {
     const version = ++loadVersion;
     profileError = null;
@@ -188,9 +206,16 @@
       if (!alive || version !== loadVersion) return;
       if (!id) {
         profileError = '当前没有选中的配置，请先添加或选择配置。';
+        policyInspection = null;
         return;
       }
-      await editor.load(id);
+      const [_, inspection] = await Promise.all([
+        editor.load(id),
+        inspectEndpointPolicies(id).catch(() => null),
+      ]);
+      if (alive && version === loadVersion) {
+        policyInspection = inspection;
+      }
     } catch {
       if (alive && version === loadVersion) {
         profileError = '读取当前配置失败，请重试；已有草稿保留。';
@@ -740,6 +765,46 @@
           <span>目标名称冲突：{targetConflicts.map((c) => c.message).join('；')}</span>
         </div>
       </div>
+    {/if}
+
+    {#if routePolicyConflicts.length > 0}
+      <div class="notice-bar warning" role="status">
+        <div class="notice-copy">
+          <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
+          <span>{routePolicyConflicts.map((c) => c.message).join('；')}</span>
+        </div>
+      </div>
+    {/if}
+
+    {#if derivedEndpointRoutes.length > 0}
+      <section class="endpoint-derived-strip" aria-label="端点派生路由规则" data-testid="endpoint-derived-routes">
+        <div class="derived-head">
+          <strong>端点派生路由（优先于下方手工/订阅规则匹配）</strong>
+          <span>来源归属对应端点，随端点启停自动增删；编辑将跳转到该端点策略。</span>
+        </div>
+        <div class="derived-list">
+          {#each derivedEndpointRoutes as item (item.id)}
+            <div class="derived-row" class:inactive={!item.active}>
+              <div class="derived-main">
+                <span class="derived-source">端点 · {item.endpointTag}</span>
+                <code class="derived-cidrs">{item.cidrs.join(', ')}</code>
+                <span class="derived-arrow">→</span>
+                <strong class="derived-outbound">{item.outbound}</strong>
+                <span class="derived-state" class:active={item.active}>
+                  {item.active ? '已生效' : (item.inactiveReason ?? '未生效')}
+                </span>
+              </div>
+              <Button
+                variant="outline"
+                size="xs"
+                onclick={() => store.openEndpointPolicyEditor(item.endpointTag)}
+              >
+                编辑端点策略
+              </Button>
+            </div>
+          {/each}
+        </div>
+      </section>
     {/if}
 
     {#if profileError}
@@ -1657,5 +1722,100 @@
     padding: 12px 0;
     min-height: 44px;
     cursor: pointer;
+  }
+
+  .endpoint-derived-strip {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    font-size: 12px;
+  }
+
+  .derived-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 6px 12px;
+  }
+
+  .derived-head strong {
+    color: var(--foreground);
+    font-weight: 600;
+  }
+
+  .derived-head span {
+    color: var(--muted-foreground);
+    font-size: 11.5px;
+  }
+
+  .derived-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .derived-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 6px 8px;
+    border-radius: 8px;
+    background: var(--card);
+    border: 1px solid var(--border);
+  }
+
+  .derived-row.inactive {
+    opacity: 0.72;
+  }
+
+  .derived-main {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    min-width: 0;
+  }
+
+  .derived-source {
+    font-weight: 600;
+    color: var(--foreground);
+  }
+
+  .derived-cidrs {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: var(--muted);
+    color: var(--foreground);
+  }
+
+  .derived-arrow {
+    color: var(--muted-foreground);
+  }
+
+  .derived-outbound {
+    color: var(--primary);
+    font-weight: 600;
+  }
+
+  .derived-state {
+    font-size: 11px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--muted);
+    color: var(--muted-foreground);
+  }
+
+  .derived-state.active {
+    background: color-mix(in srgb, var(--success, #16a34a) 14%, transparent);
+    color: var(--success, #15803d);
   }
 </style>

@@ -8,9 +8,11 @@
   import { loadUserEndpoints, saveUserEndpoints } from '$lib/features/endpoints/client';
   import {
     cleanUserEndpointForSave,
+    parseCommaList,
     type UserEndpoint,
     type UserEndpointLibrary,
   } from '$lib/features/endpoints/library';
+  import { Textarea } from '$lib/components/ui/textarea';
   import { endpointForms } from './endpoint-forms';
   import { inspectEndpointImpact } from '$lib/services/config';
   import { getAppErrorMessage } from '$lib/services/core';
@@ -30,6 +32,11 @@
 
   let library = $state<UserEndpointLibrary | null>(null);
   let draft = $state<UserEndpoint | null>(null);
+  let captureCidrsText = $state('');
+  let dnsServersText = $state('');
+  let dnsDomainsText = $state('');
+  let searchDomainsText = $state('');
+  let dnsUseAsDefault = $state(false);
   let originalTag = $state<string | null>(null);
   let editorOpen = $state(false);
   let deleteOpen = $state(false);
@@ -74,6 +81,40 @@
     };
   });
 
+  function syncPolicyInputsFromDraft(next: UserEndpoint | null) {
+    captureCidrsText = (next?.policy?.capture_cidrs ?? []).join('\n');
+    dnsServersText = (next?.dns?.servers ?? []).join(', ');
+    dnsDomainsText = (next?.policy?.dns_domains ?? []).join('\n');
+    searchDomainsText = (next?.dns?.search_domains ?? []).join(', ');
+    dnsUseAsDefault = Boolean(next?.dns?.use_as_default);
+  }
+
+  function applyPolicyInputsToDraft(target: UserEndpoint) {
+    const captureCidrs = parseCommaList(captureCidrsText);
+    const dnsDomains = parseCommaList(dnsDomainsText);
+    const dnsServers = parseCommaList(dnsServersText);
+    const searchDomains = parseCommaList(searchDomainsText);
+
+    if (dnsServers.length > 0) {
+      target.dns = {
+        servers: dnsServers,
+        ...(searchDomains.length > 0 ? { search_domains: searchDomains } : {}),
+        use_as_default: dnsUseAsDefault,
+      };
+    } else {
+      delete target.dns;
+    }
+
+    if (captureCidrs.length > 0 || dnsDomains.length > 0) {
+      target.policy = {
+        ...(captureCidrs.length > 0 ? { capture_cidrs: captureCidrs } : {}),
+        ...(dnsDomains.length > 0 ? { dns_domains: dnsDomains } : {}),
+      };
+    } else {
+      delete target.policy;
+    }
+  }
+
   function switchProtocol(nextType: string) {
     if (!draft || originalTag !== null || !endpointForms[nextType] || draft.protocol.type === nextType) return;
     const next = endpointForms[nextType].create();
@@ -89,6 +130,7 @@
     error = '';
     editorOpen = true;
     draft = null;
+    syncPolicyInputsFromDraft(null);
     await refresh();
     if (!alive || !library) return;
     if (tag === null) {
@@ -104,6 +146,7 @@
       }
       draft = JSON.parse(JSON.stringify(existing)) as UserEndpoint;
     }
+    syncPolicyInputsFromDraft(draft);
   }
 
   export async function remove(tag: string) {
@@ -123,6 +166,7 @@
   async function submitSave(event: SubmitEvent) {
     event.preventDefault();
     if (!draft || !library || busy) return;
+    applyPolicyInputsToDraft(draft);
     const cleaned = cleanUserEndpointForSave(draft);
     if (!cleaned.tag) {
       error = '请填写端点名称';
@@ -259,6 +303,76 @@
           {:else}
             <p class="unsupported">当前客户端暂不支持编辑协议「{draft.protocol.type}」。</p>
           {/if}
+
+          <section class="policy-section" aria-label="路由、DNS 与接管策略">
+            <div class="policy-head">
+              <strong>路由、DNS 与接管策略</strong>
+              <span>随端点启停与出站状态自动联动；停用或仅入站时自动撤销派生规则，不修改原订阅。</span>
+            </div>
+
+            <label class="field">
+              <span>接管网段（IP / CIDR，每行或逗号分隔）</span>
+              <Textarea
+                bind:value={captureCidrsText}
+                disabled={busy}
+                rows={2}
+                spellcheck={false}
+                placeholder="例如 192.168.1.0/24"
+                class="font-mono"
+              />
+              <small class="field-hint">
+                启用出站时自动生成指向此端点的优先路由，并从全局局域网绕过范围中精确扣除。
+              </small>
+            </label>
+
+            <div class="policy-dns-grid">
+              <label class="field">
+                <span>端点 DNS 服务器 IP（逗号或换行分隔）</span>
+                <Input
+                  bind:value={dnsServersText}
+                  disabled={busy}
+                  spellcheck={false}
+                  placeholder="例如 192.168.1.180"
+                  class="font-mono"
+                />
+              </label>
+              <div class="enabled-box">
+                <span>设为默认 DNS</span>
+                <Switch
+                  checked={dnsUseAsDefault}
+                  onCheckedChange={(checked) => { dnsUseAsDefault = checked; }}
+                  disabled={busy || parseCommaList(dnsServersText).length === 0}
+                  aria-label="将该端点 DNS 设为默认服务器"
+                />
+              </div>
+            </div>
+
+            <label class="field">
+              <span>DNS 分流域名（后缀，每行或逗号分隔）</span>
+              <Textarea
+                bind:value={dnsDomainsText}
+                disabled={busy}
+                rows={2}
+                spellcheck={false}
+                placeholder="例如 corp.example.com"
+                class="font-mono"
+              />
+              <small class="field-hint">
+                命中域名及其子域名将优先经该端点 DNS 服务器解析（需同时填写上方 DNS 服务器 IP）。
+              </small>
+            </label>
+
+            <label class="field">
+              <span>DNS 搜索域（可选，仅搜索后缀，不等同于分流）</span>
+              <Input
+                bind:value={searchDomainsText}
+                disabled={busy}
+                spellcheck={false}
+                placeholder="例如 corp.local"
+                class="font-mono"
+              />
+            </label>
+          </section>
         </Dialog.Body>
         <Dialog.Footer>
           <Button type="button" variant="outline" disabled={busy} onclick={() => (editorOpen = false)}>取消</Button>
@@ -330,4 +444,10 @@
   .impact-box { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--destructive) 35%, var(--border)); background: color-mix(in srgb, var(--destructive) 7%, transparent); font-size: 12px; }
   .impact-box ul { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 3px; }
   .loading-copy, .unsupported { font-size: 12px; color: var(--muted-foreground); margin: 0; }
+  .policy-section { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+  .policy-head { display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+  .policy-head strong { color: var(--foreground); font-weight: 600; }
+  .policy-head span { color: var(--muted-foreground); font-size: 11.5px; }
+  .policy-dns-grid { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: end; }
+  .field-hint { font-size: 11px; color: var(--muted-foreground); line-height: 1.4; }
 </style>

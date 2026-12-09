@@ -323,10 +323,10 @@ pub async fn gui_tun_enable(
         Duration::from_secs(90),
         async {
             ensure_core_ready(app_handle.clone(), state.clone()).await?;
-            let app = state.get_app_config()?;
+            let (app, active) = state.snapshot_app_and_active()?;
             let opts = default_opts(state.inner());
             zero::runtime::enable_tun_params(
-                crate::configuration::compose::build_tun_params(&app)?,
+                crate::configuration::compose::build_tun_params_for_profile(&app, active.as_ref())?,
                 Some(opts),
             )
             .await

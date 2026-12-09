@@ -17,7 +17,7 @@ use std::path::Path;
 
 use serde_json::{json, Map, Value};
 
-use crate::configuration::{dns, endpoint_dns, route_integrity, user_endpoints};
+use crate::configuration::{dns, endpoint_dns, endpoint_policy, route_integrity, user_endpoints};
 use crate::errors::{AppError, AppResult};
 use crate::models::app_config::AppConfig;
 use crate::models::proxy_config::{EndpointPreference, ProxyConfig, ProxyRuleSet};
@@ -58,9 +58,10 @@ pub fn build_runtime_config(
 
     let mut config = raw.clone();
 
-    // 1. Merge client-maintained user endpoints (e.g., WireGuard) alongside
-    //    the proxy configuration's own endpoints, then apply per-config
+    // 1. Merge client-maintained user endpoints (e.g., WireGuard/Tailscale)
+    //    alongside the proxy configuration's own endpoints, then apply per-config
     //    endpoint preferences.
+    let effective_endpoints = endpoint_policy::effective_user_endpoints(app, Some(proxy_config));
     user_endpoints::merge(&mut config, &app.user_endpoints)?;
     apply_endpoint_preferences(&mut config, &proxy_config.endpoint_preferences)?;
 
@@ -71,9 +72,9 @@ pub fn build_runtime_config(
     strip_runtime_tun(&mut config);
 
     // 4. Reconcile DNS: proxy config DNS if present, else client AppConfig.dns,
-    //    plus detour resolution and client endpoint DNS projections.
+    //    plus detour resolution and client endpoint DNS/domain-split projections.
     dns::reconcile_dns(&mut config, &app.dns)?;
-    endpoint_dns::apply(&mut config, &app.user_endpoints)?;
+    endpoint_dns::apply(&mut config, &effective_endpoints)?;
 
     // 5. Fill default url_test and UDP idle timeout only where absent.
     apply_runtime_defaults(&mut config, app);
@@ -84,8 +85,10 @@ pub fn build_runtime_config(
     // 7. Materialize verified content-addressed `.zrs` paths into `/route/rule_sets`.
     materialize_rule_sets(&mut config, &proxy_config.rule_sets, data_dir)?;
 
-    // 7b. Exclude rules marked disabled in the direct route editor.
+    // 7b. Exclude rules marked disabled in the direct route editor, then prepend
+    //     active endpoint-owned capture CIDR routes.
     crate::configuration::route_editor::strip_disabled_rules_for_runtime(&mut config);
+    endpoint_policy::apply_routes(&mut config, &effective_endpoints)?;
 
     // 8. Validate route & DNS rule_set reference integrity.
     route_integrity::validate(&config)?;
@@ -99,12 +102,13 @@ pub fn build_runtime_config(
         )?;
     }
 
-    // 10. Derive platform TUN start params and OS system-proxy params.
-    let tun_params = build_tun_params(app)?;
+    // 10. Derive platform TUN start params and OS system-proxy params after
+    //     subtracting active endpoint capture CIDRs.
+    let tun_params = build_tun_params_for_profile(app, Some(proxy_config))?;
     let system_proxy = SystemProxyParams {
         host: proxy_host,
         port: proxy_port,
-        bypass: bypass::system_proxy_bypass(app)?,
+        bypass: bypass::system_proxy_bypass_for_profile(app, Some(proxy_config))?,
     };
 
     Ok(RuntimeConfigBundle {
@@ -129,12 +133,13 @@ pub(crate) fn compose_effective_dns(
             "proxy config content must be a JSON object",
         ));
     }
+    let effective_endpoints = endpoint_policy::effective_user_endpoints(app, proxy_config);
     user_endpoints::merge(&mut config, &app.user_endpoints)?;
     if let Some(cfg) = proxy_config {
         apply_endpoint_preferences(&mut config, &cfg.endpoint_preferences)?;
     }
     dns::reconcile_dns(&mut config, &app.dns)?;
-    endpoint_dns::apply(&mut config, &app.user_endpoints)?;
+    endpoint_dns::apply(&mut config, &effective_endpoints)?;
     config
         .pointer("/runtime/dns")
         .cloned()
@@ -168,8 +173,15 @@ pub fn build_protected_runtime_config(
 }
 
 pub fn build_tun_params(app: &AppConfig) -> AppResult<Value> {
+    build_tun_params_for_profile(app, None)
+}
+
+pub fn build_tun_params_for_profile(
+    app: &AppConfig,
+    proxy_config: Option<&ProxyConfig>,
+) -> AppResult<Value> {
     let tun = &app.system_proxy.tun;
-    let exclude_cidrs = bypass::tun_exclude_cidrs(app)?;
+    let exclude_cidrs = bypass::tun_exclude_cidrs_for_profile(app, proxy_config)?;
     let mask = crate::services::kernel_settings::cidr_to_mask(&tun.addr);
     let mut params = Map::new();
     params.insert("tag".into(), json!(tun.tag));

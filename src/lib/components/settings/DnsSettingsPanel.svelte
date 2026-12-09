@@ -35,7 +35,7 @@
   async function loadDnsReferences(config: ReturnType<typeof getAppConfig>) {
     const app = await config;
     const active = app.activeProxyConfigId ? getProxyConfig(app.activeProxyConfigId) : Promise.resolve(null);
-    const [profile, nodes, groups, rules] = await Promise.all([
+    const [profile, nodes, groups, rules, policyReport] = await Promise.all([
       active.catch(() => null),
       getConfigProxyNodes().catch(() => null),
       getConfigPolicyGroups().catch(() => null),
@@ -43,6 +43,7 @@
         (options) => ({ options, error: '' }),
         (cause) => ({ options: null, error: getAppErrorMessage(cause, '读取规则集引用失败') }),
       ),
+      inspectEndpointPolicies(app.activeProxyConfigId ?? undefined).catch(() => null),
     ]);
     const content = profile?.content as { runtime?: { dns?: unknown } } | undefined;
     const rawProxyDns = content?.runtime?.dns;
@@ -51,6 +52,7 @@
       proxyDns: parseDnsConfig(rawProxyDns),
       profileDnsName: rawProxyDns != null ? profile?.name ?? '' : '',
       userEndpoints: Array.isArray(app.userEndpoints) ? app.userEndpoints : [],
+      policyInspection: policyReport,
       targetsKnown: nodes !== null && groups !== null,
       targets: dnsRouteTargetOptions(nodes ?? [], groups ?? [], dnsEndpointOptions(app.userEndpoints)),
       rules,
@@ -62,6 +64,7 @@
     proxyOwnDns = refs.proxyDns;
     profileDnsName = refs.profileDnsName;
     userEndpoints = refs.userEndpoints;
+    policyInspection = refs.policyInspection;
     routeTargetsKnown = refs.targetsKnown;
     routeTargetOptions = refs.targets;
     ruleSetReferencesKnown = refs.rules.options !== null;
@@ -132,6 +135,8 @@
     type DnsServerReference,
   } from '$lib/services/dns-config';
   import { getProxyConfig, listBuiltinRuleSets, saveProxyConfigDns } from '$lib/services/config';
+  import { inspectEndpointPolicies } from '$lib/features/endpoints/client';
+  import type { EndpointPoliciesInspection } from '$lib/features/endpoints/library';
   import { dnsEndpointOptions, dnsRouteTargetOptions, type DnsRouteTargetOption } from '$lib/services/dns-route-targets';
   import {
     getAppConfig,
@@ -190,6 +195,7 @@
   let creatingProxyDns = $state(false);
   let scopeSwitchNotice = $state('');
   let userEndpoints = $state<unknown[]>([]);
+  let policyInspection = $state<EndpointPoliciesInspection | null>(null);
   let profileDnsName = $state('');
   let routeTargetsKnown = $state(false);
   let removeServerDialogOpen = $state(false);
@@ -1337,30 +1343,44 @@
     </section>
   {/if}
 
-  {#if endpointDnsInjections.length > 0}
+  {#if endpointDnsInjections.length > 0 || (policyInspection?.derivedDnsDispatches.length ?? 0) > 0}
     <section class="section endpoint-injections-section" data-testid="endpoint-dns-injections">
       <div class="section-head">
         <div>
-          <div class="section-title">端点 DNS 注入预览</div>
-          <p>来自本地用户端点的 DNS 会在合成阶段按顺序叠加；服务器已注册不代表已有分流命中。</p>
+          <div class="section-title">端点 DNS 与分流策略</div>
+          <p>来自本地用户端点的 DNS 与域名分流在合成阶段优先叠加，随端点启停自动联动；点击编辑将打开对应端点。</p>
         </div>
         <Button type="button" variant="outline" size="xs" onclick={openEffectiveConfig}><FileDiff />核对最终生效</Button>
       </div>
+      {#if (policyInspection?.conflicts ?? []).some((c) => c.scope === 'dns' || c.scope === 'policy')}
+        <div class="issues warning" role="status">
+          {(policyInspection?.conflicts ?? []).filter((c) => c.scope === 'dns' || c.scope === 'policy').map((c) => c.message).join('；')}
+        </div>
+      {/if}
       <div class="endpoint-injection-list">
         {#each endpointDnsInjections as item (item.endpointTag)}
+          {@const dispatch = policyInspection?.derivedDnsDispatches.find((d) => d.endpointTag === item.endpointTag)}
           <div class="endpoint-injection-row">
             <strong>端点 · {item.endpointTag}</strong>
             <code>{item.servers.map((ip) => `UDP ${ip}:53`).join('、')}</code>
+            {#if dispatch && dispatch.domains.length > 0}
+              <code>分流：{dispatch.domains.join('、')}</code>
+            {/if}
             {#if !item.active}
               <span class="injection-tag muted">未启用或仅入站（未注入）</span>
             {:else if item.useAsDefault}
               <span class="injection-tag warn">已设为默认 DNS：生效后将替换原默认服务器与回退链</span>
+            {:else if dispatch && dispatch.domains.length > 0}
+              <span class="injection-tag">已联动域名分流（优先于手工分流匹配）</span>
             {:else}
               <span class="injection-tag">仅注册（use_as_default = false），需在分流中显式命中或选择</span>
             {/if}
             {#if item.searchDomains.length > 0}
               <small class="inline-boundary-hint">搜索域（{item.searchDomains.join('、')}）仅用于搜索后缀校验，不会自动等同为 DNS 分流域。</small>
             {/if}
+            <Button type="button" variant="outline" size="xs" onclick={() => store.openEndpointPolicyEditor(item.endpointTag)}>
+              编辑端点策略
+            </Button>
           </div>
         {/each}
       </div>

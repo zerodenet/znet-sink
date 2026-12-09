@@ -26,13 +26,13 @@ impl SystemProxyPlatform {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum CidrNet {
+pub(crate) enum CidrNet {
     V4 { net: u32, prefix: u8 },
     V6 { net: u128, prefix: u8 },
 }
 
 impl CidrNet {
-    fn from_ip_prefix(ip: IpAddr, prefix: u8) -> Self {
+    pub(crate) fn from_ip_prefix(ip: IpAddr, prefix: u8) -> Self {
         match ip {
             IpAddr::V4(v4) => {
                 let mask = if prefix == 0 {
@@ -59,14 +59,14 @@ impl CidrNet {
         }
     }
 
-    pub(super) fn format(self) -> String {
+    pub(crate) fn format(self) -> String {
         match self {
             Self::V4 { net, prefix } => format!("{}/{prefix}", Ipv4Addr::from(net)),
             Self::V6 { net, prefix } => format!("{}/{prefix}", Ipv6Addr::from(net)),
         }
     }
 
-    fn contains(self, other: Self) -> bool {
+    pub(crate) fn contains(self, other: Self) -> bool {
         match (self, other) {
             (Self::V4 { net: a, prefix: pa }, Self::V4 { net: b, prefix: pb }) => {
                 if pa > pb {
@@ -171,7 +171,7 @@ impl CidrNet {
     }
 }
 
-pub(super) fn parse_cidr_net(rule: &str) -> AppResult<Option<CidrNet>> {
+pub(crate) fn parse_cidr_net(rule: &str) -> AppResult<Option<CidrNet>> {
     let ip_text = rule.trim_matches(['[', ']']);
     if let Ok(ip) = ip_text.parse::<IpAddr>() {
         let prefix = if ip.is_ipv4() { 32 } else { 128 };
@@ -201,7 +201,7 @@ pub(super) fn network(rule: &str) -> AppResult<Option<String>> {
 
 /// Normalize, deduplicate, drop covered subnets, and merge aligned sibling
 /// CIDRs into the minimal canonical IPv4/IPv6 prefix cover.
-pub(super) fn coalesce_cidr_nets(mut nets: Vec<CidrNet>) -> Vec<CidrNet> {
+pub(crate) fn coalesce_cidr_nets(mut nets: Vec<CidrNet>) -> Vec<CidrNet> {
     nets.sort();
     nets.dedup();
     let mut reduced: Vec<CidrNet> = Vec::with_capacity(nets.len());
@@ -225,7 +225,7 @@ pub(super) fn coalesce_cidr_nets(mut nets: Vec<CidrNet>) -> Vec<CidrNet> {
 
 /// Subtract `cuts` from `base` with exact IPv4/IPv6 binary prefix splitting,
 /// then coalesce the result into minimal canonical CIDRs.
-pub(super) fn subtract_cidr_nets(base: Vec<CidrNet>, cuts: &[CidrNet]) -> Vec<CidrNet> {
+pub(crate) fn subtract_cidr_nets(base: Vec<CidrNet>, cuts: &[CidrNet]) -> Vec<CidrNet> {
     let mut current = coalesce_cidr_nets(base);
     for &cut in cuts {
         let mut next = Vec::with_capacity(current.len());

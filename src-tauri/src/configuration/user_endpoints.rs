@@ -65,6 +65,7 @@ pub(crate) fn validate(rows: &[Value]) -> AppResult<()> {
         return Err(invalid("最多保存 256 个用户端点"));
     }
     super::endpoint_dns::validate(rows)?;
+    super::endpoint_policy::validate_all(rows)?;
     let mut tags = HashSet::new();
     for row in rows {
         let tag = row["tag"]
@@ -165,7 +166,7 @@ pub(crate) fn merge(source: &mut Value, rows: &[Value]) -> AppResult<()> {
 }
 pub(crate) fn same_definition(left: &Value, right: &Value) -> bool {
     let strip = |v: &Value| {
-        let mut v = v.clone();
+        let mut v = super::endpoint_policy::strip_client_fields(v);
         if let Some(v) = v.as_object_mut() {
             v.remove("enabled");
             v.remove("directions");

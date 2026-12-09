@@ -132,8 +132,8 @@ pub(crate) fn candidate_capture_parameters(
     _source: &Value,
     _profile: Option<&str>,
 ) -> AppResult<Value> {
-    let app = state.get_app_config()?;
-    super::compose::build_tun_params(&app)
+    let (app, active) = state.snapshot_app_and_active()?;
+    super::compose::build_tun_params_for_profile(&app, active.as_ref())
 }
 
 pub(crate) fn is_proven_pre_side_effect(error: &AppError) -> bool {

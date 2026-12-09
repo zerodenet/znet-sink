@@ -1,4 +1,5 @@
 import type { EndpointCatalog, EndpointGateway, NetworkEndpoint } from '../../src/lib/features/endpoints/types';
+import { getAppConfig } from './config';
 import { capabilityFixture } from './kernel-capabilities';
 let configuredPeer = 'example.test:51820';
 window.addEventListener('fixture-change-peer', () => { configuredPeer = 'changed.test:51820'; });
@@ -192,4 +193,94 @@ export const saveUserEndpoints = async (
   userEndpointsRev += 1;
   window.dispatchEvent(new CustomEvent('fixture-save', { detail: { userEndpoints: structuredClone(userEndpointsStore) } }));
   return loadUserEndpoints();
+};
+
+export const inspectEndpointPolicies = async (
+  _profileId?: string | null,
+): Promise<import('../../src/lib/features/endpoints/library').EndpointPoliciesInspection> => {
+  let source = userEndpointsStore;
+  if (source.length === 0) {
+    try {
+      const app = (await getAppConfig()) as { userEndpoints?: unknown };
+      if (Array.isArray(app.userEndpoints) && app.userEndpoints.length > 0) {
+        source = app.userEndpoints as import('../../src/lib/features/endpoints/library').UserEndpoint[];
+      }
+    } catch {
+      // ignore fallback errors in test harness
+    }
+  }
+  const summaries = source.map((row) => {
+    const active = row.enabled !== false && row.directions?.outbound !== false;
+    const inactiveReason = row.enabled === false ? '端点已停用' : row.directions?.outbound === false ? '端点仅入站（未启用出站）' : null;
+    return {
+      tag: row.tag,
+      protocol: row.protocol?.type ?? 'wireguard',
+      configuredEnabled: row.enabled !== false,
+      effectiveEnabled: row.enabled !== false,
+      inbound: Boolean(row.directions?.inbound),
+      outbound: row.directions?.outbound !== false,
+      active,
+      inactiveReason,
+      captureCidrs: row.policy?.capture_cidrs ?? [],
+      dnsServers: row.dns?.servers ?? [],
+      dnsDomains: row.policy?.dns_domains ?? [],
+      searchDomains: row.dns?.search_domains ?? [],
+      useAsDefault: Boolean(row.dns?.use_as_default),
+      capabilities: { captureCidrs: true, dnsDomains: true },
+    };
+  });
+  return {
+    profileId: 'profile-a',
+    profileName: 'dog-sub',
+    endpoints: summaries,
+    derivedRoutes: summaries
+      .filter((s) => s.captureCidrs.length > 0)
+      .map((s) => ({
+        id: `endpoint-route:${s.tag}`,
+        endpointTag: s.tag,
+        protocol: s.protocol,
+        cidrs: s.captureCidrs,
+        outbound: s.tag,
+        active: s.active,
+        inactiveReason: s.inactiveReason,
+      })),
+    derivedDnsServers: summaries.flatMap((s) =>
+      s.dnsServers.map((address, idx) => ({
+        serverTag: `client-endpoint-dns-${s.tag}-${idx}`,
+        endpointTag: s.tag,
+        address,
+        port: 53,
+        detour: s.tag,
+        useAsDefault: s.useAsDefault && idx === 0,
+        active: s.active,
+        inactiveReason: s.inactiveReason,
+      })),
+    ),
+    derivedDnsDispatches: summaries
+      .filter((s) => s.dnsDomains.length > 0 && s.dnsServers.length > 0)
+      .map((s) => ({
+        id: `endpoint-dns-dispatch:${s.tag}`,
+        endpointTag: s.tag,
+        serverTag: `client-endpoint-dns-${s.tag}-0`,
+        domains: s.dnsDomains,
+        active: s.active,
+        inactiveReason: s.inactiveReason,
+      })),
+    bypassPlan: {
+      savedRules: ['127.0.0.0/8', '192.168.0.0/16', 'localhost', '<local>'],
+      subtractedCidrs: summaries
+        .filter((s) => s.active)
+        .flatMap((s) => s.captureCidrs.map((cidr) => ({ cidr, endpointTag: s.tag }))),
+      effectiveTunExcludeCidrs: ['127.0.0.0/8', '192.168.0.0/16'],
+      tunExcludeCount: 2,
+      tunExcludeLimit: 128,
+      tunExcludeError: null,
+      platform: 'windows',
+      effectiveSystemProxyBypass: ['127.*', '192.168.*', 'localhost', '<local>'],
+      unsupportedSystemProxyCidrs: [],
+      windowsProxyOverrideLength: 35,
+      windowsProxyOverrideLimit: 2064,
+    },
+    conflicts: [],
+  };
 };

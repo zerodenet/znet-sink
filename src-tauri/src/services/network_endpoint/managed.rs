@@ -181,19 +181,44 @@ pub async fn control(
     let current = super::get(&input.endpoint_id, options.clone()).await?;
     let previous = state.get_app_config()?;
     crate::configuration::user_endpoints::merge(&mut source, &previous.user_endpoints)?;
-    let has_user_endpoint_dns = current
+    let has_user_endpoint_policy = current
         .get("tag")
         .and_then(Value::as_str)
         .is_some_and(|tag| {
-            previous
-                .user_endpoints
-                .iter()
-                .any(|row| row["tag"].as_str() == Some(tag) && row.get("dns").is_some())
+            previous.user_endpoints.iter().any(|row| {
+                row["tag"].as_str() == Some(tag)
+                    && crate::configuration::endpoint_policy::has_policy_or_dns(row)
+            })
         });
     let (input, update) = prepare(input, &proxy, &source, &current, &previous)?;
     let changed = !matches!(input.action, Action::Restart {} | Action::ClearOverrides {});
+    // Pre-validate candidate route/DNS/bypass/TUN plan before mutating kernel
+    // or persistence so overlapping policies or TUN budget limits reject cleanly.
+    if changed && has_user_endpoint_policy {
+        let (candidate_app, candidate_proxy) = match &update {
+            EndpointUpdate::App(next_app) => (next_app, &proxy),
+            EndpointUpdate::Proxy(next_proxy) => (&previous, next_proxy),
+            EndpointUpdate::None => (&previous, &proxy),
+        };
+        let log_path = crate::services::core_config::managed_core_log_path().ok();
+        crate::configuration::compose::build_runtime_config(
+            candidate_app,
+            candidate_proxy,
+            state.db().data_dir(),
+            log_path.as_deref(),
+        )?;
+    }
     super::control_params(&input, &current, &caps)?;
     let result = super::direction_transition::apply(input, current, &caps, options.clone()).await;
+    let rollback_update = if changed && has_user_endpoint_policy {
+        match &update {
+            EndpointUpdate::App(_) => Some(EndpointUpdate::App(previous.clone())),
+            EndpointUpdate::Proxy(_) => Some(EndpointUpdate::Proxy(proxy.clone())),
+            EndpointUpdate::None => None,
+        }
+    } else {
+        None
+    };
     let confirmed = publish_confirmed(result, || {
         if changed {
             endpoints::store_update(state, update)
@@ -201,16 +226,40 @@ pub async fn control(
             Ok(())
         }
     })?;
-    if changed && has_user_endpoint_dns {
-        if let Err(error) =
-            runtime_apply::apply_active_locked(state, ApplyTrigger::AppSettingsChanged)
-                .await
-                .and_then(|outcome| outcome.require_success())
-        {
-            crate::services::file_logger::line(&format!(
-                "endpoint control: endpoint DNS sync warning after toggle: {}",
-                error.message
-            ));
+    if changed && has_user_endpoint_policy {
+        match runtime_apply::apply_active_locked(state, ApplyTrigger::AppSettingsChanged).await {
+            Ok(outcome) => match outcome.status {
+                runtime_apply::ApplyStatus::Succeeded
+                | runtime_apply::ApplyStatus::NotSubmitted => {}
+                runtime_apply::ApplyStatus::Failed => {
+                    if let Some(prev) = rollback_update {
+                        let _ = endpoints::store_update(state, prev);
+                    }
+                    let reason = outcome
+                        .message
+                        .unwrap_or_else(|| "联动路由、DNS 或接管策略应用失败".to_string());
+                    return Err(AppError::internal(format!(
+                        "端点状态已切换，但联动路由/DNS/绕过策略应用失败，已恢复本地保存状态：{reason}"
+                    )));
+                }
+                runtime_apply::ApplyStatus::Unknown | runtime_apply::ApplyStatus::InProgress => {
+                    return Err(AppError {
+                        code: "config_apply_uncertain",
+                        message: outcome.message.unwrap_or_else(|| {
+                            "端点状态已切换，但联动策略应用结果未确认，请刷新核对".to_string()
+                        }),
+                        details: Some(serde_json::json!({"endpoint": confirmed})),
+                    });
+                }
+            },
+            Err(error) => {
+                if error.code != "config_apply_uncertain" {
+                    if let Some(prev) = rollback_update {
+                        let _ = endpoints::store_update(state, prev);
+                    }
+                }
+                return Err(error);
+            }
         }
     }
     Ok(confirmed)

@@ -64,10 +64,11 @@ pub async fn connect(
         return Err(AppError::internal("core health check reported unhealthy"));
     }
 
-    let app_cfg = state.get_app_config()?;
+    let (app_cfg, active) = state.snapshot_app_and_active()?;
     let host = app_cfg.system_proxy.local_proxy.host.clone();
     let port = app_cfg.system_proxy.local_proxy.port;
-    let bypass = crate::services::bypass::system_proxy_bypass(&app_cfg)?;
+    let bypass =
+        crate::services::bypass::system_proxy_bypass_for_profile(&app_cfg, active.as_ref())?;
     if let Err(error) = tauri::async_runtime::spawn_blocking({
         let host = host.clone();
         move || local_proxy::wait_until_listening(&host, port)

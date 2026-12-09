@@ -25,6 +25,8 @@
   import { onDestroy, tick } from 'svelte';
   import { openPath, revealItemInDir } from '$lib/services/platform';
   import { warning } from '$lib/services/toast.svelte';
+  import { inspectEndpointPolicies } from '$lib/features/endpoints/client';
+  import type { EndpointPoliciesInspection } from '$lib/features/endpoints/library';
 
   type SettingsScope = 'general' | 'network' | 'logs';
   let { scope = 'general' }: { scope?: SettingsScope } = $props();
@@ -40,6 +42,7 @@
   let copiedField = $state<string | null>(null);
   let pathActionError = $state<string | null>(null);
   let proxyBypassDraft = $state('');
+  let policyInspection = $state<EndpointPoliciesInspection | null>(null);
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
   let configRequestGeneration = 0;
 
@@ -84,6 +87,9 @@
       if (generation !== configRequestGeneration) return;
       config = next;
       proxyBypassDraft = visibleBypassRules(next).join('\n');
+      if (scope === 'network') {
+        policyInspection = await inspectEndpointPolicies().catch(() => null);
+      }
     } catch (error) {
       if (generation === configRequestGeneration) {
         configError = getAppErrorMessage(error, '加载应用配置失败');
@@ -165,6 +171,7 @@
       });
       config = updated;
       proxyBypassDraft = visibleBypassRules(updated).join('\n');
+      policyInspection = await inspectEndpointPolicies().catch(() => null);
     } catch (error) {
       updateError = getAppErrorMessage(error, '更新绕过规则失败');
     } finally {
@@ -552,6 +559,66 @@
           <Button variant="default" size="sm" onclick={saveProxyBypass} disabled={loading}>保存并应用</Button>
         </div>
       </div>
+
+      {#if policyInspection}
+        {@const plan = policyInspection.bypassPlan}
+        <div class="effective-bypass-card" data-testid="effective-bypass-plan">
+          <div class="effective-bypass-head">
+            <strong>实际生效的接管与绕过计划（含端点扣除）</strong>
+            <span class="effective-budget">
+              TUN 排除：{plan.tunExcludeCount} / {plan.tunExcludeLimit}
+              {#if plan.platform === 'windows'}
+                · Windows 系统代理：{plan.windowsProxyOverrideLength} / {plan.windowsProxyOverrideLimit} 字符
+              {/if}
+            </span>
+          </div>
+
+          {#if plan.tunExcludeError}
+            <div class="settings-error" role="alert">{plan.tunExcludeError}</div>
+          {/if}
+
+          {#if plan.subtractedCidrs.length > 0}
+            <div class="effective-bypass-block">
+              <span class="effective-subtitle">已由启用端点接管（从局域网绕过中精确扣除）</span>
+              <div class="effective-chips">
+                {#each plan.subtractedCidrs as item (`${item.endpointTag}:${item.cidr}`)}
+                  <button
+                    type="button"
+                    class="effective-chip subtracted"
+                    onclick={() => store.openEndpointPolicyEditor(item.endpointTag)}
+                    title="点击编辑该端点接管策略"
+                  >
+                    <code>{item.cidr}</code>
+                    <span>← 端点 {item.endpointTag}</span>
+                  </button>
+                {/each}
+              </div>
+            </div>
+          {/if}
+
+          <div class="effective-bypass-block">
+            <span class="effective-subtitle">实际生效 TUN 排除网段（去重合并后）</span>
+            <div class="effective-chips">
+              {#each plan.effectiveTunExcludeCidrs as cidr (cidr)}
+                <code class="effective-chip">{cidr}</code>
+              {/each}
+            </div>
+          </div>
+
+          {#if plan.unsupportedSystemProxyCidrs.length > 0}
+            <div class="effective-bypass-block">
+              <span class="effective-subtitle warn">
+                当前平台（{plan.platform}）系统代理原生语法不支持以下网段（仅在 TUN 模式下生效）
+              </span>
+              <div class="effective-chips">
+                {#each plan.unsupportedSystemProxyCidrs as cidr (cidr)}
+                  <code class="effective-chip warn">{cidr}</code>
+                {/each}
+              </div>
+            </div>
+          {/if}
+        </div>
+      {/if}
     {/if}
   </div>
 {:else}
@@ -878,6 +945,87 @@
     display: flex;
     justify-content: flex-end;
     gap: 6px;
+  }
+
+  .effective-bypass-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: 8px;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    font-size: 12px;
+  }
+
+  .effective-bypass-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 12px;
+  }
+
+  .effective-bypass-head strong {
+    color: var(--foreground);
+    font-weight: 600;
+  }
+
+  .effective-budget {
+    color: var(--muted-foreground);
+    font-size: 11.5px;
+    font-family: var(--font-mono);
+  }
+
+  .effective-bypass-block {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .effective-subtitle {
+    color: var(--muted-foreground);
+    font-size: 11.5px;
+  }
+
+  .effective-subtitle.warn {
+    color: var(--warning, #b45309);
+  }
+
+  .effective-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .effective-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--foreground);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+  }
+
+  .effective-chip.subtracted {
+    cursor: pointer;
+    border-color: color-mix(in srgb, var(--primary) 38%, var(--border));
+    background: color-mix(in srgb, var(--primary) 8%, var(--card));
+    font-family: inherit;
+  }
+
+  .effective-chip.subtracted:hover {
+    border-color: var(--primary);
+  }
+
+  .effective-chip.warn {
+    border-color: color-mix(in srgb, var(--warning, #d97706) 40%, var(--border));
+    color: var(--warning, #b45309);
   }
 
   @media (max-width: 760px) {

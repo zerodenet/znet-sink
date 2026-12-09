@@ -47,6 +47,11 @@ export type UserEndpointProtocol =
   | TailscaleProtocol
   | { type: string; [key: string]: unknown };
 
+export interface EndpointPolicy {
+  capture_cidrs?: string[];
+  dns_domains?: string[];
+}
+
 export interface UserEndpoint {
   tag: string;
   enabled: boolean;
@@ -58,6 +63,89 @@ export interface UserEndpoint {
     search_domains?: string[];
     use_as_default?: boolean;
   };
+  policy?: EndpointPolicy;
+}
+
+export interface EndpointPolicySummary {
+  tag: string;
+  protocol: string;
+  configuredEnabled: boolean;
+  effectiveEnabled: boolean;
+  inbound: boolean;
+  outbound: boolean;
+  active: boolean;
+  inactiveReason: string | null;
+  captureCidrs: string[];
+  dnsServers: string[];
+  dnsDomains: string[];
+  searchDomains: string[];
+  useAsDefault: boolean;
+  capabilities: {
+    captureCidrs: boolean;
+    dnsDomains: boolean;
+  };
+}
+
+export interface DerivedRouteEntry {
+  id: string;
+  endpointTag: string;
+  protocol: string;
+  cidrs: string[];
+  outbound: string;
+  active: boolean;
+  inactiveReason: string | null;
+}
+
+export interface DerivedDnsServerEntry {
+  serverTag: string;
+  endpointTag: string;
+  address: string;
+  port: number;
+  detour: string | null;
+  useAsDefault: boolean;
+  active: boolean;
+  inactiveReason: string | null;
+}
+
+export interface DerivedDnsDispatchEntry {
+  id: string;
+  endpointTag: string;
+  serverTag: string;
+  domains: string[];
+  active: boolean;
+  inactiveReason: string | null;
+}
+
+export interface EffectiveBypassPlan {
+  savedRules: string[];
+  subtractedCidrs: { cidr: string; endpointTag: string }[];
+  effectiveTunExcludeCidrs: string[];
+  tunExcludeCount: number;
+  tunExcludeLimit: number;
+  tunExcludeError: string | null;
+  platform: 'windows' | 'macos' | 'linux' | string;
+  effectiveSystemProxyBypass: string[];
+  unsupportedSystemProxyCidrs: string[];
+  windowsProxyOverrideLength: number;
+  windowsProxyOverrideLimit: number;
+}
+
+export interface PolicyConflictNotice {
+  scope: string;
+  severity: string;
+  endpointTag: string;
+  message: string;
+}
+
+export interface EndpointPoliciesInspection {
+  profileId: string | null;
+  profileName: string | null;
+  endpoints: EndpointPolicySummary[];
+  derivedRoutes: DerivedRouteEntry[];
+  derivedDnsServers: DerivedDnsServerEntry[];
+  derivedDnsDispatches: DerivedDnsDispatchEntry[];
+  bypassPlan: EffectiveBypassPlan;
+  conflicts: PolicyConflictNotice[];
 }
 
 export interface UserEndpointProtocolOption {
@@ -158,5 +246,35 @@ export function cleanUserEndpointForSave(endpoint: UserEndpoint): UserEndpoint {
     else ts.udp_port = Math.trunc(ts.udp_port);
     delete next.listen;
   }
+
+  // Normalize endpoint-owned DNS preferences (remove empty objects so existing endpoints stay clean)
+  if (next.dns) {
+    const servers = (next.dns.servers ?? []).map((v) => v.trim()).filter(Boolean);
+    const searchDomains = (next.dns.search_domains ?? []).map((v) => v.trim()).filter(Boolean);
+    if (servers.length === 0) {
+      delete next.dns;
+    } else {
+      next.dns = {
+        servers,
+        ...(searchDomains.length > 0 ? { search_domains: searchDomains } : {}),
+        use_as_default: Boolean(next.dns.use_as_default),
+      };
+    }
+  }
+
+  // Normalize protocol-agnostic endpoint policy (capture CIDRs + DNS split domains)
+  if (next.policy) {
+    const captureCidrs = (next.policy.capture_cidrs ?? []).map((v) => v.trim()).filter(Boolean);
+    const dnsDomains = (next.policy.dns_domains ?? []).map((v) => v.trim()).filter(Boolean);
+    if (captureCidrs.length === 0 && dnsDomains.length === 0) {
+      delete next.policy;
+    } else {
+      next.policy = {
+        ...(captureCidrs.length > 0 ? { capture_cidrs: captureCidrs } : {}),
+        ...(dnsDomains.length > 0 ? { dns_domains: dnsDomains } : {}),
+      };
+    }
+  }
+
   return next;
 }

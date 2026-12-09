@@ -9,6 +9,7 @@
   import { EndpointSession } from '$lib/features/endpoints/session';
   import { catalogSupported } from '$lib/features/endpoints/policy';
   import { getAppErrorMessage, getClientCoreSnapshot } from '$lib/services/core';
+  import { store } from '$lib/services/store.svelte';
   import type { ClientCoreSnapshot } from '$lib/types/gui-api';
   import EndpointCard from './EndpointCard.svelte';
   import EndpointDnsSummary from './EndpointDnsSummary.svelte';
@@ -48,6 +49,13 @@
     ),
   );
   $effect(() => { if (sourceIsVisible()) trafficSession?.watch(endpoints.map(row => endpointObservation(row, trafficView?.rows ?? {}).key)); });
+  $effect(() => {
+    const tag = store.pendingEndpointEditTag;
+    if (tag && sourceIsVisible() && editor && !userBusy) {
+      store.pendingEndpointEditTag = null;
+      void editor.edit(tag);
+    }
+  });
   let hostReady = $state(false);
   let hostError = $state<unknown>(null);
   let hostScope = $state<string | undefined>();

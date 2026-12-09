@@ -99,3 +99,20 @@ pub async fn gui_user_endpoints_save(
     }
     user_endpoint_library(saved.user_endpoints)
 }
+
+#[tauri::command]
+pub async fn gui_inspect_endpoint_policies(
+    state: State<'_, AppState>,
+    profile_id: Option<String>,
+) -> AppResult<crate::configuration::endpoint_policy::EndpointPoliciesInspection> {
+    let (app, active) = state.snapshot_app_and_active()?;
+    let target = match profile_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(id) => state.get_proxy_config(id)?,
+        None => active,
+    };
+    crate::configuration::endpoint_policy::inspect(&app, target.as_ref())
+}

@@ -467,3 +467,42 @@ test('tailscale endpoint renders zero.endpoint.tailscale.v1 protocol details and
     },
   });
 });
+
+test('endpoint policy authoring persists capture CIDRs, DNS server, and domain splits into summary bar', async ({page}) => {
+  await page.addInitScript(() => {
+    (window as any).savedWrites = [];
+    window.addEventListener('fixture-save', event => (window as any).savedWrites.push((event as CustomEvent).detail));
+  });
+  await open(page, '&tailscale=1');
+
+  await page.getByRole('button', { name: '创建端点', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: '创建本地端点' });
+  await expect(editor).toBeVisible();
+  await editor.getByRole('radio', { name: 'Tailscale', exact: true }).click();
+  await editor.getByLabel('端点名称（Tag）').fill('office');
+  await editor.getByLabel('接管网段（IP / CIDR，每行或逗号分隔）').fill('192.168.1.0/24');
+  await editor.getByLabel('端点 DNS 服务器 IP（逗号或换行分隔）').fill('192.168.1.180');
+  await editor.getByLabel('DNS 分流域名（后缀，每行或逗号分隔）').fill('corp.example.com');
+  await editor.getByRole('button', { name: '保存端点', exact: true }).click();
+  await expect(editor).toHaveCount(0);
+
+  const summaryBar = page.getByRole('region', { name: '端点 DNS 声明' });
+  await expect(summaryBar).toBeVisible();
+  await expect(summaryBar).toContainText('office');
+  await expect(summaryBar).toContainText('192.168.1.0/24');
+  await expect(summaryBar).toContainText('UDP 192.168.1.180:53');
+  await expect(summaryBar).toContainText('corp.example.com');
+
+  const writes = await page.evaluate(() => (window as any).savedWrites);
+  expect(writes.at(-1)?.userEndpoints?.[0]).toMatchObject({
+    tag: 'office',
+    dns: {
+      servers: ['192.168.1.180'],
+      use_as_default: false,
+    },
+    policy: {
+      capture_cidrs: ['192.168.1.0/24'],
+      dns_domains: ['corp.example.com'],
+    },
+  });
+});

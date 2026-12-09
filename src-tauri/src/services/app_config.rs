@@ -64,8 +64,9 @@ pub async fn commit_and_apply(
     }
 
     // Validate derived platform plans before any persistence or network side effects.
-    bypass::tun_exclude_cidrs(&next)?;
-    let _ = bypass::system_proxy_bypass(&next)?;
+    let active = state.get_active_proxy_config()?;
+    bypass::tun_exclude_cidrs_for_profile(&next, active.as_ref())?;
+    let _ = bypass::system_proxy_bypass_for_profile(&next, active.as_ref())?;
 
     if !requires_runtime_apply(&old, &next) {
         replace(state, next.clone())?;
@@ -87,8 +88,9 @@ pub(crate) async fn commit_and_apply_locked(
         return Ok((next, None));
     }
 
-    bypass::tun_exclude_cidrs(&next)?;
-    let next_proxy_bypass = bypass::system_proxy_bypass(&next)?;
+    let active = state.get_active_proxy_config()?;
+    bypass::tun_exclude_cidrs_for_profile(&next, active.as_ref())?;
+    let next_proxy_bypass = bypass::system_proxy_bypass_for_profile(&next, active.as_ref())?;
 
     if !requires_runtime_apply(&old, &next) {
         replace(state, next.clone())?;
@@ -97,7 +99,7 @@ pub(crate) async fn commit_and_apply_locked(
 
     // Pre-check pure runtime composition against the current active profile
     // before mutating SQLite, preventing invalid detours/conflicts from landing on disk.
-    if let Some(active) = state.get_active_proxy_config()? {
+    if let Some(active) = active {
         if active.content.is_some() {
             let log_path = crate::services::core_config::managed_core_log_path().ok();
             crate::configuration::compose::build_runtime_config(
@@ -138,7 +140,8 @@ fn reconcile_post_apply(
             // Even when the kernel is not running, keep an already-owned OS system
             // proxy in sync with updated host/port/bypass rules.
             let proxy_changed = old.system_proxy.local_proxy != next.system_proxy.local_proxy
-                || old.system_proxy.bypass_rules != next.system_proxy.bypass_rules;
+                || old.system_proxy.bypass_rules != next.system_proxy.bypass_rules
+                || old.user_endpoints != next.user_endpoints;
             if proxy_changed {
                 if let Err(error) = crate::capture::system_proxy::retarget_if_enabled_with_bypass(
                     &next.system_proxy.local_proxy.host,

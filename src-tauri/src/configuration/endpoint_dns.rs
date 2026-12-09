@@ -58,13 +58,9 @@ fn valid_domain(name: &str) -> bool {
         })
 }
 pub(crate) fn kernel_endpoint(row: &Value) -> Value {
-    let mut row = row.clone();
-    if let Some(row) = row.as_object_mut() {
-        row.remove("dns");
-    }
-    row
+    super::endpoint_policy::strip_client_fields(row)
 }
-fn server_tag(tag: &str, index: usize) -> String {
+pub(crate) fn server_tag(tag: &str, index: usize) -> String {
     use sha2::{Digest, Sha256};
     format!(
         "client-endpoint-dns-{:x}-{index}",
@@ -87,7 +83,12 @@ pub(crate) fn apply(config: &mut Value, rows: &[Value]) -> AppResult<()> {
     let has_default = active
         .iter()
         .any(|row| row.pointer("/dns/use_as_default") == Some(&Value::Bool(true)));
-    if config.pointer("/runtime/dns").is_none() && !has_default {
+    let has_dns_domains = active.iter().any(|row| {
+        !super::endpoint_policy::active_dns_domains(row)
+            .unwrap_or_default()
+            .is_empty()
+    });
+    if config.pointer("/runtime/dns").is_none() && !has_default && !has_dns_domains {
         return Ok(());
     }
     let runtime = config
@@ -105,11 +106,13 @@ pub(crate) fn apply(config: &mut Value, rows: &[Value]) -> AppResult<()> {
     }
     let mut default = None;
     let mut added_detour = false;
+    let mut derived_dispatches: Vec<Value> = Vec::new();
     for row in active {
         let preference = parse(row)?.unwrap();
         let tag = row["tag"]
             .as_str()
             .ok_or_else(|| AppError::invalid_argument("端点名称无效"))?;
+        let domains = super::endpoint_policy::active_dns_domains(row)?;
         for (index, address) in preference.servers.iter().enumerate() {
             let name = server_tag(tag, index);
             let mut value = json!({"type":"udp","host":address.to_string(),"port":53});
@@ -130,6 +133,26 @@ pub(crate) fn apply(config: &mut Value, rows: &[Value]) -> AppResult<()> {
                 default = Some(name);
             }
         }
+        if !domains.is_empty() && !preference.servers.is_empty() {
+            derived_dispatches.push(json!({
+                "condition": {
+                    "type": "domain",
+                    "values": domains,
+                },
+                "server": server_tag(tag, 0),
+            }));
+        }
+    }
+    if !derived_dispatches.is_empty() {
+        let dispatch = dns
+            .as_object_mut()
+            .ok_or_else(|| AppError::invalid_argument("DNS 必须为对象"))?
+            .entry("dispatch")
+            .or_insert_with(|| Value::Array(Vec::new()))
+            .as_array_mut()
+            .ok_or_else(|| AppError::invalid_argument("DNS dispatch 必须为数组"))?;
+        derived_dispatches.append(dispatch);
+        *dispatch = derived_dispatches;
     }
     // Even a non-default endpoint resolver adds a detour. Zero requires
     // independent node lookup whenever any resolver uses that endpoint.

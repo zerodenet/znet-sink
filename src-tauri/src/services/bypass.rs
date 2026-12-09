@@ -5,15 +5,15 @@
 //! OS system-proxy exceptions and TUN excluded CIDRs. Derived projections are
 //! computed on demand and never persisted as duplicate fields.
 
+use crate::configuration::endpoint_policy;
 use crate::errors::{AppError, AppResult};
 use crate::models::app_config::AppConfig;
+use crate::models::proxy_config::ProxyConfig;
 
 mod rules;
 pub use rules::SystemProxyPlatform;
-use rules::{
-    coalesce_cidr_nets, domain_pattern, native_patterns_for, network, parse_cidr_net,
-    subtract_cidr_nets, CidrNet, NativeProjection,
-};
+pub(crate) use rules::{coalesce_cidr_nets, parse_cidr_net, subtract_cidr_nets, CidrNet};
+use rules::{domain_pattern, native_patterns_for, network, NativeProjection};
 
 /// Current Zero kernel upper bound for `tun.start` `exclude_cidrs`.
 /// Pre-checked after CIDR normalization/coalescing before any persistence or
@@ -84,18 +84,56 @@ pub fn subtract_cidrs(base: &[String], excluded: &[String]) -> AppResult<Vec<Str
         .collect())
 }
 
-/// Project `AppConfig.system_proxy.bypass_rules` for a specific OS platform,
+fn active_endpoint_cut_cidrs(
+    app: &AppConfig,
+    proxy_config: Option<&ProxyConfig>,
+) -> AppResult<Vec<String>> {
+    let effective = endpoint_policy::effective_user_endpoints(app, proxy_config);
+    let captures = endpoint_policy::active_capture_cidrs(&effective)?;
+    Ok(captures
+        .into_iter()
+        .flat_map(|item| item.cidrs.into_iter())
+        .collect())
+}
+
+/// Project `AppConfig.system_proxy.bypass_rules` after subtracting explicit
+/// CIDR cuts (e.g., active endpoint capture CIDRs) for a specific OS platform,
 /// reporting any entries that the platform's native proxy syntax cannot express
 /// without widening or dropping them silently.
-pub fn project_system_proxy_bypass(
+pub fn project_system_proxy_bypass_with_cuts(
     app: &AppConfig,
+    cut_cidrs: &[String],
     platform: SystemProxyPlatform,
 ) -> AppResult<SystemProxyBypassProjection> {
     let normalized = normalize_rules(&app.system_proxy.bypass_rules)?;
+    let mut base_cidrs = Vec::new();
+    let mut non_cidr_rules = Vec::new();
+    for rule in &normalized {
+        if let Some(net) = parse_cidr_net(rule)? {
+            base_cidrs.push(net);
+        } else {
+            non_cidr_rules.push(rule.clone());
+        }
+    }
+    let effective_rules: Vec<String> = if cut_cidrs.is_empty() {
+        normalized
+    } else {
+        let mut cuts = Vec::with_capacity(cut_cidrs.len());
+        for raw in cut_cidrs {
+            if let Some(net) = parse_cidr_net(raw.trim())? {
+                cuts.push(net);
+            }
+        }
+        let remaining_cidrs = subtract_cidr_nets(base_cidrs, &cuts);
+        let mut combined: Vec<String> = remaining_cidrs.into_iter().map(CidrNet::format).collect();
+        combined.extend(non_cidr_rules);
+        combined
+    };
+
     let mut patterns = Vec::new();
     let mut unsupported = Vec::new();
     let mut projected_len = 0usize;
-    for rule in &normalized {
+    for rule in &effective_rules {
         match native_patterns_for(rule, platform) {
             NativeProjection::Patterns(items) => {
                 let new_items: Vec<String> = items
@@ -135,17 +173,46 @@ pub fn project_system_proxy_bypass(
     })
 }
 
-/// Derive OS system-proxy bypass patterns from `AppConfig.system_proxy.bypass_rules`.
-pub fn system_proxy_bypass(app: &AppConfig) -> AppResult<Vec<String>> {
-    Ok(project_system_proxy_bypass(app, SystemProxyPlatform::current())?.patterns)
+pub fn project_system_proxy_bypass_for_profile(
+    app: &AppConfig,
+    proxy_config: Option<&ProxyConfig>,
+    platform: SystemProxyPlatform,
+) -> AppResult<SystemProxyBypassProjection> {
+    let cuts = active_endpoint_cut_cidrs(app, proxy_config)?;
+    project_system_proxy_bypass_with_cuts(app, &cuts, platform)
 }
 
-/// Derive TUN `exclude_cidrs` from `AppConfig.system_proxy.bypass_rules`:
-/// normalizes, filters by `tun.dual_stack` / `tun.addr` address family,
-/// coalesces overlapping/adjacent CIDRs into minimal canonical cover, and
-/// enforces the pre-submit `MAX_TUN_EXCLUDE_CIDRS` budget before network side
-/// effects occur.
-pub fn tun_exclude_cidrs(app: &AppConfig) -> AppResult<Vec<String>> {
+/// Project `AppConfig.system_proxy.bypass_rules` for a specific OS platform,
+/// subtracting active user-endpoint capture CIDRs and reporting unsupported entries.
+pub fn project_system_proxy_bypass(
+    app: &AppConfig,
+    platform: SystemProxyPlatform,
+) -> AppResult<SystemProxyBypassProjection> {
+    project_system_proxy_bypass_for_profile(app, None, platform)
+}
+
+/// Derive OS system-proxy bypass patterns for a specific active profile.
+pub fn system_proxy_bypass_for_profile(
+    app: &AppConfig,
+    proxy_config: Option<&ProxyConfig>,
+) -> AppResult<Vec<String>> {
+    Ok(
+        project_system_proxy_bypass_for_profile(app, proxy_config, SystemProxyPlatform::current())?
+            .patterns,
+    )
+}
+
+/// Derive OS system-proxy bypass patterns from `AppConfig.system_proxy.bypass_rules`.
+pub fn system_proxy_bypass(app: &AppConfig) -> AppResult<Vec<String>> {
+    system_proxy_bypass_for_profile(app, None)
+}
+
+/// Derive TUN `exclude_cidrs` from `AppConfig.system_proxy.bypass_rules` after
+/// subtracting explicit CIDR cuts (e.g., active endpoint capture CIDRs).
+pub fn tun_exclude_cidrs_with_cuts(
+    app: &AppConfig,
+    cut_cidrs: &[String],
+) -> AppResult<Vec<String>> {
     let normalized = normalize_rules(&app.system_proxy.bypass_rules)?;
     let mut nets: Vec<CidrNet> = Vec::new();
     for rule in &normalized {
@@ -153,19 +220,43 @@ pub fn tun_exclude_cidrs(app: &AppConfig) -> AppResult<Vec<String>> {
             nets.push(net);
         }
     }
+    let mut cuts: Vec<CidrNet> = Vec::with_capacity(cut_cidrs.len());
+    for raw in cut_cidrs {
+        if let Some(net) = parse_cidr_net(raw.trim())? {
+            cuts.push(net);
+        }
+    }
+    let mut coalesced = if cuts.is_empty() {
+        coalesce_cidr_nets(nets)
+    } else {
+        subtract_cidr_nets(nets, &cuts)
+    };
     if !app.system_proxy.tun.dual_stack {
         let want_v6 = app.system_proxy.tun.addr.contains(':');
-        nets.retain(|net| matches!(net, CidrNet::V6 { .. }) == want_v6);
+        coalesced.retain(|net| matches!(net, CidrNet::V6 { .. }) == want_v6);
     }
-    let coalesced = coalesce_cidr_nets(nets);
     if coalesced.len() > MAX_TUN_EXCLUDE_CIDRS {
         return Err(AppError::invalid_argument(format!(
-            "TUN 排除网段在去重合并后仍有 {} 条，超过当前内核上限（最多 {} 条）。请将连续或零散网段合并为更紧凑的 CIDR 前缀后再保存。",
+            "TUN 排除网段在去重合并与端点扣除后仍有 {} 条，超过当前内核上限（最多 {} 条）。请将连续或零散网段合并为更紧凑的 CIDR 前缀后再保存。",
             coalesced.len(),
             MAX_TUN_EXCLUDE_CIDRS
         )));
     }
     Ok(coalesced.into_iter().map(CidrNet::format).collect())
+}
+
+pub fn tun_exclude_cidrs_for_profile(
+    app: &AppConfig,
+    proxy_config: Option<&ProxyConfig>,
+) -> AppResult<Vec<String>> {
+    let cuts = active_endpoint_cut_cidrs(app, proxy_config)?;
+    tun_exclude_cidrs_with_cuts(app, &cuts)
+}
+
+/// Derive TUN `exclude_cidrs` from `AppConfig.system_proxy.bypass_rules`,
+/// automatically subtracting active user-endpoint capture CIDRs.
+pub fn tun_exclude_cidrs(app: &AppConfig) -> AppResult<Vec<String>> {
+    tun_exclude_cidrs_for_profile(app, None)
 }
 
 pub(crate) fn network_rules_changed(old: &AppConfig, next: &AppConfig) -> bool {

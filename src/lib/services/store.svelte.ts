@@ -30,6 +30,7 @@ class AppStateStore {
   activeTab = $state('overview');
   settingsSection = $state<SettingsSection>('general');
   preferredDnsScope = $state<'proxy' | 'client' | null>(null);
+  pendingEndpointEditTag = $state<string | null>(null);
   private returnLocation: { tab: string; section: SettingsSection } | null = null;
   selectedNodeId = $state('node-1');
   selectedTheme = $state<ThemeMode>('system');
@@ -137,6 +138,11 @@ class AppStateStore {
     }
     this.openTab('settings');
     this.settingsSection = section;
+  }
+
+  openEndpointPolicyEditor(endpointTag: string) {
+    this.pendingEndpointEditTag = endpointTag;
+    this.openTab('endpoints');
   }
 
   openTab(tab: string) {

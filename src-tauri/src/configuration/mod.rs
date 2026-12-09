@@ -5,6 +5,7 @@ pub(crate) mod capture_apply;
 pub mod compose;
 pub(crate) mod dns;
 pub(crate) mod endpoint_dns;
+pub(crate) mod endpoint_policy;
 pub(crate) mod endpoints;
 pub(crate) mod material;
 pub(crate) mod mobile_location;
