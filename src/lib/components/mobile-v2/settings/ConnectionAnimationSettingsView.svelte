@@ -30,7 +30,7 @@
 				aria-label="选择动画"
 				value={mobileApp.connectionDogStyle}
 				onValueChange={handleSelectStyle}
-				class="grid grid-cols-3 gap-3"
+				class="grid grid-cols-2 gap-3"
 			>
 				{#each CONNECTION_DOG_OPTIONS as opt (opt.id)}
 					{@const isActive = mobileApp.connectionDogStyle === opt.id}
