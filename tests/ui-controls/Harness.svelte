@@ -59,6 +59,7 @@
     const empty = new URLSearchParams(window.location.search).has('empty');
     connectionObservations.apply({ type: 'snapshot', connections: empty ? [] : sampleConnections });
   }
+  if (selectedPanel === 'nodes') store.activeTab = 'nodes';
   if (selectedPanel === 'diagnostics-shell') store.activeTab = 'debug';
   if (selectedPanel === 'profiles-shell') store.activeTab = 'profiles';
   const tunPanel = new URLSearchParams(window.location.search).get('panel') === 'tun';

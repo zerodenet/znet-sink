@@ -1,4 +1,5 @@
 import { mobileLocationProfiles, mobileLocationNodes, mobileLocationClientSnapshot } from './mobile-location';
+import { nodeRecoverySnapshot } from './node-recovery';
 // In-memory fixture only: the UI suite must never call Tauri, DNS or a kernel.
 import type {
   AddSubscriptionInput,
@@ -606,6 +607,7 @@ export const guiSelectPolicy = async (policy: string, tag: string) => {
   return {accepted: true};
 };
 export const getNodeScreenSnapshot = async (): Promise<import('../../src/lib/types/gui-api').NodeScreenSnapshot> => {
+  if (new URLSearchParams(location.search).has('node-recovery')) return nodeRecoverySnapshot();
   if (new URLSearchParams(location.search).get('fixture')==='mobile-location') return mobileLocationNodes();
   const scope = {profileId: 'fixture', configRevision: 1, coreInstanceId: 1};
   const params = new URLSearchParams(location.search);

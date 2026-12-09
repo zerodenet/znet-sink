@@ -192,7 +192,7 @@ export function gradeDelay(delay: number, alive?: boolean): DelayStyle {
     return { level: 'dead', color: 'var(--destructive)', bg: 'rgba(239,68,68,0.10)', bar: '#EF4444', grade: 'timeout' };
   }
   if (alive === false && delay <= 0) {
-    return { level: 'dead', color: 'var(--destructive)', bg: 'rgba(239,68,68,0.10)', bar: '#EF4444', grade: '离线' };
+    return { level: 'dead', color: 'var(--destructive)', bg: 'rgba(239,68,68,0.10)', bar: '#EF4444', grade: '上次测速失败' };
   }
   if (delay <= 0) {
     return { level: 'idle', color: 'var(--muted-foreground)', bg: 'transparent', bar: 'transparent', grade: '—' };
@@ -238,9 +238,8 @@ export interface ProbeTimeStyle {
  * Format a Unix-ms timestamp as a relative human-readable string.
  * Returns "未测速" if timestamp is undefined.
  */
-export function formatProbeTime(timestamp?: number): string {
+export function formatProbeTime(timestamp?: number, now = Date.now()): string {
   if (!timestamp) return '未测速';
-  const now = Date.now();
   const diff = now - timestamp;
   if (diff < 0) return '刚刚';
 
@@ -264,9 +263,9 @@ export function formatProbeTime(timestamp?: number): string {
  * - old: > 30 minutes
  * - never: undefined
  */
-export function getProbeFreshness(timestamp?: number): Freshness {
+export function getProbeFreshness(timestamp?: number, now = Date.now()): Freshness {
   if (!timestamp) return 'never';
-  const diff = Date.now() - timestamp;
+  const diff = now - timestamp;
   if (diff < 5 * 60 * 1000) return 'fresh';
   if (diff < 30 * 60 * 1000) return 'stale';
   return 'old';
@@ -275,9 +274,9 @@ export function getProbeFreshness(timestamp?: number): Freshness {
 /**
  * Get display style for probe time based on freshness.
  */
-export function getProbeTimeStyle(timestamp?: number): ProbeTimeStyle {
-  const level = getProbeFreshness(timestamp);
-  const label = formatProbeTime(timestamp);
+export function getProbeTimeStyle(timestamp?: number, now = Date.now()): ProbeTimeStyle {
+  const level = getProbeFreshness(timestamp, now);
+  const label = formatProbeTime(timestamp, now);
   switch (level) {
     case 'fresh':
       return { label, color: 'var(--muted-foreground)', level };

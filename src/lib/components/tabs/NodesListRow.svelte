@@ -13,6 +13,7 @@
 
   interface Props {
     node: ProxyNode;
+    now?: number;
     isActive: boolean;
     isSwitching: boolean;
     isProbing: boolean;
@@ -29,6 +30,7 @@
 
   let {
     node,
+    now = Date.now(),
     isActive,
     isSwitching,
     isProbing,
@@ -46,7 +48,7 @@
   const delayState = $derived(gradeDelay(node.delay, node.alive));
   const protocolStyle = $derived(getProtocolStyle(node.protocol));
   const chips = $derived(getNodeChips(node));
-  const probeTimeState = $derived(getProbeTimeStyle(node.lastProbeAt));
+  const probeTimeState = $derived(getProbeTimeStyle(node.lastProbeAt, now));
 </script>
 
 <div class="node-row {isActive ? 'active' : ''}" role="listitem">
@@ -87,7 +89,7 @@
           <span class="node-domain">{node.domain}</span>
         {/if}
         {#if delayState.level === 'dead'}
-          <span class="node-unavailable">离线</span>
+          <span class="node-unavailable">上次测速失败</span>
         {/if}
       </div>
       <WireGuardEndpointSummary {node} />

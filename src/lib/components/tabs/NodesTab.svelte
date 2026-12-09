@@ -44,6 +44,7 @@
   let searchQuery = $state('');
   let selectedGroup = $state<string | null>(null);
   let nodeView = $state<'groups' | 'all' | 'wireguard'>('groups');
+  let observationNow = $state(Date.now());
   const viewingWireguard = $derived(nodeView === 'wireguard');
 
   function loadViewMode(): ViewMode {
@@ -195,9 +196,26 @@
       void refreshNodeScreen('client_core_updated');
     }));
     const unregister=mobileNavigation?.guardBeforeLeave(()=>{if(ownPageActive())locationActionSequence++;return true;});
-    const resume=()=>{if(nodeLocation && document.visibilityState==='visible')void refreshNodeScreen('location_foreground');};
+    const pageVisible = () => !document.hidden && (mobile ? ownPageActive() : store.activeTab === 'nodes');
+    let reconciling = false;
+    const reconcile = async (reason: string) => {
+      if (!pageVisible() || reconciling) return;
+      observationNow = Date.now();
+      reconciling = true;
+      try { await refreshNodeScreen(reason); } finally { reconciling = false; }
+    };
+    const resume=()=>{void reconcile('foreground');};
+    // One page-owned timer advances relative time and repairs missed events.
+    // This reads observations only; it never starts another network probe.
+    let ticks = 0;
+    const timer = setInterval(() => {
+      if (!pageVisible()) return;
+      observationNow = Date.now();
+      if (++ticks % 3 === 0) void reconcile('visible_reconcile');
+    }, 10_000);
     document.addEventListener('visibilitychange',resume);
-    return()=>{unregister?.();document.removeEventListener('visibilitychange',resume);};
+    window.addEventListener('focus', resume);
+    return()=>{clearInterval(timer);unregister?.();document.removeEventListener('visibilitychange',resume);window.removeEventListener('focus',resume);};
   });
 
   onMount(() => {
@@ -254,6 +272,7 @@
         protocol: node.protocol !== 'unknown' ? node.protocol : 'proxy',
         delay: node.latencyMs ?? 0,
         lastProbeAt: node.lastObservedAtUnixMs,
+        lastObservationSource: node.lastObservationSource,
         domain: node.groupTags[0] ?? 'default',
         server: node.server,
         port: node.port,
@@ -779,6 +798,7 @@
           {#each filteredNodes as node (node.id)}
             <NodesListRow
               {node}
+              now={observationNow}
               isActive={activeNodeId === node.tag}
               isSwitching={switching === node.id}
               isProbing={isNodeProbing(node)}
@@ -799,6 +819,7 @@
           {#each filteredNodes as node (node.id)}
             <NodesGridCard
               {node}
+              now={observationNow}
               isActive={activeNodeId === node.tag}
               isSwitching={switching === node.id}
               isProbing={isNodeProbing(node)}
@@ -833,7 +854,7 @@
     role="tooltip"
   >
     {#key popover.node.id}
-      <NodesDelayPopover node={popover.node} hist={popoverHistory} />
+      <NodesDelayPopover node={popover.node} hist={popoverHistory} now={observationNow} />
     {/key}
   </div>
 {/if}

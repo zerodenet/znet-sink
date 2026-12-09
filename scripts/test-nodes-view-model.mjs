@@ -18,7 +18,7 @@ const {
 const { nodesDisplayPreferences } = await import(
   '../src/lib/components/tabs/nodes-display-preferences.svelte.ts'
 );
-import { flagCodeFromEmoji, parseNodeName } from '../src/lib/services/node-utils.ts';
+import { flagCodeFromEmoji, parseNodeName, gradeDelay, getProbeTimeStyle } from '../src/lib/services/node-utils.ts';
 
 const node = (tag, protocol = 'proxy') => ({
   id: tag,
@@ -309,6 +309,23 @@ const group = (name, tags, kind = 'selector', selected) => ({
 }
 
 console.log('nodes-view-model: ok');
+
+{
+  const groups = [group('Proxy', ['Auto'], 'selector', 'Auto'), group('Auto', ['HK'], 'url_test', 'HK')];
+  const leaf = { ...node('HK'), alive: false, lastProbeAt: 1_000 };
+  const direct = { ...node('Auto', 'url_test'), alive: true, delay: 139, lastProbeAt: 2_000, lastObservationSource: 'manual_outbound' };
+  assert.equal(projectNestedGroupNodes([leaf, direct], groups)[1].delay, 139);
+  // An older successful member must not hide a newer failed group diagnostic either.
+  assert.equal(projectNestedGroupNodes([{...leaf, alive: true, delay: 80}, {...direct, alive: false, delay: 0}], groups)[1].alive, false);
+  const recovered = projectNestedGroupNodes([{...leaf, alive: true, delay: 180, lastProbeAt: 3_000}, {...direct, alive: false, delay: 0}], groups)[1];
+  assert.equal(recovered.alive, true);
+  assert.equal(recovered.delay, 180);
+  assert.equal(recovered.lastProbeAt, 3_000);
+  assert.equal(gradeDelay(0, false).grade, '上次测速失败');
+  assert.equal(getProbeTimeStyle(1_000, 1_000).label, '刚刚');
+  assert.equal(getProbeTimeStyle(1_000, 361_000).label, '6分钟前');
+  assert.equal(getProbeTimeStyle(1_000, 361_000).level, 'stale');
+}
 
 {
   const { nodeInventory, globalTargetReason } = await import('../src/lib/components/tabs/nodes-inventory.ts');

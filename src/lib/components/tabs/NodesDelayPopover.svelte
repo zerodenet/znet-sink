@@ -8,10 +8,11 @@
 
   interface Props {
     node: ProxyNode;
+    now?: number;
     hist: DelayEntry[];
   }
 
-  let { node, hist }: Props = $props();
+  let { node, hist, now = Date.now() }: Props = $props();
 
   type ViewMode = 'chart' | 'list';
   let viewMode = $state<ViewMode>('chart');
@@ -26,7 +27,7 @@
   const currentProbeAt = $derived(latestEntry?.at ?? node.lastProbeAt);
   const delayState = $derived(gradeDelay(currentDelay, currentAlive));
   const spark = $derived(buildSparkline(hist));
-  const lastProbeLabel = $derived(formatProbeTime(currentProbeAt));
+  const lastProbeLabel = $derived(formatProbeTime(currentProbeAt, now));
   const averageDelay = $derived(meanDelay(hist));
   const averageDelayLabel = $derived(averageDelay === '-' ? '—' : `${averageDelay}ms`);
   const latestTarget = $derived(

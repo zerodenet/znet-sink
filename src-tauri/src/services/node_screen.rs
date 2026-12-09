@@ -128,39 +128,16 @@ pub async fn snapshot(state: &AppState, reason: Option<&str>) -> AppResult<NodeS
             }
         }
 
-        // A nested group tag may also appear as a member of its parent.
-        // Only the nested group's own summary may drive its card state.
-        if group_indexes.contains_key(&observation.target_tag) && !policy_summary {
-            continue;
-        }
-        let Some(node) = node_indexes
+        if let Some(node) = node_indexes
             .get(&observation.target_tag)
             .and_then(|index| nodes.get_mut(*index))
-        else {
-            continue;
-        };
-        // Older persisted member observations may carry the URLTest group's
-        // selected route. That field describes the policy summary, not the
-        // concrete leaf target, so never expose it through leaf-node history.
-        let mut history_observation = observation.clone();
-        if !policy_summary {
-            history_observation.selected_tag = None;
-        }
-        node.history.push(history_observation);
-        if node
-            .last_observed_at_unix_ms
-            .is_some_and(|current| current > observation.observed_at_unix_ms)
         {
-            continue;
+            apply_probe_observation(
+                node,
+                &observation,
+                group_indexes.contains_key(&observation.target_tag),
+            );
         }
-        node.alive = Some(observation.reachable);
-        node.latency_ms = observation.latency_ms;
-        node.last_observed_at_unix_ms = Some(observation.observed_at_unix_ms);
-        node.last_observation_source = Some(match observation.source {
-            ProbeObservationSource::ManualOutbound => NodeObservationSource::ManualOutbound,
-            ProbeObservationSource::ManualPolicy => NodeObservationSource::ManualPolicy,
-            ProbeObservationSource::ScheduledPolicy => NodeObservationSource::ScheduledPolicy,
-        });
     }
 
     // One failed runtime policy query means this projection is stale, not that
@@ -192,6 +169,42 @@ pub async fn snapshot(state: &AppState, reason: Option<&str>) -> AppResult<NodeS
     );
     Ok(snapshot)
 }
+
+/// Direct diagnostics target the group itself. Only observations borrowed from
+/// another policy's member list must be excluded from that group's card.
+fn apply_probe_observation(
+    node: &mut NodeSnapshot,
+    observation: &crate::client_core::ProbeObservation,
+    is_group: bool,
+) {
+    let policy_summary = observation.policy_tag.as_deref() == Some(observation.target_tag.as_str());
+    if is_group && observation.policy_tag.is_some() && !policy_summary {
+        return;
+    }
+    let mut history = observation.clone();
+    if !policy_summary {
+        history.selected_tag = None;
+    }
+    node.history.push(history);
+    if node
+        .last_observed_at_unix_ms
+        .is_some_and(|current| current > observation.observed_at_unix_ms)
+    {
+        return;
+    }
+    node.alive = Some(observation.reachable);
+    node.latency_ms = observation.latency_ms;
+    node.last_observed_at_unix_ms = Some(observation.observed_at_unix_ms);
+    node.last_observation_source = Some(match observation.source {
+        ProbeObservationSource::ManualOutbound => NodeObservationSource::ManualOutbound,
+        ProbeObservationSource::ManualPolicy => NodeObservationSource::ManualPolicy,
+        ProbeObservationSource::ScheduledPolicy => NodeObservationSource::ScheduledPolicy,
+    });
+}
+
+#[cfg(test)]
+#[path = "node_screen_observation_tests.rs"]
+mod observation_tests;
 
 fn snapshot_source_status(client_status: SourceStatus, _runtime_available: bool) -> SourceStatus {
     client_status

@@ -14,6 +14,7 @@
 
   interface Props {
     node: ProxyNode;
+    now?: number;
     isActive: boolean;
     isSwitching: boolean;
     isProbing: boolean;
@@ -30,6 +31,7 @@
 
   let {
     node,
+    now = Date.now(),
     isActive,
     isSwitching,
     isProbing,
@@ -47,7 +49,7 @@
   const delayState = $derived(gradeDelay(node.delay, node.alive));
   const protocolStyle = $derived(getProtocolStyle(node.protocol));
   const chips = $derived(getNodeChips(node));
-  const probeTimeState = $derived(getProbeTimeStyle(node.lastProbeAt));
+  const probeTimeState = $derived(getProbeTimeStyle(node.lastProbeAt, now));
 </script>
 
 <div
