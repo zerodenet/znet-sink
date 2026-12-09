@@ -4,7 +4,6 @@
 		ChevronLeft,
 		Clock,
 		Copy,
-		Eye,
 		Pencil,
 		Share,
 		Trash2,
@@ -16,7 +15,7 @@
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
 	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
 
-	type MoreSubView = 'menu' | 'interval' | 'content';
+	type MoreSubView = 'menu' | 'interval';
 
 	const INTERVAL_OPTIONS = [
 		{ hours: 0, label: '关闭' },
@@ -41,13 +40,10 @@
 	let subView = $state<MoreSubView>('menu');
 	let actionError = $state<string | null>(null);
 	let savingInterval = $state(false);
-	let loadingContent = $state(false);
 	let exporting = $state(false);
-	let contentPreview = $state('');
 	let subViewSeq = 0;
 	function returnToMenu() {
 		subViewSeq++;
-		loadingContent = false;
 		actionError = null;
 		subView = 'menu';
 	}
@@ -55,7 +51,6 @@
 	$effect(() => {
 		if (open) {
 			returnToMenu();
-			contentPreview = '';
 		}
 		return () => { subViewSeq++; };
 	});
@@ -139,28 +134,6 @@
 			mobileApp.showToast('保存自动更新间隔失败');
 		} finally {
 			savingInterval = false;
-		}
-	}
-
-	async function handleOpenContentPreview() {
-		if (!profile) return;
-		const seq = ++subViewSeq;
-		actionError = null;
-		subView = 'content';
-		loadingContent = true;
-		contentPreview = '';
-		try {
-			const realContent = await readRealConfigContent(profile.id);
-			if (seq !== subViewSeq) return;
-			if (realContent) {
-				contentPreview = realContent;
-			} else {
-				actionError = '未读取到配置正文，请先更新或重新导入该配置。';
-			}
-		} catch {
-			if (seq === subViewSeq) actionError = '读取配置内容失败，当前环境未能访问本地配置存储。';
-		} finally {
-			if (seq === subViewSeq) loadingContent = false;
 		}
 	}
 
@@ -304,16 +277,6 @@
 					<button
 						data-slot="surface-button"
 						type="button"
-						class="m-divider-row flex min-h-[50px] w-full items-center gap-3 px-4 py-3 text-left text-[16px] leading-[22px] font-normal text-m-text transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
-						onclick={() => void handleOpenContentPreview()}
-					>
-						<Eye size={20} strokeWidth={1.75} class="flex-none text-m-body" aria-hidden="true" />
-						<span class="min-w-0 flex-1 truncate">查看配置内容</span>
-					</button>
-
-					<button
-						data-slot="surface-button"
-						type="button"
 						disabled={exporting}
 						class="m-divider-row flex min-h-[50px] w-full items-center gap-3 px-4 py-3 text-left text-[16px] leading-[22px] font-normal text-m-text transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75 disabled:cursor-not-allowed disabled:text-m-disabled-fg"
 						onclick={() => void handleExport()}
@@ -361,40 +324,6 @@
 							{/if}
 						</button>
 					{/each}
-				</div>
-			{:else if subView === 'content'}
-				<div class="overflow-hidden rounded-[var(--m-r-card-sheet)] bg-m-card shadow-(--m-card-shadow)">
-					<button
-						data-slot="surface-button"
-						type="button"
-						class="flex min-h-[48px] w-full items-center gap-2 border-b-[0.5px] border-m-line px-3 py-2 text-left text-[15px] leading-[20px] font-medium text-m-blue-text transition-opacity duration-150 active:bg-m-bg/60 active:opacity-75"
-						onclick={returnToMenu}
-					>
-						<ChevronLeft size={18} strokeWidth={1.75} aria-hidden="true" />
-						<span>返回 · 配置内容（只读）</span>
-					</button>
-					<div class="p-3.5">
-						{#if loadingContent}
-							<p class="py-6 text-center text-[13px] font-normal text-m-muted">正在读取配置内容…</p>
-						{:else if contentPreview}
-							<pre
-								class="max-h-[240px] overflow-auto rounded-xl bg-m-bg p-3 font-mono text-[12px] leading-[1.5] whitespace-pre-wrap break-all text-m-body select-text"
-							>{contentPreview}</pre>
-							<button
-								data-slot="surface-button"
-								type="button"
-								class="mt-3 flex h-[48px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-blue-soft text-[16px] leading-[22px] font-medium text-m-blue-text transition-transform duration-150 active:scale-[0.98]"
-								onclick={() => void copyTextHonestly(contentPreview, '已复制配置内容')}
-							>
-								<Copy size={16} strokeWidth={2} aria-hidden="true" />
-								<span>复制内容</span>
-							</button>
-						{:else}
-							<p class="py-6 text-center text-[13px] font-normal text-m-muted">
-								暂无可展示的配置正文。
-							</p>
-						{/if}
-					</div>
 				</div>
 			{/if}
 

@@ -10259,3 +10259,30 @@ test('Anti-flash ProfileAddSheet + DeepSeek stale-error audit P0-1 through P2-10
   assert.doesNotMatch(logsView, /let copyError =/);
   assert.match(logsView, /showToast\('复制失败，请手动长按复制',\s*\{\s*tone:\s*'error'\s*\}\)/);
 });
+
+test('ProfileMoreSheet no longer offers the read-only config content viewer', () => {
+  const moreSheet = readFileSync('src/lib/components/mobile-v2/profiles/ProfileMoreSheet.svelte', 'utf8');
+
+  // Removed: menu entry, content sub-view, its state, handler, and the now-unused Eye icon.
+  assert.doesNotMatch(moreSheet, /查看配置内容/);
+  assert.doesNotMatch(moreSheet, /配置内容（只读）/);
+  assert.doesNotMatch(moreSheet, /暂无可展示的配置正文/);
+  assert.doesNotMatch(moreSheet, /正在读取配置内容/);
+  assert.doesNotMatch(moreSheet, /contentPreview/);
+  assert.doesNotMatch(moreSheet, /handleOpenContentPreview/);
+  assert.doesNotMatch(moreSheet, /loadingContent/);
+  assert.doesNotMatch(moreSheet, /subView === 'content'/);
+  assert.doesNotMatch(moreSheet, /\bEye\b/);
+  assert.match(moreSheet, /type MoreSubView = 'menu' \| 'interval';/);
+
+  // Kept: edit, auto-update interval, copy subscription link, export, and delete flows.
+  assert.match(moreSheet, /编辑名称或链接/);
+  assert.match(moreSheet, /自动更新间隔/);
+  assert.match(moreSheet, /复制订阅链接/);
+  assert.match(moreSheet, /'导出'/);
+  assert.match(moreSheet, /删除/);
+  assert.match(moreSheet, /async function handleExport\(\)/);
+  assert.match(moreSheet, /readRealConfigContent/);
+  assert.match(moreSheet, /import \{ getProxyConfig \} from '\$lib\/services\/config';/);
+  assert.match(moreSheet, /function returnToMenu\(\)[\s\S]{0,160}actionError = null;[\s\S]{0,60}subView = 'menu';/);
+});
