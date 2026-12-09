@@ -7,12 +7,12 @@
 		ChevronUp,
 		Copy,
 		ExternalLink,
-		RotateCw,
 	} from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
 	import { Input } from '$lib/components/ui/input';
 	import { Switch } from '$lib/components/ui/switch';
 	import MobileSubHeader from '../shared/MobileSubHeader.svelte';
+	import RefreshArrowIcon from '$lib/components/mobile-v2/icons/RefreshArrowIcon.svelte';
 	import { copyTextToClipboard } from '$lib/services/clipboard';
 	import { openExternalUrl } from '$lib/services/platform';
 	import {
@@ -911,7 +911,7 @@
 						class="flex h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-card text-[16px] leading-[22px] font-medium text-m-blue-text shadow-(--m-card-shadow) transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-blue-soft/70 disabled:text-m-blue disabled:opacity-100"
 						onclick={handleUpdate}
 					>
-						<RotateCw
+						<RefreshArrowIcon
 							size={18}
 							strokeWidth={1.75}
 							class={updating ? 'm-progress-spin' : ''}

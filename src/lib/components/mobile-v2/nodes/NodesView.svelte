@@ -9,12 +9,12 @@
 		Layers,
 		LoaderCircle,
 		Plus,
-		RotateCw,
 		Search,
 		Zap,
 	} from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
 	import ProfileAvatar from '$lib/components/mobile-v2/shared/ProfileAvatar.svelte';
+	import RefreshArrowIcon from '$lib/components/mobile-v2/icons/RefreshArrowIcon.svelte';
 	import RegionBadge from '$lib/components/mobile-v2/shared/RegionBadge.svelte';
 	import type {
 		MobileNodeItem,
@@ -412,7 +412,7 @@
 											class="grid size-11 place-items-center rounded-full text-m-blue transition-colors duration-150 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:bg-m-blue-soft/70 disabled:text-m-blue disabled:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 											onclick={() => void handleUpdateProfile(activeProfile)}
 										>
-											<RotateCw
+											<RefreshArrowIcon
 												size={18}
 												strokeWidth={1.75}
 												class={isUpdating ? 'm-progress-spin' : ''}
@@ -765,7 +765,7 @@
 										class="grid size-11 place-items-center rounded-full text-m-blue transition-colors duration-150 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:bg-m-blue-soft/70 disabled:text-m-blue disabled:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 										onclick={() => void handleUpdateProfile(profile)}
 									>
-										<RotateCw
+										<RefreshArrowIcon
 											size={18}
 											strokeWidth={1.75}
 											class={isUpdating ? 'm-progress-spin' : ''}

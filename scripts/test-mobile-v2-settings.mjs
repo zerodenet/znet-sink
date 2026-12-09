@@ -2688,7 +2688,7 @@ test('Profiles UX polish: URL auto-fills empty name intelligently (<=32 chars) &
   assert.match(nodesView, /shadow-\(--m-card-shadow\)/);
   assert.match(nodesView, /bg-m-blue-soft\/35/);
   assert.match(nodesView, /ProfileAvatar/);
-  assert.match(nodesView, /RotateCw/);
+  assert.match(nodesView, /RefreshArrowIcon/);
   assert.match(nodesView, /Ellipsis/);
   assert.match(nodesView, /formatSubscriptionTraffic/);
   assert.match(nodesView, /formatGroupKindLabel/);
@@ -3049,7 +3049,7 @@ test('Merged 2A, Site ICO, 32-char limit, sing-box UpdateView, and Dual-Audit Fr
   }
   assert.match(detailViewSrc, /订阅流量/);
   assert.match(detailViewSrc, /formatSubscriptionTraffic\(profile\)/);
-  assert.match(detailViewSrc, /RotateCw/);
+  assert.match(detailViewSrc, /RefreshArrowIcon/);
   assert.doesNotMatch(detailViewSrc, /RefreshCw/);
 
   // 3. validateProfileWebsiteUrl rejects credentials and >2048 chars
