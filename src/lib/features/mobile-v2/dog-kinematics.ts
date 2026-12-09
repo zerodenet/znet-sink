@@ -30,15 +30,23 @@ export interface DogStrideFrame {
   shadowOpacity: string;
 }
 
-export interface DogChoreographyFrame {
+export type StageAnimationPhase = 'outbound' | 'waiting' | 'returning';
+
+export interface StageAnimationFrame {
+  phase: StageAnimationPhase;
   dashOffset: string;
   showDog: boolean;
+  opacity: number;
   hasMeat: boolean;
   actorTransform: string;
   facing: 1 | -1;
   slopeDir: number;
   stride: DogStrideFrame | null;
   stationGlows: number[];
+  /** True when the current leg ('outbound' or 'returning') reached progress >= 1. Never true in 'waiting'. */
+  phaseDone: boolean;
+  /** True only when the complete outbound -> return cycle has finished ('returning' reached progress >= 1). */
+  done: boolean;
 }
 
 interface Normal2D {
@@ -743,60 +751,165 @@ export function computeStrideFrame(
   };
 }
 
-export function getDogLoopDurationMs(segmentCount: number): number {
+export const REDUCED_MOTION_LEG_DURATION_MS = 650;
+
+/**
+ * Duration for a single one-way leg (outbound OR return) along N segments.
+ * Preserves the exact running speed and gait cadence (1200ms per segment).
+ */
+export function getStageAnimationLegDurationMs(segmentCount: number): number {
   const n = Math.max(1, Math.floor(segmentCount));
-  return Math.round(2400 * n);
+  return Math.round(1200 * n);
 }
 
 /**
- * Compute a complete choreography frame along N active cubic segments (N=2 for 3-col, N=3 for 4-col chain).
- * Outbound (t in [0, 0.5)): runs left-to-right carrying clean white bone.
- * Return (t in [0.5, 1)): runs right-to-left carrying bone with meat chunk.
+ * Compute a phase-driven animation frame along N cubic segments
+ * (N=2 for App -> Rule -> Node/Direct, N=3 for App -> Rule -> Relay -> Landing).
+ *
+ * Shared across all connection animations (Yellow, Black, Cocoa, and future actors):
+ * - 'outbound': runs left-to-right (facing = 1, hasMeat = false) into destination station.
+ * - 'waiting': rests at destination station holding destination glow until return data arrives.
+ * - 'returning': runs right-to-left along the same route (facing = -1, hasMeat = true), then departs (done = true).
  */
-export function computeDogChoreography(
+export function computeStageAnimationFrame(
   segments: readonly CubicSegment[],
-  tNorm: number,
+  phase: StageAnimationPhase,
+  progress: number,
   dogStyle: ConnectionDogStyle = 'yellow',
-): DogChoreographyFrame {
+  options: { reducedMotion?: boolean; waitElapsedMs?: number } = {},
+): StageAnimationFrame {
   const n = segments.length;
   const stationCount = n + 1;
   const stationGlows = Array.from({ length: stationCount }, () => 0);
+  const isReturn = phase === 'returning';
+  const facing: 1 | -1 = isReturn ? -1 : 1;
+  const hasMeat = isReturn;
 
   if (n === 0) {
     return {
+      phase,
       dashOffset: '0.00',
       showDog: false,
+      opacity: 0,
+      hasMeat,
+      actorTransform: 'translate(0, 0)',
+      facing,
+      slopeDir: 0,
+      stride: null,
+      stationGlows,
+      phaseDone: true,
+      done: true,
+    };
+  }
+
+  const dashSpan = 6.8 * 3 * n;
+
+  if (phase === 'waiting') {
+    const waitMs =
+      typeof options.waitElapsedMs === 'number' &&
+      Number.isFinite(options.waitElapsedMs) &&
+      options.waitElapsedMs >= 0
+        ? options.waitElapsedMs
+        : 0;
+    stationGlows[n] = options.reducedMotion
+      ? 0.65
+      : 0.65 + 0.2 * Math.sin((waitMs / 1000) * Math.PI * 1.2);
+    return {
+      phase: 'waiting',
+      dashOffset: (-dashSpan).toFixed(2),
+      showDog: false,
+      opacity: 0,
       hasMeat: false,
       actorTransform: 'translate(0, 0)',
       facing: 1,
       slopeDir: 0,
       stride: null,
       stationGlows,
+      phaseDone: false,
+      done: false,
     };
   }
 
-  const t = ((tNorm % 1) + 1) % 1;
-  const dashSpan = 6.8 * 3 * n;
-  const dashOffset =
-    t < 0.5 ? -(t / 0.5) * dashSpan : -dashSpan + ((t - 0.5) / 0.5) * dashSpan;
+  if (!Number.isFinite(progress) || progress < 0) {
+    return {
+      phase,
+      dashOffset: (isReturn ? -dashSpan : 0).toFixed(2),
+      showDog: false,
+      opacity: 0,
+      hasMeat,
+      actorTransform: 'translate(0, 0)',
+      facing,
+      slopeDir: 0,
+      stride: null,
+      stationGlows,
+      phaseDone: false,
+      done: false,
+    };
+  }
 
-  const strideFreq = 6 * n;
-  const phaseRad = t * Math.PI * 2 * strideFreq;
+  if (progress >= 1) {
+    if (!isReturn) {
+      stationGlows[n] = 0.65;
+    }
+    return {
+      phase,
+      dashOffset: (isReturn ? 0 : -dashSpan).toFixed(2),
+      showDog: false,
+      opacity: 0,
+      hasMeat,
+      actorTransform: 'translate(0, 0)',
+      facing,
+      slopeDir: 0,
+      stride: null,
+      stationGlows,
+      phaseDone: true,
+      done: isReturn,
+    };
+  }
 
-  const isReturn = t >= 0.5;
-  const halfT = isReturn ? (t - 0.5) * 2 : t * 2; // [0, 1)
-  const slotScaled = halfT * n;
+  if (options.reducedMotion) {
+    const segIdx = isReturn ? 0 : n - 1;
+    const s = isReturn ? 0.48 : 0.52;
+    const pos = sampleSeg(segments[segIdx], s, facing);
+    const fadeOut = progress > 0.78 ? clamp(1 - (progress - 0.78) / 0.22, 0, 1) : 1;
+    if (isReturn) {
+      stationGlows[0] = 0.65 * fadeOut;
+    } else {
+      stationGlows[n] = 0.65;
+    }
+    return {
+      phase,
+      dashOffset: (isReturn ? 0 : -dashSpan).toFixed(2),
+      showDog: fadeOut > 0.001,
+      opacity: fadeOut,
+      hasMeat,
+      actorTransform: `translate(${pos.x.toFixed(2)}, ${pos.y.toFixed(2)}) rotate(${pos.deg.toFixed(2)}) scale(${facing}, 1)`,
+      facing,
+      slopeDir: pos.slopeDir,
+      stride: computeStrideFrame(0.25 * Math.PI * 2, pos.slopeDir, dogStyle),
+      stationGlows,
+      phaseDone: false,
+      done: false,
+    };
+  }
+
+  const dashOffset = isReturn ? -dashSpan + progress * dashSpan : -progress * dashSpan;
+  const strideFreq = 3 * n;
+  const phaseRad = progress * Math.PI * 2 * strideFreq;
+
+  const slotScaled = progress * n;
   const slotIdx = Math.min(n - 1, Math.floor(slotScaled));
-  const uSlot = slotScaled - slotIdx; // [0, 1)
+  const uSlot = slotScaled - slotIdx;
 
-  const runRatio = 0.84; // 0.21 / 0.25 exact match for N=2
+  const runRatio = 0.84;
   const segIdx = isReturn ? n - 1 - slotIdx : slotIdx;
   const fromStation = isReturn ? segIdx + 1 : segIdx;
   const toStation = isReturn ? segIdx : segIdx + 1;
-  const facing: 1 | -1 = isReturn ? -1 : 1;
-  const hasMeat = isReturn;
+  const isFirstSegment = slotIdx === 0;
+  const isFinalSegment = slotIdx === n - 1;
 
   let showDog = false;
+  let opacity = 0;
   let actorTransform = 'translate(0, 0)';
   let slopeDir = 0;
   let stride: DogStrideFrame | null = null;
@@ -805,16 +918,26 @@ export function computeDogChoreography(
     const local = uSlot / runRatio;
     const s = isReturn ? 1.46 - local * 1.92 : -0.46 + local * 1.92;
     const pos = sampleSeg(segments[segIdx], s, facing);
-    showDog = true;
+
+    let edgeOpacity = 1;
+    if (isFirstSegment && local < 0.08) {
+      edgeOpacity = Math.min(edgeOpacity, clamp(local / 0.08, 0, 1));
+    }
+    if (isFinalSegment && local > 0.9) {
+      edgeOpacity = Math.min(edgeOpacity, clamp(1 - (local - 0.9) / 0.1, 0, 1));
+    }
+
+    opacity = edgeOpacity;
+    showDog = opacity > 0.001;
     slopeDir = pos.slopeDir;
     actorTransform = `translate(${pos.x.toFixed(2)}, ${pos.y.toFixed(2)}) rotate(${pos.deg.toFixed(2)}) scale(${facing}, 1)`;
     stride = computeStrideFrame(phaseRad, pos.slopeDir, dogStyle);
 
-    if (slotIdx === 0 && !isReturn && local < 0.18) {
+    if (isFirstSegment && !isReturn && local < 0.18) {
       stationGlows[fromStation] = Math.sin((local / 0.18) * Math.PI);
-    } else if (slotIdx === 0 && isReturn && local < 0.16) {
-      stationGlows[fromStation] = (1 - local / 0.16) * 0.45;
-    } else if (local < 0.14) {
+    } else if (isFirstSegment && isReturn && local < 0.16) {
+      stationGlows[fromStation] = (1 - local / 0.16) * 0.65;
+    } else if (!isFirstSegment && local < 0.14) {
       stationGlows[fromStation] = (1 - local / 0.14) * 0.35;
     }
 
@@ -823,18 +946,27 @@ export function computeDogChoreography(
     }
   } else {
     const pauseLocal = (uSlot - runRatio) / (1 - runRatio);
-    const isTerminal = slotIdx === n - 1;
-    stationGlows[toStation] = Math.sin(pauseLocal * Math.PI) * (isTerminal ? 0.75 : 0.65) + 0.35;
+    if (!isFinalSegment) {
+      stationGlows[toStation] = Math.sin(pauseLocal * Math.PI) * 0.65 + 0.35;
+    } else if (!isReturn) {
+      stationGlows[toStation] = 0.65 + 0.35 * Math.sin(pauseLocal * Math.PI);
+    } else {
+      stationGlows[toStation] = Math.sin((1 - pauseLocal) * Math.PI * 0.5) * 0.9;
+    }
   }
 
   return {
+    phase,
     dashOffset: dashOffset.toFixed(2),
     showDog,
+    opacity,
     hasMeat,
     actorTransform,
     facing,
     slopeDir,
     stride,
     stationGlows,
+    phaseDone: false,
+    done: false,
   };
 }

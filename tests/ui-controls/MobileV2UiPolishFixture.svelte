@@ -6,7 +6,7 @@
   import SettingsView from '$lib/components/mobile-v2/settings/SettingsView.svelte';
   import TunDetailView from '$lib/components/mobile-v2/home/TunDetailView.svelte';
   import AdvancedSettingsView from '$lib/components/mobile-v2/settings/AdvancedSettingsView.svelte';
-  import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
+  import { mobileApp, type ConnectionDogStyle } from '$lib/features/mobile-v2/state.svelte';
   import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
   import { guiState } from '$lib/services/gui-state.svelte';
 
@@ -19,6 +19,17 @@
   onMount(() => {
     document.documentElement.dataset.znetPresentation = 'mobile';
     document.documentElement.dataset.znetPlatform = 'android';
+    (
+      window as unknown as {
+        __mobileUiPolishFixture?: {
+          refreshLiveConnections: () => Promise<void>;
+          setConnectionDogStyle: (style: ConnectionDogStyle) => void;
+        };
+      }
+    ).__mobileUiPolishFixture = {
+      refreshLiveConnections: () => mobileApp.refreshLiveConnections(),
+      setConnectionDogStyle: (style: ConnectionDogStyle) => mobileApp.setConnectionDogStyle(style),
+    };
     void Promise.allSettled([guiState.refreshAll(), mobileApp.refreshAll()]).finally(() => {
       ready = true;
     });

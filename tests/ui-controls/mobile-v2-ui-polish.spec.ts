@@ -12,6 +12,9 @@ async function openUiPolishFixture(
     dualStackOverride?: boolean;
     sniff?: boolean;
     sniffOverrideDestination?: boolean;
+    connected?: boolean;
+    initialConnections?: Array<Record<string, unknown>>;
+    dogStyle?: 'yellow' | 'black' | 'brown';
   },
 ) {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -19,8 +22,22 @@ async function openUiPolishFixture(
     dualStackOverride?: boolean;
     sniff?: boolean;
     sniffOverrideDestination?: boolean;
+    connected?: boolean;
+    initialConnections?: Array<Record<string, unknown>>;
+    dogStyle?: 'yellow' | 'black' | 'brown';
   }) => {
+    if (opts.dogStyle) {
+      try {
+        window.localStorage.setItem('zero.mobile.connectionDogStyle', opts.dogStyle);
+      } catch {
+        // Ignore storage errors in restricted contexts
+      }
+    }
     const calls: PolishFixtureCall[] = [];
+    const connected = Boolean(opts.connected);
+    let liveConnections: Array<Record<string, unknown>> = Array.isArray(opts.initialConnections)
+      ? opts.initialConnections.map((item) => ({ ...item }))
+      : [];
     const tunState = {
       enabled: false,
       mtu: 1500,
@@ -42,6 +59,13 @@ async function openUiPolishFixture(
     (window as unknown as { __uiPolishCalls: PolishFixtureCall[] }).__uiPolishCalls = calls;
     (
       window as unknown as {
+        __setFixtureConnections: (rows: Array<Record<string, unknown>>) => void;
+      }
+    ).__setFixtureConnections = (rows) => {
+      liveConnections = rows.map((item) => ({ ...item }));
+    };
+    (
+      window as unknown as {
         __TAURI_INTERNALS__: {
           invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>;
         };
@@ -61,12 +85,12 @@ async function openUiPolishFixture(
               adaptationState: 'adapted',
               vpnSupported: true,
               reason: null,
-              kernelState: 'idle',
-              vpnState: 'off',
-              observationState: 'idle',
-              coreInstanceId: null,
-              profileId: null,
-              configRevision: null,
+              kernelState: connected ? 'ready' : 'idle',
+              vpnState: connected ? 'taken-over' : 'off',
+              observationState: connected ? 'active' : 'idle',
+              coreInstanceId: connected ? 'fixture-core-1' : null,
+              profileId: connected ? 'prof-1' : null,
+              configRevision: connected ? 'rev-1' : null,
               unsupportedCapabilities: [],
             };
           case 'get_mobile_system_integration_status':
@@ -81,13 +105,14 @@ async function openUiPolishFixture(
             return { currentMode: 'rule', requiresReconnect: false };
           case 'gui_connection_status':
             return {
-              connected: false,
-              stage: 'disconnected',
+              connected,
+              state: connected ? 'connected' : 'disconnected',
+              stage: connected ? 'connected' : 'disconnected',
               core_available: true,
-              process: { state: 'not_started', kernel: 'zero' },
+              process: { state: connected ? 'running' : 'not_started', kernel: 'zero' },
               system_proxy: null,
               system_proxy_owned: false,
-              health: { healthy: false, engine_version: '0.0.3-fixture', outbound_devices: [] },
+              health: { healthy: connected, engine_version: '0.0.3-fixture', outbound_devices: [] },
               stats: { upload_bps: 0, download_bps: 0, upload_total: 0, download_total: 0 },
               active_proxy_config_id: 'prof-1',
               local_proxy_host: '127.0.0.1',
@@ -99,10 +124,16 @@ async function openUiPolishFixture(
           case 'gui_core_overview':
             return {
               available: true,
-              process: { state: 'not_started', kernel: 'zero' },
-              health: { healthy: false, engine_version: '0.0.3-fixture', outbound_devices: [] },
+              process: { state: connected ? 'running' : 'not_started', kernel: 'zero' },
+              health: { healthy: connected, engine_version: '0.0.3-fixture', outbound_devices: [] },
               stats: { upload_bps: 0, download_bps: 0, upload_total: 0, download_total: 0 },
               policy_groups: [],
+            };
+          case 'gui_connections':
+            return {
+              items: liveConnections,
+              total: liveConnections.length,
+              limit: 80,
             };
           case 'app_config_get':
             return {
@@ -144,11 +175,22 @@ async function openUiPolishFixture(
             };
           }
           case 'proxy_configs_list':
+          case 'proxy_config_list':
           case 'subscriptions_list':
+          case 'subscription_list':
+          case 'rule_set_list':
           case 'plugins_list':
           case 'gui_list_rules':
           case 'gui_list_policy_groups':
+          case 'gui_policy_groups':
+          case 'gui_config_policy_groups':
+          case 'gui_proxy_nodes':
             return [];
+          case 'logs_list':
+          case 'logs_query':
+            return { items: [], hasMore: false };
+          case 'gui_traffic_snapshot':
+            return { upload_bps: 0, download_bps: 0, upload_total: 0, download_total: 0 };
           case 'tun_get_status':
             return {
               supported: true,
@@ -164,9 +206,17 @@ async function openUiPolishFixture(
             };
           case 'gui_probe_settings_get':
             return { url: 'https://www.gstatic.com/generate_204', timeoutMs: 5000 };
+          case 'mobile_get_effective_dns_snapshot':
+            return {
+              dns: { enabled: false, dnsHijack: true, config: null },
+              digest: 'fixture-dns-digest',
+            };
+          case 'profile_settings_get':
           case 'gui_get_active_profile_settings':
             return {
               profileId: 'prof-1',
+              editedFields: [],
+              applied: false,
               settings: {
                 tun: {
                   mtu: tunState.mtu,
@@ -330,5 +380,248 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     expect(shBox && stBox).toBeTruthy();
     expect(shBox!.height).toBeLessThanOrEqual(52);
     expect(Math.abs(stBox!.x + stBox!.width / 2 - 195)).toBeLessThanOrEqual(2);
+  });
+
+  test('ConnectionDogStage runs outbound per real flow, waits at destination without return data, returns only when download data arrives (no mid-way U-turn), and leaves without looping across Yellow/Black/Cocoa', async ({ page }) => {
+    const baseTime = Date.now() - 30_000;
+    const existingProxy = {
+      flowId: 'existing-yt-1',
+      targetHost: 'youtube.com',
+      targetPort: 443,
+      network: 'tcp',
+      matchedRule: '流媒体',
+      outboundTag: '香港 01',
+      policyTag: '流媒体',
+      processName: 'YouTube',
+      bytesDown: 8_200_000,
+      bytesUp: 310_000,
+      throughputDownBps: 1_200_000,
+      throughputUpBps: 40_000,
+      startedAtUnixMs: baseTime,
+      durationMs: 30_000,
+    };
+    const existingDirect = {
+      flowId: 'existing-direct-1',
+      targetHost: 'www.baidu.com',
+      targetPort: 443,
+      network: 'tcp',
+      matchedRule: 'direct',
+      outboundTag: 'direct',
+      policyTag: 'direct',
+      processName: 'Chrome',
+      bytesDown: 220_000,
+      bytesUp: 14_000,
+      startedAtUnixMs: baseTime + 5_000,
+      durationMs: 25_000,
+    };
+
+    const pushConnections = async (items: Array<Record<string, unknown>>) => {
+      await page.evaluate(async (nextItems) => {
+        (
+          window as unknown as {
+            __setFixtureConnections: (rows: Array<Record<string, unknown>>) => void;
+            __mobileUiPolishFixture: { refreshLiveConnections: () => Promise<void> };
+          }
+        ).__setFixtureConnections(nextItems);
+        await (
+          window as unknown as {
+            __mobileUiPolishFixture: { refreshLiveConnections: () => Promise<void> };
+          }
+        ).__mobileUiPolishFixture.refreshLiveConnections();
+      }, items);
+    };
+
+    await openUiPolishFixture(page, 'connections', {
+      connected: true,
+      initialConnections: [existingProxy, existingDirect],
+      dogStyle: 'yellow',
+    });
+
+    const stage = page.locator('[data-connections-dog-stage]');
+    await expect(stage).toBeVisible();
+    await expect(stage).toHaveAttribute('data-dog-style', 'yellow');
+
+    // 1. Existing connections on page entry must NOT replay animations or lock a default active card
+    await page.waitForTimeout(200);
+    await expect(stage).toHaveAttribute('data-active-dog-count', '0');
+    await expect(stage.locator('[data-dog-actor]')).toHaveCount(0);
+    await expect(stage.locator('[data-stage-card][data-active="true"]')).toHaveCount(0);
+
+    // 2. New request with bytesDown = 0 runs outbound along its own direct route with white bone,
+    //    reaches destination, and WAITS at destination (no fixed-timer return, no vanish)
+    const waitingDirect = {
+      flowId: 'live-wait-direct-2',
+      targetHost: 'baidu.com',
+      targetPort: 443,
+      network: 'tcp',
+      matchedRule: 'direct',
+      outboundTag: 'direct',
+      policyTag: 'direct',
+      processName: 'Chrome',
+      bytesDown: 0,
+      bytesUp: 512,
+      throughputDownBps: 0,
+      throughputUpBps: 512,
+      startedAtUnixMs: Date.now(),
+      durationMs: 200,
+    };
+    await pushConnections([existingProxy, existingDirect, waitingDirect]);
+
+    const waitDog = stage.locator('[data-dog-actor][data-flow-id="live-wait-direct-2"]');
+    await expect(waitDog).toHaveCount(1);
+    await expect(waitDog).toHaveAttribute('data-run-phase', 'outbound');
+    await expect(waitDog).toHaveAttribute('data-route-stations', 'proc:chrome|rule:直连|node:direct');
+    await expect(waitDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '0');
+    await expect(stage.locator('[data-stage-wire="running"][data-wire-id="rule:直连->node:direct"]')).toHaveCount(1);
+
+    // Wait for 2-segment outbound (2400ms) to finish and enter waiting at destination station
+    await expect(waitDog).toHaveAttribute('data-run-phase', 'waiting', { timeout: 4000 });
+    await expect(waitDog).toHaveAttribute('data-waiting-station', 'node:direct');
+    await expect(stage).toHaveAttribute('data-waiting-dog-count', '1');
+    const directCard = stage.locator('[data-stage-card="node"][data-stage-card-id="node:direct"]');
+    const waitShadow = await directCard.evaluate((el) => el.style.boxShadow);
+    expect(waitShadow).toContain('var(--m-stage-active-shadow)');
+
+    // Upload-only update + waiting 700ms must stay 'waiting' (never returns on upload or fixed timer)
+    await pushConnections([
+      existingProxy,
+      existingDirect,
+      { ...waitingDirect, bytesUp: 4096, throughputUpBps: 2048, bytesDown: 0, throughputDownBps: 0 },
+    ]);
+    await page.waitForTimeout(700);
+    await expect(waitDog).toHaveAttribute('data-run-phase', 'waiting');
+    await expect(waitDog).toHaveAttribute('data-waiting-station', 'node:direct');
+
+    // 3. Return data arrives (bytesDown increases 0 -> 4096, without explicit throughputDownBps): immediately starts returning along the SAME route with meat-bone
+    await pushConnections([
+      existingProxy,
+      existingDirect,
+      { ...waitingDirect, bytesDown: 4096, bytesUp: 4096 },
+    ]);
+    await expect(waitDog).toHaveAttribute('data-run-phase', 'returning');
+    await expect(waitDog).toHaveAttribute('data-route-stations', 'proc:chrome|rule:直连|node:direct');
+    await expect(waitDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '1');
+
+    // Verify dog faces left (scale(-1, 1)) while returning
+    await page.waitForTimeout(350);
+    const returnTransform = await waitDog.getAttribute('transform');
+    expect(returnTransform ?? '').toContain('scale(-1, 1)');
+
+    // Return completes and dog leaves cleanly without looping back outbound
+    await expect(waitDog).toHaveCount(0, { timeout: 4500 });
+    await expect(stage).toHaveAttribute('data-active-dog-count', '0');
+    await page.waitForTimeout(350);
+    await expect(stage.locator('[data-dog-actor]')).toHaveCount(0);
+
+    // 4. Switch to Cocoa ('brown') and verify mid-outbound return data does NOT U-turn mid-way:
+    //    finishes outbound to destination first, then returns with meat-bone, then leaves
+    await page.evaluate(() => {
+      (
+        window as unknown as {
+          __mobileUiPolishFixture: { setConnectionDogStyle: (style: 'yellow' | 'black' | 'brown') => void };
+        }
+      ).__mobileUiPolishFixture.setConnectionDogStyle('brown');
+    });
+    await expect(stage).toHaveAttribute('data-dog-style', 'brown');
+
+    const earlyDataProxy = {
+      flowId: 'live-early-cocoa-3',
+      targetHost: 'youtube.com',
+      targetPort: 443,
+      network: 'tcp',
+      matchedRule: '流媒体',
+      outboundTag: '日本 02',
+      policyTag: '流媒体',
+      processName: 'YouTube',
+      bytesDown: 0,
+      bytesUp: 300,
+      throughputDownBps: 0,
+      startedAtUnixMs: Date.now(),
+      durationMs: 100,
+    };
+    const baseList = [existingProxy, existingDirect, { ...waitingDirect, bytesDown: 4096 }];
+    await pushConnections([...baseList, earlyDataProxy]);
+
+    const cocoaDog = stage.locator('[data-dog-actor][data-flow-id="live-early-cocoa-3"]');
+    await expect(cocoaDog).toHaveCount(1);
+    await expect(cocoaDog).toHaveAttribute('data-run-phase', 'outbound');
+    await expect(cocoaDog).toHaveAttribute('data-return-ready', 'false');
+
+    // Push return data while outbound is only ~25% done -> must latch returnReady=true WITHOUT U-turning mid-way!
+    await page.waitForTimeout(450);
+    await pushConnections([
+      ...baseList,
+      { ...earlyDataProxy, bytesDown: 2048, throughputDownBps: 2048 },
+    ]);
+    await expect(cocoaDog).toHaveAttribute('data-return-ready', 'true');
+    await expect(cocoaDog).toHaveAttribute('data-run-phase', 'outbound');
+    await expect(cocoaDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '0');
+
+    // After finishing outbound, Cocoa enters returning with meat-bone and then departs
+    await expect(cocoaDog).toHaveAttribute('data-run-phase', 'returning', { timeout: 3500 });
+    await expect(cocoaDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '1');
+    await expect(cocoaDog).toHaveCount(0, { timeout: 4500 });
+
+    // 5. Switch to Black ('black'), verify concurrent distinct routes (chained + direct) and max-8 concurrency cap
+    await page.evaluate(() => {
+      (
+        window as unknown as {
+          __mobileUiPolishFixture: { setConnectionDogStyle: (style: 'yellow' | 'black' | 'brown') => void };
+        }
+      ).__mobileUiPolishFixture.setConnectionDogStyle('black');
+    });
+    await expect(stage).toHaveAttribute('data-dog-style', 'black');
+
+    const burstBase = Date.now() + 500;
+    const burstFlows = Array.from({ length: 9 }, (_, i) => ({
+      flowId: `burst-black-${i + 1}`,
+      targetHost: i === 8 ? 'chat.openai.com' : i % 2 === 0 ? 'youtube.com' : 'baidu.com',
+      targetPort: 443,
+      network: 'tcp',
+      matchedRule: i === 8 ? 'AI 服务' : i % 2 === 0 ? '流媒体' : 'direct',
+      outboundTag: i === 8 ? '新加坡 静态出口' : i % 2 === 0 ? '香港 01' : 'direct',
+      policyTag: i === 8 ? 'AI 服务' : i % 2 === 0 ? '流媒体' : 'direct',
+      processName: i === 8 ? 'Discord' : i % 2 === 0 ? 'YouTube' : 'Chrome',
+      relayChain: i === 8 ? ['香港 01', '新加坡 静态出口'] : undefined,
+      bytesDown: 0,
+      bytesUp: 256,
+      throughputDownBps: 0,
+      startedAtUnixMs: burstBase + i * 20,
+      durationMs: 100,
+    }));
+    await pushConnections([...baseList, earlyDataProxy, ...burstFlows]);
+
+    await expect(stage).toHaveAttribute('data-active-dog-count', '8');
+    await expect(stage.locator('[data-dog-actor]')).toHaveCount(8);
+    await expect(stage.locator('[data-dog-actor][data-flow-id="burst-black-1"]')).toHaveCount(0);
+    const blackChainedDog = stage.locator('[data-dog-actor][data-flow-id="burst-black-9"]');
+    await expect(blackChainedDog).toHaveAttribute(
+      'data-route-stations',
+      'proc:discord|rule:AI 服务|relay:香港 01|node:新加坡 静态出口',
+    );
+
+    // Wait for Black chained dog to reach destination and wait, then trigger return via throughputDownBps > 0 alone (bytesDown still 0)
+    await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'waiting', { timeout: 5000 });
+    await expect(blackChainedDog).toHaveAttribute('data-waiting-station', 'node:新加坡 静态出口');
+
+    await pushConnections([
+      ...baseList,
+      earlyDataProxy,
+      ...burstFlows.map((flow) =>
+        flow.flowId === 'burst-black-9'
+          ? { ...flow, bytesDown: 0, throughputDownBps: 2048 }
+          : flow,
+      ),
+    ]);
+    await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'returning');
+    await expect(blackChainedDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '1');
+    await expect(blackChainedDog).toHaveCount(0, { timeout: 5500 });
+
+    // Tap-to-focus still works and toggles off cleanly on second tap
+    const directStageCard = stage.locator('[data-stage-card="node"][data-stage-card-id="node:direct"]');
+    await directStageCard.click();
+    await expect(directStageCard).toHaveAttribute('data-active', 'true');
+    await directStageCard.click();
+    await expect(directStageCard).toHaveAttribute('data-active', 'false');
   });
 });
