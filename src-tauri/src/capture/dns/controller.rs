@@ -97,12 +97,8 @@ async fn reconcile(
             .map_err(|e| AppError::internal(e.to_string()))?;
     };
     let validation = (|| {
-        let app = state.get_app_config()?;
-        let source = state
-            .get_active_proxy_config()?
-            .and_then(|p| p.content)
-            .unwrap_or_else(|| serde_json::json!({}));
-        let dns = effective_dns(&app, &source)?;
+        let (app, active) = state.snapshot_app_and_active()?;
+        let dns = effective_dns(&app, active.as_ref())?;
         explicit_upstreams(&dns, &next.server)?;
         Ok::<_, AppError>(())
     })();

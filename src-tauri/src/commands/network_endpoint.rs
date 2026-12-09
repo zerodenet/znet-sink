@@ -72,10 +72,8 @@ pub async fn gui_user_endpoints_save(
     expected_revision: String,
     endpoints: Vec<Value>,
 ) -> AppResult<UserEndpointLibrary> {
-    use crate::{
-        configuration::runtime_apply::{self, ApplyTrigger},
-        errors::AppError,
-    };
+    use crate::configuration::runtime_apply::ApplyStatus;
+    use crate::errors::AppError;
     let _operation = state.proxy_config_operation().lock().await;
     let previous = state.get_app_config()?;
     if user_endpoint_library(previous.user_endpoints.clone())?.revision != expected_revision {
@@ -86,10 +84,18 @@ pub async fn gui_user_endpoints_save(
         ));
     }
     crate::configuration::user_endpoints::validate(&endpoints)?;
-    let mut next = previous;
+    let mut next = previous.clone();
     next.user_endpoints = endpoints;
-    crate::services::app_config::replace(state.inner(), next.clone())?;
-    let _ =
-        runtime_apply::apply_active_locked(state.inner(), ApplyTrigger::AppSettingsChanged).await;
-    user_endpoint_library(next.user_endpoints)
+    let (saved, outcome) =
+        crate::services::app_config::commit_and_apply_locked(state.inner(), previous, next).await?;
+    if let Some(outcome) = outcome {
+        if outcome.status == ApplyStatus::Failed {
+            return Err(AppError::internal(
+                outcome
+                    .message
+                    .unwrap_or_else(|| "应用本地端点失败，已恢复原保存配置".into()),
+            ));
+        }
+    }
+    user_endpoint_library(saved.user_endpoints)
 }

@@ -299,9 +299,10 @@ async fn submit(
             )
         })
         .and_then(|_| {
-            crate::capture::system_proxy::retarget_if_enabled(
+            crate::capture::system_proxy::retarget_if_enabled_with_bypass(
                 &bundle.system_proxy.host,
                 bundle.system_proxy.port,
+                &bundle.system_proxy.bypass,
             )
         });
     if let Err(error) = finalize {

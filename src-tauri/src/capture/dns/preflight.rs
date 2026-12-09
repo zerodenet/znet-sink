@@ -2,15 +2,9 @@ use crate::errors::{AppError, AppResult};
 
 pub(super) fn effective_dns(
     app: &crate::models::app_config::AppConfig,
-    source: &serde_json::Value,
+    proxy_config: Option<&crate::models::proxy_config::ProxyConfig>,
 ) -> AppResult<serde_json::Value> {
-    let mut config = source.clone();
-    crate::configuration::dns::reconcile_dns(&mut config, &app.dns)?;
-    crate::configuration::endpoint_dns::apply(&mut config, &app.user_endpoints)?;
-    config
-        .pointer("/runtime/dns")
-        .cloned()
-        .ok_or_else(|| AppError::internal("当前内核配置未启用独立 DNS，未修改系统解析入口"))
+    crate::configuration::compose::compose_effective_dns(app, proxy_config)
 }
 
 pub(super) fn explicit_upstreams(dns: &serde_json::Value, peer: &str) -> AppResult<()> {

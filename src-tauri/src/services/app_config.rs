@@ -2,7 +2,7 @@
 
 use std::net::IpAddr;
 
-use crate::configuration::runtime_apply::{self, ApplyOutcome, ApplyTrigger};
+use crate::configuration::runtime_apply::{self, ApplyOutcome, ApplyStatus, ApplyTrigger};
 use crate::errors::{AppError, AppResult};
 use crate::models::app_config::{AppConfig, AppConfigPatch};
 use crate::services::bypass;
@@ -41,16 +41,154 @@ pub async fn update_and_apply(
     if next == old {
         return Ok((next, None));
     }
+    commit_and_apply(state, old, next).await
+}
+
+/// Shared atomic persistence + runtime-apply boundary for all `AppConfig`
+/// mutations (settings update, kernel settings import, local endpoint edits).
+///
+/// Invariants:
+/// 1. Pre-validates TUN CIDR budgets and pure runtime composition BEFORE writing
+///    to SQLite so deterministic rejections leave zero persisted garbage.
+/// 2. Serializes on `runtime_apply_lock` when runtime-relevant settings change.
+/// 3. On deterministic `ApplyStatus::Failed`, rolls back SQLite + `AppState` to
+///    `old` so persisted state, runtime state, and UI receipt agree.
+/// 4. On `ApplyStatus::Unknown`, never blindly rewrites SQLite.
+pub async fn commit_and_apply(
+    state: &AppState,
+    old: AppConfig,
+    next: AppConfig,
+) -> AppResult<(AppConfig, Option<ApplyOutcome>)> {
+    if next == old {
+        return Ok((next, None));
+    }
+
+    // Validate derived platform plans before any persistence or network side effects.
+    bypass::tun_exclude_cidrs(&next)?;
+    let _ = bypass::system_proxy_bypass(&next)?;
+
+    if !requires_runtime_apply(&old, &next) {
+        replace(state, next.clone())?;
+        return Ok((next, None));
+    }
+
+    let _apply_guard = state.runtime_apply_lock().lock().await;
+    commit_and_apply_locked(state, old, next).await
+}
+
+/// Caller already holds `state.runtime_apply_lock()` (or its alias
+/// `state.proxy_config_operation()`).
+pub(crate) async fn commit_and_apply_locked(
+    state: &AppState,
+    old: AppConfig,
+    next: AppConfig,
+) -> AppResult<(AppConfig, Option<ApplyOutcome>)> {
+    if next == old {
+        return Ok((next, None));
+    }
+
+    bypass::tun_exclude_cidrs(&next)?;
+    let next_proxy_bypass = bypass::system_proxy_bypass(&next)?;
+
+    if !requires_runtime_apply(&old, &next) {
+        replace(state, next.clone())?;
+        return Ok((next, None));
+    }
+
+    // Pre-check pure runtime composition against the current active profile
+    // before mutating SQLite, preventing invalid detours/conflicts from landing on disk.
+    if let Some(active) = state.get_active_proxy_config()? {
+        if active.content.is_some() {
+            let log_path = crate::services::core_config::managed_core_log_path().ok();
+            crate::configuration::compose::build_runtime_config(
+                &next,
+                &active,
+                state.db().data_dir(),
+                log_path.as_deref(),
+            )?;
+        }
+    }
 
     replace(state, next.clone())?;
 
-    let apply_outcome = if requires_runtime_apply(&old, &next) {
-        Some(runtime_apply::apply_active(state, ApplyTrigger::AppSettingsChanged).await?)
-    } else {
-        None
-    };
+    let outcome =
+        match runtime_apply::apply_active_locked(state, ApplyTrigger::AppSettingsChanged).await {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                if error.code != "config_apply_uncertain" {
+                    let _ = replace(state, old);
+                }
+                return Err(error);
+            }
+        };
 
-    Ok((next, apply_outcome))
+    reconcile_post_apply(state, old, next, next_proxy_bypass, outcome)
+}
+
+fn reconcile_post_apply(
+    state: &AppState,
+    old: AppConfig,
+    next: AppConfig,
+    next_proxy_bypass: Vec<String>,
+    mut outcome: ApplyOutcome,
+) -> AppResult<(AppConfig, Option<ApplyOutcome>)> {
+    match outcome.status {
+        ApplyStatus::Succeeded => Ok((next, Some(outcome))),
+        ApplyStatus::NotSubmitted => {
+            // Even when the kernel is not running, keep an already-owned OS system
+            // proxy in sync with updated host/port/bypass rules.
+            let proxy_changed = old.system_proxy.local_proxy != next.system_proxy.local_proxy
+                || old.system_proxy.bypass_rules != next.system_proxy.bypass_rules;
+            if proxy_changed {
+                if let Err(error) = crate::capture::system_proxy::retarget_if_enabled_with_bypass(
+                    &next.system_proxy.local_proxy.host,
+                    next.system_proxy.local_proxy.port,
+                    &next_proxy_bypass,
+                ) {
+                    if let Err(rollback_err) = replace(state, old) {
+                        return Err(AppError {
+                            code: "config_apply_uncertain",
+                            message: format!(
+                                "更新系统代理绕过规则失败（{}），且恢复已保存配置失败（{}）",
+                                error.message, rollback_err.message
+                            ),
+                            details: None,
+                        });
+                    }
+                    return Err(AppError::internal(format!(
+                        "更新系统代理绕过规则失败，已恢复原保存配置：{}",
+                        error.message
+                    )));
+                }
+            }
+            Ok((next, Some(outcome)))
+        }
+        ApplyStatus::Failed => {
+            let reason = outcome
+                .message
+                .clone()
+                .unwrap_or_else(|| "内核或接管层拒绝应用候选配置".to_string());
+            match replace(state, old.clone()) {
+                Ok(()) => {
+                    outcome.message =
+                        Some(format!("应用失败，已恢复原保存配置与运行状态：{reason}"));
+                    Ok((old, Some(outcome)))
+                }
+                Err(rollback_err) => Err(AppError {
+                    code: "config_apply_uncertain",
+                    message: format!(
+                        "运行应用失败（{reason}），且恢复已保存配置失败（{}）",
+                        rollback_err.message
+                    ),
+                    details: None,
+                }),
+            }
+        }
+        ApplyStatus::Unknown | ApplyStatus::InProgress => {
+            // Do not blindly rewrite persisted state when runtime outcome is uncertain.
+            Ok((next, Some(outcome)))
+        }
+    }
 }
 
 pub fn requires_runtime_apply(old: &AppConfig, next: &AppConfig) -> bool {
@@ -274,6 +412,10 @@ pub fn prepare_update(current: &AppConfig, patch: AppConfigPatch) -> AppResult<A
         config.dns = dns;
     }
 
+    // Enforce TUN exclude CIDR coalesced budget before any persistence or network side effects.
+    bypass::tun_exclude_cidrs(&config)?;
+    bypass::system_proxy_bypass(&config)?;
+
     Ok(config)
 }
 
@@ -300,4 +442,152 @@ fn validate_cidr(value: &str, field: &str) -> AppResult<()> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::app_config::{AppConfigPatch, AppSystemProxyConfigPatch};
+    use crate::models::proxy_config::ProxyConfig;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn over_budget_bypass_rules_are_rejected_before_db_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+        let original = state.get_app_config().unwrap();
+
+        let too_many: Vec<String> = (0u32..129)
+            .map(|i| format!("10.220.{}.{}/32", (i * 2) / 256, (i * 2) % 256))
+            .collect();
+        let err = update_and_apply(
+            &state,
+            AppConfigPatch {
+                system_proxy: Some(AppSystemProxyConfigPatch {
+                    bypass_rules: Some(too_many),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.message.contains("129"));
+        assert!(err.message.contains("128"));
+
+        // Neither in-memory state nor SQLite should contain the rejected candidate.
+        assert_eq!(state.get_app_config().unwrap(), original);
+        assert_eq!(state.db().load_all().unwrap().app_config, original);
+    }
+
+    #[tokio::test]
+    async fn composition_rejection_prevents_persisting_invalid_dns_detour() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+        let mut cfg = ProxyConfig {
+            id: "p1".into(),
+            name: "Profile 1".into(),
+            position: 0,
+            content: Some(json!({
+                "outbounds": [{ "tag": "proxy" }],
+                "route": { "final": { "type": "route", "outbound": "proxy" } }
+            })),
+            subscription: None,
+            selections: Default::default(),
+            rule_sets: Vec::new(),
+            endpoint_preferences: Default::default(),
+            managed_source: None,
+            revision: 1,
+            created_at_unix_ms: 1,
+            updated_at_unix_ms: 1,
+            capabilities: Default::default(),
+        };
+        state
+            .db()
+            .upsert_proxy_config(&mut cfg, None, true)
+            .unwrap();
+        state.sync_memory_from_db().unwrap();
+        let app = state.get_app_config().unwrap();
+
+        let mut bad_dns = app.dns.clone();
+        bad_dns.servers.insert(
+            "broken".into(),
+            crate::models::dns_config::ClientDnsServer::Udp {
+                host: "192.168.1.180".into(),
+                port: 53,
+                bootstrap: Vec::new(),
+                detour: Some("missing-endpoint".into()),
+                extra: Default::default(),
+            },
+        );
+        let err = update_and_apply(
+            &state,
+            AppConfigPatch {
+                dns: Some(bad_dns),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.message.contains("missing-endpoint"));
+        assert_eq!(state.get_app_config().unwrap(), app);
+        assert_eq!(state.db().load_all().unwrap().app_config, app);
+    }
+
+    #[test]
+    fn deterministic_apply_failure_rolls_back_db_and_memory_while_unknown_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+        let old = state.get_app_config().unwrap();
+        let mut next = old.clone();
+        next.system_proxy.bypass_rules = vec!["192.168.0.0/24".into()];
+        replace(&state, next.clone()).unwrap();
+
+        // Deterministic Failed -> restores `old` in both memory and SQLite.
+        let failed = ApplyOutcome {
+            status: ApplyStatus::Failed,
+            trigger: ApplyTrigger::AppSettingsChanged,
+            profile_id: Some("p1".into()),
+            core_instance_id: None,
+            config_revision: None,
+            message: Some("TUN exclude CIDRs rejected".into()),
+        };
+        let (returned, out) = reconcile_post_apply(
+            &state,
+            old.clone(),
+            next.clone(),
+            vec!["192.168.0.*".into()],
+            failed,
+        )
+        .unwrap();
+        assert_eq!(returned, old);
+        assert_eq!(state.get_app_config().unwrap(), old);
+        assert_eq!(state.db().load_all().unwrap().app_config, old);
+        assert!(out
+            .unwrap()
+            .message
+            .unwrap()
+            .contains("已恢复原保存配置与运行状态"));
+
+        // Uncertain Unknown -> does not blindly overwrite persisted candidate.
+        replace(&state, next.clone()).unwrap();
+        let unknown = ApplyOutcome {
+            status: ApplyStatus::Unknown,
+            trigger: ApplyTrigger::AppSettingsChanged,
+            profile_id: Some("p1".into()),
+            core_instance_id: None,
+            config_revision: None,
+            message: Some("IPC timeout".into()),
+        };
+        let (returned_u, _) = reconcile_post_apply(
+            &state,
+            old.clone(),
+            next.clone(),
+            vec!["192.168.0.*".into()],
+            unknown,
+        )
+        .unwrap();
+        assert_eq!(returned_u, next);
+        assert_eq!(state.db().load_all().unwrap().app_config, next);
+    }
 }

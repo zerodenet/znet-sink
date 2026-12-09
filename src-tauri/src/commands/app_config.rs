@@ -38,17 +38,5 @@ pub async fn app_config_import_kernel_settings(
 ) -> AppResult<(AppConfig, Option<ApplyOutcome>)> {
     let old = app_config::get(state.inner())?;
     let next = kernel_settings::import_from_path(state.capabilities(), &old, path)?;
-    app_config::replace(state.inner(), next.clone())?;
-    let outcome = if app_config::requires_runtime_apply(&old, &next) {
-        Some(
-            crate::configuration::runtime_apply::apply_active(
-                state.inner(),
-                crate::configuration::runtime_apply::ApplyTrigger::AppSettingsChanged,
-            )
-            .await?,
-        )
-    } else {
-        None
-    };
-    Ok((next, outcome))
+    app_config::commit_and_apply(state.inner(), old, next).await
 }

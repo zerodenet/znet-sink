@@ -114,6 +114,33 @@ pub fn build_runtime_config(
     })
 }
 
+/// Shared pure DNS composition pipeline used by runtime generation, DNS
+/// inspection, and OS DNS-capture preflight so all three resolve the exact
+/// same endpoint + preference + detour target set.
+pub(crate) fn compose_effective_dns(
+    app: &AppConfig,
+    proxy_config: Option<&ProxyConfig>,
+) -> AppResult<Value> {
+    let mut config = proxy_config
+        .and_then(|cfg| cfg.content.clone())
+        .unwrap_or_else(|| json!({}));
+    if !config.is_object() {
+        return Err(AppError::invalid_argument(
+            "proxy config content must be a JSON object",
+        ));
+    }
+    user_endpoints::merge(&mut config, &app.user_endpoints)?;
+    if let Some(cfg) = proxy_config {
+        apply_endpoint_preferences(&mut config, &cfg.endpoint_preferences)?;
+    }
+    dns::reconcile_dns(&mut config, &app.dns)?;
+    endpoint_dns::apply(&mut config, &app.user_endpoints)?;
+    config
+        .pointer("/runtime/dns")
+        .cloned()
+        .ok_or_else(|| AppError::internal("当前内核配置未启用独立 DNS，未修改系统解析入口"))
+}
+
 /// Build runtime config from an ephemeral/protected raw JSON payload (used by
 /// `plugins_protected_load`), reusing the exact same pure pipeline.
 pub fn build_protected_runtime_config(
