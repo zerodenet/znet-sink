@@ -157,6 +157,7 @@ pub(crate) fn parse_tun_status(value: &Value) -> AppResult<GuiTunStatus> {
         supported,
         enabled: running,
         state,
+        lifecycle_phase: parsing::string_at(value, &["lifecycle_phase", "lifecyclePhase"]),
         reason: last_error.clone(),
         name: parsing::string_at(value, &["name", "interface_name", "interfaceName"]),
         addr: parsing::string_at(value, &["addr", "address"]),
@@ -197,6 +198,13 @@ pub(crate) fn parse_tun_status(value: &Value) -> AppResult<GuiTunStatus> {
         ),
         network_generation: parsing::u64_at(value, &["network_generation", "networkGeneration"])
             .unwrap_or(0),
+        reconciled_network_generation: parsing::u64_at(
+            value,
+            &[
+                "reconciled_network_generation",
+                "reconciledNetworkGeneration",
+            ],
+        ),
         address_family_policy: parsing::string_at(
             value,
             &["address_family_policy", "addressFamilyPolicy"],
@@ -398,5 +406,22 @@ mod tests {
         .unwrap();
         assert_eq!(status.include_cidrs, Some(vec![]));
         assert_eq!(status.exclude_cidrs, Some(vec!["10.0.0.0/8".to_string()]));
+        assert_eq!(status.lifecycle_phase, None);
+        assert_eq!(status.reconciled_network_generation, None);
+    }
+
+    #[test]
+    fn parses_tun_lifecycle_phase_and_reconciled_network_generation() {
+        let status = parse_tun_status(&json!({
+            "running": true,
+            "healthy": true,
+            "lifecycle_phase": "running",
+            "network_generation": 12,
+            "reconciled_network_generation": 11
+        }))
+        .unwrap();
+        assert_eq!(status.lifecycle_phase.as_deref(), Some("running"));
+        assert_eq!(status.network_generation, 12);
+        assert_eq!(status.reconciled_network_generation, Some(11));
     }
 }

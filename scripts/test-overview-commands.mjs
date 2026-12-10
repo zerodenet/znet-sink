@@ -27,6 +27,8 @@ async function harness(environment = {}, { ready = true } = {}) {
     getGuiPolicyGroups: async()=>{if(state.readFailure)throw new Error('query failed');const snapshot=copy(state.groups);if(state.groupsWait)await state.groupsWait;return snapshot;},
     getConfigProxyNodes: async()=>[], getConfigPolicyGroups:async()=>copy(state.groups),
     getGuiZeroCapabilities:async()=>({available:true,features:['query']}),
+    getGuiDeviceLoad:async()=>null,
+    getGuiRecentDnsQueries:async()=>[],
     guiNetworkProbe:async()=>({ip:'192.0.2.1'}),trayUpdateStatus:async(...args)=>{state.tray=args;},
     getAppConfig:async()=>({core:{autoConnect:false},tun:{enabled:state.tun.desiredEnabled}}),
     enableSystemProxy:async()=>command('proxy-on',()=>{if(!state.ignoreOwnership)state.connection.systemProxyEnabled=true;state.connection.systemProxyActualEnabled=true;}),

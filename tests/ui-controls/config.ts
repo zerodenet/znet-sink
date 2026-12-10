@@ -644,6 +644,8 @@ export const getGuiZeroCapabilities = async () => {
 export const getGuiCapabilitiesSnapshot = async () => ({ management: [], proxyFeatures: [] });
 export const getCoreRuntime = async () => null;
 export const getCoreStats = async () => null;
+export const getGuiDeviceLoad = async () => null;
+export const getGuiRecentDnsQueries = async () => [];
 export const guiValidateConfig = async () => ({ valid: true, errors: [] });
 export const guiApplyConfig = async () => ({ accepted: true });
 export const guiPlanApplyConfig = async () => ({ hotReload: [], requiresRestart: [] });

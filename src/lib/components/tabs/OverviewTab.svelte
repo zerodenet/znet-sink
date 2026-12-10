@@ -5,6 +5,7 @@
   import { overviewData } from '$lib/services/overview-data.svelte';
   import { overviewTrafficTotals, formatOverviewBytes as formatBytes, formatOverviewSpeed as formatSpeed } from '$lib/services/overview-traffic';
   import { guiState } from '$lib/services/gui-state.svelte';
+  import { runtimeSignals } from '$lib/features/observations/runtime-signals.svelte';
   import { getAppConfig, getAppErrorMessage } from '$lib/services/core';
   import { listProxyConfigs, setActiveProxyConfig } from '$lib/services/config';
   import type { ProxyConfig } from '$lib/types/domain';
@@ -24,7 +25,8 @@
   const model = $derived(buildOverview({ now, connection: guiState.connection, connectionAt: guiState.connectionUpdatedAt,
     connectionError: guiState.connectionError, core: guiState.coreOverview, tun: guiState.tunStatus,
     tunError: guiState.tunStatusError, selfTest: guiState.selfTest, selfTestAt: guiState.selfTestUpdatedAt,
-    mode: guiState.proxyMode, groups: guiState.policyGroups, groupsAt: guiState.policyGroupsUpdatedAt, groupsError: guiState.policyGroupsError }));
+    mode: guiState.proxyMode, groups: guiState.policyGroups, groupsAt: guiState.policyGroupsUpdatedAt, groupsError: guiState.policyGroupsError,
+    deviceLoad: runtimeSignals.deviceLoad, deviceLoadAt: runtimeSignals.deviceLoadUpdatedAt, passiveRelayAlerts: runtimeSignals.passiveRelayHealth }));
   const trafficUnavailable = $derived(trafficUnavailableReason(model, guiState.supportsTrafficStats, overviewData.lastSampleAtUnixMs, overviewData.isLive, now));
   onMount(() => {
     const clock = window.setInterval(() => { now = Date.now(); }, 1000);

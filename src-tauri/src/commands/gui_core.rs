@@ -20,7 +20,8 @@ use crate::models::core_process::CoreProcessState;
 use crate::models::dns_config::ClientDnsConfig;
 use crate::models::gui_core::{
     ConfigProxyNode, GuiConnection, GuiConnectionCloseResult, GuiConnectionList,
-    GuiConnectionListOptions, GuiCoreHealth, GuiCoreOverview, GuiFeatureStatus, GuiPolicyGroup,
+    GuiConnectionListOptions, GuiCoreHealth, GuiCoreOverview, GuiDeviceLoadSnapshot,
+    GuiDnsQueryFilter, GuiDnsQueryRecord, GuiFeatureStatus, GuiPolicyGroup,
     GuiPolicySelectionResult, GuiTrafficSnapshot, GuiTrafficStats, GuiZeroCapabilities,
 };
 use crate::models::zero_runtime::GuiTunStatus;
@@ -173,6 +174,23 @@ pub async fn gui_zero_capabilities(state: State<'_, AppState>) -> AppResult<GuiZ
 pub async fn gui_traffic_stats(state: State<'_, AppState>) -> AppResult<GuiTrafficStats> {
     let opts = default_opts(state.inner());
     ZeroAdapter::new().traffic_stats(opts).await
+}
+
+#[tauri::command]
+pub async fn gui_device_load(
+    state: State<'_, AppState>,
+) -> AppResult<Option<GuiDeviceLoadSnapshot>> {
+    let opts = default_opts(state.inner());
+    zero::queries::device_load(Some(opts)).await
+}
+
+#[tauri::command]
+pub async fn gui_recent_dns_queries(
+    state: State<'_, AppState>,
+    filter: Option<GuiDnsQueryFilter>,
+) -> AppResult<Vec<GuiDnsQueryRecord>> {
+    let opts = default_opts(state.inner());
+    zero::queries::recent_dns_queries(filter, Some(opts)).await
 }
 
 #[tauri::command]

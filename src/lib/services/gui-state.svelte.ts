@@ -1,6 +1,7 @@
 import { NetworkProbeState } from '$lib/features/probes/network.svelte';
 import { PolicyState } from '$lib/features/policies/state.svelte';
 import { RuntimeObservation } from '$lib/features/runtime/observation.svelte';
+import { runtimeSignals } from '$lib/features/observations/runtime-signals.svelte';
 import {
   getGuiSelfTestSnapshot,
   getGuiConnectionStatus,
@@ -19,6 +20,8 @@ import {
   getConfigProxyNodes,
   getConfigPolicyGroups,
   getGuiZeroCapabilities,
+  getGuiDeviceLoad,
+  getGuiRecentDnsQueries,
   guiNetworkProbe,
   type NetworkProbeResult,
   trayUpdateStatus,
@@ -86,6 +89,12 @@ class GuiStateStore {
 
   get supportsTrafficStats() { return this.runtimeObservation.supportsTrafficStats; }
   set supportsTrafficStats(value: boolean) { this.runtimeObservation.supportsTrafficStats = value; }
+  get supportsDeviceLoad() { return this.runtimeObservation.supportsDeviceLoad; }
+  set supportsDeviceLoad(value: boolean) { this.runtimeObservation.supportsDeviceLoad = value; }
+  get supportsRecentDnsQueries() { return this.runtimeObservation.supportsRecentDnsQueries; }
+  set supportsRecentDnsQueries(value: boolean) { this.runtimeObservation.supportsRecentDnsQueries = value; }
+  get supportsOutboundDeviceDiagnostics() { return this.runtimeObservation.supportsOutboundDeviceDiagnostics; }
+  set supportsOutboundDeviceDiagnostics(value: boolean) { this.runtimeObservation.supportsOutboundDeviceDiagnostics = value; }
 
   systemProxyRecoveryOpen = $state(false);
   isInitializing = $state(true);
@@ -314,9 +323,39 @@ class GuiStateStore {
       const features = caps?.features ?? [];
       this.supportsTrafficStats =
         caps.available && (features.includes('query') || features.includes('runtime_snapshot'));
+      this.supportsDeviceLoad = caps.available && features.includes('device_load_v1');
+      this.supportsRecentDnsQueries = caps.available && features.includes('dns_query_events_v1');
+      this.supportsOutboundDeviceDiagnostics =
+        caps.available && features.includes('outbound_device_diagnostics_v1');
+      if (this.supportsDeviceLoad && !runtimeSignals.deviceLoad) {
+        void this.refreshDeviceLoad();
+      } else if (!this.supportsDeviceLoad) {
+        runtimeSignals.deviceLoad = null;
+        runtimeSignals.deviceLoadUpdatedAt = 0;
+      }
     } catch {
       if (!gate.canApply(request)) return;
       // Kernel not connected yet; keep the optimistic default.
+    }
+  }
+
+  async refreshDeviceLoad() {
+    if (!this.supportsDeviceLoad) return;
+    try {
+      const snapshot = await getGuiDeviceLoad();
+      if (snapshot) runtimeSignals.applyDeviceLoad(snapshot);
+    } catch {
+      // Older or temporarily busy kernels remain non-fatal.
+    }
+  }
+
+  async refreshRecentDnsQueries(limit = 50) {
+    if (!this.supportsRecentDnsQueries) return;
+    try {
+      const records = await getGuiRecentDnsQueries({ limit });
+      runtimeSignals.seedDnsQueries(records);
+    } catch {
+      // Optional observation surface must not disrupt DNS inspection.
     }
   }
 

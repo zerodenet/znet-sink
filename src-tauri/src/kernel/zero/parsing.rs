@@ -16,9 +16,11 @@ use crate::models::gui_core::{
     GuiConfigPlanApplyResult, GuiConnection, GuiConnectionAddressFamilyFallback,
     GuiConnectionCloseResult, GuiConnectionEgressContext, GuiConnectionList,
     GuiConnectionNetworkContext, GuiConnectionNetworkInterface, GuiConnectionRouteLookup,
-    GuiConnectionSocketBinding, GuiContractVersionRange, GuiCoreHealth, GuiFeatureStatus,
-    GuiOutboundDeviceHealth, GuiPolicyGroup, GuiPolicyMember, GuiPolicySelectionResult,
-    GuiProtocolCapability, GuiTrafficStats, GuiZeroCapabilities,
+    GuiConnectionSocketBinding, GuiContractVersionRange, GuiCoreHealth, GuiDeviceCapacity,
+    GuiDeviceInterfaceLoad, GuiDeviceLoadSnapshot, GuiDnsQueryRecord, GuiFeatureStatus,
+    GuiOutboundDeviceHealth, GuiPassiveRelayHealthChangedEvent, GuiPolicyGroup, GuiPolicyMember,
+    GuiPolicySelectionResult, GuiProcessLoad, GuiProtocolCapability, GuiTrafficStats,
+    GuiZeroCapabilities,
 };
 
 // ── Response envelope helpers ───────────────────────────────────────
@@ -169,6 +171,151 @@ pub fn parse_stats(value: &Value) -> GuiTrafficStats {
         bytes_up: u64_at(stats, &["bytes_up", "bytesUp", "upload", "tx"]).unwrap_or(0),
         bytes_down: u64_at(stats, &["bytes_down", "bytesDown", "download", "rx"]).unwrap_or(0),
     }
+}
+
+fn f64_at(value: &Value, keys: &[&str]) -> Option<f64> {
+    keys.iter().find_map(|key| {
+        value
+            .get(*key)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite())
+    })
+}
+
+fn parse_device_capacity(value: &Value) -> Option<GuiDeviceCapacity> {
+    if !value.is_object() {
+        return None;
+    }
+    Some(GuiDeviceCapacity {
+        used_bytes: u64_at(value, &["used_bytes", "usedBytes"])?,
+        total_bytes: u64_at(value, &["total_bytes", "totalBytes"])?,
+        available_bytes: u64_at(value, &["available_bytes", "availableBytes"])?,
+        accounting_basis: string_at(value, &["accounting_basis", "accountingBasis"])
+            .unwrap_or_default(),
+    })
+}
+
+fn parse_process_load(value: &Value) -> Option<GuiProcessLoad> {
+    if !value.is_object() {
+        return None;
+    }
+    let load = GuiProcessLoad {
+        rss_bytes: u64_at(value, &["rss_bytes", "rssBytes"]),
+        cgroup_memory_bytes: u64_at(value, &["cgroup_memory_bytes", "cgroupMemoryBytes"]),
+        cgroup_memory_limit_bytes: u64_at(
+            value,
+            &["cgroup_memory_limit_bytes", "cgroupMemoryLimitBytes"],
+        ),
+        accounting_basis: string_at(value, &["accounting_basis", "accountingBasis"])
+            .unwrap_or_default(),
+    };
+    let populated = load.rss_bytes.is_some()
+        || load.cgroup_memory_bytes.is_some()
+        || load.cgroup_memory_limit_bytes.is_some()
+        || !load.accounting_basis.is_empty();
+    populated.then_some(load)
+}
+
+pub fn parse_device_load(value: &Value) -> Option<GuiDeviceLoadSnapshot> {
+    let snapshot = value
+        .get("device_load")
+        .or_else(|| value.get("deviceLoad"))
+        .unwrap_or(value);
+    if !snapshot.is_object() {
+        return None;
+    }
+    let sampled_at_unix_ms = u64_at(snapshot, &["sampled_at_unix_ms", "sampledAtUnixMs"])?;
+    let network = snapshot
+        .get("network")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    Some(GuiDeviceInterfaceLoad {
+                        name: string_at(item, &["name"])?,
+                        display_name: string_at(item, &["display_name", "displayName"]),
+                        accounting_basis: string_at(item, &["accounting_basis", "accountingBasis"])
+                            .unwrap_or_default(),
+                        rx_bytes_per_second: f64_at(
+                            item,
+                            &["rx_bytes_per_second", "rxBytesPerSecond"],
+                        ),
+                        tx_bytes_per_second: f64_at(
+                            item,
+                            &["tx_bytes_per_second", "txBytesPerSecond"],
+                        ),
+                    })
+                })
+                .collect()
+        });
+    Some(GuiDeviceLoadSnapshot {
+        core_instance_id: string_at(snapshot, &["core_instance_id", "coreInstanceId"])
+            .unwrap_or_default(),
+        sampled_at_unix_ms,
+        window_ms: u64_at(snapshot, &["window_ms", "windowMs"]),
+        cpu_percent: f64_at(snapshot, &["cpu_percent", "cpuPercent"]),
+        cpu_accounting_basis: string_at(snapshot, &["cpu_accounting_basis", "cpuAccountingBasis"])
+            .unwrap_or_default(),
+        memory: snapshot.get("memory").and_then(parse_device_capacity),
+        filesystem: snapshot.get("filesystem").and_then(parse_device_capacity),
+        network,
+        process: snapshot.get("process").and_then(parse_process_load),
+    })
+}
+
+pub fn parse_dns_query_record(value: &Value) -> Option<GuiDnsQueryRecord> {
+    if !value.is_object() {
+        return None;
+    }
+    let qname = string_at(value, &["qname"])?;
+    Some(GuiDnsQueryRecord {
+        query_id: u64_at(value, &["query_id", "queryId"]).unwrap_or(0),
+        occurred_at_unix_ms: u64_at(value, &["occurred_at_unix_ms", "occurredAtUnixMs"])
+            .unwrap_or(0),
+        origin: string_at(value, &["origin"]).unwrap_or_else(|| "wire".to_string()),
+        qname,
+        qtype: string_at(value, &["qtype"]).unwrap_or_else(|| "A".to_string()),
+        server_tag: string_at(value, &["server_tag", "serverTag"]),
+        outcome: string_at(value, &["outcome"]).unwrap_or_else(|| "upstream_answer".to_string()),
+        rcode: string_at(value, &["rcode"]),
+        answers: string_array_at(value, &["answers"]),
+        ttl_secs: u64_at(value, &["ttl_secs", "ttlSecs"]).and_then(|v| u32::try_from(v).ok()),
+        latency_ms: u64_at(value, &["latency_ms", "latencyMs"]).unwrap_or(0),
+        error: string_at(value, &["error"]),
+    })
+}
+
+pub fn parse_dns_query_records(value: &Value) -> Vec<GuiDnsQueryRecord> {
+    let items = value
+        .as_array()
+        .or_else(|| value.get("records").and_then(Value::as_array))
+        .or_else(|| value.get("recent_dns_queries").and_then(Value::as_array))
+        .or_else(|| value.get("recentDnsQueries").and_then(Value::as_array));
+    items
+        .into_iter()
+        .flatten()
+        .filter_map(parse_dns_query_record)
+        .collect()
+}
+
+pub fn parse_passive_relay_health(value: &Value) -> Option<GuiPassiveRelayHealthChangedEvent> {
+    if !value.is_object() {
+        return None;
+    }
+    let policy_tag = string_at(value, &["policy_tag", "policyTag"])?;
+    let member_tag = string_at(value, &["member_tag", "memberTag"])?;
+    let state = string_at(value, &["state"])?;
+    Some(GuiPassiveRelayHealthChangedEvent {
+        policy_tag,
+        member_tag,
+        target: string_at(value, &["target"]).unwrap_or_default(),
+        port: u64_at(value, &["port"])
+            .and_then(|v| u16::try_from(v).ok())
+            .unwrap_or(0),
+        state,
+        quarantine_duration_ms: u64_at(value, &["quarantine_duration_ms", "quarantineDurationMs"]),
+    })
 }
 
 pub fn parse_capabilities(value: &Value, error: Option<String>) -> GuiZeroCapabilities {

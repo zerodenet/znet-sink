@@ -8,6 +8,9 @@ export class RuntimeObservation {
   selfTestUpdatedAt = $state(0);
   coreOverview = $state<CoreOverview | null>(null);
   supportsTrafficStats = $state(true);
+  supportsDeviceLoad = $state(false);
+  supportsRecentDnsQueries = $state(false);
+  supportsOutboundDeviceDiagnostics = $state(false);
   readonly selfTestGate = createLatestRequestGate();
   readonly overviewGate = createLatestRequestGate();
   readonly capabilitiesGate = createLatestRequestGate();

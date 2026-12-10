@@ -9,6 +9,7 @@ import type { AppError, CoreEventStatus, GuiEventPayload, TunStatusEvent, StackS
 import type { GuiConnectionItem, PolicyProbeCompletedEvent, TrafficRateSample } from '$lib/types/gui-api';
 
 import { connectionObservations, type ConnectionDelta } from '$lib/features/observations/connections.svelte';
+import { runtimeSignals } from '$lib/features/observations/runtime-signals.svelte';
 
 type Incoming = { kind: 'event'; payload: GuiEventPayload } | { kind: 'status'; payload: CoreEventStatus };
 type ProcessRestarted = {
@@ -219,6 +220,7 @@ class CoreEventsService {
     this._scope++;
     this._starting = null;
     connectionObservations.reset();
+    runtimeSignals.resetAll();
     try {
       await stopGuiEvents();
     } catch {
@@ -266,7 +268,10 @@ class CoreEventsService {
   private _handleStatus(status: CoreEventStatus) {
     if (this._stopped || status.generation !== this._activeGeneration) return;
     this._scope++;
-    if (status.status !== 'subscribed') connectionObservations.reset();
+    if (status.status !== 'subscribed') {
+      connectionObservations.reset();
+      runtimeSignals.resetAll();
+    }
 
     switch (status.status) {
       case 'subscribed':
@@ -333,6 +338,21 @@ class CoreEventsService {
       return;
     }
 
+    if (eventType === 'deviceLoad.sampled') {
+      runtimeSignals.applyDeviceLoad(data);
+      return;
+    }
+
+    if (eventType === 'dns.queryCompleted') {
+      runtimeSignals.applyDnsQuery(data);
+      return;
+    }
+
+    if (eventType === 'policy.passiveRelayHealthChanged') {
+      runtimeSignals.applyPassiveRelayHealth(data);
+      return;
+    }
+
     if (eventType === 'policy.probeCompleted') {
       const probe = data as PolicyProbeCompletedEvent;
       if (probe?.policyTag && Array.isArray(probe.members)) {
@@ -351,6 +371,7 @@ class CoreEventsService {
 
     if (eventType === 'core.configChanged') {
       this._scope++;
+      runtimeSignals.clearPassiveRelayHealth();
       awaitIgnore(this._refreshAfterConfigChanged());
       this.statusTick++;
       return;
@@ -503,6 +524,8 @@ class CoreEventsService {
     // 引擎恢复 → 触发状态更新，下游组件可依此对账
     if (healthy) {
       awaitIgnore(this._fetchInitialState());
+    } else {
+      runtimeSignals.resetAll();
     }
     this.statusTick++;
   }

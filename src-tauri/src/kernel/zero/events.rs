@@ -12,7 +12,10 @@ use crate::models::gui_core::{
     GuiTunStatusEvent, GuiUnknownEvent, GuiWarningEvent,
 };
 
-use super::parsing::{normalize_version, parse_connection, parse_stats, string_at, u64_at};
+use super::parsing::{
+    normalize_version, parse_connection, parse_device_load, parse_dns_query_record,
+    parse_passive_relay_health, parse_stats, string_at, u64_at,
+};
 
 /// Normalize a raw kernel event into a typed `GuiEvent`.
 pub fn normalize_event(source: &Value) -> GuiEvent {
@@ -121,15 +124,25 @@ fn normalize_payload(source_event_type: &str, payload: &Value) -> GuiEventData {
             .unwrap_or_else(|| {
                 unknown_payload("invalid policy.probe.completed event payload", payload)
             }),
-        "policy.passive_relay_health.changed" => {
-            GuiEventData::PassiveRelayHealthChanged(payload.clone())
-        }
+        "policy.passive_relay_health.changed" => GuiEventData::PassiveRelayHealthChanged(
+            parse_passive_relay_health(payload)
+                .and_then(|parsed| serde_json::to_value(parsed).ok())
+                .unwrap_or_else(|| payload.clone()),
+        ),
         "stats.sampled" => GuiEventData::TrafficStats(parse_stats(payload)),
         "stats.scopes_sampled" | "stats.host_interfaces_sampled" | "stats.reset" => {
             GuiEventData::TrafficObservation(super::traffic::wire::exact(payload.clone()))
         }
-        "stats.device_load_sampled" => GuiEventData::DeviceLoadSampled(payload.clone()),
-        "dns.query.completed" => GuiEventData::DnsQueryCompleted(payload.clone()),
+        "stats.device_load_sampled" => GuiEventData::DeviceLoadSampled(
+            parse_device_load(payload)
+                .and_then(|parsed| serde_json::to_value(parsed).ok())
+                .unwrap_or_else(|| payload.clone()),
+        ),
+        "dns.query.completed" => GuiEventData::DnsQueryCompleted(
+            parse_dns_query_record(payload)
+                .and_then(|parsed| serde_json::to_value(parsed).ok())
+                .unwrap_or_else(|| payload.clone()),
+        ),
         "packet_route.closed" => GuiEventData::PacketRouteClosed(payload.clone()),
         "endpoint.state_changed" => GuiEventData::EndpointStateChanged(payload.clone()),
         "endpoint.stats_sampled" => GuiEventData::EndpointStatsSampled(payload.clone()),
@@ -381,5 +394,82 @@ mod tests {
                 "event `{source_type}` should not fall back to Unknown"
             );
         }
+    }
+
+    #[test]
+    fn zero_v2_observation_events_normalize_to_camel_case_dtos() {
+        let device = super::normalize_event(&json!({
+            "event_type": "stats.device_load_sampled",
+            "payload": {
+                "core_instance_id": "inst-1",
+                "sampled_at_unix_ms": 1700000000000_u64,
+                "window_ms": 2000,
+                "cpu_percent": 14.5,
+                "cpu_accounting_basis": "windows_system_times",
+                "memory": {
+                    "used_bytes": 4000,
+                    "total_bytes": 8000,
+                    "available_bytes": 4000,
+                    "accounting_basis": "windows_global_memory_status"
+                },
+                "process": {
+                    "rss_bytes": 32_000_000,
+                    "accounting_basis": "process_working_set"
+                }
+            }
+        }));
+        let crate::models::gui_core::GuiEventData::DeviceLoadSampled(payload) = device.payload
+        else {
+            panic!("expected DeviceLoadSampled");
+        };
+        assert_eq!(payload["coreInstanceId"], "inst-1");
+        assert_eq!(payload["cpuPercent"], 14.5);
+        assert_eq!(payload["memory"]["usedBytes"], 4000);
+        assert_eq!(payload["process"]["rssBytes"], 32_000_000);
+
+        let dns = super::normalize_event(&json!({
+            "event_type": "dns.query.completed",
+            "payload": {
+                "query_id": 42,
+                "occurred_at_unix_ms": 1700000001000_u64,
+                "origin": "wire",
+                "qname": "vending.test.starmerx.com",
+                "qtype": "A",
+                "server_tag": "endpoint-starters-dns-0",
+                "outcome": "upstream_answer",
+                "rcode": "NOERROR",
+                "answers": ["192.168.1.119"],
+                "ttl_secs": 60,
+                "latency_ms": 18
+            }
+        }));
+        let crate::models::gui_core::GuiEventData::DnsQueryCompleted(payload) = dns.payload else {
+            panic!("expected DnsQueryCompleted");
+        };
+        assert_eq!(payload["queryId"], 42);
+        assert_eq!(payload["serverTag"], "endpoint-starters-dns-0");
+        assert_eq!(payload["answers"][0], "192.168.1.119");
+        assert_eq!(payload["latencyMs"], 18);
+
+        let relay = super::normalize_event(&json!({
+            "event_type": "policy.passive_relay_health.changed",
+            "payload": {
+                "policy_tag": "Auto",
+                "member_tag": "JP-01",
+                "target": "example.com",
+                "port": 443,
+                "state": "quarantined",
+                "quarantine_duration_ms": 30000
+            }
+        }));
+        let crate::models::gui_core::GuiEventData::PassiveRelayHealthChanged(payload) =
+            relay.payload
+        else {
+            panic!("expected PassiveRelayHealthChanged");
+        };
+        assert_eq!(payload["policyTag"], "Auto");
+        assert_eq!(payload["memberTag"], "JP-01");
+        assert_eq!(payload["state"], "quarantined");
+        assert_eq!(payload["quarantineDurationMs"], 30000);
     }
 }

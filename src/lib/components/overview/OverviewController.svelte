@@ -73,14 +73,21 @@
   $effect(() => { void coreEvents.statusTick; if (ready) void loadStack(); else stack = null; });
 
   function navigate(target: Destination) {
-    if (target === 'nodes' || target === 'profiles' || target === 'connections') store.activeTab = target;
+    if (target === 'nodes' || target === 'profiles' || target === 'connections' || target === 'endpoints') store.activeTab = target;
     else store.openSettings(target);
   }
   function run(target: string, action: () => Promise<string>) { if (!busy) void operations.run(target, action); }
   const actions: OverviewActions = {
     navigate,
     refresh: () => run('checks', async () => {
-      await Promise.all([guiState.refreshAll(), guiState.probeNetwork(), loadProfiles(), loadStack()]);
+      await Promise.all([
+        guiState.refreshAll(),
+        guiState.probeNetwork(),
+        guiState.refreshDeviceLoad(),
+        guiState.refreshRecentDnsQueries(),
+        loadProfiles(),
+        loadStack(),
+      ]);
       const errors = [guiState.connectionError, guiState.tunStatusError, guiState.policyGroupsError, guiState.networkProbeError, profilesError, !guiState.selfTest ? '未取得就绪检查结果' : null].filter(Boolean);
       if (errors.length) throw new Error(errors.join('；'));
       return '检查已完成，请以最新状态与异常提示为准';

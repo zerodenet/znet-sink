@@ -317,3 +317,94 @@ test('policy aggregate probes and ambiguous routes cannot become a leaf measurem
   groups[1].selected='Root';groups[1].outbounds=[{tag:'Root'}];
   assert.equal(buildOverview({...baseline(),groups}).groups.find(g=>g.name==='Root').delay,'—');
 });
+
+test('Zero v2 TUN lifecycle, generation reconciliation, outbound devices, passive relay quarantine and device load degrade gracefully', () => {
+  // Legacy kernel: omits new fields -> no spurious findings, hostLoad stays null, plain generation string.
+  const legacy = buildOverview({
+    ...baseline(),
+    tun: { enabled: true, healthy: true, supported: true, networkGeneration: 4 },
+  });
+  assert.equal(legacy.tunLifecyclePhase, null);
+  assert.equal(legacy.tunReconciling, false);
+  assert.equal(legacy.networkGeneration, '4');
+  assert.equal(legacy.hostLoad, null);
+  assert.deepEqual(legacy.outboundDevices, []);
+  assert.deepEqual(legacy.passiveRelayAlerts, []);
+  assert.deepEqual(legacy.findings, []);
+
+  // Reconciled TUN generation + healthy outbound device + fresh device load -> clean good state.
+  const healthyV2 = buildOverview({
+    ...baseline(),
+    tun: {
+      enabled: true,
+      healthy: true,
+      supported: true,
+      lifecyclePhase: 'running',
+      networkGeneration: 9,
+      reconciledNetworkGeneration: 9,
+    },
+    core: {
+      coreState: 'running',
+      outboundDevices: [
+        { tag: 'Starters', peerIndex: 0, state: 'reachable', lastHandshakeAgeMs: 5000, endpointResolutionFailed: false },
+      ],
+    },
+    deviceLoad: {
+      coreInstanceId: 'inst-1',
+      sampledAtUnixMs: now,
+      cpuPercent: 12.4,
+      cpuAccountingBasis: 'windows_system_times',
+      memory: { usedBytes: 8 * 1024 ** 3, totalBytes: 16 * 1024 ** 3, availableBytes: 8 * 1024 ** 3, accountingBasis: 'mem' },
+      process: { rssBytes: 42 * 1024 * 1024, accountingBasis: 'rss' },
+    },
+    deviceLoadAt: now,
+    passiveRelayAlerts: [
+      { policyTag: 'Auto', memberTag: 'JP', target: 'example.com', port: 443, state: 'healthy' },
+    ],
+  });
+  assert.equal(healthyV2.tone, 'good');
+  assert.equal(healthyV2.tunLifecyclePhase, '运行中');
+  assert.equal(healthyV2.tunReconciling, false);
+  assert.equal(healthyV2.networkGeneration, '9（已收敛）');
+  assert.equal(healthyV2.hostLoad?.summary, 'CPU 12% · 内存 50%');
+  assert.equal(healthyV2.hostLoad?.processRssLabel, '42.0 MB');
+  assert.equal(healthyV2.outboundDevices.length, 1);
+  assert.deepEqual(healthyV2.passiveRelayAlerts, []);
+  assert.deepEqual(healthyV2.findings, []);
+
+  // Stale device load hides itself instead of showing frozen metrics.
+  const staleLoad = buildOverview({
+    ...baseline(),
+    deviceLoad: { coreInstanceId: 'inst-1', sampledAtUnixMs: now - 30000, cpuPercent: 99, cpuAccountingBasis: 'x' },
+    deviceLoadAt: now - 25000,
+  });
+  assert.equal(staleLoad.hostLoad, null);
+
+  // Reconciling TUN, degraded outbound device, and quarantined passive relay produce actionable warnings.
+  const degradedV2 = buildOverview({
+    ...baseline(),
+    tun: {
+      enabled: true,
+      healthy: true,
+      supported: true,
+      lifecyclePhase: 'running',
+      networkGeneration: 10,
+      reconciledNetworkGeneration: 8,
+    },
+    core: {
+      coreState: 'running',
+      outboundDevices: [
+        { tag: 'Starters', peerIndex: 0, state: 'degraded', endpointResolutionFailed: false },
+      ],
+    },
+    passiveRelayAlerts: [
+      { policyTag: 'Auto', memberTag: 'HK-01', target: 'hk.example', port: 443, state: 'quarantined', quarantineDurationMs: 30000 },
+    ],
+  });
+  assert.equal(degradedV2.tone, 'warning');
+  assert.equal(degradedV2.tunReconciling, true);
+  assert.equal(degradedV2.networkGeneration, '10（收敛中，已收敛 8）');
+  assert.ok(degradedV2.findings.some((f) => f.title === 'TUN 网络代次正在收敛' && f.target === 'tun'));
+  assert.ok(degradedV2.findings.some((f) => f.title === '出站设备健康异常' && f.target === 'endpoints'));
+  assert.ok(degradedV2.findings.some((f) => f.title === '节点触发被动隔离' && f.target === 'nodes'));
+});

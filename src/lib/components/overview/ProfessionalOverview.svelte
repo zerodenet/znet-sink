@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import { ChevronRight, CircleCheck, Globe, RefreshCw, TriangleAlert } from '@lucide/svelte';
+  import { Activity, ChevronRight, CircleCheck, Globe, RefreshCw, TriangleAlert } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import FieldSelect from '$lib/components/ui/select/field-select.svelte';
   import * as SegmentedControl from '$lib/components/AppSegmentedControl';
@@ -24,6 +24,8 @@
   export function showTunDetails() { openChecks('capture'); }
   function handleIssue() {
     if (issue?.target === 'nodes') policies = true;
+    else if (issue?.target === 'endpoints') openChecks('egress');
+    else if (issue?.target === 'dns') openChecks('dns');
     else openChecks(issue?.target === 'tun' ? 'capture' : 'checks');
   }
 </script>
@@ -75,7 +77,7 @@
       <div class="network-address"><strong class="mono">{network.loading ? '检测中…' : network.error ? '检测失败' : network.ip || '待检测'}</strong>
         {#if network.ip && !network.error && !network.loading}<span class="network-location">{network.location || '地区未知'}</span>{/if}
       </div>
-    </div><span class="separator"></span><button data-slot="surface-button" class="dns-link" onclick={() => openChecks('dns')}>{!model.tunConfirmed ? 'DNS 待确认' : !model.tunSnapshot?.enabled ? 'TUN DNS 未接管' : model.tunSnapshot.dnsHijack ? model.tunSnapshot.fakeIpEnabled ? 'Fake-IP' : 'Real DNS' : '系统 DNS'}<ChevronRight size={11}/></button></div>
+    </div><span class="separator"></span><button data-slot="surface-button" class="dns-link" onclick={() => openChecks('dns')}>{!model.tunConfirmed ? 'DNS 待确认' : !model.tunSnapshot?.enabled ? 'TUN DNS 未接管' : model.tunSnapshot.dnsHijack ? model.tunSnapshot.fakeIpEnabled ? 'Fake-IP' : 'Real DNS' : '系统 DNS'}<ChevronRight size={11}/></button>{#if model.hostLoad}<span class="separator"></span><button data-slot="surface-button" class="dns-link host-load-link" onclick={() => openChecks('host')} title={`宿主机负载 · CPU ${model.hostLoad.cpuLabel} · 内存 ${model.hostLoad.memoryLabel} · 内核 ${model.hostLoad.processRssLabel}`}><Activity size={12}/>{model.hostLoad.summary}<ChevronRight size={11}/></button>{/if}</div>
     <div class="check-actions"><button data-slot="surface-button" class="checks-link" class:warning={model.findings.length > 0} class:passed={model.selfTestPassed} onclick={() => openChecks('checks')}>{#if model.findings.length}<TriangleAlert size={12}/>{attentionCount} 项需关注{:else if model.selfTestPassed}<CircleCheck size={12}/>自测通过{:else}<RefreshCw size={12}/>自测待确认{/if}</button><Button variant="ghost" size="sm" onclick={actions.refresh} disabled={refreshing || busy || network.loading}><RefreshCw size={12} class={refreshing ? 'animate-spin' : ''}/>{refreshing ? '检测中' : '检查网络'}</Button></div>
   </div>
 
@@ -94,7 +96,7 @@
   .core-controls :global(.core-meta-row:nth-child(2)) { grid-column:1/-1; grid-row:2; }
   .policy-shortcut { display:flex; flex-direction:column; text-align:left; gap:4px; min-width:0; font-size:11.5px; border-top:1px solid var(--border); margin-top:auto; padding:8px 4px 2px; margin-inline:-4px; border-radius:0 0 6px 6px; cursor:pointer; transition:background .12s ease; }.policy-shortcut:hover { background:var(--muted); }.policy-heading, .policy-selection { display:flex; align-items:center; justify-content:space-between; gap:8px; width:100%; min-width:0; }.policy-heading { color:var(--muted-foreground); font-size:11px; }.policy-heading > span:last-child { display:flex; align-items:center; gap:2px; }.policy-selection strong { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }.policy-selection > span { color:var(--muted-foreground); flex-shrink:0; font-variant-numeric:tabular-nums; }.policy-shortcut .danger, .danger { color:var(--destructive); }
   .network-identity { display:flex; align-items:center; gap:8px; min-width:0; }.network-flag { width:20px; height:15px; border-radius:2px; flex-shrink:0; }.network-address { display:flex; flex-direction:column; gap:1px; min-width:0; }.network-location { color:var(--muted-foreground); font-size:11px; overflow-wrap:anywhere; }.network-summary { min-width:0; }.network-address .mono { overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
-  .network-line { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; padding:8px 14px; background:var(--card); border:1px solid var(--border); border-radius:10px; font-size:11.5px; flex-shrink:0; }.network-summary, .check-actions { display:flex; align-items:center; gap:10px; }.network-summary strong { font-size:12px; font-weight:600; }.mono { font-family:var(--font-mono); }.separator { height:14px; width:1px; background:var(--border); }.dns-link, .checks-link { display:inline-flex; align-items:center; gap:4px; padding:3px 6px; border-radius:5px; cursor:pointer; transition:background .12s ease, color .12s ease; }.dns-link:hover, .checks-link:hover { background:var(--muted); color:var(--foreground); }.dns-link { color:var(--muted-foreground); }.checks-link { color:var(--muted-foreground); }.checks-link.passed { color:var(--success); }.checks-link.warning { color:var(--warning); }
+  .network-line { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; padding:8px 14px; background:var(--card); border:1px solid var(--border); border-radius:10px; font-size:11.5px; flex-shrink:0; }.network-summary, .check-actions { display:flex; align-items:center; gap:10px; }.network-summary strong { font-size:12px; font-weight:600; }.mono { font-family:var(--font-mono); }.separator { height:14px; width:1px; background:var(--border); }.dns-link, .checks-link { display:inline-flex; align-items:center; gap:4px; padding:3px 6px; border-radius:5px; cursor:pointer; transition:background .12s ease, color .12s ease; }.dns-link:hover, .checks-link:hover { background:var(--muted); color:var(--foreground); }.dns-link { color:var(--muted-foreground); }.host-load-link { font-variant-numeric:tabular-nums; }.checks-link { color:var(--muted-foreground); }.checks-link.passed { color:var(--success); }.checks-link.warning { color:var(--warning); }
   .traffic-panel { min-height:220px; height:250px; flex:1 0 220px; }
   .issue-bar { display:flex; align-items:center; gap:8px; padding:8px 12px; border-radius:8px; border:1px solid color-mix(in srgb,var(--warning) 30%,var(--border)); background:color-mix(in srgb,var(--warning) 6%,var(--card)); font-size:11px; flex-shrink:0; }.issue-bar > :global(svg) { color:var(--warning); flex-shrink:0; }.issue-bar > div { flex:1; min-width:0; }.issue-bar strong { display:block; font-weight:600; }.issue-bar span { display:block; color:var(--muted-foreground); margin-top:3px; }
   .load-error, .empty-link { margin:4px 0 0; font-size:11px; color:var(--destructive); }.empty-link, .load-error button { color:var(--primary); cursor:pointer; }

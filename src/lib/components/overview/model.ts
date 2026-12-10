@@ -1,7 +1,17 @@
-import type { ConnectionStatus, CoreOverview, PolicyGroup, PolicyOutbound, ProxyModeStatus, SelfTestSnapshot } from '$lib/types/gui-api';
+import type {
+  ConnectionStatus,
+  CoreOverview,
+  GuiDeviceLoadSnapshot,
+  GuiOutboundDeviceHealth,
+  GuiPassiveRelayHealthEvent,
+  PolicyGroup,
+  PolicyOutbound,
+  ProxyModeStatus,
+  SelfTestSnapshot,
+} from '$lib/types/gui-api';
 import type { GuiManagedTunStatus } from '$lib/types/tun';
 
-export type Destination = 'core' | 'tun' | 'dns' | 'network' | 'logs' | 'nodes' | 'profiles' | 'connections';
+export type Destination = 'core' | 'tun' | 'dns' | 'network' | 'logs' | 'nodes' | 'profiles' | 'connections' | 'endpoints';
 export interface Finding { title: string; detail: string; target: Destination; severity: 'error' | 'warning' }
 export interface OverviewInput {
   now: number;
@@ -17,6 +27,9 @@ export interface OverviewInput {
   groups: PolicyGroup[];
   groupsAt?: number;
   groupsError?: string | null;
+  deviceLoad?: GuiDeviceLoadSnapshot | null;
+  deviceLoadAt?: number;
+  passiveRelayAlerts?: GuiPassiveRelayHealthEvent[];
 }
 export function ageLabel(at: number, now: number): string {
   if (!at) return '尚未取得';
@@ -37,6 +50,73 @@ export function formatUptime(elapsedMs: number): string {
   const minutes = Math.floor(total / 60) % 60;
   const seconds = total % 60;
   return [days ? `${days} 天` : '', days || hours ? `${hours} 小时` : '', total >= 60 ? `${minutes} 分` : '', `${seconds} 秒`].filter(Boolean).join(' ');
+}
+
+export function formatTunLifecyclePhase(phase: string | null | undefined): string | null {
+  if (!phase) return null;
+  switch (phase.toLowerCase()) {
+    case 'starting': return '启动中';
+    case 'running': return '运行中';
+    case 'stopping': return '停止中';
+    case 'stopped': return '已停止';
+    default: return phase;
+  }
+}
+
+export function passiveRelayStateLabel(state: string): string {
+  switch (state.toLowerCase()) {
+    case 'quarantined': return '已隔离';
+    case 'half_open': return '半开试探';
+    case 'healthy': return '正常';
+    default: return state;
+  }
+}
+
+export function formatBinaryBytes(bytes: number | null | undefined): string {
+  if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return '—';
+  const mib = bytes / (1024 * 1024);
+  if (mib >= 1024) return `${(mib / 1024).toFixed(mib >= 1024 * 10 ? 1 : 2)} GB`;
+  if (mib >= 1) return `${mib.toFixed(mib >= 100 ? 0 : 1)} MB`;
+  const kib = bytes / 1024;
+  return kib >= 1 ? `${kib.toFixed(0)} KB` : `${Math.round(bytes)} B`;
+}
+
+function presentHostLoad(
+  load: GuiDeviceLoadSnapshot | null | undefined,
+  ready: boolean,
+  at: number | undefined,
+  now: number,
+) {
+  if (!ready || !load) return null;
+  if (at != null && at > 0 && now - at > 20_000) return null;
+  const cpuLabel = load.cpuPercent != null && Number.isFinite(load.cpuPercent)
+    ? `${load.cpuPercent < 0.1 ? '<0.1' : load.cpuPercent.toFixed(load.cpuPercent >= 10 ? 0 : 1)}%`
+    : null;
+  const memoryPct = load.memory && load.memory.totalBytes > 0
+    ? Math.min(100, Math.max(0, Math.round((load.memory.usedBytes / load.memory.totalBytes) * 100)))
+    : null;
+  const memoryLabel = load.memory
+    ? `${formatBinaryBytes(load.memory.usedBytes)} / ${formatBinaryBytes(load.memory.totalBytes)}${memoryPct != null ? ` (${memoryPct}%)` : ''}`
+    : null;
+  const processRssLabel = load.process?.rssBytes != null ? formatBinaryBytes(load.process.rssBytes) : null;
+  const parts = [
+    cpuLabel ? `CPU ${cpuLabel}` : null,
+    memoryPct != null ? `内存 ${memoryPct}%` : null,
+    !cpuLabel && memoryPct == null && processRssLabel ? `内核 ${processRssLabel}` : null,
+  ].filter((part): part is string => part !== null);
+  return {
+    cpuLabel: cpuLabel ?? '—',
+    memoryLabel: memoryLabel ?? '—',
+    memoryPct,
+    processRssLabel: processRssLabel ?? '—',
+    summary: parts.join(' · ') || '负载已采样',
+    snapshot: load,
+  };
+}
+
+function outboundDeviceIssueDetail(device: GuiOutboundDeviceHealth): string {
+  if (device.endpointResolutionFailed) return `${device.tag} 端点地址解析失败`;
+  return `${device.tag} 状态异常（连接退化）`;
 }
 function effectiveFailureKind(outbound: PolicyOutbound | undefined): import('$lib/types/gui-api').ProbeFailureKind | undefined {
   if (!outbound || outbound.alive !== false) return undefined;
@@ -139,7 +219,48 @@ export function buildOverview(input: OverviewInput) {
   if (ready && tun?.enabled && !input.tunError) {
     if (egress.issue && tun.healthy) add(egress.issue.title, egress.issue.detail, 'tun');
   }
+  const tunReconciling = ready
+    && !input.tunError
+    && tun?.enabled === true
+    && tun.reconciledNetworkGeneration != null
+    && tun.networkGeneration > 0
+    && tun.reconciledNetworkGeneration < tun.networkGeneration;
+  if (tunReconciling && tun?.healthy) {
+    add(
+      'TUN 网络代次正在收敛',
+      `当前网络代次 ${tun.networkGeneration}，已收敛至 ${tun.reconciledNetworkGeneration}，正在等待出口与路由同步。`,
+      'tun',
+      'warning',
+    );
+  }
   if (ready && !input.tunError && tun?.hostDns?.state === 'error') add(tun.enabled ? '系统 DNS 尚未接管' : '系统 DNS 恢复未完成', tun.hostDns.error || '查看 DNS 设置和接管错误。', 'dns', 'error');
+  const outboundDevices = ready ? (input.core?.outboundDevices ?? []) : [];
+  const degradedDevices = outboundDevices.filter(
+    (device) => device.state === 'degraded' || device.endpointResolutionFailed,
+  );
+  if (degradedDevices.length) {
+    add(
+      '出站设备健康异常',
+      degradedDevices.map(outboundDeviceIssueDetail).join('；'),
+      'endpoints',
+      'warning',
+    );
+  }
+  const passiveRelayAlerts = ready
+    ? (input.passiveRelayAlerts ?? []).filter(
+        (alert) => alert.state === 'quarantined' || alert.state === 'half_open',
+      )
+    : [];
+  if (passiveRelayAlerts.length) {
+    add(
+      '节点触发被动隔离',
+      passiveRelayAlerts
+        .map((alert) => `${alert.policyTag} → ${alert.memberTag}（${passiveRelayStateLabel(alert.state)}）`)
+        .join('；'),
+      'nodes',
+      'warning',
+    );
+  }
   // Self-test is a separate observation: only fresh failures affect the header.
   if (input.selfTestAt && now - input.selfTestAt <= 60_000) {
     for (const detail of input.selfTest?.blockingIssues ?? []) add('就绪检查未通过', detail, input.selfTest?.activeProxyConfigId ? 'logs' : 'profiles', 'error');
@@ -219,7 +340,18 @@ export function buildOverview(input: OverviewInput) {
     tunDetails: tun?.enabled && ready && !input.tunError ? [tun.name, `MTU ${tun.mtu ?? '—'}`, tun.autoRoute ? '自动路由' : '手动路由', tun.strictRoute ? '严格路由' : null].filter(Boolean).join(' · ') : '接管状态由内核确认',
     dns: !ready || input.tunError || !tun?.enabled ? 'TUN 未确认接管' : !tun.dnsHijack ? '不拦截 · 跟随系统 DNS' : tun.hostDns?.state === 'error' ? '系统 DNS 接管失败' : tun.hostDns?.state === 'pending' ? '系统 DNS 接管中' : tun.fakeIpEnabled ? 'Fake-IP 拦截' : 'Real DNS 拦截',
     ipv4: family('ipv4Egress'), ipv6: family('ipv6Egress'),
-    networkGeneration: !ready || input.tunError || !tun?.enabled ? '—' : String(tun.networkGeneration),
+    tunLifecyclePhase: ready && !input.tunError && tun ? formatTunLifecyclePhase(tun.lifecyclePhase) : null,
+    tunReconciling,
+    networkGeneration: !ready || input.tunError || !tun?.enabled
+      ? '—'
+      : tun.reconciledNetworkGeneration != null
+        ? tun.reconciledNetworkGeneration >= tun.networkGeneration
+          ? `${tun.networkGeneration}（已收敛）`
+          : `${tun.networkGeneration}（收敛中，已收敛 ${tun.reconciledNetworkGeneration}）`
+        : String(tun.networkGeneration),
+    outboundDevices,
+    passiveRelayAlerts,
+    hostLoad: presentHostLoad(input.deviceLoad, ready, input.deviceLoadAt, now),
     selfTest: input.selfTest,
     selfTestAge: ageLabel(input.selfTestAt, now),
     selfTestStale: !input.selfTestAt || now - input.selfTestAt > 60_000,

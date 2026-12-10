@@ -10,14 +10,16 @@ use crate::errors::{AppError, AppResult};
 use crate::kernel::protocol;
 use crate::models::core::CoreIpcOptions;
 use crate::models::gui_core::{
-    GuiConnection, GuiConnectionList, GuiConnectionListOptions, GuiCoreHealth, GuiFeatureStatus,
-    GuiPolicyGroup, GuiTrafficStats, GuiZeroCapabilities,
+    GuiConnection, GuiConnectionList, GuiConnectionListOptions, GuiCoreHealth,
+    GuiDeviceLoadSnapshot, GuiDnsQueryFilter, GuiDnsQueryRecord, GuiFeatureStatus, GuiPolicyGroup,
+    GuiTrafficStats, GuiZeroCapabilities,
 };
 
 use super::parsing::{
     normalize_optional, parse_capabilities, parse_connection, parse_connection_list,
-    parse_feature_runtime_status, parse_health_response, parse_policy_groups, parse_stats,
-    response_kernel_version, string_at, unwrap_call_result,
+    parse_device_load, parse_dns_query_records, parse_feature_runtime_status,
+    parse_health_response, parse_policy_groups, parse_stats, response_kernel_version, string_at,
+    unwrap_call_result,
 };
 
 const DEFAULT_CONNECTION_LIMIT: u32 = 100;
@@ -72,6 +74,42 @@ pub async fn core_readiness_health(options: Option<CoreIpcOptions>) -> AppResult
 pub async fn traffic_stats(options: Option<CoreIpcOptions>) -> AppResult<GuiTrafficStats> {
     let value = query_variant(json!({"stats": {}}), "stats", options).await?;
     Ok(parse_stats(&value))
+}
+
+/// Query latest host/process device load snapshot (`device_load_v1`).
+pub async fn device_load(
+    options: Option<CoreIpcOptions>,
+) -> AppResult<Option<GuiDeviceLoadSnapshot>> {
+    let value = query_variant(json!({"device_load": {}}), "device_load", options).await?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    Ok(parse_device_load(&value))
+}
+
+/// Query recent DNS completion records (`dns_query_events_v1`).
+pub async fn recent_dns_queries(
+    filter: Option<GuiDnsQueryFilter>,
+    options: Option<CoreIpcOptions>,
+) -> AppResult<Vec<GuiDnsQueryRecord>> {
+    let filter = filter.unwrap_or_default();
+    let mut query = Map::new();
+    if let Some(qname) = normalize_optional(filter.qname) {
+        query.insert("qname".to_string(), json!(qname));
+    }
+    if let Some(outcome) = normalize_optional(filter.outcome) {
+        query.insert("outcome".to_string(), json!(outcome));
+    }
+    let limit = filter.limit.unwrap_or(50).clamp(1, 200);
+    query.insert("limit".to_string(), json!(limit));
+
+    let value = query_variant(
+        json!({"recent_dns_queries": Value::Object(query)}),
+        "recent_dns_queries",
+        options,
+    )
+    .await?;
+    Ok(parse_dns_query_records(&value))
 }
 
 /// Query kernel capabilities surface.

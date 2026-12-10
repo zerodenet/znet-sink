@@ -5,7 +5,7 @@ import type { CoreProcessStatus, CoreCallResult, CoreEndpoint, CoreEventSubscrip
 import type { AppConfig, AppConfigPatch, KernelSettingsExportResult } from '$lib/types/app-config';
 import type { LogEntry, LogAppend, LogPage, LogQuery } from '$lib/types/logs';
 import type { GuiCapabilitySnapshot, InteractionSurfaceSnapshot } from '$lib/types/capability';
-import type { ClientCoreSnapshot, ClientScope, NodeScreenSnapshot, ConfigProxyNode, SelfTestSnapshot, ConnectionStatus, ProxyModeStatus, CoreOverview, TrafficStats, PolicyGroup, PolicyOutbound, ProxyMode, GuiCoreHealth, GuiZeroCapabilities, GuiFeatureStatus, GuiPolicySelectionResult, GuiConnectionList, GuiConnectionItem, GuiConnectionCloseResult } from '$lib/types/gui-api';
+import type { ClientCoreSnapshot, ClientScope, NodeScreenSnapshot, ConfigProxyNode, SelfTestSnapshot, ConnectionStatus, ProxyModeStatus, CoreOverview, TrafficStats, PolicyGroup, PolicyOutbound, ProxyMode, GuiCoreHealth, GuiOutboundDeviceHealth, GuiDeviceLoadSnapshot, GuiDnsQueryFilter, GuiDnsQueryRecord, GuiZeroCapabilities, GuiFeatureStatus, GuiPolicySelectionResult, GuiConnectionList, GuiConnectionItem, GuiConnectionCloseResult } from '$lib/types/gui-api';
 import type { ApplyOutcome } from '$lib/types/domain';
 import type { DnsSettingsInput } from '$lib/types/dns';
 
@@ -385,6 +385,14 @@ export async function getGuiTrafficStats(): Promise<TrafficStats> {
   return mapTrafficStats(raw);
 }
 
+export async function getGuiDeviceLoad(): Promise<GuiDeviceLoadSnapshot | null> {
+  return invoke<GuiDeviceLoadSnapshot | null>('gui_device_load');
+}
+
+export async function getGuiRecentDnsQueries(filter?: GuiDnsQueryFilter): Promise<GuiDnsQueryRecord[]> {
+  return invoke<GuiDnsQueryRecord[]>('gui_recent_dns_queries', { filter: filter ?? null });
+}
+
 export async function getConfigProxyNodes(): Promise<ConfigProxyNode[]> {
   return invoke<ConfigProxyNode[]>('gui_proxy_nodes');
 }
@@ -726,6 +734,26 @@ function mapCoreOverview(raw: Record<string, unknown>): CoreOverview {
   const health = objectFrom(raw, ['health']);
   const stats = objectFrom(raw, ['stats']);
   const available = boolFrom(raw, ['available']) ?? false;
+  const rawDevices = valuesFromContainer(health ?? {}, ['outboundDevices', 'outbound_devices']);
+  const outboundDevices = rawDevices.reduce<GuiOutboundDeviceHealth[]>((acc, item) => {
+    if (!item || typeof item !== 'object') return acc;
+    const dev = item as Record<string, unknown>;
+    const tag = stringFrom(dev, ['tag']);
+    const peerIndex = numberFrom(dev, ['peerIndex', 'peer_index']);
+    if (!tag || peerIndex == null) return acc;
+    acc.push({
+      tag,
+      peerIndex,
+      state: stringFrom(dev, ['state']) ?? 'unknown',
+      lastHandshakeAgeMs: numberFrom(dev, ['lastHandshakeAgeMs', 'last_handshake_age_ms']),
+      lastAuthenticatedPacketAgeMs: numberFrom(dev, [
+        'lastAuthenticatedPacketAgeMs',
+        'last_authenticated_packet_age_ms',
+      ]),
+      endpointResolutionFailed: boolFrom(dev, ['endpointResolutionFailed', 'endpoint_resolution_failed']) ?? false,
+    });
+    return acc;
+  }, []);
 
   return {
     coreState: available ? 'running' : processStateToCoreState(stringFrom(process, ['state'])),
@@ -733,6 +761,7 @@ function mapCoreOverview(raw: Record<string, unknown>): CoreOverview {
     uptimeMs: uptimeFromProcess(process),
     memoryUsageBytes: numberFrom(stats, ['memory_usage_bytes', 'memoryUsageBytes']),
     cpuUsagePercent: numberFrom(stats, ['cpu_usage_percent', 'cpuUsagePercent']),
+    outboundDevices: outboundDevices.length > 0 ? outboundDevices : undefined,
   };
 }
 
