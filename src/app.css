@@ -1269,6 +1269,108 @@ body {
   animation: m-power-dot-ping 2.1s cubic-bezier(0.18, 0.75, 0.3, 1) infinite;
 }
 
+/* Mobile v2 Home PowerOrb — liquid water fill (--m-orb-level: 0 / 0.45 / 1) */
+.m-power-liquid-rise {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  /* level * (circle height + wave headroom) so the surface sits above the rim when full */
+  height: calc(var(--m-orb-level, 0) * (100% + 15px));
+  background-repeat: no-repeat;
+  /* keep the mode gradient pinned to the 100px well, never rescaled by the rising box */
+  background-position: 50% 100%;
+  background-size: 100% 100px;
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 200' preserveAspectRatio='none'%3E%3Cpath d='M0 5C12 1 38 1 50 5C62 9 88 9 100 5L100 200L0 200Z' fill='%23fff'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 200' preserveAspectRatio='none'%3E%3Cpath d='M0 5C12 1 38 1 50 5C62 9 88 9 100 5L100 200L0 200Z' fill='%23fff'/%3E%3C/svg%3E");
+  -webkit-mask-size: 100px 200px;
+  mask-size: 100px 200px;
+  -webkit-mask-repeat: repeat-x;
+  mask-repeat: repeat-x;
+  -webkit-mask-position: 0 0;
+  mask-position: 0 0;
+  pointer-events: none;
+  transition: height 560ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* Front sheet: solid mode color, faster drift */
+.m-power-liquid-front {
+  animation:
+    m-power-liquid-drift-front 4.2s linear infinite,
+    m-power-liquid-drift-front-wk 4.2s linear infinite;
+}
+
+/* Soft crest sheen just under the surface (masked together with the water) */
+.m-power-liquid-front::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 18px;
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.38) 0%,
+    rgba(255, 255, 255, 0.12) 42%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  pointer-events: none;
+}
+
+/* Back sheet: lighter, slower, opposite phase */
+.m-power-liquid-back {
+  opacity: 0.5;
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 72 200' preserveAspectRatio='none'%3E%3Cpath d='M0 5C9 -1.67 27 -1.67 36 5C45 11.67 63 11.67 72 5L72 200L0 200Z' fill='%23fff'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 72 200' preserveAspectRatio='none'%3E%3Cpath d='M0 5C9 -1.67 27 -1.67 36 5C45 11.67 63 11.67 72 5L72 200L0 200Z' fill='%23fff'/%3E%3C/svg%3E");
+  -webkit-mask-size: 72px 200px;
+  mask-size: 72px 200px;
+  animation:
+    m-power-liquid-drift-back 5s linear infinite,
+    m-power-liquid-drift-back-wk 5s linear infinite;
+  animation-delay: -1.7s;
+}
+
+/* Very light glass-well inner shadow, only while the well holds water */
+.m-power-liquid-rim {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  box-shadow:
+    inset 0 2px 6px rgba(0, 0, 0, 0.16),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.16);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 320ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+[data-power-liquid-state='connecting'] .m-power-liquid-rim,
+[data-power-liquid-state='connected'] .m-power-liquid-rim {
+  opacity: 1;
+}
+
+/* Rise: quick with a touch of overshoot. Drain: plain ease-in-out, no bounce. */
+[data-power-liquid-state='connecting'] .m-power-liquid-rise {
+  transition-duration: 740ms;
+  transition-timing-function: cubic-bezier(0.24, 0.9, 0.32, 1);
+}
+
+[data-power-liquid-state='connected'] .m-power-liquid-rise {
+  transition-duration: 820ms;
+  transition-timing-function: cubic-bezier(0.2, 1.16, 0.34, 1);
+}
+
+/* Icon turns white as the water reaches it, and back once it has drained */
+.m-power-glyph {
+  transition:
+    color 280ms cubic-bezier(0.4, 0, 0.2, 1) 220ms,
+    opacity 300ms cubic-bezier(0.2, 0.8, 0.2, 1) 0ms,
+    filter 300ms cubic-bezier(0.2, 0.8, 0.2, 1) 0ms;
+}
+
+[data-power-phase='disconnected'] .m-power-glyph {
+  transition-delay: 340ms, 0ms, 0ms;
+}
+
 @keyframes m-power-mist-pulse {
   0%, 100% {
     opacity: 0.66;
@@ -1438,6 +1540,43 @@ body {
   }
 }
 
+/* Water surface drift: one full wave period per loop keeps the mask seamless. */
+@keyframes m-power-liquid-drift-front {
+  from {
+    mask-position: 0 0;
+  }
+  to {
+    mask-position: 100px 0;
+  }
+}
+
+@keyframes m-power-liquid-drift-front-wk {
+  from {
+    -webkit-mask-position: 0 0;
+  }
+  to {
+    -webkit-mask-position: 100px 0;
+  }
+}
+
+@keyframes m-power-liquid-drift-back {
+  from {
+    mask-position: 0 0;
+  }
+  to {
+    mask-position: -72px 0;
+  }
+}
+
+@keyframes m-power-liquid-drift-back-wk {
+  from {
+    -webkit-mask-position: 0 0;
+  }
+  to {
+    -webkit-mask-position: -72px 0;
+  }
+}
+
 @keyframes m-power-dot-ping {
   0% {
     opacity: 0.72;
@@ -1559,6 +1698,12 @@ body {
   .m-power-ring.is-connected {
     opacity: 0.85;
     transform: scale(1);
+  }
+  .m-power-liquid-rise,
+  .m-power-liquid-rim,
+  .m-power-glyph {
+    animation: none !important;
+    transition: none !important;
   }
   .m-power-collar {
     opacity: 0.55;

@@ -543,7 +543,13 @@
 	const isConnected = $derived(visualPhase === 'connected');
 	const spinnerGradId = $derived(`power-orb-spin-grad-${mode ?? 'unconfirmed'}`);
 
-	const orbBackground = $derived(isSpinning ? palette.connectingGrad : palette.grad);
+	// The well always keeps the empty (off) glass base; the mode color is painted by the liquid layer.
+	const orbBaseBackground = $derived(offPalette.grad);
+	const liquidGradient = $derived(isSpinning ? modePalette.connectingGrad : modePalette.grad);
+	// 0 = empty well, 0.45 = connecting tide, 1 = full. Drives --m-orb-level (CSS transition does the timing).
+	const orbLevel = $derived(isConnected ? 1 : isSpinning ? 0.45 : 0);
+	// Water surface only turns the glyph white once the well is (nearly) full.
+	const glyphColor = $derived(isConnected ? modePalette.fg : offPalette.fg);
 	const orbShadow = $derived(isSpinning ? palette.connectingShadow : palette.shadow);
 	const orbRings = $derived(isSpinning ? palette.connectingRings : palette.rings);
 	const orbMist = $derived(isSpinning ? palette.connectingMist : palette.mist);
@@ -697,11 +703,29 @@
 			class="relative z-10 grid size-[100px] place-items-center overflow-hidden rounded-full border-0 transition-all duration-300 ease-[cubic-bezier(.2,.8,.2,1)] active:scale-[0.94] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-m-blue disabled:opacity-55 motion-reduce:transition-none {bloomSwell
 				? 'scale-[1.045]'
 				: 'scale-100'}"
-			style="background: {orbBackground}; color: {palette.fg}; box-shadow: {orbShadow};"
+			style="--m-orb-level: {orbLevel}; background: {orbBaseBackground}; color: {palette.fg}; box-shadow: {orbShadow};"
 			aria-label={ariaLabel}
 			aria-busy={isSpinning}
 			onclick={handleClick}
 		>
+			<!-- Layer 0: Water fill. Rises from the round bottom (--m-orb-level), clipped by the glass well. -->
+			<span
+				aria-hidden="true"
+				data-power-liquid=""
+				data-power-liquid-state={visualPhase}
+				class="pointer-events-none absolute inset-0 z-[1] overflow-hidden"
+			>
+				<span
+					class="m-power-liquid-rise m-power-liquid-back"
+					style="background-image: {liquidGradient};"
+				></span>
+				<span
+					class="m-power-liquid-rise m-power-liquid-front"
+					style="background-image: {liquidGradient};"
+				></span>
+				<span class="m-power-liquid-rim"></span>
+			</span>
+
 			<!-- Layer 1: Top curved Fresnel glass dome highlight -->
 			<span
 				aria-hidden="true"
@@ -729,8 +753,8 @@
 			<Power
 				size={40}
 				strokeWidth={2.2}
-				class="relative z-[4] transition-all duration-300"
-				style="opacity: {isSpinning ? 0.75 : isActive ? 0.98 : 1}; filter: {palette.iconShadow};"
+				class="m-power-glyph relative z-[4]"
+				style="color: {glyphColor}; opacity: {isSpinning ? 0.75 : isActive ? 0.98 : 1}; filter: {palette.iconShadow};"
 				aria-hidden="true"
 			/>
 		</button>
