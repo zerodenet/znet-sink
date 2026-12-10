@@ -599,10 +599,23 @@
         <span class="search-icon" aria-hidden="true"><Search class="h-3.5 w-3.5" /></span>
         <Input
           bind:value={searchQuery}
-          class="pl-8"
+          onkeydown={(event) => { if (event.key === 'Escape' && searchQuery) { event.stopPropagation(); searchQuery = ''; } }}
+          class="pl-8 pr-7"
           aria-label="搜索规则集"
           placeholder="搜索名称、标签或来源"
         />
+        {#if searchQuery}
+          <button
+            data-slot="surface-button"
+            type="button"
+            class="search-clear"
+            aria-label="清除搜索"
+            title="清除搜索"
+            onclick={() => (searchQuery = '')}
+          >
+            ×
+          </button>
+        {/if}
       </div>
       <SegmentedControl.Root
         value={sourceFilter}
@@ -627,12 +640,16 @@
     </div>
 
     {#if pageNotice}
-      <div class="notice-banner" role="status"><span>{pageNotice}</span></div>
+      <div class="notice-banner" role="status">
+        <span>{pageNotice}</span>
+        <button data-slot="surface-button" type="button" class="banner-dismiss" aria-label="关闭提示" onclick={() => (pageNotice = '')}>×</button>
+      </div>
     {/if}
     {#if pageError}
       <div class="error-banner" role="alert">
-        <AlertTriangle class="h-3.5 w-3.5" />
-        <span>{pageError}</span>
+        <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
+        <span class="flex-1 min-w-0">{pageError}</span>
+        <button data-slot="surface-button" type="button" class="banner-dismiss" aria-label="关闭错误提示" onclick={() => (pageError = '')}>×</button>
       </div>
     {/if}
 
@@ -1071,8 +1088,12 @@
   .filter-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 14px; border-bottom: 1px solid var(--border); background: var(--surface); }
   .filter-search { position: relative; flex: 1 1 180px; max-width: 300px; min-width: 140px; }
   .search-icon { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); color: var(--muted-foreground); pointer-events: none; display: inline-flex; }
-  .notice-banner { padding: 8px 14px; font-size: 12px; background: var(--muted); color: var(--foreground); border-bottom: 1px solid var(--border); }
+  .search-clear { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 18px; height: 18px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; line-height: 1; color: var(--muted-foreground); cursor: pointer; }
+  .search-clear:hover { background: var(--muted); color: var(--foreground); }
+  .notice-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 14px; font-size: 12px; background: var(--muted); color: var(--foreground); border-bottom: 1px solid var(--border); }
   .error-banner { display: flex; align-items: center; gap: 6px; padding: 8px 14px; font-size: 12px; background: color-mix(in srgb, var(--destructive) 8%, transparent); color: var(--destructive); border-bottom: 1px solid var(--border); }
+  .banner-dismiss { flex-shrink: 0; width: 20px; height: 20px; border-radius: 5px; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; line-height: 1; color: currentColor; opacity: 0.7; cursor: pointer; }
+  .banner-dismiss:hover { opacity: 1; background: color-mix(in srgb, currentColor 12%, transparent); }
   .panel-empty { flex: 1; display: flex; align-items: center; justify-content: center; padding: 32px; color: var(--muted-foreground); }
   .empty-stack { display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; }
   .empty-title { font-weight: 600; color: var(--foreground); }
@@ -1099,13 +1120,12 @@
   .row-name { font-size: 13.5px; font-weight: 600; color: var(--foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .card-subtitle { font-size: 11px; color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: -4px; padding-left: 14px; }
   .status-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--muted-foreground); }
-  .status-dot.ready { background: var(--success, #16734e); }
-  .status-dot.pending { background: #d97706; }
+  .status-dot.ready { background: var(--success); }
+  .status-dot.pending { background: var(--warning); }
   .status-dot.error { background: var(--destructive); }
   .status-label { font-size: 11px; font-weight: 500; white-space: nowrap; flex-shrink: 0; padding: 1px 6px; border-radius: 999px; }
-  .status-label.ready { color: var(--success, #16734e); background: color-mix(in srgb, var(--success, #16734e) 11%, transparent); }
-  .status-label.pending { color: #8a5300; background: #fff1d6; }
-  :global(.dark) .status-label.pending { color: #f5c36b; background: #392b16; }
+  .status-label.ready { color: var(--success); background: color-mix(in srgb, var(--success) 12%, transparent); }
+  .status-label.pending { color: var(--warning); background: color-mix(in srgb, var(--warning) 14%, transparent); }
   .status-label.error { color: var(--destructive); background: color-mix(in srgb, var(--destructive) 12%, transparent); }
   .source-pill { font-size: 11px; color: var(--muted-foreground); background: var(--muted); border-radius: 999px; padding: 1px 7px; white-space: nowrap; flex-shrink: 0; }
   .card-metrics { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-variant-numeric: tabular-nums; }
@@ -1127,7 +1147,7 @@
   .builtin-details { display: flex; flex-direction: column; gap: 12px; }
   .detail-grid { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 6px 10px; font-size: 12px; }
   .detail-grid dt { color: var(--muted-foreground); }
-  .detail-grid dd { word-break: break-all; }
+  .detail-grid dd { word-break: break-all; user-select: text; }
   .detail-error-box { padding: 8px 10px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--destructive) 35%, transparent); background: color-mix(in srgb, var(--destructive) 8%, transparent); color: var(--destructive); font-size: 12px; display: flex; flex-direction: column; gap: 4px; }
   .detail-links { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 </style>

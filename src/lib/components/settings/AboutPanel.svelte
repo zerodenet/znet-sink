@@ -164,7 +164,7 @@
   }
 </script>
 
-<div class="about-root desk-card">
+<div class="about-root">
   <!-- Hero -->
   <div class="about-hero">
     <div class="about-logo">
@@ -536,7 +536,8 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    max-width: 225px;
+    max-width: min(360px, 65%);
+    user-select: text;
   }
 
   .config-value.mono {

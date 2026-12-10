@@ -871,15 +871,15 @@
     height: 19px;
     padding: 0 6px;
     border-radius: 999px;
-    background: color-mix(in srgb, #22c55e 10%, transparent);
-    color: #16a34a;
-    font-size: 10px;
-    font-weight: 650;
+    background: color-mix(in srgb, var(--success) 12%, transparent);
+    color: var(--success);
+    font-size: 10.5px;
+    font-weight: 600;
   }
 
   .live-status.paused {
-    background: color-mix(in srgb, #f59e0b 11%, transparent);
-    color: #d97706;
+    background: color-mix(in srgb, var(--warning) 12%, transparent);
+    color: var(--warning);
   }
 
   .live-dot {
@@ -912,8 +912,8 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .summary-error { color: #ef4444; }
-  .summary-warning { color: #d97706; }
+  .summary-error { color: var(--destructive); }
+  .summary-warning { color: var(--warning); }
 
   .heading-actions {
     justify-content: flex-end;
@@ -927,8 +927,8 @@
     gap: 5px;
     min-width: 0;
     max-width: 230px;
-    color: #16a34a;
-    font-size: 10.5px;
+    color: var(--success);
+    font-size: 11px;
     white-space: nowrap;
   }
 

@@ -68,7 +68,7 @@
   --primary-foreground: #FAFAFC;
   --secondary:         #E9ECF1;
   --secondary-foreground: #232732;
-  --input:             rgba(15, 23, 42, 0.14);
+  --input:             rgba(15, 23, 42, 0.22);
   --ring:              #2563EB;
 
   /* Muted: calibrated neutral-slate (WCAG AA >= 4.8:1 on card/ground) */
@@ -79,11 +79,16 @@
   --accent:            rgba(37, 99, 235, 0.08);
   --accent-foreground: #1D4ED8;
 
-  /* Semantic */
+  /* Semantic & telemetry series (WCAG AA >= 4.5:1 on white) */
   --destructive:       #DC2626;
   --destructive-foreground: #FFFFFF;
-  --success:           #16A34A;
-  --warning:           #D97706;
+  --success:           #15803D;
+  --warning:           #B45309;
+  --info:              #2563EB;
+  --traffic-down:      #087E8B;
+  --traffic-up:        #6553B8;
+  --chart-download:    #087E8B;
+  --chart-upload:      #6553B8;
 
   /* Title bar: calm opaque desktop chrome */
   --titlebar:          #ECEEF2;
@@ -133,7 +138,7 @@
   --primary-foreground: #0D0F12;
   --secondary:         rgba(255, 255, 255, 0.09);
   --secondary-foreground: #F1F3F6;
-  --input:             rgba(255, 255, 255, 0.14);
+  --input:             rgba(255, 255, 255, 0.20);
   --ring:              #3B82F6;
 
   --muted:             rgba(255, 255, 255, 0.055);
@@ -146,6 +151,11 @@
   --destructive-foreground: #1A0A0A;
   --success:           #4ADE80;
   --warning:           #FBBF24;
+  --info:              #60A5FA;
+  --traffic-down:      #63D0DF;
+  --traffic-up:        #BAA7FF;
+  --chart-download:    #63D0DF;
+  --chart-upload:      #BAA7FF;
 
   --titlebar:          #12151A;
   --titlebar-border:   rgba(255, 255, 255, 0.08);

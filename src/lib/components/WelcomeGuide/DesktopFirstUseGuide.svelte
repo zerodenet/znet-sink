@@ -70,7 +70,19 @@
     untrack(() => { void read(); });
   });
 
-  onMount(() => () => { request++; });
+  onMount(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !covered) {
+        event.stopPropagation();
+        void closeGuide();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      request++;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  });
 
   $effect(() => {
     const id = anchor;
@@ -182,7 +194,7 @@
     border-radius: 12px;
     background: var(--popover);
     color: var(--popover-foreground);
-    box-shadow: 0 8px 24px color-mix(in srgb, var(--foreground) 14%, transparent);
+    box-shadow: var(--dialog-shadow);
   }
   .near-top { bottom: auto; top: 96px; }
   header { display: flex; width: 100%; align-items: center; justify-content: space-between; }

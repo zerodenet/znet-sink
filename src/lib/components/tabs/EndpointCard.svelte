@@ -130,7 +130,7 @@
 
 <article class="endpoint-card" aria-label={`端点 ${endpoint.tag}`}>
   <header>
-    <div class="identity"><div class="endpoint-icon"><Network size={20} /></div><div class="min-w-0"><h3>{endpoint.tag}</h3><span class="protocol">{endpoint.protocol}</span></div></div>
+    <div class="identity"><div class="endpoint-icon"><Network size={20} /></div><div class="min-w-0"><h3 title={endpoint.tag}>{endpoint.tag}</h3><span class="protocol">{endpoint.protocol}</span></div></div>
     <div class="header-tools">
       {#if pending}<LoaderCircle size={13} class="animate-spin" aria-label="正在应用" />{/if}
       {#if catalog.localOverrideIds.includes(endpoint.endpoint_id)}<span class="temporary" title="当前配置的本地覆盖；重启和订阅更新后保留"><Pin size={12} />本地</span>{/if}
@@ -256,7 +256,7 @@
   .activity-count { display:inline-block; min-width:3ch; text-align:right; }
   .local-addresses { display:flex; align-items:center; gap:5px; margin-top:10px; height:17px; color:var(--muted-foreground); font-size:11px; }
   .local-addresses :global(svg) { flex-shrink:0; }
-  .local-addresses>span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--font-mono); }
+  .local-addresses>span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--font-mono); user-select:text; }
   .observation-source { height:16px; font-size:10px; color:var(--muted-foreground); margin-top:8px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .traffic-slot { height:140px; display:flex; flex-direction:column; justify-content:center; }
   .health-indicator { display:inline-flex; width:26px; height:26px; flex-shrink:0; align-items:center; }

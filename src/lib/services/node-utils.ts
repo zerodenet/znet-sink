@@ -192,21 +192,21 @@ export function gradeDelay(delay: number, alive?: boolean): DelayStyle {
     return { level: 'dead', color: 'var(--destructive)', bg: 'rgba(239,68,68,0.10)', bar: '#EF4444', grade: 'timeout' };
   }
   if (alive === false && delay <= 0) {
-    return { level: 'dead', color: 'var(--destructive)', bg: 'rgba(239,68,68,0.10)', bar: '#EF4444', grade: '上次测速失败' };
+    return { level: 'dead', color: 'var(--destructive)', bg: 'color-mix(in srgb, var(--destructive) 12%, transparent)', bar: 'var(--destructive)', grade: '上次测速失败' };
   }
   if (delay <= 0) {
     return { level: 'idle', color: 'var(--muted-foreground)', bg: 'transparent', bar: 'transparent', grade: '—' };
   }
   if (delay < 100) {
-    return { level: 'excellent', color: 'var(--success)', bg: 'rgba(34,197,94,0.10)', bar: '#22C55E', grade: '优' };
+    return { level: 'excellent', color: 'var(--success)', bg: 'color-mix(in srgb, var(--success) 12%, transparent)', bar: 'var(--success)', grade: '优' };
   }
   if (delay < 200) {
-    return { level: 'good', color: 'var(--success)', bg: 'rgba(34,197,94,0.10)', bar: '#22C55E', grade: '良' };
+    return { level: 'good', color: 'var(--success)', bg: 'color-mix(in srgb, var(--success) 12%, transparent)', bar: 'var(--success)', grade: '良' };
   }
   if (delay < 500) {
-    return { level: 'medium', color: '#D97706', bg: 'rgba(245,158,11,0.10)', bar: '#F59E0B', grade: '中' };
+    return { level: 'medium', color: 'var(--warning)', bg: 'color-mix(in srgb, var(--warning) 12%, transparent)', bar: 'var(--warning)', grade: '中' };
   }
-  return { level: 'slow', color: '#DC2626', bg: 'rgba(239,68,68,0.10)', bar: '#EF4444', grade: '慢' };
+  return { level: 'slow', color: 'var(--destructive)', bg: 'color-mix(in srgb, var(--destructive) 12%, transparent)', bar: 'var(--destructive)', grade: '慢' };
 }
 
 /** Format a delay value for compact display. */
@@ -281,9 +281,9 @@ export function getProbeTimeStyle(timestamp?: number, now = Date.now()): ProbeTi
     case 'fresh':
       return { label, color: 'var(--muted-foreground)', level };
     case 'stale':
-      return { label, color: '#D97706', level };
+      return { label, color: 'var(--warning)', level };
     case 'old':
-      return { label, color: '#DC2626', level };
+      return { label, color: 'var(--destructive)', level };
     case 'never':
       return { label, color: 'var(--muted-foreground)', level };
   }

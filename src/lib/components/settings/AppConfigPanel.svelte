@@ -157,6 +157,11 @@
     return [...new Set(value.systemProxy.bypassRules ?? [])];
   }
 
+  let bypassSaveSuccess = $state<string | null>(null);
+  let bypassSuccessTimer: ReturnType<typeof setTimeout> | null = null;
+  const savedProxyBypassText = $derived(config ? visibleBypassRules(config).join('\n') : '');
+  const proxyBypassDirty = $derived(config !== null && proxyBypassDraft.trim() !== savedProxyBypassText.trim());
+
   function parseProxyBypass(value: string): string[] {
     return value.split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
   }
@@ -165,6 +170,7 @@
     if (!config) return;
     loading = true;
     updateError = null;
+    bypassSaveSuccess = null;
     try {
       const updated = await updateAppConfig({
         systemProxy: { bypassRules: parseProxyBypass(proxyBypassDraft) },
@@ -172,6 +178,12 @@
       config = updated;
       proxyBypassDraft = visibleBypassRules(updated).join('\n');
       policyInspection = await inspectEndpointPolicies().catch(() => null);
+      bypassSaveSuccess = '绕过规则已保存并应用';
+      if (bypassSuccessTimer) clearTimeout(bypassSuccessTimer);
+      bypassSuccessTimer = setTimeout(() => {
+        bypassSaveSuccess = null;
+        bypassSuccessTimer = null;
+      }, 3500);
     } catch (error) {
       updateError = getAppErrorMessage(error, '更新绕过规则失败');
     } finally {
@@ -499,7 +511,13 @@
     <div class="config-row">
       <div class="config-row-label">
         <span class="label-text">重新显示新手引导</span>
-        <span class="label-desc">{store.mobilePresentation ? '下次进入应用时重新显示当前版本的引导，不会重置其他设置。' : '在简约模式重新打开操作引导，不会重置设置或连接。'}</span>
+        <span class="label-desc">
+          {store.mobilePresentation
+            ? '下次进入应用时重新显示当前版本的引导，不会重置其他设置。'
+            : store.uiMode === 'lite'
+              ? '在简约模式重新打开操作引导，不会重置设置或连接。'
+              : '操作引导仅面向简约模式；当前为专业模式，可先切换至简约模式再开启。'}
+        </span>
       </div>
       <Button variant="outline" size="sm" disabled={!store.mobilePresentation && store.uiMode !== 'lite'} onclick={reopenGuide}>
         重新显示
@@ -552,8 +570,19 @@
           placeholder="每行填写一个 IP、CIDR 或域名"
         ></Textarea>
         <div class="bypass-actions">
+          {#if bypassSaveSuccess}
+            <span class="text-xs font-medium text-success mr-auto" role="status">{bypassSaveSuccess}</span>
+          {:else if proxyBypassDirty}
+            <span class="text-xs text-warning mr-auto">有未保存更改</span>
+          {/if}
+          {#if proxyBypassDirty}
+            <Button variant="ghost" size="sm"
+              onclick={() => { proxyBypassDraft = savedProxyBypassText; bypassSaveSuccess = null; }}
+              disabled={loading}
+            >撤销修改</Button>
+          {/if}
           <Button variant="outline" size="sm"
-            onclick={() => { proxyBypassDraft = bypassDefaults.join('\n'); }}
+            onclick={() => { proxyBypassDraft = bypassDefaults.join('\n'); bypassSaveSuccess = null; }}
             disabled={loading}
           >填入默认内网</Button>
           <Button variant="default" size="sm" onclick={saveProxyBypass} disabled={loading}>保存并应用</Button>

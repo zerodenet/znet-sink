@@ -503,9 +503,9 @@
 
   function eventStatusClass(): string {
     switch (coreEvents.status) {
-      case 'subscribed': return 'text-emerald-600';
+      case 'subscribed': return 'text-success';
       case 'reconnecting':
-      case 'offline': return 'text-amber-600';
+      case 'offline': return 'text-warning';
       case 'error': return 'text-destructive';
       default: return 'text-muted-foreground';
     }
@@ -764,11 +764,24 @@
       <Search class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
       <Input
         type="search"
-        class="h-[30px] pl-8 text-xs"
+        class="h-[30px] pl-8 pr-7 text-xs"
         aria-label="搜索连接"
         placeholder={nativeExport ? '搜索目标、进程、出口、规则或 ID' : '搜索目标、进程或规则'}
         bind:value={searchQuery}
+        onkeydown={(event) => { if (event.key === 'Escape' && searchQuery) { event.stopPropagation(); searchQuery = ''; } }}
       />
+      {#if searchQuery}
+        <button
+          data-slot="surface-button"
+          type="button"
+          class="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex size-4.5 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground text-xs leading-none cursor-pointer"
+          aria-label="清除搜索"
+          title="清除搜索"
+          onclick={() => (searchQuery = '')}
+        >
+          ×
+        </button>
+      {/if}
     </div>
 
     {#if nativeExport}

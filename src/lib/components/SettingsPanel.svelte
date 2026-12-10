@@ -1,12 +1,16 @@
+<script lang="ts" module>
+  import type { Component } from 'svelte';
+  const loadedPanels = new Map<string, Component>();
+</script>
+
 <script lang="ts">
   import { store, type SettingsSection } from '$lib/services/store.svelte';
-  import type { Component } from 'svelte';
   import { Spinner } from '$lib/components/ui/Spinner';
   import SectionWorkspace from '$lib/components/SectionWorkspace.svelte';
   import UiErrorBoundary from './UiErrorBoundary.svelte';
 
   let activeSection = $state(store.settingsSection);
-  let ActivePanel = $state<Component | null>(null);
+  let ActivePanel = $state<Component | null>(loadedPanels.get(store.settingsSection) ?? null);
   let panelLoadError = $state<string | null>(null);
 
   const allSections: Array<{ id: SettingsSection; label: string }> = [
@@ -58,10 +62,17 @@
   $effect(() => {
     const section = activeSection;
 
-    ActivePanel = null;
     panelLoadError = null;
+    const cached = loadedPanels.get(section);
+    if (cached) {
+      ActivePanel = cached;
+      return;
+    }
+
+    ActivePanel = null;
     void panelLoaders[section]()
       .then((module) => {
+        loadedPanels.set(section, module.default);
         if (activeSection === section) ActivePanel = module.default;
       })
       .catch((error) => {

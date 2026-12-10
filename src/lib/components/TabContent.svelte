@@ -1,5 +1,9 @@
-<script lang="ts">
+<script lang="ts" module>
   import type { Component } from 'svelte';
+  const loadedTabs = new Map<string, Component>();
+</script>
+
+<script lang="ts">
   import { recordTelemetry } from '$lib/services/telemetry';
   import { store } from '$lib/services/store.svelte';
   import RuntimePerformance from '$lib/components/RuntimePerformance.svelte';
@@ -38,14 +42,23 @@
 
   $effect(() => {
     const currentRequest = ++requestId;
+    const cacheKey = loaders[tab] ? (tab === 'subscriptions' ? 'profiles' : tab) : '__placeholder__';
+    loadError = null;
+    const cached = loadedTabs.get(cacheKey);
+    if (cached) {
+      ActiveComponent = cached;
+      activeProps = loaders[tab] ? {} : { label: tab };
+      return;
+    }
+
     ActiveComponent = null;
     activeProps = {};
-    loadError = null;
     const startedAt = performance.now();
     const loader = loaders[tab] ?? (() => import('./tabs/PlaceholderTab.svelte'));
 
     void loader()
       .then((module) => {
+        loadedTabs.set(cacheKey, module.default);
         if (currentRequest !== requestId) return;
         ActiveComponent = module.default;
         activeProps = loaders[tab] ? {} : { label: tab };

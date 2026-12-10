@@ -21,8 +21,8 @@
   function formatMemory(bytes: number | null | undefined): string {
     if (bytes == null) return '—';
     const mib = bytes / 1024 / 1024;
-    if (mib >= 1024) return `${(mib / 1024).toFixed(2)} GB`;
-    return `${mib.toFixed(mib >= 100 ? 0 : 1)} MB`;
+    if (mib >= 1024) return `${(mib / 1024).toFixed(2)} GiB`;
+    return `${mib.toFixed(mib >= 100 ? 0 : 1)} MiB`;
   }
 
   async function refresh(): Promise<void> {
@@ -148,32 +148,29 @@
   }
 
   .runtime-lite-metric small {
-    font-size: 9px;
+    font-size: 11px;
     font-weight: 500;
     color: var(--muted-foreground);
-    opacity: 0.76;
   }
 
   .runtime-lite-metric strong {
-    max-width: 100px;
+    max-width: 110px;
     overflow: hidden;
     text-overflow: ellipsis;
     font-family: var(--font-mono, monospace);
-    font-size: 10.5px;
+    font-size: 11.5px;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
-    color: color-mix(in srgb, var(--foreground) 76%, var(--muted-foreground));
+    color: var(--foreground);
   }
 
   .runtime-lite-state {
-    font-size: 9.5px;
+    font-size: 11px;
     color: var(--muted-foreground);
-    opacity: 0.72;
   }
 
   .runtime-lite-state.error {
     color: var(--destructive);
-    opacity: 0.78;
   }
 
   @media (max-width: 640px) {

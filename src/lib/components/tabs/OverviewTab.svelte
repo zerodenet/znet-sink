@@ -8,6 +8,7 @@
   import { runtimeSignals } from '$lib/features/observations/runtime-signals.svelte';
   import { getAppConfig, getAppErrorMessage } from '$lib/services/core';
   import { listProxyConfigs, setActiveProxyConfig } from '$lib/services/config';
+  import { proxyConfigSignal } from '$lib/services/proxy-config-signal.svelte';
   import type { ProxyConfig } from '$lib/types/domain';
   import { configurationOptions } from '$lib/features/configuration/catalog';
   import { parseNodeName } from '$lib/services/node-utils';
@@ -84,9 +85,13 @@
     };
     scheduleClock();
     document.addEventListener('visibilitychange', onVisibility);
+    const unsubscribeConfig = proxyConfigSignal.onActiveChanged(() => {
+      if (store.uiMode === 'lite') void refreshLiteSource();
+    });
     return () => {
       disposed = true;
       sourceRequest++;
+      unsubscribeConfig();
       document.removeEventListener('visibilitychange', onVisibility);
       if (clockTimer !== null) window.clearTimeout(clockTimer);
       clearResumeTimer();
@@ -299,6 +304,21 @@
   const activeNodeFlagCode = $derived(activeNodeSummary.flagCode);
   const activeNodeEmoji = $derived(activeNodeSummary.emoji);
   const activeNodeMeta = $derived(activeNodeSummary.meta);
+  const activeNodeDelay = $derived(
+    !model.ready || model.mode === 'direct'
+      ? null
+      : model.mode === 'global'
+        ? (model.globalDelay !== '—' ? model.globalDelay : null)
+        : (model.groups[0]?.delay && model.groups[0].delay !== '—' ? model.groups[0].delay : null),
+  );
+  const liteBlockingReason = $derived(
+    !powerOn && !isPowerBusy && !guiState.canConnect && !model.stale
+      ? (guiState.blockingIssues[0] ?? null)
+      : null,
+  );
+  const liteNeedsProfile = $derived(
+    !sourceLoading && !sourceError && !activeProxyConfig,
+  );
 
   const sourceName = $derived.by(() => {
     if (sourceLoading) return '正在加载…';
@@ -386,7 +406,7 @@
           title={powerOn ? '关闭系统代理与 TUN，并取消自动恢复' : (guiState.hasUnmanagedSystemProxy ? '接管外部系统代理并开启 TUN' : (guiState.blockingIssues[0] ?? '开启系统代理与 TUN'))}
         >
           {#if isPowerBusy}
-            <span class="lite-power-spin">⟳</span>
+            <LoaderCircle size={28} class="lite-recovery-spin" aria-hidden="true" />
           {:else}
             <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M18.36 6.64a9 9 0 1 1-12.73 0"/>
@@ -443,7 +463,20 @@
         </small>
       {:else if guiState.liteConnectError && !isPowerBusy && !capture.healthy}
         <small class="lite-recovery-feedback error" role="alert">{guiState.liteConnectError}</small>
-      {:else if capture.warning}<small class="lite-capture-detail">{guiState.connectionError || guiState.tunStatusError || guiState.tunStatus?.lastError || model.egress.issue?.detail || `系统代理：${model.proxy} · TUN：${model.tunLabel}`}</small>{/if}
+      {:else if capture.warning}<small class="lite-capture-detail">{guiState.connectionError || guiState.tunStatusError || guiState.tunStatus?.lastError || model.egress.issue?.detail || `系统代理：${model.proxy} · TUN：${model.tunLabel}`}</small>
+      {:else if liteBlockingReason}
+        <small class="lite-blocking-hint">
+          <span>{liteBlockingReason}</span>
+          <button
+            data-slot="surface-button"
+            type="button"
+            class="lite-inline-action"
+            onclick={() => liteNeedsProfile ? store.openTab('profiles') : store.openSettings('core')}
+          >
+            {liteNeedsProfile ? '前往配置管理' : '检查内核设置'}
+          </button>
+        </small>
+      {/if}
     </div>
 
     <div class="lite-mode-block">
@@ -506,6 +539,15 @@
               </Select.Content>
             </Select.Root>
           {/if}
+          {#if sourceError}
+            <button data-slot="surface-button"
+              type="button"
+              class="lite-manage-source"
+              onclick={() => void refreshLiteSource()}
+            >
+              重试
+            </button>
+          {/if}
           <button data-slot="surface-button"
             type="button"
             class="lite-manage-source"
@@ -521,7 +563,7 @@
         <button data-slot="surface-button"
           type="button"
           class="lite-entry"
-          onclick={() => (store.activeTab = 'nodes')}
+          onclick={() => store.openTab('nodes')}
           aria-label="打开节点页面"
         >
           <span class="lite-entry-icon" aria-hidden="true">
@@ -546,6 +588,9 @@
             </span>
             <span class="lite-entry-meta">{activeNodeMeta}</span>
           </span>
+          {#if activeNodeDelay}
+            <span class="lite-node-delay">{activeNodeDelay}</span>
+          {/if}
           <span class="lite-entry-action">节点</span>
           <svg class="lite-entry-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><polyline points="4.5 3 7.5 6 4.5 9"/></svg>
         </button>
@@ -564,17 +609,19 @@
   :global(.lite-recovery-button) { min-width:92px; transition:border-color .15s ease, background .15s ease, color .15s ease; }
   :global(.lite-recovery-button:hover:not(:disabled)) { border-color:color-mix(in srgb,var(--foreground) 22%,var(--border)); background:var(--muted); }
   :global(.lite-recovery-button:active:not(:disabled)) { transform:scale(.98); }
-  :global(.lite-recovery-button:disabled) { cursor:wait; }
+  :global(.lite-recovery-button:disabled) { cursor:not-allowed; }
+  :global(.lite-recovery-button[aria-busy='true']) { cursor:wait; }
   :global(.lite-recovery-spin) { animation:spin .8s linear infinite; }
-  .lite-capture-state small { font-size:10px; line-height:1.5; overflow-wrap:anywhere; max-width:min(100%,420px); }
-  .lite-capture-detail { color:#b45309; }
+  .lite-capture-state small { font-size:11px; line-height:1.5; overflow-wrap:anywhere; max-width:min(100%,440px); }
+  .lite-blocking-hint { display:inline-flex; align-items:center; flex-wrap:wrap; justify-content:center; gap:6px; color:var(--muted-foreground); }
+  .lite-inline-action { color:var(--accent-foreground); font-weight:600; text-decoration:underline; text-underline-offset:2px; cursor:pointer; }
+  .lite-inline-action:hover { opacity:0.85; }
+  .lite-node-delay { flex-shrink:0; padding:2px 7px; border-radius:999px; background:color-mix(in srgb,var(--success) 12%,transparent); color:var(--success); font-family:var(--font-mono,monospace); font-size:11px; font-weight:600; font-variant-numeric:tabular-nums; }
+  .lite-capture-detail { color:var(--warning); }
   .lite-recovery-feedback { display:flex; align-items:flex-start; justify-content:center; gap:5px; }
   .lite-recovery-feedback :global(svg) { flex-shrink:0; margin-top:1px; }
-  .lite-recovery-feedback.success { color:#15803d; }
-  .lite-recovery-feedback.error { color:#b91c1c; }
-  :global(.dark) .lite-capture-badge.healthy, :global(.dark) .lite-recovery-feedback.success { color:var(--success); }
-  :global(.dark) .lite-capture-badge.warning, :global(.dark) .lite-capture-detail { color:var(--warning); }
-  :global(.dark) .lite-capture-badge.failed, :global(.dark) .lite-recovery-feedback.error { color:#fca5a5; }
+  .lite-recovery-feedback.success { color:var(--success); }
+  .lite-recovery-feedback.error { color:var(--destructive); }
   .lite-mode-error { margin:0; font-size:11px; color:var(--destructive); }
   @property --traffic-up-share {
     syntax: '<percentage>';
@@ -646,16 +693,13 @@
 
   .lite-power-orbit.idle .lite-total-traffic {
     color: var(--muted-foreground);
-    opacity: 0.72;
   }
 
   .lite-power-orbit.unsupported .lite-total-traffic {
-    opacity: 0.45;
+    opacity: 0.65;
   }
 
   .lite-traffic-ring {
-    --traffic-up: #16A34A;
-    --traffic-down: #2563EB;
     --traffic-up-share: 50%;
     position: absolute;
     top: 20px;
@@ -681,11 +725,6 @@
     inset: 4.5px;
     border-radius: 50%;
     background: var(--background);
-  }
-
-  :global(.dark) .lite-traffic-ring {
-    --traffic-up: #4ADE80;
-    --traffic-down: #60A5FA;
   }
 
   .lite-power-orbit.idle .lite-traffic-ring {
@@ -792,36 +831,33 @@
   .lite-total-up {
     left: 0;
     justify-content: flex-end;
-    color: var(--success);
+    color: var(--traffic-up);
     text-align: right;
   }
 
   .lite-total-down {
     right: 0;
     justify-content: flex-start;
-    color: #2563EB;
+    color: var(--traffic-down);
     text-align: left;
   }
-
-  :global(.dark) .lite-total-up { color: #4ADE80; }
-  :global(.dark) .lite-total-down { color: #60A5FA; }
 
   .lite-power-orbit.idle .lite-total-up,
   .lite-power-orbit.idle .lite-total-down {
     color: var(--muted-foreground);
-    opacity: 0.54;
+    opacity: 0.82;
   }
 
   .lite-power-orbit.unsupported .lite-total-up,
   .lite-power-orbit.unsupported .lite-total-down {
-    opacity: 0.38;
+    opacity: 0.55;
   }
 
   .lite-live-rates {
     position: absolute;
     top: 188px;
     left: 50%;
-    width: 184px;
+    width: 196px;
     transform: translateX(-50%);
     z-index: 4;
     display: grid;
@@ -831,7 +867,7 @@
     pointer-events: none;
     font-family: var(--font-mono, monospace);
     font-variant-numeric: tabular-nums;
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 600;
     color: var(--muted-foreground);
   }
@@ -843,28 +879,25 @@
     align-items: center;
     gap: 4px;
     white-space: nowrap;
-    opacity: 0.72;
+    opacity: 0.85;
   }
 
   .lite-live-up { justify-content: flex-end; }
   .lite-live-down { justify-content: flex-start; }
 
   .lite-power-orbit.on .lite-live-up {
-    color: var(--success);
-    opacity: 0.94;
+    color: var(--traffic-up);
+    opacity: 1;
   }
 
   .lite-power-orbit.on .lite-live-down {
-    color: #2563EB;
-    opacity: 0.94;
+    color: var(--traffic-down);
+    opacity: 1;
   }
-
-  :global(.dark) .lite-power-orbit.on .lite-live-up { color: #4ADE80; }
-  :global(.dark) .lite-power-orbit.on .lite-live-down { color: #60A5FA; }
 
   .lite-power-orbit.unsupported .lite-live-up,
   .lite-power-orbit.unsupported .lite-live-down {
-    opacity: 0.38;
+    opacity: 0.55;
   }
 
   .lite-metric-help {

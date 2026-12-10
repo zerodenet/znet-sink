@@ -167,7 +167,28 @@
   <header>
     <div class="heading"><h2>端点</h2><span class="count">{view.catalog?.endpoints.length ?? '—'}</span></div>
     {#if (view.catalog && catalogSupported(view.catalog)) || userEndpoints.length}
-      <label class="search"><Search size={15} aria-hidden="true" /><Input class="pl-8" aria-label="搜索端点" placeholder="搜索端点" bind:value={query} /></label>
+      <div class="search">
+        <Search size={15} aria-hidden="true" />
+        <Input
+          class="pl-8 pr-7"
+          aria-label="搜索端点"
+          placeholder="搜索端点"
+          bind:value={query}
+          onkeydown={(event) => { if (event.key === 'Escape' && query) { event.stopPropagation(); query = ''; } }}
+        />
+        {#if query}
+          <button
+            data-slot="surface-button"
+            type="button"
+            class="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex size-4.5 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground text-xs leading-none cursor-pointer"
+            aria-label="清除搜索"
+            title="清除搜索"
+            onclick={() => (query = '')}
+          >
+            ×
+          </button>
+        {/if}
+      </div>
     {/if}
     <div class="toolbar">
       <span class="panel-status" class:failed={!!panelError} class:confirmed={!!view.result && !panelError}
@@ -213,7 +234,12 @@
         {/each}
 
         {#if !endpoints.length && !userEndpoints.length}
-          <p class="empty">{query ? '无匹配端点' : '当前内核配置没有声明端点'}</p>
+          <div class="empty">
+            <p>{query ? '无匹配端点' : '当前内核配置没有声明端点'}</p>
+            {#if query}
+              <Button variant="outline" size="sm" onclick={() => (query = '')}>清除搜索</Button>
+            {/if}
+          </div>
         {/if}
       </div>
     {:else if view.loading && !userEndpoints.length}<p class="empty">正在读取内核端点目录…</p>

@@ -232,7 +232,25 @@
       </Segmented.Root>
       <div class="toolbar-search">
         <span class="search-icon"><Search class="size-4" /></span>
-        <Input bind:value={query} class="pl-8" aria-label="搜索配置" placeholder="搜索配置名称或订阅地址" />
+        <Input
+          bind:value={query}
+          onkeydown={(event) => { if (event.key === 'Escape' && query) { event.stopPropagation(); query = ''; } }}
+          class="pl-8 pr-7"
+          aria-label="搜索配置"
+          placeholder="搜索配置名称或订阅地址"
+        />
+        {#if query}
+          <button
+            data-slot="surface-button"
+            type="button"
+            class="search-clear"
+            aria-label="清除搜索"
+            title="清除搜索"
+            onclick={() => (query = '')}
+          >
+            ×
+          </button>
+        {/if}
       </div>
       <div class="toolbar-actions">
         <Button
@@ -276,7 +294,17 @@
       {#if loading}
         <p class="empty">正在加载配置…</p>
       {:else if !filtered.length}
-        <p class="empty">{entries.length ? '没有匹配的配置' : '还没有配置，可添加本地文件、JSON 或订阅。'}</p>
+        <div class="empty">
+          <p>{entries.length ? '没有匹配的配置' : '还没有配置，可添加本地文件、JSON 或订阅。'}</p>
+          {#if entries.length && (query || kind !== 'all')}
+            <Button variant="outline" size="sm" onclick={() => { query = ''; kind = 'all'; }}>清除筛选</Button>
+          {:else if !entries.length && canEdit}
+            <Button size="sm" onclick={() => (showCreate = true)}>
+              <Plus class="size-3.5" />
+              <span>立即添加配置</span>
+            </Button>
+          {/if}
+        </div>
       {:else}
         <div class="config-list">
           {#each filtered as entry (entry.id)}
@@ -527,7 +555,10 @@
   .toolbar-actions { display: flex; align-items: center; gap: 4px; }
   .toolbar-search { position: relative; max-width: 320px; flex: 1 1 130px; margin-left: auto; }
   .search-icon { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); color: var(--muted-foreground); pointer-events: none; }
+  .search-clear { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 18px; height: 18px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; line-height: 1; color: var(--muted-foreground); cursor: pointer; }
+  .search-clear:hover { background: var(--muted); color: var(--foreground); }
   .list-shell { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 14px 16px; }
+  .empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 36px 16px; color: var(--muted-foreground); font-size: 12.5px; text-align: center; }
   .config-list {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 276px), 336px));

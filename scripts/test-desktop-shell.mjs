@@ -180,7 +180,7 @@ assert.ok(
   'the Pro config editor must read and update the active ProxyConfig directly',
 );
 assert.ok(
-  overviewTab.includes("store.activeTab = 'nodes'") &&
+  (overviewTab.includes("store.openTab('nodes')") || overviewTab.includes("store.activeTab = 'nodes'")) &&
     overviewTab.includes('当前节点') &&
     overviewTab.includes('routeFinalOutbound(activeProxyConfig?.content)') &&
     overviewTab.includes('parseNodeName(resolved.leafTag)') &&

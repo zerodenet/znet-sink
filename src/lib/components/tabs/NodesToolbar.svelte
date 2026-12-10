@@ -88,9 +88,22 @@
       <Input
         value={searchQuery}
         oninput={(event) => onSearchQueryChange((event.currentTarget as HTMLInputElement).value)}
+        onkeydown={(event) => { if (event.key === 'Escape' && searchQuery) { event.stopPropagation(); onSearchQueryChange(''); } }}
         placeholder={'搜索节点'}
-        class="w-full pl-8"
+        class="w-full pl-8 pr-7"
       />
+      {#if searchQuery}
+        <button
+          data-slot="surface-button"
+          type="button"
+          class="search-clear"
+          aria-label="清除搜索"
+          title="清除搜索"
+          onclick={() => onSearchQueryChange('')}
+        >
+          ×
+        </button>
+      {/if}
     </div>
 
     <div class="toolbar-actions">
@@ -315,8 +328,31 @@
     position: absolute;
     left: 8px;
     color: var(--muted-foreground);
-    opacity: 0.4;
+    opacity: 0.65;
     pointer-events: none;
+  }
+
+  .search-clear {
+    position: absolute;
+    right: 6px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 18px;
+    height: 18px;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 13px;
+    line-height: 1;
+    color: var(--muted-foreground);
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease;
+  }
+
+  .search-clear:hover {
+    background: var(--muted);
+    color: var(--foreground);
   }
 
   .probe-controls {
@@ -330,6 +366,8 @@
     width: 96px;
     height: var(--control-height);
     flex: none;
+    display: flex;
+    align-items: center;
   }
 
   :global(.probe-action svg) {

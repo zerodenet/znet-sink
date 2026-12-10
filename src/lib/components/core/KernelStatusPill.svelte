@@ -118,14 +118,10 @@
     line-height: 1;
   }
 
-  /* Tone-specific accents on the label color */
-  .kernel-pill.tone-on .pill-label { color: #16A34A; }
+  /* Tone-specific accents on the label color (theme-calibrated WCAG AA) */
+  .kernel-pill.tone-on .pill-label { color: var(--success); }
   .kernel-pill.tone-listening .pill-label,
-  .kernel-pill.tone-busy .pill-label { color: #D97706; }
+  .kernel-pill.tone-busy .pill-label { color: var(--warning); }
   .kernel-pill.tone-error .pill-label { color: var(--destructive); }
   .kernel-pill.tone-off .pill-label { color: var(--muted-foreground); }
-
-  :global(.dark) .kernel-pill.tone-on .pill-label { color: #4ADE80; }
-  :global(.dark) .kernel-pill.tone-listening .pill-label,
-  :global(.dark) .kernel-pill.tone-busy .pill-label { color: #FBBF24; }
 </style>

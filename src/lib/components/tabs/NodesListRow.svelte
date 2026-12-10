@@ -67,7 +67,7 @@
     </span>
 
     <div class="node-info">
-      <span class="node-name {isActive ? 'active-name' : ''}">
+      <span class="node-name {isActive ? 'active-name' : ''}" title={node.cleanName || node.name}>
         {#if node.flagCode}
           <span
             class="node-country-flag fi fi-{node.flagCode.toLowerCase()}"

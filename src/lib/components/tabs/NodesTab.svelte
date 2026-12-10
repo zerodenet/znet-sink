@@ -23,7 +23,7 @@
   import NodesListRow from '$lib/components/tabs/NodesListRow.svelte';
   import NodesToolbar from '$lib/components/tabs/NodesToolbar.svelte';
   import { nodeInventory, globalTargetReason } from './nodes-inventory';
-  import { isUrlTestGroup } from '$lib/components/tabs/nodes-display-preferences.svelte';
+  import { isUrlTestGroup, nodesDisplayPreferences } from '$lib/components/tabs/nodes-display-preferences.svelte';
   import { error as toastError } from '$lib/services/toast.svelte';
   import {
     collectProbingPolicyNodeTags,
@@ -786,10 +786,19 @@
               当前配置不包含节点。请在“配置”页导入一份包含 outbounds 的代理配置。
             {/if}
           </span>
-          <Button variant="link" size="sm"  onclick={() => (store.activeTab = 'profiles')}>前往代理配置页</Button>
+          <Button variant="link" size="sm" onclick={() => store.openTab('profiles')}>前往代理配置页</Button>
         {:else}
           <span class="empty-text">当前筛选隐藏了全部节点</span>
-          <span class="empty-hint">可能已开启「隐藏超时节点」，或当前分组暂无可用节点。</span>
+          <span class="empty-hint">
+            {nodesDisplayPreferences.hideTimeout
+              ? '当前已开启「隐藏超时节点」，可恢复显示全部节点。'
+              : '当前分组暂无可用节点。'}
+          </span>
+          {#if nodesDisplayPreferences.hideTimeout}
+            <Button variant="outline" size="sm" onclick={() => nodesDisplayPreferences.setHideTimeout(false)}>
+              显示超时节点
+            </Button>
+          {/if}
         {/if}
       </div>
     {:else}
@@ -902,26 +911,25 @@
     align-items: center;
     justify-content: center;
     gap: 8px;
-    opacity: 0.5;
     padding: 24px;
   }
 
   .empty-icon {
     color: var(--muted-foreground);
-    opacity: 0.4;
+    opacity: 0.65;
   }
 
   .empty-text {
-    font-size: 12px;
-    color: var(--muted-foreground);
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--foreground);
   }
 
   .empty-hint {
-    font-size: 11.5px;
+    font-size: 12px;
     line-height: 1.5;
     color: var(--muted-foreground);
-    opacity: 0.7;
-    max-width: 280px;
+    max-width: 300px;
     text-align: center;
   }
 

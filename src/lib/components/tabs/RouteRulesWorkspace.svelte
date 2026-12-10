@@ -961,7 +961,7 @@
   >
     <div class="panel-header">
       <div class="header-meta">
-        <span class="profile-name">
+        <span class="profile-name" title={view.snapshot?.configName ?? '客户端路由规则'}>
           {view.snapshot?.configName ?? '客户端路由规则'}
         </span>
         {#if view.snapshot || view.userSnapshot}
@@ -988,7 +988,25 @@
       {#if totalRuleCount > 0}
         <div class="toolbar-search">
           <span class="search-icon" aria-hidden="true"><Search class="size-3.5" /></span>
-          <Input bind:value={searchQuery} class="pl-8" aria-label="搜索路由规则" placeholder="搜索条件、目标或序号" />
+          <Input
+            bind:value={searchQuery}
+            onkeydown={(event) => { if (event.key === 'Escape' && searchQuery) { event.stopPropagation(); searchQuery = ''; } }}
+            class="pl-8 pr-7"
+            aria-label="搜索路由规则"
+            placeholder="搜索条件、目标或序号"
+          />
+          {#if searchQuery}
+            <button
+              data-slot="surface-button"
+              type="button"
+              class="absolute right-1.5 top-1/2 -translate-y-1/2 inline-flex size-4.5 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground text-xs leading-none cursor-pointer"
+              aria-label="清除搜索"
+              title="清除搜索"
+              onclick={() => (searchQuery = '')}
+            >
+              ×
+            </button>
+          {/if}
         </div>
       {/if}
 
