@@ -11,15 +11,23 @@ use super::{monitor::spawn_monitor, spawn::spawn_core_child, status::refresh_loc
 
 fn start_inner(app_handle: AppHandle, state: State<'_, AppState>) -> AppResult<CoreProcessStatus> {
     crate::mobile_host::require_desktop_runtime("core_process_start")?;
-    let monitor_generation = {
+    let (monitor_generation, cleanup) = {
         let mut process = lock(state.runtime_host().process(), "core_process")?;
-        refresh_locked_status(&mut process, state.inner())?;
+        let cleanup = refresh_locked_status(&mut process, state.inner())?;
         if process.child.is_some() {
-            return Ok(process.status.clone());
+            let status = process.status.clone();
+            drop(process);
+            if let Some(cleanup) = cleanup {
+                cleanup.run(state.inner());
+            }
+            return Ok(status);
         }
         // Invalidate an older restart loop before bootstrap/validation can fail.
-        state.next_core_process_monitor_generation()
+        (state.next_core_process_monitor_generation(), cleanup)
     };
+    if let Some(cleanup) = cleanup {
+        cleanup.run(state.inner());
+    }
     // Every managed source uses the same non-secret bootstrap. The selected
     // configuration is applied over the bound control connection after readiness.
     core_config::prepare_bootstrap(state.inner())?;
@@ -57,11 +65,16 @@ fn start_inner(app_handle: AppHandle, state: State<'_, AppState>) -> AppResult<C
         return Err(AppError::invalid_argument(error));
     }
 
-    {
+    let pre_spawn_cleanup = {
         let mut process = lock(state.runtime_host().process(), "core_process")?;
-        refresh_locked_status(&mut process, state.inner())?;
+        let cleanup = refresh_locked_status(&mut process, state.inner())?;
         if process.child.is_some() {
-            return Ok(process.status.clone());
+            let status = process.status.clone();
+            drop(process);
+            if let Some(cleanup) = cleanup {
+                cleanup.run(state.inner());
+            }
+            return Ok(status);
         }
 
         // Supersede the previous watchdog before clearing the Stopped exit
@@ -83,6 +96,10 @@ fn start_inner(app_handle: AppHandle, state: State<'_, AppState>) -> AppResult<C
             exit_reason: None,
             last_error: None,
         };
+        cleanup
+    };
+    if let Some(cleanup) = pre_spawn_cleanup {
+        cleanup.run(state.inner());
     }
 
     // Pre-check the local proxy port before spawning. If something else

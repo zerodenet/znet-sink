@@ -284,10 +284,25 @@ pub(crate) async fn apply(
                 runtime_apply::ApplyStatus::Succeeded => {
                     record.receipt.runtime_confirmed = true;
                     record.receipt.phase = RestorePhase::Confirmed;
+                    record.receipt.apply_identity = outcome
+                        .core_instance_id
+                        .map(|core_instance_id| RuntimeReceipt { core_instance_id });
                     record.receipt.endpoint =
                         network_endpoint::get(&record.binding.target.endpoint_id, options)
                             .await
                             .ok();
+                    if record.receipt.apply_identity.is_none() {
+                        record.receipt.apply_identity = record
+                            .receipt
+                            .endpoint
+                            .as_ref()
+                            .and_then(|e| e.get("core_instance_id"))
+                            .and_then(Value::as_str)
+                            .filter(|id| !id.is_empty())
+                            .map(|id| RuntimeReceipt {
+                                core_instance_id: id.to_string(),
+                            });
+                    }
                     record.receipt.message = "已恢复端点默认配置并应用至运行内核".into();
                 }
                 runtime_apply::ApplyStatus::NotSubmitted => {
@@ -327,6 +342,15 @@ pub(crate) async fn reconcile(
         .cloned()
         .ok_or_else(|| conflict("未找到指定恢复操作记录"))?;
     if let Ok(endpoint) = network_endpoint::get(&record.binding.target.endpoint_id, options).await {
+        if record.receipt.apply_identity.is_none() {
+            record.receipt.apply_identity = endpoint
+                .get("core_instance_id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map(|id| RuntimeReceipt {
+                    core_instance_id: id.to_string(),
+                });
+        }
         record.receipt.endpoint = Some(endpoint);
         if record.receipt.local_saved {
             record.receipt.runtime_confirmed = true;

@@ -316,6 +316,7 @@ pub async fn gui_tun_enable(
     state
         .runtime_host()
         .remember_tun_state(status.enabled && !status.managed_by_config);
+    crate::capture::dns::wake();
     crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
     Ok(status)
 }
@@ -335,6 +336,7 @@ pub async fn gui_tun_recover(
     )
     .await;
     if result.is_ok() {
+        crate::capture::dns::wake();
         crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
     }
     result
@@ -357,6 +359,7 @@ pub async fn gui_tun_disable(
     )
     .await;
     if result.is_ok() {
+        crate::capture::dns::wake();
         crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
     }
     result
@@ -817,9 +820,10 @@ pub async fn gui_set_mode(
 pub async fn gui_dns_lookup(
     state: State<'_, AppState>,
     hostname: String,
+    record_type: Option<String>,
 ) -> AppResult<serde_json::Value> {
     let opts = default_opts(state.inner());
-    ZeroAdapter::new().dns_lookup(hostname, opts).await
+    zero::commands::dns_lookup_with_record_type(hostname, record_type, Some(opts)).await
 }
 
 #[cfg(feature = "tool-dns")]

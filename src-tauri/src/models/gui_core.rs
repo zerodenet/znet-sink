@@ -591,6 +591,13 @@ pub enum GuiEventData {
     StackStatus(GuiStackStatusEvent),
     /// IPC client connection lifecycle (v0.0.11+)
     IpcStatus(GuiIpcStatusEvent),
+    /// Zero v2 endpoint, DNS, passive relay, packet route & device load observations
+    EndpointStateChanged(Value),
+    EndpointStatsSampled(Value),
+    DnsQueryCompleted(Value),
+    PassiveRelayHealthChanged(Value),
+    DeviceLoadSampled(Value),
+    PacketRouteClosed(Value),
     Unknown(GuiUnknownEvent),
 }
 

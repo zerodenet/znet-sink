@@ -36,7 +36,10 @@ pub(crate) async fn restore_app_tun_after_core_transition_with_desired(
 ) -> AppResult<()> {
     let app_config = state.get_app_config()?;
     let desired = desired_enabled.unwrap_or(app_config.system_proxy.tun.enabled);
-    let options = core_config::ipc_options_from_app_config(&app_config.core);
+    let mut options = core_config::ipc_options_from_app_config(&app_config.core);
+    if let Some((_, socket)) = state.runtime_host().owned_endpoint() {
+        options.socket = Some(socket);
+    }
     restore_app_tun(state, app_config.system_proxy.tun, desired, options).await
 }
 
@@ -50,6 +53,8 @@ pub(crate) async fn restore_app_tun(
         return Ok(());
     }
 
+    let start_generation = state.runtime_host().generation();
+    let start_owned = state.runtime_host().owned_endpoint();
     let timeout = restoration_timeout(&options)?;
     let (mut app_for_tun, active) = state.snapshot_app_and_active()?;
     app_for_tun.system_proxy.tun = tun;
@@ -62,7 +67,13 @@ pub(crate) async fn restore_app_tun(
         TUN_RESTORE_INTERVAL,
     )
     .await?;
-    state.runtime_host().remember_tun_state(true);
+    // Only record runtime TUN state if the managed kernel instance has not
+    // rotated to a newer generation while TUN restoration was in flight.
+    let same_instance = state.runtime_host().generation() == start_generation
+        && (start_owned.is_none() || state.runtime_host().owned_endpoint() == start_owned);
+    if same_instance {
+        state.runtime_host().remember_tun_state(true);
+    }
     Ok(())
 }
 

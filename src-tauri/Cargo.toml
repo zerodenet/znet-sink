@@ -66,9 +66,9 @@ windows-sys = { version = "0.61", features = [
 tauri-plugin-dialog = "2.7.1"
 tauri-plugin-notification = "2"
 dirs = "6.0.0"
-zero-rule = { git = "https://github.com/zerodenet/core.git", rev = "817a2bc2850e38aebb4e2051846381f42d3c033e" }
-zero-api = { git = "https://github.com/zerodenet/core.git", rev = "817a2bc2850e38aebb4e2051846381f42d3c033e" }
-zero-config = { git = "https://github.com/zerodenet/core.git", rev = "817a2bc2850e38aebb4e2051846381f42d3c033e" }
+zero-rule = { git = "https://github.com/zerodenet/core.git", rev = "7f733f915015074b2c630fecadc6416681cc0e02" }
+zero-api = { git = "https://github.com/zerodenet/core.git", rev = "7f733f915015074b2c630fecadc6416681cc0e02" }
+zero-config = { git = "https://github.com/zerodenet/core.git", rev = "7f733f915015074b2c630fecadc6416681cc0e02" }
 tauri-plugin-clipboard-manager = { version = "2", default-features = false }
 libc = "0.2"
 

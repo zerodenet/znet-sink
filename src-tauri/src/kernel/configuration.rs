@@ -71,6 +71,17 @@ impl BoundControl {
             .await?;
         super::zero::runtime::parse_tun_status(value.get("tun_status").unwrap_or(&value))
     }
+    pub(crate) async fn capabilities(
+        &self,
+    ) -> AppResult<crate::models::gui_core::GuiZeroCapabilities> {
+        let value = self
+            .call(json!({"type":"query","request":{"capabilities":{}}}))
+            .await?;
+        Ok(parsing::parse_capabilities(
+            value.get("capabilities").unwrap_or(&value),
+            None,
+        ))
+    }
     pub(crate) async fn apply(&self, config: Value) -> AppResult<RuntimeIdentity> {
         let result = self
             .call(json!({"type":"command","method":"config.apply_runtime","params":{"config":config}}))

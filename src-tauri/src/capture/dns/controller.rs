@@ -2,6 +2,19 @@ use super::preflight::{effective_dns, explicit_upstreams, probe};
 use super::*;
 use crate::kernel::zero::{queries, runtime::observe_tun_once};
 use crate::models::core::CoreIpcOptions;
+use std::sync::OnceLock;
+
+static WAKE: OnceLock<tokio::sync::Notify> = OnceLock::new();
+
+fn wake_notify() -> &'static tokio::sync::Notify {
+    WAKE.get_or_init(tokio::sync::Notify::new)
+}
+
+/// Immediately wake the DNS capture controller after a TUN or core lifecycle
+/// event instead of waiting for the next background fallback tick.
+pub(crate) fn wake() {
+    wake_notify().notify_one();
+}
 
 async fn owned_runtime(
     pid: u32,
@@ -218,7 +231,15 @@ pub(crate) fn spawn(app: tauri::AppHandle) {
         let mut probe_retries: Option<(Target, std::time::Instant, u8)> = None;
         let mut unhealthy_since: Option<std::time::Instant> = None;
         loop {
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            let poll_interval = if probe_retries.is_some() || unhealthy_since.is_some() {
+                std::time::Duration::from_secs(2)
+            } else {
+                std::time::Duration::from_secs(5)
+            };
+            tokio::select! {
+                _ = tokio::time::sleep(poll_interval) => {}
+                _ = wake_notify().notified() => {}
+            }
             let state = app.state::<crate::state::app_state::AppState>();
             if state.is_shutting_down() {
                 break;

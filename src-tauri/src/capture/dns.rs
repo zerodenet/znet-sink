@@ -15,7 +15,7 @@ mod controller;
 mod helper;
 mod platform;
 mod preflight;
-pub(crate) use controller::spawn;
+pub(crate) use controller::{spawn, wake};
 #[cfg(test)]
 mod tests;
 

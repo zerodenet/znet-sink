@@ -3,6 +3,16 @@ import type { GuiZeroCapabilities } from '$lib/types/gui-api';
 
 // Public Zero V1 payloads retain their wire names; endpoint IDs are opaque.
 export interface EndpointDirections { inbound: boolean; outbound: boolean }
+export interface EndpointRecovery {
+  network_generation: number;
+  reconciled_network_generation?: number | null;
+  phase: 'recovering' | 'retrying' | 'recovered' | string;
+  reason?: string | null;
+  observed_at_unix_ms: number;
+  retry_after_ms?: number | null;
+  error?: string | null;
+}
+
 export interface NetworkEndpoint {
   endpoint_id: string;
   tag: string;
@@ -31,6 +41,7 @@ export interface NetworkEndpoint {
   observed_at_unix_ms: number;
   started_at_unix_ms: number | null;
   counters: Record<string, number | null>;
+  recovery?: EndpointRecovery | null;
   last_error: { code?: string; message: string; cause?: string } | null;
 }
 export interface EndpointCatalog {

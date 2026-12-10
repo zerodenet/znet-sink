@@ -205,6 +205,7 @@
   let removeServerError = $state('');
   let pendingTypeSwitch = $state<{ nextType: DnsServerType; lostDetour: string } | null>(null);
   let queryDomain = $state('');
+  let queryRecordType = $state<'BOTH' | 'A' | 'AAAA'>('BOTH');
   let dryRunResult = $state<DnsDryRunResult | null>(null);
   let liveLookupLoading = $state(false);
   let liveLookupError = $state('');
@@ -767,7 +768,7 @@
     liveLookupError = '';
     liveLookupResult = null;
     try {
-      liveLookupResult = await guiDnsLookup(host);
+      liveLookupResult = await guiDnsLookup(host, queryRecordType);
     } catch (cause) {
       liveLookupError = getAppErrorMessage(cause, '运行中内核 DNS 查询失败');
     } finally {
@@ -1685,6 +1686,11 @@
             aria-label="试算或查询域名"
             onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); runDryRun(); } }}
           />
+          <SegmentedControl.Root value={queryRecordType} onValueChange={(v) => { if (v === 'A' || v === 'AAAA' || v === 'BOTH') queryRecordType = v; }} aria-label="查询记录类型">
+            <SegmentedControl.Item value="BOTH">A+AAAA</SegmentedControl.Item>
+            <SegmentedControl.Item value="A">A</SegmentedControl.Item>
+            <SegmentedControl.Item value="AAAA">AAAA</SegmentedControl.Item>
+          </SegmentedControl.Root>
           <Button type="button" variant="outline" size="sm" onclick={runDryRun} disabled={!queryDomain.trim()}>本地试算</Button>
           <Button type="button" variant="outline" size="sm" onclick={runLiveLookup} disabled={!queryDomain.trim() || liveLookupLoading}>
             {liveLookupLoading ? '查询中…' : '真实查询'}
@@ -1712,12 +1718,38 @@
             <div>{liveLookupError}</div>
           </div>
         {:else if liveLookupResult}
+          {@const addresses = Array.isArray(liveLookupResult.resolved_addresses) ? liveLookupResult.resolved_addresses.map(String) : []}
+          {@const selectedServer = typeof liveLookupResult.selected_server === 'string' ? liveLookupResult.selected_server : null}
+          {@const effectiveOutbound = typeof liveLookupResult.effective_outbound === 'string' ? liveLookupResult.effective_outbound : null}
+          {@const selectionSource = typeof liveLookupResult.selection_source === 'string' ? liveLookupResult.selection_source : null}
+          {@const cacheHit = typeof liveLookupResult.cache_hit === 'boolean' ? liveLookupResult.cache_hit : null}
+          {@const fallbackUsed = typeof liveLookupResult.fallback_used === 'boolean' ? liveLookupResult.fallback_used : null}
+          {@const lookupErr = typeof liveLookupResult.error === 'string' ? liveLookupResult.error : null}
           <div class="dns-test-result" data-testid="dns-live-result">
             <div class="dns-test-result-head">
-              <span class="capability-note-category">内核真实查询结果</span>
-              <strong>{queryDomain.trim()}</strong>
+              <span class="capability-note-category">
+                内核真实查询结果{typeof liveLookupResult.record_type === 'string' ? ` · ${liveLookupResult.record_type}` : ''}
+                {cacheHit === true ? ' · 命中缓存' : cacheHit === false ? ' · 实时出站' : ''}
+              </span>
+              <strong>{typeof liveLookupResult.hostname === 'string' ? liveLookupResult.hostname : queryDomain.trim()}</strong>
             </div>
-            <pre class="live-result-pre">{JSON.stringify(liveLookupResult, null, 2)}</pre>
+            {#if addresses.length > 0}
+              <div>解析结果：<code>{addresses.join(', ')}</code></div>
+            {:else if lookupErr}
+              <div>查询失败：{lookupErr}</div>
+            {/if}
+            {#if selectedServer || effectiveOutbound || selectionSource}
+              <div>
+                {#if selectedServer}命中服务器：<code>{selectedServer}</code>{/if}
+                {#if effectiveOutbound} · 实际出站：<code>{effectiveOutbound}</code>{/if}
+                {#if selectionSource} · 归因：<code>{selectionSource}</code>{/if}
+                {#if fallbackUsed === true} · 已触发回退{/if}
+              </div>
+            {/if}
+            <details class="live-result-raw">
+              <summary>原始诊断数据</summary>
+              <pre class="live-result-pre">{JSON.stringify(liveLookupResult, null, 2)}</pre>
+            </details>
           </div>
         {/if}
       </section>

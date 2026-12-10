@@ -3,10 +3,12 @@
 use crate::errors::{AppError, AppResult};
 use crate::kernel::configuration::BoundControl;
 use crate::kernel::zero::{queries::KernelRuntimeIdentity, runtime};
-use crate::models::{core::CoreIpcOptions, zero_runtime::GuiTunStatus};
+use crate::models::{
+    core::CoreIpcOptions, gui_core::GuiZeroCapabilities, zero_runtime::GuiTunStatus,
+};
 use crate::state::app_state::AppState;
 use serde_json::{json, Value};
-use std::{future::Future, sync::Mutex, time::Duration};
+use std::{collections::BTreeSet, future::Future, net::IpAddr, sync::Mutex, time::Duration};
 
 mod parameters;
 use parameters::{matches, matches_plan};
@@ -17,6 +19,7 @@ pub(crate) struct Snapshot {
 }
 trait Backend: Sync {
     fn snapshot(&self) -> impl Future<Output = AppResult<Snapshot>> + Send;
+    fn supports_live_reload_under_tun(&self) -> impl Future<Output = bool> + Send;
     fn apply(
         &self,
         config: &Value,
@@ -63,6 +66,13 @@ impl Backend for Live<'_> {
         let tun = pinned.control.tun_status().await?;
         owned_identity(&identity, &pinned.control.identity().await?)?;
         Ok(Snapshot { identity, tun })
+    }
+    async fn supports_live_reload_under_tun(&self) -> bool {
+        self.pinned
+            .control
+            .capabilities()
+            .await
+            .is_ok_and(|caps| capabilities_support_live_reload_under_tun(&caps))
     }
     async fn apply(&self, config: &Value) -> AppResult<KernelRuntimeIdentity> {
         let pinned = &self.pinned;
@@ -295,6 +305,91 @@ async fn transition(
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
+/// Modern Zero v2 kernels reconcile endpoints, outbounds, inbounds, and
+/// detour-bound DNS atomically under a live command-managed TUN without
+/// needing a client-orchestrated TUN stop/start cycle. Older kernels fall
+/// back conservatively to rebuilding TUN on any network section change.
+pub(crate) fn capabilities_support_live_reload_under_tun(caps: &GuiZeroCapabilities) -> bool {
+    let v2_control = caps.contracts.as_ref().is_some_and(|contracts| {
+        contracts.control_api.minimum_supported <= 2 && contracts.control_api.current >= 2
+    });
+    if !v2_control {
+        return false;
+    }
+    let has = |code: &str| caps.features.iter().any(|feature| feature == code);
+    has("network_endpoint_orchestration_lifecycle_v1") && has("tun_runtime_egress_reconciliation")
+}
+
+/// Extract the exact DNS footprint that affects Zero's TUN physical bypass
+/// routes (`uses_system_dns` + direct non-detour upstream IP addresses).
+/// Only `servers` is inspected so new `dispatch` / `policy` fields never cause
+/// false-positive TUN rebuilds, while matching Zero's `tun_route_exclusion_addresses`.
+fn direct_dns_route_footprint(config: &Value) -> Option<(bool, BTreeSet<IpAddr>)> {
+    let Some(dns_value) = config.pointer("/runtime/dns") else {
+        return Some((true, BTreeSet::new()));
+    };
+    if dns_value.is_null() {
+        return Some((true, BTreeSet::new()));
+    }
+    let servers_value = dns_value.get("servers")?;
+    let servers: std::collections::BTreeMap<String, zero_config::DnsServerConfig> =
+        serde_json::from_value(servers_value.clone()).ok()?;
+    let mut uses_system = false;
+    let mut exclusions = BTreeSet::new();
+    for server in servers.values() {
+        if server.detour().is_some() {
+            continue;
+        }
+        if matches!(server, zero_config::DnsServerConfig::System) {
+            uses_system = true;
+            continue;
+        }
+        let addresses = server.endpoint_addresses().ok()?;
+        exclusions.extend(addresses);
+    }
+    Some((uses_system, exclusions))
+}
+
+fn requires_tun_rebuild(
+    old: &Value,
+    next: &Value,
+    previous_tun: &Value,
+    candidate_tun: &Value,
+    live_reload_supported: bool,
+) -> bool {
+    if previous_tun != candidate_tun {
+        return true;
+    }
+    if !live_reload_supported {
+        return [
+            "/runtime/dns",
+            "/runtime/network",
+            "/endpoints",
+            "/outbounds",
+            "/inbounds",
+        ]
+        .iter()
+        .any(|path| old.pointer(path) != next.pointer(path));
+    }
+    if old.pointer("/runtime/network") != next.pointer("/runtime/network")
+        || old.pointer("/runtime/system_tun_task_limit")
+            != next.pointer("/runtime/system_tun_task_limit")
+    {
+        return true;
+    }
+    if old.pointer("/runtime/dns") != next.pointer("/runtime/dns") {
+        return match (
+            direct_dns_route_footprint(old),
+            direct_dns_route_footprint(next),
+        ) {
+            (Some(old_fp), Some(next_fp)) => old_fp != next_fp,
+            // Conservative fallback if either side is not a full DnsConfig.
+            _ => true,
+        };
+    }
+    false
+}
+
 async fn apply(
     backend: &impl Backend,
     confirmed: Option<(&Value, &Value)>,
@@ -310,18 +405,8 @@ async fn apply(
     if !matches_plan(&before.tun, previous) {
         return Err(pre_side_effect(conflict()));
     }
-    // Rule-only edits can use live reload. Rebuild capture when its plan,
-    // DNS bootstrap, execution resources or outbound carriers change.
-    let network_changed = [
-        "/runtime/dns",
-        "/runtime/network",
-        "/endpoints",
-        "/outbounds",
-        "/inbounds",
-    ]
-    .iter()
-    .any(|path| old.pointer(path) != next.pointer(path));
-    if !network_changed && previous == candidate {
+    let live_reload_supported = backend.supports_live_reload_under_tun().await;
+    if !requires_tun_rebuild(old, next, previous, candidate, live_reload_supported) {
         return backend.apply(next).await;
     }
     let mut expected = before.identity;
@@ -396,6 +481,7 @@ mod tests {
     struct Fake {
         enabled: Mutex<bool>,
         writes: Mutex<Vec<Value>>,
+        live_reload_supported: bool,
     }
 
     impl Backend for Fake {
@@ -414,6 +500,9 @@ mod tests {
                     ..Default::default()
                 },
             })
+        }
+        async fn supports_live_reload_under_tun(&self) -> bool {
+            self.live_reload_supported
         }
         async fn apply(&self, config: &Value) -> AppResult<KernelRuntimeIdentity> {
             self.writes.lock().unwrap().push(config.clone());
@@ -455,5 +544,90 @@ mod tests {
             vec![json!("stop"), new, candidate, old, previous]
         );
         assert!(*backend.enabled.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn modern_kernel_hot_reloads_endpoints_and_detour_dns_without_stopping_tun() {
+        let backend = Fake {
+            enabled: Mutex::new(true),
+            writes: Mutex::new(Vec::new()),
+            live_reload_supported: true,
+        };
+        let tun_plan = json!({"addr":"10.0.0.1/30","mtu":1400,"auto_route":false,"strict_route":false,"dual_stack":false,"dns_hijack":false,"include_cidrs":[],"exclude_cidrs":[]});
+        let old = json!({
+            "endpoints": [{"tag": "Mac-home", "enabled": true}],
+            "outbounds": [{"tag": "proxy-a"}],
+            "runtime": {
+                "dns": {
+                    "servers": {
+                        "alidns": {"type": "udp", "host": "223.5.5.5", "port": 53}
+                    },
+                    "default_server": "alidns"
+                }
+            }
+        });
+        let next = json!({
+            "endpoints": [
+                {"tag": "Mac-home", "enabled": false},
+                {"tag": "Starters", "enabled": true}
+            ],
+            "outbounds": [{"tag": "proxy-b"}],
+            "runtime": {
+                "dns": {
+                    "servers": {
+                        "alidns": {"type": "udp", "host": "223.5.5.5", "port": 53},
+                        "corp": {"type": "udp", "host": "192.168.1.180", "port": 53, "detour": "Starters"}
+                    },
+                    "default_server": "alidns",
+                    "dispatch": [{
+                        "condition": {"type": "domain_suffix", "values": ["starmerx.com"]},
+                        "server": "corp"
+                    }]
+                }
+            }
+        });
+
+        apply(&backend, Some((&old, &tun_plan)), &next, &tun_plan)
+            .await
+            .expect("modern kernel should live-reload without touching TUN");
+        assert_eq!(*backend.writes.lock().unwrap(), vec![next.clone()]);
+        assert!(*backend.enabled.lock().unwrap());
+
+        // Changing a direct (non-detour) DNS server IP must still rebuild TUN.
+        let mut direct_dns_changed = next.clone();
+        direct_dns_changed["runtime"]["dns"]["servers"]["alidns"]["host"] = json!("119.29.29.29");
+        backend.writes.lock().unwrap().clear();
+        apply(
+            &backend,
+            Some((&next, &tun_plan)),
+            &direct_dns_changed,
+            &tun_plan,
+        )
+        .await
+        .expect("direct DNS IP change should rebuild TUN cleanly");
+        assert_eq!(
+            *backend.writes.lock().unwrap(),
+            vec![json!("stop"), direct_dns_changed, tun_plan]
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_kernel_conservatively_rebuilds_tun_on_endpoint_changes() {
+        let backend = Fake {
+            enabled: Mutex::new(true),
+            writes: Mutex::new(Vec::new()),
+            live_reload_supported: false,
+        };
+        let tun_plan = json!({"addr":"10.0.0.1/30","mtu":1400,"auto_route":false,"strict_route":false,"dual_stack":false,"dns_hijack":false,"include_cidrs":[],"exclude_cidrs":[]});
+        let old = json!({"endpoints": [{"tag": "Mac-home", "enabled": true}]});
+        let next = json!({"endpoints": [{"tag": "Mac-home", "enabled": false}]});
+
+        apply(&backend, Some((&old, &tun_plan)), &next, &tun_plan)
+            .await
+            .expect("legacy kernel fallback should stop/apply/start TUN");
+        assert_eq!(
+            *backend.writes.lock().unwrap(),
+            vec![json!("stop"), next, tun_plan]
+        );
     }
 }

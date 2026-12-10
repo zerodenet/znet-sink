@@ -50,10 +50,16 @@ pub fn gui_event_type(source_event_type: &str) -> &'static str {
         "flow.snapshot" => "connection.snapshot",
         "policy.selected" => "policy.selected",
         "policy.probe.completed" => "policy.probeCompleted",
+        "policy.passive_relay_health.changed" => "policy.passiveRelayHealthChanged",
         "stats.sampled" => "traffic.sampled",
         "stats.scopes_sampled" => "traffic.scopesSampled",
         "stats.host_interfaces_sampled" => "traffic.hostInterfacesSampled",
+        "stats.device_load_sampled" => "deviceLoad.sampled",
         "stats.reset" => "traffic.reset",
+        "dns.query.completed" => "dns.queryCompleted",
+        "packet_route.closed" => "packetRoute.closed",
+        "endpoint.state_changed" => "endpoint.stateChanged",
+        "endpoint.stats_sampled" => "endpoint.statsSampled",
         // TUN virtual network interface
         "tun.started" | "tun.stopped" => "tun.statusChanged",
         "tun.error" => "tun.error",
@@ -115,10 +121,18 @@ fn normalize_payload(source_event_type: &str, payload: &Value) -> GuiEventData {
             .unwrap_or_else(|| {
                 unknown_payload("invalid policy.probe.completed event payload", payload)
             }),
+        "policy.passive_relay_health.changed" => {
+            GuiEventData::PassiveRelayHealthChanged(payload.clone())
+        }
         "stats.sampled" => GuiEventData::TrafficStats(parse_stats(payload)),
         "stats.scopes_sampled" | "stats.host_interfaces_sampled" | "stats.reset" => {
             GuiEventData::TrafficObservation(super::traffic::wire::exact(payload.clone()))
         }
+        "stats.device_load_sampled" => GuiEventData::DeviceLoadSampled(payload.clone()),
+        "dns.query.completed" => GuiEventData::DnsQueryCompleted(payload.clone()),
+        "packet_route.closed" => GuiEventData::PacketRouteClosed(payload.clone()),
+        "endpoint.state_changed" => GuiEventData::EndpointStateChanged(payload.clone()),
+        "endpoint.stats_sampled" => GuiEventData::EndpointStatsSampled(payload.clone()),
         // TUN virtual network interface events
         "tun.started" => GuiEventData::TunStatus(GuiTunStatusEvent {
             state: "started".to_string(),
@@ -339,5 +353,33 @@ mod tests {
         assert_eq!(event.members.len(), 2);
         assert!(!event.members[0].selected);
         assert!(event.members[1].selected);
+    }
+
+    #[test]
+    fn zero_v2_runtime_events_map_to_typed_gui_events() {
+        for (source_type, expected_gui_type) in [
+            ("endpoint.state_changed", "endpoint.stateChanged"),
+            ("endpoint.stats_sampled", "endpoint.statsSampled"),
+            ("dns.query.completed", "dns.queryCompleted"),
+            (
+                "policy.passive_relay_health.changed",
+                "policy.passiveRelayHealthChanged",
+            ),
+            ("stats.device_load_sampled", "deviceLoad.sampled"),
+            ("packet_route.closed", "packetRoute.closed"),
+        ] {
+            let normalized = super::normalize_event(&json!({
+                "event_type": source_type,
+                "payload": { "ok": true }
+            }));
+            assert_eq!(normalized.event_type, expected_gui_type);
+            assert!(
+                !matches!(
+                    normalized.payload,
+                    crate::models::gui_core::GuiEventData::Unknown(_)
+                ),
+                "event `{source_type}` should not fall back to Unknown"
+            );
+        }
     }
 }

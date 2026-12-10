@@ -25,12 +25,41 @@ pub(crate) fn refresh_status(state: &AppState) -> AppResult<CoreProcessStatus> {
     Ok(status)
 }
 
+#[must_use]
+pub(super) struct ExitCleanup {
+    stderr_handle: Option<std::thread::JoinHandle<()>>,
+    endpoint: Option<crate::models::core::CoreEndpoint>,
+}
+
+impl ExitCleanup {
+    /// Execute blocking or OS I/O cleanup **after** releasing `Host::process`
+    /// so slow stderr pipe closure or OS proxy calls can never block status
+    /// reads, endpoint lookups, or shutdown.
+    pub(super) fn run(self, state: &AppState) {
+        if let Some(handle) = self.stderr_handle {
+            let _ = std::thread::Builder::new()
+                .name("zero-stderr-reaper".into())
+                .spawn(move || {
+                    let _ = handle.join();
+                });
+        }
+        if let Some(endpoint) = self.endpoint {
+            crate::kernel::connection::reset_endpoint(&endpoint);
+        }
+        if let Err(error) = system_proxy_guard::disable_with_guard() {
+            state
+                .runtime_host()
+                .record_error(format!("proxy cleanup after core exit: {}", error.message));
+        }
+    }
+}
+
 pub(super) fn refresh_locked_status(
     process: &mut super::ManagedCoreProcess,
     state: &AppState,
-) -> AppResult<()> {
+) -> AppResult<Option<ExitCleanup>> {
     let Some(child) = process.child.as_mut() else {
-        return Ok(());
+        return Ok(None);
     };
 
     let pid = child.id();
@@ -52,18 +81,10 @@ pub(super) fn refresh_locked_status(
             process.status.exited_at_unix_ms = Some(crate::services::common::now_unix_ms());
             process.child = None;
 
-            if let Some(handle) = process.stderr_handle.take() {
-                let _ = handle.join();
-            }
-
-            if let Some(endpoint) = process.endpoint.take() {
-                crate::kernel::connection::reset_endpoint(&endpoint);
-            }
-            if let Err(error) = system_proxy_guard::disable_with_guard() {
-                state
-                    .runtime_host()
-                    .record_error(format!("proxy cleanup after core exit: {}", error.message));
-            }
+            let cleanup = ExitCleanup {
+                stderr_handle: process.stderr_handle.take(),
+                endpoint: process.endpoint.take(),
+            };
 
             let (level, message) =
                 if process.status.exit_reason == Some(CoreProcessExitReason::Crashed) {
@@ -99,10 +120,12 @@ pub(super) fn refresh_locked_status(
                     serde_json::json!({ "pid": pid, "exitCode": status.code(), "exitReason": process.status.exit_reason }),
                 ),
             );
+            Ok(Some(cleanup))
         }
         Ok(None) => {
             process.status.state = CoreProcessState::Running;
             process.status.pid = Some(pid);
+            Ok(None)
         }
         Err(error) => {
             process.status.state = CoreProcessState::Failed;
@@ -115,8 +138,7 @@ pub(super) fn refresh_locked_status(
                 format!("failed to poll core process: {error}"),
                 Some(serde_json::json!({ "pid": pid })),
             );
+            Ok(None)
         }
     }
-
-    Ok(())
 }

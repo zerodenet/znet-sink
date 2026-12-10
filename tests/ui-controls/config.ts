@@ -557,13 +557,28 @@ export const getConfigProxyNodes = async () => {
   return [{ tag: 'wg-a', protocol: 'wireguard', udp: true }, { tag: 'node-a', protocol: 'socks5' }];
 };
 export const guiInspectDnsEffectiveConfig = async () => { throw new Error('No kernel in UI fixture'); };
-export const guiDnsLookup = async (hostname: string) => ({
-  hostname,
-  addresses: hostname.endsWith('.internal') ? ['192.168.1.50'] : ['110.242.68.66'],
-  server: hostname.endsWith('.internal') ? 'office' : 'alidns',
-  egress: hostname.endsWith('.internal') ? 'Starters' : 'direct',
-  cached: false,
-});
+export const guiDnsLookup = async (hostname: string, recordType?: 'A' | 'AAAA' | 'BOTH') => {
+  const internal = hostname.endsWith('.internal');
+  const addresses = internal ? ['192.168.1.50'] : ['110.242.68.66'];
+  const server = internal ? 'office' : 'alidns';
+  const outbound = internal ? 'Starters' : 'direct';
+  return {
+    hostname,
+    record_type: recordType ?? 'BOTH',
+    terminal_status: 'succeeded',
+    resolved_addresses: addresses,
+    addresses,
+    count: addresses.length,
+    cache_hit: false,
+    cached: false,
+    selection_source: internal ? 'dispatch' : 'default',
+    selected_server: server,
+    server,
+    effective_outbound: outbound,
+    egress: outbound,
+    fallback_used: false,
+  };
+};
 export const getGuiZeroCapabilities = async () => {
   if (isCapabilitiesPanel()) return capabilityFixture();
   const params = new URLSearchParams(location.search);

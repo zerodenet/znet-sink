@@ -40,7 +40,31 @@ export function directionRequiresRestart(catalog: EndpointCatalog | null, endpoi
     (limits.includes('endpoint_live_outbound_direction_contraction_requires_stop') && shrinkOutbound);
 }
 export function endpointStateLabel(endpoint: NetworkEndpoint): string {
+  const recovery = endpoint.recovery;
+  if (endpoint.state === 'running' && recovery) {
+    if (recovery.phase === 'retrying') return '网络恢复重试中';
+    if (recovery.phase === 'recovering') return '网络恢复中';
+  }
   return { stopped: '已停止', starting: '启动中', running: '运行中', stopping: '停止中', failed: '失败' }[endpoint.state] ?? endpoint.state;
+}
+
+export function endpointRecoverySummary(endpoint: NetworkEndpoint): string | null {
+  const recovery = endpoint.recovery;
+  if (!recovery || (recovery.phase !== 'retrying' && recovery.phase !== 'recovering')) return null;
+  const parts: string[] = [
+    recovery.phase === 'retrying' ? '端点正在等待网络恢复重试' : '端点正在随网络变更重新绑定',
+    `网络代次 ${recovery.network_generation}`,
+  ];
+  if (recovery.reconciled_network_generation != null) {
+    parts.push(`已收敛代次 ${recovery.reconciled_network_generation}`);
+  }
+  if (recovery.retry_after_ms != null && recovery.retry_after_ms > 0) {
+    parts.push(`${Math.ceil(recovery.retry_after_ms / 1000)} 秒后重试`);
+  }
+  if (recovery.error) {
+    parts.push(recovery.error);
+  }
+  return parts.join(' · ');
 }
 export function directionLabel(directions: NetworkEndpoint['allowed']): string {
   return directions.inbound && directions.outbound ? '入站 + 出站' : directions.inbound ? '仅入站' : directions.outbound ? '仅出站' : '均不允许';

@@ -169,6 +169,15 @@ impl Host {
         }
         Some(self.begin(guard, "monitor", None))
     }
+    /// Blocking lifecycle acquisition for one-shot crash-recovery steps so a
+    /// momentary transition lock cannot silently skip proxy or TUN restoration.
+    pub(super) fn recovery_operation(&self, generation: u64) -> Option<Operation<'_>> {
+        let guard = self.transition.lock().unwrap_or_else(|e| e.into_inner());
+        if self.generation() != generation || !self.snapshot().desired_running {
+            return None;
+        }
+        Some(self.begin(guard, "recovery", None))
+    }
     fn begin<'a>(
         &'a self,
         guard: MutexGuard<'a, ()>,

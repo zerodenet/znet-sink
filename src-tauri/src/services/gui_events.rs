@@ -61,7 +61,10 @@ pub fn start(
 const MIN_RECONNECT_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_RECONNECT_BACKOFF: Duration = Duration::from_secs(5);
 const EVENT_RECEIVER_POLL_INTERVAL: Duration = Duration::from_millis(50);
-const ACTIVE_FLOW_RECONCILE_INTERVAL: Duration = Duration::from_secs(1);
+// Push events (`flow.*`) keep the live connection table up to date with low
+// latency; this periodic snapshot reconcile is a 5s safety net rather than
+// a 1s busy poll of 500 active flows.
+const ACTIVE_FLOW_RECONCILE_INTERVAL: Duration = Duration::from_secs(5);
 
 fn should_retire_after_reconcile_failure(
     has_pending_requests: bool,
@@ -218,6 +221,12 @@ fn subscribe_and_forward_events(
                             | "stack.statusChanged"
                     ) {
                         crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app);
+                        if matches!(
+                            event.event_type.as_str(),
+                            "tun.statusChanged" | "tun.error" | "core.statusChanged"
+                        ) {
+                            crate::capture::dns::wake();
+                        }
                     }
                     if event.event_type == "core.configChanged" {
                         if let Some(state) = app.try_state::<crate::state::app_state::AppState>() {

@@ -90,7 +90,7 @@ impl CaptureIntent {
         apply: impl FnOnce(crate::models::app_config::AppTunConfig, CoreIpcOptions) -> AppResult<()>,
     ) -> AppResult<()> {
         let _configuration = state.proxy_config_operation().blocking_lock();
-        let Some(_lifecycle) = state.runtime_host().monitor_operation(generation) else {
+        let Some(_lifecycle) = state.runtime_host().recovery_operation(generation) else {
             return Ok(());
         };
         if state.runtime_host().tun_disable_revision() != self.tun_disable_revision
@@ -141,7 +141,7 @@ impl CaptureIntent {
         // Leave user operations unblocked while the listener comes up.
         let ready = wait(&proxy.host, proxy.port);
         let _configuration = state.proxy_config_operation().blocking_lock();
-        let Some(_lifecycle) = host.monitor_operation(generation) else {
+        let Some(_lifecycle) = host.recovery_operation(generation) else {
             return Ok(());
         };
         if !still_requested() || !is_current(state, instance) {

@@ -209,28 +209,24 @@ pub async fn control(
         )?;
     }
     super::control_params(&input, &current, &caps)?;
-    let result = super::direction_transition::apply(input, current, &caps, options.clone()).await;
-    let rollback_update = if changed && has_user_endpoint_policy {
-        match &update {
+    if changed && has_user_endpoint_policy {
+        let rollback_update = match &update {
             EndpointUpdate::App(_) => Some(EndpointUpdate::App(previous.clone())),
             EndpointUpdate::Proxy(_) => Some(EndpointUpdate::Proxy(proxy.clone())),
             EndpointUpdate::None => None,
-        }
-    } else {
-        None
-    };
-    let confirmed = publish_confirmed(result, || {
-        if changed {
-            endpoints::store_update(state, update)
-        } else {
-            Ok(())
-        }
-    })?;
-    if changed && has_user_endpoint_policy {
+        };
+        let endpoint_id = input.endpoint_id.clone();
+        // Single atomic transaction: persist the updated endpoint state and
+        // push one unified runtime config so endpoint state, derived routes,
+        // derived DNS, and capture exclusions commit or roll back together
+        // without double-applying to the kernel.
+        endpoints::store_update(state, update)?;
         match runtime_apply::apply_active_locked(state, ApplyTrigger::AppSettingsChanged).await {
             Ok(outcome) => match outcome.status {
                 runtime_apply::ApplyStatus::Succeeded
-                | runtime_apply::ApplyStatus::NotSubmitted => {}
+                | runtime_apply::ApplyStatus::NotSubmitted => {
+                    return super::get(&endpoint_id, options).await;
+                }
                 runtime_apply::ApplyStatus::Failed => {
                     if let Some(prev) = rollback_update {
                         let _ = endpoints::store_update(state, prev);
@@ -239,16 +235,16 @@ pub async fn control(
                         .message
                         .unwrap_or_else(|| "联动路由、DNS 或接管策略应用失败".to_string());
                     return Err(AppError::internal(format!(
-                        "端点状态已切换，但联动路由/DNS/绕过策略应用失败，已恢复本地保存状态：{reason}"
+                        "端点状态及联动路由/DNS/绕过策略应用失败，已恢复原保存状态：{reason}"
                     )));
                 }
                 runtime_apply::ApplyStatus::Unknown | runtime_apply::ApplyStatus::InProgress => {
                     return Err(AppError {
                         code: "config_apply_uncertain",
                         message: outcome.message.unwrap_or_else(|| {
-                            "端点状态已切换，但联动策略应用结果未确认，请刷新核对".to_string()
+                            "端点状态及联动策略应用结果未确认，请刷新核对".to_string()
                         }),
-                        details: Some(serde_json::json!({"endpoint": confirmed})),
+                        details: None,
                     });
                 }
             },
@@ -262,5 +258,12 @@ pub async fn control(
             }
         }
     }
-    Ok(confirmed)
+    let result = super::direction_transition::apply(input, current, &caps, options).await;
+    publish_confirmed(result, || {
+        if changed {
+            endpoints::store_update(state, update)
+        } else {
+            Ok(())
+        }
+    })
 }

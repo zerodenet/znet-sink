@@ -523,8 +523,11 @@ export async function guiInspectDnsEffectiveConfig(
   return invoke('gui_inspect_dns_effective_config', { input });
 }
 
-export async function guiDnsLookup(hostname: string): Promise<Record<string, unknown>> {
-  return invoke('gui_dns_lookup', { hostname });
+export async function guiDnsLookup(
+  hostname: string,
+  recordType?: 'A' | 'AAAA' | 'BOTH',
+): Promise<Record<string, unknown>> {
+  return invoke('gui_dns_lookup', recordType ? { hostname, recordType } : { hostname });
 }
 
 // Mode hot-switch

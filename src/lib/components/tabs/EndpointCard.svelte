@@ -12,7 +12,7 @@
   import { Button } from '$lib/components/ui/button';
   import { getAppErrorMessage } from '$lib/services/core';
   import * as Dialog from '$lib/components/ui/dialog';
-  import { directionLabel, endpointStateLabel, operationReason, directionRequiresRestart, sourceRestoreReason, restorationUnresolved } from '$lib/features/endpoints/policy';
+  import { directionLabel, endpointRecoverySummary, endpointStateLabel, operationReason, directionRequiresRestart, sourceRestoreReason, restorationUnresolved } from '$lib/features/endpoints/policy';
   import type { EndpointTraffic } from '$lib/features/endpoints/traffic';
   import type { EndpointAction, EndpointCatalog, EndpointDetails, NetworkEndpoint, RestorationPlan, RestorationReceipt, RestoreMode } from '$lib/features/endpoints/types';
   let { endpoint, catalog, disabled, onAction, onInspect, details = null, detailsError = null, inspecting = false, traffic, observation, observationAvailable = false, observationStale = false, pending = false, stale = false, onPreviewRestoration, onApplyRestoration, onReconcileRestoration, restoration = null, onTraffic, clientBinding, verifyCurrent, onUserInteraction, onEditLocal, onDeleteLocal, localManagementDisabled = false }: {
@@ -94,6 +94,8 @@
   let restoreTarget = $state.raw<NetworkEndpoint | null>(null);
   const restartReason = $derived(operationReason(catalog, endpoint, { operation: 'restart' }));
   const addresses = $derived(catalog.configuredAddresses?.[endpoint.endpoint_id] ?? []);
+  const recoverySummary = $derived(endpointRecoverySummary(endpoint));
+  const isRecovering = $derived(!stale && recoverySummary !== null);
   function count(key: string) { return observationAvailable && observation ? observation.snapshot.activity[key] ?? '—' : endpoint.counters[key] == null ? '—' : String(endpoint.counters[key]); }
   function act(action: EndpointAction) { menuOpen = false; onAction(endpoint, action); }
   function showDetail(mode: 'protocol' | 'observation') {
@@ -136,7 +138,7 @@
     </div>
   </header>
   <div class="local-addresses">{#if addresses.length}<MapPin size={12}/><span aria-label="本机隧道 IP" title={`本机隧道 IP（${stale ? '上次观测' : '当前配置值'}）：${addresses.join(' · ')}`}>{addresses.join(' · ')}</span>{/if}</div>
-  <div class="status-row"><span class="status" class:running={endpoint.state === 'running' && !stale} class:failed={endpoint.state === 'failed'}><i></i>{endpoint.state === 'running' && stale ? '运行中 · 状态待同步' : endpointStateLabel(endpoint)}</span><span class="health-indicator">{#if endpoint.last_error}<span role="alert" title={endpoint.last_error.message}><AlertTriangle size={13}/><span class="sr-only">{endpoint.last_error.message}</span></span>{:else if endpoint.health === 'degraded'}<AlertTriangle size={13} aria-label="健康降级" />{/if}</span><span class="effective" title="内核实际生效方向">{directionLabel(endpoint.effective)}</span></div>
+  <div class="status-row"><span class="status" class:running={endpoint.state === 'running' && !stale && !isRecovering} class:recovering={isRecovering} class:failed={endpoint.state === 'failed'} title={recoverySummary ?? undefined}><i></i>{endpoint.state === 'running' && stale ? '运行中 · 状态待同步' : endpointStateLabel(endpoint)}</span><span class="health-indicator">{#if endpoint.last_error}<span role="alert" title={endpoint.last_error.message}><AlertTriangle size={13}/><span class="sr-only">{endpoint.last_error.message}</span></span>{:else if isRecovering && recoverySummary}<span title={recoverySummary}><AlertTriangle size={13} aria-label="网络恢复中" /></span>{:else if endpoint.health === 'degraded'}<AlertTriangle size={13} aria-label="健康降级" />{/if}</span><span class="effective" title="内核实际生效方向">{directionLabel(endpoint.effective)}</span></div>
   <div class="traffic-slot">
   {#if observationAvailable}
     <p class="observation-source">{#if observation?.snapshot.scope.kind === 'outbound' || observation?.snapshot.scope.kind === 'inbound'}<span title={`内核声明的${observation.snapshot.scope.kind === 'outbound' ? '出站' : '入站'} ${observation.snapshot.scope.tag} 统计；Inner 为内层流量，与 Flow、Outer 分开计量`}>{observation.snapshot.scope.kind === 'outbound' ? '出站' : '入站'} · Inner</span>{:else if !observation}暂无端点统计快照{/if}</p>
@@ -185,7 +187,7 @@
   .power-switch>span { display:block; width:12px; height:12px; border-radius:50%; background:white; box-shadow:0 1px 2px #0002; transition:transform .15s; }
   .power-switch[aria-checked=true] { background:var(--success,#16a34a); } .power-switch[aria-checked=true]>span { transform:translateX(14px); } .power-switch:disabled { opacity:.45; cursor:default; }
   .power-switch:focus-visible,summary:focus-visible { outline:2px solid var(--ring); outline-offset:3px; } .temporary { gap:3px; font-size:10px; color:var(--muted-foreground); white-space:nowrap; }
-  .status-row { gap:8px; margin-top:14px; font-size:11px; color:var(--muted-foreground); } .status { gap:5px; } .status i { width:6px; height:6px; border-radius:50%; background:var(--muted-foreground); } .running i { background:var(--success,#16a34a); } .failed i { background:var(--destructive); } .effective { margin-left:auto; }
+  .status-row { gap:8px; margin-top:14px; font-size:11px; color:var(--muted-foreground); } .status { gap:5px; } .status i { width:6px; height:6px; border-radius:50%; background:var(--muted-foreground); } .running i { background:var(--success,#16a34a); } .recovering i { background:var(--warning,#d97706); } .failed i { background:var(--destructive); } .effective { margin-left:auto; }
   .connections { gap:16px; font-size:11px; color:var(--muted-foreground); margin:1px 0 14px; } .connections>span { gap:5px; font-variant-numeric:tabular-nums; }
   .activity-count { display:inline-block; min-width:3ch; text-align:right; }
   .local-addresses { display:flex; align-items:center; gap:5px; margin-top:10px; height:17px; color:var(--muted-foreground); font-size:11px; }

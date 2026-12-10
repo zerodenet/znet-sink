@@ -95,9 +95,9 @@ fn stop_with_cleanup_inner(
         super::cleanup::release_capture(cleanup_system_proxy, crate::capture::dns::release, || {
             system_proxy_guard::clear_on_exit(owned_listener)
         });
-    let (child, stderr_handle) = {
+    let (child, stderr_handle, exit_cleanup) = {
         let mut process = lock(state.runtime_host().process(), "core_process")?;
-        refresh_locked_status(&mut process, state)?;
+        let exit_cleanup = refresh_locked_status(&mut process, state)?;
         if process.child.is_some() {
             // Mark the stop intent before releasing the child handle.
             // The watchdog polls `child.is_none()` once per second; without
@@ -112,8 +112,15 @@ fn stop_with_cleanup_inner(
             crate::kernel::connection::reset_endpoint(endpoint);
         }
         process.status.exit_reason = Some(CoreProcessExitReason::Stopped);
-        (process.child.take(), process.stderr_handle.take())
+        (
+            process.child.take(),
+            process.stderr_handle.take(),
+            exit_cleanup,
+        )
     };
+    if let Some(cleanup) = exit_cleanup {
+        cleanup.run(state);
+    }
 
     let Some(mut child) = child else {
         // The GUI only controls children it owns. An independently launched
