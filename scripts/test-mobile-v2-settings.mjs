@@ -7133,7 +7133,9 @@ test('HomeView profile info card, inline refresh beside name, conditional traffi
 
 test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 flows, sorting, activity time, static/chained/mixed-hop scenes, and Settings 连接动画', async () => {
   const connsViewSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionsView.svelte', 'utf8');
+  const ratePairSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionRatePair.svelte', 'utf8');
   const reqCardSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionRequestCard.svelte', 'utf8');
+  const appTabsListSrc = readFileSync('src/lib/components/AppTabs/List.svelte', 'utf8');
   const appReqsSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionAppRequestsView.svelte', 'utf8');
   const ruleReqsSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionRuleRequestsView.svelte', 'utf8');
   const sortBarSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionSortBar.svelte', 'utf8');
@@ -7149,6 +7151,7 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   // 0. Plan A strict guards on new & updated connection views
   for (const [name, src] of [
     ['ConnectionsView', connsViewSrc],
+    ['ConnectionRatePair', ratePairSrc],
     ['ConnectionRequestCard', reqCardSrc],
     ['ConnectionAppRequestsView', appReqsSrc],
     ['ConnectionRuleRequestsView', ruleReqsSrc],
@@ -7205,15 +7208,31 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.match(sortBarSrc, /trafficDirection === 'asc' \? '↑' : '↓'/);
   assert.doesNotMatch(sortBarSrc, /最少/);
 
-  // 1b. Deplastic live-blink animation & 5-theme semantic tokens
+  // 1b. Deplastic live-blink animation & 7-theme semantic tokens + frameless rounded rate icons
   assert.match(appCss, /@keyframes m-live-blink\s*\{\s*0%, 100% \{\s*opacity: 1;\s*\}\s*50% \{\s*opacity: 0\.22;\s*\}\s*\}/);
   assert.match(appCss, /animation: m-live-blink 1\.2s ease-in-out infinite;/);
-  assert.match(appCss, /--m-rate-down: #4E7194;/);
-  assert.match(appCss, /--m-rate-up: #4F7D62;/);
+  assert.match(appCss, /--m-rate-down: #2563EB;/);
+  assert.match(appCss, /--m-rate-up: #16964B;/);
   assert.equal((appCss.match(/--m-rate-down:/g) ?? []).length, 7, 'all 7 themes must define --m-rate-down');
   assert.equal((appCss.match(/--m-rate-up:/g) ?? []).length, 7, 'all 7 themes must define --m-rate-up');
   assert.equal((appCss.match(/--m-live-dot:/g) ?? []).length, 7, 'all 7 themes must define --m-live-dot');
   assert.equal((appCss.match(/--m-stage-active-border:/g) ?? []).length, 7, 'all 7 themes must define --m-stage-active-border');
+  assert.match(connsViewSrc, /<ConnectionRatePair[\s\S]*variant="strip"/);
+  assert.match(connsViewSrc, /<ConnectionRatePair[\s\S]*variant="stacked"/);
+  assert.match(reqCardSrc, /<ConnectionRatePair[\s\S]*variant="stacked"/);
+  assert.match(ratePairSrc, /w-\[82px\]/);
+  assert.match(ratePairSrc, /data-rate-icon="down"/);
+  assert.match(ratePairSrc, /data-rate-icon="up"/);
+  assert.match(ratePairSrc, /<span class="sr-only">下载 <\/span>/);
+  assert.match(ratePairSrc, /<span class="sr-only">上传 <\/span>/);
+  assert.match(connsViewSrc, /text-m-blue-text/);
+  assert.match(sortBarSrc, /text-m-blue-text/);
+  assert.doesNotMatch(sortBarSrc, /after:bg-m-text/, 'secondary sort bar must not duplicate the primary filter tab underline');
+  assert.match(
+    appTabsListSrc,
+    /:not\(\.znet-tabs-list-transparent\)\[data-variant='default'\]\s+\[data-slot='tabs-trigger'\]\.znet-tabs-trigger:is\(\[data-state='active'\], \[data-active\]\)/,
+    'AppTabs transparent surface must not apply opaque segment-active background to active triggers',
+  );
 
   // 2. ConnectionDogStage keeps yellow/black dogs untouched, adds leg-fixed third dog ('brown'), removes pink/purple halos & redundant rule/relay subtitles, and renders count on all chained landing cards (including direct)
   assert.match(dogStageSrc, /data-dog-style=\{dogStyle\}/);

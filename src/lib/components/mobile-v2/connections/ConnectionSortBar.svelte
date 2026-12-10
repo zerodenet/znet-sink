@@ -69,11 +69,11 @@
 
 <div
 	data-connection-sort-bar=""
-	class="mx-5 mb-2 flex items-center gap-3"
+	class="mx-3 mb-2 flex items-center gap-3 px-3"
 	role="group"
 	aria-label="排序"
 >
-	<span class="text-[12px] leading-[16px] font-medium text-m-muted">排序</span>
+	<span class="mr-1 text-[12px] leading-[16px] font-normal text-m-muted">排序</span>
 	{#each SORT_OPTIONS as opt (opt.id)}
 		{@const active = sortMode === opt.id}
 		<button
@@ -86,12 +86,12 @@
 			aria-pressed={active}
 			onclick={(e) => handleOptionClick(opt.id, e)}
 			ondblclick={opt.id === 'traffic' ? handleTrafficDblClick : undefined}
-			class="relative whitespace-nowrap pb-[3px] text-[12.5px] leading-[18px] transition-colors after:absolute after:inset-x-[1px] after:bottom-0 after:h-[1.5px] after:rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue {active
-				? 'font-semibold text-m-text after:bg-m-text'
-				: 'font-medium text-m-muted after:bg-transparent'}"
+			class="whitespace-nowrap text-[12.5px] leading-[18px] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue {active
+				? 'font-medium text-m-blue-text'
+				: 'font-normal text-m-sub'}"
 		>
 			{opt.label}{#if opt.id === 'traffic' && active}<span
-					class="ml-[1px] text-[11px] font-semibold text-m-sub"
+					class="ml-[1px] text-[11px] font-semibold text-m-blue-text"
 					aria-hidden="true"
 				>{trafficDirection === 'asc' ? '↑' : '↓'}</span>{/if}
 		</button>

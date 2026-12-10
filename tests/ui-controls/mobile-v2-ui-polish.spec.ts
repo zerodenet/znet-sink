@@ -2888,4 +2888,215 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await page.getByRole('button', { name: '停止测速' }).click();
     await expect(toastText).toContainText('已停止测速');
   });
+
+  test('ConnectionsView renders frameless rounded rate icons across tabs, keeps locked rate rails & full protocol/time on 360px, and fixes transparent AppTabs + sort hierarchy in dark mode', async ({ page }) => {
+    const now = Date.now() - 10_000;
+    const initialConnections = [
+      {
+        flowId: 'rate-nf-1',
+        targetHost: 'ipv4-c001-sin001-ultra-long-edge-cache.1.oca.nflxvideo.net',
+        targetPort: 8443,
+        network: 'tcp',
+        matchedRule: 'DOMAIN-SUFFIX,rr2---sn-npoe7n7z.googlevideo.com',
+        outboundTag: '新加坡 03 | IPLC 高速流媒体全解锁专线优化节点 ×2',
+        policyTag: '流媒体',
+        processName: 'com.google.android.gms.persistent.sync.background',
+        bytesDown: 38_400_000,
+        bytesUp: 520_000,
+        throughputDownBps: 128_400_000,
+        throughputUpBps: 9_800_000,
+        startedAtUnixMs: now,
+        durationMs: 42_000,
+      },
+      {
+        flowId: 'rate-yt-1',
+        targetHost: 'rr2---sn-npoe7n7z.googlevideo.com',
+        targetPort: 443,
+        network: 'udp',
+        matchedRule: '流媒体',
+        outboundTag: '香港 01',
+        policyTag: '流媒体',
+        processName: 'YouTube',
+        bytesDown: 24_800_000,
+        bytesUp: 610_000,
+        throughputDownBps: 0,
+        throughputUpBps: 0,
+        startedAtUnixMs: now - 2_000,
+        durationMs: 65_000,
+      },
+    ];
+
+    await openUiPolishFixture(page, 'connections', {
+      connected: true,
+      initialConnections,
+    });
+
+    // Switch to dark theme (both dataset and prefers-color-scheme: dark) and test narrow 360px viewport
+    await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.evaluate(() => {
+      document.documentElement.dataset.mobileTheme = 'dark';
+    });
+    await page.waitForTimeout(200);
+
+    // 1. Top live status strip uses frameless strip rate pair with SVG icons & no overflow/collision even at 128 MB/s on 360px
+    const stripPair = page.locator('[data-rate-pair="strip"]');
+    await expect(stripPair).toBeVisible();
+    await expect(stripPair.locator('svg[data-rate-icon="down"]')).toHaveCount(1);
+    await expect(stripPair.locator('svg[data-rate-icon="up"]')).toHaveCount(1);
+    await expect(stripPair).toContainText('128 MB/s');
+    await expect(stripPair).toContainText('9.8 MB/s');
+
+    const stripMetrics = await page.evaluate(() => {
+      const strip = document.querySelector('[data-tour-target="connections"] > div') as HTMLElement | null;
+      const leftGroup = strip?.firstElementChild as HTMLElement | null;
+      const down = document.querySelector('[data-rate-pair="strip"] [data-rate-down]') as HTMLElement | null;
+      const up = document.querySelector('[data-rate-pair="strip"] [data-rate-up]') as HTMLElement | null;
+      const lRect = leftGroup?.getBoundingClientRect();
+      const dRect = down?.getBoundingClientRect();
+      const uRect = up?.getBoundingClientRect();
+      return {
+        overflow: strip ? strip.scrollWidth > strip.clientWidth + 1 : true,
+        noCollision: Boolean(lRect && dRect && lRect.right < dRect.left),
+        sameRow: Boolean(dRect && uRect && Math.abs(dRect.top - uRect.top) < 4 && uRect.left > dRect.right),
+      };
+    });
+    expect(stripMetrics.overflow).toBe(false);
+    expect(stripMetrics.noCollision).toBe(true);
+    expect(stripMetrics.sameRow).toBe(true);
+
+    // 2. Regression: transparent AppTabs active trigger uses --m-blue-text, flush underline, no white box;
+    //    secondary sort bar uses --m-blue-text without duplicate underline; left alignment snaps cleanly to 24px rail
+    const activeAppTab = page.getByRole('tab', { name: '按应用' });
+    await expect(activeAppTab).toHaveAttribute('data-state', 'active');
+    const chromeMetrics = await page.evaluate(() => {
+      const tab = document.querySelector('[role="tab"][data-state="active"]') as HTMLElement;
+      const tabCs = getComputedStyle(tab);
+      const tabAfter = getComputedStyle(tab, '::after');
+      const sortBtn = document.querySelector('[data-sort-active="true"]') as HTMLElement;
+      const sortCs = getComputedStyle(sortBtn);
+      const sortAfter = getComputedStyle(sortBtn, '::after');
+      const dotLeft = document.querySelector('[data-live-dot]')?.getBoundingClientRect().left ?? -1;
+      const headingLeft = document.querySelector('h2')?.getBoundingClientRect().left ?? -1;
+      const sortLabelLeft = document.querySelector('[data-connection-sort-bar] > span')?.getBoundingClientRect().left ?? -1;
+      const card = document.querySelector('[data-app-aggregate-card]') as HTMLElement;
+      const cardInnerLeft = (card?.firstElementChild as HTMLElement | null)?.getBoundingClientRect().left ?? -1;
+      return {
+        tabBg: tabCs.backgroundColor,
+        tabShadow: tabCs.boxShadow,
+        tabColor: tabCs.color,
+        tabAfterOpacity: tabAfter.opacity,
+        tabAfterBottom: tabAfter.bottom,
+        sortColor: sortCs.color,
+        sortHasUnderline: sortAfter.content !== 'none',
+        alignedLeft:
+          Math.abs(dotLeft - 24) <= 1 &&
+          Math.abs(headingLeft - 24) <= 1 &&
+          Math.abs(sortLabelLeft - 24) <= 1 &&
+          Math.abs(cardInnerLeft - 24) <= 1,
+      };
+    });
+    expect(chromeMetrics.tabBg).toBe('rgba(0, 0, 0, 0)');
+    expect(chromeMetrics.tabShadow).toMatch(/^(none|(?:rgba\(0, 0, 0, 0\) 0px 0px 0px 0px(?:, )?)+)$/);
+    expect(chromeMetrics.tabColor).toBe('rgb(61, 155, 255)');
+    expect(chromeMetrics.tabAfterOpacity).toBe('1');
+    expect(chromeMetrics.tabAfterBottom).toBe('0px');
+    expect(chromeMetrics.sortColor).toBe('rgb(61, 155, 255)');
+    expect(chromeMetrics.sortHasUnderline).toBe(false);
+    expect(chromeMetrics.alignedLeft).toBe(true);
+
+    // 3. App aggregate cards lock rate rail across 128 MB/s vs 0 B/s & preserve full HH:MM:SS activity time on 360px
+    const appCardsCheck = await page.evaluate(() => {
+      const cards = Array.from(document.querySelectorAll('[data-app-aggregate-card]')) as HTMLElement[];
+      const downLefts = cards.map((c) => c.querySelector('[data-rate-down]')?.getBoundingClientRect().left ?? -1);
+      const upLefts = cards.map((c) => c.querySelector('[data-rate-up]')?.getBoundingClientRect().left ?? -1);
+      const fullTimesVisible = cards.every((c) => {
+        const timeEl = c.querySelector('[data-activity-time]') as HTMLElement | null;
+        const rateEl = c.querySelector('[data-rate-pair]') as HTMLElement | null;
+        if (!timeEl || !rateEl) return false;
+        const tRect = timeEl.getBoundingClientRect();
+        const rRect = rateEl.getBoundingClientRect();
+        return /^\d{2}:\d{2}:\d{2}$/.test(timeEl.textContent?.trim() ?? '') && tRect.right <= rRect.left;
+      });
+      const anyOverflow = cards.some((c) => c.scrollWidth > c.clientWidth + 1);
+      return {
+        count: cards.length,
+        railLocked:
+          downLefts.length >= 2 &&
+          Math.abs(downLefts[0] - downLefts[1]) < 0.5 &&
+          Math.abs(upLefts[0] - upLefts[1]) < 0.5 &&
+          Math.abs(downLefts[0] - upLefts[0]) < 0.5,
+        fullTimesVisible,
+        anyOverflow,
+      };
+    });
+    expect(appCardsCheck.count).toBe(2);
+    expect(appCardsCheck.railLocked).toBe(true);
+    expect(appCardsCheck.fullTimesVisible).toBe(true);
+    expect(appCardsCheck.anyOverflow).toBe(false);
+
+    // 4. Switch to 按规则 -> locked stacked rate rail & long rule names truncate cleanly without clipping HH:MM:SS
+    const ruleTab = page.getByRole('tab', { name: '按规则' });
+    await ruleTab.click();
+    await expect(ruleTab).toHaveAttribute('data-state', 'active');
+    const ruleCheck = await page.evaluate(() => {
+      const cards = Array.from(document.querySelectorAll('[data-rule-aggregate-card]')) as HTMLElement[];
+      const downLefts = cards.map((c) => c.querySelector('[data-rate-down]')?.getBoundingClientRect().left ?? -1);
+      const fullTimesVisible = cards.every((c) => {
+        const timeEl = c.querySelector('[data-activity-time]') as HTMLElement | null;
+        const rateEl = c.querySelector('[data-rate-pair]') as HTMLElement | null;
+        if (!timeEl || !rateEl) return false;
+        return timeEl.getBoundingClientRect().right <= rateEl.getBoundingClientRect().left;
+      });
+      const anyOverflow = cards.some((c) => c.scrollWidth > c.clientWidth + 1);
+      return {
+        count: cards.length,
+        railLocked: downLefts.length >= 2 && Math.abs(downLefts[0] - downLefts[1]) < 0.5,
+        fullTimesVisible,
+        anyOverflow,
+      };
+    });
+    expect(ruleCheck.count).toBe(2);
+    expect(ruleCheck.railLocked).toBe(true);
+    expect(ruleCheck.fullTimesVisible).toBe(true);
+    expect(ruleCheck.anyOverflow).toBe(false);
+
+    // 5. Switch to 按请求 -> even with 49-char package name on 360px, protocol & HH:MM:SS stay 100% visible, rate rail stays locked, zero overflow
+    const reqTab = page.getByRole('tab', { name: '按请求' });
+    await reqTab.click();
+    const reqCheck = await page.evaluate(() => {
+      const cards = Array.from(document.querySelectorAll('[data-connection-card]')) as HTMLElement[];
+      const downLefts = cards.map((c) => c.querySelector('[data-rate-down]')?.getBoundingClientRect().left ?? -1);
+      const upLefts = cards.map((c) => c.querySelector('[data-rate-up]')?.getBoundingClientRect().left ?? -1);
+      const metaIntact = cards.every((c) => {
+        const timeEl = c.querySelector('[data-activity-time]') as HTMLElement | null;
+        const rateEl = c.querySelector('[data-rate-pair]') as HTMLElement | null;
+        if (!timeEl || !rateEl) return false;
+        const tRect = timeEl.getBoundingClientRect();
+        const rRect = rateEl.getBoundingClientRect();
+        const metaRow = timeEl.closest('span.whitespace-nowrap') as HTMLElement | null;
+        return Boolean(
+          metaRow &&
+            /(TCP|UDP)/.test(metaRow.textContent ?? '') &&
+            /^\d{2}:\d{2}:\d{2}$/.test(timeEl.textContent?.trim() ?? '') &&
+            tRect.width > 30 &&
+            tRect.right <= rRect.left,
+        );
+      });
+      const anyOverflow = cards.some((c) => c.scrollWidth > c.clientWidth + 1);
+      const docOverflow = document.documentElement.scrollWidth > document.documentElement.clientWidth + 1;
+      return {
+        count: cards.length,
+        railAligned: downLefts.length >= 2 && Math.abs(downLefts[0] - downLefts[1]) < 0.5 && Math.abs(upLefts[0] - upLefts[1]) < 0.5,
+        metaIntact,
+        anyOverflow,
+        docOverflow,
+      };
+    });
+    expect(reqCheck.count).toBe(2);
+    expect(reqCheck.railAligned).toBe(true);
+    expect(reqCheck.metaIntact).toBe(true);
+    expect(reqCheck.anyOverflow).toBe(false);
+    expect(reqCheck.docOverflow).toBe(false);
+  });
 });
