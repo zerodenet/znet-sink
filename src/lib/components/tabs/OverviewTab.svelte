@@ -29,8 +29,39 @@
     deviceLoad: runtimeSignals.deviceLoad, deviceLoadAt: runtimeSignals.deviceLoadUpdatedAt, passiveRelayAlerts: runtimeSignals.passiveRelayHealth }));
   const trafficUnavailable = $derived(trafficUnavailableReason(model, guiState.supportsTrafficStats, overviewData.lastSampleAtUnixMs, overviewData.isLive, now));
   onMount(() => {
-    const clock = window.setInterval(() => { now = Date.now(); }, 1000);
-    return () => { disposed = true; sourceRequest++; window.clearInterval(clock); if (recoveryFeedbackTimer) clearTimeout(recoveryFeedbackTimer); };
+    let clockTimer: number | null = null;
+    const scheduleClock = () => {
+      if (disposed || document.visibilityState === 'hidden') return;
+      const uptimeMs = guiState.coreOverview?.uptimeMs ?? 0;
+      const intervalMs = uptimeMs >= 60_000 ? 5000 : 1000;
+      clockTimer = window.setTimeout(() => {
+        clockTimer = null;
+        if (disposed) return;
+        if (document.visibilityState !== 'hidden') {
+          now = Date.now();
+          scheduleClock();
+        }
+      }, intervalMs);
+    };
+    const onVisibility = () => {
+      if (clockTimer !== null) {
+        window.clearTimeout(clockTimer);
+        clockTimer = null;
+      }
+      if (!disposed && document.visibilityState !== 'hidden') {
+        now = Date.now();
+        scheduleClock();
+      }
+    };
+    scheduleClock();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      disposed = true;
+      sourceRequest++;
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (clockTimer !== null) window.clearTimeout(clockTimer);
+      if (recoveryFeedbackTimer) clearTimeout(recoveryFeedbackTimer);
+    };
   });
 
   function trafficShare(part: number, total: number): number {

@@ -147,7 +147,9 @@ test('high-frequency overview widgets render cleanly and support dashboard editi
 
   await expect(page.getByRole('region', { name: '关键指标速览' })).toBeVisible();
   await expect(page.getByRole('region', { name: '各出站连接分布' })).toContainText('26');
-  await expect(page.getByRole('region', { name: 'DNS 查询结果' })).toContainText('120');
+  const dnsCard = page.getByRole('region', { name: 'DNS 查询结果' });
+  await expect(dnsCard).toContainText('120');
+  await expect(dnsCard.locator('.query-row').first()).toBeVisible();
   await expect(page.getByRole('region', { name: '策略组当前节点' })).toContainText('日本 01 IX');
   // Optional widgets stay hidden by default.
   await expect(page.getByRole('region', { name: '流量排行' })).toHaveCount(0);

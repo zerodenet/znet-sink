@@ -10,7 +10,6 @@
     type OverviewWidgetId,
   } from '$lib/features/overview-widgets/registry';
   import {
-    summarizeDnsOutcomes,
     summarizeOutboundConnections,
   } from '$lib/features/overview-widgets/metrics';
   import { getAppErrorMessage } from '$lib/services/core';
@@ -20,6 +19,7 @@
   import OverviewWidgetEditorDialog from './OverviewWidgetEditorDialog.svelte';
   import OverviewKpiStrip from './widgets/OverviewKpiStrip.svelte';
   import DonutDistributionCard from './widgets/DonutDistributionCard.svelte';
+  import DnsQueriesCard from './widgets/DnsQueriesCard.svelte';
   import PolicyActiveNodesCard from './widgets/PolicyActiveNodesCard.svelte';
   import TopTrafficHostsCard from './widgets/TopTrafficHostsCard.svelte';
   import MemoryTrendCard from './widgets/MemoryTrendCard.svelte';
@@ -86,11 +86,8 @@
   const tunIssue = $derived(model.findings.some((finding) => finding.target === 'tun'));
   const showHostLoadPill = $derived(!!model.hostLoad && !widgets.includes('kpi_strip'));
   const outboundSummary = $derived(
-    model.ready ? summarizeOutboundConnections(widgetData.activeConnectionItems, 4) : { total: 0, slices: [] },
-  );
-  const dnsSummary = $derived(
-    model.ready && widgetData.supportsRecentDnsQueries
-      ? summarizeDnsOutcomes(widgetData.recentDnsQueries)
+    model.ready && widgets.includes('outbound_connections')
+      ? summarizeOutboundConnections(widgetData.activeConnectionItems, 4)
       : { total: 0, slices: [] },
   );
 
@@ -209,15 +206,11 @@
               onAction={() => actions.navigate('connections')}
             />
           {:else if widgetId === 'dns_outcomes'}
-            <DonutDistributionCard
-              title="DNS 查询结果"
-              total={dnsSummary.total}
-              slices={dnsSummary.slices}
-              unsupportedText={model.ready && !widgetData.supportsRecentDnsQueries ? '当前内核未启用近期 DNS 观测（dns_query_events_v1）' : null}
-              emptyText={model.ready ? '暂无近期 DNS 解析记录' : '内核未就绪'}
-              caption={dnsSummary.total > 0 ? `最近 ${dnsSummary.total} 条解析记录` : undefined}
-              actionLabel="明细"
-              onAction={() => openChecks('dns')}
+            <DnsQueriesCard
+              records={widgetData.recentDnsQueries}
+              ready={model.ready}
+              supported={widgetData.supportsRecentDnsQueries}
+              onOpenDetails={() => openChecks('dns')}
             />
           {:else if widgetId === 'policy_active_nodes'}
             <PolicyActiveNodesCard

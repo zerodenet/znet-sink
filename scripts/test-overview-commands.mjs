@@ -44,7 +44,8 @@ async function harness(environment = {}, { ready = true } = {}) {
     enableGuiTun:async()=>{await command('tun-on',()=>{state.tun.enabled=state.tun.desiredEnabled=true;});return copy(state.tun);},
     disableGuiTun:async()=>{await command('tun-off',()=>{state.tun.enabled=state.tun.desiredEnabled=false;});return copy(state.tun);},
   };
-  const context = createContext({ $state:value=>value,console:{warn(){}},Date,Set,Map,setTimeout,clearTimeout,setInterval,clearInterval,...environment });
+  const stateRune = Object.assign(value => value, { raw: value => value });
+  const context = createContext({ $state:stateRune,console:{warn(){}},Date,Set,Map,setTimeout,clearTimeout,setInterval,clearInterval,...environment });
   const adapters = { './core':core, './tun':tun, './toast.svelte':{error(message){state.notifications.push(['error',message]);},success(message){state.notifications.push(['success',message]);},warning(message){state.notifications.push(['warning',message]);}}, './telemetry':{tracedOperation:async(_area,_name,action)=>action()} };
   const cache=new Map();
   async function load(url) {

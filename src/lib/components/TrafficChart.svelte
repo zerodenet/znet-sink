@@ -166,12 +166,12 @@
     {#if !compactHeader}
     <div class="chart-speeds">
       <div class="speed-item down">
-        <span class="speed-dot" class:pulse={hasTraffic}></span>
+        <span class="speed-dot"></span>
         <span class="speed-val">{unavailable ? '—' : formatSpeed(currentDown)}</span>
         <span class="speed-label">↓</span>
       </div>
       <div class="speed-item up">
-        <span class="speed-dot" class:pulse={hasTraffic}></span>
+        <span class="speed-dot"></span>
         <span class="speed-val">{unavailable ? '—' : formatSpeed(currentUp)}</span>
         <span class="speed-label">↑</span>
       </div>
@@ -348,12 +348,6 @@
 
   .speed-item.down .speed-dot { background: var(--traffic-down); }
   .speed-item.up .speed-dot { background: var(--traffic-up); }
-  .speed-dot.pulse { animation: pulse-dot 1.6s ease-in-out infinite; }
-
-  @keyframes pulse-dot {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.35; }
-  }
 
   .speed-val {
     font-size: 11px;

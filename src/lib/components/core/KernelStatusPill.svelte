@@ -68,7 +68,7 @@
   title={status.title}
   aria-label="内核状态：{status.label}"
 >
-  <span class="pill-dot" class:pulse={isBusy || status.tone === 'listening'} style="background: {dotColor};"></span>
+  <span class="pill-dot" class:pulse={isBusy} style="background: {dotColor};"></span>
   <span class="pill-label">{status.label}</span>
 </button>
 

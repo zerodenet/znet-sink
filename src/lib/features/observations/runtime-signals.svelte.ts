@@ -138,14 +138,47 @@ export function normalizePassiveRelayHealth(raw: unknown): GuiPassiveRelayHealth
   };
 }
 
+const DNS_FLUSH_INTERVAL_MS = 400;
+
 class RuntimeSignalsStore {
-  deviceLoad = $state<GuiDeviceLoadSnapshot | null>(null);
+  deviceLoad = $state.raw<GuiDeviceLoadSnapshot | null>(null);
   deviceLoadUpdatedAt = $state(0);
-  deviceLoadHistory = $state<DeviceLoadSamplePoint[]>([]);
-  recentDnsQueries = $state<GuiDnsQueryRecord[]>([]);
+  deviceLoadHistory = $state.raw<DeviceLoadSamplePoint[]>([]);
+  recentDnsQueries = $state.raw<GuiDnsQueryRecord[]>([]);
   recentDnsQueriesUpdatedAt = $state(0);
-  passiveRelayHealth = $state<GuiPassiveRelayHealthEvent[]>([]);
+  passiveRelayHealth = $state.raw<GuiPassiveRelayHealthEvent[]>([]);
   private passiveMap = new Map<string, GuiPassiveRelayHealthEvent>();
+  private dnsBuffer: GuiDnsQueryRecord[] = [];
+  private dnsFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastDnsFlushAt = 0;
+
+  private flushDnsBuffer() {
+    if (this.dnsFlushTimer !== null) {
+      clearTimeout(this.dnsFlushTimer);
+      this.dnsFlushTimer = null;
+    }
+    if (this.dnsBuffer.length === 0) return;
+    const incoming = this.dnsBuffer;
+    this.dnsBuffer = [];
+    const seenIds = new Set<number>();
+    const merged: GuiDnsQueryRecord[] = [];
+    for (let i = incoming.length - 1; i >= 0; i -= 1) {
+      const rec = incoming[i];
+      if (rec.queryId > 0) {
+        if (seenIds.has(rec.queryId)) continue;
+        seenIds.add(rec.queryId);
+      }
+      merged.push(rec);
+    }
+    for (const existing of this.recentDnsQueries) {
+      if (merged.length >= MAX_RECENT_DNS_QUERIES) break;
+      if (existing.queryId > 0 && seenIds.has(existing.queryId)) continue;
+      merged.push(existing);
+    }
+    this.recentDnsQueries = merged.slice(0, MAX_RECENT_DNS_QUERIES);
+    this.lastDnsFlushAt = Date.now();
+    this.recentDnsQueriesUpdatedAt = this.lastDnsFlushAt;
+  }
 
   applyDeviceLoad(raw: unknown) {
     const parsed = normalizeDeviceLoad(raw);
@@ -170,14 +203,26 @@ class RuntimeSignalsStore {
   applyDnsQuery(raw: unknown) {
     const parsed = normalizeDnsQueryRecord(raw);
     if (!parsed) return;
-    const deduped = this.recentDnsQueries.filter(
-      (item) => !(parsed.queryId > 0 && item.queryId === parsed.queryId),
-    );
-    this.recentDnsQueries = [parsed, ...deduped].slice(0, MAX_RECENT_DNS_QUERIES);
-    this.recentDnsQueriesUpdatedAt = Date.now();
+    this.dnsBuffer.push(parsed);
+    if (this.dnsBuffer.length > MAX_RECENT_DNS_QUERIES * 2) {
+      this.dnsBuffer = this.dnsBuffer.slice(-MAX_RECENT_DNS_QUERIES);
+    }
+    const now = Date.now();
+    const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    if (!hidden && now - this.lastDnsFlushAt >= DNS_FLUSH_INTERVAL_MS) {
+      this.flushDnsBuffer();
+      return;
+    }
+    if (this.dnsFlushTimer === null) {
+      this.dnsFlushTimer = setTimeout(() => {
+        this.dnsFlushTimer = null;
+        this.flushDnsBuffer();
+      }, hidden ? DNS_FLUSH_INTERVAL_MS * 3 : DNS_FLUSH_INTERVAL_MS);
+    }
   }
 
   seedDnsQueries(records: GuiDnsQueryRecord[]) {
+    this.flushDnsBuffer();
     const byKey = new Map<string, GuiDnsQueryRecord>();
     for (const item of [...this.recentDnsQueries, ...records]) {
       const key = item.queryId > 0
@@ -188,7 +233,8 @@ class RuntimeSignalsStore {
     this.recentDnsQueries = Array.from(byKey.values())
       .sort((a, b) => b.occurredAtUnixMs - a.occurredAtUnixMs || b.queryId - a.queryId)
       .slice(0, MAX_RECENT_DNS_QUERIES);
-    this.recentDnsQueriesUpdatedAt = Date.now();
+    this.lastDnsFlushAt = Date.now();
+    this.recentDnsQueriesUpdatedAt = this.lastDnsFlushAt;
   }
 
   applyPassiveRelayHealth(raw: unknown) {
@@ -209,6 +255,12 @@ class RuntimeSignalsStore {
   }
 
   resetAll() {
+    if (this.dnsFlushTimer !== null) {
+      clearTimeout(this.dnsFlushTimer);
+      this.dnsFlushTimer = null;
+    }
+    this.dnsBuffer = [];
+    this.lastDnsFlushAt = 0;
     this.deviceLoad = null;
     this.deviceLoadUpdatedAt = 0;
     this.deviceLoadHistory = [];

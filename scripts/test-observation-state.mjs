@@ -13,7 +13,8 @@ const snapshot = (id='engine-a',flows=[flow()]) => ({runtime:{core_instance_id:i
 // adapters are substituted; no DOM, host network, or installed kernel is used.
 async function harness() {
   const state={generation:1,callbacks:new Map(),warnings:[],startGate:null,policyGate:null,readGate:null,reads:0,stats:[],rates:[],runtimes:[],stopCalls:0,startCalls:0,endpoint:'desktop/zero-control.sock',bindings:[],startEntered:deferred()};
-  const context=createContext({$state:value=>value,console,Date,Map,Set,setTimeout,clearTimeout});
+  const stateRune = Object.assign(value => value, { raw: value => value });
+  const context=createContext({$state:stateRune,console,Date,Map,Set,setTimeout,clearTimeout});
   const noOp=async()=>{};
   const core={
     startGuiEvents:async()=>{state.startCalls++;state.bindings.push(state.endpoint);state.startEntered.resolve();if(state.startGate)await state.startGate;return {generation:state.generation};},
@@ -24,7 +25,7 @@ async function harness() {
     '@tauri-apps/api/event':{listen:async(name,callback)=>{state.callbacks.set(name,callback);return ()=>state.callbacks.delete(name);}},
     '$lib/services/core':core,
     '$lib/services/overview-data.svelte':{overviewData:{applyStatsEvent:value=>state.stats.push(copy(value)),applyRuntimeEvent:value=>state.runtimes.push(copy(value)),applyPolicyEvent(){},applyTrafficRateSample:value=>state.rates.push(copy(value)),refreshPolicyNodes:noOp}},
-    '$lib/services/gui-state.svelte':{guiState:{refreshPolicyGroups:async()=>{if(state.policyGate)await state.policyGate;},refreshNodeStateAfterConfigChange:noOp,applyPolicyProbeCompleted(){},probeNetwork:noOp,refreshSelfTest:noOp}},
+    '$lib/services/gui-state.svelte':{guiState:{refreshPolicyGroups:async()=>{if(state.policyGate)await state.policyGate;},refreshNodeStateAfterConfigChange:noOp,applyPolicyProbeCompleted(){},probeNetwork:noOp,refreshSelfTest:noOp,setEventStreamLive(){},noteEventStreamHeartbeat(){}}},
     '$lib/services/toast.svelte':{warning(message){state.warnings.push(message);}},
   };
   const modules=new Map();

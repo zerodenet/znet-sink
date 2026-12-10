@@ -1,6 +1,7 @@
 <script lang="ts">
   import { selectionMessage } from '$lib/services/apply-outcome';
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
+  import type { GuiConnectionItem } from '$lib/types/gui-api';
   import { guiState } from '$lib/services/gui-state.svelte';
   import { store } from '$lib/services/store.svelte';
   import { coreEvents } from '$lib/services/core-events.svelte';
@@ -55,13 +56,63 @@
           : coreEvents.stackMode ?? (coreEvents.stackState === 'started' ? '已启动' : '可用'),
   );
   const visibleWidgets = $derived(resolveOverviewWidgets(uiPages));
+  const needsActiveConnections = $derived(visibleWidgets.includes('outbound_connections'));
+  const needsSessionConnections = $derived(visibleWidgets.includes('top_traffic_hosts'));
+
+  // Coalesce high-frequency connection deltas to at most 1 Hz for Overview widgets
+  // so busy browsing bursts (50–200 flow events/sec) never trigger per-event SVG redraws.
+  let throttledActiveConnections = $state.raw<GuiConnectionItem[]>([]);
+  let throttledSessionConnections = $state.raw<GuiConnectionItem[]>([]);
+  let connFlushTimer: number | null = null;
+  let lastConnFlushAt = 0;
+
+  function syncConnectionSnapshots() {
+    if (connFlushTimer !== null) {
+      window.clearTimeout(connFlushTimer);
+      connFlushTimer = null;
+    }
+    const active = needsActiveConnections || needsSessionConnections ? coreEvents.activeConnections : [];
+    throttledActiveConnections = needsActiveConnections ? active : [];
+    throttledSessionConnections = needsSessionConnections
+      ? [...active, ...coreEvents.connectionHistory]
+      : [];
+    lastConnFlushAt = Date.now();
+  }
+
+  $effect(() => {
+    const trackActive = needsActiveConnections;
+    const trackSession = needsSessionConnections;
+    if (!trackActive && !trackSession) {
+      throttledActiveConnections = [];
+      throttledSessionConnections = [];
+      return;
+    }
+    // Subscribe to connection array reference updates only when needed.
+    void coreEvents.activeConnections;
+    if (trackSession) void coreEvents.connectionHistory;
+    untrack(() => {
+      const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+      const elapsed = Date.now() - lastConnFlushAt;
+      if (!hidden && elapsed >= 900) {
+        syncConnectionSnapshots();
+        return;
+      }
+      if (connFlushTimer === null) {
+        connFlushTimer = window.setTimeout(() => {
+          connFlushTimer = null;
+          if (!disposed) syncConnectionSnapshots();
+        }, hidden ? 2500 : Math.max(200, 900 - elapsed));
+      }
+    });
+  });
+
   const widgetData = $derived({
     speedHistory: overviewData.speedHistory,
     connectionHistory: overviewData.connectionHistory,
     activeConnections: overviewData.activeConnections,
     trafficUnavailable,
-    activeConnectionItems: coreEvents.activeConnections,
-    sessionConnectionItems: [...coreEvents.activeConnections, ...coreEvents.connectionHistory],
+    activeConnectionItems: throttledActiveConnections,
+    sessionConnectionItems: throttledSessionConnections,
     recentDnsQueries: runtimeSignals.recentDnsQueries,
     supportsRecentDnsQueries: guiState.supportsRecentDnsQueries,
     supportsDeviceLoad: guiState.supportsDeviceLoad,
@@ -109,7 +160,14 @@
     void guiState.refreshSelfTest();
     const unsubscribe = proxyConfigSignal.onActiveChanged(() => { void loadProfiles(); });
     const checks = window.setInterval(() => { if (document.visibilityState !== 'hidden') void guiState.refreshSelfTest(); }, 50_000);
-    return () => { disposed = true; profileRequest++; operations.destroy(); unsubscribe(); window.clearInterval(checks); };
+    return () => {
+      disposed = true;
+      profileRequest++;
+      if (connFlushTimer !== null) window.clearTimeout(connFlushTimer);
+      operations.destroy();
+      unsubscribe();
+      window.clearInterval(checks);
+    };
   });
 
   function navigate(target: Destination) {

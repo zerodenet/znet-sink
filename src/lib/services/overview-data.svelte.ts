@@ -195,11 +195,11 @@ function pickNumberRecursive(data: Record<string, unknown>, keys: string[]): num
 // ── Store ──
 
 class OverviewDataStore {
-  speedHistory = $state<{ up: number; down: number }[]>(
+  speedHistory = $state.raw<{ up: number; down: number }[]>(
     Array.from({ length: MAX_HISTORY }, () => ({ up: 0, down: 0 })),
   );
-  connectionHistory = $state<number[]>([]);
-  proxyNodes = $state<ProxyNode[]>([]);
+  connectionHistory = $state.raw<number[]>([]);
+  proxyNodes = $state.raw<ProxyNode[]>([]);
   activeConnections = $state(0);
   isLive = $state(false);
   lastSampleAtUnixMs = $state(0);
