@@ -330,14 +330,22 @@ class OverviewDataStore {
     this._lastBytesDown = bytesDown;
     this._lastSampleAt = now;
 
-    this.speedHistory.push({ up: Math.max(0, upRate), down: Math.max(0, downRate) });
-    if (this.speedHistory.length > MAX_HISTORY) {
-      this.speedHistory.shift();
-    }
+    const nextSpeedPoint = { up: Math.max(0, upRate), down: Math.max(0, downRate) };
+    this.speedHistory = [
+      ...(this.speedHistory.length >= MAX_HISTORY
+        ? this.speedHistory.slice(this.speedHistory.length - MAX_HISTORY + 1)
+        : this.speedHistory),
+      nextSpeedPoint,
+    ];
 
     this.activeConnections = connections;
-    this.connectionHistory.push(Math.max(0, connections));
-    if (this.connectionHistory.length > 60) this.connectionHistory.shift();
+    const nextConn = Math.max(0, connections);
+    this.connectionHistory = [
+      ...(this.connectionHistory.length >= 60
+        ? this.connectionHistory.slice(this.connectionHistory.length - 59)
+        : this.connectionHistory),
+      nextConn,
+    ];
     this.totalUpBytes = totalUp;
     this.totalDownBytes = totalDown;
     this.applyCaptureSessionCounters(totalUp, totalDown);
@@ -347,15 +355,24 @@ class OverviewDataStore {
   applyTrafficRateSample(sample: TrafficRateSample) {
     this.isLive = sample.stable;
     this.lastSampleAtUnixMs = sample.sampledAtUnixMs;
-    this.speedHistory.push({
+    const nextSpeedPoint = {
       up: Math.max(0, sample.uploadBytesPerSec) / 1_000_000,
       down: Math.max(0, sample.downloadBytesPerSec) / 1_000_000,
-    });
-    if (this.speedHistory.length > MAX_HISTORY) this.speedHistory.shift();
+    };
+    this.speedHistory = [
+      ...(this.speedHistory.length >= MAX_HISTORY
+        ? this.speedHistory.slice(this.speedHistory.length - MAX_HISTORY + 1)
+        : this.speedHistory),
+      nextSpeedPoint,
+    ];
 
     this.activeConnections = Math.max(0, sample.connectionCount);
-    this.connectionHistory.push(this.activeConnections);
-    if (this.connectionHistory.length > 60) this.connectionHistory.shift();
+    this.connectionHistory = [
+      ...(this.connectionHistory.length >= 60
+        ? this.connectionHistory.slice(this.connectionHistory.length - 59)
+        : this.connectionHistory),
+      this.activeConnections,
+    ];
     this.totalUpBytes = Math.max(0, sample.totalUploadBytes);
     this.totalDownBytes = Math.max(0, sample.totalDownloadBytes);
     this.applyCaptureSessionCounters(this.totalUpBytes, this.totalDownBytes);

@@ -150,7 +150,7 @@
 
   const currentDown = $derived(history.length > 0 ? history[history.length - 1].down : 0);
   const currentUp = $derived(history.length > 0 ? history[history.length - 1].up : 0);
-  const hasTraffic = $derived(displayHistory.some((sample) => sample.down >= 0.001 || sample.up >= 0.001));
+  const hasTraffic = $derived(displayHistory.some((sample) => sample.down > 0 || sample.up > 0));
   const lastPointIndex = $derived(Math.max(0, displayHistory.length - 1));
   const lastPointX = $derived(pointX(lastPointIndex, displayHistory.length));
   const lastDownY = $derived(pointY(currentDown, scale));
