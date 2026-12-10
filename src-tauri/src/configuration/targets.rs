@@ -504,6 +504,30 @@ pub fn collect_endpoint_impact(
         }
     }
 
+    // 1b. Client custom route rules (`AppConfig.user_route_rules`)
+    for (idx, row) in app.user_route_rules.iter().enumerate() {
+        if row.rule.pointer("/action/type").and_then(Value::as_str) == Some("route")
+            && row.rule.pointer("/action/outbound").and_then(Value::as_str) == Some(tag)
+        {
+            references.push(EndpointReferenceImpact {
+                scope: "app_config".to_string(),
+                config_id: None,
+                config_name: "客户端自定义路由".to_string(),
+                location: format!("user_route_rules[{}].action", idx + 1),
+                summary: format!(
+                    "客户端自定义路由规则 #{}（{}）指向「{}」",
+                    idx + 1,
+                    if row.enabled {
+                        "已启用"
+                    } else {
+                        "已停用"
+                    },
+                    tag
+                ),
+            });
+        }
+    }
+
     // 2. Every ProxyConfig (route.rules, route.final, runtime.dns, outbound_groups)
     for cfg in configs {
         let Some(content) = cfg.content.as_ref() else {

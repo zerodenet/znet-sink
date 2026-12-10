@@ -285,7 +285,7 @@ fn content_addressed_rule_artifacts_deduplicate_and_gc_safely() {
     assert!(path.is_file());
 
     // GC with no references removes the unreferenced artifact cleanly
-    let removed = rule_artifact::gc_unreferenced_artifacts(&db, &[], &[]).unwrap();
+    let removed = rule_artifact::gc_unreferenced_artifacts(&db, &[], &[], &[]).unwrap();
     assert_eq!(removed, 1);
     assert!(!path.exists());
 }

@@ -1,18 +1,20 @@
 //! Singleton client application configuration (`AppConfig`).
 //!
 //! Owns ONLY client-wide settings, platform capture settings (system proxy,
-//! local proxy listener, TUN, bypass rules), client-maintained DNS and user
-//! endpoints, and the pointer `active_proxy_config_id` to the active
-//! `ProxyConfig`.
+//! local proxy listener, TUN, bypass rules), client-maintained DNS, standalone
+//! user endpoints, client-maintained rule sets and custom route rules, and the
+//! pointer `active_proxy_config_id` to the active `ProxyConfig`.
 //!
-//! Proxy-profile business data (nodes, groups, route rules, rule sets,
-//! subscriptions, selections, endpoint preferences) belongs strictly to
-//! `ProxyConfig` and is never stored here.
+//! Proxy-profile business data (nodes, groups, profile route rules, profile
+//! rule sets, subscriptions, selections, endpoint preferences) belongs strictly
+//! to `ProxyConfig` and is never stored here.
 
 use serde::{Deserialize, Serialize};
 
 use super::dns_config::ClientDnsConfig;
 use super::mobile_release::ReleasePreferences;
+use super::route_editor::RouteRuleRow;
+use super::rule_set::UserRuleSet;
 
 pub const APP_CONFIG_SCHEMA_VERSION: u32 = 2;
 
@@ -37,11 +39,20 @@ pub struct AppConfig {
     pub system_proxy: AppSystemProxyConfig,
     #[serde(default = "ClientDnsConfig::recommended_default")]
     pub dns: ClientDnsConfig,
-    /// Client-maintained standalone endpoints (e.g., WireGuard) merged into the
-    /// effective runtime config alongside the active proxy configuration's own
-    /// endpoints.
+    /// Client-maintained standalone endpoints (e.g., WireGuard/Tailscale)
+    /// merged into the effective runtime config alongside the active proxy
+    /// configuration's own endpoints.
     #[serde(default)]
     pub user_endpoints: Vec<serde_json::Value>,
+    /// Client-maintained rule sets (local editable or custom remote URLs)
+    /// preserved across profile switches and subscription refreshes.
+    #[serde(default)]
+    pub user_rule_sets: Vec<UserRuleSet>,
+    /// Client-maintained custom route rules prepended ahead of the active proxy
+    /// configuration's own rules during runtime composition without mutating
+    /// any persisted `ProxyConfig`.
+    #[serde(default)]
+    pub user_route_rules: Vec<RouteRuleRow>,
 }
 
 impl Default for AppConfig {
@@ -57,6 +68,8 @@ impl Default for AppConfig {
             system_proxy: AppSystemProxyConfig::default(),
             dns: ClientDnsConfig::recommended_default(),
             user_endpoints: Vec::new(),
+            user_rule_sets: Vec::new(),
+            user_route_rules: Vec::new(),
         }
     }
 }

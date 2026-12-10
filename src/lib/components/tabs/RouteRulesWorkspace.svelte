@@ -51,6 +51,7 @@
   const mobile = Boolean(navigation || route);
 
   let view = $state(editor.view);
+  let routeScope = $state<'profile' | 'user'>('profile');
   let policyInspection = $state<EndpointPoliciesInspection | null>(null);
   let profileError = $state<string | null>(null);
   let leaveOpen = $state(false);
@@ -58,6 +59,8 @@
   let searchQuery = $state('');
   let selectedRowId = $state<string | null>(null);
   let detailMode = $state<'visual' | 'json'>('visual');
+
+  const isUserScope = $derived(routeScope === 'user' || view.snapshot?.scope === 'user');
 
   // Dynamic narrow-window support (below ~800px container width, edit rule in Dialog)
   let workspaceEl = $state<HTMLElement | null>(null);
@@ -198,14 +201,25 @@
     (policyInspection?.conflicts ?? []).filter((c) => c.scope === 'route' || c.scope === 'policy'),
   );
 
-  async function loadCurrent() {
+  async function loadCurrent(targetScope: 'profile' | 'user' = routeScope) {
     const version = ++loadVersion;
     profileError = null;
     try {
-      const id = profileId ?? (await getAppConfig()).activeProxyConfigId;
+      const appConfig = await getAppConfig();
       if (!alive || version !== loadVersion) return;
+      const id = profileId ?? appConfig.activeProxyConfigId;
+      if (targetScope === 'user') {
+        const [_, inspection] = await Promise.all([
+          editor.loadUserRules(),
+          id ? inspectEndpointPolicies(id).catch(() => null) : Promise.resolve(null),
+        ]);
+        if (alive && version === loadVersion) {
+          policyInspection = inspection;
+        }
+        return;
+      }
       if (!id) {
-        profileError = '当前没有选中的配置，请先添加或选择配置。';
+        profileError = '当前没有选中的配置，请先添加或选择配置（或切换到「客户端规则」管理跨配置规则）。';
         policyInspection = null;
         return;
       }
@@ -221,6 +235,18 @@
         profileError = '读取当前配置失败，请重试；已有草稿保留。';
       }
     }
+  }
+
+  export function openScope(next: 'profile' | 'user') {
+    if (profileId && next === 'user') return;
+    if (next === routeScope) return;
+    requestLeave(() => {
+      routeScope = next;
+      searchQuery = '';
+      selectedRowId = null;
+      narrowEditOpen = false;
+      void loadCurrent(next);
+    });
   }
 
   $effect(() => {
@@ -558,13 +584,19 @@
               aria-label="路由目标"
               options={targetOptionsFor(selectedTargetValue(draft))}
             />
-            {#if draft.actionKind === 'route'}
-              {@const notice = targetNoticeFor(draft.outbound)}
-              {#if notice}
-                <span class="field-hint target-warning" role="status">{notice}</span>
-              {/if}
+          {#if draft.actionKind === 'route'}
+            {@const notice = targetNoticeFor(draft.outbound)}
+            {#if notice}
+              <span class="field-hint target-warning" role="status">{notice}</span>
             {/if}
-          </div>
+          {/if}
+          {#if isUserScope && selectedEntry.row.enabled}
+            {@const rowStatus = view.snapshot?.statuses?.[selectedEntry.row.id]}
+            {#if rowStatus && !rowStatus.active && rowStatus.inactiveReason}
+              <span class="field-hint target-warning" role="status">{rowStatus.inactiveReason}</span>
+            {/if}
+          {/if}
+        </div>
 
           <div class="field-group">
             <label class="field-label" for="route-detail-mode">转发模式</label>
@@ -708,11 +740,28 @@
   >
     <div class="panel-header">
       <div class="header-meta">
+        {#if !profileId}
+          <SegmentedControl.Root
+            value={routeScope}
+            onValueChange={(value) => openScope(value as 'profile' | 'user')}
+            aria-label="路由规则归属范围"
+          >
+            <SegmentedControl.Item value="profile">配置规则</SegmentedControl.Item>
+            <SegmentedControl.Item value="user">客户端规则</SegmentedControl.Item>
+          </SegmentedControl.Root>
+        {/if}
         <span class="profile-name">
-          {view.snapshot?.configName ?? '路由规则'}
+          {#if isUserScope}
+            客户端规则{view.snapshot?.activeConfigName ? ` · 应用于 ${view.snapshot.activeConfigName}` : ''}
+          {:else}
+            {view.snapshot?.configName ?? '路由规则'}
+          {/if}
         </span>
         {#if view.snapshot}
-          <span class="summary-counts" title={`修订 #${view.snapshot.revision}`}>
+          <span
+            class="summary-counts"
+            title={isUserScope ? '归属客户端应用配置，跨配置保留' : `修订 #${view.snapshot.revision}`}
+          >
             {view.rows.length} 条
           </span>
           {#if view.snapshot.readOnlyReason}
@@ -733,7 +782,7 @@
       {/if}
 
       <div class="header-actions">
-        {#if view.snapshot && !view.snapshot.readOnlyReason}
+        {#if view.snapshot && !view.snapshot.readOnlyReason && !isUserScope}
           <div class="final-action-picker">
             <span class="final-label">默认出口</span>
             <FieldSelect
@@ -757,6 +806,17 @@
         </Button>
       </div>
     </div>
+
+    {#if isUserScope}
+      <div class="notice-bar info" role="status">
+        <div class="notice-copy">
+          <Info class="h-3.5 w-3.5 shrink-0" />
+          <span>
+            客户端规则独立归属应用配置，切换代理配置或刷新订阅不会丢失；运行时优先于当前配置规则执行（端点派生 → 客户端规则 → 配置规则）。若规则目标在当前配置中不存在，将自动跳过而不改写为直连。
+          </span>
+        </div>
+      </div>
+    {/if}
 
     {#if targetConflicts.length > 0}
       <div class="notice-bar warning" role="alert">
@@ -870,8 +930,12 @@
       <div class="panel-empty">
         <div class="empty-stack">
           <Route class="empty-icon h-8 w-8" />
-          <span class="empty-title">当前没有路由规则</span>
-          <span class="empty-hint">添加规则后将按列表顺序自上而下匹配，保存后直接写入该代理配置。</span>
+          <span class="empty-title">{isUserScope ? '尚未添加客户端自定义路由规则' : '当前没有路由规则'}</span>
+          <span class="empty-hint">
+            {isUserScope
+              ? '适合放置与订阅无关的长期分流规则（例如公司内网域名走本地 WireGuard/Tailscale 端点），切换配置或更新订阅不会丢失。'
+              : '添加规则后将按列表顺序自上而下匹配，保存后直接写入该代理配置。'}
+          </span>
           <div class="empty-actions">
             <Button size="sm" disabled={!writable} onclick={openAddDialog}>
               <Plus class="h-3.5 w-3.5" />
@@ -891,6 +955,8 @@
           {:else}
             {#each filteredEntries as entry (entry.row.id)}
               {@const selected = selectedEntry?.row.id === entry.row.id}
+              {@const userStatus = isUserScope ? view.snapshot?.statuses?.[entry.row.id] : undefined}
+              {@const skippedInProfile = Boolean(isUserScope && entry.row.enabled && userStatus && !userStatus.active)}
               <div
                 class="rule-item"
                 class:selected
@@ -922,6 +988,11 @@
                   >
                     {entry.summary.actionLabel}
                   </Badge>
+                  {#if skippedInProfile}
+                    <Badge variant="outline" class="badge-warn" title={userStatus?.inactiveReason ?? undefined}>
+                      已跳过
+                    </Badge>
+                  {/if}
                   {#if entry.summary.mode}
                     <Badge variant="outline" class="mode-pill">{entry.summary.mode}</Badge>
                   {/if}
@@ -967,7 +1038,11 @@
             <span>活动配置已变化，请刷新后再编辑与保存。</span>
           {:else if view.dirty}
             <Badge variant="secondary">未保存</Badge>
-            <span>有未保存修改；保存后直接写入该代理配置，若内核运行中将立即应用。</span>
+            <span>
+              {isUserScope
+                ? '有未保存修改；保存后写入客户端应用配置（跨配置保留），若内核运行中将立即应用。'
+                : '有未保存修改；保存后直接写入该代理配置，若内核运行中将立即应用。'}
+            </span>
           {:else if view.phase === 'saved'}
             <CheckCircle2 class="h-3.5 w-3.5 shrink-0 footer-ok-icon" />
             <span>{view.message ?? '路由规则已保存。'}</span>
@@ -1000,7 +1075,9 @@
     <Dialog.Header>
       <Dialog.Title>添加路由规则</Dialog.Title>
       <Dialog.Description>
-        新规则将按所选位置加入当前草稿，添加后请点击底部「保存更改」写入本地覆盖。
+        {isUserScope
+          ? '新规则将加入客户端规则草稿，点击底部「保存并应用」后跨配置持久生效。'
+          : '新规则将按所选位置加入当前草稿，添加后请点击底部「保存并应用」写入代理配置。'}
       </Dialog.Description>
     </Dialog.Header>
     <Dialog.Body>

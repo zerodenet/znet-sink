@@ -29,7 +29,7 @@ use znet_client_core::capability::Manager as CapabilityManager;
 
 use crate::errors::{AppError, AppResult};
 use crate::models::proxy_config::{ProxyConfig, ProxyRuleSet, ProxyRuleSetSource};
-use crate::models::rule_set::{BuiltinRuleSet, RuleArtifactMeta};
+use crate::models::rule_set::{BuiltinRuleSet, RuleArtifactMeta, UserRuleSet};
 use crate::services::app_database::AppDatabase;
 use crate::services::common::now_unix_ms;
 use crate::services::subscription_parser::RemoteRuleSetRef;
@@ -461,6 +461,7 @@ pub async fn sync_remote_rule_sets_for_config(
 pub fn gc_unreferenced_artifacts(
     db: &AppDatabase,
     configs: &[ProxyConfig],
+    user_rule_sets: &[UserRuleSet],
     builtins: &[BuiltinRuleSet],
 ) -> AppResult<usize> {
     let mut keep = HashSet::new();
@@ -469,6 +470,11 @@ pub fn gc_unreferenced_artifacts(
             if let Some(sha) = &rs.artifact_sha256 {
                 keep.insert(sha.clone());
             }
+        }
+    }
+    for rs in user_rule_sets {
+        if let Some(sha) = &rs.artifact_sha256 {
+            keep.insert(sha.clone());
         }
     }
     for b in builtins {
@@ -563,12 +569,32 @@ mod tests {
         };
 
         // GC with cfg-b still referencing the artifact must NOT remove it.
-        let removed = gc_unreferenced_artifacts(&db, &[remaining_config], &[]).unwrap();
+        let removed = gc_unreferenced_artifacts(&db, &[remaining_config], &[], &[]).unwrap();
+        assert_eq!(removed, 0);
+        assert!(verify_cached_artifact(dir.path(), &meta.sha256).is_ok());
+
+        // GC with a client user_rule_set referencing the artifact must NOT remove it.
+        let user_rs = UserRuleSet {
+            tag: "corp".into(),
+            name: "Corp".into(),
+            source: crate::models::rule_set::UserRuleSetSource::Local {
+                rules_text: "example.com".into(),
+            },
+            etag: None,
+            last_modified: None,
+            raw_sha256: None,
+            artifact_sha256: Some(meta.sha256.clone()),
+            entry_count: Some(meta.entry_count),
+            last_checked_at_unix_ms: None,
+            last_updated_at_unix_ms: None,
+            last_error: None,
+        };
+        let removed = gc_unreferenced_artifacts(&db, &[], &[user_rs], &[]).unwrap();
         assert_eq!(removed, 0);
         assert!(verify_cached_artifact(dir.path(), &meta.sha256).is_ok());
 
         // GC with no references removes the file and DB record.
-        let removed = gc_unreferenced_artifacts(&db, &[], &[]).unwrap();
+        let removed = gc_unreferenced_artifacts(&db, &[], &[], &[]).unwrap();
         assert_eq!(removed, 1);
         assert!(!artifact_path(dir.path(), &meta.sha256).exists());
     }

@@ -1,6 +1,7 @@
 // Mirror of Rust models::app_config (v2 singleton AppConfig)
 
 import type { DnsConfig } from './dns';
+import type { RouteRuleRow, UserRuleSet } from './domain';
 import type { ReleasePreferences } from './mobile-release';
 
 export interface AppConfig {
@@ -14,6 +15,8 @@ export interface AppConfig {
   systemProxy: AppSystemProxyConfig;
   dns: DnsConfig;
   userEndpoints: unknown[];
+  userRuleSets?: UserRuleSet[];
+  userRouteRules?: RouteRuleRow[];
 }
 
 export interface AppUiConfig {

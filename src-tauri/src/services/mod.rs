@@ -70,6 +70,7 @@ pub mod tool_jobs;
 pub mod traffic_observation;
 pub mod traffic_sampler;
 pub mod url_test;
+pub mod user_rules;
 
 use crate::errors::{AppError, AppResult};
 use std::path::PathBuf;

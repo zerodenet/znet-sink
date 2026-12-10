@@ -220,6 +220,44 @@ export interface BuiltinRuleSet {
   provenance: RuleSetProvenance;
 }
 
+export type UserRuleSetSource =
+  | {
+      kind: 'local';
+      rulesText: string;
+    }
+  | {
+      kind: 'remote';
+      url: string;
+      format: string;
+    };
+
+export interface UserRuleSet {
+  tag: string;
+  name: string;
+  source: UserRuleSetSource;
+  etag?: string | null;
+  lastModified?: string | null;
+  rawSha256?: string | null;
+  artifactSha256?: string | null;
+  entryCount?: number | null;
+  lastCheckedAtUnixMs?: number | null;
+  lastUpdatedAtUnixMs?: number | null;
+  lastError?: string | null;
+}
+
+export interface UserRuleSetLibrary {
+  revision: string;
+  ruleSets: UserRuleSet[];
+}
+
+export interface SaveUserRuleSetInput {
+  expectedRevision?: string | null;
+  originalTag?: string | null;
+  tag: string;
+  name: string;
+  source: UserRuleSetSource;
+}
+
 export interface RuleSetUpdateSummary {
   total: number;
   updated: number;
@@ -292,7 +330,38 @@ export interface RouteEditorSnapshot {
   targets: RouteTargetOption[];
   targetConflicts?: TargetConflict[];
   ruleSets: ProxyRuleSet[];
+  userRuleSets?: UserRuleSet[];
   builtinRuleSets: BuiltinRuleSet[];
+}
+
+export interface UserRouteRuleStatus {
+  id: string;
+  active: boolean;
+  inactiveReason?: string | null;
+}
+
+export interface UserRouteRulesSnapshot {
+  revision: string;
+  activeConfigId?: string | null;
+  activeConfigName?: string | null;
+  rules: RouteRuleRow[];
+  statuses: UserRouteRuleStatus[];
+  targets: RouteTargetOption[];
+  targetConflicts?: TargetConflict[];
+  userRuleSets: UserRuleSet[];
+  configRuleSets: ProxyRuleSet[];
+  builtinRuleSets: BuiltinRuleSet[];
+}
+
+export interface SaveUserRoutesInput {
+  expectedRevision: string;
+  rules: RouteRuleRow[];
+}
+
+export interface SaveUserRoutesOutcome {
+  revision: string;
+  applied: boolean;
+  applyOutcome?: ApplyOutcome | null;
 }
 
 export interface SaveRoutesInput {

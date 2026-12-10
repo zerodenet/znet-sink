@@ -10,23 +10,40 @@
     ExternalLink,
     LayoutGrid,
     List,
+    Pencil,
+    Plus,
     RefreshCw,
     Search,
+    Trash2,
   } from '@lucide/svelte';
   import DraggableModal from '$lib/components/DraggableModal.svelte';
+  import * as Dialog from '$lib/components/ui/dialog';
   import * as SegmentedControl from '$lib/components/AppSegmentedControl';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
+  import UserRuleSetDialog from './UserRuleSetDialog.svelte';
   import {
+    deleteUserRuleSet,
     getProxyConfig,
     listBuiltinRuleSets,
+    listUserRuleSets,
+    saveUserRuleSet,
     updateAllConfigRuleSets,
     updateConfigRuleSet,
+    updateUserRuleSet,
   } from '$lib/services/config';
   import { getAppConfig, getAppErrorMessage } from '$lib/services/core';
   import { proxyConfigSignal } from '$lib/services/proxy-config-signal.svelte';
   import { ruleSetSignal } from '$lib/services/rule-set-signal.svelte';
-  import type { BuiltinRuleSet, ProxyConfig, ProxyRuleSet } from '$lib/types/domain';
+  import type {
+    BuiltinRuleSet,
+    ProxyConfig,
+    ProxyRuleSet,
+    RouteRuleRow,
+    SaveUserRuleSetInput,
+    UserRuleSet,
+  } from '$lib/types/domain';
+  import type { DnsConfig } from '$lib/types/dns';
 
   const VIEW_MODE_KEY = 'znet-rules-view-mode';
   type ViewMode = 'card' | 'list';
@@ -34,7 +51,7 @@
   type StatusFilter = 'all' | 'ready' | 'pending' | 'error';
 
   interface RuleSetDetailView {
-    kind: 'config' | 'builtin';
+    kind: 'user' | 'config' | 'builtin';
     tag: string;
     name: string;
     ownerLabel: string;
@@ -48,32 +65,53 @@
     dnsRefs: number;
     readOnly: boolean;
     provenance?: BuiltinRuleSet['provenance'];
+    userRuleSet?: UserRuleSet;
   }
 
   const mobileRoute = optionalMobileRoute();
   let routeSection = $state(false);
   let routeMounted = $state(false);
-  let routeWorkspace: { requestLeave(next: () => void): void } | undefined = $state();
+  let routeWorkspace:
+    | { requestLeave(next: () => void): void; openScope?(scope: 'user' | 'profile'): void }
+    | undefined = $state();
 
-  function selectSection(next: boolean) {
-    if (next === routeSection) return;
+  function selectSection(next: boolean, preferredScope?: 'user' | 'profile') {
+    if (next === routeSection) {
+      if (next && preferredScope) routeWorkspace?.openScope?.(preferredScope);
+      return;
+    }
     if (busy) {
       pageError = '请先等待当前规则集更新完成。';
       return;
     }
     const change = () => {
       routeSection = next;
-      if (next) routeMounted = true;
+      if (next) {
+        routeMounted = true;
+        if (preferredScope) {
+          queueMicrotask(() => routeWorkspace?.openScope?.(preferredScope));
+        }
+      }
     };
     if (routeSection) routeWorkspace?.requestLeave(change);
     else change();
   }
 
   let activeConfig = $state<ProxyConfig | null>(null);
+  let userRuleSets = $state<UserRuleSet[]>([]);
+  let userRuleSetsRevision = $state<string>('');
+  let userRouteRules = $state<RouteRuleRow[]>([]);
+  let clientDns = $state<DnsConfig | null>(null);
   let builtinItems = $state<BuiltinRuleSet[]>([]);
   let loading = $state(true);
   let updatingTag = $state<string | null>(null);
   let updatingAll = $state(false);
+  let savingUserRuleSet = $state(false);
+  let userDialogOpen = $state(false);
+  let editingUserRuleSet = $state<UserRuleSet | null>(null);
+  let userDialogError = $state('');
+  let deletingRuleSet = $state<UserRuleSet | null>(null);
+  let deletingBusy = $state(false);
   let loadError = $state('');
   let pageError = $state('');
   let pageNotice = $state('');
@@ -120,26 +158,58 @@
   }
 
   function ruleSetReferences(content: unknown, tag: string) {
-    if (!content || typeof content !== 'object' || Array.isArray(content)) {
-      return { routeRefs: 0, dnsRefs: 0 };
+    let routeRefs = 0;
+    let dnsRefs = 0;
+    if (content && typeof content === 'object' && !Array.isArray(content)) {
+      const record = content as Record<string, unknown>;
+      const route = record.route as { rules?: unknown[] } | undefined;
+      const runtime = record.runtime as { dns?: { dispatch?: unknown[] } } | undefined;
+      routeRefs += Array.isArray(route?.rules)
+        ? route.rules.reduce(
+            (sum: number, r) =>
+              sum + (countConditionTagRefs((r as Record<string, unknown>)?.condition, tag) > 0 ? 1 : 0),
+            0,
+          )
+        : 0;
+      dnsRefs += Array.isArray(runtime?.dns?.dispatch)
+        ? runtime.dns.dispatch.reduce(
+            (sum: number, r) =>
+              sum + (countConditionTagRefs((r as Record<string, unknown>)?.condition, tag) > 0 ? 1 : 0),
+            0,
+          )
+        : 0;
     }
-    const record = content as Record<string, unknown>;
-    const route = record.route as { rules?: unknown[] } | undefined;
-    const runtime = record.runtime as { dns?: { dispatch?: unknown[] } } | undefined;
-    const routeRefs = Array.isArray(route?.rules)
-      ? route.rules.reduce((sum: number, r) => sum + (countConditionTagRefs((r as Record<string, unknown>)?.condition, tag) > 0 ? 1 : 0), 0)
-      : 0;
-    const dnsRefs = Array.isArray(runtime?.dns?.dispatch)
-      ? runtime.dns.dispatch.reduce((sum: number, r) => sum + (countConditionTagRefs((r as Record<string, unknown>)?.condition, tag) > 0 ? 1 : 0), 0)
-      : 0;
+    for (const row of userRouteRules) {
+      if (countConditionTagRefs((row.rule as Record<string, unknown>)?.condition, tag) > 0) {
+        routeRefs += 1;
+      }
+    }
+    for (const dispatch of clientDns?.dispatch ?? []) {
+      if (countConditionTagRefs((dispatch as unknown as Record<string, unknown>)?.condition, tag) > 0) {
+        dnsRefs += 1;
+      }
+    }
     return { routeRefs, dnsRefs };
   }
 
   const configRuleSets = $derived<ProxyRuleSet[]>(activeConfig?.ruleSets ?? []);
   const remoteRuleSets = $derived(configRuleSets.filter((rs) => rs.source.kind === 'remote'));
-  const busy = $derived(updatingTag !== null || updatingAll);
+  const busy = $derived(updatingTag !== null || updatingAll || savingUserRuleSet || deletingBusy);
 
   const normalizedQuery = $derived(searchQuery.trim().toLowerCase());
+
+  const filteredUserRuleSets = $derived.by(() => {
+    return userRuleSets.filter((rs) => {
+      const srcKind = rs.source.kind === 'remote' ? 'remote' : 'local';
+      if (sourceFilter !== 'all' && srcKind !== sourceFilter) return false;
+      if (statusFilter === 'ready' && (!rs.artifactSha256 || Boolean(rs.lastError))) return false;
+      if (statusFilter === 'pending' && Boolean(rs.artifactSha256)) return false;
+      if (statusFilter === 'error' && !rs.lastError) return false;
+      if (!normalizedQuery) return true;
+      const url = rs.source.kind === 'remote' ? rs.source.url : '';
+      return `${rs.name} ${rs.tag} ${url}`.toLowerCase().includes(normalizedQuery);
+    });
+  });
 
   const filteredConfigRuleSets = $derived.by(() => {
     return configRuleSets.filter((rs) => {
@@ -165,8 +235,16 @@
   async function load(showLoading = true) {
     if (showLoading) loading = true;
     try {
-      const [appConfig, builtins] = await Promise.all([getAppConfig(), listBuiltinRuleSets()]);
+      const [appConfig, builtins, userLib] = await Promise.all([
+        getAppConfig(),
+        listBuiltinRuleSets(),
+        listUserRuleSets().catch(() => ({ revision: '', ruleSets: [] })),
+      ]);
       builtinItems = builtins;
+      userRuleSets = userLib.ruleSets ?? [];
+      userRuleSetsRevision = userLib.revision ?? '';
+      userRouteRules = Array.isArray(appConfig.userRouteRules) ? appConfig.userRouteRules : [];
+      clientDns = appConfig.dns ?? null;
       activeConfig = appConfig.activeProxyConfigId
         ? await getProxyConfig(appConfig.activeProxyConfigId).catch(() => null)
         : null;
@@ -225,6 +303,106 @@
     } finally {
       updatingAll = false;
     }
+  }
+
+  function openCreateUserRuleSet() {
+    editingUserRuleSet = null;
+    userDialogError = '';
+    userDialogOpen = true;
+  }
+
+  function openEditUserRuleSet(rs: UserRuleSet) {
+    editingUserRuleSet = rs;
+    userDialogError = '';
+    userDialogOpen = true;
+  }
+
+  async function handleSaveUserRuleSet(input: SaveUserRuleSetInput) {
+    if (savingUserRuleSet) return;
+    savingUserRuleSet = true;
+    userDialogError = '';
+    pageError = '';
+    pageNotice = '';
+    try {
+      const library = await saveUserRuleSet(input);
+      userRuleSets = library.ruleSets;
+      userRuleSetsRevision = library.revision;
+      userDialogOpen = false;
+      const saved = library.ruleSets.find((r) => r.tag === input.tag);
+      if (saved?.lastError) {
+        pageError = `已保存规则集「${saved.tag}」，但首次下载失败：${saved.lastError}`;
+      } else {
+        pageNotice = editingUserRuleSet
+          ? `客户端规则集「${input.tag}」已更新并验证缓存`
+          : `客户端规则集「${input.tag}」已创建并编译为 ZRS 缓存`;
+      }
+    } catch (cause) {
+      userDialogError = getAppErrorMessage(cause, '保存客户端规则集失败');
+    } finally {
+      savingUserRuleSet = false;
+    }
+  }
+
+  async function updateOneUserRuleSet(tag: string) {
+    if (busy) return;
+    updatingTag = `user:${tag}`;
+    pageError = '';
+    pageNotice = '';
+    try {
+      const library = await updateUserRuleSet(tag);
+      userRuleSets = library.ruleSets;
+      userRuleSetsRevision = library.revision;
+      pageNotice = `客户端规则集「${tag}」已检查并按 SHA-256 验证更新`;
+    } catch (cause) {
+      pageError = getAppErrorMessage(cause, `更新客户端规则集「${tag}」失败，已保留上一份已验证缓存`);
+      await load(false);
+    } finally {
+      updatingTag = null;
+    }
+  }
+
+  async function confirmDeleteUserRuleSet() {
+    if (!deletingRuleSet || deletingBusy) return;
+    const target = deletingRuleSet;
+    deletingBusy = true;
+    pageError = '';
+    pageNotice = '';
+    try {
+      const library = await deleteUserRuleSet(target.tag, userRuleSetsRevision || undefined);
+      userRuleSets = library.ruleSets;
+      userRuleSetsRevision = library.revision;
+      deletingRuleSet = null;
+      if (detailItem?.kind === 'user' && detailItem.tag === target.tag) {
+        detailItem = null;
+      }
+      pageNotice = `已删除客户端规则集「${target.tag}」`;
+    } catch (cause) {
+      deletingRuleSet = null;
+      pageError = getAppErrorMessage(cause, `删除客户端规则集「${target.tag}」失败`);
+    } finally {
+      deletingBusy = false;
+    }
+  }
+
+  function openUserRuleDetail(rs: UserRuleSet) {
+    const refs = ruleSetReferences(activeConfig?.content, rs.tag);
+    detailError = '';
+    detailItem = {
+      kind: 'user',
+      tag: rs.tag,
+      name: rs.name,
+      ownerLabel: '客户端维护（跨配置保留）',
+      sourceKind: rs.source.kind === 'remote' ? 'remote' : 'local',
+      sourceUrl: rs.source.kind === 'remote' ? rs.source.url : undefined,
+      entryCount: rs.entryCount,
+      artifactSha256: rs.artifactSha256,
+      updatedAt: rs.lastUpdatedAtUnixMs ?? rs.lastCheckedAtUnixMs,
+      lastError: rs.lastError,
+      routeRefs: refs.routeRefs,
+      dnsRefs: refs.dnsRefs,
+      readOnly: rs.source.kind === 'remote',
+      userRuleSet: rs,
+    };
   }
 
   function openConfigRuleDetail(rs: ProxyRuleSet) {
@@ -365,9 +543,9 @@
     <div class="panel-header">
       <span class="summary-counts">
         {#if activeConfig}
-          当前配置「{activeConfig.name}」：{configRuleSets.length} 个规则集 · 内置库 {builtinItems.length} 个
+          当前配置「{activeConfig.name}」：{configRuleSets.length} 个规则集 · 客户端 {userRuleSets.length} 个 · 内置库 {builtinItems.length} 个
         {:else}
-          未选中活动配置 · 内置只读规则库 {builtinItems.length} 个
+          客户端 {userRuleSets.length} 个 · 未选中活动配置 · 内置库 {builtinItems.length} 个
         {/if}
       </span>
       <div class="header-actions">
@@ -383,6 +561,10 @@
             <List class="h-3.5 w-3.5" />
           </SegmentedControl.Item>
         </SegmentedControl.Root>
+        <Button variant="default" size="sm" onclick={openCreateUserRuleSet} disabled={busy}>
+          <Plus class="h-3.5 w-3.5" />
+          <span>新建规则集</span>
+        </Button>
         <Button variant="outline" size="sm" onclick={() => store.openSettings('dns', { dnsScope: 'proxy' })}>
           DNS 分流
         </Button>
@@ -454,6 +636,131 @@
     {:else}
       <div class="list-scroll">
         <div class="section-heading">
+          <strong>客户端维护规则集（跨配置保留）</strong>
+          <span class="section-hint">归属客户端应用配置，切换代理配置或刷新订阅不会丢失；支持本地编写编译为 ZRS 或引入自定义远端 URL。</span>
+        </div>
+
+        {#if userRuleSets.length === 0}
+          <div class="section-empty user-rs-empty">
+            <span>尚未创建客户端规则集。可点击右上角「新建规则集」维护跨配置复用的内网/自定义规则集合。</span>
+            <Button variant="outline" size="xs" onclick={openCreateUserRuleSet} disabled={busy}>
+              <Plus class="h-3.5 w-3.5" />
+              <span>新建规则集</span>
+            </Button>
+          </div>
+        {:else if filteredUserRuleSets.length === 0}
+          <div class="section-empty">客户端规则集中没有符合筛选条件的条目。</div>
+        {:else}
+          <div class:items-grid={viewMode === 'card'} class:items-list={viewMode === 'list'}>
+            {#each filteredUserRuleSets as rs (rs.tag)}
+              {@const refs = ruleSetReferences(activeConfig?.content, rs.tag)}
+              {@const srcKind = rs.source.kind === 'remote' ? 'remote' : 'local'}
+              {@const statusKind = rs.lastError ? 'error' : rs.artifactSha256 ? 'ready' : 'pending'}
+              {@const showTag = rs.tag.trim() !== rs.name.trim()}
+              {@const host = rs.source.kind === 'remote' ? shortHost(rs.source.url) : ''}
+              <article class="rule-item-card" class:compact={viewMode === 'list'} class:has-error={Boolean(rs.lastError)}>
+                <button
+                  data-slot="surface-button"
+                  type="button"
+                  class="row-main clickable"
+                  onclick={() => openUserRuleDetail(rs)}
+                >
+                  {#if viewMode === 'card'}
+                    <div class="card-body">
+                      <div class="card-head">
+                        <div class="card-title-wrap">
+                          <span class="status-dot" class:ready={statusKind === 'ready'} class:pending={statusKind === 'pending'} class:error={statusKind === 'error'} aria-hidden="true"></span>
+                          <span class="row-name" title={rs.name}>{rs.name}</span>
+                        </div>
+                        <span class="status-label" class:ready={statusKind === 'ready'} class:pending={statusKind === 'pending'} class:error={statusKind === 'error'}>
+                          {rs.lastError ? '更新失败' : rs.artifactSha256 ? '已编译缓存' : '待下载'}
+                        </span>
+                      </div>
+                      {#if showTag}
+                        <div class="card-subtitle mono" title={rs.tag}>{rs.tag}</div>
+                      {/if}
+                      <div class="card-metrics">
+                        <span class="metric-primary">{rs.entryCount != null ? `${formatCount(rs.entryCount)} 条` : '暂无条目'}</span>
+                        <span class="ref-pill" class:active={refs.routeRefs > 0}>路由引用 {refs.routeRefs}</span>
+                        <span class="ref-pill" class:active={refs.dnsRefs > 0}>DNS 引用 {refs.dnsRefs}</span>
+                      </div>
+                      {#if rs.lastError}
+                        <div class="row-error" title={rs.lastError}>保留旧缓存：{rs.lastError}</div>
+                      {/if}
+                    </div>
+                    <div class="card-footer">
+                      <span class="footer-source" title={rs.source.kind === 'remote' ? rs.source.url : '客户端本地可编辑'}>
+                        客户端 · {compactSourceLabel(srcKind)}{host ? ` · ${host}` : ''}
+                      </span>
+                      <span class="footer-time">{formatDate(rs.lastUpdatedAtUnixMs ?? rs.lastCheckedAtUnixMs)}</span>
+                    </div>
+                  {:else}
+                    <div class="list-row-inner">
+                      <div class="list-identity">
+                        <span class="status-dot" class:ready={statusKind === 'ready'} class:pending={statusKind === 'pending'} class:error={statusKind === 'error'} aria-hidden="true"></span>
+                        <span class="row-name" title={rs.name}>{rs.name}</span>
+                        {#if showTag}
+                          <span class="mono tag-chip">{rs.tag}</span>
+                        {/if}
+                        <span class="source-pill">客户端·{compactSourceLabel(srcKind)}</span>
+                        {#if rs.lastError}
+                          <span class="status-label error">更新失败</span>
+                        {:else if !rs.artifactSha256}
+                          <span class="status-label pending">待下载</span>
+                        {/if}
+                      </div>
+                      <div class="list-metrics">
+                        <span class="metric-primary">{rs.entryCount != null ? `${formatCount(rs.entryCount)} 条` : '暂无条目'}</span>
+                        <span class="ref-pill" class:active={refs.routeRefs > 0}>路由引用 {refs.routeRefs}</span>
+                        <span class="ref-pill" class:active={refs.dnsRefs > 0}>DNS 引用 {refs.dnsRefs}</span>
+                        <span class="footer-time">{formatDate(rs.lastUpdatedAtUnixMs ?? rs.lastCheckedAtUnixMs)}</span>
+                      </div>
+                    </div>
+                    {#if rs.lastError}
+                      <div class="row-error list-error">保留旧缓存：{rs.lastError}</div>
+                    {/if}
+                  {/if}
+                </button>
+                <div class="row-actions">
+                  {#if rs.source.kind === 'remote'}
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      onclick={() => updateOneUserRuleSet(rs.tag)}
+                      disabled={busy}
+                      title="检查并更新此远端规则集"
+                      aria-label={`更新客户端规则集 ${rs.tag}`}
+                    >
+                      <RefreshCw class={`h-3.5 w-3.5 ${updatingTag === `user:${rs.tag}` ? 'spin' : ''}`} />
+                    </Button>
+                  {/if}
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    onclick={() => openEditUserRuleSet(rs)}
+                    disabled={busy}
+                    title="编辑规则集"
+                    aria-label={`编辑客户端规则集 ${rs.tag}`}
+                  >
+                    <Pencil class="h-3.5 w-3.5" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    onclick={() => (deletingRuleSet = rs)}
+                    disabled={busy}
+                    title="删除规则集"
+                    aria-label={`删除客户端规则集 ${rs.tag}`}
+                  >
+                    <Trash2 class="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+              </article>
+            {/each}
+          </div>
+        {/if}
+
+        <div class="section-heading builtin-heading">
           <strong>当前配置引用与声明{activeConfig ? ` · ${activeConfig.name}` : ''}</strong>
           <span class="section-hint">规则集归属各自代理配置；远端资源只读并按 SHA-256 跨配置验证复用，更新失败保留已验证缓存。</span>
         </div>
@@ -666,8 +973,30 @@
         </div>
       {/if}
       <div class="detail-links">
-        <Button variant="outline" size="sm" onclick={() => { closeDetails(); selectSection(true); }}>
-          编辑路由引用
+        {#if detailItem.kind === 'user' && detailItem.userRuleSet}
+          <Button
+            variant="outline"
+            size="sm"
+            onclick={() => {
+              const target = detailItem?.userRuleSet;
+              closeDetails();
+              if (target) openEditUserRuleSet(target);
+            }}
+          >
+            <Pencil class="h-3.5 w-3.5" />
+            <span>编辑规则集</span>
+          </Button>
+        {/if}
+        <Button
+          variant="outline"
+          size="sm"
+          onclick={() => {
+            const preferred = detailItem?.kind === 'user' ? 'user' : 'profile';
+            closeDetails();
+            selectSection(true, preferred);
+          }}
+        >
+          {detailItem.kind === 'user' ? '在客户端路由中引用' : '编辑路由引用'}
         </Button>
         <Button variant="outline" size="sm" onclick={() => { closeDetails(); store.openSettings('dns', { dnsScope: 'proxy' }); }}>
           编辑 DNS 分流引用
@@ -688,6 +1017,32 @@
     <Button variant="outline" onclick={closeDetails}>关闭</Button>
   {/snippet}
 </DraggableModal>
+
+<UserRuleSetDialog
+  bind:open={userDialogOpen}
+  editing={editingUserRuleSet}
+  expectedRevision={userRuleSetsRevision || null}
+  saving={savingUserRuleSet}
+  error={userDialogError}
+  onSubmit={handleSaveUserRuleSet}
+/>
+
+<Dialog.Root open={deletingRuleSet !== null} onOpenChange={(next) => { if (!next && !deletingBusy) deletingRuleSet = null; }}>
+  <Dialog.Content>
+    <Dialog.Header>
+      <Dialog.Title>删除客户端规则集</Dialog.Title>
+      <Dialog.Description>
+        确定删除客户端规则集「{deletingRuleSet?.name}」（<code>{deletingRuleSet?.tag}</code>）吗？若仍有客户端路由、配置路由或 DNS 分流引用它，将阻止删除并列出引用位置。
+      </Dialog.Description>
+    </Dialog.Header>
+    <Dialog.Footer>
+      <Button variant="outline" disabled={deletingBusy} onclick={() => (deletingRuleSet = null)}>取消</Button>
+      <Button variant="destructive" disabled={deletingBusy} onclick={confirmDeleteUserRuleSet}>
+        {deletingBusy ? '删除中…' : '确认删除'}
+      </Button>
+    </Dialog.Footer>
+  </Dialog.Content>
+</Dialog.Root>
 
 <style>
   .rules-tab-shell { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
@@ -714,6 +1069,7 @@
   .section-heading strong { font-size: 12.5px; color: var(--foreground); }
   .section-hint { font-size: 11px; color: var(--muted-foreground); }
   .section-empty { padding: 14px; font-size: 12px; color: var(--muted-foreground); border: 1px dashed var(--border); border-radius: 8px; }
+  .user-rs-empty { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
   .items-list { display: flex; flex-direction: column; gap: 6px; }
   .items-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 248px), 1fr)); gap: 10px; align-items: stretch; }
   .rule-item-card { position: relative; display: flex; align-items: stretch; justify-content: space-between; gap: 6px; padding: 12px 12px 11px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); transition: border-color 140ms ease, background-color 140ms ease; min-width: 0; }

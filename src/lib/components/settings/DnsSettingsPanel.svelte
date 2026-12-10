@@ -9,10 +9,22 @@
     source: 'builtin' | 'remote' | 'local';
   }
 
-  async function loadEffectiveRuleSetOptions(active: Awaited<ReturnType<typeof getProxyConfig>> | null) {
+  async function loadEffectiveRuleSetOptions(
+    active: Awaited<ReturnType<typeof getProxyConfig>> | null,
+    userRuleSets: readonly import('$lib/types/domain').UserRuleSet[] = [],
+  ) {
     const builtins = await listBuiltinRuleSets();
     const result: EffectiveRuleSetOption[] = [];
     const seen = new Set<string>();
+    for (const rs of userRuleSets) {
+      if (seen.has(rs.tag)) continue;
+      seen.add(rs.tag);
+      result.push({
+        tag: rs.tag,
+        name: `${rs.name}（客户端）`,
+        source: rs.source.kind === 'remote' ? 'remote' : 'local',
+      });
+    }
     if (active) {
       for (const rs of active.ruleSets ?? []) {
         if (seen.has(rs.tag)) continue;
@@ -39,7 +51,7 @@
       active.catch(() => null),
       getConfigProxyNodes().catch(() => null),
       getConfigPolicyGroups().catch(() => null),
-      active.then(loadEffectiveRuleSetOptions).then(
+      active.then((p) => loadEffectiveRuleSetOptions(p, app.userRuleSets ?? [])).then(
         (options) => ({ options, error: '' }),
         (cause) => ({ options: null, error: getAppErrorMessage(cause, '读取规则集引用失败') }),
       ),

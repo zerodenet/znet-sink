@@ -19,9 +19,15 @@ import type {
   RuleSetUpdateSummary,
   SaveRoutesInput,
   SaveRoutesOutcome,
+  SaveUserRuleSetInput,
+  SaveUserRoutesInput,
+  SaveUserRoutesOutcome,
   SyncAllOutcome,
   SyncProxyConfigOutcome,
   UpdateProxyConfigInput,
+  UserRouteRulesSnapshot,
+  UserRuleSet,
+  UserRuleSetLibrary,
 } from '$lib/types/domain';
 
 export type {
@@ -32,8 +38,14 @@ export type {
   RouteEditorSnapshot,
   RuleSetUpdateSummary,
   SaveRoutesOutcome,
+  SaveUserRuleSetInput,
+  SaveUserRoutesInput,
+  SaveUserRoutesOutcome,
   SyncAllOutcome,
   SyncProxyConfigOutcome,
+  UserRouteRulesSnapshot,
+  UserRuleSet,
+  UserRuleSetLibrary,
 };
 
 function reconcileTunAfterConfigMutation(context: string): Promise<void> {
@@ -175,6 +187,56 @@ export async function updateAllConfigRuleSets(
 
 export async function listBuiltinRuleSets(): Promise<BuiltinRuleSet[]> {
   return invoke('builtin_rule_set_list');
+}
+
+// ── Client-owned Rule Sets & Client-owned Custom Route Rules ──
+
+export async function listUserRuleSets(): Promise<UserRuleSetLibrary> {
+  void ruleSetSignal.revision;
+  return invoke('gui_user_rule_sets_list');
+}
+
+export async function saveUserRuleSet(input: SaveUserRuleSetInput): Promise<UserRuleSetLibrary> {
+  const library = await invoke<UserRuleSetLibrary>('gui_user_rule_set_save', { input });
+  ruleSetSignal.markChanged();
+  return library;
+}
+
+export async function updateUserRuleSet(tag: string): Promise<UserRuleSetLibrary> {
+  try {
+    return await invoke<UserRuleSetLibrary>('gui_user_rule_set_update', { tag });
+  } finally {
+    ruleSetSignal.markChanged();
+  }
+}
+
+export async function deleteUserRuleSet(
+  tag: string,
+  expectedRevision?: string,
+): Promise<UserRuleSetLibrary> {
+  const library = await invoke<UserRuleSetLibrary>('gui_user_rule_set_delete', {
+    tag,
+    expectedRevision: expectedRevision ?? null,
+  });
+  ruleSetSignal.markChanged();
+  return library;
+}
+
+export async function getUserRouteRulesSnapshot(): Promise<UserRouteRulesSnapshot> {
+  void proxyConfigSignal.revision;
+  void ruleSetSignal.revision;
+  return invoke('gui_user_route_rules_snapshot');
+}
+
+export async function saveUserRouteRules(
+  input: SaveUserRoutesInput,
+  origin?: object,
+): Promise<SaveUserRoutesOutcome> {
+  const outcome = await invoke<SaveUserRoutesOutcome>('gui_user_route_rules_save', { input });
+  proxyConfigSignal.markChanged(outcome.applied, origin);
+  ruleSetSignal.markChanged();
+  checkApply(outcome.applyOutcome);
+  return outcome;
 }
 
 // ── Direct Route Editor ──

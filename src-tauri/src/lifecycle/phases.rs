@@ -83,6 +83,7 @@ impl OnPhase for ConfigPhase {
         let _ = rule_artifact::gc_unreferenced_artifacts(
             &db,
             &loaded.proxy_configs,
+            &loaded.app_config.user_rule_sets,
             &builtin_rule_sets,
         );
 

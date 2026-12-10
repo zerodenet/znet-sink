@@ -20,8 +20,11 @@ use serde_json::{json, Map, Value};
 use crate::configuration::{dns, endpoint_dns, endpoint_policy, route_integrity, user_endpoints};
 use crate::errors::{AppError, AppResult};
 use crate::models::app_config::AppConfig;
+use crate::models::dns_config::ClientDnsConfig;
 use crate::models::proxy_config::{EndpointPreference, ProxyConfig, ProxyRuleSet};
-use crate::services::{bypass, rule_artifact};
+use crate::models::route_editor::RouteRuleRow;
+use crate::models::rule_set::UserRuleSet;
+use crate::services::{bypass, rule_artifact, user_rules};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SystemProxyParams {
@@ -83,11 +86,21 @@ pub fn build_runtime_config(
     apply_selections(&mut config, &proxy_config.selections);
 
     // 7. Materialize verified content-addressed `.zrs` paths into `/route/rule_sets`.
-    materialize_rule_sets(&mut config, &proxy_config.rule_sets, data_dir)?;
+    materialize_rule_sets(
+        &mut config,
+        &proxy_config.rule_sets,
+        &app.user_rule_sets,
+        &app.user_route_rules,
+        &app.dns,
+        data_dir,
+    )?;
 
-    // 7b. Exclude rules marked disabled in the direct route editor, then prepend
-    //     active endpoint-owned capture CIDR routes.
+    // 7b. Exclude rules marked disabled in the direct route editor, prepend
+    //     active client custom route rules, and finally prepend active
+    //     endpoint-owned capture CIDR routes.
+    //     Effective priority: endpoint-derived -> client custom -> profile -> final.
     crate::configuration::route_editor::strip_disabled_rules_for_runtime(&mut config);
+    user_rules::apply_user_route_rules(&mut config, app)?;
     endpoint_policy::apply_routes(&mut config, &effective_endpoints)?;
 
     // 8. Validate route & DNS rule_set reference integrity.
@@ -402,9 +415,14 @@ pub fn apply_selections(config: &mut Value, selections: &BTreeMap<String, String
 fn materialize_rule_sets(
     config: &mut Value,
     rule_sets: &[ProxyRuleSet],
+    user_rule_sets: &[UserRuleSet],
+    user_route_rules: &[RouteRuleRow],
+    client_dns: &ClientDnsConfig,
     data_dir: &Path,
 ) -> AppResult<()> {
-    if rule_sets.is_empty() {
+    let client_referenced_tags =
+        user_rules::collect_client_referenced_rule_set_tags(user_route_rules, client_dns);
+    if rule_sets.is_empty() && user_rule_sets.is_empty() && client_referenced_tags.is_empty() {
         return Ok(());
     }
     let root = config
@@ -430,6 +448,12 @@ fn materialize_rule_sets(
             .is_none_or(|tag| !managed_tags.contains(tag))
     });
 
+    let mut present_tags: HashSet<String> = array
+        .iter()
+        .filter_map(|entry| entry.get("tag").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect();
+
     for rs in rule_sets {
         let sha = rs.artifact_sha256.as_deref().ok_or_else(|| {
             AppError::invalid_argument(format!(
@@ -444,7 +468,48 @@ fn materialize_rule_sets(
             "format": "zrs",
             "path": path.to_string_lossy(),
         }));
+        present_tags.insert(rs.tag.clone());
     }
+
+    // Materialize verified client-owned rule sets whose tag is not already owned
+    // by the active profile's own rule_sets declarations.
+    for rs in user_rule_sets {
+        if present_tags.contains(&rs.tag) {
+            continue;
+        }
+        let Some(sha) = rs.artifact_sha256.as_deref() else {
+            continue;
+        };
+        if let Ok(path) = rule_artifact::verify_cached_artifact(data_dir, sha) {
+            array.push(json!({
+                "tag": rs.tag,
+                "type": "file",
+                "format": "zrs",
+                "path": path.to_string_lossy(),
+            }));
+            present_tags.insert(rs.tag.clone());
+        }
+    }
+
+    // Materialize built-in rule sets ONLY when explicitly referenced by client
+    // custom route rules or client DNS dispatch and not already declared.
+    for tag in client_referenced_tags {
+        if present_tags.contains(&tag) {
+            continue;
+        }
+        if let Some(sha) = user_rules::resolve_builtin_artifact_sha(&tag) {
+            if let Ok(path) = rule_artifact::verify_cached_artifact(data_dir, &sha) {
+                array.push(json!({
+                    "tag": tag,
+                    "type": "file",
+                    "format": "zrs",
+                    "path": path.to_string_lossy(),
+                }));
+                present_tags.insert(tag);
+            }
+        }
+    }
+
     Ok(())
 }
 

@@ -43,6 +43,18 @@ struct ManifestAsset {
     entry_count: u64,
 }
 
+/// Return the expected verified SHA-256 for an embedded built-in rule set ID,
+/// allowing pure runtime composition to materialize explicitly referenced
+/// built-in rule sets on demand without injecting them globally.
+pub fn embedded_artifact_sha256(id: &str) -> Option<String> {
+    let manifest: Manifest = serde_json::from_str(MANIFEST_JSON).ok()?;
+    manifest
+        .assets
+        .into_iter()
+        .find(|asset| asset.id == id)
+        .map(|asset| asset.zrs_sha256)
+}
+
 /// Verify and install all embedded built-in ZRS assets into the content-addressed
 /// artifact cache, returning the read-only catalog.
 pub fn install_embedded_catalog(db: &AppDatabase) -> AppResult<Vec<BuiltinRuleSet>> {

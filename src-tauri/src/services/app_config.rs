@@ -211,6 +211,8 @@ pub fn requires_runtime_apply(old: &AppConfig, next: &AppConfig) -> bool {
         || tun_params_changed
         || old.dns != next.dns
         || old.user_endpoints != next.user_endpoints
+        || old.user_rule_sets != next.user_rule_sets
+        || old.user_route_rules != next.user_route_rules
         || old.core.url_test != next.core.url_test
         || old.core.udp_upstream_idle_timeout_seconds != next.core.udp_upstream_idle_timeout_seconds
 }

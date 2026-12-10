@@ -349,3 +349,49 @@ test('C6 rule-set workspace restores card/list views, search/source/status filte
   await expect(pane.getByRole('textbox', { name: '搜索规则集' })).toHaveValue('公司');
   await expect(pane.locator('.rule-item-card', { hasText: '公司内网域名' })).toBeVisible();
 });
+
+test('client-owned rule sets and client custom route rules create, edit, and switch cleanly', async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 720 });
+  await openRulesTab(page, 'light');
+
+  const pane = page.locator('[data-rules-pane="rule-sets"]');
+  await pane.locator('.panel-header').getByRole('button', { name: '新建规则集', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '新建客户端规则集' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel('规则集标签').fill('corp-internal');
+  await dialog.getByLabel('显示名称').fill('公司内网集合');
+  await dialog.getByLabel('本地规则条目').fill('starmerx.com\n192.168.1.0/24\n');
+  await dialog.getByRole('button', { name: '创建规则集', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+
+  const createdCard = pane.locator('.rule-item-card', { hasText: '公司内网集合' });
+  await expect(createdCard).toBeVisible();
+  await expect(createdCard).toContainText('2 条');
+  await expect(createdCard).toContainText('客户端·本地');
+
+  // Switch to 路由规则 -> 客户端规则 scope and add + save a cross-profile rule
+  const sections = page.getByRole('group', { name: '路由与规则集页面' });
+  await sections.getByRole('button', { name: '路由规则', exact: true }).click();
+  const workspace = page.getByRole('region', { name: '原生路由规则编辑器' });
+  await expect(workspace.getByRole('listitem')).toHaveCount(2);
+
+  await workspace.getByRole('group', { name: '路由规则归属范围' }).getByRole('radio', { name: '客户端规则', exact: true }).click();
+  await expect(workspace.getByRole('listitem')).toHaveCount(1);
+  await expect(workspace).toContainText('starmerx.com');
+  await expect(workspace.getByLabel('默认出口 (route.final)')).toHaveCount(0);
+
+  await workspace.getByRole('button', { name: '添加规则', exact: true }).click();
+  const addDialog = page.getByRole('dialog', { name: '添加路由规则' });
+  await addDialog.getByLabel('新建规则匹配值').fill('hhhh.dev');
+  await addDialog.getByRole('button', { name: '添加到列表', exact: true }).click();
+  await expect(workspace.getByRole('listitem')).toHaveCount(2);
+
+  await workspace.getByRole('button', { name: '保存并应用', exact: true }).click();
+  await expect(workspace).toContainText('客户端规则已保存');
+  await expect(workspace.getByRole('listitem')).toHaveCount(2);
+
+  // Switch back to 配置规则 scope cleanly
+  await workspace.getByRole('group', { name: '路由规则归属范围' }).getByRole('radio', { name: '配置规则', exact: true }).click();
+  await expect(workspace.getByRole('listitem')).toHaveCount(2);
+  await expect(workspace.getByLabel('默认出口 (route.final)')).toBeVisible();
+});

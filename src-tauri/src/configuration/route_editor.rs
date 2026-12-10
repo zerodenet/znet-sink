@@ -57,6 +57,7 @@ pub fn snapshot(state: &AppState, config_id: &str) -> AppResult<RouteEditorSnaps
         targets: catalog.targets,
         target_conflicts: catalog.conflicts,
         rule_sets: config.rule_sets,
+        user_rule_sets: app.user_rule_sets,
         builtin_rule_sets: builtins,
     })
 }
@@ -154,6 +155,7 @@ pub async fn save(state: &AppState, input: SaveRoutesInput) -> AppResult<SaveRou
     let mut candidate_for_check = content.clone();
     {
         let mut rs_entries = Vec::new();
+        let mut seen_tags: BTreeSet<String> = BTreeSet::new();
         for rs in &rule_sets {
             if let Some(sha) = &rs.artifact_sha256 {
                 let path = rule_artifact::verify_cached_artifact(state.db().data_dir(), sha)?;
@@ -163,6 +165,26 @@ pub async fn save(state: &AppState, input: SaveRoutesInput) -> AppResult<SaveRou
                     "format": "zrs",
                     "path": path.to_string_lossy(),
                 }));
+                seen_tags.insert(rs.tag.clone());
+            }
+        }
+        // Include verified client-owned rule sets so profile route rules can
+        // reference them cleanly without copying them into ProxyConfig.
+        for rs in &app.user_rule_sets {
+            if seen_tags.contains(&rs.tag) {
+                continue;
+            }
+            if let Some(sha) = &rs.artifact_sha256 {
+                if let Ok(path) = rule_artifact::verify_cached_artifact(state.db().data_dir(), sha)
+                {
+                    rs_entries.push(json!({
+                        "tag": rs.tag,
+                        "type": "file",
+                        "format": "zrs",
+                        "path": path.to_string_lossy(),
+                    }));
+                    seen_tags.insert(rs.tag.clone());
+                }
             }
         }
         // Keep any inline/file rule_sets already present in content that aren't in `rule_sets`.
@@ -175,7 +197,7 @@ pub async fn save(state: &AppState, input: SaveRoutesInput) -> AppResult<SaveRou
                 if item
                     .get("tag")
                     .and_then(Value::as_str)
-                    .is_none_or(|t| !managed_tags.contains(t))
+                    .is_none_or(|t| !managed_tags.contains(t) && !seen_tags.contains(t))
                 {
                     rs_entries.push(item.clone());
                 }
@@ -310,6 +332,13 @@ fn validate_action_target(
         }
     }
     Ok(())
+}
+
+pub(crate) fn validate_route_rows_public(
+    rows: &[RouteRuleRow],
+    catalog: &targets::ConfigTargetCatalog,
+) -> AppResult<()> {
+    validate_route_rows(rows, catalog)
 }
 
 fn validate_route_rows(

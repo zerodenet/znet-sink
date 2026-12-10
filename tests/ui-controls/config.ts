@@ -11,9 +11,12 @@ import type {
   RemoveProxyConfigInput,
   RemoveProxyConfigOutcome,
   RuleSetUpdateSummary,
+  SaveUserRuleSetInput,
   SyncAllOutcome,
   SyncProxyConfigOutcome,
   UpdateProxyConfigInput,
+  UserRuleSet,
+  UserRuleSetLibrary,
 } from '../../src/lib/types/domain';
 import type { CoreKernelInfo } from '../../src/lib/types/core';
 
@@ -45,6 +48,43 @@ export const listBuiltinRuleSets = async (): Promise<BuiltinRuleSet[]> => {
 };
 export const updateConfigRuleSet = async (configId: string, _tag: string): Promise<[ProxyConfig, ApplyOutcome | null]> => [await getProxyConfig(configId), null];
 export const updateAllConfigRuleSets = async (_configId: string): Promise<[RuleSetUpdateSummary, ApplyOutcome | null]> => [{ total: 0, updated: 0, unchanged: 0, failed: 0, errors: [] }, null];
+let fixtureUserRuleSets: UserRuleSet[] = [];
+let fixtureUserRuleSetsRev = 1;
+export const listUserRuleSets = async (): Promise<UserRuleSetLibrary> => ({
+  revision: String(fixtureUserRuleSetsRev),
+  ruleSets: structuredClone(fixtureUserRuleSets),
+});
+export const saveUserRuleSet = async (input: SaveUserRuleSetInput): Promise<UserRuleSetLibrary> => {
+  const entryCount =
+    input.source.kind === 'local'
+      ? input.source.rulesText
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter((l) => l && !l.startsWith('#')).length
+      : 12;
+  const item: UserRuleSet = {
+    tag: input.tag,
+    name: input.name || input.tag,
+    source: structuredClone(input.source),
+    artifactSha256: 'c'.repeat(64),
+    entryCount,
+    lastUpdatedAtUnixMs: Date.now(),
+    lastCheckedAtUnixMs: Date.now(),
+    lastError: null,
+  };
+  const orig = input.originalTag ?? input.tag;
+  const idx = fixtureUserRuleSets.findIndex((r) => r.tag === orig);
+  if (idx >= 0) fixtureUserRuleSets[idx] = item;
+  else fixtureUserRuleSets.push(item);
+  fixtureUserRuleSetsRev += 1;
+  return listUserRuleSets();
+};
+export const updateUserRuleSet = async (_tag: string): Promise<UserRuleSetLibrary> => listUserRuleSets();
+export const deleteUserRuleSet = async (tag: string): Promise<UserRuleSetLibrary> => {
+  fixtureUserRuleSets = fixtureUserRuleSets.filter((r) => r.tag !== tag);
+  fixtureUserRuleSetsRev += 1;
+  return listUserRuleSets();
+};
 export const getAppErrorMessage = (error: unknown, fallback: string) => (error as { message?: string })?.message ?? fallback;
 export const getAppErrorInfo = (error: unknown, fallback: string) => ({ code: (error as { code?: string })?.code, message: getAppErrorMessage(error, fallback) });
 export const handleAppError = (_error: unknown, _fallback: string) => {};
