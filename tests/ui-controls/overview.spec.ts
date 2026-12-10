@@ -156,6 +156,25 @@ test('high-frequency overview widgets render cleanly and support dashboard editi
   const overflowWide = await page.getByLabel('专业运行概览').evaluate((el) => el.scrollWidth > el.clientWidth + 1);
   expect(overflowWide).toBe(false);
 
+  // Verify no KPI card or child (long flagged policy name, sparkline) ever overflows its card border at 960px or 1200px.
+  for (const width of [960, 1200]) {
+    await page.setViewportSize({ width, height: 860 });
+    const cardOverflows = await page.locator('.kpi-card').evaluateAll((cards) =>
+      cards.map((card) => {
+        const rect = card.getBoundingClientRect();
+        const children = Array.from(card.querySelectorAll<HTMLElement>('.kpi-head, .kpi-body, .kpi-target, .spark'));
+        const childOverflow = children.some((child) => child.getBoundingClientRect().right > rect.right + 1);
+        return { scrollOverflow: card.scrollWidth > card.clientWidth + 1, childOverflow };
+      }),
+    );
+    expect(cardOverflows.length).toBeGreaterThanOrEqual(4);
+    for (const item of cardOverflows) {
+      expect(item.scrollOverflow).toBe(false);
+      expect(item.childOverflow).toBe(false);
+    }
+  }
+  await page.setViewportSize({ width: 1200, height: 860 });
+
   // Open dashboard editor, enable optional widgets, reorder, and save.
   await page.getByRole('button', { name: '编辑仪表盘' }).click();
   const dialog = page.getByRole('dialog');

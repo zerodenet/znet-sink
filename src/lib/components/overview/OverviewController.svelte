@@ -92,6 +92,18 @@
       return false;
     } finally { if (request === profileRequest && !disposed) profilesLoading = false; }
   }
+  let wasReady = false;
+  $effect(() => {
+    const isReady = model.ready;
+    if (isReady && !wasReady) {
+      // Clear any pre-startup "core is not running yet" self-test result as soon
+      // as the kernel finishes starting and becomes ready.
+      void guiState.refreshSelfTest();
+      void guiState.refreshDeviceLoad();
+    }
+    wasReady = isReady;
+  });
+
   onMount(() => {
     void loadProfiles();
     void guiState.refreshSelfTest();

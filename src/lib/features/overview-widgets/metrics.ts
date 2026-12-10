@@ -253,20 +253,22 @@ export function buildSparklinePaths(
   width: number,
   height: number,
   paddingY = 3,
+  paddingX = 1.5,
 ): { line: string; area: string; max: number } {
   const finite = values.filter((v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0);
   if (finite.length < 2) return { line: '', area: '', max: 0 };
 
   const max = Math.max(...finite, 0.0001);
+  const usableW = Math.max(1, width - paddingX * 2);
   const usableH = Math.max(1, height - paddingY * 2);
-  const stepX = values.length > 1 ? width / (values.length - 1) : width;
+  const stepX = values.length > 1 ? usableW / (values.length - 1) : usableW;
 
   const segments: { x: number; y: number }[][] = [];
   let current: { x: number; y: number }[] = [];
   for (let i = 0; i < values.length; i += 1) {
     const val = values[i];
     if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
-      const x = i * stepX;
+      const x = paddingX + i * stepX;
       const y = paddingY + usableH * (1 - val / max);
       current.push({ x, y });
     } else if (current.length > 0) {

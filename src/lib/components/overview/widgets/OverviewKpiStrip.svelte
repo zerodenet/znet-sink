@@ -29,7 +29,7 @@
   } = $props();
 
   const SPARK_W = 84;
-  const SPARK_H = 26;
+  const SPARK_H = 24;
 
   const recentSpeed = $derived(trafficUnavailable ? [] : speedHistory.slice(-40));
   const currentDown = $derived(recentSpeed.length > 0 ? recentSpeed[recentSpeed.length - 1].down : 0);
@@ -46,14 +46,35 @@
       SPARK_H,
     ),
   );
+  const rssSpark = $derived(
+    buildSparklinePaths(
+      model.hostLoad ? deviceLoadHistory.slice(-40).map((p) => p.rssBytes) : [],
+      SPARK_W,
+      SPARK_H,
+    ),
+  );
 
   const primaryPolicy = $derived(model.groups[0] ?? null);
+  const latencyFailed = $derived(
+    model.ready && model.mode !== 'global' && primaryPolicy?.failed === true,
+  );
   const latencyValue = $derived(
     !model.ready
       ? '—'
       : model.mode === 'global'
         ? model.globalDelay
         : primaryPolicy?.delay ?? '—',
+  );
+  const latencyDisplay = $derived(
+    !model.ready
+      ? '—'
+      : latencyFailed
+        ? '失败'
+        : latencyValue !== '—'
+          ? latencyValue
+          : model.mode === 'direct'
+            ? '直连'
+            : '待探测',
   );
   const latencyLabel = $derived(
     !model.ready
@@ -62,9 +83,40 @@
         ? model.globalSelection
         : primaryPolicy?.selectionLabel ?? '未配置策略',
   );
-  const latencyFailed = $derived(
-    model.ready && model.mode !== 'global' && primaryPolicy?.failed === true,
+
+  const hasCpuMetric = $derived(model.hostLoad != null && model.hostLoad.cpuLabel !== '—');
+  const hostCardTitle = $derived(
+    hasCpuMetric
+      ? '整机 CPU'
+      : model.hostLoad && model.hostLoad.processRssLabel !== '—'
+        ? '内核内存'
+        : '宿主机负载',
   );
+  const hostCardSub = $derived(
+    !model.hostLoad
+      ? ''
+      : hasCpuMetric
+        ? model.hostLoad.processRssLabel !== '—'
+          ? `内核 ${model.hostLoad.processRssLabel}`
+          : model.hostLoad.memoryPct != null
+            ? `内存 ${model.hostLoad.memoryPct}%`
+            : '宿主机'
+        : model.hostLoad.memoryPct != null
+          ? `整机内存 ${model.hostLoad.memoryPct}%`
+          : '实时',
+  );
+  const hostCardValue = $derived(
+    !model.hostLoad
+      ? '—'
+      : hasCpuMetric
+        ? model.hostLoad.cpuLabel
+        : model.hostLoad.processRssLabel !== '—'
+          ? model.hostLoad.processRssLabel
+          : model.hostLoad.memoryPct != null
+            ? `${model.hostLoad.memoryPct}%`
+            : '采样中',
+  );
+  const hostCardSpark = $derived(hasCpuMetric ? cpuSpark : rssSpark);
 </script>
 
 <div class="kpi-strip" role="region" aria-label="关键指标速览">
@@ -75,10 +127,12 @@
     </div>
     <div class="kpi-body">
       <strong class="kpi-val">{trafficUnavailable ? '—' : formatOverviewSpeed(currentDown)}</strong>
-      <svg viewBox={`0 0 ${SPARK_W} ${SPARK_H}`} class="spark" preserveAspectRatio="none" aria-hidden="true">
-        {#if downSpark.area}<path d={downSpark.area} class="spark-area down" />{/if}
-        {#if downSpark.line}<path d={downSpark.line} class="spark-line down" vector-effect="non-scaling-stroke" />{/if}
-      </svg>
+      {#if downSpark.line}
+        <svg viewBox={`0 0 ${SPARK_W} ${SPARK_H}`} class="spark" preserveAspectRatio="none" aria-hidden="true">
+          {#if downSpark.area}<path d={downSpark.area} class="spark-area down" />{/if}
+          <path d={downSpark.line} class="spark-line down" vector-effect="non-scaling-stroke" />
+        </svg>
+      {/if}
     </div>
   </div>
 
@@ -89,10 +143,12 @@
     </div>
     <div class="kpi-body">
       <strong class="kpi-val">{trafficUnavailable ? '—' : formatOverviewSpeed(currentUp)}</strong>
-      <svg viewBox={`0 0 ${SPARK_W} ${SPARK_H}`} class="spark" preserveAspectRatio="none" aria-hidden="true">
-        {#if upSpark.area}<path d={upSpark.area} class="spark-area up" />{/if}
-        {#if upSpark.line}<path d={upSpark.line} class="spark-line up" vector-effect="non-scaling-stroke" />{/if}
-      </svg>
+      {#if upSpark.line}
+        <svg viewBox={`0 0 ${SPARK_W} ${SPARK_H}`} class="spark" preserveAspectRatio="none" aria-hidden="true">
+          {#if upSpark.area}<path d={upSpark.area} class="spark-area up" />{/if}
+          <path d={upSpark.line} class="spark-line up" vector-effect="non-scaling-stroke" />
+        </svg>
+      {/if}
     </div>
   </div>
 
@@ -110,10 +166,12 @@
     </div>
     <div class="kpi-body">
       <strong class="kpi-val">{trafficUnavailable ? '—' : activeConnections}</strong>
-      <svg viewBox={`0 0 ${SPARK_W} ${SPARK_H}`} class="spark" preserveAspectRatio="none" aria-hidden="true">
-        {#if connSpark.area}<path d={connSpark.area} class="spark-area primary" />{/if}
-        {#if connSpark.line}<path d={connSpark.line} class="spark-line primary" vector-effect="non-scaling-stroke" />{/if}
-      </svg>
+      {#if connSpark.line}
+        <svg viewBox={`0 0 ${SPARK_W} ${SPARK_H}`} class="spark" preserveAspectRatio="none" aria-hidden="true">
+          {#if connSpark.area}<path d={connSpark.area} class="spark-area primary" />{/if}
+          <path d={connSpark.line} class="spark-line primary" vector-effect="non-scaling-stroke" />
+        </svg>
+      {/if}
     </div>
   </button>
 
@@ -123,18 +181,19 @@
     class="kpi-card interactive"
     disabled={!onOpenPolicies}
     onclick={() => onOpenPolicies?.()}
+    title={latencyLabel}
     aria-label="查看主出口延迟与策略"
   >
     <div class="kpi-head">
       <span class="kpi-title"><Activity size={12} />出口延迟</span>
-      <span class="kpi-sub truncate" title={latencyLabel}><FlaggedText text={latencyLabel} /></span>
+      <span class="kpi-badge">{model.mode === 'direct' ? '直连' : model.groups.length > 0 ? `${model.groups.length} 组` : '—'}</span>
     </div>
     <div class="kpi-body">
-      <strong class="kpi-val" class:danger={latencyFailed}>
+      <strong class="kpi-val" class:danger={latencyFailed} class:muted-val={latencyDisplay === '待探测' || latencyDisplay === '—'}>
         <span class="latency-dot" class:ok={latencyValue !== '—' && !latencyFailed} class:err={latencyFailed}></span>
-        {latencyFailed ? '失败' : latencyValue}
+        {latencyDisplay}
       </strong>
-      <span class="kpi-badge">{model.mode === 'direct' ? '直连' : model.groups.length > 0 ? `${model.groups.length} 组` : '—'}</span>
+      <span class="kpi-target" title={latencyLabel}><FlaggedText text={latencyLabel} /></span>
     </div>
   </button>
 
@@ -149,21 +208,17 @@
       aria-label="查看宿主机与内核资源负载"
     >
       <div class="kpi-head">
-        <span class="kpi-title"><Cpu size={12} />整机 CPU</span>
-        <span class="kpi-sub truncate">
-          {model.hostLoad.processRssLabel !== '—'
-            ? `内核 ${model.hostLoad.processRssLabel}`
-            : model.hostLoad.memoryPct != null
-              ? `内存 ${model.hostLoad.memoryPct}%`
-              : '宿主机'}
-        </span>
+        <span class="kpi-title"><Cpu size={12} />{hostCardTitle}</span>
+        <span class="kpi-sub truncate" title={hostCardSub}>{hostCardSub}</span>
       </div>
       <div class="kpi-body">
-        <strong class="kpi-val">{model.hostLoad.cpuLabel}</strong>
-        <svg viewBox={`0 0 ${SPARK_W} ${SPARK_H}`} class="spark" preserveAspectRatio="none" aria-hidden="true">
-          {#if cpuSpark.area}<path d={cpuSpark.area} class="spark-area success" />{/if}
-          {#if cpuSpark.line}<path d={cpuSpark.line} class="spark-line success" vector-effect="non-scaling-stroke" />{/if}
-        </svg>
+        <strong class="kpi-val">{hostCardValue}</strong>
+        {#if hostCardSpark.line}
+          <svg viewBox={`0 0 ${SPARK_W} ${SPARK_H}`} class="spark" preserveAspectRatio="none" aria-hidden="true">
+            {#if hostCardSpark.area}<path d={hostCardSpark.area} class="spark-area success" />{/if}
+            <path d={hostCardSpark.line} class="spark-line success" vector-effect="non-scaling-stroke" />
+          </svg>
+        {/if}
       </div>
     </button>
   {/if}
@@ -172,7 +227,7 @@
 <style>
   .kpi-strip {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(176px, 1fr));
     gap: 10px;
     width: 100%;
     min-width: 0;
@@ -182,7 +237,9 @@
     flex-direction: column;
     justify-content: space-between;
     gap: 8px;
+    width: 100%;
     min-width: 0;
+    overflow: hidden;
     padding: 10px 12px;
     border-radius: 10px;
     background: var(--card);
@@ -205,13 +262,16 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 6px;
+    width: 100%;
     min-width: 0;
+    overflow: hidden;
   }
   .kpi-title {
     display: inline-flex;
     align-items: center;
     gap: 4px;
+    flex-shrink: 0;
     font-size: 11.5px;
     font-weight: 500;
     color: var(--muted-foreground);
@@ -223,8 +283,11 @@
     font-size: 10.5px;
     color: var(--muted-foreground);
     min-width: 0;
+    flex-shrink: 1;
+    white-space: nowrap;
   }
   .truncate {
+    display: block;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -234,20 +297,40 @@
     align-items: flex-end;
     justify-content: space-between;
     gap: 8px;
+    width: 100%;
     min-width: 0;
+    overflow: hidden;
   }
   .kpi-val {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    font-size: 17px;
-    line-height: 1.2;
+    flex-shrink: 0;
+    font-size: 15.5px;
+    line-height: 1.25;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     color: var(--foreground);
     white-space: nowrap;
   }
   .kpi-val.danger { color: var(--destructive); }
+  .kpi-val.muted-val {
+    font-size: 13.5px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+  }
+  .kpi-target {
+    display: block;
+    flex: 1 1 0;
+    min-width: 0;
+    text-align: right;
+    font-size: 11px;
+    line-height: 1.3;
+    color: var(--muted-foreground);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .latency-dot {
     width: 6px;
     height: 6px;
@@ -258,7 +341,8 @@
   .latency-dot.ok { background: var(--success, #16734E); }
   .latency-dot.err { background: var(--destructive, #B4233B); }
   .kpi-badge {
-    font-size: 10.5px;
+    flex-shrink: 0;
+    font-size: 10px;
     color: var(--muted-foreground);
     padding: 1px 6px;
     border-radius: 999px;
@@ -266,14 +350,16 @@
     white-space: nowrap;
   }
   .spark {
-    width: 68px;
-    height: 24px;
-    flex-shrink: 0;
-    overflow: visible;
+    flex: 1 1 36px;
+    max-width: 66px;
+    min-width: 28px;
+    height: 22px;
+    display: block;
+    overflow: hidden;
   }
   .spark-line {
     fill: none;
-    stroke-width: 1.6;
+    stroke-width: 1.5;
     stroke-linecap: round;
     stroke-linejoin: round;
   }
