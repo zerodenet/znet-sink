@@ -2,6 +2,7 @@
 
 import type { DnsConfig } from './dns';
 import type { RouteRuleRow, UserRuleSet } from './domain';
+import type { ClientHostsConfig } from './hosts';
 import type { ReleasePreferences } from './mobile-release';
 
 export interface AppConfig {
@@ -14,6 +15,7 @@ export interface AppConfig {
   update: ReleasePreferences;
   systemProxy: AppSystemProxyConfig;
   dns: DnsConfig;
+  hosts?: ClientHostsConfig;
   userEndpoints: unknown[];
   userRuleSets?: UserRuleSet[];
   userRouteRules?: RouteRuleRow[];
@@ -105,6 +107,7 @@ export interface AppConfigPatch {
   update?: ReleasePreferences;
   systemProxy?: AppSystemProxyConfigPatch;
   dns?: DnsConfig;
+  hosts?: ClientHostsConfig;
 }
 
 export interface AppUiConfigPatch {

@@ -12,6 +12,7 @@ use crate::commands::gui_connection as gui_connection_commands;
 use crate::commands::gui_core as gui_core_commands;
 use crate::commands::gui_events as gui_events_commands;
 use crate::commands::gui_self_test as gui_self_test_commands;
+use crate::commands::hosts as hosts_commands;
 use crate::commands::kernel_version as kernel_version_commands;
 use crate::commands::logs as logs_commands;
 use crate::commands::network_endpoint as endpoint_commands;
@@ -207,6 +208,9 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         gui_core_commands::gui_validate_config,
         gui_core_commands::gui_validate_dns_config,
         gui_core_commands::gui_inspect_dns_effective_config,
+        hosts_commands::gui_hosts_snapshot,
+        hosts_commands::gui_hosts_save,
+        hosts_commands::gui_hosts_reload,
         gui_core_commands::gui_set_mode,
         #[cfg(feature = "tool-dns")]
         gui_core_commands::gui_dns_lookup,

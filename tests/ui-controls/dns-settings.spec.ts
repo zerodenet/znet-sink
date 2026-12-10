@@ -226,3 +226,34 @@ test('C3 proxy-scoped DNS editing, dry-run/live query, safe server removal, and 
   expect(payload.proxyDnsSave.dns.servers.office).toMatchObject({ host: '192.168.1.180', port: 53, detour: 'Starters' });
   expect(payload.systemProxy).toBeUndefined();
 });
+
+test('Hosts subtab mounts system hosts, validates wildcards, and saves merged overrides', async ({ page }) => {
+  await page.goto('/?panel=dns', { waitUntil: 'domcontentloaded' });
+  await page.getByTestId('dns-panel-subtab').getByRole('radio', { name: 'Hosts 映射', exact: true }).click();
+  await expect(page.getByTestId('hosts-settings-section')).toBeVisible();
+
+  // Mount OS system hosts file in one click
+  await page.getByTestId('hosts-mount-system-btn').click();
+  await expect(page.getByTestId('hosts-mounted-files-section')).toContainText('系统 Hosts');
+  await expect(page.getByTestId('hosts-mount-system-btn')).toBeDisabled();
+
+  // Add a manual wildcard override & reject malformed wildcard first
+  await page.getByTestId('hosts-add-entry-btn').click();
+  await page.getByTestId('hosts-entry-pattern-input').fill('bad.*.internal');
+  await page.getByTestId('hosts-entry-addresses-input').fill('10.0.0.5');
+  await page.getByTestId('hosts-entry-confirm-btn').click();
+  await expect(page.getByRole('alert')).toContainText('通配符');
+
+  await page.getByTestId('hosts-entry-pattern-input').fill('*.Corp.Internal.');
+  await page.getByTestId('hosts-entry-addresses-input').fill('10.0.0.5, fd00::5');
+  await page.getByTestId('hosts-entry-confirm-btn').click();
+
+  // Save and verify effective preview shows both mounted file and wildcard manual override
+  await page.getByTestId('hosts-save-button').click();
+  const preview = page.getByTestId('hosts-effective-preview-section');
+  await expect(preview).toContainText('*.corp.internal');
+  await expect(preview).toContainText('10.0.0.5, fd00::5');
+  await expect(preview).toContainText('sys.internal');
+  await expect(preview).toContainText('手动覆盖');
+  await expect(preview).toContainText('挂载 · 系统 Hosts');
+});

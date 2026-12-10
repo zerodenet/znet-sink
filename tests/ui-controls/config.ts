@@ -817,3 +817,86 @@ export const getAppBuildInfo = async () => ({
     managed: false,
   },
 });
+
+let fixtureHostsConfig: import('../../src/lib/types/hosts').ClientHostsConfig = {
+  entries: [],
+  mountedFiles: [],
+};
+
+function buildFixtureHostsSnapshot(): import('../../src/lib/types/hosts').HostsSnapshot {
+  const effectiveMap = new Map<string, import('../../src/lib/types/hosts').EffectiveHostEntry>();
+  const mountedFileStatuses: import('../../src/lib/types/hosts').MountedHostsFileStatus[] =
+    fixtureHostsConfig.mountedFiles.map((file) => {
+      const sampleEntries = file.path.includes('hosts')
+        ? [{ pattern: 'sys.internal', addresses: ['127.0.0.1'] }]
+        : [];
+      if (file.enabled) {
+        for (const item of sampleEntries) {
+          effectiveMap.set(item.pattern, {
+            pattern: item.pattern,
+            addresses: [...item.addresses],
+            sourceKind: 'mounted_file',
+            sourceLabel: `挂载 · ${file.name}`,
+            wildcard: item.pattern.startsWith('*.'),
+          });
+        }
+      }
+      return {
+        id: file.id,
+        name: file.name,
+        path: file.path,
+        enabled: file.enabled,
+        readable: true,
+        entryCount: sampleEntries.length,
+        warningCount: 0,
+        warnings: [],
+      };
+    });
+
+  for (const entry of fixtureHostsConfig.entries) {
+    if (!entry.enabled) continue;
+    const prev = effectiveMap.get(entry.pattern);
+    effectiveMap.set(entry.pattern, {
+      pattern: entry.pattern,
+      addresses: [...entry.addresses],
+      sourceKind: 'manual',
+      sourceLabel: '手动覆盖',
+      wildcard: entry.pattern.startsWith('*.'),
+      ...(prev ? { overriddenSources: [prev.sourceLabel] } : {}),
+    });
+  }
+
+  const effectiveEntries = Array.from(effectiveMap.values()).sort((a, b) =>
+    a.pattern.localeCompare(b.pattern),
+  );
+  return {
+    config: structuredClone(fixtureHostsConfig),
+    systemHostsPath: 'C:\\Windows\\System32\\drivers\\etc\\hosts',
+    systemHostsReadable: true,
+    activeProfileName: '日常网络配置',
+    mountedFileStatuses,
+    effectiveEntries,
+    hasWildcardEntries: effectiveEntries.some((entry) => entry.wildcard),
+  };
+}
+
+export const getHostsSnapshot = async (): Promise<import('../../src/lib/types/hosts').HostsSnapshot> =>
+  buildFixtureHostsSnapshot();
+
+export const saveHostsConfig = async (
+  config: import('../../src/lib/types/hosts').ClientHostsConfig,
+): Promise<[import('../../src/lib/types/hosts').HostsSnapshot, ApplyOutcome | null]> => {
+  fixtureHostsConfig = structuredClone(config);
+  window.dispatchEvent(new CustomEvent('fixture-save', { detail: { hosts: config } }));
+  return [
+    buildFixtureHostsSnapshot(),
+    { status: 'succeeded', trigger: 'app_settings_changed' } as unknown as ApplyOutcome,
+  ];
+};
+
+export const reloadMountedHostsFiles = async (): Promise<
+  [import('../../src/lib/types/hosts').HostsSnapshot, ApplyOutcome | null]
+> => [
+  buildFixtureHostsSnapshot(),
+  { status: 'succeeded', trigger: 'app_settings_changed' } as unknown as ApplyOutcome,
+];

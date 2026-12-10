@@ -17,7 +17,9 @@ use std::path::Path;
 
 use serde_json::{json, Map, Value};
 
-use crate::configuration::{dns, endpoint_dns, endpoint_policy, route_integrity, user_endpoints};
+use crate::configuration::{
+    dns, endpoint_dns, endpoint_policy, hosts, route_integrity, user_endpoints,
+};
 use crate::errors::{AppError, AppResult};
 use crate::models::app_config::AppConfig;
 use crate::models::dns_config::ClientDnsConfig;
@@ -75,9 +77,11 @@ pub fn build_runtime_config(
     strip_runtime_tun(&mut config);
 
     // 4. Reconcile DNS: proxy config DNS if present, else client AppConfig.dns,
-    //    plus detour resolution and client endpoint DNS/domain-split projections.
+    //    plus detour resolution, client endpoint DNS/domain-split projections,
+    //    and static hosts composition (profile < mounted files < manual overrides).
     dns::reconcile_dns(&mut config, &app.dns)?;
     endpoint_dns::apply(&mut config, &effective_endpoints)?;
+    hosts::apply_hosts(&mut config, app)?;
 
     // 5. Fill default url_test and UDP idle timeout only where absent.
     apply_runtime_defaults(&mut config, app);
@@ -154,6 +158,7 @@ pub(crate) fn compose_effective_dns(
     }
     dns::reconcile_dns(&mut config, &app.dns)?;
     endpoint_dns::apply(&mut config, &effective_endpoints)?;
+    hosts::apply_hosts(&mut config, app)?;
     config
         .pointer("/runtime/dns")
         .cloned()

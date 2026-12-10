@@ -112,6 +112,7 @@
   import { Textarea } from '$lib/components/ui/textarea';
   import { onMount, onDestroy } from 'svelte';
   import MobileSettingsDraftGuard from '$lib/components/mobile/MobileSettingsDraftGuard.svelte';
+  import HostsSettingsSection from './HostsSettingsSection.svelte';
   import { settingsDraftKey, captureSettingsDraftRead, canAcceptSettingsDraftRead } from '$lib/features/mobile/settings-draft';
   import { AlertTriangle, Braces, ChevronDown, ChevronUp, Copy, FileDiff, Info, Pencil, Plus, RefreshCw, RotateCcw, Save, Server, Trash2 } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
@@ -204,6 +205,7 @@
   let activeProfile = $state<ProxyConfig | null>(null);
   let proxyOwnDns = $state<DnsConfig | null>(null);
   let editorScope = $state<'client' | 'proxy'>('client');
+  let dnsPanelTab = $state<'dns' | 'hosts'>('dns');
   let creatingProxyDns = $state(false);
   let scopeSwitchNotice = $state('');
   let userEndpoints = $state<unknown[]>([]);
@@ -1207,6 +1209,19 @@
   });
 </script>
 <MobileSettingsDraftGuard {dirty} busy={saving} label="DNS 设置" onDiscard={discardDraft} />
+<div class="mb-3" data-testid="dns-panel-subtab">
+  <SegmentedControl.Root
+    value={dnsPanelTab}
+    onValueChange={(value) => { if (value === 'dns' || value === 'hosts') dnsPanelTab = value; }}
+    aria-label="域名解析子模块"
+  >
+    <SegmentedControl.Item value="dns">DNS 设置</SegmentedControl.Item>
+    <SegmentedControl.Item value="hosts">Hosts 映射</SegmentedControl.Item>
+  </SegmentedControl.Root>
+</div>
+{#if dnsPanelTab === 'hosts'}
+  <HostsSettingsSection />
+{:else}
 {#if readNotice}<p role="status">{readNotice}</p>{/if}
 <fieldset class="dns-editor" disabled={saving}>
 <div class="scope-bar" role="group" aria-label="DNS 配置作用域">
@@ -1741,7 +1756,7 @@
             <div class="dns-test-result-head">
               <span class="capability-note-category">
                 内核真实查询结果{typeof liveLookupResult.record_type === 'string' ? ` · ${liveLookupResult.record_type}` : ''}
-                {cacheHit === true ? ' · 命中缓存' : cacheHit === false ? ' · 实时出站' : ''}
+                {selectionSource === 'hosts' ? ' · 静态 Hosts 命中' : cacheHit === true ? ' · 命中缓存' : cacheHit === false ? ' · 实时出站' : ''}
               </span>
               <strong>{typeof liveLookupResult.hostname === 'string' ? liveLookupResult.hostname : queryDomain.trim()}</strong>
             </div>
@@ -1832,6 +1847,7 @@
 {/if}
 
 </fieldset>
+{/if}
 <Dialog.Root bind:open={serverDialogOpen}>
   <Dialog.Content class="sm:max-w-[560px]">
     <form

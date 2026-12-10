@@ -757,12 +757,24 @@ fn inspect_dns_effective_inner(
         }));
     }
 
+    let effective_hosts_count = effective_dns
+        .and_then(|d| d.get("hosts"))
+        .and_then(serde_json::Value::as_object)
+        .map(|obj| obj.len())
+        .unwrap_or(0);
     let sources = vec![
         serde_json::json!({
             "id": "client_dns",
             "label": if has_profile_dns { "代理配置自带 DNS" } else { "继承客户端默认 DNS" },
             "paths": ["runtime.dns"],
             "enabled": true
+        }),
+        serde_json::json!({
+            "id": "client_hosts",
+            "label": "静态 Hosts 映射（客户端覆盖 / 挂载文件 / 配置）",
+            "paths": ["runtime.dns.hosts"],
+            "enabled": effective_hosts_count > 0,
+            "count": effective_hosts_count
         }),
         serde_json::json!({
             "id": "endpoint_dns",

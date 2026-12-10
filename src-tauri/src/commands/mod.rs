@@ -15,6 +15,7 @@ pub mod gui_connection;
 pub mod gui_core;
 pub mod gui_events;
 pub mod gui_self_test;
+pub mod hosts;
 pub mod kernel_version;
 pub mod license_inventory;
 pub mod log_export;

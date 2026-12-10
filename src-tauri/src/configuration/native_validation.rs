@@ -158,9 +158,28 @@ fn validate_text_inner(
     // Match the native parser: allow one leading BOM, not arbitrary trimming.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let value: Value = serde_json::from_str(text).map_err(json_error)?;
-    // Deserialize the original text, not Value: native duplicate-field errors
-    // must not be erased by Value's last-key-wins object construction.
-    let typed: zero_config::RuntimeConfig = serde_json::from_str(text).map_err(json_error)?;
+    // Support Zero v2 top-level `hosts` even while pinned `zero-config` predates it:
+    // validate using the exact Zero hosts rules, then strip it from the parse shadow.
+    let has_top_level_hosts = value.get("hosts").is_some();
+    if let Some(top_hosts) = value.get("hosts") {
+        if !top_hosts.is_null() {
+            crate::configuration::hosts::parse_json_hosts_map(top_hosts, "hosts")
+                .map_err(|_| failure("hosts", "invalid_hosts", None))?;
+        }
+    }
+    let parse_source = if has_top_level_hosts {
+        let mut stripped = value.clone();
+        if let Some(root) = stripped.as_object_mut() {
+            root.remove("hosts");
+        }
+        std::borrow::Cow::Owned(stripped.to_string())
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    };
+    // Deserialize the original text (or hosts-stripped shadow), not Value: native
+    // duplicate-field errors must not be erased by Value's last-key-wins object construction.
+    let typed: zero_config::RuntimeConfig =
+        serde_json::from_str(&parse_source).map_err(json_error)?;
     let has_geoip = typed.route.geoip_database.is_some();
     if let Some(path) = typed.route.geoip_database.as_deref() {
         if source_geoip != Some(path) {
@@ -205,8 +224,10 @@ fn validate_text_inner(
             }
         }
     }
-    let needs_shadow =
-        has_geoip || has_rule_sets || (allow_https_probe_urls && has_https_probe_url(&typed));
+    let needs_shadow = has_top_level_hosts
+        || has_geoip
+        || has_rule_sets
+        || (allow_https_probe_urls && has_https_probe_url(&typed));
     if !needs_shadow {
         // At pinned zero-config e74561f, these are the complete filesystem-read
         // sources reachable from RuntimeConfig::parse. TLS, env credentials,
@@ -218,6 +239,11 @@ fn validate_text_inner(
     // Preserve the source path in the candidate. Only runtime preflight opens
     // the GeoIP database; the native parser can still validate GeoIP conditions.
     let mut shadow = value.clone();
+    if has_top_level_hosts {
+        if let Some(root) = shadow.as_object_mut() {
+            root.remove("hosts");
+        }
+    }
     if has_geoip {
         if let Some(route) = shadow.get_mut("route").and_then(Value::as_object_mut) {
             route.remove("geoip_database");

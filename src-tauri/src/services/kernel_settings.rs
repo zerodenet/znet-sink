@@ -83,6 +83,7 @@ pub fn build_bundle(config: &AppConfig) -> ClientSettingsBundle {
         network_probe_urls: config.core.network_probe_urls.clone(),
         system_proxy: config.system_proxy.clone(),
         dns: config.dns.clone(),
+        hosts: config.hosts.clone(),
     }
 }
 
@@ -201,6 +202,7 @@ pub fn import_from_str(current: &AppConfig, content: &str) -> AppResult<AppConfi
             }),
         }),
         dns: Some(bundle.dns),
+        hosts: Some(bundle.hosts),
     };
     crate::services::app_config::prepare_update(current, patch)
 }

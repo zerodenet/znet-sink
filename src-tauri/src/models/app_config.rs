@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::dns_config::ClientDnsConfig;
+use super::hosts::ClientHostsConfig;
 use super::mobile_release::ReleasePreferences;
 use super::route_editor::RouteRuleRow;
 use super::rule_set::UserRuleSet;
@@ -41,6 +42,10 @@ pub struct AppConfig {
     pub system_proxy: AppSystemProxyConfig,
     #[serde(default = "ClientDnsConfig::recommended_default")]
     pub dns: ClientDnsConfig,
+    /// Client-maintained static hosts overrides and read-only mounted hosts files
+    /// composed into `/runtime/dns/hosts` for every profile without mutating `ProxyConfig`.
+    #[serde(default)]
+    pub hosts: ClientHostsConfig,
     /// Client-maintained standalone endpoints (e.g., WireGuard/Tailscale)
     /// merged into the effective runtime config alongside the active proxy
     /// configuration's own endpoints.
@@ -69,6 +74,7 @@ impl Default for AppConfig {
             update: ReleasePreferences::default(),
             system_proxy: AppSystemProxyConfig::default(),
             dns: ClientDnsConfig::recommended_default(),
+            hosts: ClientHostsConfig::default(),
             user_endpoints: Vec::new(),
             user_rule_sets: Vec::new(),
             user_route_rules: Vec::new(),
@@ -317,6 +323,7 @@ pub struct AppConfigPatch {
     pub update: Option<ReleasePreferences>,
     pub system_proxy: Option<AppSystemProxyConfigPatch>,
     pub dns: Option<ClientDnsConfig>,
+    pub hosts: Option<ClientHostsConfig>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -424,6 +431,8 @@ pub struct ClientSettingsBundle {
     pub network_probe_urls: Vec<String>,
     pub system_proxy: AppSystemProxyConfig,
     pub dns: ClientDnsConfig,
+    #[serde(default)]
+    pub hosts: ClientHostsConfig,
 }
 
 // ── Defaults ──

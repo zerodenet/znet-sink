@@ -24,6 +24,7 @@ pub(crate) mod flow_observation;
 pub mod gui_connection;
 pub mod gui_events;
 pub mod gui_self_test;
+pub mod hosts;
 pub mod interaction_mode;
 pub mod internet_sharing;
 pub mod ipc_observability;

@@ -231,7 +231,11 @@
                     <span class="obs-badge" class:danger-badge={rec.outcome === 'error'} class:warning-badge={rec.outcome === 'nx_domain'}>
                       {dnsOutcomeLabel(rec.outcome)}
                     </span>
-                    {#if rec.serverTag}<span class="obs-meta mono">{rec.serverTag}</span>{/if}
+                    {#if rec.serverTag === 'hosts'}
+                      <span class="obs-badge">Hosts</span>
+                    {:else if rec.serverTag}
+                      <span class="obs-meta mono">{rec.serverTag}</span>
+                    {/if}
                     <span class="obs-meta mono">{rec.latencyMs} ms</span>
                   </div>
                   {#if rec.error}

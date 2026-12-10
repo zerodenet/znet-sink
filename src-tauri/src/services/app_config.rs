@@ -212,6 +212,7 @@ pub fn requires_runtime_apply(old: &AppConfig, next: &AppConfig) -> bool {
         || old.system_proxy.bypass_rules != next.system_proxy.bypass_rules
         || tun_params_changed
         || old.dns != next.dns
+        || old.hosts != next.hosts
         || old.user_endpoints != next.user_endpoints
         || old.user_rule_sets != next.user_rule_sets
         || old.user_route_rules != next.user_route_rules
@@ -458,6 +459,10 @@ pub fn prepare_update(current: &AppConfig, patch: AppConfigPatch) -> AppResult<A
         config.dns = dns;
     }
 
+    if let Some(hosts) = patch.hosts {
+        config.hosts = crate::models::hosts::validate_client_hosts_config(&hosts)?;
+    }
+
     // Enforce TUN exclude CIDR coalesced budget before any persistence or network side effects.
     bypass::tun_exclude_cidrs(&config)?;
     bypass::system_proxy_bypass(&config)?;
@@ -701,5 +706,29 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.message.contains("unsupported configurable UI page"));
+    }
+
+    #[test]
+    fn changing_client_hosts_triggers_runtime_apply_and_validates_entries() {
+        let base = AppConfig::default();
+        let next = prepare_update(
+            &base,
+            AppConfigPatch {
+                hosts: Some(crate::models::hosts::ClientHostsConfig {
+                    entries: vec![crate::models::hosts::ClientHostsEntry {
+                        id: "h1".into(),
+                        pattern: "*.Corp.Internal.".into(),
+                        addresses: vec!["10.10.0.5".into()],
+                        enabled: true,
+                        comment: None,
+                    }],
+                    mounted_files: Vec::new(),
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(requires_runtime_apply(&base, &next));
+        assert_eq!(next.hosts.entries[0].pattern, "*.corp.internal");
     }
 }

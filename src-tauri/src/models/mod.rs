@@ -8,6 +8,7 @@ pub mod dns_config;
 pub mod endpoint_restoration;
 pub mod flow_close;
 pub mod gui_core;
+pub mod hosts;
 pub mod kernel_version;
 pub mod logs;
 pub mod mobile_location;
