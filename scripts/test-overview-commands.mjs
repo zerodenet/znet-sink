@@ -465,22 +465,55 @@ test('global proxy rescue remains usable with an unavailable config and a stale 
   assert.equal(state.tun.enabled,true);
 });
 
-test('event stream heartbeats throttle reactive policyGroupsUpdatedAt writes to at most once per 8s', async t => {
+test('event stream heartbeats throttle reactive connectionUpdatedAt and policyGroupsUpdatedAt writes to at most once per 8s', async t => {
   const { gui } = await harness();
   t.after(() => gui.destroy());
   await gui.refreshConnectionStatus();
   await gui.refreshPolicyGroups();
   gui.setEventStreamLive(true);
 
-  const baseline = gui.policyGroupsUpdatedAt;
-  assert.ok(baseline > 0);
-  // Rapid heartbeats (e.g. 100 connection/DNS events within 1s) must NOT churn policyGroupsUpdatedAt
+  const policyBaseline = gui.policyGroupsUpdatedAt;
+  const connBaseline = gui.connectionUpdatedAt;
+  assert.ok(policyBaseline > 0);
+  assert.ok(connBaseline > 0);
+  // Rapid heartbeats (e.g. 100 connection/DNS events within 1s) must NOT churn reactive timestamps
   for (let offset = 100; offset < 7_900; offset += 200) {
-    gui.noteEventStreamHeartbeat(baseline + offset);
+    gui.noteEventStreamHeartbeat(Math.max(policyBaseline, connBaseline) + offset);
   }
-  assert.equal(gui.policyGroupsUpdatedAt, baseline);
+  assert.equal(gui.policyGroupsUpdatedAt, policyBaseline);
+  assert.equal(gui.connectionUpdatedAt, connBaseline);
 
-  // Once >= 8s elapsed, heartbeat refreshes policyGroupsUpdatedAt to keep it inside the 15s freshness window
-  gui.noteEventStreamHeartbeat(baseline + 8_100);
-  assert.equal(gui.policyGroupsUpdatedAt, baseline + 8_100);
+  // Once >= 8s elapsed, heartbeat refreshes both timestamps to stay well inside the 15s freshness window
+  const nextTick = Math.max(policyBaseline, connBaseline) + 8_100;
+  gui.noteEventStreamHeartbeat(nextTick);
+  assert.equal(gui.policyGroupsUpdatedAt, nextTick);
+  assert.equal(gui.connectionUpdatedAt, nextTick);
+
+  // Disconnecting the live stream stops heartbeat freshness immediately
+  gui.setEventStreamLive(false);
+  gui.noteEventStreamHeartbeat(nextTick + 9_000);
+  assert.equal(gui.connectionUpdatedAt, nextTick);
+});
+
+test('phase-offset live event stream never flashes stale between 5s observer ticks', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: 300_000 });
+  const { gui, state } = await harness();
+  t.after(() => gui.destroy());
+  await gui.initialize();
+
+  // Simulate setEventStreamLive arriving 400ms after RuntimeStatusObserver started
+  // (previously caused 10_000ms gate to miss at T=10s and slip past the 15s stale boundary).
+  t.mock.timers.tick(400);
+  gui.setEventStreamLive(true);
+  const startReads = state.connectionReads;
+
+  for (let sec = 1; sec <= 30; sec++) {
+    t.mock.timers.tick(1000);
+    gui.noteEventStreamHeartbeat(Date.now());
+    await settled();
+    const view = viewOf(gui);
+    assert.equal(view.stale, false, `unexpected stale flash at +${sec}s`);
+    assert.equal(view.ready, true, `unexpected unready flash at +${sec}s`);
+  }
+  assert.ok(state.connectionReads - startReads >= 2, 'periodic OS proxy poll still runs every ~10s');
 });

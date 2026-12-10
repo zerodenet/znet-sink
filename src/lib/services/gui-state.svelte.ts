@@ -133,15 +133,17 @@ class GuiStateStore {
       && !this.tunStatusError
       && !this.policyGroupsError;
     if (streamHealthy) {
-      // Live IPC pushes drive policy/TUN/config transitions. Keep a 10s OS
-      // proxy ownership check and a 30s low-frequency safety reconcile instead
-      // of firing 4 IPC queries every 5 seconds.
+      // Live IPC pushes drive policy/TUN/config transitions. Keep a ~10s OS
+      // proxy ownership check and a ~30s low-frequency safety reconcile instead
+      // of firing 4 IPC queries every 5 seconds. Use 8.5s / 28.5s thresholds
+      // inside the 5s observer so 1-1500ms timer jitter or phase offset never
+      // skips a 10s tick to 15s and collides with the 15s freshness boundary.
       const tasks: Promise<unknown>[] = [];
-      if (now - this.lastConnectionPollAt >= 10_000) {
+      if (now - this.lastConnectionPollAt >= 8_500) {
         this.lastConnectionPollAt = now;
         tasks.push(this.refreshConnectionStatus());
       }
-      if (now - this.lastSlowReconcileAt >= 30_000) {
+      if (now - this.lastSlowReconcileAt >= 28_500) {
         this.lastSlowReconcileAt = now;
         tasks.push(this.refreshProxyMode(), this.refreshPolicyGroups(), this.refreshTunStatus());
       }
@@ -172,11 +174,20 @@ class GuiStateStore {
     if (!this.eventStreamLive) return;
     this.lastEventHeartbeatAt = now;
     // Live kernel pushes confirm the subscribed stream is active; keep the
-    // already-confirmed policy snapshot fresh between 30s safety reconciles
-    // WITHOUT mutating reactive state on every event (otherwise high-frequency
-    // flow/DNS/traffic pushes would invalidate Overview derived state dozens
-    // of times per second). Refreshing once every 8s stays well within the
-    // 15s freshness window.
+    // already-confirmed connection & policy snapshots fresh between periodic
+    // reconciles WITHOUT mutating reactive state on every event (otherwise
+    // high-frequency flow/DNS/traffic pushes would invalidate Overview derived
+    // state dozens of times per second). Refreshing once every 8s stays well
+    // within the 15s freshness window while real disconnects/errors still
+    // surface immediately via setEventStreamLive(false) or connectionError.
+    if (
+      this.connectionUpdatedAt > 0
+      && now - this.connectionUpdatedAt >= 8_000
+      && !this.connectionError
+      && this.connection?.coreAvailable
+    ) {
+      this.connectionUpdatedAt = now;
+    }
     if (
       this.policyGroupsUpdatedAt > 0
       && now - this.policyGroupsUpdatedAt >= 8_000

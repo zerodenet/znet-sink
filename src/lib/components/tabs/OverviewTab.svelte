@@ -30,6 +30,7 @@
   const trafficUnavailable = $derived(trafficUnavailableReason(model, guiState.supportsTrafficStats, overviewData.lastSampleAtUnixMs, overviewData.isLive, now));
   onMount(() => {
     let clockTimer: number | null = null;
+    let resumeTimer: number | null = null;
     // Coarse 15s freshness/expiry clock only; live uptime is managed in its own
     // isolated <UptimeClock> component so ticking seconds never rebuilds OverviewModel.
     const scheduleClock = () => {
@@ -43,13 +44,41 @@
         }
       }, 15_000);
     };
+    const clearResumeTimer = () => {
+      if (resumeTimer !== null) {
+        window.clearTimeout(resumeTimer);
+        resumeTimer = null;
+      }
+    };
     const onVisibility = () => {
       if (clockTimer !== null) {
         window.clearTimeout(clockTimer);
         clockTimer = null;
       }
+      clearResumeTimer();
       if (!disposed && document.visibilityState !== 'hidden') {
-        now = Date.now();
+        const current = Date.now();
+        // When returning from a hidden window, let the resume status readback
+        // settle (up to 1.5s) before advancing `now` past the 15s stale boundary
+        // so healthy foreground switches never flash a transient yellow warning.
+        if (
+          guiState.connectionUpdatedAt > 0
+          && !guiState.connectionError
+          && current - guiState.connectionUpdatedAt > 12_000
+        ) {
+          let settled = false;
+          const finishResume = () => {
+            if (settled || disposed || document.visibilityState === 'hidden') return;
+            settled = true;
+            clearResumeTimer();
+            now = Date.now();
+            scheduleClock();
+          };
+          resumeTimer = window.setTimeout(finishResume, 1_500);
+          void guiState.refreshConnectionStatus().finally(finishResume);
+          return;
+        }
+        now = current;
         scheduleClock();
       }
     };
@@ -60,6 +89,7 @@
       sourceRequest++;
       document.removeEventListener('visibilitychange', onVisibility);
       if (clockTimer !== null) window.clearTimeout(clockTimer);
+      clearResumeTimer();
       if (recoveryFeedbackTimer) clearTimeout(recoveryFeedbackTimer);
     };
   });
