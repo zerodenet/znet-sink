@@ -58,13 +58,14 @@
       box-shadow 0.12s ease;
   }
 
-  :global([data-slot='segmented-item'].znet-segmented-item:hover:not(:disabled)) {
+  :global([data-slot='segmented-item'].znet-segmented-item:hover:not(:disabled):not([data-state='on'])) {
+    background: var(--segment-hover-bg, transparent);
     color: var(--foreground);
   }
 
   :global([data-slot='segmented-item'].znet-segmented-item[data-state='on']) {
     background: var(--segment-active-bg);
-    color: var(--foreground);
+    color: var(--segment-active-fg, var(--foreground));
     font-weight: 600;
     box-shadow: var(--segment-active-shadow);
   }

@@ -311,3 +311,63 @@ test('global overview identifies the explicit target and opens the dedicated tar
   await shortcut.click();
   await expect(page.getByLabel('概览操作')).toHaveText('nodes');
 });
+
+test('dark mode segmented controls keep recessed track and high-contrast active pill', async ({ page }, testInfo) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 1200, height: 860 });
+  await page.goto('/?panel=overview&mode=v2-widgets');
+  await page.getByRole('button', { name: '切换主题' }).click();
+  await expect(page.locator('html')).toHaveClass(/dark/);
+
+  const metrics = await page.evaluate(() => {
+    const parseRgb = (raw: string): [number, number, number] => {
+      const match = raw.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+      if (!match) throw new Error(`unexpected color: ${raw}`);
+      return [Number(match[1]), Number(match[2]), Number(match[3])];
+    };
+    const relLum = ([r, g, b]: [number, number, number]) => {
+      const f = (c: number) => {
+        const s = c / 255;
+        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+    };
+    const contrast = (a: [number, number, number], b: [number, number, number]) => {
+      const la = relLum(a);
+      const lb = relLum(b);
+      return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+    };
+
+    const card = document.querySelector<HTMLElement>('.mode-card');
+    const root = document.querySelector<HTMLElement>('.mode-segment');
+    const active = root?.querySelector<HTMLElement>('[data-state="on"]');
+    const inactive = root?.querySelector<HTMLElement>('[data-state="off"]');
+    if (!card || !root || !active || !inactive) throw new Error('mode segmented control missing');
+
+    const cardBg = parseRgb(getComputedStyle(card).backgroundColor);
+    const trackBg = parseRgb(getComputedStyle(root).backgroundColor);
+    const activeBg = parseRgb(getComputedStyle(active).backgroundColor);
+    const activeFg = parseRgb(getComputedStyle(active).color);
+    const inactiveFg = parseRgb(getComputedStyle(inactive).color);
+
+    return {
+      cardLum: relLum(cardBg),
+      trackLum: relLum(trackBg),
+      activeLum: relLum(activeBg),
+      activeDeltaRgb: Math.hypot(activeBg[0] - trackBg[0], activeBg[1] - trackBg[1], activeBg[2] - trackBg[2]),
+      activeTextContrast: contrast(activeFg, activeBg),
+      inactiveTextContrast: contrast(inactiveFg, trackBg),
+      activeShadow: getComputedStyle(active).boxShadow,
+    };
+  });
+
+  // Track must sit recessed (darker than card), and active pill must stand clearly above track.
+  expect(metrics.trackLum).toBeLessThan(metrics.cardLum);
+  expect(metrics.activeLum).toBeGreaterThan(metrics.trackLum * 4);
+  expect(metrics.activeDeltaRgb).toBeGreaterThan(55);
+  expect(metrics.activeTextContrast).toBeGreaterThanOrEqual(7);
+  expect(metrics.inactiveTextContrast).toBeGreaterThanOrEqual(4.5);
+  expect(metrics.activeShadow).not.toBe('none');
+
+  await page.getByLabel('专业运行概览').screenshot({ path: testInfo.outputPath('overview-dark-segmented.png') });
+});

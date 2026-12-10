@@ -96,7 +96,10 @@
 
   /* Segmented control */
   --segment-bg:        rgba(15, 23, 42, 0.055);
+  --segment-border:    rgba(15, 23, 42, 0.06);
+  --segment-hover-bg:  rgba(15, 23, 42, 0.04);
   --segment-active-bg: #FFFFFF;
+  --segment-active-fg: var(--foreground);
   --segment-active-shadow: 0 1px 2px rgba(15, 23, 42, 0.10), 0 0 0 0.5px rgba(15, 23, 42, 0.06);
 
   /* Control sizing — follows Settings > General */
@@ -151,9 +154,14 @@
   --dialog-overlay-bg: rgba(0, 0, 0, 0.56);
   --dialog-shadow:     0 24px 64px rgba(0, 0, 0, 0.52), 0 0 0 1px rgba(255, 255, 255, 0.07);
 
-  --segment-bg:        rgba(255, 255, 255, 0.065);
-  --segment-active-bg: #232833;
-  --segment-active-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+  /* Recessed well darker than both --titlebar and --card, paired with an
+     elevated selection pill so active segments remain readable at a glance. */
+  --segment-bg:        #0B0D11;
+  --segment-border:    rgba(255, 255, 255, 0.09);
+  --segment-hover-bg:  rgba(255, 255, 255, 0.05);
+  --segment-active-bg: #2B3654;
+  --segment-active-fg: #F5F8FF;
+  --segment-active-shadow: 0 1px 3px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 0 0 1px rgba(147, 179, 255, 0.36);
 }
 
 /* ============================================
