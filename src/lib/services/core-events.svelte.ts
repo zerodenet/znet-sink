@@ -371,14 +371,14 @@ class CoreEventsService {
       if (probe?.policyTag && Array.isArray(probe.members)) {
         guiState.applyPolicyProbeCompleted(probe);
       }
-      awaitIgnore(overviewData.refreshPolicyNodes());
-      this.statusTick++;
+      // Refresh only policy groups instead of incrementing `statusTick`, which
+      // would otherwise fan out into connection/TUN/overview/capabilities IPCs.
+      awaitIgnore(guiState.refreshPolicyGroups());
       return;
     }
 
     if (eventType === 'policy.selected') {
-      awaitIgnore(overviewData.refreshPolicyNodes());
-      this.statusTick++;
+      awaitIgnore(guiState.refreshPolicyGroups());
       return;
     }
 

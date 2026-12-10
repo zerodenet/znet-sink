@@ -11,6 +11,7 @@ export class RuntimeObservation {
   supportsDeviceLoad = $state(false);
   supportsRecentDnsQueries = $state(false);
   supportsOutboundDeviceDiagnostics = $state(false);
+  supportsSystemStack = $state<boolean | null>(null);
   readonly selfTestGate = createLatestRequestGate();
   readonly overviewGate = createLatestRequestGate();
   readonly capabilitiesGate = createLatestRequestGate();

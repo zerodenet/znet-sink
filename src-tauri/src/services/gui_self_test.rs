@@ -11,7 +11,7 @@ use crate::models::{
     },
 };
 use crate::services::{
-    core_config, core_process, gui_connection, internet_sharing, proxy_mode, system_proxy,
+    core_config, gui_connection, internet_sharing, proxy_mode, system_proxy,
 };
 use crate::state::app_state::AppState;
 
@@ -55,7 +55,7 @@ pub async fn snapshot(state: State<'_, AppState>) -> AppResult<GuiSelfTestSnapsh
     {
         checks.push(check);
     }
-    checks.push(check_core_health(state.inner()).await);
+    checks.push(check_core_health(state.inner(), &connection).await);
 
     let blocking_issues: Vec<String> = checks
         .iter()
@@ -314,24 +314,29 @@ fn check_internet_sharing(connection: &GuiConnectionStatus) -> Option<GuiSelfTes
     }
 }
 
-async fn check_core_health(state: &AppState) -> GuiSelfTestCheck {
-    let process = match core_process::refresh_status(state) {
-        Ok(process) => process,
-        Err(error) => {
-            return fail(
-                "coreHealth",
-                format!("failed to read core process status: {}", error.message),
-                None,
-            );
-        }
-    };
-
-    if process.state != CoreProcessState::Running {
+async fn check_core_health(state: &AppState, connection: &GuiConnectionStatus) -> GuiSelfTestCheck {
+    if connection.process.state != CoreProcessState::Running {
         return warn(
             "coreHealth",
             "core is not running yet; call gui_connect during self-test",
-            Some(json!({ "process": process })),
+            Some(json!({ "process": connection.process })),
         );
+    }
+
+    if let Some(health) = connection.health.as_ref() {
+        return if health.healthy {
+            pass(
+                "coreHealth",
+                "core health check is healthy",
+                Some(json!(health)),
+            )
+        } else {
+            warn(
+                "coreHealth",
+                "core responded but health is not healthy",
+                Some(json!(health)),
+            )
+        };
     }
 
     let opts = core_config::ipc_options_from_app_config(

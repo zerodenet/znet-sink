@@ -39,81 +39,47 @@ impl ZeroAdapter {
         Self
     }
 
-    /// Build the composite overview used by the dashboard.
+    /// Build the lightweight runtime overview used by the dashboard.
     ///
-    /// Does a fast health ping first.  If the kernel is unreachable the
-    /// remaining queries (capabilities, config, stats, policy groups) are
-    /// skipped entirely so the caller doesn't block for 15 s on sequential
-    /// timeouts.
+    /// Capabilities, policy groups, config inspection, and live stats already
+    /// have dedicated queries/push streams; duplicating them sequentially here
+    /// multiplied every overview refresh into 6 IPC round-trips.
     pub async fn core_overview(
         &self,
         process_running: bool,
         options: CoreIpcOptions,
     ) -> CoreOverviewResult {
-        // ── Fast health check — bail out early if kernel is down ──
-        let health = match self.readiness_health(options.clone()).await {
-            Ok(health) => Some(health),
-            Err(error) => {
-                // Kernel unreachable — no point querying the rest
-                return CoreOverviewResult {
+        match self.readiness_health(options).await {
+            Ok(health) => {
+                let available = health.healthy;
+                CoreOverviewResult {
                     process_running,
-                    available: false,
-                    health: None,
+                    available,
+                    health: Some(health),
                     config: None,
                     stats: GuiTrafficStats::default(),
                     policy_groups: Vec::new(),
                     capabilities: GuiZeroCapabilities {
-                        available: false,
-                        error: Some(error.message.clone()),
+                        available,
                         ..GuiZeroCapabilities::default()
                     },
-                    last_error: Some(error.message),
-                };
+                    last_error: None,
+                }
             }
-        };
-
-        // ── Kernel is reachable — gather remaining data ──
-        let capabilities = self.capabilities(options.clone()).await;
-        let mut last_error = capabilities.as_ref().err().map(|e| e.message.clone());
-        let capabilities = capabilities.unwrap_or_else(|error| GuiZeroCapabilities {
-            available: false,
-            error: Some(error.message),
-            ..GuiZeroCapabilities::default()
-        });
-
-        let config = match self.query_config(options.clone()).await {
-            Ok(config) => Some(config),
-            Err(error) => {
-                last_error.get_or_insert(error.message);
-                None
-            }
-        };
-        let stats = match self.traffic_stats(options.clone()).await {
-            Ok(stats) => stats,
-            Err(error) => {
-                last_error.get_or_insert(error.message);
-                GuiTrafficStats::default()
-            }
-        };
-        let policy_groups = match self.policy_groups(options).await {
-            Ok(groups) => groups,
-            Err(error) => {
-                last_error.get_or_insert(error.message);
-                Vec::new()
-            }
-        };
-
-        let available = capabilities.available || health.as_ref().is_some_and(|h| h.healthy);
-
-        CoreOverviewResult {
-            process_running,
-            available,
-            health,
-            config,
-            stats,
-            policy_groups,
-            capabilities,
-            last_error,
+            Err(error) => CoreOverviewResult {
+                process_running,
+                available: false,
+                health: None,
+                config: None,
+                stats: GuiTrafficStats::default(),
+                policy_groups: Vec::new(),
+                capabilities: GuiZeroCapabilities {
+                    available: false,
+                    error: Some(error.message.clone()),
+                    ..GuiZeroCapabilities::default()
+                },
+                last_error: Some(error.message),
+            },
         }
     }
 }

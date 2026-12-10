@@ -95,6 +95,8 @@ class GuiStateStore {
   set supportsRecentDnsQueries(value: boolean) { this.runtimeObservation.supportsRecentDnsQueries = value; }
   get supportsOutboundDeviceDiagnostics() { return this.runtimeObservation.supportsOutboundDeviceDiagnostics; }
   set supportsOutboundDeviceDiagnostics(value: boolean) { this.runtimeObservation.supportsOutboundDeviceDiagnostics = value; }
+  get supportsSystemStack() { return this.runtimeObservation.supportsSystemStack; }
+  set supportsSystemStack(value: boolean | null) { this.runtimeObservation.supportsSystemStack = value; }
 
   systemProxyRecoveryOpen = $state(false);
   isInitializing = $state(true);
@@ -378,6 +380,9 @@ class GuiStateStore {
       this.supportsRecentDnsQueries = caps.available && features.includes('dns_query_events_v1');
       this.supportsOutboundDeviceDiagnostics =
         caps.available && features.includes('outbound_device_diagnostics_v1');
+      this.supportsSystemStack = caps.available
+        ? features.some((f) => ['system-stack', 'stack', 'stack-status'].includes(f.toLowerCase()))
+        : null;
       if (this.supportsDeviceLoad && !runtimeSignals.deviceLoad) {
         void this.refreshDeviceLoad();
       } else if (!this.supportsDeviceLoad) {

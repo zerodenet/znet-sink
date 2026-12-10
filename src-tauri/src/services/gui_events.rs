@@ -62,9 +62,13 @@ const MIN_RECONNECT_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_RECONNECT_BACKOFF: Duration = Duration::from_secs(5);
 const EVENT_RECEIVER_POLL_INTERVAL: Duration = Duration::from_millis(50);
 // Push events (`flow.*`) keep the live connection table up to date with low
-// latency; this periodic snapshot reconcile is a 15s safety net rather than
-// a tight poll of 500 active flows (gaps and reconnects still resync immediately).
-const ACTIVE_FLOW_RECONCILE_INTERVAL: Duration = Duration::from_secs(15);
+// latency; this periodic snapshot reconcile is a 30s safety net when flows are
+// active or changed (idle zero-session runtimes skip it; gaps/reconnects resync immediately).
+const ACTIVE_FLOW_RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
+
+fn should_reconcile_active_flows(last_active_sessions: u64, flows_dirty: bool) -> bool {
+    last_active_sessions > 0 || flows_dirty
+}
 
 fn should_retire_after_reconcile_failure(
     has_pending_requests: bool,
@@ -122,9 +126,19 @@ fn subscribe_and_forward_events(
             }
         };
         let mut runtime = snapshot.get("runtime").cloned().unwrap_or_default();
+        let mut last_active_sessions = snapshot
+            .get("stats")
+            .and_then(|stats| {
+                stats
+                    .get("activeSessions")
+                    .or_else(|| stats.get("active_sessions"))
+            })
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
         backoff = MIN_RECONNECT_BACKOFF;
         emit_status(&app, generation, "subscribed", None, Some(snapshot));
         let mut next_active_flow_reconcile = Instant::now() + ACTIVE_FLOW_RECONCILE_INTERVAL;
+        let mut flows_dirty = false;
         let mut traffic_recovery = crate::services::traffic_sampler::Recovery::new(Instant::now());
         let mut traffic_error = None;
 
@@ -193,7 +207,11 @@ fn subscribe_and_forward_events(
                                 state.client_core_snapshot(),
                             );
                         }
+                        GuiEventData::Connection(_) | GuiEventData::Connections(_) => {
+                            flows_dirty = true;
+                        }
                         GuiEventData::TrafficStats(stats) => {
+                            last_active_sessions = stats.active_sessions;
                             // Zero already emits `stats.sampled` every second.
                             // Reuse the normalized typed payload for tray rates,
                             // traffic-ball updates and the one-off snapshot baseline
@@ -319,33 +337,37 @@ fn subscribe_and_forward_events(
             }
 
             if Instant::now() >= next_active_flow_reconcile {
-                // Flow pushes remain the low-latency path, but the active-flow
-                // query is the authoritative state. Reconcile it periodically
-                // so a dropped/quiet push stream cannot freeze the live page.
-                match resync_active_connections(&observer) {
-                    Ok(connections) => {
-                        emit_connection_snapshot(&app, generation, connections);
-                    }
-                    Err(error) if error.is_unavailable() => {
-                        // A kernel may serialize a long command such as
-                        // `tun.start`, causing this cheap read to hit its own
-                        // shorter deadline. Never close the shared transport
-                        // while another request is still legitimately pending,
-                        // or while events/responses have arrived recently.
-                        let received_recently =
-                            conn.received_within(ACTIVE_FLOW_RECONCILE_INTERVAL + timeout);
-                        if should_retire_after_reconcile_failure(
-                            conn.has_pending_requests(),
-                            received_recently,
-                        ) {
-                            conn.retire();
-                            closed = true;
-                            break;
+                if should_reconcile_active_flows(last_active_sessions, flows_dirty) {
+                    // Flow pushes remain the low-latency path, but the active-flow
+                    // query is the authoritative state. Reconcile it periodically
+                    // when sessions are active so a dropped/quiet push stream cannot
+                    // freeze the live page, while staying silent on an idle runtime.
+                    match resync_active_connections(&observer) {
+                        Ok(connections) => {
+                            flows_dirty = false;
+                            emit_connection_snapshot(&app, generation, connections);
                         }
-                    }
-                    Err(_) => {
-                        // A supported kernel can still reject a particular
-                        // query. Keep event delivery alive in that case.
+                        Err(error) if error.is_unavailable() => {
+                            // A kernel may serialize a long command such as
+                            // `tun.start`, causing this cheap read to hit its own
+                            // shorter deadline. Never close the shared transport
+                            // while another request is still legitimately pending,
+                            // or while events/responses have arrived recently.
+                            let received_recently =
+                                conn.received_within(ACTIVE_FLOW_RECONCILE_INTERVAL + timeout);
+                            if should_retire_after_reconcile_failure(
+                                conn.has_pending_requests(),
+                                received_recently,
+                            ) {
+                                conn.retire();
+                                closed = true;
+                                break;
+                            }
+                        }
+                        Err(_) => {
+                            // A supported kernel can still reject a particular
+                            // query. Keep event delivery alive in that case.
+                        }
                     }
                 }
                 next_active_flow_reconcile = Instant::now() + ACTIVE_FLOW_RECONCILE_INTERVAL;
@@ -506,7 +528,10 @@ fn emit_status(
 
 #[cfg(test)]
 mod tests {
-    use super::{event_matches_runtime, project_for_ui, should_retire_after_reconcile_failure};
+    use super::{
+        event_matches_runtime, project_for_ui, should_reconcile_active_flows,
+        should_retire_after_reconcile_failure,
+    };
     use serde_json::json;
 
     #[test]
@@ -577,5 +602,13 @@ mod tests {
         assert!(!should_retire_after_reconcile_failure(false, true));
         assert!(!should_retire_after_reconcile_failure(true, true));
         assert!(should_retire_after_reconcile_failure(false, false));
+    }
+
+    #[test]
+    fn idle_zero_session_runtime_skips_periodic_active_flow_reconcile() {
+        assert!(!should_reconcile_active_flows(0, false));
+        assert!(should_reconcile_active_flows(0, true));
+        assert!(should_reconcile_active_flows(3, false));
+        assert!(should_reconcile_active_flows(3, true));
     }
 }

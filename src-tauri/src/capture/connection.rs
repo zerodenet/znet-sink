@@ -150,8 +150,28 @@ async fn build_status(
     let adapter = ZeroAdapter::new();
     let opts = default_ipc_opts(state);
     let health = adapter.readiness_health(opts).await.ok();
-    let opts = default_ipc_opts(state);
-    let stats = adapter.traffic_stats(opts).await.unwrap_or_default();
+    // Reuse the latest `stats.sampled` push cached by the shared event stream
+    // instead of firing a redundant `query.stats` IPC on every status read,
+    // and never wait on `stats` when the kernel is already unreachable.
+    let stats = if health.is_some() {
+        let now_ms = crate::services::common::now_unix_ms();
+        let cached = state
+            .traffic_sample()
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+            .filter(|sample| now_ms.saturating_sub(sample.sampled_at_unix_ms) <= 5_000)
+            .map(|sample| sample.stats);
+        match cached {
+            Some(stats) => stats,
+            None => adapter
+                .traffic_stats(default_ipc_opts(state))
+                .await
+                .unwrap_or_default(),
+        }
+    } else {
+        crate::models::gui_core::GuiTrafficStats::default()
+    };
     let active_proxy_config_id = active_proxy_config_id(state).ok().flatten();
     let (local_proxy_host, local_proxy_port) = local_proxy_endpoint(state)?;
     let core_available = process.state == CoreProcessState::Running

@@ -51,23 +51,24 @@ pub async fn core_health(options: Option<CoreIpcOptions>) -> AppResult<GuiCoreHe
     parse_health_response(call.response, call.error)
 }
 
-/// Fast liveness check — ping first, then optionally enrich with health.
+/// Fast liveness check — query `health` directly (1 IPC round-trip) and only
+/// fall back to `ping` when an older kernel lacks `query.health`.
 pub async fn core_readiness_health(options: Option<CoreIpcOptions>) -> AppResult<GuiCoreHealth> {
-    let ping = protocol::ping(options.clone()).await?;
+    let mut health_opts = options.clone().unwrap_or_default();
+    health_opts.timeout_ms = Some(health_opts.timeout_ms.unwrap_or(2_000).min(2_000));
+    if let Ok(health) = core_health(Some(health_opts)).await {
+        return Ok(health);
+    }
+
+    let ping = protocol::ping(options).await?;
     let ping_version = ping.response.as_ref().and_then(response_kernel_version);
     unwrap_call_result(ping.response, ping.error)?;
-
-    let mut options = options.unwrap_or_default();
-    options.timeout_ms = Some(2_000);
-    match core_health(Some(options)).await {
-        Ok(health) => Ok(health),
-        Err(_) => Ok(GuiCoreHealth {
-            healthy: true,
-            engine_version: ping_version,
-            started_at_unix_ms: None,
-            outbound_devices: Vec::new(),
-        }),
-    }
+    Ok(GuiCoreHealth {
+        healthy: true,
+        engine_version: ping_version,
+        started_at_unix_ms: None,
+        outbound_devices: Vec::new(),
+    })
 }
 
 /// Query traffic counters.

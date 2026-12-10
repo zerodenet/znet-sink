@@ -9,7 +9,7 @@
   import { proxyConfigSignal } from '$lib/services/proxy-config-signal.svelte';
   import { listProxyConfigs, setActiveProxyConfig } from '$lib/services/config';
   import { configurationOptions } from '$lib/features/configuration/catalog';
-  import { getAppConfig, getAppErrorMessage, getGuiStackStatus, updateAppConfig } from '$lib/services/core';
+  import { getAppConfig, getAppErrorMessage, updateAppConfig } from '$lib/services/core';
   import type { AppUiPageConfig } from '$lib/types/app-config';
   import {
     buildOverviewPagesPatch,
@@ -18,7 +18,6 @@
   } from '$lib/features/overview-widgets/registry';
   import type { ProxyConfig } from '$lib/types/domain';
   import { requireCommandSuccess } from '$lib/services/command-result';
-  import type { GuiFeatureStatus } from '$lib/types/gui-api';
   import CoreStatusCard from '$lib/components/core/CoreStatusCard.svelte';
   import TrafficChart from '$lib/components/TrafficChart.svelte';
   import ProfessionalOverview from './ProfessionalOverview.svelte';
@@ -35,10 +34,8 @@
   let uiPages = $state<Record<string, AppUiPageConfig> | undefined>(undefined);
   let profilesLoading = $state(true);
   let profilesError = $state<string | null>(null);
-  let stack = $state<GuiFeatureStatus | null>(null);
   let view = $state<{ showTunDetails: () => void }>();
   let profileRequest = 0;
-  let stackRequest = 0;
   let disposed = false;
   const ready = $derived(model.ready);
   const externalBusy = $derived(guiState.isCoreBusy || guiState.isSwitchingTun || guiState.isSwitchingSystemProxy || guiState.isSwitchingMode || guiState.isSelectingPolicy || guiState.isConnecting || guiState.isDisconnecting || guiState.isInitializing);
@@ -47,8 +44,16 @@
   const profileView = $derived({ selected: selectedProfile, loading: profilesLoading, error: profilesError, options: configurationOptions(profiles) });
   const network = $derived({ ...networkLocation(guiState.networkProbe), ip: guiState.networkProbe?.ip ?? '', description: [guiState.networkProbe?.country, guiState.networkProbe?.region, guiState.networkProbe?.city, guiState.networkProbe?.isp ?? guiState.networkProbe?.org].filter(Boolean).join(' · '), loading: guiState.networkProbeLoading, error: guiState.networkProbeError });
   const canDisableTun = $derived(guiState.isTunSwitchOn && guiState.canDisableTun);
-  const stackReady = $derived(model.ready && stack?.enabled === true);
-  const stackLabel = $derived(!model.ready || !stack ? '待确认' : !stack.supported ? '不支持' : stack.enabled ? coreEvents.stackMode ?? '已启动' : stack.reason || '未启动');
+  const stackReady = $derived(model.ready && (coreEvents.stackState === 'started' || guiState.supportsSystemStack === true));
+  const stackLabel = $derived(
+    !model.ready || guiState.supportsSystemStack === null
+      ? '待确认'
+      : !guiState.supportsSystemStack
+        ? '不支持'
+        : coreEvents.stackState === 'degraded'
+          ? '已降级'
+          : coreEvents.stackMode ?? (coreEvents.stackState === 'started' ? '已启动' : '可用'),
+  );
   const visibleWidgets = $derived(resolveOverviewWidgets(uiPages));
   const widgetData = $derived({
     speedHistory: overviewData.speedHistory,
@@ -87,19 +92,13 @@
       return false;
     } finally { if (request === profileRequest && !disposed) profilesLoading = false; }
   }
-  async function loadStack() {
-    const request = ++stackRequest;
-    try { const result = await getGuiStackStatus(); if (request === stackRequest && !disposed) stack = result; }
-    catch { if (request === stackRequest && !disposed) stack = null; }
-  }
   onMount(() => {
     void loadProfiles();
     void guiState.refreshSelfTest();
     const unsubscribe = proxyConfigSignal.onActiveChanged(() => { void loadProfiles(); });
-    const checks = window.setInterval(() => { if (document.visibilityState !== 'hidden') void guiState.refreshSelfTest(); }, 30_000);
-    return () => { disposed = true; profileRequest++; stackRequest++; operations.destroy(); unsubscribe(); window.clearInterval(checks); };
+    const checks = window.setInterval(() => { if (document.visibilityState !== 'hidden') void guiState.refreshSelfTest(); }, 50_000);
+    return () => { disposed = true; profileRequest++; operations.destroy(); unsubscribe(); window.clearInterval(checks); };
   });
-  $effect(() => { void coreEvents.statusTick; if (ready) void loadStack(); else stack = null; });
 
   function navigate(target: Destination) {
     if (target === 'nodes' || target === 'profiles' || target === 'connections' || target === 'endpoints') store.activeTab = target;
@@ -115,7 +114,6 @@
         guiState.refreshDeviceLoad(),
         guiState.refreshRecentDnsQueries(),
         loadProfiles(),
-        loadStack(),
       ]);
       const errors = [guiState.connectionError, guiState.tunStatusError, guiState.policyGroupsError, guiState.networkProbeError, profilesError, !guiState.selfTest ? '未取得就绪检查结果' : null].filter(Boolean);
       if (errors.length) throw new Error(errors.join('；'));
