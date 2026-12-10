@@ -9,6 +9,11 @@ import type { AppError, CoreEventStatus, GuiEventPayload, TunStatusEvent, StackS
 import type { GuiConnectionItem, PolicyProbeCompletedEvent, TrafficRateSample } from '$lib/types/gui-api';
 
 import { connectionObservations, type ConnectionDelta } from '$lib/features/observations/connections.svelte';
+import {
+  OVERVIEW_DIGEST_EVENT,
+  overviewDigest,
+  type OverviewObservabilityDigest,
+} from '$lib/features/observations/overview-digest.svelte';
 import { runtimeSignals } from '$lib/features/observations/runtime-signals.svelte';
 
 type Incoming = { kind: 'event'; payload: GuiEventPayload } | { kind: 'status'; payload: CoreEventStatus };
@@ -75,6 +80,7 @@ class CoreEventsService {
   private _unlistenRestart: UnlistenFn | null = null;
   private _unlistenHostNetwork: UnlistenFn | null = null;
   private _unlistenTrafficRate: UnlistenFn | null = null;
+  private _unlistenOverviewDigest: UnlistenFn | null = null;
   private _activeGeneration: number | null = null;
   private _lifecycle = new EventLifecycleQueue();
   private _retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -106,6 +112,7 @@ class CoreEventsService {
       && this._unlistenRestart
       && this._unlistenHostNetwork
       && this._unlistenTrafficRate
+      && this._unlistenOverviewDigest
     ) {
       return;
     }
@@ -177,6 +184,17 @@ class CoreEventsService {
           },
         );
       }
+      if (!this._unlistenOverviewDigest) {
+        this._unlistenOverviewDigest = await listen<OverviewObservabilityDigest>(
+          OVERVIEW_DIGEST_EVENT,
+          (event) => {
+            if (this._stopped) return;
+            if (event.payload.generation && this._activeGeneration && event.payload.generation !== this._activeGeneration) return;
+            guiState.noteEventStreamHeartbeat();
+            overviewDigest.apply(event.payload);
+          },
+        );
+      }
 
       const sub = await startGuiEvents(events);
       if (this._startOverflow) throw new Error('Observation startup event buffer overflow; retry subscription');
@@ -225,6 +243,7 @@ class CoreEventsService {
     this._starting = null;
     connectionObservations.reset();
     runtimeSignals.resetAll();
+    overviewDigest.reset();
     guiState.setEventStreamLive(false);
     try {
       await stopGuiEvents();
@@ -240,12 +259,14 @@ class CoreEventsService {
     this._unlistenRestart?.();
     this._unlistenHostNetwork?.();
     this._unlistenTrafficRate?.();
+    this._unlistenOverviewDigest?.();
     this._unlistenEvent = null;
     this._unlistenStatus = null;
     this._unlistenProcess = null;
     this._unlistenRestart = null;
     this._unlistenHostNetwork = null;
     this._unlistenTrafficRate = null;
+    this._unlistenOverviewDigest = null;
   }
 
   /** 获取并清空待处理的连接增量事件 */
@@ -276,6 +297,7 @@ class CoreEventsService {
     if (status.status !== 'subscribed') {
       connectionObservations.reset();
       runtimeSignals.resetAll();
+      overviewDigest.reset();
       guiState.setEventStreamLive(false);
     }
 

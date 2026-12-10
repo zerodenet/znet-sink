@@ -1,5 +1,6 @@
 import type { GuiConnectionItem, GuiDnsQueryRecord, PolicyGroup, ProxyMode } from '$lib/types/gui-api';
 import type { DeviceLoadSamplePoint } from '$lib/features/observations/runtime-signals.svelte';
+import type { OverviewObservabilityDigest } from '$lib/features/observations/overview-digest.svelte';
 import type { Destination } from './model';
 
 export interface OverviewFeedback { pending: string; target: string; message: string; error: boolean }
@@ -10,9 +11,12 @@ export interface OverviewWidgetData {
   connectionHistory: readonly number[];
   activeConnections: number;
   trafficUnavailable: string | null;
-  activeConnectionItems: readonly GuiConnectionItem[];
-  sessionConnectionItems: readonly GuiConnectionItem[];
-  recentDnsQueries: readonly GuiDnsQueryRecord[];
+  /** Host-aggregated 1Hz observability digest (preferred in desktop runtime). */
+  digest?: OverviewObservabilityDigest | null;
+  /** Optional raw arrays used by browser/Playwright fixtures when no Rust host runs. */
+  activeConnectionItems?: readonly GuiConnectionItem[];
+  sessionConnectionItems?: readonly GuiConnectionItem[];
+  recentDnsQueries?: readonly GuiDnsQueryRecord[];
   supportsRecentDnsQueries: boolean;
   supportsDeviceLoad: boolean;
   deviceLoadHistory: readonly DeviceLoadSamplePoint[];

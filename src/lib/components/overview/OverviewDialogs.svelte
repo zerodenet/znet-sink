@@ -6,6 +6,7 @@
   import * as Dialog from '$lib/components/ui/dialog';
   import { guiState } from '$lib/services/gui-state.svelte';
   import { runtimeSignals } from '$lib/features/observations/runtime-signals.svelte';
+  import { setDetailStreams } from '$lib/features/observations/overview-digest.svelte';
   import { healthAgeLabel, outboundDeviceStateLabel } from '$lib/services/kernel-health';
   import { formatOverviewSpeed } from '$lib/services/overview-traffic';
   import { formatBinaryBytes, passiveRelayStateLabel, type OverviewModel } from './model';
@@ -46,9 +47,14 @@
   });
 
   $effect(() => {
-    if (inspect && detailTab === 'dns' && guiState.supportsRecentDnsQueries && !runtimeSignals.recentDnsQueriesUpdatedAt) {
+    const dnsOpen = inspect && detailTab === 'dns';
+    void setDetailStreams({ dns: dnsOpen });
+    if (dnsOpen && guiState.supportsRecentDnsQueries) {
       void refreshDnsHistory();
     }
+    return () => {
+      if (dnsOpen) void setDetailStreams({ dns: false });
+    };
   });
 
   async function refreshDnsHistory() {

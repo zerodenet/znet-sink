@@ -1,12 +1,12 @@
 <script lang="ts">
   import { selectionMessage } from '$lib/services/apply-outcome';
-  import { onMount, untrack } from 'svelte';
-  import type { GuiConnectionItem } from '$lib/types/gui-api';
+  import { onMount } from 'svelte';
   import { guiState } from '$lib/services/gui-state.svelte';
   import { store } from '$lib/services/store.svelte';
   import { coreEvents } from '$lib/services/core-events.svelte';
   import { overviewData } from '$lib/services/overview-data.svelte';
   import { runtimeSignals } from '$lib/features/observations/runtime-signals.svelte';
+  import { fetchOverviewDigest, overviewDigest } from '$lib/features/observations/overview-digest.svelte';
   import { proxyConfigSignal } from '$lib/services/proxy-config-signal.svelte';
   import { listProxyConfigs, setActiveProxyConfig } from '$lib/services/config';
   import { configurationOptions } from '$lib/features/configuration/catalog';
@@ -56,64 +56,14 @@
           : coreEvents.stackMode ?? (coreEvents.stackState === 'started' ? '已启动' : '可用'),
   );
   const visibleWidgets = $derived(resolveOverviewWidgets(uiPages));
-  const needsActiveConnections = $derived(visibleWidgets.includes('outbound_connections'));
-  const needsSessionConnections = $derived(visibleWidgets.includes('top_traffic_hosts'));
-
-  // Coalesce high-frequency connection deltas to at most 1 Hz for Overview widgets
-  // so busy browsing bursts (50–200 flow events/sec) never trigger per-event SVG redraws.
-  let throttledActiveConnections = $state.raw<GuiConnectionItem[]>([]);
-  let throttledSessionConnections = $state.raw<GuiConnectionItem[]>([]);
-  let connFlushTimer: number | null = null;
-  let lastConnFlushAt = 0;
-
-  function syncConnectionSnapshots() {
-    if (connFlushTimer !== null) {
-      window.clearTimeout(connFlushTimer);
-      connFlushTimer = null;
-    }
-    const active = needsActiveConnections || needsSessionConnections ? coreEvents.activeConnections : [];
-    throttledActiveConnections = needsActiveConnections ? active : [];
-    throttledSessionConnections = needsSessionConnections
-      ? [...active, ...coreEvents.connectionHistory]
-      : [];
-    lastConnFlushAt = Date.now();
-  }
-
-  $effect(() => {
-    const trackActive = needsActiveConnections;
-    const trackSession = needsSessionConnections;
-    if (!trackActive && !trackSession) {
-      throttledActiveConnections = [];
-      throttledSessionConnections = [];
-      return;
-    }
-    // Subscribe to connection array reference updates only when needed.
-    void coreEvents.activeConnections;
-    if (trackSession) void coreEvents.connectionHistory;
-    untrack(() => {
-      const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
-      const elapsed = Date.now() - lastConnFlushAt;
-      if (!hidden && elapsed >= 900) {
-        syncConnectionSnapshots();
-        return;
-      }
-      if (connFlushTimer === null) {
-        connFlushTimer = window.setTimeout(() => {
-          connFlushTimer = null;
-          if (!disposed) syncConnectionSnapshots();
-        }, hidden ? 2500 : Math.max(200, 900 - elapsed));
-      }
-    });
-  });
-
+  // Consume the host-aggregated 1Hz digest directly instead of subscribing the
+  // Overview tab to per-connection or per-DNS raw event streams on the JS thread.
   const widgetData = $derived({
     speedHistory: overviewData.speedHistory,
     connectionHistory: overviewData.connectionHistory,
     activeConnections: overviewData.activeConnections,
     trafficUnavailable,
-    activeConnectionItems: throttledActiveConnections,
-    sessionConnectionItems: throttledSessionConnections,
-    recentDnsQueries: runtimeSignals.recentDnsQueries,
+    digest: overviewDigest.digest,
     supportsRecentDnsQueries: guiState.supportsRecentDnsQueries,
     supportsDeviceLoad: guiState.supportsDeviceLoad,
     deviceLoadHistory: runtimeSignals.deviceLoadHistory,
@@ -158,12 +108,12 @@
   onMount(() => {
     void loadProfiles();
     void guiState.refreshSelfTest();
+    void fetchOverviewDigest().then((d) => { if (!disposed && d) overviewDigest.apply(d); });
     const unsubscribe = proxyConfigSignal.onActiveChanged(() => { void loadProfiles(); });
     const checks = window.setInterval(() => { if (document.visibilityState !== 'hidden') void guiState.refreshSelfTest(); }, 50_000);
     return () => {
       disposed = true;
       profileRequest++;
-      if (connFlushTimer !== null) window.clearTimeout(connFlushTimer);
       operations.destroy();
       unsubscribe();
       window.clearInterval(checks);

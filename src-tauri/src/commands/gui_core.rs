@@ -186,11 +186,25 @@ pub async fn gui_device_load(
 
 #[tauri::command]
 pub async fn gui_recent_dns_queries(
+    app: AppHandle,
     state: State<'_, AppState>,
     filter: Option<GuiDnsQueryFilter>,
 ) -> AppResult<Vec<GuiDnsQueryRecord>> {
     let opts = default_opts(state.inner());
-    zero::queries::recent_dns_queries(filter, Some(opts)).await
+    let records = zero::queries::recent_dns_queries(filter, Some(opts)).await?;
+    crate::services::overview_aggregator::seed_dns_queries(0, &records);
+    crate::services::overview_aggregator::flush_if_due(&app, 0, std::time::Instant::now(), true);
+    Ok(records)
+}
+
+#[tauri::command]
+pub fn gui_overview_digest() -> crate::services::overview_aggregator::OverviewObservabilityDigest {
+    crate::services::overview_aggregator::current_digest()
+}
+
+#[tauri::command]
+pub fn gui_set_detail_streams(app: AppHandle, connections: Option<bool>, dns: Option<bool>) {
+    crate::services::overview_aggregator::set_detail_streams(&app, connections, dns);
 }
 
 #[tauri::command]

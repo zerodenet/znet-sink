@@ -30,10 +30,10 @@
   const trafficUnavailable = $derived(trafficUnavailableReason(model, guiState.supportsTrafficStats, overviewData.lastSampleAtUnixMs, overviewData.isLive, now));
   onMount(() => {
     let clockTimer: number | null = null;
+    // Coarse 15s freshness/expiry clock only; live uptime is managed in its own
+    // isolated <UptimeClock> component so ticking seconds never rebuilds OverviewModel.
     const scheduleClock = () => {
       if (disposed || document.visibilityState === 'hidden') return;
-      const uptimeMs = guiState.coreOverview?.uptimeMs ?? 0;
-      const intervalMs = uptimeMs >= 60_000 ? 5000 : 1000;
       clockTimer = window.setTimeout(() => {
         clockTimer = null;
         if (disposed) return;
@@ -41,7 +41,7 @@
           now = Date.now();
           scheduleClock();
         }
-      }, intervalMs);
+      }, 15_000);
     };
     const onVisibility = () => {
       if (clockTimer !== null) {

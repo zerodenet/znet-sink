@@ -12,11 +12,13 @@
   import {
     summarizeOutboundConnections,
   } from '$lib/features/overview-widgets/metrics';
+  import { digestOutboundToSlices } from '$lib/features/observations/overview-digest.svelte';
   import { getAppErrorMessage } from '$lib/services/core';
   import type { OverviewModel } from './model';
   import type { OverviewActions, OverviewFeedback, OverviewNetwork, OverviewProfiles, OverviewWidgetData } from './types';
   import OverviewDialogs from './OverviewDialogs.svelte';
   import OverviewWidgetEditorDialog from './OverviewWidgetEditorDialog.svelte';
+  import UptimeClock from './UptimeClock.svelte';
   import OverviewKpiStrip from './widgets/OverviewKpiStrip.svelte';
   import DonutDistributionCard from './widgets/DonutDistributionCard.svelte';
   import DnsQueriesCard from './widgets/DnsQueriesCard.svelte';
@@ -85,11 +87,11 @@
   const attentionCount = $derived(new Set(model.findings.map((finding) => finding.target)).size);
   const tunIssue = $derived(model.findings.some((finding) => finding.target === 'tun'));
   const showHostLoadPill = $derived(!!model.hostLoad && !widgets.includes('kpi_strip'));
-  const outboundSummary = $derived(
-    model.ready && widgets.includes('outbound_connections')
-      ? summarizeOutboundConnections(widgetData.activeConnectionItems, 4)
-      : { total: 0, slices: [] },
-  );
+  const outboundSummary = $derived.by(() => {
+    if (!model.ready || !widgets.includes('outbound_connections')) return { total: 0, slices: [] };
+    if (widgetData.digest) return digestOutboundToSlices(widgetData.digest.outboundDistribution);
+    return summarizeOutboundConnections(widgetData.activeConnectionItems ?? [], 4);
+  });
 
   function openChecks(tab = 'capture') { detailTab = tab; inspect = true; }
   export function showTunDetails() { openChecks('capture'); }
@@ -122,7 +124,12 @@
       {#if profiles.error}<p class="load-error" role="alert">{profiles.error} <button data-slot="surface-button" onclick={actions.refresh}>重试</button></p>{:else if !profiles.loading && !profiles.options.length}<button data-slot="surface-button" class="empty-link" onclick={() => actions.navigate('profiles')}>添加代理配置 →</button>{/if}
     </div>
     <div class="toolbar-end">
-      <span class="uptime" title="内核运行时长">运行 {model.uptime}</span>
+      <UptimeClock
+        running={model.running}
+        stale={model.stale}
+        startedAtUnixMs={model.startedAtUnixMs}
+        fallback={model.uptime}
+      />
       {#if onSaveWidgets}
         <Button variant="ghost" size="sm" onclick={() => { layoutError = null; editDashboard = true; }}>
           <SlidersHorizontal size={12} />编辑仪表盘
@@ -207,7 +214,8 @@
             />
           {:else if widgetId === 'dns_outcomes'}
             <DnsQueriesCard
-              records={widgetData.recentDnsQueries}
+              records={widgetData.recentDnsQueries ?? []}
+              digestSummary={widgetData.digest?.dnsSummary ?? null}
               ready={model.ready}
               supported={widgetData.supportsRecentDnsQueries}
               onOpenDetails={() => openChecks('dns')}
@@ -219,7 +227,9 @@
             />
           {:else if widgetId === 'top_traffic_hosts'}
             <TopTrafficHostsCard
-              connections={widgetData.sessionConnectionItems}
+              connections={widgetData.sessionConnectionItems ?? []}
+              topHosts={widgetData.digest?.topHosts ?? null}
+              topProcesses={widgetData.digest?.topProcesses ?? null}
               ready={model.ready}
             />
           {:else if widgetId === 'memory_trend'}
@@ -258,7 +268,7 @@
 <style>
   .professional-overview { width:100%; flex:1; min-height:0; display:flex; flex-direction:column; gap:12px; overflow:auto; padding-right:2px; padding-bottom:6px; }
   .overview-toolbar { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-shrink:0; }
-  .profile-area { min-width:0; flex:1; }.profile-control, .toolbar-end { display:flex; align-items:center; gap:8px; min-width:0; }.profile-control > :global(*) { max-width:210px; }.profile-control .label { white-space:nowrap; }.toolbar-end { flex-shrink:0; }.uptime { font-size:11.5px; color:var(--muted-foreground); font-variant-numeric:tabular-nums; }
+  .profile-area { min-width:0; flex:1; }.profile-control, .toolbar-end { display:flex; align-items:center; gap:8px; min-width:0; }.profile-control > :global(*) { max-width:210px; }.profile-control .label { white-space:nowrap; }.toolbar-end { flex-shrink:0; }
   .label { font-size:12px; font-weight:500; color:var(--muted-foreground); }
   .control-grid { display:grid; grid-template-columns:1.15fr .88fr 1.1fr; gap:12px; flex-shrink:0; align-items:stretch; }
   .mode-card { display:flex; flex-direction:column; gap:9px; min-height:96px; min-width:0; padding:12px 14px; background:var(--card); border:1px solid var(--border); border-radius:10px; transition:border-color .15s ease; }.mode-card:hover { border-color:color-mix(in srgb,var(--foreground) 14%,var(--border)); }.mode-card header { display:flex; align-items:center; justify-content:space-between; }:global(.mode-segment) { width:100%; }.mode-explanation { font-size:11.5px; color:var(--muted-foreground); margin:0; }
@@ -278,6 +288,6 @@
   .load-error, .empty-link { margin:4px 0 0; font-size:11px; color:var(--destructive); }.empty-link, .load-error button { color:var(--primary); cursor:pointer; }
   button:focus-visible { outline:2px solid var(--ring); outline-offset:3px; }
   @media(max-width:920px) { .widget-slot.span-third { grid-column:span 3; } }
-  @media(max-width:760px) { .control-grid { grid-template-columns:1fr 1fr; }.control-grid > :global(.feature-card) { grid-column:1/-1; }.profile-control > :global(*) { max-width:150px; }.uptime { display:none; }.network-summary { flex-wrap:wrap; gap:7px; }.issue-bar { flex-wrap:wrap; }.widget-slot.span-third { grid-column:1 / -1; } }
+  @media(max-width:760px) { .control-grid { grid-template-columns:1fr 1fr; }.control-grid > :global(.feature-card) { grid-column:1/-1; }.profile-control > :global(*) { max-width:150px; }.network-summary { flex-wrap:wrap; gap:7px; }.issue-bar { flex-wrap:wrap; }.widget-slot.span-third { grid-column:1 / -1; } }
   @media(max-width:480px) { .control-grid { grid-template-columns:1fr; }.profile-control > :global(*) { max-width:120px; }.profile-control .label { display:none; } }
 </style>

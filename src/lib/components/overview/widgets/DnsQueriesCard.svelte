@@ -1,24 +1,38 @@
 <script lang="ts">
   import { ChevronRight } from '@lucide/svelte';
   import { summarizeDnsOutcomes } from '$lib/features/overview-widgets/metrics';
+  import {
+    digestDnsToSlices,
+    type DigestDnsSummary,
+  } from '$lib/features/observations/overview-digest.svelte';
   import type { GuiDnsQueryRecord } from '$lib/types/gui-api';
 
   let {
-    records,
+    records = [],
+    digestSummary = null,
     ready,
     supported,
     maxVisible = 6,
     onOpenDetails,
   }: {
-    records: readonly GuiDnsQueryRecord[];
+    records?: readonly GuiDnsQueryRecord[];
+    digestSummary?: DigestDnsSummary | null;
     ready: boolean;
     supported: boolean;
     maxVisible?: number;
     onOpenDetails?: () => void;
   } = $props();
 
-  const summary = $derived(ready && supported ? summarizeDnsOutcomes(records) : { total: 0, slices: [] });
-  const visibleRecords = $derived(ready && supported ? records.slice(0, maxVisible) : []);
+  const summary = $derived.by(() => {
+    if (!ready || !supported) return { total: 0, slices: [] };
+    if (digestSummary) return digestDnsToSlices(digestSummary);
+    return summarizeDnsOutcomes(records);
+  });
+  const visibleRecords = $derived.by(() => {
+    if (!ready || !supported) return [];
+    const source = digestSummary ? digestSummary.recent : records;
+    return source.slice(0, maxVisible);
+  });
 
   function outcomeLabel(rec: GuiDnsQueryRecord): string {
     if (rec.serverTag === 'hosts') return 'Hosts';

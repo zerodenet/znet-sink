@@ -207,8 +207,24 @@ fn subscribe_and_forward_events(
                                 state.client_core_snapshot(),
                             );
                         }
-                        GuiEventData::Connection(_) | GuiEventData::Connections(_) => {
+                        GuiEventData::Connection(conn) => {
                             flows_dirty = true;
+                            crate::services::overview_aggregator::apply_connection_event(
+                                generation,
+                                &event.event_type,
+                                conn,
+                            );
+                        }
+                        GuiEventData::Connections(conns) => {
+                            flows_dirty = true;
+                            crate::services::overview_aggregator::seed_connections(
+                                generation, conns,
+                            );
+                        }
+                        GuiEventData::DnsQueryCompleted(val) => {
+                            crate::services::overview_aggregator::apply_dns_query_value(
+                                generation, val,
+                            );
                         }
                         GuiEventData::TrafficStats(stats) => {
                             last_active_sessions = stats.active_sessions;
@@ -254,7 +270,19 @@ fn subscribe_and_forward_events(
                             );
                         }
                     }
-                    if filter.matches(&source_event, Some(&event.event_type)) {
+                    let detail_allowed = match event.event_type.as_str() {
+                        "connection.started"
+                        | "connection.updated"
+                        | "connection.closed"
+                        | "connection.snapshot" => {
+                            crate::services::overview_aggregator::connections_detail_subscribed()
+                        }
+                        "dns.queryCompleted" => {
+                            crate::services::overview_aggregator::dns_detail_subscribed()
+                        }
+                        _ => true,
+                    };
+                    if detail_allowed && filter.matches(&source_event, Some(&event.event_type)) {
                         emit_gui_event(
                             &app,
                             GuiEventPayload {
@@ -345,7 +373,14 @@ fn subscribe_and_forward_events(
                     match resync_active_connections(&observer) {
                         Ok(connections) => {
                             flows_dirty = false;
-                            emit_connection_snapshot(&app, generation, connections);
+                            crate::services::overview_aggregator::seed_connections(
+                                generation,
+                                &connections,
+                            );
+                            if crate::services::overview_aggregator::connections_detail_subscribed()
+                            {
+                                emit_connection_snapshot(&app, generation, connections);
+                            }
                         }
                         Err(error) if error.is_unavailable() => {
                             // A kernel may serialize a long command such as
@@ -372,6 +407,13 @@ fn subscribe_and_forward_events(
                 }
                 next_active_flow_reconcile = Instant::now() + ACTIVE_FLOW_RECONCILE_INTERVAL;
             }
+
+            crate::services::overview_aggregator::flush_if_due(
+                &app,
+                generation,
+                Instant::now(),
+                false,
+            );
 
             // Drain bursts without adding latency or an artificial events/sec
             // ceiling. Only back off when the local broadcast queue is empty.
@@ -442,6 +484,25 @@ fn resync_snapshot(
         if let Some(policies) = snapshot.get("policies").filter(|v| !v.is_null()) {
             let groups = crate::kernel::zero::parsing::parse_policy_groups(policies);
             crate::services::probe::reconcile_policy_snapshot(app, &groups);
+        }
+        if let Some(items) = snapshot
+            .pointer("/connections/items")
+            .and_then(Value::as_array)
+        {
+            let parsed: Vec<GuiConnection> = items
+                .iter()
+                .filter_map(crate::kernel::zero::parsing::parse_connection)
+                .collect();
+            crate::services::overview_aggregator::seed_connections(
+                subscription.generation,
+                &parsed,
+            );
+            crate::services::overview_aggregator::flush_if_due(
+                app,
+                subscription.generation,
+                Instant::now(),
+                true,
+            );
         }
     }
     Ok(snapshot)
@@ -514,6 +575,7 @@ fn emit_status(
     }
     if status != "subscribed" {
         crate::services::traffic_sampler::clear_runtime_traffic_state(app);
+        crate::services::overview_aggregator::reset(Some(app), generation);
     }
     emit_gui_event_status(
         app,

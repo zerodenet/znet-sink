@@ -383,6 +383,7 @@ export function buildOverview(input: OverviewInput) {
     source: input.selfTest?.activeProxyConfigName ? `${input.selfTest.activeProxyConfigName}${!input.selfTestAt || now - input.selfTestAt > 60_000 ? '（上次检查）' : ''}` : '尚未确认活动配置',
     mode: input.mode?.currentMode ?? '',
     version: input.core?.version ?? '—', pid: c?.processPid == null ? '—' : String(c.processPid),
+    startedAtUnixMs: c?.startedAtUnixMs ?? null,
     uptime: !stale && running && c?.startedAtUnixMs != null ? formatUptime(now - c.startedAtUnixMs) : '—',
     proxy, endpoint, tunLabel,
     tunDetails: tun?.enabled && ready && !input.tunError ? [tun.name, `MTU ${tun.mtu ?? '—'}`, tun.autoRoute ? '自动路由' : '手动路由', tun.strictRoute ? '严格路由' : null].filter(Boolean).join(' · ') : '接管状态由内核确认',

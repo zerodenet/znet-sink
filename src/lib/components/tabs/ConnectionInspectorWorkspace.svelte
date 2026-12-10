@@ -16,6 +16,7 @@
     handleAppError,
   } from '$lib/services/core';
   import { connectionObservations } from '$lib/features/observations/connections.svelte';
+  import { setDetailStreams } from '$lib/features/observations/overview-digest.svelte';
   import { coreEvents } from '$lib/services/core-events.svelte';
   import { store } from '$lib/services/store.svelte';
   import { buildConnectionView, connectionLifecycleKey, type DisplayConnection } from '$lib/services/connection-view';
@@ -625,13 +626,15 @@
   });
 
   onMount(() => {
+    void setDetailStreams({ connections: true });
     historyFilterSignature = historySignature();
     void loadHistory(true);
     void store.refreshInteractionSurface();
     const clock = window.setInterval(() => {
-      now = Date.now();
+      if (document.visibilityState !== 'hidden') now = Date.now();
     }, 1_000);
     return () => {
+      void setDetailStreams({ connections: false });
       historyRequestGeneration += 1;
       window.clearInterval(clock);
       if (historySyncTimer) clearTimeout(historySyncTimer);

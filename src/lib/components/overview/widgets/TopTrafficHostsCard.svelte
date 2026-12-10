@@ -2,18 +2,28 @@
   import * as SegmentedControl from '$lib/components/AppSegmentedControl';
   import { formatOverviewBytes } from '$lib/services/overview-traffic';
   import { rankSessionTraffic } from '$lib/features/overview-widgets/metrics';
+  import type { DigestTrafficRank } from '$lib/features/observations/overview-digest.svelte';
   import type { GuiConnectionItem } from '$lib/types/gui-api';
 
   let {
-    connections,
+    connections = [],
+    topHosts = null,
+    topProcesses = null,
     ready,
   }: {
-    connections: readonly GuiConnectionItem[];
+    connections?: readonly GuiConnectionItem[];
+    topHosts?: DigestTrafficRank | null;
+    topProcesses?: DigestTrafficRank | null;
     ready: boolean;
   } = $props();
 
   let mode = $state<'host' | 'process'>('host');
-  const ranked = $derived(ready ? rankSessionTraffic(connections, mode, 5) : { totalBytes: 0, items: [] });
+  const ranked = $derived.by(() => {
+    if (!ready) return { totalBytes: 0, items: [] };
+    if (mode === 'host' && topHosts) return topHosts;
+    if (mode === 'process' && topProcesses) return topProcesses;
+    return rankSessionTraffic(connections, mode, 5);
+  });
 </script>
 
 <section class="rank-card" aria-label="流量排行">

@@ -22,6 +22,7 @@ async function harness() {
     getGuiObservationSnapshot:async()=>{state.reads++;return state.readGate ? await state.readGate : snapshot();},
   };
   const adapters={
+    '@tauri-apps/api/core':{invoke:async()=>null},
     '@tauri-apps/api/event':{listen:async(name,callback)=>{state.callbacks.set(name,callback);return ()=>state.callbacks.delete(name);}},
     '$lib/services/core':core,
     '$lib/services/overview-data.svelte':{overviewData:{applyStatsEvent:value=>state.stats.push(copy(value)),applyRuntimeEvent:value=>state.runtimes.push(copy(value)),applyPolicyEvent(){},applyTrafficRateSample:value=>state.rates.push(copy(value)),refreshPolicyNodes:noOp}},
@@ -163,7 +164,7 @@ test('kernel installation, rollback and endpoint edits rebind the stream and res
     assert.equal(h.state.rates.length,0);
     rate({payload:{generation:h.state.generation,stable:true,sampledAtUnixMs:Date.now(),downloadBytesPerSec:12000}});
     assert.equal(h.service.status,'subscribed');assert.equal(h.state.rates.at(-1).downloadBytesPerSec,12000);
-    assert.equal(h.state.callbacks.size,6);
+    assert.equal(h.state.callbacks.size,7);
   }
 });
 

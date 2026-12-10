@@ -46,6 +46,7 @@ pub(crate) mod native_operation;
 pub mod network_endpoint;
 pub mod network_probe;
 pub mod node_screen;
+pub mod overview_aggregator;
 pub mod packet_routes;
 pub mod plugins;
 pub(crate) mod policy_screen;
