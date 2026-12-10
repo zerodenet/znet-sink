@@ -145,24 +145,25 @@
     }
   }
 
-  function countConditionTagRefs(node: unknown, tag: string): number {
+  function countConditionTagRefs(node: unknown, tags: ReadonlySet<string>): number {
     if (!node || typeof node !== 'object') return 0;
     if (Array.isArray(node)) {
-      return node.reduce((sum, item) => sum + countConditionTagRefs(item, tag), 0);
+      return node.reduce((sum, item) => sum + countConditionTagRefs(item, tags), 0);
     }
     const obj = node as Record<string, unknown>;
     let count = 0;
-    if (obj.type === 'rule_set' && obj.tag === tag) count += 1;
-    else if (typeof obj.rule_set === 'string' && obj.rule_set === tag) count += 1;
+    if (obj.type === 'rule_set' && typeof obj.tag === 'string' && tags.has(obj.tag)) count += 1;
+    else if (typeof obj.rule_set === 'string' && tags.has(obj.rule_set)) count += 1;
     for (const key of ['items', 'conditions', 'values', 'condition']) {
       if (obj[key] !== undefined) {
-        count += countConditionTagRefs(obj[key], tag);
+        count += countConditionTagRefs(obj[key], tags);
       }
     }
     return count;
   }
 
-  function ruleSetReferences(content: unknown, tag: string) {
+  function ruleSetReferences(content: unknown, tag: string | ReadonlySet<string>) {
+    const tags = typeof tag === 'string' ? new Set([tag]) : tag;
     let routeRefs = 0;
     let dnsRefs = 0;
     if (content && typeof content === 'object' && !Array.isArray(content)) {
@@ -172,29 +173,37 @@
       routeRefs += Array.isArray(route?.rules)
         ? route.rules.reduce(
             (sum: number, r) =>
-              sum + (countConditionTagRefs((r as Record<string, unknown>)?.condition, tag) > 0 ? 1 : 0),
+              sum + (countConditionTagRefs((r as Record<string, unknown>)?.condition, tags) > 0 ? 1 : 0),
             0,
           )
         : 0;
       dnsRefs += Array.isArray(runtime?.dns?.dispatch)
         ? runtime.dns.dispatch.reduce(
             (sum: number, r) =>
-              sum + (countConditionTagRefs((r as Record<string, unknown>)?.condition, tag) > 0 ? 1 : 0),
+              sum + (countConditionTagRefs((r as Record<string, unknown>)?.condition, tags) > 0 ? 1 : 0),
             0,
           )
         : 0;
     }
     for (const row of userRouteRules) {
-      if (countConditionTagRefs((row.rule as Record<string, unknown>)?.condition, tag) > 0) {
+      if (countConditionTagRefs((row.rule as Record<string, unknown>)?.condition, tags) > 0) {
         routeRefs += 1;
       }
     }
     for (const dispatch of clientDns?.dispatch ?? []) {
-      if (countConditionTagRefs((dispatch as unknown as Record<string, unknown>)?.condition, tag) > 0) {
+      if (countConditionTagRefs((dispatch as unknown as Record<string, unknown>)?.condition, tags) > 0) {
         dnsRefs += 1;
       }
     }
     return { routeRefs, dnsRefs };
+  }
+
+  function builtinRuleSetReferences(id: string) {
+    // Configuration references use their declared tags, which can alias a catalog ID.
+    const tags = new Set([id, ...configRuleSets
+      .filter((rs) => rs.source.kind === 'builtin' && rs.source.id === id)
+      .map((rs) => rs.tag)]);
+    return ruleSetReferences(activeConfig?.content, tags);
   }
 
   const configRuleSets = $derived<ProxyRuleSet[]>(activeConfig?.ruleSets ?? []);
@@ -233,7 +242,7 @@
     if (statusFilter === 'pending' || statusFilter === 'error') return [];
     if (!normalizedQuery) return builtinItems;
     return builtinItems.filter((item) =>
-      `${item.name} ${item.tag} ${item.provenance.repository}`.toLowerCase().includes(normalizedQuery),
+      `${item.name} ${item.id} ${item.provenance.repository}`.toLowerCase().includes(normalizedQuery),
     );
   });
 
@@ -431,11 +440,11 @@
   }
 
   function openBuiltinRuleDetail(item: BuiltinRuleSet) {
-    const refs = ruleSetReferences(activeConfig?.content, item.tag);
+    const refs = builtinRuleSetReferences(item.id);
     detailError = '';
     detailItem = {
       kind: 'builtin',
-      tag: item.tag,
+      tag: item.id,
       name: item.name,
       ownerLabel: '内置只读规则库',
       sourceKind: 'builtin',
@@ -880,8 +889,8 @@
         {:else}
           <div class:items-grid={viewMode === 'card'} class:items-list={viewMode === 'list'}>
             {#each filteredBuiltinItems as item (item.id)}
-              {@const refs = ruleSetReferences(activeConfig?.content, item.tag)}
-              {@const showTag = item.tag.trim() !== item.name.trim()}
+              {@const refs = builtinRuleSetReferences(item.id)}
+              {@const showTag = item.id.trim() !== item.name.trim()}
               <article class="rule-item-card" class:compact={viewMode === 'list'}>
                 <button
                   data-slot="surface-button"
@@ -899,7 +908,7 @@
                         <span class="source-pill">内置</span>
                       </div>
                       {#if showTag}
-                        <div class="card-subtitle mono" title={item.tag}>{item.tag}</div>
+                        <div class="card-subtitle mono" title={item.id}>{item.id}</div>
                       {/if}
                       <div class="card-metrics">
                         <span class="metric-primary">{formatCount(item.entryCount)} 条</span>
@@ -919,7 +928,7 @@
                         <span class="status-dot ready" aria-hidden="true"></span>
                         <span class="row-name" title={item.name}>{item.name}</span>
                         {#if showTag}
-                          <span class="mono tag-chip">{item.tag}</span>
+                          <span class="mono tag-chip">{item.id}</span>
                         {/if}
                         <span class="source-pill">内置只读</span>
                       </div>

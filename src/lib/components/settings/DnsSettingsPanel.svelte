@@ -37,9 +37,9 @@
       }
     }
     for (const b of builtins) {
-      if (seen.has(b.tag)) continue;
-      seen.add(b.tag);
-      result.push({ tag: b.tag, name: b.name, source: 'builtin' });
+      if (seen.has(b.id)) continue;
+      seen.add(b.id);
+      result.push({ tag: b.id, name: b.name, source: 'builtin' });
     }
     return result;
   }

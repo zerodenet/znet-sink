@@ -1,3 +1,4 @@
+import builtinCatalog from '../fixtures/builtin-rule-sets.json';
 import { mobileLocationProfiles, mobileLocationNodes, mobileLocationClientSnapshot } from './mobile-location';
 import { nodeRecoverySnapshot } from './node-recovery';
 // In-memory fixture only: the UI suite must never call Tauri, DNS or a kernel.
@@ -21,19 +22,20 @@ import type {
 import type { CoreKernelInfo } from '../../src/lib/types/core';
 
 const builtinRuleSets: BuiltinRuleSet[] = [
-  { id: 'private', tag: 'private', name: '私有网络地址', artifactSha256: 'a'.repeat(64), entryCount: 18, provenance: { repository: 'zerodenet/rules', revision: 'v1', license: 'MPL-2.0', sourceUrl: '', sourceSha256: 'a'.repeat(64), irSha256: 'a'.repeat(64) } },
-  { id: 'cn-domain', tag: 'cn-domain', name: '中国大陆域名', artifactSha256: 'b'.repeat(64), entryCount: 111868, provenance: { repository: 'zerodenet/rules', revision: 'v1', license: 'MPL-2.0', sourceUrl: '', sourceSha256: 'b'.repeat(64), irSha256: 'b'.repeat(64) } },
+  { id: 'private', name: '私有网络地址', artifactSha256: 'a'.repeat(64), entryCount: 18, updatedAtUnixMs: 1, provenance: { repository: 'zerodenet/rules', revision: 'v1', license: 'MPL-2.0', sourceUrl: '', sourceSha256: 'a'.repeat(64), irSha256: 'a'.repeat(64) } },
+  { id: 'cn-domain', name: '中国大陆域名', artifactSha256: 'b'.repeat(64), entryCount: 111868, updatedAtUnixMs: 1, provenance: { repository: 'zerodenet/rules', revision: 'v1', license: 'MPL-2.0', sourceUrl: '', sourceSha256: 'b'.repeat(64), irSha256: 'b'.repeat(64) } },
 ];
 export const listBuiltinRuleSets = async (): Promise<BuiltinRuleSet[]> => {
   const params = new URLSearchParams(location.search);
+  if (params.has('host-builtin-catalog')) return structuredClone(builtinCatalog);
   if (params.get('mode') === 'rule-read-failure') throw new Error('Rule inventory unavailable');
   if (params.has('many-rules')) {
     return Array.from({ length: 28 }, (_, i) => ({
       id: `builtin-${i + 1}`,
-      tag: `builtin-${i + 1}`,
       name: `内置规则集 ${i + 1}`,
       artifactSha256: `${(i + 1).toString(16).padStart(2, '0')}`.repeat(32),
       entryCount: 100 + i * 25,
+      updatedAtUnixMs: 1,
       provenance: {
         repository: 'zerodenet/rules',
         revision: 'v1',
@@ -417,6 +419,21 @@ export const getProxyConfig = async (id: string): Promise<ProxyConfig> => {
           ],
         },
       },
+    };
+  }
+  if (params.has('builtin-alias')) {
+    profile.ruleSets = [{
+      tag: 'private-alias', name: 'Private alias',
+      source: { kind: 'builtin', id: builtinCatalog[0].id }, readOnly: true,
+    }, {
+      tag: 'private-second', name: 'Second alias',
+      source: { kind: 'builtin', id: builtinCatalog[0].id }, readOnly: true,
+    }];
+    profile.content = {
+      route: { rules: [{ condition: { type: 'all', conditions: [
+        { type: 'rule_set', tag: 'private-alias' }, { type: 'rule_set', tag: 'private-second' },
+      ] }, action: { type: 'direct' } }] },
+      runtime: { dns: { dispatch: [{ condition: { type: 'rule_set', tag: 'private-alias' }, server: 'alidns' }] } },
     };
   }
   return profile;

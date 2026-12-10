@@ -26,10 +26,10 @@ const snap = (patch = {}) => ({
   builtinRuleSets: [
     {
       id: 'cn-domain',
-      tag: 'cn-domain',
       name: '中国大陆域名',
       artifactSha256: 'a'.repeat(64),
       entryCount: 100,
+      updatedAtUnixMs: 1,
       provenance: { repository: 'r', revision: '1', license: 'MPL-2.0', sourceUrl: '', sourceSha256: 'a'.repeat(64), irSha256: 'a'.repeat(64) },
     },
   ],
@@ -53,11 +53,29 @@ function fixture() {
   return { editor: new RouteEditor(ports), ports, calls };
 }
 
+test('host catalog IDs supply candidates and attach only undeclared referenced builtins', async () => {
+  const catalog = JSON.parse(readFileSync(new URL('../tests/fixtures/builtin-rule-sets.json', import.meta.url), 'utf8'));
+  const id = catalog[0].id;
+  for (const existing of [[], [{ tag: id }], [{ tag: 'private-alias' }]]) {
+    const f = fixture();
+    f.ports.snapshot = async () => snap({ builtinRuleSets: catalog, ruleSets: existing });
+    await f.editor.load('main');
+    assert.deepEqual(f.editor.view.snapshot.availableRuleSets,
+      [...new Set([...existing.map(rs => rs.tag), ...catalog.map(rs => rs.id)])]);
+    f.editor.add(JSON.stringify({ condition: { type: 'rule_set', tag: id }, action: { type: 'direct' } }));
+    f.editor.add(JSON.stringify({ condition: { type: 'rule_set', tag: 'unrecognized' }, action: { type: 'direct' } }));
+    assert.equal(await f.editor.save(), true);
+    const saved = f.calls.find(c => c[0] === 'save')[1];
+    assert.deepEqual(saved.attachBuiltinRuleSetIds, existing.some(rs => rs.tag === id) ? [] : [id]);
+  }
+});
+
 test('direct route editor loads rules from ProxyConfig and saves directly with expectedRevision', async () => {
   const f = fixture();
   await f.editor.load('main');
   assert.equal(f.editor.view.phase, 'editing');
   assert.equal(f.editor.view.rows.length, 1);
+  assert.deepEqual(f.editor.view.snapshot.availableRuleSets, ['cn-domain']);
 
   const id = f.editor.add(
     JSON.stringify({ condition: { type: 'rule_set', tag: 'cn-domain' }, action: { type: 'direct' } }),

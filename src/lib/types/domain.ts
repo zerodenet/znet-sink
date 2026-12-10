@@ -212,12 +212,13 @@ export interface RuleSetProvenance {
 }
 
 export interface BuiltinRuleSet {
+  /** Catalog identity; used as the default tag when attached to a ProxyConfig. */
   id: string;
-  tag: string;
   name: string;
   artifactSha256: string;
   entryCount: number;
   provenance: RuleSetProvenance;
+  updatedAtUnixMs: number;
 }
 
 export type UserRuleSetSource =

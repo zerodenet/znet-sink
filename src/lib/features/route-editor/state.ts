@@ -101,7 +101,7 @@ function toSnapshotView(raw: RouteEditorSnapshot): RouteSnapshotView {
     new Set([
       ...(raw.userRuleSets ?? []).map((rs) => rs.tag),
       ...(raw.ruleSets ?? []).map((rs) => rs.tag),
-      ...(raw.builtinRuleSets ?? []).map((rs) => rs.tag),
+      ...(raw.builtinRuleSets ?? []).map((rs) => rs.id),
     ]),
   );
   return {
@@ -135,7 +135,7 @@ function toUserSnapshotView(raw: UserRouteRulesSnapshot): UserRouteSnapshotView 
   const availableRuleSets = Array.from(
     new Set([
       ...(raw.userRuleSets ?? []).map((rs) => rs.tag),
-      ...(raw.builtinRuleSets ?? []).map((rs) => rs.tag),
+      ...(raw.builtinRuleSets ?? []).map((rs) => rs.id),
       ...(raw.configRuleSets ?? []).map((rs) => rs.tag),
     ]),
   );
@@ -538,7 +538,7 @@ export class RouteEditor {
         ...this.view.snapshot.userRuleSets.map((rs) => rs.tag),
       ]);
       attachBuiltinRuleSetIds = this.view.snapshot.builtinRuleSets
-        .filter((b) => res.referencedRuleSetTags.has(b.tag) && !existingTags.has(b.tag))
+        .filter((b) => res.referencedRuleSetTags.has(b.id) && !existingTags.has(b.id))
         .map((b) => b.id);
     }
 
