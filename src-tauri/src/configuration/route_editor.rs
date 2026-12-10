@@ -284,6 +284,7 @@ fn extract_route_rows(content: Option<&Value>) -> Vec<RouteRuleRow> {
                 id: format!("rule-{}", idx + 1),
                 enabled,
                 rule: clean,
+                placement: Default::default(),
             }
         })
         .collect()
@@ -494,6 +495,7 @@ mod tests {
                         "condition": { "type": "domain", "values": ["corp.internal"] },
                         "action": { "type": "route", "outbound": "Listen-only" }
                     }),
+                    placement: Default::default(),
                 }],
                 final_action: json!({ "type": "route", "outbound": "Proxy" }),
                 attach_builtin_rule_set_ids: Vec::new(),
@@ -515,6 +517,7 @@ mod tests {
                         "condition": { "type": "domain", "values": ["corp.internal"] },
                         "action": { "type": "route", "outbound": "Starters" }
                     }),
+                    placement: Default::default(),
                 }],
                 final_action: json!({ "type": "route", "outbound": "Proxy" }),
                 attach_builtin_rule_set_ids: Vec::new(),

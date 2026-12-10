@@ -350,7 +350,7 @@ test('C6 rule-set workspace restores card/list views, search/source/status filte
   await expect(pane.locator('.rule-item-card', { hasText: '公司内网域名' })).toBeVisible();
 });
 
-test('client-owned rule sets and client custom route rules create, edit, and switch cleanly', async ({ page }) => {
+test('client-owned rule sets and unified layered route priorities (before/profile/after) work cleanly', async ({ page }) => {
   await page.setViewportSize({ width: 1000, height: 720 });
   await openRulesTab(page, 'light');
 
@@ -369,29 +369,49 @@ test('client-owned rule sets and client custom route rules create, edit, and swi
   await expect(createdCard).toContainText('2 条');
   await expect(createdCard).toContainText('客户端·本地');
 
-  // Switch to 路由规则 -> 客户端规则 scope and add + save a cross-profile rule
+  // Switch to 路由规则 -> unified single-screen layered list (no split scope tabs)
   const sections = page.getByRole('group', { name: '路由与规则集页面' });
   await sections.getByRole('button', { name: '路由规则', exact: true }).click();
   const workspace = page.getByRole('region', { name: '原生路由规则编辑器' });
+  await expect(workspace.locator('[data-tier="user_before"]')).toBeVisible();
+  await expect(workspace.locator('[data-tier="profile"]')).toBeVisible();
+  await expect(workspace.locator('[data-tier="user_after"]')).toBeVisible();
+  await expect(workspace.locator('[data-tier="final"]')).toBeVisible();
   await expect(workspace.getByRole('listitem')).toHaveCount(2);
 
-  await workspace.getByRole('group', { name: '路由规则归属范围' }).getByRole('radio', { name: '客户端规则', exact: true }).click();
-  await expect(workspace.getByRole('listitem')).toHaveCount(1);
-  await expect(workspace).toContainText('starmerx.com');
-  await expect(workspace.getByLabel('默认出口 (route.final)')).toHaveCount(0);
-
-  await workspace.getByRole('button', { name: '添加规则', exact: true }).click();
+  // Add a before_profile client rule from the top client tier header
+  await workspace.getByRole('button', { name: '新建客户端优先规则', exact: true }).click();
   const addDialog = page.getByRole('dialog', { name: '添加路由规则' });
-  await addDialog.getByLabel('新建规则匹配值').fill('hhhh.dev');
+  await addDialog.getByLabel('新建规则匹配值').fill('starmerx.com');
   await addDialog.getByRole('button', { name: '添加到列表', exact: true }).click();
-  await expect(workspace.getByRole('listitem')).toHaveCount(2);
+  await expect(workspace.getByRole('listitem')).toHaveCount(3);
+  await expect(workspace.getByRole('listitem').nth(0)).toHaveAttribute('data-rule-layer', 'user_before');
+  await expect(workspace.getByRole('listitem').nth(0)).toContainText('starmerx.com');
+
+  // Add an after_profile client fallback rule from the bottom client tier header
+  await workspace.getByRole('button', { name: '新建客户端兜底规则', exact: true }).click();
+  const addFallbackDialog = page.getByRole('dialog', { name: '添加路由规则' });
+  await addFallbackDialog.getByLabel('新建规则匹配值').fill('fallback.test');
+  await addFallbackDialog.getByRole('button', { name: '添加到列表', exact: true }).click();
+  await expect(workspace.getByRole('listitem')).toHaveCount(4);
+
+  // Verify exact top-to-bottom real execution order: before -> profile(2) -> after
+  await expect(workspace.getByRole('listitem').nth(0)).toHaveAttribute('data-rule-layer', 'user_before');
+  await expect(workspace.getByRole('listitem').nth(1)).toHaveAttribute('data-rule-layer', 'profile');
+  await expect(workspace.getByRole('listitem').nth(2)).toHaveAttribute('data-rule-layer', 'profile');
+  await expect(workspace.getByRole('listitem').nth(3)).toHaveAttribute('data-rule-layer', 'user_after');
+  await expect(workspace.getByRole('listitem').nth(3)).toContainText('fallback.test');
+
+  // Move fallback.test from after_profile to before_profile in detail pane
+  await workspace.getByRole('group', { name: '客户端规则生效层级' }).getByRole('radio', { name: '客户端优先（高于配置）', exact: true }).click();
+  await expect(workspace.getByRole('listitem').nth(1)).toHaveAttribute('data-rule-layer', 'user_before');
+  await expect(workspace.getByRole('listitem').nth(1)).toContainText('fallback.test');
+
+  // Move back to after_profile, save, and confirm persistence
+  await workspace.getByRole('group', { name: '客户端规则生效层级' }).getByRole('radio', { name: '客户端兜底（配置之后）', exact: true }).click();
+  await expect(workspace.getByRole('listitem').nth(3)).toHaveAttribute('data-rule-layer', 'user_after');
 
   await workspace.getByRole('button', { name: '保存并应用', exact: true }).click();
   await expect(workspace).toContainText('客户端规则已保存');
-  await expect(workspace.getByRole('listitem')).toHaveCount(2);
-
-  // Switch back to 配置规则 scope cleanly
-  await workspace.getByRole('group', { name: '路由规则归属范围' }).getByRole('radio', { name: '配置规则', exact: true }).click();
-  await expect(workspace.getByRole('listitem')).toHaveCount(2);
-  await expect(workspace.getByLabel('默认出口 (route.final)')).toBeVisible();
+  await expect(workspace.getByRole('listitem')).toHaveCount(4);
 });

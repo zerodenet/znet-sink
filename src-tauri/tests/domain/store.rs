@@ -234,6 +234,7 @@ async fn direct_route_editing_isolates_configs_and_compose_is_pure_and_determini
                     "condition": { "type": "domain", "values": ["custom.example.org"] },
                     "action": { "type": "route", "outbound": "direct" }
                 }),
+                placement: Default::default(),
             }],
             final_action: json!({ "type": "route", "outbound": "PROXY" }),
             attach_builtin_rule_set_ids: vec![],

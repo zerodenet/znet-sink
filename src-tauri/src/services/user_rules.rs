@@ -31,8 +31,8 @@ use crate::models::app_config::AppConfig;
 use crate::models::dns_config::ClientDnsConfig;
 use crate::models::proxy_config::ProxyConfig;
 use crate::models::route_editor::{
-    RouteRuleRow, SaveUserRoutesInput, SaveUserRoutesOutcome, UserRouteRuleStatus,
-    UserRouteRulesSnapshot,
+    RouteRuleRow, SaveUserRoutesInput, SaveUserRoutesOutcome, UserRoutePlacement,
+    UserRouteRuleStatus, UserRouteRulesSnapshot,
 };
 use crate::models::rule_set::{
     SaveUserRuleSetInput, UserRuleSet, UserRuleSetLibrary, UserRuleSetSource,
@@ -749,14 +749,15 @@ pub(crate) fn collect_client_referenced_rule_set_tags(
 /// Pure evaluation of `AppConfig.user_route_rules` against a composed runtime
 /// config (with endpoints, endpoint preferences, and rule sets already merged).
 ///
-/// Returns `(active_runtime_rules, per_row_statuses)`.
+/// Returns `(before_profile_rules, after_profile_rules, per_row_statuses)`.
 pub(crate) fn evaluate_user_route_rules(
     user_rules: &[RouteRuleRow],
     composed_config: &Value,
     available_rule_set_tags: &BTreeSet<String>,
-) -> (Vec<Value>, Vec<UserRouteRuleStatus>) {
+) -> (Vec<Value>, Vec<Value>, Vec<UserRouteRuleStatus>) {
     let valid_outbound_targets = collect_valid_outbound_tags(composed_config);
-    let mut active_rules = Vec::new();
+    let mut before_rules = Vec::new();
+    let mut after_rules = Vec::new();
     let mut statuses = Vec::with_capacity(user_rules.len());
 
     for row in user_rules {
@@ -822,7 +823,10 @@ pub(crate) fn evaluate_user_route_rules(
         if let Some(obj) = clean.as_object_mut() {
             obj.remove("disabled");
         }
-        active_rules.push(clean);
+        match row.placement {
+            UserRoutePlacement::BeforeProfile => before_rules.push(clean),
+            UserRoutePlacement::AfterProfile => after_rules.push(clean),
+        }
         statuses.push(UserRouteRuleStatus {
             id: row.id.clone(),
             active: true,
@@ -830,7 +834,7 @@ pub(crate) fn evaluate_user_route_rules(
         });
     }
 
-    (active_rules, statuses)
+    (before_rules, after_rules, statuses)
 }
 
 fn collect_valid_outbound_tags(config: &Value) -> BTreeSet<String> {
@@ -872,7 +876,9 @@ fn collect_valid_outbound_tags(config: &Value) -> BTreeSet<String> {
     tags
 }
 
-/// Prepend active client-owned route rules ahead of `config.route.rules`.
+/// Layer active client-owned route rules around `config.route.rules`:
+/// `before_profile` rules are prepended ahead of profile rules, while
+/// `after_profile` rules are appended after profile rules (before `route.final`).
 pub(crate) fn apply_user_route_rules(config: &mut Value, app: &AppConfig) -> AppResult<()> {
     if app.user_route_rules.is_empty() {
         return Ok(());
@@ -886,9 +892,9 @@ pub(crate) fn apply_user_route_rules(config: &mut Value, app: &AppConfig) -> App
         .map(str::to_string)
         .collect();
 
-    let (mut active_user_rules, _) =
+    let (mut before_rules, after_rules, _) =
         evaluate_user_route_rules(&app.user_route_rules, config, &available_tags);
-    if active_user_rules.is_empty() {
+    if before_rules.is_empty() && after_rules.is_empty() {
         return Ok(());
     }
 
@@ -906,8 +912,9 @@ pub(crate) fn apply_user_route_rules(config: &mut Value, app: &AppConfig) -> App
         .as_array_mut()
         .ok_or_else(|| AppError::invalid_argument("route.rules 必须为数组"))?;
 
-    active_user_rules.append(rules);
-    *rules = active_user_rules;
+    before_rules.append(rules);
+    before_rules.extend(after_rules);
+    *rules = before_rules;
     Ok(())
 }
 
@@ -1014,7 +1021,7 @@ fn compute_user_route_statuses(
         }
     }
 
-    let (_, statuses) =
+    let (_, _, statuses) =
         evaluate_user_route_rules(&app.user_route_rules, &preview_config, &available_tags);
     statuses
 }
@@ -1065,6 +1072,7 @@ pub async fn save_user_route_rules(
             id,
             enabled: row.enabled,
             rule: clean,
+            placement: row.placement,
         });
     }
 
@@ -1255,8 +1263,9 @@ mod tests {
         assert!(lib.rule_sets[0].artifact_sha256.is_some());
         assert_eq!(lib.rule_sets[0].entry_count, Some(2));
 
-        // Save two client route rules: one targeting Starters via corp-domains,
-        // and one targeting GroupA (which exists only in cfg-a, NOT cfg-b).
+        // Save three client route rules: two before_profile (Starters via
+        // corp-domains, and GroupA which exists only in cfg-a) plus one
+        // after_profile fallback rule.
         let snap_a = user_route_rules_snapshot(&state).unwrap();
         let save_out = save_user_route_rules(
             &state,
@@ -1270,6 +1279,7 @@ mod tests {
                             "condition": { "type": "rule_set", "tag": "corp-domains" },
                             "action": { "type": "route", "outbound": "Starters" }
                         }),
+                        placement: UserRoutePlacement::BeforeProfile,
                     },
                     RouteRuleRow {
                         id: "r2".into(),
@@ -1278,6 +1288,16 @@ mod tests {
                             "condition": { "type": "domain", "values": ["only-a.example.com"] },
                             "action": { "type": "route", "outbound": "GroupA" }
                         }),
+                        placement: UserRoutePlacement::BeforeProfile,
+                    },
+                    RouteRuleRow {
+                        id: "r3".into(),
+                        enabled: true,
+                        rule: json!({
+                            "condition": { "type": "domain", "values": ["fallback.example.com"] },
+                            "action": { "type": "direct" }
+                        }),
+                        placement: UserRoutePlacement::AfterProfile,
                     },
                 ],
             },
@@ -1292,7 +1312,7 @@ mod tests {
             .unwrap_err();
         assert!(del_err.message.contains("客户端路由规则 #1"));
 
-        // On cfg-a: both client rules are prepended ahead of cfg-a's own rule.
+        // On cfg-a: before_profile -> profile rule -> after_profile.
         let app_now = state.get_app_config().unwrap();
         let bundle_a = compose::build_runtime_config(&app_now, &cfg_a, dir.path(), None).unwrap();
         let rules_a = bundle_a
@@ -1300,22 +1320,24 @@ mod tests {
             .pointer("/route/rules")
             .and_then(Value::as_array)
             .unwrap();
-        assert_eq!(rules_a.len(), 3);
+        assert_eq!(rules_a.len(), 4);
         assert_eq!(rules_a[0]["action"]["outbound"], "Starters");
         assert_eq!(rules_a[1]["action"]["outbound"], "GroupA");
         assert_eq!(rules_a[2]["condition"]["values"][0], "sub.example.com");
+        assert_eq!(rules_a[3]["condition"]["values"][0], "fallback.example.com");
 
-        // On cfg-b (no GroupA!): r1 (Starters + corp-domains) stays active,
-        // r2 (GroupA) is cleanly skipped without failing or rewriting to direct!
+        // On cfg-b (no GroupA!): r1 stays before profile, r2 is cleanly skipped
+        // without failing or rewriting to direct, r3 stays after profile!
         let bundle_b = compose::build_runtime_config(&app_now, &cfg_b, dir.path(), None).unwrap();
         let rules_b = bundle_b
             .kernel_config
             .pointer("/route/rules")
             .and_then(Value::as_array)
             .unwrap();
-        assert_eq!(rules_b.len(), 2);
+        assert_eq!(rules_b.len(), 3);
         assert_eq!(rules_b[0]["action"]["outbound"], "Starters");
         assert_eq!(rules_b[1]["condition"]["values"][0], "sub.example.com");
+        assert_eq!(rules_b[2]["condition"]["values"][0], "fallback.example.com");
 
         // Switch active profile to cfg-b and verify snapshot status explains the skip.
         state.db().set_active_proxy_config(Some("cfg-b")).unwrap();
@@ -1328,5 +1350,6 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains("GroupA"));
+        assert!(snap_b.statuses[2].active);
     }
 }

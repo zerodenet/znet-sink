@@ -33,16 +33,7 @@ let currentRows: RouteRuleRow[] = [
   { id: 'rule-1', enabled: true, rule: structuredClone(originalRule) },
   { id: 'rule-2', enabled: true, rule: structuredClone(simpleRule) },
 ];
-let currentUserRows: RouteRuleRow[] = [
-  {
-    id: 'user-rule-1',
-    enabled: true,
-    rule: {
-      condition: { type: 'domain', values: ['starmerx.com'] },
-      action: { type: 'route', outbound: 'Starters' },
-    },
-  },
-];
+let currentUserRows: RouteRuleRow[] = [];
 const control = {
   calls: [] as { kind: string; input: unknown }[],
   readonly: false,

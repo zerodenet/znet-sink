@@ -29,6 +29,7 @@
   import MobileSettingsDraftGuard from '$lib/components/mobile/MobileSettingsDraftGuard.svelte';
   import { optionalMobileNavigation, optionalMobileRoute } from '$lib/features/mobile/context';
   import { routeEditor as editor } from '$lib/features/route-editor/session';
+  import type { RouteRow, RouteRuleLayer } from '$lib/features/route-editor/types';
   import {
     CONDITION_OPTIONS,
     MODE_OPTIONS,
@@ -43,6 +44,7 @@
   import type { EndpointPoliciesInspection } from '$lib/features/endpoints/library';
   import { proxyConfigSignal } from '$lib/services/proxy-config-signal.svelte';
   import { store } from '$lib/services/store.svelte';
+  import type { UserRoutePlacement, UserRouteRuleStatus } from '$lib/types/domain';
 
   let { active = true, profileId }: { active?: boolean; profileId?: string } = $props();
 
@@ -50,8 +52,16 @@
   const route = untrack(() => optionalMobileRoute());
   const mobile = Boolean(navigation || route);
 
+  interface LayeredRuleEntry {
+    layer: RouteRuleLayer;
+    row: RouteRow;
+    index: number;
+    tierTotal: number;
+    summary: ReturnType<typeof summarizeRuleJson>;
+    status?: UserRouteRuleStatus;
+  }
+
   let view = $state(editor.view);
-  let routeScope = $state<'profile' | 'user'>('profile');
   let policyInspection = $state<EndpointPoliciesInspection | null>(null);
   let profileError = $state<string | null>(null);
   let leaveOpen = $state(false);
@@ -60,15 +70,14 @@
   let selectedRowId = $state<string | null>(null);
   let detailMode = $state<'visual' | 'json'>('visual');
 
-  const isUserScope = $derived(routeScope === 'user' || view.snapshot?.scope === 'user');
-
-  // Dynamic narrow-window support (below ~800px container width, edit rule in Dialog)
+  // Dynamic narrow-window support (below ~760px container width, edit rule in Dialog)
   let workspaceEl = $state<HTMLElement | null>(null);
   let narrowDesktop = $state(false);
   let narrowEditOpen = $state(false);
 
   // Focused Add Rule dialog state
   let addDialogOpen = $state(false);
+  let addLayer = $state<RouteRuleLayer>('profile');
   let addInsertPosition = $state<'top' | 'above' | 'bottom'>('top');
   let addDraft = $state<SimpleRuleDraft>({
     conditionKind: 'domain',
@@ -85,65 +94,143 @@
 
   const busy = $derived(view.phase === 'loading' || view.phase === 'saving');
   const hasConflict = $derived(view.conflict);
-  const writable = $derived(
-    !!view.snapshot &&
-      !view.snapshot.readOnlyReason &&
-      !hasConflict &&
-      !busy,
+  const profileWritable = $derived(
+    !!view.snapshot && !view.snapshot.readOnlyReason && !hasConflict && !busy,
   );
-  const availableRuleSets = $derived(view.snapshot?.availableRuleSets ?? []);
-  const rowEntries = $derived(
-    view.rows.map((row, index) => ({
+  const userWritable = $derived(
+    !profileId && !!view.userSnapshot && !hasConflict && !busy,
+  );
+  const anyWritable = $derived(profileWritable || userWritable);
+  const showUserLayers = $derived(!profileId && !!view.userSnapshot);
+
+  const effectiveTargets = $derived(
+    view.snapshot?.targets ?? view.userSnapshot?.targets ?? [],
+  );
+  const targetConflicts = $derived(
+    view.snapshot?.targetConflicts ?? view.userSnapshot?.targetConflicts ?? [],
+  );
+  const availableRuleSets = $derived.by(() =>
+    Array.from(
+      new Set([
+        ...(view.userSnapshot?.availableRuleSets ?? []),
+        ...(view.snapshot?.availableRuleSets ?? []),
+      ]),
+    ),
+  );
+
+  const userBeforeEntries = $derived.by<LayeredRuleEntry[]>(() => {
+    const items = view.userRows.filter((r) => r.placement === 'before_profile');
+    return items.map((row, index) => ({
+      layer: 'user_before' as const,
       row,
       index,
+      tierTotal: items.length,
       summary: summarizeRuleJson(row.ruleJson),
-    })),
-  );
-  const filteredEntries = $derived.by(() => {
-    const query = searchQuery.trim().toLowerCase();
-    if (!query) return rowEntries;
-    return rowEntries.filter(
-      (entry) =>
-        entry.summary.searchText.includes(query) || String(entry.index + 1) === query,
-    );
+      status: view.userSnapshot?.statuses?.[row.id],
+    }));
   });
-  const selectedEntry = $derived.by(() => {
-    if (rowEntries.length === 0) return null;
+
+  const profileEntries = $derived.by<LayeredRuleEntry[]>(() => {
+    if (!view.snapshot || view.snapshot.readOnlyReason) return [];
+    return view.rows.map((row, index) => ({
+      layer: 'profile' as const,
+      row,
+      index,
+      tierTotal: view.rows.length,
+      summary: summarizeRuleJson(row.ruleJson),
+    }));
+  });
+
+  const userAfterEntries = $derived.by<LayeredRuleEntry[]>(() => {
+    const items = view.userRows.filter((r) => r.placement === 'after_profile');
+    return items.map((row, index) => ({
+      layer: 'user_after' as const,
+      row,
+      index,
+      tierTotal: items.length,
+      summary: summarizeRuleJson(row.ruleJson),
+      status: view.userSnapshot?.statuses?.[row.id],
+    }));
+  });
+
+  const allEntries = $derived<LayeredRuleEntry[]>([
+    ...(showUserLayers ? userBeforeEntries : []),
+    ...profileEntries,
+    ...(showUserLayers ? userAfterEntries : []),
+  ]);
+
+  function matchesSearch(entry: LayeredRuleEntry, query: string): boolean {
+    if (!query) return true;
+    return entry.summary.searchText.includes(query) || String(entry.index + 1) === query;
+  }
+
+  const normalizedQuery = $derived(searchQuery.trim().toLowerCase());
+  const filteredUserBeforeEntries = $derived(
+    userBeforeEntries.filter((entry) => matchesSearch(entry, normalizedQuery)),
+  );
+  const filteredProfileEntries = $derived(
+    profileEntries.filter((entry) => matchesSearch(entry, normalizedQuery)),
+  );
+  const filteredUserAfterEntries = $derived(
+    userAfterEntries.filter((entry) => matchesSearch(entry, normalizedQuery)),
+  );
+  const totalFilteredCount = $derived(
+    (showUserLayers ? filteredUserBeforeEntries.length + filteredUserAfterEntries.length : 0) +
+      filteredProfileEntries.length,
+  );
+  const totalRuleCount = $derived(
+    (showUserLayers ? view.userRows.length : 0) +
+      (view.snapshot && !view.snapshot.readOnlyReason ? view.rows.length : 0),
+  );
+
+  const selectedEntry = $derived.by<LayeredRuleEntry | null>(() => {
+    if (allEntries.length === 0) return null;
     if (selectedRowId) {
-      const exact = rowEntries.find((entry) => entry.row.id === selectedRowId);
+      const exact = allEntries.find((entry) => entry.row.id === selectedRowId);
       if (exact) return exact;
     }
-    return filteredEntries[0] ?? rowEntries[0];
+    return (
+      filteredUserBeforeEntries[0] ??
+      filteredProfileEntries[0] ??
+      filteredUserAfterEntries[0] ??
+      allEntries[0]
+    );
   });
+
+  const selectedWritable = $derived.by(() => {
+    if (!selectedEntry) return false;
+    return selectedEntry.layer === 'profile' ? profileWritable : userWritable;
+  });
+
   const effectiveDetailMode = $derived<'visual' | 'json'>(
     selectedEntry?.summary.simple ? detailMode : 'json',
   );
-  const targetConflicts = $derived(view.snapshot?.targetConflicts ?? []);
+
   const targetsByTag = $derived.by(() => {
-    const map = new Map<string, (NonNullable<typeof view.snapshot>['targets'])[number]>();
-    for (const target of view.snapshot?.targets ?? []) {
+    const map = new Map<string, (typeof effectiveTargets)[number]>();
+    for (const target of effectiveTargets) {
       if (target.kind === 'route' && target.tag) {
         map.set(target.tag, target);
       }
     }
     return map;
   });
+
   const selectableTargetOptions = $derived.by(() => {
-    const targets = view.snapshot?.targets ?? [];
     const seen = new Set<string>();
     const options: { value: string; label: string }[] = [];
-    for (const target of targets) {
+    for (const target of effectiveTargets) {
       if (!target.outboundUsable) continue;
       const value = target.kind === 'route' ? `route:${target.tag ?? ''}` : target.kind;
       if (seen.has(value)) continue;
       seen.add(value);
-      options.push({
-        value,
-        label: target.label,
-      });
+      options.push({ value, label: target.label });
     }
     if (options.length === 0) {
-      options.push({ value: 'direct', label: '直连 (direct)' }, { value: 'reject', label: '拒绝 (reject)' });
+      options.push(
+        { value: 'direct', label: '直连 (direct)' },
+        { value: 'reject', label: '拒绝 (reject)' },
+      );
     }
     return options;
   });
@@ -178,6 +265,12 @@
     return 'direct';
   }
 
+  function finalActionLabel(action: Record<string, unknown>): string {
+    const val = finalActionValue(action);
+    const opt = targetOptionsFor(val).find((item) => item.value === val);
+    return opt?.label ?? val;
+  }
+
   function setFinalActionValue(value: string) {
     if (value === 'direct') editor.setFinalAction({ type: 'direct' });
     else if (value === 'reject') editor.setFinalAction({ type: 'reject' });
@@ -186,45 +279,43 @@
       if (outbound) editor.setFinalAction({ type: 'route', outbound });
     }
   }
+
   const derivedEndpointRoutes = $derived.by(() => {
     const routes = policyInspection?.derivedRoutes ?? [];
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return routes;
+    if (!normalizedQuery) return routes;
     return routes.filter(
       (item) =>
-        item.endpointTag.toLowerCase().includes(q) ||
-        item.cidrs.some((cidr) => cidr.toLowerCase().includes(q)) ||
-        item.outbound.toLowerCase().includes(q),
+        item.endpointTag.toLowerCase().includes(normalizedQuery) ||
+        item.cidrs.some((cidr) => cidr.toLowerCase().includes(normalizedQuery)) ||
+        item.outbound.toLowerCase().includes(normalizedQuery),
     );
   });
+
   const routePolicyConflicts = $derived(
     (policyInspection?.conflicts ?? []).filter((c) => c.scope === 'route' || c.scope === 'policy'),
   );
 
-  async function loadCurrent(targetScope: 'profile' | 'user' = routeScope) {
+  async function loadCurrent() {
     const version = ++loadVersion;
     profileError = null;
     try {
       const appConfig = await getAppConfig();
       if (!alive || version !== loadVersion) return;
       const id = profileId ?? appConfig.activeProxyConfigId;
-      if (targetScope === 'user') {
-        const [_, inspection] = await Promise.all([
-          editor.loadUserRules(),
-          id ? inspectEndpointPolicies(id).catch(() => null) : Promise.resolve(null),
-        ]);
-        if (alive && version === loadVersion) {
-          policyInspection = inspection;
+      if (!id) {
+        policyInspection = null;
+        if (!profileId) {
+          const ok = await editor.loadUserOnly();
+          if (!ok && alive && version === loadVersion) {
+            profileError = '当前没有选中的配置，请先添加或选择配置。';
+          }
+        } else {
+          profileError = '当前没有选中的配置，请先添加或选择配置。';
         }
         return;
       }
-      if (!id) {
-        profileError = '当前没有选中的配置，请先添加或选择配置（或切换到「客户端规则」管理跨配置规则）。';
-        policyInspection = null;
-        return;
-      }
       const [_, inspection] = await Promise.all([
-        editor.load(id),
+        editor.load(id, !profileId),
         inspectEndpointPolicies(id).catch(() => null),
       ]);
       if (alive && version === loadVersion) {
@@ -235,18 +326,6 @@
         profileError = '读取当前配置失败，请重试；已有草稿保留。';
       }
     }
-  }
-
-  export function openScope(next: 'profile' | 'user') {
-    if (profileId && next === 'user') return;
-    if (next === routeScope) return;
-    requestLeave(() => {
-      routeScope = next;
-      searchQuery = '';
-      selectedRowId = null;
-      narrowEditOpen = false;
-      void loadCurrent(next);
-    });
   }
 
   $effect(() => {
@@ -280,7 +359,6 @@
     });
     void loadCurrent();
     const offSource = proxyConfigSignal.onActiveChanged(({ origin }) => {
-      // The save receipt and snapshot readback own this editor's refresh.
       if (origin === editor) return;
       if (!view.dirty && !busy) {
         void loadCurrent();
@@ -303,6 +381,10 @@
       return;
     }
     next();
+  }
+
+  export function openAddForLayer(layer: RouteRuleLayer, prefillRuleSetTag?: string) {
+    openAddDialog(layer, prefillRuleSetTag);
   }
 
   function discardAndLeave() {
@@ -339,14 +421,27 @@
     }
   });
 
-  function openAddDialog() {
-    if (!writable || view.rows.length >= 1000) return;
-    const defaultRoute = view.snapshot?.targets.find((t) => t.kind === 'route' && t.outboundUsable && t.tag);
-    addInsertPosition = view.rows.length > 0 ? 'top' : 'bottom';
+  function openAddDialog(preferredLayer?: RouteRuleLayer, prefillRuleSetTag?: string) {
+    if (!anyWritable) return;
+    const resolvedLayer: RouteRuleLayer =
+      preferredLayer && (preferredLayer === 'profile' ? profileWritable : userWritable)
+        ? preferredLayer
+        : profileWritable
+          ? 'profile'
+          : 'user_before';
+
+    const defaultRoute = effectiveTargets.find((t) => t.kind === 'route' && t.outboundUsable && t.tag);
+    addLayer = resolvedLayer;
+    addInsertPosition =
+      resolvedLayer === 'profile'
+        ? view.rows.length > 0
+          ? 'top'
+          : 'bottom'
+        : 'top';
     addDraft = {
-      conditionKind: 'domain',
+      conditionKind: prefillRuleSetTag ? 'rule_set' : 'domain',
       valuesText: '',
-      ruleSetTag: availableRuleSets[0] ?? '',
+      ruleSetTag: prefillRuleSetTag || (availableRuleSets[0] ?? ''),
       actionKind: defaultRoute ? 'route' : 'direct',
       outbound: defaultRoute?.tag ?? '',
       mode: 'auto',
@@ -361,7 +456,7 @@
       next.ruleSetTag = availableRuleSets[0];
     }
     if (next.actionKind === 'route' && !next.outbound) {
-      const firstRoute = view.snapshot?.targets.find((t) => t.kind === 'route' && t.outboundUsable && t.tag);
+      const firstRoute = effectiveTargets.find((t) => t.kind === 'route' && t.outboundUsable && t.tag);
       next.outbound = firstRoute?.tag ?? 'direct';
     }
     addDraft = next;
@@ -377,7 +472,7 @@
   }
 
   async function confirmAddRule() {
-    if (!writable) return;
+    if (addLayer === 'profile' ? !profileWritable : !userWritable) return;
     if (addDraft.conditionKind === 'rule_set') {
       if (!addDraft.ruleSetTag.trim()) {
         addError = '请选择或输入规则集标签。';
@@ -398,11 +493,21 @@
       return;
     }
 
-    let insertAt: number | undefined;
-    if (addInsertPosition === 'top') insertAt = 0;
-    else if (addInsertPosition === 'above' && selectedEntry) insertAt = selectedEntry.index;
-
-    const id = editor.add(formatSimpleRuleJson(addDraft), insertAt);
+    const ruleJson = formatSimpleRuleJson(addDraft);
+    let id: string | null = null;
+    if (addLayer === 'profile') {
+      let insertAt: number | undefined;
+      if (addInsertPosition === 'top') insertAt = 0;
+      else if (addInsertPosition === 'above' && selectedEntry?.layer === 'profile') {
+        insertAt = selectedEntry.index;
+      }
+      id = editor.add(ruleJson, insertAt);
+    } else {
+      const placement: UserRoutePlacement =
+        addLayer === 'user_after' ? 'after_profile' : 'before_profile';
+      const pos = addInsertPosition === 'bottom' ? 'bottom' : 'top';
+      id = editor.addUserRule(ruleJson, placement, pos);
+    }
     if (!id) return;
 
     addDialogOpen = false;
@@ -414,19 +519,36 @@
     rowEl?.scrollIntoView({ block: 'nearest' });
   }
 
-  function handleRemoveRow(id: string) {
-    const index = view.rows.findIndex((row) => row.id === id);
-    editor.remove(id);
-    if (selectedRowId === id) {
-      const next = view.rows[Math.min(index, view.rows.length - 1)];
-      selectedRowId = next?.id ?? null;
+  function toggleEntry(entry: LayeredRuleEntry) {
+    if (entry.layer === 'profile') editor.toggle(entry.row.id);
+    else editor.toggleUserRule(entry.row.id);
+  }
+
+  function updateEntryJson(entry: LayeredRuleEntry, ruleJson: string) {
+    if (entry.layer === 'profile') editor.update(entry.row.id, ruleJson);
+    else editor.updateUserRule(entry.row.id, ruleJson);
+  }
+
+  function moveEntry(entry: LayeredRuleEntry, offset: -1 | 1) {
+    if (entry.layer === 'profile') editor.move(entry.row.id, offset);
+    else editor.moveUserRule(entry.row.id, offset);
+  }
+
+  function handleRemoveEntry(entry: LayeredRuleEntry) {
+    const idx = allEntries.findIndex((item) => item.row.id === entry.row.id);
+    if (entry.layer === 'profile') editor.remove(entry.row.id);
+    else editor.removeUserRule(entry.row.id);
+    if (selectedRowId === entry.row.id) {
+      const remaining = allEntries.filter((item) => item.row.id !== entry.row.id);
+      const next = remaining[Math.min(idx, remaining.length - 1)];
+      selectedRowId = next?.row.id ?? null;
       if (!next) narrowEditOpen = false;
     }
   }
 
   function selectRow(id: string, openEditorOnNarrow = true) {
     selectedRowId = id;
-    const entry = rowEntries.find((item) => item.row.id === id);
+    const entry = allEntries.find((item) => item.row.id === id);
     if (entry && !entry.summary.simple) {
       detailMode = 'json';
     }
@@ -437,16 +559,16 @@
 
   function applySimplePatch(patch: Partial<SimpleRuleDraft>) {
     const current = selectedEntry;
-    if (!current || !current.summary.simple || !writable) return;
+    if (!current || !current.summary.simple || !selectedWritable) return;
     const next: SimpleRuleDraft = { ...current.summary.simple, ...patch };
     if (next.conditionKind === 'rule_set' && !next.ruleSetTag && availableRuleSets.length > 0) {
       next.ruleSetTag = availableRuleSets[0];
     }
     if (next.actionKind === 'route' && !next.outbound) {
-      const firstRoute = view.snapshot?.targets.find((t) => t.kind === 'route' && t.outboundUsable && t.tag);
+      const firstRoute = effectiveTargets.find((t) => t.kind === 'route' && t.outboundUsable && t.tag);
       next.outbound = firstRoute?.tag ?? 'direct';
     }
-    editor.update(current.row.id, formatSimpleRuleJson(next));
+    updateEntryJson(current, formatSimpleRuleJson(next));
   }
 
   function selectedTargetValue(draft: SimpleRuleDraft): string {
@@ -465,16 +587,16 @@
     return CONDITION_OPTIONS.find((item) => item.value === kind)?.placeholder ?? '';
   }
 
-  function localTime(value: string) {
-    const number = Number(value);
-    return Number.isSafeInteger(number) && number > 0 && number <= 8640000000000000
-      ? new Date(number).toLocaleString('zh-CN', {
-          month: '2-digit',
-          day: '2-digit',
-          hour: '2-digit',
-          minute: '2-digit',
-        })
-      : '未提供';
+  function layerBadgeLabel(layer: RouteRuleLayer): string {
+    if (layer === 'user_before') return '客户端优先';
+    if (layer === 'user_after') return '客户端兜底';
+    return '配置规则';
+  }
+
+  function rowOrderText(entry: LayeredRuleEntry): string {
+    if (entry.layer === 'user_before') return `优#${entry.index + 1}`;
+    if (entry.layer === 'user_after') return `底#${entry.index + 1}`;
+    return `#${entry.index + 1}`;
   }
 </script>
 
@@ -485,16 +607,93 @@
   onDiscard={() => editor.resetDraft()}
 />
 
+{#snippet ruleRowItem(entry: LayeredRuleEntry)}
+  {@const selected = selectedEntry?.row.id === entry.row.id}
+  {@const rowWritable = entry.layer === 'profile' ? profileWritable : userWritable}
+  {@const skippedInProfile = Boolean(entry.layer !== 'profile' && entry.row.enabled && entry.status && !entry.status.active)}
+  <div
+    class="rule-item"
+    class:selected
+    class:client-item={entry.layer !== 'profile'}
+    class:disabled-item={!entry.row.enabled}
+    data-rule-row-id={entry.row.id}
+    data-rule-layer={entry.layer}
+    role="listitem"
+  >
+    <button
+      type="button"
+      data-slot="surface-button"
+      class="rule-item-main"
+      aria-current={selected ? 'true' : undefined}
+      onclick={() => selectRow(entry.row.id)}
+    >
+      <span class="rule-order" class:client-order={entry.layer !== 'profile'}>
+        {rowOrderText(entry)}
+      </span>
+      <Badge
+        variant="outline"
+        class={`cond-pill ${!entry.summary.valid ? 'pill-error' : ''}`}
+      >
+        {entry.summary.conditionLabel}
+      </Badge>
+      <span class="rule-preview" title={entry.summary.conditionPreview}>
+        {entry.summary.conditionPreview}
+      </span>
+      <ArrowRight class="rule-arrow h-3 w-3 shrink-0" aria-hidden="true" />
+      <Badge
+        variant="secondary"
+        class={`action-pill action-${entry.summary.actionKind}`}
+      >
+        {entry.summary.actionLabel}
+      </Badge>
+      {#if skippedInProfile}
+        <Badge variant="outline" class="badge-warn" title={entry.status?.inactiveReason ?? undefined}>
+          已跳过
+        </Badge>
+      {/if}
+      {#if entry.summary.mode}
+        <Badge variant="outline" class="mode-pill">{entry.summary.mode}</Badge>
+      {/if}
+    </button>
+    <div class="rule-item-actions">
+      <Switch
+        size="sm"
+        checked={entry.row.enabled}
+        onCheckedChange={() => toggleEntry(entry)}
+        disabled={!rowWritable}
+        aria-label={`${entry.row.enabled ? '停用' : '启用'}规则 ${entry.index + 1}`}
+      />
+      {#if narrowDesktop}
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          onclick={() => selectRow(entry.row.id, true)}
+          aria-label={`编辑规则 ${entry.index + 1}`}
+          title="编辑规则"
+        >
+          <Pencil />
+        </Button>
+      {/if}
+    </div>
+  </div>
+{/snippet}
+
 {#snippet ruleEditorForm()}
   {#if selectedEntry}
     <div class="detail-header">
       <div class="detail-title">
+        <Badge
+          variant={selectedEntry.layer === 'profile' ? 'outline' : 'secondary'}
+          class={selectedEntry.layer !== 'profile' ? 'layer-chip-client' : ''}
+        >
+          {layerBadgeLabel(selectedEntry.layer)}
+        </Badge>
         <strong>规则 #{selectedEntry.index + 1}</strong>
         <Switch
           size="sm"
           checked={selectedEntry.row.enabled}
-          onCheckedChange={() => editor.toggle(selectedEntry.row.id)}
-          disabled={!writable}
+          onCheckedChange={() => toggleEntry(selectedEntry)}
+          disabled={!selectedWritable}
           aria-label={`${selectedEntry.row.enabled ? '停用' : '启用'}当前规则`}
         />
       </div>
@@ -513,6 +712,29 @@
     </div>
 
     <div class="detail-body">
+      {#if selectedEntry.layer !== 'profile'}
+        <div class="field-group">
+          <span class="field-label">生效层级（客户端规则 · 跨配置保留）</span>
+          <SegmentedControl.Root
+            value={selectedEntry.layer === 'user_after' ? 'after_profile' : 'before_profile'}
+            onValueChange={(value) => {
+              editor.setUserRulePlacement(
+                selectedEntry.row.id,
+                value as UserRoutePlacement,
+              );
+            }}
+            aria-label="客户端规则生效层级"
+          >
+            <SegmentedControl.Item value="before_profile" disabled={!selectedWritable}>
+              客户端优先（高于配置）
+            </SegmentedControl.Item>
+            <SegmentedControl.Item value="after_profile" disabled={!selectedWritable}>
+              客户端兜底（配置之后）
+            </SegmentedControl.Item>
+          </SegmentedControl.Root>
+        </div>
+      {/if}
+
       {#if effectiveDetailMode === 'visual' && selectedEntry.summary.simple}
         {@const draft = selectedEntry.summary.simple}
         <div class="detail-form">
@@ -523,7 +745,7 @@
               value={draft.conditionKind}
               onValueChange={(value) =>
                 applySimplePatch({ conditionKind: value as SimpleConditionKind })}
-              disabled={!writable}
+              disabled={!selectedWritable}
               aria-label="匹配条件类型"
               options={CONDITION_OPTIONS.map((item) => ({
                 value: item.value,
@@ -540,7 +762,7 @@
                   id="route-detail-ruleset"
                   value={draft.ruleSetTag}
                   onValueChange={(value) => applySimplePatch({ ruleSetTag: value })}
-                  disabled={!writable}
+                  disabled={!selectedWritable}
                   aria-label="规则集标签"
                   options={availableRuleSets.map((tag) => ({ value: tag, label: tag }))}
                 />
@@ -551,7 +773,7 @@
                   oninput={(event) =>
                     applySimplePatch({ ruleSetTag: event.currentTarget.value })}
                   placeholder="输入规则集标签"
-                  disabled={!writable}
+                  disabled={!selectedWritable}
                   aria-label="规则集标签"
                 />
               {/if}
@@ -567,7 +789,7 @@
                   applySimplePatch({ valuesText: detailValuesRaw });
                 }}
                 placeholder={conditionPlaceholder(draft.conditionKind)}
-                disabled={!writable}
+                disabled={!selectedWritable}
                 aria-label="匹配值"
               />
               <span class="field-hint">多个值用英文逗号分隔。</span>
@@ -580,23 +802,22 @@
               id="route-detail-target"
               value={selectedTargetValue(draft)}
               onValueChange={setTargetFromValue}
-              disabled={!writable}
+              disabled={!selectedWritable}
               aria-label="路由目标"
               options={targetOptionsFor(selectedTargetValue(draft))}
             />
-          {#if draft.actionKind === 'route'}
-            {@const notice = targetNoticeFor(draft.outbound)}
-            {#if notice}
-              <span class="field-hint target-warning" role="status">{notice}</span>
+            {#if draft.actionKind === 'route'}
+              {@const notice = targetNoticeFor(draft.outbound)}
+              {#if notice}
+                <span class="field-hint target-warning" role="status">{notice}</span>
+              {/if}
             {/if}
-          {/if}
-          {#if isUserScope && selectedEntry.row.enabled}
-            {@const rowStatus = view.snapshot?.statuses?.[selectedEntry.row.id]}
-            {#if rowStatus && !rowStatus.active && rowStatus.inactiveReason}
-              <span class="field-hint target-warning" role="status">{rowStatus.inactiveReason}</span>
+            {#if selectedEntry.layer !== 'profile' && selectedEntry.row.enabled && selectedEntry.status && !selectedEntry.status.active && selectedEntry.status.inactiveReason}
+              <span class="field-hint target-warning" role="status">
+                {selectedEntry.status.inactiveReason}
+              </span>
             {/if}
-          {/if}
-        </div>
+          </div>
 
           <div class="field-group">
             <label class="field-label" for="route-detail-mode">转发模式</label>
@@ -604,7 +825,7 @@
               id="route-detail-mode"
               value={draft.mode}
               onValueChange={(value) => applySimplePatch({ mode: value as RouteModeKind })}
-              disabled={!writable}
+              disabled={!selectedWritable}
               aria-label="转发模式"
               options={MODE_OPTIONS}
             />
@@ -621,8 +842,8 @@
             class="json-textarea font-mono"
             aria-label={`规则 ${selectedEntry.index + 1} 原生 JSON`}
             value={selectedEntry.row.ruleJson}
-            disabled={!writable}
-            oninput={(event) => editor.update(selectedEntry.row.id, event.currentTarget.value)}
+            disabled={!selectedWritable}
+            oninput={(event) => updateEntryJson(selectedEntry, event.currentTarget.value)}
           />
         </div>
       {/if}
@@ -632,18 +853,18 @@
           <Button
             variant="outline"
             size="xs"
-            disabled={!writable || selectedEntry.index === 0}
-            onclick={() => editor.move(selectedEntry.row.id, -1)}
+            disabled={!selectedWritable || selectedEntry.index === 0}
+            onclick={() => moveEntry(selectedEntry, -1)}
             aria-label={`上移规则 ${selectedEntry.index + 1}`}
-            title="上移（提高匹配优先级）"
+            title="上移（提高同层级内匹配优先级）"
           >
             <ArrowUp />上移
           </Button>
           <Button
             variant="outline"
             size="xs"
-            disabled={!writable || selectedEntry.index === view.rows.length - 1}
-            onclick={() => editor.move(selectedEntry.row.id, 1)}
+            disabled={!selectedWritable || selectedEntry.index === selectedEntry.tierTotal - 1}
+            onclick={() => moveEntry(selectedEntry, 1)}
             aria-label={`下移规则 ${selectedEntry.index + 1}`}
             title="下移"
           >
@@ -654,8 +875,8 @@
           variant="ghost"
           size="xs"
           class="delete-button"
-          disabled={!writable}
-          onclick={() => handleRemoveRow(selectedEntry.row.id)}
+          disabled={!selectedWritable}
+          onclick={() => handleRemoveEntry(selectedEntry)}
           aria-label={`删除规则 ${selectedEntry.index + 1}`}
         >
           <Trash2 />删除
@@ -695,10 +916,10 @@
         <p role="status">{view.message}</p>
       {/if}
       <div class="route-actions">
-        <Button disabled={!writable || view.rows.length >= 1000} onclick={() => editor.add()}>
+        <Button disabled={!profileWritable || view.rows.length >= 1000} onclick={() => editor.add()}>
           添加路由规则
         </Button>
-        <Button variant="outline" disabled={!writable || !view.dirty} onclick={() => void editor.save()}>
+        <Button variant="outline" disabled={!profileWritable || !view.dirty} onclick={() => void editor.save()}>
           保存规则
         </Button>
       </div>
@@ -720,13 +941,13 @@
               <strong>规则 {index + 1}</strong>
               <span>{row.enabled ? '启用' : '停用'}</span>
               <div class="row-actions">
-                <Button variant="outline" aria-label={`上移规则 ${index + 1}`} disabled={!writable || index === 0} onclick={() => editor.move(row.id, -1)}>上移</Button>
-                <Button variant="outline" aria-label={`下移规则 ${index + 1}`} disabled={!writable || index === view.rows.length - 1} onclick={() => editor.move(row.id, 1)}>下移</Button>
-                <Button variant="outline" aria-label={`${row.enabled ? '停用' : '启用'}规则 ${index + 1}`} disabled={!writable} onclick={() => editor.toggle(row.id)}>{row.enabled ? '停用' : '启用'}</Button>
-                <Button variant="destructive" aria-label={`删除规则 ${index + 1}`} disabled={!writable} onclick={() => editor.remove(row.id)}>删除</Button>
+                <Button variant="outline" aria-label={`上移规则 ${index + 1}`} disabled={!profileWritable || index === 0} onclick={() => editor.move(row.id, -1)}>上移</Button>
+                <Button variant="outline" aria-label={`下移规则 ${index + 1}`} disabled={!profileWritable || index === view.rows.length - 1} onclick={() => editor.move(row.id, 1)}>下移</Button>
+                <Button variant="outline" aria-label={`${row.enabled ? '停用' : '启用'}规则 ${index + 1}`} disabled={!profileWritable} onclick={() => editor.toggle(row.id)}>{row.enabled ? '停用' : '启用'}</Button>
+                <Button variant="destructive" aria-label={`删除规则 ${index + 1}`} disabled={!profileWritable} onclick={() => editor.remove(row.id)}>删除</Button>
               </div>
             </div>
-            <Textarea aria-label={`规则 ${index + 1} 原生 JSON`} value={row.ruleJson} disabled={!writable} oninput={(event) => editor.update(row.id, event.currentTarget.value)} />
+            <Textarea aria-label={`规则 ${index + 1} 原生 JSON`} value={row.ruleJson} disabled={!profileWritable} oninput={(event) => editor.update(row.id, event.currentTarget.value)} />
           </li>
         {/each}
       </ol>
@@ -740,32 +961,22 @@
   >
     <div class="panel-header">
       <div class="header-meta">
-        {#if !profileId}
-          <SegmentedControl.Root
-            value={routeScope}
-            onValueChange={(value) => openScope(value as 'profile' | 'user')}
-            aria-label="路由规则归属范围"
-          >
-            <SegmentedControl.Item value="profile">配置规则</SegmentedControl.Item>
-            <SegmentedControl.Item value="user">客户端规则</SegmentedControl.Item>
-          </SegmentedControl.Root>
-        {/if}
         <span class="profile-name">
-          {#if isUserScope}
-            客户端规则{view.snapshot?.activeConfigName ? ` · 应用于 ${view.snapshot.activeConfigName}` : ''}
-          {:else}
-            {view.snapshot?.configName ?? '路由规则'}
-          {/if}
+          {view.snapshot?.configName ?? '客户端路由规则'}
         </span>
-        {#if view.snapshot}
+        {#if view.snapshot || view.userSnapshot}
           <span
             class="summary-counts"
-            title={isUserScope ? '归属客户端应用配置，跨配置保留' : `修订 #${view.snapshot.revision}`}
+            title={view.snapshot ? `配置修订 #${view.snapshot.revision}` : '客户端自定义路由'}
           >
-            {view.rows.length} 条
+            {#if showUserLayers && view.userRows.length > 0 && view.snapshot && !view.snapshot.readOnlyReason}
+              共 {totalRuleCount} 条（客户端 {view.userRows.length} · 配置 {view.rows.length}）
+            {:else}
+              {totalRuleCount} 条
+            {/if}
           </span>
-          {#if view.snapshot.readOnlyReason}
-            <Badge variant="outline">只读</Badge>
+          {#if view.snapshot?.readOnlyReason}
+            <Badge variant="outline">配置只读</Badge>
           {:else if hasConflict}
             <Badge variant="outline" class="badge-warn">配置已更新</Badge>
           {:else if view.dirty}
@@ -774,7 +985,7 @@
         {/if}
       </div>
 
-      {#if view.snapshot && !view.snapshot.readOnlyReason && view.rows.length > 0}
+      {#if totalRuleCount > 0}
         <div class="toolbar-search">
           <span class="search-icon" aria-hidden="true"><Search class="size-3.5" /></span>
           <Input bind:value={searchQuery} class="pl-8" aria-label="搜索路由规则" placeholder="搜索条件、目标或序号" />
@@ -782,21 +993,26 @@
       {/if}
 
       <div class="header-actions">
-        {#if view.snapshot && !view.snapshot.readOnlyReason && !isUserScope}
+        {#if view.snapshot && !view.snapshot.readOnlyReason}
           <div class="final-action-picker">
             <span class="final-label">默认出口</span>
             <FieldSelect
               value={finalActionValue(view.finalAction)}
               onValueChange={setFinalActionValue}
-              disabled={!writable}
+              disabled={!profileWritable}
               size="sm"
               aria-label="默认出口 (route.final)"
               options={targetOptionsFor(finalActionValue(view.finalAction))}
             />
           </div>
         {/if}
-        {#if view.snapshot && !view.snapshot.readOnlyReason && !hasConflict}
-          <Button variant={view.dirty ? 'outline' : 'default'} size="sm" disabled={!writable || view.rows.length >= 1000} onclick={openAddDialog}>
+        {#if profileWritable}
+          <Button
+            variant={view.dirty ? 'outline' : 'default'}
+            size="sm"
+            disabled={!anyWritable || totalRuleCount >= 2000}
+            onclick={() => openAddDialog()}
+          >
             <Plus class="h-3.5 w-3.5" />
             <span>添加规则</span>
           </Button>
@@ -806,17 +1022,6 @@
         </Button>
       </div>
     </div>
-
-    {#if isUserScope}
-      <div class="notice-bar info" role="status">
-        <div class="notice-copy">
-          <Info class="h-3.5 w-3.5 shrink-0" />
-          <span>
-            客户端规则独立归属应用配置，切换代理配置或刷新订阅不会丢失；运行时优先于当前配置规则执行（端点派生 → 客户端规则 → 配置规则）。若规则目标在当前配置中不存在，将自动跳过而不改写为直连。
-          </span>
-        </div>
-      </div>
-    {/if}
 
     {#if targetConflicts.length > 0}
       <div class="notice-bar warning" role="alert">
@@ -839,7 +1044,7 @@
     {#if derivedEndpointRoutes.length > 0}
       <section class="endpoint-derived-strip" aria-label="端点派生路由规则" data-testid="endpoint-derived-routes">
         <div class="derived-head">
-          <strong>端点派生路由（优先于下方手工/订阅规则匹配）</strong>
+          <strong>端点派生路由（最高优先，先于下方所有规则匹配）</strong>
           <span>来源归属对应端点，随端点启停自动增删；编辑将跳转到该端点策略。</span>
         </div>
         <div class="derived-list">
@@ -877,7 +1082,7 @@
       </div>
     {/if}
 
-    {#if view.snapshot && hasConflict}
+    {#if (view.snapshot || view.userSnapshot) && hasConflict}
       <div class="notice-bar warning" role="alert">
         <div class="notice-copy">
           <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
@@ -900,12 +1105,12 @@
       </div>
     {/if}
 
-    {#if view.phase === 'loading' && !view.snapshot}
+    {#if view.phase === 'loading' && !view.snapshot && !view.userSnapshot}
       <div class="panel-empty" role="status">
         <Spinner size="sm" color="default" />
         <span>正在读取路由规则…</span>
       </div>
-    {:else if !view.snapshot}
+    {:else if !view.snapshot && !view.userSnapshot}
       <div class="panel-empty">
         <div class="empty-stack">
           <Route class="empty-icon h-8 w-8" />
@@ -914,7 +1119,7 @@
           <Button variant="outline" size="sm" disabled={busy} onclick={() => void loadCurrent()}>重新读取</Button>
         </div>
       </div>
-    {:else if view.snapshot.readOnlyReason}
+    {:else if view.snapshot?.readOnlyReason && view.userRows.length === 0}
       <div class="panel-empty" role="status">
         <div class="empty-stack readonly-stack">
           <ShieldAlert class="empty-icon h-8 w-8" />
@@ -923,102 +1128,126 @@
           <div class="empty-actions">
             <Button variant="outline" size="sm" disabled={busy} onclick={refresh}>刷新</Button>
             <Button variant="outline" size="sm" disabled={busy} onclick={openWorkspace}>打开 JSON 编辑器</Button>
+            {#if userWritable}
+              <Button variant="secondary" size="sm" onclick={() => openAddDialog('user_before')}>
+                <Plus class="h-3.5 w-3.5" />
+                <span>新建客户端优先规则</span>
+              </Button>
+            {/if}
           </div>
         </div>
       </div>
-    {:else if view.rows.length === 0}
+    {:else if totalRuleCount === 0}
       <div class="panel-empty">
         <div class="empty-stack">
           <Route class="empty-icon h-8 w-8" />
-          <span class="empty-title">{isUserScope ? '尚未添加客户端自定义路由规则' : '当前没有路由规则'}</span>
+          <span class="empty-title">当前没有路由规则</span>
           <span class="empty-hint">
-            {isUserScope
-              ? '适合放置与订阅无关的长期分流规则（例如公司内网域名走本地 WireGuard/Tailscale 端点），切换配置或更新订阅不会丢失。'
-              : '添加规则后将按列表顺序自上而下匹配，保存后直接写入该代理配置。'}
+            规则按真实执行顺序自上而下匹配：客户端优先规则 → 当前配置规则 → 客户端兜底规则 → 默认出口。
           </span>
           <div class="empty-actions">
-            <Button size="sm" disabled={!writable} onclick={openAddDialog}>
-              <Plus class="h-3.5 w-3.5" />
-              <span>添加规则</span>
-            </Button>
+            {#if profileWritable}
+              <Button size="sm" onclick={() => openAddDialog('profile')}>
+                <Plus class="h-3.5 w-3.5" />
+                <span>添加规则</span>
+              </Button>
+            {/if}
+            {#if userWritable}
+              <Button variant={profileWritable ? 'outline' : 'default'} size="sm" onclick={() => openAddDialog('user_before')}>
+                <Plus class="h-3.5 w-3.5" />
+                <span>新建客户端优先规则</span>
+              </Button>
+            {/if}
           </div>
         </div>
       </div>
     {:else}
       <div class="split-body" class:narrow={narrowDesktop}>
         <div class="rule-list-pane" role="list" aria-label="路由规则列表">
-          {#if filteredEntries.length === 0}
+          {#if normalizedQuery && totalFilteredCount === 0}
             <div class="list-empty">
               <span>没有匹配“{searchQuery}”的规则</span>
               <Button variant="ghost" size="xs" onclick={() => (searchQuery = '')}>清除搜索</Button>
             </div>
           {:else}
-            {#each filteredEntries as entry (entry.row.id)}
-              {@const selected = selectedEntry?.row.id === entry.row.id}
-              {@const userStatus = isUserScope ? view.snapshot?.statuses?.[entry.row.id] : undefined}
-              {@const skippedInProfile = Boolean(isUserScope && entry.row.enabled && userStatus && !userStatus.active)}
-              <div
-                class="rule-item"
-                class:selected
-                class:disabled-item={!entry.row.enabled}
-                data-rule-row-id={entry.row.id}
-                role="listitem"
-              >
-                <button
-                  type="button"
-                  data-slot="surface-button"
-                  class="rule-item-main"
-                  aria-current={selected ? 'true' : undefined}
-                  onclick={() => selectRow(entry.row.id)}
+            {#if showUserLayers}
+              <div class="tier-band client-tier" data-tier="user_before">
+                <div class="tier-band-title">
+                  <span class="tier-step">1</span>
+                  <strong>客户端优先规则</strong>
+                  <span class="tier-meta">{userBeforeEntries.length} 条 · 高于配置规则 · 跨配置保留</span>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  disabled={!userWritable}
+                  onclick={() => openAddDialog('user_before')}
+                  aria-label="新建客户端优先规则"
                 >
-                  <span class="rule-order">#{entry.index + 1}</span>
-                  <Badge
-                    variant="outline"
-                    class={`cond-pill ${!entry.summary.valid ? 'pill-error' : ''}`}
-                  >
-                    {entry.summary.conditionLabel}
-                  </Badge>
-                  <span class="rule-preview" title={entry.summary.conditionPreview}>
-                    {entry.summary.conditionPreview}
+                  <Plus class="h-3 w-3" />
+                  <span>新建优先</span>
+                </Button>
+              </div>
+              {#each filteredUserBeforeEntries as entry (entry.row.id)}
+                {@render ruleRowItem(entry)}
+              {/each}
+            {/if}
+
+            {#if view.snapshot}
+              <div class="tier-band profile-tier" data-tier="profile">
+                <div class="tier-band-title">
+                  <span class="tier-step">{showUserLayers ? '2' : '1'}</span>
+                  <strong>当前配置规则 · {view.snapshot.configName}</strong>
+                  <span class="tier-meta">
+                    {view.snapshot.readOnlyReason
+                      ? '只读（禁止直接修改）'
+                      : `${view.rows.length} 条 · 归属该配置（订阅更新时覆盖）`}
                   </span>
-                  <ArrowRight class="rule-arrow h-3 w-3 shrink-0" aria-hidden="true" />
-                  <Badge
-                    variant="secondary"
-                    class={`action-pill action-${entry.summary.actionKind}`}
-                  >
-                    {entry.summary.actionLabel}
-                  </Badge>
-                  {#if skippedInProfile}
-                    <Badge variant="outline" class="badge-warn" title={userStatus?.inactiveReason ?? undefined}>
-                      已跳过
-                    </Badge>
-                  {/if}
-                  {#if entry.summary.mode}
-                    <Badge variant="outline" class="mode-pill">{entry.summary.mode}</Badge>
-                  {/if}
-                </button>
-                <div class="rule-item-actions">
-                  <Switch
-                    size="sm"
-                    checked={entry.row.enabled}
-                    onCheckedChange={() => editor.toggle(entry.row.id)}
-                    disabled={!writable}
-                    aria-label={`${entry.row.enabled ? '停用' : '启用'}规则 ${entry.index + 1}`}
-                  />
-                  {#if narrowDesktop}
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      onclick={() => selectRow(entry.row.id, true)}
-                      aria-label={`编辑规则 ${entry.index + 1}`}
-                      title="编辑规则"
-                    >
-                      <Pencil />
-                    </Button>
-                  {/if}
                 </div>
               </div>
-            {/each}
+              {#if view.snapshot.readOnlyReason}
+                <div class="tier-readonly-note" role="status">
+                  <ShieldAlert class="h-3.5 w-3.5 shrink-0" />
+                  <span>当前配置暂不支持在此编辑路由规则：{view.snapshot.readOnlyReason}</span>
+                </div>
+              {:else}
+                {#each filteredProfileEntries as entry (entry.row.id)}
+                  {@render ruleRowItem(entry)}
+                {/each}
+              {/if}
+            {/if}
+
+            {#if showUserLayers}
+              <div class="tier-band client-tier" data-tier="user_after">
+                <div class="tier-band-title">
+                  <span class="tier-step">{view.snapshot ? '3' : '2'}</span>
+                  <strong>客户端兜底规则</strong>
+                  <span class="tier-meta">{userAfterEntries.length} 条 · 配置之后、默认出口之前 · 跨配置保留</span>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  disabled={!userWritable}
+                  onclick={() => openAddDialog('user_after')}
+                  aria-label="新建客户端兜底规则"
+                >
+                  <Plus class="h-3 w-3" />
+                  <span>新建兜底</span>
+                </Button>
+              </div>
+              {#each filteredUserAfterEntries as entry (entry.row.id)}
+                {@render ruleRowItem(entry)}
+              {/each}
+            {/if}
+
+            {#if view.snapshot && !view.snapshot.readOnlyReason && !normalizedQuery}
+              <div class="tier-final" data-tier="final">
+                <span class="tier-step">{showUserLayers ? '4' : '2'}</span>
+                <span class="final-row-label">默认出口（未命中上述规则）</span>
+                <ArrowRight class="rule-arrow h-3 w-3 shrink-0" aria-hidden="true" />
+                <span class="final-row-target">{finalActionLabel(view.finalAction)}</span>
+              </div>
+            {/if}
           {/if}
         </div>
 
@@ -1030,7 +1259,7 @@
       </div>
     {/if}
 
-    {#if view.snapshot && !view.snapshot.readOnlyReason}
+    {#if (view.snapshot && !view.snapshot.readOnlyReason) || view.dirty || (showUserLayers && view.userRows.length > 0)}
       <footer class="workspace-footer" aria-label="路由规则保存栏">
         <div class="footer-status">
           {#if hasConflict}
@@ -1039,15 +1268,19 @@
           {:else if view.dirty}
             <Badge variant="secondary">未保存</Badge>
             <span>
-              {isUserScope
-                ? '有未保存修改；保存后写入客户端应用配置（跨配置保留），若内核运行中将立即应用。'
-                : '有未保存修改；保存后直接写入该代理配置，若内核运行中将立即应用。'}
+              {#if view.userDirty && view.profileDirty}
+                已修改客户端规则与配置规则；保存后将分别写入对应归属并应用到内核。
+              {:else if view.userDirty}
+                已修改客户端规则；保存后写入客户端配置（跨配置保留），若内核运行中将立即应用。
+              {:else}
+                有未保存修改；保存后直接写入该代理配置，若内核运行中将立即应用。
+              {/if}
             </span>
           {:else if view.phase === 'saved'}
             <CheckCircle2 class="h-3.5 w-3.5 shrink-0 footer-ok-icon" />
             <span>{view.message ?? '路由规则已保存。'}</span>
           {:else}
-            <span>按列表自上而下匹配；点击任意规则即可编辑。</span>
+            <span>匹配顺序：端点派生 → 客户端优先 → 当前配置 → 客户端兜底 → 默认出口</span>
           {/if}
         </div>
 
@@ -1060,7 +1293,7 @@
             <Button variant="outline" size="sm" disabled={busy} onclick={() => editor.resetDraft()}>
               放弃修改
             </Button>
-            <Button size="sm" disabled={!writable} onclick={() => void editor.save()}>
+            <Button size="sm" disabled={busy || hasConflict} onclick={() => void editor.save()}>
               <Save class="h-3.5 w-3.5" />{view.phase === 'saving' ? '保存中…' : '保存并应用'}
             </Button>
           {/if}
@@ -1075,14 +1308,45 @@
     <Dialog.Header>
       <Dialog.Title>添加路由规则</Dialog.Title>
       <Dialog.Description>
-        {isUserScope
-          ? '新规则将加入客户端规则草稿，点击底部「保存并应用」后跨配置持久生效。'
-          : '新规则将按所选位置加入当前草稿，添加后请点击底部「保存并应用」写入代理配置。'}
+        选择规则归属与生效优先级，添加后点击底部「保存并应用」生效。
       </Dialog.Description>
     </Dialog.Header>
     <Dialog.Body>
       <div class="detail-form">
-        {#if view.rows.length > 0}
+        {#if showUserLayers}
+          <div class="field-group">
+            <span class="field-label">归属层级与优先级</span>
+            <SegmentedControl.Root
+              value={addLayer}
+              onValueChange={(value) => {
+                addLayer = value as RouteRuleLayer;
+                addError = null;
+              }}
+              aria-label="新建规则归属层级"
+            >
+              <SegmentedControl.Item value="user_before" disabled={!userWritable}>
+                客户端优先
+              </SegmentedControl.Item>
+              <SegmentedControl.Item value="profile" disabled={!profileWritable}>
+                当前配置
+              </SegmentedControl.Item>
+              <SegmentedControl.Item value="user_after" disabled={!userWritable}>
+                客户端兜底
+              </SegmentedControl.Item>
+            </SegmentedControl.Root>
+            <span class="field-hint">
+              {#if addLayer === 'user_before'}
+                高于当前配置规则优先匹配，切换配置或更新订阅不丢失。
+              {:else if addLayer === 'user_after'}
+                在当前配置规则未命中后、默认出口之前匹配，切换配置或更新订阅不丢失。
+              {:else}
+                直接写入当前代理配置，订阅更新时会被远端规则覆盖。
+              {/if}
+            </span>
+          </div>
+        {/if}
+
+        {#if (addLayer === 'profile' && view.rows.length > 0) || (addLayer !== 'profile' && view.userRows.length > 0)}
           <div class="field-group">
             <span class="field-label">插入位置</span>
             <SegmentedControl.Root
@@ -1092,11 +1356,11 @@
               }}
               aria-label="新规则插入位置"
             >
-              <SegmentedControl.Item value="top">列表顶部（优先）</SegmentedControl.Item>
-              {#if selectedEntry}
+              <SegmentedControl.Item value="top">该层顶部（优先）</SegmentedControl.Item>
+              {#if addLayer === 'profile' && selectedEntry?.layer === 'profile'}
                 <SegmentedControl.Item value="above">规则 #{selectedEntry.index + 1} 上方</SegmentedControl.Item>
               {/if}
-              <SegmentedControl.Item value="bottom">列表末尾</SegmentedControl.Item>
+              <SegmentedControl.Item value="bottom">该层末尾</SegmentedControl.Item>
             </SegmentedControl.Root>
           </div>
         {/if}
@@ -1348,7 +1612,7 @@
     align-items: center;
     gap: 8px;
     text-align: center;
-    max-width: 440px;
+    max-width: 460px;
   }
 
   :global(.empty-icon) {
@@ -1403,6 +1667,94 @@
     flex-direction: column;
   }
 
+  .tier-band {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    font-size: 11.5px;
+    flex-shrink: 0;
+  }
+
+  .tier-band.client-tier {
+    background: color-mix(in srgb, var(--accent) 45%, var(--surface));
+  }
+
+  .tier-band-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
+  .tier-band-title strong {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--foreground);
+    white-space: nowrap;
+  }
+
+  .tier-step {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    background: var(--muted);
+    color: var(--muted-foreground);
+    flex-shrink: 0;
+  }
+
+  .client-tier .tier-step {
+    background: var(--accent);
+    color: var(--accent-foreground);
+  }
+
+  .tier-meta {
+    font-size: 11px;
+    color: var(--muted-foreground);
+  }
+
+  .tier-readonly-note {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px;
+    font-size: 12px;
+    color: var(--muted-foreground);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .tier-final {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 8px 12px;
+    font-size: 12px;
+    color: var(--muted-foreground);
+    background: color-mix(in srgb, var(--surface) 60%, var(--card));
+  }
+
+  .final-row-label {
+    white-space: nowrap;
+  }
+
+  .final-row-target {
+    font-weight: 500;
+    color: var(--foreground);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .list-empty {
     display: flex;
     align-items: center;
@@ -1420,6 +1772,10 @@
     padding: 7px 12px;
     border-bottom: 1px solid var(--border);
     transition: background 120ms ease;
+  }
+
+  .rule-item.client-item {
+    background: color-mix(in srgb, var(--accent) 18%, var(--card));
   }
 
   .rule-item:hover {
@@ -1452,11 +1808,16 @@
   }
 
   .rule-order {
-    width: 26px;
+    width: 30px;
     flex-shrink: 0;
     font-size: 11px;
     font-variant-numeric: tabular-nums;
     color: var(--muted-foreground);
+  }
+
+  .rule-order.client-order {
+    color: var(--accent-foreground);
+    font-weight: 600;
   }
 
   .rule-preview {
@@ -1508,6 +1869,11 @@
     flex-shrink: 0;
   }
 
+  :global(.layer-chip-client) {
+    background: var(--accent);
+    color: var(--accent-foreground);
+  }
+
   :global(.badge-warn) {
     color: var(--warning);
     border-color: color-mix(in srgb, var(--warning) 35%, transparent);
@@ -1548,7 +1914,7 @@
   .detail-title {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     font-size: 12.5px;
     color: var(--foreground);
     white-space: nowrap;
@@ -1684,36 +2050,6 @@
     padding: 0 !important;
   }
 
-  .preview-expiry {
-    font-size: 12px;
-    color: var(--muted-foreground);
-    margin-bottom: 8px;
-  }
-
-  .preview-list {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    margin: 0;
-    padding: 0;
-    list-style: none;
-  }
-
-  .preview-row {
-    padding: 8px 10px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--surface);
-  }
-
-  .preview-row-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font-size: 12px;
-    margin-bottom: 6px;
-  }
-
   :global(.spin) {
     animation: spin 0.8s linear infinite;
   }
@@ -1807,8 +2143,7 @@
     flex-direction: column;
     gap: 8px;
     padding: 10px 12px;
-    border: 1px solid var(--border);
-    border-radius: 10px;
+    border-bottom: 1px solid var(--border);
     background: var(--surface);
     font-size: 12px;
   }
@@ -1879,7 +2214,7 @@
   }
 
   .derived-outbound {
-    color: var(--primary);
+    color: var(--foreground);
     font-weight: 600;
   }
 
@@ -1892,7 +2227,7 @@
   }
 
   .derived-state.active {
-    background: color-mix(in srgb, var(--success, #16a34a) 14%, transparent);
-    color: var(--success, #15803d);
+    color: var(--success);
+    background: color-mix(in srgb, var(--success) 12%, transparent);
   }
 </style>

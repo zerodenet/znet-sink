@@ -268,10 +268,13 @@ export interface RuleSetUpdateSummary {
 
 // ── Direct Route Editor ──
 
+export type UserRoutePlacement = 'before_profile' | 'after_profile';
+
 export interface RouteRuleRow {
   id: string;
   enabled: boolean;
   rule: Record<string, unknown>;
+  placement?: UserRoutePlacement;
 }
 
 export interface TargetDirections {

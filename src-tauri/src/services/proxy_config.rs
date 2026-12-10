@@ -1514,6 +1514,7 @@ mod tests {
                         "condition": { "type": "domain", "values": ["example.com"] },
                         "action": { "type": "route", "outbound": "direct" }
                     }),
+                    placement: Default::default(),
                 }],
                 final_action: json!({ "type": "route", "outbound": "Proxy" }),
                 attach_builtin_rule_set_ids: Vec::new(),

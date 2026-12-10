@@ -72,12 +72,17 @@
   let routeSection = $state(false);
   let routeMounted = $state(false);
   let routeWorkspace:
-    | { requestLeave(next: () => void): void; openScope?(scope: 'user' | 'profile'): void }
+    | {
+        requestLeave(next: () => void): void;
+        openAddForLayer?(layer: 'user_before' | 'profile' | 'user_after', prefillRuleSetTag?: string): void;
+      }
     | undefined = $state();
 
-  function selectSection(next: boolean, preferredScope?: 'user' | 'profile') {
+  function selectSection(next: boolean, prefillClientRuleSetTag?: string) {
     if (next === routeSection) {
-      if (next && preferredScope) routeWorkspace?.openScope?.(preferredScope);
+      if (next && prefillClientRuleSetTag) {
+        routeWorkspace?.openAddForLayer?.('user_before', prefillClientRuleSetTag);
+      }
       return;
     }
     if (busy) {
@@ -88,8 +93,8 @@
       routeSection = next;
       if (next) {
         routeMounted = true;
-        if (preferredScope) {
-          queueMicrotask(() => routeWorkspace?.openScope?.(preferredScope));
+        if (prefillClientRuleSetTag) {
+          queueMicrotask(() => routeWorkspace?.openAddForLayer?.('user_before', prefillClientRuleSetTag));
         }
       }
     };
@@ -991,12 +996,12 @@
           variant="outline"
           size="sm"
           onclick={() => {
-            const preferred = detailItem?.kind === 'user' ? 'user' : 'profile';
+            const tag = detailItem?.kind === 'user' ? detailItem.tag : undefined;
             closeDetails();
-            selectSection(true, preferred);
+            selectSection(true, tag);
           }}
         >
-          {detailItem.kind === 'user' ? '在客户端路由中引用' : '编辑路由引用'}
+          {detailItem.kind === 'user' ? '新建客户端优先路由' : '编辑路由引用'}
         </Button>
         <Button variant="outline" size="sm" onclick={() => { closeDetails(); store.openSettings('dns', { dnsScope: 'proxy' }); }}>
           编辑 DNS 分流引用

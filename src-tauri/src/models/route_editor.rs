@@ -13,12 +13,30 @@ pub use crate::configuration::targets::{
 use crate::models::proxy_config::ProxyRuleSet;
 use crate::models::rule_set::{BuiltinRuleSet, UserRuleSet};
 
+/// Relative execution tier for a client-owned route rule (`AppConfig.user_route_rules`).
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UserRoutePlacement {
+    /// Evaluated ahead of the active `ProxyConfig`'s route rules (default).
+    #[default]
+    BeforeProfile,
+    /// Evaluated after the active `ProxyConfig`'s route rules and before `route.final`.
+    AfterProfile,
+}
+
+fn is_default_placement(placement: &UserRoutePlacement) -> bool {
+    *placement == UserRoutePlacement::BeforeProfile
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct RouteRuleRow {
     pub id: String,
     pub enabled: bool,
     pub rule: Value,
+    /// Placement tier for `AppConfig.user_route_rules` (`before_profile` | `after_profile`).
+    #[serde(default, skip_serializing_if = "is_default_placement")]
+    pub placement: UserRoutePlacement,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

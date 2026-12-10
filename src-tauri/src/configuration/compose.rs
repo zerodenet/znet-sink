@@ -95,10 +95,11 @@ pub fn build_runtime_config(
         data_dir,
     )?;
 
-    // 7b. Exclude rules marked disabled in the direct route editor, prepend
-    //     active client custom route rules, and finally prepend active
-    //     endpoint-owned capture CIDR routes.
-    //     Effective priority: endpoint-derived -> client custom -> profile -> final.
+    // 7b. Exclude rules marked disabled in the direct route editor, layer active
+    //     client custom route rules (before_profile / after_profile), and
+    //     finally prepend active endpoint-owned capture CIDR routes.
+    //     Effective priority:
+    //       endpoint-derived -> client before_profile -> profile -> client after_profile -> final.
     crate::configuration::route_editor::strip_disabled_rules_for_runtime(&mut config);
     user_rules::apply_user_route_rules(&mut config, app)?;
     endpoint_policy::apply_routes(&mut config, &effective_endpoints)?;
