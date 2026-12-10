@@ -172,8 +172,18 @@ class GuiStateStore {
     if (!this.eventStreamLive) return;
     this.lastEventHeartbeatAt = now;
     // Live kernel pushes confirm the subscribed stream is active; keep the
-    // already-confirmed policy snapshot fresh between 30s safety reconciles.
-    if (this.policyGroupsUpdatedAt > 0 && !this.policyGroupsError && !this.connectionError && this.connection?.coreAvailable) {
+    // already-confirmed policy snapshot fresh between 30s safety reconciles
+    // WITHOUT mutating reactive state on every event (otherwise high-frequency
+    // flow/DNS/traffic pushes would invalidate Overview derived state dozens
+    // of times per second). Refreshing once every 8s stays well within the
+    // 15s freshness window.
+    if (
+      this.policyGroupsUpdatedAt > 0
+      && now - this.policyGroupsUpdatedAt >= 8_000
+      && !this.policyGroupsError
+      && !this.connectionError
+      && this.connection?.coreAvailable
+    ) {
       this.policyGroupsUpdatedAt = now;
     }
   }

@@ -464,3 +464,23 @@ test('global proxy rescue remains usable with an unavailable config and a stale 
   assert.deepEqual(state.calls,['proxy-reset']);
   assert.equal(state.tun.enabled,true);
 });
+
+test('event stream heartbeats throttle reactive policyGroupsUpdatedAt writes to at most once per 8s', async t => {
+  const { gui } = await harness();
+  t.after(() => gui.destroy());
+  await gui.refreshConnectionStatus();
+  await gui.refreshPolicyGroups();
+  gui.setEventStreamLive(true);
+
+  const baseline = gui.policyGroupsUpdatedAt;
+  assert.ok(baseline > 0);
+  // Rapid heartbeats (e.g. 100 connection/DNS events within 1s) must NOT churn policyGroupsUpdatedAt
+  for (let offset = 100; offset < 7_900; offset += 200) {
+    gui.noteEventStreamHeartbeat(baseline + offset);
+  }
+  assert.equal(gui.policyGroupsUpdatedAt, baseline);
+
+  // Once >= 8s elapsed, heartbeat refreshes policyGroupsUpdatedAt to keep it inside the 15s freshness window
+  gui.noteEventStreamHeartbeat(baseline + 8_100);
+  assert.equal(gui.policyGroupsUpdatedAt, baseline + 8_100);
+});

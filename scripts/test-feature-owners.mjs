@@ -15,7 +15,7 @@ function load(file) {
    if (name === '$lib/services/latest-request-gate.js') return {createLatestRequestGate};
    if (name.startsWith('$lib/')) return load(`${name.slice(5)}${name.endsWith('.js') || name.endsWith('.ts') ? '' : '.ts'}`);
    throw new Error(name);
- }, exports, value=>value);
+ }, exports, Object.assign(value=>value, { raw: value=>value }));
  return exports;
 }
 const {PolicyState}=load('features/policies/state.svelte.ts');

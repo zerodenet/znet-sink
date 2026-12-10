@@ -485,3 +485,45 @@ test('overview widget metrics compute outbound/DNS distributions, traffic rankin
   const spark = buildSparklinePaths([10, 20, null, 15, 30], 80, 24);
   assert.equal((spark.line.match(/M /g) ?? []).length, 2, 'null gaps split path segments');
 });
+
+test('large 17-group 1760-member policy graph builds lazily in O(1) lookups without eager option walk', () => {
+  const leafNodes = Array.from({ length: 105 }, (_, i) => ({
+    tag: `Node-${i + 1}`,
+    alive: true,
+    delayMs: 30 + (i % 90),
+    lastCheckedUnixMs: now - 1000,
+  }));
+  const groups = [
+    {
+      name: 'Auto',
+      kind: 'urltest',
+      selected: 'Node-1',
+      outbounds: leafNodes,
+    },
+    ...Array.from({ length: 16 }, (_, g) => ({
+      name: `Group-${g + 1}`,
+      kind: 'selector',
+      selected: g === 0 ? 'Auto' : `Node-${(g % 20) + 1}`,
+      outbounds: [{ tag: 'Auto' }, ...leafNodes],
+    })),
+  ];
+
+  // Warmup + timed 50 iterations without opening the policy dialog (options stay lazy)
+  buildOverview({ ...baseline(), groups });
+  const t0 = performance.now();
+  let last;
+  for (let i = 0; i < 50; i += 1) {
+    last = buildOverview({ ...baseline(), groups, now: now + i });
+  }
+  const perCallMs = (performance.now() - t0) / 50;
+  assert.ok(perCallMs < 15, `expected buildOverview < 15ms per call for 17 groups / 1760 refs, got ${perCallMs.toFixed(2)}ms`);
+
+  // Lazy options materialize accurately and cache on demand when the dialog reads them
+  const g1 = last.groups.find((g) => g.name === 'Group-1');
+  assert.equal(g1.selectionLabel, 'Auto → Node-1');
+  const opts1 = g1.options;
+  const opts2 = g1.options;
+  assert.equal(opts1, opts2, 'options getter should cache per model instance');
+  assert.equal(opts1.length, 106);
+  assert.equal(opts1[0].label, 'Auto → Node-1 · 30 ms');
+});

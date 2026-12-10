@@ -154,9 +154,31 @@ export function policyProbeLabel(outbound: PolicyOutbound, now: number, ready: b
 }
 
 
+interface PolicyGroupIndex {
+  byName: Map<string, PolicyGroup>;
+  outboundsByGroup: Map<string, Map<string, PolicyOutbound>>;
+}
+
+function indexPolicyGroups(groups: PolicyGroup[]): PolicyGroupIndex {
+  const byName = new Map<string, PolicyGroup>();
+  const outboundsByGroup = new Map<string, Map<string, PolicyOutbound>>();
+  for (const group of groups) {
+    if (!byName.has(group.name)) byName.set(group.name, group);
+    let memberMap = outboundsByGroup.get(group.name);
+    if (!memberMap) {
+      memberMap = new Map<string, PolicyOutbound>();
+      outboundsByGroup.set(group.name, memberMap);
+    }
+    for (const member of group.outbounds) {
+      if (!memberMap.has(member.tag)) memberMap.set(member.tag, member);
+    }
+  }
+  return { byName, outboundsByGroup };
+}
+
 /** Reuse observations of the same leaf, never a policy's aggregate latency. */
-function latestLeafProbes(groups: PolicyGroup[]): Map<string, PolicyOutbound> {
-  const policyTags = new Set(groups.map((group) => group.name));
+function latestLeafProbes(groups: PolicyGroup[], groupIndex?: PolicyGroupIndex): Map<string, PolicyOutbound> {
+  const policyTags = groupIndex ? groupIndex.byName : new Set(groups.map((group) => group.name));
   const probes = new Map<string, PolicyOutbound>();
   for (const group of groups) for (const member of group.outbounds) {
     const checked = member.lastCheckedUnixMs;
@@ -174,21 +196,33 @@ function latestLeafProbes(groups: PolicyGroup[]): Map<string, PolicyOutbound> {
 
 // Follow only confirmed single selections. A relay/load-balancer cannot be
 // represented by one member's latency, and a cycle must not invent an exit.
-export function selectedPolicyPath(group: PolicyGroup, groups: PolicyGroup[], probes = latestLeafProbes(groups)): { path: string[]; probe?: PolicyOutbound } {
+export function selectedPolicyPath(
+  group: PolicyGroup,
+  groups: PolicyGroup[],
+  probes = latestLeafProbes(groups),
+  groupIndex?: PolicyGroupIndex,
+  initialTag?: string,
+): { path: string[]; probe?: PolicyOutbound } {
   const path: string[] = [];
   const seen = new Set<string>();
   let current = group;
+  let nextTag = initialTag !== undefined ? initialTag : group.selected;
   while (!seen.has(current.name)) {
     seen.add(current.name);
     if (current.kind && !['selector', 'urltest', 'url_test'].includes(current.kind.toLowerCase())) return { path };
-    if (!current.selected) return { path };
-    path.push(current.selected);
-    const member = current.outbounds.find((outbound) => outbound.tag === current.selected);
+    if (!nextTag) return { path };
+    path.push(nextTag);
+    const member = groupIndex
+      ? groupIndex.outboundsByGroup.get(current.name)?.get(nextTag)
+      : current.outbounds.find((outbound) => outbound.tag === nextTag);
     if (!member) return { path };
-    const child = groups.find((candidate) => candidate.name === member.tag);
+    const child = groupIndex
+      ? groupIndex.byName.get(member.tag)
+      : groups.find((candidate) => candidate.name === member.tag);
     if (!child) return { path, probe: probes.get(member.tag) ?? member };
     if (!['selector', 'urltest', 'url_test'].includes(child.kind?.toLowerCase() ?? '')) return { path };
     current = child;
+    nextTag = child.selected;
   }
   return { path };
 }
@@ -275,9 +309,10 @@ export function buildOverview(input: OverviewInput) {
   // proving a fault. Keep old selections unconfirmed, but only surface an
   // actionable warning when the policy read itself failed.
   if (ready && input.groupsError) add('策略状态更新失败', input.groupsError, 'nodes');
-  const probes = latestLeafProbes(input.groups);
+  const groupIndex = indexPolicyGroups(input.groups);
+  const probes = latestLeafProbes(input.groups, groupIndex);
   const groups = input.groups.map((g) => {
-    const resolved = selectedPolicyPath(g, input.groups, probes);
+    const resolved = selectedPolicyPath(g, input.groups, probes, groupIndex);
     const selected = resolved.probe;
     const fresh = groupsReady && selected?.lastCheckedUnixMs != null && now - selected.lastCheckedUnixMs <= 5 * 60_000;
     const failureKind = fresh ? effectiveFailureKind(selected) : undefined;
@@ -295,6 +330,7 @@ export function buildOverview(input: OverviewInput) {
         : selected?.alive === true
           ? '最近探测成功'
           : '探测结果未知';
+    let cachedOptions: { value: string; label: string }[] | null = null;
     return {
       name: g.name, kind: g.kind ?? '策略组', selected: groupsReady ? g.selected ?? '等待选择' : '待内核确认',
       health,
@@ -303,10 +339,21 @@ export function buildOverview(input: OverviewInput) {
       selectionLabel: groupsReady ? resolved.path.join(' → ') || '等待选择' : '待内核确认',
       selectedTag: groupsReady ? g.selected ?? '' : '',
       switchable: g.kind?.toLowerCase() === 'selector',
-      options: g.outbounds.map((outbound) => {
-        const resolved = selectedPolicyPath({ ...g, selected: outbound.tag }, input.groups, probes);
-        return { value: outbound.tag, label: `${resolved.path.join(' → ') || outbound.tag} · ${resolved.probe ? policyProbeLabel(resolved.probe, now, groupsReady) : '待探测'}` };
-      }),
+      // Lazily materialize full member option labels on demand (only when the
+      // policy selector dialog opens) instead of walking thousands of members
+      // on every overview recomputation.
+      get options(): { value: string; label: string }[] {
+        if (cachedOptions === null) {
+          cachedOptions = g.outbounds.map((outbound) => {
+            const optionResolved = selectedPolicyPath(g, input.groups, probes, groupIndex, outbound.tag);
+            return {
+              value: outbound.tag,
+              label: `${optionResolved.path.join(' → ') || outbound.tag} · ${optionResolved.probe ? policyProbeLabel(optionResolved.probe, now, groupsReady) : '待探测'}`,
+            };
+          });
+        }
+        return cachedOptions;
+      },
     };
   }).sort((a, b) => Number(b.failed) - Number(a.failed));
   const globalTarget = input.mode?.globalOutbound;

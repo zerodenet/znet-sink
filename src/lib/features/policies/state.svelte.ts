@@ -10,11 +10,11 @@ interface Ports {
 }
 export class PolicyState {
   proxyMode = $state<ProxyModeStatus | null>(null);
-  policyGroups = $state<PolicyGroup[]>([]);
+  policyGroups = $state.raw<PolicyGroup[]>([]);
   policyGroupsUpdatedAt = $state(0);
   policyGroupsError = $state<string | null>(null);
-  configNodes = $state<ConfigProxyNode[]>([]);
-  configPolicyGroups = $state<PolicyGroup[]>([]);
+  configNodes = $state.raw<ConfigProxyNode[]>([]);
+  configPolicyGroups = $state.raw<PolicyGroup[]>([]);
   readonly configNodesRefreshGate = createLatestRequestGate();
   readonly configPolicyGroupsRefreshGate = createLatestRequestGate();
   readonly policyGroupsRefreshGate = createLatestRequestGate();

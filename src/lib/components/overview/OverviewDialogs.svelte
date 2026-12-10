@@ -92,13 +92,15 @@
   <Dialog.Content class="max-w-[520px]">
     <Dialog.Header><Dialog.Title>当前策略选择</Dialog.Title><Dialog.Description>按策略组切换出口，规则继续引用原策略组。自动选择组由内核决定出口。</Dialog.Description></Dialog.Header>
     <Dialog.Body>
-      {#each model.groups as group (group.name)}
-        <div class="policy-edit">
-          <div class="policy-name"><strong><FlaggedText text={group.name} /></strong><span>{group.switchable ? '可切换' : ['urltest', 'url_test'].includes(group.kind.toLowerCase()) ? '自动测速' : '策略管理'}</span></div>
-          {#if group.switchable}<FieldSelect aria-label={`${group.name} 当前出口`} bind:value={() => group.selectedTag, (value) => actions.choosePolicy(group.name, value)} disabled={busy || !model.groupsReady} options={group.options} placeholder="等待选择" />{:else}<p class="automatic-choice"><FlaggedText text={group.selectionLabel} /> · {group.delay}</p>{/if}
-          <p>已确认：<FlaggedText text={group.selectionLabel} /> · {group.health}</p><OperationFeedback {feedback} target={`policy:${group.name}`} />
-        </div>
-      {:else}<p class="hint">{model.ready ? '当前没有运行策略组。静态直连出站不会生成策略组。' : '内核未就绪，暂时无法取得实际策略选择。'}</p>{/each}
+      {#if policies}
+        {#each model.groups as group (group.name)}
+          <div class="policy-edit">
+            <div class="policy-name"><strong><FlaggedText text={group.name} /></strong><span>{group.switchable ? '可切换' : ['urltest', 'url_test'].includes(group.kind.toLowerCase()) ? '自动测速' : '策略管理'}</span></div>
+            {#if group.switchable}<FieldSelect aria-label={`${group.name} 当前出口`} bind:value={() => group.selectedTag, (value) => actions.choosePolicy(group.name, value)} disabled={busy || !model.groupsReady} options={group.options} placeholder="等待选择" />{:else}<p class="automatic-choice"><FlaggedText text={group.selectionLabel} /> · {group.delay}</p>{/if}
+            <p>已确认：<FlaggedText text={group.selectionLabel} /> · {group.health}</p><OperationFeedback {feedback} target={`policy:${group.name}`} />
+          </div>
+        {:else}<p class="hint">{model.ready ? '当前没有运行策略组。静态直连出站不会生成策略组。' : '内核未就绪，暂时无法取得实际策略选择。'}</p>{/each}
+      {/if}
     </Dialog.Body>
     <Dialog.Footer><Button variant="outline" onclick={() => navigate('nodes')}>节点与测速</Button><Button onclick={() => policies = false}>完成</Button></Dialog.Footer>
   </Dialog.Content>

@@ -16,7 +16,7 @@ function loadService(file, dependencies) {
     if (name.startsWith('$lib/features/')) return loadService(`../features/${name.slice('$lib/features/'.length)}.ts`, { ...dependencies, '$lib/services/latest-request-gate.js': { createLatestRequestGate }, '$lib/services/node-state-reconcile': loadService('node-state-reconcile.ts', {}) });
     assert.ok(name in dependencies, `unexpected dependency: ${name}`);
     return dependencies[name];
-  }, exports, (value) => value);
+  }, exports, Object.assign((value) => value, { raw: (value) => value }));
   return exports;
 }
 
