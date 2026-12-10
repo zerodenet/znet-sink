@@ -7,6 +7,7 @@
 	import {
 		mobileApp,
 		resolveMobileLivePollingScope,
+		resolveMobileToastIconTone,
 		type MobileToastTone,
 	} from '$lib/features/mobile-v2/state.svelte';
 	import { mobileOnboarding } from '$lib/features/mobile-v2/onboarding.svelte';
@@ -409,6 +410,7 @@
 		{@const activeToast = mobileApp.toast}
 		{@const isProgress = activeToast.tone === 'progress'}
 		{@const isJustCompleted = Boolean(activeToast.justCompleted)}
+		{@const iconTone = resolveMobileToastIconTone(activeToast)}
 		{@const hasDeterminateProgress =
 			isProgress &&
 			typeof activeToast.progressPercent === 'number' &&
@@ -532,10 +534,10 @@
 						</span>
 					{:else}
 						<span
-							class="grid size-6 flex-none place-items-center rounded-[8px] {MOBILE_TOAST_TILE_CLASSES[activeToast.tone]}"
+							class="grid size-6 flex-none place-items-center rounded-[8px] {MOBILE_TOAST_TILE_CLASSES[iconTone]}"
 							aria-hidden="true"
 						>
-							{#if activeToast.tone === 'off'}
+							{#if iconTone === 'off'}
 								<svg width="14" height="14" viewBox="0 0 24 24" fill="none" class="block">
 									<path d="M12 3.5v7.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
 									<path
@@ -545,7 +547,7 @@
 										stroke-linecap="round"
 									/>
 								</svg>
-							{:else if activeToast.tone === 'error'}
+							{:else if iconTone === 'error'}
 								<svg width="14" height="14" viewBox="0 0 24 24" fill="none" class="block">
 									<path d="M12 7.2v5.8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" />
 									<circle cx="12" cy="16.8" r="1.35" fill="currentColor" />

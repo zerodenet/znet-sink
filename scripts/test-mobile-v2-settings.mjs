@@ -76,7 +76,7 @@ function loadPureHelpersFromState(dnsConfigHelpers, coreErrorHelpers) {
     'setDnsMode',
     'validateDnsDraft',
     'getAppErrorInfo',
-    `${jsSlice}\nreturn { CONNECTION_DOG_OPTIONS, isConnectionDogStyle, getConnectionDogLabel, validateRemoteDnsInput, validateOptionalDnsInput, formatDnsServerToRemoteDns, parseDnsExcludeDomains, formatMobileDnsSummary, readMobileDnsFromConfig, createRecommendedMobileDnsDraft, buildMobileDnsDraft, computeDnsSnapshotDigest, checkDnsConcurrency, buildMobileDnsPatch, readEffectiveTunDualStack, readEffectiveTunMtu, readEffectiveTunSniff, readEffectiveTunSniffOverrideDestination, readTunBypassLanFromConfig, mergeBypassLanRules, DEFAULT_URL_TEST_URL, DEFAULT_URL_TEST_TOLERANCE_MS, DEFAULT_LOCAL_PROXY_HOST, DEFAULT_LOCAL_PROXY_PORT, DEFAULT_TUN_MTU, MIN_TUN_MTU, MAX_TUN_MTU, URL_TEST_PRESETS, validateUrlTestUrl, validateUrlTestTolerance, formatUrlTestHostSubtitle, isValidLocalProxyHost, validateLocalProxyEndpoint, buildLocalProxyPartialPatch, buildUrlTestPartialPatch, formatLocalProxyEndpoint, formatMixedEndpointSummary, validateTunMtu, parseCustomBypassRules, extractCustomBypassRules, buildBypassConfigWithCustomRules, OVERVIEW_MBPS_TO_BPS, overviewRateMbToBps, extractMobileSpeedSeries, validateProfileWebsiteUrl, validateSubscriptionHttpUrl, buildSubscriptionImportPayload, formatFlowCloseError, summarizeFlowCloseReceipt, resolvePowerOrbTapAction, summarizeCloseConnectionsOutcome, isDnsConflictError, validateDnsSavePreconditions, validateBatchCloseInventoryId, formatMobileErrorMessage, resolveDisconnectFailureDisposition, resolveMobileLivePollingScope, resolveMobileSessionBytes, resolveMobileConnectionVisualState, shouldApplyLiveSessionUpdate, isNoActiveProxyConfigMessage, resolveMobileProxyMode, resolveMobileProxyModeUnconfirmed, shouldMobilePowerToggleDisconnect, resolveMobilePowerOpAction, commitPlatformSnapshot, MOBILE_TOAST_DURATION_MS, inferMobileToastTone, createMobileToastPayload, resolveAndroidTunToggleOutcome, applySubscriptionReceiptToProfile, mergeProxyConfigsWithSubscriptions, resolveNodeProbeTargets, resolveNodeProbeBannerState, resolveMobileSystemProxySupported, resolveAndroidSystemProxyToggleOutcome, SUBSCRIPTION_SYNC_PROGRESS_EVENT, shouldAutoActivateImportedSubscription, resolveFallbackActivatableProfileId, isAutomaticPolicyGroupKind, resolveNextProgressToastState, formatSubscriptionSyncStageLabel, UNEXPECTED_DISCONNECT_MESSAGE, evaluateUnexpectedDisconnectTransition };`,
+    `${jsSlice}\nreturn { CONNECTION_DOG_OPTIONS, isConnectionDogStyle, getConnectionDogLabel, validateRemoteDnsInput, validateOptionalDnsInput, formatDnsServerToRemoteDns, parseDnsExcludeDomains, formatMobileDnsSummary, readMobileDnsFromConfig, createRecommendedMobileDnsDraft, buildMobileDnsDraft, computeDnsSnapshotDigest, checkDnsConcurrency, buildMobileDnsPatch, readEffectiveTunDualStack, readEffectiveTunMtu, readEffectiveTunSniff, readEffectiveTunSniffOverrideDestination, readTunBypassLanFromConfig, mergeBypassLanRules, DEFAULT_URL_TEST_URL, DEFAULT_URL_TEST_TOLERANCE_MS, DEFAULT_LOCAL_PROXY_HOST, DEFAULT_LOCAL_PROXY_PORT, DEFAULT_TUN_MTU, MIN_TUN_MTU, MAX_TUN_MTU, URL_TEST_PRESETS, validateUrlTestUrl, validateUrlTestTolerance, formatUrlTestHostSubtitle, isValidLocalProxyHost, validateLocalProxyEndpoint, buildLocalProxyPartialPatch, buildUrlTestPartialPatch, formatLocalProxyEndpoint, formatMixedEndpointSummary, validateTunMtu, parseCustomBypassRules, extractCustomBypassRules, buildBypassConfigWithCustomRules, OVERVIEW_MBPS_TO_BPS, overviewRateMbToBps, extractMobileSpeedSeries, validateProfileWebsiteUrl, validateSubscriptionHttpUrl, buildSubscriptionImportPayload, formatFlowCloseError, summarizeFlowCloseReceipt, resolvePowerOrbTapAction, summarizeCloseConnectionsOutcome, isDnsConflictError, validateDnsSavePreconditions, validateBatchCloseInventoryId, formatMobileErrorMessage, resolveDisconnectFailureDisposition, resolveMobileLivePollingScope, resolveMobileSessionBytes, resolveMobileConnectionVisualState, shouldApplyLiveSessionUpdate, isNoActiveProxyConfigMessage, resolveMobileProxyMode, resolveMobileProxyModeUnconfirmed, shouldMobilePowerToggleDisconnect, resolveMobilePowerOpAction, commitPlatformSnapshot, MOBILE_TOAST_DURATION_MS, inferMobileToastTone, createMobileToastPayload, resolveMobileToastIconTone, resolveAndroidTunToggleOutcome, applySubscriptionReceiptToProfile, mergeProxyConfigsWithSubscriptions, resolveNodeProbeTargets, resolveNodeProbeBannerState, resolveMobileSystemProxySupported, resolveAndroidSystemProxyToggleOutcome, SUBSCRIPTION_SYNC_PROGRESS_EVENT, shouldAutoActivateImportedSubscription, resolveFallbackActivatableProfileId, isAutomaticPolicyGroupKind, resolveNextProgressToastState, formatSubscriptionSyncStageLabel, UNEXPECTED_DISCONNECT_MESSAGE, evaluateUnexpectedDisconnectTransition };`,
   );
   return factory(
     bypassDefaults,
@@ -6835,9 +6835,47 @@ test('Kubai top status toast: tone inference, 3s lifecycle, top-center visual co
     tone: 'error',
   });
 
+  // 1b. Proxy-disconnected toast renders the red exclamation icon style while preserving tone === 'off'
+  assert.equal(
+    helpers.resolveMobileToastIconTone({ tone: 'off', message: '代理连接已断开' }),
+    'error',
+  );
+  assert.equal(
+    helpers.resolveMobileToastIconTone({ tone: 'off', message: ' 代理连接已断开 ' }),
+    'error',
+  );
+  for (const otherOffMessage of [
+    '系统代理已关闭',
+    'TUN 模式已关闭',
+    '配置或内核变更，测速已中断',
+    '当前分组暂无可测速节点',
+    '已停止测速 (2/5)',
+    '已断开该连接',
+    '该连接已结束',
+    '已关闭流量嗅探',
+    '已关闭自动更新',
+    '已关闭启动后自动连接',
+    '已关闭开机自启',
+  ]) {
+    assert.equal(
+      helpers.resolveMobileToastIconTone({ tone: 'off', message: otherOffMessage }),
+      'off',
+      `other off toast "${otherOffMessage}" must keep the off power icon`,
+    );
+  }
+  assert.equal(helpers.resolveMobileToastIconTone({ tone: 'error', message: '请先导入配置文件' }), 'error');
+  assert.equal(helpers.resolveMobileToastIconTone({ tone: 'success', message: '代理连接已建立' }), 'success');
+  assert.equal(helpers.resolveMobileToastIconTone({ tone: 'info', message: '系统代理已开启' }), 'info');
+  assert.equal(helpers.resolveMobileToastIconTone({ tone: 'progress', message: '正在更新订阅...' }), 'progress');
+
   // 2. MobileAppShell top-centered Kubai card visuals, enter-from-top motion, no buttons, single-slot key
   assert.match(shellSrc, /data-slot="mobile-status-toast"/);
   assert.match(shellSrc, /data-toast-tone=\{activeToast\.tone\}/);
+  assert.match(shellSrc, /\{@const iconTone = resolveMobileToastIconTone\(activeToast\)\}/);
+  assert.match(shellSrc, /MOBILE_TOAST_TILE_CLASSES\[iconTone\]/);
+  assert.match(shellSrc, /\{#if iconTone === 'off'\}/);
+  assert.match(shellSrc, /\{:else if iconTone === 'error'\}/);
+  assert.match(shellSrc, /: activeToast\.tone === 'error'\s*\?\s*'line-clamp-2 break-words'/);
   assert.match(shellSrc, /top-\[calc\(env\(safe-area-inset-top,0px\)\+10px\)\]/);
   assert.doesNotMatch(shellSrc, /bottom-\[calc\(72px\+env\(safe-area-inset-bottom,0px\)\)\]/);
   assert.doesNotMatch(shellSrc, /from '@lucide\/svelte'/, 'MobileAppShell toast must replace lucide Info icon');

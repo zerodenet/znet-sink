@@ -2289,6 +2289,15 @@ export function createMobileToastPayload(
   return highlight !== undefined ? { id, message, highlight, tone } : { id, message, tone };
 }
 
+export function resolveMobileToastIconTone(
+  toast: Pick<MobileToast, 'tone' | 'message'>,
+): MobileToastTone {
+  if (toast.tone === 'off' && toast.message.trim() === '代理连接已断开') {
+    return 'error';
+  }
+  return toast.tone;
+}
+
 export interface AndroidTunToggleOutcome {
   confirmed: boolean;
   message: string;
