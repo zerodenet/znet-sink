@@ -112,6 +112,10 @@ class GuiStateStore {
   private isInitialized = false;
   private lastStatusTick = -1;
   private internetSharingWarningShown = false;
+  private eventStreamLive = false;
+  private lastEventHeartbeatAt = 0;
+  private lastConnectionPollAt = 0;
+  private lastSlowReconcileAt = 0;
   private connectionRefreshGate = this.runtimeObservation.connectionGate;
   private proxyModeRefreshGate = this.policyState.proxyModeRefreshGate;
   private runtimeStatusObserver = new RuntimeStatusObserver(async () => {
@@ -119,11 +123,58 @@ class GuiStateStore {
     // do not gate on an observed process state, which may itself be stale.
     if (this.isStartingCore || this.isStoppingCore || this.isConnecting || this.isDisconnecting
       || this.isSwitchingSystemProxy || this.isSwitchingTun || this.isSwitchingMode || this.isSelectingPolicy) return;
+    const now = Date.now();
+    const streamHealthy = this.eventStreamLive
+      && this.lastEventHeartbeatAt > 0
+      && now - this.lastEventHeartbeatAt <= 10_000
+      && !this.connectionError
+      && !this.tunStatusError
+      && !this.policyGroupsError;
+    if (streamHealthy) {
+      // Live IPC pushes drive policy/TUN/config transitions. Keep a 10s OS
+      // proxy ownership check and a 30s low-frequency safety reconcile instead
+      // of firing 4 IPC queries every 5 seconds.
+      const tasks: Promise<unknown>[] = [];
+      if (now - this.lastConnectionPollAt >= 10_000) {
+        this.lastConnectionPollAt = now;
+        tasks.push(this.refreshConnectionStatus());
+      }
+      if (now - this.lastSlowReconcileAt >= 30_000) {
+        this.lastSlowReconcileAt = now;
+        tasks.push(this.refreshProxyMode(), this.refreshPolicyGroups(), this.refreshTunStatus());
+      }
+      if (tasks.length > 0) await Promise.allSettled(tasks);
+      return;
+    }
+    this.lastConnectionPollAt = now;
+    this.lastSlowReconcileAt = now;
     await Promise.allSettled([
       this.refreshConnectionStatus(), this.refreshProxyMode(),
       this.refreshPolicyGroups(), this.refreshTunStatus(),
     ]);
   });
+
+  setEventStreamLive(live: boolean) {
+    this.eventStreamLive = live;
+    if (live) {
+      const now = Date.now();
+      this.lastEventHeartbeatAt = now;
+      this.lastConnectionPollAt = now;
+      this.lastSlowReconcileAt = now;
+    } else {
+      this.lastEventHeartbeatAt = 0;
+    }
+  }
+
+  noteEventStreamHeartbeat(now = Date.now()) {
+    if (!this.eventStreamLive) return;
+    this.lastEventHeartbeatAt = now;
+    // Live kernel pushes confirm the subscribed stream is active; keep the
+    // already-confirmed policy snapshot fresh between 30s safety reconciles.
+    if (this.policyGroupsUpdatedAt > 0 && !this.policyGroupsError && !this.connectionError && this.connection?.coreAvailable) {
+      this.policyGroupsUpdatedAt = now;
+    }
+  }
 
   async initialize({ deferAutoConnect = false } = {}) {
     if (this.isInitialized) return;

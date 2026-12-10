@@ -9,6 +9,7 @@
   import { EndpointSession } from '$lib/features/endpoints/session';
   import { catalogSupported } from '$lib/features/endpoints/policy';
   import { getAppErrorMessage, getClientCoreSnapshot } from '$lib/services/core';
+  import { coreEvents } from '$lib/services/core-events.svelte';
   import { store } from '$lib/services/store.svelte';
   import type { ClientCoreSnapshot } from '$lib/types/gui-api';
   import EndpointCard from './EndpointCard.svelte';
@@ -114,12 +115,29 @@
       return false;
     }
   }
+  let lastEndpointTick = 0;
+  $effect(() => {
+    const tick = coreEvents.endpointTick;
+    if (tick > 0 && tick !== lastEndpointTick) {
+      lastEndpointTick = tick;
+      if (mounted && !document.hidden && sourceIsVisible()) {
+        void session.refresh(false, true);
+      }
+    }
+  });
+
   onMount(() => {
     mounted = true;
     let unlisten: (() => void) | undefined;
-    // Poll only while this management view is mounted and visible. This also
-    // works with kernels that have no endpoint event stream yet.
-    const timer = setInterval(() => { if (!document.hidden && sourceIsVisible()) void session.refresh(false, true); }, 5000);
+    let pollCounter = 0;
+    // Prefer kernel `endpoint.stateChanged` pushes; keep a 15s safety reconcile
+    // while the event stream is subscribed (5s fallback when offline/legacy).
+    const timer = setInterval(() => {
+      if (document.hidden || !sourceIsVisible()) return;
+      pollCounter += 1;
+      if (coreEvents.isSubscribed && pollCounter % 3 !== 0) return;
+      void session.refresh(false, true);
+    }, 5000);
     const focused = () => { if (sourceIsVisible()) void session.refresh(false, true); };
     window.addEventListener('focus', focused);
     void listen<ClientCoreSnapshot>('client-core:updated', event => {

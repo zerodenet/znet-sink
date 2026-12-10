@@ -48,6 +48,9 @@ class CoreEventsService {
   // 核心状态刷新计数器（CoreStatusCard 响应）
   statusTick = $state(0);
 
+  // 端点状态推送计数器（NetworkEndpointsPanel 响应）
+  endpointTick = $state(0);
+
   // 内核警告
   lastWarning = $state<CoreWarning | null>(null);
   warnings = $state<CoreWarning[]>([]);
@@ -169,6 +172,7 @@ class CoreEventsService {
           TRAFFIC_RATE_SAMPLE_EVENT,
           (event) => {
             if (this._stopped || event.payload.generation !== this._activeGeneration) return;
+            guiState.noteEventStreamHeartbeat();
             overviewData.applyTrafficRateSample(event.payload);
           },
         );
@@ -221,6 +225,7 @@ class CoreEventsService {
     this._starting = null;
     connectionObservations.reset();
     runtimeSignals.resetAll();
+    guiState.setEventStreamLive(false);
     try {
       await stopGuiEvents();
     } catch {
@@ -271,6 +276,7 @@ class CoreEventsService {
     if (status.status !== 'subscribed') {
       connectionObservations.reset();
       runtimeSignals.resetAll();
+      guiState.setEventStreamLive(false);
     }
 
     switch (status.status) {
@@ -278,6 +284,7 @@ class CoreEventsService {
         this.isSubscribed = true;
         this.status = 'subscribed';
         this.lastError = null;
+        guiState.setEventStreamLive(true);
         awaitIgnore(this._applyResyncSnapshot(status.response));
         this.statusTick++;
         break;
@@ -322,6 +329,7 @@ class CoreEventsService {
     if (_gen !== this._activeGeneration) return;
 
     const eventType = event.eventType;
+    guiState.noteEventStreamHeartbeat();
     if (eventType.startsWith('connection.') && !this.isSubscribed) return;
     const eventPayload = event.payload;
     const data = this._eventData(eventPayload);
@@ -350,6 +358,11 @@ class CoreEventsService {
 
     if (eventType === 'policy.passiveRelayHealthChanged') {
       runtimeSignals.applyPassiveRelayHealth(data);
+      return;
+    }
+
+    if (eventType === 'endpoint.stateChanged') {
+      this.endpointTick++;
       return;
     }
 

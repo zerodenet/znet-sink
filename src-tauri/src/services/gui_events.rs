@@ -62,9 +62,9 @@ const MIN_RECONNECT_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_RECONNECT_BACKOFF: Duration = Duration::from_secs(5);
 const EVENT_RECEIVER_POLL_INTERVAL: Duration = Duration::from_millis(50);
 // Push events (`flow.*`) keep the live connection table up to date with low
-// latency; this periodic snapshot reconcile is a 5s safety net rather than
-// a 1s busy poll of 500 active flows.
-const ACTIVE_FLOW_RECONCILE_INTERVAL: Duration = Duration::from_secs(5);
+// latency; this periodic snapshot reconcile is a 15s safety net rather than
+// a tight poll of 500 active flows (gaps and reconnects still resync immediately).
+const ACTIVE_FLOW_RECONCILE_INTERVAL: Duration = Duration::from_secs(15);
 
 fn should_retire_after_reconcile_failure(
     has_pending_requests: bool,

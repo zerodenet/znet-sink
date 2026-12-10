@@ -244,6 +244,31 @@ test('unchanged running kernel stays confirmed beyond 15 seconds without status 
   assert.deepEqual(state.calls,[],'observation must not submit proxy, TUN, mode or lifecycle commands');
 });
 
+test('healthy live event stream reduces periodic polling while keeping state confirmed and resumes recovery on drop', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: 200_000 });
+  const { gui, state } = await harness();
+  t.after(() => gui.destroy());
+  await gui.initialize();
+
+  gui.setEventStreamLive(true);
+  const startReads = state.connectionReads;
+  for (let step = 0; step < 5; step++) {
+    t.mock.timers.tick(5000);
+    gui.noteEventStreamHeartbeat(Date.now());
+    await settled();
+    assert.equal(viewOf(gui).stale, false);
+    assert.equal(viewOf(gui).groupsReady, true);
+  }
+  const liveReads = state.connectionReads - startReads;
+  assert.equal(liveReads, 2, 'live event stream polls connection status every 10s instead of 5s');
+
+  gui.setEventStreamLive(false);
+  const afterDropStart = state.connectionReads;
+  t.mock.timers.tick(5000);
+  await settled();
+  assert.equal(state.connectionReads - afterDropStart, 1);
+});
+
 test('periodic observation yields to active commands and resumes without depending on lifecycle events',async t=>{
   t.mock.timers.enable({apis:['Date','setInterval','setTimeout'],now:100_000});
   const {gui,state}=await harness();t.after(()=>gui.destroy());await gui.initialize();

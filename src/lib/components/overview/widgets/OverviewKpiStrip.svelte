@@ -145,11 +145,18 @@
       class="kpi-card interactive"
       disabled={!onOpenHost}
       onclick={() => onOpenHost?.()}
+      title={`宿主机 CPU ${model.hostLoad.cpuLabel} · 系统内存 ${model.hostLoad.memoryLabel} · 内核 RSS ${model.hostLoad.processRssLabel}`}
       aria-label="查看宿主机与内核资源负载"
     >
       <div class="kpi-head">
-        <span class="kpi-title"><Cpu size={12} />CPU 负载</span>
-        <span class="kpi-sub">{model.hostLoad.memoryPct != null ? `内存 ${model.hostLoad.memoryPct}%` : '宿主机'}</span>
+        <span class="kpi-title"><Cpu size={12} />整机 CPU</span>
+        <span class="kpi-sub truncate">
+          {model.hostLoad.processRssLabel !== '—'
+            ? `内核 ${model.hostLoad.processRssLabel}`
+            : model.hostLoad.memoryPct != null
+              ? `内存 ${model.hostLoad.memoryPct}%`
+              : '宿主机'}
+        </span>
       </div>
       <div class="kpi-body">
         <strong class="kpi-val">{model.hostLoad.cpuLabel}</strong>

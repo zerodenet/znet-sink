@@ -130,10 +130,11 @@
     return `${path} L ${lastX.toFixed(2)} ${PLOT_BOTTOM} L ${firstX.toFixed(2)} ${PLOT_BOTTOM} Z`;
   }
 
-  const { history, unsupported = false, unavailableReason = null, onOpenConnections }: {
+  const { history, unsupported = false, unavailableReason = null, compactHeader = false, onOpenConnections }: {
     history: TrafficPoint[];
     unsupported?: boolean;
     unavailableReason?: string | null;
+    compactHeader?: boolean;
     onOpenConnections?: () => void;
   } = $props();
 
@@ -162,6 +163,7 @@
       <span class="chart-title-text">实时速率</span>
       <span class="chart-subtitle">最近 2 分钟 · {scaleLabel}</span>
     </div>
+    {#if !compactHeader}
     <div class="chart-speeds">
       <div class="speed-item down">
         <span class="speed-dot" class:pulse={hasTraffic}></span>
@@ -174,6 +176,7 @@
         <span class="speed-label">↑</span>
       </div>
     </div>
+    {/if}
   </div>
 
   <div class="chart-stats">
