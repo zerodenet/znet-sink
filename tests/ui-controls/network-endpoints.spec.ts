@@ -395,29 +395,29 @@ test('endpoint details retain long public facts at narrow widths and distinguish
 
 for (const [width, height] of [[900, 650], [1200, 800]]) {
   for (const theme of ['light', 'dark']) {
-    test(`endpoint DNS declaration remains visible when runtime directory fails ${width} ${theme}`, async ({page}, info) => {
+    test(`endpoint DNS declaration remains accessible via toolbar dialog and card detail when runtime directory fails ${width} ${theme}`, async ({page}, info) => {
       await page.setViewportSize({width, height});
       await open(page, `&dns-endpoints&theme=${theme}`);
-      const dns = page.getByRole('region', {name: '端点 DNS 声明'});
+      // Compact toolbar entry replaces the old bulky banner above the card grid.
+      await expect(page.locator('.endpoint-dns-bar')).toHaveCount(0);
+      const trigger = page.getByRole('button', {name: '端点策略与 DNS', exact: true});
+      await expect(trigger).toBeVisible();
+      await trigger.click();
+      const dialog = page.getByRole('dialog');
+      const dns = dialog.getByRole('region', {name: '端点 DNS 声明'});
       await expect(dns).toContainText('Starters');
       await expect(dns).toContainText('UDP 192.168.1.180:53');
       await expect(dns).toContainText('非默认 · 需 DNS 分流规则');
-      const layout = await page.evaluate(() => {
-        const content = document.querySelector('.endpoint-content');
-        const bar = document.querySelector('[aria-label="端点 DNS 声明"]');
-        return {
-          insideContent: Boolean(content && bar && content.contains(bar)),
-          barBottom: bar?.getBoundingClientRect().bottom ?? 0,
-          contentTop: content?.getBoundingClientRect().top ?? 0,
-        };
-      });
-      expect(layout.insideContent).toBe(false);
-      expect(layout.barBottom).toBeLessThanOrEqual(layout.contentTop);
+      await expect(dialog.getByRole('button', {name: 'DNS 设置与分流'})).toBeEnabled();
+      await dialog.getByRole('button', {name: '关闭', exact: true}).click();
+
+      // Still accessible even when runtime catalog refresh fails.
       await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-endpoint-read-state', {detail: {catalogError: true}})));
       await page.getByRole('button', {name: '刷新端点', exact: true}).click();
       await expect(page.getByLabel('端点目录状态')).toContainText('同步失败');
-      await expect(dns).toBeVisible();
-      await expect(dns.getByRole('button', {name: 'DNS 设置与分流'})).toBeEnabled();
+      await expect(trigger).toBeEnabled();
+      await trigger.click();
+      await expect(page.getByRole('region', {name: '端点 DNS 声明'})).toContainText('Starters');
       await page.screenshot({path: info.outputPath('endpoint-dns.png'), animations: 'disabled'});
     });
   }
@@ -468,7 +468,7 @@ test('tailscale endpoint renders zero.endpoint.tailscale.v1 protocol details and
   });
 });
 
-test('endpoint policy authoring persists capture CIDRs, DNS server, and domain splits into summary bar', async ({page}) => {
+test('endpoint policy authoring persists capture CIDRs, DNS server, and domain splits into overview dialog', async ({page}) => {
   await page.addInitScript(() => {
     (window as any).savedWrites = [];
     window.addEventListener('fixture-save', event => (window as any).savedWrites.push((event as CustomEvent).detail));
@@ -486,12 +486,13 @@ test('endpoint policy authoring persists capture CIDRs, DNS server, and domain s
   await editor.getByRole('button', { name: '保存端点', exact: true }).click();
   await expect(editor).toHaveCount(0);
 
-  const summaryBar = page.getByRole('region', { name: '端点 DNS 声明' });
-  await expect(summaryBar).toBeVisible();
-  await expect(summaryBar).toContainText('office');
-  await expect(summaryBar).toContainText('192.168.1.0/24');
-  await expect(summaryBar).toContainText('UDP 192.168.1.180:53');
-  await expect(summaryBar).toContainText('corp.example.com');
+  await page.getByRole('button', { name: '端点策略与 DNS', exact: true }).click();
+  const summaryDialog = page.getByRole('region', { name: '端点 DNS 声明' });
+  await expect(summaryDialog).toBeVisible();
+  await expect(summaryDialog).toContainText('office');
+  await expect(summaryDialog).toContainText('192.168.1.0/24');
+  await expect(summaryDialog).toContainText('UDP 192.168.1.180:53');
+  await expect(summaryDialog).toContainText('corp.example.com');
 
   const writes = await page.evaluate(() => (window as any).savedWrites);
   expect(writes.at(-1)?.userEndpoints?.[0]).toMatchObject({

@@ -5,7 +5,7 @@
   import { Input } from '$lib/components/ui/input';
   import { Button } from '$lib/components/ui/button';
   import { endpointGateway } from '$lib/features/endpoints/client';
-  import type { UserEndpoint } from '$lib/features/endpoints/library';
+  import type { EndpointPolicySummary, UserEndpoint } from '$lib/features/endpoints/library';
   import { EndpointSession } from '$lib/features/endpoints/session';
   import { catalogSupported } from '$lib/features/endpoints/policy';
   import { getAppErrorMessage, getClientCoreSnapshot } from '$lib/services/core';
@@ -23,6 +23,8 @@
   let view = $state(session.view);
   let query = $state('');
   let userEndpoints = $state<UserEndpoint[]>([]);
+  let policySummaries = $state<EndpointPolicySummary[]>([]);
+  const policyByTag = $derived(new Map(policySummaries.map((item) => [item.tag, item])));
   let userBusy = $state(false);
   let editor = $state<EndpointEditor | null>(null);
   let dnsSummary = $state<EndpointDnsSummary | null>(null);
@@ -157,16 +159,16 @@
         <span>{panelStatus}</span>
         {#if panelError}<span class="sr-only">{panelError}</span>{/if}
       </span>
+      <EndpointDnsSummary bind:this={dnsSummary} onSummaries={(rows) => { policySummaries = rows; }} />
       <Button variant="outline" size="sm" aria-label="创建端点" disabled={userBusy || !!view.busy} onclick={() => void editor?.edit(null)}>
         <Plus size={14} />
         <span>创建端点</span>
       </Button>
-      <Button variant="ghost" size="icon-sm" aria-label="刷新端点" title="刷新端点" disabled={view.loading || !!view.busy} onclick={() => refreshHostAndDirectory()}>
+      <Button variant="ghost" size="icon-sm" aria-label="刷新端点" title="刷新端点" disabled={view.loading || !!view.busy} onclick={() => { void dnsSummary?.refresh(); void refreshHostAndDirectory(); }}>
         <RefreshCw size={15} class={view.loading ? 'animate-spin' : ''} />
       </Button>
     </div>
   </header>
-  <EndpointDnsSummary bind:this={dnsSummary} />
   <div class="endpoint-content desk-card">
     {#if view.busy}<p role="status" class="sr-only">正在等待内核确认</p>{/if}
     {#if panelError}
@@ -188,6 +190,7 @@
             onEditLocal={userTags.has(endpoint.tag) ? () => void editor?.edit(endpoint.tag) : undefined}
             onDeleteLocal={userTags.has(endpoint.tag) ? () => void editor?.remove(endpoint.tag) : undefined}
             localManagementDisabled={userBusy || !!view.busy}
+            policySummary={policyByTag.get(endpoint.tag) ?? null}
             restoration={view.restoration?.target.endpointId === endpoint.endpoint_id && view.restoration.target.profileId === view.catalog?.profileId ? view.restoration : null} />
         {/each}
 
