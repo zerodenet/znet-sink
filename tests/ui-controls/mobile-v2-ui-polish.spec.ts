@@ -846,7 +846,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       await expect(warning).toHaveCount(0);
 
       if (addSheet) {
-        const add = page.getByRole('button', { name: '添加', exact: true });
+        const add = page.getByRole('button', { name: '导入订阅', exact: true });
         await add.click();
         await expect(page.getByRole('alert')).toContainText('测试拒绝添加配置');
         await page.getByRole('radio', { name: '本地' }).click();

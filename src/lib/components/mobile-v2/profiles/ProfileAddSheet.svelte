@@ -622,7 +622,7 @@
 	<!-- Keep the slide animation, but never interpolate the form height when Android resizes for its keyboard. -->
 	<Sheet.Content variant="mobile" data-profile-add-sheet="" class="flex h-[88dvh] max-h-none flex-col overflow-hidden transition-none">
 		<Sheet.Title class="mb-3 shrink-0 text-center text-[17px] leading-[22px] font-semibold tracking-[-0.015em] text-m-text">
-			添加配置
+			导入订阅
 		</Sheet.Title>
 
 		<!-- Pinned Remote / Local Segmented Control -->
@@ -1170,7 +1170,7 @@
 					class="flex h-[50px] w-full items-center justify-center rounded-[var(--m-r-cta)] bg-m-accent-solid text-[16px] leading-[22px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg"
 					onclick={() => void handleSubmitRemote()}
 				>
-					{submitting ? (mobileApp.activeImportStageLabel ?? '正在添加…') : '添加'}
+					{submitting ? (mobileApp.activeImportStageLabel ?? '正在导入…') : '导入订阅'}
 				</button>
 			</div>
 		{:else}
