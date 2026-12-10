@@ -6958,8 +6958,12 @@ test('Kubai top status toast: tone inference, 3s lifecycle, top-center visual co
     const bg = resolveColor(block, bgExpr);
     const fg = resolveColor(block, fgExpr);
     assert.equal(fg.alpha, 1, `${themeName} --m-toast-disconnect-fg must be opaque`);
-    if (themeName === 'dark') {
-      assert.ok(bg.alpha < 1, 'dark --m-toast-disconnect-bg must be translucent rather than an opaque red block');
+    if (themeName === 'light') {
+      assert.equal(bgExpr, '#EDF0F5', 'light --m-toast-disconnect-bg must match the original off tile background');
+      assert.equal(fgExpr, '#647082', 'light --m-toast-disconnect-fg must match the original off icon colour');
+    } else if (themeName === 'dark') {
+      assert.equal(bgExpr, '#2B2D35', 'dark --m-toast-disconnect-bg must match the original dark off tile background');
+      assert.equal(fgExpr, '#AEB6C4', 'dark --m-toast-disconnect-fg must match the original dark off icon colour');
     }
     for (const pillStop of pillStops) {
       const compositedBg = compositeOver(bg.rgb, bg.alpha, parseHexRgb(pillStop));
