@@ -141,6 +141,41 @@ test('overview fits narrow and dark layouts without horizontal clipping', async 
   await page.getByLabel('专业运行概览').screenshot({ path: testInfo.outputPath('overview-dark.png') });
 });
 
+test('high-frequency overview widgets render cleanly and support dashboard editing, reordering, and reset', async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 860 });
+  await page.goto('/?panel=overview&mode=v2-widgets');
+
+  await expect(page.getByRole('region', { name: '关键指标速览' })).toBeVisible();
+  await expect(page.getByRole('region', { name: '各出站连接分布' })).toContainText('26');
+  await expect(page.getByRole('region', { name: 'DNS 查询结果' })).toContainText('120');
+  await expect(page.getByRole('region', { name: '策略组当前节点' })).toContainText('日本 01 IX');
+  // Optional widgets stay hidden by default.
+  await expect(page.getByRole('region', { name: '流量排行' })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: '节点延迟分布' })).toHaveCount(0);
+
+  const overflowWide = await page.getByLabel('专业运行概览').evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+  expect(overflowWide).toBe(false);
+
+  // Open dashboard editor, enable optional widgets, reorder, and save.
+  await page.getByRole('button', { name: '编辑仪表盘' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('编辑概览仪表盘');
+  await dialog.getByRole('switch', { name: '显示 流量排行' }).click();
+  await dialog.getByRole('switch', { name: '显示 节点延迟分布' }).click();
+  await dialog.getByRole('button', { name: '保存布局' }).click();
+  await expect(dialog).toHaveCount(0);
+
+  await expect(page.getByRole('region', { name: '流量排行' })).toContainText('cdn.jsdelivr.net');
+  await expect(page.getByRole('region', { name: '节点延迟分布' })).toContainText('最快 18 ms');
+
+  // Reopen editor and restore defaults.
+  await page.getByRole('button', { name: '编辑仪表盘' }).click();
+  const editor = page.getByRole('dialog');
+  await editor.getByRole('button', { name: '恢复默认' }).click();
+  await editor.getByRole('button', { name: '保存布局' }).click();
+  await expect(page.getByRole('region', { name: '流量排行' })).toHaveCount(0);
+});
+
 test('network reason dialog scrolls its body and keeps actions visible in a short window', async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 260 });
   await page.goto('/?panel=overview&mode=failure');

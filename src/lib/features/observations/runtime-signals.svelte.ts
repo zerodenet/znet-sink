@@ -5,6 +5,17 @@ import type {
 } from '$lib/types/gui-api';
 
 const MAX_RECENT_DNS_QUERIES = 100;
+const MAX_DEVICE_LOAD_HISTORY = 60;
+
+export interface DeviceLoadSamplePoint {
+  at: number;
+  cpuPercent: number | null;
+  rssBytes: number | null;
+  memoryUsedBytes: number | null;
+  memoryTotalBytes: number | null;
+  cgroupBytes: number | null;
+  cgroupLimitBytes: number | null;
+}
 
 function asObject(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -130,6 +141,7 @@ export function normalizePassiveRelayHealth(raw: unknown): GuiPassiveRelayHealth
 class RuntimeSignalsStore {
   deviceLoad = $state<GuiDeviceLoadSnapshot | null>(null);
   deviceLoadUpdatedAt = $state(0);
+  deviceLoadHistory = $state<DeviceLoadSamplePoint[]>([]);
   recentDnsQueries = $state<GuiDnsQueryRecord[]>([]);
   recentDnsQueriesUpdatedAt = $state(0);
   passiveRelayHealth = $state<GuiPassiveRelayHealthEvent[]>([]);
@@ -140,6 +152,19 @@ class RuntimeSignalsStore {
     if (!parsed) return;
     this.deviceLoad = parsed;
     this.deviceLoadUpdatedAt = Date.now();
+    const point: DeviceLoadSamplePoint = {
+      at: parsed.sampledAtUnixMs,
+      cpuPercent: parsed.cpuPercent ?? null,
+      rssBytes: parsed.process?.rssBytes ?? null,
+      memoryUsedBytes: parsed.memory?.usedBytes ?? null,
+      memoryTotalBytes: parsed.memory?.totalBytes ?? null,
+      cgroupBytes: parsed.process?.cgroupMemoryBytes ?? null,
+      cgroupLimitBytes: parsed.process?.cgroupMemoryLimitBytes ?? null,
+    };
+    const last = this.deviceLoadHistory[this.deviceLoadHistory.length - 1];
+    if (!last || last.at !== point.at) {
+      this.deviceLoadHistory = [...this.deviceLoadHistory, point].slice(-MAX_DEVICE_LOAD_HISTORY);
+    }
   }
 
   applyDnsQuery(raw: unknown) {
@@ -186,6 +211,7 @@ class RuntimeSignalsStore {
   resetAll() {
     this.deviceLoad = null;
     this.deviceLoadUpdatedAt = 0;
+    this.deviceLoadHistory = [];
     this.recentDnsQueries = [];
     this.recentDnsQueriesUpdatedAt = 0;
     this.clearPassiveRelayHealth();

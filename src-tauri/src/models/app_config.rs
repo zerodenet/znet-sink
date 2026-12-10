@@ -9,6 +9,8 @@
 //! rule sets, subscriptions, selections, endpoint preferences) belongs strictly
 //! to `ProxyConfig` and is never stored here.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use super::dns_config::ClientDnsConfig;
@@ -74,6 +76,14 @@ impl Default for AppConfig {
     }
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUiPageConfig {
+    /// User-ordered list of visible registered widget IDs for this page.
+    #[serde(default)]
+    pub widgets: Vec<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AppUiConfig {
@@ -95,6 +105,10 @@ pub struct AppUiConfig {
     pub tray_rate_enabled: bool,
     #[serde(default)]
     pub default_route: Option<String>,
+    /// Per-page widget layout overrides (only `overview` and `debug` are editable).
+    /// Omitting a page key selects the built-in default layout for the active mode.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pages: BTreeMap<String, AppUiPageConfig>,
 }
 
 impl Default for AppUiConfig {
@@ -109,6 +123,7 @@ impl Default for AppUiConfig {
             traffic_ball_enabled: true,
             tray_rate_enabled: true,
             default_route: None,
+            pages: BTreeMap::new(),
         }
     }
 }
@@ -316,6 +331,7 @@ pub struct AppUiConfigPatch {
     pub traffic_ball_enabled: Option<bool>,
     pub tray_rate_enabled: Option<bool>,
     pub default_route: Option<Option<String>>,
+    pub pages: Option<BTreeMap<String, AppUiPageConfig>>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

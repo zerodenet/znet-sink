@@ -198,6 +198,7 @@ class OverviewDataStore {
   speedHistory = $state<{ up: number; down: number }[]>(
     Array.from({ length: MAX_HISTORY }, () => ({ up: 0, down: 0 })),
   );
+  connectionHistory = $state<number[]>([]);
   proxyNodes = $state<ProxyNode[]>([]);
   activeConnections = $state(0);
   isLive = $state(false);
@@ -335,6 +336,8 @@ class OverviewDataStore {
     }
 
     this.activeConnections = connections;
+    this.connectionHistory.push(Math.max(0, connections));
+    if (this.connectionHistory.length > 60) this.connectionHistory.shift();
     this.totalUpBytes = totalUp;
     this.totalDownBytes = totalDown;
     this.applyCaptureSessionCounters(totalUp, totalDown);
@@ -351,6 +354,8 @@ class OverviewDataStore {
     if (this.speedHistory.length > MAX_HISTORY) this.speedHistory.shift();
 
     this.activeConnections = Math.max(0, sample.connectionCount);
+    this.connectionHistory.push(this.activeConnections);
+    if (this.connectionHistory.length > 60) this.connectionHistory.shift();
     this.totalUpBytes = Math.max(0, sample.totalUploadBytes);
     this.totalDownBytes = Math.max(0, sample.totalDownloadBytes);
     this.applyCaptureSessionCounters(this.totalUpBytes, this.totalDownBytes);

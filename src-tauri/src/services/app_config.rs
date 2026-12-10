@@ -12,6 +12,8 @@ use crate::state::app_state::AppState;
 const LOG_LEVELS: &[&str] = &["trace", "debug", "info", "warn", "error"];
 const THEMES: &[&str] = &["light", "dark", "system"];
 const UI_MODES: &[&str] = &["lite", "pro"];
+const CONFIGURABLE_UI_PAGES: &[&str] = &["overview", "debug"];
+const MAX_WIDGETS_PER_PAGE: usize = 32;
 
 pub fn get(state: &AppState) -> AppResult<AppConfig> {
     state.get_app_config()
@@ -263,6 +265,32 @@ pub fn prepare_update(current: &AppConfig, patch: AppConfigPatch) -> AppResult<A
         }
         if let Some(route) = ui.default_route {
             config.ui.default_route = normalize_optional(route);
+        }
+        if let Some(pages) = ui.pages {
+            let mut normalized = std::collections::BTreeMap::new();
+            for (page_id, page_cfg) in pages {
+                let id = page_id.trim().to_ascii_lowercase();
+                if !CONFIGURABLE_UI_PAGES.contains(&id.as_str()) {
+                    return Err(AppError::invalid_argument(format!(
+                        "unsupported configurable UI page '{id}'"
+                    )));
+                }
+                let mut widgets = Vec::new();
+                for widget in page_cfg.widgets {
+                    let widget = widget.trim().to_string();
+                    if widget.is_empty() || widgets.contains(&widget) {
+                        continue;
+                    }
+                    if widgets.len() >= MAX_WIDGETS_PER_PAGE {
+                        return Err(AppError::invalid_argument(format!(
+                            "ui.pages.{id}.widgets exceeds maximum ({MAX_WIDGETS_PER_PAGE})"
+                        )));
+                    }
+                    widgets.push(widget);
+                }
+                normalized.insert(id, crate::models::app_config::AppUiPageConfig { widgets });
+            }
+            config.ui.pages = normalized;
         }
     }
 
@@ -620,5 +648,58 @@ mod tests {
         .unwrap();
         assert_eq!(returned_u, next);
         assert_eq!(state.db().load_all().unwrap().app_config, next);
+    }
+
+    #[test]
+    fn ui_pages_overrides_validate_allowed_pages_and_never_trigger_runtime_apply() {
+        let base = AppConfig::default();
+        let mut pages = std::collections::BTreeMap::new();
+        pages.insert(
+            "overview".into(),
+            crate::models::app_config::AppUiPageConfig {
+                widgets: vec![
+                    " kpi_strip ".into(),
+                    "traffic_trend".into(),
+                    "kpi_strip".into(),
+                    "".into(),
+                ],
+            },
+        );
+        let next = prepare_update(
+            &base,
+            AppConfigPatch {
+                ui: Some(crate::models::app_config::AppUiConfigPatch {
+                    pages: Some(pages),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!requires_runtime_apply(&base, &next));
+        assert_eq!(
+            next.ui.pages.get("overview").unwrap().widgets,
+            vec!["kpi_strip".to_string(), "traffic_trend".to_string()]
+        );
+
+        let mut invalid = std::collections::BTreeMap::new();
+        invalid.insert(
+            "profiles".into(),
+            crate::models::app_config::AppUiPageConfig {
+                widgets: vec!["kpi_strip".into()],
+            },
+        );
+        let err = prepare_update(
+            &base,
+            AppConfigPatch {
+                ui: Some(crate::models::app_config::AppUiConfigPatch {
+                    pages: Some(invalid),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.message.contains("unsupported configurable UI page"));
     }
 }

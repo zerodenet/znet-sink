@@ -19,6 +19,10 @@ export interface AppConfig {
   userRouteRules?: RouteRuleRow[];
 }
 
+export interface AppUiPageConfig {
+  widgets: string[];
+}
+
 export interface AppUiConfig {
   theme: string;        // "light" | "dark" | "system"
   uiMode: string;       // "lite" | "pro"
@@ -30,6 +34,8 @@ export interface AppUiConfig {
   trafficBallEnabled: boolean;
   trayRateEnabled: boolean;
   defaultRoute?: string | null;
+  /** Optional per-page layout overrides for editable desktop pages (`overview`, `debug`). */
+  pages?: Record<string, AppUiPageConfig>;
 }
 
 export interface AppStartupConfig {
@@ -111,6 +117,7 @@ export interface AppUiConfigPatch {
   trafficBallEnabled?: boolean;
   trayRateEnabled?: boolean;
   defaultRoute?: string | null;
+  pages?: Record<string, AppUiPageConfig>;
 }
 
 export interface AppStartupConfigPatch {

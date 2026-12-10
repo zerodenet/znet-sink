@@ -1,0 +1,281 @@
+<script lang="ts">
+  import { Activity, ArrowDown, ArrowUp, Cpu, Link2 } from '@lucide/svelte';
+  import FlaggedText from '$lib/components/FlaggedText.svelte';
+  import { formatOverviewSpeed } from '$lib/services/overview-traffic';
+  import { buildSparklinePaths } from '$lib/features/overview-widgets/metrics';
+  import type { OverviewModel } from '../model';
+  import type { DeviceLoadSamplePoint } from '$lib/features/observations/runtime-signals.svelte';
+
+  let {
+    model,
+    speedHistory,
+    connectionHistory,
+    activeConnections,
+    trafficUnavailable,
+    deviceLoadHistory = [],
+    onOpenConnections,
+    onOpenPolicies,
+    onOpenHost,
+  }: {
+    model: OverviewModel;
+    speedHistory: readonly { up: number; down: number }[];
+    connectionHistory: readonly number[];
+    activeConnections: number;
+    trafficUnavailable: string | null;
+    deviceLoadHistory?: readonly DeviceLoadSamplePoint[];
+    onOpenConnections?: () => void;
+    onOpenPolicies?: () => void;
+    onOpenHost?: () => void;
+  } = $props();
+
+  const SPARK_W = 84;
+  const SPARK_H = 26;
+
+  const recentSpeed = $derived(trafficUnavailable ? [] : speedHistory.slice(-40));
+  const currentDown = $derived(recentSpeed.length > 0 ? recentSpeed[recentSpeed.length - 1].down : 0);
+  const currentUp = $derived(recentSpeed.length > 0 ? recentSpeed[recentSpeed.length - 1].up : 0);
+  const downSpark = $derived(buildSparklinePaths(recentSpeed.map((p) => p.down), SPARK_W, SPARK_H));
+  const upSpark = $derived(buildSparklinePaths(recentSpeed.map((p) => p.up), SPARK_W, SPARK_H));
+  const connSpark = $derived(
+    buildSparklinePaths(trafficUnavailable ? [] : connectionHistory.slice(-40), SPARK_W, SPARK_H),
+  );
+  const cpuSpark = $derived(
+    buildSparklinePaths(
+      model.hostLoad ? deviceLoadHistory.slice(-40).map((p) => p.cpuPercent) : [],
+      SPARK_W,
+      SPARK_H,
+    ),
+  );
+
+  const primaryPolicy = $derived(model.groups[0] ?? null);
+  const latencyValue = $derived(
+    !model.ready
+      ? '—'
+      : model.mode === 'global'
+        ? model.globalDelay
+        : primaryPolicy?.delay ?? '—',
+  );
+  const latencyLabel = $derived(
+    !model.ready
+      ? '待确认'
+      : model.mode === 'global'
+        ? model.globalSelection
+        : primaryPolicy?.selectionLabel ?? '未配置策略',
+  );
+  const latencyFailed = $derived(
+    model.ready && model.mode !== 'global' && primaryPolicy?.failed === true,
+  );
+</script>
+
+<div class="kpi-strip" role="region" aria-label="关键指标速览">
+  <div class="kpi-card">
+    <div class="kpi-head">
+      <span class="kpi-title"><ArrowDown size={12} class="icon-down" />下载</span>
+      <span class="kpi-sub">{trafficUnavailable ? '待采样' : '实时'}</span>
+    </div>
+    <div class="kpi-body">
+      <strong class="kpi-val">{trafficUnavailable ? '—' : formatOverviewSpeed(currentDown)}</strong>
+      <svg viewBox={`0 0 ${SPARK_W} ${SPARK_H}`} class="spark" preserveAspectRatio="none" aria-hidden="true">
+        {#if downSpark.area}<path d={downSpark.area} class="spark-area down" />{/if}
+        {#if downSpark.line}<path d={downSpark.line} class="spark-line down" vector-effect="non-scaling-stroke" />{/if}
+      </svg>
+    </div>
+  </div>
+
+  <div class="kpi-card">
+    <div class="kpi-head">
+      <span class="kpi-title"><ArrowUp size={12} class="icon-up" />上传</span>
+      <span class="kpi-sub">{trafficUnavailable ? '待采样' : '实时'}</span>
+    </div>
+    <div class="kpi-body">
+      <strong class="kpi-val">{trafficUnavailable ? '—' : formatOverviewSpeed(currentUp)}</strong>
+      <svg viewBox={`0 0 ${SPARK_W} ${SPARK_H}`} class="spark" preserveAspectRatio="none" aria-hidden="true">
+        {#if upSpark.area}<path d={upSpark.area} class="spark-area up" />{/if}
+        {#if upSpark.line}<path d={upSpark.line} class="spark-line up" vector-effect="non-scaling-stroke" />{/if}
+      </svg>
+    </div>
+  </div>
+
+  <button
+    data-slot="surface-button"
+    type="button"
+    class="kpi-card interactive"
+    disabled={!onOpenConnections}
+    onclick={() => onOpenConnections?.()}
+    aria-label="查看活跃连接"
+  >
+    <div class="kpi-head">
+      <span class="kpi-title"><Link2 size={12} />活跃连接</span>
+      <span class="kpi-sub">实时</span>
+    </div>
+    <div class="kpi-body">
+      <strong class="kpi-val">{trafficUnavailable ? '—' : activeConnections}</strong>
+      <svg viewBox={`0 0 ${SPARK_W} ${SPARK_H}`} class="spark" preserveAspectRatio="none" aria-hidden="true">
+        {#if connSpark.area}<path d={connSpark.area} class="spark-area primary" />{/if}
+        {#if connSpark.line}<path d={connSpark.line} class="spark-line primary" vector-effect="non-scaling-stroke" />{/if}
+      </svg>
+    </div>
+  </button>
+
+  <button
+    data-slot="surface-button"
+    type="button"
+    class="kpi-card interactive"
+    disabled={!onOpenPolicies}
+    onclick={() => onOpenPolicies?.()}
+    aria-label="查看主出口延迟与策略"
+  >
+    <div class="kpi-head">
+      <span class="kpi-title"><Activity size={12} />出口延迟</span>
+      <span class="kpi-sub truncate" title={latencyLabel}><FlaggedText text={latencyLabel} /></span>
+    </div>
+    <div class="kpi-body">
+      <strong class="kpi-val" class:danger={latencyFailed}>
+        <span class="latency-dot" class:ok={latencyValue !== '—' && !latencyFailed} class:err={latencyFailed}></span>
+        {latencyFailed ? '失败' : latencyValue}
+      </strong>
+      <span class="kpi-badge">{model.mode === 'direct' ? '直连' : model.groups.length > 0 ? `${model.groups.length} 组` : '—'}</span>
+    </div>
+  </button>
+
+  {#if model.hostLoad}
+    <button
+      data-slot="surface-button"
+      type="button"
+      class="kpi-card interactive"
+      disabled={!onOpenHost}
+      onclick={() => onOpenHost?.()}
+      aria-label="查看宿主机与内核资源负载"
+    >
+      <div class="kpi-head">
+        <span class="kpi-title"><Cpu size={12} />CPU 负载</span>
+        <span class="kpi-sub">{model.hostLoad.memoryPct != null ? `内存 ${model.hostLoad.memoryPct}%` : '宿主机'}</span>
+      </div>
+      <div class="kpi-body">
+        <strong class="kpi-val">{model.hostLoad.cpuLabel}</strong>
+        <svg viewBox={`0 0 ${SPARK_W} ${SPARK_H}`} class="spark" preserveAspectRatio="none" aria-hidden="true">
+          {#if cpuSpark.area}<path d={cpuSpark.area} class="spark-area success" />{/if}
+          {#if cpuSpark.line}<path d={cpuSpark.line} class="spark-line success" vector-effect="non-scaling-stroke" />{/if}
+        </svg>
+      </div>
+    </button>
+  {/if}
+</div>
+
+<style>
+  .kpi-strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+    width: 100%;
+    min-width: 0;
+  }
+  .kpi-card {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    text-align: left;
+    transition: border-color 0.14s ease, background 0.14s ease;
+  }
+  .kpi-card.interactive:not(:disabled) {
+    cursor: pointer;
+  }
+  .kpi-card.interactive:not(:disabled):hover {
+    border-color: color-mix(in srgb, var(--primary) 35%, var(--border));
+    background: color-mix(in srgb, var(--muted) 35%, var(--card));
+  }
+  .kpi-card:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  .kpi-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+  }
+  .kpi-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+  }
+  .kpi-title :global(.icon-down) { color: var(--traffic-down, #087E8B); }
+  .kpi-title :global(.icon-up) { color: var(--traffic-up, #6553B8); }
+  .kpi-sub {
+    font-size: 10.5px;
+    color: var(--muted-foreground);
+    min-width: 0;
+  }
+  .truncate {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .kpi-body {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+  }
+  .kpi-val {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 17px;
+    line-height: 1.2;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--foreground);
+    white-space: nowrap;
+  }
+  .kpi-val.danger { color: var(--destructive); }
+  .latency-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--muted-foreground);
+    flex-shrink: 0;
+  }
+  .latency-dot.ok { background: var(--success, #16734E); }
+  .latency-dot.err { background: var(--destructive, #B4233B); }
+  .kpi-badge {
+    font-size: 10.5px;
+    color: var(--muted-foreground);
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--muted);
+    white-space: nowrap;
+  }
+  .spark {
+    width: 68px;
+    height: 24px;
+    flex-shrink: 0;
+    overflow: visible;
+  }
+  .spark-line {
+    fill: none;
+    stroke-width: 1.6;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .spark-line.down { stroke: var(--traffic-down, #087E8B); }
+  .spark-line.up { stroke: var(--traffic-up, #6553B8); }
+  .spark-line.primary { stroke: #4F65E5; }
+  .spark-line.success { stroke: var(--success, #16734E); }
+  .spark-area.down { fill: color-mix(in srgb, var(--traffic-down, #087E8B) 14%, transparent); }
+  .spark-area.up { fill: color-mix(in srgb, var(--traffic-up, #6553B8) 14%, transparent); }
+  .spark-area.primary { fill: color-mix(in srgb, #4F65E5 14%, transparent); }
+  .spark-area.success { fill: color-mix(in srgb, var(--success, #16734E) 14%, transparent); }
+</style>

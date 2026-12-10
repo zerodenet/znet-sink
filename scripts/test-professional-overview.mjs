@@ -3,6 +3,18 @@ import { test } from 'node:test';
 import { formatOverviewBytes, formatOverviewSpeed, overviewTrafficTotals } from '../src/lib/services/overview-traffic.ts';
 import { flagTextParts } from '../src/lib/services/flag-text.ts';
 import { buildOverview, capturePresentation, trafficUnavailableReason, formatUptime } from '../src/lib/components/overview/model.ts';
+import {
+  DEFAULT_OVERVIEW_WIDGETS,
+  resolveOverviewWidgets,
+  buildOverviewPagesPatch,
+} from '../src/lib/features/overview-widgets/registry.ts';
+import {
+  summarizeOutboundConnections,
+  summarizeDnsOutcomes,
+  rankSessionTraffic,
+  buildNodeLatencySpread,
+  buildSparklinePaths,
+} from '../src/lib/features/overview-widgets/metrics.ts';
 const now = 1000000;
 const baseline = () => ({ now, connectionAt: now, connectionError: null, connection: { processState: 'running', coreAvailable: true, systemProxyEnabled: false, processPid: 42 }, tun: null, tunError: null, core: null, selfTest: null, selfTestAt: 0, mode: null, groups: [] });
 test('nested selections display the confirmed path and the selected leaf probe', () => {
@@ -367,7 +379,7 @@ test('Zero v2 TUN lifecycle, generation reconciliation, outbound devices, passiv
   assert.equal(healthyV2.tunReconciling, false);
   assert.equal(healthyV2.networkGeneration, '9（已收敛）');
   assert.equal(healthyV2.hostLoad?.summary, 'CPU 12% · 内存 50%');
-  assert.equal(healthyV2.hostLoad?.processRssLabel, '42.0 MB');
+  assert.equal(healthyV2.hostLoad?.processRssLabel, '42.0 MiB');
   assert.equal(healthyV2.outboundDevices.length, 1);
   assert.deepEqual(healthyV2.passiveRelayAlerts, []);
   assert.deepEqual(healthyV2.findings, []);
@@ -407,4 +419,69 @@ test('Zero v2 TUN lifecycle, generation reconciliation, outbound devices, passiv
   assert.ok(degradedV2.findings.some((f) => f.title === 'TUN 网络代次正在收敛' && f.target === 'tun'));
   assert.ok(degradedV2.findings.some((f) => f.title === '出站设备健康异常' && f.target === 'endpoints'));
   assert.ok(degradedV2.findings.some((f) => f.title === '节点触发被动隔离' && f.target === 'nodes'));
+});
+
+test('overview widget registry resolves defaults, filters unknown ids, and omits default overrides on save', () => {
+  assert.deepEqual(resolveOverviewWidgets(undefined), [...DEFAULT_OVERVIEW_WIDGETS]);
+  assert.deepEqual(resolveOverviewWidgets({}), [...DEFAULT_OVERVIEW_WIDGETS]);
+  assert.deepEqual(
+    resolveOverviewWidgets({
+      overview: { widgets: ['dns_outcomes', 'unknown_widget', 'kpi_strip', 'dns_outcomes'] },
+    }),
+    ['dns_outcomes', 'kpi_strip'],
+  );
+  // Saving the exact default layout deletes `overview` so defaults are never copied into config.
+  assert.deepEqual(
+    buildOverviewPagesPatch({ debug: { widgets: ['frames'] }, overview: { widgets: ['kpi_strip'] } }, DEFAULT_OVERVIEW_WIDGETS),
+    { debug: { widgets: ['frames'] } },
+  );
+  // Saving a customized order persists only the user's ordered IDs.
+  assert.deepEqual(
+    buildOverviewPagesPatch({}, ['kpi_strip', 'top_traffic_hosts']),
+    { overview: { widgets: ['kpi_strip', 'top_traffic_hosts'] } },
+  );
+});
+
+test('overview widget metrics compute outbound/DNS distributions, traffic rankings, latency spread, and sparklines', () => {
+  const conns = [
+    { flowId: '1', network: 'tcp', destination: 'a.com:443', targetHost: 'a.com', processName: 'chrome.exe', outboundTag: 'Proxy', bytesUp: 100, bytesDown: 900, selectionChain: [], relayChain: [] },
+    { flowId: '2', network: 'tcp', destination: 'b.com:443', targetHost: 'b.com', processName: 'chrome.exe', outboundTag: 'Proxy', bytesUp: 50, bytesDown: 150, selectionChain: [], relayChain: [] },
+    { flowId: '3', network: 'tcp', destination: 'c.local:5432', targetHost: 'c.local', processName: 'psql.exe', routeAction: 'direct', bytesUp: 20, bytesDown: 80, selectionChain: [], relayChain: [] },
+  ];
+  const outDist = summarizeOutboundConnections(conns);
+  assert.equal(outDist.total, 3);
+  assert.equal(outDist.slices[0].label, 'Proxy');
+  assert.equal(outDist.slices[0].count, 2);
+  assert.equal(outDist.slices[1].label, 'direct');
+
+  const dnsDist = summarizeDnsOutcomes([
+    { queryId: 1, occurredAtUnixMs: now, origin: 'wire', qname: 'a.com', qtype: 'A', outcome: 'cache_hit', answers: [], latencyMs: 1 },
+    { queryId: 2, occurredAtUnixMs: now, origin: 'wire', qname: 'b.com', qtype: 'A', outcome: 'upstream_answer', answers: ['1.2.3.4'], latencyMs: 12 },
+    { queryId: 3, occurredAtUnixMs: now, origin: 'wire', qname: 'c.bad', qtype: 'A', outcome: 'error', answers: [], latencyMs: 50, error: 'timeout' },
+  ]);
+  assert.equal(dnsDist.total, 3);
+  assert.deepEqual(dnsDist.slices.map((s) => s.key), ['cache_hit', 'upstream_answer', 'error']);
+
+  const hostRank = rankSessionTraffic(conns, 'host');
+  assert.equal(hostRank.totalBytes, 1300);
+  assert.equal(hostRank.items[0].label, 'a.com');
+  const procRank = rankSessionTraffic(conns, 'process');
+  assert.equal(procRank.items[0].label, 'chrome.exe');
+  assert.equal(procRank.items[0].bytes, 1200);
+
+  const spread = buildNodeLatencySpread([
+    { name: 'Auto', kind: 'urltest', selected: 'JP', outbounds: [
+      { tag: 'JP', type: 'vless', alive: true, delayMs: 32, lastCheckedUnixMs: now },
+      { tag: 'US', type: 'vless', alive: true, delayMs: 145, lastCheckedUnixMs: now },
+      { tag: 'Dead', type: 'vless', alive: false, lastCheckedUnixMs: now },
+    ] },
+  ], now, true);
+  assert.equal(spread.fastestMs, 32);
+  assert.equal(spread.slowestMs, 145);
+  assert.equal(spread.unreachableCount, 1);
+  assert.equal(spread.scaleMaxMs, 200);
+
+  assert.equal(buildSparklinePaths([1], 80, 24).line, '');
+  const spark = buildSparklinePaths([10, 20, null, 15, 30], 80, 24);
+  assert.equal((spark.line.match(/M /g) ?? []).length, 2, 'null gaps split path segments');
 });

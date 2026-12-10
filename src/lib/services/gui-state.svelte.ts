@@ -332,6 +332,10 @@ class GuiStateStore {
       } else if (!this.supportsDeviceLoad) {
         runtimeSignals.deviceLoad = null;
         runtimeSignals.deviceLoadUpdatedAt = 0;
+        runtimeSignals.deviceLoadHistory = [];
+      }
+      if (this.supportsRecentDnsQueries && !runtimeSignals.recentDnsQueriesUpdatedAt) {
+        void this.refreshRecentDnsQueries(100);
       }
     } catch {
       if (!gate.canApply(request)) return;

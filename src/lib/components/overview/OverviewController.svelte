@@ -5,10 +5,17 @@
   import { store } from '$lib/services/store.svelte';
   import { coreEvents } from '$lib/services/core-events.svelte';
   import { overviewData } from '$lib/services/overview-data.svelte';
+  import { runtimeSignals } from '$lib/features/observations/runtime-signals.svelte';
   import { proxyConfigSignal } from '$lib/services/proxy-config-signal.svelte';
   import { listProxyConfigs, setActiveProxyConfig } from '$lib/services/config';
   import { configurationOptions } from '$lib/features/configuration/catalog';
-  import { getAppConfig, getAppErrorMessage, getGuiStackStatus } from '$lib/services/core';
+  import { getAppConfig, getAppErrorMessage, getGuiStackStatus, updateAppConfig } from '$lib/services/core';
+  import type { AppUiPageConfig } from '$lib/types/app-config';
+  import {
+    buildOverviewPagesPatch,
+    resolveOverviewWidgets,
+    type OverviewWidgetId,
+  } from '$lib/features/overview-widgets/registry';
   import type { ProxyConfig } from '$lib/types/domain';
   import { requireCommandSuccess } from '$lib/services/command-result';
   import type { GuiFeatureStatus } from '$lib/types/gui-api';
@@ -25,6 +32,7 @@
   let { model, trafficUnavailable }: { model: OverviewModel; trafficUnavailable: string | null } = $props();
   let profiles = $state<ProxyConfig[]>([]);
   let activeConfigId = $state<string | null>(null);
+  let uiPages = $state<Record<string, AppUiPageConfig> | undefined>(undefined);
   let profilesLoading = $state(true);
   let profilesError = $state<string | null>(null);
   let stack = $state<GuiFeatureStatus | null>(null);
@@ -41,6 +49,26 @@
   const canDisableTun = $derived(guiState.isTunSwitchOn && guiState.canDisableTun);
   const stackReady = $derived(model.ready && stack?.enabled === true);
   const stackLabel = $derived(!model.ready || !stack ? '待确认' : !stack.supported ? '不支持' : stack.enabled ? coreEvents.stackMode ?? '已启动' : stack.reason || '未启动');
+  const visibleWidgets = $derived(resolveOverviewWidgets(uiPages));
+  const widgetData = $derived({
+    speedHistory: overviewData.speedHistory,
+    connectionHistory: overviewData.connectionHistory,
+    activeConnections: overviewData.activeConnections,
+    trafficUnavailable,
+    activeConnectionItems: coreEvents.activeConnections,
+    sessionConnectionItems: [...coreEvents.activeConnections, ...coreEvents.connectionHistory],
+    recentDnsQueries: runtimeSignals.recentDnsQueries,
+    supportsRecentDnsQueries: guiState.supportsRecentDnsQueries,
+    supportsDeviceLoad: guiState.supportsDeviceLoad,
+    deviceLoadHistory: runtimeSignals.deviceLoadHistory,
+    rawPolicyGroups: guiState.policyGroups,
+  });
+
+  async function saveOverviewWidgets(next: OverviewWidgetId[]) {
+    const pages = buildOverviewPagesPatch(uiPages, next);
+    const updated = await updateAppConfig({ ui: { pages } });
+    if (!disposed) uiPages = updated.ui?.pages;
+  }
 
   async function loadProfiles() {
     const request = ++profileRequest;
@@ -50,6 +78,7 @@
       if (request === profileRequest && !disposed) {
         profiles = result;
         activeConfigId = appConfig.activeProxyConfigId;
+        uiPages = appConfig.ui?.pages;
         profilesError = null;
       }
       return true;
@@ -125,7 +154,7 @@
   function toggleSystemProxy() { run('system-proxy', async () => { requireCommandSuccess(await guiState.toggleSystemProxy({ notify: false })); return guiState.isSystemProxyEnabled ? '系统代理已开启' : '系统代理已关闭'; }); }
 </script>
 
-<ProfessionalOverview bind:this={view} {model} profiles={profileView} {network} feedback={operations.feedback} {actions} {busy} refreshing={operations.feedback.pending === 'checks'} {canDisableTun}>
+<ProfessionalOverview bind:this={view} {model} profiles={profileView} {network} feedback={operations.feedback} {actions} {busy} refreshing={operations.feedback.pending === 'checks'} {canDisableTun} widgets={visibleWidgets} {widgetData} onSaveWidgets={saveOverviewWidgets}>
   {#snippet core()}<CoreStatusCard {busy} stateUnknown={model.stale} onToggleSystemProxy={toggleSystemProxy} />{/snippet}
   {#snippet tun()}<TunControl {model} onInspect={() => view?.showTunDetails()} onToggle={actions.toggleTun} onRecover={actions.recoverTun} switchOn={guiState.isTunSwitchOn} canToggle={!busy && (guiState.isTunSwitchOn ? guiState.canDisableTun : model.tunConfirmed && guiState.canEnableTun)} switching={guiState.isSwitchingTun} {stackLabel} {stackReady} />{/snippet}
   {#snippet traffic()}<TrafficChart history={overviewData.speedHistory} unsupported={!guiState.supportsTrafficStats} unavailableReason={trafficUnavailable} onOpenConnections={store.isNavVisible('connections') && store.isNavOperable('connections') ? () => store.openTab('connections') : undefined} />{/snippet}

@@ -159,6 +159,7 @@ pub fn import_from_str(current: &AppConfig, content: &str) -> AppResult<AppConfi
             traffic_ball_enabled: Some(bundle.ui.traffic_ball_enabled),
             tray_rate_enabled: Some(bundle.ui.tray_rate_enabled),
             default_route: Some(bundle.ui.default_route),
+            pages: Some(bundle.ui.pages),
         }),
         startup: Some(AppStartupConfigPatch {
             auto_start: Some(bundle.startup.auto_start),

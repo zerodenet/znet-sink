@@ -75,10 +75,10 @@ export function passiveRelayStateLabel(state: string): string {
 export function formatBinaryBytes(bytes: number | null | undefined): string {
   if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return '—';
   const mib = bytes / (1024 * 1024);
-  if (mib >= 1024) return `${(mib / 1024).toFixed(mib >= 1024 * 10 ? 1 : 2)} GB`;
-  if (mib >= 1) return `${mib.toFixed(mib >= 100 ? 0 : 1)} MB`;
+  if (mib >= 1024) return `${(mib / 1024).toFixed(mib >= 1024 * 10 ? 1 : 2)} GiB`;
+  if (mib >= 1) return `${mib.toFixed(mib >= 100 ? 0 : 1)} MiB`;
   const kib = bytes / 1024;
-  return kib >= 1 ? `${kib.toFixed(0)} KB` : `${Math.round(bytes)} B`;
+  return kib >= 1 ? `${kib.toFixed(0)} KiB` : `${Math.round(bytes)} B`;
 }
 
 function presentHostLoad(
@@ -326,6 +326,7 @@ export function buildOverview(input: OverviewInput) {
     return egress?.availability === 'available' ? egress.interface ?? '可用' : egress?.availability === 'unavailable' ? '不可用' : '尚未确认';
   };
   return {
+    now,
     ready, running, stale, title, tone, findings, groups, groupsReady, groupsPending, egress,
     globalTarget, globalSelection, globalDelay: globalGroup?.delay ?? '—',
     tunSnapshot: tun,
