@@ -68,6 +68,7 @@ pub fn build_runtime_config(
     //    endpoint preferences.
     let effective_endpoints = endpoint_policy::effective_user_endpoints(app, Some(proxy_config));
     user_endpoints::merge(&mut config, &app.user_endpoints)?;
+    super::endpoint_state::apply(&mut config, &app.user_endpoints, data_dir)?;
     apply_endpoint_preferences(&mut config, &proxy_config.endpoint_preferences)?;
 
     // 2. Ensure a local proxy inbound exists and extract effective listener.

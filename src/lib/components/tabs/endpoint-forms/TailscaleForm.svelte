@@ -36,7 +36,7 @@
       placeholder="tskey-auth-..."
       class="font-mono"
     />
-    <span class="hint">Auth Key 与状态文件路径至少填写一项；暂不支持包含 --TL 的 Tailnet Lock 密钥。</span>
+    <span class="hint">首次加入需填写 Auth Key；客户端自动保存设备身份。暂不支持包含 --TL 的 Tailnet Lock 密钥。</span>
   </label>
 
   <div class="field-grid">
@@ -46,7 +46,7 @@
     </label>
     <label class="field">
       <span>状态文件路径（State Path）</span>
-      <Input bind:value={protocol.state_path} {disabled} spellcheck={false} placeholder="可选，用于持久化节点密钥" class="font-mono" />
+      <Input bind:value={protocol.state_path} {disabled} spellcheck={false} placeholder="自动管理；也可指定已有状态文件" class="font-mono" />
     </label>
   </div>
 

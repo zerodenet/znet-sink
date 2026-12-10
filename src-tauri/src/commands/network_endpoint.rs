@@ -49,21 +49,31 @@ pub struct UserEndpointLibrary {
     pub endpoints: Vec<Value>,
 }
 
-fn user_endpoint_library(rows: Vec<Value>) -> AppResult<UserEndpointLibrary> {
+fn user_endpoint_library(
+    rows: Vec<Value>,
+    data_dir: &std::path::Path,
+) -> AppResult<UserEndpointLibrary> {
     use sha2::{Digest, Sha256};
     let bytes = serde_json::to_vec(&rows)
         .map_err(|_| crate::errors::AppError::internal("端点版本计算失败"))?;
     Ok(UserEndpointLibrary {
         protocols: crate::configuration::user_endpoints::protocols(),
         revision: format!("{:x}", Sha256::digest(bytes)),
-        endpoints: rows,
+        endpoints: crate::configuration::endpoint_state::materialize(&rows, data_dir)?,
     })
 }
+
+#[cfg(test)]
+#[path = "network_endpoint_tests.rs"]
+mod tests;
 
 #[tauri::command]
 pub async fn gui_user_endpoints(state: State<'_, AppState>) -> AppResult<UserEndpointLibrary> {
     let _operation = state.proxy_config_operation().lock().await;
-    user_endpoint_library(state.get_app_config()?.user_endpoints)
+    user_endpoint_library(
+        state.get_app_config()?.user_endpoints,
+        state.db().data_dir(),
+    )
 }
 
 #[tauri::command]
@@ -76,7 +86,9 @@ pub async fn gui_user_endpoints_save(
     use crate::errors::AppError;
     let _operation = state.proxy_config_operation().lock().await;
     let previous = state.get_app_config()?;
-    if user_endpoint_library(previous.user_endpoints.clone())?.revision != expected_revision {
+    if user_endpoint_library(previous.user_endpoints.clone(), state.db().data_dir())?.revision
+        != expected_revision
+    {
         return Err(AppError::conflict(
             "user_endpoints",
             "global",
@@ -85,7 +97,8 @@ pub async fn gui_user_endpoints_save(
     }
     crate::configuration::user_endpoints::validate(&endpoints)?;
     let mut next = previous.clone();
-    next.user_endpoints = endpoints;
+    next.user_endpoints =
+        crate::configuration::endpoint_state::materialize(&endpoints, state.db().data_dir())?;
     let (saved, outcome) =
         crate::services::app_config::commit_and_apply_locked(state.inner(), previous, next).await?;
     if let Some(outcome) = outcome {
@@ -97,7 +110,7 @@ pub async fn gui_user_endpoints_save(
             ));
         }
     }
-    user_endpoint_library(saved.user_endpoints)
+    user_endpoint_library(saved.user_endpoints, state.db().data_dir())
 }
 
 #[tauri::command]

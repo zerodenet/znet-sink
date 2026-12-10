@@ -6,6 +6,7 @@ pub mod compose;
 pub(crate) mod dns;
 pub(crate) mod endpoint_dns;
 pub(crate) mod endpoint_policy;
+pub(crate) mod endpoint_state;
 pub(crate) mod endpoints;
 pub(crate) mod hosts;
 pub(crate) mod material;
