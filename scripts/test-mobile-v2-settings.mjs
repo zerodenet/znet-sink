@@ -6835,14 +6835,14 @@ test('Kubai top status toast: tone inference, 3s lifecycle, top-center visual co
     tone: 'error',
   });
 
-  // 1b. Proxy-disconnected toast renders the red exclamation icon style while preserving tone === 'off'
+  // 1b. Proxy-disconnected toast resolves to the dedicated theme-adaptive 'disconnect' icon tone while preserving tone === 'off'
   assert.equal(
     helpers.resolveMobileToastIconTone({ tone: 'off', message: '代理连接已断开' }),
-    'error',
+    'disconnect',
   );
   assert.equal(
     helpers.resolveMobileToastIconTone({ tone: 'off', message: ' 代理连接已断开 ' }),
-    'error',
+    'disconnect',
   );
   for (const otherOffMessage of [
     '系统代理已关闭',
@@ -6864,6 +6864,7 @@ test('Kubai top status toast: tone inference, 3s lifecycle, top-center visual co
     );
   }
   assert.equal(helpers.resolveMobileToastIconTone({ tone: 'error', message: '请先导入配置文件' }), 'error');
+  assert.equal(helpers.resolveMobileToastIconTone({ tone: 'error', message: '系统代理切换失败' }), 'error');
   assert.equal(helpers.resolveMobileToastIconTone({ tone: 'success', message: '代理连接已建立' }), 'success');
   assert.equal(helpers.resolveMobileToastIconTone({ tone: 'info', message: '系统代理已开启' }), 'info');
   assert.equal(helpers.resolveMobileToastIconTone({ tone: 'progress', message: '正在更新订阅...' }), 'progress');
@@ -6873,8 +6874,9 @@ test('Kubai top status toast: tone inference, 3s lifecycle, top-center visual co
   assert.match(shellSrc, /data-toast-tone=\{activeToast\.tone\}/);
   assert.match(shellSrc, /\{@const iconTone = resolveMobileToastIconTone\(activeToast\)\}/);
   assert.match(shellSrc, /MOBILE_TOAST_TILE_CLASSES\[iconTone\]/);
+  assert.match(shellSrc, /disconnect:\s*'bg-m-toast-disconnect-bg text-m-toast-disconnect-fg'/);
   assert.match(shellSrc, /\{#if iconTone === 'off'\}/);
-  assert.match(shellSrc, /\{:else if iconTone === 'error'\}/);
+  assert.match(shellSrc, /\{:else if iconTone === 'error' \|\| iconTone === 'disconnect'\}/);
   assert.match(shellSrc, /: activeToast\.tone === 'error'\s*\?\s*'line-clamp-2 break-words'/);
   assert.match(shellSrc, /top-\[calc\(env\(safe-area-inset-top,0px\)\+10px\)\]/);
   assert.doesNotMatch(shellSrc, /bottom-\[calc\(72px\+env\(safe-area-inset-bottom,0px\)\)\]/);
@@ -6892,9 +6894,82 @@ test('Kubai top status toast: tone inference, 3s lifecycle, top-center visual co
   assert.match(shellSrc, /M5 12\.5l4\.2 4\.2L19 7\.2/);
   assert.match(shellSrc, /M12 3\.5v7\.5/, 'off toast must render Power icon stem instead of dash');
   assert.match(shellSrc, /M17\.2 6\.6a7\.5 7\.5 0 1 1-10\.4 0/, 'off toast must render Power icon arc');
+  assert.match(shellSrc, /M12 7\.2v5\.8/, 'disconnect/error toast must reuse the existing exclamation stem');
+  assert.match(shellSrc, /cx="12" cy="16\.8" r="1\.35"/, 'disconnect/error toast must reuse the existing exclamation dot');
   assert.doesNotMatch(shellSrc, /M6\.5 12h11/, 'off toast must no longer render raw horizontal dash');
   assert.match(appCss, /@keyframes m-toast-in/);
   assert.match(appCss, /translateY\(-12px\)/);
+
+  // 2b. Theme-adaptive disconnect toast variables exist across all 7 themes with >= 3:1 icon contrast
+  assert.match(appCss, /--color-m-toast-disconnect-bg:\s*var\(--m-toast-disconnect-bg\);/);
+  assert.match(appCss, /--color-m-toast-disconnect-fg:\s*var\(--m-toast-disconnect-fg\);/);
+  assert.equal((appCss.match(/--m-toast-disconnect-bg:/g) ?? []).length, 7, 'all 7 themes must define --m-toast-disconnect-bg');
+  assert.equal((appCss.match(/--m-toast-disconnect-fg:/g) ?? []).length, 7, 'all 7 themes must define --m-toast-disconnect-fg');
+
+  const parseHexRgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  const rgbLum = (rgb) => {
+    const lin = rgb.map((v) => {
+      const s = v / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+  };
+  const rgbContrast = (a, b) => {
+    const la = rgbLum(a);
+    const lb = rgbLum(b);
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+  };
+  const compositeOver = (fg, alpha, bg) => fg.map((c, i) => c * alpha + bg[i] * (1 - alpha));
+  const readVar = (block, name) => {
+    const m = block.match(new RegExp(`${name}:\\s*([^;]+);`));
+    assert.ok(m, `missing ${name}`);
+    return m[1].trim();
+  };
+  const resolveColor = (block, expr) => {
+    if (expr.startsWith('#')) return { rgb: parseHexRgb(expr), alpha: 1 };
+    const varRef = expr.match(/^var\((--m-[a-z0-9-]+)\)$/);
+    if (varRef) return resolveColor(block, readVar(block, varRef[1]));
+    const rgbaMatch = expr.match(/^rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([0-9.]+)\s*\)$/);
+    if (rgbaMatch) {
+      return {
+        rgb: [Number(rgbaMatch[1]), Number(rgbaMatch[2]), Number(rgbaMatch[3])],
+        alpha: Number(rgbaMatch[4]),
+      };
+    }
+    const mixMatch = expr.match(/^color-mix\(\s*in srgb\s*,\s*([^\s,]+)\s+([0-9.]+)%\s*,\s*transparent\s*\)$/);
+    if (mixMatch) {
+      const base = resolveColor(block, mixMatch[1]);
+      return { rgb: base.rgb, alpha: base.alpha * (Number(mixMatch[2]) / 100) };
+    }
+    throw new Error(`Unsupported color expression: ${expr}`);
+  };
+  const disconnectThemeBlocks = [
+    ['light', appCss.slice(appCss.indexOf('/* Zero Mobile UI v2 light tokens */'), appCss.indexOf(':root[data-mobile-theme="dark"]')), ['#FFFFFF', '#F7F9FC']],
+    ['dark', appCss.slice(appCss.indexOf(':root[data-mobile-theme="dark"]'), appCss.indexOf(':root[data-mobile-theme="orange"]')), ['#25252A', '#1D1D22']],
+    ['orange', appCss.slice(appCss.indexOf(':root[data-mobile-theme="orange"]'), appCss.indexOf(':root[data-mobile-theme="pink"]')), ['#FFFFFF', '#F7F9FC']],
+    ['pink', appCss.slice(appCss.indexOf(':root[data-mobile-theme="pink"]'), appCss.indexOf(':root[data-mobile-theme="lavender"]')), ['#FFFFFF', '#F7F9FC']],
+    ['lavender', appCss.slice(appCss.indexOf(':root[data-mobile-theme="lavender"]'), appCss.indexOf(':root[data-mobile-theme="mint"]')), ['#FFFFFF', '#F7F9FC']],
+    ['mint', appCss.slice(appCss.indexOf(':root[data-mobile-theme="mint"]'), appCss.indexOf(':root[data-mobile-theme="peach"]')), ['#FFFFFF', '#F7F9FC']],
+    ['peach', appCss.slice(appCss.indexOf(':root[data-mobile-theme="peach"]'), appCss.indexOf('[data-mobile-theme-bridge]')), ['#FFFFFF', '#F7F9FC']],
+  ];
+  for (const [themeName, block, pillStops] of disconnectThemeBlocks) {
+    const bgExpr = readVar(block, '--m-toast-disconnect-bg');
+    const fgExpr = readVar(block, '--m-toast-disconnect-fg');
+    const bg = resolveColor(block, bgExpr);
+    const fg = resolveColor(block, fgExpr);
+    assert.equal(fg.alpha, 1, `${themeName} --m-toast-disconnect-fg must be opaque`);
+    if (themeName === 'dark') {
+      assert.ok(bg.alpha < 1, 'dark --m-toast-disconnect-bg must be translucent rather than an opaque red block');
+    }
+    for (const pillStop of pillStops) {
+      const compositedBg = compositeOver(bg.rgb, bg.alpha, parseHexRgb(pillStop));
+      const ratio = rgbContrast(fg.rgb, compositedBg);
+      assert.ok(
+        ratio >= 3,
+        `${themeName} disconnect icon (${fgExpr}) on ${bgExpr} over ${pillStop} must reach >= 3:1 (got ${ratio.toFixed(2)}:1)`,
+      );
+    }
+  }
 
   const toastStart = shellSrc.indexOf('data-slot="mobile-status-toast"');
   const toastEnd = shellSrc.indexOf('<!-- Active root tab or pushed subpage -->');

@@ -64,6 +64,8 @@
   --color-m-note-bg: var(--m-note-bg);
   --color-m-note-fg: var(--m-note-fg);
   --color-m-note-chip: var(--m-note-chip);
+  --color-m-toast-disconnect-bg: var(--m-toast-disconnect-bg);
+  --color-m-toast-disconnect-fg: var(--m-toast-disconnect-fg);
   --color-m-disabled-bg: var(--m-disabled-bg);
   --color-m-disabled-fg: var(--m-disabled-fg);
   --color-m-tile-blue: var(--m-tile-blue);
@@ -188,6 +190,8 @@
   --m-note-bg: #FFF6E5;
   --m-note-fg: #8A5A00;
   --m-note-chip: #FFE8BC;
+  --m-toast-disconnect-bg: rgba(255, 159, 10, 0.14);
+  --m-toast-disconnect-fg: var(--m-amber-text);
   --m-disabled-bg: #E9E9EB;
   --m-disabled-fg: #636368;
   --m-current-outline: rgba(0, 122, 255, 0.28);
@@ -303,6 +307,8 @@
   --m-note-bg: #2A2112;
   --m-note-fg: #F2C46B;
   --m-note-chip: #3A2C12;
+  --m-toast-disconnect-bg: rgba(227, 166, 120, 0.13);
+  --m-toast-disconnect-fg: #E3A678;
   --m-disabled-bg: #26262B;
   --m-disabled-fg: #92929A;
   --m-current-outline: rgba(61, 155, 255, 0.40);
@@ -378,6 +384,8 @@
   --m-note-bg: #FAF0D7;
   --m-note-fg: #7A5200;
   --m-note-chip: #F2DFB2;
+  --m-toast-disconnect-bg: rgba(242, 86, 29, 0.12);
+  --m-toast-disconnect-fg: var(--m-blue);
   --m-disabled-bg: #E8E1D9;
   --m-disabled-fg: #655C53;
   --m-current-outline: rgba(191, 63, 10, 0.28);
@@ -442,6 +450,8 @@
   --m-note-bg: #FAF0D7;
   --m-note-fg: #7A5200;
   --m-note-chip: #F2DFB2;
+  --m-toast-disconnect-bg: rgba(233, 84, 127, 0.13);
+  --m-toast-disconnect-fg: var(--m-blue);
   --m-disabled-bg: #F1E2E8;
   --m-disabled-fg: #7A5662;
   --m-current-outline: rgba(176, 36, 90, 0.28);
@@ -506,6 +516,8 @@
   --m-note-bg: #FBEDE0;
   --m-note-fg: #844516;
   --m-note-chip: #F3D9C0;
+  --m-toast-disconnect-bg: rgba(123, 108, 224, 0.13);
+  --m-toast-disconnect-fg: var(--m-blue);
   --m-disabled-bg: #E6E1F3;
   --m-disabled-fg: #655F7C;
   --m-current-outline: rgba(82, 66, 184, 0.28);
@@ -570,6 +582,8 @@
   --m-note-bg: #FBF1DF;
   --m-note-fg: #7A4E0C;
   --m-note-chip: #F3DFBE;
+  --m-toast-disconnect-bg: rgba(196, 122, 28, 0.14);
+  --m-toast-disconnect-fg: var(--m-amber-text);
   --m-disabled-bg: #D8EAE3;
   --m-disabled-fg: #48645A;
   --m-current-outline: rgba(21, 130, 99, 0.30);
@@ -634,6 +648,8 @@
   --m-note-bg: #FEF4D9;
   --m-note-fg: #804E10;
   --m-note-chip: #FCE5AE;
+  --m-toast-disconnect-bg: rgba(204, 98, 156, 0.13);
+  --m-toast-disconnect-fg: #9E4474;
   --m-disabled-bg: #EAE2F3;
   --m-disabled-fg: #665D80;
   --m-current-outline: rgba(14, 167, 247, 0.34);

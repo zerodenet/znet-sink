@@ -8,7 +8,7 @@
 		mobileApp,
 		resolveMobileLivePollingScope,
 		resolveMobileToastIconTone,
-		type MobileToastTone,
+		type MobileToastIconTone,
 	} from '$lib/features/mobile-v2/state.svelte';
 	import { mobileOnboarding } from '$lib/features/mobile-v2/onboarding.svelte';
 	import { mobileTheme } from '$lib/features/mobile-v2/theme.svelte';
@@ -313,10 +313,11 @@
 		}
 	});
 
-	const MOBILE_TOAST_TILE_CLASSES: Record<MobileToastTone, string> = {
+	const MOBILE_TOAST_TILE_CLASSES: Record<MobileToastIconTone, string> = {
 		success: 'bg-[#E7F8EE] text-[#1F9D4D] m-dark:bg-[#143020] m-dark:text-[#4AE07A]',
 		info: 'bg-[#E8F1FF] text-[#007AFF] m-dark:bg-[#0F2440] m-dark:text-[#3D9BFF]',
 		off: 'bg-[#EDF0F5] text-[#647082] m-dark:bg-[#2B2D35] m-dark:text-[#AEB6C4]',
+		disconnect: 'bg-m-toast-disconnect-bg text-m-toast-disconnect-fg',
 		error: 'bg-[#FFECEA] text-[#D70015] m-dark:bg-[#3A1715] m-dark:text-[#FF5A50]',
 		progress: 'bg-transparent text-m-blue',
 	};
@@ -547,7 +548,7 @@
 										stroke-linecap="round"
 									/>
 								</svg>
-							{:else if iconTone === 'error'}
+							{:else if iconTone === 'error' || iconTone === 'disconnect'}
 								<svg width="14" height="14" viewBox="0 0 24 24" fill="none" class="block">
 									<path d="M12 7.2v5.8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" />
 									<circle cx="12" cy="16.8" r="1.35" fill="currentColor" />

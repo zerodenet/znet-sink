@@ -161,6 +161,7 @@ export type ConnProtocolFilter = 'all' | 'tcp' | 'udp' | 'dns';
 export type ConnectionVisualState = 'disconnected' | 'connecting' | 'connected';
 
 export type MobileToastTone = 'success' | 'info' | 'off' | 'error' | 'progress';
+export type MobileToastIconTone = MobileToastTone | 'disconnect';
 
 export type SubscriptionSyncStage =
   | 'fetching_config'
@@ -2291,9 +2292,9 @@ export function createMobileToastPayload(
 
 export function resolveMobileToastIconTone(
   toast: Pick<MobileToast, 'tone' | 'message'>,
-): MobileToastTone {
+): MobileToastIconTone {
   if (toast.tone === 'off' && toast.message.trim() === '代理连接已断开') {
-    return 'error';
+    return 'disconnect';
   }
   return toast.tone;
 }
