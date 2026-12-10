@@ -6959,8 +6959,8 @@ test('Kubai top status toast: tone inference, 3s lifecycle, top-center visual co
     const fg = resolveColor(block, fgExpr);
     assert.equal(fg.alpha, 1, `${themeName} --m-toast-disconnect-fg must be opaque`);
     if (themeName === 'light') {
-      assert.equal(bgExpr, '#EDF0F5', 'light --m-toast-disconnect-bg must match the original off tile background');
-      assert.equal(fgExpr, '#647082', 'light --m-toast-disconnect-fg must match the original off icon colour');
+      assert.equal(bgExpr, '#FFECEA', 'light --m-toast-disconnect-bg must match the light error tile background');
+      assert.equal(fgExpr, '#D70015', 'light --m-toast-disconnect-fg must match the light error icon colour');
     } else if (themeName === 'dark') {
       assert.equal(bgExpr, '#2B2D35', 'dark --m-toast-disconnect-bg must match the original dark off tile background');
       assert.equal(fgExpr, '#AEB6C4', 'dark --m-toast-disconnect-fg must match the original dark off icon colour');
