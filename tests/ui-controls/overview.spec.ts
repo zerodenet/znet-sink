@@ -177,15 +177,17 @@ test('high-frequency overview widgets render cleanly and support dashboard editi
   }
   await page.setViewportSize({ width: 1200, height: 860 });
 
-  // Open dashboard editor, enable optional widgets, reorder, and save.
+  // Open dashboard editor, hide network summary, enable optional widgets, and save.
   await page.getByRole('button', { name: '编辑仪表盘' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText('编辑概览仪表盘');
+  await dialog.getByRole('switch', { name: '显示 出口网络与自测' }).click();
   await dialog.getByRole('switch', { name: '显示 流量排行' }).click();
   await dialog.getByRole('switch', { name: '显示 节点延迟分布' }).click();
   await dialog.getByRole('button', { name: '保存布局' }).click();
   await expect(dialog).toHaveCount(0);
 
+  await expect(page.getByRole('region', { name: '网络检查摘要' })).toHaveCount(0);
   await expect(page.getByRole('region', { name: '流量排行' })).toContainText('cdn.jsdelivr.net');
   await expect(page.getByRole('region', { name: '节点延迟分布' })).toContainText('最快 18 ms');
 
@@ -194,6 +196,7 @@ test('high-frequency overview widgets render cleanly and support dashboard editi
   const editor = page.getByRole('dialog');
   await editor.getByRole('button', { name: '恢复默认' }).click();
   await editor.getByRole('button', { name: '保存布局' }).click();
+  await expect(page.getByRole('region', { name: '网络检查摘要' })).toBeVisible();
   await expect(page.getByRole('region', { name: '流量排行' })).toHaveCount(0);
 });
 

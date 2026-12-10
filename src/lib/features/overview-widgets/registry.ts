@@ -1,6 +1,7 @@
 import type { AppUiPageConfig } from '$lib/types/app-config';
 
 export type OverviewWidgetId =
+  | 'network_summary'
   | 'kpi_strip'
   | 'traffic_trend'
   | 'outbound_connections'
@@ -29,6 +30,14 @@ export interface OverviewWidgetMeta {
  * stored in `AppConfig.ui.pages`.
  */
 export const OVERVIEW_WIDGET_REGISTRY: readonly OverviewWidgetMeta[] = [
+  {
+    id: 'network_summary',
+    title: '出口网络与自测',
+    description: '当前出口 IP 与归属地、DNS 接管模式、运行自测状态与手动网络检查',
+    span: 'full',
+    defaultVisible: true,
+    tier: 'high',
+  },
   {
     id: 'kpi_strip',
     title: '关键指标速览',

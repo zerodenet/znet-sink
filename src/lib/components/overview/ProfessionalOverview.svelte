@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import { Activity, ChevronRight, CircleCheck, Globe, RefreshCw, SlidersHorizontal, TriangleAlert } from '@lucide/svelte';
+  import { ChevronRight, SlidersHorizontal, TriangleAlert } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import FieldSelect from '$lib/components/ui/select/field-select.svelte';
   import * as SegmentedControl from '$lib/components/AppSegmentedControl';
@@ -19,6 +19,7 @@
   import OverviewDialogs from './OverviewDialogs.svelte';
   import OverviewWidgetEditorDialog from './OverviewWidgetEditorDialog.svelte';
   import UptimeClock from './UptimeClock.svelte';
+  import NetworkSummaryCard from './widgets/NetworkSummaryCard.svelte';
   import OverviewKpiStrip from './widgets/OverviewKpiStrip.svelte';
   import DonutDistributionCard from './widgets/DonutDistributionCard.svelte';
   import DnsQueriesCard from './widgets/DnsQueriesCard.svelte';
@@ -171,24 +172,25 @@
     </section>
   {/if}
 
-  <div class="network-line" aria-label="网络检查摘要">
-    <div class="network-summary"><span class="label">本地网络</span><div class="network-identity" title={network.error ?? network.description}>
-      {#if network.ip && !network.error && !network.loading}
-        {#if network.countryCode}<span class="network-flag fi fi-{network.countryCode}" role="img" aria-label={`国旗 ${network.countryCode.toUpperCase()}`}></span>{:else}<Globe size={15} aria-label="地区未知" />{/if}
-      {/if}
-      <div class="network-address"><strong class="mono">{network.loading ? '检测中…' : network.error ? '检测失败' : network.ip || '待检测'}</strong>
-        {#if network.ip && !network.error && !network.loading}<span class="network-location">{network.location || '地区未知'}</span>{/if}
-      </div>
-    </div><span class="separator"></span><button data-slot="surface-button" class="dns-link" onclick={() => openChecks('dns')}>{!model.tunConfirmed ? 'DNS 待确认' : !model.tunSnapshot?.enabled ? 'TUN DNS 未接管' : model.tunSnapshot.dnsHijack ? model.tunSnapshot.fakeIpEnabled ? 'Fake-IP' : 'Real DNS' : '系统 DNS'}<ChevronRight size={11}/></button>{#if showHostLoadPill && model.hostLoad}<span class="separator"></span><button data-slot="surface-button" class="dns-link host-load-link" onclick={() => openChecks('host')} title={`宿主机负载 · CPU ${model.hostLoad.cpuLabel} · 内存 ${model.hostLoad.memoryLabel} · 内核 ${model.hostLoad.processRssLabel}`}><Activity size={12}/>{model.hostLoad.summary}<ChevronRight size={11}/></button>{/if}</div>
-    <div class="check-actions"><button data-slot="surface-button" class="checks-link" class:warning={model.findings.length > 0} class:passed={model.selfTestPassed} onclick={() => openChecks('checks')}>{#if model.findings.length}<TriangleAlert size={12}/>{attentionCount} 项需关注{:else if model.selfTestPassed}<CircleCheck size={12}/>自测通过{:else}<RefreshCw size={12}/>自测待确认{/if}</button><Button variant="ghost" size="sm" onclick={actions.refresh} disabled={refreshing || busy || network.loading}><RefreshCw size={12} class={refreshing ? 'animate-spin' : ''}/>{refreshing ? '检测中' : '检查网络'}</Button></div>
-  </div>
-
   {#if widgets.length > 0}
     <div class="widget-grid" aria-label="观测组件">
       {#each widgets as widgetId (widgetId)}
         {@const meta = getWidgetMeta(widgetId)}
         <div class="widget-slot" class:span-full={meta.span === 'full'} class:span-third={meta.span === 'third'}>
-          {#if widgetId === 'kpi_strip'}
+          {#if widgetId === 'network_summary'}
+            <NetworkSummaryCard
+              {model}
+              {network}
+              {attentionCount}
+              showHostLoad={showHostLoadPill}
+              {refreshing}
+              {busy}
+              onOpenDns={() => openChecks('dns')}
+              onOpenChecks={() => openChecks('checks')}
+              onOpenHost={() => openChecks('host')}
+              onRefresh={actions.refresh}
+            />
+          {:else if widgetId === 'kpi_strip'}
             <OverviewKpiStrip
               {model}
               speedHistory={widgetData.speedHistory}
@@ -276,8 +278,6 @@
   .core-controls :global(.core-meta-row:nth-child(1)) { grid-column:1/-1; grid-row:1; }
   .core-controls :global(.core-meta-row:nth-child(2)) { grid-column:1/-1; grid-row:2; }
   .policy-shortcut { display:flex; flex-direction:column; text-align:left; gap:4px; min-width:0; font-size:11.5px; border-top:1px solid var(--border); margin-top:auto; padding:8px 4px 2px; margin-inline:-4px; border-radius:0 0 6px 6px; cursor:pointer; transition:background .12s ease; }.policy-shortcut:hover { background:var(--muted); }.policy-heading, .policy-selection { display:flex; align-items:center; justify-content:space-between; gap:8px; width:100%; min-width:0; }.policy-heading { color:var(--muted-foreground); font-size:11px; }.policy-heading > span:last-child { display:flex; align-items:center; gap:2px; }.policy-selection strong { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }.policy-selection > span { color:var(--muted-foreground); flex-shrink:0; font-variant-numeric:tabular-nums; }.policy-shortcut .danger, .danger { color:var(--destructive); }
-  .network-identity { display:flex; align-items:center; gap:8px; min-width:0; }.network-flag { width:20px; height:15px; border-radius:2px; flex-shrink:0; }.network-address { display:flex; flex-direction:column; gap:1px; min-width:0; }.network-location { color:var(--muted-foreground); font-size:11px; overflow-wrap:anywhere; }.network-summary { min-width:0; }.network-address .mono { overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
-  .network-line { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px; padding:8px 14px; background:var(--card); border:1px solid var(--border); border-radius:10px; font-size:11.5px; flex-shrink:0; }.network-summary, .check-actions { display:flex; align-items:center; gap:10px; }.network-summary strong { font-size:12px; font-weight:600; }.mono { font-family:var(--font-mono); }.separator { height:14px; width:1px; background:var(--border); }.dns-link, .checks-link { display:inline-flex; align-items:center; gap:4px; padding:3px 6px; border-radius:5px; cursor:pointer; transition:background .12s ease, color .12s ease; }.dns-link:hover, .checks-link:hover { background:var(--muted); color:var(--foreground); }.dns-link { color:var(--muted-foreground); }.host-load-link { font-variant-numeric:tabular-nums; }.checks-link { color:var(--muted-foreground); }.checks-link.passed { color:var(--success); }.checks-link.warning { color:var(--warning); }
   .widget-grid { display:grid; grid-template-columns:repeat(6, minmax(0, 1fr)); gap:12px; align-items:stretch; }
   .widget-slot { min-width:0; display:flex; flex-direction:column; }
   .widget-slot > :global(*) { flex:1; }
@@ -288,6 +288,6 @@
   .load-error, .empty-link { margin:4px 0 0; font-size:11px; color:var(--destructive); }.empty-link, .load-error button { color:var(--primary); cursor:pointer; }
   button:focus-visible { outline:2px solid var(--ring); outline-offset:3px; }
   @media(max-width:920px) { .widget-slot.span-third { grid-column:span 3; } }
-  @media(max-width:760px) { .control-grid { grid-template-columns:1fr 1fr; }.control-grid > :global(.feature-card) { grid-column:1/-1; }.profile-control > :global(*) { max-width:150px; }.network-summary { flex-wrap:wrap; gap:7px; }.issue-bar { flex-wrap:wrap; }.widget-slot.span-third { grid-column:1 / -1; } }
+  @media(max-width:760px) { .control-grid { grid-template-columns:1fr 1fr; }.control-grid > :global(.feature-card) { grid-column:1/-1; }.profile-control > :global(*) { max-width:150px; }.issue-bar { flex-wrap:wrap; }.widget-slot.span-third { grid-column:1 / -1; } }
   @media(max-width:480px) { .control-grid { grid-template-columns:1fr; }.profile-control > :global(*) { max-width:120px; }.profile-control .label { display:none; } }
 </style>
