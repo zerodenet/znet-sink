@@ -1,8 +1,20 @@
 import { test, expect, type Page } from '@playwright/test';
+import {
+  LONG_RELEASE_NOTES,
+  SHORT_RELEASE_NOTES,
+  UNSAFE_RELEASE_NOTES,
+} from './release-notes-fixtures';
 
 interface PolishFixtureCall {
   command: string;
   args?: Record<string, unknown>;
+}
+
+interface FixtureClientRelease {
+  version: string;
+  publishedAt?: string | null;
+  notes: string | null;
+  notesTruncated?: boolean;
 }
 
 async function openUiPolishFixture(
@@ -37,6 +49,7 @@ async function openUiPolishFixture(
     appBypassPackages?: string[];
     probeFixture?: boolean;
     forceGuide?: boolean;
+    clientReleases?: FixtureClientRelease[];
   },
 ) {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -56,6 +69,7 @@ async function openUiPolishFixture(
     appBypassMode?: 'all' | 'blacklist' | 'whitelist';
     appBypassPackages?: string[];
     probeFixture?: boolean;
+    clientReleases?: FixtureClientRelease[];
   }) => {
     if (opts.dogStyle) {
       try {
@@ -321,7 +335,19 @@ async function openUiPolishFixture(
                         releaseUrl: `https://github.com/zerodenet/core/releases/tag/${tagName}`,
                       };
                     })
-                  : [],
+                  : (opts.clientReleases ?? []).map((release) => {
+                      const tagName = release.version.startsWith('v') ? release.version : `v${release.version}`;
+                      return {
+                        tagName,
+                        version: release.version.replace(/^v/, ''),
+                        channel,
+                        kernelChannel: null,
+                        publishedAt: release.publishedAt ?? null,
+                        notes: release.notes,
+                        notesTruncated: release.notesTruncated ?? false,
+                        releaseUrl: `https://github.com/zerodenet/znet-sink/releases/tag/${tagName}`,
+                      };
+                    }),
             };
             if (source === 'kernel' && holdNextKernelCatalog) {
               holdNextKernelCatalog = false;
@@ -3375,5 +3401,144 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await scanner.getByRole('button', { name: '取消', exact: true }).click();
     await expect(scanner).toBeHidden();
     expect(await callCameraFixture('trackState')).toBe('ended');
+  });
+});
+
+test.describe('ClientUpdateView release notes card', () => {
+  async function openReleaseNotes(
+    page: Page,
+    release: { version: string; notes: string | null; notesTruncated?: boolean },
+    viewport = { width: 393, height: 851 },
+  ) {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await openUiPolishFixture(page, 'client-update', {
+      appVersion: '0.0.0',
+      clientReleases: [{ ...release, publishedAt: '2026-11-17T09:50:49Z' }],
+    });
+    await page.setViewportSize(viewport);
+    await page.getByRole('button', { name: '检查更新', exact: true }).click();
+    const card = page.locator('[data-slot="card"]', { hasText: '查看更新日志' });
+    await expect(card).toBeVisible();
+    await expect(card.getByText(`v${release.version}`, { exact: true })).toBeVisible();
+    await expect(card.getByText('2026-11-17', { exact: true })).toBeVisible();
+    return card;
+  }
+
+  async function auditNotes(page: Page) {
+    return page.evaluate(() => {
+      const notes = document.getElementById('client-release-notes');
+      const scrollParents: string[] = [];
+      if (notes) {
+        for (const el of [notes, ...Array.from(notes.querySelectorAll('*'))] as HTMLElement[]) {
+          const style = getComputedStyle(el);
+          if (/(auto|scroll)/.test(style.overflowY) || el.scrollHeight > el.clientHeight + 1) {
+            if (el.tagName !== 'CODE') scrollParents.push(el.tagName);
+          }
+        }
+      }
+      const text = notes?.innerText ?? '';
+      return {
+        text,
+        scrollParents,
+        horizontalOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        images: document.querySelectorAll('#client-release-notes img, #client-release-notes script').length,
+      };
+    });
+  }
+
+  for (const { width, theme } of [
+    { width: 360, theme: 'light' },
+    { width: 393, theme: 'dark' },
+  ]) {
+    test(`long notes read as structure, preview whole blocks and expand in page (${theme}, ${width}px)`, async ({ page }) => {
+      const card = await openReleaseNotes(page, { version: '0.0.1', notes: LONG_RELEASE_NOTES }, { width, height: 851 });
+      await page.evaluate((t) => { document.documentElement.dataset.mobileTheme = t; }, theme);
+
+      const preview = await auditNotes(page);
+      expect(preview.text).not.toMatch(/(^|\n)#{1,6}\s/);
+      expect(preview.text).not.toContain('ZNet Sink v0.0.1');
+      expect(preview.text).toContain('ZNet Sink is a cross-platform desktop proxy client powered by Zero.');
+      expect(preview.text.trim().endsWith('detailed control and diagnostics.')).toBe(true);
+      expect(preview.scrollParents).toEqual([]);
+      expect(preview.horizontalOverflow).toBe(false);
+
+      const toggle = card.getByRole('button', { name: '展开全部说明' });
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      await toggle.click();
+      await expect(card.locator('#client-release-notes')).toHaveAttribute('data-release-notes', 'expanded');
+      await expect(card.getByRole('button', { name: '收起' })).toHaveAttribute('aria-expanded', 'true');
+
+      const full = await auditNotes(page);
+      expect(full.scrollParents).toEqual([]);
+      expect(full.horizontalOverflow).toBe(false);
+      expect(full.text).not.toMatch(/(^|\n)#{1,6}\s|\|---/);
+      for (const heading of ['Capabilities', 'Everyday connections', 'Downloads and getting started', 'Installation acceptance waiver']) {
+        await expect(card.getByRole('heading', { name: heading, exact: true })).toBeVisible();
+      }
+      await expect(card.getByText('Windows x86_64 · .exe (NSIS) or .msi', { exact: true })).toBeVisible();
+      const last = card.getByText(/normal installation acceptance requirements\.$/);
+      await last.scrollIntoViewIfNeeded();
+      await expect(last).toBeInViewport({ ratio: 1 });
+
+      // The external changelog link sits after the notes and stays reachable.
+      const changelog = card.getByText('查看更新日志', { exact: true });
+      await changelog.scrollIntoViewIfNeeded();
+      await expect(changelog).toBeInViewport({ ratio: 1 });
+      const lastBox = (await last.boundingBox())!;
+      const linkBox = (await changelog.boundingBox())!;
+      expect(linkBox.y).toBeGreaterThan(lastBox.y + lastBox.height);
+
+      // Collapsing from deep in the page brings the card header back into view.
+      await card.getByRole('button', { name: '收起' }).click();
+      await expect(card.locator('#client-release-notes')).toHaveAttribute('data-release-notes', 'preview');
+      await expect(card.getByText('v0.0.1', { exact: true })).toBeInViewport();
+    });
+  }
+
+  test('short notes show fully without an expand control or the duplicate version heading', async ({ page }) => {
+    const card = await openReleaseNotes(page, { version: '0.0.2-rc.202611170914', notes: SHORT_RELEASE_NOTES }, { width: 320, height: 700 });
+    const audit = await auditNotes(page);
+    expect(audit.text).not.toContain('0.0.2-rc.202611170914\n');
+    expect(audit.text.startsWith('🐛 Bug Fixes')).toBe(true);
+    await expect(card.getByRole('heading', { name: '🏠 Chores' })).toBeVisible();
+    await expect(card.getByRole('listitem')).toHaveCount(3);
+    await expect(card.getByRole('button', { name: '展开全部说明' })).toHaveCount(0);
+    expect(audit.scrollParents).toEqual([]);
+    expect(audit.horizontalOverflow).toBe(false);
+  });
+
+  test('empty notes keep the version row and say there is no description', async ({ page }) => {
+    const card = await openReleaseNotes(page, { version: '0.0.3', notes: '   \n' });
+    await expect(card.getByText('此版本未提供说明', { exact: true })).toBeVisible();
+    await expect(page.locator('#client-release-notes')).toHaveCount(0);
+    await expect(card.getByRole('button', { name: '展开全部说明' })).toHaveCount(0);
+  });
+
+  test('truncated notes point to the full changelog once fully expanded', async ({ page }) => {
+    const card = await openReleaseNotes(page, { version: '0.0.1', notes: LONG_RELEASE_NOTES, notesTruncated: true });
+    const notice = card.getByText('说明过长，此处只显示前一部分，完整内容请查看更新日志。', { exact: true });
+    await expect(notice).toHaveCount(0);
+    await card.getByRole('button', { name: '展开全部说明' }).click();
+    await expect(notice).toBeVisible();
+  });
+
+  test('remote HTML, scripts and images in notes render as inert text', async ({ page }) => {
+    const remoteRequests: string[] = [];
+    page.on('request', (request) => {
+      if (request.url().includes('release-notes-image.invalid')) remoteRequests.push(request.url());
+    });
+    const dialogs: string[] = [];
+    page.on('dialog', (dialog) => { dialogs.push(dialog.type()); void dialog.dismiss(); });
+    const card = await openReleaseNotes(page, { version: '0.0.9', notes: UNSAFE_RELEASE_NOTES }, { width: 360, height: 800 });
+    const audit = await auditNotes(page);
+    expect(audit.images).toBe(0);
+    expect(audit.text).not.toMatch(/<img|<script|onerror|onclick|javascript:/);
+    await expect(card.locator('#client-release-notes strong')).toHaveText('bold');
+    await expect(card.locator('#client-release-notes code')).toHaveText('inline <code>');
+    await expect(card.locator('#client-release-notes a')).toHaveCount(0);
+    await card.getByText('a link.', { exact: false }).click();
+    expect(await page.evaluate(() => (window as unknown as { __releaseNotesXss?: number }).__releaseNotesXss)).toBeUndefined();
+    expect(remoteRequests).toEqual([]);
+    expect(dialogs).toEqual([]);
   });
 });

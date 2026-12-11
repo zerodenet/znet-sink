@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import { getVersion } from '@tauri-apps/api/app';
 	import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-	import { CheckCircle2, Download, ExternalLink, Sparkles } from '@lucide/svelte';
+	import { CheckCircle2, ChevronDown, Download, ExternalLink, Sparkles } from '@lucide/svelte';
 	import { Card } from '$lib/components/ui/card';
 	import * as Select from '$lib/components/ui/select';
 	import { Switch } from '$lib/components/ui/switch';
@@ -26,6 +26,11 @@
 	} from '$lib/features/mobile/release-schedule';
 	import { formatMobileBytes } from '$lib/features/mobile-v2/helpers';
 	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
+	import {
+		buildReleaseNotesView,
+		type ReleaseNoteBlock,
+		type ReleaseNoteInline,
+	} from '$lib/features/mobile-v2/release-notes';
 	import { androidUpdateGateway, mobileReleaseGateway } from '$lib/services/mobile-release';
 	import { resolveInstallPermissionReturnOutcome } from '$lib/services/mobile-permissions';
 	import { openExternalUrl } from '$lib/services/platform';
@@ -191,6 +196,25 @@
 		const pad = (n: number) => String(n).padStart(2, '0');
 		return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 	});
+
+	const releaseNotes = $derived(buildReleaseNotesView(latestRelease?.notes, latestRelease?.version));
+	let releaseNotesExpanded = $state(false);
+	let releaseNotesCard = $state<HTMLElement | null>(null);
+	const releaseNotesBlocks = $derived(
+		releaseNotesExpanded || !releaseNotes.hasMore ? releaseNotes.blocks : releaseNotes.preview,
+	);
+	$effect(() => {
+		// A different release starts collapsed again.
+		void latestRelease?.tagName;
+		releaseNotesExpanded = false;
+	});
+	function toggleReleaseNotes() {
+		const collapsing = releaseNotesExpanded;
+		releaseNotesExpanded = !releaseNotesExpanded;
+		if (collapsing && releaseNotesCard && releaseNotesCard.getBoundingClientRect().top < 0) {
+			releaseNotesCard.scrollIntoView({ block: 'start' });
+		}
+	}
 
 	const isAndroid = $derived(platform?.platform === 'android');
 	const kernelFootnote = $derived.by(() => {
@@ -604,6 +628,53 @@
 		};
 	});
 </script>
+
+{#snippet releaseNoteInlines(inlines: ReleaseNoteInline[])}
+	{#each inlines as span, index (index)}
+		{#if span.kind === 'strong'}
+			<strong class="font-semibold text-m-text">{span.text}</strong>
+		{:else if span.kind === 'code'}
+			<code class="rounded bg-m-fill px-1 py-px font-mono text-[12.5px] text-m-text">{span.text}</code>
+		{:else}
+			{span.text}
+		{/if}
+	{/each}
+{/snippet}
+
+{#snippet releaseNoteBlock(block: ReleaseNoteBlock)}
+	{#if block.kind === 'heading'}
+		<p
+			role="heading"
+			aria-level={block.level + 2}
+			class="{block.level <= 2
+				? 'pt-1 text-[15px] leading-[21px] font-semibold text-m-text'
+				: 'pt-0.5 text-[14px] leading-[20px] font-semibold text-m-text'}"
+		>
+			{@render releaseNoteInlines(block.inlines)}
+		</p>
+	{:else if block.kind === 'paragraph'}
+		<p>{@render releaseNoteInlines(block.inlines)}</p>
+	{:else if block.kind === 'list'}
+		{#if block.ordered}
+			<ol class="flex list-decimal flex-col gap-1 pl-5 marker:text-m-muted">
+				{#each block.items as item, index (index)}
+					<li class={item.depth ? 'ml-4' : ''}>{@render releaseNoteInlines(item.inlines)}</li>
+				{/each}
+			</ol>
+		{:else}
+			<ul class="flex flex-col gap-1">
+				{#each block.items as item, index (index)}
+					<li class="relative pl-4 {item.depth ? 'ml-4' : ''}">
+						<span aria-hidden="true" class="absolute top-[9px] left-1 size-1 rounded-full bg-m-muted"></span>
+						{@render releaseNoteInlines(item.inlines)}
+					</li>
+				{/each}
+			</ul>
+		{/if}
+	{:else}
+		<pre class="rounded-lg bg-m-fill px-3 py-2 font-mono text-[12.5px] leading-[18px] whitespace-pre-wrap text-m-text">{block.text}</pre>
+	{/if}
+{/snippet}
 
 <div class="flex min-h-0 flex-1 flex-col overflow-hidden bg-m-bg">
 	<MobileSubHeader title="检查更新" />
@@ -1096,8 +1167,8 @@
 			<div class="shrink-0 px-8 pt-6 pb-2 text-[13px] leading-[18px] font-normal tracking-normal text-m-muted">
 				版本说明
 			</div>
-			<Card variant="mobile" class="m-divider-list mx-4 mb-0">
-				<div class="m-divider-row m-divider-inset-text px-4 py-3">
+			<Card variant="mobile" class="m-divider-list mx-4 mb-0 scroll-mt-4" bind:ref={releaseNotesCard}>
+				<div class="m-divider-row m-divider-inset-text flex flex-col px-4 py-3">
 					<div class="flex items-center justify-between gap-2">
 						<span class="font-num tnum text-[15px] leading-[20px] font-semibold text-m-text">
 							{latestVersionLabel}
@@ -1108,10 +1179,40 @@
 							</span>
 						{/if}
 					</div>
-					{#if latestRelease.notes?.trim()}
-						<p class="mt-2 max-h-[200px] overflow-y-auto whitespace-pre-wrap break-words text-[14px] leading-[21px] font-normal text-m-body">
-							{latestRelease.notes.trim()}
-						</p>
+					{#if releaseNotes.blocks.length}
+						<div
+							id="client-release-notes"
+							data-release-notes={releaseNotesExpanded ? 'expanded' : 'preview'}
+							class="mt-2 flex flex-col gap-2 text-[14px] leading-[21px] font-normal text-m-body [overflow-wrap:anywhere]"
+						>
+							{#each releaseNotesBlocks as block, index (index)}
+								{@render releaseNoteBlock(block)}
+							{/each}
+						</div>
+						{#if releaseNotes.hasMore}
+							<button
+								type="button"
+								class="-mx-2 mt-1 inline-flex min-h-[40px] items-center gap-1 self-start rounded-lg px-2 text-[14px] leading-[20px] font-medium text-m-blue-text transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+								aria-expanded={releaseNotesExpanded}
+								aria-controls="client-release-notes"
+								onclick={toggleReleaseNotes}
+							>
+								{releaseNotesExpanded ? '收起' : '展开全部说明'}
+								<ChevronDown
+									size={16}
+									strokeWidth={1.75}
+									aria-hidden="true"
+									class="flex-none transition-transform duration-150 motion-reduce:transition-none {releaseNotesExpanded ? 'rotate-180' : ''}"
+								/>
+							</button>
+						{/if}
+						{#if latestRelease.notesTruncated && (releaseNotesExpanded || !releaseNotes.hasMore)}
+							<p class="mt-2 text-[12px] leading-[18px] font-normal text-m-muted">
+								说明过长，此处只显示前一部分，完整内容请查看更新日志。
+							</p>
+						{/if}
+					{:else}
+						<p class="mt-1 text-[13px] leading-[18px] font-normal text-m-muted">此版本未提供说明</p>
 					{/if}
 				</div>
 
