@@ -433,7 +433,7 @@
 <style>
   .direction-note { margin:0; font-size:12px; color:var(--muted-foreground); }
   .endpoint-form { display: flex; flex-direction: column; min-height: 0; }
-  :global(.endpoint-editor-body) { display: flex; flex-direction: column; gap: 12px; max-height: min(62vh, 520px); overflow: auto; scrollbar-gutter: stable; }
+  :global(.endpoint-editor-body) { display: flex; flex-direction: column; gap: 12px; max-height: min(62vh, 520px); overflow: auto; }
   .base-grid { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: end; }
   .field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; color: var(--foreground); }
   .req { color: var(--destructive); }

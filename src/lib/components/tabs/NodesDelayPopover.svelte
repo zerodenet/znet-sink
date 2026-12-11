@@ -346,16 +346,6 @@
     padding-right: 2px;
   }
 
-  .delay-list::-webkit-scrollbar {
-    width: 3px;
-  }
-
-  .delay-list::-webkit-scrollbar-thumb {
-    background: var(--muted-foreground);
-    border-radius: 2px;
-    opacity: 0.3;
-  }
-
   .delay-list-item {
     display: flex;
     align-items: center;

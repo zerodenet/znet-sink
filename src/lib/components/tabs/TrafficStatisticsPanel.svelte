@@ -146,8 +146,8 @@
 <Dialog.Root bind:open={confirming}><Dialog.Content><Dialog.Header><Dialog.Title>清空所选统计？</Dialog.Title><Dialog.Description>开始新的统计周期。设备与连接继续运行；其他范围保持原值。</Dialog.Description></Dialog.Header><Dialog.Body><ul class="reset-targets">{#each plan?.targets ?? [] as target}<li><strong>{scopeLabel(target.scope)}</strong><span>{kinds.find(k=>k.kind===target.scope.kind)?.label}</span></li>{/each}</ul><p class="notice">清空这些范围全部可清空的累计指标。</p></Dialog.Body><Dialog.Footer><Button variant="outline" onclick={()=>confirming=false}>取消</Button><Button disabled={verifying} onclick={confirm}>{verifying ? '正在核对原目标' : '确认清空'}</Button></Dialog.Footer></Dialog.Content></Dialog.Root>
 <Dialog.Root bind:open={detailOpen}><Dialog.Content class="sm:max-w-[720px]"><Dialog.Header><Dialog.Title>{inspected&&view.rows[inspected] ? scopeLabel(view.rows[inspected].snapshot.scope) : '统计详情'}</Dialog.Title><Dialog.Description>独立统计平面 · 当前统计周期</Dialog.Description></Dialog.Header><Dialog.Body class="statistics-details-body">{#if inspected&&view.rows[inspected] && (!location || location.key===inspected)}<TrafficScopeDetails observation={view.rows[inspected]} stale={view.stale}/>{:else}<p>此统计范围已不存在</p>{/if}</Dialog.Body></Dialog.Content></Dialog.Root>
 <style>
-  .statistics { flex:1; overflow:auto; overflow-y:scroll; scrollbar-gutter:stable; min-width:0; padding:20px; }
-  :global(.statistics-details-body) { height:min(440px,60vh); flex-shrink:0; scrollbar-gutter:stable; }
+  .statistics { flex:1; overflow:auto; min-width:0; padding:20px; }
+  :global(.statistics-details-body) { height:min(440px,60vh); flex-shrink:0; }
   .toolbar,.tools,.actions,.kinds,.plane-controls,.sampling,.mode,.identity,.identity label,.activity,footer,footer>div { display:flex; align-items:center; gap:8px; }
   .toolbar { justify-content:space-between; flex-wrap:wrap; gap:12px; margin-bottom:12px; }
   .kinds { min-width:0; }

@@ -1000,7 +1000,6 @@
     padding: 7px;
     background: color-mix(in srgb, var(--card) 97%, var(--muted));
     font-family: var(--font-sans, sans-serif);
-    scrollbar-gutter: stable;
     overflow-anchor: none;
   }
 

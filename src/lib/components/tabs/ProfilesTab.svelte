@@ -557,7 +557,7 @@
   .search-icon { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); color: var(--muted-foreground); pointer-events: none; }
   .search-clear { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 18px; height: 18px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; line-height: 1; color: var(--muted-foreground); cursor: pointer; }
   .search-clear:hover { background: var(--muted); color: var(--foreground); }
-  .list-shell { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 14px 16px; }
+  .list-shell { flex: 1; min-height: 0; overflow: auto; padding: 14px 16px; }
   .empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 36px 16px; color: var(--muted-foreground); font-size: 12.5px; text-align: center; }
   .config-list {
     display: grid;

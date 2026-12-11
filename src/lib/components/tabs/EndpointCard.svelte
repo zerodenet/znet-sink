@@ -260,7 +260,7 @@
   .observation-source { height:16px; font-size:10px; color:var(--muted-foreground); margin-top:8px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .traffic-slot { height:140px; display:flex; flex-direction:column; justify-content:center; }
   .health-indicator { display:inline-flex; width:26px; height:26px; flex-shrink:0; align-items:center; }
-  :global(.endpoint-details-body) { height:min(440px,60vh); flex-shrink:0; scrollbar-gutter:stable; }
+  :global(.endpoint-details-body) { height:min(440px,60vh); flex-shrink:0; }
   footer { border-top:1px solid var(--border); padding-top:12px; justify-content:space-between; gap:10px; } .directions { gap:6px; } .directions>button { position:relative; gap:5px; padding:5px 9px; border-radius:6px; border:1px solid transparent; font-size:11px; font-weight:500; color:var(--muted-foreground); cursor:pointer; background:var(--muted); transition:background .12s ease, border-color .12s ease, color .12s ease; }
   :global(.policy-entry) { gap:4px; color:var(--muted-foreground); font-size:11px; }
   .detail-header-row { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; flex-wrap:wrap; padding-right:24px; }

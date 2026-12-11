@@ -534,10 +534,7 @@
   .tag, .state-tag { flex-shrink: 0; border-radius: 5px; padding: 2px 6px; background: var(--muted); color: var(--muted-foreground); font-size: 10px; font-weight: 700; }
   .state-tag.active-state { background: color-mix(in srgb, var(--primary) 12%, transparent); color: var(--primary); }
   .dialog-tabs { display: flex; gap: 4px; padding: 8px 18px 0; border-bottom: 1px solid var(--border); }
-  .dialog-content { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted-foreground) 28%, transparent) transparent; padding: 16px 18px 24px; }
-  .dialog-content::-webkit-scrollbar { width: 9px; }
-  .dialog-content::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 999px; background: color-mix(in srgb, var(--muted-foreground) 28%, transparent); background-clip: padding-box; }
-  .dialog-content::-webkit-scrollbar-track { background: transparent; }
+  .dialog-content { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 16px 18px 24px; }
   .summary-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
   .summary-card { min-width: 0; display: flex; flex-direction: column; gap: 4px; padding: 11px; border: 1px solid var(--border); border-radius: 9px; background: color-mix(in srgb, var(--muted) 45%, transparent); }
   .summary-label, .summary-card small { color: var(--muted-foreground); font-size: 10.5px; }
@@ -574,9 +571,6 @@
     .dialog-footer :global(button) { width: 100%; }
   }
   @media (max-width: 720px), (max-height: 720px) {
-    .raw-block pre { max-height: min(42dvh, 360px); overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted-foreground) 28%, transparent) transparent; }
-    .raw-block pre::-webkit-scrollbar { width: 9px; height: 9px; }
-    .raw-block pre::-webkit-scrollbar-thumb { border: 2px solid transparent; border-radius: 999px; background: color-mix(in srgb, var(--muted-foreground) 28%, transparent); background-clip: padding-box; }
-    .raw-block pre::-webkit-scrollbar-track { background: transparent; }
+    .raw-block pre { max-height: min(42dvh, 360px); overflow: auto; overscroll-behavior: contain; }
   }
 </style>
