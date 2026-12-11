@@ -130,6 +130,17 @@ test('fenced code keeps its text and ordered lists keep their kind', () => {
   assert.deepEqual(blocks[1], { kind: 'code', text: 'zero --version' });
 });
 
+test('inline code matches complete delimiter runs and preserves unmatched ticks', () => {
+  assert.deepEqual(parseReleaseNoteInlines('use ``path `quoted` end`` or `x`'), [
+    { kind: 'text', text: 'use ' },
+    { kind: 'code', text: 'path `quoted` end' },
+    { kind: 'text', text: ' or ' },
+    { kind: 'code', text: 'x' },
+  ]);
+  const unmatched = `prefix ${'`'.repeat(49_000)} suffix`;
+  assert.deepEqual(parseReleaseNoteInlines(unmatched), [{ kind: 'text', text: unmatched }]);
+});
+
 test('preview helper respects explicit budgets', () => {
   const blocks = parseReleaseNotes('para one\n\npara two\n\npara three');
   assert.equal(previewReleaseNotes(blocks, 1000, 2).length, 2);

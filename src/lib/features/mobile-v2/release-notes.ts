@@ -51,6 +51,29 @@ function stripHtml(source: string): string {
     .replace(/<\/?[A-Za-z][A-Za-z0-9-]*(\s[^<>]*)?\/?>/g, '');
 }
 
+// A code span closes on the next complete run with the same number of ticks.
+// Index runs once so long unmatched delimiters do not trigger backtracking.
+function* splitCodeSpans(source: string): Generator<{ code: boolean; text: string }> {
+  const runs = Array.from(source.matchAll(/`+/g), (run) => ({ index: run.index, length: run[0].length, close: -1 }));
+  const nextByLength = new Map<number, number>();
+  for (let i = runs.length - 1; i >= 0; i -= 1) {
+    const run = runs[i];
+    run.close = nextByLength.get(run.length) ?? -1;
+    nextByLength.set(run.length, i);
+  }
+  let start = 0;
+  for (let i = 0; i < runs.length; i += 1) {
+    const run = runs[i];
+    if (run.close < 0) continue;
+    const end = runs[run.close];
+    yield { code: false, text: source.slice(start, run.index) };
+    yield { code: true, text: source.slice(run.index + run.length, end.index) };
+    start = end.index + end.length;
+    i = run.close;
+  }
+  if (start < source.length) yield { code: false, text: source.slice(start) };
+}
+
 /** Parse inline Markdown into text / strong / code spans. Link targets are dropped. */
 export function parseReleaseNoteInlines(source: string): ReleaseNoteInline[] {
   const out: ReleaseNoteInline[] = [];
@@ -65,14 +88,12 @@ export function parseReleaseNoteInlines(source: string): ReleaseNoteInline[] {
   };
 
   // Code spans first so their contents stay literal.
-  const parts = source.split(/(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)/);
-  for (let i = 0; i < parts.length; i += 1) {
-    if (i % 3 === 1) continue;
-    if (i % 3 === 2) {
-      push('code', parts[i].trim());
+  for (const part of splitCodeSpans(source)) {
+    if (part.code) {
+      push('code', part.text.trim());
       continue;
     }
-    const text = stripHtml(parts[i])
+    const text = stripHtml(part.text)
       .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
       .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
       .replace(/\[([^\]]+)\]\[[^\]]*\]/g, '$1')
