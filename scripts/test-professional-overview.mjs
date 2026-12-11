@@ -417,8 +417,82 @@ test('Zero v2 TUN lifecycle, generation reconciliation, outbound devices, passiv
   assert.equal(degradedV2.tunReconciling, true);
   assert.equal(degradedV2.networkGeneration, '10（收敛中，已收敛 8）');
   assert.ok(degradedV2.findings.some((f) => f.title === 'TUN 网络代次正在收敛' && f.target === 'tun'));
-  assert.ok(degradedV2.findings.some((f) => f.title === '出站设备健康异常' && f.target === 'endpoints'));
+  const singleDegradedFinding = degradedV2.findings.find(
+    (f) => f.title === '出站设备健康异常' && f.target === 'endpoints',
+  );
+  assert.ok(singleDegradedFinding);
+  assert.equal(singleDegradedFinding.detail, 'Starters peer 0 连接退化');
   assert.ok(degradedV2.findings.some((f) => f.title === '节点触发被动隔离' && f.target === 'nodes'));
+});
+
+test('multi-peer degraded outbound devices distinguish peer indices and reasons without alerting awaiting_handshake', () => {
+  const macHome = buildOverview({
+    ...baseline(),
+    core: {
+      coreState: 'running',
+      outboundDevices: [
+        {
+          tag: 'MacHome',
+          peerIndex: 0,
+          state: 'degraded',
+          lastHandshakeAgeMs: 104 * 60_000,
+          endpointResolutionFailed: false,
+        },
+        {
+          tag: 'MacHome',
+          peerIndex: 1,
+          state: 'degraded',
+          lastHandshakeAgeMs: 100 * 60_000,
+          endpointResolutionFailed: false,
+        },
+        {
+          tag: 'MacHome',
+          peerIndex: 2,
+          state: 'awaiting_handshake',
+          endpointResolutionFailed: false,
+        },
+      ],
+    },
+  });
+  const finding = macHome.findings.find(
+    (f) => f.title === '出站设备健康异常' && f.target === 'endpoints',
+  );
+  assert.ok(finding);
+  assert.equal(
+    finding.detail,
+    'MacHome 有 2 个 peer 连接退化：peer 0（最近握手 104 分钟前）、peer 1（最近握手 100 分钟前）',
+  );
+  assert.equal(macHome.outboundDevices.length, 3);
+  assert.equal(macHome.outboundDevices[2].state, 'awaiting_handshake');
+
+  const mixed = buildOverview({
+    ...baseline(),
+    core: {
+      coreState: 'running',
+      outboundDevices: [
+        {
+          tag: 'MacHome',
+          peerIndex: 0,
+          state: 'endpoint_unresolved',
+          endpointResolutionFailed: true,
+        },
+        {
+          tag: 'MacHome',
+          peerIndex: 1,
+          state: 'degraded',
+          lastHandshakeAgeMs: 240_000,
+          lastAuthenticatedPacketAgeMs: 200_000,
+          endpointResolutionFailed: false,
+        },
+      ],
+    },
+  });
+  const mixedFinding = mixed.findings.find((f) => f.title === '出站设备健康异常');
+  assert.ok(mixedFinding);
+  assert.equal(
+    mixedFinding.detail,
+    'MacHome 有 2 个 peer 异常：peer 0 端点地址解析失败、peer 1 连接退化（最近握手 4 分钟前，认证包 3 分钟前）',
+  );
 });
 
 test('overview widget registry resolves defaults, filters unknown ids, and omits default overrides on save', () => {

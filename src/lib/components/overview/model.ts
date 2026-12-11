@@ -114,9 +114,62 @@ function presentHostLoad(
   };
 }
 
-function outboundDeviceIssueDetail(device: GuiOutboundDeviceHealth): string {
-  if (device.endpointResolutionFailed) return `${device.tag} 端点地址解析失败`;
-  return `${device.tag} 状态异常（连接退化）`;
+function formatDeviceAge(ageMs: number | null | undefined): string {
+  if (ageMs == null || !Number.isFinite(ageMs) || ageMs < 0) return '暂无记录';
+  if (ageMs < 1_000) return '不足 1 秒前';
+  if (ageMs < 60_000) return `${Math.floor(ageMs / 1_000)} 秒前`;
+  return `${Math.floor(ageMs / 60_000)} 分钟前`;
+}
+
+function outboundDeviceReason(device: GuiOutboundDeviceHealth): string {
+  if (device.endpointResolutionFailed) return '端点地址解析失败';
+  const details: string[] = [];
+  if (device.lastHandshakeAgeMs != null) {
+    details.push(`最近握手 ${formatDeviceAge(device.lastHandshakeAgeMs)}`);
+  }
+  if (device.lastAuthenticatedPacketAgeMs != null) {
+    details.push(`认证包 ${formatDeviceAge(device.lastAuthenticatedPacketAgeMs)}`);
+  }
+  return details.length ? `连接退化（${details.join('，')}）` : '连接退化';
+}
+
+function summarizeDegradedOutboundDevices(devices: GuiOutboundDeviceHealth[]): string {
+  const byTag = new Map<string, GuiOutboundDeviceHealth[]>();
+  for (const device of devices) {
+    const group = byTag.get(device.tag);
+    if (group) group.push(device);
+    else byTag.set(device.tag, [device]);
+  }
+  const parts: string[] = [];
+  for (const [tag, group] of byTag.entries()) {
+    const sorted = [...group].sort((a, b) => a.peerIndex - b.peerIndex);
+    if (sorted.length === 1) {
+      const dev = sorted[0];
+      parts.push(`${tag} peer ${dev.peerIndex} ${outboundDeviceReason(dev)}`);
+    } else {
+      const allDegraded = sorted.every((d) => !d.endpointResolutionFailed);
+      const header = allDegraded
+        ? `${tag} 有 ${sorted.length} 个 peer 连接退化`
+        : `${tag} 有 ${sorted.length} 个 peer 异常`;
+      const peerDetails = sorted.map((dev) => {
+        if (allDegraded) {
+          const details: string[] = [];
+          if (dev.lastHandshakeAgeMs != null) {
+            details.push(`最近握手 ${formatDeviceAge(dev.lastHandshakeAgeMs)}`);
+          }
+          if (dev.lastAuthenticatedPacketAgeMs != null) {
+            details.push(`认证包 ${formatDeviceAge(dev.lastAuthenticatedPacketAgeMs)}`);
+          }
+          return details.length
+            ? `peer ${dev.peerIndex}（${details.join('，')}）`
+            : `peer ${dev.peerIndex}`;
+        }
+        return `peer ${dev.peerIndex} ${outboundDeviceReason(dev)}`;
+      });
+      parts.push(`${header}：${peerDetails.join('、')}`);
+    }
+  }
+  return parts.join('；');
 }
 function effectiveFailureKind(outbound: PolicyOutbound | undefined): import('$lib/types/gui-api').ProbeFailureKind | undefined {
   if (!outbound || outbound.alive !== false) return undefined;
@@ -275,7 +328,7 @@ export function buildOverview(input: OverviewInput) {
   if (degradedDevices.length) {
     add(
       '出站设备健康异常',
-      degradedDevices.map(outboundDeviceIssueDetail).join('；'),
+      summarizeDegradedOutboundDevices(degradedDevices),
       'endpoints',
       'warning',
     );
