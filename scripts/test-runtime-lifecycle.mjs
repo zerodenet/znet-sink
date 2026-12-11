@@ -44,7 +44,8 @@ assert.ok(
   trafficSampler.includes('TRAFFIC_RATE_SAMPLE_EVENT')
     && trafficSampler.includes('app.emit_to("main", TRAFFIC_RATE_SAMPLE_EVENT')
     && trafficSampler.includes('app.emit_to(TRAFFIC_BALL_LABEL, TRAFFIC_RATE_SAMPLE_EVENT')
-    && coreEventsService.includes('overviewData.applyTrafficRateSample(event.payload)')
+    && coreEventsService.includes('TRAFFIC_RATE_SAMPLE_EVENT')
+    && coreEventsService.includes('overviewData.applyTrafficRateSample(')
     && trafficBallPage.includes("listen<TrafficRateSample>('traffic:rate-sampled'")
     && !trafficBallPage.includes("listen<Record<string, unknown>>('traffic.sampled'"),
   'overview and traffic ball must consume the same Rust-calculated rate sample',

@@ -54,6 +54,10 @@ pub async fn system_proxy_enable(
     .await?;
 
     network_probe::emit_host_network_changed(&app_handle, "system_proxy.enabled");
+    crate::services::runtime_state::schedule_refresh(
+        &app_handle,
+        crate::services::runtime_state::RefreshScope::Full,
+    );
     Ok(status)
 }
 
@@ -83,6 +87,10 @@ pub async fn system_proxy_disable(
     .await?;
 
     network_probe::emit_host_network_changed(&app_handle, "system_proxy.disabled");
+    crate::services::runtime_state::schedule_refresh(
+        &app_handle,
+        crate::services::runtime_state::RefreshScope::Full,
+    );
     Ok(status)
 }
 
@@ -115,6 +123,10 @@ pub async fn system_proxy_reset(
     )
     .await?;
     network_probe::emit_host_network_changed(&app_handle, "system_proxy.reset");
+    crate::services::runtime_state::schedule_refresh(
+        &app_handle,
+        crate::services::runtime_state::RefreshScope::Full,
+    );
     Ok(status)
 }
 

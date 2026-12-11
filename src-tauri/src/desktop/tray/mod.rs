@@ -82,11 +82,63 @@ pub(crate) struct TrayMenuItems {
 /// Called from the frontend whenever connection or process state changes
 /// so the system-tray icon always reflects reality (e.g.
 /// "ZNet Sink · 服务中") without the user opening the window.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sync_from_host(
+    app: &tauri::AppHandle,
+    domain: &AppState,
+    running: bool,
+    system_proxy_enabled: bool,
+    tun_enabled: bool,
+    system_proxy_owned: bool,
+    proxy_status_known: bool,
+    proxy_mode: Option<String>,
+) {
+    let Some(menu) = app.try_state::<TrayMenuItems>() else {
+        return;
+    };
+    apply_tray_status(
+        app,
+        menu.inner(),
+        domain,
+        running,
+        system_proxy_enabled,
+        tun_enabled,
+        system_proxy_owned,
+        proxy_status_known,
+        proxy_mode,
+    );
+}
+
 #[tauri::command]
 pub(crate) fn tray_update_status(
     app: tauri::AppHandle,
     menu: tauri::State<'_, TrayMenuItems>,
     domain: tauri::State<'_, AppState>,
+    running: bool,
+    system_proxy_enabled: bool,
+    tun_enabled: bool,
+    system_proxy_owned: bool,
+    proxy_status_known: bool,
+    proxy_mode: Option<String>,
+) {
+    apply_tray_status(
+        &app,
+        menu.inner(),
+        domain.inner(),
+        running,
+        system_proxy_enabled,
+        tun_enabled,
+        system_proxy_owned,
+        proxy_status_known,
+        proxy_mode,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_tray_status(
+    app: &tauri::AppHandle,
+    menu: &TrayMenuItems,
+    domain: &AppState,
     running: bool,
     system_proxy_enabled: bool,
     tun_enabled: bool,
@@ -121,8 +173,8 @@ pub(crate) fn tray_update_status(
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .set_status(&status_summary);
-    apply_live_diff(&app, &menu, diff);
-    update_style(&app, presentation.rate_style);
+    apply_live_diff(app, menu, diff);
+    update_style(app, presentation.rate_style);
 
     let _ = menu.status.set_text(format!("状态：{status_summary}"));
     let _ = menu.profile.set_text(format!(

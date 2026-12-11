@@ -114,6 +114,10 @@ pub async fn connect(
     }
 
     network_probe::emit_host_network_changed(&app_handle, "system_proxy.enabled");
+    crate::services::runtime_state::schedule_refresh(
+        &app_handle,
+        crate::services::runtime_state::RefreshScope::Full,
+    );
     Ok(status)
 }
 
@@ -130,6 +134,10 @@ pub async fn disconnect(
 
     let status = build_status(state.inner(), "disconnected", None).await?;
     network_probe::emit_host_network_changed(&app_handle, "system_proxy.disabled");
+    crate::services::runtime_state::schedule_refresh(
+        &app_handle,
+        crate::services::runtime_state::RefreshScope::Full,
+    );
     Ok(status)
 }
 

@@ -24,6 +24,7 @@ async function harness(environment = {}, { ready = true } = {}) {
     guiSetProxyMode: async (mode,_restart,globalOutbound)=>{await command('mode',()=>{state.mode.currentMode=mode;if(globalOutbound&&!state.ignoreTarget)state.mode.globalOutbound=globalOutbound;});return copy(state.mode);},
     guiSelectPolicy: async (group,target)=>{state.calls.push('policy');if(state.wait)await state.wait;if(state.reject)return {accepted:false,message:'not accepted'};state.groups.find(item=>item.name===group).selected=target;return {accepted:true};},
     getGuiCoreOverview: async()=>({coreState:'running'}),
+    getGuiRuntimeState: undefined,
     getGuiPolicyGroups: async()=>{if(state.readFailure)throw new Error('query failed');const snapshot=copy(state.groups);if(state.groupsWait)await state.groupsWait;return snapshot;},
     getConfigProxyNodes: async()=>[], getConfigPolicyGroups:async()=>copy(state.groups),
     getGuiZeroCapabilities:async()=>({available:true,features:['query']}),
@@ -516,4 +517,65 @@ test('phase-offset live event stream never flashes stale between 5s observer tic
     assert.equal(view.ready, true, `unexpected unready flash at +${sec}s`);
   }
   assert.ok(state.connectionReads - startReads >= 2, 'periodic OS proxy poll still runs every ~10s');
+});
+
+test('host runtime:state projection enforces monotonic seq, disables frontend polling, and collapses refreshAll to one IPC', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: 500_000 });
+  const { gui, state } = await harness();
+  t.after(() => gui.destroy());
+  await gui.initialize();
+
+  const makeSnapshot = (seq, overrides = {}) => ({
+    seq,
+    sampledAtUnixMs: Date.now(),
+    eventStreamStatus: 'subscribed',
+    connection: { state: 'connected', processState: 'running', coreAvailable: true, systemProxyEnabled: true, processPid: 999 },
+    connectionError: null,
+    coreOverview: { coreState: 'running', version: '0.0.16-dev' },
+    tun: { key: 'tun', supported: true, enabled: true, desiredEnabled: true, healthy: true, addresses: ['10.66.0.1/24'] },
+    tunError: null,
+    savedTunEnabled: true,
+    proxyMode: { currentMode: 'rule', availableModes: ['rule', 'global', 'direct'] },
+    proxyModeError: null,
+    capabilities: { available: true, features: ['query', 'device_load_v1', 'dns_query_events_v1'] },
+    policyGroups: [{ name: 'auto', kind: 'urltest', selected: 'jp-01', outbounds: [{ tag: 'jp-01', type: 'vless', alive: true, delayMs: 28 }] }],
+    policyGroupsUpdatedAtUnixMs: Date.now(),
+    policyGroupsError: null,
+    configNodes: [{ tag: 'jp-01', protocol: 'vless', isSelector: false }],
+    configPolicyGroups: [{ name: 'auto', kind: 'urltest', selected: 'jp-01', outbounds: [{ tag: 'jp-01', type: 'vless' }] }],
+    ...overrides,
+  });
+
+  // Apply host push seq=5: switches store to host-driven mode and stops JS 5s polling.
+  assert.equal(gui.applyRuntimeStateSnapshot(makeSnapshot(5), 'push'), true);
+  assert.equal(gui.hostRuntimeStateActive, true);
+  assert.equal(gui.connection?.processPid, 999);
+  assert.equal(gui.coreOverview?.version, '0.0.16-dev');
+  assert.equal(gui.supportsDeviceLoad, true);
+  assert.equal(gui.supportsRecentDnsQueries, true);
+  assert.equal(gui.policyGroups[0]?.selected, 'jp-01');
+
+  // Out-of-order older seq=4 or duplicate seq=5 must be ignored.
+  assert.equal(gui.applyRuntimeStateSnapshot(makeSnapshot(4, { coreOverview: { coreState: 'stopped', version: 'stale' } }), 'pull'), false);
+  assert.equal(gui.applyRuntimeStateSnapshot(makeSnapshot(5, { coreOverview: { coreState: 'stopped', version: 'dup' } }), 'push'), false);
+  assert.equal(gui.coreOverview?.version, '0.0.16-dev');
+
+  // Advancing timers must not trigger legacy frontend RuntimeStatusObserver polling.
+  const readsBeforeTimers = state.connectionReads;
+  t.mock.timers.tick(35_000);
+  await settled();
+  assert.equal(state.connectionReads, readsBeforeTimers);
+
+  // statusTick must not trigger redundant 7-IPC refreshRuntimeState cascade while host projection is active.
+  gui.refreshOnTick(99);
+  await settled();
+  assert.equal(state.connectionReads, readsBeforeTimers);
+
+  // syncTrayStatus must not bounce redundant trayUpdateStatus IPC back to Rust while host owns tray sync.
+  state.tray = null;
+  gui.syncTrayStatus();
+  assert.equal(state.tray, null);
+  // Explicit recovery dialog still forces tray re-sync on macOS check menu item click.
+  gui.openSystemProxyRecovery();
+  assert.ok(state.tray !== null);
 });

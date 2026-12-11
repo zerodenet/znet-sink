@@ -5,7 +5,8 @@ import type { CoreProcessStatus, CoreCallResult, CoreEndpoint, CoreEventSubscrip
 import type { AppConfig, AppConfigPatch, KernelSettingsExportResult } from '$lib/types/app-config';
 import type { LogEntry, LogAppend, LogPage, LogQuery } from '$lib/types/logs';
 import type { GuiCapabilitySnapshot, InteractionSurfaceSnapshot } from '$lib/types/capability';
-import type { ClientCoreSnapshot, ClientScope, NodeScreenSnapshot, ConfigProxyNode, SelfTestSnapshot, ConnectionStatus, ProxyModeStatus, CoreOverview, TrafficStats, PolicyGroup, PolicyOutbound, ProxyMode, GuiCoreHealth, GuiOutboundDeviceHealth, GuiDeviceLoadSnapshot, GuiDnsQueryFilter, GuiDnsQueryRecord, GuiZeroCapabilities, GuiFeatureStatus, GuiPolicySelectionResult, GuiConnectionList, GuiConnectionItem, GuiConnectionCloseResult } from '$lib/types/gui-api';
+import type { ClientCoreSnapshot, ClientScope, NodeScreenSnapshot, ConfigProxyNode, SelfTestSnapshot, ConnectionStatus, ProxyModeStatus, CoreOverview, GuiRuntimeStateSnapshot, TrafficStats, PolicyGroup, PolicyOutbound, ProxyMode, ProbeFailureKind, GuiCoreHealth, GuiOutboundDeviceHealth, GuiDeviceLoadSnapshot, GuiDnsQueryFilter, GuiDnsQueryRecord, GuiZeroCapabilities, GuiFeatureStatus, GuiPolicySelectionResult, GuiConnectionList, GuiConnectionItem, GuiConnectionCloseResult, GuiTunStatus } from '$lib/types/gui-api';
+import type { GuiManagedTunStatus, TunConfigSource } from '$lib/types/tun';
 import type { ApplyOutcome } from '$lib/types/domain';
 import type { DnsSettingsInput } from '$lib/types/dns';
 
@@ -378,6 +379,11 @@ export async function guiSetProxyMode(mode: ProxyMode, restartCore: boolean = fa
 export async function getGuiCoreOverview(): Promise<CoreOverview> {
   const raw = await invoke<Record<string, unknown>>('gui_core_overview');
   return mapCoreOverview(raw);
+}
+
+export async function getGuiRuntimeState(force = false): Promise<GuiRuntimeStateSnapshot> {
+  const raw = await invoke<Record<string, unknown>>('gui_runtime_state', { force });
+  return mapRuntimeStateSnapshot(raw);
 }
 
 export async function getGuiTrafficStats(): Promise<TrafficStats> {
@@ -779,6 +785,71 @@ function mapTrafficStats(raw: Record<string, unknown>): TrafficStats {
   };
 }
 
+function enrichHostTunStatus(status: GuiTunStatus, savedIntent: boolean | undefined): GuiManagedTunStatus {
+  let configSource: TunConfigSource | undefined;
+  let configSourceName: string | undefined;
+
+  if (savedIntent === true) {
+    configSource = 'app';
+    configSourceName = 'ZNet-Sink';
+  } else if (status.enabled) {
+    configSource = 'runtime';
+  }
+
+  return {
+    ...status,
+    desiredEnabled: savedIntent ?? status.enabled,
+    configSource,
+    configSourceName,
+  };
+}
+
+export function mapRuntimeStateSnapshot(raw: Record<string, unknown>): GuiRuntimeStateSnapshot {
+  const savedTunEnabled = boolFrom(raw, ['savedTunEnabled', 'saved_tun_enabled']);
+  const rawConnection = raw['connection'];
+  const rawCoreOverview = raw['coreOverview'] ?? raw['core_overview'];
+  const rawTun = raw['tun'];
+  const rawProxyMode = raw['proxyMode'] ?? raw['proxy_mode'];
+  const rawCapabilities = raw['capabilities'];
+  const rawPolicyGroups = raw['policyGroups'] ?? raw['policy_groups'];
+  const rawConfigNodes = raw['configNodes'] ?? raw['config_nodes'];
+  const rawConfigPolicyGroups = raw['configPolicyGroups'] ?? raw['config_policy_groups'];
+
+  return {
+    seq: numberFrom(raw, ['seq']) ?? 0,
+    sampledAtUnixMs: numberFrom(raw, ['sampledAtUnixMs', 'sampled_at_unix_ms']) ?? Date.now(),
+    eventStreamStatus: stringFrom(raw, ['eventStreamStatus', 'event_stream_status']) ?? 'idle',
+    connection: rawConnection && typeof rawConnection === 'object' && !Array.isArray(rawConnection)
+      ? mapConnectionStatus(rawConnection as Record<string, unknown>)
+      : null,
+    connectionError: stringFrom(raw, ['connectionError', 'connection_error']) ?? null,
+    coreOverview: rawCoreOverview && typeof rawCoreOverview === 'object' && !Array.isArray(rawCoreOverview)
+      ? mapCoreOverview(rawCoreOverview as Record<string, unknown>)
+      : null,
+    tun: rawTun && typeof rawTun === 'object' && !Array.isArray(rawTun)
+      ? enrichHostTunStatus(rawTun as GuiTunStatus, savedTunEnabled)
+      : null,
+    tunError: stringFrom(raw, ['tunError', 'tun_error']) ?? null,
+    savedTunEnabled,
+    proxyMode: rawProxyMode && typeof rawProxyMode === 'object' && !Array.isArray(rawProxyMode)
+      ? mapProxyModeStatus(rawProxyMode as Record<string, unknown>)
+      : null,
+    proxyModeError: stringFrom(raw, ['proxyModeError', 'proxy_mode_error']) ?? null,
+    capabilities: rawCapabilities && typeof rawCapabilities === 'object' && !Array.isArray(rawCapabilities)
+      ? rawCapabilities as GuiZeroCapabilities
+      : null,
+    policyGroups: Array.isArray(rawPolicyGroups)
+      ? mapPolicyGroups(rawPolicyGroups as Record<string, unknown>[])
+      : [],
+    policyGroupsUpdatedAtUnixMs: numberFrom(raw, ['policyGroupsUpdatedAtUnixMs', 'policy_groups_updated_at_unix_ms']) ?? 0,
+    policyGroupsError: stringFrom(raw, ['policyGroupsError', 'policy_groups_error']) ?? null,
+    configNodes: Array.isArray(rawConfigNodes) ? rawConfigNodes as ConfigProxyNode[] : [],
+    configPolicyGroups: Array.isArray(rawConfigPolicyGroups)
+      ? mapPolicyGroups(rawConfigPolicyGroups as Record<string, unknown>[])
+      : [],
+  };
+}
+
 function mapPolicyGroups(raw: Record<string, unknown>[]): PolicyGroup[] {
   return raw.map((group) => {
     const members = valuesFromContainer(group, ['outbounds', 'members', 'targets', 'children', 'proxies', 'items']);
@@ -799,6 +870,7 @@ function mapPolicyGroups(raw: Record<string, unknown>[]): PolicyGroup[] {
             alive: boolFrom(item, ['alive', 'healthy', 'available']),
             lastCheckedUnixMs: numberFrom(item, ['lastCheckedUnixMs', 'last_checked_unix_ms']),
             lastError: stringFrom(item, ['lastError', 'last_error', 'error']),
+            failureKind: stringFrom(item, ['failureKind', 'failure_kind']) as ProbeFailureKind | undefined,
           });
           return acc;
         }, []),

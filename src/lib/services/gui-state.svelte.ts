@@ -16,6 +16,7 @@ import {
   guiSetProxyMode,
   guiSelectPolicy,
   getGuiCoreOverview,
+  getGuiRuntimeState,
   getGuiPolicyGroups,
   getConfigProxyNodes,
   getConfigPolicyGroups,
@@ -37,6 +38,8 @@ import type {
   ConnectionStatus,
   ProxyModeStatus,
   CoreOverview,
+  GuiRuntimeStateSnapshot,
+  GuiZeroCapabilities,
   PolicyGroup,
   ProxyMode,
 } from '$lib/types/gui-api';
@@ -110,9 +113,12 @@ class GuiStateStore {
   isSwitchingTun = $state(false);
   isSwitchingMode = $state(false);
   isSelectingPolicy = $state(false);
+  /** True once the Rust host `runtime:state` projection is driving this store. */
+  hostRuntimeStateActive = $state(false);
 
   private isInitialized = false;
   private lastStatusTick = -1;
+  private lastRuntimeStateSeq = 0;
   private internetSharingWarningShown = false;
   private eventStreamLive = false;
   private lastEventHeartbeatAt = 0;
@@ -263,7 +269,115 @@ class GuiStateStore {
     }
   }
 
+  private applyCapabilitiesSnapshot(caps: GuiZeroCapabilities) {
+    const features = caps?.features ?? [];
+    this.supportsTrafficStats =
+      caps.available && (features.includes('query') || features.includes('runtime_snapshot'));
+    this.supportsDeviceLoad = caps.available && features.includes('device_load_v1');
+    this.supportsRecentDnsQueries = caps.available && features.includes('dns_query_events_v1');
+    this.supportsOutboundDeviceDiagnostics =
+      caps.available && features.includes('outbound_device_diagnostics_v1');
+    this.supportsSystemStack = caps.available
+      ? features.some((f) => ['system-stack', 'stack', 'stack-status'].includes(f.toLowerCase()))
+      : null;
+    if (this.supportsDeviceLoad && !runtimeSignals.deviceLoad) {
+      void this.refreshDeviceLoad();
+    } else if (!this.supportsDeviceLoad) {
+      runtimeSignals.deviceLoad = null;
+      runtimeSignals.deviceLoadUpdatedAt = 0;
+      runtimeSignals.deviceLoadHistory = [];
+    }
+    if (this.supportsRecentDnsQueries && !runtimeSignals.recentDnsQueriesUpdatedAt) {
+      void this.refreshRecentDnsQueries(100);
+    }
+  }
+
+  /**
+   * Apply the single-owner runtime projection published by the Rust host.
+   *
+   * Guarded by the host's strictly monotonic `seq` so an older async pull can
+   * never overwrite a fresher host push. Once host push delivery is active,
+   * the legacy frontend 5s polling loop and WebView -> Rust tray bounce-back
+   * stop automatically.
+   */
+  applyRuntimeStateSnapshot(
+    snapshot: GuiRuntimeStateSnapshot,
+    source: 'push' | 'pull' = 'push',
+  ): boolean {
+    if (!snapshot || snapshot.seq <= this.lastRuntimeStateSeq) return false;
+    this.lastRuntimeStateSeq = snapshot.seq;
+    if (source === 'push' && !this.hostRuntimeStateActive) {
+      this.hostRuntimeStateActive = true;
+      this.runtimeStatusObserver.stop();
+    }
+
+    // Supersede any in-flight per-endpoint reads started before this snapshot.
+    this.connectionRefreshGate.reset();
+    this.tunStatusRefreshGate.reset();
+    this.proxyModeRefreshGate.reset();
+    this.runtimeObservation.overviewGate.reset();
+    this.runtimeObservation.capabilitiesGate.reset();
+    this.policyState.policyGroupsRefreshGate.reset();
+    this.policyState.configNodesRefreshGate.reset();
+    this.policyState.configPolicyGroupsRefreshGate.reset();
+
+    const now = Date.now();
+    this.eventStreamLive = snapshot.eventStreamStatus === 'subscribed';
+    if (this.eventStreamLive) {
+      this.lastEventHeartbeatAt = now;
+    }
+
+    this.connection = snapshot.connection;
+    this.connectionError = snapshot.connectionError;
+    if (snapshot.connection && !snapshot.connectionError) {
+      this.connectionUpdatedAt = now;
+    }
+    this.coreOverview = snapshot.coreOverview;
+    this.tunStatus = snapshot.tun;
+    this.tunStatusError = snapshot.tunError;
+    if (snapshot.savedTunEnabled !== undefined) {
+      this.savedTunEnabled = snapshot.savedTunEnabled;
+    } else if (snapshot.tun) {
+      this.savedTunEnabled = snapshot.tun.desiredEnabled;
+    }
+
+    this.proxyMode = snapshot.proxyMode;
+    this.policyState.modeError = snapshot.proxyModeError;
+    this.configNodes = snapshot.configNodes;
+    this.configPolicyGroups = snapshot.configPolicyGroups;
+    this.policyGroups = snapshot.policyGroups;
+    this.policyGroupsError = snapshot.policyGroupsError;
+    if (snapshot.policyGroupsUpdatedAtUnixMs > 0) {
+      this.policyGroupsUpdatedAt = now;
+    } else if (!snapshot.connection?.coreAvailable) {
+      this.policyGroupsUpdatedAt = 0;
+    }
+
+    if (snapshot.capabilities) {
+      this.applyCapabilitiesSnapshot(snapshot.capabilities);
+    }
+
+    // Host already synced the desktop tray directly when emitting `runtime:state`.
+    return true;
+  }
+
+  private async refreshViaHostState(force = true): Promise<boolean> {
+    if (typeof getGuiRuntimeState !== 'function') return false;
+    try {
+      const snapshot = await getGuiRuntimeState(force);
+      if (!snapshot || typeof snapshot.seq !== 'number') return false;
+      this.applyRuntimeStateSnapshot(snapshot, 'pull');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async refreshAll() {
+    if (await this.refreshViaHostState(true)) {
+      await Promise.allSettled([this.refreshSelfTest()]);
+      return;
+    }
     await Promise.allSettled([
       this.refreshSelfTest(),
       this.refreshConnectionStatus(),
@@ -280,6 +394,10 @@ class GuiStateStore {
   refreshOnTick(tick: number) {
     if (tick > 0 && tick !== this.lastStatusTick) {
       this.lastStatusTick = tick;
+      if (this.hostRuntimeStateActive) {
+        if (this.selfTest === null) void this.refreshSelfTest();
+        return;
+      }
       void this.refreshRuntimeState();
     }
   }
@@ -394,26 +512,7 @@ class GuiStateStore {
     try {
       const caps = await getGuiZeroCapabilities();
       if (!gate.canApply(request)) return;
-      const features = caps?.features ?? [];
-      this.supportsTrafficStats =
-        caps.available && (features.includes('query') || features.includes('runtime_snapshot'));
-      this.supportsDeviceLoad = caps.available && features.includes('device_load_v1');
-      this.supportsRecentDnsQueries = caps.available && features.includes('dns_query_events_v1');
-      this.supportsOutboundDeviceDiagnostics =
-        caps.available && features.includes('outbound_device_diagnostics_v1');
-      this.supportsSystemStack = caps.available
-        ? features.some((f) => ['system-stack', 'stack', 'stack-status'].includes(f.toLowerCase()))
-        : null;
-      if (this.supportsDeviceLoad && !runtimeSignals.deviceLoad) {
-        void this.refreshDeviceLoad();
-      } else if (!this.supportsDeviceLoad) {
-        runtimeSignals.deviceLoad = null;
-        runtimeSignals.deviceLoadUpdatedAt = 0;
-        runtimeSignals.deviceLoadHistory = [];
-      }
-      if (this.supportsRecentDnsQueries && !runtimeSignals.recentDnsQueriesUpdatedAt) {
-        void this.refreshRecentDnsQueries(100);
-      }
+      this.applyCapabilitiesSnapshot(caps);
     } catch {
       if (!gate.canApply(request)) return;
       // Kernel not connected yet; keep the optimistic default.
@@ -441,6 +540,10 @@ class GuiStateStore {
   }
 
   private async refreshRuntimeState() {
+    if (await this.refreshViaHostState(true)) {
+      if (this.selfTest === null) await this.refreshSelfTest();
+      return;
+    }
     await Promise.allSettled([
       this.refreshConnectionStatus(),
       this.refreshCoreOverview(),
@@ -453,6 +556,7 @@ class GuiStateStore {
   }
 
   private async refreshPolicyPanels() {
+    if (await this.refreshViaHostState(true)) return;
     await Promise.allSettled([
       this.refreshProxyMode(),
       this.refreshCoreOverview(),
@@ -461,6 +565,7 @@ class GuiStateStore {
   }
 
   private async refreshModeState() {
+    if (await this.refreshViaHostState(true)) return;
     await Promise.allSettled([
       this.refreshConnectionStatus(),
       this.refreshProxyMode(),
@@ -475,7 +580,8 @@ class GuiStateStore {
     return typeof e?.message === 'string' ? e.message : typeof e === 'string' ? e : '未知错误';
   }
 
-  syncTrayStatus() {
+  syncTrayStatus(force = false) {
+    if (this.hostRuntimeStateActive && !force) return;
     void trayUpdateStatus(
       this.isProcessRunning,
       this.isSystemProxyEnabled,
@@ -489,7 +595,7 @@ class GuiStateStore {
   openSystemProxyRecovery() {
     this.systemProxyRecoveryOpen = true;
     // macOS toggles a check menu item before dispatch. Reapply observed state.
-    this.syncTrayStatus();
+    this.syncTrayStatus(true);
   }
 
   probeNetwork() { return this.networkState.run(); }
@@ -805,6 +911,8 @@ class GuiStateStore {
 
   destroy() {
     this.isInitialized = false;
+    this.hostRuntimeStateActive = false;
+    this.lastRuntimeStateSeq = 0;
     this.runtimeStatusObserver.stop();
     this.runtimeObservation.invalidate();
     this.policyState.invalidate();

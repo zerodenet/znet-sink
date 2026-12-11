@@ -59,6 +59,7 @@ pub mod proxy_config;
 pub mod proxy_mode;
 pub mod rule_artifact;
 pub(crate) mod runtime_bridge;
+pub mod runtime_state;
 pub(crate) mod schedule_store;
 pub mod settings_transfer;
 pub mod subscription_parser;

@@ -264,6 +264,30 @@ export interface CoreOverview {
   outboundDevices?: GuiOutboundDeviceHealth[];
 }
 
+/**
+ * Single-owner runtime/control-plane projection published by the Rust host
+ * (`runtime:state` event and `gui_runtime_state` command).
+ */
+export interface GuiRuntimeStateSnapshot {
+  seq: number;
+  sampledAtUnixMs: number;
+  eventStreamStatus: string;
+  connection: ConnectionStatus | null;
+  connectionError: string | null;
+  coreOverview: CoreOverview | null;
+  tun: import('./tun').GuiManagedTunStatus | null;
+  tunError: string | null;
+  savedTunEnabled?: boolean;
+  proxyMode: ProxyModeStatus | null;
+  proxyModeError: string | null;
+  capabilities: GuiZeroCapabilities | null;
+  policyGroups: PolicyGroup[];
+  policyGroupsUpdatedAtUnixMs: number;
+  policyGroupsError: string | null;
+  configNodes: ConfigProxyNode[];
+  configPolicyGroups: PolicyGroup[];
+}
+
 export interface TrafficStats {
   uploadBytesPerSec: number;
   downloadBytesPerSec: number;

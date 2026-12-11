@@ -12,7 +12,7 @@ const snapshot = (id='engine-a',flows=[flow()]) => ({runtime:{core_instance_id:i
 // Execute actual stores and lifecycle code. Only the Tauri and sibling-feature
 // adapters are substituted; no DOM, host network, or installed kernel is used.
 async function harness() {
-  const state={generation:1,callbacks:new Map(),warnings:[],startGate:null,policyGate:null,readGate:null,reads:0,stats:[],rates:[],runtimes:[],stopCalls:0,startCalls:0,endpoint:'desktop/zero-control.sock',bindings:[],startEntered:deferred()};
+  const state={generation:1,callbacks:new Map(),warnings:[],startGate:null,policyGate:null,readGate:null,reads:0,stats:[],rates:[],runtimeStates:[],policyRefreshes:0,tunRefreshes:0,hostRuntimeStateActive:false,runtimes:[],stopCalls:0,startCalls:0,endpoint:'desktop/zero-control.sock',bindings:[],startEntered:deferred()};
   const stateRune = Object.assign(value => value, { raw: value => value });
   const context=createContext({$state:stateRune,console,Date,Map,Set,setTimeout,clearTimeout});
   const noOp=async()=>{};
@@ -20,13 +20,14 @@ async function harness() {
     startGuiEvents:async()=>{state.startCalls++;state.bindings.push(state.endpoint);state.startEntered.resolve();if(state.startGate)await state.startGate;return {generation:state.generation};},
     stopGuiEvents:async()=>{state.stopCalls++;state.generation++;},appendLog:noOp,
     getGuiObservationSnapshot:async()=>{state.reads++;return state.readGate ? await state.readGate : snapshot();},
+    mapRuntimeStateSnapshot:raw=>raw,
   };
   const adapters={
     '@tauri-apps/api/core':{invoke:async()=>null},
     '@tauri-apps/api/event':{listen:async(name,callback)=>{state.callbacks.set(name,callback);return ()=>state.callbacks.delete(name);}},
     '$lib/services/core':core,
     '$lib/services/overview-data.svelte':{overviewData:{applyStatsEvent:value=>state.stats.push(copy(value)),applyRuntimeEvent:value=>state.runtimes.push(copy(value)),applyPolicyEvent(){},applyTrafficRateSample:value=>state.rates.push(copy(value)),refreshPolicyNodes:noOp}},
-    '$lib/services/gui-state.svelte':{guiState:{refreshPolicyGroups:async()=>{if(state.policyGate)await state.policyGate;},refreshNodeStateAfterConfigChange:noOp,applyPolicyProbeCompleted(){},probeNetwork:noOp,refreshSelfTest:noOp,setEventStreamLive(){},noteEventStreamHeartbeat(){}}},
+    '$lib/services/gui-state.svelte':{guiState:{get hostRuntimeStateActive(){return state.hostRuntimeStateActive;},applyRuntimeStateSnapshot:(snap)=>{state.hostRuntimeStateActive=true;state.runtimeStates.push(copy(snap));return true;},refreshPolicyGroups:async()=>{state.policyRefreshes++;if(state.policyGate)await state.policyGate;},refreshTunStatus:async()=>{state.tunRefreshes++;},refreshNodeStateAfterConfigChange:noOp,applyPolicyProbeCompleted(){},probeNetwork:noOp,refreshSelfTest:noOp,setEventStreamLive(){},noteEventStreamHeartbeat(){}}},
     '$lib/services/toast.svelte':{warning(message){state.warnings.push(message);}},
   };
   const modules=new Map();
@@ -164,7 +165,7 @@ test('kernel installation, rollback and endpoint edits rebind the stream and res
     assert.equal(h.state.rates.length,0);
     rate({payload:{generation:h.state.generation,stable:true,sampledAtUnixMs:Date.now(),downloadBytesPerSec:12000}});
     assert.equal(h.service.status,'subscribed');assert.equal(h.state.rates.at(-1).downloadBytesPerSec,12000);
-    assert.equal(h.state.callbacks.size,7);
+    assert.equal(h.state.callbacks.size,8);
   }
 });
 
@@ -212,4 +213,19 @@ test('startup buffers early traffic rate samples until the active generation res
   await starting;
   assert.equal(h.state.rates.length,1);
   assert.equal(h.state.rates[0].downloadBytesPerSec,42000);
+});
+
+test('runtime:state host pushes hydrate guiState and suppress redundant policy/TUN fan-out queries', async () => {
+  const h=await harness();
+  await h.service.start();
+  const push=h.state.callbacks.get('runtime:state');
+  assert.ok(push);
+  push({payload:{seq:1,eventStreamStatus:'subscribed'}});
+  assert.equal(h.state.runtimeStates.length,1);
+  assert.equal(h.state.hostRuntimeStateActive,true);
+
+  h.event('policy.selected',{policyTag:'auto',selected:'jp-01'});
+  h.event('tun.statusChanged',{state:'started'});
+  assert.equal(h.state.policyRefreshes,0);
+  assert.equal(h.state.tunRefreshes,0);
 });

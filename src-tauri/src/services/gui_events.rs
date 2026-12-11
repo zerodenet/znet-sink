@@ -194,6 +194,10 @@ fn subscribe_and_forward_events(
                     match &event.payload {
                         GuiEventData::PolicyProbeCompleted(probe) => {
                             crate::services::probe::record_policy_probe_completed(&app, probe);
+                            crate::services::runtime_state::schedule_refresh(
+                                &app,
+                                crate::services::runtime_state::RefreshScope::Full,
+                            );
                         }
                         GuiEventData::PolicySelected(_) => {
                             // `policy.selected` is an authoritative runtime-state
@@ -205,6 +209,10 @@ fn subscribe_and_forward_events(
                             let _ = app.emit(
                                 crate::services::probe::CLIENT_CORE_UPDATED_EVENT,
                                 state.client_core_snapshot(),
+                            );
+                            crate::services::runtime_state::schedule_refresh(
+                                &app,
+                                crate::services::runtime_state::RefreshScope::Full,
                             );
                         }
                         GuiEventData::Connection(conn) => {
@@ -255,6 +263,10 @@ fn subscribe_and_forward_events(
                             | "stack.statusChanged"
                     ) {
                         crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app);
+                        crate::services::runtime_state::schedule_refresh(
+                            &app,
+                            crate::services::runtime_state::RefreshScope::Full,
+                        );
                         if matches!(
                             event.event_type.as_str(),
                             "tun.statusChanged" | "tun.error" | "core.statusChanged"
@@ -577,6 +589,7 @@ fn emit_status(
         crate::services::traffic_sampler::clear_runtime_traffic_state(app);
         crate::services::overview_aggregator::reset(Some(app), generation);
     }
+    crate::services::runtime_state::note_stream_status(app, status);
     emit_gui_event_status(
         app,
         GuiEventStatus {

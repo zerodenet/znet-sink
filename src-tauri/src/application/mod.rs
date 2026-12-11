@@ -270,9 +270,9 @@ pub fn run() {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             crate::services::plugins::spawn_scheduler(app.handle().clone());
 
-            // Spawn the traffic sampler so the overview chart updates live —
-            // the kernel doesn't push traffic events on its own (TODO P5).
+            // Spawn the traffic sampler and single-owner runtime state hub.
             crate::services::traffic_sampler::spawn(app.handle().clone());
+            crate::services::runtime_state::spawn(app.handle().clone());
             crate::capture::dns::spawn(app.handle().clone());
 
             Ok(())

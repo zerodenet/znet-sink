@@ -203,6 +203,16 @@ pub fn gui_overview_digest() -> crate::services::overview_aggregator::OverviewOb
 }
 
 #[tauri::command]
+pub async fn gui_runtime_state(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    force: Option<bool>,
+) -> AppResult<crate::services::runtime_state::GuiRuntimeStateSnapshot> {
+    crate::services::runtime_state::get_or_refresh(&app, state.inner(), force.unwrap_or(false))
+        .await
+}
+
+#[tauri::command]
 pub fn gui_set_detail_streams(app: AppHandle, connections: Option<bool>, dns: Option<bool>) {
     crate::services::overview_aggregator::set_detail_streams(&app, connections, dns);
 }
@@ -244,6 +254,7 @@ pub async fn gui_policy_groups(state: State<'_, AppState>) -> AppResult<Vec<GuiP
 
 #[tauri::command]
 pub async fn gui_select_policy(
+    app_handle: AppHandle,
     state: State<'_, AppState>,
     policy_tag: String,
     target_tag: String,
@@ -263,6 +274,10 @@ pub async fn gui_select_policy(
             &policy_tag,
             selected,
         )?;
+        crate::services::runtime_state::schedule_refresh(
+            &app_handle,
+            crate::services::runtime_state::RefreshScope::Full,
+        );
     }
     Ok(result)
 }
@@ -350,6 +365,10 @@ pub async fn gui_tun_enable(
         .remember_tun_state(status.enabled && !status.managed_by_config);
     crate::capture::dns::wake();
     crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
+    crate::services::runtime_state::schedule_refresh(
+        &app_handle,
+        crate::services::runtime_state::RefreshScope::Full,
+    );
     Ok(status)
 }
 
@@ -371,6 +390,10 @@ pub async fn gui_tun_recover(
         crate::capture::dns::wake();
         crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
     }
+    crate::services::runtime_state::schedule_refresh(
+        &app_handle,
+        crate::services::runtime_state::RefreshScope::Full,
+    );
     result
 }
 
@@ -394,6 +417,10 @@ pub async fn gui_tun_disable(
         crate::capture::dns::wake();
         crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
     }
+    crate::services::runtime_state::schedule_refresh(
+        &app_handle,
+        crate::services::runtime_state::RefreshScope::Full,
+    );
     result
 }
 

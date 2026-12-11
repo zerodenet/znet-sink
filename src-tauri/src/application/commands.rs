@@ -188,6 +188,7 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         gui_core_commands::gui_device_load,
         gui_core_commands::gui_recent_dns_queries,
         gui_core_commands::gui_overview_digest,
+        gui_core_commands::gui_runtime_state,
         gui_core_commands::gui_set_detail_streams,
         gui_core_commands::gui_policy_groups,
         gui_core_commands::gui_config_policy_groups,

@@ -92,6 +92,10 @@ pub async fn core_process_start(app_handle: AppHandle) -> AppResult<CoreProcessT
     .map_err(|e| AppError::internal(format!("core start task failed: {e}")))??;
 
     let tun_restore_error = restore_app_tun_best_effort(state.inner(), "start").await;
+    crate::services::runtime_state::schedule_refresh(
+        &app_handle,
+        crate::services::runtime_state::RefreshScope::Full,
+    );
     Ok(CoreProcessTransitionResponse {
         status,
         tun_restore_error,
@@ -127,6 +131,10 @@ pub(crate) async fn restart_managed(
         restore_app_tun_after_core_transition_with_desired(state.inner(), Some(desired))
             .await
             .err();
+    crate::services::runtime_state::schedule_refresh(
+        &app_handle,
+        crate::services::runtime_state::RefreshScope::Full,
+    );
     Ok(CoreProcessTransitionResponse {
         status,
         tun_restore_error,

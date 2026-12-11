@@ -1,5 +1,5 @@
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { startGuiEvents, stopGuiEvents, appendLog, getGuiObservationSnapshot } from '$lib/services/core';
+import { startGuiEvents, stopGuiEvents, appendLog, getGuiObservationSnapshot, mapRuntimeStateSnapshot } from '$lib/services/core';
 import { overviewData } from '$lib/services/overview-data.svelte';
 import { guiState } from '$lib/services/gui-state.svelte';
 import { EventLifecycleQueue } from '$lib/services/event-lifecycle';
@@ -31,6 +31,7 @@ const EVENT_NAME = 'gui:event';
 const STATUS_NAME = 'gui:event-status';
 const HOST_NETWORK_CHANGED_EVENT = 'host-network:changed';
 const TRAFFIC_RATE_SAMPLE_EVENT = 'traffic:rate-sampled';
+const RUNTIME_STATE_EVENT = 'runtime:state';
 
 // ── Exported types ──
 
@@ -84,6 +85,7 @@ class CoreEventsService {
   private _unlistenHostNetwork: UnlistenFn | null = null;
   private _unlistenTrafficRate: UnlistenFn | null = null;
   private _unlistenOverviewDigest: UnlistenFn | null = null;
+  private _unlistenRuntimeState: UnlistenFn | null = null;
   private _activeGeneration: number | null = null;
   private _lifecycle = new EventLifecycleQueue();
   private _retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -116,6 +118,7 @@ class CoreEventsService {
       && this._unlistenHostNetwork
       && this._unlistenTrafficRate
       && this._unlistenOverviewDigest
+      && this._unlistenRuntimeState
     ) {
       return;
     }
@@ -196,6 +199,19 @@ class CoreEventsService {
           },
         );
       }
+      if (!this._unlistenRuntimeState) {
+        this._unlistenRuntimeState = await listen<Record<string, unknown>>(
+          RUNTIME_STATE_EVENT,
+          (event) => {
+            if (this._stopped || !event.payload || typeof event.payload !== 'object') return;
+            guiState.noteEventStreamHeartbeat();
+            const mapped = typeof mapRuntimeStateSnapshot === 'function'
+              ? mapRuntimeStateSnapshot(event.payload)
+              : event.payload as unknown as import('$lib/types/gui-api').GuiRuntimeStateSnapshot;
+            guiState.applyRuntimeStateSnapshot?.(mapped, 'push');
+          },
+        );
+      }
 
       const sub = await startGuiEvents(events);
       if (this._startOverflow) throw new Error('Observation startup event buffer overflow; retry subscription');
@@ -261,6 +277,7 @@ class CoreEventsService {
     this._unlistenHostNetwork?.();
     this._unlistenTrafficRate?.();
     this._unlistenOverviewDigest?.();
+    this._unlistenRuntimeState?.();
     this._unlistenEvent = null;
     this._unlistenStatus = null;
     this._unlistenProcess = null;
@@ -268,6 +285,7 @@ class CoreEventsService {
     this._unlistenHostNetwork = null;
     this._unlistenTrafficRate = null;
     this._unlistenOverviewDigest = null;
+    this._unlistenRuntimeState = null;
   }
 
   /** 获取并清空待处理的连接增量事件 */
@@ -397,14 +415,18 @@ class CoreEventsService {
       if (probe?.policyTag && Array.isArray(probe.members)) {
         guiState.applyPolicyProbeCompleted(probe);
       }
-      // Refresh only policy groups instead of incrementing `statusTick`, which
-      // would otherwise fan out into connection/TUN/overview/capabilities IPCs.
-      awaitIgnore(guiState.refreshPolicyGroups());
+      // When the Rust host projection is active, it already coalesces a
+      // `runtime:state` refresh on `policy.probeCompleted`.
+      if (!guiState.hostRuntimeStateActive) {
+        awaitIgnore(guiState.refreshPolicyGroups());
+      }
       return;
     }
 
     if (eventType === 'policy.selected') {
-      awaitIgnore(guiState.refreshPolicyGroups());
+      if (!guiState.hostRuntimeStateActive) {
+        awaitIgnore(guiState.refreshPolicyGroups());
+      }
       return;
     }
 
@@ -581,7 +603,9 @@ class CoreEventsService {
       const msg = this.tunStateMessage ?? 'TUN interface error';
       showWarningToast(`TUN: ${msg}`, 5000);
     }
-    void guiState.refreshTunStatus?.();
+    if (!guiState.hostRuntimeStateActive) {
+      void guiState.refreshTunStatus?.();
+    }
   }
 
   private _handleTunError(data: unknown) {
@@ -589,7 +613,9 @@ class CoreEventsService {
     this.tunState = 'error';
     this.tunStateMessage = typeof obj['message'] === 'string' ? obj['message'] : 'TUN interface error';
     showWarningToast(`TUN 错误: ${this.tunStateMessage}`, 6000);
-    void guiState.refreshTunStatus?.();
+    if (!guiState.hostRuntimeStateActive) {
+      void guiState.refreshTunStatus?.();
+    }
   }
 
   // ── 内核进程退出（崩溃监控线程通知）──
@@ -747,7 +773,7 @@ class CoreEventsService {
       }
     }
 
-    if (policies) await guiState.refreshPolicyGroups();
+    if (policies && !guiState.hostRuntimeStateActive) await guiState.refreshPolicyGroups();
   }
 
   private async _fetchInitialState() {

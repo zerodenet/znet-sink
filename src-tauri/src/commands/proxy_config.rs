@@ -107,6 +107,10 @@ pub async fn proxy_config_set_active(
 ) -> AppResult<ApplyOutcome> {
     let outcome = proxy_config::set_active(state.inner(), id).await?;
     let _ = app.emit("proxy-configs:updated", "active");
+    crate::services::runtime_state::schedule_refresh(
+        &app,
+        crate::services::runtime_state::RefreshScope::Full,
+    );
     Ok(outcome)
 }
 
