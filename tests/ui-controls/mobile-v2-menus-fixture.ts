@@ -100,7 +100,8 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
               dns: { enabled: false, listen: '127.0.0.1:5353', fakeIpEnabled: false, servers: [] },
               localProxy: { host: '127.0.0.1', port: 7890 },
               systemProxy: {
-                tun: { enabled: false, mtu: 1500, dualStack: true, dnsHijack: true },
+                tun: { enabled: false, mtu: 1500, dualStack: true, dnsHijack: true,
+                  appBypassMode: 'all', appBypassPackages: [] },
                 localProxy: { host: '127.0.0.1', port: 7890 }, bypassRules: [],
               },
               userRouteRules: ruleSets.flatMap((rule) => rule.commonBinding ? [{ id: `route:${rule.id}`, enabled: true,

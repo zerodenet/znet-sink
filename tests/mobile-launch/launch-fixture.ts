@@ -89,7 +89,8 @@ export async function installLaunchFixture(page: Page, options: FixtureOptions =
           case 'app_config_get':
             if (holdConfig) await new Promise<void>((resolve, reject) => configRequests.push({ resolve, reject }));
             return { ui: {}, core: { urlTest: { url: 'http://example.invalid/check', toleranceMs: 50 } }, startup: {},
-              systemProxy: { tun: { enabled: false, mtu: 1500 }, localProxy: { host: '127.0.0.1', port: 7890 }, bypassRules: [] } };
+              systemProxy: { tun: { enabled: false, mtu: 1500, appBypassMode: 'all', appBypassPackages: [] },
+                localProxy: { host: '127.0.0.1', port: 7890 }, bypassRules: [] } };
           case 'gui_dns_edit_snapshot':
             return { disabled: true, dnsHijack: false, digest: 'launch-fixture-dns', config: {
               servers: { system: { type: 'system' } }, default_server: 'system', dispatch: [], answer: { type: 'real' },

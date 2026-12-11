@@ -13,6 +13,7 @@ const isMobileV2RealGraph = (importer?: string) => {
     normalized.endsWith('/MobileV2UiPolishFixture.svelte') ||
     normalized.endsWith('/mobile-v2-ui-polish-main.ts') ||
     normalized.endsWith('/mobile-v2-f3-main.ts') ||
+    normalized.endsWith('/src/lib/features/profile-removal/client.ts') ||
     normalized.includes('/src/lib/features/mobile-v2/') ||
     normalized.includes('/src/lib/components/mobile-v2/') ||
     normalized.endsWith('/src/lib/services/core-events.svelte.ts') ||

@@ -715,7 +715,9 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
 
       const trigger = page.getByRole('button', { name: '切换版本', exact: true });
       await expect(trigger).toContainText('最新');
-      await trigger.click();
+      // The mouse does not give buttons focus on macOS WebKit. Open with the
+      // keyboard so both engines exercise a real focus restoration path.
+      await trigger.press('Enter');
       const menu = page.getByRole('listbox');
       const options = menu.getByRole('option');
       await expect(options).toHaveCount(30);
@@ -1340,8 +1342,10 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(waitDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '0');
     await expect(stage.locator('[data-stage-wire="running"][data-wire-id="rule:直连->node:direct"]')).toHaveCount(1);
 
-    // Wait for 2-segment outbound (2400ms) to finish and enter waiting at destination station
-    await expect(waitDog).toHaveAttribute('data-run-phase', 'waiting', { timeout: 4000 });
+    // This upload-only flow locks a slower pace than the no-sample baseline.
+    const outboundBudget = 2 * Number(await waitDog.getAttribute('data-segment-duration-ms'));
+    expect(outboundBudget).toBeGreaterThan(0);
+    await expect(waitDog).toHaveAttribute('data-run-phase', 'waiting', { timeout: outboundBudget + 1000 });
     await expect(waitDog).toHaveAttribute('data-waiting-station', 'node:direct');
     await expect(stage).toHaveAttribute('data-waiting-dog-count', '1');
     await expect(waitDog).toHaveAttribute('opacity', '1.000');
@@ -1796,7 +1800,14 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     };
     await pushConnections([existingYt, existingIg, closedCrabFlow]);
     const closedActor = stage.locator('[data-dog-actor][data-flow-id="live-crab-closed-2"]');
-    await expect(closedActor).toHaveAttribute('data-run-phase', 'waiting', { timeout: 4000 });
+    await expect(closedActor).toHaveCount(1);
+    const closedRoute = (await closedActor.getAttribute('data-route-stations'))?.split('|') ?? [];
+    const closedSegmentMs = Number(await closedActor.getAttribute('data-segment-duration-ms'));
+    expect(closedRoute.length).toBeGreaterThan(1);
+    expect(closedSegmentMs).toBeGreaterThan(0);
+    await expect(closedActor).toHaveAttribute('data-run-phase', 'waiting', {
+      timeout: (closedRoute.length - 1) * closedSegmentMs + 1000,
+    });
     await expect(closedActor).toHaveAttribute('opacity', '1.000');
     await expect(closedActor).toHaveAttribute('data-crab-cup', 'false');
     await pushConnections([existingYt, existingIg]);
