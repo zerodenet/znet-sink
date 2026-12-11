@@ -376,6 +376,13 @@ pub fn current_digest() -> OverviewObservabilityDigest {
     build_digest_locked(&guard, crate::services::common::now_unix_ms())
 }
 
+pub fn active_flow_count() -> usize {
+    store()
+        .lock()
+        .map(|guard| guard.active_flows.len())
+        .unwrap_or(0)
+}
+
 fn ensure_generation(guard: &mut AggregatorInner, generation: u64) {
     if guard.generation != generation {
         guard.generation = generation;

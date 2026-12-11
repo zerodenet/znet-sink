@@ -105,21 +105,40 @@ impl FlowObservation {
             "connections": parsing::parse_connection_list(&snapshot.connections, 500),
         }))
     }
+
+    pub async fn traffic(&self) -> AppResult<(Value, GuiTrafficStats)> {
+        let (runtime, stats) = self.client.traffic().await.map_err(map_error)?;
+        Ok((runtime, validate_and_parse_traffic_stats(&stats)?))
+    }
 }
 
-pub(crate) async fn traffic_once(binding: &Binding) -> AppResult<(Value, GuiTrafficStats)> {
-    let mut binding = binding.clone();
-    binding.timeout = binding.timeout.min(Duration::from_millis(500));
-    let client = ObservationClient::new(ShortQueryTransport(binding));
-    let (runtime, stats) = client.traffic().await.map_err(map_error)?;
-    for field in ["bytes_up", "bytes_down", "active_sessions"] {
-        if stats.get(field).and_then(Value::as_u64).is_none() {
+fn validate_and_parse_traffic_stats(stats: &Value) -> AppResult<GuiTrafficStats> {
+    let target = stats.get("stats").unwrap_or(stats);
+    for (snake, camel) in [
+        ("bytes_up", "bytesUp"),
+        ("bytes_down", "bytesDown"),
+        ("active_sessions", "activeSessions"),
+    ] {
+        let present = target
+            .get(snake)
+            .or_else(|| target.get(camel))
+            .and_then(Value::as_u64)
+            .is_some();
+        if !present {
             return Err(AppError::internal(
                 "traffic query returned incomplete counters",
             ));
         }
     }
-    Ok((runtime, parsing::parse_stats(&stats)))
+    Ok(parsing::parse_stats(target))
+}
+
+pub(crate) async fn traffic_once(binding: &Binding) -> AppResult<(Value, GuiTrafficStats)> {
+    let mut binding = binding.clone();
+    binding.timeout = binding.timeout.min(Duration::from_millis(1_500));
+    let client = ObservationClient::new(ShortQueryTransport(binding));
+    let (runtime, stats) = client.traffic().await.map_err(map_error)?;
+    Ok((runtime, validate_and_parse_traffic_stats(&stats)?))
 }
 
 fn filter(options: Option<GuiConnectionListOptions>) -> FlowFilter {

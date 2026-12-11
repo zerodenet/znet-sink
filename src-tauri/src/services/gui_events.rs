@@ -66,6 +66,13 @@ const EVENT_RECEIVER_POLL_INTERVAL: Duration = Duration::from_millis(50);
 // active or changed (idle zero-session runtimes skip it; gaps/reconnects resync immediately).
 const ACTIVE_FLOW_RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
 const DEVICE_LOAD_FALLBACK_INTERVAL: Duration = Duration::from_secs(5);
+// Zero emits `stats.sampled` every 1s on a healthy subscription. If no kernel
+// push event arrives for 20s while request/response queries still keep the
+// socket open, or if traffic recovery queries fail 5 consecutive times, the
+// subscription itself has stalled and must be rebound.
+const PUSH_STREAM_SILENCE_REBIND: Duration = Duration::from_secs(20);
+const TRAFFIC_RECOVERY_REBIND_FAILURES: u32 = 5;
+const MAX_EVENT_CLOCK_SKEW_MS: u64 = 3_000;
 
 fn should_reconcile_active_flows(last_active_sessions: u64, flows_dirty: bool) -> bool {
     last_active_sessions > 0 || flows_dirty
@@ -76,6 +83,34 @@ fn should_retire_after_reconcile_failure(
     received_recently: bool,
 ) -> bool {
     !has_pending_requests && !received_recently
+}
+
+fn should_retire_silent_push_stream(
+    push_silence: Duration,
+    consecutive_traffic_failures: u32,
+    has_pending_requests: bool,
+) -> bool {
+    !has_pending_requests
+        && (push_silence >= PUSH_STREAM_SILENCE_REBIND
+            || consecutive_traffic_failures >= TRAFFIC_RECOVERY_REBIND_FAILURES)
+}
+
+fn snapshot_active_sessions(snapshot: &Value) -> u64 {
+    snapshot
+        .get("stats")
+        .filter(|v| !v.is_null())
+        .map(crate::kernel::zero::parsing::parse_stats)
+        .map(|stats| stats.active_sessions)
+        .unwrap_or(0)
+}
+
+/// Keep rate calculation and UI freshness checks aligned with the host wall
+/// clock even if a delayed/skewed kernel event arrives after sleep/wake.
+fn effective_traffic_sampled_at(occurred_at: Option<u64>, received_at: u64) -> u64 {
+    match occurred_at {
+        Some(ts) if ts.abs_diff(received_at) <= MAX_EVENT_CLOCK_SKEW_MS => ts,
+        _ => received_at,
+    }
 }
 
 fn subscribe_and_forward_events(
@@ -127,21 +162,15 @@ fn subscribe_and_forward_events(
             }
         };
         let mut runtime = snapshot.get("runtime").cloned().unwrap_or_default();
-        let mut last_active_sessions = snapshot
-            .get("stats")
-            .and_then(|stats| {
-                stats
-                    .get("activeSessions")
-                    .or_else(|| stats.get("active_sessions"))
-            })
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
+        let mut last_active_sessions = snapshot_active_sessions(&snapshot);
         backoff = MIN_RECONNECT_BACKOFF;
         emit_status(&app, generation, "subscribed", None, Some(snapshot));
         let mut next_active_flow_reconcile = Instant::now() + ACTIVE_FLOW_RECONCILE_INTERVAL;
         let mut flows_dirty = false;
+        let mut last_push_event_at = Instant::now();
         let mut traffic_recovery = crate::services::traffic_sampler::Recovery::new(Instant::now());
         let mut traffic_error = None;
+        let mut traffic_recovery_failures: u32 = 0;
         let mut last_device_load_at = Instant::now() - DEVICE_LOAD_FALLBACK_INTERVAL;
         let mut device_load_supported: Option<bool> = None;
 
@@ -178,6 +207,9 @@ fn subscribe_and_forward_events(
                         match resync_snapshot(&app, subscription, &observer) {
                             Ok(snapshot) => {
                                 runtime = snapshot.get("runtime").cloned().unwrap_or_default();
+                                last_active_sessions = snapshot_active_sessions(&snapshot);
+                                last_push_event_at = Instant::now();
+                                traffic_recovery_failures = 0;
                                 emit_status(&app, generation, "subscribed", None, Some(snapshot));
                                 continue;
                             }
@@ -193,6 +225,7 @@ fn subscribe_and_forward_events(
                         closed = true;
                         break;
                     }
+                    last_push_event_at = Instant::now();
                     let event = events::normalize_event(&source_event);
                     match &event.payload {
                         GuiEventData::PolicyProbeCompleted(probe) => {
@@ -243,20 +276,28 @@ fn subscribe_and_forward_events(
                         }
                         GuiEventData::TrafficStats(stats) => {
                             last_active_sessions = stats.active_sessions;
+                            traffic_recovery_failures = 0;
+                            if stats.active_sessions > 0
+                                && crate::services::overview_aggregator::active_flow_count() == 0
+                            {
+                                flows_dirty = true;
+                            }
                             // Zero already emits `stats.sampled` every second.
                             // Reuse the normalized typed payload for tray rates,
                             // traffic-ball updates and the one-off snapshot baseline
                             // instead of issuing a second periodic stats query.
-                            let sampled_at = event
-                                .occurred_at_unix_ms
-                                .unwrap_or_else(crate::services::common::now_unix_ms);
-                            traffic_recovery.pushed(
-                                Instant::now(),
-                                sampled_at,
-                                crate::services::common::now_unix_ms(),
+                            let received_at = crate::services::common::now_unix_ms();
+                            let raw_sampled_at = event.occurred_at_unix_ms.unwrap_or(received_at);
+                            let effective_sampled_at = effective_traffic_sampled_at(
+                                event.occurred_at_unix_ms,
+                                received_at,
                             );
+                            traffic_recovery.pushed(Instant::now(), raw_sampled_at, received_at);
                             crate::services::traffic_sampler::handle_stats_sample(
-                                &app, stats, sampled_at, generation,
+                                &app,
+                                stats,
+                                effective_sampled_at,
+                                generation,
                             );
                         }
                         _ => {}
@@ -331,6 +372,9 @@ fn subscribe_and_forward_events(
                     match resync_snapshot(&app, subscription, &observer) {
                         Ok(snapshot) => {
                             runtime = snapshot.get("runtime").cloned().unwrap_or_default();
+                            last_active_sessions = snapshot_active_sessions(&snapshot);
+                            last_push_event_at = Instant::now();
+                            traffic_recovery_failures = 0;
                             emit_status(&app, generation, "subscribed", None, Some(snapshot))
                         }
                         Err(error) => {
@@ -350,10 +394,32 @@ fn subscribe_and_forward_events(
             };
 
             if traffic_recovery.due(Instant::now()) {
+                if should_retire_silent_push_stream(
+                    last_push_event_at.elapsed(),
+                    traffic_recovery_failures,
+                    conn.has_pending_requests(),
+                ) {
+                    crate::services::file_logger::line(&format!(
+                        "event push stream stalled (silent={}s, traffic_recovery_failures={}) while transport remained open; retiring transport to re-subscribe",
+                        last_push_event_at.elapsed().as_secs(),
+                        traffic_recovery_failures,
+                    ));
+                    conn.retire();
+                    closed = true;
+                    break;
+                }
                 // A live transport and successful flow queries do not prove
                 // that traffic pushes are still arriving. Recover only this
-                // missing observation, without restarting the shared stream.
-                let result = tauri::async_runtime::block_on(traffic_once(&subscription.binding));
+                // missing observation without immediately tearing down the stream;
+                // fall back to the pinned connection if the short single-shot
+                // probe fails under high CPU load.
+                let result =
+                    match tauri::async_runtime::block_on(traffic_once(&subscription.binding)) {
+                        Ok(ok) => Ok(ok),
+                        Err(short_err) => {
+                            tauri::async_runtime::block_on(observer.traffic()).or(Err(short_err))
+                        }
+                    };
                 if !subscription.is_current() {
                     return Ok(());
                 }
@@ -362,6 +428,14 @@ fn subscribe_and_forward_events(
                         if !event_matches_runtime(&identity, &runtime) {
                             closed = true;
                             break;
+                        }
+                        traffic_recovery_failures = 0;
+                        last_active_sessions = stats.active_sessions;
+                        if stats.active_sessions > 0
+                            && crate::services::overview_aggregator::active_flow_count() == 0
+                        {
+                            flows_dirty = true;
+                            next_active_flow_reconcile = Instant::now();
                         }
                         crate::services::traffic_sampler::handle_stats_sample(
                             &app,
@@ -372,6 +446,7 @@ fn subscribe_and_forward_events(
                         traffic_error = None;
                     }
                     Err(error) => {
+                        traffic_recovery_failures = traffic_recovery_failures.saturating_add(1);
                         if traffic_error.as_ref() != Some(&error.message) {
                             crate::services::file_logger::line(&format!(
                                 "traffic recovery query failed: {}",
@@ -546,6 +621,15 @@ fn resync_snapshot(
 ) -> AppResult<Value> {
     let snapshot = tauri::async_runtime::block_on(observer.snapshot())?;
     if subscription.is_current() {
+        if let Some(stats_value) = snapshot.get("stats").filter(|v| !v.is_null()) {
+            let stats = crate::kernel::zero::parsing::parse_stats(stats_value);
+            crate::services::traffic_sampler::handle_stats_sample(
+                app,
+                &stats,
+                crate::services::common::now_unix_ms(),
+                subscription.generation,
+            );
+        }
         if let Some(policies) = snapshot.get("policies").filter(|v| !v.is_null()) {
             let groups = crate::kernel::zero::parsing::parse_policy_groups(policies);
             crate::services::probe::reconcile_policy_snapshot(app, &groups);
@@ -569,6 +653,10 @@ fn resync_snapshot(
                 true,
             );
         }
+        crate::services::runtime_state::schedule_refresh(
+            app,
+            crate::services::runtime_state::RefreshScope::Full,
+        );
     }
     Ok(snapshot)
 }
@@ -657,10 +745,13 @@ fn emit_status(
 #[cfg(test)]
 mod tests {
     use super::{
-        event_matches_runtime, project_for_ui, should_reconcile_active_flows,
-        should_retire_after_reconcile_failure,
+        effective_traffic_sampled_at, event_matches_runtime, project_for_ui,
+        should_reconcile_active_flows, should_retire_after_reconcile_failure,
+        should_retire_silent_push_stream, PUSH_STREAM_SILENCE_REBIND,
+        TRAFFIC_RECOVERY_REBIND_FAILURES,
     };
     use serde_json::json;
+    use std::time::Duration;
 
     #[test]
     fn unknown_gui_event_secret_canaries_are_removed_before_ui_delivery_without_hiding_metadata() {
@@ -738,5 +829,51 @@ mod tests {
         assert!(should_reconcile_active_flows(0, true));
         assert!(should_reconcile_active_flows(3, false));
         assert!(should_reconcile_active_flows(3, true));
+    }
+
+    #[test]
+    fn silent_push_stream_retires_after_threshold_unless_requests_are_in_flight() {
+        assert!(!should_retire_silent_push_stream(
+            Duration::from_secs(19),
+            0,
+            false
+        ));
+        assert!(!should_retire_silent_push_stream(
+            PUSH_STREAM_SILENCE_REBIND,
+            0,
+            true
+        ));
+        assert!(should_retire_silent_push_stream(
+            PUSH_STREAM_SILENCE_REBIND,
+            0,
+            false
+        ));
+        assert!(!should_retire_silent_push_stream(
+            Duration::from_secs(1),
+            TRAFFIC_RECOVERY_REBIND_FAILURES - 1,
+            false
+        ));
+        assert!(should_retire_silent_push_stream(
+            Duration::from_secs(1),
+            TRAFFIC_RECOVERY_REBIND_FAILURES,
+            false
+        ));
+        assert!(!should_retire_silent_push_stream(
+            Duration::from_secs(1),
+            TRAFFIC_RECOVERY_REBIND_FAILURES,
+            true
+        ));
+    }
+
+    #[test]
+    fn skewed_event_timestamp_normalizes_to_host_clock_for_rate_sampling() {
+        let now = 1_796_980_000_000_u64;
+        assert_eq!(
+            effective_traffic_sampled_at(Some(now - 500), now),
+            now - 500
+        );
+        assert_eq!(effective_traffic_sampled_at(Some(now - 15_000), now), now);
+        assert_eq!(effective_traffic_sampled_at(Some(now + 15_000), now), now);
+        assert_eq!(effective_traffic_sampled_at(None, now), now);
     }
 }
