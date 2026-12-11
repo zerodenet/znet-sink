@@ -3321,10 +3321,14 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       let releaseStream: ((stream: MediaStream) => void) | undefined;
       let track: MediaStreamTrack | undefined;
       let firstFrameReady = false;
-      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
-        value: () => {
-          firstFrameReady = false;
-          return new Promise<MediaStream>((resolve) => { releaseStream = resolve; });
+      // Replace the navigator property so WebKit never opens the real camera.
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: {
+          getUserMedia: () => {
+            firstFrameReady = false;
+            return new Promise<MediaStream>((resolve) => { releaseStream = resolve; });
+          },
         },
       });
       HTMLVideoElement.prototype.play = function () {
