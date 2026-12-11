@@ -36,7 +36,7 @@ use crate::android_bridge::{
     STOP_TIMEOUT_IN_PROGRESS,
 };
 use crate::{
-    core_version, ControlHandle, ExternalTunSpec, RawSocketDescriptor, RuntimeConfig, RuntimeOwner,
+    core_version, ControlHandle, ExternalTunSpec, RawSocketDescriptor, RuntimeOwner,
     SocketProtector, StartOptions,
 };
 
@@ -803,7 +803,7 @@ pub extern "system" fn Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nat
 pub extern "system" fn Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeNotifyNetworkChanged<
     'local,
 >(
-    mut env: JNIEnv<'local>,
+    env: JNIEnv<'local>,
     _class: JClass<'local>,
 ) -> jlong {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
