@@ -1,5 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { LONG_PROFILE_NAME, openMobileMenusFixture, type MobileMenuTheme } from './mobile-v2-menus-fixture';
+import { LONG_PROFILE_NAME, openMobileMenusFixture, seedStaticExitDraft, type MobileMenuTheme } from './mobile-v2-menus-fixture';
 
 // Mobile v2 menus share one floating grammar: --m-elev surface, --m-line hairline, soft accent
 // selected row with an accent check, no desktop scroll arrows. Width stays per menu.
@@ -83,11 +83,12 @@ test.describe('Mobile v2 menus', () => {
     await expect(page.locator('[data-active-route="root"]')).toBeVisible();
   });
 
-  test('long protocol list scrolls in place and keeps first, last and selected rows reachable', async ({ page, browserName }) => {
+  test('long protocol list scrolls in place and keeps first, last and selected rows reachable', async ({ page }) => {
+    await seedStaticExitDraft(page);
     await openMobileMenusFixture(page, { theme: 'mint', width: 360, height: 640, route: 'static-exit-proxy' });
+    await page.getByRole('button', { name: /^示例落地 A/, expanded: false }).click();
     const trigger = page.getByRole('button', { name: '静态代理协议', exact: true });
-    await trigger.scrollIntoViewIfNeeded();
-    await trigger.click();
+    await trigger.press('Enter');
     const menu = page.getByRole('listbox');
     await expectMobileMenuGrammar(page, menu);
     const options = menu.getByRole('option');
@@ -101,7 +102,7 @@ test.describe('Mobile v2 menus', () => {
     const lastLabel = ((await options.last().textContent()) ?? '').trim();
     await options.last().click();
     await expect(menu).toBeHidden();
-    await expectClickFocusRestored(trigger, browserName);
+    await expect(trigger).toBeFocused();
     await expect(trigger).toContainText(lastLabel);
   });
 
@@ -170,6 +171,7 @@ test.describe('Mobile v2 menus', () => {
   });
 
   test('keyboard-opened menu returns focus to its trigger', async ({ page }) => {
+    await seedStaticExitDraft(page);
     await openMobileMenusFixture(page, { theme: 'pink', width: 390, route: 'static-exit-proxy' });
     const trigger = page.getByRole('button', { name: '出口模式', exact: true });
     await trigger.focus();

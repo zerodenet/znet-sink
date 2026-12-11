@@ -218,6 +218,10 @@
 	});
 
 	const activeRoute = $derived(mobileNav.currentRoute);
+	const pickingStaticExitRule = $derived(
+		activeRoute?.page === 'rules' && activeRoute.params?.picker === 'static-exit' &&
+		mobileNav.currentStack.at(-2)?.page === 'static-exit-proxy',
+	);
 	const showBottomNav = $derived(mobileNav.isAtRoot);
 
 	// Sync Android system navigation bar color with docked bottom tab bar vs subpage ground.
@@ -625,6 +629,9 @@
 					<GroupDetailView groupName={activeRoute.params?.group} />
 				{:else if activeRoute.page === 'node-search'}
 					<NodeSearchView />
+				{:else if activeRoute.page === 'static-exit-proxy' || pickingStaticExitRule}
+					<!-- Keep the unsaved editor mounted while its child picker is active. -->
+					<StaticExitProxyView pickingRule={pickingStaticExitRule} />
 				{:else if activeRoute.page === 'rules'}
 					<RulesView />
 				{:else if activeRoute.page === 'rule-detail'}
@@ -665,8 +672,6 @@
 					<AdvancedSettingsView />
 				{:else if activeRoute.page === 'leak-check'}
 					<LeakCheckView initialTab={activeRoute.params?.tab} />
-				{:else if activeRoute.page === 'static-exit-proxy'}
-					<StaticExitProxyView />
 				{:else if activeRoute.page === 'battery'}
 					<BatteryView />
 				{:else if activeRoute.page === 'theme-settings'}

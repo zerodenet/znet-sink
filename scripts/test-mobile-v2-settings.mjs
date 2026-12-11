@@ -3335,12 +3335,21 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   assert.equal(defDraft.enabled, false);
   assert.equal(defDraft.mode, 'chained');
   assert.equal(defDraft.scope, 'ai-only');
-  assert.equal(defDraft.proxies.length, 2);
-  assert.equal(defDraft.proxies[0].host, '');
+  assert.deepEqual(defDraft.proxies, []);
+  assert.equal(defDraft.selectedProxyId, '');
+  assert.equal(se.validateStaticExitDraft(defDraft).ok, false, 'empty draft is a starting state, not a saveable configuration');
+  assert.deepEqual(se.buildStaticExitTopology(defDraft).edges, []);
   assert.equal(se.formatStaticExitSummary(defDraft), '未启用');
-  assert.equal(se.formatStaticExitSummary({ ...defDraft, enabled: true, mode: 'chained' }), '链式 · 原型');
-  assert.equal(se.formatStaticExitSummary({ ...defDraft, enabled: true, mode: 'direct-cn' }), '直连 · 原型');
-  assert.equal(se.formatStaticExitSummary({ ...defDraft, enabled: true, mode: 'proxy' }), '代理 · 原型');
+  const invalidEmpty = se.sanitizeStaticExitDraft({ enabled: true, proxies: [], selectedProxyId: 'missing' });
+  assert.deepEqual(invalidEmpty.proxies, []);
+  assert.equal(invalidEmpty.selectedProxyId, '');
+  assert.equal(invalidEmpty.enabled, false);
+  const first = se.createNextStaticExitProxyEntry(defDraft.proxies);
+  assert.equal(first.id, 'proxy-1');
+  const configured = { ...defDraft, enabled: true, proxies: [first], selectedProxyId: first.id };
+  assert.equal(se.formatStaticExitSummary(configured), '链式 · 原型');
+  assert.equal(se.formatStaticExitSummary({ ...configured, mode: 'direct-cn' }), '直连 · 原型');
+  assert.equal(se.formatStaticExitSummary({ ...configured, mode: 'proxy' }), '代理 · 原型');
 
   // Legacy single-entry v1 draft migrates cleanly and maps legacy mode 'direct' -> 'proxy'
   const migrated = se.sanitizeStaticExitDraft({
@@ -3355,15 +3364,17 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   assert.equal(migrated.proxies.length, 1);
   assert.equal(migrated.proxies[0].protocol, 'ssh');
   assert.equal(migrated.proxies[0].name, '自购出口');
+  assert.equal(migrated.selectedProxyId, migrated.proxies[0].id);
 
   // Multi-proxy addition and per-entry validation
-  const addedEntry = se.createNextStaticExitProxyEntry(defDraft.proxies);
+  const second = se.createNextStaticExitProxyEntry([first]);
+  const addedEntry = se.createNextStaticExitProxyEntry([first, second]);
   const multiDraft = {
     ...defDraft,
     enabled: true,
     proxies: [
-      { ...defDraft.proxies[0], host: '10.0.0.1', port: '1080' },
-      { ...defDraft.proxies[1], host: '10.0.0.2', port: '8080' },
+      { ...first, host: '10.0.0.1', port: '1080' },
+      { ...second, protocol: 'http', host: '10.0.0.2', port: '8080' },
       { ...addedEntry, protocol: 'ssh', name: 'SSH 出口 C', host: '10.0.0.3', port: '22' },
     ],
     selectedProxyId: addedEntry.id,
@@ -3375,7 +3386,7 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   });
   assert.equal(badPortRes.ok, false);
   assert.equal(badPortRes.invalidProxyId, addedEntry.id);
-  assert.equal(se.parseStaticExitDraftJson('{broken json').enabled, false);
+  assert.deepEqual(se.parseStaticExitDraftJson('{broken json'), defDraft);
 
   // Topology shows only names and flow direction (never host/port), marks sample data
   const topo = se.buildStaticExitTopology(multiDraft);
@@ -3597,8 +3608,10 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   assert.match(staticExitViewSrc, /STATIC_EXIT_SCOPES/);
   assert.match(staticExitViewSrc, /网络拓扑/);
   assert.match(staticExitViewSrc, /示例数据/);
-  assert.match(staticExitViewSrc, /disabled:text-m-disabled-fg/);
-  assert.match(staticExitViewSrc, /disabled:cursor-not-allowed/);
+  // Save remains reachable so submission can reveal errors on a collapsed row. The browser
+  // regression verifies that invalid input opens that row without writing anything to storage.
+  assert.match(staticExitViewSrc, /type="submit"\s+form=\{formId\}/);
+  assert.doesNotMatch(staticExitViewSrc, /disabled=\{!validation\.ok\}/);
   assert.match(staticExitViewSrc, /草稿已保存（不含密码）/);
   assert.match(staticExitViewSrc, /本地存储不可用，当前仅本次会话保留/);
   assert.match(staticExitViewSrc, /密码仅本次会话保留，不会写入本地草稿/);
@@ -3749,14 +3762,17 @@ test('A-10 / A-12 / A-13 Frontend Blockers & Dual-Mode QR Scanner Integration', 
     { mode: 'strip' },
   );
   const se = new Function(
-    `${seJs}\nreturn { createDefaultStaticExitDraft, stripStaticExitDraftSecrets, serializeStaticExitDraftForStorage, parseStaticExitDraftJson };`,
+    `${seJs}\nreturn { createDefaultStaticExitDraft, createNextStaticExitProxyEntry, stripStaticExitDraftSecrets, serializeStaticExitDraftForStorage, parseStaticExitDraftJson };`,
   )();
 
   const baseDraft = se.createDefaultStaticExitDraft();
+  const first = se.createNextStaticExitProxyEntry([]);
+  const second = se.createNextStaticExitProxyEntry([first]);
   const draftWithSecret = {
     ...baseDraft,
     enabled: true,
-    proxies: baseDraft.proxies.map((entry, idx) => ({
+    selectedProxyId: second.id,
+    proxies: [first, second].map((entry, idx) => ({
       ...entry,
       host: idx === 0 ? '198.51.100.24' : '203.0.113.88',
       username: `res_user_${idx}`,
@@ -3771,6 +3787,7 @@ test('A-10 / A-12 / A-13 Frontend Blockers & Dual-Mode QR Scanner Integration', 
     'stripStaticExitDraftSecrets must omit password on every proxy entry',
   );
   const serialized = se.serializeStaticExitDraftForStorage(draftWithSecret);
+  assert.equal(se.parseStaticExitDraftJson(serialized).selectedProxyId, second.id);
   assert.equal(serialized.includes('password'), false, 'serialized localStorage draft must not contain password key');
   assert.equal(serialized.includes('super-secret-password-999'), false, 'serialized localStorage draft must not contain password value');
 
