@@ -11,7 +11,10 @@
   type TailscalePeer = {
     public_key: string;
     home_derp: number | null;
+    effective_derp?: number | null;
+    active_path?: 'direct' | 'derp' | 'none' | string | null;
     best_addr: string | null;
+    best_addr_latency_ms?: number | null;
     trusted_direct: boolean;
     last_handshake_age_ms?: number | null;
   };
@@ -23,6 +26,12 @@
     selected_exit_node?: string | null;
     magic_dns_suffix?: string | null;
     connected_derp_regions?: number[];
+    derp_latencies_ms?: Record<string, number>;
+    mapping_varies_by_dest_ip?: boolean | null;
+    working_ipv6?: boolean | null;
+    portmap_protocol?: string | null;
+    portmap_external_addr?: string | null;
+    advertised_endpoints?: string[];
     last_error?: string | null;
     peers?: TailscalePeer[];
   };
@@ -36,12 +45,46 @@
     if (!snapshot.details || typeof snapshot.details !== 'object') return null;
     return snapshot.details as TailscaleDetails;
   });
+  const derpLatencyRows = $derived.by(() => {
+    const raw = tailscale?.derp_latencies_ms;
+    if (!raw || typeof raw !== 'object') return [];
+    return Object.entries(raw)
+      .filter(([, ms]) => typeof ms === 'number' && Number.isFinite(ms))
+      .map(([region, ms]) => ({ region: Number(region), ms }))
+      .sort((a, b) => a.ms - b.ms || a.region - b.region);
+  });
   function age(value: number | null | undefined) { return value == null ? '—' : `${(value / 1000).toFixed(1)} 秒前`; }
+  function latencyLabel(ms: number | null | undefined) { return ms == null ? '—' : `${ms} ms`; }
+  function natTypeLabel(varies: boolean | null | undefined) {
+    if (varies === true) return '对称 NAT（端口随目标变化）';
+    if (varies === false) return '锥形 NAT（端口稳定）';
+    return '探测中';
+  }
+  function ipv6Label(working: boolean | null | undefined) {
+    if (working === true) return '可用';
+    if (working === false) return '不可用';
+    return '未探测';
+  }
+  function portmapLabel(proto: string | null | undefined, addr: string | null | undefined) {
+    if (proto && addr) return `${proto.toUpperCase()} · ${addr}`;
+    if (proto) return proto.toUpperCase();
+    return '未映射';
+  }
+  function peerPathLabel(peer: TailscalePeer) {
+    if (peer.active_path === 'direct' || (!peer.active_path && peer.trusted_direct)) {
+      return peer.best_addr_latency_ms != null ? `直连 · ${peer.best_addr_latency_ms} ms` : '直连已验证';
+    }
+    if (peer.active_path === 'none') return '路径未就绪';
+    const derp = peer.effective_derp ?? peer.home_derp;
+    return derp != null && derp > 0 ? `DERP #${derp} 中继` : 'DERP 中继';
+  }
   function tailscalePhaseLabel(phase: string | null | undefined) {
     if (!phase) return '未知';
     const map: Record<string, string> = {
       running: '运行中',
       starting: '启动中',
+      connecting_control: '连接控制面',
+      registering: '注册节点',
       authenticating: '认证中',
       connecting: '连接中',
       stopped: '已停止',
@@ -101,10 +144,33 @@
           {/each}
         </dd>
       </div>
-      <div><dt><Server size={13} />主 DERP 区域</dt><dd class="mono">{tailscale.home_derp != null ? `DERP #${tailscale.home_derp}` : '未连接'}</dd></div>
+      <div><dt><Server size={13} />主 DERP 区域</dt><dd class="mono">{tailscale.home_derp != null && tailscale.home_derp > 0 ? `DERP #${tailscale.home_derp}` : '未连接'}</dd></div>
       <div><dt>已连 DERP</dt><dd class="mono">{tailscale.connected_derp_regions?.length ? tailscale.connected_derp_regions.map((id) => `#${id}`).join(', ') : '—'}</dd></div>
+      <div><dt>NAT 类型</dt><dd class:unknown={tailscale.mapping_varies_by_dest_ip == null}>{natTypeLabel(tailscale.mapping_varies_by_dest_ip)}</dd></div>
+      <div><dt>端口映射</dt><dd class="mono" class:unknown={!tailscale.portmap_protocol}>{portmapLabel(tailscale.portmap_protocol, tailscale.portmap_external_addr)}</dd></div>
+      <div><dt>IPv6 连通</dt><dd class:unknown={tailscale.working_ipv6 == null}>{ipv6Label(tailscale.working_ipv6)}</dd></div>
       <div><dt>MagicDNS 后缀</dt><dd class="mono" class:unknown={!tailscale.magic_dns_suffix}>{tailscale.magic_dns_suffix ?? '未启用'}</dd></div>
       <div><dt>出口节点</dt><dd class="mono" class:unknown={!tailscale.selected_exit_node}>{tailscale.selected_exit_node ?? '未使用'}</dd></div>
+      {#if derpLatencyRows.length}
+        <div class="networks">
+          <dt>DERP Netcheck 延迟</dt>
+          <dd>
+            {#each derpLatencyRows as row}
+              <span class="network mono">#{row.region} · {row.ms} ms</span>
+            {/each}
+          </dd>
+        </div>
+      {/if}
+      {#if tailscale.advertised_endpoints?.length}
+        <div class="networks">
+          <dt>已通告端点</dt>
+          <dd>
+            {#each tailscale.advertised_endpoints as ep}
+              <span class="network mono">{ep}</span>
+            {/each}
+          </dd>
+        </div>
+      {/if}
     </dl>
   </section>
 
@@ -114,15 +180,16 @@
         <div class="peer-heading">
           <span class="peer-icon"><Network size={17} /></span>
           <h4>Peer {index + 1}</h4>
-          <span class="health">{peer.trusted_direct ? '直连已验证' : 'DERP 中继'}</span>
+          <span class="health">{peerPathLabel(peer)}</span>
         </div>
         <dl class="peer-fields">
           <div class="key-field"><dt><KeyRound size={13} />公钥</dt><dd class="mono key">{peer.public_key}</dd></div>
-          <div><dt>最优地址</dt><dd class="mono" class:unknown={!peer.best_addr}>{peer.best_addr ?? '经 DERP 中继'}</dd></div>
-          <div><dt>主 DERP</dt><dd class="mono">{peer.home_derp != null ? `DERP #${peer.home_derp}` : '—'}</dd></div>
+          <div><dt>最优直连地址</dt><dd class="mono" class:unknown={!peer.best_addr}>{peer.best_addr ?? '经 DERP 中继'}</dd></div>
+          <div><dt>有效 DERP</dt><dd class="mono">{(peer.effective_derp ?? peer.home_derp) ? `DERP #${peer.effective_derp ?? peer.home_derp}` : '—'}</dd></div>
         </dl>
         <dl class="peer-facts">
           <div><dt><Clock3 size={13} />最近握手</dt><dd>{age(peer.last_handshake_age_ms)}</dd></div>
+          <div><dt><Clock3 size={13} />直连延迟</dt><dd>{latencyLabel(peer.best_addr_latency_ms)}</dd></div>
           <div><dt><ShieldCheck size={13} />直连认证</dt><dd>{peer.trusted_direct ? '是' : '否'}</dd></div>
         </dl>
       </section>
