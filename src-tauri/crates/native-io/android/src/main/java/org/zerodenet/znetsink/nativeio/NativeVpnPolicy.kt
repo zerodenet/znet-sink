@@ -89,11 +89,7 @@ internal object NativeVpnPolicy {
             threads, threads, 0L, TimeUnit.MILLISECONDS, queue,
             { runnable -> Thread(runnable, name).apply { isDaemon = true } },
             ThreadPoolExecutor.AbortPolicy(),
-        ).apply {
-            if (allowCoreTimeout && keepAliveSeconds > 0L) {
-                allowCoreThreadTimeOut(true)
-            }
-        }
+        )
     }
 
     /**
