@@ -1558,11 +1558,26 @@ pub fn spawn_auto_sync_scheduler(app: AppHandle) {
     });
 }
 
+// Native mobile lifecycle admits bounded due passes. The v2 subscription row,
+// sync token, retry state and pending apply marker remain the only owners of
+// network admission, local publication and runtime mutation.
+#[cfg(any(target_os = "android", target_os = "ios", test))]
+mod foreground_sync;
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(crate) use foreground_sync::{resume as resume_foreground_sync, suspend as suspend_foreground_sync};
+
 pub(crate) async fn run_scheduler_tick(state: &AppState, app: Option<&AppHandle>) {
+    run_scheduled_pass(state, app, usize::MAX, || true).await;
+}
+
+async fn run_scheduled_pass(
+    state: &AppState, app: Option<&AppHandle>, max_targets: usize,
+    still_admitted: impl Fn() -> bool + Send,
+) {
     let now = now_unix_ms();
     let due_ids = collect_due_config_ids(state, now).unwrap_or_default();
-    for id in due_ids {
-        if state.is_shutting_down() {
+    for id in due_ids.into_iter().take(max_targets) {
+        if state.is_shutting_down() || !still_admitted() {
             break;
         }
         if state.sync_registry().is_in_flight(&id) {
@@ -1593,7 +1608,7 @@ pub(crate) fn collect_due_config_ids(state: &AppState, now_ms: u64) -> AppResult
         let Some(sub) = &cfg.subscription else {
             continue;
         };
-        if !sub.enabled || sub.update_interval_secs < 60 {
+        if !sub.enabled || sub.update_interval_secs < 60 || sub.pending_apply.is_some() {
             continue;
         }
         if let Some(retry) = retries.get(&cfg.id) {
@@ -2050,6 +2065,37 @@ mod tests {
 
     fn parse_config_content(raw: &str) -> AppResult<Value> {
         crate::configuration::material::parse_config_content_with_options(raw, true)
+    }
+
+    #[tokio::test]
+    async fn mieru_local_import_retains_complete_protocol_and_rejects_or_skips_invalid_nodes() {
+        let valid = r#"
+proxies:
+  - { name: Mieru, type: mieru, server: 203.0.113.20, port: 8443, transport: TCP, username: demo, password: fixture-only, mtu: 1420 }
+  - { name: MissingAuth, type: mieru, server: 203.0.113.21, port: 8443 }
+  - { name: BadTransport, type: mieru, server: 203.0.113.22, port: 8443, transport: invalid, password: fixture-only }
+  - { name: Unsupported, type: unknown-protocol, server: 203.0.113.23, port: 443 }
+proxy-groups:
+  - { name: Proxy, type: select, proxies: [Mieru, MissingAuth, BadTransport, Unsupported] }
+rules: ['MATCH,Proxy']
+"#;
+        let state = AppState::default();
+        let input = |source: &str| ImportProxyConfigInput {
+            name: "Mieru fixture".into(), content: Some(source.into()), path: None,
+            activate: false, preserve_rules: true, prefer_profile_dns: None,
+        };
+        let (profile, _) = import(&state, input(valid)).await.unwrap();
+        let content = get(&state, &profile.id).unwrap().content.unwrap();
+        assert_eq!(content["outbounds"][2], json!({"tag":"Mieru","protocol":{
+            "type":"mieru", "server":"203.0.113.20", "port":8443, "transport":"tcp",
+            "username":"demo", "password":"fixture-only", "mtu":1420,
+        }}));
+        assert_eq!(content["outbounds"].as_array().unwrap().len(), 3);
+        assert_eq!(content["outbound_groups"][0]["outbounds"], json!(["Mieru"]));
+        zero_config::RuntimeConfig::parse(&content.to_string()).unwrap();
+        let rejected = valid.replace("port: 8443, transport: TCP", "port: 65536, transport: TCP");
+        assert!(import(&state, input(&rejected)).await.is_err());
+        assert_eq!(list(&state).unwrap().len(), 1);
     }
 
     #[tokio::test]

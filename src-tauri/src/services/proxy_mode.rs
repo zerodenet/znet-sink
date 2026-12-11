@@ -134,6 +134,7 @@ pub async fn set(
             let previous_outbound = previous.content.as_ref().and_then(route_global_outbound);
             let adapter = crate::kernel::zero::ZeroAdapter::new();
             let previous_for_rollback = previous.clone();
+            let rollback_state = state.inner();
             let apply_res = apply_android_runtime_mode(
                 &input.mode,
                 target_outbound.as_deref(),
@@ -164,7 +165,7 @@ pub async fn set(
                     })
                 },
                 || async move {
-                    save_mode_candidate(state.inner(), &saved, previous_for_rollback).map(|_| ())
+                    save_mode_candidate(rollback_state, &saved, previous_for_rollback).map(|_| ())
                 },
             )
             .await;

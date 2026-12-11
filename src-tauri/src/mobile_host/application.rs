@@ -38,11 +38,11 @@ fn initialize_mobile_app(app: &tauri::App) -> Result<(), Box<dyn std::error::Err
             .expect("mobile startup lock")
             .take()
             .expect("mobile config phase should provide startup data");
-        let state = crate::state::app_state::AppState::with_domain_data(
+        let state = crate::state::app_state::AppState::with_database(
+            startup.db,
             startup.app_config,
-            startup.domain_data.proxy_configs,
-            startup.domain_data.subscriptions,
-            startup.domain_data.rule_sets,
+            startup.proxy_configs,
+            startup.builtin_rule_sets,
             startup.logs,
         );
         crate::application::restore_persisted_runtime_state(&state);
@@ -108,22 +108,20 @@ pub(crate) fn run() {
             }
             _ => {}
         }
-        match event {
-            tauri::RunEvent::Ready
-            | tauri::RunEvent::WindowEvent {
+        match &event {
+            tauri::RunEvent::Ready => crate::services::proxy_config::resume_foreground_sync(app),
+            tauri::RunEvent::WindowEvent {
+                label,
                 event: tauri::WindowEvent::Resumed,
                 ..
-            } => {
-                crate::services::mobile_subscription_scheduler::resume(app);
-            }
+            } if label == "main" => crate::services::proxy_config::resume_foreground_sync(app),
             tauri::RunEvent::WindowEvent {
+                label,
                 event: tauri::WindowEvent::Suspended,
                 ..
-            }
-            | tauri::RunEvent::Exit
-            | tauri::RunEvent::ExitRequested { .. } => {
-                crate::services::mobile_subscription_scheduler::suspend(app);
-            }
+            } if label == "main" => crate::services::proxy_config::suspend_foreground_sync(app),
+            tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. } =>
+                crate::services::proxy_config::suspend_foreground_sync(app),
             _ => {}
         }
     });

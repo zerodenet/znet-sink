@@ -14,10 +14,12 @@ function installDesktopHost() {
   const listeners = new Map<number, { event: string; handler: number }>();
   let nextId = 0;
   let fail = false;
+  const liteOverview = new URLSearchParams(location.search).has('lite-overview');
   let refreshPromise: Promise<void> | undefined;
   let releaseRefresh: (() => void) | undefined;
   let dns = { servers: { test: { type: 'udp', host: '192.0.2.53', port: 53 } }, default_server: 'test', dispatch: [], answer: { type: 'real' } };
-  const app = () => ({ schemaVersion: 2, activeProxyConfigId: null, ui: { theme: 'light', uiMode: 'pro', defaultRoute: 'settings' },
+  const app = () => ({ schemaVersion: 2, activeProxyConfigId: liteOverview ? 'lite-fixture' : null,
+    ui: { theme: 'light', uiMode: liteOverview ? 'lite' : 'pro', defaultRoute: liteOverview ? 'overview' : 'settings' },
     startup: { autoConnect: false }, core: { urlTest: { url: 'http://example.invalid/' } }, logs: { level: 'info', maxEntries: 500 },
     dns, dnsDisabled: false, dnsPreferClient: true, hosts: { entries: {}, files: [] }, userEndpoints: [], userRuleSets: [],
     systemProxy: { tun: { enabled: false, dnsHijack: false, appBypassMode: 'all', appBypassPackages: [] },
@@ -70,7 +72,11 @@ function installDesktopHost() {
         case 'gui_connection_status': return { connected: false, coreAvailable: false, process: { state: 'not_started' } };
         case 'gui_core_overview': return { available: false, policyGroups: [], process: { state: 'not_started' } };
         case 'gui_tun_status': return { enabled: false, supported: true, ipv4Egress: { availability: 'available' }, ipv6Egress: { availability: 'unknown' } };
-        case 'gui_config_policy_groups': case 'gui_proxy_nodes': case 'proxy_config_list': case 'gui_builtin_rule_sets_list': return [];
+        case 'gui_policy_groups':
+        case 'gui_config_policy_groups': case 'builtin_rule_set_list': return [];
+        case 'gui_proxy_mode_status': return liteOverview ? { mode: 'rule' } : {};
+        case 'gui_proxy_nodes': return liteOverview ? [{ tag: 'fixture-node', name: 'fixture-node', protocol: 'socks5' }] : [];
+        case 'proxy_config_list': return liteOverview ? [{ id: 'lite-fixture', name: 'Fixture', revision: 1 }] : [];
         case 'gui_user_rule_sets_list': return { ruleSets: [], revision: '1' };
         case 'gui_traffic_subscribe_view': return traffic();
         case 'gui_traffic_refresh_view': await refreshPromise; return traffic();
@@ -84,6 +90,14 @@ test.beforeEach(async ({ page }) => {
   await page.route('**/*', route => new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());
   await page.addInitScript(installDesktopHost);
   await page.goto('/');
+});
+
+test('lite overview node action navigates to the dedicated Nodes page without sending a policy selection', async ({ page }) => {
+  await page.goto('/?lite-overview');
+  await page.getByRole('button', { name: '打开节点页面', exact: true }).click();
+  await expect(page.getByRole('tab', { name: '节点', exact: true })).toHaveAttribute('aria-selected', 'true');
+  const commands = await page.evaluate(() => window.desktopHost.calls.map(call => call.command));
+  expect(commands).not.toContain('gui_select_policy');
 });
 
 test('desktop settings enters DNS, edits the saved resolver, and does not claim a rejected write succeeded', async ({ page }) => {

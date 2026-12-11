@@ -726,17 +726,42 @@ fn convert_clash_proxy(proxy: &Value) -> Option<Value> {
         "socks5" | "socks" => build_socks(source)?,
         "http" | "https" => build_http(source)?,
         "hysteria2" | "hysteria" => build_hysteria2(source)?,
-        other => {
-            let mut p = Map::new();
-            p.insert("type".to_string(), Value::String(other.to_string()));
-            p
-        }
+        "mieru" => build_mieru(source)?,
+        _ => return None,
     };
 
     let mut outbound = Map::new();
     outbound.insert("tag".to_string(), Value::String(tag));
     outbound.insert("protocol".to_string(), Value::Object(protocol));
     Some(Value::Object(outbound))
+}
+
+fn build_mieru(source: &Map<String, Value>) -> Option<Map<String, Value>> {
+    let (server, port) = server_port(source)?;
+    if !(1..=u16::MAX as u64).contains(&port) {
+        return None;
+    }
+    let authentication = string_field(source, "password")?;
+    let mut output = Map::from_iter([
+        ("type".to_owned(), json!("mieru")),
+        ("server".to_owned(), json!(server)),
+        ("port".to_owned(), json!(port)),
+        ("password".to_owned(), json!(authentication)),
+    ]);
+    if let Some(username) = string_field(source, "username") {
+        output.insert("username".into(), json!(username));
+    }
+    if let Some(transport) = string_field(source, "transport") {
+        let transport = transport.to_ascii_lowercase();
+        if !matches!(transport.as_str(), "tcp" | "udp") {
+            return None;
+        }
+        output.insert("transport".into(), json!(transport));
+    }
+    if let Some(mtu) = source.get("mtu").and_then(value_as_u64).filter(|mtu| (1280..=1500).contains(mtu)) {
+        output.insert("mtu".into(), json!(mtu));
+    }
+    Some(output)
 }
 
 fn server_port(source: &Map<String, Value>) -> Option<(String, u64)> {

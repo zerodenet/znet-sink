@@ -31,9 +31,6 @@ pub(crate) fn shared_state() -> AppResult<AppState> {
     }
     // Fail closed for corrupt data. A cold job must not replace it with empty
     // caches and subsequently overwrite the user's profiles or preferences.
-    let dir = crate::services::data_dir()?;
-    crate::services::app_config_store::load_or_default(&dir.join("app-config.json"))?;
-    crate::services::domain_store::load_all_from_dir(&dir)?;
     use crate::lifecycle::OnPhase;
     let startup = Arc::new(Mutex::new(None));
     crate::lifecycle::phases::ConfigPhase {
@@ -46,11 +43,11 @@ pub(crate) fn shared_state() -> AppResult<AppState> {
         .map_err(|_| bridge_error())?
         .take()
         .ok_or_else(bridge_error)?;
-    let state = AppState::with_domain_data(
+    let state = AppState::with_database(
+        data.db,
         data.app_config,
-        data.domain_data.proxy_configs,
-        data.domain_data.subscriptions,
-        data.domain_data.rule_sets,
+        data.proxy_configs,
+        data.builtin_rule_sets,
         data.logs,
     );
     crate::application::restore_persisted_runtime_state(&state);

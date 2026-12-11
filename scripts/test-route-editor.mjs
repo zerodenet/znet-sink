@@ -198,8 +198,15 @@ test('real save service publishes its owner without swallowing active-config not
   const { proxyConfigSignal } = loadService('src/lib/services/proxy-config-signal.svelte.ts');
   const { checkApply } = loadService('src/lib/services/apply-outcome.ts');
   let outcome = { configId: 'main', revision: 4, applied: true, applyOutcome: { status: 'succeeded' } };
+  const requests = [];
   const service = loadService('src/lib/services/config.ts', {
-    './apply-outcome': { checkApply }, '@tauri-apps/api/core': { invoke: async () => outcome },
+    './apply-outcome': { checkApply }, '@tauri-apps/api/core': { invoke: async (command, args) => {
+      assert.equal(command, 'gui_route_editor_save');
+      assert.equal(args.input.configId, 'main');
+      requests.push(structuredClone(args.input));
+      return outcome;
+    } },
+    '@tauri-apps/api/event': { listen: async () => { throw new Error('save must not register an event listener'); } },
     './core-events.svelte': { coreEvents: {} }, './proxy-config-signal.svelte': { proxyConfigSignal },
     './rule-set-signal.svelte': { ruleSetSignal: { markChanged() {} } }, './tun': {},
   });
@@ -223,6 +230,7 @@ test('real save service publishes its owner without swallowing active-config not
   assert.equal(await f.editor.save(), false);
   assert.equal(f.editor.view.dirty, true);
   assert.match(f.editor.view.message, /rejected/);
+  assert.equal(requests.length, 2, 'one host write per explicit save; rejection is not replayed');
   proxyConfigSignal.markChanged(true);
   assert.equal(f.editor.view.conflict, true);
 });

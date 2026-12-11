@@ -76,7 +76,7 @@ function loadPureHelpersFromState(dnsConfigHelpers, coreErrorHelpers) {
     'setDnsMode',
     'validateDnsDraft',
     'getAppErrorInfo',
-    `${jsSlice}\nreturn { CONNECTION_DOG_OPTIONS, isConnectionDogStyle, getConnectionDogLabel, validateRemoteDnsInput, validateOptionalDnsInput, formatDnsServerToRemoteDns, parseDnsExcludeDomains, formatMobileDnsSummary, readMobileDnsFromConfig, createRecommendedMobileDnsDraft, buildMobileDnsDraft, computeDnsSnapshotDigest, checkDnsConcurrency, buildMobileDnsPatch, readEffectiveTunDualStack, readEffectiveTunMtu, readEffectiveTunSniff, readEffectiveTunSniffOverrideDestination, readTunBypassLanFromConfig, mergeBypassLanRules, DEFAULT_URL_TEST_URL, DEFAULT_URL_TEST_TOLERANCE_MS, DEFAULT_LOCAL_PROXY_HOST, DEFAULT_LOCAL_PROXY_PORT, DEFAULT_TUN_MTU, MIN_TUN_MTU, MAX_TUN_MTU, URL_TEST_PRESETS, validateUrlTestUrl, validateUrlTestTolerance, formatUrlTestHostSubtitle, isValidLocalProxyHost, validateLocalProxyEndpoint, buildLocalProxyPartialPatch, buildUrlTestPartialPatch, formatLocalProxyEndpoint, formatMixedEndpointSummary, validateTunMtu, parseCustomBypassRules, extractCustomBypassRules, buildBypassConfigWithCustomRules, OVERVIEW_MBPS_TO_BPS, overviewRateMbToBps, extractMobileSpeedSeries, validateProfileWebsiteUrl, validateSubscriptionHttpUrl, buildSubscriptionImportPayload, formatFlowCloseError, summarizeFlowCloseReceipt, resolvePowerOrbTapAction, summarizeCloseConnectionsOutcome, isDnsConflictError, validateDnsSavePreconditions, validateBatchCloseInventoryId, formatMobileErrorMessage, resolveDisconnectFailureDisposition, resolveMobileLivePollingScope, resolveMobileSessionBytes, resolveMobileConnectionVisualState, shouldApplyLiveSessionUpdate, isNoActiveProxyConfigMessage, resolveMobileProxyMode, resolveMobileProxyModeUnconfirmed, shouldMobilePowerToggleDisconnect, resolveMobilePowerOpAction, commitPlatformSnapshot, MOBILE_TOAST_DURATION_MS, inferMobileToastTone, createMobileToastPayload, resolveAndroidTunToggleOutcome, applySubscriptionReceiptToProfile, mergeProxyConfigsWithSubscriptions, resolveNodeProbeTargets, resolveNodeProbeBannerState, resolveMobileSystemProxySupported, resolveAndroidSystemProxyToggleOutcome, SUBSCRIPTION_SYNC_PROGRESS_EVENT, shouldAutoActivateImportedSubscription, resolveFallbackActivatableProfileId, isAutomaticPolicyGroupKind, resolveNextProgressToastState, formatSubscriptionSyncStageLabel, UNEXPECTED_DISCONNECT_MESSAGE, evaluateUnexpectedDisconnectTransition };`,
+    `${jsSlice}\nreturn { CONNECTION_DOG_OPTIONS, isConnectionDogStyle, getConnectionDogLabel, validateRemoteDnsInput, validateOptionalDnsInput, formatDnsServerToRemoteDns, parseDnsExcludeDomains, formatMobileDnsSummary, readMobileDnsFromConfig, createRecommendedMobileDnsDraft, buildMobileDnsDraft, computeDnsSnapshotDigest, checkDnsConcurrency, buildMobileDnsPatch, readEffectiveTunDualStack, readEffectiveTunMtu, readEffectiveTunSniff, readEffectiveTunSniffOverrideDestination, readTunBypassLanFromConfig, mergeBypassLanRules, DEFAULT_URL_TEST_URL, DEFAULT_URL_TEST_TOLERANCE_MS, DEFAULT_LOCAL_PROXY_HOST, DEFAULT_LOCAL_PROXY_PORT, DEFAULT_TUN_MTU, MIN_TUN_MTU, MAX_TUN_MTU, URL_TEST_PRESETS, validateUrlTestUrl, validateUrlTestTolerance, formatUrlTestHostSubtitle, isValidLocalProxyHost, validateLocalProxyEndpoint, buildLocalProxyPartialPatch, buildUrlTestPartialPatch, formatLocalProxyEndpoint, formatMixedEndpointSummary, validateTunMtu, parseCustomBypassRules, extractCustomBypassRules, buildBypassConfigWithCustomRules, OVERVIEW_MBPS_TO_BPS, overviewRateMbToBps, extractMobileSpeedSeries, validateProfileWebsiteUrl, validateSubscriptionHttpUrl, buildSubscriptionImportPayload, formatFlowCloseError, summarizeFlowCloseReceipt, resolvePowerOrbTapAction, summarizeCloseConnectionsOutcome, isDnsConflictError, validateDnsSavePreconditions, validateBatchCloseInventoryId, formatMobileErrorMessage, resolveDisconnectFailureDisposition, resolveMobileLivePollingScope, resolveMobileSessionBytes, resolveMobileConnectionVisualState, shouldApplyLiveSessionUpdate, isNoActiveProxyConfigMessage, resolveMobileProxyMode, resolveMobileProxyModeUnconfirmed, shouldMobilePowerToggleDisconnect, resolveMobilePowerOpAction, commitPlatformSnapshot, MOBILE_TOAST_DURATION_MS, inferMobileToastTone, createMobileToastPayload, resolveAndroidTunToggleOutcome, projectMobileProfile, resolveNodeProbeTargets, resolveNodeProbeBannerState, resolveMobileSystemProxySupported, resolveAndroidSystemProxyToggleOutcome, shouldAutoActivateImportedSubscription, resolveFallbackActivatableProfileId, isAutomaticPolicyGroupKind, resolveNextProgressToastState, formatSubscriptionSyncStageLabel, UNEXPECTED_DISCONNECT_MESSAGE, evaluateUnexpectedDisconnectTransition };`,
   );
   return factory(
     bypassDefaults,
@@ -323,13 +323,14 @@ test('F3: canonical 3-mode DNS (fake_ip / real / disabled), dnsHijack, servers, 
   });
   assert.equal(disabledPatch.enabled, false);
   assert.equal(disabledPatch.dnsHijack, false);
-  assert.equal(disabledPatch.config.policy.address_family, 'ipv6_only');
-  assert.deepEqual(disabledPatch.config.dispatch, existing.config.dispatch);
-  assert.deepEqual(disabledPatch.config.servers.corp, existing.config.servers.corp);
-  const afterDisabled = helpers.readMobileDnsFromConfig(disabledPatch);
+  assert.equal(disabledPatch.config, undefined, 'disable must not replace saved resolver definitions');
+  assert.deepEqual(realPatch.config.dispatch, existing.config.dispatch);
+  assert.deepEqual(realPatch.config.servers.corp, existing.config.servers.corp);
+  const afterDisabled = helpers.readMobileDnsFromConfig({ ...realPatch, ...disabledPatch, config: realPatch.config });
   assert.equal(afterDisabled.mode, 'disabled');
   assert.equal(afterDisabled.dnsHijack, false);
-  assert.equal(afterDisabled.defaultServer, '9.9.9.9');
+  assert.equal(afterDisabled.defaultServer, afterReal.defaultServer);
+  assert.equal(afterDisabled.addressFamily, afterReal.addressFamily);
   assert.equal(afterDisabled.dispatchCount, 2);
 });
 
@@ -817,7 +818,7 @@ test('PC Parity & Plan A Contracts: UrlTestView, MixedPortView, SettingsView, Tu
   assert.match(stateSrc, /saveProfileSettings\(/);
   assert.match(stateSrc, /restoreProfileSettings\(/);
   assert.match(stateSrc, /isLocallyEdited\(/);
-  assert.match(stateSrc, /updateAppConfig\(\{\s*core:\s*\{\s*autoConnect:\s*enabled\s*\}\s*\}\)/);
+  assert.match(stateSrc, /updateAppConfig\(\{\s*startup:\s*\{\s*autoConnect:\s*enabled\s*\}\s*\}\)/);
   assert.match(stateSrc, /async setAutoConnectEnabled\(/);
   assert.match(stateSrc, /async saveUrlTestSettings\(/);
   assert.match(stateSrc, /async restoreUrlTestSettings\(/);
@@ -1055,10 +1056,10 @@ test('P0-1: Mobile DNS preserves desktop dispatch rules, extra servers, and poli
   assert.equal(conflict.ok, false);
   assert.match(conflict.error, /已被其他页面修改/);
 
-  // Source contracts: effective DNS is read via getClientSettings / loadGlobalDnsSettings and never overwritten from raw app_config
+  // The editable definition comes from the host CAS snapshot, never from raw app_config.
   const dnsView = readFileSync('src/lib/components/mobile-v2/settings/DnsView.svelte', 'utf8');
-  assert.match(stateSrc, /getClientSettings\(\)/);
-  assert.match(stateSrc, /loadGlobalDnsSettings\(\)/);
+  assert.match(stateSrc, /const snapshot = await getDnsEditSnapshot\(\)/);
+  assert.match(stateSrc, /await loadMobileDnsEditSnapshot\(\)/);
   assert.match(stateSrc, /checkDnsConcurrency\(/);
   assert.match(stateSrc, /this\.dnsLoadState !== 'loaded'/);
   assert.doesNotMatch(stateSrc, /syncDnsStateFromConfig\(cfg\.dns\)/);
@@ -1750,9 +1751,11 @@ test('Re-verification Audit Fixes: DNS CAS conflict, strict batch-close planId, 
   assert.equal(helpers.isDnsConflictError(new Error('conflict detected')), true);
   assert.equal(helpers.isDnsConflictError(new Error('network timeout')), false);
   assert.equal(helpers.isDnsConflictError(null), false);
-  assert.match(stateSrc, /mobile_get_effective_dns_snapshot/);
-  assert.match(stateSrc, /mobile_save_effective_dns_cas/);
-  assert.match(stateSrc, /isDnsConflictError\(err\)/);
+  assert.match(coreSrc, /invoke\('gui_dns_edit_snapshot'\)/);
+  assert.match(coreSrc, /invoke\('gui_apply_dns_config', \{ input \}\)/);
+  assert.match(stateSrc, /expectedDigest/);
+  assert.doesNotMatch(stateSrc, /mobile_get_effective_dns_snapshot|mobile_save_effective_dns_cas/);
+  assert.match(stateSrc, /if \(isDnsConflictError\(error\)\) await this\.refreshEffectiveDns\(\)/);
 
   // 2. P1-2 + Batch Close Race: strict expectedPlanId validation (zero silent refetch) + mobile gating
   assert.deepEqual(helpers.validateBatchCloseInventoryId('inv-1', 'inv-1'), { ok: true, inventoryId: 'inv-1' });
@@ -1994,14 +1997,14 @@ test('Subscription useProxy: payload persistence, Mobile v2 ProfileAddSheet / Pr
   // 2. Domain & MobileProfileItem types
   const domainSrc = readFileSync('src/lib/types/domain.ts', 'utf8');
   const demoDataSrc = readFileSync('src/lib/features/mobile-v2/demo-data.ts', 'utf8');
-  assert.match(domainSrc, /useProxy\?:\s*boolean;/);
+  assert.match(domainSrc, /useProxy\?:\s*boolean \| null;/);
   assert.match(demoDataSrc, /useProxy\?:\s*boolean;/);
 
   // 3. Mobile state persistence across refreshAll, updateSubscriptionOptions, importSubscriptionLink, and updateProfileAutoUpdate
-  assert.match(stateSrc, /useProxy:\s*linkedSub\?\.useProxy/);
+  assert.match(stateSrc, /useProxy:\s*source\?\.useProxy \?\? undefined/);
   assert.match(stateSrc, /async updateSubscriptionOptions\(/);
-  assert.match(stateSrc, /useProxy:\s*typeof options\.useProxy === 'boolean' \? options\.useProxy : existingSub\.useProxy/);
-  assert.match(stateSrc, /useProxy:\s*existing\.useProxy/);
+  assert.match(stateSrc, /useProxy:[ ]*options[.]useProxy, nodeFilter/);
+  assert.match(stateSrc, /expectedRevision: existing\.revision,\s*subscription: \{ updateIntervalSecs: normalizedHours \* 3600 \}/);
 
   // 4. ProfileAddSheet.svelte contract: primary card Switch below 自动更新, default false, removed obsolete 更新通道
   const addSheetSrc = readFileSync('src/lib/components/mobile-v2/profiles/ProfileAddSheet.svelte', 'utf8');
@@ -2048,8 +2051,8 @@ test('Subscription useProxy: payload persistence, Mobile v2 ProfileAddSheet / Pr
   // 8. PC parity in SubscriptionEditor.svelte
   const pcEditorSrc = readFileSync('src/lib/components/configuration/SubscriptionEditor.svelte', 'utf8');
   assert.match(pcEditorSrc, /let useProxy = \$state\(false\);/);
-  assert.match(pcEditorSrc, /useProxy = source\?\.useProxy \?\? false;/);
-  assert.match(pcEditorSrc, /<label class="flex gap-2"><Choice bind:checked=\{useProxy\} disabled=\{saving \|\| !!savedId\} \/>使用代理拉取订阅（关闭则直连）<\/label>/);
+  assert.match(pcEditorSrc, /useProxy = sub\?\.useProxy \?\? false;/);
+  assert.match(pcEditorSrc, /<Choice bind:checked=\{useProxy\} disabled=\{saving\} \/>使用代理拉取订阅（关闭则直连）/);
 });
 
 test('Re-audit P1 + P2 fixes: partial-field saves, initialLoaded gate, stale-route back guard, strict raw numeric validation, and API 24-25 nav bar contrast', () => {
@@ -2931,7 +2934,7 @@ test('Profile Advanced Options (8 remote + 2 local): payload forwarding, validat
     'preserveRules?: boolean;',
     'preferProfileDns?: boolean;',
   ]) {
-    assert.ok(domainSrc.includes(field), `domain.ts must declare ${field}`);
+    assert.ok(domainSrc.includes(field) || domainSrc.includes(field.replace(";", " | null;")), `domain.ts must declare ${field}`);
     assert.ok(demoDataSrc.includes(field), `demo-data.ts MobileProfileItem must declare ${field}`);
   }
   assert.ok(domainSrc.includes('decryptPassword?: string;'), 'domain.ts SubscriptionUpsert must declare decryptPassword');
@@ -2939,14 +2942,14 @@ test('Profile Advanced Options (8 remote + 2 local): payload forwarding, validat
 
   // 4. state.svelte.ts maps and forwards all 8 remote + 2 local fields
   for (const token of [
-    'nodeFilter: linkedSub?.nodeFilter',
-    'websiteUrl: linkedSub?.websiteUrl',
-    'hasDecryptPassword: linkedSub?.hasDecryptPassword',
-    'reloadAfterUpdate: linkedSub?.reloadAfterUpdate',
-    'probeAfterUpdate: linkedSub?.probeAfterUpdate',
-    'sendDeviceId: linkedSub?.sendDeviceId',
-    'preserveRules: linkedSub ? linkedSub.preserveRules : p.preserveRules',
-    'preferProfileDns: linkedSub ? linkedSub.preferProfileDns : p.preferProfileDns',
+    'nodeFilter: source?.nodeFilter',
+    'websiteUrl: source?.websiteUrl',
+    'hasDecryptPassword: source?.hasDecryptPassword',
+    'reloadAfterUpdate: source?.reloadAfterUpdate',
+    'probeAfterUpdate: source?.probeAfterUpdate',
+    'sendDeviceId: source?.sendDeviceId',
+    'preserveRules: config.preserveRules',
+    'preferProfileDns: config.preferProfileDns',
     'clearDecryptPassword',
   ]) {
     assert.ok(stateSrc.includes(token), `state.svelte.ts must include ${token}`);
@@ -3035,7 +3038,7 @@ test('Merged 2A, Site ICO, 32-char limit, sing-box UpdateView, and Dual-Audit Fr
   const importLinkSrc = readFileSync('src/lib/components/mobile-v2/profiles/ImportLinkView.svelte', 'utf8');
   const avatarSrc = readFileSync('src/lib/components/mobile-v2/shared/ProfileAvatar.svelte', 'utf8');
 
-  assert.ok(domainSrc.includes('fetchSiteIcon?: boolean;'));
+  assert.ok(domainSrc.includes('fetchSiteIcon?: boolean | null;'));
   assert.ok(domainSrc.includes('siteIconDataUrl?: string | null;'));
   assert.ok(demoSrc.includes('fetchSiteIcon?: boolean;'));
   assert.ok(demoSrc.includes('siteIconDataUrl?: string | null;'));
@@ -3128,9 +3131,9 @@ test('Merged 2A, Site ICO, 32-char limit, sing-box UpdateView, and Dual-Audit Fr
   const subEditorSrc = readFileSync('src/lib/components/configuration/SubscriptionEditor.svelte', 'utf8');
   assert.match(catalogSrc, /'uri'/);
   assert.match(subEditorSrc, /value:\s*'uri'/);
-  assert.match(subEditorSrc, /nodeFilter:\s*source\?\.nodeFilter/);
-  assert.match(subEditorSrc, /websiteUrl:\s*source\?\.websiteUrl/);
-  assert.match(subEditorSrc, /fetchSiteIcon:\s*source\?\.fetchSiteIcon/);
+  assert.match(subEditorSrc, /const useProxyPatch = !config \|\| config\.subscription\?\.useProxy != null \|\| useProxyTouched/);
+  assert.match(subEditorSrc, /subscription: \{\s*url: url\.trim\(\),\s*format,\s*enabled,\s*updateIntervalSecs,/);
+  assert.match(subEditorSrc, /useProxy: useProxyPatch/);
 
   // 10. Global ui/progress and ui/sheet primitives default to desktop tokens and support variant="mobile"
   const progressSrc = readFileSync('src/lib/components/ui/progress/progress.svelte', 'utf8');
@@ -6569,22 +6572,17 @@ test('UI Polish Blueprint, Settings Grouping & Zero Core Traffic Sniffing Contra
   assert.doesNotMatch(tunDetailView, /MTU 与绕过规则|mobile-tun-mtu-input|自定义绕过规则/);
   assert.match(tunDetailView, /本地代理端口/);
 
-  // 7. Effective clientEdits precedence for tun.dualStack, tun.mtu, tun.sniff, tun.sniffOverrideDestination
+  // 7. Grouped TUN fields own the effective settings; hypothetical legacy values cannot override them.
   const cfgWithEdits = {
+    systemProxy: { tun: { dualStack: false, mtu: 1400, sniff: false, sniffOverrideDestination: false } },
     tun: { dualStack: true, mtu: 1500, sniff: true, sniffOverrideDestination: true },
-    clientEdits: {
-      'tun.dualStack': false,
-      'tun.mtu': 1400,
-      'tun.sniff': false,
-      'tun.sniffOverrideDestination': false,
-    },
   };
   assert.equal(helpers.readEffectiveTunDualStack(cfgWithEdits), false);
   assert.equal(helpers.readEffectiveTunMtu(cfgWithEdits), 1400);
   assert.equal(helpers.readEffectiveTunSniff(cfgWithEdits), false);
   assert.equal(helpers.readEffectiveTunSniffOverrideDestination(cfgWithEdits), false);
 
-  const legacyCfg = { tun: { dualStack: true, mtu: 1500 } };
+  const legacyCfg = { systemProxy: { tun: { dualStack: true, mtu: 1500 } } };
   assert.equal(helpers.readEffectiveTunDualStack(legacyCfg), true);
   assert.equal(helpers.readEffectiveTunMtu(legacyCfg), 1500);
   assert.equal(helpers.readEffectiveTunSniff(legacyCfg), true);
@@ -8768,13 +8766,13 @@ test('Pre-push audit fixes #1-#4: Android TUN receipt confirmation, managed subs
   assert.match(guiStateSrc, /acceptTunStatusReceipt\(status:\s*GuiTunStatus\)/);
 
   // Audit #2: Managed subscriptions mapped from backend and blocked from generic subscription_sync
-  assert.match(stateSrc, /managedSource:\s*linkedSub\?\.managedSource \?\? p\.managedSource \?\? null/);
+  assert.match(stateSrc, /managedSource:\s*config\.managedSource \?\? null/);
   assert.match(stateSrc, /if \(isManagedProfileSource\(profile\)\)[\s\S]*?return;/);
 
   // Audit #3: Subscription sync time mapped from linkedSub.lastSyncAtUnixMs separately from config updatedAtUnixMs
-  assert.match(stateSrc, /lastSyncAtMs:\s*linkedSub\?\.lastSyncAtUnixMs \?\? null/);
+  assert.match(stateSrc, /lastSyncAtMs:\s*source\?\.lastUpdatedAtUnixMs \?\? null/);
   // Audit #3b: The config creation time is mapped for the detail page import time
-  assert.match(stateSrc, /createdAtMs:\s*p\.createdAtUnixMs/);
+  assert.match(stateSrc, /createdAtMs:\s*config\.createdAtUnixMs/);
 
   // Audit #4: Quota-only traffic (unknown usage) must NOT render 0 B or 0%, while genuine 0 usage and missing traffic behave accurately
   const helpersJs = stripTypeScriptTypes(
@@ -8932,115 +8930,28 @@ test('Re-push audit fixes #1-#3 & #5: Android TUN follow-up override, partial tr
   assert.equal(bothZero.clampedPercent, 0);
   assert.equal(bothZero.usageLabel, '0 B / 100.00 GB');
 
-  // Re-audit #3: Subscription sync succeeds, but subscription_list fails -> preserve remote identity, subscriptionId, sync time, refresh capability, and quota
-  const existingRemote = {
-    id: 'cfg-1',
-    name: '主力订阅',
-    kind: 'subscription',
-    url: 'https://example.com/sub',
-    nodeCount: 12,
-    uploadBytes: 1_000_000_000,
-    downloadBytes: 4_000_000_000,
-    totalBytes: 100_000_000_000,
-    expireAtUnixMs: Date.UTC(2026, 11, 31),
-    updatedAtMs: 1_700_000_000_000,
-    lastSyncAtMs: 1_700_000_010_000,
-    managedSource: null,
-    active: true,
-    subscriptionId: 'sub-1',
+  // Unified receipt contains source metadata without a separate inventory.
+  const receipt = {
+    id: 'cfg-1', name: '主力订阅', updatedAtUnixMs: 1_700_000_050_000,
+    subscription: { url: 'https://example.com/sub', enabled: true, updateIntervalSecs: 3600,
+      nodeCount: 15, uploadBytes: 2_000_000_000, downloadBytes: 8_000_000_000,
+      totalBytes: 100_000_000_000, lastUpdatedAtUnixMs: 1_700_000_090_000 },
   };
-
-  const withReceipt = helpers.applySubscriptionReceiptToProfile(existingRemote, {
-    id: 'sub-1',
-    name: '主力订阅',
-    url: 'https://example.com/sub',
-    enabled: true,
-    kernel: 'zero',
-    format: 'json',
-    policySelections: {},
-    nodeCount: 15,
-    uploadBytes: 2_000_000_000,
-    downloadBytes: 8_000_000_000,
-    totalBytes: 100_000_000_000,
-    expireAtUnixMs: Date.UTC(2026, 11, 31),
-    updatedAtUnixMs: 1_700_000_050_000,
-    lastSyncAtUnixMs: 1_700_000_090_000,
-  });
-  assert.equal(withReceipt.kind, 'subscription');
-  assert.equal(withReceipt.subscriptionId, 'sub-1');
-  assert.equal(withReceipt.lastSyncAtMs, 1_700_000_090_000);
-  assert.equal(withReceipt.downloadBytes, 8_000_000_000);
-
-  const afterListFailure = helpers.mergeProxyConfigsWithSubscriptions({
-    configs: [
-      {
-        id: 'cfg-1',
-        name: '主力订阅',
-        kernel: 'zero',
-        format: 'json',
-        active: true,
-        updatedAtUnixMs: 1_700_000_020_000,
-        capabilities: { hasProxyNodes: true, hasProxyGroups: true, hasRouteRules: false, hasRuleSets: false, hasSelector: true, hasUrlTest: false, featureKeys: [] },
-      },
-    ],
-    subscriptions: null,
-    previousProfiles: [withReceipt],
-    activeNodeCount: 15,
-  });
-  assert.equal(afterListFailure.length, 1);
-  assert.equal(afterListFailure[0].kind, 'subscription');
-  assert.equal(afterListFailure[0].subscriptionId, 'sub-1');
-  assert.equal(afterListFailure[0].lastSyncAtMs, 1_700_000_090_000);
-  assert.equal(afterListFailure[0].totalBytes, 100_000_000_000);
-  assert.equal(afterListFailure[0].uploadBytes, 2_000_000_000);
-  assert.equal(afterListFailure[0].downloadBytes, 8_000_000_000);
-  assert.equal(canRefreshProfileSubscription(afterListFailure[0]), true);
-
-  // Even without receipt payload, subscription_list failure must not downgrade known remote profile
-  const afterListFailureNoReceipt = helpers.mergeProxyConfigsWithSubscriptions({
-    configs: [
-      {
-        id: 'cfg-1',
-        name: '主力订阅',
-        kernel: 'zero',
-        format: 'json',
-        active: true,
-        updatedAtUnixMs: 1_700_000_020_000,
-        capabilities: { hasProxyNodes: true, hasProxyGroups: true, hasRouteRules: false, hasRuleSets: false, hasSelector: true, hasUrlTest: false, featureKeys: [] },
-      },
-    ],
-    subscriptions: null,
-    previousProfiles: [existingRemote],
-    activeNodeCount: 12,
-  });
-  assert.equal(afterListFailureNoReceipt[0].kind, 'subscription');
-  assert.equal(afterListFailureNoReceipt[0].subscriptionId, 'sub-1');
-  assert.equal(afterListFailureNoReceipt[0].lastSyncAtMs, 1_700_000_010_000);
-  assert.equal(afterListFailureNoReceipt[0].totalBytes, 100_000_000_000);
-
-  // When subscription_list succeeds and returns empty, unlinked config is mapped as local
-  const afterEmptyListSuccess = helpers.mergeProxyConfigsWithSubscriptions({
-    configs: [
-      {
-        id: 'cfg-1',
-        name: '本地配置',
-        kernel: 'zero',
-        format: 'json',
-        active: true,
-        updatedAtUnixMs: 1_700_000_020_000,
-        capabilities: { hasProxyNodes: true, hasProxyGroups: true, hasRouteRules: false, hasRuleSets: false, hasSelector: true, hasUrlTest: false, featureKeys: [] },
-      },
-    ],
-    subscriptions: [],
-    previousProfiles: [existingRemote],
-    activeNodeCount: 12,
-  });
-  assert.equal(afterEmptyListSuccess[0].kind, 'local');
-  assert.equal(afterEmptyListSuccess[0].subscriptionId, undefined);
-
-  assert.match(stateSrc, /const subs = subRes\.status === 'fulfilled' \? subRes\.value : null;/);
-  assert.match(stateSrc, /mergeProxyConfigsWithSubscriptions\(/);
-  assert.match(stateSrc, /applySubscriptionReceiptToProfile\(/);
+  const projected = helpers.projectMobileProfile(receipt, 'cfg-1');
+  assert.equal(projected.kind, 'subscription');
+  assert.equal(projected.subscriptionId, 'cfg-1');
+  assert.equal(projected.lastSyncAtMs, 1_700_000_090_000);
+  assert.equal(projected.downloadBytes, 8_000_000_000);
+  assert.equal(projected.totalBytes, 100_000_000_000);
+  assert.equal(projected.nodeCount, 15);
+  assert.equal(projected.active, true);
+  assert.equal(canRefreshProfileSubscription(projected), true);
+  const detached = helpers.projectMobileProfile({ ...receipt, subscription: null, content: { outbounds: [] } }, 'other');
+  assert.equal(detached.kind, 'local');
+  assert.equal(detached.subscriptionId, undefined);
+  assert.equal(detached.active, false);
+  assert.equal(canRefreshProfileSubscription(detached), false);
+  assert.match(stateSrc, /this\.acceptConfigReceipt\(result\.config\)/);
 
   // Re-audit #5: HomeView compact node summary restores disconnected last-latency marker
   const nodeSummaryIdx = homeSrc.indexOf('data-home-node-summary');
@@ -9729,9 +9640,9 @@ test('Remote subscription auto-activation, inactive profile self-healing, Kubai 
   );
   assert.equal(helpers.resolveFallbackActivatableProfileId([]), null);
 
-  assert.match(stateSrc, /const synced = await syncSubscription\(sub\.id\);/);
+  assert.match(stateSrc, /return syncSubscriptionConfig\(pendingId, requestId\);/);
   assert.match(stateSrc, /shouldAutoActivateImportedSubscription\(/);
-  assert.match(stateSrc, /await setActiveProxyConfig\(targetId\);/);
+  assert.match(stateSrc, /await setActiveProxyConfig\(fallbackId\);/);
   assert.match(stateSrc, /async setProxyMode\(mode: ProxyMode\)[\s\S]{0,600}await this\.ensureActiveProfile\(\)/);
   assert.match(stateSrc, /async setSystemProxyEnabled\(enabled: boolean\)[\s\S]{0,900}await this\.ensureActiveProfile\(\)/);
   assert.match(stateSrc, /async setTunEnabled\(enabled: boolean\)[\s\S]{0,800}await this\.ensureActiveProfile\(\)/);
@@ -9742,7 +9653,7 @@ test('Remote subscription auto-activation, inactive profile self-healing, Kubai 
   assert.match(togglePowerSlice, /await this\.ensureActiveProfile\(\)/);
 
   // 2. Task 2: Real stage progress labels + Kubai circular ring -> checkmark in-place morph
-  assert.equal(helpers.SUBSCRIPTION_SYNC_PROGRESS_EVENT, 'subscription:sync-progress');
+  assert.match(readFileSync('src/lib/services/config.ts', 'utf8'), /proxy-configs:sync-progress/);
   assert.equal(
     helpers.formatSubscriptionSyncStageLabel({ stage: 'fetching_config' }, 'import'),
     '正在加载配置文件…',

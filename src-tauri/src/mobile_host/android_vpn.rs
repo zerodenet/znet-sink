@@ -1110,7 +1110,7 @@ mod platform {
             .await
             .map_err(|error| AppError::internal(format!("vpn snapshot task failed: {error}")))??;
         let _ = sync_owned_proxy_slot(&native);
-        let configured_port = android_selected_proxy_port(state).ok()
+        let configured_port = super::android_selected_proxy_port(state).ok()
             .unwrap_or(7890);
         let fallback_port = native.managed_http_proxy_port.unwrap_or(configured_port);
         Ok(super::build_android_system_proxy_status(
