@@ -1994,6 +1994,7 @@ mod tests {
     ))]
     #[tokio::test]
     async fn full_lifecycle_mode_switch_probes_failed_sessions_and_shutdown_succeeds() {
+        let _serial = diagnostic_probe_test_lock().await;
         use tokio::io::AsyncWriteExt;
         use tokio::net::TcpStream;
 
@@ -2416,8 +2417,24 @@ mod tests {
         LOCK.get_or_init(|| tokio::sync::Mutex::new(())).lock().await
     }
 
+    async fn start_direct_probe_test_owner() -> RuntimeOwner {
+        let config_json = serde_json::json!({
+            "outbounds": [{ "tag": "direct", "protocol": { "type": "direct" } }],
+            "route": { "rules": [], "final": { "type": "direct" } }
+        });
+        RuntimeOwner::start_with_options(
+            RuntimeConfig::parse(&config_json.to_string()).unwrap(),
+            StartOptions {
+                wait_ready: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap()
+    }
+
     #[tokio::test]
-    async fn p1_07_timed_out_diagnostic_caller_cancels_in_flight_probe_and_bounds_queue() {
+    async fn p1_07_timed_out_diagnostic_caller_cancels_in_flight_probe() {
         let _serial = diagnostic_probe_test_lock().await;
         use tokio::io::AsyncReadExt;
 
@@ -2442,14 +2459,7 @@ mod tests {
             }
         });
 
-        let config_json = serde_json::json!({
-            "outbounds": [{ "tag": "direct", "protocol": { "type": "direct" } }],
-            "route": { "rules": [], "final": { "type": "direct" } }
-        });
-        let mut owner =
-            RuntimeOwner::start(RuntimeConfig::parse(&config_json.to_string()).unwrap())
-                .await
-                .unwrap();
+        let mut owner = start_direct_probe_test_owner().await;
         let control = owner.control();
         let identity = control.status().identity.unwrap();
         let admin = AuthContext {
@@ -2473,11 +2483,11 @@ mod tests {
             let id = identity.clone();
             let auth = admin.clone();
             tokio::spawn(async move {
-                let _ = tokio::time::timeout(
+                tokio::time::timeout(
                     Duration::from_millis(120),
                     c.command(&id, &auth, stall_cmd),
                 )
-                .await;
+                .await
             })
         };
 
@@ -2490,12 +2500,34 @@ mod tests {
         // Wait for the caller timeout to drop the waiter; the owner task MUST observe
         // `reply.closed()` and cancel the in-flight probe promptly (closing the TCP socket
         // well before Zero Core's 5s transport timeout!).
-        probe_handle.await.unwrap();
+        assert!(probe_handle.await.unwrap().is_err(), "caller must time out");
         tokio::time::timeout(Duration::from_secs(2), closed_rx)
             .await
             .expect("dropping diagnostic caller must cancel in-flight probe promptly (<2s)")
             .expect("closed channel dropped");
         accept_task.await.unwrap();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(3), owner.shutdown())
+                .await
+                .expect("canceled probe must not prevent shutdown")
+                .unwrap()
+                .phase,
+            Phase::Stopped
+        );
+    }
+
+    #[tokio::test]
+    async fn p1_07_diagnostic_queue_rejects_overflow_and_drains_on_shutdown() {
+        let _serial = diagnostic_probe_test_lock().await;
+        // Peer EOF in the cancellation test does not prove its owner and Core
+        // have released their credits. Measure capacity on a fresh owner.
+        let mut owner = start_direct_probe_test_owner().await;
+        let control = owner.control();
+        let identity = control.status().identity.unwrap();
+        let admin = AuthContext {
+            subject: Some("p1-07-queue-test".into()),
+            permissions: vec![Permission::Admin, Permission::Read],
+        };
 
         let burst_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let burst_addr = burst_listener.local_addr().unwrap();
@@ -2524,15 +2556,24 @@ mod tests {
                 receive
             })
             .collect::<Vec<_>>();
-        let _held_sockets = tokio::time::timeout(Duration::from_secs(3), async {
-            let mut held = Vec::new();
+        let mut held = Vec::new();
+        let connected = tokio::time::timeout(Duration::from_secs(3), async {
             for _ in 0..24 {
                 held.push(burst_listener.accept().await.unwrap().0);
             }
-            held
         })
-        .await
-        .expect("24 diagnostic commands must reach the server concurrently");
+        .await;
+        if connected.is_err() {
+            let completed = waiters
+                .iter_mut()
+                .enumerate()
+                .filter_map(|(index, reply)| reply.try_recv().ok().map(|value| (index, value)))
+                .collect::<Vec<_>>();
+            panic!(
+                "24 diagnostic commands must reach the server concurrently; connected={}, early replies={completed:?}",
+                held.len()
+            );
+        }
         assert!(
             tokio::time::timeout(Duration::from_millis(50), burst_listener.accept())
                 .await
