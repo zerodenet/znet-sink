@@ -1290,21 +1290,39 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       durationMs: 25_000,
     };
 
-    const pushConnections = async (items: Array<Record<string, unknown>>) => {
-      await page.evaluate(async (nextItems) => {
-        (
-          window as unknown as {
-            __setFixtureConnections: (rows: Array<Record<string, unknown>>) => void;
-            __mobileUiPolishFixture: { refreshLiveConnections: () => Promise<void> };
-          }
-        ).__setFixtureConnections(nextItems);
-        await (
-          window as unknown as {
-            __mobileUiPolishFixture: { refreshLiveConnections: () => Promise<void> };
-          }
-        ).__mobileUiPolishFixture.refreshLiveConnections();
-      }, items);
-    };
+    const pushConnections = (items: Array<Record<string, unknown>>, observeReturnOf?: string) =>
+      page.evaluate(async ({ items, observeReturnOf }) => {
+        const fixture = window as unknown as {
+          __setFixtureConnections: (rows: Array<Record<string, unknown>>) => void;
+          __mobileUiPolishFixture: { refreshLiveConnections: () => Promise<void> };
+        };
+        let observer: MutationObserver | undefined;
+        let timer: number | undefined;
+        let actionAt = 0;
+        const actor = observeReturnOf && document.querySelector(`[data-dog-actor][data-flow-id="${observeReturnOf}"]`);
+        if (observeReturnOf && (!actor || actor.getAttribute('data-trip-count') !== '1' || actor.getAttribute('data-run-phase') !== 'returning')) {
+          throw new Error('Expected the first return leg before updating traffic');
+        }
+        const observed = actor && new Promise<{ actionAt: number; trip2At: number | null; continued: boolean }>((resolve) => {
+          let continued = false;
+          observer = new MutationObserver(() => {
+            continued ||= actor.getAttribute('data-continue-transferring') === 'true';
+            if (actor.getAttribute('data-trip-count') === '2') resolve({ actionAt, trip2At: performance.now(), continued });
+          });
+          observer.observe(actor, { attributes: true, attributeFilter: ['data-trip-count', 'data-continue-transferring'] });
+          // Capture late arrivals for diagnostics; acceptance below is strictly 4500 ms.
+          timer = window.setTimeout(() => resolve({ actionAt, trip2At: null, continued }), 5500);
+        });
+        try {
+          actionAt = performance.now();
+          fixture.__setFixtureConnections(items);
+          await fixture.__mobileUiPolishFixture.refreshLiveConnections();
+          return observed ? await observed : null;
+        } finally {
+          observer?.disconnect();
+          clearTimeout(timer);
+        }
+      }, { items, observeReturnOf });
 
     await openUiPolishFixture(page, 'connections', {
       connected: true,
@@ -1531,12 +1549,15 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     // After finishing outbound, Cocoa enters returning with meat-bone; upload continues mid-return -> launches Trip 2 outbound
     await expect(cocoaDog).toHaveAttribute('data-run-phase', 'returning', { timeout: twoEdgesMs });
     await expect(cocoaDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '1');
-    await pushConnections([
+    const cocoaReturn = await pushConnections([
       ...baseList,
       { ...earlyDataProxy, bytesDown: 2048, bytesUp: 2048, throughputDownBps: 0, throughputUpBps: 1024 },
-    ]);
-    await expect(cocoaDog).toHaveAttribute('data-continue-transferring', 'true');
-    await expect(cocoaDog).toHaveAttribute('data-trip-count', '2', { timeout: 4500 });
+    ], earlyDataProxy.flowId);
+    await test.info().attach('cocoa-real-trip', { contentType: 'application/json', body: JSON.stringify(cocoaReturn) });
+    if (!cocoaReturn || cocoaReturn.trip2At === null) throw new Error('Cocoa trip 2 was not observed');
+    expect(cocoaReturn.continued).toBe(true);
+    expect(cocoaReturn.trip2At - cocoaReturn.actionAt).toBeLessThanOrEqual(4500);
+    await expect(cocoaDog).toHaveAttribute('data-trip-count', '2');
     await expect(cocoaDog).toHaveAttribute('data-run-phase', 'outbound');
     await expect(cocoaDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '0');
 
