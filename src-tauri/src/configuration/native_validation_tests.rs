@@ -240,3 +240,11 @@ fn fifo_rule_and_geoip_dependencies_return_before_opening_a_reader() {
         assert_eq!(reason(&err), "invalid_hosts");
     }
 }
+#[test]
+fn invalid_control_settings_report_a_safe_fixed_field() {
+    let invalid = r#"{"api":{"control":{"enabled":false,"listen":{"address":"127.0.0.1","port":18970}}},"route":{"final":{"type":"direct"}}}"#;
+    let failure = super::validate_text(invalid).unwrap_err();
+    let details = failure.details.unwrap();
+    assert_eq!(details["errors"][0]["field_path"], "api.control");
+    assert!(!details.to_string().contains("18970"));
+}

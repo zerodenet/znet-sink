@@ -9,15 +9,67 @@ const calls = (page: Page, command: string) => page.evaluate((cmd) =>
   window.f3Host.calls.filter((call) => call.command === cmd).map((call) => call.input), command);
 const publications = (page: Page) => page.evaluate(() => window.f3Host.publications);
 
-async function open(page: Page, settings: Omit<HostSettings, 'content'>) {
+async function open(page: Page, settings: Omit<HostSettings, 'content'>, home = false) {
   await page.route('**/*', (route) => new URL(route.request().url()).hostname === '127.0.0.1'
     ? route.continue() : route.abort());
   await page.setViewportSize({ width: 390, height: 844 });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.addInitScript(installHost, { ...settings, content: content1024() });
-  await page.goto('/mobile-v2-f3.html');
+  await page.goto(home ? '/mobile-v2-f3.html?home' : '/mobile-v2-f3.html');
   await page.waitForFunction(() => window.f3View?.ready());
 }
+
+test('DNS failure offers repair before unrelated refresh settles', async ({ page }) => {
+  await open(page, { profiles: 1, connectFailure: 'dns' }, true);
+  await hold(page, 'gui_connection_status');
+  await page.getByRole('button', { name: '开启代理连接', exact: true }).click();
+  await expect(page.getByText('连接失败', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '修复 DNS', exact: true }).click();
+  await expect.poll(() => calls(page, 'gui_dns_edit_snapshot').then(items => items.length)).toBeGreaterThan(0);
+  expect(await calls(page, 'gui_connect')).toHaveLength(1);
+  await release(page, 'gui_connection_status');
+});
+
+test('unconfirmed native retirement offers readback, not a second start', async ({ page }) => {
+  await open(page, { profiles: 1, connectFailure: 'fenced' }, true);
+  await page.getByRole('button', { name: '开启代理连接', exact: true }).click();
+  await page.getByRole('button', { name: '刷新核对', exact: true }).click();
+  expect(await calls(page, 'gui_connect')).toHaveLength(1);
+});
+
+test('idle Android shell re-reads VPN permission on focus without starting capture', async ({ page }) => {
+  await open(page, { profiles: 1 }, true);
+  await expect.poll(() => page.evaluate(() => window.f3View.vpnState())).toBe('not-authorized');
+  await page.evaluate(() => {
+    window.f3Host.grantVpn();
+    window.dispatchEvent(new Event('focus'));
+  });
+  await expect.poll(() => page.evaluate(() => window.f3View.vpnState())).toBe('off');
+  expect(await calls(page, 'gui_connect')).toHaveLength(0);
+  expect(await calls(page, 'gui_tun_enable')).toHaveLength(0);
+});
+
+test('Rule mode control while kernel is unavailable does not throw or write', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await open(page, { profiles: 1 }, true);
+  await page.getByRole('radio', { name: '规则', exact: true }).click();
+  expect(await calls(page, 'gui_set_proxy_mode')).toHaveLength(0);
+  expect(errors).toEqual([]);
+});
+
+test('unknown activation blocks a second download and a second activation from the same sheet', async ({ page }) => {
+  await open(page, { profiles: 1, unknownActivation: true });
+  await fillRemote(page, 'Unknown activation');
+  await submit(page);
+  await expect(addSheet(page).getByText(/夹具丢失激活回执/)).toBeVisible();
+  await submit(page);
+  await expect(addSheet(page).getByText(/没有重新下载或应用/)).toBeVisible();
+  expect(await calls(page, 'proxy_config_add_subscription')).toHaveLength(1);
+  expect(await calls(page, 'proxy_config_sync_subscription')).toHaveLength(0);
+  expect(await calls(page, 'proxy_config_set_active')).toHaveLength(1);
+  expect(await page.evaluate(() => window.f3View.current())).toBe('seed-0');
+});
 
 async function openAdd(page: Page) {
   // Both empty-state and toolbar buttons are real NodesView entry points.

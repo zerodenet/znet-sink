@@ -85,6 +85,10 @@
 			}
 		};
 		document.addEventListener('visibilitychange', onVisibilityChange);
+		// Native permission dialogs can return focus without a WebView visibility
+		// transition. Re-read authority while idle as well as while connected.
+		const onFocus = () => { if (document.visibilityState !== 'hidden') onVisibilityChange(); };
+		window.addEventListener('focus', onFocus);
 		const adjustViewport = () => {
 			const vp = window.visualViewport;
 			if (vp && shellEl) {
@@ -202,6 +206,7 @@
 			window.removeEventListener('popstate', onPopState);
 			document.removeEventListener('keydown', onEscape);
 			document.removeEventListener('visibilitychange', onVisibilityChange);
+			window.removeEventListener('focus', onFocus);
 		};
 	});
 

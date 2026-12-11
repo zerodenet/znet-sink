@@ -9,7 +9,7 @@
   import { Button } from '$lib/components/ui/button';
   import * as Dialog from '$lib/components/ui/dialog';
   import { getAppErrorMessage } from '$lib/services/core';
-  import type { TrafficView, TrafficSession } from '$lib/features/traffic/session';
+  import type { TrafficView, TrafficSessionController } from '$lib/features/traffic/session';
   import { scopeLabel } from '$lib/features/traffic/types';
   import type { ResetInput, TrafficScope } from '$lib/features/traffic/types';
   import { supported, hostSupported, resetReason } from '$lib/features/traffic/policy';
@@ -18,7 +18,7 @@
   import TrafficMiniChart from './TrafficMiniChart.svelte';
   import TrafficScopeDetails from './TrafficScopeDetails.svelte';
   import { useTrafficWorkspace } from '$lib/features/traffic/context';
-  let { session, view, endpointVisit }: { session: TrafficSession; view: TrafficView; endpointVisit?: EndpointTrafficVisit } = $props();
+  let { session, view, endpointVisit }: { session: TrafficSessionController; view: TrafficView; endpointVisit?: EndpointTrafficVisit } = $props();
   const samplingHintId = $props.id();
   const workspace = useTrafficWorkspace();
   const kinds: {kind: TrafficScope['kind']; label:string}[] = [{kind:'global',label:'全局'},{kind:'inbound',label:'入站'},{kind:'outbound',label:'出站'},{kind:'endpoint',label:'端点'},{kind:'peer',label:'Peer'},{kind:'host_interface',label:'宿主网卡'}];
@@ -46,7 +46,29 @@
   });
   let focused = $state(true);
   const location = $derived(endpointVisit && focused ? resolveEndpointTraffic(endpointVisit.target, view, endpointVisit.isCurrent()) : null);
-  const filtered = $derived(location ? (location.key ? [location.key] : []) : view.order.filter(key => view.rows[key].snapshot.scope.kind === kind && JSON.stringify(view.rows[key].snapshot.scope).toLowerCase().includes(query.toLowerCase())));
+  const kindCounts = $derived.by(() => {
+    const counts: Record<string, number> = {};
+    for (const key of view.order) {
+      const k = view.rows[key]?.snapshot.scope.kind;
+      if (k) counts[k] = (counts[k] ?? 0) + 1;
+    }
+    return counts;
+  });
+  const normalizedQuery = $derived(query.trim().toLowerCase());
+  const filtered = $derived.by(() => {
+    if (location) return location.key ? [location.key] : [];
+    const result: string[] = [];
+    for (const key of view.order) {
+      const row = view.rows[key];
+      if (!row || row.snapshot.scope.kind !== kind) continue;
+      if (normalizedQuery) {
+        const label = scopeLabel(row.snapshot.scope).toLowerCase();
+        if (!label.includes(normalizedQuery) && !key.toLowerCase().includes(normalizedQuery)) continue;
+      }
+      result.push(key);
+    }
+    return result;
+  });
   const visible = $derived(filtered.slice(offset, offset + 24));
   const planes = $derived(availablePlanes(filtered.map(key => view.rows[key].snapshot)));
   $effect(() => { if (location?.key) { kind = view.rows[location.key].snapshot.scope.kind; query = ''; offset = 0; } });
@@ -56,7 +78,14 @@
   const samplingLabel = $derived(view.stale && view.loading ? '正在同步' : samplingError ? '同步失败' : view.stale ? '采样中断' : view.streaming ? '实时' : '定时查询');
   const samplingHint = $derived(samplingError ?? (view.stale ? '采样中断，保留上次累计值和历史曲线；速率暂不可用。' : view.loading ? '正在后台更新统计，当前数据显示保持。' : view.streaming ? '正在接收内核采样' : '内核未提供采样订阅，使用定时查询'));
   const selectionReason = $derived(location && !location.key ? '端点统计定位未确认，不能清空原目标' : selected.length ? selected.map(key => view.rows[key] ? resetReason(view.discovery,view.rows[key].snapshot) : '统计范围已不存在').find(Boolean) : '先选择统计范围');
-  $effect(() => { if (routeActive()) session.watch(visible); });
+  let lastWatchedVisible = '';
+  $effect(() => {
+    if (!routeActive()) return;
+    const sig = visible.join('\n');
+    if (sig === lastWatchedVisible) return;
+    lastWatchedVisible = sig;
+    session.watch(visible);
+  });
   $effect(() => { if (routeActive()) workspace.statistics = { kind, plane, query, offset }; });
   $effect(() => {
     if (view.loading || view.stale) return;
@@ -95,7 +124,16 @@
 </script>
 <section class="statistics" aria-label="流量统计">
 
-  {#if endpointVisit && focused}<div aria-label="端点统计定位"><p class="notice">来源端点：{endpointVisit.target.label} · {endpointVisit.target.endpointId}</p>{#if location?.reason}<p class="notice" role="status">{location.reason}</p>{/if}{#if location?.planes.length && !location.planes.includes(initialPlane)}<p class="notice" role="status">原统计平面 {initialPlane} 不适用于此资源，已选择实际可用平面 {plane}；各平面独立计量。</p>{/if}<Button variant="outline" onclick={()=>{focused=false;selected=[];}}>浏览其他统计范围</Button></div>{/if}
+  {#if endpointVisit && focused}
+    <div class="visit-banner" aria-label="端点统计定位">
+      <div class="visit-copy">
+        <span class="visit-label">正在查看端点 <strong>{endpointVisit.target.label}</strong></span>
+        {#if location?.reason}<span class="visit-note" role="status">{location.reason}</span>{/if}
+        {#if location?.planes.length && !location.planes.includes(initialPlane)}<span class="visit-note" role="status">已切换至可用平面 {plane}</span>{/if}
+      </div>
+      <Button variant="outline" size="xs" onclick={()=>{focused=false;selected=[];}}>浏览其他统计范围</Button>
+    </div>
+  {/if}
   {#if localError || (view.error && !supported(view.discovery))}<p class="error" role="alert">{getAppErrorMessage(localError ?? view.error,'统计操作失败')}</p>{/if}
   {#if view.result}<p class="notice" role="status">{view.result}</p>{/if}
   {#if !supported(view.discovery)}<div class="unsupported-actions"><div class="actions"><Button variant="ghost" size="icon-sm" aria-label="刷新统计" disabled={view.loading || view.resetting} onclick={()=>session.refresh(true)}><RefreshCw size={15} class={view.loading ? 'animate-spin' : ''}/></Button><Button variant="outline" size="sm" aria-label="清空选中统计" disabled={view.loading || view.stale || view.resetting || !!selectionReason || selected.length>maximum} title={selectionReason ?? '清空所选范围的累计统计'} onclick={prepare}><Trash2 size={14}/>{view.resetting ? '等待确认' : '清空统计'}{selected.length ? ` (${selected.length})` : ''}</Button></div></div>{/if}
@@ -105,7 +143,7 @@
     <div class="toolbar">
       <div class="kinds">
         <SegmentedControl.Root value={kind} onValueChange={value=>{focused=false;selected=[];kind=value as TrafficScope['kind'];offset=0;}} aria-label="统计范围" class="flex-wrap max-w-full">
-          {#each kinds as item}<SegmentedControl.Item value={item.kind}>{item.label}<span>{view.order.filter(key=>view.rows[key].snapshot.scope.kind===item.kind).length}</span></SegmentedControl.Item>{/each}
+          {#each kinds as item}<SegmentedControl.Item value={item.kind}>{item.label}<span>{kindCounts[item.kind] ?? 0}</span></SegmentedControl.Item>{/each}
         </SegmentedControl.Root>
       </div>
       <div class="tools">
@@ -146,7 +184,11 @@
 <Dialog.Root bind:open={confirming}><Dialog.Content><Dialog.Header><Dialog.Title>清空所选统计？</Dialog.Title><Dialog.Description>开始新的统计周期。设备与连接继续运行；其他范围保持原值。</Dialog.Description></Dialog.Header><Dialog.Body><ul class="reset-targets">{#each plan?.targets ?? [] as target}<li><strong>{scopeLabel(target.scope)}</strong><span>{kinds.find(k=>k.kind===target.scope.kind)?.label}</span></li>{/each}</ul><p class="notice">清空这些范围全部可清空的累计指标。</p></Dialog.Body><Dialog.Footer><Button variant="outline" onclick={()=>confirming=false}>取消</Button><Button disabled={verifying} onclick={confirm}>{verifying ? '正在核对原目标' : '确认清空'}</Button></Dialog.Footer></Dialog.Content></Dialog.Root>
 <Dialog.Root bind:open={detailOpen}><Dialog.Content class="sm:max-w-[720px]"><Dialog.Header><Dialog.Title>{inspected&&view.rows[inspected] ? scopeLabel(view.rows[inspected].snapshot.scope) : '统计详情'}</Dialog.Title><Dialog.Description>独立统计平面 · 当前统计周期</Dialog.Description></Dialog.Header><Dialog.Body class="statistics-details-body">{#if inspected&&view.rows[inspected] && (!location || location.key===inspected)}<TrafficScopeDetails observation={view.rows[inspected]} stale={view.stale}/>{:else}<p>此统计范围已不存在</p>{/if}</Dialog.Body></Dialog.Content></Dialog.Root>
 <style>
-  .statistics { flex:1; overflow:auto; min-width:0; padding:20px; }
+  .statistics { flex:1; overflow:auto; min-width:0; padding:16px 20px; }
+  .visit-banner { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:12px; padding:8px 12px; border:1px solid var(--border); border-radius:9px; background:color-mix(in srgb,var(--muted) 32%,transparent); font-size:12px; }
+  .visit-copy { display:flex; align-items:center; gap:8px; flex-wrap:wrap; min-width:0; }
+  .visit-label { color:var(--foreground); }
+  .visit-note { color:var(--muted-foreground); font-size:11.5px; }
   :global(.statistics-details-body) { height:min(440px,60vh); flex-shrink:0; }
   .toolbar,.tools,.actions,.kinds,.plane-controls,.sampling,.mode,.identity,.identity label,.activity,footer,footer>div { display:flex; align-items:center; gap:8px; }
   .toolbar { justify-content:space-between; flex-wrap:wrap; gap:12px; margin-bottom:12px; }

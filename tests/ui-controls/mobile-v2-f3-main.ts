@@ -15,7 +15,8 @@ Object.assign(window, {
     current: () => mobileApp.profiles.find(profile => profile.active)?.id ?? null,
     nodes: () => mobileApp.nodes.map((n) => n.tag),
     cardCount: (id: string) => mobileApp.profiles.filter((p) => p.id === id).length,
+    vpnState: () => mobileApp.platform?.vpnState,
   },
 });
-mobileNav.selectTab('nodes');
+mobileNav.selectTab(new URLSearchParams(location.search).has('home') ? 'home' : 'nodes');
 mount(MobileAppShell, { target: document.getElementById('app')! });

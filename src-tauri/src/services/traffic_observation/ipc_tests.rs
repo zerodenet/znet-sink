@@ -135,6 +135,43 @@ async fn traffic_ipc_queries_keep_variant_and_u64_and_exact_cas() {
         "2"
     );
 }
+
+#[tokio::test]
+async fn traffic_aggregator_entry_through_socket_restarts_conflicted_inventory() {
+    let mut calls = 0;
+    let peer = Peer::new(move |request| {
+        calls += 1;
+        let input = &request["request"]["traffic_stats"];
+        let (actual_revision, offset, name) = match calls {
+            1 => (41, 0, "abandoned"),
+            2 => {
+                assert_eq!(input["expected_registry_revision"], 41);
+                return Some(json!({"ok":false,"error":{"code":"conflict","message":"fixture registry changed"}}));
+            }
+            3 => (42, 0, "first"),
+            4 => (42, 1, "second"),
+            _ => panic!("unexpected extra query"),
+        };
+        assert_eq!(input["offset"].as_u64().unwrap_or_default(), offset);
+        if offset == 1 {
+            assert_eq!(input["expected_core_instance_id"], "core-a");
+            assert_eq!(input["expected_registry_revision"], actual_revision);
+        }
+        let mut snapshot = super::tests::snapshot();
+        snapshot["scope"]["endpoint_id"] = json!(name);
+        ok(json!({"traffic_stats": {
+            "core_instance_id":"core-a", "registry_revision":actual_revision,
+            "sampled_at_unix_ms":201, "scopes":[snapshot], "total":2,
+            "next_offset": (offset == 0).then_some(1)
+        }}))
+    });
+    let result = crate::services::traffic_aggregator::fetch_full_inventory(peer.options.clone(), 1, false)
+        .await.unwrap();
+    assert_eq!(result["registry_revision"], "42");
+    assert_eq!(result["scopes"][0]["scope"]["endpoint_id"], "first");
+    assert_eq!(result["scopes"][1]["scope"]["endpoint_id"], "second");
+    assert!(result["next_offset"].is_null());
+}
 #[tokio::test]
 async fn traffic_ipc_permission_failure_and_lost_ack_never_repeat_reset() {
     for mode in [

@@ -22,6 +22,8 @@ export type HostSettings = {
   connected?: boolean;
   failSync?: boolean;
   failActivation?: boolean;
+  unknownActivation?: boolean;
+  connectFailure?: 'dns' | 'fenced';
 };
 
 declare global {
@@ -32,6 +34,7 @@ declare global {
       exportSizes: number[];
       hold: (command: string) => void;
       release: (command: string) => void;
+      grantVpn: () => void;
     };
     f3View: {
       select: (id: string) => Promise<void>;
@@ -39,6 +42,7 @@ declare global {
       current: () => string | null;
       nodes: () => string[];
       cardCount: (id: string) => number;
+      vpnState: () => string | undefined;
     };
   }
 }
@@ -50,6 +54,7 @@ export function installHost(settings: HostSettings) {
   const exportSizes: number[] = [];
   const held = new Map<string, { done: Promise<void>; release: () => void }>();
   const connected = Boolean(settings.connected);
+  let vpnAuthorized = false;
   let failSync = Boolean(settings.failSync);
   let failActivation = Boolean(settings.failActivation);
   let active = settings.profiles ? 'seed-0' : null;
@@ -112,7 +117,7 @@ export function installHost(settings: HostSettings) {
   const platform = () => ({
     platform: 'android', mobile: true, minimumAndroidApi: 24, runtimeOwner: 'fixture',
     coreDistribution: 'bundled-with-application', bundledKernelAvailable: true, adaptationState: 'adapted',
-    vpnSupported: true, kernelState: connected ? 'ready' : 'idle', vpnState: 'off',
+    vpnSupported: true, kernelState: connected ? 'ready' : 'idle', vpnState: vpnAuthorized || connected ? 'off' : 'not-authorized',
     observationState: connected ? 'active' : 'idle', coreInstanceId: connected ? 'core-fixture' : null,
     profileId: connected ? active : null, configRevision: connected ? '1' : null, reason: null,
   });
@@ -126,6 +131,7 @@ export function installHost(settings: HostSettings) {
 
   window.f3Host = {
     calls, publications, exportSizes,
+    grantVpn() { vpnAuthorized = true; },
     hold(command) {
       let release!: () => void;
       const done = new Promise<void>((resolve) => { release = resolve; });
@@ -154,6 +160,11 @@ export function installHost(settings: HostSettings) {
         switch (command) {
           case 'gui_mobile_platform_snapshot': return platform();
           case 'gui_connection_status': return connection();
+          case 'gui_connect': {
+            if (settings.connectFailure === 'dns') throw { code: 'invalid_argument', message: '组合后的 DNS 配置未通过内核校验', details: { reason: 'kernel_dns_validation' } };
+            if (settings.connectFailure === 'fenced') throw { code: 'internal', message: '上一次代理未能确认停止', details: { runtimeReason: 'previous_runtime_stop_unconfirmed' } };
+            return connection();
+          }
           case 'app_config_get':
             return appConfig();
           case 'gui_tun_status': return { enabled: false, supported: true, healthy: true };
@@ -198,6 +209,7 @@ export function installHost(settings: HostSettings) {
           }
           case 'proxy_config_sync_subscription': return saveSubscription(String(args.id));
           case 'proxy_config_set_active': {
+            if (settings.unknownActivation) return outcome('unknown', String(args.id), '夹具丢失激活回执');
             if (failActivation) {
               failActivation = false;
               return outcome('failed', String(args.id), '夹具拒绝激活');

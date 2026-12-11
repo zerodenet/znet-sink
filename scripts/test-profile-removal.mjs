@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { RemovalSession } from '../src/lib/features/profile-removal/session.ts';
 import { removalInput } from '../src/lib/features/profile-removal/types.ts';
+import { register } from 'node:module';
+register('data:text/javascript,' + encodeURIComponent(
+  "export function resolve(specifier, ctx, next) { return next(specifier === './types' && ctx.parentURL?.endsWith('/profile-removal/session.ts') ? './types.ts' : specifier, ctx); }",
+), import.meta.url);
+const { RemovalSession } = await import('../src/lib/features/profile-removal/session.ts');
 const preview=()=>({targetId:'target',targetName:'source',targetVersion:'18446744073709551615',active:true,sourceType:'subscription',guard:'digest',subscriptions:[{id:'sub',name:'related'}],replacements:[{id:'first',name:'first',reason:null},{id:'chosen',name:'chosen',reason:null},{id:'managed',name:'plugin',reason:'protected'}],runtime:{state:'running',coreInstanceId:'core-a',configRevision:'18446744073709551615',managedPid:2},blockedReason:null,pending:false,overrideCount:1});
 const result=(changes={})=>({status:'confirmed',message:'confirmed',removedId:'target',replacementId:'chosen',runtimeStopped:false,...changes});
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};

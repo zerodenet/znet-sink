@@ -4940,11 +4940,12 @@ class MobileV2AppStore {
         if (this.activeMobileOpToken !== opToken) {
           return false;
         }
-        await Promise.allSettled([guiState.refreshConnectionStatus(), this.refreshAll()]);
-        if (this.activeMobileOpToken !== opToken) {
-          return false;
-        }
         const message = formatMobileErrorMessage(err, '未能建立连接，请检查配置与网络权限后重试。');
+        const details = (err as { details?: { reason?: string; runtimeReason?: string } } | null)?.details;
+        const dnsError = details?.reason === 'kernel_dns_validation' || details?.reason === 'kernel_dns_schema';
+        const shutdownUnconfirmed = isUnknownConfigApply(err) || [
+          'previous_runtime_stop_unconfirmed', 'runtime_stop_failed', 'previous_runtime_stop_in_progress', 'stop_timeout_in_progress',
+        ].includes(details?.runtimeReason ?? '');
         this.lastActionError = message;
         this.activeMobileOpToken = null;
         this.activeMobileOpKind = null;
@@ -4953,8 +4954,13 @@ class MobileV2AppStore {
           title: '连接失败',
           message,
           detail: message,
-          onRetry: () => this.togglePower(),
+          ...(dnsError ? { retryLabel: '修复 DNS', onRetry: () => mobileNav.open('dns') }
+            : shutdownUnconfirmed ? { retryLabel: '刷新核对', onRetry: () => this.refreshAuthoritativeVpnStatus() }
+            : { onRetry: () => this.togglePower() }),
         });
+        // A failed action is already settled. Unrelated observations may hang
+        // and must not hide its feedback or keep the original action pending.
+        void this.refreshAuthoritativeVpnStatus();
         return false;
       } finally {
         if (this.activeMobileOpToken === opToken) {

@@ -54,7 +54,11 @@ const mobileV2ScopedAliases = (): import('vite').Plugin => {
       if (source === '$app/environment') {
         return absolute('./app-environment.ts');
       }
-      const entry = scoped[source];
+      // The $lib prefix alias can resolve the source to an absolute path
+      // before this hook. Keep that alias ordering from leaking real Tauri
+      // imports into the standalone fixtures.
+      const entry = scoped[source] ?? Object.values(scoped).find(value =>
+        value.real === source || value.real.slice(0, value.real.lastIndexOf('.')) === source);
       if (!entry) return null;
       return isMobileV2RealGraph(importer) ? entry.real : entry.fixture;
     },

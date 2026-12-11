@@ -70,3 +70,14 @@ export async function updateAppConfigWithOutcome(
 
 export { clearDebugFrames, setDebugCapture } from '../../src/lib/services/core';
 export { getAppBuildInfo } from './config';
+export async function getGuiTrafficStats() {
+  return {
+    uploadBytesPerSec: 0,
+    downloadBytesPerSec: 0,
+    totalUploadBytes: 0,
+    totalDownloadBytes: 0,
+    connectionCount: 0,
+    sampledAtUnixMs: Date.now(),
+    stable: true,
+  };
+}

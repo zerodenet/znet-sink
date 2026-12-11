@@ -173,6 +173,9 @@ fn subscribe_and_forward_events(
         let mut traffic_recovery_failures: u32 = 0;
         let mut last_device_load_at = Instant::now() - DEVICE_LOAD_FALLBACK_INTERVAL;
         let mut device_load_supported: Option<bool> = None;
+        let mut raw_kernel_sequences: std::collections::HashMap<String, u64> =
+            std::collections::HashMap::new();
+        let mut next_traffic_aggregator_tick = Instant::now() + Duration::from_secs(1);
 
         let mut closed = false;
         while subscription.is_current() {
@@ -192,6 +195,8 @@ fn subscribe_and_forward_events(
                         return Ok(());
                     }
                     if connection::is_gap_event(&source_event) {
+                        raw_kernel_sequences.clear();
+                        crate::services::traffic_aggregator::note_raw_kernel_gap(&app);
                         emit_status(
                             &app,
                             generation,
@@ -227,6 +232,21 @@ fn subscribe_and_forward_events(
                     }
                     last_push_event_at = Instant::now();
                     let event = events::normalize_event(&source_event);
+                    if let (Some(seq), Some(instance_id)) =
+                        (event.sequence, event.core_instance_id.as_deref())
+                    {
+                        if let Some(prev) = raw_kernel_sequences.get(instance_id).copied() {
+                            if seq > prev.saturating_add(1) {
+                                crate::services::traffic_aggregator::note_raw_kernel_gap(&app);
+                            }
+                        }
+                        if raw_kernel_sequences.len() >= 4
+                            && !raw_kernel_sequences.contains_key(instance_id)
+                        {
+                            raw_kernel_sequences.clear();
+                        }
+                        raw_kernel_sequences.insert(instance_id.to_string(), seq);
+                    }
                     match &event.payload {
                         GuiEventData::PolicyProbeCompleted(probe) => {
                             crate::services::probe::record_policy_probe_completed(&app, probe);
@@ -300,6 +320,13 @@ fn subscribe_and_forward_events(
                                 generation,
                             );
                         }
+                        GuiEventData::TrafficObservation(data) => {
+                            crate::services::traffic_aggregator::apply_kernel_event(
+                                &app,
+                                &event.event_type,
+                                data,
+                            );
+                        }
                         _ => {}
                     }
                     if matches!(
@@ -340,6 +367,9 @@ fn subscribe_and_forward_events(
                         "dns.queryCompleted" => {
                             crate::services::overview_aggregator::dns_detail_subscribed()
                         }
+                        "traffic.scopesSampled"
+                        | "traffic.hostInterfacesSampled"
+                        | "traffic.reset" => false,
                         _ => true,
                     };
                     if detail_allowed && filter.matches(&source_event, Some(&event.event_type)) {
@@ -354,6 +384,8 @@ fn subscribe_and_forward_events(
                     false
                 }
                 Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {
+                    raw_kernel_sequences.clear();
+                    crate::services::traffic_aggregator::note_raw_kernel_gap(&app);
                     emit_status(
                         &app,
                         generation,
@@ -554,6 +586,10 @@ fn subscribe_and_forward_events(
                 Instant::now(),
                 false,
             );
+            if Instant::now() >= next_traffic_aggregator_tick {
+                next_traffic_aggregator_tick = Instant::now() + Duration::from_secs(1);
+                crate::services::traffic_aggregator::tick(&app);
+            }
 
             // Drain bursts without adding latency or an artificial events/sec
             // ceiling. Only back off when the local broadcast queue is empty.
@@ -731,6 +767,7 @@ fn emit_status(
         crate::services::overview_aggregator::reset(Some(app), generation);
     }
     crate::services::runtime_state::note_stream_status(app, status);
+    crate::services::traffic_aggregator::note_stream_status(app, status);
     emit_gui_event_status(
         app,
         GuiEventStatus {

@@ -63,6 +63,9 @@
       activeProfile: profile,
       proxyDns: parseDnsConfig(rawProxyDns),
       profileDnsName: rawProxyDns != null ? profile?.name ?? '' : '',
+      profileOwnsDns: rawProxyDns != null && (!app.dnsPreferClient || profile?.preferProfileDns === true),
+      clientDisabled: app.dnsDisabled === true,
+      preferClient: app.dnsPreferClient === true,
       userEndpoints: Array.isArray(app.userEndpoints) ? app.userEndpoints : [],
       policyInspection: policyReport,
       targetsKnown: nodes !== null && groups !== null,
@@ -75,6 +78,9 @@
     activeProfile = refs.activeProfile;
     proxyOwnDns = refs.proxyDns;
     profileDnsName = refs.profileDnsName;
+    profileOwnsDns = refs.profileOwnsDns;
+    clientDnsDisabled = refs.clientDisabled;
+    preferClientDns = refs.preferClient;
     userEndpoints = refs.userEndpoints;
     policyInspection = refs.policyInspection;
     routeTargetsKnown = refs.targetsKnown;
@@ -114,7 +120,7 @@
   import MobileSettingsDraftGuard from '$lib/components/mobile/MobileSettingsDraftGuard.svelte';
   import HostsSettingsSection from './HostsSettingsSection.svelte';
   import { settingsDraftKey, captureSettingsDraftRead, canAcceptSettingsDraftRead } from '$lib/features/mobile/settings-draft';
-  import { AlertTriangle, Braces, ChevronDown, ChevronUp, Copy, FileDiff, Info, Pencil, Plus, RefreshCw, RotateCcw, Save, Server, Trash2 } from '@lucide/svelte';
+  import { AlertTriangle, ArrowUpRight, Braces, Check, ChevronDown, ChevronUp, Copy, FileDiff, FlaskConical, Info, Pencil, Plus, RefreshCw, RotateCcw, Save, Server, Trash2 } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import ErrorRecoveryActions from '$lib/components/core/ErrorRecoveryActions.svelte';
   import * as Dialog from '$lib/components/ui/dialog';
@@ -211,6 +217,9 @@
   let userEndpoints = $state<unknown[]>([]);
   let policyInspection = $state<EndpointPoliciesInspection | null>(null);
   let profileDnsName = $state('');
+  let profileOwnsDns = $state(false);
+  let clientDnsDisabled = $state(false);
+  let preferClientDns = $state(false);
   let routeTargetsKnown = $state(false);
   let removeServerDialogOpen = $state(false);
   let removingServerName = $state<string | null>(null);
@@ -220,12 +229,15 @@
   let pendingTypeSwitch = $state<{ nextType: DnsServerType; lostDetour: string } | null>(null);
   let queryDomain = $state('');
   let queryRecordType = $state<'BOTH' | 'A' | 'AAAA'>('BOTH');
+  let queryDialogOpen = $state(false);
   let dryRunResult = $state<DnsDryRunResult | null>(null);
   let liveLookupLoading = $state(false);
   let liveLookupError = $state('');
   let liveLookupResult = $state<Record<string, unknown> | null>(null);
   let clientSourceCache = $state<DnsSettingsInput | null>(null);
   let advancedOpen = $state(false);
+  let excludeDomainsOpen = $state(false);
+  let scopeInitialized = false;
   let effectiveDialogOpen = $state(false);
   let effectiveLoading = $state(false);
   let effectiveError = $state('');
@@ -301,9 +313,9 @@
   const addressFamilyPolicy = $derived(draft ? getDnsAddressFamilyPolicy(draft.dns) : 'prefer_ipv4');
   const modeDescription = $derived(draft
     ? ({
-        disabled: '停用 Zero DNS，跟随系统解析；TUN 可继续运行。',
-        real: '返回真实 IP，适合常规代理和内网。',
-        fake_ip: '返回合成地址，由内核恢复域名并分流。',
+        disabled: '停用内核 DNS，直接使用系统解析。',
+        real: '直接返回真实 IP，适合内网与常规直连。',
+        fake_ip: '返回虚拟 IP（推荐），连接更快且分流更准确。',
       }[draft.mode] ?? '')
     : '');
   const serverTypeOptions: Array<{ value: DnsServerType; label: string }> = [
@@ -595,9 +607,19 @@
       if (referenceGeneration === dnsReferenceGeneration) acceptDnsReferences(refs);
 
       const urlScope = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('scope') : null;
-      const requestedScope = store.preferredDnsScope ?? (urlScope === 'proxy' ? 'proxy' : null);
+      const requestedScope = store.preferredDnsScope ?? (urlScope === 'proxy' ? 'proxy' : urlScope === 'client' ? 'client' : null);
       if (store.preferredDnsScope) store.preferredDnsScope = null;
-      const initialScope: 'client' | 'proxy' = requestedScope === 'proxy' && refs.activeProfile ? 'proxy' : editorScope === 'proxy' && refs.activeProfile ? 'proxy' : 'client';
+      // Default to whichever scope is actually in effect for the active profile
+      // so users never land on a fallback form whose changes have no effect.
+      const initialScope: 'client' | 'proxy' =
+        requestedScope === 'proxy' && refs.activeProfile
+          ? 'proxy'
+          : requestedScope === 'client'
+            ? 'client'
+            : !scopeInitialized
+              ? (refs.activeProfile && refs.profileOwnsDns && refs.proxyDns ? 'proxy' : 'client')
+              : (editorScope === 'proxy' && refs.activeProfile ? 'proxy' : 'client');
+      scopeInitialized = true;
       editorScope = initialScope;
       creatingProxyDns = false;
       scopeSwitchNotice = '';
@@ -655,6 +677,7 @@
     } catch (cause) {
       if (!current()) return;
       profileDnsName = '';
+      profileOwnsDns = false;
       routeTargetsKnown = false;
       routeTargetOptions = [];
       ruleSetReferencesKnown = false;
@@ -752,6 +775,7 @@
       activeProfile = updated;
       proxyOwnDns = null;
       profileDnsName = '';
+      profileOwnsDns = false;
       creatingProxyDns = false;
       if (clientSourceCache) {
         source = clientSourceCache;
@@ -1175,6 +1199,7 @@
         const savedDns = parseDnsConfig((updatedProfile.content as { runtime?: { dns?: unknown } } | undefined)?.runtime?.dns) ?? nextDraft.dns;
         proxyOwnDns = savedDns;
         profileDnsName = updatedProfile.name;
+        profileOwnsDns = !preferClientDns || updatedProfile.preferProfileDns === true;
         creatingProxyDns = false;
         savedPending = outcome == null || outcome.status !== 'succeeded';
         source = { config: savedDns, dnsHijack: clientSourceCache?.dnsHijack ?? false };
@@ -1209,87 +1234,99 @@
   });
 </script>
 <MobileSettingsDraftGuard {dirty} busy={saving} label="DNS 设置" onDiscard={discardDraft} />
-<div class="mb-3" data-testid="dns-panel-subtab">
-  <SegmentedControl.Root
-    value={dnsPanelTab}
-    onValueChange={(value) => { if (value === 'dns' || value === 'hosts') dnsPanelTab = value; }}
-    aria-label="域名解析子模块"
-  >
-    <SegmentedControl.Item value="dns">DNS 设置</SegmentedControl.Item>
-    <SegmentedControl.Item value="hosts">Hosts 映射</SegmentedControl.Item>
-  </SegmentedControl.Root>
+<div class="dns-shell">
+<div class="dns-topbar">
+  <div class="dns-topbar-left">
+    <div data-testid="dns-panel-subtab">
+      <SegmentedControl.Root
+        value={dnsPanelTab}
+        onValueChange={(value) => { if (value === 'dns' || value === 'hosts') dnsPanelTab = value; }}
+        aria-label="域名解析子模块"
+      >
+        <SegmentedControl.Item value="dns">DNS</SegmentedControl.Item>
+        <SegmentedControl.Item value="hosts">Hosts</SegmentedControl.Item>
+      </SegmentedControl.Root>
+    </div>
+
+    {#if dnsPanelTab === 'dns'}
+      <div class="scope-inline" role="group" aria-label="DNS 配置作用域">
+        <button
+          data-slot="surface-button"
+          type="button"
+          class="scope-chip"
+          class:active={editorScope === 'proxy'}
+          aria-pressed={editorScope === 'proxy'}
+          disabled={!activeProfile}
+          onclick={() => switchScope('proxy')}
+        >
+          <span class="scope-dot" class:live={profileOwnsDns}></span>
+          <span>{activeProfile ? activeProfile.name : '无配置'}</span>
+        </button>
+        <span class="scope-sep">/</span>
+        <button
+          data-slot="surface-button"
+          type="button"
+          class="scope-chip"
+          class:active={editorScope === 'client'}
+          aria-pressed={editorScope === 'client'}
+          onclick={() => switchScope('client')}
+        >
+          <span class="scope-dot" class:live={!profileOwnsDns && !clientDnsDisabled}></span>
+          <span>客户端默认</span>
+        </button>
+      </div>
+    {/if}
+  </div>
+
+  {#if dnsPanelTab === 'dns'}
+    <div class="head-actions">
+      <Button variant="ghost" size="sm" onclick={() => { queryDialogOpen = true; }} disabled={loading || !draft}>
+        <FlaskConical />测试域名
+      </Button>
+      <Button variant="ghost" size="sm" onclick={openEffectiveConfig} disabled={loading || !draft}>
+        <FileDiff />生效配置
+      </Button>
+      <Button variant="ghost" size="icon-sm" onclick={resetToAutomaticDefault} disabled={loading || saving || !draft || proxyReadOnly || proxyInheriting} aria-label="恢复自动默认" title="恢复自动默认">
+        <RotateCcw />
+      </Button>
+      <Button variant="ghost" size="icon-sm" onclick={load} disabled={loading || saving} aria-label="重新加载 DNS 配置" title="重新加载">
+        <RefreshCw class={loading ? 'spin' : ''} />
+      </Button>
+    </div>
+  {/if}
 </div>
+
 {#if dnsPanelTab === 'hosts'}
   <HostsSettingsSection />
 {:else}
-{#if readNotice}<p role="status">{readNotice}</p>{/if}
+{#if readNotice}<div class="dns-notice" role="status">{readNotice}</div>{/if}
 <fieldset class="dns-editor" disabled={saving}>
-<div class="scope-bar" role="group" aria-label="DNS 配置作用域">
-  <Button
-    type="button"
-    variant={editorScope === 'proxy' ? 'secondary' : 'ghost'}
-    size="xs"
-    aria-pressed={editorScope === 'proxy'}
-    disabled={!activeProfile}
-    onclick={() => switchScope('proxy')}
-  >
-    {activeProfile ? `当前代理配置「${activeProfile.name}」` : '当前代理配置（未选择）'}
-  </Button>
-  <Button
-    type="button"
-    variant={editorScope === 'client' ? 'secondary' : 'ghost'}
-    size="xs"
-    aria-pressed={editorScope === 'client'}
-    onclick={() => switchScope('client')}
-  >
-    客户端默认 DNS
-  </Button>
-  {#if editorScope === 'proxy' && activeProfile}
-    <span class="scope-pill">
-      {proxyReadOnly ? '只读托管' : proxyOwnDns || creatingProxyDns ? '独立配置' : '继承客户端默认'}
-    </span>
-    {#if proxyOwnDns && !proxyReadOnly}
-      <Button type="button" variant="outline" size="xs" onclick={restoreProxyDnsInheritance} disabled={saving}>
-        恢复继承客户端默认
-      </Button>
-    {/if}
-  {/if}
-</div>
 
 {#if scopeSwitchNotice}
   <div class="issues warning" role="status">{scopeSwitchNotice}</div>
 {/if}
 
-<div class="flex items-center justify-between gap-3 mb-3 text-xs text-muted-foreground">
-  {#if editorScope === 'proxy' && activeProfile}
-    {#if proxyReadOnly}
-      <span role="status">当前代理配置「{activeProfile.name}」为插件托管只读配置，仅可查看与预览生效结果。</span>
-    {:else if proxyInheriting}
-      <span role="status">当前代理配置「{activeProfile.name}」未自带 DNS，正在继承「客户端默认 DNS」；点击下方创建后才会写入该配置。</span>
-    {:else}
-      <span role="status">当前编辑的是代理配置「{activeProfile.name}」独立的 <code>runtime.dns</code>（修订 #{activeProfile.revision}）；保存不会修改客户端默认 DNS 或全局 TUN 劫持开关。</span>
-    {/if}
-  {:else if profileDnsName}
-    <span role="status">当前代理配置「{profileDnsName}」自带 DNS，优先使用其设置。这里保存的是客户端默认 DNS，仅在代理配置未提供 DNS 时使用。</span>
-  {:else}
-    <span>客户端默认 DNS 仅在代理配置未提供 DNS 时使用。</span>
-  {/if}
-</div>
-
-<div class="panel-head">
-  <div>
-    <h2>域名解析</h2>
-    <p>选择解析模式、DNS 服务和分流规则。</p>
-  </div>
-  <div class="head-actions">
-    <Button variant="outline" size="sm" onclick={resetToAutomaticDefault} disabled={loading || saving || !draft}>
-      <RotateCcw />恢复自动默认
-    </Button>
-    <Button variant="ghost" size="icon-sm" onclick={load} disabled={loading || saving} aria-label="重新加载 DNS 配置">
-      <RefreshCw class={loading ? 'spin' : ''} />
+{#if editorScope === 'client' && profileOwnsDns && profileDnsName && activeProfile}
+  <div class="dns-notice" role="status">
+    <span>当前「{profileDnsName}」使用独立 DNS；此处为客户端兜底默认。</span>
+    <Button type="button" variant="outline" size="xs" onclick={() => switchScope('proxy')}>
+      切到「{profileDnsName}」
     </Button>
   </div>
-</div>
+{:else if editorScope === 'client' && clientDnsDisabled}
+  <div class="dns-notice" role="status">客户端 DNS 已停用。编辑默认设置不会重新开启 DNS。</div>
+{:else if editorScope === 'proxy' && activeProfile && proxyOwnDns && !proxyReadOnly}
+  <div class="dns-scope-meta">
+    <span>{profileOwnsDns ? '当前生效 · 配置独立 DNS' : '已保存独立 DNS · 当前使用客户端设置'}</span>
+    <Button type="button" variant="ghost" size="xs" onclick={restoreProxyDnsInheritance} disabled={saving}>
+      改用客户端默认
+    </Button>
+  </div>
+{:else if editorScope === 'proxy' && activeProfile && proxyReadOnly}
+  <div class="dns-notice" role="status">
+    <span>「{activeProfile.name}」为托管只读配置，仅支持查看与测试。</span>
+  </div>
+{/if}
 
 {#if loading}
   <div class="state">加载配置中…</div>
@@ -1300,119 +1337,26 @@
     <ErrorRecoveryActions code={errorCode} context="dns" onretry={async()=>{await load();}} />
   </div>
 {:else if proxyInheriting && activeProfile}
-  <section class="section inherit-card" data-testid="proxy-dns-inherit-banner">
-    <div class="section-head">
-      <div>
-        <div class="section-title">正在继承「客户端默认 DNS」</div>
-        <p>代理配置「{activeProfile.name}」未声明独立的 <code>runtime.dns</code>。实际运行时会先使用客户端默认 DNS，再叠加已启用的本地端点 DNS 注入。</p>
-      </div>
-      <div class="inline-actions">
-        <Button type="button" variant="outline" size="sm" onclick={openEffectiveConfig}><FileDiff />预览最终生效配置</Button>
-        {#if !proxyReadOnly}
-          <Button type="button" size="sm" onclick={createProxyOwnDns}>为当前配置创建独立 DNS</Button>
-        {/if}
-      </div>
+  <section class="group-card inherit-card" data-testid="proxy-dns-inherit-banner">
+    <div class="inherit-copy">
+      <strong>「{activeProfile.name}」正沿用客户端默认 DNS</strong>
+      <p>直接修改客户端默认即可全局生效，或为此配置单独创建覆盖。</p>
     </div>
-    {#if endpointDnsInjections.length > 0}
-      <div class="endpoint-injection-list">
-        {#each endpointDnsInjections as item (item.endpointTag)}
-          <div class="endpoint-injection-row">
-            <strong>端点「{item.endpointTag}」</strong>
-            <span>{item.servers.join(', ')}</span>
-            <span>{item.active ? (item.useAsDefault ? '设为默认（将覆盖原默认与回退链）' : '已注册非默认（需分流命中）') : '端点已停用/仅入站（未注入）'}</span>
-          </div>
-        {/each}
-      </div>
-    {/if}
+    <div class="inline-actions">
+      <Button type="button" variant="outline" size="sm" onclick={() => switchScope('client')}>编辑客户端默认</Button>
+      {#if !proxyReadOnly}
+        <Button type="button" size="sm" onclick={createProxyOwnDns}>创建独立覆盖</Button>
+      {/if}
+    </div>
   </section>
 {:else if draft}
   {#if compatibility.status === 'unsupported' && draft.mode === 'fake_ip'}
     <div class="issues warning" role="status">
-      <div>当前内核未声明 DNS 与 Fake-IP 能力，请先升级内核再应用此设置。</div>
+      <div>当前内核不支持 Fake-IP，请切换为 Real DNS 或升级内核。</div>
       {#if compatibility.engineVersion || compatibility.apiVersion}<small>内核 {compatibility.engineVersion ?? '未知版本'} · API {compatibility.apiVersion ?? '未知'}</small>{/if}
     </div>
   {:else if compatibility.status === 'unknown' && draft.mode === 'fake_ip'}
-    <div class="issues warning" role="status">无法确认当前内核版本的 Fake-IP 能力，保存时会继续尝试兼容校验；若内核拒绝，配置不会被覆盖。</div>
-  {/if}
-
-  <section class="section mode-section">
-    <div class="mode-copy">
-      <div class="section-title">基础模式</div>
-      <p>{modeDescription}</p>
-    </div>
-    <SegmentedControl.Root value={draft.mode} onValueChange={(value) => changeMode(value as DnsMode)} aria-label="DNS 基础模式">
-      {#each [
-        ['real', 'Real DNS'],
-        ['fake_ip', 'Fake-IP'],
-      ] as item}
-        <SegmentedControl.Item value={item[0]}>{item[1]}</SegmentedControl.Item>
-      {/each}
-    </SegmentedControl.Root>
-  </section>
-
-  {#if editorScope === 'client'}
-    <section class="section row-section">
-      <div>
-        <strong>DNS 劫持</strong>
-        <span>让 TUN 的 53 端口查询交给 Zero DNS。关闭劫持时，TUN 仍可使用系统 DNS。</span>
-        {#if draft.dnsHijack && classifiedLimitations.takeover.some((item) => item.code === 'dns_encrypted_client_queries_not_intercepted')}
-          <small class="inline-boundary-hint">说明：应用或浏览器自带的 DoH/DoT/DoQ 查询会绕过本机 53 端口劫持，与客户端自身使用加密 DNS 上游无关。</small>
-        {/if}
-      </div>
-      <Switch checked={draft.dnsHijack} onCheckedChange={(checked) => { if (draft) { draft.dnsHijack = checked; touch(); } }} disabled={compatibility.features?.tunDnsHijack.state === 'unsupported'} aria-label="DNS 劫持" />
-    </section>
-  {:else}
-    <section class="section row-section">
-      <div>
-        <strong>TUN DNS 劫持（全局应用开关）</strong>
-        <span>当前状态：{draft.dnsHijack ? '已开启' : '未开启'}。该开关归属全局应用设置，不随单个代理配置 DNS 一起写入。</span>
-      </div>
-      <Button type="button" variant="outline" size="xs" onclick={() => switchScope('client')}>切换全局设置</Button>
-    </section>
-  {/if}
-
-  {#if endpointDnsInjections.length > 0 || (policyInspection?.derivedDnsDispatches.length ?? 0) > 0}
-    <section class="section endpoint-injections-section" data-testid="endpoint-dns-injections">
-      <div class="section-head">
-        <div>
-          <div class="section-title">端点 DNS 与分流策略</div>
-          <p>来自本地用户端点的 DNS 与域名分流在合成阶段优先叠加，随端点启停自动联动；点击编辑将打开对应端点。</p>
-        </div>
-        <Button type="button" variant="outline" size="xs" onclick={openEffectiveConfig}><FileDiff />核对最终生效</Button>
-      </div>
-      {#if (policyInspection?.conflicts ?? []).some((c) => c.scope === 'dns' || c.scope === 'policy')}
-        <div class="issues warning" role="status">
-          {(policyInspection?.conflicts ?? []).filter((c) => c.scope === 'dns' || c.scope === 'policy').map((c) => c.message).join('；')}
-        </div>
-      {/if}
-      <div class="endpoint-injection-list">
-        {#each endpointDnsInjections as item (item.endpointTag)}
-          {@const dispatch = policyInspection?.derivedDnsDispatches.find((d) => d.endpointTag === item.endpointTag)}
-          <div class="endpoint-injection-row">
-            <strong>端点 · {item.endpointTag}</strong>
-            <code>{item.servers.map((ip) => `UDP ${ip}:53`).join('、')}</code>
-            {#if dispatch && dispatch.domains.length > 0}
-              <code>分流：{dispatch.domains.join('、')}</code>
-            {/if}
-            {#if !item.active}
-              <span class="injection-tag muted">未启用或仅入站（未注入）</span>
-            {:else if item.useAsDefault}
-              <span class="injection-tag warn">已设为默认 DNS：生效后将替换原默认服务器与回退链</span>
-            {:else if dispatch && dispatch.domains.length > 0}
-              <span class="injection-tag">已联动域名分流（优先于手工分流匹配）</span>
-            {:else}
-              <span class="injection-tag">仅注册（use_as_default = false），需在分流中显式命中或选择</span>
-            {/if}
-            {#if item.searchDomains.length > 0}
-              <small class="inline-boundary-hint">搜索域（{item.searchDomains.join('、')}）仅用于搜索后缀校验，不会自动等同为 DNS 分流域。</small>
-            {/if}
-            <Button type="button" variant="outline" size="xs" onclick={() => store.openEndpointPolicyEditor(item.endpointTag)}>
-              编辑端点策略
-            </Button>
-          </div>
-        {/each}
-      </div>
-    </section>
+    <div class="issues warning" role="status">无法确认当前内核的 Fake-IP 能力，保存时会先做兼容校验。</div>
   {/if}
 
   {#if draft.dnsHijack && usesSystemDns && compatibility.features?.tunDnsSystemAuto.state === 'unsupported'}
@@ -1425,421 +1369,459 @@
     </div>
   {/if}
 
+  {#if (policyInspection?.conflicts ?? []).some((c) => c.scope === 'dns' || c.scope === 'policy')}
+    <div class="issues warning" role="status">
+      {(policyInspection?.conflicts ?? []).filter((c) => c.scope === 'dns' || c.scope === 'policy').map((c) => c.message).join('；')}
+    </div>
+  {/if}
+
   {#if ruleSetReferenceError}
     <div class="issues warning" role="status">
       <div>规则集引用暂未确认：{ruleSetReferenceError}</div>
       <div class="inline-actions">
         <Button variant="outline" size="sm" onclick={manageRuleSets}>管理规则集</Button>
-        <Button variant="ghost" size="sm" onclick={refreshDnsReferences}>重试读取</Button>
+        <Button variant="ghost" size="sm" onclick={refreshDnsReferences}>重试</Button>
       </div>
     </div>
   {/if}
   {#if danglingRuleTags.length > 0}
     <div class="issues error" role="alert">
-      <div>以下 DNS 分流引用已失效：{danglingRuleTags.join('、')}。请选择现有规则集或删除对应分流。</div>
+      <div>以下 DNS 分流规则集已失效：{danglingRuleTags.join('、')}。</div>
       <div class="inline-actions">
         <Button variant="outline" size="sm" onclick={manageRuleSets}>管理规则集</Button>
-        <Button variant="ghost" size="sm" onclick={refreshDnsReferences}>刷新引用</Button>
+        <Button variant="ghost" size="sm" onclick={refreshDnsReferences}>刷新</Button>
       </div>
     </div>
   {/if}
 
-  <section class="section row-section">
-    <div>
-      <strong>DNS 应答地址族</strong>
-      <span>{addressFamilyDescription}</span>
+  <!-- Group 1: 常规（Surge 风格紧凑卡片分组） -->
+  <section class="dns-group">
+    <div class="group-header">
+      <span class="group-title">常规</span>
     </div>
-    <Select.Root
-      type="single"
-      value={addressFamilyPolicy}
-      disabled={compatibility.features?.dnsAddressFamilyPolicy.state === 'unsupported'}
-      onValueChange={(value) => { if (value) changeAddressFamilyPolicy(value); }}
-    >
-      <Select.Trigger aria-label="DNS 应答地址族策略">
-        {addressFamilyOptions.find((option) => option.value === addressFamilyPolicy)?.label ?? addressFamilyPolicy}
-      </Select.Trigger>
-      <Select.Content>
-        {#each addressFamilyOptions as option}
-          <Select.Item value={option.value} label={option.label}>{option.label}</Select.Item>
-        {/each}
-      </Select.Content>
-    </Select.Root>
-  </section>
-
-  <section class="advanced-toggle">
-    <button data-slot="surface-button" type="button" aria-expanded={advancedOpen} onclick={() => (advancedOpen = !advancedOpen)}>
-      <span><strong>高级选项</strong><small>解析链、缓存与 JSON</small></span>
-      <ChevronDown class={advancedOpen ? 'expanded' : ''} />
-    </button>
-    {#if advancedOpen}
-      <div class="advanced-actions">
-        <Button variant="ghost" size="sm" onclick={openEffectiveConfig}><FileDiff />最终配置</Button>
-        <Button variant="ghost" size="sm" onclick={openJsonEditor}><Braces />JSON</Button>
+    <div class="group-card">
+      <div class="setting-row">
+        <div class="setting-copy">
+          <strong>解析模式</strong>
+          <span>{modeDescription}</span>
+        </div>
+        <SegmentedControl.Root value={draft.mode} onValueChange={(value) => changeMode(value as DnsMode)} aria-label="DNS 基础模式">
+          {#each [
+            ['real', 'Real DNS'],
+            ['fake_ip', 'Fake-IP'],
+          ] as item}
+            <SegmentedControl.Item value={item[0]}>{item[1]}</SegmentedControl.Item>
+          {/each}
+        </SegmentedControl.Root>
       </div>
-    {/if}
-  </section>
 
-  {#if advancedOpen}
-    <section class="section policy-section">
-    <div class="section-head">
-      <div>
-        <div class="section-title">解析策略</div>
-        <p>配置查询超时、失败回退，以及节点连接与直连目标使用的独立 DNS 链路。</p>
-      </div>
-    </div>
-    {#if hasDnsDetour}
-      <div class="policy-note"><AlertTriangle />检测到 DNS 上游通过出站转发。节点解析链必须使用不带 detour 的服务器，避免解析代理节点时形成递归。</div>
-    {/if}
-    <div class="field-grid policy-grid">
-      <label>
-        <span>默认查询超时（毫秒）</span>
-        <Input type="number" min="1" max="120000" value={draft.dns.policy?.timeout_ms ?? 5000} oninput={(event) => changePolicyTimeout(event.currentTarget.value)} />
-      </label>
-      <label class="wide">
-        <span>拒绝响应地址（每行一个 CIDR）</span>
-        <Textarea class="font-mono" value={(draft.dns.policy?.reject_address_cidrs ?? []).join('\n')} placeholder="例如 0.0.0.0/32" oninput={(event) => changeRejectedCidrs(event.currentTarget.value)}></Textarea>
-        <small>仅校验真实 DNS 上游响应：命中后不缓存并继续回退。它不会排除 Fake-IP，也不会绕过系统代理或 TUN；内网域名请使用 Fake-IP“排除域名”，内网网段请使用“TUN 排除网段”。</small>
-      </label>
-    </div>
-
-    <div class="policy-block">
-      <div class="policy-block-head">
-        <div><strong>通用回退链</strong><span>默认或分流选中的服务器失败后，按顺序尝试。</span></div>
-        <Button variant="outline" size="sm" onclick={() => addPolicyFallback('fallback_servers')}><Plus />添加</Button>
-      </div>
-      <div class="fallback-list">
-        {#each draft.dns.policy?.fallback_servers ?? [] as server, index (`fallback-${index}`)}
-          <div class="fallback-row">
-            <span class="fallback-order">#{index + 1}</span>
-            <Select.Root type="single" value={server} onValueChange={(value) => { if (value) changePolicyFallback('fallback_servers', index, value); }}>
-              <Select.Trigger aria-label={`通用回退服务器 ${index + 1}`}>{server}</Select.Trigger>
-              <Select.Content>{#each serverNames as name}<Select.Item value={name} label={name}>{name}</Select.Item>{/each}</Select.Content>
-            </Select.Root>
-            <Button variant="ghost" size="icon-xs" onclick={() => movePolicyFallback('fallback_servers', index, -1)} disabled={index === 0}><ChevronUp /></Button>
-            <Button variant="ghost" size="icon-xs" onclick={() => movePolicyFallback('fallback_servers', index, 1)} disabled={index === (draft.dns.policy?.fallback_servers?.length ?? 0) - 1}><ChevronDown /></Button>
-            <Button variant="ghost" size="icon-xs" onclick={() => removePolicyFallback('fallback_servers', index)} aria-label="删除通用回退服务器"><Trash2 /></Button>
+      <div class="setting-row">
+        {#if editorScope === 'client'}
+          <div class="setting-copy">
+            <strong>接管系统 DNS</strong>
+            <span>通过 TUN 接管本机 53 端口 DNS 请求。</span>
+            {#if draft.dnsHijack && classifiedLimitations.takeover.some((item) => item.code === 'dns_encrypted_client_queries_not_intercepted')}
+              <span class="setting-hint">浏览器或应用自带加密 DNS 会绕过本机 53 端口劫持，与客户端自身加密上游无关。</span>
+            {/if}
           </div>
-        {/each}
-        {#if (draft.dns.policy?.fallback_servers?.length ?? 0) === 0}<div class="empty compact">未配置通用回退。</div>{/if}
-      </div>
-    </div>
-
-    <div class="policy-role-grid">
-      <div class="policy-block">
-        <div class="policy-block-head">
-          <div><strong>节点解析</strong><span>代理节点和 QUIC 载体域名；使用 detour 时必须指定。</span></div>
-          <Button variant="outline" size="sm" onclick={() => addPolicyFallback('node_fallback_servers')} disabled={!draft.dns.policy?.node_server}><Plus />回退</Button>
-        </div>
-        <label class="policy-primary">
-          <span>主服务器</span>
-          <Select.Root type="single" value={draft.dns.policy?.node_server ?? unsetSelection} onValueChange={(value) => { if (value) changePolicyServer('node_server', value); }}>
-            <Select.Trigger aria-label="节点解析服务器">{draft.dns.policy?.node_server ?? '沿用默认分流'}</Select.Trigger>
-            <Select.Content>
-              <Select.Item value={unsetSelection} label="沿用默认分流">沿用默认分流</Select.Item>
-              {#each directNodeServerNames as name}<Select.Item value={name} label={name}>{name}</Select.Item>{/each}
-            </Select.Content>
-          </Select.Root>
-        </label>
-        <div class="fallback-list">
-          {#each draft.dns.policy?.node_fallback_servers ?? [] as server, index (`node-${index}`)}
-            <div class="fallback-row">
-              <span class="fallback-order">#{index + 1}</span>
-              <Select.Root type="single" value={server} onValueChange={(value) => { if (value) changePolicyFallback('node_fallback_servers', index, value); }}>
-                <Select.Trigger aria-label={`节点回退服务器 ${index + 1}`}>{server}</Select.Trigger>
-                <Select.Content>{#each directNodeServerNames as name}<Select.Item value={name} label={name}>{name}</Select.Item>{/each}</Select.Content>
-              </Select.Root>
-              <Button variant="ghost" size="icon-xs" onclick={() => movePolicyFallback('node_fallback_servers', index, -1)} disabled={index === 0}><ChevronUp /></Button>
-              <Button variant="ghost" size="icon-xs" onclick={() => movePolicyFallback('node_fallback_servers', index, 1)} disabled={index === (draft.dns.policy?.node_fallback_servers?.length ?? 0) - 1}><ChevronDown /></Button>
-              <Button variant="ghost" size="icon-xs" onclick={() => removePolicyFallback('node_fallback_servers', index)} aria-label="删除节点回退服务器"><Trash2 /></Button>
-            </div>
-          {/each}
-        </div>
+          <Switch checked={draft.dnsHijack} onCheckedChange={(checked) => { if (draft) { draft.dnsHijack = checked; touch(); } }} disabled={compatibility.features?.tunDnsHijack.state === 'unsupported'} aria-label="DNS 劫持" />
+        {:else}
+          <div class="setting-copy">
+            <strong>接管系统 DNS</strong>
+            <span>全局开关，当前{draft.dnsHijack ? '已开启' : '未开启'}。</span>
+          </div>
+          <Button type="button" variant="ghost" size="xs" onclick={() => switchScope('client')}>前往全局设置</Button>
+        {/if}
       </div>
 
-      <div class="policy-block">
-        <div class="policy-block-head">
-          <div><strong>直连解析</strong><span>恢复可信域名后，为 direct 出站重新选择可用地址。</span></div>
-          <Button variant="outline" size="sm" onclick={() => addPolicyFallback('direct_fallback_servers')} disabled={!draft.dns.policy?.direct_server}><Plus />回退</Button>
+      <div class="setting-row">
+        <div class="setting-copy">
+          <strong>IPv6 与地址偏好</strong>
+          <span>{addressFamilyDescription}</span>
         </div>
-        <label class="policy-primary">
-          <span>主服务器</span>
-          <Select.Root type="single" value={draft.dns.policy?.direct_server ?? unsetSelection} onValueChange={(value) => { if (value) changePolicyServer('direct_server', value); }}>
-            <Select.Trigger aria-label="直连解析服务器">{draft.dns.policy?.direct_server ?? '沿用默认分流'}</Select.Trigger>
-            <Select.Content>
-              <Select.Item value={unsetSelection} label="沿用默认分流">沿用默认分流</Select.Item>
-              {#each serverNames as name}<Select.Item value={name} label={name}>{name}</Select.Item>{/each}
-            </Select.Content>
-          </Select.Root>
-        </label>
-        <div class="fallback-list">
-          {#each draft.dns.policy?.direct_fallback_servers ?? [] as server, index (`direct-${index}`)}
-            <div class="fallback-row">
-              <span class="fallback-order">#{index + 1}</span>
-              <Select.Root type="single" value={server} onValueChange={(value) => { if (value) changePolicyFallback('direct_fallback_servers', index, value); }}>
-                <Select.Trigger aria-label={`直连回退服务器 ${index + 1}`}>{server}</Select.Trigger>
-                <Select.Content>{#each serverNames as name}<Select.Item value={name} label={name}>{name}</Select.Item>{/each}</Select.Content>
-              </Select.Root>
-              <Button variant="ghost" size="icon-xs" onclick={() => movePolicyFallback('direct_fallback_servers', index, -1)} disabled={index === 0}><ChevronUp /></Button>
-              <Button variant="ghost" size="icon-xs" onclick={() => movePolicyFallback('direct_fallback_servers', index, 1)} disabled={index === (draft.dns.policy?.direct_fallback_servers?.length ?? 0) - 1}><ChevronDown /></Button>
-              <Button variant="ghost" size="icon-xs" onclick={() => removePolicyFallback('direct_fallback_servers', index)} aria-label="删除直连回退服务器"><Trash2 /></Button>
-            </div>
-          {/each}
-        </div>
-      </div>
-    </div>
-
-    <div class="policy-block timeout-block">
-      <div class="policy-block-head"><div><strong>单独超时</strong><span>留空时使用默认查询超时。</span></div></div>
-      <div class="timeout-grid">
-        {#each serverNames as name}
-          <label><span>{name}</span><Input type="number" min="1" max="120000" value={draft.dns.policy?.server_timeout_ms?.[name] ?? ''} placeholder={`${draft.dns.policy?.timeout_ms ?? 5000}`} oninput={(event) => changeServerTimeout(name, event.currentTarget.value)} /></label>
-        {/each}
-      </div>
-    </div>
-    </section>
-  {/if}
-
-  <section class="section">
-      <div class="section-head">
-        <div><div class="section-title">DNS 服务器</div><p>选择默认解析服务，或添加自定义服务器。</p></div>
-        <Button variant="outline" size="sm" onclick={openAddServer}><Plus />新增</Button>
-      </div>
-      <div class="server-list">
-        {#each serverNames as name (name)}
-          {@const server = draft.dns.servers[name]}
-          <article class="server-row">
-            <div class="server-icon"><Server /></div>
-            <div class="server-summary">
-              <div class="server-name">
-                <strong>{name}</strong>
-                <span class="server-type">{serverTypeOptions.find((option) => option.value === server.type)?.label ?? server.type}</span>
-                {#if draft.dns.default_server === name}<span class="default-badge">默认</span>{/if}
-              </div>
-              <span>{describeServer(server)}</span>
-            </div>
-            <div class="server-actions">
-              <Button variant="ghost" size="icon-sm" onclick={() => openEditServer(name)} aria-label={`编辑 ${name}`}><Pencil /></Button>
-              <Button variant="ghost" size="sm" onclick={() => renameServer(name)} aria-label={`重命名 ${name}`}>重命名</Button>
-              <Button variant="ghost" size="icon-sm" onclick={() => removeServer(name)} aria-label={`删除 ${name}`}><Trash2 /></Button>
-            </div>
-          </article>
-        {/each}
-      </div>
-      <div class="default-row">
-        <span>默认服务器</span>
         <Select.Root
           type="single"
-          value={draft.dns.default_server}
-          onValueChange={(value) => { if (value) changeDefaultServer(value); }}
+          value={addressFamilyPolicy}
+          disabled={compatibility.features?.dnsAddressFamilyPolicy.state === 'unsupported'}
+          onValueChange={(value) => { if (value) changeAddressFamilyPolicy(value); }}
         >
-          <Select.Trigger aria-label="默认 DNS 服务器">{draft.dns.default_server}</Select.Trigger>
+          <Select.Trigger aria-label="DNS 应答地址族策略">
+            {addressFamilyOptions.find((option) => option.value === addressFamilyPolicy)?.label ?? addressFamilyPolicy}
+          </Select.Trigger>
           <Select.Content>
-            {#each serverNames as name}
-              <Select.Item value={name} label={name}>{name}</Select.Item>
+            {#each addressFamilyOptions as option}
+              <Select.Item value={option.value} label={option.label}>{option.label}</Select.Item>
             {/each}
           </Select.Content>
         </Select.Root>
       </div>
+
+      {#if draft.mode === 'fake_ip' && draft.dns.answer.type === 'fake_ip'}
+        {@const excludeCount = (draft.dns.answer.exclude_domains ?? []).length}
+        <div class="setting-row-expandable">
+          <button
+            data-slot="surface-button"
+            type="button"
+            class="setting-row-btn"
+            aria-expanded={excludeDomainsOpen || excludeCount > 0}
+            onclick={() => { excludeDomainsOpen = !excludeDomainsOpen; }}
+          >
+            <div class="setting-copy">
+              <strong>跳过 Fake-IP</strong>
+              <span>{excludeCount > 0 ? `已排除 ${excludeCount} 个域名，直接返回真实 IP` : '按需排除内网或对虚拟 IP 敏感的域名'}</span>
+            </div>
+            <ChevronDown class={excludeDomainsOpen || excludeCount > 0 ? 'size-4 rotate-180 transition-transform text-muted-foreground' : 'size-4 transition-transform text-muted-foreground'} />
+          </button>
+          {#if excludeDomainsOpen || excludeCount > 0}
+            <div class="exclude-body">
+              <Textarea
+                class="font-mono min-h-[60px]"
+                placeholder="每行一个域名，例如 local.company.com"
+                value={(draft.dns.answer.exclude_domains ?? []).join('\n')}
+                oninput={(event) => { if (draft?.dns.answer.type === 'fake_ip') { draft.dns.answer.exclude_domains = event.currentTarget.value.split('\n').map((value) => value.trim()).filter(Boolean); touch(); } }}
+              ></Textarea>
+            </div>
+          {/if}
+        </div>
+      {/if}
+    </div>
+  </section>
+
+  <!-- Group 2: 上游 DNS 服务器（Surge 风格表格行） -->
+  <section class="dns-group">
+    <div class="group-header">
+      <div class="group-title-wrap">
+        <span class="group-title">DNS 服务器</span>
+        <span class="count-pill">{serverNames.length + endpointDnsInjections.length}</span>
+      </div>
+      <Button variant="ghost" size="xs" onclick={openAddServer} disabled={proxyReadOnly}><Plus />添加</Button>
+    </div>
+    <div class="group-card list-card" data-testid="endpoint-dns-injections">
+      {#each endpointDnsInjections as item (item.endpointTag)}
+        {@const dispatch = policyInspection?.derivedDnsDispatches.find((d) => d.endpointTag === item.endpointTag)}
+        <div class="list-row endpoint-row">
+          <span class="proto-tag endpoint">端点</span>
+          <div class="row-primary">
+            <strong>{item.endpointTag}</strong>
+            {#if !item.active}
+              <span class="mini-tag muted">未启用</span>
+            {:else if item.useAsDefault}
+              <span class="mini-tag primary">默认</span>
+            {/if}
+          </div>
+          <span class="row-mono">
+            {item.servers.map((ip) => `${ip}:53`).join(', ')}{dispatch && dispatch.domains.length > 0 ? ` · ${dispatch.domains.join(', ')}` : ''}
+          </span>
+          <div class="row-actions">
+            <Button type="button" variant="ghost" size="xs" onclick={() => store.openEndpointPolicyEditor(item.endpointTag)}>
+              端点<ArrowUpRight class="size-3" />
+            </Button>
+          </div>
+        </div>
+      {/each}
+
+      {#each serverNames as name (name)}
+        {@const server = draft.dns.servers[name]}
+        {@const isDefault = draft.dns.default_server === name}
+        <div class="list-row" class:is-default={isDefault}>
+          <span class="proto-tag">{serverTypeOptions.find((option) => option.value === server.type)?.label ?? server.type}</span>
+          <div class="row-primary">
+            <strong>{name}</strong>
+            {#if isDefault}<span class="mini-tag primary"><Check class="size-2.5" />默认</span>{/if}
+          </div>
+          <span class="row-mono">{describeServer(server)}</span>
+          <div class="row-actions">
+            {#if !isDefault && !proxyReadOnly}
+              <Button variant="ghost" size="xs" onclick={() => changeDefaultServer(name)}>设为默认</Button>
+            {/if}
+            <Button variant="ghost" size="icon-xs" onclick={() => openEditServer(name)} aria-label={`编辑 ${name}`} disabled={proxyReadOnly}><Pencil /></Button>
+            <Button variant="ghost" size="icon-xs" onclick={() => removeServer(name)} aria-label={`删除 ${name}`} disabled={proxyReadOnly}><Trash2 /></Button>
+          </div>
+        </div>
+      {/each}
+    </div>
+  </section>
+
+  <!-- Group 3: 特定域名 DNS / 分流映射 -->
+  <section class="dns-group">
+    <div class="group-header">
+      <div class="group-title-wrap">
+        <span class="group-title">域名分流</span>
+        <span class="count-pill">{draft.dns.dispatch.length + (policyInspection?.derivedDnsDispatches.length ?? 0)}</span>
+        <span class="group-hint">按顺序匹配域名或规则集</span>
+      </div>
+      <Button variant="ghost" size="xs" aria-label="新增 DNS 分流" onclick={openAddDispatch} disabled={proxyReadOnly || compatibility.features?.dnsSplitDispatch.state === 'unsupported'}><Plus />添加</Button>
+    </div>
+    <div class="group-card list-card">
+      {#each policyInspection?.derivedDnsDispatches ?? [] as derived (derived.endpointTag)}
+        <div class="list-row endpoint-row">
+          <span class="proto-tag endpoint">优先</span>
+          <span class="row-match">{derived.domains.join('、')}</span>
+          <span class="row-target">→ 端点 · {derived.endpointTag}</span>
+          <div class="row-actions">
+            <Button type="button" variant="ghost" size="xs" onclick={() => store.openEndpointPolicyEditor(derived.endpointTag)}>
+              端点<ArrowUpRight class="size-3" />
+            </Button>
+          </div>
+        </div>
+      {/each}
+      {#each draft.dns.dispatch as rule, index (index)}
+        <div class="list-row">
+          <span class="row-index">#{index + 1}</span>
+          <span class="row-match">{dispatchConditionSummary(rule.condition)}</span>
+          <span class="row-target">→ {rule.server}</span>
+          <div class="row-actions">
+            <Button variant="ghost" size="icon-xs" onclick={() => moveDispatch(index, -1)} disabled={proxyReadOnly || index === 0} aria-label="上移"><ChevronUp /></Button>
+            <Button variant="ghost" size="icon-xs" onclick={() => moveDispatch(index, 1)} disabled={proxyReadOnly || index === draft.dns.dispatch.length - 1} aria-label="下移"><ChevronDown /></Button>
+            <Button variant="ghost" size="icon-xs" onclick={() => openEditDispatch(index)} aria-label={`编辑第 ${index + 1} 条分流规则`} disabled={proxyReadOnly}><Pencil /></Button>
+            <Button variant="ghost" size="icon-xs" onclick={() => removeDispatch(index)} aria-label="删除分流规则" disabled={proxyReadOnly}><Trash2 /></Button>
+          </div>
+        </div>
+      {/each}
+      {#if draft.dns.dispatch.length === 0 && (policyInspection?.derivedDnsDispatches.length ?? 0) === 0}
+        <div class="list-empty">未配置特定域名分流，全部查询走默认 DNS 服务器。</div>
+      {/if}
+    </div>
+  </section>
+
+  <!-- Group 4: 高级选项（默认折叠） -->
+  <section class="advanced-toggle">
+    <button data-slot="surface-button" type="button" aria-expanded={advancedOpen} onclick={() => (advancedOpen = !advancedOpen)}>
+      <span><strong>高级选项</strong><small>Fake-IP 网段、回退策略、缓存与 JSON</small></span>
+      <ChevronDown class={advancedOpen ? 'expanded' : ''} />
+    </button>
+    {#if advancedOpen}
+      <div class="advanced-actions">
+        <Button variant="ghost" size="xs" onclick={openEffectiveConfig}><FileDiff />最终配置</Button>
+        <Button variant="ghost" size="xs" onclick={openJsonEditor}><Braces />JSON</Button>
+      </div>
+    {/if}
   </section>
 
   {#if advancedOpen}
-    <section class="section">
-        <div class="section-head"><div><div class="section-title">DNS 缓存</div><p>控制内核缓存的容量和最长保留时间。</p></div></div>
-        <div class="field-grid">
-          <label><span>最大缓存条目</span><Input type="number" value={draft.dns.cache?.max_entries ?? 1024} oninput={(event) => { if (draft) { draft.dns.cache = { ...draft.dns.cache, max_entries: Number(event.currentTarget.value) }; touch(); } }} /></label>
-          <label><span>最大 TTL（秒，可选）</span><Input type="number" value={draft.dns.cache?.max_ttl_seconds ?? ''} oninput={(event) => { if (draft?.dns.cache) { draft.dns.cache.max_ttl_seconds = event.currentTarget.value ? Number(event.currentTarget.value) : undefined; touch(); } }} /></label>
-        </div>
-    </section>
-
-    <section class="section">
-        <div class="section-head">
-          <div><div class="section-title">真实地址映射</div><p>为透明连接保留 IP 与域名的对应关系。</p></div>
-          <Switch checked={Boolean(draft.dns.reverse_mapping)} disabled={compatibility.features?.dnsRealReverseMapping.state === 'unsupported'} onCheckedChange={toggleReverseMapping} aria-label="真实地址映射" />
-        </div>
-        {#if draft.dns.reverse_mapping}
-          <div class="field-grid reverse-grid">
-            <label><span>最大地址数</span><Input type="number" min="1" value={draft.dns.reverse_mapping.max_entries} oninput={(event) => changeReverseMapping('max_entries', event.currentTarget.value)} /></label>
-            <label><span>每个地址的候选域名数</span><Input type="number" min="2" value={draft.dns.reverse_mapping.max_domains_per_address} oninput={(event) => changeReverseMapping('max_domains_per_address', event.currentTarget.value)} /></label>
-            <label><span>最长保留时间（秒）</span><Input type="number" min="1" value={draft.dns.reverse_mapping.max_ttl_seconds} oninput={(event) => changeReverseMapping('max_ttl_seconds', event.currentTarget.value)} /></label>
-          </div>
-        {/if}
-    </section>
-  {/if}
-
-      {#if draft.mode === 'fake_ip' && draft.dns.answer.type === 'fake_ip'}
-        <section class="section">
-          <div class="section-title">Fake-IP</div>
-          <div class="field-grid">
-            <label><span>IPv4 CIDR</span><Input bind:value={draft.dns.answer.cidr} oninput={touch} /></label>
-            <label><span>IPv6 CIDR <small>可选，启用 AAAA 合成</small></span><Input value={draft.dns.answer.ipv6_cidr ?? ''} placeholder="fd00::/96" disabled={compatibility.features?.dnsFakeIpDualStack.state === 'unsupported'} oninput={(event) => { if (draft?.dns.answer.type === 'fake_ip') { draft.dns.answer.ipv6_cidr = event.currentTarget.value.trim() || undefined; touch(); } }} /></label>
-            <label><span>TTL（秒）</span><Input type="number" bind:value={draft.dns.answer.ttl_seconds} oninput={touch} /></label>
-            <label><span>最大映射数（可选）</span><Input type="number" value={draft.dns.answer.max_entries ?? ''} oninput={(event) => { if (draft?.dns.answer.type === 'fake_ip') { draft.dns.answer.max_entries = event.currentTarget.value ? Number(event.currentTarget.value) : undefined; touch(); } }} /></label>
-            <label class="wide"><span>排除域名（每行一个）</span><Textarea class="font-mono" value={(draft.dns.answer.exclude_domains ?? []).join('\n')} oninput={(event) => { if (draft?.dns.answer.type === 'fake_ip') { draft.dns.answer.exclude_domains = event.currentTarget.value.split('\n').map((value) => value.trim()).filter(Boolean); touch(); } }}></Textarea><small>这些域名返回真实 DNS 结果，不分配 Fake-IP。按目标网段绕过 TUN 请到 TUN 设置配置排除 CIDR。</small></label>
-          </div>
-        </section>
-      {/if}
-
+    {#if draft.mode === 'fake_ip' && draft.dns.answer.type === 'fake_ip'}
       <section class="section">
-        <div class="section-head"><div><div class="section-title">解析分流</div><p>按顺序匹配域名或规则集。</p></div><Button variant="outline" size="sm" aria-label="新增 DNS 分流" onclick={openAddDispatch} disabled={compatibility.features?.dnsSplitDispatch.state === 'unsupported'}><Plus />新增</Button></div>
-        <div class="dispatch-list">
-          {#each draft.dns.dispatch as rule, index (index)}
-            <article class="dispatch-card">
-              <div class="dispatch-order"><span>#{index + 1}</span><Button variant="ghost" size="icon-xs" onclick={() => moveDispatch(index, -1)} disabled={index === 0}><ChevronUp /></Button><Button variant="ghost" size="icon-xs" onclick={() => moveDispatch(index, 1)} disabled={index === draft.dns.dispatch.length - 1}><ChevronDown /></Button></div>
-              <div class="dispatch-summary">
-                <strong>{dispatchConditionSummary(rule.condition)}</strong>
-                <span>使用 {rule.server}</span>
-              </div>
-              <div class="dispatch-actions">
-                <Button variant="ghost" size="icon-sm" onclick={() => openEditDispatch(index)} aria-label={`编辑第 ${index + 1} 条分流规则`}><Pencil /></Button>
-                <Button variant="ghost" size="icon-sm" onclick={() => removeDispatch(index)} aria-label="删除分流规则"><Trash2 /></Button>
-              </div>
-            </article>
-          {/each}
-          {#if draft.dns.dispatch.length === 0}<div class="empty">没有分流规则，所有查询使用默认服务器。</div>{/if}
+        <div class="section-head"><div><div class="section-title">Fake-IP 网段与容量</div><p>仅在网段冲突或特殊双栈场景下需要调整。</p></div></div>
+        <div class="field-grid">
+          <label><span>IPv4 CIDR</span><Input bind:value={draft.dns.answer.cidr} oninput={touch} /></label>
+          <label><span>IPv6 CIDR <small>可选，启用 AAAA 合成</small></span><Input value={draft.dns.answer.ipv6_cidr ?? ''} placeholder="fd00::/96" disabled={compatibility.features?.dnsFakeIpDualStack.state === 'unsupported'} oninput={(event) => { if (draft?.dns.answer.type === 'fake_ip') { draft.dns.answer.ipv6_cidr = event.currentTarget.value.trim() || undefined; touch(); } }} /></label>
+          <label><span>TTL（秒）</span><Input type="number" bind:value={draft.dns.answer.ttl_seconds} oninput={touch} /></label>
+          <label><span>最大映射数（可选）</span><Input type="number" value={draft.dns.answer.max_entries ?? ''} oninput={(event) => { if (draft?.dns.answer.type === 'fake_ip') { draft.dns.answer.max_entries = event.currentTarget.value ? Number(event.currentTarget.value) : undefined; touch(); } }} /></label>
         </div>
       </section>
+    {/if}
 
-      <section class="section dns-test-section" data-testid="dns-query-tester">
-        <div class="section-head">
-          <div>
-            <div class="section-title">域名分流试算与真实查询</div>
-            <p>明确区分本地草稿试算与运行中内核的真实 DNS 查询；内网查询失败不会未经授权回退到公共 DNS。</p>
-          </div>
+    <section class="section policy-section">
+      <div class="section-head">
+        <div>
+          <div class="section-title">解析策略</div>
+          <p>超时、回退链，以及节点连接与直连目标使用的独立 DNS 链路。</p>
         </div>
-        <div class="dns-test-bar">
-          <Input
-            bind:value={queryDomain}
-            placeholder="输入测试域名，例如 office.internal.test 或 www.baidu.com"
-            aria-label="试算或查询域名"
-            onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); runDryRun(); } }}
-          />
-          <SegmentedControl.Root value={queryRecordType} onValueChange={(v) => { if (v === 'A' || v === 'AAAA' || v === 'BOTH') queryRecordType = v; }} aria-label="查询记录类型">
-            <SegmentedControl.Item value="BOTH">A+AAAA</SegmentedControl.Item>
-            <SegmentedControl.Item value="A">A</SegmentedControl.Item>
-            <SegmentedControl.Item value="AAAA">AAAA</SegmentedControl.Item>
-          </SegmentedControl.Root>
-          <Button type="button" variant="outline" size="sm" onclick={runDryRun} disabled={!queryDomain.trim()}>本地试算</Button>
-          <Button type="button" variant="outline" size="sm" onclick={runLiveLookup} disabled={!queryDomain.trim() || liveLookupLoading}>
-            {liveLookupLoading ? '查询中…' : '真实查询'}
-          </Button>
-        </div>
-        {#if dryRunResult}
-          <div class="dns-test-result" data-testid="dns-dry-run-result">
-            <div class="dns-test-result-head">
-              <span class="capability-note-category">草稿试算 · 非真实出站 · 不含缓存</span>
-              <strong>{dryRunResult.hostname}</strong>
-            </div>
-            <div>命中解释：{dryRunResult.matchedReason}</div>
-            <div>目标服务器：<code>{dryRunResult.serverName}</code>（{dryRunResult.serverSummary}） · 出口：{dryRunResult.egress}</div>
-            {#if dryRunResult.fallbackChain.length > 0}
-              <small>通用回退链：{dryRunResult.fallbackChain.join(' → ')}</small>
-            {/if}
-            {#if dryRunResult.skippedRuleSets.length > 0}
-              <small>提示：草稿试算未展开规则集（{dryRunResult.skippedRuleSets.join('、')}），请使用“真实查询”验证最终命中。</small>
-            {/if}
-          </div>
-        {/if}
-        {#if liveLookupError}
-          <div class="issues error" role="alert">
-            <strong>真实查询失败（运行中内核）</strong>
-            <div>{liveLookupError}</div>
-          </div>
-        {:else if liveLookupResult}
-          {@const addresses = Array.isArray(liveLookupResult.resolved_addresses) ? liveLookupResult.resolved_addresses.map(String) : []}
-          {@const selectedServer = typeof liveLookupResult.selected_server === 'string' ? liveLookupResult.selected_server : null}
-          {@const effectiveOutbound = typeof liveLookupResult.effective_outbound === 'string' ? liveLookupResult.effective_outbound : null}
-          {@const selectionSource = typeof liveLookupResult.selection_source === 'string' ? liveLookupResult.selection_source : null}
-          {@const cacheHit = typeof liveLookupResult.cache_hit === 'boolean' ? liveLookupResult.cache_hit : null}
-          {@const fallbackUsed = typeof liveLookupResult.fallback_used === 'boolean' ? liveLookupResult.fallback_used : null}
-          {@const lookupErr = typeof liveLookupResult.error === 'string' ? liveLookupResult.error : null}
-          <div class="dns-test-result" data-testid="dns-live-result">
-            <div class="dns-test-result-head">
-              <span class="capability-note-category">
-                内核真实查询结果{typeof liveLookupResult.record_type === 'string' ? ` · ${liveLookupResult.record_type}` : ''}
-                {selectionSource === 'hosts' ? ' · 静态 Hosts 命中' : cacheHit === true ? ' · 命中缓存' : cacheHit === false ? ' · 实时出站' : ''}
-              </span>
-              <strong>{typeof liveLookupResult.hostname === 'string' ? liveLookupResult.hostname : queryDomain.trim()}</strong>
-            </div>
-            {#if addresses.length > 0}
-              <div>解析结果：<code>{addresses.join(', ')}</code></div>
-            {:else if lookupErr}
-              <div>查询失败：{lookupErr}</div>
-            {/if}
-            {#if selectedServer || effectiveOutbound || selectionSource}
-              <div>
-                {#if selectedServer}命中服务器：<code>{selectedServer}</code>{/if}
-                {#if effectiveOutbound} · 实际出站：<code>{effectiveOutbound}</code>{/if}
-                {#if selectionSource} · 归因：<code>{selectionSource}</code>{/if}
-                {#if fallbackUsed === true} · 已触发回退{/if}
-              </div>
-            {/if}
-            <details class="live-result-raw">
-              <summary>原始诊断数据</summary>
-              <pre class="live-result-pre">{JSON.stringify(liveLookupResult, null, 2)}</pre>
-            </details>
-          </div>
-        {/if}
-      </section>
-
-  {#if classifiedLimitations.all.length > 0}
-    <details class="capability-notes" data-testid="dns-capability-notes">
-      <summary>
-        <span class="capability-summary-title">
-          <Info class="h-3.5 w-3.5 shrink-0" />
-          <strong>内核 DNS 能力与边界说明（{classifiedLimitations.all.length} 项，非当前错误）</strong>
-        </span>
-        <span class="capability-summary-hint">仅说明运行内核的能力边界，不阻塞普通 UDP/DoH 分流保存</span>
-      </summary>
-      <div class="capability-notes-body">
-        <div class="capability-notes-toolbar">
-          <span>以下条目来自运行中内核的能力声明，具体冲突仅在对应协议或开关处生效。</span>
-          <Button type="button" variant="outline" size="xs" onclick={copyLimitationsDiagnostic}>
-            <Copy class="h-3 w-3" />{copiedLimitations ? '已复制诊断码' : '复制原始诊断码'}
-          </Button>
-        </div>
-        <ul class="capability-notes-list">
-          {#each classifiedLimitations.all as item (item.code)}
-            <li class="capability-note-item">
-              <div class="capability-note-head">
-                <span class="capability-note-category">{item.categoryLabel}</span>
-                <strong>{item.title}</strong>
-                <code class="capability-note-code">{item.code}</code>
-              </div>
-              <p>{item.summary}</p>
-              <small>建议：{item.suggestion}</small>
-            </li>
-          {/each}
-        </ul>
       </div>
-    </details>
+      {#if hasDnsDetour}
+        <div class="policy-note"><AlertTriangle />检测到 DNS 上游通过出站转发，节点解析链须指定直连服务器避免循环解析。</div>
+      {/if}
+      <div class="field-grid policy-grid">
+        <label>
+          <span>默认查询超时（毫秒）</span>
+          <Input type="number" min="1" max="120000" value={draft.dns.policy?.timeout_ms ?? 5000} oninput={(event) => changePolicyTimeout(event.currentTarget.value)} />
+        </label>
+        <label class="wide">
+          <span>拒绝响应地址（每行一个 CIDR）</span>
+          <Textarea class="font-mono" value={(draft.dns.policy?.reject_address_cidrs ?? []).join('\n')} placeholder="例如 0.0.0.0/32" oninput={(event) => changeRejectedCidrs(event.currentTarget.value)}></Textarea>
+          <small>仅过滤真实 DNS 上游返回的污染地址并继续回退；不会影响 Fake-IP 或 TUN 绕过。</small>
+        </label>
+      </div>
+
+      <div class="policy-block">
+        <div class="policy-block-head">
+          <div><strong>通用回退链</strong><span>默认或分流服务器失败后依次尝试。</span></div>
+          <Button variant="outline" size="sm" onclick={() => addPolicyFallback('fallback_servers')}><Plus />添加</Button>
+        </div>
+        <div class="fallback-list">
+          {#each draft.dns.policy?.fallback_servers ?? [] as server, index (`fallback-${index}`)}
+            <div class="fallback-row">
+              <span class="fallback-order">#{index + 1}</span>
+              <Select.Root type="single" value={server} onValueChange={(value) => { if (value) changePolicyFallback('fallback_servers', index, value); }}>
+                <Select.Trigger aria-label={`通用回退服务器 ${index + 1}`}>{server}</Select.Trigger>
+                <Select.Content>{#each serverNames as name}<Select.Item value={name} label={name}>{name}</Select.Item>{/each}</Select.Content>
+              </Select.Root>
+              <Button variant="ghost" size="icon-xs" onclick={() => movePolicyFallback('fallback_servers', index, -1)} disabled={index === 0}><ChevronUp /></Button>
+              <Button variant="ghost" size="icon-xs" onclick={() => movePolicyFallback('fallback_servers', index, 1)} disabled={index === (draft.dns.policy?.fallback_servers?.length ?? 0) - 1}><ChevronDown /></Button>
+              <Button variant="ghost" size="icon-xs" onclick={() => removePolicyFallback('fallback_servers', index)} aria-label="删除通用回退服务器"><Trash2 /></Button>
+            </div>
+          {/each}
+          {#if (draft.dns.policy?.fallback_servers?.length ?? 0) === 0}<div class="empty compact">未配置通用回退。</div>{/if}
+        </div>
+      </div>
+
+      <div class="policy-role-grid">
+        <div class="policy-block">
+          <div class="policy-block-head">
+            <div><strong>节点解析</strong><span>解析代理节点自身域名，使用 detour 时必填。</span></div>
+            <Button variant="outline" size="sm" onclick={() => addPolicyFallback('node_fallback_servers')} disabled={!draft.dns.policy?.node_server}><Plus />回退</Button>
+          </div>
+          <label class="policy-primary">
+            <span>主服务器</span>
+            <Select.Root type="single" value={draft.dns.policy?.node_server ?? unsetSelection} onValueChange={(value) => { if (value) changePolicyServer('node_server', value); }}>
+              <Select.Trigger aria-label="节点解析服务器">{draft.dns.policy?.node_server ?? '沿用默认分流'}</Select.Trigger>
+              <Select.Content>
+                <Select.Item value={unsetSelection} label="沿用默认分流">沿用默认分流</Select.Item>
+                {#each directNodeServerNames as name}<Select.Item value={name} label={name}>{name}</Select.Item>{/each}
+              </Select.Content>
+            </Select.Root>
+          </label>
+          <div class="fallback-list">
+            {#each draft.dns.policy?.node_fallback_servers ?? [] as server, index (`node-${index}`)}
+              <div class="fallback-row">
+                <span class="fallback-order">#{index + 1}</span>
+                <Select.Root type="single" value={server} onValueChange={(value) => { if (value) changePolicyFallback('node_fallback_servers', index, value); }}>
+                  <Select.Trigger aria-label={`节点回退服务器 ${index + 1}`}>{server}</Select.Trigger>
+                  <Select.Content>{#each directNodeServerNames as name}<Select.Item value={name} label={name}>{name}</Select.Item>{/each}</Select.Content>
+                </Select.Root>
+                <Button variant="ghost" size="icon-xs" onclick={() => movePolicyFallback('node_fallback_servers', index, -1)} disabled={index === 0}><ChevronUp /></Button>
+                <Button variant="ghost" size="icon-xs" onclick={() => movePolicyFallback('node_fallback_servers', index, 1)} disabled={index === (draft.dns.policy?.node_fallback_servers?.length ?? 0) - 1}><ChevronDown /></Button>
+                <Button variant="ghost" size="icon-xs" onclick={() => removePolicyFallback('node_fallback_servers', index)} aria-label="删除节点回退服务器"><Trash2 /></Button>
+              </div>
+            {/each}
+          </div>
+        </div>
+
+        <div class="policy-block">
+          <div class="policy-block-head">
+            <div><strong>直连解析</strong><span>为 direct 出站单独指定解析服务器。</span></div>
+            <Button variant="outline" size="sm" onclick={() => addPolicyFallback('direct_fallback_servers')} disabled={!draft.dns.policy?.direct_server}><Plus />回退</Button>
+          </div>
+          <label class="policy-primary">
+            <span>主服务器</span>
+            <Select.Root type="single" value={draft.dns.policy?.direct_server ?? unsetSelection} onValueChange={(value) => { if (value) changePolicyServer('direct_server', value); }}>
+              <Select.Trigger aria-label="直连解析服务器">{draft.dns.policy?.direct_server ?? '沿用默认分流'}</Select.Trigger>
+              <Select.Content>
+                <Select.Item value={unsetSelection} label="沿用默认分流">沿用默认分流</Select.Item>
+                {#each serverNames as name}<Select.Item value={name} label={name}>{name}</Select.Item>{/each}
+              </Select.Content>
+            </Select.Root>
+          </label>
+          <div class="fallback-list">
+            {#each draft.dns.policy?.direct_fallback_servers ?? [] as server, index (`direct-${index}`)}
+              <div class="fallback-row">
+                <span class="fallback-order">#{index + 1}</span>
+                <Select.Root type="single" value={server} onValueChange={(value) => { if (value) changePolicyFallback('direct_fallback_servers', index, value); }}>
+                  <Select.Trigger aria-label={`直连回退服务器 ${index + 1}`}>{server}</Select.Trigger>
+                  <Select.Content>{#each serverNames as name}<Select.Item value={name} label={name}>{name}</Select.Item>{/each}</Select.Content>
+                </Select.Root>
+                <Button variant="ghost" size="icon-xs" onclick={() => movePolicyFallback('direct_fallback_servers', index, -1)} disabled={index === 0}><ChevronUp /></Button>
+                <Button variant="ghost" size="icon-xs" onclick={() => movePolicyFallback('direct_fallback_servers', index, 1)} disabled={index === (draft.dns.policy?.direct_fallback_servers?.length ?? 0) - 1}><ChevronDown /></Button>
+                <Button variant="ghost" size="icon-xs" onclick={() => removePolicyFallback('direct_fallback_servers', index)} aria-label="删除直连回退服务器"><Trash2 /></Button>
+              </div>
+            {/each}
+          </div>
+        </div>
+      </div>
+
+      <div class="policy-block timeout-block">
+        <div class="policy-block-head"><div><strong>单独超时</strong><span>留空时沿用默认查询超时。</span></div></div>
+        <div class="timeout-grid">
+          {#each serverNames as name}
+            <label><span>{name}</span><Input type="number" min="1" max="120000" value={draft.dns.policy?.server_timeout_ms?.[name] ?? ''} placeholder={`${draft.dns.policy?.timeout_ms ?? 5000}`} oninput={(event) => changeServerTimeout(name, event.currentTarget.value)} /></label>
+          {/each}
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-head"><div><div class="section-title">DNS 缓存</div><p>控制内核缓存容量与最长保留时间。</p></div></div>
+      <div class="field-grid">
+        <label><span>最大缓存条目</span><Input type="number" value={draft.dns.cache?.max_entries ?? 1024} oninput={(event) => { if (draft) { draft.dns.cache = { ...draft.dns.cache, max_entries: Number(event.currentTarget.value) }; touch(); } }} /></label>
+        <label><span>最大 TTL（秒，可选）</span><Input type="number" value={draft.dns.cache?.max_ttl_seconds ?? ''} oninput={(event) => { if (draft?.dns.cache) { draft.dns.cache.max_ttl_seconds = event.currentTarget.value ? Number(event.currentTarget.value) : undefined; touch(); } }} /></label>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <div><div class="section-title">真实地址映射</div><p>为透明连接保留 IP 与域名的对应关系。</p></div>
+        <Switch checked={Boolean(draft.dns.reverse_mapping)} disabled={compatibility.features?.dnsRealReverseMapping.state === 'unsupported'} onCheckedChange={toggleReverseMapping} aria-label="真实地址映射" />
+      </div>
+      {#if draft.dns.reverse_mapping}
+        <div class="field-grid reverse-grid">
+          <label><span>最大地址数</span><Input type="number" min="1" value={draft.dns.reverse_mapping.max_entries} oninput={(event) => changeReverseMapping('max_entries', event.currentTarget.value)} /></label>
+          <label><span>每个地址的候选域名数</span><Input type="number" min="2" value={draft.dns.reverse_mapping.max_domains_per_address} oninput={(event) => changeReverseMapping('max_domains_per_address', event.currentTarget.value)} /></label>
+          <label><span>最长保留时间（秒）</span><Input type="number" min="1" value={draft.dns.reverse_mapping.max_ttl_seconds} oninput={(event) => changeReverseMapping('max_ttl_seconds', event.currentTarget.value)} /></label>
+        </div>
+      {/if}
+    </section>
+
+    {#if classifiedLimitations.all.length > 0}
+      <details class="capability-notes" data-testid="dns-capability-notes">
+        <summary>
+          <span class="capability-summary-title">
+            <Info class="h-3.5 w-3.5 shrink-0" />
+            <strong>内核能力边界说明（{classifiedLimitations.all.length} 项）</strong>
+          </span>
+          <span class="capability-summary-hint">
+            {draft.dnsHijack && classifiedLimitations.takeover.some((item) => item.code === 'dns_encrypted_client_queries_not_intercepted')
+              ? '浏览器自带 DoH/DoT 会绕过 53 端口劫持'
+              : '仅说明运行内核能力边界'}
+          </span>
+        </summary>
+        <div class="capability-notes-body">
+          <div class="capability-notes-toolbar">
+            <span>以下声明来自运行中内核，仅在命中对应协议或开关时生效。</span>
+            <Button type="button" variant="outline" size="xs" onclick={copyLimitationsDiagnostic}>
+              <Copy class="h-3 w-3" />{copiedLimitations ? '已复制诊断码' : '复制诊断码'}
+            </Button>
+          </div>
+          <ul class="capability-notes-list">
+            {#each classifiedLimitations.all as item (item.code)}
+              <li class="capability-note-item">
+                <div class="capability-note-head">
+                  <span class="capability-note-category">{item.categoryLabel}</span>
+                  <strong>{item.title}</strong>
+                  <code class="capability-note-code">{item.code}</code>
+                </div>
+                <p>{item.summary}</p>
+                <small>建议：{item.suggestion}</small>
+              </li>
+            {/each}
+          </ul>
+        </div>
+      </details>
+    {/if}
   {/if}
+
   {#if warnings.length}<div class="issues warning">{#each warnings as issue}<div>{issue.message}</div>{/each}</div>{/if}
   {#if errors.length}<div class="issues error">{#each errors as issue}<div>{issue.field}：{issue.message}</div>{/each}</div>{/if}
   {#if error}
     <div class="issues error" role="alert">
       <div class="runtime-error-head">
-        <strong>DNS 保存或运行校验失败</strong>
+        <strong>保存或校验失败</strong>
         {#if errorCode}<code class="capability-note-code">{errorCode}</code>{/if}
       </div>
-      <div>原因：{error}</div>
-      <small>建议：请核对上方对应服务器地址、连接方式与分流规则，或打开“最终配置”检查实际下发内容后再重试。</small>
+      <div>{error}</div>
       <ErrorRecoveryActions code={errorCode} context="dns" onretry={save} />
     </div>
   {/if}
-  {#if editorScope === 'client' && profileDnsName}
-    <p class="state compact">保存后，「{profileDnsName}」仍使用自己的 DNS。</p>
-  {/if}
+
   <div class="actions">
+    <div class="actions-status">
+      {#if dirty}
+        <span class="dirty-dot"></span>
+        <span>有未保存更改</span>
+        <Button type="button" variant="ghost" size="xs" onclick={discardDraft} disabled={saving}>放弃</Button>
+      {:else if saved}
+        <span>{savedPending ? '已保存，待内核确认' : '已保存并生效'}</span>
+      {/if}
+    </div>
     <Button onclick={save} disabled={saving || errors.length > 0 || proxyReadOnly}>
       <Save />{saving
-        ? '保存并应用中…'
+        ? '保存中…'
         : saved
           ? savedPending
             ? '已保存，待内核'
             : '已保存'
           : editorScope === 'proxy'
-            ? '保存当前配置 DNS 并应用'
-            : profileDnsName
+            ? `保存「${activeProfile?.name ?? '当前配置'}」DNS`
+            : profileOwnsDns || clientDnsDisabled
               ? '保存客户端默认 DNS'
               : '保存并应用'}
     </Button>
@@ -1848,6 +1830,96 @@
 
 </fieldset>
 {/if}
+</div>
+
+<Dialog.Root bind:open={queryDialogOpen}>
+  <Dialog.Content class="sm:max-w-[640px]">
+    <Dialog.Header>
+      <Dialog.Title>测试域名解析</Dialog.Title>
+      <Dialog.Description>验证草稿分流命中，或直接向运行中的内核发起真实 DNS 查询。</Dialog.Description>
+    </Dialog.Header>
+    <Dialog.Body class="server-dialog-body" data-testid="dns-query-tester">
+      <div class="dns-test-bar">
+        <Input
+          bind:value={queryDomain}
+          placeholder="输入域名，例如 office.internal.test 或 www.baidu.com"
+          aria-label="试算或查询域名"
+          onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); runDryRun(); } }}
+        />
+        <SegmentedControl.Root value={queryRecordType} onValueChange={(v) => { if (v === 'A' || v === 'AAAA' || v === 'BOTH') queryRecordType = v; }} aria-label="查询记录类型">
+          <SegmentedControl.Item value="BOTH">A+AAAA</SegmentedControl.Item>
+          <SegmentedControl.Item value="A">A</SegmentedControl.Item>
+          <SegmentedControl.Item value="AAAA">AAAA</SegmentedControl.Item>
+        </SegmentedControl.Root>
+      </div>
+      <div class="inline-actions">
+        <Button type="button" variant="outline" size="sm" onclick={runDryRun} disabled={!queryDomain.trim()}>本地试算</Button>
+        <Button type="button" size="sm" onclick={runLiveLookup} disabled={!queryDomain.trim() || liveLookupLoading}>
+          {liveLookupLoading ? '查询中…' : '真实查询'}
+        </Button>
+      </div>
+      {#if dryRunResult}
+        <div class="dns-test-result" data-testid="dns-dry-run-result">
+          <div class="dns-test-result-head">
+            <span class="capability-note-category">草稿试算 · 非真实出站</span>
+            <strong>{dryRunResult.hostname}</strong>
+          </div>
+          <div>命中：{dryRunResult.matchedReason}</div>
+          <div>目标服务器：<code>{dryRunResult.serverName}</code>（{dryRunResult.serverSummary}） · {dryRunResult.egress}</div>
+          {#if dryRunResult.fallbackChain.length > 0}
+            <small>回退链：{dryRunResult.fallbackChain.join(' → ')}</small>
+          {/if}
+          {#if dryRunResult.skippedRuleSets.length > 0}
+            <small>未展开规则集（{dryRunResult.skippedRuleSets.join('、')}），请使用“真实查询”确认最终结果。</small>
+          {/if}
+        </div>
+      {/if}
+      {#if liveLookupError}
+        <div class="issues error" role="alert">
+          <strong>真实查询失败</strong>
+          <div>{liveLookupError}</div>
+        </div>
+      {:else if liveLookupResult}
+        {@const addresses = Array.isArray(liveLookupResult.resolved_addresses) ? liveLookupResult.resolved_addresses.map(String) : []}
+        {@const selectedServer = typeof liveLookupResult.selected_server === 'string' ? liveLookupResult.selected_server : null}
+        {@const effectiveOutbound = typeof liveLookupResult.effective_outbound === 'string' ? liveLookupResult.effective_outbound : null}
+        {@const selectionSource = typeof liveLookupResult.selection_source === 'string' ? liveLookupResult.selection_source : null}
+        {@const cacheHit = typeof liveLookupResult.cache_hit === 'boolean' ? liveLookupResult.cache_hit : null}
+        {@const fallbackUsed = typeof liveLookupResult.fallback_used === 'boolean' ? liveLookupResult.fallback_used : null}
+        {@const lookupErr = typeof liveLookupResult.error === 'string' ? liveLookupResult.error : null}
+        <div class="dns-test-result" data-testid="dns-live-result">
+          <div class="dns-test-result-head">
+            <span class="capability-note-category">
+              内核真实查询{typeof liveLookupResult.record_type === 'string' ? ` · ${liveLookupResult.record_type}` : ''}
+              {selectionSource === 'hosts' ? ' · 静态 Hosts' : cacheHit === true ? ' · 命中缓存' : cacheHit === false ? ' · 实时出站' : ''}
+            </span>
+            <strong>{typeof liveLookupResult.hostname === 'string' ? liveLookupResult.hostname : queryDomain.trim()}</strong>
+          </div>
+          {#if addresses.length > 0}
+            <div>解析结果：<code>{addresses.join(', ')}</code></div>
+          {:else if lookupErr}
+            <div>查询失败：{lookupErr}</div>
+          {/if}
+          {#if selectedServer || effectiveOutbound || selectionSource}
+            <div>
+              {#if selectedServer}服务器：<code>{selectedServer}</code>{/if}
+              {#if effectiveOutbound} · 出站：<code>{effectiveOutbound}</code>{/if}
+              {#if selectionSource} · 来源：<code>{selectionSource}</code>{/if}
+              {#if fallbackUsed === true} · 已回退{/if}
+            </div>
+          {/if}
+          <details class="live-result-raw">
+            <summary>原始诊断数据</summary>
+            <pre class="live-result-pre">{JSON.stringify(liveLookupResult, null, 2)}</pre>
+          </details>
+        </div>
+      {/if}
+    </Dialog.Body>
+    <Dialog.Footer>
+      <Button type="button" variant="outline" onclick={() => { queryDialogOpen = false; }}>关闭</Button>
+    </Dialog.Footer>
+  </Dialog.Content>
+</Dialog.Root>
 <Dialog.Root bind:open={serverDialogOpen}>
   <Dialog.Content class="sm:max-w-[560px]">
     <form
@@ -2218,58 +2290,403 @@
 </Dialog.Root>
 
 <style>
+  .dns-shell {
+    max-width: 780px;
+    width: 100%;
+    margin: 0 auto;
+  }
+
   .dns-editor { min-width:0; margin:0; padding:0; border:0; }
-  .panel-head,
-  .section-head,
-  .head-actions,
-  .mode-section,
-  .server-row,
-  .server-name,
-  .server-actions,
-  .dispatch-actions,
-  .dispatch-card,
-  .row-section,
-  .actions,
-  .default-row {
+
+  .dns-topbar {
     display: flex;
     align-items: center;
-  }
-
-  .panel-head,
-  .section-head,
-  .mode-section,
-  .row-section {
     justify-content: space-between;
-  }
-
-  .panel-head {
-    gap: 12px;
+    gap: 10px;
+    flex-wrap: wrap;
     margin-bottom: 12px;
   }
 
-  .panel-head h2 {
-    margin: 0;
-    font-size: 16px;
+  .dns-topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    min-width: 0;
   }
 
-  .panel-head p,
-  .section-head p {
-    margin: 3px 0 0;
+  .scope-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 6px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--muted) 28%, transparent);
+    font-size: 12px;
+  }
+
+  .scope-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 7px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--muted-foreground);
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+
+  .scope-chip:hover:not(:disabled) {
+    color: var(--foreground);
+  }
+
+  .scope-chip.active {
+    background: var(--card);
+    color: var(--foreground);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+  }
+
+  .scope-chip:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .scope-sep {
+    color: var(--border);
+    font-size: 11px;
+    user-select: none;
+  }
+
+  .scope-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--muted-foreground);
+    opacity: 0.45;
+  }
+
+  .scope-dot.live {
+    background: #16a34a;
+    opacity: 1;
+  }
+
+  .dns-scope-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+    padding: 0 2px;
     color: var(--muted-foreground);
     font-size: 11.5px;
   }
 
+  .dns-notice {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+    padding: 8px 12px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--muted) 30%, transparent);
+    color: var(--muted-foreground);
+    font-size: 12px;
+    line-height: 1.45;
+  }
+
+  .dns-group {
+    margin-bottom: 16px;
+  }
+
+  .group-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+    padding: 0 2px;
+  }
+
+  .group-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
+  .group-title {
+    color: var(--muted-foreground);
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .group-hint {
+    color: var(--muted-foreground);
+    font-size: 11px;
+    opacity: 0.8;
+  }
+
+  .group-card {
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    background: var(--card);
+    overflow: hidden;
+  }
+
+  .section-head,
+  .head-actions,
+  .setting-row,
+  .actions,
+  .actions-status {
+    display: flex;
+    align-items: center;
+  }
+
+  .section-head,
+  .setting-row,
+  .actions {
+    justify-content: space-between;
+  }
+
+  .section-head {
+    gap: 12px;
+    margin-bottom: 10px;
+  }
+
+  .section-head p {
+    margin: 2px 0 0;
+    color: var(--muted-foreground);
+    font-size: 11.5px;
+  }
+
+  .count-pill {
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--muted);
+    color: var(--muted-foreground);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+  }
+
   .head-actions {
     flex: none;
-    gap: 4px;
+    gap: 2px;
+    flex-wrap: wrap;
   }
 
   .head-actions :global(svg),
-  .server-actions :global(svg),
-  .dispatch-actions :global(svg),
-  .server-icon :global(svg) {
+  .row-actions :global(svg) {
     width: 14px;
     height: 14px;
+  }
+
+  .setting-row {
+    gap: 16px;
+    padding: 11px 14px;
+    border-bottom: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
+  }
+
+  .setting-row:last-child {
+    border-bottom: 0;
+  }
+
+  .setting-row-expandable {
+    border-top: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
+  }
+
+  .setting-row-btn {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    padding: 11px 14px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .setting-row-btn:hover {
+    background: color-mix(in srgb, var(--muted) 25%, transparent);
+  }
+
+  .exclude-body {
+    padding: 0 14px 12px;
+  }
+
+  .setting-copy {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .setting-copy strong {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--foreground);
+  }
+
+  .setting-copy span {
+    color: var(--muted-foreground);
+    font-size: 11.5px;
+    line-height: 1.4;
+  }
+
+  .setting-row :global([data-slot=select-trigger]) {
+    min-width: 170px;
+  }
+
+  .list-card {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .list-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    padding: 7px 12px;
+    border-bottom: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
+    transition: background-color 110ms ease;
+  }
+
+  .list-row:last-child {
+    border-bottom: 0;
+  }
+
+  .list-row:hover {
+    background: color-mix(in srgb, var(--muted) 24%, transparent);
+  }
+
+  .list-row.is-default {
+    background: color-mix(in srgb, var(--primary) 3.5%, var(--card));
+  }
+
+  .list-row.endpoint-row {
+    background: color-mix(in srgb, var(--muted) 16%, transparent);
+  }
+
+  .proto-tag {
+    flex: none;
+    min-width: 42px;
+    text-align: center;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: var(--muted);
+    color: var(--muted-foreground);
+    font-family: ui-monospace, monospace;
+    font-size: 10.5px;
+    font-weight: 600;
+  }
+
+  .proto-tag.endpoint {
+    background: color-mix(in srgb, var(--primary) 12%, var(--background));
+    color: var(--primary);
+    font-family: inherit;
+  }
+
+  .row-primary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 0 1 auto;
+  }
+
+  .row-primary strong {
+    font-size: 12.5px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .mini-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 1px 5px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .mini-tag.primary {
+    background: color-mix(in srgb, var(--primary) 12%, var(--background));
+    color: var(--primary);
+  }
+
+  .mini-tag.muted {
+    background: var(--muted);
+    color: var(--muted-foreground);
+  }
+
+  .row-mono {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--muted-foreground);
+    font-family: ui-monospace, monospace;
+    font-size: 11.5px;
+  }
+
+  .row-index {
+    flex: none;
+    width: 24px;
+    color: var(--muted-foreground);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .row-match {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--foreground);
+  }
+
+  .row-target {
+    flex: none;
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--muted-foreground);
+    font-size: 11.5px;
+  }
+
+  .row-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: none;
+  }
+
+  .list-empty {
+    padding: 14px;
+    color: var(--muted-foreground);
+    font-size: 12px;
+    text-align: center;
   }
 
   .effective-meta {
@@ -2325,48 +2742,16 @@
   }
 
   .section-title {
-    margin-bottom: 8px;
-    color: var(--muted-foreground);
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: .07em;
-    text-transform: uppercase;
+    color: var(--foreground);
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0;
   }
 
-  .mode-section {
-    gap: 18px;
-  }
-
-  .mode-copy {
-    min-width: 0;
-  }
-
-  .mode-copy .section-title {
-    margin-bottom: 3px;
-  }
-
-  .mode-copy p {
-    margin: 0;
-    color: var(--muted-foreground);
-    font-size: 11.5px;
-    line-height: 1.45;
-  }
-
-  .row-section > div {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .row-section span,
   .system-note {
     color: var(--muted-foreground);
     font-size: 11px;
     line-height: 1.45;
-  }
-
-  .row-section :global([data-slot=select-trigger]) {
-    min-width: 190px;
   }
 
   .advanced-toggle {
@@ -2435,107 +2820,10 @@
     height: 13px;
   }
 
-  .server-list,
-  .dispatch-list {
-    display: flex;
-    flex-direction: column;
-    gap: 7px;
-  }
-
-  .server-row {
-    gap: 10px;
-    min-height: 52px;
-    padding: 8px 9px;
-    border: 1px solid var(--border);
-    border-radius: 9px;
-    background: color-mix(in srgb, var(--muted) 24%, transparent);
-  }
-
-  .server-row:hover {
-    border-color: color-mix(in srgb, var(--foreground) 16%, var(--border));
-    background: color-mix(in srgb, var(--muted) 38%, transparent);
-  }
-
-  .server-icon {
-    display: grid;
-    width: 30px;
-    height: 30px;
-    flex: none;
-    place-items: center;
-    border-radius: 7px;
-    background: var(--background);
-    color: var(--muted-foreground);
-    box-shadow: inset 0 0 0 1px var(--border);
-  }
-
-  .server-summary {
-    display: flex;
-    min-width: 0;
-    flex: 1;
-    flex-direction: column;
-    gap: 3px;
-  }
-
-  .server-summary > span {
-    overflow: hidden;
-    color: var(--muted-foreground);
-    font-family: ui-monospace, monospace;
-    font-size: 10.5px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .server-name {
-    min-width: 0;
-    gap: 6px;
-  }
-
-  .server-name strong {
-    overflow: hidden;
-    font-size: 12px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .server-type,
-  .default-badge {
-    flex: none;
-    padding: 1px 5px;
-    border-radius: 999px;
-    background: var(--background);
-    color: var(--muted-foreground);
-    font-size: 9.5px;
-    line-height: 1.5;
-    box-shadow: inset 0 0 0 1px var(--border);
-  }
-
-  .default-badge {
-    background: color-mix(in srgb, var(--primary) 10%, var(--background));
-    color: var(--primary);
-  }
-
-  .server-actions {
-    flex: none;
-    flex-wrap: wrap;
-    max-width: 148px;
-    gap: 2px;
-  }
-
-  .default-row {
-    justify-content: flex-end;
-    gap: 9px;
-    margin-top: 10px;
-  }
-
-  .default-row span,
   .field-grid label span,
   .dialog-field-grid label > span {
     color: var(--muted-foreground);
-    font-size: 10.5px;
-  }
-
-  .default-row :global([data-slot=select-trigger]) {
-    min-width: 180px;
+    font-size: 11px;
   }
 
   .field-grid,
@@ -2686,52 +2974,6 @@
     gap: 4px;
   }
 
-  .dispatch-card {
-    gap: 8px;
-    min-height: 54px;
-    padding: 8px 9px;
-    border: 1px solid var(--border);
-    border-radius: 9px;
-    background: color-mix(in srgb, var(--muted) 32%, transparent);
-  }
-
-  .dispatch-summary {
-    display: flex;
-    min-width: 0;
-    flex: 1;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .dispatch-summary strong {
-    font-size: 11.5px;
-  }
-
-  .dispatch-summary span {
-    overflow: hidden;
-    color: var(--muted-foreground);
-    font-size: 10.5px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .dispatch-actions {
-    flex: none;
-    gap: 2px;
-  }
-
-  .dispatch-order {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-  }
-
-  .dispatch-order span {
-    width: 28px;
-    color: var(--muted-foreground);
-    font-size: 11px;
-  }
-
   .server-dialog-form,
   .dispatch-dialog-form {
     display: contents;
@@ -2849,14 +3091,6 @@
     font-size: 11.5px;
   }
 
-  .inline-boundary-hint {
-    display: block;
-    margin-top: 4px;
-    color: var(--muted-foreground);
-    font-size: 11px;
-    line-height: 1.45;
-  }
-
   .capability-notes {
     margin-top: 12px;
     border: 1px solid var(--border);
@@ -2968,59 +3202,43 @@
     flex-wrap: wrap;
   }
 
-  .scope-bar {
+  .inherit-card {
     display: flex;
     align-items: center;
-    gap: 6px;
+    justify-content: space-between;
+    gap: 14px;
     flex-wrap: wrap;
-    margin-bottom: 10px;
-    padding: 6px 8px;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    background: var(--surface);
+    padding: 16px;
   }
 
-  .scope-pill {
-    margin-left: auto;
-    font-size: 11px;
-    padding: 2px 7px;
-    border-radius: 999px;
-    background: var(--muted);
-    color: var(--muted-foreground);
-  }
-
-  .inherit-card,
-  .endpoint-injections-section,
-  .dns-test-section {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .endpoint-injection-list {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .endpoint-injection-row {
+  .inherit-copy {
     display: flex;
     flex-direction: column;
     gap: 3px;
-    padding: 8px 10px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--surface);
-    font-size: 11.5px;
   }
 
-  .injection-tag {
+  .inherit-copy strong {
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .inherit-copy p {
+    margin: 0;
     color: var(--muted-foreground);
-    font-size: 11px;
+    font-size: 12px;
   }
 
-  .injection-tag.warn {
-    color: var(--warning);
+  .actions-status {
+    gap: 6px;
+    color: var(--muted-foreground);
+    font-size: 12px;
+  }
+
+  .dirty-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--primary);
   }
 
   .dns-test-bar {
@@ -3075,22 +3293,18 @@
 
   .actions {
     position: sticky;
-    bottom: calc(var(--section-pad-y, 0px) * -1);
+    bottom: 0;
     z-index: 2;
-    justify-content: flex-end;
-    margin: 14px calc(var(--section-pad-x, 0px) * -1) calc(var(--section-pad-y, 0px) * -1);
-    padding: 12px var(--section-pad-x, 0px) max(12px, var(--section-pad-y, 0px));
-    border-top: 1px solid var(--border);
-    background: var(--card);
+    gap: 12px;
+    margin: 14px 0 0;
+    padding: 12px 2px 4px;
+    border-top: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+    background: color-mix(in srgb, var(--background) 88%, transparent);
+    backdrop-filter: blur(8px);
   }
 
   @media (max-width: 900px) {
     .config-preview-grid { grid-template-columns: 1fr; }
-    .mode-section {
-      align-items: stretch;
-      flex-direction: column;
-      gap: 10px;
-    }
 
     .field-grid,
     .dialog-field-grid,
@@ -3104,10 +3318,13 @@
     .dialog-field-grid .wide {
       grid-column: auto;
     }
+  }
 
-    .dispatch-card {
+  @media (max-width: 640px) {
+    .setting-row {
       align-items: stretch;
       flex-direction: column;
+      gap: 8px;
     }
 
     .advanced-toggle {

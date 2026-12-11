@@ -1,8 +1,16 @@
-import { TrafficSession, type TrafficView } from '$lib/features/traffic/session';
+import { TrafficSession, type TrafficSessionController, type TrafficView } from '$lib/features/traffic/session';
 import type { TrafficGateway, TrafficScope } from './types';
 
+export interface TrafficWorkspaceController {
+  readonly session: TrafficSessionController;
+  tab: 'endpoints' | 'traffic';
+  statistics: { kind: TrafficScope['kind']; plane: string; query: string; offset: number };
+  connect(listener: (view: TrafficView) => void): () => void;
+  dispose(): void;
+}
+
 /** The app owns sampling; mounted pages only observe the shared view. */
-export class TrafficWorkspace {
+export class TrafficWorkspace implements TrafficWorkspaceController {
   readonly session: TrafficSession;
   tab: 'endpoints' | 'traffic' = 'endpoints';
   statistics: { kind: TrafficScope['kind']; plane: string; query: string; offset: number } = {
