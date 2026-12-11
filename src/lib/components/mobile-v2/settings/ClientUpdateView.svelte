@@ -3,6 +3,7 @@
 	import { getVersion } from '@tauri-apps/api/app';
 	import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 	import { CheckCircle2, ChevronDown, Download, ExternalLink, Sparkles } from '@lucide/svelte';
+	import { Button } from '$lib/components/ui/button';
 	import { Card } from '$lib/components/ui/card';
 	import * as Select from '$lib/components/ui/select';
 	import { Switch } from '$lib/components/ui/switch';
@@ -1190,9 +1191,9 @@
 							{/each}
 						</div>
 						{#if releaseNotes.hasMore}
-							<button
-								type="button"
-								class="-mx-2 mt-1 inline-flex min-h-[40px] items-center gap-1 self-start rounded-lg px-2 text-[14px] leading-[20px] font-medium text-m-blue-text transition-colors duration-150 active:bg-m-bg/60 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
+							<Button
+								variant="link"
+								class="-mx-2 mt-1 h-auto min-h-11 gap-1 self-start rounded-lg px-2 text-[14px] leading-[20px] text-m-blue-text transition-colors duration-150 hover:no-underline active:bg-m-bg/60 focus-visible:border-transparent focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 								aria-expanded={releaseNotesExpanded}
 								aria-controls="client-release-notes"
 								onclick={toggleReleaseNotes}
@@ -1204,7 +1205,7 @@
 									aria-hidden="true"
 									class="flex-none transition-transform duration-150 motion-reduce:transition-none {releaseNotesExpanded ? 'rotate-180' : ''}"
 								/>
-							</button>
+							</Button>
 						{/if}
 						{#if latestRelease.notesTruncated && (releaseNotesExpanded || !releaseNotes.hasMore)}
 							<p class="mt-2 text-[12px] leading-[18px] font-normal text-m-muted">
