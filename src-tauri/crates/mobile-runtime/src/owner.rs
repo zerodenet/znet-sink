@@ -2414,7 +2414,9 @@ mod tests {
     /// cannot deadlock each other on the shared 24-permit limiter.
     async fn diagnostic_probe_test_lock() -> tokio::sync::MutexGuard<'static, ()> {
         static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
-        LOCK.get_or_init(|| tokio::sync::Mutex::new(())).lock().await
+        LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+            .lock()
+            .await
     }
 
     async fn start_direct_probe_test_owner() -> RuntimeOwner {
@@ -2483,11 +2485,8 @@ mod tests {
             let id = identity.clone();
             let auth = admin.clone();
             tokio::spawn(async move {
-                tokio::time::timeout(
-                    Duration::from_millis(120),
-                    c.command(&id, &auth, stall_cmd),
-                )
-                .await
+                tokio::time::timeout(Duration::from_millis(120), c.command(&id, &auth, stall_cmd))
+                    .await
             })
         };
 

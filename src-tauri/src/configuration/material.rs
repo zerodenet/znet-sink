@@ -135,7 +135,9 @@ pub(crate) fn parse_config_content_with_options(
     match serde_json::from_str::<Value>(content) {
         Ok(value) => {
             if crate::services::subscription_parser::singbox::looks_like_singbox_config(&value) {
-                return crate::services::subscription_parser::singbox::convert_singbox_to_zero(&value);
+                return crate::services::subscription_parser::singbox::convert_singbox_to_zero(
+                    &value,
+                );
             }
             Ok(value)
         }
@@ -169,7 +171,10 @@ pub(crate) fn parse_config_content_with_options(
     }
 }
 
-pub(super) fn try_parse_local_clash_yaml(content: &str, preserve_rules: bool) -> Option<AppResult<Value>> {
+pub(super) fn try_parse_local_clash_yaml(
+    content: &str,
+    preserve_rules: bool,
+) -> Option<AppResult<Value>> {
     let mut yaml_root = serde_yaml::from_str::<Value>(content).ok()?;
     let obj = yaml_root.as_object()?;
     let has_inline_proxies = obj
@@ -213,11 +218,16 @@ pub(super) fn try_parse_local_clash_yaml(content: &str, preserve_rules: bool) ->
         )));
     }
     if obj.contains_key("proxies") || has_proxy_providers {
-        let unresolved_rules = obj.get("rules").and_then(Value::as_array).is_some_and(|rules| {
-            rules.iter().filter_map(Value::as_str).any(|rule| {
-                rule.split(',').next().is_some_and(|kind| kind.trim().eq_ignore_ascii_case("RULE-SET"))
-            })
-        });
+        let unresolved_rules = obj
+            .get("rules")
+            .and_then(Value::as_array)
+            .is_some_and(|rules| {
+                rules.iter().filter_map(Value::as_str).any(|rule| {
+                    rule.split(',')
+                        .next()
+                        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("RULE-SET"))
+                })
+            });
         if preserve_rules && unresolved_rules {
             return Some(Err(AppError::invalid_argument(
                 "本地 YAML 包含远端 rule-providers 依赖，请改用远程订阅链接导入或移除远端规则集引用",

@@ -64,7 +64,9 @@ pub fn build_runtime_config(
     let mut config = raw.clone();
     let preserve_rules = proxy_config.preserve_rules != Some(false);
     if !preserve_rules {
-        crate::services::proxy_config::subscription_options::strip_imported_route_rules(&mut config);
+        crate::services::proxy_config::subscription_options::strip_imported_route_rules(
+            &mut config,
+        );
     }
 
     // 1. Merge client-maintained user endpoints (e.g., WireGuard/Tailscale)
@@ -99,7 +101,11 @@ pub fn build_runtime_config(
     // 7. Materialize verified content-addressed `.zrs` paths into `/route/rule_sets`.
     materialize_rule_sets(
         &mut config,
-        if preserve_rules { &proxy_config.rule_sets } else { &[] },
+        if preserve_rules {
+            &proxy_config.rule_sets
+        } else {
+            &[]
+        },
         &app.user_rule_sets,
         &app.user_route_rules,
         &app.dns,
@@ -198,19 +204,31 @@ pub(crate) fn profile_dns_wins(app: &AppConfig, profile: Option<&ProxyConfig>) -
 }
 
 fn dns_owner(app: &AppConfig, profile: Option<&ProxyConfig>) -> dns::DnsOwner {
-    let has_profile = profile.and_then(|cfg| cfg.content.as_ref())
-        .and_then(|v| v.pointer("/runtime/dns")).is_some_and(|value| !value.is_null());
-    dns::choose_owner(has_profile, profile.and_then(|cfg| cfg.prefer_profile_dns) == Some(true),
-        app.dns_prefer_client, app.dns_disabled)
+    let has_profile = profile
+        .and_then(|cfg| cfg.content.as_ref())
+        .and_then(|v| v.pointer("/runtime/dns"))
+        .is_some_and(|value| !value.is_null());
+    dns::choose_owner(
+        has_profile,
+        profile.and_then(|cfg| cfg.prefer_profile_dns) == Some(true),
+        app.dns_prefer_client,
+        app.dns_disabled,
+    )
 }
 
-fn reconcile_owned_dns(config: &mut Value, app: &AppConfig, profile: Option<&ProxyConfig>) -> AppResult<()> {
+fn reconcile_owned_dns(
+    config: &mut Value,
+    app: &AppConfig,
+    profile: Option<&ProxyConfig>,
+) -> AppResult<()> {
     let owner = dns_owner(app, profile);
     if owner == dns::DnsOwner::Profile {
         return dns::reconcile_dns(config, &app.dns);
     }
     if let Some(runtime) = config.get_mut("runtime") {
-        runtime.as_object_mut().ok_or_else(|| AppError::invalid_argument("runtime must be a JSON object"))?
+        runtime
+            .as_object_mut()
+            .ok_or_else(|| AppError::invalid_argument("runtime must be a JSON object"))?
             .remove("dns");
     }
     if owner == dns::DnsOwner::Disabled {
@@ -342,8 +360,14 @@ pub(crate) fn apply_endpoint_preferences(
     Ok(())
 }
 
-pub(crate) fn effective_local_proxy(app: &AppConfig, profile: &ProxyConfig) -> AppResult<(String, u16)> {
-    let source = profile.content.as_ref().and_then(Value::as_object)
+pub(crate) fn effective_local_proxy(
+    app: &AppConfig,
+    profile: &ProxyConfig,
+) -> AppResult<(String, u16)> {
+    let source = profile
+        .content
+        .as_ref()
+        .and_then(Value::as_object)
         .ok_or_else(|| AppError::invalid_argument("代理配置没有可用的内容"))?;
     let mut listener = json!({});
     if let Some(inbounds) = source.get("inbounds") {

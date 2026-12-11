@@ -141,9 +141,17 @@ pub struct SubscriptionOptions {
     pub site_icon_data_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_resolved_user_agent: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none", rename = "decryptPassword")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "decryptPassword"
+    )]
     pub decrypt_secret: Option<SubscriptionSecret>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not", rename = "hasDecryptPassword")]
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        rename = "hasDecryptPassword"
+    )]
     pub has_decrypt_secret: bool,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -394,7 +402,9 @@ pub struct SubscriptionOptionsPatch {
 }
 
 fn deserialize_nullable_user_agent<'de, D>(value: D) -> Result<Option<Option<String>>, D::Error>
-where D: serde::Deserializer<'de> {
+where
+    D: serde::Deserializer<'de>,
+{
     Option::<String>::deserialize(value).map(Some)
 }
 
@@ -512,15 +522,18 @@ mod subscription_option_tests {
     fn v2_subscription_reload_distinguishes_omitted_and_explicit_off() {
         let default: AddSubscriptionInput = serde_json::from_value(json!({
             "name": "Example", "url": "https://example.invalid/sub"
-        })).unwrap();
+        }))
+        .unwrap();
         assert!(default.reload_after_update);
         let input: AddSubscriptionInput = serde_json::from_value(json!({
             "name": "Example", "url": "https://example.invalid/sub", "reloadAfterUpdate": false
-        })).unwrap();
+        }))
+        .unwrap();
         assert!(!input.reload_after_update);
         let absent: SubscriptionOptionsPatch = serde_json::from_value(json!({})).unwrap();
         assert_eq!(absent.reload_after_update, None);
-        let off: SubscriptionOptionsPatch = serde_json::from_value(json!({"reloadAfterUpdate": false})).unwrap();
+        let off: SubscriptionOptionsPatch =
+            serde_json::from_value(json!({"reloadAfterUpdate": false})).unwrap();
         assert_eq!(off.reload_after_update, Some(false));
         let opts: SubscriptionOptions = serde_json::from_value(json!({"url": input.url})).unwrap();
         assert!(opts.reload_after_update);
@@ -530,10 +543,12 @@ mod subscription_option_tests {
     fn v2_options_distinguish_clearing_ua_and_reject_old_target_binding() {
         let absent: SubscriptionOptionsPatch = serde_json::from_value(json!({})).unwrap();
         assert_eq!(absent.user_agent, None);
-        let cleared: SubscriptionOptionsPatch = serde_json::from_value(json!({"userAgent": null})).unwrap();
+        let cleared: SubscriptionOptionsPatch =
+            serde_json::from_value(json!({"userAgent": null})).unwrap();
         assert_eq!(cleared.user_agent, Some(None));
         assert!(serde_json::from_value::<AddSubscriptionInput>(json!({
             "url": "https://example.invalid/source", "name": "X", "targetProxyConfigId": "legacy"
-        })).is_err());
+        }))
+        .is_err());
     }
 }

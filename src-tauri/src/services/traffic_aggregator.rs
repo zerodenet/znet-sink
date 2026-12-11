@@ -1169,7 +1169,6 @@ pub fn tick(app: &AppHandle) {
     }
 }
 
-
 // ── Tauri command entrypoints ────────────────────────────────────────────────
 
 pub fn subscribe_view(

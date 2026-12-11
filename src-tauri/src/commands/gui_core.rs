@@ -299,15 +299,23 @@ pub async fn gui_select_policy(
     let policy_tag = policy_tag.trim().to_string();
     let target_tag = target_tag.trim().to_string();
     if policy_tag.is_empty() || target_tag.is_empty() {
-        return Err(AppError::invalid_argument("policyTag and targetTag are required"));
+        return Err(AppError::invalid_argument(
+            "policyTag and targetTag are required",
+        ));
     }
-    let active = state.get_active_proxy_config()?.ok_or_else(|| AppError::invalid_argument("无活动配置"))?;
+    let active = state
+        .get_active_proxy_config()?
+        .ok_or_else(|| AppError::invalid_argument("无活动配置"))?;
     let opts = default_opts(state.inner());
     #[cfg(target_os = "android")]
     let running = {
         let observed = crate::mobile_host::android_vpn::owned_profile_for_policy_select().await?;
         if observed.as_ref().is_some_and(|id| id != &active.id) {
-            return Err(AppError::conflict("proxy_config", &active.id, "运行配置并非当前选中的配置"));
+            return Err(AppError::conflict(
+                "proxy_config",
+                &active.id,
+                "运行配置并非当前选中的配置",
+            ));
         }
         observed.is_some()
     };
@@ -318,24 +326,48 @@ pub async fn gui_select_policy(
         _ => false,
     };
     let result = if running {
-        ZeroAdapter::new().select_policy(policy_tag.clone(), target_tag.clone(), opts).await?
+        ZeroAdapter::new()
+            .select_policy(policy_tag.clone(), target_tag.clone(), opts)
+            .await?
     } else {
-        let config = active.content.as_ref().ok_or_else(|| AppError::invalid_argument("配置没有正文"))?;
-        let allowed = config["outbound_groups"].as_array().into_iter().flatten().any(|group| {
-            group["tag"].as_str() == Some(&policy_tag) && group["type"].as_str() == Some("select")
-                && group["outbounds"].as_array().is_some_and(|members| members.iter().any(|m| m.as_str() == Some(&target_tag)))
-        });
+        let config = active
+            .content
+            .as_ref()
+            .ok_or_else(|| AppError::invalid_argument("配置没有正文"))?;
+        let allowed = config["outbound_groups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|group| {
+                group["tag"].as_str() == Some(&policy_tag)
+                    && group["type"].as_str() == Some("select")
+                    && group["outbounds"].as_array().is_some_and(|members| {
+                        members.iter().any(|m| m.as_str() == Some(&target_tag))
+                    })
+            });
         if !allowed {
             return Err(AppError::invalid_argument("策略组不支持该节点的手动选择"));
         }
-        GuiPolicySelectionResult { policy_tag: policy_tag.clone(), target_tag: target_tag.clone(),
-            selected: Some(target_tag.clone()), accepted: true, message: None }
+        GuiPolicySelectionResult {
+            policy_tag: policy_tag.clone(),
+            target_tag: target_tag.clone(),
+            selected: Some(target_tag.clone()),
+            accepted: true,
+            message: None,
+        }
     };
     if result.accepted {
         state.ensure_client_scope(expected_scope.as_ref())?;
         let selected = result.selected.as_deref().unwrap_or(&target_tag);
-        crate::services::proxy_config::record_active_selection(state.inner(), &policy_tag, selected)?;
-        crate::services::runtime_state::schedule_refresh(&app_handle, crate::services::runtime_state::RefreshScope::Full);
+        crate::services::proxy_config::record_active_selection(
+            state.inner(),
+            &policy_tag,
+            selected,
+        )?;
+        crate::services::runtime_state::schedule_refresh(
+            &app_handle,
+            crate::services::runtime_state::RefreshScope::Full,
+        );
     }
     Ok(result)
 }
@@ -410,7 +442,10 @@ pub async fn gui_tun_enable(
     #[cfg(target_os = "android")]
     {
         let outcome = crate::mobile_host::android_vpn::tun_enable(app_handle.clone(), state).await;
-        crate::services::runtime_state::schedule_refresh(&app_handle, crate::services::runtime_state::RefreshScope::Full);
+        crate::services::runtime_state::schedule_refresh(
+            &app_handle,
+            crate::services::runtime_state::RefreshScope::Full,
+        );
         outcome
     }
     #[cfg(not(target_os = "android"))]
@@ -426,7 +461,10 @@ pub async fn gui_tun_enable(
                 let (app, active) = state.snapshot_app_and_active()?;
                 let opts = default_opts(state.inner());
                 zero::runtime::enable_tun_params(
-                    crate::configuration::compose::build_tun_params_for_profile(&app, active.as_ref())?,
+                    crate::configuration::compose::build_tun_params_for_profile(
+                        &app,
+                        active.as_ref(),
+                    )?,
                     Some(opts),
                 )
                 .await
@@ -479,7 +517,10 @@ pub async fn gui_tun_disable(
     #[cfg(target_os = "android")]
     {
         let outcome = crate::mobile_host::android_vpn::tun_disable(app_handle.clone(), state).await;
-        crate::services::runtime_state::schedule_refresh(&app_handle, crate::services::runtime_state::RefreshScope::Full);
+        crate::services::runtime_state::schedule_refresh(
+            &app_handle,
+            crate::services::runtime_state::RefreshScope::Full,
+        );
         outcome
     }
     #[cfg(not(target_os = "android"))]
@@ -631,7 +672,10 @@ pub(crate) async fn save_proxy_dns_inner(
     config.content = Some(content);
     let app = state.get_app_config()?;
     let candidate = crate::configuration::compose::build_runtime_config(
-        &app, &config, state.db().data_dir(), None,
+        &app,
+        &config,
+        state.db().data_dir(),
+        None,
     )?;
     crate::configuration::compose::validate_kernel_candidate(&candidate)?;
     config.capabilities =
@@ -657,7 +701,10 @@ pub(crate) async fn save_proxy_dns_inner(
         None
     };
 
-    Ok((crate::services::proxy_config::redact_for_ui(config), outcome))
+    Ok((
+        crate::services::proxy_config::redact_for_ui(config),
+        outcome,
+    ))
 }
 
 /// Save or clear (`dns: null` to restore inheritance) `runtime.dns` directly on

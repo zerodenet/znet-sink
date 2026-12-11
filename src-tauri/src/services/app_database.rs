@@ -158,8 +158,14 @@ impl AppDatabase {
                 "活动配置已变化，请刷新后重试",
             ));
         }
-        if read_app_payload_tx(&tx, &self.dir)?.pending_proxy_config_activation != config.pending_proxy_config_activation {
-            return Err(AppError::conflict("app_config", "selection", "运行配置切换状态已变化，请刷新后重试"));
+        if read_app_payload_tx(&tx, &self.dir)?.pending_proxy_config_activation
+            != config.pending_proxy_config_activation
+        {
+            return Err(AppError::conflict(
+                "app_config",
+                "selection",
+                "运行配置切换状态已变化，请刷新后重试",
+            ));
         }
         write_app_config_tx(&tx, &self.dir, config)?;
         commit_and_restrict(tx, &self.dir)
@@ -315,7 +321,9 @@ impl AppDatabase {
         app.active_proxy_config_id = active_id_tx(&tx, &self.dir)?;
         if app.pending_proxy_config_activation.as_ref() != previous {
             return Err(AppError {
-                code: "config_apply_uncertain", message: "已有未确认的运行配置切换".into(), details: None,
+                code: "config_apply_uncertain",
+                message: "已有未确认的运行配置切换".into(),
+                details: None,
             });
         }
         app.pending_proxy_config_activation = next;
@@ -333,8 +341,15 @@ impl AppDatabase {
     ) -> AppResult<bool> {
         let mut conn = self.lock_conn()?;
         let tx = immediate_transaction(&mut conn, &self.dir)?;
-        if read_app_payload_tx(&tx, &self.dir)?.pending_proxy_config_activation.is_some() {
-            return Err(AppError { code: "config_apply_uncertain", message: "运行配置操作尚未确认，未删除配置".into(), details: None });
+        if read_app_payload_tx(&tx, &self.dir)?
+            .pending_proxy_config_activation
+            .is_some()
+        {
+            return Err(AppError {
+                code: "config_apply_uncertain",
+                message: "运行配置操作尚未确认，未删除配置".into(),
+                details: None,
+            });
         }
         if (active_id_tx(&tx, &self.dir)?.as_deref() == Some(id)) != next_active.is_some() {
             return Err(AppError::conflict(
@@ -371,7 +386,9 @@ impl AppDatabase {
     }
 
     pub(crate) fn commit_confirmed_profile_stop(
-        &self, intent: &crate::models::app_config::PendingProxyConfigActivation, remove: bool,
+        &self,
+        intent: &crate::models::app_config::PendingProxyConfigActivation,
+        remove: bool,
     ) -> AppResult<()> {
         let mut conn = self.lock_conn()?;
         let tx = immediate_transaction(&mut conn, &self.dir)?;
@@ -381,14 +398,21 @@ impl AppDatabase {
             || load_proxy_config_by_id_tx(&tx, &self.dir, &intent.target_id)?
                 .is_none_or(|cfg| cfg.revision != intent.target_revision)
         {
-            return Err(AppError { code: "config_apply_uncertain", message: "停止已回执，但删除范围已变化".into(), details: None });
+            return Err(AppError {
+                code: "config_apply_uncertain",
+                message: "停止已回执，但删除范围已变化".into(),
+                details: None,
+            });
         }
         app.pending_proxy_config_activation = None;
         app.active_proxy_config_id = None;
         write_app_config_tx(&tx, &self.dir, &app)?;
         if remove {
-            tx.execute("DELETE FROM proxy_configs WHERE id = ?1", [&intent.target_id])
-                .map_err(|e| database_error(&self.dir, e))?;
+            tx.execute(
+                "DELETE FROM proxy_configs WHERE id = ?1",
+                [&intent.target_id],
+            )
+            .map_err(|e| database_error(&self.dir, e))?;
         }
         commit_and_restrict(tx, &self.dir)
     }
@@ -842,7 +866,11 @@ fn read_app_payload_tx(tx: &Transaction<'_>, dir: &Path) -> AppResult<AppConfig>
 fn set_active_id_tx(tx: &Transaction<'_>, dir: &Path, active_id: Option<&str>) -> AppResult<()> {
     let mut cfg = read_app_payload_tx(tx, dir)?;
     if cfg.pending_proxy_config_activation.is_some() {
-        return Err(AppError { code: "config_apply_uncertain", message: "上一项配置切换尚未确认".into(), details: None });
+        return Err(AppError {
+            code: "config_apply_uncertain",
+            message: "上一项配置切换尚未确认".into(),
+            details: None,
+        });
     }
     cfg.active_proxy_config_id = active_id.map(str::to_string);
     write_app_config_tx(tx, dir, &cfg)
@@ -955,7 +983,9 @@ mod tests {
         db.upsert_proxy_config(&mut sample_config("b", "B"), None, false)
             .unwrap();
         assert!(db.delete_proxy_config("a", None).is_err());
-        assert!(db.commit_selection(Some("a"), "b", 2, Some("a"), None).is_err());
+        assert!(db
+            .commit_selection(Some("a"), "b", 2, Some("a"), None)
+            .is_err());
         assert!(db.commit_selection(None, "b", 1, None, None).is_err());
         let before = db.load_all().unwrap();
         assert_eq!(
@@ -963,7 +993,8 @@ mod tests {
             Some("a")
         );
         assert_eq!(before.proxy_configs.len(), 2);
-        db.commit_selection(Some("a"), "b", 1, Some("a"), None).unwrap();
+        db.commit_selection(Some("a"), "b", 1, Some("a"), None)
+            .unwrap();
         assert!(db.save_app_config(&before.app_config).is_err());
         let after = db.load_all().unwrap();
         assert_eq!(
@@ -977,23 +1008,39 @@ mod tests {
     fn pending_activation_survives_reopen_and_rejects_replay_or_stale_write() {
         let dir = tempfile::tempdir().unwrap();
         let db = AppDatabase::open_in(dir.path()).unwrap();
-        db.upsert_proxy_config(&mut sample_config("a", "A"), None, true).unwrap();
-        db.upsert_proxy_config(&mut sample_config("b", "B"), None, false).unwrap();
+        db.upsert_proxy_config(&mut sample_config("a", "A"), None, true)
+            .unwrap();
+        db.upsert_proxy_config(&mut sample_config("b", "B"), None, false)
+            .unwrap();
         let stale = db.load_all().unwrap().app_config;
         let intent = crate::models::app_config::PendingProxyConfigActivation {
-            target_id: "b".into(), target_revision: 1, started_at_unix_ms: 20,
+            target_id: "b".into(),
+            target_revision: 1,
+            started_at_unix_ms: 20,
         };
-        db.compare_exchange_pending_activation(None, Some(intent.clone())).unwrap();
+        db.compare_exchange_pending_activation(None, Some(intent.clone()))
+            .unwrap();
         drop(db);
         let db = AppDatabase::open_in(dir.path()).unwrap();
         let current = db.load_all().unwrap().app_config;
         assert_eq!(current.active_proxy_config_id.as_deref(), Some("a"));
-        assert_eq!(current.pending_proxy_config_activation.as_ref(), Some(&intent));
+        assert_eq!(
+            current.pending_proxy_config_activation.as_ref(),
+            Some(&intent)
+        );
         assert!(db.save_app_config(&stale).is_err());
         assert!(db.commit_selection(Some("a"), "b", 1, None, None).is_err());
-        assert!(db.compare_exchange_pending_activation(None, Some(intent.clone())).is_err());
-        db.commit_selection(Some("a"), "b", 1, None, Some(&intent)).unwrap();
-        assert!(db.load_all().unwrap().app_config.pending_proxy_config_activation.is_none());
+        assert!(db
+            .compare_exchange_pending_activation(None, Some(intent.clone()))
+            .is_err());
+        db.commit_selection(Some("a"), "b", 1, None, Some(&intent))
+            .unwrap();
+        assert!(db
+            .load_all()
+            .unwrap()
+            .app_config
+            .pending_proxy_config_activation
+            .is_none());
     }
 
     #[test]

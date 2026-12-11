@@ -91,11 +91,18 @@ impl Default for AppState {
 
 impl AppState {
     #[cfg(test)]
-    pub(crate) fn with_test_configs(app: AppConfig, configs: Vec<ProxyConfig>, active: Option<&str>) -> Self {
+    pub(crate) fn with_test_configs(
+        app: AppConfig,
+        configs: Vec<ProxyConfig>,
+        active: Option<&str>,
+    ) -> Self {
         let state = Self::new(app);
         for mut config in configs {
             let activate = active == Some(config.id.as_str());
-            state.db().upsert_proxy_config(&mut config, None, activate).unwrap();
+            state
+                .db()
+                .upsert_proxy_config(&mut config, None, activate)
+                .unwrap();
         }
         state.sync_memory_from_db().unwrap();
         state
@@ -971,7 +978,8 @@ fn config_revision(profile: Option<&ProxyConfig>) -> crate::client_core::ConfigR
         &profile.content,
         profile.prefer_profile_dns,
         profile.preserve_rules,
-    )).unwrap_or_default();
+    ))
+    .unwrap_or_default();
     let digest = Sha256::digest(bytes);
     crate::client_core::ConfigRevision(u64::from_be_bytes(
         digest[..8].try_into().expect("sha256 prefix length"),

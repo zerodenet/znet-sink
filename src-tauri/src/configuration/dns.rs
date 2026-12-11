@@ -15,7 +15,10 @@ pub(crate) enum DnsOwner {
 }
 
 pub(crate) fn choose_owner(
-    has_profile_dns: bool, prefer_profile: bool, prefer_client: bool, client_disabled: bool,
+    has_profile_dns: bool,
+    prefer_profile: bool,
+    prefer_client: bool,
+    client_disabled: bool,
 ) -> DnsOwner {
     if has_profile_dns && (!prefer_client || prefer_profile) {
         DnsOwner::Profile

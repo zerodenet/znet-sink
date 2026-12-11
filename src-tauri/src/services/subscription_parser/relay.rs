@@ -1,6 +1,6 @@
-use serde_json::{json, Value};
-use crate::errors::{AppError, AppResult};
 use super::normalize_outbound_ref;
+use crate::errors::{AppError, AppResult};
+use serde_json::{json, Value};
 
 pub(super) struct ConvertedClashProxy {
     pub(super) tag: String,

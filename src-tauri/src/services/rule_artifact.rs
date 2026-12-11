@@ -351,19 +351,31 @@ async fn refresh_remote_rule_set_routed(
         use znet_client_capabilities::network;
         let response = if let Some(route) = route {
             network::get_conditional_in_batch_with_route_resolver_headers_and_policy(
-                &lease, &url, &ua, MAX_RULE_INPUT_BYTES, &["etag", "last-modified"],
-                &validator, &Default::default(), network::TargetAddressPolicy::PublicDomainsAllowProxied,
-                None, |hop| route(hop),
-            ).map_err(|_| AppError::internal(format!("failed to download rule set '{tag}'")))?
-        } else { network::get_conditional(
-            &lease,
-            &url,
-            &ua,
-            MAX_RULE_INPUT_BYTES,
-            &["etag", "last-modified"],
-            &validator,
-        ).map_err(|_| AppError::internal(format!("failed to download rule set '{tag}'")))? };
-        let response = response.take(&lease)
+                &lease,
+                &url,
+                &ua,
+                MAX_RULE_INPUT_BYTES,
+                &["etag", "last-modified"],
+                &validator,
+                &Default::default(),
+                network::TargetAddressPolicy::PublicDomainsAllowProxied,
+                None,
+                |hop| route(hop),
+            )
+            .map_err(|_| AppError::internal(format!("failed to download rule set '{tag}'")))?
+        } else {
+            network::get_conditional(
+                &lease,
+                &url,
+                &ua,
+                MAX_RULE_INPUT_BYTES,
+                &["etag", "last-modified"],
+                &validator,
+            )
+            .map_err(|_| AppError::internal(format!("failed to download rule set '{tag}'")))?
+        };
+        let response = response
+            .take(&lease)
             .map_err(|_| AppError::internal(format!("failed to read rule set '{tag}'")))?;
         Ok::<_, AppError>(response)
     })
@@ -378,7 +390,9 @@ async fn refresh_remote_rule_set_routed(
 
     if response.status == 304 {
         if !has_valid_existing || !response.sent_conditional_headers {
-            return Err(AppError::invalid_argument("rule set returned an unverified 304 response"));
+            return Err(AppError::invalid_argument(
+                "rule set returned an unverified 304 response",
+            ));
         }
         if etag.is_some() {
             rule_set.etag = etag;
@@ -421,7 +435,8 @@ pub async fn sync_remote_rule_sets_for_config(
     refs: &[RemoteRuleSetRef],
     existing: &[ProxyRuleSet],
 ) -> AppResult<(Vec<ProxyRuleSet>, usize)> {
-    sync_remote_rule_sets_for_config_observed(capabilities, db, refs, existing, &|_, _| {}, None).await
+    sync_remote_rule_sets_for_config_observed(capabilities, db, refs, existing, &|_, _| {}, None)
+        .await
 }
 
 pub(crate) async fn sync_remote_rule_sets_for_config_observed(
@@ -477,7 +492,14 @@ pub(crate) async fn sync_remote_rule_sets_for_config_observed(
         };
         entry.read_only = true;
 
-        match refresh_remote_rule_set_routed(capabilities.clone(), db.clone(), &mut entry, route.clone()).await {
+        match refresh_remote_rule_set_routed(
+            capabilities.clone(),
+            db.clone(),
+            &mut entry,
+            route.clone(),
+        )
+        .await
+        {
             Ok(changed) => {
                 if changed {
                     updated_count += 1;

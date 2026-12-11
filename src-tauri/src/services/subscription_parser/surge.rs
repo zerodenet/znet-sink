@@ -5,8 +5,8 @@ use serde_json::{json, Map, Value};
 use crate::errors::{AppError, AppResult};
 
 use super::{
-    apply_dialer_proxy_chains, decode_base64, is_reserved_ws_header,
-    is_valid_grpc_authority, prune_empty_clash_groups, ConvertedClashProxy,
+    apply_dialer_proxy_chains, decode_base64, is_reserved_ws_header, is_valid_grpc_authority,
+    prune_empty_clash_groups, ConvertedClashProxy,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -969,10 +969,13 @@ fn convert_surge_proxy_group(
 
     if opt_bool(&opts, &["include-all-proxies"]) == Some(true) {
         let regex_filter = match opt_non_empty(&opts, &["policy-regex-filter"]) {
-            Some(pattern) => Some(crate::services::proxy_config::subscription_options::ClashRegex::compile(&pattern)?),
+            Some(pattern) => Some(
+                crate::services::proxy_config::subscription_options::ClashRegex::compile(&pattern)?,
+            ),
             None => None,
         };
-        let mut step_budget = crate::services::proxy_config::subscription_options::MAX_CLASH_REGEX_STEPS_PER_GROUP;
+        let mut step_budget =
+            crate::services::proxy_config::subscription_options::MAX_CLASH_REGEX_STEPS_PER_GROUP;
         for node_tag in proxy_tag_order {
             if seen.contains(node_tag) {
                 continue;

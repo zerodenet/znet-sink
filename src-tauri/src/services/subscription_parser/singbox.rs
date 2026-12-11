@@ -5,9 +5,8 @@ use serde_json::{json, Map, Value};
 use crate::errors::{AppError, AppResult};
 
 use super::{
-    apply_dialer_proxy_chains, decode_base64, fold_ws_max_early_data,
-    is_reserved_ws_header, is_valid_grpc_authority, prune_empty_clash_groups, string_field,
-    ConvertedClashProxy,
+    apply_dialer_proxy_chains, decode_base64, fold_ws_max_early_data, is_reserved_ws_header,
+    is_valid_grpc_authority, prune_empty_clash_groups, string_field, ConvertedClashProxy,
 };
 
 /// Returns true when a parsed JSON value matches the sing-box configuration schema

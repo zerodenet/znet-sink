@@ -105,7 +105,14 @@ pub async fn set(
     let normalized_outbound = common::normalize_optional(input.global_outbound);
     apply_route_mode(content, &input.mode, normalized_outbound.as_deref())?;
     #[cfg(not(target_os = "android"))]
-    runtime_apply::apply_profile_edit_locked(state.inner(), &previous, candidate.clone(), ApplyTrigger::RouteEdited).await?.require_committed_edit()?;
+    runtime_apply::apply_profile_edit_locked(
+        state.inner(),
+        &previous,
+        candidate.clone(),
+        ApplyTrigger::RouteEdited,
+    )
+    .await?
+    .require_committed_edit()?;
     #[cfg(target_os = "android")]
     let saved = save_mode_candidate(state.inner(), &previous, candidate)?;
     #[cfg(target_os = "android")]
@@ -212,13 +219,17 @@ pub async fn set(
                 .and_then(|result| result.require_restored());
             if let Err(mut error) = result {
                 match active_proxy_config(state.inner()).and_then(|current| {
-                    let current = current.ok_or_else(|| AppError::invalid_argument("no active proxy config"))?;
+                    let current = current
+                        .ok_or_else(|| AppError::invalid_argument("no active proxy config"))?;
                     if current.id != candidate.id || current.content != candidate.content {
-                        return Err(AppError::conflict("proxy_config", &candidate.id, "配置已变化，未回滚模式"));
+                        return Err(AppError::conflict(
+                            "proxy_config",
+                            &candidate.id,
+                            "配置已变化，未回滚模式",
+                        ));
                     }
                     save_mode_candidate(state.inner(), &current, previous)
-                })
-                {
+                }) {
                     Err(rollback) => error
                         .message
                         .push_str(&format!("; mode rollback failed: {}", rollback.message)),
@@ -250,15 +261,30 @@ pub async fn set(
     }
 }
 
-fn save_mode_candidate(state: &AppState, previous: &ProxyConfig, mut candidate: ProxyConfig) -> AppResult<ProxyConfig> {
+fn save_mode_candidate(
+    state: &AppState,
+    previous: &ProxyConfig,
+    mut candidate: ProxyConfig,
+) -> AppResult<ProxyConfig> {
     if previous.id != candidate.id {
-        return Err(AppError::conflict("proxy_config", &previous.id, "配置已变化，未保存模式"));
+        return Err(AppError::conflict(
+            "proxy_config",
+            &previous.id,
+            "配置已变化，未保存模式",
+        ));
     }
     let app = state.get_app_config()?;
-    let bundle = crate::configuration::compose::build_runtime_config(&app, &candidate, state.db().data_dir(), None)?;
+    let bundle = crate::configuration::compose::build_runtime_config(
+        &app,
+        &candidate,
+        state.db().data_dir(),
+        None,
+    )?;
     crate::configuration::compose::validate_kernel_candidate(&bundle)?;
     candidate.updated_at_unix_ms = common::now_unix_ms();
-    state.db().upsert_proxy_config(&mut candidate, Some(previous.revision), false)?;
+    state
+        .db()
+        .upsert_proxy_config(&mut candidate, Some(previous.revision), false)?;
     state.sync_memory_from_db()?;
     Ok(candidate)
 }

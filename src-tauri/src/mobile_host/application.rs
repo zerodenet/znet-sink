@@ -120,8 +120,9 @@ pub(crate) fn run() {
                 event: tauri::WindowEvent::Suspended,
                 ..
             } if label == "main" => crate::services::proxy_config::suspend_foreground_sync(app),
-            tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. } =>
-                crate::services::proxy_config::suspend_foreground_sync(app),
+            tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. } => {
+                crate::services::proxy_config::suspend_foreground_sync(app)
+            }
             _ => {}
         }
     });

@@ -110,7 +110,9 @@ pub async fn core_process_stop(app_handle: AppHandle) -> AppResult<CoreProcessSt
         .await
         .unwrap_or(false)
     {
-        let options = crate::services::core_config::ipc_options_from_app_config(&state.get_app_config()?.core);
+        let options = crate::services::core_config::ipc_options_from_app_config(
+            &state.get_app_config()?.core,
+        );
         let _ = crate::kernel::zero::runtime::disable_tun(Some(options)).await;
     }
     core_process::persist_exit_tun_intent(&app_handle);

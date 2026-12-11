@@ -1,9 +1,12 @@
 //! Pure, budgeted provider parsing and group expansion. The proxy-config
 //! service owns all network I/O and durable publication.
-use serde_json::{json, Map, Value};
+use super::{
+    convert_clash_proxy, decode_base64, is_base64_budget_exceeded_error, normalize_outbound_ref,
+    string_field, uri_list, ConvertedClashProxy,
+};
 use crate::errors::{AppError, AppResult};
 use crate::services::proxy_config::subscription_options as advanced;
-use super::{decode_base64, is_base64_budget_exceeded_error, normalize_outbound_ref, string_field, uri_list, ConvertedClashProxy, convert_clash_proxy};
+use serde_json::{json, Map, Value};
 
 const MAX_CLASH_PROXY_PROVIDERS: usize = 16;
 
@@ -16,18 +19,30 @@ pub(super) struct ClashProxyProvider {
 }
 
 fn valid_http_url(url: &str) -> bool {
-    reqwest::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https")
-        && u.host_str().is_some() && u.username().is_empty() && u.password().is_none())
+    reqwest::Url::parse(url).is_ok_and(|u| {
+        matches!(u.scheme(), "http" | "https")
+            && u.host_str().is_some()
+            && u.username().is_empty()
+            && u.password().is_none()
+    })
 }
 
 fn convert_clash_proxy_entry(raw: &Value) -> Option<ConvertedClashProxy> {
     let outbound = convert_clash_proxy(raw)?;
     let tag = outbound.get("tag")?.as_str()?.to_owned();
-    let dialer_proxy = raw.as_object().and_then(|p| string_field(p, "dialer-proxy"));
-    Some(ConvertedClashProxy { tag, outbound, dialer_proxy })
+    let dialer_proxy = raw
+        .as_object()
+        .and_then(|p| string_field(p, "dialer-proxy"));
+    Some(ConvertedClashProxy {
+        tag,
+        outbound,
+        dialer_proxy,
+    })
 }
 
-pub(super) fn extract_clash_proxy_providers(root: &Map<String, Value>) -> AppResult<Vec<ClashProxyProvider>> {
+pub(super) fn extract_clash_proxy_providers(
+    root: &Map<String, Value>,
+) -> AppResult<Vec<ClashProxyProvider>> {
     let Some(providers) = root.get("proxy-providers").and_then(Value::as_object) else {
         return Ok(Vec::new());
     };
@@ -202,7 +217,9 @@ pub(super) fn apply_proxy_provider_filters_and_prefix(
     Ok(output)
 }
 
-pub(super) fn parse_clash_proxy_provider_payload(content: &str) -> AppResult<Vec<ConvertedClashProxy>> {
+pub(super) fn parse_clash_proxy_provider_payload(
+    content: &str,
+) -> AppResult<Vec<ConvertedClashProxy>> {
     let trimmed = content.trim();
     if trimmed.is_empty() {
         return Err(AppError::invalid_argument(

@@ -18,14 +18,17 @@ pub(crate) enum NetTelemetryCommand {
 }
 
 #[cfg(target_os = "android")]
-static SWITCH_SAMPLE: std::sync::Mutex<Option<(String, SwitchSample)>> = std::sync::Mutex::new(None);
+static SWITCH_SAMPLE: std::sync::Mutex<Option<(String, SwitchSample)>> =
+    std::sync::Mutex::new(None);
 
 #[cfg(target_os = "android")]
 pub(crate) fn record_switch_sample(instance: &str, sample: SwitchSample) {
-    let mut last = SWITCH_SAMPLE.lock().unwrap_or_else(|error| error.into_inner());
-    if last.as_ref().is_some_and(|(id, previous)| id == instance
-        && previous.ack_elapsed_ns >= sample.ack_elapsed_ns)
-    {
+    let mut last = SWITCH_SAMPLE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if last.as_ref().is_some_and(|(id, previous)| {
+        id == instance && previous.ack_elapsed_ns >= sample.ack_elapsed_ns
+    }) {
         return;
     }
     *last = Some((instance.to_owned(), sample));
@@ -33,8 +36,12 @@ pub(crate) fn record_switch_sample(instance: &str, sample: SwitchSample) {
 
 #[cfg(target_os = "android")]
 pub(crate) fn switch_sample(instance: &str) -> Option<SwitchSample> {
-    SWITCH_SAMPLE.lock().unwrap_or_else(|error| error.into_inner()).as_ref()
-        .filter(|(id, _)| id == instance).map(|(_, sample)| *sample)
+    SWITCH_SAMPLE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .as_ref()
+        .filter(|(id, _)| id == instance)
+        .map(|(_, sample)| *sample)
 }
 
 pub(crate) fn net_telemetry_query(request: &QueryRequest) -> Option<Result<Value, &'static str>> {
@@ -49,15 +56,20 @@ pub(crate) fn net_telemetry_query(request: &QueryRequest) -> Option<Result<Value
     }
     let telemetry = net_telemetry::global();
     let s = telemetry.snapshot();
-    let flows: Vec<_> = zero_proxy::recent_network_timings().into_iter().map(|flow| json!({
-        "flow_id": flow.flow_id.to_string(),
-        "network_generation": flow.network_generation,
-        "dns_ns": flow.dns_ns,
-        "dial_ns": flow.dial_ns,
-        "tls_ns": flow.tls_ns,
-        "sniff_ns": flow.sniff_ns,
-        "first_response_ns": flow.first_response_ns,
-    })).collect();
+    let flows: Vec<_> = zero_proxy::recent_network_timings()
+        .into_iter()
+        .map(|flow| {
+            json!({
+                "flow_id": flow.flow_id.to_string(),
+                "network_generation": flow.network_generation,
+                "dns_ns": flow.dns_ns,
+                "dial_ns": flow.dial_ns,
+                "tls_ns": flow.tls_ns,
+                "sniff_ns": flow.sniff_ns,
+                "first_response_ns": flow.first_response_ns,
+            })
+        })
+        .collect();
     Some(Ok(json!({
         "enabled": telemetry.is_enabled(),
         "flows": flows,
@@ -99,19 +111,27 @@ pub(crate) fn net_telemetry_query(request: &QueryRequest) -> Option<Result<Value
 }
 
 /// This is a bridge-local diagnostic toggle, not a persisted core setting.
-pub(crate) fn net_telemetry_command(request: &str) -> Option<Result<NetTelemetryCommand, &'static str>> {
+pub(crate) fn net_telemetry_command(
+    request: &str,
+) -> Option<Result<NetTelemetryCommand, &'static str>> {
     let value: Value = serde_json::from_str(request).ok()?;
     match value.get("method")?.as_str()? {
-        "diagnostics.set_net_telemetry" => Some(value.pointer("/params/enabled").and_then(Value::as_bool)
-            .map(NetTelemetryCommand::SetEnabled)
-            .ok_or("net telemetry command requires a boolean params.enabled")),
+        "diagnostics.set_net_telemetry" => Some(
+            value
+                .pointer("/params/enabled")
+                .and_then(Value::as_bool)
+                .map(NetTelemetryCommand::SetEnabled)
+                .ok_or("net telemetry command requires a boolean params.enabled"),
+        ),
         "diagnostics.net_switch_trace" => Some(switch_command(value)),
         _ => None,
     }
 }
 
 fn switch_command(mut value: Value) -> Result<NetTelemetryCommand, &'static str> {
-    let params = value.get_mut("params").ok_or("network switch trace requires params")?;
+    let params = value
+        .get_mut("params")
+        .ok_or("network switch trace requires params")?;
     let sample: SwitchSample = serde_json::from_value(params.take())
         .map_err(|_| "network switch trace has invalid timestamps or generation")?;
     if sample.event_elapsed_ns > sample.notify_elapsed_ns
@@ -137,10 +157,26 @@ mod tests {
         assert!(net_telemetry_query(&bad_query).unwrap().is_err());
         let standard = serde_json::from_str(r#"{"diagnostics":{}}"#).unwrap();
         assert!(net_telemetry_query(&standard).is_none());
-        assert_eq!(net_telemetry_command(r#"{"method":"diagnostics.set_net_telemetry","params":{"enabled":true}}"#), Some(Ok(NetTelemetryCommand::SetEnabled(true))));
-        assert!(net_telemetry_command(r#"{"method":"diagnostics.set_net_telemetry"}"#).unwrap().is_err());
+        assert_eq!(
+            net_telemetry_command(
+                r#"{"method":"diagnostics.set_net_telemetry","params":{"enabled":true}}"#
+            ),
+            Some(Ok(NetTelemetryCommand::SetEnabled(true)))
+        );
+        assert!(
+            net_telemetry_command(r#"{"method":"diagnostics.set_net_telemetry"}"#)
+                .unwrap()
+                .is_err()
+        );
         let trace = r#"{"method":"diagnostics.net_switch_trace","event_elapsed_ns":12,"params":{"event_elapsed_ns":12,"notify_elapsed_ns":15,"ack_elapsed_ns":25,"network_generation":4,"fast_path":true}}"#;
-        assert!(matches!(net_telemetry_command(trace), Some(Ok(NetTelemetryCommand::RecordSwitch(_)))));
-        assert!(net_telemetry_command(&trace.replace("\"ack_elapsed_ns\":25", "\"ack_elapsed_ns\":10")).unwrap().is_err());
+        assert!(matches!(
+            net_telemetry_command(trace),
+            Some(Ok(NetTelemetryCommand::RecordSwitch(_)))
+        ));
+        assert!(net_telemetry_command(
+            &trace.replace("\"ack_elapsed_ns\":25", "\"ack_elapsed_ns\":10")
+        )
+        .unwrap()
+        .is_err());
     }
 }

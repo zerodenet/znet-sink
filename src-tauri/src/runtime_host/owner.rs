@@ -130,15 +130,8 @@ pub(crate) fn is_definite_pre_apply_rejection(error: &AppError) -> bool {
 }
 
 impl ManagedCoreProcess {
-    fn record_blocked_http_endpoint(
-        &mut self,
-        endpoint: Option<super::LocalHttpProxyEndpoint>,
-    ) {
-        if let Some(super::LocalHttpProxyEndpoint::Http {
-            host,
-            port,
-        }) = endpoint
-        {
+    fn record_blocked_http_endpoint(&mut self, endpoint: Option<super::LocalHttpProxyEndpoint>) {
+        if let Some(super::LocalHttpProxyEndpoint::Http { host, port }) = endpoint {
             self.blocked_managed_proxy_endpoints
                 .insert((normalize_proxy_host(&host), port));
         }
@@ -147,17 +140,12 @@ impl ManagedCoreProcess {
     /// Record a newly confirmed active managed HTTP proxy endpoint, marking any
     /// previous distinct HTTP listener as blocked and unblocking the newly
     /// confirmed active listener.
-    pub(super) fn record_active_managed_http_proxy(
-        &mut self,
-        next: super::LocalHttpProxyEndpoint,
-    ) {
+    pub(super) fn record_active_managed_http_proxy(&mut self, next: super::LocalHttpProxyEndpoint) {
         let previous = self.managed_http_proxy.take();
         if previous.as_ref() != Some(&next) {
             self.record_blocked_http_endpoint(previous);
         }
-        if let super::LocalHttpProxyEndpoint::Http { ref host, port } =
-            next
-        {
+        if let super::LocalHttpProxyEndpoint::Http { ref host, port } = next {
             let active_host = normalize_proxy_host(host);
             let active_is_loopback = is_loopback_or_wildcard_host(&active_host);
             self.blocked_managed_proxy_endpoints
@@ -346,9 +334,7 @@ impl Host {
         });
         process.core_instance_id = Some(core_instance_id.into());
         process.managed_local_proxy = match &endpoint {
-            super::LocalHttpProxyEndpoint::Http { host, port } => {
-                Some((host.clone(), *port))
-            }
+            super::LocalHttpProxyEndpoint::Http { host, port } => Some((host.clone(), *port)),
             _ => None,
         };
         process.managed_http_proxy = Some(endpoint);
@@ -463,10 +449,7 @@ impl Host {
             return Some(endpoint);
         }
         match process.managed_http_proxy.as_ref() {
-            Some(super::LocalHttpProxyEndpoint::Http {
-                host,
-                port,
-            }) => Some((host.clone(), *port)),
+            Some(super::LocalHttpProxyEndpoint::Http { host, port }) => Some((host.clone(), *port)),
             _ => None,
         }
     }
@@ -475,9 +458,7 @@ impl Host {
     /// managed child process. Returns `None` for SOCKS5-only, bootstrap, or stopped.
     pub(crate) fn running_http_proxy_endpoint(&self) -> Option<(String, u16)> {
         match self.owned_http_proxy()?.endpoint {
-            super::LocalHttpProxyEndpoint::Http { host, port } => {
-                Some((host, port))
-            }
+            super::LocalHttpProxyEndpoint::Http { host, port } => Some((host, port)),
             _ => None,
         }
     }
@@ -494,8 +475,7 @@ impl Host {
         target_endpoint_path: Option<&str>,
         next_config: &serde_json::Value,
     ) -> Option<SuspendedManagedHttpProxy> {
-        let next_endpoint =
-            super::proxy_listener::http_endpoint(next_config);
+        let next_endpoint = super::proxy_listener::http_endpoint(next_config);
         let (gate_to_drain, suspended_snapshot) = {
             let Ok(mut process) = self.process.lock() else {
                 return None;
@@ -649,8 +629,7 @@ impl Host {
                     return false;
                 }
             }
-            let next_endpoint =
-                super::proxy_listener::http_endpoint(config);
+            let next_endpoint = super::proxy_listener::http_endpoint(config);
             let next_local = super::proxy_listener::local_endpoint(config);
             let old_gate = if process.managed_http_proxy.as_ref() != Some(&next_endpoint) {
                 // Invalidate and rotate the dial gate for any in-flight dialers bound to the old port.
@@ -692,12 +671,10 @@ impl Host {
             path: endpoint_path.into(),
         });
         process.core_instance_id = Some(core_instance_id.into());
-        process.record_active_managed_http_proxy(
-            super::LocalHttpProxyEndpoint::Http {
-                host: host.into(),
-                port,
-            },
-        );
+        process.record_active_managed_http_proxy(super::LocalHttpProxyEndpoint::Http {
+            host: host.into(),
+            port,
+        });
         process.managed_local_proxy = Some((host.into(), port));
         process.proxy_alive = Arc::new(AtomicBool::new(true));
         process.dial_gate = DialGate::new_open();

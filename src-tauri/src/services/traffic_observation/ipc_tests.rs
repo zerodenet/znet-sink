@@ -146,7 +146,9 @@ async fn traffic_aggregator_entry_through_socket_restarts_conflicted_inventory()
             1 => (41, 0, "abandoned"),
             2 => {
                 assert_eq!(input["expected_registry_revision"], 41);
-                return Some(json!({"ok":false,"error":{"code":"conflict","message":"fixture registry changed"}}));
+                return Some(
+                    json!({"ok":false,"error":{"code":"conflict","message":"fixture registry changed"}}),
+                );
             }
             3 => (42, 0, "first"),
             4 => (42, 1, "second"),
@@ -165,8 +167,10 @@ async fn traffic_aggregator_entry_through_socket_restarts_conflicted_inventory()
             "next_offset": (offset == 0).then_some(1)
         }}))
     });
-    let result = crate::services::traffic_aggregator::fetch_full_inventory(peer.options.clone(), 1, false)
-        .await.unwrap();
+    let result =
+        crate::services::traffic_aggregator::fetch_full_inventory(peer.options.clone(), 1, false)
+            .await
+            .unwrap();
     assert_eq!(result["registry_revision"], "42");
     assert_eq!(result["scopes"][0]["scope"]["endpoint_id"], "first");
     assert_eq!(result["scopes"][1]["scope"]["endpoint_id"], "second");

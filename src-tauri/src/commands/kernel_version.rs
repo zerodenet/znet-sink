@@ -80,13 +80,11 @@ pub async fn kernel_detect_version(state: State<'_, AppState>) -> AppResult<Kern
     #[cfg(target_os = "android")]
     {
         let _ = state;
-        tauri::async_runtime::spawn_blocking(
-            crate::mobile_host::android_vpn::detect_kernel_version,
-        )
-        .await
-        .map_err(|e| {
-            crate::errors::AppError::internal(format!("version detect thread panicked: {e}"))
-        })
+        tauri::async_runtime::spawn_blocking(crate::mobile_host::android_vpn::detect_kernel_version)
+            .await
+            .map_err(|e| {
+                crate::errors::AppError::internal(format!("version detect thread panicked: {e}"))
+            })
     }
     #[cfg(not(target_os = "android"))]
     {

@@ -8,9 +8,14 @@ use serde_json::Value;
 fn snapshot(state: &AppState) -> AppResult<Value> {
     let (app, active) = state.snapshot_app_and_active()?;
     let preferred = crate::configuration::compose::profile_dns_wins(&app, active.as_ref());
-    let profile_dns = active.as_ref().and_then(|p| p.content.as_ref()).and_then(|v| v.pointer("/runtime/dns"));
+    let profile_dns = active
+        .as_ref()
+        .and_then(|p| p.content.as_ref())
+        .and_then(|v| v.pointer("/runtime/dns"));
     let config = if preferred {
-        profile_dns.cloned().ok_or_else(|| AppError::internal("missing profile DNS"))?
+        profile_dns
+            .cloned()
+            .ok_or_else(|| AppError::internal("missing profile DNS"))?
     } else {
         serde_json::to_value(&app.dns).map_err(|_| AppError::internal("failed serializing DNS"))?
     };
@@ -22,7 +27,9 @@ fn snapshot(state: &AppState) -> AppResult<Value> {
         "client": app.dns, "clientDisabled": app.dns_disabled, "clientOverride": app.dns_prefer_client,
     });
     let digest = crate::services::rule_artifact::sha256_hex(binding.to_string().as_bytes());
-    Ok(serde_json::json!({"config": config, "disabled": !enabled, "dnsHijack": hijack, "digest": digest}))
+    Ok(
+        serde_json::json!({"config": config, "disabled": !enabled, "dnsHijack": hijack, "digest": digest}),
+    )
 }
 
 pub(super) async fn edit_snapshot(state: &AppState) -> AppResult<Value> {
@@ -34,7 +41,11 @@ pub(super) async fn apply(state: &AppState, input: GuiDnsSettingsInput) -> AppRe
     let _operation = state.runtime_apply_lock().lock().await;
     if let Some(expected) = input.expected_digest.as_deref() {
         if snapshot(state)?["digest"].as_str() != Some(expected) {
-            return Err(AppError::conflict("dns", "edit_snapshot", "DNS 配置已变化，请重新读取后保存"));
+            return Err(AppError::conflict(
+                "dns",
+                "edit_snapshot",
+                "DNS 配置已变化，请重新读取后保存",
+            ));
         }
     }
     let old = state.get_app_config()?;
@@ -46,14 +57,19 @@ pub(super) async fn apply(state: &AppState, input: GuiDnsSettingsInput) -> AppRe
         ..Default::default()
     });
     let patch = AppConfigPatch {
-        dns: if input.disabled == Some(true) { None } else { Some(input.config) },
+        dns: if input.disabled == Some(true) {
+            None
+        } else {
+            Some(input.config)
+        },
         dns_disabled: input.disabled,
         dns_prefer_client: input.expected_digest.as_ref().map(|_| true),
         system_proxy,
         ..Default::default()
     };
     let next = crate::services::app_config::prepare_update(&old, patch)?;
-    let (_, outcome) = crate::services::app_config::commit_and_apply_locked(state, old, next).await?;
+    let (_, outcome) =
+        crate::services::app_config::commit_and_apply_locked(state, old, next).await?;
     if let Some(outcome) = &outcome {
         match outcome.status {
             ApplyStatus::Failed => {
@@ -93,10 +109,13 @@ mod tests {
     async fn offline_save_does_not_claim_runtime_apply_and_stale_snapshot_does_not_write() {
         let state = AppState::default();
         let snapshot = edit_snapshot(&state).await.unwrap();
-        let input = || serde_json::from_value::<GuiDnsSettingsInput>(json!({
-            "config": snapshot["config"], "disabled": true, "dnsHijack": false,
-            "expectedDigest": snapshot["digest"],
-        })).unwrap();
+        let input = || {
+            serde_json::from_value::<GuiDnsSettingsInput>(json!({
+                "config": snapshot["config"], "disabled": true, "dnsHijack": false,
+                "expectedDigest": snapshot["digest"],
+            }))
+            .unwrap()
+        };
         let receipt = apply(&state, input()).await.unwrap();
         assert_eq!(receipt["applied"], false);
         assert_eq!(snapshot["disabled"], false);

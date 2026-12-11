@@ -236,7 +236,9 @@ pub(crate) fn format_http_proxy_url(host: &str, port: u16) -> String {
     format_proxy_url("http", trimmed, port)
 }
 
-pub(crate) fn plugin_network_proxy_url(state: &crate::state::app_state::AppState) -> Option<String> {
+pub(crate) fn plugin_network_proxy_url(
+    state: &crate::state::app_state::AppState,
+) -> Option<String> {
     // An absent HTTP listener (including a SOCKS-only profile) is not
     // permission to route plugin requests through a configured or stale port.
     #[cfg(not(target_os = "android"))]
@@ -248,7 +250,9 @@ pub(crate) fn plugin_network_proxy_url(state: &crate::state::app_state::AppState
             _ => None,
         }
     });
-    endpoint.and_then(|(host, port)| normalize_concrete_http_proxy_url(&format_http_proxy_url(&host, port)))
+    endpoint.and_then(|(host, port)| {
+        normalize_concrete_http_proxy_url(&format_http_proxy_url(&host, port))
+    })
 }
 
 pub(crate) fn normalize_concrete_http_proxy_url(raw: &str) -> Option<String> {
@@ -1304,7 +1308,9 @@ fn notify_settings_changed() {
 #[cfg(any(target_os = "windows", test))]
 fn split_windows_host_port(value: &str) -> (String, u16) {
     let value = value.trim();
-    let value = value.split_once("://").map_or(value, |(_, authority)| authority);
+    let value = value
+        .split_once("://")
+        .map_or(value, |(_, authority)| authority);
     let value = value.split('/').next().unwrap_or_default();
     if value.is_empty() {
         return (String::new(), 0);
@@ -1669,8 +1675,8 @@ mod tests {
         checked_gsettings_output, format_host_port, format_http_proxy_url, format_proxy_url,
         linux_bypass_literal, linux_bypass_values, macos_proxy_commands,
         networksetup_requires_admin, parse_linux_bypass_literal, parse_named_server,
-        parse_network_services, parse_server, windows_bypass_equal, windows_proxy_override_value, windows_proxy_server,
-        windows_restore_server, ProxyBackup,
+        parse_network_services, parse_server, windows_bypass_equal, windows_proxy_override_value,
+        windows_proxy_server, windows_restore_server, ProxyBackup,
     };
 
     #[test]

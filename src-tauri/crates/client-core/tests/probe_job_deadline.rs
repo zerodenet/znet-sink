@@ -34,7 +34,10 @@ fn deadline_lookup_preserves_job_identity_after_timeout() {
     assert_eq!(observations[0].scope, scope);
     assert_eq!(observations[0].target_tag, "node");
     assert!(!observations[0].reachable);
-    assert_eq!(observations[0].source, ProbeObservationSource::ManualOutbound);
+    assert_eq!(
+        observations[0].source,
+        ProbeObservationSource::ManualOutbound
+    );
     assert_eq!(jobs.probe_job_deadline_at_unix_ms(job.id), Some(6_000));
     assert_eq!(jobs.get_probe_job(job.id), Some(terminal));
     assert_eq!(jobs.probe_job_deadline_at_unix_ms(ProbeJobId(2)), None);

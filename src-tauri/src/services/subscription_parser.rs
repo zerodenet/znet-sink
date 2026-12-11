@@ -13,11 +13,11 @@ use serde_json::{json, Map, Value};
 use crate::errors::{AppError, AppResult};
 use crate::models::proxy_config::{ProxyConfigCapabilities, SubscriptionFormat};
 
-mod uri_list;
-mod relay;
 mod providers;
+mod relay;
 pub(crate) mod singbox;
 pub(crate) mod surge;
+mod uri_list;
 
 use relay::{
     apply_dialer_proxy_chains, fold_ws_max_early_data, is_reserved_ws_header,
@@ -82,16 +82,29 @@ pub(crate) struct ProviderSource {
 
 impl ProviderSource {
     pub(crate) fn requests(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.providers.iter().map(|p| (p.name.as_str(), p.url.as_str()))
+        self.providers
+            .iter()
+            .map(|p| (p.name.as_str(), p.url.as_str()))
     }
 
-    pub(crate) fn resolve(self, bodies: Vec<(String, String)>, preserve_rules: bool) -> AppResult<ParsedSubscriptionConfig> {
+    pub(crate) fn resolve(
+        self,
+        bodies: Vec<(String, String)>,
+        preserve_rules: bool,
+    ) -> AppResult<ParsedSubscriptionConfig> {
         let mut resolved = Vec::new();
-        let mut budget = crate::services::proxy_config::subscription_options::MAX_CLASH_REGEX_STEPS_TOTAL;
+        let mut budget =
+            crate::services::proxy_config::subscription_options::MAX_CLASH_REGEX_STEPS_TOTAL;
         for (name, body) in bodies {
-            let Some(provider) = self.providers.iter().find(|provider| provider.name == name) else { continue };
+            let Some(provider) = self.providers.iter().find(|provider| provider.name == name)
+            else {
+                continue;
+            };
             let nodes = providers::parse_clash_proxy_provider_payload(&body)?;
-            resolved.push((name, providers::apply_proxy_provider_filters_and_prefix(provider, nodes, &mut budget)?));
+            resolved.push((
+                name,
+                providers::apply_proxy_provider_filters_and_prefix(provider, nodes, &mut budget)?,
+            ));
         }
         let mut clash = self.clash;
         if !preserve_rules {
@@ -100,9 +113,16 @@ impl ProviderSource {
         let (content, remote_rule_sets) = compose_clash(&clash, &resolved)?;
         let node_count = count_proxy_nodes(&content);
         if node_count == 0 {
-            return Err(AppError::invalid_argument("未能从订阅源及其代理提供者读取可用节点"));
+            return Err(AppError::invalid_argument(
+                "未能从订阅源及其代理提供者读取可用节点",
+            ));
         }
-        Ok(ParsedSubscriptionConfig { content, format: SubscriptionFormat::ClashYaml, remote_rule_sets, node_count })
+        Ok(ParsedSubscriptionConfig {
+            content,
+            format: SubscriptionFormat::ClashYaml,
+            remote_rule_sets,
+            node_count,
+        })
     }
 }
 
@@ -119,21 +139,42 @@ proxy-groups:
 rules: ['DOMAIN-SUFFIX,example.com,East', 'MATCH,West']
 "#;
     let node = || "ss://YWVzLTEyOC1nY206dGVzdA@198.51.100.10:443#HK".to_owned();
-    let plan = || parse_provider_source(input, SubscriptionFormat::Auto).unwrap().unwrap();
-    let resolved = plan().resolve(vec![("west".into(), node()), ("east".into(), node())], true).unwrap();
+    let plan = || {
+        parse_provider_source(input, SubscriptionFormat::Auto)
+            .unwrap()
+            .unwrap()
+    };
+    let resolved = plan()
+        .resolve(vec![("west".into(), node()), ("east".into(), node())], true)
+        .unwrap();
     assert_eq!(resolved.node_count, 2);
-    assert_eq!(resolved.content["outbound_groups"][0]["outbounds"], json!(["west-HK"]));
-    assert_eq!(resolved.content["outbound_groups"][1]["outbounds"], json!(["HK"]));
+    assert_eq!(
+        resolved.content["outbound_groups"][0]["outbounds"],
+        json!(["west-HK"])
+    );
+    assert_eq!(
+        resolved.content["outbound_groups"][1]["outbounds"],
+        json!(["HK"])
+    );
     assert_eq!(resolved.content["route"]["final"]["outbound"], "West");
     assert!(plan().resolve(vec![("west".into(), node())], true).is_err());
 }
 
-pub(crate) fn parse_provider_source(content: &str, format: SubscriptionFormat) -> AppResult<Option<ProviderSource>> {
-    if !matches!(format, SubscriptionFormat::Auto | SubscriptionFormat::ClashYaml) {
+pub(crate) fn parse_provider_source(
+    content: &str,
+    format: SubscriptionFormat,
+) -> AppResult<Option<ProviderSource>> {
+    if !matches!(
+        format,
+        SubscriptionFormat::Auto | SubscriptionFormat::ClashYaml
+    ) {
         return Ok(None);
     }
-    let yaml = |text: &str| serde_yaml::from_str::<Value>(text).ok()
-        .filter(|value| value.get("proxy-providers").is_some());
+    let yaml = |text: &str| {
+        serde_yaml::from_str::<Value>(text)
+            .ok()
+            .filter(|value| value.get("proxy-providers").is_some())
+    };
     let value = if let Some(value) = yaml(content) {
         value
     } else {
@@ -142,12 +183,19 @@ pub(crate) fn parse_provider_source(content: &str, format: SubscriptionFormat) -
             Err(error) if is_base64_budget_exceeded_error(&error) => return Err(error),
             Err(_) => return Ok(None),
         };
-        let Some(value) = std::str::from_utf8(&decoded).ok().and_then(yaml) else { return Ok(None) };
+        let Some(value) = std::str::from_utf8(&decoded).ok().and_then(yaml) else {
+            return Ok(None);
+        };
         value
     };
-    let root = value.as_object().ok_or_else(|| AppError::invalid_argument("invalid Clash provider source"))?;
+    let root = value
+        .as_object()
+        .ok_or_else(|| AppError::invalid_argument("invalid Clash provider source"))?;
     let providers = providers::extract_clash_proxy_providers(root)?;
-    Ok(Some(ProviderSource { clash: value, providers }))
+    Ok(Some(ProviderSource {
+        clash: value,
+        providers,
+    }))
 }
 
 pub fn parse_subscription_userinfo(header: &str) -> SubscriptionUserinfo {
@@ -510,14 +558,19 @@ pub(crate) fn convert_clash_to_zero(clash: &Value) -> AppResult<(Value, Vec<Remo
     compose_clash(clash, &[])
 }
 
-fn compose_clash(clash: &Value, providers: &[(String, Vec<ConvertedClashProxy>)]) -> AppResult<(Value, Vec<RemoteRuleSetRef>)> {
+fn compose_clash(
+    clash: &Value,
+    providers: &[(String, Vec<ConvertedClashProxy>)],
+) -> AppResult<(Value, Vec<RemoteRuleSetRef>)> {
     let root = clash.as_object().ok_or_else(|| {
         AppError::invalid_argument("subscription Clash YAML root must be an object")
     })?;
 
     let proxies = root.get("proxies").and_then(Value::as_array);
     if proxies.is_none() && providers.is_empty() {
-        return Err(AppError::invalid_argument("subscription Clash YAML must contain proxies"));
+        return Err(AppError::invalid_argument(
+            "subscription Clash YAML must contain proxies",
+        ));
     }
 
     let mut nodes = Vec::new();
@@ -528,8 +581,14 @@ fn compose_clash(clash: &Value, providers: &[(String, Vec<ConvertedClashProxy>)]
             let tag = outbound["tag"].as_str().unwrap().to_owned();
             if seen.insert(tag.clone()) {
                 inline_tags.push(tag.clone());
-                let dialer_proxy = proxy.as_object().and_then(|fields| string_field(fields, "dialer-proxy"));
-                nodes.push(ConvertedClashProxy { tag, outbound, dialer_proxy });
+                let dialer_proxy = proxy
+                    .as_object()
+                    .and_then(|fields| string_field(fields, "dialer-proxy"));
+                nodes.push(ConvertedClashProxy {
+                    tag,
+                    outbound,
+                    dialer_proxy,
+                });
             }
         }
     }
@@ -539,12 +598,20 @@ fn compose_clash(clash: &Value, providers: &[(String, Vec<ConvertedClashProxy>)]
     for (name, provider_nodes) in providers {
         let mut tags = Vec::new();
         for proxy in provider_nodes {
-            if proxy.tag.eq_ignore_ascii_case("direct") || proxy.tag.eq_ignore_ascii_case("block") { continue; }
+            if proxy.tag.eq_ignore_ascii_case("direct") || proxy.tag.eq_ignore_ascii_case("block") {
+                continue;
+            }
             tags.push(proxy.tag.clone());
-            if union.insert(proxy.tag.clone()) { all_provider_tags.push(proxy.tag.clone()); }
-            if seen.insert(proxy.tag.clone()) { nodes.push(ConvertedClashProxy {
-                tag: proxy.tag.clone(), outbound: proxy.outbound.clone(), dialer_proxy: proxy.dialer_proxy.clone(),
-            }); }
+            if union.insert(proxy.tag.clone()) {
+                all_provider_tags.push(proxy.tag.clone());
+            }
+            if seen.insert(proxy.tag.clone()) {
+                nodes.push(ConvertedClashProxy {
+                    tag: proxy.tag.clone(),
+                    outbound: proxy.outbound.clone(),
+                    dialer_proxy: proxy.dialer_proxy.clone(),
+                });
+            }
         }
         provider_tags.insert(name.clone(), tags);
     }
@@ -559,15 +626,38 @@ fn compose_clash(clash: &Value, providers: &[(String, Vec<ConvertedClashProxy>)]
     }
 
     let mut outbound_groups = Vec::new();
-    let mut regex_steps = crate::services::proxy_config::subscription_options::MAX_CLASH_REGEX_STEPS_TOTAL;
+    let mut regex_steps =
+        crate::services::proxy_config::subscription_options::MAX_CLASH_REGEX_STEPS_TOTAL;
     let mut expanded = 0;
-    for group in root.get("proxy-groups").and_then(Value::as_array).into_iter().flatten() {
+    for group in root
+        .get("proxy-groups")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
         if let Some(group) = providers::convert_clash_proxy_group(
-            group, &known_tags, &provider_tags, &inline_tags, &all_provider_tags, &mut regex_steps, &mut expanded,
-        )? { outbound_groups.push(group); }
+            group,
+            &known_tags,
+            &provider_tags,
+            &inline_tags,
+            &all_provider_tags,
+            &mut regex_steps,
+            &mut expanded,
+        )? {
+            outbound_groups.push(group);
+        }
     }
-    let (outbounds, _) = apply_dialer_proxy_chains(nodes, &mut outbound_groups, &mut known_tags, &BTreeSet::new())?;
-    let tags = outbounds.iter().filter_map(|node| node["tag"].as_str()).map(str::to_owned).collect();
+    let (outbounds, _) = apply_dialer_proxy_chains(
+        nodes,
+        &mut outbound_groups,
+        &mut known_tags,
+        &BTreeSet::new(),
+    )?;
+    let tags = outbounds
+        .iter()
+        .filter_map(|node| node["tag"].as_str())
+        .map(str::to_owned)
+        .collect();
     prune_empty_clash_groups(&mut outbound_groups, &tags, &mut known_tags);
 
     let mut rules = Vec::new();
@@ -758,7 +848,11 @@ fn build_mieru(source: &Map<String, Value>) -> Option<Map<String, Value>> {
         }
         output.insert("transport".into(), json!(transport));
     }
-    if let Some(mtu) = source.get("mtu").and_then(value_as_u64).filter(|mtu| (1280..=1500).contains(mtu)) {
+    if let Some(mtu) = source
+        .get("mtu")
+        .and_then(value_as_u64)
+        .filter(|mtu| (1280..=1500).contains(mtu))
+    {
         output.insert("mtu".into(), json!(mtu));
     }
     Some(output)

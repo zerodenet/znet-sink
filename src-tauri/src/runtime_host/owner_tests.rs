@@ -108,8 +108,8 @@ fn child_cleanup_only_stops_owned_child_and_waits_for_reap() {
 #[cfg(unix)]
 #[test]
 fn owned_http_proxy_tracks_live_child_and_invalidates_immediately_on_exit() {
-    use crate::runtime_host::LocalHttpProxyEndpoint;
     use crate::models::core::CoreEndpoint;
+    use crate::runtime_host::LocalHttpProxyEndpoint;
     use serde_json::json;
     use std::process::{Command, Stdio};
 
@@ -236,8 +236,8 @@ fn owned_http_proxy_tracks_live_child_and_invalidates_immediately_on_exit() {
 #[cfg(unix)]
 #[test]
 fn dial_gate_blocks_invalidation_drain_until_active_dial_drops_then_rejects_new_dials() {
-    use crate::runtime_host::LocalHttpProxyEndpoint;
     use crate::models::core::CoreEndpoint;
+    use crate::runtime_host::LocalHttpProxyEndpoint;
     use std::process::{Command, Stdio};
     use std::sync::mpsc;
     use std::time::Duration;
@@ -322,8 +322,8 @@ fn dial_gate_blocks_invalidation_drain_until_active_dial_drops_then_rejects_new_
 #[cfg(unix)]
 #[test]
 fn pre_invalidate_suspends_and_drains_old_gate_before_apply_and_reopens_only_after_confirm() {
-    use crate::runtime_host::LocalHttpProxyEndpoint;
     use crate::models::core::CoreEndpoint;
+    use crate::runtime_host::LocalHttpProxyEndpoint;
     use serde_json::json;
     use std::process::{Command, Stdio};
     use std::sync::mpsc;
@@ -490,8 +490,8 @@ fn pre_invalidate_suspends_and_drains_old_gate_before_apply_and_reopens_only_aft
 #[cfg(unix)]
 #[test]
 fn lock_config_apply_serializes_concurrent_applies_across_pre_invalidate_and_reopen() {
-    use crate::runtime_host::LocalHttpProxyEndpoint;
     use crate::models::core::CoreEndpoint;
+    use crate::runtime_host::LocalHttpProxyEndpoint;
     use serde_json::json;
     use std::process::{Command, Stdio};
 

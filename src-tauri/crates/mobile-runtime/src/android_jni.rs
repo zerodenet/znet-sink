@@ -29,10 +29,10 @@ use zero_api::{AuthContext, CommandRequest, Permission, QueryRequest};
 
 use crate::android_bridge::{
     owner_shutdown_to_stop_outcome, prepare_android_config_with_dns_hijack,
-    prepare_android_probe_runtime_config, runtime_error_code, sanitize_json_error, sanitize_last_error,
-    validate_tun_params, BeginStartOutcome, ControlEnvelope, RuntimeSlot, RuntimeSlotState,
-    SnapshotReceipt, StartReceipt, StartWithTimeoutError, StopOutcome, StopReceipt,
-    DEFAULT_TUN_TAG, PREVIOUS_RUNTIME_STOP_UNCONFIRMED, START_TIMEOUT_IN_PROGRESS,
+    prepare_android_probe_runtime_config, runtime_error_code, sanitize_json_error,
+    sanitize_last_error, validate_tun_params, BeginStartOutcome, ControlEnvelope, RuntimeSlot,
+    RuntimeSlotState, SnapshotReceipt, StartReceipt, StartWithTimeoutError, StopOutcome,
+    StopReceipt, DEFAULT_TUN_TAG, PREVIOUS_RUNTIME_STOP_UNCONFIRMED, START_TIMEOUT_IN_PROGRESS,
     STOP_TIMEOUT_IN_PROGRESS,
 };
 use crate::{
@@ -985,9 +985,9 @@ fn execute_query(request_json: &str) -> ControlEnvelope {
         return match snapshot {
             Ok(mut value) => {
                 value["network_generation"] = control.evidence().network_generation.into();
-                value["network_switch"] = serde_json::json!(
-                    crate::android_bridge::switch_sample(&identity.core_instance_id)
-                );
+                value["network_switch"] = serde_json::json!(crate::android_bridge::switch_sample(
+                    &identity.core_instance_id
+                ));
                 ControlEnvelope::ok(
                     serde_json::json!({"diagnostics.net_telemetry": value}),
                     identity.core_instance_id,
@@ -1036,7 +1036,10 @@ fn execute_command(request_json: &str) -> ControlEnvelope {
                     Err(envelope) => return envelope,
                 };
                 let Some(identity) = control.status().identity else {
-                    return ControlEnvelope::err("not_running", "mobile runtime has no active identity");
+                    return ControlEnvelope::err(
+                        "not_running",
+                        "mobile runtime has no active identity",
+                    );
                 };
                 let telemetry = zero_proxy::net_telemetry::global();
                 let response = match command {
@@ -1046,11 +1049,17 @@ fn execute_command(request_json: &str) -> ControlEnvelope {
                     }
                     NetTelemetryCommand::RecordSwitch(sample) => {
                         if sample.network_generation != control.evidence().network_generation {
-                            return ControlEnvelope::err("stale_identity", "network generation changed after the ACK");
+                            return ControlEnvelope::err(
+                                "stale_identity",
+                                "network generation changed after the ACK",
+                            );
                         }
                         let enabled = telemetry.is_enabled();
                         if enabled {
-                            crate::android_bridge::record_switch_sample(&identity.core_instance_id, sample);
+                            crate::android_bridge::record_switch_sample(
+                                &identity.core_instance_id,
+                                sample,
+                            );
                         }
                         serde_json::json!({"accepted": true, "recorded": enabled, "enabled": enabled})
                     }
@@ -1061,7 +1070,10 @@ fn execute_command(request_json: &str) -> ControlEnvelope {
                     identity.config_revision,
                 );
             }
-            return ControlEnvelope::err("invalid_argument", sanitize_json_error("command", &error))
+            return ControlEnvelope::err(
+                "invalid_argument",
+                sanitize_json_error("command", &error),
+            );
         }
     };
     let rt = match bridge_runtime() {

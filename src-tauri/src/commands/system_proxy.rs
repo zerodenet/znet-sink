@@ -41,7 +41,8 @@ pub async fn system_proxy_enable(
             async {
                 crate::capture::connection::ensure_active_proxy_config(state.inner())?;
                 ensure_core_ready(app_handle.clone(), state.clone()).await?;
-                let (host, port, bypass) = crate::capture::connection::live_proxy_settings(state.inner())?;
+                let (host, port, bypass) =
+                    crate::capture::connection::live_proxy_settings(state.inner())?;
                 tauri::async_runtime::spawn_blocking(move || {
                     local_proxy::wait_until_listening(&host, port)?;
                     system_proxy_guard::enable_with_guard_and_bypass(&host, port, &bypass)?;

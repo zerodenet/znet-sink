@@ -101,7 +101,8 @@ pub(crate) async fn commit_and_apply_locked(
         return Ok((next, None));
     }
 
-    let dns_changed = old.dns != next.dns || old.dns_disabled != next.dns_disabled
+    let dns_changed = old.dns != next.dns
+        || old.dns_disabled != next.dns_disabled
         || old.dns_prefer_client != next.dns_prefer_client;
     if old.dns != next.dns || (old.dns_disabled && !next.dns_disabled) {
         let dns = serde_json::to_value(&next.dns)

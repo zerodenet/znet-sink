@@ -55,12 +55,9 @@ impl QueryTransport for ShortQueryTransport {
         #[cfg(target_os = "android")]
         let call = protocol::request_single_shot(frame, None).await?;
         #[cfg(not(target_os = "android"))]
-        let call = protocol::request_single_shot_bound(
-            frame,
-            self.0.endpoint.clone(),
-            self.0.timeout,
-        )
-        .await?;
+        let call =
+            protocol::request_single_shot_bound(frame, self.0.endpoint.clone(), self.0.timeout)
+                .await?;
         parsing::unwrap_call_result(call.response, call.error)
     }
 }

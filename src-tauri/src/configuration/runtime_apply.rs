@@ -124,7 +124,8 @@ impl ApplyOutcome {
         let status = if !capture_apply::is_proven_unapplied(error)
             && (error.is_unavailable()
                 || matches!(error.code, "config_apply_uncertain" | "invalid_response")
-                || error.message.contains("configuration committed;")) {
+                || error.message.contains("configuration committed;"))
+        {
             ApplyStatus::Unknown
         } else {
             ApplyStatus::Failed
@@ -154,10 +155,12 @@ async fn runtime_state(state: &AppState) -> AppResult<CoreProcessState> {
     #[cfg(target_os = "android")]
     {
         let _ = state;
-        return Ok(match crate::mobile_host::android_vpn::owned_profile_for_policy_select().await? {
-            Some(_) => CoreProcessState::Running,
-            None => CoreProcessState::NotStarted,
-        });
+        return Ok(
+            match crate::mobile_host::android_vpn::owned_profile_for_policy_select().await? {
+                Some(_) => CoreProcessState::Running,
+                None => CoreProcessState::NotStarted,
+            },
+        );
     }
     #[cfg(not(target_os = "android"))]
     Ok(core_process::refresh_status(state)?.state)
@@ -198,17 +201,24 @@ pub(crate) async fn apply_subscription_refresh(
         candidate_revision: target.revision,
         started_at_unix_ms: crate::services::common::now_unix_ms(),
     };
-    let marked = state.db().update_proxy_config_tx(&target.id, |current| {
-        if current.revision != target.revision {
-            return Ok(false);
-        }
-        let Some(subscription) = current.subscription.as_mut() else { return Ok(false) };
-        if subscription.pending_apply.is_some() {
-            return Ok(false);
-        }
-        subscription.pending_apply = Some(marker.clone());
-        Ok(true)
-    })?.ok_or_else(|| AppError::conflict("proxy_config", &target.id, "订阅已变化，未提交运行更新"))?;
+    let marked = state
+        .db()
+        .update_proxy_config_tx(&target.id, |current| {
+            if current.revision != target.revision {
+                return Ok(false);
+            }
+            let Some(subscription) = current.subscription.as_mut() else {
+                return Ok(false);
+            };
+            if subscription.pending_apply.is_some() {
+                return Ok(false);
+            }
+            subscription.pending_apply = Some(marker.clone());
+            Ok(true)
+        })?
+        .ok_or_else(|| {
+            AppError::conflict("proxy_config", &target.id, "订阅已变化，未提交运行更新")
+        })?;
     state.sync_memory_from_db()?;
     on_apply();
     let marked_revision = marked.revision;
@@ -216,7 +226,11 @@ pub(crate) async fn apply_subscription_refresh(
     if matches!(outcome.status, ApplyStatus::Succeeded | ApplyStatus::Failed) {
         let finalized = state.db().update_proxy_config_tx(&target.id, |current| {
             if current.revision != marked_revision
-                || current.subscription.as_ref().and_then(|s| s.pending_apply.as_ref()) != Some(&marker)
+                || current
+                    .subscription
+                    .as_ref()
+                    .and_then(|s| s.pending_apply.as_ref())
+                    != Some(&marker)
             {
                 return Ok(false);
             }
@@ -237,8 +251,11 @@ pub(crate) async fn apply_subscription_refresh(
             state.sync_memory_from_db()?;
             Ok(saved)
         }) else {
-            return Err(AppError { code: "config_apply_uncertain",
-                message: "运行回执已返回，但订阅保存结果未能确认；不会自动重试".into(), details: None });
+            return Err(AppError {
+                code: "config_apply_uncertain",
+                message: "运行回执已返回，但订阅保存结果未能确认；不会自动重试".into(),
+                details: None,
+            });
         };
         if outcome.status == ApplyStatus::Succeeded {
             outcome.config_revision = Some(finalized.revision.to_string());
@@ -334,14 +351,17 @@ pub(crate) async fn switch_locked(
     match runtime_state(state).await? {
         CoreProcessState::Running => {
             let marker = crate::models::app_config::PendingProxyConfigActivation {
-                target_id: id.clone(), target_revision: revision,
+                target_id: id.clone(),
+                target_revision: revision,
                 started_at_unix_ms: crate::services::common::now_unix_ms(),
             };
             // Validate locally before opening a durable intent. A failed preflight
             // cannot claim that any apply was submitted.
             let bundle = compose::build_runtime_config(&app, &target, state.db().data_dir(), None)?;
             compose::validate_kernel_candidate(&bundle)?;
-            state.db().compare_exchange_pending_activation(None, Some(marker.clone()))?;
+            state
+                .db()
+                .compare_exchange_pending_activation(None, Some(marker.clone()))?;
             state.sync_memory_from_db()?;
             let options = core_config::ipc_options_from_app_config(&app.core);
             let outcome = submit(
@@ -357,7 +377,9 @@ pub(crate) async fn switch_locked(
             match outcome {
                 Ok((outcome, _)) => {
                     if outcome.status == ApplyStatus::Failed {
-                        state.db().compare_exchange_pending_activation(Some(&marker), None)?;
+                        state
+                            .db()
+                            .compare_exchange_pending_activation(Some(&marker), None)?;
                         state.sync_memory_from_db()?;
                     }
                     Ok(outcome)
@@ -403,28 +425,43 @@ pub(crate) async fn apply_profile_edit_locked(
 ) -> AppResult<ApplyOutcome> {
     let app = state.get_app_config()?;
     require_no_pending_activation(&app)?;
-    if app.active_proxy_config_id.as_deref() != Some(candidate.id.as_str()) || previous.id != candidate.id {
-        return Err(AppError::conflict("proxy_config", &candidate.id, "当前配置已改变"));
+    if app.active_proxy_config_id.as_deref() != Some(candidate.id.as_str())
+        || previous.id != candidate.id
+    {
+        return Err(AppError::conflict(
+            "proxy_config",
+            &candidate.id,
+            "当前配置已改变",
+        ));
     }
     let revision = previous.revision;
     candidate.revision = revision.saturating_add(1);
     candidate.updated_at_unix_ms = crate::services::common::now_unix_ms();
     let mut saved = candidate.clone();
     let mut commit = || {
-        state.db().upsert_proxy_config(&mut saved, Some(revision), false)?;
+        state
+            .db()
+            .upsert_proxy_config(&mut saved, Some(revision), false)?;
         state.sync_memory_from_db()
     };
     match runtime_state(state).await? {
         CoreProcessState::Running => {
             let options = core_config::ipc_options_from_app_config(&app.core);
-            submit(state, trigger, app, candidate, options, None, commit).await.map(|(outcome, _)| outcome)
+            submit(state, trigger, app, candidate, options, None, commit)
+                .await
+                .map(|(outcome, _)| outcome)
         }
         CoreProcessState::Starting => Err(AppError::internal("内核正在启动，请稍后重试")),
         _ => {
-            let bundle = compose::build_runtime_config(&app, &candidate, state.db().data_dir(), None)?;
+            let bundle =
+                compose::build_runtime_config(&app, &candidate, state.db().data_dir(), None)?;
             compose::validate_kernel_candidate(&bundle)?;
             commit()?;
-            Ok(ApplyOutcome::not_submitted(trigger, Some(candidate.id), "内核未运行，修改已保存"))
+            Ok(ApplyOutcome::not_submitted(
+                trigger,
+                Some(candidate.id),
+                "内核未运行，修改已保存",
+            ))
         }
     }
 }
@@ -440,24 +477,56 @@ async fn submit(
 ) -> AppResult<(ApplyOutcome, Option<ReadyChildApplyReceipt>)> {
     #[cfg(target_os = "android")]
     if trigger != ApplyTrigger::Startup {
-        let result = crate::mobile_host::android_vpn::apply_profile_if_running(state, &active_cfg).await;
+        let result =
+            crate::mobile_host::android_vpn::apply_profile_if_running(state, &active_cfg).await;
         let identity = match result {
             Ok(Some(identity)) => identity,
-            Ok(None) => return Ok((ApplyOutcome::from_error(trigger, Some(active_cfg.id), &AppError::conflict(
-                "android_vpn", "capture", "Android 内核已停止，未提交配置",
-            )), None)),
-            Err(error) => return Ok((ApplyOutcome::from_error(trigger, Some(active_cfg.id), &error), None)),
+            Ok(None) => {
+                return Ok((
+                    ApplyOutcome::from_error(
+                        trigger,
+                        Some(active_cfg.id),
+                        &AppError::conflict(
+                            "android_vpn",
+                            "capture",
+                            "Android 内核已停止，未提交配置",
+                        ),
+                    ),
+                    None,
+                ))
+            }
+            Err(error) => {
+                return Ok((
+                    ApplyOutcome::from_error(trigger, Some(active_cfg.id), &error),
+                    None,
+                ))
+            }
         };
-        if commit().and_then(|_| state.record_applied_scope(
-            Some(active_cfg.id.clone()), &identity.core_instance_id, &active_cfg.revision.to_string(),
-        )).is_err() {
+        if commit()
+            .and_then(|_| {
+                state.record_applied_scope(
+                    Some(active_cfg.id.clone()),
+                    &identity.core_instance_id,
+                    &active_cfg.revision.to_string(),
+                )
+            })
+            .is_err()
+        {
             return Err(AppError {
                 code: "config_apply_uncertain",
                 message: "Android 已确认运行配置，但本地保存结果未确认".into(),
                 details: None,
             });
         }
-        return Ok((ApplyOutcome::succeeded(trigger, Some(active_cfg.id), Some(active_cfg.revision), &identity), None));
+        return Ok((
+            ApplyOutcome::succeeded(
+                trigger,
+                Some(active_cfg.id),
+                Some(active_cfg.revision),
+                &identity,
+            ),
+            None,
+        ));
     }
     if active_cfg.content.is_none() {
         return Err(AppError::invalid_argument("选中的代理配置暂无内容"));
@@ -587,7 +656,8 @@ pub async fn apply_protected(
     let endpoint = crate::kernel::protocol::endpoint_from_options(Some(&options))?;
     let _config_apply = state.runtime_host().lock_config_apply().await;
     let suspended = state.runtime_host().suspend_managed_http_proxy_if_changing(
-        Some(endpoint.path.as_str()), &bundle.kernel_config,
+        Some(endpoint.path.as_str()),
+        &bundle.kernel_config,
     );
     *crate::services::common::lock(&state.last_applied, "last_applied")? = None;
     let identity = match apply::apply_authorized_for(
@@ -596,15 +666,21 @@ pub async fn apply_protected(
         bundle.kernel_config.clone(),
         options,
     )
-    .await {
+    .await
+    {
         Ok(identity) => identity,
         Err(error) => {
-            state.runtime_host().restore_suspended_managed_http_proxy(suspended, &error);
+            state
+                .runtime_host()
+                .restore_suspended_managed_http_proxy(suspended, &error);
             return Err(error);
         }
     };
     state.runtime_host().update_managed_http_proxy_for_endpoint(
-        &endpoint.path, Some(&identity.core_instance_id), None, &bundle.kernel_config,
+        &endpoint.path,
+        Some(&identity.core_instance_id),
+        None,
+        &bundle.kernel_config,
     );
     Ok(ApplyOutcome::succeeded(
         ApplyTrigger::PluginProtectedLoad,
