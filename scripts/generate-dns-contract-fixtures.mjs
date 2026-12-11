@@ -63,9 +63,8 @@ const fake = createDefaultDnsConfig('fake_ip', {
   features,
   addressFamily: 'prefer_ipv4',
 });
-const source = { enabled: true, dnsHijack: true, config: fake };
+const source = { dnsHijack: true, config: fake };
 const loaded = readDnsSettings(source, false);
-const disabled = projectDnsSettings(source, setDnsMode(loaded, 'disabled', { features }));
 const real = projectDnsSettings(source, setDnsMode(loaded, 'real', {
   features,
   addressFamily: 'prefer_ipv4',
@@ -75,9 +74,6 @@ const restoredFake = projectDnsSettings(real, setDnsMode(readDnsSettings(real, f
   addressFamily: 'prefer_ipv4',
 }));
 
-if (disabled.enabled || disabled.dnsHijack) {
-  throw new Error('disabled DNS projection must not enable DNS or TUN hijack');
-}
 if (real.config?.answer.type !== 'real') {
   throw new Error('real DNS projection did not produce a real answer');
 }

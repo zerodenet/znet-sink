@@ -377,6 +377,7 @@ jobs:
         run: |
           $contractDir = Join-Path $env:RUNNER_TEMP "znet-zero-dns-contract"
           node --experimental-strip-types --loader ./scripts/lib-alias-loader.mjs ./scripts/generate-dns-contract-fixtures.mjs $contractDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "DNS_CONTRACT_DIR=$contractDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           "ZERO_CONTRACT_SHA=$(git -C zero-core rev-parse HEAD)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
