@@ -791,6 +791,137 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect.poll(async () => (await geometry()).error).toBeLessThan(0.5);
   });
 
+  test('first-launch guide stays paused for the clipboard page and resumes on Android Back', async ({ page }) => {
+    await openUiPolishFixture(page, 'shell-toast');
+    const tour = page.locator('[data-onboarding-step]');
+    const stepOneImport = tour.getByRole('button', { name: '点击配置卡片，前往导入或切换配置' });
+    const sheet = page.locator('[data-profile-add-sheet]');
+    const readClipboard = page.getByRole('button', { name: '重新读取剪贴板' });
+    const androidBack = () => page.evaluate(() =>
+      window.dispatchEvent(new CustomEvent('mobile:back', { cancelable: true })),
+    );
+    const openLocalClipboard = async () => {
+      await sheet.getByRole('radio', { name: '本地' }).click();
+      await sheet.getByRole('button', { name: '从剪贴板 已复制的链接、YAML 或 Zero JSON' }).click();
+    };
+
+    await expect(tour).toHaveAttribute('data-onboarding-step', '1');
+    await stepOneImport.click();
+    await openLocalClipboard();
+
+    await expect(tour).toHaveCount(0);
+    await expect(readClipboard).toBeVisible();
+    await expect(sheet).toHaveCount(0);
+    expect(await page.evaluate(() => window.history.state.mobileNavPage)).toBe('import-clipboard');
+    expect(await androidBack()).toBe(false);
+    await expect(readClipboard).toHaveCount(0);
+    await expect(sheet).toHaveCount(0);
+    await expect(tour).toHaveAttribute('data-onboarding-step', '1');
+
+    await stepOneImport.click();
+    await expect(sheet).toBeVisible();
+    expect(await androidBack()).toBe(false);
+    await expect(sheet).toHaveCount(0);
+    await expect(tour).toHaveAttribute('data-onboarding-step', '1');
+
+    await tour.getByRole('button', { name: '跳过', exact: true }).click();
+    const homeImport = page.getByRole('button', { name: '导入配置', exact: true });
+    await homeImport.click();
+    await openLocalClipboard();
+    await expect(readClipboard).toBeVisible();
+    expect(await androidBack()).toBe(false);
+    await expect(readClipboard).toHaveCount(0);
+    await expect(homeImport).toBeVisible();
+    await expect(tour).toHaveCount(0);
+    await expect(sheet).toHaveCount(0);
+  });
+
+  test('first-launch clipboard import keeps explicit reads and resumes the guide after a saved profile', async ({ page }) => {
+    // The fixture responds to native clipboard commands; disable the browser fallback as well.
+    await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }));
+    await openUiPolishFixture(page, 'shell-toast');
+    await page.evaluate(() => {
+      const host = window as unknown as {
+        __uiPolishCalls: PolishFixtureCall[];
+        __TAURI_INTERNALS__: { invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown> };
+      };
+      const invoke = host.__TAURI_INTERNALS__.invoke;
+      let saved: Record<string, unknown> | undefined;
+      host.__TAURI_INTERNALS__.invoke = async (command, args) => {
+        if (command === 'proxy_config_import') {
+          host.__uiPolishCalls.push({ command, args });
+          const input = args?.input as { name: string; content: string };
+          saved = {
+            id: 'clipboard-fixture-profile', name: input.name, format: 'zero', active: true,
+            createdAtUnixMs: 0, updatedAtUnixMs: 0, content: JSON.parse(input.content),
+          };
+          return saved;
+        }
+        if (command === 'proxy_config_list' && saved) return [saved];
+        return invoke(command, args);
+      };
+    });
+
+    const tour = page.locator('[data-onboarding-step]');
+    const sheet = page.locator('[data-profile-add-sheet]');
+    await tour.getByRole('button', { name: '点击配置卡片，前往导入或切换配置' }).click();
+    await sheet.getByRole('radio', { name: '本地' }).click();
+    await sheet.getByRole('button', { name: /^从剪贴板/ }).click();
+    const read = page.getByRole('button', { name: '重新读取剪贴板' });
+    const submit = page.getByRole('button', { name: '导入配置', exact: true });
+    const alert = page.getByRole('alert');
+    const calls = () => page.evaluate(
+      () => (window as unknown as { __uiPolishCalls: PolishFixtureCall[] }).__uiPolishCalls,
+    );
+    const readFixture = async (result: { status: 'ok' | 'empty' | 'denied'; text: string; reason?: string }) => {
+      await read.click();
+      await page.waitForFunction(() => typeof (window as any).__finishFixturePaste === 'function');
+      await page.evaluate((value) => {
+        const w = window as any;
+        const finish = w.__finishFixturePaste;
+        delete w.__finishFixturePaste;
+        finish(value);
+      }, result);
+      await expect(read).toBeEnabled();
+    };
+
+    await expect(read).toBeVisible();
+    expect((await calls()).filter(({ command }) => command === 'platform_clipboard_read')).toEqual([]);
+    await readFixture({ status: 'empty', text: '' });
+    await expect(alert).toContainText('剪贴板为空');
+    await expect(submit).toBeDisabled();
+    await readFixture({ status: 'denied', text: '', reason: 'clipboard-read-failed' });
+    await expect(alert).toContainText('系统限制了剪贴板读取');
+    await expect(submit).toBeDisabled();
+    await readFixture({ status: 'ok', text: 'not a configuration' });
+    await expect(alert).toContainText('未发现有效');
+    await expect(submit).toBeDisabled();
+    const marker = 'clipboard-fixture-value';
+    await readFixture({ status: 'ok', text: `https://example.com/sub?token=${marker}` });
+    await expect(page.getByText('https://example.com/sub/••••?token=••••', { exact: true })).toBeVisible();
+    await expect(page.getByText(marker)).toHaveCount(0);
+    expect(await page.evaluate(() => JSON.stringify(window.history.state))).not.toContain(marker);
+    await expect(submit).toBeEnabled();
+    await readFixture({ status: 'ok', text: 'proxies: []\nproxy-groups: []\nrules: []' });
+    await expect(page.getByText(/已识别：Clash YAML/)).toBeVisible();
+    await expect(submit).toBeEnabled();
+    const content = JSON.stringify({ outbounds: [{ tag: marker, protocol: { type: 'direct' } }] });
+    await readFixture({ status: 'ok', text: content });
+    await expect(page.getByText(/已识别：Zero JSON/)).toBeVisible();
+    await expect(tour).toHaveCount(0);
+    expect(await page.evaluate(() => JSON.stringify(window.history.state))).not.toContain(marker);
+
+    await submit.click();
+    await expect(tour).toHaveAttribute('data-onboarding-mode', 'interactive');
+    await expect(tour).toHaveAttribute('data-onboarding-step', '2');
+    await expect(read).toHaveCount(0);
+    expect((await calls()).filter(({ command }) => command === 'proxy_config_import')).toEqual([
+      { command: 'proxy_config_import', args: { input: {
+        name: '剪贴板配置', content, active: true, preserveRules: true, preferProfileDns: false,
+      } } },
+    ]);
+  });
+
   test('ProfileAddSheet active blue ring follows user selection cleanly across remote & local cards', async ({ page }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await openUiPolishFixture(page, 'add-sheet');

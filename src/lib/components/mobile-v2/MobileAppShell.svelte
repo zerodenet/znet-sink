@@ -384,11 +384,11 @@
 		void mobileApp.togglePower();
 	}
 
-	// Automatically resume onboarding when ProfileAddSheet closes after being opened from onboarding.
-	// If the user imported a profile, seamlessly switch into the 7-step interactive tour at step 2/7!
+	// The add sheet can hand off to the clipboard page without ending the import flow.
+	// Only resume once the import UI is gone, so the tour cannot reset the clipboard route.
 	$effect(() => {
 		if (!mobileOnboarding.pausedForImport) return;
-		if (mobileNav.sheet !== null) return;
+		if (mobileNav.sheet !== null || mobileNav.currentRoute?.page === 'import-clipboard') return;
 		const profileCount = mobileApp.profiles.length;
 		untrack(() => {
 			const res = mobileOnboarding.resumeAfterImportSheetClosed(profileCount);
