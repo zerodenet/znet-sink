@@ -47,6 +47,8 @@
 		'rounded-[14px] border border-m-line bg-m-card p-1 text-m-text shadow-lg';
 	const SELECT_ITEM_CLASS =
 		'min-h-[44px] rounded-[10px] py-2 pr-9 pl-3 font-num tnum text-[14px] leading-[20px] text-m-text data-highlighted:bg-m-fill data-highlighted:text-m-text';
+	const KERNEL_SELECT_ITEM_CLASS =
+		`${SELECT_ITEM_CLASS} [overflow-wrap:anywhere] data-highlighted:bg-m-line data-selected:bg-m-blue-soft data-selected:data-highlighted:bg-m-blue-soft [&_.cn-select-item-indicator-icon]:text-m-blue-text`;
 	const CHANNELS: ReadonlyArray<{ value: MobileReleaseChannel; label: string }> = [
 		{ value: 'stable', label: '稳定版' },
 		{ value: 'preview', label: '测试版' },
@@ -80,6 +82,7 @@
 	);
 	let kernelCatalogState = $state<ReleaseBrowserState>(kernelBrowser.state);
 	let selectedKernelTag = $state('');
+	let kernelVersionRow = $state<HTMLDivElement | null>(null);
 
 	const preferences = new MobileReleasePreferences(mobileReleaseGateway, (value) => {
 		preferenceState = value;
@@ -900,7 +903,10 @@
 			</div>
 
 			<!-- 第 3 行：切换版本（无框透明内联 Select） -->
-			<div class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center justify-between gap-3 px-4">
+			<div
+				bind:this={kernelVersionRow}
+				class="m-divider-row m-divider-inset-text flex min-h-[52px] items-center justify-between gap-3 px-4"
+			>
 				<span class="flex-none text-[16px] leading-[22px] font-normal tracking-normal text-m-text">
 					切换版本
 				</span>
@@ -918,13 +924,21 @@
 							{selectedKernelTriggerLabel}
 						</span>
 					</Select.Trigger>
-					<Select.Content class={SELECT_CONTENT_CLASS}>
+					<Select.Content
+						customAnchor={kernelVersionRow}
+						side="top"
+						align="start"
+						collisionPadding={16}
+						showScrollButtons={false}
+						class={`${SELECT_CONTENT_CLASS} w-(--bits-floating-anchor-width) bg-m-elev`}
+						viewportClass="min-w-0 max-h-none overscroll-contain touch-pan-y"
+					>
 						{#if kernelReleases.length > 0}
 							{#each kernelReleases as release, index (release.tagName)}
 								<Select.Item
 									value={release.tagName}
 									label={formatKernelOptionLabel(release, index)}
-									class={SELECT_ITEM_CLASS}
+									class={KERNEL_SELECT_ITEM_CLASS}
 								/>
 							{/each}
 						{:else}

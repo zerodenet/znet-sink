@@ -30,6 +30,7 @@ async function openUiPolishFixture(
     appVersion?: string;
     coreVersion?: string;
     kernelReleaseVersion?: string;
+    kernelReleaseVersions?: string[];
     holdInitialKernelCatalog?: boolean;
     tunEnabled?: boolean;
     appBypassMode?: 'all' | 'blacklist' | 'whitelist';
@@ -49,6 +50,7 @@ async function openUiPolishFixture(
     appVersion?: string;
     coreVersion?: string;
     kernelReleaseVersion?: string;
+    kernelReleaseVersions?: string[];
     holdInitialKernelCatalog?: boolean;
     tunEnabled?: boolean;
     appBypassMode?: 'all' | 'blacklist' | 'whitelist';
@@ -135,8 +137,7 @@ async function openUiPolishFixture(
     let savedPrefOperation: Record<string, unknown> | null = null;
     let holdNextClientCatalog = false;
     let resolveHeldClientCatalog: (() => void) | null = null;
-    const kernelVersion = opts.kernelReleaseVersion ?? '0.0.1';
-    const kernelTag = kernelVersion.startsWith('v') ? kernelVersion : `v${kernelVersion}`;
+    const kernelVersions = opts.kernelReleaseVersions ?? [opts.kernelReleaseVersion ?? '0.0.1'];
     const appVersion = opts.appVersion ?? '0.0.3-dev.202610131010';
     const coreVersion = opts.coreVersion ?? '0.0.3-fixture';
     let callbackId = 0;
@@ -307,18 +308,19 @@ async function openUiPolishFixture(
               targetReason: '',
               releases:
                 source === 'kernel'
-                  ? [
-                      {
-                        tagName: kernelTag,
-                        version: kernelVersion,
+                  ? kernelVersions.map((version) => {
+                      const tagName = version.startsWith('v') ? version : `v${version}`;
+                      return {
+                        tagName,
+                        version,
                         channel,
                         kernelChannel: channel === 'stable' ? 'stable' : channel === 'preview' ? 'beta' : 'nightly',
                         publishedAt: null,
                         notes: null,
                         notesTruncated: false,
-                        releaseUrl: `https://github.com/zerodenet/core/releases/tag/${kernelTag}`,
-                      },
-                    ]
+                        releaseUrl: `https://github.com/zerodenet/core/releases/tag/${tagName}`,
+                      };
+                    })
                   : [],
             };
             if (source === 'kernel' && holdNextKernelCatalog) {
@@ -690,6 +692,62 @@ async function openUiPolishFixture(
 }
 
 test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () => {
+  for (const { width, theme, desktopDark } of [
+    { width: 360, theme: 'light', desktopDark: true },
+    { width: 390, theme: 'dark', desktopDark: false },
+  ]) {
+    test(`kernel version menu scrolls without contrasting bars (${theme}, ${width}px)`, async ({ page }) => {
+      const versions = Array.from({ length: 30 }, (_, i) => `0.0.3-dev.${202612300708 - 10000 * i}`);
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await openUiPolishFixture(page, 'client-update', { kernelReleaseVersions: versions });
+      await page.setViewportSize({ width, height: 800 });
+      await page.evaluate(({ theme, desktopDark }) => {
+        document.documentElement.dataset.mobileTheme = theme;
+        document.documentElement.classList.toggle('dark', desktopDark);
+      }, { theme, desktopDark });
+
+      const trigger = page.getByRole('button', { name: '切换版本', exact: true });
+      await expect(trigger).toContainText('最新');
+      await trigger.click();
+      const menu = page.getByRole('listbox');
+      const options = menu.getByRole('option');
+      await expect(options).toHaveCount(30);
+      await expect(options.first()).toBeInViewport({ ratio: 1 });
+      const selected = menu.getByRole('option', { selected: true });
+      await expect(selected).toHaveText(`v${versions[0]} · 最新`);
+      expect(await selected.evaluate((el) => getComputedStyle(el).backgroundColor))
+        .not.toBe(await menu.evaluate((el) => getComputedStyle(el).backgroundColor));
+
+      const viewport = menu.locator('[data-select-viewport]');
+      await viewport.hover();
+      await page.mouse.wheel(0, 2000);
+      await expect(options.last()).toBeInViewport({ ratio: 1 });
+      await expect(menu.locator('[data-slot^="select-scroll-"]')).toHaveCount(0);
+
+      const rowBox = (await trigger.locator('..').boundingBox())!;
+      const menuBox = (await menu.boundingBox())!;
+      expect(menuBox.x).toBeCloseTo(rowBox.x, 0);
+      expect(menuBox.width).toBeCloseTo(rowBox.width, 0);
+      expect(menuBox.y).toBeGreaterThanOrEqual(16);
+      expect(menuBox.y + menuBox.height).toBeLessThan(rowBox.y);
+
+      await options.last().click();
+      await expect(menu).toBeHidden();
+      await expect(trigger).toContainText(`v${versions[29]}`);
+      await expect(trigger).toBeFocused();
+
+      await trigger.press('Enter');
+      await expect(selected).toBeInViewport({ ratio: 1 });
+      await expect(selected).toHaveText(`v${versions[29]}`);
+      await page.keyboard.press('Home');
+      await expect(options.first()).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press('Escape');
+      await expect(menu).toBeHidden();
+      await expect(trigger).toBeFocused();
+      await expect(trigger).toContainText(`v${versions[29]}`);
+    });
+  }
+
   test('step 5 spotlight follows sibling layout shifts and scrolling without resizing the target', async ({ page }) => {
     await openUiPolishFixture(page, 'shell-toast', { probeFixture: true, forceGuide: true });
     const tour = page.locator('[data-onboarding-step]');
