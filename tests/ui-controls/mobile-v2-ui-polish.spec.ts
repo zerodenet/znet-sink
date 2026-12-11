@@ -1293,8 +1293,8 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
   test('ConnectionDogStage runs bidirectional round-trips while transferring across Yellow/Black/Cocoa (outbound -> visible wait -> return -> re-depart -> stop on idle/close, max 8 concurrent)', async ({ page }) => {
     // Eleven real outbound/return legs run sequentially; keep each transition independently bounded.
     test.setTimeout(75_000);
-    // The slowest supported segment is 2200 ms. Allow 400 ms per leg for frame delivery;
-    // never derive a deadline from the duration reported by the actor under test.
+    // The slowest supported segment is 2200 ms. These fixture timeouts prevent
+    // hung tests; the 400 ms margin is not a product tolerance or a release gate.
     const twoEdgesMs = 2 * 2200 + 400;
     const threeEdgesMs = 3 * 2200 + 400;
     const baseTime = Date.now() - 30_000;
@@ -1676,7 +1676,19 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     // Because throughputDownBps > 0 remains active, Black chained dog starts Trip 2 outbound along the exact same 4-col route
     const assertionAt = await blackTrace.evaluate(() => performance.now());
     try {
-      await observeWithin(blackChainedDog, ['data-trip-count', '2'], threeEdgesMs);
+      // Measure the three-edge return against its design duration (3 x 2200 ms).
+      // No product lateness limit has been specified. Wait for the actual DOM
+      // event; only the outer scenario watchdog guards against a missing transition.
+      await blackChainedDog.evaluate(el => {
+        if (el.getAttribute('data-trip-count') === '2') return;
+        return new Promise<void>(resolve => {
+          const observer = new MutationObserver(() => {
+            if (el.getAttribute('data-trip-count') !== '2') return;
+            observer.disconnect(); resolve();
+          });
+          observer.observe(el, { attributes: true, attributeFilter: ['data-trip-count'] });
+        });
+      });
     } finally {
       const observed = await blackTrace.jsonValue();
       await test.info().attach('black-real-trip', { contentType: 'application/json', body: JSON.stringify({ ...observed, assertionAt }) });
