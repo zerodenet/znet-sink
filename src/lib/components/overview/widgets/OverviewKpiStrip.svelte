@@ -12,6 +12,7 @@
     connectionHistory,
     activeConnections,
     trafficUnavailable,
+    trafficStatusLabel = null,
     deviceLoadHistory = [],
     onOpenConnections,
     onOpenPolicies,
@@ -22,6 +23,7 @@
     connectionHistory: readonly number[];
     activeConnections: number;
     trafficUnavailable: string | null;
+    trafficStatusLabel?: string | null;
     deviceLoadHistory?: readonly DeviceLoadSamplePoint[];
     onOpenConnections?: () => void;
     onOpenPolicies?: () => void;
@@ -65,6 +67,7 @@
         ? model.globalDelay
         : primaryPolicy?.delay ?? '—',
   );
+  const trafficSubLabel = $derived(trafficStatusLabel ?? (trafficUnavailable ? '待采样' : '实时'));
   const latencyDisplay = $derived(
     !model.ready
       ? '—'
@@ -74,7 +77,9 @@
           ? latencyValue
           : model.mode === 'direct'
             ? '直连'
-            : '待探测',
+            : model.groupsPending
+              ? '更新中'
+              : '待探测',
   );
   const latencyLabel = $derived(
     !model.ready
@@ -123,7 +128,7 @@
   <div class="kpi-card">
     <div class="kpi-head">
       <span class="kpi-title"><ArrowDown size={12} class="icon-down" />下载</span>
-      <span class="kpi-sub">{trafficUnavailable ? '待采样' : '实时'}</span>
+      <span class="kpi-sub">{trafficSubLabel}</span>
     </div>
     <div class="kpi-body">
       <strong class="kpi-val">{trafficUnavailable ? '—' : formatOverviewSpeed(currentDown)}</strong>
@@ -139,7 +144,7 @@
   <div class="kpi-card">
     <div class="kpi-head">
       <span class="kpi-title"><ArrowUp size={12} class="icon-up" />上传</span>
-      <span class="kpi-sub">{trafficUnavailable ? '待采样' : '实时'}</span>
+      <span class="kpi-sub">{trafficSubLabel}</span>
     </div>
     <div class="kpi-body">
       <strong class="kpi-val">{trafficUnavailable ? '—' : formatOverviewSpeed(currentUp)}</strong>
@@ -162,7 +167,7 @@
   >
     <div class="kpi-head">
       <span class="kpi-title"><Link2 size={12} />活跃连接</span>
-      <span class="kpi-sub">实时</span>
+      <span class="kpi-sub">{trafficStatusLabel === '同步中' ? '同步中' : '实时'}</span>
     </div>
     <div class="kpi-body">
       <strong class="kpi-val">{trafficUnavailable ? '—' : activeConnections}</strong>
@@ -189,7 +194,7 @@
       <span class="kpi-badge">{model.mode === 'direct' ? '直连' : model.groups.length > 0 ? `${model.groups.length} 组` : '—'}</span>
     </div>
     <div class="kpi-body">
-      <strong class="kpi-val" class:danger={latencyFailed} class:muted-val={latencyDisplay === '待探测' || latencyDisplay === '—'}>
+      <strong class="kpi-val" class:danger={latencyFailed} class:muted-val={latencyDisplay === '待探测' || latencyDisplay === '更新中' || latencyDisplay === '—'}>
         <span class="latency-dot" class:ok={latencyValue !== '—' && !latencyFailed} class:err={latencyFailed}></span>
         {latencyDisplay}
       </strong>

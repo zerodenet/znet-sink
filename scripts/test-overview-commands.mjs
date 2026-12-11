@@ -579,3 +579,160 @@ test('host runtime:state projection enforces monotonic seq, disables frontend po
   gui.openSystemProxyRecovery();
   assert.ok(state.tray !== null);
 });
+
+test('foreground resume hydrates same-seq policy groups, updates traffic without late-pull overwrite, and surfaces readback failure', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'], now: 600_000 });
+  const { gui, state } = await harness();
+  t.after(() => gui.destroy());
+
+  // Load real overviewData and overviewDigest with mocked core adapter.
+  const stateRune = Object.assign(value => value, { raw: value => value });
+  let trafficPullGate = null;
+  let trafficPullResult = {
+    uploadBytesPerSec: 12_000,
+    downloadBytesPerSec: 180_000,
+    totalUploadBytes: 4_000_000,
+    totalDownloadBytes: 50_000_000,
+    connectionCount: 46,
+    sampledAtUnixMs: 600_000,
+    stable: true,
+  };
+  let trafficPullError = null;
+  let trafficPullCalls = 0;
+
+  const ctx = createContext({ $state: stateRune, console: { warn() {} }, Date, Set, Map, setTimeout, clearTimeout, setInterval, clearInterval });
+  const loadStore = async (rel, mocks) => {
+    const url = new URL(`../src/lib/${rel}`, import.meta.url).href;
+    const source = await readFile(new URL(url), 'utf8');
+    const code = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
+    const mod = new SourceTextModule(code, { context: ctx, identifier: url });
+    await mod.link(async (spec) => {
+      if (mocks[spec]) {
+        const exp = mocks[spec];
+        return new SyntheticModule(Object.keys(exp), function () {
+          for (const [k, v] of Object.entries(exp)) this.setExport(k, v);
+        }, { context: ctx });
+      }
+      throw new Error(`unexpected import ${spec}`);
+    });
+    await mod.evaluate();
+    return mod.namespace;
+  };
+
+  const { overviewData } = await loadStore('services/overview-data.svelte.ts', {
+    '$lib/services/core': { getCorePolicies: async () => [] },
+  });
+  const { overviewDigest } = await loadStore('features/observations/overview-digest.svelte.ts', {
+    '@tauri-apps/api/core': { invoke: async () => null },
+  });
+
+  // Seed initial live traffic and push digest before entering background.
+  assert.equal(overviewData.applyTrafficRateSample({
+    uploadBytesPerSec: 1_000,
+    downloadBytesPerSec: 20_000,
+    totalUploadBytes: 1_000_000,
+    totalDownloadBytes: 10_000_000,
+    connectionCount: 18,
+    sampledAtUnixMs: 600_000,
+    stable: true,
+  }), true);
+  overviewDigest.apply({
+    generation: 1,
+    sampledAtUnixMs: 600_000,
+    activeConnections: 18,
+    outboundDistribution: { total: 18, buckets: [] },
+    topHosts: { totalBytes: 100, items: [] },
+    topProcesses: { totalBytes: 100, items: [] },
+    dnsSummary: { total: 10, buckets: [], recent: [] },
+  }, { source: 'push' });
+
+  // Same-seq host push omits unchanged policyGroups, followed by forced pull with full policyGroups:
+  // pull must hydrate policyGroups and refresh policyGroupsUpdatedAt so exit latency recovers.
+  const baseHostSnapshot = {
+    seq: 10,
+    sampledAtUnixMs: Date.now(),
+    eventStreamStatus: 'subscribed',
+    connection: { state: 'connected', processState: 'running', coreAvailable: true, systemProxyEnabled: true, processPid: 777 },
+    connectionError: null,
+    coreOverview: { coreState: 'running', version: '0.0.16-dev' },
+    tun: { key: 'tun', supported: true, enabled: true, desiredEnabled: true, healthy: true, addresses: ['10.66.0.1/24'] },
+    tunError: null,
+    savedTunEnabled: true,
+    proxyMode: { currentMode: 'rule', availableModes: ['rule', 'global', 'direct'] },
+    proxyModeError: null,
+    capabilities: { available: true, features: ['query'] },
+    policyGroupsUpdatedAtUnixMs: Date.now(),
+    policyGroupsError: null,
+  };
+  assert.equal(gui.applyRuntimeStateSnapshot({ ...baseHostSnapshot, policyGroups: undefined }, 'push'), true);
+  t.mock.timers.tick(25_000);
+  const freshCheckedAt = Date.now();
+  assert.equal(gui.applyRuntimeStateSnapshot({
+    ...baseHostSnapshot,
+    policyGroups: [{ name: 'Proxy', kind: 'selector', selected: 'jp-01', outbounds: [{ tag: 'jp-01', alive: true, delayMs: 42, lastCheckedUnixMs: freshCheckedAt }] }],
+    policyGroupsUpdatedAtUnixMs: freshCheckedAt,
+  }, 'pull'), true);
+  assert.equal(gui.policyGroups[0]?.outbounds[0]?.delayMs, 42);
+  assert.equal(gui.policyGroupsUpdatedAt, freshCheckedAt);
+
+  // Simulate late traffic pull resolving AFTER a newer push already arrived:
+  // late pull must NOT overwrite the newer push sample.
+  overviewData.beginRecovery();
+  assert.equal(overviewData.isRecovering, true);
+  let releasePull;
+  trafficPullGate = new Promise(resolve => { releasePull = resolve; });
+  const pullPromise = (async () => {
+    trafficPullCalls += 1;
+    await trafficPullGate;
+    if (trafficPullError) throw new Error(trafficPullError);
+    overviewData.applyTrafficSnapshot(trafficPullResult);
+  })();
+
+  // Newer live push arrives first at t = 626_000 (50 active connections).
+  t.mock.timers.tick(1_000);
+  assert.equal(overviewData.applyTrafficRateSample({
+    uploadBytesPerSec: 25_000,
+    downloadBytesPerSec: 400_000,
+    totalUploadBytes: 5_000_000,
+    totalDownloadBytes: 60_000_000,
+    connectionCount: 50,
+    sampledAtUnixMs: 626_000,
+    stable: true,
+  }, { source: 'push' }), true);
+  assert.equal(overviewData.isRecovering, false);
+
+  // Older pull from t = 625_000 resolves afterwards and is ignored.
+  trafficPullResult = { ...trafficPullResult, connectionCount: 46, sampledAtUnixMs: 625_000 };
+  releasePull();
+  await pullPromise;
+  assert.equal(trafficPullCalls, 1);
+  assert.equal(overviewData.activeConnections, 50);
+  assert.equal(overviewData.lastSampleAtUnixMs, 626_000);
+
+  // Older digest pull must also never overwrite a newer push digest.
+  overviewDigest.apply({
+    generation: 1,
+    sampledAtUnixMs: 626_000,
+    activeConnections: 50,
+    outboundDistribution: { total: 50, buckets: [] },
+    topHosts: { totalBytes: 200, items: [] },
+    topProcesses: { totalBytes: 200, items: [] },
+    dnsSummary: { total: 20, buckets: [], recent: [] },
+  }, { source: 'push' });
+  assert.equal(overviewDigest.apply({
+    generation: 1,
+    sampledAtUnixMs: 624_000,
+    activeConnections: 12,
+    outboundDistribution: { total: 12, buckets: [] },
+    topHosts: { totalBytes: 50, items: [] },
+    topProcesses: { totalBytes: 50, items: [] },
+    dnsSummary: { total: 5, buckets: [], recent: [] },
+  }, { source: 'pull' }), false);
+  assert.equal(overviewDigest.digest?.activeConnections, 50);
+
+  // Genuine recovery failure clears isRecovering and records recoveryError honestly.
+  overviewData.beginRecovery();
+  overviewData.finishRecovery('core IPC unavailable');
+  assert.equal(overviewData.isRecovering, false);
+  assert.equal(overviewData.recoveryError, 'core IPC unavailable');
+});

@@ -468,6 +468,55 @@ export function trafficUnavailableReason(model: OverviewModel, supported: boolea
     : !live ? '正在建立流量采样基线' : null;
 }
 
+export type TrafficObservationStatus = 'live' | 'recovering' | 'unavailable';
+
+export interface TrafficObservationPresentation {
+  status: TrafficObservationStatus;
+  unavailableReason: string | null;
+  statusLabel: string;
+  retainCounters: boolean;
+}
+
+/**
+ * Separate active foreground observation recovery from genuinely interrupted
+ * sampling and control-plane/network unavailability without relaxing the 10s
+ * freshness threshold or fabricating sample timestamps.
+ */
+export function presentTrafficObservation(
+  model: OverviewModel,
+  supported: boolean,
+  sampledAt: number,
+  live: boolean,
+  now: number,
+  recovering = false,
+  recoveryError: string | null = null,
+): TrafficObservationPresentation {
+  const rawReason = trafficUnavailableReason(model, supported, sampledAt, live, now);
+  if (!supported) {
+    return { status: 'unavailable', unavailableReason: rawReason, statusLabel: '不支持', retainCounters: false };
+  }
+  if (!model.ready) {
+    return { status: 'unavailable', unavailableReason: rawReason, statusLabel: '未就绪', retainCounters: false };
+  }
+  if (rawReason === null) {
+    return { status: 'live', unavailableReason: null, statusLabel: '实时', retainCounters: true };
+  }
+  if (recovering && !recoveryError) {
+    return sampledAt > 0
+      ? { status: 'recovering', unavailableReason: null, statusLabel: '同步中', retainCounters: true }
+      : { status: 'recovering', unavailableReason: '正在恢复流量观测…', statusLabel: '恢复中', retainCounters: false };
+  }
+  if (recoveryError) {
+    return {
+      status: 'unavailable',
+      unavailableReason: `流量采样恢复失败：${recoveryError}`,
+      statusLabel: '采样异常',
+      retainCounters: false,
+    };
+  }
+  return { status: 'unavailable', unavailableReason: rawReason, statusLabel: '待采样', retainCounters: false };
+}
+
 export function capturePresentation(model: OverviewModel, systemProxy: boolean, tunEnabled: boolean, tunDesired: boolean, busy: boolean) {
   const powerOn = systemProxy || tunEnabled || tunDesired;
   const stopError = model.tunConfirmed && !tunEnabled && !!model.tunSnapshot?.lastError;

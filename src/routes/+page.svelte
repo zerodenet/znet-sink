@@ -8,6 +8,7 @@
   import { guiState } from '$lib/services/gui-state.svelte';
   import { coreEvents } from '$lib/services/core-events.svelte';
   import { overviewData } from '$lib/services/overview-data.svelte';
+  import { foregroundObservationRecovery } from '$lib/features/observations/foreground-resume.svelte';
   import { initTheme, applyTheme } from '$lib/services/theme.svelte';
   import { updater } from '$lib/services/updater.svelte';
   import { fade } from 'svelte/transition';
@@ -187,6 +188,7 @@
     const shouldInitialize = store.isInitialized;
     if (!shouldInitialize) {
       untrack(() => {
+        foregroundObservationRecovery.stop();
         guiState.destroy();
         updater.stopPeriodicChecks();
       });
@@ -198,12 +200,14 @@
       // Runtime state initialization can reconcile or reconnect the existing
       // kernel. Start the event stream only after that first snapshot settles,
       // otherwise a transient startup race becomes a terminal error state.
+      foregroundObservationRecovery.start();
       void initializeRuntime(abortController.signal);
       if (mobilePlatform.runtimePlatform === 'desktop') updater.startPeriodicChecks();
     });
     return () => {
       abortController.abort();
       untrack(() => {
+        foregroundObservationRecovery.stop();
         guiState.destroy();
         void coreEvents.stop();
         updater.stopPeriodicChecks();

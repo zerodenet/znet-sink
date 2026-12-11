@@ -304,7 +304,30 @@ class GuiStateStore {
     snapshot: GuiRuntimeStateSnapshot,
     source: 'push' | 'pull' = 'push',
   ): boolean {
-    if (!snapshot || snapshot.seq <= this.lastRuntimeStateSeq) return false;
+    if (!snapshot || snapshot.seq < this.lastRuntimeStateSeq) return false;
+    if (snapshot.seq === this.lastRuntimeStateSeq) {
+      if (source !== 'pull') return false;
+      // A forced pull can return the full snapshot for the exact same `seq`
+      // whose broadcast push omitted unchanged collections. Hydrate any
+      // omitted collections without rolling back newer state.
+      let hydrated = false;
+      if (snapshot.policyGroups !== undefined) {
+        this.policyGroups = snapshot.policyGroups;
+        if (snapshot.policyGroupsUpdatedAtUnixMs > 0) {
+          this.policyGroupsUpdatedAt = Date.now();
+        }
+        hydrated = true;
+      }
+      if (snapshot.configNodes !== undefined) {
+        this.configNodes = snapshot.configNodes;
+        hydrated = true;
+      }
+      if (snapshot.configPolicyGroups !== undefined) {
+        this.configPolicyGroups = snapshot.configPolicyGroups;
+        hydrated = true;
+      }
+      return hydrated;
+    }
     this.lastRuntimeStateSeq = snapshot.seq;
     if (source === 'push' && !this.hostRuntimeStateActive) {
       this.hostRuntimeStateActive = true;
@@ -395,6 +418,33 @@ class GuiStateStore {
       this.refreshTunStatus(),
       this.refreshCapabilities(),
     ]);
+  }
+
+  /**
+   * Coalesced runtime readback used when returning from background, Stage
+   * Manager, minimize, or sleep/wake. Refreshes connection, TUN, proxy mode,
+   * and policy latencies together so overview cards stay consistent.
+   */
+  async refreshForForegroundResume() {
+    if (await this.refreshViaHostState(true)) {
+      if (
+        this.supportsDeviceLoad
+        && (runtimeSignals.deviceLoadUpdatedAt === 0 || Date.now() - runtimeSignals.deviceLoadUpdatedAt > 12_000)
+      ) {
+        await this.refreshDeviceLoad();
+      }
+      return;
+    }
+    const tasks: Promise<unknown>[] = [
+      this.refreshConnectionStatus(),
+      this.refreshProxyMode(),
+      this.refreshPolicyGroups(),
+      this.refreshTunStatus(),
+    ];
+    if (this.supportsDeviceLoad) {
+      tasks.push(this.refreshDeviceLoad());
+    }
+    await Promise.allSettled(tasks);
   }
 
   refreshOnTick(tick: number) {

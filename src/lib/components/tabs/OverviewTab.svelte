@@ -6,6 +6,7 @@
   import { overviewTrafficTotals, formatOverviewBytes as formatBytes, formatOverviewSpeed as formatSpeed } from '$lib/services/overview-traffic';
   import { guiState } from '$lib/services/gui-state.svelte';
   import { runtimeSignals } from '$lib/features/observations/runtime-signals.svelte';
+  import { foregroundObservationRecovery } from '$lib/features/observations/foreground-resume.svelte';
   import { getAppConfig, getAppErrorMessage } from '$lib/services/core';
   import { listProxyConfigs, setActiveProxyConfig } from '$lib/services/config';
   import { proxyConfigSignal } from '$lib/services/proxy-config-signal.svelte';
@@ -17,7 +18,7 @@
   import OverviewController from '$lib/components/overview/OverviewController.svelte';
   import RuntimePerformance from '$lib/components/RuntimePerformance.svelte';
   import SystemProxyRecovery from '$lib/components/core/SystemProxyRecovery.svelte';
-  import { buildOverview, capturePresentation, trafficUnavailableReason } from '$lib/components/overview/model';
+  import { buildOverview, capturePresentation, presentTrafficObservation } from '$lib/components/overview/model';
   import * as SegmentedControl from '$lib/components/AppSegmentedControl';
   import * as Select from '$lib/components/ui/select';
   import { Button } from '$lib/components/ui/button';
@@ -29,63 +30,102 @@
     tunError: guiState.tunStatusError, selfTest: guiState.selfTest, selfTestAt: guiState.selfTestUpdatedAt,
     mode: guiState.proxyMode, groups: guiState.policyGroups, groupsAt: guiState.policyGroupsUpdatedAt, groupsError: guiState.policyGroupsError,
     deviceLoad: runtimeSignals.deviceLoad, deviceLoadAt: runtimeSignals.deviceLoadUpdatedAt, passiveRelayAlerts: runtimeSignals.passiveRelayHealth }));
-  const trafficUnavailable = $derived(trafficUnavailableReason(model, guiState.supportsTrafficStats, overviewData.lastSampleAtUnixMs, overviewData.isLive, now));
+  const trafficState = $derived(presentTrafficObservation(
+    model,
+    guiState.supportsTrafficStats,
+    overviewData.lastSampleAtUnixMs,
+    overviewData.isLive,
+    now,
+    overviewData.isRecovering,
+    overviewData.recoveryError,
+  ));
+  const trafficUnavailable = $derived(trafficState.unavailableReason);
   onMount(() => {
     let clockTimer: number | null = null;
     let resumeTimer: number | null = null;
-    // Coarse 15s freshness/expiry clock only; live uptime is managed in its own
-    // isolated <UptimeClock> component so ticking seconds never rebuilds OverviewModel.
-    const scheduleClock = () => {
-      if (disposed || document.visibilityState === 'hidden') return;
-      clockTimer = window.setTimeout(() => {
-        clockTimer = null;
-        if (disposed) return;
-        if (document.visibilityState !== 'hidden') {
-          now = Date.now();
-          scheduleClock();
-        }
-      }, 15_000);
-    };
+    let clockScheduledAt = 0;
+    const CLOCK_INTERVAL_MS = 15_000;
+    const THROTTLED_WAKE_THRESHOLD_MS = 20_000;
+
     const clearResumeTimer = () => {
       if (resumeTimer !== null) {
         window.clearTimeout(resumeTimer);
         resumeTimer = null;
       }
     };
-    const onVisibility = () => {
+
+    const syncClockAfterRecovery = (reason: 'visibility' | 'focus' | 'wake') => {
       if (clockTimer !== null) {
         window.clearTimeout(clockTimer);
         clockTimer = null;
       }
       clearResumeTimer();
-      if (!disposed && document.visibilityState !== 'hidden') {
-        const current = Date.now();
-        // When returning from a hidden window, let the resume status readback
-        // settle (up to 1.5s) before advancing `now` past the 15s stale boundary
-        // so healthy foreground switches never flash a transient yellow warning.
-        if (
-          guiState.connectionUpdatedAt > 0
-          && !guiState.connectionError
-          && current - guiState.connectionUpdatedAt > 12_000
-        ) {
-          let settled = false;
-          const finishResume = () => {
-            if (settled || disposed || document.visibilityState === 'hidden') return;
-            settled = true;
-            clearResumeTimer();
-            now = Date.now();
-            scheduleClock();
-          };
-          resumeTimer = window.setTimeout(finishResume, 1_500);
-          void guiState.refreshConnectionStatus().finally(finishResume);
-          return;
-        }
-        now = current;
+      if (disposed || document.visibilityState === 'hidden') return;
+
+      let settled = false;
+      const finishResume = () => {
+        if (settled || disposed || document.visibilityState === 'hidden') return;
+        settled = true;
+        clearResumeTimer();
+        now = Date.now();
         scheduleClock();
+      };
+
+      const pending = foregroundObservationRecovery.trigger(reason);
+      if (foregroundObservationRecovery.isRecovering) {
+        // Bound the UI clock wait to 1.5s so a wedged IPC never masks a real
+        // outage, while healthy Stage Manager / focus switches settle smoothly.
+        resumeTimer = window.setTimeout(finishResume, 1_500);
+        void pending.finally(finishResume);
+        return;
+      }
+      finishResume();
+    };
+
+    // Coarse 15s freshness/expiry clock only; live uptime is managed in its own
+    // isolated <UptimeClock> component so ticking seconds never rebuilds OverviewModel.
+    const scheduleClock = () => {
+      if (disposed || document.visibilityState === 'hidden') return;
+      clockScheduledAt = Date.now();
+      clockTimer = window.setTimeout(() => {
+        clockTimer = null;
+        if (disposed) return;
+        if (document.visibilityState !== 'hidden') {
+          const elapsed = Date.now() - clockScheduledAt;
+          if (elapsed >= THROTTLED_WAKE_THRESHOLD_MS || foregroundObservationRecovery.isRecovering) {
+            syncClockAfterRecovery('wake');
+            return;
+          }
+          now = Date.now();
+          scheduleClock();
+        }
+      }, CLOCK_INTERVAL_MS);
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        if (clockTimer !== null) {
+          window.clearTimeout(clockTimer);
+          clockTimer = null;
+        }
+        clearResumeTimer();
+        return;
+      }
+      syncClockAfterRecovery('visibility');
+    };
+    const onFocus = () => {
+      if (!disposed && document.visibilityState !== 'hidden') {
+        syncClockAfterRecovery('focus');
       }
     };
+    const unsubscribeRecovery = foregroundObservationRecovery.onSettled(() => {
+      if (!disposed && document.visibilityState !== 'hidden') {
+        now = Date.now();
+      }
+    });
     scheduleClock();
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
     const unsubscribeConfig = proxyConfigSignal.onActiveChanged(() => {
       if (store.uiMode === 'lite') void refreshLiteSource();
     });
@@ -93,7 +133,9 @@
       disposed = true;
       sourceRequest++;
       unsubscribeConfig();
+      unsubscribeRecovery();
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
       if (clockTimer !== null) window.clearTimeout(clockTimer);
       clearResumeTimer();
       if (recoveryFeedbackTimer) clearTimeout(recoveryFeedbackTimer);
@@ -358,7 +400,7 @@
 </script>
 
 {#if store.uiMode === 'pro'}
-  <OverviewController {model} {trafficUnavailable} />
+  <OverviewController {model} {trafficUnavailable} trafficStatusLabel={trafficState.statusLabel} trafficRecovering={trafficState.status === 'recovering'} />
 
 {:else}
   <!-- ============ LITE MODE ============ -->

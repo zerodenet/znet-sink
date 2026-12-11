@@ -294,6 +294,7 @@ export interface TrafficStats {
   totalUploadBytes: number;
   totalDownloadBytes: number;
   connectionCount: number;
+  sampledAtUnixMs?: number;
   stable?: boolean;
 }
 

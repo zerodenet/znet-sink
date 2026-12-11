@@ -336,6 +336,7 @@ class CoreEventsService {
         this.isSubscribed = false;
         this.status = 'reconnecting';
         overviewData.isLive = false;
+        overviewData.finishRecovery?.(null);
         this.statusTick++;
         break;
       case 'offline':
@@ -343,17 +344,20 @@ class CoreEventsService {
         this.status = 'offline';
         this.lastError = status.error?.message ?? 'core is not available';
         overviewData.isLive = false;
+        overviewData.finishRecovery?.(null);
         this.statusTick++;
         break;
       case 'disconnected':
         this.isSubscribed = false;
         this.status = 'disconnected';
         overviewData.isLive = false;
+        overviewData.finishRecovery?.(null);
         this.statusTick++;
         break;
       case 'stopped':
         this.isSubscribed = false;
         this.status = 'idle';
+        overviewData.finishRecovery?.(null);
         this.statusTick++;
         break;
       case 'error':
@@ -361,6 +365,7 @@ class CoreEventsService {
         this.status = 'error';
         this.lastError = status.error?.message ?? 'unknown error';
         overviewData.isLive = false;
+        overviewData.finishRecovery?.(null);
         this.statusTick++;
         break;
     }

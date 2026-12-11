@@ -218,7 +218,17 @@ pub fn gui_set_detail_streams(app: AppHandle, connections: Option<bool>, dns: Op
 }
 
 #[tauri::command]
-pub async fn gui_traffic_snapshot(state: State<'_, AppState>) -> AppResult<GuiTrafficSnapshot> {
+pub async fn gui_traffic_snapshot(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<GuiTrafficSnapshot> {
+    // Reuse the active event stream's latest stable rate snapshot when fresh
+    // (<= 2.5s old) so foreground resume readbacks avoid redundant IPC and
+    // cannot collide with a <500ms sub-interval against the 1Hz push baseline.
+    if let Some(cached) = crate::services::traffic_sampler::latest_stable_snapshot(&app, 2_500) {
+        return Ok(cached);
+    }
+
     let adapter = ZeroAdapter::new();
     let opts = default_opts(state.inner());
     let totals = adapter.traffic_stats(opts).await?;

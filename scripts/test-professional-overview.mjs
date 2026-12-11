@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { formatOverviewBytes, formatOverviewSpeed, overviewTrafficTotals } from '../src/lib/services/overview-traffic.ts';
 import { flagTextParts } from '../src/lib/services/flag-text.ts';
-import { buildOverview, capturePresentation, trafficUnavailableReason, formatUptime } from '../src/lib/components/overview/model.ts';
+import { buildOverview, capturePresentation, trafficUnavailableReason, presentTrafficObservation, formatUptime } from '../src/lib/components/overview/model.ts';
+import { ForegroundRecovery } from '../src/lib/services/foreground-recovery.ts';
 import {
   DEFAULT_OVERVIEW_WIDGETS,
   pluginOverviewWidgetId,
@@ -633,4 +634,136 @@ test('plugin declarative widgets stay opt-in and gracefully hide when disabled w
   // If the plugin is later disabled/uninstalled, the widget hides without mutating saved pages.
   assert.equal(resolveOverviewWidgets(pages, []).includes(widgetId), false);
   assert.ok(pages.overview?.widgets?.includes(widgetId));
+});
+
+test('presentTrafficObservation separates active foreground recovery, sampling interruption, and core outage', () => {
+  const ready = buildOverview(baseline());
+  const unready = buildOverview({ ...baseline(), connectionAt: 0 });
+
+  // Live fresh sample stays live.
+  assert.deepEqual(presentTrafficObservation(ready, true, now - 1_000, true, now, false, null), {
+    status: 'live',
+    unavailableReason: null,
+    statusLabel: '实时',
+    retainCounters: true,
+  });
+
+  // Active foreground recovery with prior counters retains display without relaxing the 10s expiry contract.
+  assert.equal(trafficUnavailableReason(ready, true, now - 15_000, true, now), '流量采样已过期，等待恢复');
+  assert.deepEqual(presentTrafficObservation(ready, true, now - 15_000, true, now, true, null), {
+    status: 'recovering',
+    unavailableReason: null,
+    statusLabel: '同步中',
+    retainCounters: true,
+  });
+
+  // Active recovery with no prior baseline still avoids inventing zero counters.
+  assert.deepEqual(presentTrafficObservation(ready, true, 0, false, now, true, null), {
+    status: 'recovering',
+    unavailableReason: '正在恢复流量观测…',
+    statusLabel: '恢复中',
+    retainCounters: false,
+  });
+
+  // Once recovery finishes without a fresh sample, the 10s expiry surfaces immediately.
+  assert.deepEqual(presentTrafficObservation(ready, true, now - 15_000, true, now, false, null), {
+    status: 'unavailable',
+    unavailableReason: '流量采样已过期，等待恢复',
+    statusLabel: '待采样',
+    retainCounters: false,
+  });
+
+  // Failed recovery readback surfaces an explicit error instead of hiding sampling failure.
+  assert.deepEqual(presentTrafficObservation(ready, true, now - 15_000, true, now, false, 'IPC timeout'), {
+    status: 'unavailable',
+    unavailableReason: '流量采样恢复失败：IPC timeout',
+    statusLabel: '采样异常',
+    retainCounters: false,
+  });
+
+  // Control-plane/network outage is never masked by recovering=true.
+  assert.deepEqual(presentTrafficObservation(unready, true, now - 15_000, true, now, true, null), {
+    status: 'unavailable',
+    unavailableReason: '内核未就绪，暂停展示实时速率',
+    statusLabel: '未就绪',
+    retainCounters: false,
+  });
+});
+
+test('ForegroundRecovery coalesces visibilitychange + focus bursts, skips fresh switches, and detects sleep/wake jumps', async () => {
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  let currentNow = 100_000;
+  let stale = true;
+  let recoverCalls = 0;
+  let releaseRecover = null;
+  let settledReasons = [];
+
+  globalThis.document = {
+    visibilityState: 'visible',
+    addEventListener(type, fn) { docListeners.set(type, fn); },
+    removeEventListener(type, fn) { if (docListeners.get(type) === fn) docListeners.delete(type); },
+  };
+  globalThis.window = {
+    addEventListener(type, fn) { winListeners.set(type, fn); },
+    removeEventListener(type, fn) { if (winListeners.get(type) === fn) winListeners.delete(type); },
+  };
+
+  const coordinator = new ForegroundRecovery({
+    now: () => currentNow,
+    minCooldownMs: 1_500,
+    wakeCheckIntervalMs: 0,
+    shouldRecover: (reason) => reason === 'wake' || stale,
+    recover: async () => {
+      recoverCalls += 1;
+      await new Promise((resolve) => { releaseRecover = resolve; });
+      stale = false;
+    },
+  });
+  const unsub = coordinator.onSettled((reason) => settledReasons.push(reason));
+
+  try {
+    coordinator.start();
+
+    // Stage Manager / desktop switch emits visibilitychange + focus in rapid succession:
+    // both must coalesce into ONE single recovery flight.
+    docListeners.get('visibilitychange')();
+    winListeners.get('focus')();
+    assert.equal(recoverCalls, 1);
+    assert.equal(coordinator.isRecovering, true);
+
+    releaseRecover();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(coordinator.isRecovering, false);
+    assert.deepEqual(settledReasons, ['visibility']);
+
+    // Switching focus again right away while data is fresh performs zero redundant IPC.
+    currentNow += 5_000;
+    winListeners.get('focus')();
+    assert.equal(recoverCalls, 1);
+
+    // After returning from background (stale again) via focus-only (macOS Stage Manager where
+    // visibilityState never flipped to hidden), focus triggers recovery once.
+    stale = true;
+    currentNow += 15_000;
+    winListeners.get('focus')();
+    assert.equal(recoverCalls, 2);
+    releaseRecover();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(coordinator.isRecovering, false);
+
+    // Explicit wake trigger bypasses cooldown and recovers even if recently completed.
+    currentNow += 200;
+    const wakePromise = coordinator.trigger('wake');
+    assert.equal(recoverCalls, 3);
+    releaseRecover();
+    await wakePromise;
+  } finally {
+    unsub();
+    coordinator.stop();
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+  }
 });

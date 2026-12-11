@@ -101,8 +101,25 @@ export async function setDetailStreams(opts: { connections?: boolean; dns?: bool
 class OverviewDigestStore {
   digest = $state.raw<OverviewObservabilityDigest | null>(null);
 
-  apply(next: OverviewObservabilityDigest | null) {
+  apply(
+    next: OverviewObservabilityDigest | null,
+    options: { source?: 'push' | 'pull' } = {},
+  ): boolean {
+    if (!next) {
+      this.digest = null;
+      return true;
+    }
+    const source = options.source ?? 'push';
+    if (
+      source === 'pull'
+      && this.digest
+      && this.digest.generation === next.generation
+      && next.sampledAtUnixMs < this.digest.sampledAtUnixMs
+    ) {
+      return false;
+    }
     this.digest = next;
+    return true;
   }
 
   reset() {

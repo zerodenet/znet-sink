@@ -11,6 +11,8 @@ export interface OverviewWidgetData {
   connectionHistory: readonly number[];
   activeConnections: number;
   trafficUnavailable: string | null;
+  trafficStatusLabel?: string | null;
+  trafficRecovering?: boolean;
   /** Host-aggregated 1Hz observability digest (preferred in desktop runtime). */
   digest?: OverviewObservabilityDigest | null;
   /** Optional raw arrays used by browser/Playwright fixtures when no Rust host runs. */

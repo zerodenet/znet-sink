@@ -32,7 +32,17 @@
   import type { OverviewActions } from './types';
 
   const operations = new OverviewOperations();
-  let { model, trafficUnavailable }: { model: OverviewModel; trafficUnavailable: string | null } = $props();
+  let {
+    model,
+    trafficUnavailable,
+    trafficStatusLabel = null,
+    trafficRecovering = false,
+  }: {
+    model: OverviewModel;
+    trafficUnavailable: string | null;
+    trafficStatusLabel?: string | null;
+    trafficRecovering?: boolean;
+  } = $props();
   let profiles = $state<ProxyConfig[]>([]);
   let activeConfigId = $state<string | null>(null);
   let uiPages = $state<Record<string, AppUiPageConfig> | undefined>(undefined);
@@ -68,6 +78,8 @@
     connectionHistory: overviewData.connectionHistory,
     activeConnections: overviewData.activeConnections,
     trafficUnavailable,
+    trafficStatusLabel,
+    trafficRecovering,
     digest: overviewDigest.digest,
     supportsRecentDnsQueries: guiState.supportsRecentDnsQueries,
     supportsDeviceLoad: guiState.supportsDeviceLoad,
@@ -204,5 +216,5 @@
 <ProfessionalOverview bind:this={view} {model} profiles={profileView} {network} feedback={operations.feedback} {actions} {busy} refreshing={operations.feedback.pending === 'checks'} {canDisableTun} widgets={visibleWidgets} pluginWidgets={pluginWidgetMetas} {widgetData} onSaveWidgets={saveOverviewWidgets} onOpenPluginWidgetAction={openPluginWidgetAction}>
   {#snippet core()}<CoreStatusCard {busy} stateUnknown={model.stale} onToggleSystemProxy={toggleSystemProxy} />{/snippet}
   {#snippet tun()}<TunControl {model} onInspect={() => view?.showTunDetails()} onToggle={actions.toggleTun} onRecover={actions.recoverTun} switchOn={guiState.isTunSwitchOn} canToggle={!busy && (guiState.isTunSwitchOn ? guiState.canDisableTun : model.tunConfirmed && guiState.canEnableTun)} switching={guiState.isSwitchingTun} {stackLabel} {stackReady} />{/snippet}
-  {#snippet traffic()}<TrafficChart history={overviewData.speedHistory} unsupported={!guiState.supportsTrafficStats} unavailableReason={trafficUnavailable} compactHeader={visibleWidgets.includes('kpi_strip')} onOpenConnections={store.isNavVisible('connections') && store.isNavOperable('connections') ? () => store.openTab('connections') : undefined} />{/snippet}
+  {#snippet traffic()}<TrafficChart history={overviewData.speedHistory} unsupported={!guiState.supportsTrafficStats} unavailableReason={trafficUnavailable} recovering={trafficRecovering} compactHeader={visibleWidgets.includes('kpi_strip')} onOpenConnections={store.isNavVisible('connections') && store.isNavOperable('connections') ? () => store.openTab('connections') : undefined} />{/snippet}
 </ProfessionalOverview>

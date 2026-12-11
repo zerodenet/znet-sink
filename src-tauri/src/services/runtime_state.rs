@@ -252,7 +252,7 @@ pub async fn get_or_refresh(
             return Ok(snapshot);
         }
     }
-    refresh_and_emit(app, state, RefreshScope::Full).await
+    refresh_and_emit_inner(app, state, RefreshScope::Full, force).await
 }
 
 /// Collect a coherent runtime projection in a single serialized flight,
@@ -261,6 +261,15 @@ pub(crate) async fn refresh_and_emit(
     app: &AppHandle,
     state: &AppState,
     requested: RefreshScope,
+) -> AppResult<GuiRuntimeStateSnapshot> {
+    refresh_and_emit_inner(app, state, requested, false).await
+}
+
+async fn refresh_and_emit_inner(
+    app: &AppHandle,
+    state: &AppState,
+    requested: RefreshScope,
+    force_include_collections: bool,
 ) -> AppResult<GuiRuntimeStateSnapshot> {
     if state.is_shutting_down() {
         return Err(AppError::internal("application is shutting down"));
@@ -480,10 +489,12 @@ pub(crate) async fn refresh_and_emit(
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let seq = guard.next_sequence();
-        let include_policies = guard.latest.is_none()
+        let include_policies = force_include_collections
+            || guard.latest.is_none()
             || (effective_scope == RefreshScope::Full
                 && guard.last_policies_digest != Some(policies_digest));
-        let include_config = guard.latest.is_none()
+        let include_config = force_include_collections
+            || guard.latest.is_none()
             || (effective_scope == RefreshScope::Full
                 && guard.last_config_digest != Some(config_digest));
         if effective_scope == RefreshScope::Full || guard.latest.is_none() {
