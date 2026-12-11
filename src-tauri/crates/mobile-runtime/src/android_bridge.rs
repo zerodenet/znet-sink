@@ -11,6 +11,14 @@ use std::time::Duration;
 
 use crate::{core_version, Error, Phase, RuntimeConfig, RuntimeEvidenceSnapshot};
 
+#[cfg(any(target_os = "android", test))]
+mod net_telemetry;
+#[cfg(target_os = "android")]
+pub(crate) use net_telemetry::{
+    net_telemetry_command, net_telemetry_query, record_switch_sample, switch_sample,
+    NetTelemetryCommand,
+};
+
 pub const MIN_TUN_MTU: u16 = 1280;
 pub const MAX_TUN_MTU: u16 = 9000;
 pub const DEFAULT_TUN_TAG: &str = "tun-in";
