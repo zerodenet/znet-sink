@@ -6,9 +6,7 @@ use crate::models::gui_core::GuiFakeIpClearResult;
 use crate::services::probe;
 use serde::Deserialize;
 use std::time::{Duration, Instant};
-#[cfg(feature = "tool-node-probe")]
-use tauri::Emitter;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::client_core::{ClientCoreSnapshot, ClientScope, NodeScreenSnapshot};
 #[cfg(feature = "tool-node-probe")]

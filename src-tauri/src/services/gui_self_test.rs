@@ -10,9 +10,7 @@ use crate::models::{
         GuiConnectionStatus, GuiSelfTestCheck, GuiSelfTestCheckStatus, GuiSelfTestSnapshot,
     },
 };
-use crate::services::{
-    core_config, gui_connection, internet_sharing, proxy_mode, system_proxy,
-};
+use crate::services::{core_config, gui_connection, internet_sharing, proxy_mode, system_proxy};
 use crate::state::app_state::AppState;
 
 pub async fn snapshot(state: State<'_, AppState>) -> AppResult<GuiSelfTestSnapshot> {
