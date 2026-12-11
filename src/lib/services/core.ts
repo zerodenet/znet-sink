@@ -840,13 +840,13 @@ export function mapRuntimeStateSnapshot(raw: Record<string, unknown>): GuiRuntim
       : null,
     policyGroups: Array.isArray(rawPolicyGroups)
       ? mapPolicyGroups(rawPolicyGroups as Record<string, unknown>[])
-      : [],
+      : undefined,
     policyGroupsUpdatedAtUnixMs: numberFrom(raw, ['policyGroupsUpdatedAtUnixMs', 'policy_groups_updated_at_unix_ms']) ?? 0,
     policyGroupsError: stringFrom(raw, ['policyGroupsError', 'policy_groups_error']) ?? null,
-    configNodes: Array.isArray(rawConfigNodes) ? rawConfigNodes as ConfigProxyNode[] : [],
+    configNodes: Array.isArray(rawConfigNodes) ? rawConfigNodes as ConfigProxyNode[] : undefined,
     configPolicyGroups: Array.isArray(rawConfigPolicyGroups)
       ? mapPolicyGroups(rawConfigPolicyGroups as Record<string, unknown>[])
-      : [],
+      : undefined,
   };
 }
 

@@ -192,7 +192,7 @@ export function gradeDelay(delay: number, alive?: boolean): DelayStyle {
     return { level: 'dead', color: 'var(--destructive)', bg: 'rgba(239,68,68,0.10)', bar: '#EF4444', grade: 'timeout' };
   }
   if (alive === false && delay <= 0) {
-    return { level: 'dead', color: 'var(--destructive)', bg: 'color-mix(in srgb, var(--destructive) 12%, transparent)', bar: 'var(--destructive)', grade: '上次测速失败' };
+    return { level: 'dead', color: 'var(--destructive)', bg: 'color-mix(in srgb, var(--destructive) 12%, transparent)', bar: 'var(--destructive)', grade: '' };
   }
   if (delay <= 0) {
     return { level: 'idle', color: 'var(--muted-foreground)', bg: 'transparent', bar: 'transparent', grade: '—' };
@@ -210,8 +210,9 @@ export function gradeDelay(delay: number, alive?: boolean): DelayStyle {
 }
 
 /** Format a delay value for compact display. */
-export function formatDelay(delay: number): string {
-  if (delay < 0) return 'timeout';
+export function formatDelay(delay: number, alive?: boolean): string {
+  if (delay < 0) return '--';
+  if (alive === false && delay <= 0) return '--';
   if (delay <= 0) return '—';
   if (delay < 1000) return String(delay);
   return `${(delay / 1000).toFixed(1)}s`;

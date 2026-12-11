@@ -38,8 +38,12 @@
     let timer: number | null = null;
     const schedule = () => {
       if (disposed || document.visibilityState === 'hidden') return;
-      const elapsed = startedAtUnixMs != null ? Date.now() - startedAtUnixMs : 0;
-      const interval = !stale && running && startedAtUnixMs != null && elapsed < 60_000 ? 1_000 : 15_000;
+      const elapsed = startedAtUnixMs != null ? Math.max(0, Date.now() - startedAtUnixMs) : 0;
+      const interval = !stale && running && startedAtUnixMs != null
+        ? elapsed < 60_000
+          ? 1_000
+          : Math.max(1_000, 60_000 - (elapsed % 60_000) + 50)
+        : 15_000;
       timer = window.setTimeout(() => {
         timer = null;
         if (disposed || document.visibilityState === 'hidden') return;

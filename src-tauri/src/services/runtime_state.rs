@@ -59,11 +59,14 @@ pub struct GuiRuntimeStateSnapshot {
     pub proxy_mode: Option<GuiProxyModeStatus>,
     pub proxy_mode_error: Option<String>,
     pub capabilities: Option<GuiZeroCapabilities>,
-    pub policy_groups: Vec<GuiPolicyGroup>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_groups: Option<Vec<GuiPolicyGroup>>,
     pub policy_groups_updated_at_unix_ms: u64,
     pub policy_groups_error: Option<String>,
-    pub config_nodes: Vec<ConfigProxyNode>,
-    pub config_policy_groups: Vec<GuiPolicyGroup>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config_nodes: Option<Vec<ConfigProxyNode>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config_policy_groups: Option<Vec<GuiPolicyGroup>>,
 }
 
 #[derive(Default)]
@@ -73,6 +76,8 @@ struct HubInner {
     latest: Option<GuiRuntimeStateSnapshot>,
     capabilities_cache: Option<(Option<u64>, GuiZeroCapabilities)>,
     pending_scope: Option<RefreshScope>,
+    last_policies_digest: Option<u64>,
+    last_config_digest: Option<u64>,
 }
 
 impl HubInner {
@@ -83,6 +88,8 @@ impl HubInner {
             latest: None,
             capabilities_cache: None,
             pending_scope: None,
+            last_policies_digest: None,
+            last_config_digest: None,
         }
     }
 
@@ -314,11 +321,11 @@ pub(crate) async fn refresh_and_emit(
             (
                 previous
                     .as_ref()
-                    .map(|p| p.config_nodes.clone())
+                    .and_then(|p| p.config_nodes.clone())
                     .unwrap_or_default(),
                 previous
                     .as_ref()
-                    .map(|p| p.config_policy_groups.clone())
+                    .and_then(|p| p.config_policy_groups.clone())
                     .unwrap_or_default(),
                 state
                     .get_app_config()
@@ -353,7 +360,8 @@ pub(crate) async fn refresh_and_emit(
             prev.and_then(|p| p.tun.clone()),
             prev.and_then(|p| p.tun_error.clone()),
             prev.and_then(|p| p.capabilities.clone()),
-            prev.map(|p| p.policy_groups.clone()).unwrap_or_default(),
+            prev.and_then(|p| p.policy_groups.clone())
+                .unwrap_or_default(),
             prev.map(|p| p.policy_groups_updated_at_unix_ms)
                 .unwrap_or(0),
             prev.and_then(|p| p.policy_groups_error.clone()),
@@ -416,7 +424,7 @@ pub(crate) async fn refresh_and_emit(
                 Err(error) => (
                     previous
                         .as_ref()
-                        .map(|p| p.policy_groups.clone())
+                        .and_then(|p| p.policy_groups.clone())
                         .unwrap_or_default(),
                     previous
                         .as_ref()
@@ -454,13 +462,26 @@ pub(crate) async fn refresh_and_emit(
         .as_ref()
         .map(|conn| derive_core_overview(conn, capabilities.as_ref()));
 
-    let snapshot = {
+    let policies_digest = json_digest(&policy_groups);
+    let config_digest = json_digest(&(&config_nodes, &config_policy_groups));
+
+    let (snapshot, push_snapshot) = {
         let mut guard = hub()
             .inner
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let seq = guard.next_sequence();
-        let snapshot = GuiRuntimeStateSnapshot {
+        let include_policies = guard.latest.is_none()
+            || (effective_scope == RefreshScope::Full
+                && guard.last_policies_digest != Some(policies_digest));
+        let include_config = guard.latest.is_none()
+            || (effective_scope == RefreshScope::Full
+                && guard.last_config_digest != Some(config_digest));
+        if effective_scope == RefreshScope::Full || guard.latest.is_none() {
+            guard.last_policies_digest = Some(policies_digest);
+            guard.last_config_digest = Some(config_digest);
+        }
+        let full_snapshot = GuiRuntimeStateSnapshot {
             seq,
             sampled_at_unix_ms: now_ms,
             event_stream_status: stream_status,
@@ -473,19 +494,36 @@ pub(crate) async fn refresh_and_emit(
             proxy_mode,
             proxy_mode_error,
             capabilities,
-            policy_groups,
+            policy_groups: Some(policy_groups),
             policy_groups_updated_at_unix_ms,
             policy_groups_error,
-            config_nodes,
-            config_policy_groups,
+            config_nodes: Some(config_nodes),
+            config_policy_groups: Some(config_policy_groups),
         };
-        guard.latest = Some(snapshot.clone());
-        snapshot
+        let mut push_snapshot = full_snapshot.clone();
+        if !include_policies {
+            push_snapshot.policy_groups = None;
+        }
+        if !include_config {
+            push_snapshot.config_nodes = None;
+            push_snapshot.config_policy_groups = None;
+        }
+        guard.latest = Some(full_snapshot.clone());
+        (full_snapshot, push_snapshot)
     };
 
     sync_desktop_tray(app, state, &snapshot);
-    let _ = app.emit(RUNTIME_STATE_EVENT, &snapshot);
+    let _ = app.emit(RUNTIME_STATE_EVENT, &push_snapshot);
     Ok(snapshot)
+}
+
+fn json_digest<T: Serialize>(value: &T) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    if let Ok(bytes) = serde_json::to_vec(value) {
+        bytes.hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

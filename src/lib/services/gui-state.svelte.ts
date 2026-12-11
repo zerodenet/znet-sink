@@ -343,9 +343,15 @@ class GuiStateStore {
 
     this.proxyMode = snapshot.proxyMode;
     this.policyState.modeError = snapshot.proxyModeError;
-    this.configNodes = snapshot.configNodes;
-    this.configPolicyGroups = snapshot.configPolicyGroups;
-    this.policyGroups = snapshot.policyGroups;
+    if (snapshot.configNodes !== undefined) {
+      this.configNodes = snapshot.configNodes;
+    }
+    if (snapshot.configPolicyGroups !== undefined) {
+      this.configPolicyGroups = snapshot.configPolicyGroups;
+    }
+    if (snapshot.policyGroups !== undefined) {
+      this.policyGroups = snapshot.policyGroups;
+    }
     this.policyGroupsError = snapshot.policyGroupsError;
     if (snapshot.policyGroupsUpdatedAtUnixMs > 0) {
       this.policyGroupsUpdatedAt = now;

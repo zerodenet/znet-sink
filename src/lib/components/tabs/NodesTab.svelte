@@ -212,7 +212,7 @@
       if (!pageVisible()) return;
       observationNow = Date.now();
       if (++ticks % 3 === 0) void reconcile('visible_reconcile');
-    }, 10_000);
+    }, 5_000);
     document.addEventListener('visibilitychange',resume);
     window.addEventListener('focus', resume);
     return()=>{clearInterval(timer);unregister?.();document.removeEventListener('visibilitychange',resume);window.removeEventListener('focus',resume);};
@@ -259,9 +259,36 @@
     return isUrlTestGroup(groups.find((group) => group.name === selectedGroup));
   });
 
+  const activeProbeJobs = $derived.by(() => mergeActiveProbeJobs(
+    screen.nodeScreen?.activeProbeJobs ?? [],
+    probeJobs?.directProbeJobs ?? new Map(),
+    probeJobs?.terminalProbeJobIds ?? new Set(),
+  ));
+
+  const inFlightProbeResults = $derived.by(() => {
+    const map = new Map<string, { reachable: boolean; latencyMs?: number; observedAtUnixMs: number }>();
+    for (const job of activeProbeJobs) {
+      if (job.kind !== 'outbound' || !Array.isArray(job.results)) continue;
+      for (const result of job.results) {
+        const prev = map.get(result.targetTag);
+        if (!prev || result.observedAtUnixMs >= prev.observedAtUnixMs) {
+          map.set(result.targetTag, {
+            reachable: result.reachable,
+            latencyMs: result.latencyMs,
+            observedAtUnixMs: result.observedAtUnixMs,
+          });
+        }
+      }
+    }
+    return map;
+  });
+
   const allNodes = $derived.by<ProxyNode[]>(() => {
+    const liveResults = inFlightProbeResults;
     return (screen.nodeScreen?.nodes ?? []).map((node) => {
       const parsed = parseNodeName(node.tag);
+      const live = liveResults.get(node.tag);
+      const useLive = live != null && live.observedAtUnixMs >= (node.lastObservedAtUnixMs ?? 0);
       return {
         id: `${node.id.profileId}:${node.id.configRevision}:${node.id.tag}`,
         tag: node.tag,
@@ -270,8 +297,8 @@
         flagCode: parsed.flagCode,
         cleanName: parsed.cleanName,
         protocol: node.protocol !== 'unknown' ? node.protocol : 'proxy',
-        delay: node.latencyMs ?? 0,
-        lastProbeAt: node.lastObservedAtUnixMs,
+        delay: useLive ? (live.reachable ? (live.latencyMs ?? 0) : 0) : (node.latencyMs ?? 0),
+        lastProbeAt: useLive ? live.observedAtUnixMs : node.lastObservedAtUnixMs,
         lastObservationSource: node.lastObservationSource,
         domain: node.groupTags[0] ?? 'default',
         server: node.server,
@@ -283,21 +310,19 @@
         sni: node.sni,
         cipher: node.cipher,
         selected: node.selectedIn.length > 0,
-        alive: node.alive,
-        failureKind: node.lastFailureKind,
+        alive: useLive ? live.reachable : node.alive,
+        failureKind: useLive && live.reachable ? undefined : node.lastFailureKind,
       };
     });
   });
 
-  const activeProbeJobs = $derived.by(() => mergeActiveProbeJobs(
-    screen.nodeScreen?.activeProbeJobs ?? [],
-    probeJobs?.directProbeJobs ?? new Map(),
-    probeJobs?.terminalProbeJobIds ?? new Set(),
-  ));
   const probingNodeTags = $derived.by(() => new Set(
     activeProbeJobs
       .filter((job) => job.kind === 'outbound')
-      .flatMap((job) => job.targetTags),
+      .flatMap((job) => {
+        const done = new Set((job.results ?? []).map((result) => result.targetTag));
+        return job.targetTags.filter((tag) => !done.has(tag));
+      }),
   ));
   const probingPolicyTags = $derived.by(() => new Set(
     activeProbeJobs

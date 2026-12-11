@@ -65,6 +65,7 @@ const EVENT_RECEIVER_POLL_INTERVAL: Duration = Duration::from_millis(50);
 // latency; this periodic snapshot reconcile is a 30s safety net when flows are
 // active or changed (idle zero-session runtimes skip it; gaps/reconnects resync immediately).
 const ACTIVE_FLOW_RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
+const DEVICE_LOAD_FALLBACK_INTERVAL: Duration = Duration::from_secs(5);
 
 fn should_reconcile_active_flows(last_active_sessions: u64, flows_dirty: bool) -> bool {
     last_active_sessions > 0 || flows_dirty
@@ -141,6 +142,8 @@ fn subscribe_and_forward_events(
         let mut flows_dirty = false;
         let mut traffic_recovery = crate::services::traffic_sampler::Recovery::new(Instant::now());
         let mut traffic_error = None;
+        let mut last_device_load_at = Instant::now() - DEVICE_LOAD_FALLBACK_INTERVAL;
+        let mut device_load_supported: Option<bool> = None;
 
         let mut closed = false;
         while subscription.is_current() {
@@ -233,6 +236,10 @@ fn subscribe_and_forward_events(
                             crate::services::overview_aggregator::apply_dns_query_value(
                                 generation, val,
                             );
+                        }
+                        GuiEventData::DeviceLoadSampled(_) => {
+                            last_device_load_at = Instant::now();
+                            device_load_supported = Some(true);
                         }
                         GuiEventData::TrafficStats(stats) => {
                             last_active_sessions = stats.active_sessions;
@@ -418,6 +425,52 @@ fn subscribe_and_forward_events(
                     }
                 }
                 next_active_flow_reconcile = Instant::now() + ACTIVE_FLOW_RECONCILE_INTERVAL;
+            }
+
+            if device_load_supported != Some(false)
+                && last_device_load_at.elapsed() >= DEVICE_LOAD_FALLBACK_INTERVAL
+            {
+                last_device_load_at = Instant::now();
+                let opts = app
+                    .try_state::<AppState>()
+                    .and_then(|state| state.get_app_config().ok())
+                    .map(|cfg| {
+                        crate::services::core_config::ipc_options_from_app_config(&cfg.core)
+                    });
+                match tauri::async_runtime::block_on(crate::kernel::zero::queries::device_load(
+                    opts,
+                )) {
+                    Ok(Some(snapshot)) => {
+                        device_load_supported = Some(true);
+                        if subscription.is_current() {
+                            if let Ok(payload) = serde_json::to_value(&snapshot) {
+                                emit_gui_event(
+                                    &app,
+                                    GuiEventPayload {
+                                        generation,
+                                        event: GuiEvent {
+                                            event_type: "deviceLoad.sampled".to_string(),
+                                            source_event_type: "gui.deviceLoadPoll".to_string(),
+                                            event_id: None,
+                                            sequence: None,
+                                            sequence_exact: None,
+                                            core_instance_id: None,
+                                            occurred_at_unix_ms: Some(snapshot.sampled_at_unix_ms),
+                                            payload: GuiEventData::DeviceLoadSampled(payload),
+                                        },
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    Ok(None) => {
+                        device_load_supported = Some(false);
+                    }
+                    Err(error) if !error.is_unavailable() => {
+                        device_load_supported = Some(false);
+                    }
+                    Err(_) => {}
+                }
             }
 
             crate::services::overview_aggregator::flush_if_due(

@@ -281,11 +281,11 @@ export interface GuiRuntimeStateSnapshot {
   proxyMode: ProxyModeStatus | null;
   proxyModeError: string | null;
   capabilities: GuiZeroCapabilities | null;
-  policyGroups: PolicyGroup[];
+  policyGroups?: PolicyGroup[];
   policyGroupsUpdatedAtUnixMs: number;
   policyGroupsError: string | null;
-  configNodes: ConfigProxyNode[];
-  configPolicyGroups: PolicyGroup[];
+  configNodes?: ConfigProxyNode[];
+  configPolicyGroups?: PolicyGroup[];
 }
 
 export interface TrafficStats {

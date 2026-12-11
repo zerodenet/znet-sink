@@ -112,8 +112,13 @@
       {#if isSwitching}
         <span class="grid-spin">⟳</span>
       {:else}
-        <span class="grid-delay" style="color: {delayState.color};">
-          {formatDelay(node.delay)}{#if node.delay > 0 && node.delay < 1000}<span class="grid-delay-unit">ms</span>{/if}
+        <span
+          class="grid-delay"
+          data-delay-level={delayState.level}
+          style="color: {delayState.color};"
+          title={delayState.level === 'dead' ? '上次测速失败' : undefined}
+        >
+          {formatDelay(node.delay, node.alive)}{#if node.delay > 0 && node.delay < 1000}<span class="grid-delay-unit">ms</span>{/if}
           {#if delayState.grade && delayState.grade !== '—'}<span class="grid-delay-grade">{delayState.grade}</span>{/if}
         </span>
       {/if}

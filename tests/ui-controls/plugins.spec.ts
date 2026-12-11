@@ -225,7 +225,7 @@ test('local package review stays inside the install window and returns to the ca
 
   await returnedMarket.getByRole('button', { name: '从本地安装', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: '信任并安装', exact: true }).click();
-  await expect(page.getByText('当前 1.0.0-local', { exact: false })).toBeVisible();
+  await expect(page.getByText('1.0.0-local', { exact: true })).toBeVisible();
   await expect(page.getByRole('dialog')).toHaveCount(0);
 });
 
