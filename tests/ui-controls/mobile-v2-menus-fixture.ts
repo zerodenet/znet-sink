@@ -13,9 +13,26 @@ export interface MobileMenusFixtureOptions {
   route?: string;
   routeParams?: Record<string, string>;
   sheet?: Record<string, unknown>;
+  ruleSets?: Array<{ id: string; name: string; commonBinding?: { action: 'direct' | 'reject' } }>;
 }
 
 export const LONG_PROFILE_NAME = '机场订阅 · 香港 / 新加坡 / 日本 / 美国 多地区高速线路（每日更新）';
+
+export const STATIC_EXIT_STORAGE_KEY = 'zero.mobile.staticExitDraft.v1';
+export const STATIC_EXIT_SEED = {
+  mode: 'chained',
+  selectedProxyId: 'proxy-2',
+  proxies: [
+    { id: 'proxy-1', name: '示例落地 A', protocol: 'socks5', host: 'socks.example.net', port: '1080' },
+    { id: 'proxy-2', name: '示例落地 B', protocol: 'http', host: 'exit.example.net', port: '8080' },
+  ],
+};
+
+export async function seedStaticExitDraft(page: Page) {
+  await page.addInitScript(({ key, draft }) => {
+    if (localStorage.getItem(key) === null) localStorage.setItem(key, JSON.stringify(draft));
+  }, { key: STATIC_EXIT_STORAGE_KEY, draft: STATIC_EXIT_SEED });
+}
 
 /**
  * Opens the real Mobile v2 shell with an in-memory Tauri bridge. No kernel, VPN or system proxy
@@ -25,7 +42,7 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
   const opts = { theme: 'light' as MobileMenuTheme, desktopDark: false, width: 390, height: 800, ...options };
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: opts.width, height: opts.height });
-  await page.addInitScript(({ longName, theme }) => {
+  await page.addInitScript(({ longName, theme, ruleSets }) => {
     try {
       window.localStorage.setItem('zero_mobile_v2_onboarding_enabled', 'false');
       window.localStorage.setItem('zero.mobile.theme', theme);
@@ -119,7 +136,6 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
           }
           case 'subscriptions_list':
           case 'subscription_list':
-          case 'rule_set_list':
           case 'plugins_list':
           case 'gui_list_rules':
           case 'gui_list_policy_groups':
@@ -127,12 +143,14 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
           case 'gui_config_policy_groups':
           case 'gui_proxy_nodes':
             return [];
+          case 'rule_set_list':
+            return ruleSets;
           default:
             return null;
         }
       },
     };
-  }, { longName: LONG_PROFILE_NAME, theme: opts.theme });
+  }, { longName: LONG_PROFILE_NAME, theme: opts.theme, ruleSets: opts.ruleSets ?? [] });
 
   await page.goto('/mobile-v2-ui-polish.html?view=shell-toast');
   await expect(page.locator('[data-fixture-ready="true"]')).toBeVisible();

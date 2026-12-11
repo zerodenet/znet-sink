@@ -6,6 +6,7 @@
 	import MobileSubHeader from '../shared/MobileSubHeader.svelte';
 
 	type RulePolicyFilter = 'all' | 'auto' | 'direct' | 'reject';
+	let { onPickRule }: { onPickRule?: (id: string) => void } = $props();
 
 	let policyFilter = $state<RulePolicyFilter>('all');
 	let scrolled = $state(false);
@@ -31,7 +32,12 @@
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
-	<MobileSubHeader title="规则" {scrolled} />
+	<MobileSubHeader title={onPickRule ? '选择规则出口' : '规则'} {scrolled} />
+	{#if onPickRule}
+		<p class="px-4 pt-2 text-[13px] leading-[18px] text-m-sub">
+			选择一条规则以预览其出口，不会修改规则或连接。
+		</p>
+	{/if}
 
 	<div class="flex flex-none flex-wrap items-center gap-x-1.5 gap-y-3 px-4 pt-2 pb-2.5">
 		{#each chips as chip (chip.id)}
@@ -68,8 +74,9 @@
 					<button
 						data-slot="surface-button"
 						type="button"
-						onclick={() => mobileNav.open('rule-detail', { ruleId: rule.id })}
-						class="m-divider-row flex min-h-[60px] w-full items-center gap-2.5 px-4 py-2.5 text-left active:bg-m-bg"
+						disabled={!!onPickRule && rule.policy === 'reject'}
+						onclick={() => onPickRule ? onPickRule(rule.id) : mobileNav.open('rule-detail', { ruleId: rule.id })}
+						class="m-divider-row flex min-h-[60px] w-full items-center gap-2.5 px-4 py-2.5 text-left active:bg-m-bg focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue disabled:opacity-60"
 					>
 						<div class="min-w-0 flex-1">
 							<div class="truncate text-[16px] leading-[22px] font-normal tracking-normal text-m-text">

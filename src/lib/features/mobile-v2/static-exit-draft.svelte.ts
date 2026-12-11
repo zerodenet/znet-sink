@@ -178,29 +178,6 @@ export function isKnownDefaultProtocolPort(port: string): boolean {
 	return STATIC_EXIT_PROTOCOLS.some((item) => item.defaultPort === trimmed);
 }
 
-export function createDefaultStaticExitProxies(): StaticExitProxyEntry[] {
-	return [
-		{
-			id: 'proxy-1',
-			protocol: 'socks5',
-			name: '示例落地 A',
-			host: '',
-			port: '1080',
-			username: '',
-			password: '',
-		},
-		{
-			id: 'proxy-2',
-			protocol: 'http',
-			name: '示例落地 B',
-			host: '',
-			port: '8080',
-			username: '',
-			password: '',
-		},
-	];
-}
-
 export function createNextStaticExitProxyEntry(
 	existing: readonly StaticExitProxyEntry[],
 ): StaticExitProxyEntry {
@@ -222,12 +199,11 @@ export function createNextStaticExitProxyEntry(
 }
 
 export function createDefaultStaticExitDraft(): StaticExitDraft {
-	const proxies = createDefaultStaticExitProxies();
 	return {
 		enabled: false,
 		mode: 'chained',
-		proxies,
-		selectedProxyId: proxies[0].id,
+		proxies: [],
+		selectedProxyId: '',
 		relayStrategy: 'auto-fastest',
 		relayGroup: '',
 		scope: 'ai-only',
@@ -324,10 +300,10 @@ export function sanitizeStaticExitDraft(raw: unknown): StaticExitDraft {
 	const rawSelectedId = typeof obj.selectedProxyId === 'string' ? obj.selectedProxyId.trim() : '';
 	const selectedProxyId = proxies.some((item) => item.id === rawSelectedId)
 		? rawSelectedId
-		: proxies[0].id;
+		: (proxies[0]?.id ?? '');
 
 	return {
-		enabled: typeof obj.enabled === 'boolean' ? obj.enabled : defaults.enabled,
+		enabled: proxies.length > 0 && (typeof obj.enabled === 'boolean' ? obj.enabled : defaults.enabled),
 		mode: normalizeStaticExitMode(obj.mode),
 		proxies,
 		selectedProxyId,
@@ -397,13 +373,13 @@ export function formatStaticExitScopeLabel(scope: StaticExitScope): string {
 }
 
 export function formatStaticExitSummary(draft: StaticExitDraft): string {
-	if (!draft.enabled) return '未启用';
+	if (!draft.enabled || draft.proxies.length === 0) return '未启用';
 	if (draft.mode === 'chained') return '链式 · 原型';
 	if (draft.mode === 'direct-cn') return '直连 · 原型';
 	return '代理 · 原型';
 }
 
-export function getSelectedStaticExitProxy(draft: StaticExitDraft): StaticExitProxyEntry {
+export function getSelectedStaticExitProxy(draft: StaticExitDraft): StaticExitProxyEntry | undefined {
 	return draft.proxies.find((item) => item.id === draft.selectedProxyId) ?? draft.proxies[0];
 }
 
@@ -441,6 +417,12 @@ export function validateStaticExitDraft(
 export function buildStaticExitTopology(draft: StaticExitDraft): StaticExitTopology {
 	const safeDraft = sanitizeStaticExitDraft(draft);
 	const selectedId = safeDraft.selectedProxyId;
+	if (safeDraft.proxies.length === 0) {
+		return {
+			middleLegend: '', isSampleData: true, proxyCount: 0,
+			scopeNodes: [], middleNodes: [], proxyNodes: [], edges: [],
+		};
+	}
 
 	const scopeNodes: StaticExitTopologyNode[] = [
 		{
