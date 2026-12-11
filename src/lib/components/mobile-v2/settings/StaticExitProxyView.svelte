@@ -21,8 +21,8 @@
 		formatStaticExitProxyName,
 		formatStaticExitRelayLabel,
 		formatStaticExitScopeLabel,
-		getDefaultPortForProtocol,
-		isSelectableStaticExitProtocol,
+		getStaticExitPortPlaceholder,
+		getStaticExitProtocolPatch,
 		isStaticExitMode,
 		isStaticExitRelayStrategy,
 		isStaticExitScope,
@@ -299,13 +299,8 @@
 	}
 
 	function handleProtocolChange(entry: StaticExitProxyEntry, value: string) {
-		if (!isSelectableStaticExitProtocol(value) || entry.protocol === value) return;
-		const nextPatch: Partial<StaticExitProxyEntry> = { protocol: value };
-		const port = entry.port.trim();
-		if (!port || port === getDefaultPortForProtocol(entry.protocol)) {
-			nextPatch.port = getDefaultPortForProtocol(value);
-		}
-		updateProxy(entry.id, nextPatch);
+		const patch = getStaticExitProtocolPatch(entry, value);
+		if (patch) updateProxy(entry.id, patch);
 	}
 
 	async function handleSaveDraft(event: SubmitEvent) {
@@ -621,7 +616,6 @@
 		{#snippet proxyEditor(entry: StaticExitProxyEntry, displayName: string, selected: boolean)}
 			{@const portError = !validation.ok && validation.invalidProxyId === entry.id ? validation.error : null}
 			<div class="m-divider-list m-divider-inset-text border-t-[length:var(--m-hairline)] border-m-line pb-2">
-				<!-- Protocol dropdown -->
 				<div class="m-divider-row flex min-h-[52px] items-center justify-between gap-3 px-4">
 					<span class="flex-none text-[16px] leading-[22px] font-normal text-m-text">协议</span>
 					<Select.Root
@@ -665,7 +659,6 @@
 					/>
 				</label>
 
-				<!-- Server address (only shown in edit form) -->
 				<label class="m-divider-row flex min-h-[52px] items-center gap-3 px-4 py-1.5 max-[360px]:flex-col max-[360px]:items-stretch max-[360px]:gap-1.5 max-[360px]:py-2">
 					<span class="w-20 flex-none whitespace-nowrap text-[16px] leading-[22px] font-normal text-m-text">服务器地址</span>
 					<Input
@@ -683,7 +676,6 @@
 					/>
 				</label>
 
-				<!-- Port (only shown in edit form) -->
 				<div class="m-divider-row px-4 py-1.5">
 					<label class="flex min-h-10 items-center gap-3">
 						<span class="w-20 flex-none text-[16px] leading-[22px] font-normal text-m-text">端口</span>
@@ -695,7 +687,7 @@
 								() => entry.port,
 								(v) => updateProxy(entry.id, { port: String(v ?? '') })
 							}
-							placeholder={getDefaultPortForProtocol(entry.protocol)}
+							placeholder={getStaticExitPortPlaceholder(entry.protocol)}
 							autocomplete="off"
 							aria-invalid={!!portError}
 							aria-describedby={portError ? portErrorId : undefined}

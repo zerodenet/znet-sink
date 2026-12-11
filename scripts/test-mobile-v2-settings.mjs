@@ -11,6 +11,25 @@ const coreSrc = readFileSync('src/lib/services/core.ts', 'utf8');
 const dnsConfigSrc = readFileSync('src/lib/services/dns-config.ts', 'utf8');
 const bypassDefaults = JSON.parse(readFileSync('src/lib/constants/bypass-defaults.json', 'utf8'));
 
+const staticExitSource = readFileSync('src/lib/features/mobile-v2/static-exit-draft.svelte.ts', 'utf8');
+const loadStaticExitOwner = new Function(
+  '$state',
+  'localStorage',
+  stripTypeScriptTypes(staticExitSource.replace(/\bexport\s+(?=(?:type|interface|function|const)\b)/g, ''))
+    + '\nreturn { STATIC_EXIT_DRAFT_STORAGE_KEY, STATIC_EXIT_MODES, STATIC_EXIT_PROTOCOLS, STATIC_EXIT_RELAY_STRATEGIES, STATIC_EXIT_SCOPES, createDefaultStaticExitDraft, createNextStaticExitProxyEntry, sanitizeStaticExitDraft, formatStaticExitSummary, getStaticExitProtocolPatch, validateStaticExitDraft, buildStaticExitTopology, staticExitDraftStore };',
+);
+
+function loadStaticExitDraft(initialRaw = null) {
+  const key = 'zero.mobile.staticExitDraft.v1';
+  const storage = new Map([[key, initialRaw]]);
+  // The store's persistence is independent of Svelte reactivity.
+  const owner = loadStaticExitOwner((value) => value, {
+    getItem: (key) => storage.get(key) ?? null,
+    setItem: (key, value) => storage.set(key, value),
+  });
+  return { ...owner, readRaw: () => storage.get(key) };
+}
+
 function loadPureCoreMappers() {
   const mapStart = coreSrc.indexOf('export function mapProxyModeStatus(');
   const mapEnd = coreSrc.indexOf('function mapCoreOverview(');
@@ -3299,18 +3318,8 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   });
   assert.equal(mdnsOnlyWebRtc.tone, 'ok');
 
-  // 2. Pure static-exit-draft.svelte.ts logic (multi-proxy, four selectable protocols, topology)
-  const staticExitSrc = readFileSync('src/lib/features/mobile-v2/static-exit-draft.svelte.ts', 'utf8');
-  const seStart = staticExitSrc.indexOf("export const STATIC_EXIT_DRAFT_STORAGE_KEY = 'zero.mobile.staticExitDraft.v1';");
-  const seEnd = staticExitSrc.indexOf('function readStoredStaticExitDraft(): StaticExitDraft {');
-  assert.ok(seStart >= 0 && seEnd > seStart, 'pure static exit helpers must exist');
-  const seJs = stripTypeScriptTypes(
-    staticExitSrc.slice(seStart, seEnd).replace(/\bexport\s+(?=(?:type|interface|function|const)\b)/g, ''),
-    { mode: 'strip' },
-  );
-  const se = new Function(
-    `${seJs}\nreturn { STATIC_EXIT_DRAFT_STORAGE_KEY, STATIC_EXIT_MODES, STATIC_EXIT_PROTOCOLS, STATIC_EXIT_RELAY_STRATEGIES, STATIC_EXIT_SCOPES, createDefaultStaticExitDraft, createNextStaticExitProxyEntry, sanitizeStaticExitDraft, serializeStaticExitDraftForStorage, parseStaticExitDraftJson, formatStaticExitSummary, validateStaticExitDraft, buildStaticExitTopology };`,
-  )();
+  // 2. Static exit draft owner (multi-proxy, four selectable protocols, topology)
+  const se = loadStaticExitDraft();
 
   assert.equal(se.STATIC_EXIT_DRAFT_STORAGE_KEY, 'zero.mobile.staticExitDraft.v1');
   assert.deepEqual(
@@ -3351,28 +3360,57 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   assert.equal(se.formatStaticExitSummary({ ...configured, mode: 'proxy' }), '代理 · 原型');
 
   // Legacy single-entry v1 draft migrates cleanly and maps legacy mode 'direct' -> 'proxy'
-  const migrated = se.sanitizeStaticExitDraft({
+  const v1 = loadStaticExitDraft(JSON.stringify({
     enabled: true,
     mode: 'direct',
-    protocol: 'ssh',
-    name: '自购出口',
-    host: '198.51.100.10',
-    port: '22',
-  });
+    protocol: 'shadowsocks',
+    name: '旧出口',
+    host: 'exit.example.net',
+    port: '08388',
+  }));
+  const migrated = v1.staticExitDraftStore.draft;
   assert.equal(migrated.mode, 'proxy');
   assert.equal(migrated.proxies.length, 1);
-  assert.equal(migrated.proxies[0].protocol, 'ssh');
-  assert.equal(migrated.proxies[0].name, '自购出口');
+  assert.equal(migrated.proxies[0].protocol, 'shadowsocks');
+  assert.equal(migrated.proxies[0].port, '08388');
+  assert.equal(migrated.proxies[0].name, '旧出口');
   assert.equal(migrated.selectedProxyId, migrated.proxies[0].id);
+  assert.equal(v1.staticExitDraftStore.save(migrated), true);
+  assert.deepEqual(loadStaticExitDraft(v1.readRaw()).staticExitDraftStore.draft.proxies, migrated.proxies);
 
-  // Removed picker options remain readable and saveable without changing their meaning.
-  for (const protocol of ['http', 'https', 'shadowsocks', 'trojan', 'vmess', 'vless', 'hysteria2', 'mieru', 'wireguard']) {
-    const entry = { ...first, protocol, port: '8443', host: 'exit.example.net' };
+  // Exercise real load/save/reload for all supported values and legacy-only values.
+  const legacyProtocols = [
+    ['shadowsocks', '8388'], ['trojan', '443'], ['vmess', '443'], ['vless', '443'],
+    ['hysteria2', '443'], ['mieru', '8080'], ['wireguard', '51820'],
+  ];
+  for (const [protocol, port] of [
+    ...se.STATIC_EXIT_PROTOCOLS.map(({ value, defaultPort }) => [value, defaultPort]),
+    ...legacyProtocols,
+    ['wireguard', ''], ['wireguard', ' 51337 '],
+  ]) {
+    const entry = { ...first, protocol, port, host: 'exit.example.net' };
     const draft = { ...defDraft, proxies: [entry], selectedProxyId: entry.id };
-    const roundTrip = se.parseStaticExitDraftJson(se.serializeStaticExitDraftForStorage(draft));
+    const loaded = loadStaticExitDraft(JSON.stringify(draft));
+    assert.deepEqual(loaded.staticExitDraftStore.draft.proxies, [entry]);
+    assert.equal(se.validateStaticExitDraft(loaded.staticExitDraftStore.draft).ok, true);
+    assert.equal(loaded.staticExitDraftStore.save(loaded.staticExitDraftStore.draft), true);
+    const roundTrip = loadStaticExitDraft(loaded.readRaw()).staticExitDraftStore.draft;
     assert.deepEqual(roundTrip.proxies, [entry]);
     assert.equal(roundTrip.selectedProxyId, entry.id);
   }
+  for (const [protocol, defaultPort] of legacyProtocols) {
+    const legacy = loadStaticExitDraft(JSON.stringify({ protocol })).staticExitDraftStore.draft.proxies[0];
+    assert.equal(legacy.port, defaultPort, 'a missing legacy port retains its historical fallback');
+    assert.equal(se.getStaticExitProtocolPatch(first, protocol), undefined, 'cannot select a legacy protocol');
+    assert.deepEqual(se.getStaticExitProtocolPatch(legacy, 'http'), { protocol: 'http', port: defaultPort });
+  }
+  assert.deepEqual(se.getStaticExitProtocolPatch(first, 'ssh'), { protocol: 'ssh', port: '22' });
+  assert.deepEqual(se.getStaticExitProtocolPatch({ protocol: 'https', port: '' }, 'http'), { protocol: 'http', port: '8080' });
+  assert.deepEqual(se.getStaticExitProtocolPatch({ protocol: 'http', port: '443' }, 'https'), { protocol: 'https', port: '443' });
+  assert.equal(se.getStaticExitProtocolPatch(first, 'socks5'), undefined);
+  assert.equal(se.getStaticExitProtocolPatch(first, 'unknown'), undefined);
+  const invalidProtocol = loadStaticExitDraft(JSON.stringify({ protocol: 'unknown' })).staticExitDraftStore.draft.proxies[0];
+  assert.equal(invalidProtocol.protocol, 'socks5');
 
   // Multi-proxy addition and per-entry validation
   const second = se.createNextStaticExitProxyEntry([first]);
@@ -3394,7 +3432,9 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   });
   assert.equal(badPortRes.ok, false);
   assert.equal(badPortRes.invalidProxyId, addedEntry.id);
-  assert.deepEqual(se.parseStaticExitDraftJson('{broken json'), defDraft);
+  const invalidJson = loadStaticExitDraft('{broken json');
+  assert.deepEqual(invalidJson.staticExitDraftStore.draft, defDraft);
+  assert.equal(invalidJson.readRaw(), '{broken json');
 
   // Topology shows only names and flow direction (never host/port), marks sample data
   const topo = se.buildStaticExitTopology(multiDraft);
@@ -3761,17 +3801,8 @@ test('A-10 / A-12 / A-13 Frontend Blockers & Dual-Mode QR Scanner Integration', 
   assert.match(leakViewSrc, /onDestroy\(\(\) => \{\s*mounted = false;\s*cancelActiveWebRtcProbe\(\);\s*\}\);/);
 
   // ── A-13: StaticExitProxy never persists password & handles save failures ───
-  const staticExitSrc = readFileSync('src/lib/features/mobile-v2/static-exit-draft.svelte.ts', 'utf8');
   const staticExitViewSrc = readFileSync('src/lib/components/mobile-v2/settings/StaticExitProxyView.svelte', 'utf8');
-  const seStart = staticExitSrc.indexOf("export const STATIC_EXIT_DRAFT_STORAGE_KEY = 'zero.mobile.staticExitDraft.v1';");
-  const seEnd = staticExitSrc.indexOf('function readStoredStaticExitDraft(): StaticExitDraft {');
-  const seJs = stripTypeScriptTypes(
-    staticExitSrc.slice(seStart, seEnd).replace(/\bexport\s+(?=(?:type|interface|function|const)\b)/g, ''),
-    { mode: 'strip' },
-  );
-  const se = new Function(
-    `${seJs}\nreturn { createDefaultStaticExitDraft, createNextStaticExitProxyEntry, stripStaticExitDraftSecrets, serializeStaticExitDraftForStorage, parseStaticExitDraftJson };`,
-  )();
+  const se = loadStaticExitDraft();
 
   const baseDraft = se.createDefaultStaticExitDraft();
   const first = se.createNextStaticExitProxyEntry([]);
@@ -3787,38 +3818,29 @@ test('A-10 / A-12 / A-13 Frontend Blockers & Dual-Mode QR Scanner Integration', 
       password: `super-secret-password-999-${idx}`,
     })),
   };
-  const persistedObj = se.stripStaticExitDraftSecrets(draftWithSecret);
-  assert.equal('password' in persistedObj, false, 'stripStaticExitDraftSecrets must omit top-level password');
+  assert.equal(se.staticExitDraftStore.save(draftWithSecret), true);
+  const serialized = se.readRaw();
+  const persistedObj = JSON.parse(serialized);
+  assert.equal('password' in persistedObj, false, 'local draft must omit top-level password');
   assert.equal(
     persistedObj.proxies.every((entry) => !('password' in entry)),
     true,
-    'stripStaticExitDraftSecrets must omit password on every proxy entry',
+    'local draft must omit password on every proxy entry',
   );
-  const serialized = se.serializeStaticExitDraftForStorage(draftWithSecret);
-  assert.equal(se.parseStaticExitDraftJson(serialized).selectedProxyId, second.id);
-  assert.equal(serialized.includes('password'), false, 'serialized localStorage draft must not contain password key');
+  assert.equal(loadStaticExitDraft(serialized).staticExitDraftStore.draft.selectedProxyId, second.id);
   assert.equal(serialized.includes('super-secret-password-999'), false, 'serialized localStorage draft must not contain password value');
 
-  const legacyHydrated = se.parseStaticExitDraftJson(
-    JSON.stringify({ enabled: true, host: '198.51.100.24', password: 'leaked-old-password' }),
-  );
-  assert.equal(
-    legacyHydrated.proxies.every((entry) => entry.password === ''),
-    true,
-    'parseStaticExitDraftJson must always strip legacy persisted password',
-  );
-  const multiHydrated = se.parseStaticExitDraftJson(
-    JSON.stringify({
-      enabled: true,
-      proxies: [
-        { id: 'proxy-1', protocol: 'socks5', name: 'A', host: '10.0.0.1', port: '1080', username: 'u', password: 'leaked-entry-password' },
-      ],
-    }),
-  );
-  assert.equal(multiHydrated.proxies[0].password, '', 'parseStaticExitDraftJson must strip per-entry persisted password');
+  for (const raw of [
+    { enabled: true, protocol: 'trojan', host: 'exit.example.net', port: '8443', password: 'old-demo-only' },
+    { enabled: true, proxies: [{ ...first, protocol: 'trojan', port: '8443', password: 'old-demo-only' }] },
+  ]) {
+    const loaded = loadStaticExitDraft(JSON.stringify(raw));
+    assert.equal(loaded.staticExitDraftStore.draft.proxies[0].password, '');
+    assert.equal(loaded.readRaw().includes('password'), false, 'hydration must scrub storage too');
+    assert.equal(JSON.parse(loaded.readRaw()).proxies[0].protocol, 'trojan');
+    assert.equal(JSON.parse(loaded.readRaw()).proxies[0].port, '8443');
+  }
 
-  assert.match(staticExitSrc, /serializeStaticExitDraftForStorage\(clean\)/);
-  assert.doesNotMatch(staticExitSrc, /localStorage\.setItem\(STATIC_EXIT_DRAFT_STORAGE_KEY,\s*JSON\.stringify\(clean\)\)/);
   assert.match(staticExitViewSrc, /const saved = staticExitDraftStore\.save\(currentDraft\);/);
   assert.match(staticExitViewSrc, /if \(saved\) \{\s*mobileApp\.showToast\('草稿已保存（不含密码）'\);/);
   assert.match(staticExitViewSrc, /本地存储不可用，当前仅本次会话保留/);

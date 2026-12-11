@@ -27,6 +27,14 @@ test('empty draft only offers Add; the first proxy opens in the shared mode card
   await expect(sharedCard.getByRole('button', { name: /^静态代理 A/ })).toBeVisible();
   await expect(save).toBeVisible();
   await expect(page.getByRole('button', { name: /^删除/ })).toHaveCount(0);
+  const protocol = page.getByRole('button', { name: '静态代理协议', exact: true });
+  await expect(protocol).toHaveText('SOCKS5');
+  await expect(page.getByRole('textbox', { name: '端口' })).toHaveValue('1080');
+  await protocol.press('Enter');
+  const options = page.getByRole('listbox').getByRole('option');
+  await expect(options).toHaveText(['HTTP', 'HTTPS', 'SOCKS5', 'SSH']);
+  await options.getByText('SSH', { exact: true }).click();
+  await expect(page.getByRole('textbox', { name: '端口' })).toHaveValue('22');
 
   await page.getByRole('button', { name: '收起', exact: true }).click();
   await expect(first).toHaveAttribute('aria-expanded', 'false');
@@ -175,22 +183,33 @@ test('save opens and focuses the invalid row without selecting it; valid drafts 
   await expect(page.getByLabel('密码', { exact: true })).toHaveValue('');
 });
 
-test('an existing legacy proxy can still be read and saved without appearing in new choices', async ({ page }) => {
+test('legacy proxy round-trips and only changes protocol on explicit selection, keeping its port', async ({ page }) => {
   const first = { ...STATIC_EXIT_SEED.proxies[0], protocol: 'wireguard', port: '51820' };
   await seedStaticExitDraft(page, { ...STATIC_EXIT_SEED, proxies: [first, STATIC_EXIT_SEED.proxies[1]] });
   await openMobileMenusFixture(page, { route: 'static-exit-proxy' });
   const legacy = row(page, '示例落地 A WireGuard');
   await legacy.click();
   const trigger = page.getByRole('button', { name: '静态代理协议', exact: true });
+  const port = page.getByRole('textbox', { name: '端口' });
+  const save = page.getByRole('button', { name: '保存', exact: true });
   await expect(trigger).toHaveText('WireGuard');
+  await expect(port).toHaveValue('51820');
   await trigger.press('Enter');
   await expect(page.getByRole('listbox').getByRole('option')).toHaveText(['HTTP', 'HTTPS', 'SOCKS5', 'SSH']);
   await page.keyboard.press('Escape');
   await expect(trigger).toHaveText('WireGuard');
-  await page.getByRole('button', { name: '保存', exact: true }).click();
+  await save.click();
   expect((await storedDraft(page)).proxies[0]).toMatchObject(first);
   await openMobileMenusFixture(page, { route: 'static-exit-proxy' });
   await expect(legacy).toBeVisible();
+  await legacy.click();
+  await expect(port).toHaveValue('51820');
+  await trigger.press('Enter');
+  await page.getByRole('option', { name: 'HTTPS', exact: true }).click();
+  await expect(trigger).toHaveText('HTTPS');
+  await expect(port).toHaveValue('51820');
+  await save.click();
+  expect((await storedDraft(page)).proxies[0]).toMatchObject({ ...first, protocol: 'https' });
 });
 
 test('add opens without selecting; delete keeps current or falls back to its neighbor', async ({ page }) => {

@@ -2,7 +2,7 @@ export const STATIC_EXIT_DRAFT_STORAGE_KEY = 'zero.mobile.staticExitDraft.v1';
 
 export type StaticExitMode = 'proxy' | 'direct-cn' | 'chained';
 type SelectableStaticExitProtocol = (typeof STATIC_EXIT_PROTOCOLS)[number]['value'];
-export type StaticExitProtocol = SelectableStaticExitProtocol | (typeof LEGACY_STATIC_EXIT_PROTOCOLS)[number]['value'];
+type StaticExitProtocol = SelectableStaticExitProtocol | (typeof LEGACY_STATIC_EXIT_PROTOCOLS)[number]['value'];
 export type StaticExitRelayStrategy = 'auto-fastest' | 'follow-current' | 'specific-group';
 export type StaticExitScope = 'ai-only' | 'ai-and-custom' | 'all-proxy';
 
@@ -52,14 +52,16 @@ export const STATIC_EXIT_MODES: readonly StaticExitModeOption[] = [
 	},
 ];
 
+const DEFAULT_STATIC_EXIT_PROTOCOL = { value: 'socks5', label: 'SOCKS5', defaultPort: '1080' } as const;
+
 export const STATIC_EXIT_PROTOCOLS = [
 	{ value: 'http', label: 'HTTP', defaultPort: '8080' },
 	{ value: 'https', label: 'HTTPS', defaultPort: '443' },
-	{ value: 'socks5', label: 'SOCKS5', defaultPort: '1080' },
+	DEFAULT_STATIC_EXIT_PROTOCOL,
 	{ value: 'ssh', label: 'SSH', defaultPort: '22' },
 ] as const;
 
-// Retain existing local drafts without advertising these in the picker.
+// Old local drafts still need their labels and a fallback for a missing port.
 const LEGACY_STATIC_EXIT_PROTOCOLS = [
 	{ value: 'shadowsocks', label: 'Shadowsocks', defaultPort: '8388' },
 	{ value: 'trojan', label: 'Trojan', defaultPort: '443' },
@@ -69,7 +71,16 @@ const LEGACY_STATIC_EXIT_PROTOCOLS = [
 	{ value: 'mieru', label: 'mieru', defaultPort: '8080' },
 	{ value: 'wireguard', label: 'WireGuard', defaultPort: '51820' },
 ] as const;
-const KNOWN_STATIC_EXIT_PROTOCOLS = [...STATIC_EXIT_PROTOCOLS, ...LEGACY_STATIC_EXIT_PROTOCOLS];
+
+function findSelectableProtocol(value: unknown) {
+	return STATIC_EXIT_PROTOCOLS.find((item) => item.value === value);
+}
+
+function getStoredProtocol(value: unknown) {
+	return findSelectableProtocol(value)
+		?? LEGACY_STATIC_EXIT_PROTOCOLS.find((item) => item.value === value)
+		?? DEFAULT_STATIC_EXIT_PROTOCOL;
+}
 
 export interface StaticExitRelayOption {
 	value: StaticExitRelayStrategy;
@@ -159,8 +170,24 @@ export function formatStaticExitProxyName(
 	return trimmed || `静态代理 ${formatStaticExitProxyBadge(index)}`;
 }
 
-export function getDefaultPortForProtocol(protocol: StaticExitProtocol): string {
-	return KNOWN_STATIC_EXIT_PROTOCOLS.find((item) => item.value === protocol)?.defaultPort ?? '1080';
+export function getStaticExitPortPlaceholder(protocol: StaticExitProtocol): string {
+	return getStoredProtocol(protocol).defaultPort;
+}
+
+export function getStaticExitProtocolPatch(
+	entry: Pick<StaticExitProxyEntry, 'protocol' | 'port'>,
+	value: string,
+): { protocol: SelectableStaticExitProtocol; port: string } | undefined {
+	const next = findSelectableProtocol(value);
+	if (!next || next.value === entry.protocol) return;
+	const previous = findSelectableProtocol(entry.protocol);
+	const port = entry.port.trim();
+	// Only selectable protocols participate in default-port switching. A legacy
+	// port is stored user data, even if it matches the old placeholder.
+	return {
+		protocol: next.value,
+		port: previous && (!port || port === previous.defaultPort) ? next.defaultPort : entry.port,
+	};
 }
 
 export function createNextStaticExitProxyEntry(
@@ -174,10 +201,10 @@ export function createNextStaticExitProxyEntry(
 	const badge = formatStaticExitProxyBadge(existing.length);
 	return {
 		id: `proxy-${seq}`,
-		protocol: 'socks5',
+		protocol: DEFAULT_STATIC_EXIT_PROTOCOL.value,
 		name: `静态代理 ${badge}`,
 		host: '',
-		port: '1080',
+		port: DEFAULT_STATIC_EXIT_PROTOCOL.defaultPort,
 		username: '',
 		password: '',
 	};
@@ -200,14 +227,6 @@ export function isStaticExitMode(value: unknown): value is StaticExitMode {
 	return value === 'proxy' || value === 'direct-cn' || value === 'chained';
 }
 
-export function isSelectableStaticExitProtocol(value: unknown): value is SelectableStaticExitProtocol {
-	return STATIC_EXIT_PROTOCOLS.some((item) => item.value === value);
-}
-
-function isStaticExitProtocol(value: unknown): value is StaticExitProtocol {
-	return KNOWN_STATIC_EXIT_PROTOCOLS.some((item) => item.value === value);
-}
-
 export function isStaticExitRelayStrategy(value: unknown): value is StaticExitRelayStrategy {
 	return value === 'auto-fastest' || value === 'follow-current' || value === 'specific-group';
 }
@@ -228,9 +247,7 @@ function sanitizeProxyEntry(
 	usedIds: Set<string>,
 ): StaticExitProxyEntry {
 	const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-	const protocol: StaticExitProtocol = isStaticExitProtocol(obj.protocol)
-		? obj.protocol
-		: 'socks5';
+	const protocol = getStoredProtocol(obj.protocol);
 	let id =
 		typeof obj.id === 'string' && obj.id.trim().length > 0
 			? obj.id.trim()
@@ -241,10 +258,10 @@ function sanitizeProxyEntry(
 	usedIds.add(id);
 	return {
 		id,
-		protocol,
+		protocol: protocol.value,
 		name: typeof obj.name === 'string' ? obj.name : `静态代理 ${formatStaticExitProxyBadge(index)}`,
 		host: typeof obj.host === 'string' ? obj.host : '',
-		port: typeof obj.port === 'string' ? obj.port : getDefaultPortForProtocol(protocol),
+		port: typeof obj.port === 'string' ? obj.port : protocol.defaultPort,
 		username: typeof obj.username === 'string' ? obj.username : '',
 		password: typeof obj.password === 'string' ? obj.password : '',
 	};
@@ -309,38 +326,11 @@ export function sanitizeStaticExitDraft(raw: unknown): StaticExitDraft {
 	};
 }
 
-export type PersistedStaticExitProxyEntry = Omit<StaticExitProxyEntry, 'password'>;
-
-export type PersistedStaticExitDraft = Omit<StaticExitDraft, 'proxies'> & {
-	proxies: PersistedStaticExitProxyEntry[];
-};
-
-export function stripStaticExitDraftSecrets(draft: StaticExitDraft): PersistedStaticExitDraft {
-	const sanitized = sanitizeStaticExitDraft(draft);
-	return {
-		...sanitized,
-		proxies: sanitized.proxies.map(({ password: _omittedPassword, ...persisted }) => persisted),
-	};
-}
-
-export function serializeStaticExitDraftForStorage(draft: StaticExitDraft): string {
-	return JSON.stringify(stripStaticExitDraftSecrets(draft));
-}
-
-export function parseStaticExitDraftJson(raw: string | null | undefined): StaticExitDraft {
-	if (!raw) return createDefaultStaticExitDraft();
-	try {
-		const sanitized = sanitizeStaticExitDraft(JSON.parse(raw));
-		return {
-			...sanitized,
-			proxies: sanitized.proxies.map((entry) => ({
-				...entry,
-				password: '',
-			})),
-		};
-	} catch {
-		return createDefaultStaticExitDraft();
-	}
+function serializeStaticExitDraftForStorage(draft: StaticExitDraft): string {
+	return JSON.stringify({
+		...draft,
+		proxies: draft.proxies.map(({ password: _omittedPassword, ...persisted }) => persisted),
+	});
 }
 
 export function formatStaticExitModeLabel(mode: StaticExitMode): string {
@@ -348,7 +338,7 @@ export function formatStaticExitModeLabel(mode: StaticExitMode): string {
 }
 
 export function formatStaticExitProtocolLabel(protocol: StaticExitProtocol): string {
-	return KNOWN_STATIC_EXIT_PROTOCOLS.find((item) => item.value === protocol)?.label ?? 'SOCKS5';
+	return getStoredProtocol(protocol).label;
 }
 
 export function formatStaticExitRelayLabel(strategy: StaticExitRelayStrategy): string {
@@ -366,10 +356,6 @@ export function formatStaticExitSummary(draft: StaticExitDraft): string {
 	if (draft.mode === 'chained') return '链式 · 原型';
 	if (draft.mode === 'direct-cn') return '直连 · 原型';
 	return '代理 · 原型';
-}
-
-export function getSelectedStaticExitProxy(draft: StaticExitDraft): StaticExitProxyEntry | undefined {
-	return draft.proxies.find((item) => item.id === draft.selectedProxyId) ?? draft.proxies[0];
 }
 
 export function validateStaticExitDraft(
@@ -645,7 +631,7 @@ class StaticExitDraftStore {
 				...entry,
 				name: entry.name.trim(),
 				host: entry.host.trim(),
-				port: entry.port.trim(),
+				port: findSelectableProtocol(entry.protocol) ? entry.port.trim() : entry.port,
 				username: entry.username.trim(),
 			})),
 			relayGroup: sanitized.relayGroup.trim(),
@@ -664,18 +650,6 @@ class StaticExitDraftStore {
 			return true;
 		} catch {
 			return false;
-		}
-	}
-
-	reset(): void {
-		const fresh = createDefaultStaticExitDraft();
-		this.draft = fresh;
-		if (typeof localStorage !== 'undefined') {
-			try {
-				localStorage.removeItem(STATIC_EXIT_DRAFT_STORAGE_KEY);
-			} catch {
-				// Ignore storage errors
-			}
 		}
 	}
 }
