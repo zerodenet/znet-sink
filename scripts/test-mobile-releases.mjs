@@ -20,6 +20,7 @@ const schedule=(extra={})=>({hostSessionId:'host-a',revision:'1',foreground:true
 
 test('catalog compares semantic versions without claiming unknown current or unsupported target is installable',()=>{
  assert.equal(releaseComparison(catalog(),'1.0.0'),'available');assert.equal(releaseComparison(catalog(),'1.0.1'),'no-update');assert.equal(releaseComparison(catalog(),'2.0.0'),'no-update');
+ assert.equal(releaseComparison(catalog(),'1.0.0-01'),'current-unknown');
  assert.equal(releaseComparison(catalog(),null),'current-unknown');assert.equal(releaseComparison(catalog(),'dev'),'current-unknown');assert.equal(releaseComparison(catalog('kernel','test','1.0.1-dev.3'),'1.0.1-dev.2'),'available');
  assert.equal(releaseComparison(catalog('client','stable','9007199254740993.0.0'),'9007199254740992.0.0'),'current-unknown');assert.equal(releaseComparison({...catalog(),releases:[]},null),'no-release');assert.equal(releaseComparison(null,'1.0.0'),'unchecked');
 });

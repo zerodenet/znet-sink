@@ -1251,7 +1251,8 @@ test('P1-4: Android client update entry is reachable via Settings -> 检查更�
   assert.match(updateViewSrc, /AndroidUpdateController/);
   assert.match(updateViewSrc, /handleCheckUpdates/);
   assert.match(updateViewSrc, /检查更新/);
-  assert.match(updateViewSrc, /下载并安装/);
+  assert.match(updateViewSrc, /下载更新/);
+  assert.match(updateViewSrc, /<AndroidUpdateDialog/);
   assert.match(updateViewSrc, /更新偏好/);
   assert.match(updateViewSrc, /更新渠道/);
   assert.match(updateViewSrc, /稳定版/);
@@ -1322,7 +1323,7 @@ test('P1-4: Android client update entry is reachable via Settings -> 检查更�
   assert.doesNotMatch(kernelSelectMatch[0], /handleCheckKernelUpdates/);
   // 操作 -> 检查更新 button uses Kubai line sync icon with currentColor and checking-only animate-spin
   const clientCheckBtnMatch = updateViewSrc.match(
-    /onclick=\{\(\) => void handleCheckUpdates\(\)\}[\s\S]*?<\/button>/,
+    /onclick=\{\(event\) => void handleCheckUpdates\(event.currentTarget\)\}[\s\S]*?<\/button>/,
   );
   assert.ok(clientCheckBtnMatch, 'ClientUpdateView must render 操作 -> 检查更新 button');
   const clientCheckBtn = clientCheckBtnMatch[0];

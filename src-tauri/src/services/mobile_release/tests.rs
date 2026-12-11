@@ -7,6 +7,31 @@ fn raw(tag: &str) -> Value {
 }
 
 #[test]
+fn device_catalog_requires_a_named_compatible_non_debug_apk_target() {
+    for (name, arch) in [
+        ("znet-sink-universal.apk", "aarch64"),
+        ("znet-sink-universal.apk", "x86_64"),
+        ("znet-sink-arm64.apk", "aarch64"),
+        ("znet-sink-armeabi-v7a.apk", "arm"),
+        ("znet-sink-x86_64.apk", "x86_64"),
+        ("znet-sink-x86-64.apk", "x86_64"),
+    ] {
+        assert!(android_asset_matches_host(name, arch), "{name} on {arch}");
+    }
+    for (name, arch) in [
+        ("znet-sink-arm64.apk", "x86_64"),
+        ("znet-sink-x86-64.apk", "x86"),
+        ("znet-sink.apk", "aarch64"),
+        ("znet-sink-x86-arm64.apk", "aarch64"),
+        ("app-universal-debug.apk", "aarch64"),
+        ("app-universal-release-unsigned.apk", "aarch64"),
+        ("znet-sink-arm64-split.apk", "aarch64"),
+    ] {
+        assert!(!android_asset_matches_host(name, arch), "{name} on {arch}");
+    }
+}
+
+#[test]
 fn android_candidates_require_canonical_origin_uploaded_size_and_api_digest() {
     let asset = json!({"id": 57, "name": "client-x86.apk", "size": 100,
         "state":"uploaded", "digest":format!("sha256:{}", "a".repeat(64)),

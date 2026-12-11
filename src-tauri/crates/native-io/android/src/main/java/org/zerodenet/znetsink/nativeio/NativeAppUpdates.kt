@@ -27,8 +27,9 @@ import java.util.zip.ZipFile
 object NativeAppUpdates {
     internal const val JOB_ID = 0x5a4e5501
     internal val lock = Any()
+    internal val downloadStates = setOf("queued", "downloading", "paused", "verifying")
     private val worker = Executors.newSingleThreadExecutor()
-    private val activeStates = setOf("queued", "downloading", "paused", "verifying", "ready", "preparing-install", "awaiting-user", "installing", "unknown")
+    private val activeStates = downloadStates + setOf("ready", "preparing-install", "awaiting-user", "installing", "unknown")
     private const val INSTALL_ACTION = "org.zerodenet.znetsink.APP_UPDATE_RESULT"
     private val keys = setOf("action", "operationId", "assetUrl", "assetName", "sha256", "sizeBytes", "version")
 
@@ -94,7 +95,7 @@ object NativeAppUpdates {
     }
 
     fun resume(context: Context) {
-        worker.execute { try { synchronized(lock) { reconcile(context) } } catch (_: Exception) { /* Explicit status reports unavailable; never reset a corrupt journal. */ } }
+        worker.execute { try { synchronized(lock) { reconcile(context, refreshNotification = true) } } catch (_: Exception) { /* Explicit status reports unavailable; never reset a corrupt journal. */ } }
     }
     private fun directory(context: Context): File = File(context.noBackupFilesDir, "app-update").apply { check(exists() || mkdirs()) }
     internal fun apk(context: Context, id: String) = File(directory(context), "$id.apk")
@@ -124,13 +125,14 @@ object NativeAppUpdates {
         if (raw.has("confirmationIdentity")) check(raw.getString("confirmationIdentity").length <= 8192 && raw.has("sessionId"))
         return raw
     }
-    internal fun save(context: Context, value: JSONObject) {
+    internal fun save(context: Context, value: JSONObject, publishProgress: Boolean = true) {
         val file = journal(context)
         value.put("updatedAt", System.currentTimeMillis())
         val bytes = value.toString().toByteArray(Charsets.UTF_8)
         check(bytes.size <= 64 * 1024)
         val stream = file.startWrite()
         try { stream.write(bytes); file.finishWrite(stream) } catch (e: Exception) { file.failWrite(stream); throw e }
+        if (publishProgress) NativeAppUpdateNotification.sync(context, value)
     }
     private fun scoped(current: JSONObject?, raw: JSONObject) { require(current != null && current.getString("operationId") == raw.getString("operationId")) }
     private fun begin(context: Context, raw: JSONObject) {
@@ -153,7 +155,8 @@ object NativeAppUpdates {
             .put("assetUrl", raw.getString("assetUrl")).put("assetName", raw.getString("assetName"))
             .put("version", raw.getString("version")).put("size", size).put("state", "queued")
             .put("downloaded", 0).put("createdAt", System.currentTimeMillis()).put("attempts", 0).put("seen", seen)
-        save(context, current)
+        // Write the operation first, but only show queued progress once Android accepts the job.
+        save(context, current, publishProgress = false)
         old?.getString("operationId")?.let { apk(context, it).delete(); partial(context, it).delete() }
         val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler
         val builder = JobInfo.Builder(JOB_ID, ComponentName(context, NativeAppUpdateDownloadJob::class.java))
@@ -162,6 +165,8 @@ object NativeAppUpdates {
         if (Build.VERSION.SDK_INT >= 28) builder.setEstimatedNetworkBytes(size, 0)
         if (scheduler.schedule(builder.build()) != JobScheduler.RESULT_SUCCESS) {
             current.put("state", "failed").put("reason", "os-job-rejected"); save(context, current)
+        } else {
+            NativeAppUpdateNotification.sync(context, current)
         }
     }
     private fun cancel(context: Context, raw: JSONObject) {
@@ -310,8 +315,15 @@ object NativeAppUpdates {
             save(context, current); reconcile(context)
         }
     }
-    internal fun reconcile(context: Context) {
-        val current = load(context) ?: return
+    internal fun reconcile(context: Context, refreshNotification: Boolean = false) {
+        val current = try { load(context) } catch (error: Exception) {
+            NativeAppUpdateNotification.sync(context, null)
+            throw error
+        }
+        if (current == null) {
+            NativeAppUpdateNotification.sync(context, null)
+            return
+        }
         if (current.has("versionCode") && NativeAppUpdatePolicy.confirms(facts(info(context)), target(current))) {
             current.put("state", "installed-confirmed").put("reason", "installed-package-version-signer-confirmed"); save(context, current)
             apk(context, current.getString("operationId")).delete(); partial(context, current.getString("operationId")).delete()
@@ -333,10 +345,14 @@ object NativeAppUpdates {
                 current.put("state", "unknown").put("reason", "session-missing-installed-version-unconfirmed"); save(context, current)
             }
         }
-        if (state in setOf("queued", "downloading", "paused", "verifying")) {
+        if (state in downloadStates) {
             val job = (context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as JobScheduler).getPendingJob(JOB_ID)
-            if (job == null) { current.put("state", "unknown").put("reason", "os-download-job-missing"); save(context, current) }
+            if (job == null) {
+                current.put("state", "unknown").put("reason", "os-download-job-missing"); save(context, current)
+                return
+            }
         }
+        if (refreshNotification) NativeAppUpdateNotification.sync(context, current)
     }
     internal fun snapshot(context: Context): JSObject = synchronized(lock) {
         reconcile(context)

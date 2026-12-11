@@ -25,6 +25,7 @@
 		MobileReleaseSchedule,
 		type ReleaseScheduleState,
 	} from '$lib/features/mobile/release-schedule';
+	import { androidDownloadOffer, type AndroidDownloadOffer } from '$lib/features/mobile-v2/android-download-review';
 	import { formatMobileBytes } from '$lib/features/mobile-v2/helpers';
 	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
 	import {
@@ -36,13 +37,13 @@
 	import { resolveInstallPermissionReturnOutcome } from '$lib/services/mobile-permissions';
 	import { openExternalUrl } from '$lib/services/platform';
 	import type {
-		AndroidReleaseAsset,
 		AndroidUpdateState,
 		MobileRelease,
 		MobileReleaseChannel,
 		ReleasePreferences,
 	} from '$lib/types/mobile-release';
 	import MobileSubHeader from '../shared/MobileSubHeader.svelte';
+	import AndroidUpdateDialog from './AndroidUpdateDialog.svelte';
 
 	const RELEASES_URL = 'https://github.com/zerodenet/znet-sink/releases';
 	const CORE_RELEASES_URL = 'https://github.com/zerodenet/core/releases';
@@ -111,6 +112,13 @@
 	let fallbackAutoCheck = $state(false);
 	let awaitingInstallPermissionReturn = $state(false);
 	let installPermissionDeniedHint = $state<string | null>(null);
+	let downloadReview = $state.raw<AndroidDownloadOffer | null>(null);
+	let manualClientCheck = $state(false);
+	let confirmingDownload = $state(false);
+	let checkButton: HTMLButtonElement;
+	let reviewTrigger: HTMLButtonElement | null = null;
+	let initialHostRead: Promise<unknown> | undefined;
+	let reviewEpoch = 0;
 	let destroyed = false;
 
 	const currentVersionRaw = $derived((runtimeVersion ?? mobileApp.appVersion ?? '').trim() || null);
@@ -150,7 +158,7 @@
 			Boolean(preferenceState.operation?.reviewBinding),
 	);
 
-	const checking = $derived(catalogState.phase === 'checking');
+	const checking = $derived(manualClientCheck || catalogState.phase === 'checking');
 	const kernelChecking = $derived(kernelCatalogState.phase === 'checking');
 	const kernelRefreshAnimating = $derived(kernelChecking && kernelManualCheckRequested);
 	const kernelCatalog = $derived(kernelCatalogState.catalog);
@@ -249,19 +257,8 @@
 				),
 		),
 	);
-	const androidCanDownload = $derived(
-		Boolean(
-			isAndroid &&
-				androidReady &&
-				androidSnapshot &&
-				['idle', 'cancelled', 'failed', 'installed-confirmed'].includes(androidSnapshot.state),
-		),
-	);
-	const latestApkAsset = $derived.by<AndroidReleaseAsset | null>(() => {
-		const assets = latestRelease?.androidAssets;
-		if (!assets || assets.length === 0) return null;
-		return assets.find((a) => /arm64|universal/i.test(a.name)) ?? assets[0] ?? null;
-	});
+	const downloadOffer = $derived(currentDownloadOffer());
+	const reviewOpen = $derived(downloadReview !== null && downloadReview.key === downloadOffer?.key);
 	const downloadProgress = $derived.by(() => {
 		if (!androidSnapshot?.sizeBytes) return null;
 		const total = Number(androidSnapshot.sizeBytes);
@@ -297,6 +294,12 @@
 
 	const statusSummary = $derived.by(() => {
 		if (checking) return { tone: 'muted' as const, text: '正在检查更新…' };
+		if (confirmingDownload) {
+			return { tone: 'muted' as const, text: '正在请求下载…' };
+		}
+		if (isAndroid && (androidView.phase === 'unknown' || androidView.phase === 'error')) {
+			return { tone: 'error' as const, text: '暂无法确认更新状态，请重新检查' };
+		}
 		if (androidStatusText && androidSnapshot?.state !== 'idle' && androidSnapshot?.state !== 'cancelled') {
 			const tone =
 				androidSnapshot?.state === 'failed'
@@ -310,6 +313,7 @@
 			return { tone: 'error' as const, text: '检查更新失败，请检查网络后重试' };
 		}
 		if (catalogState.phase === 'ready' && catalogState.catalogCurrent) {
+			if (downloadOffer) return { tone: 'accent' as const, text: `发现新版本 v${downloadOffer.version}` };
 			if (comparison === 'available' && latestVersionLabel) {
 				return { tone: 'accent' as const, text: `发现新版本 ${latestVersionLabel}` };
 			}
@@ -328,6 +332,7 @@
 			androidSnapshot?.state === 'awaiting-user' ||
 			androidSnapshot?.state === 'store-managed' ||
 			androidActive ||
+			Boolean(downloadOffer) ||
 			(comparison === 'available' && Boolean(latestRelease)),
 	);
 
@@ -375,6 +380,7 @@
 
 	$effect(() => {
 		browser.select('client', activeChannel);
+		reviewEpoch++;
 	});
 
 	$effect(() => {
@@ -398,17 +404,57 @@
 		}
 	});
 
-	async function handleCheckUpdates() {
-		if (checking) return;
+	function currentDownloadOffer() {
+		if (!isAndroid || preferenceState.phase !== 'ready' || !preferenceState.snapshot ||
+			preferenceState.error ||
+			catalogState.phase !== 'ready' || !catalogState.catalogCurrent || !androidReady) return null;
+		return androidDownloadOffer(catalogState.catalog, activeChannel, androidSnapshot);
+	}
+
+	$effect(() => {
+		if (!downloadReview) return;
+		if (!reviewOpen || !downloadOffer) {
+			downloadReview = null;
+			return;
+		}
+		const timeout = setTimeout(() => { downloadReview = null; }, Math.max(0, downloadOffer.expiresAt - Date.now()));
+		return () => clearTimeout(timeout);
+	});
+
+	function reviewDownload(trigger: HTMLButtonElement, expected?: AndroidDownloadOffer | null) {
+		if (downloadReview || confirmingDownload) return;
+		const offer = currentDownloadOffer();
+		if (!offer || (expected !== undefined && offer.key !== expected?.key)) {
+			if (expected === undefined) mobileApp.showToast('更新信息已变化，请重新检查');
+			return;
+		}
+		reviewTrigger = trigger;
+		downloadReview = offer;
+	}
+
+	async function handleCheckUpdates(trigger: HTMLButtonElement) {
+		if (checking || confirmingDownload || downloadReview) return;
 		if (!isTauriRuntime) {
 			mobileApp.showToast('当前为浏览器预览，请在客户端内检查更新');
 			return;
 		}
-		await browser.check();
-		if (destroyed) return;
-		void schedule.read();
-		if (isAndroid) {
-			void androidOwner.read();
+		manualClientCheck = true;
+		try {
+			await initialHostRead;
+			if (destroyed || document.visibilityState === 'hidden') return;
+			const epoch = reviewEpoch;
+			const channel = activeChannel;
+			browser.select('client', channel);
+			const checked = await browser.check();
+			if (destroyed) return;
+			void schedule.read();
+			if (!isAndroid) return;
+			await androidOwner.read();
+			if (destroyed || epoch !== reviewEpoch || !checked) return;
+			// A scheduler/cache wake is never permission to open a new review.
+			reviewDownload(trigger, androidDownloadOffer(checked, channel, androidSnapshot));
+		} finally {
+			manualClientCheck = false;
 		}
 	}
 
@@ -495,11 +541,20 @@
 		}
 	}
 
-	async function handleDownloadApk() {
-		if (!latestRelease || !latestApkAsset || !androidCanDownload || !catalogState.catalogCurrent) {
-			return;
+	async function confirmDownload() {
+		const reviewed = downloadReview;
+		// Consume the intent synchronously, before any await or second tap.
+		downloadReview = null;
+		if (confirmingDownload || !reviewed || reviewed.key !== currentDownloadOffer()?.key) return;
+		confirmingDownload = true;
+		const epoch = reviewEpoch;
+		try {
+			await androidOwner.read();
+			if (destroyed || epoch !== reviewEpoch || reviewed.key !== currentDownloadOffer()?.key) return;
+			await androidOwner.download(reviewed.channel, reviewed.tag, reviewed.asset, createOperationId());
+		} finally {
+			confirmingDownload = false;
 		}
-		await androidOwner.download(activeChannel, latestRelease.tagName, latestApkAsset, createOperationId());
 	}
 
 	async function handleRequestInstallPermission() {
@@ -549,7 +604,7 @@
 		let pollTimer: ReturnType<typeof setInterval> | null = null;
 
 		if (isTauriRuntime) {
-			void Promise.allSettled([getVersion(), getMobilePlatformSnapshot()]).then(([verRes, platRes]) => {
+			const platformRead = Promise.allSettled([getVersion(), getMobilePlatformSnapshot()]).then(([verRes, platRes]) => {
 				if (destroyed) return;
 				if (verRes.status === 'fulfilled' && verRes.value.trim()) {
 					runtimeVersion = verRes.value.trim();
@@ -561,12 +616,18 @@
 					}
 				}
 			});
-			void preferences.read();
+			initialHostRead = Promise.all([platformRead, preferences.read()]);
 			void schedule.read();
 			void kernelBrowser.check();
 
-			void listen('mobile-release:schedule-updated', () => {
-				if (!destroyed) void schedule.read();
+			void listen('mobile-release:schedule-updated', async () => {
+				if (destroyed) return;
+				await schedule.read();
+				if (!destroyed && scheduleState.phase === 'ready' && scheduleState.snapshot?.clientChannel !== activeChannel) {
+					reviewEpoch++;
+					downloadReview = null;
+					void preferences.read();
+				}
 			})
 				.then((stop) => {
 					if (destroyed) stop();
@@ -588,7 +649,12 @@
 		}
 
 		const handleReturnToForeground = () => {
-			if (destroyed || !isTauriRuntime || document.visibilityState === 'hidden') return;
+			if (destroyed || !isTauriRuntime) return;
+			if (document.visibilityState === 'hidden') {
+				reviewEpoch++;
+				downloadReview = null;
+				return;
+			}
 			void schedule.read();
 			void preferences.read();
 			if (isAndroid) {
@@ -741,11 +807,12 @@
 		</div>
 		<Card variant="mobile" class="mx-4 mb-0">
 			<button
+				bind:this={checkButton}
 				data-slot="surface-button"
 				type="button"
-				disabled={checking}
+				disabled={checking || confirmingDownload}
 				class="flex min-h-[52px] w-full items-center gap-3 px-4 py-2.5 text-left text-[16px] leading-[22px] font-normal tracking-normal text-m-blue-text transition-colors duration-150 active:bg-m-bg/60 disabled:cursor-not-allowed disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
-				onclick={() => void handleCheckUpdates()}
+				onclick={(event) => void handleCheckUpdates(event.currentTarget)}
 			>
 				<svg
 					xmlns="http://www.w3.org/2000/svg"
@@ -833,18 +900,19 @@
 					>
 						取消下载
 					</button>
-				{:else if comparison === 'available' && latestRelease}
-					{#if isAndroid && latestApkAsset && androidCanDownload && catalogState.catalogCurrent}
+				{:else if downloadOffer || comparison === 'available' && latestRelease}
+					{#if downloadOffer}
 						<button
 							data-slot="surface-button"
 							type="button"
 							class="inline-flex min-h-[50px] w-full items-center justify-center gap-2 rounded-[var(--m-r-cta)] bg-m-accent-solid px-4 text-[16px] leading-[22px] font-semibold text-white transition-opacity duration-150 active:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
-							onclick={() => void handleDownloadApk()}
+							disabled={manualClientCheck || confirmingDownload}
+							onclick={(event) => reviewDownload(event.currentTarget)}
 						>
 							<Download size={18} strokeWidth={1.75} aria-hidden="true" />
-							<span>下载并安装</span>
+							<span>下载更新</span>
 						</button>
-					{:else if isTauriRuntime}
+					{:else if isTauriRuntime && latestRelease}
 						<button
 							data-slot="surface-button"
 							type="button"
@@ -856,7 +924,7 @@
 						</button>
 					{:else}
 						<a
-							href={latestRelease.releaseUrl || RELEASES_URL}
+							href={latestRelease?.releaseUrl || RELEASES_URL}
 							target="_blank"
 							rel="noopener noreferrer"
 							class="inline-flex min-h-[48px] w-full items-center justify-center gap-1.5 rounded-[var(--m-r-cta)] bg-m-blue-soft px-4 text-[15px] leading-[20px] font-medium text-m-blue-text transition-opacity duration-150 active:opacity-70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
@@ -1242,3 +1310,14 @@
 		{/if}
 	</div>
 </div>
+
+<AndroidUpdateDialog
+	offer={reviewOpen ? downloadReview : null}
+	cancel={() => { downloadReview = null; }}
+	confirm={() => void confirmDownload()}
+	restoreFocus={() => {
+		const trigger = reviewTrigger;
+		if (trigger?.isConnected && !trigger.disabled) trigger.focus();
+		else checkButton?.focus();
+	}}
+/>
