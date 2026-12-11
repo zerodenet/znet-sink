@@ -284,6 +284,7 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         system_proxy_commands::system_proxy_status,
         kernel_version_commands::kernel_list_versions,
         kernel_version_commands::kernel_install_version,
+        kernel_version_commands::kernel_switch_executable,
         kernel_version_commands::kernel_detect_version,
         gui_core_commands::gui_network_probe,
         gui_core_commands::gui_log_paths,

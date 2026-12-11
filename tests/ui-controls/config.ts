@@ -137,11 +137,16 @@ export const getAppConfig = async () => {
   if (panel === 'kernel') return { core: { kernel: 'zero', executablePath: '/fixture/zero', networkProbeUrls: ['https://example.test'] } };
   return getTunConfig();
 };
-export const getCoreConfigSnapshot = async (): Promise<CoreKernelInfo> => ({ kernel:'zero', executableExists:true, executablePath:'/fixture/zero', recommendedInstallDir:'/fixture', hasActiveConfig:true, warnings:[] });
+import { getFixtureKernelState } from './kernel-version';
+export const getCoreConfigSnapshot = async (): Promise<CoreKernelInfo> => {
+  const kernel = getFixtureKernelState();
+  const fileName = kernel.executablePath.split(/[\\/]/).pop() ?? 'zero';
+  return { kernel:'zero', executableExists:true, executablePath:kernel.executablePath, fileName, recommendedInstallDir:'/fixture', hasActiveConfig:true, warnings:[] };
+};
 export const getCoreProcessStatus = async () => ({ state:isDesktopGuideFixture() ? 'stopped' : 'running' });
 import { capabilityFixture, healthFixture } from './kernel-capabilities';
 const isCapabilitiesPanel = () => new URLSearchParams(location.search).get('panel') === 'capabilities';
-export const getGuiCoreHealth = async () => isCapabilitiesPanel() ? healthFixture() : ({ engineVersion:'0.0.17-rc.1' });
+export const getGuiCoreHealth = async () => isCapabilitiesPanel() ? healthFixture() : ({ engineVersion: getFixtureKernelState().runningVersion });
 export const updateAppConfig = async (input?: unknown) => {
   if (new URLSearchParams(location.search).get('panel') === 'dns') {
     const patch = input as import('../../src/lib/types/app-config').AppConfigPatch;

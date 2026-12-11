@@ -202,6 +202,7 @@ pub fn requires_desktop_host(command: &str) -> bool {
                 | "gui_tun_recover"
                 | "core_download_latest"
                 | "kernel_install_version"
+                | "kernel_switch_executable"
                 | "kernel_detect_version"
                 | "platform_open_path"
                 | "platform_reveal_path"

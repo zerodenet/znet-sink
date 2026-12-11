@@ -39,6 +39,14 @@ export interface KernelInstallResult {
   message: string;
 }
 
+export interface KernelLocalSwitchResult {
+  success: boolean;
+  executablePath: string;
+  version?: string;
+  restarted: boolean;
+  message: string;
+}
+
 export interface KernelVersionDetect {
   version?: string;
   source: string;

@@ -22,6 +22,7 @@ export const guiState = $state({
   isSwitchingTun: false,
   tunStatus: { configSource: mode === 'profile' ? 'profile' : 'app', configSourceName: '测试配置' },
   refreshTunStatus: async () => {},
+  refreshAll: async () => {},
   refreshNodeStateAfterConfigChange: async () => {},
   moduleDiagnostics: () => [
     {

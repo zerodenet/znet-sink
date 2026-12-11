@@ -2,7 +2,9 @@ use tauri::State;
 
 use crate::errors::AppResult;
 use crate::models::app_config::AppCoreConfig;
-use crate::models::kernel_version::{KernelInstallResult, KernelVersionDetect, KernelVersionList};
+use crate::models::kernel_version::{
+    KernelInstallResult, KernelLocalSwitchResult, KernelVersionDetect, KernelVersionList,
+};
 use crate::services::kernel_manager;
 use crate::state::app_state::AppState;
 
@@ -53,6 +55,25 @@ pub async fn kernel_install_version(
     // global operation lock across the multi-minute HTTP download and extract.
     let _operation = state.proxy_config_operation().lock().await;
     upgrade::apply(app, state.inner(), outcome).await
+}
+
+#[tauri::command]
+pub async fn kernel_switch_executable(
+    state: State<'_, AppState>,
+    executable_path: String,
+    app: tauri::AppHandle,
+) -> AppResult<KernelLocalSwitchResult> {
+    let raw_path = executable_path;
+    let (resolved_path, detected_version) = tauri::async_runtime::spawn_blocking(move || {
+        kernel_manager::validate_local_executable(&raw_path)
+    })
+    .await
+    .map_err(|e| {
+        crate::errors::AppError::internal(format!("kernel validation thread panicked: {e}"))
+    })??;
+
+    let _operation = state.proxy_config_operation().lock().await;
+    upgrade::switch_local(app, state.inner(), resolved_path, detected_version).await
 }
 
 #[tauri::command]
