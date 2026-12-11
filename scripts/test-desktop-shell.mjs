@@ -200,11 +200,12 @@ assert.ok(
     overviewTab.includes('configurationOptions(configurations)') &&
     overviewTab.includes('<Select.Root') &&
     overviewTab.includes('class="lite-proxy-segment"') &&
-    overviewTab.includes('class="lite-power-orbit"') &&
-    overviewTab.includes('class="lite-traffic-ring"') &&
+    overviewTab.includes('class="lite-hero"') &&
+    overviewTab.includes('class="lite-traffic-bar"') &&
+    overviewTab.includes('class="lite-scroll"') &&
     overviewTab.includes('onclick={() => powerOn ? guiState.disconnect() : guiState.connect()}') &&
     !overviewTab.includes('class="lite-chart"'),
-  'Lite Overview should keep the graphical power surface, mode selector, and narrow subscription source chooser',
+  'Lite Overview should keep the unified power hero card, full-width scroll host, mode selector, and narrow subscription source chooser',
 );
 assert.ok(
   proxyConfigCommands.includes('pub async fn proxy_config_set_active') &&

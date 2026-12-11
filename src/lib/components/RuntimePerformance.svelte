@@ -103,21 +103,18 @@
 
 <style>
   .runtime-lite {
-    width: min(100%, 720px);
-    min-height: 22px;
-    margin: 0 auto;
-    padding: 0 4px;
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
+    min-width: 0;
+    max-width: 100%;
     color: var(--muted-foreground);
   }
 
   .runtime-lite-metrics {
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    justify-content: center;
+    flex-wrap: wrap;
+    gap: 4px 6px;
     max-width: 100%;
     min-width: 0;
   }
@@ -132,19 +129,13 @@
     align-items: baseline;
     gap: 4px;
     min-width: 0;
-    padding: 0 12px;
     white-space: nowrap;
   }
 
   .runtime-lite-metric:not(:last-child)::after {
-    content: '';
-    position: absolute;
-    top: 50%;
-    right: 0;
-    width: 1px;
-    height: 10px;
-    transform: translateY(-50%);
-    background: color-mix(in srgb, var(--border) 72%, transparent);
+    content: '·';
+    margin-left: 6px;
+    color: color-mix(in srgb, var(--muted-foreground) 60%, transparent);
   }
 
   .runtime-lite-metric small {
@@ -158,7 +149,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     font-family: var(--font-mono, monospace);
-    font-size: 11.5px;
+    font-size: 11px;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     color: var(--foreground);
@@ -171,9 +162,5 @@
 
   .runtime-lite-state.error {
     color: var(--destructive);
-  }
-
-  @media (max-width: 640px) {
-    .runtime-lite-metric { padding: 0 9px; gap: 3px; }
   }
 </style>

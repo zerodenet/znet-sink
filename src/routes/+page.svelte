@@ -258,15 +258,9 @@
   <TitleBar />
 
   <!-- Nav header: 38px -->
-  <div class="flex-shrink-0 px-5 pt-2 pb-1.5">
+  <div class="flex-shrink-0 px-5 pt-2 pb-1">
     <AppHeader />
   </div>
-
-  <!-- Separator -->
-  <div
-    class="flex-shrink-0 mx-5"
-    style="height: 1px; background: var(--border);"
-  ></div>
 
   <!-- Main content area -->
   <div class="flex-1 min-h-0 px-3 sm:px-5 py-2.5 sm:py-3.5 flex flex-col overflow-hidden">

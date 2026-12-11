@@ -15,6 +15,7 @@
   import { resolveEffectiveNodeSelection } from '$lib/components/tabs/nodes-view-model';
   import * as toast from '$lib/services/toast.svelte';
   import OverviewController from '$lib/components/overview/OverviewController.svelte';
+  import RuntimePerformance from '$lib/components/RuntimePerformance.svelte';
   import SystemProxyRecovery from '$lib/components/core/SystemProxyRecovery.svelte';
   import { buildOverview, capturePresentation, trafficUnavailableReason } from '$lib/components/overview/model';
   import * as SegmentedControl from '$lib/components/AppSegmentedControl';
@@ -220,6 +221,17 @@
   const capture = $derived(capturePresentation(model, systemProxyEnabled, guiState.isTunEnabled, guiState.isTunDesiredEnabled, isPowerBusy));
   const liteConnected = $derived(capture.healthy);
   const powerOn = $derived(capture.powerOn && !guiState.hasUnmanagedSystemProxy);
+  const liteStatusTitle = $derived(
+    isPowerBusy
+      ? '正在切换…'
+      : liteConnected
+        ? '代理已开启'
+        : capture.warning && capture.powerOn
+          ? '接管部分异常'
+          : capture.failed
+            ? '代理连接异常'
+            : '代理未开启',
+  );
   const hasConfig = $derived(guiState.configNodes.length > 0 || guiState.proxyMode != null);
   const hasNodes = $derived(guiState.policyGroups.length > 0 || guiState.configNodes.length > 0);
   const activeEntry = $derived(configurations.find(entry => entry.id === activeConfigId) ?? null);
@@ -350,120 +362,84 @@
 
 {:else}
   <!-- ============ LITE MODE ============ -->
+  <div class="lite-scroll">
   <div class="lite-root animate-fade-in">
-    <div class="lite-main">
-      <div
-        class="lite-power-orbit"
-        class:on={liteConnected}
-        class:idle={!liteConnected}
-        class:partial={capture.warning && capture.powerOn}
-        class:unsupported={!!trafficUnavailable}
-      >
-        <div
-          class="lite-total-traffic lite-metric-help lite-metric-help-below"
-          data-tooltip={trafficUnavailable ?? `内核累计总流量 ${trafficTotalLabel}`}
-        >
-          <span class="sr-only">内核累计总流量：</span>
-          <strong>{trafficTotalLabel}</strong>
+    <section
+      class="lite-hero"
+      class:on={liteConnected}
+      class:idle={!liteConnected}
+      class:partial={capture.warning && capture.powerOn}
+      class:failed={capture.failed && !isPowerBusy}
+      class:unsupported={!!trafficUnavailable}
+    >
+      <div class="lite-hero-header">
+        <div class="lite-hero-main">
+          <button data-slot="surface-button"
+            class="lite-power"
+            data-desktop-guide-target="connect"
+            class:on={liteConnected}
+            class:partial={capture.warning && capture.powerOn}
+            class:failed={capture.failed}
+            class:connecting={isPowerBusy}
+            onclick={() => powerOn ? guiState.disconnect() : guiState.connect()}
+            disabled={isPowerBusy || (powerOn ? !guiState.canDisconnect : (model.stale || !guiState.canConnect))}
+            aria-label={powerOn ? '关闭代理' : (guiState.hasUnmanagedSystemProxy ? '接管系统代理' : '开启代理')}
+            title={powerOn ? '关闭系统代理与 TUN，并取消自动恢复' : (guiState.hasUnmanagedSystemProxy ? '接管外部系统代理并开启 TUN' : (guiState.blockingIssues[0] ?? '开启系统代理与 TUN'))}
+          >
+            {#if isPowerBusy}
+              <LoaderCircle size={22} class="lite-recovery-spin" aria-hidden="true" />
+            {:else}
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M18.36 6.64a9 9 0 1 1-12.73 0"/>
+                <line x1="12" y1="2" x2="12" y2="12"/>
+              </svg>
+            {/if}
+          </button>
+
+          <div class="lite-capture-state" role="status" aria-label="代理运行状态">
+            <div class="lite-status-row">
+              <strong class="lite-status-title">{liteStatusTitle}</strong>
+              <span class="lite-capture-badge" class:healthy={capture.healthy && !isPowerBusy} class:warning={capture.warning} class:failed={capture.failed && !isPowerBusy}>
+                {#if isPowerBusy}<LoaderCircle class="h-3 w-3 lite-recovery-spin" />
+                {:else if capture.warning}<CircleAlert class="h-3 w-3" />
+                {:else if capture.healthy}<Check class="h-3 w-3" />
+                {:else}<Power class="h-3 w-3" />{/if}
+                <span>{capture.label}</span>
+              </span>
+            </div>
+            <RuntimePerformance mode="lite" />
+          </div>
         </div>
 
-        <div
-          class="lite-traffic-ring"
-          class:flowing={currentUp > 0.001 || currentDown > 0.001}
-          style={trafficRingStyle}
-          aria-hidden="true"
-        ></div>
-
-        <div class="lite-traffic-totals">
-          <span
-            class="lite-total-up lite-metric-help"
-            data-tooltip={trafficUnavailable ?? `内核累计上行 ${trafficUpLabel}`}
-          >
-            <span class="sr-only">内核累计上行：</span>
-            <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="2 7 6 3 10 7"/></svg>
-            <span>{trafficUpLabel}</span>
-          </span>
-          <span
-            class="lite-total-down lite-metric-help"
-            data-tooltip={trafficUnavailable ?? `内核累计下行 ${trafficDownLabel}`}
-          >
-            <span class="sr-only">内核累计下行：</span>
-            <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="2 5 6 9 10 5"/></svg>
-            <span>{trafficDownLabel}</span>
-          </span>
-        </div>
-
-        <button data-slot="surface-button"
-          class="lite-power"
-          data-desktop-guide-target="connect"
-          class:on={liteConnected}
-          class:partial={capture.warning && capture.powerOn}
-          class:failed={capture.failed}
-          class:connecting={isPowerBusy}
-          onclick={() => powerOn ? guiState.disconnect() : guiState.connect()}
-          disabled={isPowerBusy || (powerOn ? !guiState.canDisconnect : (model.stale || !guiState.canConnect))}
-          aria-label={powerOn ? '关闭代理' : (guiState.hasUnmanagedSystemProxy ? '接管系统代理' : '开启代理')}
-          title={powerOn ? '关闭系统代理与 TUN，并取消自动恢复' : (guiState.hasUnmanagedSystemProxy ? '接管外部系统代理并开启 TUN' : (guiState.blockingIssues[0] ?? '开启系统代理与 TUN'))}
-        >
-          {#if isPowerBusy}
-            <LoaderCircle size={28} class="lite-recovery-spin" aria-hidden="true" />
-          {:else}
-            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M18.36 6.64a9 9 0 1 1-12.73 0"/>
-              <line x1="12" y1="2" x2="12" y2="12"/>
-            </svg>
+        <div class="lite-hero-actions">
+          {#if guiState.isTunEnabled}
+            <Button variant="outline" size="sm" class="lite-recovery-button" onclick={recoverNetwork}
+              disabled={isPowerBusy} aria-busy={recovering || guiState.isSwitchingTun}
+              aria-label="立即重试 TUN 网络恢复" title="重新检查并恢复 TUN 路由">
+              {#if recovering || guiState.isSwitchingTun}<LoaderCircle class="h-3.5 w-3.5 lite-recovery-spin" />
+              {:else}<RefreshCw class="h-3.5 w-3.5" />{/if}
+              <span>{recovering || guiState.isSwitchingTun ? '恢复中…' : '重试恢复'}</span>
+            </Button>
           {/if}
-        </button>
-
-        <div class="lite-live-rates">
-          <span
-            class="lite-live-up lite-metric-help"
-            data-tooltip={trafficUnavailable ?? `实时上传速率 ${formatSpeed(currentUp)}`}
-          >
-            <span class="sr-only">实时上传速率：</span>
-            <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="2 7 6 3 10 7"/></svg>
-            <span>{!trafficUnavailable ? formatSpeed(currentUp) : '—'}</span>
-          </span>
-          <span
-            class="lite-live-down lite-metric-help"
-            data-tooltip={trafficUnavailable ?? `实时下载速率 ${formatSpeed(currentDown)}`}
-          >
-            <span class="sr-only">实时下载速率：</span>
-            <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="2 5 6 9 10 5"/></svg>
-            <span>{!trafficUnavailable ? formatSpeed(currentDown) : '—'}</span>
-          </span>
+          <SystemProxyRecovery label="重置代理" class="lite-recovery-button" busy={isPowerBusy} />
         </div>
       </div>
-    </div>
 
-    <div class="lite-capture-state" role="status" aria-label="代理运行状态">
-      <div class="lite-capture-toolbar">
-        <span class="lite-capture-badge" class:healthy={capture.healthy && !isPowerBusy} class:warning={capture.warning} class:failed={capture.failed && !isPowerBusy}>
-          {#if isPowerBusy}<LoaderCircle class="h-3.5 w-3.5 lite-recovery-spin" />
-          {:else if capture.warning}<CircleAlert class="h-3.5 w-3.5" />
-          {:else if capture.healthy}<Check class="h-3.5 w-3.5" />
-          {:else}<Power class="h-3.5 w-3.5" />{/if}
-          <span>{capture.label}</span>
-        </span>
-        {#if guiState.isTunEnabled}
-          <Button variant="outline" size="sm" class="lite-recovery-button" onclick={recoverNetwork}
-            disabled={isPowerBusy} aria-busy={recovering || guiState.isSwitchingTun}
-            aria-label="立即重试 TUN 网络恢复" title="重新检查并恢复 TUN 路由">
-            {#if recovering || guiState.isSwitchingTun}<LoaderCircle class="h-3.5 w-3.5 lite-recovery-spin" />
-            {:else}<RefreshCw class="h-3.5 w-3.5" />{/if}
-            <span>{recovering || guiState.isSwitchingTun ? '恢复中…' : '重试恢复'}</span>
-          </Button>
-        {/if}
-        <SystemProxyRecovery label="重置代理" class="lite-recovery-button" busy={isPowerBusy} />
-      </div>
       {#if recoveryFeedback}
         <small class="lite-recovery-feedback" class:success={recoveryFeedback.ok} class:error={!recoveryFeedback.ok} role={recoveryFeedback.ok ? 'status' : 'alert'}>
-          {#if recoveryFeedback.ok}<Check class="h-3 w-3" />{:else}<CircleAlert class="h-3 w-3" />{/if}
+          {#if recoveryFeedback.ok}<Check class="h-3.5 w-3.5" />{:else}<CircleAlert class="h-3.5 w-3.5" />{/if}
           <span>{recoveryFeedback.message}</span>
         </small>
       {:else if guiState.liteConnectError && !isPowerBusy && !capture.healthy}
-        <small class="lite-recovery-feedback error" role="alert">{guiState.liteConnectError}</small>
-      {:else if capture.warning}<small class="lite-capture-detail">{guiState.connectionError || guiState.tunStatusError || guiState.tunStatus?.lastError || model.egress.issue?.detail || `系统代理：${model.proxy} · TUN：${model.tunLabel}`}</small>
+        <small class="lite-recovery-feedback error" role="alert">
+          <CircleAlert class="h-3.5 w-3.5" />
+          <span>{guiState.liteConnectError}</span>
+        </small>
+      {:else if capture.warning}
+        <small class="lite-capture-detail" class:failed={capture.failed}>
+          <CircleAlert class="h-3.5 w-3.5" />
+          <span>{guiState.connectionError || guiState.tunStatusError || guiState.tunStatus?.lastError || model.egress.issue?.detail || `系统代理：${model.proxy} · TUN：${model.tunLabel}`}</span>
+        </small>
       {:else if liteBlockingReason}
         <small class="lite-blocking-hint">
           <span>{liteBlockingReason}</span>
@@ -477,7 +453,69 @@
           </button>
         </small>
       {/if}
-    </div>
+
+      <div class="lite-traffic-band">
+        <div class="lite-traffic-row">
+          <div class="lite-traffic-group">
+            <span class="lite-traffic-caption">实时速率</span>
+            <div class="lite-live-rates">
+              <span
+                class="lite-live-up lite-metric-help"
+                data-tooltip={trafficUnavailable ?? `实时上传速率 ${formatSpeed(currentUp)}`}
+              >
+                <span class="sr-only">实时上传速率：</span>
+                <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="2 7 6 3 10 7"/></svg>
+                <span>{!trafficUnavailable ? formatSpeed(currentUp) : '—'}</span>
+              </span>
+              <span
+                class="lite-live-down lite-metric-help"
+                data-tooltip={trafficUnavailable ?? `实时下载速率 ${formatSpeed(currentDown)}`}
+              >
+                <span class="sr-only">实时下载速率：</span>
+                <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="2 5 6 9 10 5"/></svg>
+                <span>{!trafficUnavailable ? formatSpeed(currentDown) : '—'}</span>
+              </span>
+            </div>
+          </div>
+
+          <div class="lite-traffic-group lite-traffic-group-end">
+            <span class="lite-traffic-caption">累计流量</span>
+            <div class="lite-traffic-totals">
+              <span
+                class="lite-total-traffic lite-metric-help"
+                data-tooltip={trafficUnavailable ?? `内核累计总流量 ${trafficTotalLabel}`}
+              >
+                <span class="sr-only">内核累计总流量：</span>
+                <strong>{trafficTotalLabel}</strong>
+              </span>
+              <span
+                class="lite-total-up lite-metric-help"
+                data-tooltip={trafficUnavailable ?? `内核累计上行 ${trafficUpLabel}`}
+              >
+                <span class="sr-only">内核累计上行：</span>
+                <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="2 7 6 3 10 7"/></svg>
+                <span>{trafficUpLabel}</span>
+              </span>
+              <span
+                class="lite-total-down lite-metric-help"
+                data-tooltip={trafficUnavailable ?? `内核累计下行 ${trafficDownLabel}`}
+              >
+                <span class="sr-only">内核累计下行：</span>
+                <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="2 5 6 9 10 5"/></svg>
+                <span>{trafficDownLabel}</span>
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div
+          class="lite-traffic-bar"
+          class:flowing={currentUp > 0.001 || currentDown > 0.001}
+          style={trafficRingStyle}
+          aria-hidden="true"
+        ></div>
+      </div>
+    </section>
 
     <div class="lite-mode-block">
       <span class="lite-section-label">代理模式</span>
@@ -597,307 +635,430 @@
       {/if}
     </div>
   </div>
+  </div>
 {/if}
 
 <style>
-  .lite-capture-state { display:flex; align-items:center; flex-direction:column; gap:7px; padding:2px 8px 4px; text-align:center; font-size:11px; color:var(--muted-foreground); }
-  .lite-capture-toolbar { display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:8px; }
-  .lite-capture-badge { display:inline-flex; align-items:center; gap:5px; min-height:26px; padding:3px 10px; border:1px solid transparent; border-radius:999px; background:var(--muted); font-weight:500; }
-  .lite-capture-badge.healthy { color:var(--success); background:color-mix(in srgb,var(--success) 10%,transparent); border-color:transparent; }
-  .lite-capture-badge.warning { color:#b45309; background:color-mix(in srgb,var(--warning) 10%,transparent); border-color:transparent; }
-  .lite-capture-badge.failed { color:#b91c1c; background:color-mix(in srgb,var(--destructive) 9%,transparent); border-color:transparent; }
-  :global(.lite-recovery-button) { min-width:92px; transition:border-color .15s ease, background .15s ease, color .15s ease; }
-  :global(.lite-recovery-button:hover:not(:disabled)) { border-color:color-mix(in srgb,var(--foreground) 22%,var(--border)); background:var(--muted); }
-  :global(.lite-recovery-button:active:not(:disabled)) { transform:scale(.98); }
-  :global(.lite-recovery-button:disabled) { cursor:not-allowed; }
-  :global(.lite-recovery-button[aria-busy='true']) { cursor:wait; }
-  :global(.lite-recovery-spin) { animation:spin .8s linear infinite; }
-  .lite-capture-state small { font-size:11px; line-height:1.5; overflow-wrap:anywhere; max-width:min(100%,440px); }
-  .lite-blocking-hint { display:inline-flex; align-items:center; flex-wrap:wrap; justify-content:center; gap:6px; color:var(--muted-foreground); }
-  .lite-inline-action { color:var(--accent-foreground); font-weight:600; text-decoration:underline; text-underline-offset:2px; cursor:pointer; }
-  .lite-inline-action:hover { opacity:0.85; }
-  .lite-node-delay { flex-shrink:0; padding:2px 7px; border-radius:999px; background:color-mix(in srgb,var(--success) 12%,transparent); color:var(--success); font-family:var(--font-mono,monospace); font-size:11px; font-weight:600; font-variant-numeric:tabular-nums; }
-  .lite-capture-detail { color:var(--warning); }
-  .lite-recovery-feedback { display:flex; align-items:flex-start; justify-content:center; gap:5px; }
-  .lite-recovery-feedback :global(svg) { flex-shrink:0; margin-top:1px; }
-  .lite-recovery-feedback.success { color:var(--success); }
-  .lite-recovery-feedback.error { color:var(--destructive); }
-  .lite-mode-error { margin:0; font-size:11px; color:var(--destructive); }
   @property --traffic-up-share {
     syntax: '<percentage>';
     inherits: false;
     initial-value: 50%;
   }
 
+  .lite-scroll {
+    width: 100%;
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+
   .lite-root {
     width: 100%;
     max-width: 720px;
     margin: 0 auto;
-    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 8px 0 16px;
+  }
+
+  .lite-hero {
     display: flex;
     flex-direction: column;
     gap: 12px;
-    overflow-y: auto;
-    overflow-x: hidden;
-    min-height: 0;
-    padding: 2px 0 8px;
+    padding: 16px 18px 14px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    transition: border-color 0.18s ease;
   }
 
-  .lite-main {
-    min-height: 210px;
+  .lite-hero.partial {
+    border-color: color-mix(in srgb, var(--warning) 34%, var(--border));
+  }
+
+  .lite-hero.failed {
+    border-color: color-mix(in srgb, var(--destructive) 32%, var(--border));
+  }
+
+  .lite-hero-header {
     display: flex;
-    align-items: flex-start;
-    justify-content: center;
-    flex-shrink: 0;
-    padding-top: 2px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
   }
 
-  .lite-power-orbit {
+  .lite-hero-main {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .lite-power {
     position: relative;
-    width: 240px;
-    height: 184px;
     display: flex;
     align-items: center;
     justify-content: center;
+    width: 52px;
+    height: 52px;
+    border-radius: 14px;
+    border: 1.5px solid color-mix(in srgb, var(--foreground) 16%, var(--border));
+    background: var(--muted);
+    color: var(--foreground);
+    cursor: pointer;
     flex-shrink: 0;
-    overflow: visible;
+    transition: transform 0.14s ease, border-color 0.16s ease, background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+  }
+
+  .lite-power:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--primary) 65%, var(--border));
+    background: color-mix(in srgb, var(--primary) 10%, var(--card));
+    color: var(--primary);
+  }
+
+  .lite-power:active:not(:disabled) { transform: scale(0.96); }
+  .lite-power:disabled { opacity: 0.48; cursor: not-allowed; }
+  .lite-power:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+
+  .lite-power.on {
+    border-color: color-mix(in srgb, var(--success) 52%, var(--border));
+    background: color-mix(in srgb, var(--success) 12%, var(--card));
+    color: var(--success);
+  }
+
+  .lite-power.on:hover:not(:disabled) {
+    border-color: color-mix(in srgb, var(--destructive) 50%, var(--border));
+    background: color-mix(in srgb, var(--destructive) 9%, var(--card));
+    color: var(--destructive);
+  }
+
+  .lite-power.partial {
+    color: var(--warning, #d97706);
+    border-color: color-mix(in srgb, var(--warning, #d97706) 55%, var(--border));
+    background: color-mix(in srgb, var(--warning, #d97706) 10%, var(--card));
+  }
+
+  .lite-power.failed {
+    color: var(--destructive);
+    border-color: color-mix(in srgb, var(--destructive) 55%, var(--border));
+    background: color-mix(in srgb, var(--destructive) 9%, var(--card));
+  }
+
+  .lite-power.connecting {
+    border-color: color-mix(in srgb, var(--warning, #f59e0b) 52%, var(--border));
+    background: color-mix(in srgb, var(--warning, #f59e0b) 10%, var(--card));
+    color: var(--warning, #d97706);
+  }
+
+  :global(.dark) .lite-power.on {
+    color: #4ade80;
+    border-color: rgba(74, 222, 128, 0.42);
+    background: rgba(22, 163, 74, 0.16);
+  }
+
+  :global(.dark) .lite-power.on:hover:not(:disabled) {
+    color: #f87171;
+    border-color: rgba(248, 113, 113, 0.45);
+    background: rgba(220, 38, 38, 0.16);
+  }
+
+  .lite-capture-state {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 5px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .lite-status-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .lite-status-title {
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.25;
+    color: var(--foreground);
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+  }
+
+  .lite-capture-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 22px;
+    padding: 2px 8px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    background: var(--muted);
+    color: var(--muted-foreground);
+    font-size: 11px;
+    font-weight: 500;
+    max-width: 100%;
+  }
+
+  .lite-capture-badge.healthy {
+    color: var(--success);
+    background: color-mix(in srgb, var(--success) 11%, transparent);
+  }
+
+  .lite-capture-badge.warning {
+    color: #8a5300;
+    background: color-mix(in srgb, var(--warning) 14%, transparent);
+  }
+
+  :global(.dark) .lite-capture-badge.warning {
+    color: #f5c36b;
+  }
+
+  .lite-capture-badge.failed {
+    color: #b4233b;
+    background: color-mix(in srgb, var(--destructive) 11%, transparent);
+  }
+
+  :global(.dark) .lite-capture-badge.failed {
+    color: #ff899a;
+  }
+
+  .lite-hero-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  :global(.lite-recovery-button) {
+    min-width: 88px;
+    transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+  }
+  :global(.lite-recovery-button:hover:not(:disabled)) {
+    border-color: color-mix(in srgb, var(--foreground) 22%, var(--border));
+    background: var(--muted);
+  }
+  :global(.lite-recovery-button:active:not(:disabled)) { transform: scale(0.98); }
+  :global(.lite-recovery-button:disabled) { cursor: not-allowed; }
+  :global(.lite-recovery-button[aria-busy='true']) { cursor: wait; }
+  :global(.lite-recovery-spin) { animation: spin 0.8s linear infinite; }
+
+  .lite-recovery-feedback,
+  .lite-capture-detail,
+  .lite-blocking-hint {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    font-size: 11.5px;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .lite-recovery-feedback :global(svg),
+  .lite-capture-detail :global(svg) {
+    flex-shrink: 0;
+    margin-top: 1px;
+  }
+
+  .lite-recovery-feedback.success {
+    color: var(--success);
+    background: color-mix(in srgb, var(--success) 9%, transparent);
+  }
+
+  .lite-recovery-feedback.error {
+    color: var(--destructive);
+    background: color-mix(in srgb, var(--destructive) 8%, transparent);
+  }
+
+  .lite-capture-detail {
+    color: #8a5300;
+    background: color-mix(in srgb, var(--warning) 11%, transparent);
+  }
+
+  .lite-capture-detail.failed {
+    color: var(--destructive);
+    background: color-mix(in srgb, var(--destructive) 8%, transparent);
+  }
+
+  :global(.dark) .lite-capture-detail {
+    color: #f5c36b;
+  }
+
+  :global(.dark) .lite-capture-detail.failed {
+    color: #ff899a;
+  }
+
+  .lite-blocking-hint {
+    flex-wrap: wrap;
+    align-items: center;
+    color: var(--muted-foreground);
+    background: var(--muted);
+  }
+
+  .lite-inline-action {
+    color: var(--primary);
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+
+  .lite-inline-action:hover { opacity: 0.85; }
+
+  .lite-node-delay {
+    flex-shrink: 0;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--success) 12%, transparent);
+    color: var(--success);
+    font-family: var(--font-mono, monospace);
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .lite-mode-error { margin: 0; font-size: 11px; color: var(--destructive); }
+
+  .lite-traffic-band {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 11px;
+    border-top: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+  }
+
+  .lite-traffic-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+  }
+
+  .lite-traffic-group {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    min-width: 0;
+  }
+
+  .lite-traffic-group-end {
+    justify-content: flex-end;
+  }
+
+  .lite-traffic-caption {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--muted-foreground);
+    white-space: nowrap;
+  }
+
+  .lite-live-rates,
+  .lite-traffic-totals {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    font-family: var(--font-mono, monospace);
+    font-variant-numeric: tabular-nums;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted-foreground);
   }
 
   .lite-total-traffic {
-    position: absolute;
-    top: 0;
-    left: 50%;
-    z-index: 4;
-    min-width: 88px;
-    height: 18px;
-    padding: 0 7px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    transform: translateX(-50%);
-    border-radius: 9px;
-    background: var(--background);
+    position: relative;
     color: var(--foreground);
-    font-family: var(--font-mono, monospace);
-    font-size: 12px;
-    line-height: 1;
-    font-variant-numeric: tabular-nums;
-    letter-spacing: -0.01em;
     white-space: nowrap;
-    transition: opacity 0.2s ease, color 0.2s ease;
   }
 
   .lite-total-traffic strong {
     font-weight: 700;
   }
 
-  .lite-power-orbit.idle .lite-total-traffic {
+  .lite-hero.idle .lite-total-traffic {
     color: var(--muted-foreground);
   }
 
-  .lite-power-orbit.unsupported .lite-total-traffic {
+  .lite-hero.unsupported .lite-total-traffic {
     opacity: 0.65;
   }
 
-  .lite-traffic-ring {
-    --traffic-up-share: 50%;
-    position: absolute;
-    top: 20px;
-    left: 50%;
-    z-index: 1;
-    width: 164px;
-    height: 164px;
-    transform: translateX(-50%);
-    border-radius: 50%;
-    background: conic-gradient(
-      from 180deg,
-      var(--traffic-up) 0 var(--traffic-up-share),
-      var(--traffic-down) var(--traffic-up-share) 100%
-    );
-    pointer-events: none;
-    opacity: 0.88;
-    transition: --traffic-up-share 0.38s ease, opacity 0.2s ease;
-  }
-
-  .lite-traffic-ring::after {
-    content: '';
-    position: absolute;
-    inset: 4.5px;
-    border-radius: 50%;
-    background: var(--background);
-  }
-
-  .lite-power-orbit.idle .lite-traffic-ring {
-    opacity: 0.32;
-  }
-
-  .lite-power-orbit.on .lite-traffic-ring {
-    opacity: 0.9;
-  }
-
-  .lite-power-orbit.unsupported .lite-traffic-ring {
-    background: var(--border);
-    opacity: 0.42;
-  }
-
-  .lite-traffic-ring.flowing {
-    opacity: 0.94;
-  }
-
-  .lite-power {
-    position: relative;
-    z-index: 3;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 96px;
-    height: 96px;
-    margin-top: 18px;
-    border-radius: 50%;
-    border: 1.5px solid var(--border);
-    background: var(--card);
-    color: var(--muted-foreground);
-    cursor: pointer;
-    box-shadow: 0 3px 10px rgba(15, 23, 42, 0.06);
-    transition: transform 0.16s ease, border-color 0.18s ease, background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
-    flex-shrink: 0;
-  }
-
-  .lite-power:hover:not(:disabled) {
-    border-color: color-mix(in srgb, var(--success) 55%, var(--border));
-    color: var(--success);
-    box-shadow: 0 5px 14px rgba(15, 23, 42, 0.09);
-  }
-
-  .lite-power:active:not(:disabled) { transform: scale(0.96); }
-  .lite-power:disabled { opacity: 0.48; cursor: not-allowed; }
-
-  .lite-power.on {
-    border-color: color-mix(in srgb, var(--success) 48%, var(--border));
-    background: color-mix(in srgb, var(--success) 7%, var(--card));
-    color: var(--success);
-    box-shadow: 0 4px 14px rgba(22, 163, 74, 0.10);
-  }
-
-  .lite-power.on:hover:not(:disabled) {
-    border-color: color-mix(in srgb, var(--destructive) 50%, var(--border));
-    background: color-mix(in srgb, var(--destructive) 6%, var(--card));
-    color: var(--destructive);
-    box-shadow: 0 4px 14px rgba(220, 38, 38, 0.09);
-  }
-
-  .lite-power.partial { color:var(--warning, #d97706); border-color:var(--warning, #d97706); background:color-mix(in srgb,var(--warning, #d97706) 8%,var(--card)); }
-  .lite-power.failed { color:var(--destructive); border-color:var(--destructive); background:color-mix(in srgb,var(--destructive) 8%,var(--card)); }
-  .lite-power-orbit.partial .lite-traffic-ring { opacity:0.65; }
-
-  :global(.dark) .lite-power {
-    box-shadow: 0 6px 22px rgba(0, 0, 0, 0.24), inset 0 0 0 1px rgba(255, 255, 255, 0.025);
-  }
-  :global(.dark) .lite-power.on { color: #4ADE80; border-color: rgba(74,222,128,0.38); }
-  :global(.dark) .lite-power.on:hover:not(:disabled) { color: #F87171; border-color: rgba(248,113,113,0.42); }
-
-  .lite-power.connecting {
-    border-color: rgba(245, 158, 11, 0.48);
-    color: #F59E0B;
-  }
-
-  .lite-power-spin { font-size: 23px; animation: spin 0.8s linear infinite; }
-
-  .lite-traffic-totals {
-    position: absolute;
-    inset: 0;
-    z-index: 2;
-    pointer-events: none;
-  }
-
+  .lite-live-up,
+  .lite-live-down,
   .lite-total-up,
   .lite-total-down {
-    position: absolute;
-    top: 82px;
-    width: 76px;
-    min-width: 0;
+    position: relative;
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-    font-size: 10.5px;
-    font-weight: 600;
-    font-family: var(--font-mono, monospace);
-    font-variant-numeric: tabular-nums;
+    gap: 3px;
     white-space: nowrap;
-    opacity: 0.9;
     transition: opacity 0.2s ease, color 0.2s ease;
   }
 
-  .lite-total-up {
-    left: 0;
-    justify-content: flex-end;
+  .lite-total-up,
+  .lite-hero.on .lite-live-up {
     color: var(--traffic-up);
-    text-align: right;
   }
 
-  .lite-total-down {
-    right: 0;
-    justify-content: flex-start;
+  .lite-total-down,
+  .lite-hero.on .lite-live-down {
     color: var(--traffic-down);
-    text-align: left;
   }
 
-  .lite-power-orbit.idle .lite-total-up,
-  .lite-power-orbit.idle .lite-total-down {
+  .lite-hero.idle .lite-total-up,
+  .lite-hero.idle .lite-total-down {
     color: var(--muted-foreground);
-    opacity: 0.82;
-  }
-
-  .lite-power-orbit.unsupported .lite-total-up,
-  .lite-power-orbit.unsupported .lite-total-down {
-    opacity: 0.55;
-  }
-
-  .lite-live-rates {
-    position: absolute;
-    top: 188px;
-    left: 50%;
-    width: 196px;
-    transform: translateX(-50%);
-    z-index: 4;
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    align-items: center;
-    column-gap: 14px;
-    pointer-events: none;
-    font-family: var(--font-mono, monospace);
-    font-variant-numeric: tabular-nums;
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--muted-foreground);
-  }
-
-  .lite-live-up,
-  .lite-live-down {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    white-space: nowrap;
     opacity: 0.85;
   }
 
-  .lite-live-up { justify-content: flex-end; }
-  .lite-live-down { justify-content: flex-start; }
-
-  .lite-power-orbit.on .lite-live-up {
-    color: var(--traffic-up);
-    opacity: 1;
-  }
-
-  .lite-power-orbit.on .lite-live-down {
-    color: var(--traffic-down);
-    opacity: 1;
-  }
-
-  .lite-power-orbit.unsupported .lite-live-up,
-  .lite-power-orbit.unsupported .lite-live-down {
+  .lite-hero.unsupported .lite-total-up,
+  .lite-hero.unsupported .lite-total-down,
+  .lite-hero.unsupported .lite-live-up,
+  .lite-hero.unsupported .lite-live-down {
     opacity: 0.55;
+  }
+
+  .lite-traffic-bar {
+    --traffic-up-share: 50%;
+    width: 100%;
+    height: 3px;
+    border-radius: 999px;
+    background: linear-gradient(
+      90deg,
+      var(--traffic-up) 0 var(--traffic-up-share),
+      var(--traffic-down) var(--traffic-up-share) 100%
+    );
+    opacity: 0.82;
+    transition: --traffic-up-share 0.38s ease, opacity 0.2s ease;
+  }
+
+  .lite-hero.idle .lite-traffic-bar {
+    opacity: 0.28;
+  }
+
+  .lite-hero.unsupported .lite-traffic-bar {
+    background: var(--border);
+    opacity: 0.45;
+  }
+
+  .lite-traffic-bar.flowing {
+    opacity: 0.95;
   }
 
   .lite-metric-help {
@@ -928,12 +1089,6 @@
     visibility: hidden;
     pointer-events: none;
     transition: opacity 0.12s ease, transform 0.12s ease, visibility 0.12s ease;
-  }
-
-  .lite-metric-help-below::after {
-    top: calc(100% + 7px);
-    bottom: auto;
-    transform: translate(-50%, -2px);
   }
 
   .lite-metric-help:hover::after {
@@ -1086,6 +1241,15 @@
   }
 
   @media (max-width: 620px) {
+    .lite-hero {
+      padding: 14px;
+    }
+    .lite-hero-actions {
+      width: 100%;
+    }
+    .lite-traffic-group-end {
+      justify-content: flex-start;
+    }
     .lite-source-entry {
       align-items: flex-start;
       flex-wrap: wrap;
@@ -1101,9 +1265,8 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .lite-traffic-ring.flowing,
-    .lite-power-spin {
-      animation: none;
+    .lite-traffic-bar {
+      transition: none;
     }
     :global(.lite-recovery-spin) { animation:none; }
     :global(.lite-recovery-button) { transition:none; }
