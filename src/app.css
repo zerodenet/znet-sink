@@ -867,6 +867,44 @@ body {
   line-height: 1.58;
 }
 
+:root[data-znet-presentation="mobile"] body {
+  --app-ground: var(--m-bg);
+  background: var(--app-ground);
+}
+
+/* Mobile cold launch: one pass, no work on the animation clock after handoff. */
+.m-launch-mark {
+  animation: m-launch-mark-in 210ms cubic-bezier(.2, .7, .2, 1) both;
+}
+
+.m-launch-ink {
+  stroke-dasharray: 1.01;
+  animation: m-launch-write var(--ink-duration) ease-out var(--ink-delay) both;
+}
+
+@keyframes m-launch-mark-in {
+  from { opacity: .72; transform: scale(.94); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes m-launch-write {
+  from { stroke-dashoffset: 1.01; }
+  to { stroke-dashoffset: 0; }
+}
+
+.m-launch-leaving .m-launch-brand {
+  animation: m-launch-brand-out 54ms ease-in both;
+}
+
+@keyframes m-launch-brand-out {
+  to { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m-launch-mark, .m-launch-ink,
+  .m-launch-leaving .m-launch-brand { animation: none; }
+}
+
 ::selection {
   background: color-mix(in srgb, var(--ring) 22%, transparent);
   color: var(--foreground);

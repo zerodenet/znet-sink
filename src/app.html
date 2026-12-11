@@ -7,6 +7,11 @@
     <link rel="icon" href="%sveltekit.assets%/favicon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>ZNet Sink</title>
+    <!-- Match the native light/dark window before mobile theme tokens load. -->
+    <style>
+      html[data-znet-presentation="mobile"] { background: var(--m-bg, #F2F2F7); }
+      html[data-znet-presentation="mobile"][data-mobile-theme="dark"] { background: var(--m-bg, #0A0A0C); }
+    </style>
     <!-- Anti-flash: apply theme before first paint & set theme-aware favicon -->
     <script>
       (function() {
@@ -28,6 +33,7 @@
           var isMobileLayout = isMobilePlatform
             || (window.matchMedia && window.matchMedia('(max-width: 640px)').matches);
           if (!isMobileLayout) return;
+          document.documentElement.dataset.znetPresentation = 'mobile';
           var mt = localStorage.getItem('zero.mobile.theme');
           if (mt === 'system' || mt === 'light' || mt === 'dark' || mt === 'orange' || mt === 'pink' || mt === 'lavender' || mt === 'mint' || mt === 'peach') {
             var resolvedMt = mt === 'system'
