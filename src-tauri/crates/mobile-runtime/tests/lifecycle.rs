@@ -30,6 +30,9 @@ impl Echo {
                 match listener.accept() {
                     Ok((mut socket, _)) => {
                         thread::spawn(move || {
+                            // Darwin can inherit the listener's nonblocking mode. A read
+                            // timeout alone does not stop a pre-payload read from failing.
+                            socket.set_nonblocking(false).unwrap();
                             socket
                                 .set_read_timeout(Some(Duration::from_secs(2)))
                                 .unwrap();
