@@ -179,9 +179,12 @@ test('desktop shell starts independently of onboarding and existing configuratio
     assert.equal(store.isInitialized, true, 'dismissal must not destroy the shared runtime');
     assert.equal(requests.length, 0, 'guidance must not persist or change interface mode');
   }
-  const mobile = harness();
+  let mobileCatalogReads = 0;
+  const mobile = harness(undefined, async () => { mobileCatalogReads++; return []; });
   mobile.store.mobilePresentation = true;
   await mobile.store.loadFromBackend(false);
-  assert.equal(mobile.store.isInitialized,false);
+  assert.equal(mobile.store.isInitialized, true, 'mobile enters its own shell without a desktop guide');
   assert.equal(mobile.store.desktopGuideOpen,false);
+  assert.equal(mobile.store.deferDesktopAutoConnect, false);
+  assert.equal(mobileCatalogReads, 0);
 });
