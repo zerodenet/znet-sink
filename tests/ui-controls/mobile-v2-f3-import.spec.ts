@@ -20,6 +20,8 @@ async function open(page: Page, settings: Omit<HostSettings, 'content'>, home = 
 }
 
 test('DNS failure offers repair before unrelated refresh settles', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
   await open(page, { profiles: 1, connectFailure: 'dns' }, true);
   await hold(page, 'gui_connection_status');
   await page.getByRole('button', { name: '开启代理连接', exact: true }).click();
@@ -28,13 +30,22 @@ test('DNS failure offers repair before unrelated refresh settles', async ({ page
   await expect.poll(() => calls(page, 'gui_dns_edit_snapshot').then(items => items.length)).toBeGreaterThan(0);
   expect(await calls(page, 'gui_connect')).toHaveLength(1);
   await release(page, 'gui_connection_status');
+  expect(errors).toEqual([]);
 });
 
 test('unconfirmed native retirement offers readback, not a second start', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
   await open(page, { profiles: 1, connectFailure: 'fenced' }, true);
   await page.getByRole('button', { name: '开启代理连接', exact: true }).click();
-  await page.getByRole('button', { name: '刷新核对', exact: true }).click();
+  const readback = page.getByRole('button', { name: '刷新核对', exact: true });
+  await expect(readback).toBeVisible();
+  const previousReads = (await calls(page, 'gui_mobile_platform_snapshot')).length;
+  await readback.click();
+  expect(errors).toEqual([]);
+  await expect.poll(() => calls(page, 'gui_mobile_platform_snapshot').then(items => items.length)).toBeGreaterThan(previousReads);
   expect(await calls(page, 'gui_connect')).toHaveLength(1);
+  expect(await calls(page, 'gui_tun_enable')).toHaveLength(0);
 });
 
 test('idle Android shell re-reads VPN permission on focus without starting capture', async ({ page }) => {

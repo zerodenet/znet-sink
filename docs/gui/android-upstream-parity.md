@@ -68,6 +68,8 @@ Use the saved config and `ApplyOutcome` as separate evidence. A URL import can a
 
 The F3 `mobile-v2/REPORT.md` and `v2-baseline-regression.patch` supplied seven real-Shell browser scenarios: connected double submit/advanced options/full export; disconnected with zero configs; disconnected with three configs; first-fetch failure and same-ID retry; activation rejection; concurrent switch; and local file with both rule/DNS choices. The ported test (`tests/ui-controls/mobile-v2-f3-import.spec.ts`) passed **7/7** in the isolated tree over the new IPC commands/events (log: `src-tauri/target/merge-v2-f3-browser4.log`). This verifies the real UI and typed IPC payloads against a fake host. It proves neither the actual runtime effects of advanced options nor a performance or device gate. Run it again against the final conflict-free tree.
 
+The same shell tests now check both recovery actions for browser errors. DNS repair must open even when connection readback is pending. When the host still cannot confirm retirement, the action requests a new platform read, not another connect or TUN enable. See [MV-07 in the defect ledger](android-integration-defects.md#author-follow-up-mv-07-error-sheet-action) for before/after evidence. This does not demonstrate native retirement or device recovery.
+
 ## Optimization and package handoff
 
 Archived APK files were hashed again without installing them. These hashes are APK identities, not source fingerprints. Source/toolchain/repack and per-APK evidence are in the named archival build receipts.

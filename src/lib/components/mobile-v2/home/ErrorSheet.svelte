@@ -119,8 +119,10 @@
 					data-slot="surface-button"
 					type="button"
 					onclick={() => {
+						// Closing clears the navigation state that supplies this prop.
+						const retry = onRetry;
 						mobileNav.closeSheet();
-						void onRetry();
+						void retry?.();
 					}}
 					class="flex h-[50px] flex-1 items-center justify-center gap-1.5 rounded-[14px] bg-m-accent-solid text-[16px] leading-[22px] font-semibold text-white transition-transform active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 				>
