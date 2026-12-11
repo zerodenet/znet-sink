@@ -3157,4 +3157,92 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     expect(reqCheck.anyOverflow).toBe(false);
     expect(reqCheck.docOverflow).toBe(false);
   });
+
+  test('QR scanner hides the video until a camera frame and releases an unready preview', async ({ page }) => {
+    await page.clock.install();
+    await page.addInitScript(() => {
+      let releaseStream: ((stream: MediaStream) => void) | undefined;
+      let track: MediaStreamTrack | undefined;
+      let firstFrameReady = false;
+      Object.defineProperty(navigator.mediaDevices, 'getUserMedia', {
+        value: () => {
+          firstFrameReady = false;
+          return new Promise<MediaStream>((resolve) => { releaseStream = resolve; });
+        },
+      });
+      HTMLVideoElement.prototype.play = function () {
+        // A WebView can finish starting playback before reporting a usable frame.
+        Object.defineProperties(this, {
+          readyState: { get: () => firstFrameReady ? HTMLMediaElement.HAVE_CURRENT_DATA : HTMLMediaElement.HAVE_NOTHING },
+          videoWidth: { get: () => firstFrameReady ? 320 : 0 },
+          videoHeight: { get: () => firstFrameReady ? 240 : 0 },
+        });
+        return Promise.resolve();
+      };
+      Object.assign(window, {
+        qrCameraFixture: {
+          waitingForStream: () => Boolean(releaseStream),
+          provideStream: () => {
+            const canvas = document.createElement('canvas');
+            const stream = canvas.captureStream(0);
+            track = stream.getVideoTracks()[0];
+            releaseStream?.(stream);
+            releaseStream = undefined;
+          },
+          provideFrame: () => {
+            firstFrameReady = true;
+            document.querySelector('video')?.dispatchEvent(new Event('loadeddata'));
+          },
+          trackState: () => track?.readyState,
+        },
+      });
+    });
+
+    await openUiPolishFixture(page, 'add-sheet');
+    const trigger = page.getByRole('button', { name: '扫码添加订阅', exact: true });
+    const scanner = page.getByRole('dialog', { name: '扫码添加订阅' });
+    const video = scanner.locator('video');
+    const starting = scanner.getByText('正在打开摄像头…', { exact: true });
+    const callCameraFixture = (action: 'waitingForStream' | 'provideStream' | 'provideFrame' | 'trackState') =>
+      page.evaluate((method) => (window as unknown as {
+        qrCameraFixture: Record<typeof method, () => boolean | string | undefined>;
+      }).qrCameraFixture[method](), action);
+    const provideStream = async () => {
+      await expect.poll(() => callCameraFixture('waitingForStream')).toBe(true);
+      await callCameraFixture('provideStream');
+      await expect(video).toHaveCount(1);
+      await expect(video).toHaveCSS('opacity', '0');
+      await expect(video).toHaveAttribute('aria-hidden', 'true');
+      await expect(starting).toBeVisible();
+      await expect(scanner.getByRole('button', { name: '从相册识别二维码' })).toBeEnabled();
+    };
+
+    await trigger.click();
+    await expect(starting).toBeVisible();
+    await expect(video).toHaveCount(0);
+    await provideStream();
+    await callCameraFixture('provideFrame');
+    await expect(scanner.getByText('将订阅或节点二维码置于框内')).toBeVisible();
+    await expect(video).toHaveCSS('opacity', '1');
+    await expect(video).toHaveCSS('pointer-events', 'none');
+    await expect(video).not.toHaveAttribute('controls', '');
+    await scanner.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(scanner).toBeHidden();
+    expect(await callCameraFixture('trackState')).toBe('ended');
+
+    await trigger.click();
+    await provideStream();
+    await page.clock.fastForward(8_100);
+    await expect(scanner.getByText('摄像头预览不可用', { exact: true })).toBeVisible();
+    await expect(video).toHaveCount(0);
+    expect(await callCameraFixture('trackState')).toBe('ended');
+    await expect(scanner.getByRole('button', { name: '重试开启摄像头' })).toBeEnabled();
+    await expect(scanner.getByRole('button', { name: '从相册识别二维码' })).toBeEnabled();
+
+    await scanner.getByRole('button', { name: '重试开启摄像头' }).click();
+    await provideStream();
+    await scanner.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(scanner).toBeHidden();
+    expect(await callCameraFixture('trackState')).toBe('ended');
+  });
 });

@@ -3895,7 +3895,7 @@ test('Round-2 Dual-Review Blockers: QR-1/QR-2/QR-3, Carbon B-01..B-03, A-10 Forw
   const importHubSrc = readFileSync('src/lib/components/mobile-v2/profiles/ImportHubView.svelte', 'utf8');
   const importQrSrc = readFileSync('src/lib/components/mobile-v2/profiles/ImportQrView.svelte', 'utf8');
 
-  // QR-1: videoEl must NOT be $state, $effect must isolate startCameraScan via untrack, video.play() rejection must stop tracks and set error state
+  // QR-1: keep the ref out of reactive startup, and release the current stream when preview startup fails.
   assert.doesNotMatch(qrSheetSrc, /let videoEl = \$state/);
   assert.match(qrSheetSrc, /let videoEl:\s*HTMLVideoElement \| null = null;/);
   assert.match(qrSheetSrc, /\$effect\(\(\) => \{\s*const isOpen = open;/);
@@ -3903,7 +3903,7 @@ test('Round-2 Dual-Review Blockers: QR-1/QR-2/QR-3, Carbon B-01..B-03, A-10 Forw
   assert.match(qrSheetSrc, /await tick\(\);/);
   assert.match(
     qrSheetSrc,
-    /await Promise\.resolve\(videoEl\.play\(\)\);\s*\}\s*catch\s*\{[\s\S]*?stopMediaStream\(stream\);[\s\S]*?stopCameraResources\(false\);[\s\S]*?cameraState = 'error';/,
+    /await startQrCameraPreview\(videoEl, startup\.signal\);\s*\}\s*catch\s*\{\s*if \(!isCameraSessionActive\(sheetSession, camSession\)\) return false;\s*stopCameraResources\(false\);\s*cameraState = 'error';/,
   );
 
   // QR-2: separated sheetSessionId / cameraSessionId / galleryTaskId / nativeTaskId checked across camera, gallery, native bridge, and handleScanSuccess
