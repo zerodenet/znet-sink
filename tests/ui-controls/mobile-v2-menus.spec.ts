@@ -158,6 +158,12 @@ test.describe('Mobile v2 menus', () => {
     await trigger.press('Escape');
     await expect(menu).toBeHidden();
     await trigger.click();
+    await menu.getByRole('option').nth(1).focus();
+    await page.evaluate(() => window.dispatchEvent(new Event('mobile:back', { cancelable: true })));
+    await expect(menu).toBeHidden();
+    await expect(trigger).toBeFocused();
+    await expect(page.locator('[data-active-route="traffic-stats"]')).toBeVisible();
+    await trigger.click();
     await menu.getByRole('option').nth(1).click();
     await expect(menu).toBeHidden();
     await expectClickFocusRestored(trigger, browserName);

@@ -13,10 +13,6 @@
 	import { Input } from '$lib/components/ui/input';
 	import { Progress } from '$lib/components/ui/progress';
 	import { MOBILE_MENU_CHECK_CLASS, MOBILE_MENU_SURFACE_CLASS } from '$lib/components/ui/select/mobile-menu';
-
-	// Same neutral highlight as the shared mobile select rows (see mobile-menu.ts).
-	const MOBILE_MENU_HIGHLIGHT_ROW_CLASS =
-		'active:bg-[color-mix(in_srgb,var(--m-text)_6%,transparent)] focus-visible:bg-[color-mix(in_srgb,var(--m-text)_6%,transparent)]';
 	import * as SegmentedControl from '$lib/components/AppSegmentedControl';
 	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
@@ -44,6 +40,10 @@
 	import RegionBadge from '../shared/RegionBadge.svelte';
 	import AppServiceIcon from '../connections/AppServiceIcon.svelte';
 
+	// Same neutral highlight as the shared mobile select rows (see mobile-menu.ts).
+	const MOBILE_MENU_HIGHLIGHT_ROW_CLASS =
+		'active:bg-[color-mix(in_srgb,var(--m-text)_6%,transparent)] focus-visible:bg-[color-mix(in_srgb,var(--m-text)_6%,transparent)]';
+
 	let periodMenuOpen = $state(false);
 	let periodTriggerEl = $state<HTMLButtonElement | null>(null);
 	let endDateInputEl = $state<HTMLInputElement | null>(null);
@@ -55,7 +55,7 @@
 		if (!periodMenuOpen) return;
 		return mobileNav.registerBackGuard(() => {
 			if (!periodMenuOpen) return false;
-			periodMenuOpen = false;
+			closePeriodMenu();
 			return true;
 		});
 	});

@@ -70,6 +70,8 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
             return { activeProxyConfigId: 'prof-1', coreAvailable: true, blockingIssues: [] };
           case 'gui_connections':
             return { items: [], total: 0, limit: 80 };
+          case 'logs_list':
+            return { items: [], hasMore: false };
           case 'app_config_get':
           case 'client_settings_get':
             return {
