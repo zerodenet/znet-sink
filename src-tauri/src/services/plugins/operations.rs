@@ -669,7 +669,11 @@ impl Host {
         let input = serde_json::json!({
             "configuration": configuration,
             "state": plugin_state,
-            "invocation": { "action": action, "payload": payload }
+            "invocation": {
+                "action": action,
+                "payload": payload,
+                "now_unix_ms": now_unix_ms()
+            }
         });
         let receipt = executor
             .execute_reviewed(
