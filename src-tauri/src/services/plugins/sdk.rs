@@ -999,6 +999,12 @@ impl Host {
                 self.write_plugin_log(state, plugin_id, component_id, call.arguments)?;
                 Value::Bool(true)
             }
+            Method::RuntimeStatusRead => {
+                let state =
+                    log_state.ok_or_else(|| AppError::invalid_argument("运行态宿主不可用"))?;
+                let summary = read_runtime_status_summary(state);
+                serde_json::to_value(summary).map_err(io::failure)?
+            }
             Method::StorageGet => {
                 let args: StorageGetArgs = decode(call.arguments)?;
                 serde_json::to_value(self.storage_get(plugin_id, args.area, &args.key)?)
@@ -1750,6 +1756,97 @@ impl Host {
 
 fn method_matches(method: Method, capability: Capability) -> bool {
     method.capability() == capability
+}
+
+fn read_runtime_status_summary(
+    state: &crate::state::app_state::AppState,
+) -> znet_plugin_sandbox::sdk::RuntimeStatusSummary {
+    let cached = crate::services::runtime_state::latest_cached();
+    let traffic = state
+        .traffic_sample()
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone());
+    let active_profile_name = state
+        .get_active_proxy_config()
+        .ok()
+        .flatten()
+        .map(|profile| profile.name.chars().take(120).collect());
+
+    let ready = cached
+        .as_ref()
+        .and_then(|snap| snap.connection.as_ref())
+        .is_some_and(|conn| conn.core_available);
+    let core_running = cached
+        .as_ref()
+        .and_then(|snap| snap.connection.as_ref())
+        .is_some_and(|conn| {
+            conn.process.state == crate::models::core_process::CoreProcessState::Running
+        });
+    let proxy_mode = cached
+        .as_ref()
+        .and_then(|snap| snap.proxy_mode.as_ref())
+        .and_then(|status| status.mode.as_ref())
+        .map(|mode| {
+            match mode {
+                crate::models::gui_core::GuiProxyMode::Global => "global",
+                crate::models::gui_core::GuiProxyMode::Rule => "rule",
+                crate::models::gui_core::GuiProxyMode::Direct => "direct",
+            }
+            .to_string()
+        });
+    let tun_enabled = cached
+        .as_ref()
+        .and_then(|snap| snap.tun.as_ref())
+        .is_some_and(|tun| tun.enabled);
+    let tun_healthy = cached
+        .as_ref()
+        .and_then(|snap| snap.tun.as_ref())
+        .is_some_and(|tun| tun.enabled && tun.healthy);
+    let system_proxy_enabled = cached
+        .as_ref()
+        .and_then(|snap| snap.connection.as_ref())
+        .and_then(|conn| conn.system_proxy.as_ref())
+        .is_some_and(|proxy| proxy.enabled);
+
+    let (active_connections, upload_total_bytes, download_total_bytes, traffic_sampled_at) =
+        if let Some(sample) = traffic {
+            (
+                sample.stats.active_sessions,
+                sample.stats.bytes_up,
+                sample.stats.bytes_down,
+                sample.sampled_at_unix_ms,
+            )
+        } else if let Some(conn) = cached.as_ref().and_then(|snap| snap.connection.as_ref()) {
+            (
+                conn.stats.active_sessions,
+                conn.stats.bytes_up,
+                conn.stats.bytes_down,
+                0,
+            )
+        } else {
+            (0, 0, 0, 0)
+        };
+
+    let sampled_at_unix_ms = cached
+        .as_ref()
+        .map(|snap| snap.sampled_at_unix_ms)
+        .unwrap_or(0)
+        .max(traffic_sampled_at);
+
+    znet_plugin_sandbox::sdk::RuntimeStatusSummary {
+        ready,
+        core_running,
+        proxy_mode,
+        tun_enabled,
+        tun_healthy,
+        system_proxy_enabled,
+        active_profile_name,
+        active_connections,
+        upload_total_bytes,
+        download_total_bytes,
+        sampled_at_unix_ms,
+    }
 }
 
 #[cfg(test)]

@@ -75,6 +75,7 @@ fn application(version: &str) -> (package::ApplicationManifest, BTreeMap<String,
                 styles: vec!["ui/manage/style.css".into()],
                 scripts: vec!["ui/manage/page.js".into()],
             }],
+            widgets: Vec::new(),
             files: BTreeMap::new(),
         },
         files,
@@ -252,6 +253,7 @@ fn legacy_package_cannot_claim_module_runtime_without_signed_file_tree() {
             source: "export default () => 1;".into(),
         }],
         pages: Vec::new(),
+        widgets: Vec::new(),
     };
     let bytes = package::sign_with_registration(
         &serde_json::to_vec(&payload).unwrap(),
@@ -799,6 +801,47 @@ fn documented_application_v1_packs_installs_and_executes_offline() {
     .unwrap();
     assert_eq!(output["action"], "ping");
     assert_eq!(output["message"], "Hello from a signed application package");
+}
+
+#[test]
+fn declarative_widgets_enforce_surface_ceiling_and_component_ownership() {
+    let mut p = payload("1.0.0", serde_json::json!("any"));
+    p.widgets.push(package::SourceWidget {
+        id: "quota_card".into(),
+        title: "订阅配额".into(),
+        description: "展示当前订阅剩余流量与到期时间".into(),
+        component_id: "identity".into(),
+        action: "render_quota".into(),
+        span: znet_plugin_sandbox::sdk::PluginWidgetSpan::Third,
+        refresh_interval_seconds: Some(60),
+    });
+    let bytes = signed(&p);
+    // Marketplace verification fails closed without `znet-sink.ui.widget.v1` surface.
+    let err = package::verify(&bytes, &registration())
+        .err()
+        .expect("widget without registered surface must fail");
+    assert!(err
+        .to_string()
+        .contains("package widget exceeds registered surface ceiling"));
+
+    // Registering the widget surface allows verification.
+    let mut reg = registration();
+    reg.surfaces.push("znet-sink.ui.widget.v1".into());
+    let verified = package::verify(&bytes, &reg).expect("widget with surface should verify");
+    assert_eq!(verified.widgets.len(), 1);
+    assert_eq!(verified.widgets[0].id, "quota_card");
+    assert_eq!(verified.widgets[0].component_id, "identity");
+    assert_eq!(verified.widgets[0].action, "render_quota");
+
+    // Referencing a non-existent component fails closed.
+    let mut bad = p.clone();
+    bad.widgets[0].component_id = "missing_component".into();
+    assert!(package::verify(&signed(&bad), &reg).is_err());
+
+    // Refresh interval below 10s fails closed to protect host CPU.
+    let mut fast = p;
+    fast.widgets[0].refresh_interval_seconds = Some(1);
+    assert!(package::verify(&signed(&fast), &reg).is_err());
 }
 
 #[test]

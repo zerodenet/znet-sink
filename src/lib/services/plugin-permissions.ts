@@ -46,5 +46,6 @@ export function permissionLabel(capability: string): string {
     'secrets.persistent.write': '保存或删除本机加密凭据',
     'subscriptions.manage': '管理插件提供的托管订阅',
     'runtime.protected.load': '向当前内核运行实例提交受保护配置',
+    'runtime.status.read': '读取只读运行态摘要（模式、接管状态、连接数与流量）',
   } as Record<string, string>)[capability] ?? capability;
 }

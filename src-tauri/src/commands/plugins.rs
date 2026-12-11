@@ -297,6 +297,19 @@ mod host {
         .await
     }
     #[tauri::command]
+    pub async fn plugins_widget_render(
+        app: AppHandle,
+        plugin_id: String,
+        widget_id: String,
+    ) -> AppResult<znet_plugin_sandbox::sdk::PluginWidgetData> {
+        blocking(app.clone(), move |state| {
+            state
+                .plugins()
+                .render_widget(state.capabilities(), Some(app), &plugin_id, &widget_id)
+        })
+        .await
+    }
+    #[tauri::command]
     pub async fn plugins_sdk_call(
         app: AppHandle,
         plugin_id: String,

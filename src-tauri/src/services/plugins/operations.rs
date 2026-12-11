@@ -1090,11 +1090,15 @@ impl Host {
                 }
             }
         }
-        registration.surfaces = if verified.pages.is_empty() {
-            Vec::new()
-        } else {
-            vec!["znet-sink.ui.management.v1".into()]
-        };
+        registration.surfaces = Vec::new();
+        if !verified.pages.is_empty() {
+            registration
+                .surfaces
+                .push("znet-sink.ui.management.v1".into());
+        }
+        if !verified.widgets.is_empty() {
+            registration.surfaces.push("znet-sink.ui.widget.v1".into());
+        }
 
         self.restore_cached(manager);
         if let Some(current) = self
@@ -1164,11 +1168,13 @@ impl Host {
         current_registration: Option<&Registration>,
         local_trust: bool,
     ) -> AppResult<InstallReview> {
-        let requested_surfaces = if verified.pages.is_empty() {
-            Vec::new()
-        } else {
-            vec!["znet-sink.ui.management.v1".into()]
-        };
+        let mut requested_surfaces: Vec<String> = Vec::new();
+        if !verified.pages.is_empty() {
+            requested_surfaces.push("znet-sink.ui.management.v1".into());
+        }
+        if !verified.widgets.is_empty() {
+            requested_surfaces.push("znet-sink.ui.widget.v1".into());
+        }
         let target = self.platform.target()?;
         verified
             .compatible(&target, env!("CARGO_PKG_VERSION"))
@@ -1250,9 +1256,18 @@ impl Host {
             }
         }
         let first_install = current.is_none();
-        let surface_expanded = current
-            .as_ref()
-            .is_some_and(|package| package.pages.is_empty() && !requested_surfaces.is_empty());
+        let surface_expanded = current.as_ref().is_some_and(|package| {
+            let mut current_surfaces = BTreeSet::new();
+            if !package.pages.is_empty() {
+                current_surfaces.insert("znet-sink.ui.management.v1");
+            }
+            if !package.widgets.is_empty() {
+                current_surfaces.insert("znet-sink.ui.widget.v1");
+            }
+            requested_surfaces
+                .iter()
+                .any(|surface| !current_surfaces.contains(surface.as_str()))
+        });
         Ok(InstallReview {
             host_generation: self.platform.review_generation(),
             plugin_id: verified.id,

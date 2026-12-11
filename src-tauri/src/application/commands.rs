@@ -105,6 +105,7 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         plugin_commands::plugins_storage_delete,
         plugin_commands::plugins_run,
         plugin_commands::plugins_invoke,
+        plugin_commands::plugins_widget_render,
         plugin_commands::plugins_sdk_call,
         plugin_commands::plugins_protected_load,
         plugin_commands::plugins_preview_install,

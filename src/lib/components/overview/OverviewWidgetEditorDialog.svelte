@@ -9,17 +9,20 @@
     getWidgetMeta,
     isSameWidgetOrder,
     type OverviewWidgetId,
+    type OverviewWidgetMeta,
   } from '$lib/features/overview-widgets/registry';
 
   let {
     open = $bindable(false),
     widgets,
+    pluginWidgets = [],
     saving = false,
     error = null,
     onSave,
   }: {
     open?: boolean;
     widgets: readonly OverviewWidgetId[];
+    pluginWidgets?: readonly OverviewWidgetMeta[];
     saving?: boolean;
     error?: string | null;
     onSave: (next: OverviewWidgetId[]) => Promise<void> | void;
@@ -34,8 +37,11 @@
   });
 
   const enabledSet = $derived(new Set(draft));
-  const disabledWidgets = $derived(
+  const disabledBuiltinWidgets = $derived(
     OVERVIEW_WIDGET_REGISTRY.filter((meta) => !enabledSet.has(meta.id)),
+  );
+  const disabledPluginWidgets = $derived(
+    pluginWidgets.filter((meta) => !enabledSet.has(meta.id)),
   );
   const dirty = $derived(!isSameWidgetOrder(draft, widgets));
   const isDefault = $derived(isSameWidgetOrder(draft, DEFAULT_OVERVIEW_WIDGETS));
@@ -87,12 +93,18 @@
         {:else}
           <ul class="widget-list">
             {#each draft as id, idx (id)}
-              {@const meta = getWidgetMeta(id)}
+              {@const meta = getWidgetMeta(id, pluginWidgets)}
               <li class="widget-row">
                 <div class="widget-info">
                   <div class="widget-title-row">
                     <strong>{meta.title}</strong>
-                    <span class="tier-badge">{meta.tier === 'high' ? '高频' : '可选'}</span>
+                    <span class="tier-badge">
+                      {meta.tier === 'plugin'
+                        ? `插件 · ${meta.pluginWidget?.plugin_name ?? ''}`
+                        : meta.tier === 'high'
+                          ? '高频'
+                          : '可选'}
+                    </span>
                   </div>
                   <span>{meta.description}</span>
                 </div>
@@ -128,18 +140,48 @@
         {/if}
       </div>
 
-      {#if disabledWidgets.length > 0}
+      {#if disabledBuiltinWidgets.length > 0}
         <div class="editor-section">
           <div class="section-head">
-            <span>可添加组件（{disabledWidgets.length}）</span>
+            <span>可添加组件（{disabledBuiltinWidgets.length}）</span>
           </div>
           <ul class="widget-list">
-            {#each disabledWidgets as meta (meta.id)}
+            {#each disabledBuiltinWidgets as meta (meta.id)}
               <li class="widget-row muted-row">
                 <div class="widget-info">
                   <div class="widget-title-row">
                     <strong>{meta.title}</strong>
                     <span class="tier-badge">{meta.tier === 'high' ? '高频' : '按需'}</span>
+                  </div>
+                  <span>{meta.description}</span>
+                </div>
+                <div class="widget-controls">
+                  <Switch
+                    checked={false}
+                    disabled={saving}
+                    onCheckedChange={(checked) => toggleWidget(meta.id, checked)}
+                    aria-label={`显示 ${meta.title}`}
+                  />
+                </div>
+              </li>
+            {/each}
+          </ul>
+        </div>
+      {/if}
+
+      {#if disabledPluginWidgets.length > 0}
+        <div class="editor-section">
+          <div class="section-head">
+            <span>插件小组件（{disabledPluginWidgets.length}）</span>
+            <span class="section-hint">由已启用插件提供，宿主原生渲染</span>
+          </div>
+          <ul class="widget-list">
+            {#each disabledPluginWidgets as meta (meta.id)}
+              <li class="widget-row muted-row">
+                <div class="widget-info">
+                  <div class="widget-title-row">
+                    <strong>{meta.title}</strong>
+                    <span class="tier-badge">插件 · {meta.pluginWidget?.plugin_name ?? ''}</span>
                   </div>
                   <span>{meta.description}</span>
                 </div>

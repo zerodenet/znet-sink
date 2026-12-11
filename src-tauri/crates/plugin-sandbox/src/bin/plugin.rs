@@ -87,6 +87,7 @@ fn pack_legacy(
         version: manifest.version.clone(),
         components: vec![SourceComponent { manifest, source }],
         pages: Vec::new(),
+        widgets: Vec::new(),
     };
     let seed: [u8; 32] = read(seed, 32)?
         .try_into()

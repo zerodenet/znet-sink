@@ -5,6 +5,8 @@ import { flagTextParts } from '../src/lib/services/flag-text.ts';
 import { buildOverview, capturePresentation, trafficUnavailableReason, formatUptime } from '../src/lib/components/overview/model.ts';
 import {
   DEFAULT_OVERVIEW_WIDGETS,
+  pluginOverviewWidgetId,
+  pluginWidgetMetaList,
   resolveOverviewWidgets,
   buildOverviewPagesPatch,
 } from '../src/lib/features/overview-widgets/registry.ts';
@@ -600,4 +602,35 @@ test('large 17-group 1760-member policy graph builds lazily in O(1) lookups with
   assert.equal(opts1, opts2, 'options getter should cache per model instance');
   assert.equal(opts1.length, 106);
   assert.equal(opts1[0].label, 'Auto → Node-1 · 30 ms');
+});
+
+test('plugin declarative widgets stay opt-in and gracefully hide when disabled without mutating config', () => {
+  const registered = pluginWidgetMetaList([
+    {
+      plugin_id: 'org.zerodenet.connect.znet-sink',
+      plugin_name: 'Connect',
+      id: 'quota_card',
+      title: '订阅流量配额',
+      description: '展示订阅流量与到期状态',
+      component_id: 'connect',
+      span: 'third',
+      refresh_interval_seconds: 60,
+    },
+  ]);
+  assert.equal(registered.length, 1);
+  const widgetId = pluginOverviewWidgetId('org.zerodenet.connect.znet-sink', 'quota_card');
+  assert.equal(registered[0].id, widgetId);
+  assert.equal(registered[0].defaultVisible, false);
+
+  // Registration alone never auto-places a plugin widget into the default layout.
+  assert.deepEqual(resolveOverviewWidgets(undefined, registered), [...DEFAULT_OVERVIEW_WIDGETS]);
+
+  // Explicit user placement resolves when the plugin is enabled.
+  const pages = buildOverviewPagesPatch(undefined, [...DEFAULT_OVERVIEW_WIDGETS, widgetId]);
+  assert.ok(pages.overview?.widgets?.includes(widgetId));
+  assert.ok(resolveOverviewWidgets(pages, registered).includes(widgetId));
+
+  // If the plugin is later disabled/uninstalled, the widget hides without mutating saved pages.
+  assert.equal(resolveOverviewWidgets(pages, []).includes(widgetId), false);
+  assert.ok(pages.overview?.widgets?.includes(widgetId));
 });

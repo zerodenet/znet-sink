@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub use application::{
     sign_application, sign_application_with_registration, ApplicationComponent,
-    ApplicationManifest, ApplicationPage, FileDigest,
+    ApplicationManifest, ApplicationPage, ApplicationWidget, FileDigest,
 };
 const DOMAIN_V1: &[u8] = b"znet-sink.plugin-package.v1\0";
 const DOMAIN_V2: &[u8] = b"znet-sink.plugin-package.v2\0";
@@ -24,7 +24,7 @@ pub struct Envelope {
     pub payload: String,
     pub signature: String,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Payload {
     pub schema_version: u32,
@@ -34,8 +34,10 @@ pub struct Payload {
     pub components: Vec<SourceComponent>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pages: Vec<SourcePage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub widgets: Vec<SourceWidget>,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourceComponent {
     pub manifest: Manifest,
@@ -54,6 +56,30 @@ pub struct SourcePage {
 pub enum PageKind {
     Management,
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceWidget {
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    pub component_id: String,
+    pub action: String,
+    #[serde(default)]
+    pub span: znet_sink_plugin_sdk::PluginWidgetSpan,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_interval_seconds: Option<u64>,
+}
+#[derive(Clone, Debug)]
+pub struct VerifiedWidget {
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub component_id: String,
+    pub action: String,
+    pub span: znet_sink_plugin_sdk::PluginWidgetSpan,
+    pub refresh_interval_seconds: Option<u64>,
+}
 #[derive(Clone)]
 pub struct VerifiedPage {
     pub id: String,
@@ -69,6 +95,7 @@ pub struct VerifiedPackage {
     pub digest: String,
     pub components: Vec<Component>,
     pub pages: Vec<VerifiedPage>,
+    pub widgets: Vec<VerifiedWidget>,
     /// Signed application files other than component/page entrypoints. Legacy packages
     /// leave this empty. Runtime consumers must still apply capability checks.
     pub resources: BTreeMap<String, Vec<u8>>,
@@ -324,12 +351,59 @@ pub(super) fn verify_payload(
             scripts: Vec::new(),
         });
     }
+    if payload.widgets.len() > 4
+        || (enforce_marketplace_ceiling
+            && !payload.widgets.is_empty()
+            && !registration
+                .surfaces
+                .iter()
+                .any(|surface| surface == "znet-sink.ui.widget.v1"))
+    {
+        return Err("package widget exceeds registered surface ceiling".into());
+    }
+    let mut widget_ids = BTreeSet::new();
+    let mut widgets = Vec::new();
+    for widget in payload.widgets {
+        if widget.id.is_empty()
+            || widget.id.len() > 80
+            || !widget
+                .id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+            || !widget_ids.insert(widget.id.clone())
+            || widget.title.trim().is_empty()
+            || widget.title.chars().count() > 80
+            || widget.description.chars().count() > 160
+            || !ids.contains(&widget.component_id)
+            || widget.action.is_empty()
+            || widget.action.len() > 128
+            || !widget
+                .action
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+            || widget
+                .refresh_interval_seconds
+                .is_some_and(|secs| !(10..=3600).contains(&secs))
+        {
+            return Err("invalid plugin widget".into());
+        }
+        widgets.push(VerifiedWidget {
+            id: widget.id,
+            title: widget.title.trim().to_owned(),
+            description: widget.description.trim().to_owned(),
+            component_id: widget.component_id,
+            action: widget.action,
+            span: widget.span,
+            refresh_interval_seconds: widget.refresh_interval_seconds,
+        });
+    }
     Ok(VerifiedPackage {
         id: payload.plugin_id,
         version: payload.version,
         digest,
         components,
         pages,
+        widgets,
         resources,
     })
 }

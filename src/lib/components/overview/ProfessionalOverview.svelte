@@ -7,8 +7,11 @@
   import {
     DEFAULT_OVERVIEW_WIDGETS,
     getWidgetMeta,
+    isPluginOverviewWidgetId,
     type OverviewWidgetId,
+    type OverviewWidgetMeta,
   } from '$lib/features/overview-widgets/registry';
+  import type { PluginWidgetAction } from '$lib/services/plugins';
   import {
     summarizeOutboundConnections,
   } from '$lib/features/overview-widgets/metrics';
@@ -27,6 +30,7 @@
   import TopTrafficHostsCard from './widgets/TopTrafficHostsCard.svelte';
   import MemoryTrendCard from './widgets/MemoryTrendCard.svelte';
   import NodeLatencySpreadCard from './widgets/NodeLatencySpreadCard.svelte';
+  import PluginDeclarativeWidgetCard from './widgets/PluginDeclarativeWidgetCard.svelte';
   import FlaggedText from '$lib/components/FlaggedText.svelte';
 
   const EMPTY_WIDGET_DATA: OverviewWidgetData = {
@@ -53,8 +57,10 @@
     refreshing = false,
     canDisableTun = false,
     widgets = [...DEFAULT_OVERVIEW_WIDGETS],
+    pluginWidgets = [],
     widgetData = EMPTY_WIDGET_DATA,
     onSaveWidgets,
+    onOpenPluginWidgetAction,
     core,
     tun,
     traffic,
@@ -68,8 +74,10 @@
     refreshing?: boolean;
     canDisableTun?: boolean;
     widgets?: readonly OverviewWidgetId[];
+    pluginWidgets?: readonly OverviewWidgetMeta[];
     widgetData?: OverviewWidgetData;
     onSaveWidgets?: (next: OverviewWidgetId[]) => Promise<void> | void;
+    onOpenPluginWidgetAction?: (pluginId: string, action: PluginWidgetAction) => void;
     core: Snippet;
     tun: Snippet;
     traffic: Snippet;
@@ -175,7 +183,7 @@
   {#if widgets.length > 0}
     <div class="widget-grid" aria-label="观测组件">
       {#each widgets as widgetId (widgetId)}
-        {@const meta = getWidgetMeta(widgetId)}
+        {@const meta = getWidgetMeta(widgetId, pluginWidgets)}
         <div class="widget-slot" class:span-full={meta.span === 'full'} class:span-third={meta.span === 'third'}>
           {#if widgetId === 'network_summary'}
             <NetworkSummaryCard
@@ -248,6 +256,11 @@
               ready={model.ready}
               onOpenNodes={() => actions.navigate('nodes')}
             />
+          {:else if isPluginOverviewWidgetId(widgetId) && meta.pluginWidget}
+            <PluginDeclarativeWidgetCard
+              widget={meta.pluginWidget}
+              onOpenAction={onOpenPluginWidgetAction}
+            />
           {/if}
         </div>
       {/each}
@@ -261,6 +274,7 @@
   <OverviewWidgetEditorDialog
     bind:open={editDashboard}
     {widgets}
+    {pluginWidgets}
     saving={savingLayout}
     error={layoutError}
     onSave={handleSaveWidgets}

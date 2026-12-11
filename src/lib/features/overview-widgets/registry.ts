@@ -1,6 +1,7 @@
 import type { AppUiPageConfig } from '$lib/types/app-config';
+import type { PluginWidgetView } from '$lib/services/plugins';
 
-export type OverviewWidgetId =
+export type BuiltinOverviewWidgetId =
   | 'network_summary'
   | 'kpi_strip'
   | 'traffic_trend'
@@ -11,15 +12,20 @@ export type OverviewWidgetId =
   | 'memory_trend'
   | 'node_latency_spread';
 
+export type PluginOverviewWidgetId = `plugin:${string}:${string}`;
+
+export type OverviewWidgetId = BuiltinOverviewWidgetId | PluginOverviewWidgetId;
+
 export interface OverviewWidgetMeta {
   id: OverviewWidgetId;
   title: string;
   description: string;
   span: 'full' | 'third';
   defaultVisible: boolean;
-  /** High-frequency core widgets vs optional deep observation widgets. */
-  tier: 'high' | 'optional';
+  /** High-frequency core widgets vs optional deep observation widgets vs plugin-provided declarative widgets. */
+  tier: 'high' | 'optional' | 'plugin';
   requiresFeature?: 'device_load_v1' | 'dns_query_events_v1';
+  pluginWidget?: PluginWidgetView;
 }
 
 /**
@@ -112,8 +118,44 @@ export const DEFAULT_OVERVIEW_WIDGETS: readonly OverviewWidgetId[] = OVERVIEW_WI
   .filter((widget) => widget.defaultVisible)
   .map((widget) => widget.id);
 
-export function getWidgetMeta(id: OverviewWidgetId): OverviewWidgetMeta {
-  return OVERVIEW_WIDGET_REGISTRY.find((item) => item.id === id) ?? OVERVIEW_WIDGET_REGISTRY[0];
+export function pluginOverviewWidgetId(pluginId: string, widgetId: string): PluginOverviewWidgetId {
+  return `plugin:${pluginId}:${widgetId}`;
+}
+
+export function isPluginOverviewWidgetId(id: string): id is PluginOverviewWidgetId {
+  return id.startsWith('plugin:');
+}
+
+export function pluginWidgetMetaList(widgets?: readonly PluginWidgetView[]): OverviewWidgetMeta[] {
+  if (!widgets?.length) return [];
+  const seen = new Set<string>();
+  const items: OverviewWidgetMeta[] = [];
+  for (const widget of widgets) {
+    const id = pluginOverviewWidgetId(widget.plugin_id, widget.id);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    items.push({
+      id,
+      title: widget.title,
+      description: widget.description || `由插件 ${widget.plugin_name} 提供的声明式概览卡片`,
+      span: widget.span === 'full' ? 'full' : 'third',
+      defaultVisible: false,
+      tier: 'plugin',
+      pluginWidget: widget,
+    });
+  }
+  return items;
+}
+
+export function getWidgetMeta(
+  id: OverviewWidgetId,
+  extraMeta?: readonly OverviewWidgetMeta[],
+): OverviewWidgetMeta {
+  return (
+    OVERVIEW_WIDGET_REGISTRY.find((item) => item.id === id) ??
+    extraMeta?.find((item) => item.id === id) ??
+    OVERVIEW_WIDGET_REGISTRY[0]
+  );
 }
 
 export function isSameWidgetOrder(a: readonly string[], b: readonly string[]): boolean {
@@ -123,16 +165,19 @@ export function isSameWidgetOrder(a: readonly string[], b: readonly string[]): b
 /**
  * Resolve visible overview widgets from optional `AppConfig.ui.pages.overview`.
  * When no override exists, returns the built-in high-frequency default layout.
+ * Plugin widgets are only resolved when currently registered by an enabled plugin.
  */
 export function resolveOverviewWidgets(
   pages?: Record<string, AppUiPageConfig> | null,
+  extraMeta?: readonly OverviewWidgetMeta[],
 ): OverviewWidgetId[] {
   const override = pages?.overview;
   if (!override) return [...DEFAULT_OVERVIEW_WIDGETS];
+  const extraIds = extraMeta?.length ? new Set<string>(extraMeta.map((item) => item.id)) : null;
   const seen = new Set<OverviewWidgetId>();
   const resolved: OverviewWidgetId[] = [];
   for (const raw of override.widgets ?? []) {
-    if (REGISTERED_IDS.has(raw) && !seen.has(raw as OverviewWidgetId)) {
+    if ((REGISTERED_IDS.has(raw) || extraIds?.has(raw)) && !seen.has(raw as OverviewWidgetId)) {
       const id = raw as OverviewWidgetId;
       seen.add(id);
       resolved.push(id);

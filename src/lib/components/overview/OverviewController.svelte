@@ -14,9 +14,12 @@
   import type { AppUiPageConfig } from '$lib/types/app-config';
   import {
     buildOverviewPagesPatch,
+    pluginWidgetMetaList,
     resolveOverviewWidgets,
     type OverviewWidgetId,
   } from '$lib/features/overview-widgets/registry';
+  import { pluginApi, type PluginWidgetAction, type PluginWidgetView } from '$lib/services/plugins';
+  import { pluginNavigation } from '$lib/services/plugin-navigation.svelte';
   import type { ProxyConfig } from '$lib/types/domain';
   import { requireCommandSuccess } from '$lib/services/command-result';
   import CoreStatusCard from '$lib/components/core/CoreStatusCard.svelte';
@@ -33,6 +36,7 @@
   let profiles = $state<ProxyConfig[]>([]);
   let activeConfigId = $state<string | null>(null);
   let uiPages = $state<Record<string, AppUiPageConfig> | undefined>(undefined);
+  let pluginWidgets = $state<PluginWidgetView[]>([]);
   let profilesLoading = $state(true);
   let profilesError = $state<string | null>(null);
   let view = $state<{ showTunDetails: () => void }>();
@@ -55,7 +59,8 @@
           ? '已降级'
           : coreEvents.stackMode ?? (coreEvents.stackState === 'started' ? '已启动' : '可用'),
   );
-  const visibleWidgets = $derived(resolveOverviewWidgets(uiPages));
+  const pluginWidgetMetas = $derived(pluginWidgetMetaList(pluginWidgets));
+  const visibleWidgets = $derived(resolveOverviewWidgets(uiPages, pluginWidgetMetas));
   // Consume the host-aggregated 1Hz digest directly instead of subscribing the
   // Overview tab to per-connection or per-DNS raw event streams on the JS thread.
   const widgetData = $derived({
@@ -105,8 +110,32 @@
     wasReady = isReady;
   });
 
+  async function loadPluginWidgets() {
+    try {
+      const snapshot = await pluginApi.snapshot();
+      if (!disposed) {
+        pluginWidgets = snapshot.widgets ?? [];
+      }
+    } catch {
+      if (!disposed) {
+        pluginWidgets = [];
+      }
+    }
+  }
+
+  function openPluginWidgetAction(pluginId: string, action: PluginWidgetAction) {
+    pluginNavigation.request({
+      pluginId,
+      pageId: action.pageId,
+      route: action.route,
+      reference: action.reference,
+    });
+    store.openTab('plugins');
+  }
+
   onMount(() => {
     void loadProfiles();
+    void loadPluginWidgets();
     void guiState.refreshSelfTest();
     void fetchOverviewDigest().then((d) => { if (!disposed && d) overviewDigest.apply(d); });
     const unsubscribe = proxyConfigSignal.onActiveChanged(() => { void loadProfiles(); });
@@ -172,7 +201,7 @@
   function toggleSystemProxy() { run('system-proxy', async () => { requireCommandSuccess(await guiState.toggleSystemProxy({ notify: false })); return guiState.isSystemProxyEnabled ? '系统代理已开启' : '系统代理已关闭'; }); }
 </script>
 
-<ProfessionalOverview bind:this={view} {model} profiles={profileView} {network} feedback={operations.feedback} {actions} {busy} refreshing={operations.feedback.pending === 'checks'} {canDisableTun} widgets={visibleWidgets} {widgetData} onSaveWidgets={saveOverviewWidgets}>
+<ProfessionalOverview bind:this={view} {model} profiles={profileView} {network} feedback={operations.feedback} {actions} {busy} refreshing={operations.feedback.pending === 'checks'} {canDisableTun} widgets={visibleWidgets} pluginWidgets={pluginWidgetMetas} {widgetData} onSaveWidgets={saveOverviewWidgets} onOpenPluginWidgetAction={openPluginWidgetAction}>
   {#snippet core()}<CoreStatusCard {busy} stateUnknown={model.stale} onToggleSystemProxy={toggleSystemProxy} />{/snippet}
   {#snippet tun()}<TunControl {model} onInspect={() => view?.showTunDetails()} onToggle={actions.toggleTun} onRecover={actions.recoverTun} switchOn={guiState.isTunSwitchOn} canToggle={!busy && (guiState.isTunSwitchOn ? guiState.canDisableTun : model.tunConfirmed && guiState.canEnableTun)} switching={guiState.isSwitchingTun} {stackLabel} {stackReady} />{/snippet}
   {#snippet traffic()}<TrafficChart history={overviewData.speedHistory} unsupported={!guiState.supportsTrafficStats} unavailableReason={trafficUnavailable} compactHeader={visibleWidgets.includes('kpi_strip')} onOpenConnections={store.isNavVisible('connections') && store.isNavOperable('connections') ? () => store.openTab('connections') : undefined} />{/snippet}

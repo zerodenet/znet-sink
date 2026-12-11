@@ -132,6 +132,15 @@ fn hub() -> &'static RuntimeStateHub {
     HUB.get_or_init(RuntimeStateHub::new)
 }
 
+/// Read the latest cached runtime snapshot without issuing any kernel IPC.
+pub(crate) fn latest_cached() -> Option<GuiRuntimeStateSnapshot> {
+    hub()
+        .inner
+        .lock()
+        .ok()
+        .and_then(|inner| inner.latest.clone())
+}
+
 /// Derive `GuiCoreOverview` directly from the already-fetched connection status
 /// so we never issue a second redundant `readiness_health` IPC to Zero.
 fn derive_core_overview(

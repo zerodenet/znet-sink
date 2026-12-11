@@ -159,6 +159,7 @@ fn setup_component_with_configuration(
             source: source.into(),
         }],
         pages: Vec::new(),
+        widgets: Vec::new(),
     };
     let bytes = package::sign(&serde_json::to_vec(&payload).unwrap(), &SEED).unwrap();
     let directory = Directory {
@@ -846,6 +847,7 @@ fn unpublished_local_package_uses_embedded_publisher_trust_and_survives_restart(
             kind: package::PageKind::Management,
             html: "<!doctype html><button>Sign in</button>".into(),
         }],
+        widgets: Vec::new(),
     };
     let bytes = package::sign_with_registration(
         &serde_json::to_vec(&payload).unwrap(),
@@ -925,6 +927,7 @@ fn legacy_local_package_uses_cached_key_without_marketplace_surface_ceiling() {
             kind: package::PageKind::Management,
             html: "<!doctype html><button>Sign in</button>".into(),
         }],
+        widgets: Vec::new(),
     };
     let bytes = package::sign(&serde_json::to_vec(&payload).unwrap(), &SEED).unwrap();
     let directory = Directory {
@@ -1243,6 +1246,7 @@ fn verified_install_upgrade_preserves_compatible_consent_and_invalid_bytes_prese
             source: source.into(),
         }],
         pages: Vec::new(),
+        widgets: Vec::new(),
     };
     let bytes = package::sign(&serde_json::to_vec(&payload).unwrap(), &SEED).unwrap();
     assert!(host
@@ -1304,6 +1308,7 @@ fn removing_a_declared_permission_retracts_its_grant_and_preserves_enabled_inten
             source: source.into(),
         }],
         pages: Vec::new(),
+        widgets: Vec::new(),
     };
     let bytes = package::sign(&serde_json::to_vec(&payload).unwrap(), &SEED).unwrap();
     let review = host
@@ -1359,6 +1364,7 @@ fn unchanged_permission_upgrade_keeps_a_stopped_component_stopped() {
             source: source.into(),
         }],
         pages: Vec::new(),
+        widgets: Vec::new(),
     };
     let bytes = package::sign(&serde_json::to_vec(&payload).unwrap(), &SEED).unwrap();
     let next = host
@@ -1456,6 +1462,7 @@ fn permission_expanding_upgrade_requires_package_specific_confirmation() {
             source: source.into(),
         }],
         pages: Vec::new(),
+        widgets: Vec::new(),
     };
     let bytes = package::sign(&serde_json::to_vec(&payload).unwrap(), &SEED).unwrap();
     let review = host
@@ -1518,6 +1525,7 @@ fn enabled_startup_hook_restores_consent_and_atomically_updates_opaque_state() {
         version: "1.0.0".into(),
         components: vec![SourceComponent { manifest, source }],
         pages: Vec::new(),
+        widgets: Vec::new(),
     };
     let bytes = package::sign(&serde_json::to_vec(&payload).unwrap(), &SEED).unwrap();
     let directory = Directory {
