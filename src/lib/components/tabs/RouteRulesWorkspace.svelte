@@ -6,6 +6,7 @@
     ArrowRight,
     ArrowUp,
     CheckCircle2,
+    ChevronDown,
     Info,
     Pencil,
     Plus,
@@ -69,6 +70,7 @@
   let searchQuery = $state('');
   let selectedRowId = $state<string | null>(null);
   let detailMode = $state<'visual' | 'json'>('visual');
+  let derivedRoutesExpanded = $state(false);
 
   // Dynamic narrow-window support (below ~760px container width, edit rule in Dialog)
   let workspaceEl = $state<HTMLElement | null>(null);
@@ -681,14 +683,16 @@
 {#snippet ruleEditorForm()}
   {#if selectedEntry}
     <div class="detail-header">
-      <div class="detail-title">
-        <Badge
-          variant={selectedEntry.layer === 'profile' ? 'outline' : 'secondary'}
-          class={selectedEntry.layer !== 'profile' ? 'layer-chip-client' : ''}
-        >
-          {layerBadgeLabel(selectedEntry.layer)}
-        </Badge>
-        <strong>规则 #{selectedEntry.index + 1}</strong>
+      <div class="detail-title-row">
+        <div class="detail-title">
+          <Badge
+            variant={selectedEntry.layer === 'profile' ? 'outline' : 'secondary'}
+            class={selectedEntry.layer !== 'profile' ? 'layer-chip-client' : ''}
+          >
+            {layerBadgeLabel(selectedEntry.layer)}
+          </Badge>
+          <strong>规则 #{selectedEntry.index + 1}</strong>
+        </div>
         <Switch
           size="sm"
           checked={selectedEntry.row.enabled}
@@ -702,6 +706,7 @@
         onValueChange={(value) => {
           detailMode = value as 'visual' | 'json';
         }}
+        class="detail-mode-segment"
         aria-label="规则编辑方式"
       >
         <SegmentedControl.Item value="visual" disabled={!selectedEntry.summary.simple}>
@@ -723,6 +728,7 @@
                 value as UserRoutePlacement,
               );
             }}
+            class="placement-segment"
             aria-label="客户端规则生效层级"
           >
             <SegmentedControl.Item value="before_profile" disabled={!selectedWritable}>
@@ -1061,32 +1067,46 @@
 
     {#if derivedEndpointRoutes.length > 0}
       <section class="endpoint-derived-strip" aria-label="端点派生路由规则" data-testid="endpoint-derived-routes">
-        <div class="derived-head">
-          <strong>端点派生路由（最高优先，先于下方所有规则匹配）</strong>
-          <span>来源归属对应端点，随端点启停自动增删；编辑将跳转到该端点策略。</span>
-        </div>
-        <div class="derived-list">
-          {#each derivedEndpointRoutes as item (item.id)}
-            <div class="derived-row" class:inactive={!item.active}>
-              <div class="derived-main">
-                <span class="derived-source">端点 · {item.endpointTag}</span>
-                <code class="derived-cidrs">{item.cidrs.join(', ')}</code>
-                <span class="derived-arrow">→</span>
-                <strong class="derived-outbound">{item.outbound}</strong>
-                <span class="derived-state" class:active={item.active}>
-                  {item.active ? '已生效' : (item.inactiveReason ?? '未生效')}
-                </span>
+        <button
+          data-slot="surface-button"
+          type="button"
+          class="derived-summary-toggle"
+          aria-expanded={derivedRoutesExpanded}
+          onclick={() => { derivedRoutesExpanded = !derivedRoutesExpanded; }}
+        >
+          <span class="derived-summary-main">
+            <strong>端点派生路由</strong>
+            <span class="derived-count">{derivedEndpointRoutes.length} 条 · 最高优先</span>
+            <span class="derived-preview">
+              {derivedEndpointRoutes.map((item) => item.endpointTag).join('、')}
+            </span>
+          </span>
+          <ChevronDown class={derivedRoutesExpanded ? 'h-3.5 w-3.5 rotate-180 transition-transform' : 'h-3.5 w-3.5 transition-transform'} />
+        </button>
+        {#if derivedRoutesExpanded}
+          <div class="derived-list">
+            {#each derivedEndpointRoutes as item (item.id)}
+              <div class="derived-row" class:inactive={!item.active}>
+                <div class="derived-main">
+                  <span class="derived-source">端点 · {item.endpointTag}</span>
+                  <code class="derived-cidrs">{item.cidrs.join(', ')}</code>
+                  <span class="derived-arrow">→</span>
+                  <strong class="derived-outbound">{item.outbound}</strong>
+                  <span class="derived-state" class:active={item.active}>
+                    {item.active ? '已生效' : (item.inactiveReason ?? '未生效')}
+                  </span>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onclick={() => store.openEndpointPolicyEditor(item.endpointTag)}
+                >
+                  去端点
+                </Button>
               </div>
-              <Button
-                variant="outline"
-                size="xs"
-                onclick={() => store.openEndpointPolicyEditor(item.endpointTag)}
-              >
-                编辑端点策略
-              </Button>
-            </div>
-          {/each}
-        </div>
+            {/each}
+          </div>
+        {/if}
       </section>
     {/if}
 
@@ -1663,12 +1683,12 @@
     min-height: 0;
     min-width: 0;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(276px, 316px);
+    grid-template-columns: minmax(0, 1fr) minmax(308px, 344px);
   }
 
   @media (min-width: 1100px) {
     .split-body {
-      grid-template-columns: minmax(0, 1fr) 360px;
+      grid-template-columns: minmax(0, 1fr) 376px;
     }
   }
 
@@ -1912,6 +1932,7 @@
   .rule-detail-pane {
     min-height: 0;
     min-width: 0;
+    overflow-x: hidden;
     border-left: 1px solid var(--border);
     background: var(--surface);
     display: flex;
@@ -1920,21 +1941,90 @@
 
   .detail-header {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
+    flex-direction: column;
+    align-items: stretch;
     gap: 8px;
-    padding: 8px 12px;
+    padding: 10px 12px;
     border-bottom: 1px solid var(--border);
     background: var(--card);
     flex-shrink: 0;
+  }
+
+  .detail-title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
   }
 
   .detail-title {
     display: flex;
     align-items: center;
     gap: 6px;
+    min-width: 0;
     font-size: 12.5px;
     color: var(--foreground);
+    white-space: nowrap;
+  }
+
+  :global(.detail-mode-segment),
+  :global(.placement-segment) {
+    width: 100%;
+    max-width: 100%;
+  }
+
+  :global(.detail-mode-segment > *),
+  :global(.placement-segment > *) {
+    flex: 1;
+    min-width: 0;
+  }
+
+  :global(.placement-segment [role="radio"]) {
+    font-size: 11px;
+    padding-inline: 6px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .derived-summary-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    padding: 6px 10px;
+    border: 0;
+    background: transparent;
+    color: var(--foreground);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .derived-summary-main {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
+  .derived-count {
+    font-size: 11px;
+    color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 10%, var(--background));
+    padding: 1px 6px;
+    border-radius: 999px;
+  }
+
+  .derived-preview {
+    font-size: 11.5px;
+    color: var(--muted-foreground);
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
   }
 
@@ -2166,28 +2256,11 @@
     font-size: 12px;
   }
 
-  .derived-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 6px 12px;
-  }
-
-  .derived-head strong {
-    color: var(--foreground);
-    font-weight: 600;
-  }
-
-  .derived-head span {
-    color: var(--muted-foreground);
-    font-size: 11.5px;
-  }
-
   .derived-list {
     display: flex;
     flex-direction: column;
     gap: 6px;
+    padding: 0 10px 8px;
   }
 
   .derived-row {

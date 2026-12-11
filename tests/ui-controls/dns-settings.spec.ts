@@ -40,15 +40,15 @@ test('unavailable target inventory does not misreport an existing detour as dele
 test('unavailable rule inventory reports an unknown reference instead of a deleted rule', async ({ page }) => {
   await page.goto('/?panel=dns&mode=rule-read-failure', { waitUntil: 'domcontentloaded' });
   await expect(page.getByText('规则集引用暂未确认：Rule inventory unavailable')).toBeVisible();
-  await expect(page.getByText('以下 DNS 分流引用已失效：', { exact: false })).toHaveCount(0);
+  await expect(page.getByText('以下 DNS 分流规则集已失效：', { exact: false })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '保存并应用', exact: true })).toBeEnabled();
-  await page.getByRole('button', { name: '重试读取', exact: true }).click();
-  await expect(page.getByText('以下 DNS 分流引用已失效：', { exact: false })).toHaveCount(0);
+  await page.getByRole('button', { name: '重试', exact: true }).click();
+  await expect(page.getByText('以下 DNS 分流规则集已失效：', { exact: false })).toHaveCount(0);
 });
 
 test('confirmed missing rules still block applying DNS configuration', async ({ page }) => {
   await page.goto('/?panel=dns&mode=rule-missing', { waitUntil: 'domcontentloaded' });
-  await expect(page.getByText('以下 DNS 分流引用已失效：dler-domestic。请选择现有规则集或删除对应分流。')).toBeVisible();
+  await expect(page.getByText('以下 DNS 分流规则集已失效：dler-domestic。')).toBeVisible();
   await expect(page.getByRole('button', { name: '保存并应用', exact: true })).toBeDisabled();
 });
 
@@ -74,7 +74,7 @@ test('mobile DNS rule management keeps the host navigation stack and dirty draft
   await page.getByRole('button',{name:'返回',exact:true}).click();
   await expect(page.locator('.secondary-pane:not(.inactive) .secondary-header h1')).toHaveText('DNS');
   await expect(page.getByRole('radio',{name:'Fake-IP',exact:true})).toHaveAttribute('aria-checked','false');
-  await expect(page.getByRole('button',{name:'重命名 wg-a-dns',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'编辑 wg-a-dns',exact:true})).toBeVisible();
   await expect(page.getByRole('navigation',{name:'主导航'}).getByRole('button')).toHaveCount(4);
 });
 
@@ -101,6 +101,7 @@ test('DNS dispatch can select client-managed and subscription rule sets and save
 for (const extra of ['', '&failed-groups', '&mode=target-read-failure']) {
   test('local DNS endpoints are selectable before the long proxy list ' + (extra || 'with all sources'), async ({ page }) => {
     await page.goto('/?panel=dns&dns-endpoints' + extra);
+    await page.getByRole('group', { name: 'DNS 配置作用域' }).getByRole('button', { name: /客户端默认/ }).click();
     await page.getByRole('button', {name:'编辑 wg-a-dns', exact:true}).click();
     const dialog = page.getByRole('dialog');
     const trigger = dialog.getByRole('button', {name:'DNS 上游经由出站'});
@@ -112,7 +113,7 @@ for (const extra of ['', '&failed-groups', '&mode=target-read-failure']) {
     await endpoint.click();
     await expect(trigger).toContainText('端点 · Starters');
     await dialog.getByRole('button', {name:'保存修改', exact:true}).click();
-    await expect(page.getByText(/dog-sub.*自带 DNS/).first()).toBeVisible();
+    await expect(page.getByText(/dog-sub.*独立 DNS/).first()).toBeVisible();
     await page.getByRole('button', {name:'保存客户端默认 DNS',exact:true}).click();
     const saved = page.getByLabel('保存结果');
     await expect(saved).toContainText('"detour":"Starters"');
@@ -122,10 +123,12 @@ for (const extra of ['', '&failed-groups', '&mode=target-read-failure']) {
 
 test('C4 DNS capability limitations are collapsed as notes, include Chinese fallbacks, and never block UDP/DoH save', async ({ page }) => {
   await page.goto('/?panel=dns&dns-endpoints&dns-limitations', { waitUntil: 'domcontentloaded' });
+  await page.getByRole('group', { name: 'DNS 配置作用域' }).getByRole('button', { name: /客户端默认/ }).click();
+  await page.getByRole('button', { name: /高级选项/ }).click();
   const notes = page.getByTestId('dns-capability-notes');
   await expect(notes).toBeVisible();
   await expect(notes).not.toHaveAttribute('open', '');
-  await expect(notes).toContainText('内核 DNS 能力与边界说明（5 项，非当前错误）');
+  await expect(notes).toContainText('内核能力边界说明（5 项）');
 
   // Ordinary UDP split dispatch stays savable even with all 4 limitations + unknown code present
   const save = page.getByRole('button', { name: '保存客户端默认 DNS', exact: true });
@@ -140,14 +143,14 @@ test('C4 DNS capability limitations are collapsed as notes, include Chinese fall
   await expect(notes).toContainText('应用自带加密 DNS 可能绕过本机劫持');
   await expect(notes).toContainText('内核声明的附加 DNS 能力边界');
   await expect(notes).toContainText('dns_future_unknown_code');
-  await expect(notes.getByRole('button', { name: '复制原始诊断码', exact: true })).toBeVisible();
+  await expect(notes.getByRole('button', { name: '复制诊断码', exact: true })).toBeVisible();
 
   // Toggling DNS hijack reveals contextual takeover note
   await page.getByRole('switch', { name: 'DNS 劫持', exact: true }).click();
-  await expect(page.getByText(/应用或浏览器自带的 DoH\/DoT\/DoQ 查询会绕过本机 53 端口劫持/)).toBeVisible();
+  await expect(page.getByText(/浏览器或应用自带加密 DNS 会绕过本机 53 端口劫持/)).toBeVisible();
 
   // Contextual hints inside server dialog for system and DoQ
-  await page.getByRole('button', { name: '新增', exact: true }).first().click();
+  await page.getByRole('button', { name: '添加', exact: true }).first().click();
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('button', { name: 'DNS 服务器协议' }).click();
   await page.getByRole('option', { name: 'system', exact: true }).click();
@@ -162,12 +165,12 @@ test('C3 proxy-scoped DNS editing, dry-run/live query, safe server removal, and 
   // 1. Open in proxy scope for dog-sub (which has its own alidns)
   await page.goto('/?panel=dns&dns-endpoints&scope=proxy', { waitUntil: 'domcontentloaded' });
   const scopeGroup = page.getByRole('group', { name: 'DNS 配置作用域' });
-  await expect(scopeGroup.getByRole('button', { name: '当前代理配置「dog-sub」', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByText('TUN DNS 劫持（全局应用开关）')).toBeVisible();
-  await expect(page.getByRole('button', { name: '恢复继承客户端默认', exact: true })).toBeVisible();
+  await expect(scopeGroup.getByRole('button', { name: /dog-sub/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByText('接管系统 DNS')).toBeVisible();
+  await expect(page.getByRole('button', { name: '改用客户端默认', exact: true })).toBeVisible();
 
   // Add internal server office -> 192.168.1.180:53 via Starters
-  await page.getByRole('button', { name: '新增', exact: true }).first().click();
+  await page.getByRole('button', { name: '添加', exact: true }).first().click();
   const serverDialog = page.getByRole('dialog');
   await serverDialog.getByLabel('服务器名称', { exact: true }).fill('office');
   await serverDialog.getByLabel('Host', { exact: true }).fill('192.168.1.180');
@@ -190,7 +193,8 @@ test('C3 proxy-scoped DNS editing, dry-run/live query, safe server removal, and 
   await page.getByRole('option', { name: 'office', exact: true }).click();
   await dispatchDialog.getByRole('button', { name: '添加分流', exact: true }).click();
 
-  // Dry-run test: internal domain hits office via Starters; external hits alidns direct
+  // Dry-run test inside test dialog: internal domain hits office via Starters; external hits alidns direct
+  await page.getByRole('button', { name: '测试域名', exact: true }).click();
   const tester = page.getByTestId('dns-query-tester');
   await tester.getByLabel('试算或查询域名').fill('git.corp.internal');
   await tester.getByRole('button', { name: '本地试算', exact: true }).click();
@@ -202,6 +206,7 @@ test('C3 proxy-scoped DNS editing, dry-run/live query, safe server removal, and 
   await tester.getByRole('button', { name: '本地试算', exact: true }).click();
   await expect(tester.getByTestId('dns-dry-run-result')).toContainText('alidns');
   await expect(tester.getByTestId('dns-dry-run-result')).toContainText('直接连接');
+  await page.getByRole('dialog').getByRole('button', { name: '关闭', exact: true }).first().click();
 
   // Safe server removal: shows references, cancel keeps original draft intact
   await page.getByRole('button', { name: '删除 office', exact: true }).click();
@@ -217,7 +222,7 @@ test('C3 proxy-scoped DNS editing, dry-run/live query, safe server removal, and 
   await page.getByRole('option', { name: 'alidns', exact: true }).click();
 
   // Save proxy DNS (must write proxyDnsSave with expectedRevision and NOT global tun hijack)
-  await page.getByRole('button', { name: '保存当前配置 DNS 并应用', exact: true }).click();
+  await page.getByRole('button', { name: '保存「dog-sub」DNS', exact: true }).click();
   const saved = page.getByLabel('保存结果');
   await expect(saved).toContainText('"proxyDnsSave"');
   const payload = JSON.parse((await saved.textContent())!);
@@ -229,7 +234,7 @@ test('C3 proxy-scoped DNS editing, dry-run/live query, safe server removal, and 
 
 test('Hosts subtab mounts system hosts, validates wildcards, and saves merged overrides', async ({ page }) => {
   await page.goto('/?panel=dns', { waitUntil: 'domcontentloaded' });
-  await page.getByTestId('dns-panel-subtab').getByRole('radio', { name: 'Hosts 映射', exact: true }).click();
+  await page.getByTestId('dns-panel-subtab').getByRole('radio', { name: 'Hosts', exact: true }).click();
   await expect(page.getByTestId('hosts-settings-section')).toBeVisible();
 
   // Mount OS system hosts file in one click
