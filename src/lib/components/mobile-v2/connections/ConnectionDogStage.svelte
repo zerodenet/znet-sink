@@ -860,8 +860,7 @@
 		aria-hidden="true"
 	>
 		<defs>
-			<!-- Bound the shadow to its blur footprint; WebKit includes the filter region in the actor bounds. -->
-			<filter id="znet-dog-soft-shadow" x="-6%" y="-10%" width="112%" height="122%">
+			<filter id="znet-dog-soft-shadow" x="-28%" y="-28%" width="168%" height="168%">
 				<feDropShadow dx="0" dy="0.75" stdDeviation="0.80" flood-color={palette.shadowFlood} flood-opacity="0.16" />
 			</filter>
 			<filter id="znet-crab-soft-shadow" x="-24%" y="-24%" width="148%" height="148%">

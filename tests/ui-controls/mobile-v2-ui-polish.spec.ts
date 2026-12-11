@@ -17,6 +17,47 @@ interface FixtureClientRelease {
   notesTruncated?: boolean;
 }
 
+// Observe the first two-edge outbound leg, not an arbitrary wall-clock snapshot. Both
+// actors are read synchronously on the same real rAF. Readiness depends on position,
+// never on the expected gait value/ratio, so a stuck or slow rig still fails.
+function observeFirstLeg(page: Page, style: string) {
+  return page.evaluate((style) => new Promise<{
+    sample: { slow: { progress: number; gait: number }; fast: { progress: number; gait: number } } | null;
+    segmentMs: number[]; frameIntervalsMs: number[];
+  }>((resolve, reject) => {
+    const actor = (speed: string) => document.querySelector(`[data-dog-actor][data-flow-id="speed-${speed}-${style}"]`);
+    const pose = (el: Element) => ({ progress: Number(el.getAttribute('data-leg-progress')), gait: Number(el.getAttribute('data-gait-phase')) });
+    let sample: { slow: ReturnType<typeof pose>; fast: ReturnType<typeof pose> } | null = null;
+    let start: number | undefined, middle: number | undefined, previous: number | undefined;
+    const frameIntervalsMs: number[] = [];
+    let frame = 0;
+    const deadline = setTimeout(() => {
+      cancelAnimationFrame(frame);
+      reject(new Error(`No complete first outbound leg: ${style}`));
+    }, 1800);
+    const tick = (now: number) => {
+      const fast = actor('fast'), slow = actor('slow');
+      if (fast?.getAttribute('data-trip-count') === '1' && slow) {
+        const phase = fast.getAttribute('data-run-phase');
+        if (previous !== undefined) frameIntervalsMs.push(now - previous);
+        previous = now;
+        if (phase === 'outbound') {
+          start ??= now;
+          const f = pose(fast), s = pose(slow);
+          if (middle === undefined && f.progress >= 0.5) middle = now;
+          if (!sample && s.progress > 0 && f.progress >= 0.12 && f.progress <= 0.35) sample = { slow: s, fast: f };
+        } else if (phase === 'waiting' && start !== undefined && middle !== undefined) {
+          clearTimeout(deadline);
+          resolve({ sample, segmentMs: [middle - start, now - middle], frameIntervalsMs });
+          return;
+        }
+      }
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+  }), style);
+}
+
 async function openUiPolishFixture(
   page: Page,
   view:
@@ -1211,7 +1252,12 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
   });
 
   test('ConnectionDogStage runs bidirectional round-trips while transferring across Yellow/Black/Cocoa (outbound -> visible wait -> return -> re-depart -> stop on idle/close, max 8 concurrent)', async ({ page }) => {
-    await page.clock.install();
+    // Eleven real outbound/return legs run sequentially; keep each transition independently bounded.
+    test.setTimeout(75_000);
+    // The slowest supported segment is 2200 ms. Allow 400 ms per leg for frame delivery;
+    // never derive a deadline from the duration reported by the actor under test.
+    const twoEdgesMs = 2 * 2200 + 400;
+    const threeEdgesMs = 3 * 2200 + 400;
     const baseTime = Date.now() - 30_000;
     const existingProxy = {
       flowId: 'existing-yt-1',
@@ -1270,17 +1316,8 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(stage).toBeVisible();
     await expect(stage).toHaveAttribute('data-dog-style', 'yellow');
 
-    await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 100));
-    // Advance a single leg using its departure-locked duration, not wall-clock polling.
-    const advanceLeg = async (actor: ReturnType<Page['locator']>, edges: number) => {
-      const ms = Number(await actor.getAttribute('data-segment-duration-ms'));
-      expect(ms).toBeGreaterThan(0);
-      await page.clock.fastForward(ms * edges);
-      await page.clock.runFor(32);
-    };
-
     // 1. Existing connections on page entry must NOT replay animations or lock a default active card
-    await page.clock.runFor(200);
+    await page.waitForTimeout(200);
     await expect(stage).toHaveAttribute('data-active-dog-count', '0');
     await expect(stage.locator('[data-dog-actor]')).toHaveCount(0);
     await expect(stage.locator('[data-stage-card][data-active="true"]')).toHaveCount(0);
@@ -1352,11 +1389,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(waitDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '0');
     await expect(stage.locator('[data-stage-wire="running"][data-wire-id="rule:直连->node:direct"]')).toHaveCount(1);
 
-    // This upload-only flow locks a slower pace than the no-sample baseline.
-    const outboundBudget = 2 * Number(await waitDog.getAttribute('data-segment-duration-ms'));
-    expect(outboundBudget).toBeGreaterThan(0);
-    await advanceLeg(waitDog, 2);
-    await expect(waitDog).toHaveAttribute('data-run-phase', 'waiting', { timeout: outboundBudget + 1000 });
+    await expect(waitDog).toHaveAttribute('data-run-phase', 'waiting', { timeout: twoEdgesMs });
     await expect(waitDog).toHaveAttribute('data-waiting-station', 'node:direct');
     await expect(stage).toHaveAttribute('data-waiting-dog-count', '1');
     await expect(waitDog).toHaveAttribute('opacity', '1.000');
@@ -1367,9 +1400,17 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     const waitShadow = await directCard.evaluate((el) => el.style.boxShadow);
     expect(waitShadow).toContain('var(--m-stage-active-shadow)');
     const directCardBox = await directCard.boundingBox();
-    const waitDogBox = await waitDog.boundingBox();
-    expect(directCardBox && waitDogBox).toBeTruthy();
-    expect(waitDogBox!.x + waitDogBox!.width).toBeLessThanOrEqual(directCardBox!.x + 1);
+    // The artwork, not the SVG shadow filter region, must stop before the card.
+    const bodyRight = await waitDog.locator('[data-dog-part="body-rig"]').evaluate((el) => {
+      const rig = el as SVGGraphicsElement;
+      const box = rig.getBBox();
+      const matrix = rig.getScreenCTM();
+      if (!matrix || box.width <= 0 || box.height <= 0) throw new Error('Missing rendered body geometry');
+      return Math.max(...[box.x, box.x + box.width].flatMap(x =>
+        [box.y, box.y + box.height].map(y => new DOMPoint(x, y).matrixTransform(matrix).x)));
+    });
+    expect(directCardBox).toBeTruthy();
+    expect(bodyRight).toBeLessThanOrEqual(directCardBox!.x + 1);
 
     // Upload-only update + waiting 700ms must stay 'waiting', remain visible & stationary (never returns on upload or fixed timer)
     await pushConnections([
@@ -1377,7 +1418,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       existingDirect,
       { ...waitingDirect, bytesUp: 4096, throughputUpBps: 2048, bytesDown: 0, throughputDownBps: 0 },
     ]);
-    await page.clock.runFor(700);
+    await page.waitForTimeout(700);
     await expect(waitDog).toHaveAttribute('data-run-phase', 'waiting');
     await expect(waitDog).toHaveAttribute('data-waiting-station', 'node:direct');
     await expect(waitDog).toHaveAttribute('opacity', '1.000');
@@ -1398,7 +1439,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(waitDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '1');
 
     // Verify dog faces left (scale(-1, 1)) while returning, and push continued download bytes mid-return
-    await page.clock.runFor(350);
+    await page.waitForTimeout(350);
     const returnTransform = await waitDog.getAttribute('transform');
     expect(returnTransform ?? '').toContain('scale(-1, 1)');
     await pushConnections([
@@ -1409,7 +1450,6 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(waitDog).toHaveAttribute('data-continue-transferring', 'true');
 
     // Trip 1 return completes -> launches Trip 2 outbound along the exact same route (white bone, facing right)
-    await advanceLeg(waitDog, 2);
     await expect(waitDog).toHaveAttribute('data-trip-count', '2', { timeout: 4500 });
     await expect(waitDog).toHaveAttribute('data-run-phase', 'outbound');
     await expect(waitDog).toHaveAttribute('data-route-stations', 'proc:chrome|rule:直连|node:direct');
@@ -1421,7 +1461,6 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       existingDirect,
       { ...waitingDirect, bytesDown: 8192, bytesUp: 4096, throughputDownBps: 0, throughputUpBps: 0 },
     ]);
-    await advanceLeg(waitDog, 2);
     await expect(waitDog).toHaveAttribute('data-run-phase', 'waiting', { timeout: 4000 });
     await expect(waitDog).toHaveAttribute('data-trip-count', '2');
     await expect(waitDog).toHaveAttribute('opacity', '1.000');
@@ -1435,10 +1474,9 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     ]);
     await expect(waitDog).toHaveAttribute('data-run-phase', 'returning');
     await expect(waitDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '1');
-    await advanceLeg(waitDog, 2);
     await expect(waitDog).toHaveCount(0, { timeout: 4500 });
     await expect(stage).toHaveAttribute('data-active-dog-count', '0');
-    await page.clock.runFor(300);
+    await page.waitForTimeout(300);
     await expect(stage.locator('[data-dog-actor]')).toHaveCount(0);
 
     // 4. Switch to Cocoa ('brown'): mid-outbound return data does NOT U-turn mid-way;
@@ -1481,7 +1519,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(cocoaDog).toHaveAttribute('data-return-ready', 'false');
 
     // Push return data while outbound is only ~20% done -> must latch returnReady=true WITHOUT U-turning mid-way!
-    await page.clock.runFor(450);
+    await page.waitForTimeout(450);
     await pushConnections([
       ...baseList,
       { ...earlyDataProxy, bytesDown: 2048, bytesUp: 300, throughputDownBps: 0, throughputUpBps: 0 },
@@ -1491,22 +1529,19 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(cocoaDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '0');
 
     // After finishing outbound, Cocoa enters returning with meat-bone; upload continues mid-return -> launches Trip 2 outbound
-    await advanceLeg(cocoaDog, 2);
-    await expect(cocoaDog).toHaveAttribute('data-run-phase', 'returning', { timeout: 3500 });
+    await expect(cocoaDog).toHaveAttribute('data-run-phase', 'returning', { timeout: twoEdgesMs });
     await expect(cocoaDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '1');
     await pushConnections([
       ...baseList,
       { ...earlyDataProxy, bytesDown: 2048, bytesUp: 2048, throughputDownBps: 0, throughputUpBps: 1024 },
     ]);
     await expect(cocoaDog).toHaveAttribute('data-continue-transferring', 'true');
-    await advanceLeg(cocoaDog, 2);
     await expect(cocoaDog).toHaveAttribute('data-trip-count', '2', { timeout: 4500 });
     await expect(cocoaDog).toHaveAttribute('data-run-phase', 'outbound');
     await expect(cocoaDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '0');
 
     // Connection ends mid-outbound on Trip 2 without Trip 2 return data -> finishes current outbound leg and leaves cleanly
     await pushConnections(baseList);
-    await page.clock.fastForward(4500);
     await expect(cocoaDog).toHaveCount(0, { timeout: 4500 });
 
     // 5. Switch to Black ('black'), verify concurrent distinct routes (chained + direct), max-8 cap,
@@ -1550,8 +1585,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     );
 
     // Wait for Black chained dog to reach destination and wait, then trigger return via throughputDownBps > 0 alone (bytesDown still 0)
-    await advanceLeg(blackChainedDog, 3);
-    await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'waiting', { timeout: 5000 });
+    await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'waiting', { timeout: threeEdgesMs });
     await expect(blackChainedDog).toHaveAttribute('data-waiting-station', 'node:新加坡 静态出口');
 
     await pushConnections([
@@ -1565,8 +1599,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'returning');
     await expect(blackChainedDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '1');
     // Because throughputDownBps > 0 remains active, Black chained dog starts Trip 2 outbound along the exact same 4-col route
-    await advanceLeg(blackChainedDog, 3);
-    await expect(blackChainedDog).toHaveAttribute('data-trip-count', '2', { timeout: 5500 });
+    await expect(blackChainedDog).toHaveAttribute('data-trip-count', '2', { timeout: threeEdgesMs });
     await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'outbound');
     await expect(blackChainedDog).toHaveAttribute(
       'data-route-stations',
@@ -1581,15 +1614,12 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
           : flow,
       ),
     ]);
-    await advanceLeg(blackChainedDog, 3);
-    await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'returning', { timeout: 5500 });
+    await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'returning', { timeout: threeEdgesMs });
     await pushConnections([
       ...baseList,
       ...burstFlows.filter((flow) => flow.flowId !== 'burst-black-9'),
     ]);
-    await page.clock.fastForward(5500);
-    await expect(blackChainedDog).toHaveCount(0, { timeout: 5500 });
-    await page.clock.resume();
+    await expect(blackChainedDog).toHaveCount(0, { timeout: threeEdgesMs });
 
     // Tap-to-focus still works and toggles off cleanly on second tap
     const directStageCard = stage.locator('[data-stage-card="node"][data-stage-card-id="node:direct"]');
@@ -2377,7 +2407,6 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
 
   test('ConnectionDogStage locks per-trip speed & gait at departure across outbound and return, ignores mid-trip speed swings, and re-locks on next trip across all 4 styles (and honors reduced motion)', async ({ page }) => {
     test.setTimeout(75_000);
-    await page.clock.install();
     const baseTime = Date.now() - 30_000;
     const seedYt = {
       flowId: 'speed-seed-yt',
@@ -2483,15 +2512,15 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
         durationMs: 100,
       };
 
-      await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now()) + 100));
-      await pushConnections([seedYt, seedChrome, slowFlow, fastFlow]);
+      const [timing] = await Promise.all([
+        observeFirstLeg(page, style),
+        pushConnections([seedYt, seedChrome, slowFlow, fastFlow]),
+      ]);
       const slowActor = stage.locator(`[data-dog-actor][data-flow-id="speed-slow-${style}"]`);
       const fastActor = stage.locator(`[data-dog-actor][data-flow-id="speed-fast-${style}"]`);
       await expect(slowActor).toHaveCount(1);
       await expect(fastActor).toHaveCount(1);
 
-      // Sample at ~320ms while both run across wire 1: fast actor leads far ahead with much higher locked speed & gait cadence
-      await page.clock.runFor(320);
       const slowLockedSpeedAttr = await slowActor.getAttribute('data-speed-multiplier');
       const slowLockedSegAttr = await slowActor.getAttribute('data-segment-duration-ms');
       const fastLockedSpeedAttr = await fastActor.getAttribute('data-speed-multiplier');
@@ -2500,17 +2529,23 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       const fastSpeed = Number(fastLockedSpeedAttr);
       const slowSegMs = Number(slowLockedSegAttr);
       const fastSegMs = Number(fastLockedSegAttr);
-      const slowProg = Number(await slowActor.getAttribute('data-leg-progress'));
-      const fastProg = Number(await fastActor.getAttribute('data-leg-progress'));
-      const slowGait = Number(await slowActor.getAttribute('data-gait-phase'));
-      const fastGait = Number(await fastActor.getAttribute('data-gait-phase'));
+
+      await test.info().attach(`real-frames-${style}`, {
+        contentType: 'application/json', body: JSON.stringify({ ...timing, reportedSegmentMs: fastSegMs }),
+      });
+      // Each boundary can fall between two frames. Cap the tolerance: a stalled
+      // renderer must not turn a large frame gap into permission to miss a deadline.
+      const toleranceMs = Math.min(100, Math.max(40, 2 * Math.max(...timing.frameIntervalsMs)));
+      for (const measured of timing.segmentMs) expect(Math.abs(measured - fastSegMs)).toBeLessThanOrEqual(toleranceMs);
+      const { sample } = timing;
 
       expect(fastSpeed).toBeGreaterThan(slowSpeed * 3);
       expect(slowSegMs).toBeGreaterThan(1700);
       expect(fastSegMs).toBeLessThan(620);
-      expect(fastProg).toBeGreaterThan(slowProg * 2.5);
-      expect(fastGait).toBeGreaterThan(slowGait * 2.5);
-      await page.clock.resume();
+      if (!sample) throw new Error('Missing first-wire sample');
+      expect(sample.fast.progress).toBeGreaterThan(sample.slow.progress * 2.5);
+      expect(sample.slow.gait).toBeGreaterThan(0);
+      expect(sample.fast.gait).toBeGreaterThan(sample.slow.gait * 2.5);
 
       // Fast actor finishes 2-segment outbound (~1073ms) and waits visibly while slow actor (~3872ms) is still outbound!
       await expect(fastActor).toHaveAttribute('data-run-phase', 'waiting', { timeout: 1800 });
