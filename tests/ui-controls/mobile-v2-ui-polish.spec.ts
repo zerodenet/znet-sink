@@ -60,8 +60,8 @@ function observeFirstLeg(page: Page, style: string) {
 
 // Evaluate the limit in the page: a Node-side matcher can miss a transition
 // between its last poll and the timeout. null means the actor must leave the DOM.
-async function within4500(actor: Locator, attr: [string, string] | null) {
-  const elapsed = await actor.evaluateAll((nodes, attr) => {
+async function observeWithin(actor: Locator, attr: [string, string] | null, budgetMs = 4500) {
+  const elapsed = await actor.evaluateAll((nodes, { attr, budgetMs }) => {
     const el = nodes[0];
     if (!el) return attr === null ? 0 : null;
     const match = () => attr ? el.getAttribute(attr[0]) === attr[1] : !el.isConnected;
@@ -73,11 +73,28 @@ async function within4500(actor: Locator, attr: [string, string] | null) {
         observer.disconnect(); clearTimeout(timer); resolve(performance.now() - start);
       });
       observer.observe(attr ? el : document.body, attr ? { attributes: true, attributeFilter: [attr[0]] } : { childList: true, subtree: true });
-      const timer = setTimeout(() => { observer.disconnect(); resolve(null); }, 4500);
+      const timer = setTimeout(() => { observer.disconnect(); resolve(null); }, budgetMs);
     });
-  }, attr);
-  expect(elapsed, 'Expected the stage transition within 4500 real ms').not.toBeNull();
-  expect(elapsed!).toBeLessThanOrEqual(4500);
+  }, { attr, budgetMs });
+  expect(elapsed, `Expected the stage transition within ${budgetMs} real ms`).not.toBeNull();
+  expect(elapsed!).toBeLessThanOrEqual(budgetMs);
+}
+
+function observeReturnLeg(actor: Locator) {
+  return actor.evaluateHandle(el => {
+    const data = { returnAt: null as number | null, secondAt: null as number | null, frames: [] as Array<[number, string | null, string | null, string | null]> };
+    const observer = new MutationObserver(() => {
+      if (el.getAttribute('data-run-phase') === 'returning' && data.returnAt === null) data.returnAt = performance.now();
+      if (el.getAttribute('data-trip-count') === '2') { data.secondAt = performance.now(); observer.disconnect(); }
+    });
+    observer.observe(el, { attributes: true, attributeFilter: ['data-run-phase', 'data-trip-count'] });
+    const frame = () => {
+      data.frames.push([performance.now(), el.getAttribute('data-run-phase'), el.getAttribute('data-trip-count'), el.getAttribute('data-leg-progress')]);
+      if (el.isConnected && el.getAttribute('data-trip-count') === '1') requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+    return data;
+  });
 }
 
 async function openUiPolishFixture(
@@ -1495,7 +1512,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(waitDog).toHaveAttribute('data-continue-transferring', 'true');
 
     // Trip 1 return completes -> launches Trip 2 outbound along the exact same route (white bone, facing right)
-    await within4500(waitDog, ['data-trip-count', '2']);
+    await observeWithin(waitDog, ['data-trip-count', '2']);
     await expect(waitDog).toHaveAttribute('data-run-phase', 'outbound');
     await expect(waitDog).toHaveAttribute('data-route-stations', 'proc:chrome|rule:直连|node:direct');
     await expect(waitDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '0');
@@ -1519,7 +1536,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     ]);
     await expect(waitDog).toHaveAttribute('data-run-phase', 'returning');
     await expect(waitDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '1');
-    await within4500(waitDog, null);
+    await observeWithin(waitDog, null);
     await expect(stage).toHaveAttribute('data-active-dog-count', '0');
     await page.waitForTimeout(300);
     await expect(stage.locator('[data-dog-actor]')).toHaveCount(0);
@@ -1562,20 +1579,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(cocoaDog).toHaveCount(1);
     await expect(cocoaDog).toHaveAttribute('data-run-phase', 'outbound');
     await expect(cocoaDog).toHaveAttribute('data-return-ready', 'false');
-    const legTrace = await cocoaDog.evaluateHandle(el => {
-      const data = { returnAt: null as number | null, frames: [] as Array<[number, string | null, string | null, string | null]> };
-      const observer = new MutationObserver(() => {
-        if (el.getAttribute('data-run-phase') === 'returning' && data.returnAt === null) data.returnAt = performance.now();
-        if (el.getAttribute('data-trip-count') === '2') observer.disconnect();
-      });
-      observer.observe(el, { attributes: true, attributeFilter: ['data-run-phase', 'data-trip-count'] });
-      const frame = () => {
-        data.frames.push([performance.now(), el.getAttribute('data-run-phase'), el.getAttribute('data-trip-count'), el.getAttribute('data-leg-progress')]);
-        if (el.isConnected && el.getAttribute('data-trip-count') === '1') requestAnimationFrame(frame);
-      };
-      requestAnimationFrame(frame);
-      return data;
-    });
+    const legTrace = await observeReturnLeg(cocoaDog);
 
     // Push return data while outbound is only ~20% done -> must latch returnReady=true WITHOUT U-turning mid-way!
     await page.waitForTimeout(450);
@@ -1612,7 +1616,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
 
     // Connection ends mid-outbound on Trip 2 without Trip 2 return data -> finishes current outbound leg and leaves cleanly
     await pushConnections(baseList);
-    await within4500(cocoaDog, null);
+    await observeWithin(cocoaDog, null);
 
     // 5. Switch to Black ('black'), verify concurrent distinct routes (chained + direct), max-8 cap,
     //    bidirectional Trip 2 via throughputDownBps > 0, and clean exit when closed mid-return
@@ -1657,6 +1661,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     // Wait for Black chained dog to reach destination and wait, then trigger return via throughputDownBps > 0 alone (bytesDown still 0)
     await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'waiting', { timeout: threeEdgesMs });
     await expect(blackChainedDog).toHaveAttribute('data-waiting-station', 'node:新加坡 静态出口');
+    const blackTrace = await observeReturnLeg(blackChainedDog);
 
     await pushConnections([
       ...baseList,
@@ -1669,7 +1674,14 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'returning');
     await expect(blackChainedDog.locator('[data-dog-meat]')).toHaveAttribute('opacity', '1');
     // Because throughputDownBps > 0 remains active, Black chained dog starts Trip 2 outbound along the exact same 4-col route
-    await expect(blackChainedDog).toHaveAttribute('data-trip-count', '2', { timeout: threeEdgesMs });
+    const assertionAt = await blackTrace.evaluate(() => performance.now());
+    try {
+      await observeWithin(blackChainedDog, ['data-trip-count', '2'], threeEdgesMs);
+    } finally {
+      const observed = await blackTrace.jsonValue();
+      await test.info().attach('black-real-trip', { contentType: 'application/json', body: JSON.stringify({ ...observed, assertionAt }) });
+      await blackTrace.dispose();
+    }
     await expect(blackChainedDog).toHaveAttribute('data-run-phase', 'outbound');
     await expect(blackChainedDog).toHaveAttribute(
       'data-route-stations',
@@ -1873,7 +1885,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     expect(retTransform).not.toContain('rotate(');
 
     // Return completes while still transferring -> launches Trip 2 outbound along the exact same route WITHOUT teacup (no jump, upright)
-    await within4500(crabActor, ['data-trip-count', '2']);
+    await observeWithin(crabActor, ['data-trip-count', '2']);
     await expect(crabActor).toHaveAttribute('data-run-phase', 'outbound');
     await expect(crabActor).toHaveAttribute('data-route-stations', 'proc:instagram|rule:流媒体|node:日本 02');
     await page.waitForTimeout(420);
@@ -1901,7 +1913,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       existingIg,
       { ...crabFlow, bytesDown: 16_384, throughputDownBps: 0, throughputUpBps: 0 },
     ]);
-    await within4500(crabActor, null);
+    await observeWithin(crabActor, null);
     await expect(stage).toHaveAttribute('data-active-dog-count', '0');
 
     // 3. Closing a waiting connection without return data removes the waiting crab cleanly without faking a return
@@ -2658,13 +2670,15 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
         const delta = s.progress - samples[0].progress;
         expect(delta).toBeGreaterThanOrEqual(0);
         // Compare actual elapsed time, including the refresh between bursts, against
-        // the original two-edge lock. Allow one normal frame and DOM rounding.
-        expect(Math.abs(delta - (s.at - samples[0].at) / (2 * slowSegMs))).toBeLessThan(0.015);
+        // the original two-edge lock. Cap the discrepancy at two 60 Hz frames;
+        // a slow frame or a longer lock must not increase this absolute budget.
+        const residualMs = Math.abs(delta * 2 * slowSegMs - (s.at - samples[0].at));
+        expect(residualMs).toBeLessThanOrEqual(34);
       }
       for (let i = 1; i < samples.length; i++) expect(samples[i].progress).toBeGreaterThanOrEqual(samples[i - 1].progress);
 
       // Slow actor finishes outbound at locked slow speed and enters 'waiting'
-      await within4500(slowActor, ['data-run-phase', 'waiting']);
+      await observeWithin(slowActor, ['data-run-phase', 'waiting']);
       await expect(slowActor).toHaveAttribute('data-speed-multiplier', slowLockedSpeedAttr!);
 
       // Return data arrives at opposite speeds (slowActor gets 20 MB/s, fastActor gets 1 KB/s):
@@ -2693,7 +2707,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       // Slow actor is still returning at its locked slow speed until Trip 1 finishes, then starts Trip 2 locked at 20 MB/s!
       await expect(slowActor).toHaveAttribute('data-trip-count', '1');
       await expect(slowActor).toHaveAttribute('data-speed-multiplier', slowLockedSpeedAttr!);
-      await within4500(slowActor, ['data-trip-count', '2']);
+      await observeWithin(slowActor, ['data-trip-count', '2']);
       await expect(slowActor).toHaveAttribute('data-run-phase', 'outbound');
       const slowTrip2Speed = Number(await slowActor.getAttribute('data-speed-multiplier'));
       const slowTrip2SegMs = Number(await slowActor.getAttribute('data-segment-duration-ms'));
