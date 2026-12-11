@@ -374,3 +374,93 @@ test('dark mode segmented controls keep recessed track and high-contrast active 
 
   await page.getByLabel('专业运行概览').screenshot({ path: testInfo.outputPath('overview-dark-segmented.png') });
 });
+
+test('memory trend card uses calibrated headroom, renders host memory bar, and focuses active host tab on inspect', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1200, height: 920 });
+  await page.goto('/?panel=overview&mode=v2-widgets');
+
+  await page.getByRole('button', { name: '编辑仪表盘' }).click();
+  const editor = page.getByRole('dialog');
+  await editor.getByRole('switch', { name: '显示 内存与进程趋势' }).click();
+  await editor.getByRole('button', { name: '保存布局' }).click();
+  await expect(editor).toHaveCount(0);
+
+  const memCard = page.getByRole('region', { name: '内存与进程趋势' });
+  await expect(memCard).toBeVisible();
+  await expect(memCard).toContainText('内核 RSS');
+  await expect(memCard).toContainText('上限');
+  await expect(memCard).toContainText('宿主机内存');
+  await expect(memCard.getByRole('progressbar', { name: '宿主机内存使用率' })).toBeVisible();
+
+  // Verify the RSS curve leaves clear headroom below the top border instead of flattening against it.
+  const minY = await memCard.locator('path.line.rss').evaluate((el) => {
+    const d = el.getAttribute('d') ?? '';
+    const ys = Array.from(d.matchAll(/[ML]\s*[-\d.]+\s+([-\d.]+)/g)).map((m) => Number(m[1]));
+    return ys.length ? Math.min(...ys) : -1;
+  });
+  expect(minY).toBeGreaterThan(14);
+  await memCard.screenshot({ path: testInfo.outputPath('memory-trend-light.png') });
+
+  // Verify clicking 查看详情 focuses the active 宿主机负载 tab (not 流量接管).
+  await memCard.getByRole('button', { name: '查看详情' }).click();
+  const inspectDialog = page.getByRole('dialog');
+  await expect(inspectDialog).toBeVisible();
+  const hostTab = inspectDialog.getByRole('radio', { name: '宿主机负载', exact: true });
+  const captureTab = inspectDialog.getByRole('radio', { name: '流量接管', exact: true });
+  await expect(hostTab).toHaveAttribute('data-state', 'on');
+  await expect(hostTab).toBeFocused();
+  await expect(captureTab).not.toBeFocused();
+  await inspectDialog.screenshot({ path: testInfo.outputPath('inspect-host-tab-focus.png') });
+  await inspectDialog.getByRole('button', { name: '完成', exact: true }).click();
+  await expect(inspectDialog).toHaveCount(0);
+
+  // Dark mode screenshot check.
+  await page.getByRole('button', { name: '切换主题' }).click();
+  await expect(page.locator('html')).toHaveClass(/dark/);
+  await memCard.screenshot({ path: testInfo.outputPath('memory-trend-dark.png') });
+});
+
+test('foreground live traffic samples continuously update TrafficChart SVG paths and totals in Pro overview', async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 860 });
+  await page.goto('/?panel=mode-overview');
+  await page.getByRole('button', { name: '专业视图', exact: true }).click();
+
+  const chart = page.locator('.chart-card');
+  await expect(chart).toBeVisible();
+
+  // Verify <defs> precedes <path class="traffic-area"> for WebKit paint-server compatibility.
+  const defsOrderOk = await chart.locator('svg.chart-svg').evaluate((svg) => {
+    const defs = svg.querySelector('defs');
+    const area = svg.querySelector('path.traffic-area');
+    if (!defs || !area) return false;
+    return Boolean(defs.compareDocumentPosition(area) & Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+  expect(defsOrderOk).toBe(true);
+
+  const initialDownPath = await chart.locator('path.traffic-line.down').getAttribute('d');
+  const initialUpPath = await chart.locator('path.traffic-line.up').getAttribute('d');
+  expect(initialDownPath).toBeTruthy();
+
+  await page.evaluate(() => {
+    window.dispatchEvent(new CustomEvent('fixture-traffic-sample', {
+      detail: { up: 18_000_000, down: 350_000_000, upRate: 420_000, downRate: 2_600_000 },
+    }));
+  });
+
+  await expect(chart.locator('.stat-val.down')).toHaveText('350.0 MB');
+  const nextDownPath = await chart.locator('path.traffic-line.down').getAttribute('d');
+  const nextUpPath = await chart.locator('path.traffic-line.up').getAttribute('d');
+  expect(nextDownPath).not.toBe(initialDownPath);
+  expect(nextUpPath).not.toBe(initialUpPath);
+
+  await page.evaluate(() => {
+    window.dispatchEvent(new CustomEvent('fixture-traffic-sample', {
+      detail: { up: 21_000_000, down: 362_000_000, upRate: 1_500_000, downRate: 6_400_000 },
+    }));
+  });
+
+  await expect(chart.locator('.stat-val.down')).toHaveText('362.0 MB');
+  await expect(chart.locator('.chart-subtitle')).toContainText('MB/s');
+  const thirdDownPath = await chart.locator('path.traffic-line.down').getAttribute('d');
+  expect(thirdDownPath).not.toBe(nextDownPath);
+});

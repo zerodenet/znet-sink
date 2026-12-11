@@ -197,3 +197,19 @@ test('automatic restart reports each capture failure and ignores a late notifica
   assert.equal(h.state.warnings.length,2);
   assert.equal(h.state.callbacks.size,0);
 });
+
+test('startup buffers early traffic rate samples until the active generation resolves', async () => {
+  const h=await harness();
+  const gate=deferred();
+  h.state.startGate=gate.promise;
+  const starting=h.service.start();
+  await h.state.startEntered.promise;
+  const rate=h.state.callbacks.get('traffic:rate-sampled');
+  rate({payload:{generation:0,stable:true,sampledAtUnixMs:1000,downloadBytesPerSec:999}});
+  rate({payload:{generation:h.state.generation,stable:true,sampledAtUnixMs:2000,downloadBytesPerSec:42000}});
+  assert.equal(h.state.rates.length,0);
+  gate.resolve();
+  await starting;
+  assert.equal(h.state.rates.length,1);
+  assert.equal(h.state.rates[0].downloadBytesPerSec,42000);
+});

@@ -16,7 +16,10 @@ import {
 } from '$lib/features/observations/overview-digest.svelte';
 import { runtimeSignals } from '$lib/features/observations/runtime-signals.svelte';
 
-type Incoming = { kind: 'event'; payload: GuiEventPayload } | { kind: 'status'; payload: CoreEventStatus };
+type Incoming =
+  | { kind: 'event'; payload: GuiEventPayload }
+  | { kind: 'status'; payload: CoreEventStatus }
+  | { kind: 'traffic'; payload: TrafficRateSample & { generation: number } };
 type ProcessRestarted = {
   capture?: {
     tunRestoreError?: AppError | null;
@@ -178,9 +181,7 @@ class CoreEventsService {
         this._unlistenTrafficRate = await listen<TrafficRateSample & { generation: number }>(
           TRAFFIC_RATE_SAMPLE_EVENT,
           (event) => {
-            if (this._stopped || event.payload.generation !== this._activeGeneration) return;
-            guiState.noteEventStreamHeartbeat();
-            overviewData.applyTrafficRateSample(event.payload);
+            this._receive({ kind: 'traffic', payload: event.payload });
           },
         );
       }
@@ -288,7 +289,10 @@ class CoreEventsService {
     }
     if (incoming.payload.generation !== this._activeGeneration) return;
     if (incoming.kind === 'event') this._routeEvent(incoming.payload);
-    else this._handleStatus(incoming.payload);
+    else if (incoming.kind === 'traffic') {
+      guiState.noteEventStreamHeartbeat();
+      overviewData.applyTrafficRateSample(incoming.payload);
+    } else this._handleStatus(incoming.payload);
   }
 
   private _handleStatus(status: CoreEventStatus) {

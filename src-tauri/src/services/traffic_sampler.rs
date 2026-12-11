@@ -150,6 +150,16 @@ fn rate_sample(
     totals: &GuiTrafficStats,
     sampled_at_unix_ms: u64,
 ) -> Option<crate::models::gui_core::GuiTrafficSnapshot> {
+    // If the host wall-clock steps backward noticeably (e.g. NTP sync after
+    // wake), re-establish the baseline immediately instead of dropping every
+    // sample until the clock catches up. Smaller <=2s delayed duplicates are
+    // still discarded below.
+    if baseline
+        .as_ref()
+        .is_some_and(|prev| prev.sampled_at_unix_ms.saturating_sub(sampled_at_unix_ms) > 2_000)
+    {
+        *baseline = None;
+    }
     if baseline.as_ref().is_some_and(|prev| {
         sampled_at_unix_ms <= prev.sampled_at_unix_ms
             || sampled_at_unix_ms - prev.sampled_at_unix_ms < 500
@@ -327,5 +337,38 @@ mod tests {
                 .download_bps,
             1000
         );
+    }
+
+    #[test]
+    fn backward_clock_step_rebuilds_baseline_instead_of_stalling() {
+        use crate::models::gui_core::GuiTrafficStats;
+        let stats = |bytes| GuiTrafficStats {
+            bytes_down: bytes,
+            ..Default::default()
+        };
+        let mut baseline = None;
+        assert!(
+            !rate_sample(&mut baseline, &stats(100), 10_000)
+                .unwrap()
+                .stable
+        );
+        assert_eq!(
+            rate_sample(&mut baseline, &stats(1_100), 11_000)
+                .unwrap()
+                .rates
+                .download_bps,
+            1000
+        );
+        // A >2s backward clock jump (e.g. NTP sync) re-establishes baseline and
+        // resumes rate delivery on the following sample instead of dropping all
+        // updates until wall-clock catches up.
+        assert!(
+            !rate_sample(&mut baseline, &stats(2_100), 5_000)
+                .unwrap()
+                .stable
+        );
+        let recovered = rate_sample(&mut baseline, &stats(4_100), 6_000).unwrap();
+        assert!(recovered.stable);
+        assert_eq!(recovered.rates.download_bps, 2000);
     }
 }

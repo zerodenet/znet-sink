@@ -20,6 +20,15 @@
   } = $props();
 
   let refreshingDnsQueries = $state(false);
+  let inspectContentRef = $state<HTMLElement | null>(null);
+
+  function focusActiveInspectTab(event: Event) {
+    event.preventDefault();
+    const activeTab = inspectContentRef?.querySelector<HTMLElement>(
+      '[data-slot="segmented-item"][data-state="on"]',
+    );
+    (activeTab ?? inspectContentRef)?.focus({ preventScroll: true });
+  }
 
   const tun = $derived(model.tunSnapshot);
   const tunIssue = $derived(model.findings.find((finding) => finding.target === 'tun'));
@@ -113,7 +122,11 @@
 </Dialog.Root>
 
 <Dialog.Root bind:open={inspect}>
-  <Dialog.Content class="max-w-[580px]">
+  <Dialog.Content
+    bind:ref={inspectContentRef}
+    class="max-w-[580px]"
+    onOpenAutoFocus={focusActiveInspectTab}
+  >
     <Dialog.Header><Dialog.Title>网络检查</Dialog.Title><Dialog.Description>查看接管、解析、出口与观测状态，按具体原因处理。状态响应：{model.freshness}。</Dialog.Description></Dialog.Header>
     <Dialog.Body>
       <SegmentedControl.Root bind:value={detailTab} aria-label="检查项目" class="inspection-tabs">
