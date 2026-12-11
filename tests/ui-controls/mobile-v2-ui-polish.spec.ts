@@ -1,8 +1,20 @@
 import { test, expect, type Page } from '@playwright/test';
+import {
+  LONG_RELEASE_NOTES,
+  SHORT_RELEASE_NOTES,
+  UNSAFE_RELEASE_NOTES,
+} from './release-notes-fixtures';
 
 interface PolishFixtureCall {
   command: string;
   args?: Record<string, unknown>;
+}
+
+interface FixtureClientRelease {
+  version: string;
+  publishedAt?: string | null;
+  notes: string | null;
+  notesTruncated?: boolean;
 }
 
 async function openUiPolishFixture(
@@ -30,12 +42,14 @@ async function openUiPolishFixture(
     appVersion?: string;
     coreVersion?: string;
     kernelReleaseVersion?: string;
+    kernelReleaseVersions?: string[];
     holdInitialKernelCatalog?: boolean;
     tunEnabled?: boolean;
     appBypassMode?: 'all' | 'blacklist' | 'whitelist';
     appBypassPackages?: string[];
     probeFixture?: boolean;
     forceGuide?: boolean;
+    clientReleases?: FixtureClientRelease[];
   },
 ) {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -49,11 +63,13 @@ async function openUiPolishFixture(
     appVersion?: string;
     coreVersion?: string;
     kernelReleaseVersion?: string;
+    kernelReleaseVersions?: string[];
     holdInitialKernelCatalog?: boolean;
     tunEnabled?: boolean;
     appBypassMode?: 'all' | 'blacklist' | 'whitelist';
     appBypassPackages?: string[];
     probeFixture?: boolean;
+    clientReleases?: FixtureClientRelease[];
   }) => {
     if (opts.dogStyle) {
       try {
@@ -135,8 +151,7 @@ async function openUiPolishFixture(
     let savedPrefOperation: Record<string, unknown> | null = null;
     let holdNextClientCatalog = false;
     let resolveHeldClientCatalog: (() => void) | null = null;
-    const kernelVersion = opts.kernelReleaseVersion ?? '0.0.1';
-    const kernelTag = kernelVersion.startsWith('v') ? kernelVersion : `v${kernelVersion}`;
+    const kernelVersions = opts.kernelReleaseVersions ?? [opts.kernelReleaseVersion ?? '0.0.1'];
     const appVersion = opts.appVersion ?? '0.0.3-dev.202610131010';
     const coreVersion = opts.coreVersion ?? '0.0.3-fixture';
     let callbackId = 0;
@@ -307,19 +322,32 @@ async function openUiPolishFixture(
               targetReason: '',
               releases:
                 source === 'kernel'
-                  ? [
-                      {
-                        tagName: kernelTag,
-                        version: kernelVersion,
+                  ? kernelVersions.map((version) => {
+                      const tagName = version.startsWith('v') ? version : `v${version}`;
+                      return {
+                        tagName,
+                        version,
                         channel,
                         kernelChannel: channel === 'stable' ? 'stable' : channel === 'preview' ? 'beta' : 'nightly',
                         publishedAt: null,
                         notes: null,
                         notesTruncated: false,
-                        releaseUrl: `https://github.com/zerodenet/core/releases/tag/${kernelTag}`,
-                      },
-                    ]
-                  : [],
+                        releaseUrl: `https://github.com/zerodenet/core/releases/tag/${tagName}`,
+                      };
+                    })
+                  : (opts.clientReleases ?? []).map((release) => {
+                      const tagName = release.version.startsWith('v') ? release.version : `v${release.version}`;
+                      return {
+                        tagName,
+                        version: release.version.replace(/^v/, ''),
+                        channel,
+                        kernelChannel: null,
+                        publishedAt: release.publishedAt ?? null,
+                        notes: release.notes,
+                        notesTruncated: release.notesTruncated ?? false,
+                        releaseUrl: `https://github.com/zerodenet/znet-sink/releases/tag/${tagName}`,
+                      };
+                    }),
             };
             if (source === 'kernel' && holdNextKernelCatalog) {
               holdNextKernelCatalog = false;
@@ -673,6 +701,62 @@ async function openUiPolishFixture(
 }
 
 test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () => {
+  for (const { width, theme, desktopDark } of [
+    { width: 360, theme: 'light', desktopDark: true },
+    { width: 390, theme: 'dark', desktopDark: false },
+  ]) {
+    test(`kernel version menu scrolls without contrasting bars (${theme}, ${width}px)`, async ({ page }) => {
+      const versions = Array.from({ length: 30 }, (_, i) => `0.0.3-dev.${202612300708 - 10000 * i}`);
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await openUiPolishFixture(page, 'client-update', { kernelReleaseVersions: versions });
+      await page.setViewportSize({ width, height: 800 });
+      await page.evaluate(({ theme, desktopDark }) => {
+        document.documentElement.dataset.mobileTheme = theme;
+        document.documentElement.classList.toggle('dark', desktopDark);
+      }, { theme, desktopDark });
+
+      const trigger = page.getByRole('button', { name: '切换版本', exact: true });
+      await expect(trigger).toContainText('最新');
+      await trigger.click();
+      const menu = page.getByRole('listbox');
+      const options = menu.getByRole('option');
+      await expect(options).toHaveCount(30);
+      await expect(options.first()).toBeInViewport({ ratio: 1 });
+      const selected = menu.getByRole('option', { selected: true });
+      await expect(selected).toHaveText(`v${versions[0]} · 最新`);
+      expect(await selected.evaluate((el) => getComputedStyle(el).backgroundColor))
+        .not.toBe(await menu.evaluate((el) => getComputedStyle(el).backgroundColor));
+
+      const viewport = menu.locator('[data-select-viewport]');
+      await viewport.hover();
+      await page.mouse.wheel(0, 2000);
+      await expect(options.last()).toBeInViewport({ ratio: 1 });
+      await expect(menu.locator('[data-slot^="select-scroll-"]')).toHaveCount(0);
+
+      const rowBox = (await trigger.locator('..').boundingBox())!;
+      const menuBox = (await menu.boundingBox())!;
+      expect(menuBox.x).toBeCloseTo(rowBox.x, 0);
+      expect(menuBox.width).toBeCloseTo(rowBox.width, 0);
+      expect(menuBox.y).toBeGreaterThanOrEqual(16);
+      expect(menuBox.y + menuBox.height).toBeLessThan(rowBox.y);
+
+      await options.last().click();
+      await expect(menu).toBeHidden();
+      await expect(trigger).toContainText(`v${versions[29]}`);
+      await expect(trigger).toBeFocused();
+
+      await trigger.press('Enter');
+      await expect(selected).toBeInViewport({ ratio: 1 });
+      await expect(selected).toHaveText(`v${versions[29]}`);
+      await page.keyboard.press('Home');
+      await expect(options.first()).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press('Escape');
+      await expect(menu).toBeHidden();
+      await expect(trigger).toBeFocused();
+      await expect(trigger).toContainText(`v${versions[29]}`);
+    });
+  }
+
   test('step 5 spotlight follows sibling layout shifts and scrolling without resizing the target', async ({ page }) => {
     await openUiPolishFixture(page, 'shell-toast', { probeFixture: true, forceGuide: true });
     const tour = page.locator('[data-onboarding-step]');
@@ -714,6 +798,137 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect.poll(async () => (await geometry()).error).toBeLessThan(0.5);
     await target.evaluate(() => document.querySelector('#fixture-late-hint')!.remove());
     await expect.poll(async () => (await geometry()).error).toBeLessThan(0.5);
+  });
+
+  test('first-launch guide stays paused for the clipboard page and resumes on Android Back', async ({ page }) => {
+    await openUiPolishFixture(page, 'shell-toast');
+    const tour = page.locator('[data-onboarding-step]');
+    const stepOneImport = tour.getByRole('button', { name: '点击配置卡片，前往导入或切换配置' });
+    const sheet = page.locator('[data-profile-add-sheet]');
+    const readClipboard = page.getByRole('button', { name: '重新读取剪贴板' });
+    const androidBack = () => page.evaluate(() =>
+      window.dispatchEvent(new CustomEvent('mobile:back', { cancelable: true })),
+    );
+    const openLocalClipboard = async () => {
+      await sheet.getByRole('radio', { name: '本地' }).click();
+      await sheet.getByRole('button', { name: '从剪贴板 已复制的链接、YAML 或 Zero JSON' }).click();
+    };
+
+    await expect(tour).toHaveAttribute('data-onboarding-step', '1');
+    await stepOneImport.click();
+    await openLocalClipboard();
+
+    await expect(tour).toHaveCount(0);
+    await expect(readClipboard).toBeVisible();
+    await expect(sheet).toHaveCount(0);
+    expect(await page.evaluate(() => window.history.state.mobileNavPage)).toBe('import-clipboard');
+    expect(await androidBack()).toBe(false);
+    await expect(readClipboard).toHaveCount(0);
+    await expect(sheet).toHaveCount(0);
+    await expect(tour).toHaveAttribute('data-onboarding-step', '1');
+
+    await stepOneImport.click();
+    await expect(sheet).toBeVisible();
+    expect(await androidBack()).toBe(false);
+    await expect(sheet).toHaveCount(0);
+    await expect(tour).toHaveAttribute('data-onboarding-step', '1');
+
+    await tour.getByRole('button', { name: '跳过', exact: true }).click();
+    const homeImport = page.getByRole('button', { name: '导入配置', exact: true });
+    await homeImport.click();
+    await openLocalClipboard();
+    await expect(readClipboard).toBeVisible();
+    expect(await androidBack()).toBe(false);
+    await expect(readClipboard).toHaveCount(0);
+    await expect(homeImport).toBeVisible();
+    await expect(tour).toHaveCount(0);
+    await expect(sheet).toHaveCount(0);
+  });
+
+  test('first-launch clipboard import keeps explicit reads and resumes the guide after a saved profile', async ({ page }) => {
+    // The fixture responds to native clipboard commands; disable the browser fallback as well.
+    await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }));
+    await openUiPolishFixture(page, 'shell-toast');
+    await page.evaluate(() => {
+      const host = window as unknown as {
+        __uiPolishCalls: PolishFixtureCall[];
+        __TAURI_INTERNALS__: { invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown> };
+      };
+      const invoke = host.__TAURI_INTERNALS__.invoke;
+      let saved: Record<string, unknown> | undefined;
+      host.__TAURI_INTERNALS__.invoke = async (command, args) => {
+        if (command === 'proxy_config_import') {
+          host.__uiPolishCalls.push({ command, args });
+          const input = args?.input as { name: string; content: string };
+          saved = {
+            id: 'clipboard-fixture-profile', name: input.name, format: 'zero', active: true,
+            createdAtUnixMs: 0, updatedAtUnixMs: 0, content: JSON.parse(input.content),
+          };
+          return saved;
+        }
+        if (command === 'proxy_config_list' && saved) return [saved];
+        return invoke(command, args);
+      };
+    });
+
+    const tour = page.locator('[data-onboarding-step]');
+    const sheet = page.locator('[data-profile-add-sheet]');
+    await tour.getByRole('button', { name: '点击配置卡片，前往导入或切换配置' }).click();
+    await sheet.getByRole('radio', { name: '本地' }).click();
+    await sheet.getByRole('button', { name: /^从剪贴板/ }).click();
+    const read = page.getByRole('button', { name: '重新读取剪贴板' });
+    const submit = page.getByRole('button', { name: '导入配置', exact: true });
+    const alert = page.getByRole('alert');
+    const calls = () => page.evaluate(
+      () => (window as unknown as { __uiPolishCalls: PolishFixtureCall[] }).__uiPolishCalls,
+    );
+    const readFixture = async (result: { status: 'ok' | 'empty' | 'denied'; text: string; reason?: string }) => {
+      await read.click();
+      await page.waitForFunction(() => typeof (window as any).__finishFixturePaste === 'function');
+      await page.evaluate((value) => {
+        const w = window as any;
+        const finish = w.__finishFixturePaste;
+        delete w.__finishFixturePaste;
+        finish(value);
+      }, result);
+      await expect(read).toBeEnabled();
+    };
+
+    await expect(read).toBeVisible();
+    expect((await calls()).filter(({ command }) => command === 'platform_clipboard_read')).toEqual([]);
+    await readFixture({ status: 'empty', text: '' });
+    await expect(alert).toContainText('剪贴板为空');
+    await expect(submit).toBeDisabled();
+    await readFixture({ status: 'denied', text: '', reason: 'clipboard-read-failed' });
+    await expect(alert).toContainText('系统限制了剪贴板读取');
+    await expect(submit).toBeDisabled();
+    await readFixture({ status: 'ok', text: 'not a configuration' });
+    await expect(alert).toContainText('未发现有效');
+    await expect(submit).toBeDisabled();
+    const marker = 'clipboard-fixture-value';
+    await readFixture({ status: 'ok', text: `https://example.com/sub?token=${marker}` });
+    await expect(page.getByText('https://example.com/sub/••••?token=••••', { exact: true })).toBeVisible();
+    await expect(page.getByText(marker)).toHaveCount(0);
+    expect(await page.evaluate(() => JSON.stringify(window.history.state))).not.toContain(marker);
+    await expect(submit).toBeEnabled();
+    await readFixture({ status: 'ok', text: 'proxies: []\nproxy-groups: []\nrules: []' });
+    await expect(page.getByText(/已识别：Clash YAML/)).toBeVisible();
+    await expect(submit).toBeEnabled();
+    const content = JSON.stringify({ outbounds: [{ tag: marker, protocol: { type: 'direct' } }] });
+    await readFixture({ status: 'ok', text: content });
+    await expect(page.getByText(/已识别：Zero JSON/)).toBeVisible();
+    await expect(tour).toHaveCount(0);
+    expect(await page.evaluate(() => JSON.stringify(window.history.state))).not.toContain(marker);
+
+    await submit.click();
+    await expect(tour).toHaveAttribute('data-onboarding-mode', 'interactive');
+    await expect(tour).toHaveAttribute('data-onboarding-step', '2');
+    await expect(read).toHaveCount(0);
+    expect((await calls()).filter(({ command }) => command === 'proxy_config_import')).toEqual([
+      { command: 'proxy_config_import', args: { input: {
+        name: '剪贴板配置', content, active: true, preserveRules: true, preferProfileDns: false,
+      } } },
+    ]);
   });
 
   test('ProfileAddSheet active blue ring follows user selection cleanly across remote & local cards', async ({ page }) => {
@@ -829,7 +1044,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       await expect(warning).toHaveCount(0);
 
       if (addSheet) {
-        const add = page.getByRole('button', { name: '添加', exact: true });
+        const add = page.getByRole('button', { name: '导入订阅', exact: true });
         await add.click();
         await expect(page.getByRole('alert')).toContainText('测试拒绝添加配置');
         await page.getByRole('radio', { name: '本地' }).click();
@@ -2892,5 +3107,447 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(toastText).toContainText('正在测速');
     await page.getByRole('button', { name: '停止测速' }).click();
     await expect(toastText).toContainText('已停止测速');
+  });
+
+  test('ConnectionsView renders frameless rounded rate icons across tabs, keeps locked rate rails & full protocol/time on 360px, and fixes transparent AppTabs + sort hierarchy in dark mode', async ({ page }) => {
+    const now = Date.now() - 10_000;
+    const initialConnections = [
+      {
+        flowId: 'rate-nf-1',
+        targetHost: 'ipv4-c001-sin001-ultra-long-edge-cache.1.oca.nflxvideo.net',
+        targetPort: 8443,
+        network: 'tcp',
+        matchedRule: 'DOMAIN-SUFFIX,rr2---sn-npoe7n7z.googlevideo.com',
+        outboundTag: '新加坡 03 | IPLC 高速流媒体全解锁专线优化节点 ×2',
+        policyTag: '流媒体',
+        processName: 'com.google.android.gms.persistent.sync.background',
+        bytesDown: 38_400_000,
+        bytesUp: 520_000,
+        throughputDownBps: 128_400_000,
+        throughputUpBps: 9_800_000,
+        startedAtUnixMs: now,
+        durationMs: 42_000,
+      },
+      {
+        flowId: 'rate-yt-1',
+        targetHost: 'rr2---sn-npoe7n7z.googlevideo.com',
+        targetPort: 443,
+        network: 'udp',
+        matchedRule: '流媒体',
+        outboundTag: '香港 01',
+        policyTag: '流媒体',
+        processName: 'YouTube',
+        bytesDown: 24_800_000,
+        bytesUp: 610_000,
+        throughputDownBps: 0,
+        throughputUpBps: 0,
+        startedAtUnixMs: now - 2_000,
+        durationMs: 65_000,
+      },
+    ];
+
+    await openUiPolishFixture(page, 'connections', {
+      connected: true,
+      initialConnections,
+    });
+
+    // Switch to dark theme (both dataset and prefers-color-scheme: dark) and test narrow 360px viewport
+    await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.evaluate(() => {
+      document.documentElement.dataset.mobileTheme = 'dark';
+    });
+    await page.waitForTimeout(200);
+
+    // 1. Top live status strip uses frameless strip rate pair with SVG icons & no overflow/collision even at 128 MB/s on 360px
+    const stripPair = page.locator('[data-rate-pair="strip"]');
+    await expect(stripPair).toBeVisible();
+    await expect(stripPair.locator('svg[data-rate-icon="down"]')).toHaveCount(1);
+    await expect(stripPair.locator('svg[data-rate-icon="up"]')).toHaveCount(1);
+    await expect(stripPair).toContainText('128 MB/s');
+    await expect(stripPair).toContainText('9.8 MB/s');
+
+    const stripMetrics = await page.evaluate(() => {
+      const strip = document.querySelector('[data-tour-target="connections"] > div') as HTMLElement | null;
+      const leftGroup = strip?.firstElementChild as HTMLElement | null;
+      const down = document.querySelector('[data-rate-pair="strip"] [data-rate-down]') as HTMLElement | null;
+      const up = document.querySelector('[data-rate-pair="strip"] [data-rate-up]') as HTMLElement | null;
+      const lRect = leftGroup?.getBoundingClientRect();
+      const dRect = down?.getBoundingClientRect();
+      const uRect = up?.getBoundingClientRect();
+      return {
+        overflow: strip ? strip.scrollWidth > strip.clientWidth + 1 : true,
+        noCollision: Boolean(lRect && dRect && lRect.right < dRect.left),
+        sameRow: Boolean(dRect && uRect && Math.abs(dRect.top - uRect.top) < 4 && uRect.left > dRect.right),
+      };
+    });
+    expect(stripMetrics.overflow).toBe(false);
+    expect(stripMetrics.noCollision).toBe(true);
+    expect(stripMetrics.sameRow).toBe(true);
+
+    // 2. Regression: transparent AppTabs active trigger uses --m-blue-text, flush underline, no white box;
+    //    secondary sort bar uses --m-blue-text without duplicate underline; left alignment snaps cleanly to 24px rail
+    const activeAppTab = page.getByRole('tab', { name: '按应用' });
+    await expect(activeAppTab).toHaveAttribute('data-state', 'active');
+    const chromeMetrics = await page.evaluate(() => {
+      const tab = document.querySelector('[role="tab"][data-state="active"]') as HTMLElement;
+      const tabCs = getComputedStyle(tab);
+      const tabAfter = getComputedStyle(tab, '::after');
+      const sortBtn = document.querySelector('[data-sort-active="true"]') as HTMLElement;
+      const sortCs = getComputedStyle(sortBtn);
+      const sortAfter = getComputedStyle(sortBtn, '::after');
+      const dotLeft = document.querySelector('[data-live-dot]')?.getBoundingClientRect().left ?? -1;
+      const headingLeft = document.querySelector('h2')?.getBoundingClientRect().left ?? -1;
+      const sortLabelLeft = document.querySelector('[data-connection-sort-bar] > span')?.getBoundingClientRect().left ?? -1;
+      const card = document.querySelector('[data-app-aggregate-card]') as HTMLElement;
+      const cardInnerLeft = (card?.firstElementChild as HTMLElement | null)?.getBoundingClientRect().left ?? -1;
+      return {
+        tabBg: tabCs.backgroundColor,
+        tabShadow: tabCs.boxShadow,
+        tabColor: tabCs.color,
+        tabAfterOpacity: tabAfter.opacity,
+        tabAfterBottom: tabAfter.bottom,
+        sortColor: sortCs.color,
+        sortHasUnderline: sortAfter.content !== 'none',
+        alignedLeft:
+          Math.abs(dotLeft - 24) <= 1 &&
+          Math.abs(headingLeft - 24) <= 1 &&
+          Math.abs(sortLabelLeft - 24) <= 1 &&
+          Math.abs(cardInnerLeft - 24) <= 1,
+      };
+    });
+    expect(chromeMetrics.tabBg).toBe('rgba(0, 0, 0, 0)');
+    expect(chromeMetrics.tabShadow).toMatch(/^(none|(?:rgba\(0, 0, 0, 0\) 0px 0px 0px 0px(?:, )?)+)$/);
+    expect(chromeMetrics.tabColor).toBe('rgb(61, 155, 255)');
+    expect(chromeMetrics.tabAfterOpacity).toBe('1');
+    expect(chromeMetrics.tabAfterBottom).toBe('0px');
+    expect(chromeMetrics.sortColor).toBe('rgb(61, 155, 255)');
+    expect(chromeMetrics.sortHasUnderline).toBe(false);
+    expect(chromeMetrics.alignedLeft).toBe(true);
+
+    // 3. App aggregate cards lock rate rail across 128 MB/s vs 0 B/s & preserve full HH:MM:SS activity time on 360px
+    const appCardsCheck = await page.evaluate(() => {
+      const cards = Array.from(document.querySelectorAll('[data-app-aggregate-card]')) as HTMLElement[];
+      const downLefts = cards.map((c) => c.querySelector('[data-rate-down]')?.getBoundingClientRect().left ?? -1);
+      const upLefts = cards.map((c) => c.querySelector('[data-rate-up]')?.getBoundingClientRect().left ?? -1);
+      const fullTimesVisible = cards.every((c) => {
+        const timeEl = c.querySelector('[data-activity-time]') as HTMLElement | null;
+        const rateEl = c.querySelector('[data-rate-pair]') as HTMLElement | null;
+        if (!timeEl || !rateEl) return false;
+        const tRect = timeEl.getBoundingClientRect();
+        const rRect = rateEl.getBoundingClientRect();
+        return /^\d{2}:\d{2}:\d{2}$/.test(timeEl.textContent?.trim() ?? '') && tRect.right <= rRect.left;
+      });
+      const anyOverflow = cards.some((c) => c.scrollWidth > c.clientWidth + 1);
+      return {
+        count: cards.length,
+        railLocked:
+          downLefts.length >= 2 &&
+          Math.abs(downLefts[0] - downLefts[1]) < 0.5 &&
+          Math.abs(upLefts[0] - upLefts[1]) < 0.5 &&
+          Math.abs(downLefts[0] - upLefts[0]) < 0.5,
+        fullTimesVisible,
+        anyOverflow,
+      };
+    });
+    expect(appCardsCheck.count).toBe(2);
+    expect(appCardsCheck.railLocked).toBe(true);
+    expect(appCardsCheck.fullTimesVisible).toBe(true);
+    expect(appCardsCheck.anyOverflow).toBe(false);
+
+    // 4. Switch to 按规则 -> locked stacked rate rail & long rule names truncate cleanly without clipping HH:MM:SS
+    const ruleTab = page.getByRole('tab', { name: '按规则' });
+    await ruleTab.click();
+    await expect(ruleTab).toHaveAttribute('data-state', 'active');
+    const ruleCheck = await page.evaluate(() => {
+      const cards = Array.from(document.querySelectorAll('[data-rule-aggregate-card]')) as HTMLElement[];
+      const downLefts = cards.map((c) => c.querySelector('[data-rate-down]')?.getBoundingClientRect().left ?? -1);
+      const fullTimesVisible = cards.every((c) => {
+        const timeEl = c.querySelector('[data-activity-time]') as HTMLElement | null;
+        const rateEl = c.querySelector('[data-rate-pair]') as HTMLElement | null;
+        if (!timeEl || !rateEl) return false;
+        return timeEl.getBoundingClientRect().right <= rateEl.getBoundingClientRect().left;
+      });
+      const anyOverflow = cards.some((c) => c.scrollWidth > c.clientWidth + 1);
+      return {
+        count: cards.length,
+        railLocked: downLefts.length >= 2 && Math.abs(downLefts[0] - downLefts[1]) < 0.5,
+        fullTimesVisible,
+        anyOverflow,
+      };
+    });
+    expect(ruleCheck.count).toBe(2);
+    expect(ruleCheck.railLocked).toBe(true);
+    expect(ruleCheck.fullTimesVisible).toBe(true);
+    expect(ruleCheck.anyOverflow).toBe(false);
+
+    // 5. Switch to 按请求 -> even with 49-char package name on 360px, protocol & HH:MM:SS stay 100% visible, rate rail stays locked, zero overflow
+    const reqTab = page.getByRole('tab', { name: '按请求' });
+    await reqTab.click();
+    const reqCheck = await page.evaluate(() => {
+      const cards = Array.from(document.querySelectorAll('[data-connection-card]')) as HTMLElement[];
+      const downLefts = cards.map((c) => c.querySelector('[data-rate-down]')?.getBoundingClientRect().left ?? -1);
+      const upLefts = cards.map((c) => c.querySelector('[data-rate-up]')?.getBoundingClientRect().left ?? -1);
+      const metaIntact = cards.every((c) => {
+        const timeEl = c.querySelector('[data-activity-time]') as HTMLElement | null;
+        const rateEl = c.querySelector('[data-rate-pair]') as HTMLElement | null;
+        if (!timeEl || !rateEl) return false;
+        const tRect = timeEl.getBoundingClientRect();
+        const rRect = rateEl.getBoundingClientRect();
+        const metaRow = timeEl.closest('span.whitespace-nowrap') as HTMLElement | null;
+        return Boolean(
+          metaRow &&
+            /(TCP|UDP)/.test(metaRow.textContent ?? '') &&
+            /^\d{2}:\d{2}:\d{2}$/.test(timeEl.textContent?.trim() ?? '') &&
+            tRect.width > 30 &&
+            tRect.right <= rRect.left,
+        );
+      });
+      const anyOverflow = cards.some((c) => c.scrollWidth > c.clientWidth + 1);
+      const docOverflow = document.documentElement.scrollWidth > document.documentElement.clientWidth + 1;
+      return {
+        count: cards.length,
+        railAligned: downLefts.length >= 2 && Math.abs(downLefts[0] - downLefts[1]) < 0.5 && Math.abs(upLefts[0] - upLefts[1]) < 0.5,
+        metaIntact,
+        anyOverflow,
+        docOverflow,
+      };
+    });
+    expect(reqCheck.count).toBe(2);
+    expect(reqCheck.railAligned).toBe(true);
+    expect(reqCheck.metaIntact).toBe(true);
+    expect(reqCheck.anyOverflow).toBe(false);
+    expect(reqCheck.docOverflow).toBe(false);
+  });
+
+  test('QR scanner hides the video until a camera frame and releases an unready preview', async ({ page }) => {
+    await page.clock.install();
+    await page.addInitScript(() => {
+      let releaseStream: ((stream: MediaStream) => void) | undefined;
+      let track: MediaStreamTrack | undefined;
+      let firstFrameReady = false;
+      // Replace the navigator property so WebKit never opens the real camera.
+      Object.defineProperty(navigator, 'mediaDevices', {
+        configurable: true,
+        value: {
+          getUserMedia: () => {
+            firstFrameReady = false;
+            return new Promise<MediaStream>((resolve) => { releaseStream = resolve; });
+          },
+        },
+      });
+      HTMLVideoElement.prototype.play = function () {
+        // A WebView can finish starting playback before reporting a usable frame.
+        Object.defineProperties(this, {
+          readyState: { get: () => firstFrameReady ? HTMLMediaElement.HAVE_CURRENT_DATA : HTMLMediaElement.HAVE_NOTHING },
+          videoWidth: { get: () => firstFrameReady ? 320 : 0 },
+          videoHeight: { get: () => firstFrameReady ? 240 : 0 },
+        });
+        return Promise.resolve();
+      };
+      Object.assign(window, {
+        qrCameraFixture: {
+          waitingForStream: () => Boolean(releaseStream),
+          provideStream: () => {
+            const canvas = document.createElement('canvas');
+            const stream = canvas.captureStream(0);
+            track = stream.getVideoTracks()[0];
+            releaseStream?.(stream);
+            releaseStream = undefined;
+          },
+          provideFrame: () => {
+            firstFrameReady = true;
+            document.querySelector('video')?.dispatchEvent(new Event('loadeddata'));
+          },
+          trackState: () => track?.readyState,
+        },
+      });
+    });
+
+    await openUiPolishFixture(page, 'add-sheet');
+    const trigger = page.getByRole('button', { name: '扫码添加订阅', exact: true });
+    const scanner = page.getByRole('dialog', { name: '扫码添加订阅' });
+    const video = scanner.locator('video');
+    const starting = scanner.getByText('正在打开摄像头…', { exact: true });
+    const callCameraFixture = (action: 'waitingForStream' | 'provideStream' | 'provideFrame' | 'trackState') =>
+      page.evaluate((method) => (window as unknown as {
+        qrCameraFixture: Record<typeof method, () => boolean | string | undefined>;
+      }).qrCameraFixture[method](), action);
+    const provideStream = async () => {
+      await expect.poll(() => callCameraFixture('waitingForStream')).toBe(true);
+      await callCameraFixture('provideStream');
+      await expect(video).toHaveCount(1);
+      await expect(video).toHaveCSS('opacity', '0');
+      await expect(video).toHaveAttribute('aria-hidden', 'true');
+      await expect(starting).toBeVisible();
+      await expect(scanner.getByRole('button', { name: '从相册识别二维码' })).toBeEnabled();
+    };
+
+    await trigger.click();
+    await expect(starting).toBeVisible();
+    await expect(video).toHaveCount(0);
+    await provideStream();
+    await callCameraFixture('provideFrame');
+    await expect(scanner.getByText('将订阅或节点二维码置于框内')).toBeVisible();
+    await expect(video).toHaveCSS('opacity', '1');
+    await expect(video).toHaveCSS('pointer-events', 'none');
+    await expect(video).not.toHaveAttribute('controls', '');
+    await scanner.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(scanner).toBeHidden();
+    expect(await callCameraFixture('trackState')).toBe('ended');
+
+    await trigger.click();
+    await provideStream();
+    await page.clock.fastForward(8_100);
+    await expect(scanner.getByText('摄像头预览不可用', { exact: true })).toBeVisible();
+    await expect(video).toHaveCount(0);
+    expect(await callCameraFixture('trackState')).toBe('ended');
+    await expect(scanner.getByRole('button', { name: '重试开启摄像头' })).toBeEnabled();
+    await expect(scanner.getByRole('button', { name: '从相册识别二维码' })).toBeEnabled();
+
+    await scanner.getByRole('button', { name: '重试开启摄像头' }).click();
+    await provideStream();
+    await scanner.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(scanner).toBeHidden();
+    expect(await callCameraFixture('trackState')).toBe('ended');
+  });
+});
+
+test.describe('ClientUpdateView release notes card', () => {
+  async function openReleaseNotes(
+    page: Page,
+    release: { version: string; notes: string | null; notesTruncated?: boolean },
+    viewport = { width: 393, height: 851 },
+  ) {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await openUiPolishFixture(page, 'client-update', {
+      appVersion: '0.0.0',
+      clientReleases: [{ ...release, publishedAt: '2026-11-17T09:50:49Z' }],
+    });
+    await page.setViewportSize(viewport);
+    await page.getByRole('button', { name: '检查更新', exact: true }).click();
+    const card = page.locator('[data-slot="card"]', { hasText: '查看更新日志' });
+    await expect(card).toBeVisible();
+    await expect(card.getByText(`v${release.version}`, { exact: true })).toBeVisible();
+    await expect(card.getByText('2026-11-17', { exact: true })).toBeVisible();
+    return card;
+  }
+
+  async function auditNotes(page: Page) {
+    return page.evaluate(() => {
+      const notes = document.getElementById('client-release-notes');
+      const scrollParents: string[] = [];
+      if (notes) {
+        for (const el of [notes, ...Array.from(notes.querySelectorAll('*'))] as HTMLElement[]) {
+          const style = getComputedStyle(el);
+          if (/(auto|scroll)/.test(style.overflowY) || el.scrollHeight > el.clientHeight + 1) {
+            if (el.tagName !== 'CODE') scrollParents.push(el.tagName);
+          }
+        }
+      }
+      const text = notes?.innerText ?? '';
+      return {
+        text,
+        scrollParents,
+        horizontalOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+        images: document.querySelectorAll('#client-release-notes img, #client-release-notes script').length,
+      };
+    });
+  }
+
+  for (const { width, theme } of [
+    { width: 360, theme: 'light' },
+    { width: 393, theme: 'dark' },
+  ]) {
+    test(`long notes read as structure, preview whole blocks and expand in page (${theme}, ${width}px)`, async ({ page }) => {
+      const card = await openReleaseNotes(page, { version: '0.0.1', notes: LONG_RELEASE_NOTES }, { width, height: 851 });
+      await page.evaluate((t) => { document.documentElement.dataset.mobileTheme = t; }, theme);
+
+      const preview = await auditNotes(page);
+      expect(preview.text).not.toMatch(/(^|\n)#{1,6}\s/);
+      expect(preview.text).not.toContain('ZNet Sink v0.0.1');
+      expect(preview.text).toContain('ZNet Sink is a cross-platform desktop proxy client powered by Zero.');
+      expect(preview.text.trim().endsWith('detailed control and diagnostics.')).toBe(true);
+      expect(preview.scrollParents).toEqual([]);
+      expect(preview.horizontalOverflow).toBe(false);
+
+      const toggle = card.getByRole('button', { name: '展开全部说明' });
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      await toggle.click();
+      await expect(card.locator('#client-release-notes')).toHaveAttribute('data-release-notes', 'expanded');
+      await expect(card.getByRole('button', { name: '收起' })).toHaveAttribute('aria-expanded', 'true');
+
+      const full = await auditNotes(page);
+      expect(full.scrollParents).toEqual([]);
+      expect(full.horizontalOverflow).toBe(false);
+      expect(full.text).not.toMatch(/(^|\n)#{1,6}\s|\|---/);
+      for (const heading of ['Capabilities', 'Everyday connections', 'Downloads and getting started', 'Installation acceptance waiver']) {
+        await expect(card.getByRole('heading', { name: heading, exact: true })).toBeVisible();
+      }
+      await expect(card.getByText('Windows x86_64 · .exe (NSIS) or .msi', { exact: true })).toBeVisible();
+      const last = card.getByText(/normal installation acceptance requirements\.$/);
+      await last.scrollIntoViewIfNeeded();
+      await expect(last).toBeInViewport({ ratio: 1 });
+
+      // The external changelog link sits after the notes and stays reachable.
+      const changelog = card.getByText('查看更新日志', { exact: true });
+      await changelog.scrollIntoViewIfNeeded();
+      await expect(changelog).toBeInViewport({ ratio: 1 });
+      const lastBox = (await last.boundingBox())!;
+      const linkBox = (await changelog.boundingBox())!;
+      expect(linkBox.y).toBeGreaterThan(lastBox.y + lastBox.height);
+
+      // Collapsing from deep in the page brings the card header back into view.
+      await card.getByRole('button', { name: '收起' }).click();
+      await expect(card.locator('#client-release-notes')).toHaveAttribute('data-release-notes', 'preview');
+      await expect(card.getByText('v0.0.1', { exact: true })).toBeInViewport();
+    });
+  }
+
+  test('short notes show fully without an expand control or the duplicate version heading', async ({ page }) => {
+    const card = await openReleaseNotes(page, { version: '0.0.2-rc.202611170914', notes: SHORT_RELEASE_NOTES }, { width: 320, height: 700 });
+    const audit = await auditNotes(page);
+    expect(audit.text).not.toContain('0.0.2-rc.202611170914\n');
+    expect(audit.text.startsWith('🐛 Bug Fixes')).toBe(true);
+    await expect(card.getByRole('heading', { name: '🏠 Chores' })).toBeVisible();
+    await expect(card.getByRole('listitem')).toHaveCount(3);
+    await expect(card.getByRole('button', { name: '展开全部说明' })).toHaveCount(0);
+    expect(audit.scrollParents).toEqual([]);
+    expect(audit.horizontalOverflow).toBe(false);
+  });
+
+  test('empty notes keep the version row and say there is no description', async ({ page }) => {
+    const card = await openReleaseNotes(page, { version: '0.0.3', notes: '   \n' });
+    await expect(card.getByText('此版本未提供说明', { exact: true })).toBeVisible();
+    await expect(page.locator('#client-release-notes')).toHaveCount(0);
+    await expect(card.getByRole('button', { name: '展开全部说明' })).toHaveCount(0);
+  });
+
+  test('truncated notes point to the full changelog once fully expanded', async ({ page }) => {
+    const card = await openReleaseNotes(page, { version: '0.0.1', notes: LONG_RELEASE_NOTES, notesTruncated: true });
+    const notice = card.getByText('说明过长，此处只显示前一部分，完整内容请查看更新日志。', { exact: true });
+    await expect(notice).toHaveCount(0);
+    await card.getByRole('button', { name: '展开全部说明' }).click();
+    await expect(notice).toBeVisible();
+  });
+
+  test('remote HTML, scripts and images in notes render as inert text', async ({ page }) => {
+    const remoteRequests: string[] = [];
+    page.on('request', (request) => {
+      if (request.url().includes('release-notes-image.invalid')) remoteRequests.push(request.url());
+    });
+    const dialogs: string[] = [];
+    page.on('dialog', (dialog) => { dialogs.push(dialog.type()); void dialog.dismiss(); });
+    const card = await openReleaseNotes(page, { version: '0.0.9', notes: UNSAFE_RELEASE_NOTES }, { width: 360, height: 800 });
+    const audit = await auditNotes(page);
+    expect(audit.images).toBe(0);
+    expect(audit.text).not.toMatch(/<img|<script|onerror|onclick|javascript:/);
+    await expect(card.locator('#client-release-notes strong')).toHaveText('bold');
+    await expect(card.locator('#client-release-notes code')).toHaveText('inline <code>');
+    await expect(card.locator('#client-release-notes a')).toHaveCount(0);
+    await card.getByText('a link.', { exact: false }).click();
+    expect(await page.evaluate(() => (window as unknown as { __releaseNotesXss?: number }).__releaseNotesXss)).toBeUndefined();
+    expect(remoteRequests).toEqual([]);
+    expect(dialogs).toEqual([]);
   });
 });

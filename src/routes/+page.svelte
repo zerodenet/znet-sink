@@ -24,7 +24,7 @@
   import DesktopFirstUseGuide from '$lib/components/WelcomeGuide/DesktopFirstUseGuide.svelte';
   import { installGlobalErrorTelemetry, recordTelemetry } from '$lib/services/telemetry';
   import { installDesktopWebviewGuards } from '$lib/services/desktop-webview';
-  import MobileAppShell from '$lib/components/mobile-v2/MobileAppShell.svelte';
+  import MobileAppEntry from '$lib/components/mobile-v2/launch/MobileAppEntry.svelte';
   import { mobilePlatform, observeMobilePresentation } from '$lib/features/mobile/platform.svelte';
   import { provideTrafficWorkspace } from '$lib/features/traffic/context';
 
@@ -247,33 +247,19 @@
 
 <main
   class="h-screen w-screen flex flex-col select-none overflow-hidden transition-colors duration-200"
-  style="background: var(--background); color: var(--foreground); font-family: var(--font-sans, system-ui);"
+  style="background: var(--app-ground, var(--background)); color: var(--foreground); font-family: var(--font-sans, system-ui);"
 >
   {#if mobilePlatform.isMobileLayout}
-    {#if store.loadError && hasTauriRuntime}
-      <div
-        class="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center"
-        transition:fade={{ duration: 200 }}
-      >
-        <span style="font-size: 14px; color: var(--destructive); font-weight: 600;">
-          {'启动失败'}
-        </span>
-        <span
-          style="font-size: 12px; color: var(--muted-foreground); max-width: 320px; text-align: center;"
-        >
-          {store.loadError}
-        </span>
-        <Button
-          size="sm"
-          onclick={() => {
-            store.loadError = null;
-            store.appLoading = true;
-            void store.loadFromBackend(mobilePlatform.runtimePlatform === 'desktop');
-          }}>{'重试'}</Button>
-      </div>
-    {:else}
-      <MobileAppShell />
-    {/if}
+    <MobileAppEntry
+      coldLaunch={hasTauriRuntime && mobilePlatform.runtimePlatform !== 'desktop'}
+      loading={store.appLoading}
+      error={hasTauriRuntime ? store.loadError : null}
+      onRetry={() => {
+        store.loadError = null;
+        store.appLoading = true;
+        void store.loadFromBackend(mobilePlatform.runtimePlatform === 'desktop');
+      }}
+    />
   {:else}
   <!-- Title bar: 44px, drag region -->
   <TitleBar />

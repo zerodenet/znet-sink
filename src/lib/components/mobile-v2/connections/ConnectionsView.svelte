@@ -33,6 +33,7 @@
 	} from '$lib/features/mobile-v2/connections-stage';
 	import AppServiceIcon from './AppServiceIcon.svelte';
 	import ConnectionDogStage from './ConnectionDogStage.svelte';
+	import ConnectionRatePair from './ConnectionRatePair.svelte';
 	import ConnectionRequestCard from './ConnectionRequestCard.svelte';
 	import ConnectionSortBar from './ConnectionSortBar.svelte';
 
@@ -229,28 +230,28 @@
 	>
 		<div data-tour-target="connections">
 		<!-- Live status & throughput strip -->
-		<div class="mx-[14px] mb-2 flex items-center gap-[5px] whitespace-nowrap text-[12.5px] leading-[18px] text-m-sub">
-			<span
-				data-live-dot=""
-				class="size-2 flex-none rounded-full {mobileApp.isConnected
-					? 'bg-[var(--m-live-dot)] m-live-dot-blink'
-					: 'bg-m-dim'}"
-				aria-hidden="true"
-			></span>
-			<span>{mobileApp.isConnected ? '实时' : '未连接'}</span>
-			<span aria-hidden="true">·</span>
-			<span class="font-num tnum font-semibold text-m-text">{mobileApp.activeConnectionCounts.total}</span>
-			<span>个活动连接</span>
-			<span class="font-num tnum ml-auto flex items-center gap-2 text-[11.5px] font-medium text-m-text">
-				<span class="inline-flex items-center gap-0.5 whitespace-nowrap">
-					<span class="font-bold text-[var(--m-rate-down)]" aria-hidden="true">↓</span>
-					<span>下载 {totalDownLabel}</span>
-				</span>
-				<span class="inline-flex items-center gap-0.5 whitespace-nowrap">
-					<span class="font-bold text-[var(--m-rate-up)]" aria-hidden="true">↑</span>
-					<span>上传 {totalUpLabel}</span>
+		<div class="mx-3 mb-2 flex items-center gap-2 px-3 whitespace-nowrap text-[12.5px] leading-[18px] text-m-sub">
+			<span class="inline-flex min-w-0 items-center gap-[5px]">
+				<span
+					data-live-dot=""
+					class="size-2 flex-none rounded-full {mobileApp.isConnected
+						? 'bg-[var(--m-live-dot)] m-live-dot-blink'
+						: 'bg-m-dim'}"
+					aria-hidden="true"
+				></span>
+				<span class="truncate">
+					<span>{mobileApp.isConnected ? '实时' : '未连接'}</span>
+					<span class="mx-[2px]" aria-hidden="true">·</span>
+					<span class="font-num tnum font-semibold text-m-text">{mobileApp.activeConnectionCounts.total}</span>
+					<span> 个活动连接</span>
 				</span>
 			</span>
+			<ConnectionRatePair
+				variant="strip"
+				downLabel={totalDownLabel}
+				upLabel={totalUpLabel}
+				class="ml-auto"
+			/>
 		</div>
 
 		{#if visibleConnections.length === 0}
@@ -281,7 +282,7 @@
 
 		{#if visibleConnections.length > 0}
 			<!-- Data Info section header + 按应用 / 按规则 / 按请求 filters -->
-			<div class="flex items-baseline justify-between px-5 pt-[15px] pb-2">
+			<div class="mx-3 flex items-baseline justify-between px-3 pt-[15px] pb-2">
 				<h2 class="text-[15px] leading-[20px] font-semibold text-m-text">数据信息</h2>
 				<AppTabs.Root
 					value={filterMode}
@@ -297,9 +298,9 @@
 							<AppTabs.Trigger
 								value={tab.id}
 								data-mobile-compact=""
-								class="relative h-auto min-h-0 flex-none rounded-none border-0 bg-transparent px-0 pt-0 pb-1 text-[12.5px] leading-[18px] shadow-none transition-colors after:absolute after:inset-x-[1px] after:bottom-0 after:h-[1.5px] after:rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue data-[state=active]:bg-transparent data-[state=active]:shadow-none {active
-									? 'font-semibold text-m-text after:bg-m-text'
-									: 'font-medium text-m-muted after:bg-transparent'}"
+								class="relative h-auto min-h-0 flex-none rounded-none border-0 bg-transparent px-0 pt-0 pb-[3px] text-[13px] leading-[18px] shadow-none transition-colors after:absolute after:inset-x-[1px] after:bottom-0 after:h-[1.5px] after:rounded-full group-data-[orientation=horizontal]/tabs:after:inset-x-[1px] group-data-[orientation=horizontal]/tabs:after:bottom-0 group-data-[orientation=horizontal]/tabs:after:h-[1.5px] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue data-[state=active]:bg-transparent data-[state=active]:shadow-none data-[state=active]:text-m-blue-text data-[state=active]:hover:text-m-blue-text data-[state=inactive]:text-m-sub data-[state=inactive]:hover:text-m-text {active
+									? 'font-medium text-m-blue-text after:bg-m-blue-text after:opacity-100'
+									: 'font-normal text-m-sub after:bg-transparent after:opacity-0'}"
 							>
 								{tab.label}
 							</AppTabs.Trigger>
@@ -338,26 +339,21 @@
 										<AppServiceIcon id={group.iconId} size={28} />
 									</span>
 								{/if}
-								<div class="min-w-0 flex-1">
-									<div class="truncate text-[14px] leading-[18px] font-semibold text-m-text">
+								<div class="min-w-0 flex-1 overflow-hidden">
+									<div class="truncate text-[14px] leading-[18px] font-medium text-m-text">
 										{group.label}
 									</div>
-									<div class="font-num tnum mt-[1px] truncate text-[11px] leading-[14px] text-m-sub">
-										{group.count} 个连接{#if activityTime}<span class="mx-1">·</span><span data-activity-time="">{activityTime}</span>{/if}
+									<div class="font-num tnum mt-[1px] flex items-center text-[11px] leading-[14px] whitespace-nowrap text-m-sub">
+										<span>{group.count} 个连接</span>{#if activityTime}<span class="mx-1">·</span><span data-activity-time="">{activityTime}</span>{/if}
 									</div>
 								</div>
-								<div class="font-num tnum flex-none text-right text-[12px] leading-[16px] font-medium text-m-text">
-									<div class="flex items-center justify-end gap-[3px]">
-										<span class="font-semibold text-[var(--m-rate-down)]" aria-hidden="true">↓</span>
-										<span>{downLabel ?? '—'}</span>
-									</div>
-									<div class="flex items-center justify-end gap-[3px]">
-										<span class="font-semibold text-[var(--m-rate-up)]" aria-hidden="true">↑</span>
-										<span>{upLabel ?? '—'}</span>
-									</div>
-								</div>
+								<ConnectionRatePair
+									variant="stacked"
+									downLabel={downLabel ?? '—'}
+									upLabel={upLabel ?? '—'}
+								/>
 								<ChevronRight
-									size={16}
+									size={15}
 									strokeWidth={2}
 									class="flex-none text-[var(--m-path-arrow)]"
 									aria-hidden="true"
@@ -384,26 +380,21 @@
 							class="block w-full rounded-[16px] bg-m-card px-3 py-[10px] text-left shadow-[var(--m-conn-card-shadow)] transition-opacity duration-150 active:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 						>
 							<div class="flex items-center gap-2">
-								<div class="min-w-0 flex-1">
-									<div class="truncate text-[14px] leading-[18px] font-semibold text-m-text">
+								<div class="min-w-0 flex-1 overflow-hidden">
+									<div class="truncate text-[14px] leading-[18px] font-medium text-m-text">
 										{group.label}
 									</div>
-									<div class="font-num tnum mt-[1px] truncate text-[11px] leading-[14px] text-m-sub">
-										{group.count} 个连接{#if activityTime}<span class="mx-1">·</span><span data-activity-time="">{activityTime}</span>{/if}
+									<div class="font-num tnum mt-[1px] flex items-center text-[11px] leading-[14px] whitespace-nowrap text-m-sub">
+										<span>{group.count} 个连接</span>{#if activityTime}<span class="mx-1">·</span><span data-activity-time="">{activityTime}</span>{/if}
 									</div>
 								</div>
-								<div class="font-num tnum flex-none text-right text-[12px] leading-[16px] font-medium text-m-text">
-									<div class="flex items-center justify-end gap-[3px]">
-										<span class="font-semibold text-[var(--m-rate-down)]" aria-hidden="true">↓</span>
-										<span>{downLabel ?? '—'}</span>
-									</div>
-									<div class="flex items-center justify-end gap-[3px]">
-										<span class="font-semibold text-[var(--m-rate-up)]" aria-hidden="true">↑</span>
-										<span>{upLabel ?? '—'}</span>
-									</div>
-								</div>
+								<ConnectionRatePair
+									variant="stacked"
+									downLabel={downLabel ?? '—'}
+									upLabel={upLabel ?? '—'}
+								/>
 								<ChevronRight
-									size={16}
+									size={15}
 									strokeWidth={2}
 									class="flex-none text-[var(--m-path-arrow)]"
 									aria-hidden="true"

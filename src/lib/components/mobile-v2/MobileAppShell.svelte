@@ -7,7 +7,8 @@
 	import {
 		mobileApp,
 		resolveMobileLivePollingScope,
-		type MobileToastTone,
+		resolveMobileToastIconTone,
+		type MobileToastIconTone,
 	} from '$lib/features/mobile-v2/state.svelte';
 	import { mobileOnboarding } from '$lib/features/mobile-v2/onboarding.svelte';
 	import { mobileTheme } from '$lib/features/mobile-v2/theme.svelte';
@@ -115,7 +116,17 @@
 				),
 			);
 
+		// An open select menu owns the first back/Escape: close it, never pop the page underneath.
+		const hasOpenSelectMenu = () =>
+			typeof document !== 'undefined' &&
+			Boolean(document.querySelector('[data-slot="select-content"][data-state="open"]'));
+
 		const onAndroidBack = (event: Event) => {
+			if (hasOpenSelectMenu()) {
+				document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+				event.preventDefault();
+				return;
+			}
 			if (mobileOnboarding.visible) {
 				handleOnboardingComplete();
 				event.preventDefault();
@@ -150,6 +161,7 @@
 
 		const onEscape = (event: KeyboardEvent) => {
 			if (event.key !== 'Escape' || event.defaultPrevented) return;
+			if (hasOpenSelectMenu()) return;
 			if (mobileOnboarding.visible) {
 				handleOnboardingComplete();
 				event.preventDefault();
@@ -211,6 +223,10 @@
 	});
 
 	const activeRoute = $derived(mobileNav.currentRoute);
+	const pickingStaticExitRule = $derived(
+		activeRoute?.page === 'rules' && activeRoute.params?.picker === 'static-exit' &&
+		mobileNav.currentStack.at(-2)?.page === 'static-exit-proxy',
+	);
 	const showBottomNav = $derived(mobileNav.isAtRoot);
 
 	// Sync Android system navigation bar color with docked bottom tab bar vs subpage ground.
@@ -317,10 +333,11 @@
 		}
 	});
 
-	const MOBILE_TOAST_TILE_CLASSES: Record<MobileToastTone, string> = {
+	const MOBILE_TOAST_TILE_CLASSES: Record<MobileToastIconTone, string> = {
 		success: 'bg-[#E7F8EE] text-[#1F9D4D] m-dark:bg-[#143020] m-dark:text-[#4AE07A]',
 		info: 'bg-[#E8F1FF] text-[#007AFF] m-dark:bg-[#0F2440] m-dark:text-[#3D9BFF]',
 		off: 'bg-[#EDF0F5] text-[#647082] m-dark:bg-[#2B2D35] m-dark:text-[#AEB6C4]',
+		disconnect: 'bg-m-toast-disconnect-bg text-m-toast-disconnect-fg',
 		error: 'bg-[#FFECEA] text-[#D70015] m-dark:bg-[#3A1715] m-dark:text-[#FF5A50]',
 		progress: 'bg-transparent text-m-blue',
 	};
@@ -387,11 +404,11 @@
 		void mobileApp.togglePower();
 	}
 
-	// Automatically resume onboarding when ProfileAddSheet closes after being opened from onboarding.
-	// If the user imported a profile, seamlessly switch into the 7-step interactive tour at step 2/7!
+	// The add sheet can hand off to the clipboard page without ending the import flow.
+	// Only resume once the import UI is gone, so the tour cannot reset the clipboard route.
 	$effect(() => {
 		if (!mobileOnboarding.pausedForImport) return;
-		if (mobileNav.sheet !== null) return;
+		if (mobileNav.sheet !== null || mobileNav.currentRoute?.page === 'import-clipboard') return;
 		const profileCount = mobileApp.profiles.length;
 		untrack(() => {
 			const res = mobileOnboarding.resumeAfterImportSheetClosed(profileCount);
@@ -414,6 +431,7 @@
 		{@const activeToast = mobileApp.toast}
 		{@const isProgress = activeToast.tone === 'progress'}
 		{@const isJustCompleted = Boolean(activeToast.justCompleted)}
+		{@const iconTone = resolveMobileToastIconTone(activeToast)}
 		{@const hasDeterminateProgress =
 			isProgress &&
 			typeof activeToast.progressPercent === 'number' &&
@@ -537,10 +555,10 @@
 						</span>
 					{:else}
 						<span
-							class="grid size-6 flex-none place-items-center rounded-[8px] {MOBILE_TOAST_TILE_CLASSES[activeToast.tone]}"
+							class="grid size-6 flex-none place-items-center rounded-[8px] {MOBILE_TOAST_TILE_CLASSES[iconTone]}"
 							aria-hidden="true"
 						>
-							{#if activeToast.tone === 'off'}
+							{#if iconTone === 'off'}
 								<svg width="14" height="14" viewBox="0 0 24 24" fill="none" class="block">
 									<path d="M12 3.5v7.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
 									<path
@@ -550,7 +568,7 @@
 										stroke-linecap="round"
 									/>
 								</svg>
-							{:else if activeToast.tone === 'error'}
+							{:else if iconTone === 'error' || iconTone === 'disconnect'}
 								<svg width="14" height="14" viewBox="0 0 24 24" fill="none" class="block">
 									<path d="M12 7.2v5.8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" />
 									<circle cx="12" cy="16.8" r="1.35" fill="currentColor" />
@@ -616,6 +634,9 @@
 					<GroupDetailView groupName={activeRoute.params?.group} />
 				{:else if activeRoute.page === 'node-search'}
 					<NodeSearchView />
+				{:else if activeRoute.page === 'static-exit-proxy' || pickingStaticExitRule}
+					<!-- Keep the unsaved editor mounted while its child picker is active. -->
+					<StaticExitProxyView pickingRule={pickingStaticExitRule} />
 				{:else if activeRoute.page === 'rules'}
 					<RulesView />
 				{:else if activeRoute.page === 'rule-detail'}
@@ -656,8 +677,6 @@
 					<AdvancedSettingsView />
 				{:else if activeRoute.page === 'leak-check'}
 					<LeakCheckView initialTab={activeRoute.params?.tab} />
-				{:else if activeRoute.page === 'static-exit-proxy'}
-					<StaticExitProxyView />
 				{:else if activeRoute.page === 'battery'}
 					<BatteryView />
 				{:else if activeRoute.page === 'theme-settings'}

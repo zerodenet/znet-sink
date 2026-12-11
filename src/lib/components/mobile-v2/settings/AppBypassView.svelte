@@ -25,10 +25,7 @@
 
 	const SELECT_TRIGGER_CLASS =
 		'flex h-11 w-auto min-w-0 max-w-[66%] items-center justify-end gap-1.5 rounded-[var(--m-r-field)] border-0 bg-transparent px-1 text-right text-[15px] leading-[20px] font-medium text-m-blue-text shadow-none focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue [&_svg]:size-4 [&_svg]:stroke-[2] [&_svg]:text-m-blue-text';
-	const SELECT_CONTENT_CLASS =
-		'rounded-[16px] border border-m-line bg-m-card p-1 text-m-text shadow-lg';
-	const SELECT_ITEM_CLASS =
-		'min-h-[44px] rounded-[10px] py-2 pr-9 pl-3 text-[15px] leading-[20px] text-m-text data-highlighted:bg-m-fill data-highlighted:text-m-text [&_svg]:text-m-blue-text';
+	const SELECT_ITEM_CLASS = 'text-[15px]';
 
 	let searchQuery = $state('');
 	let showSystemApps = $state(false);
@@ -112,19 +109,9 @@
 						<Select.Trigger aria-label="代理模式" class={SELECT_TRIGGER_CLASS}>
 							<span class="truncate">{formatAppBypassModeLabel(mode)}</span>
 						</Select.Trigger>
-						<Select.Content align="end" class={SELECT_CONTENT_CLASS}>
+						<Select.Content variant="mobile" align="end">
 							{#each APP_BYPASS_MODE_OPTIONS as option (option.value)}
-								<Select.Item
-									value={option.value}
-									label={option.label}
-									class={SELECT_ITEM_CLASS}
-								>
-									{#snippet children({ selected })}
-										<span class={selected ? 'font-medium text-m-blue-text' : 'text-m-text'}>
-											{option.label}
-										</span>
-									{/snippet}
-								</Select.Item>
+								<Select.Item value={option.value} label={option.label} variant="mobile" class={SELECT_ITEM_CLASS} />
 							{/each}
 						</Select.Content>
 					</Select.Root>

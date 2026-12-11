@@ -1,0 +1,173 @@
+import { expect, type Page } from '@playwright/test';
+
+/** Mobile themes applied through `data-mobile-theme`, independent from the desktop `dark` class. */
+export type MobileMenuTheme = 'light' | 'dark' | 'orange' | 'pink' | 'lavender' | 'mint' | 'peach';
+
+export interface MobileMenusFixtureOptions {
+  theme?: MobileMenuTheme;
+  /** Desktop `dark` class on `<html>`; deliberately allowed to disagree with the mobile theme. */
+  desktopDark?: boolean;
+  width?: number;
+  height?: number;
+  /** Mobile v2 page to push on top of the shell. */
+  route?: string;
+  routeParams?: Record<string, string>;
+  sheet?: Record<string, unknown>;
+  ruleSets?: Array<{ id: string; name: string; commonBinding?: { action: 'direct' | 'reject' } }>;
+}
+
+export const LONG_PROFILE_NAME = '机场订阅 · 香港 / 新加坡 / 日本 / 美国 多地区高速线路（每日更新）';
+
+export const STATIC_EXIT_STORAGE_KEY = 'zero.mobile.staticExitDraft.v1';
+export const STATIC_EXIT_SEED = {
+  mode: 'chained',
+  selectedProxyId: 'proxy-2',
+  proxies: [
+    { id: 'proxy-1', name: '示例落地 A', protocol: 'socks5', host: 'socks.example.net', port: '1080' },
+    { id: 'proxy-2', name: '示例落地 B', protocol: 'http', host: 'exit.example.net', port: '8080' },
+  ],
+};
+
+export async function seedStaticExitDraft(page: Page, draft = STATIC_EXIT_SEED) {
+  await page.addInitScript(({ key, draft }) => {
+    if (localStorage.getItem(key) === null) localStorage.setItem(key, JSON.stringify(draft));
+  }, { key: STATIC_EXIT_STORAGE_KEY, draft });
+}
+
+/**
+ * Opens the real Mobile v2 shell with an in-memory Tauri bridge. No kernel, VPN or system proxy
+ * is started; only the commands the settings pages and sheets read are answered.
+ */
+export async function openMobileMenusFixture(page: Page, options: MobileMenusFixtureOptions = {}) {
+  const opts = { theme: 'light' as MobileMenuTheme, desktopDark: false, width: 390, height: 800, ...options };
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: opts.width, height: opts.height });
+  await page.addInitScript(({ longName, theme, ruleSets }) => {
+    try {
+      window.localStorage.setItem('zero_mobile_v2_onboarding_enabled', 'false');
+      window.localStorage.setItem('zero.mobile.theme', theme);
+    } catch {
+      // Storage may be unavailable in restricted contexts.
+    }
+    const now = Date.now();
+    const profiles = [
+      { id: 'prof-1', name: '日常订阅', format: 'zero', active: true, updatedAtUnixMs: now, createdAtUnixMs: now, content: { outbounds: [] } },
+      { id: 'prof-2', name: longName, format: 'zero', active: false, updatedAtUnixMs: now, createdAtUnixMs: now, content: { outbounds: [] } },
+      { id: 'prof-3', name: '备用本地配置', format: 'zero', active: false, updatedAtUnixMs: now, createdAtUnixMs: now, content: { outbounds: [] } },
+    ];
+    let callbackId = 0;
+    const w = window as unknown as Record<string, unknown>;
+    w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
+    w.__TAURI_INTERNALS__ = {
+      transformCallback: () => ++callbackId,
+      invoke: async (command: string, args?: Record<string, unknown>) => {
+        switch (command) {
+          case 'plugin:app|version':
+            return '0.0.3-dev.202612101010';
+          case 'plugin:event|listen':
+            return 1;
+          case 'gui_mobile_platform_snapshot':
+            return {
+              platform: 'android', mobile: true, minimumAndroidApi: 24, runtimeOwner: 'android-vpn-service',
+              bundledKernelAvailable: true, coreDistribution: 'bundled-with-application', adaptationState: 'adapted',
+              vpnSupported: true, reason: null, kernelState: 'idle', vpnState: 'off', observationState: 'idle',
+              coreInstanceId: null, profileId: null, configRevision: null, unsupportedCapabilities: [],
+            };
+          case 'gui_proxy_mode_status':
+            return { currentMode: 'rule', requiresReconnect: false };
+          case 'gui_connection_status':
+            return {
+              connected: false, state: 'disconnected', stage: 'disconnected', core_available: true,
+              process: { state: 'not_started', kernel: 'zero' }, system_proxy: null, system_proxy_owned: false,
+              health: { healthy: false, engine_version: '0.0.3', outbound_devices: [] },
+              stats: { upload_bps: 0, download_bps: 0, upload_total: 0, download_total: 0 },
+              active_proxy_config_id: 'prof-1', local_proxy_host: '127.0.0.1', local_proxy_port: 7890, last_error: null,
+            };
+          case 'gui_self_test_snapshot':
+            return { activeProxyConfigId: 'prof-1', coreAvailable: true, blockingIssues: [] };
+          case 'gui_connections':
+            return { items: [], total: 0, limit: 80 };
+          case 'logs_list':
+            return { items: [], hasMore: false };
+          case 'app_config_get':
+          case 'client_settings_get':
+            return {
+              version: 1, activeProxyConfigId: 'prof-1',
+              tun: { enabled: false, mtu: 1500, dualStack: true, dnsHijack: true, bypassLan: true, sniff: true,
+                sniffOverrideDestination: true, strictRoute: true, bypassCidrs: [], bypassDomains: [],
+                excludePackages: [], appBypassMode: 'all', appBypassPackages: [] },
+              clientEdits: {},
+              dns: { enabled: false, listen: '127.0.0.1:5353', fakeIpEnabled: false, servers: [] },
+              localProxy: { host: '127.0.0.1', port: 7890 },
+            };
+          case 'proxy_configs_list':
+          case 'proxy_config_list':
+            return profiles;
+          case 'gui_probe_settings_get':
+            return { url: 'https://www.gstatic.com/generate_204', timeoutMs: 5000 };
+          case 'mobile_get_effective_dns_snapshot':
+            return { dns: { enabled: false, dnsHijack: true, config: null }, digest: 'fixture-dns-digest' };
+          case 'mobile_list_installed_apps':
+            return [];
+          case 'mobile_get_app_bypass_config':
+            return { mode: 'all', packages: [] };
+          case 'mobile_release_preferences':
+            return {
+              preferences: { clientAutoCheck: false, clientChannel: 'stable', kernelChannel: 'stable' },
+              expectedRevision: '1', schedulerState: 'native-foreground', operation: null,
+            };
+          case 'mobile_release_catalog':
+            return {
+              source: args?.source ?? 'kernel', channel: args?.channel ?? 'stable', platform: 'android',
+              checkedAtUnixMs: '1788697000000', catalogLimit: 30, requestId: 'req-menus', responseStatus: 200,
+              reusedValidatedCache: false, targetStatus: 'bundled-via-client', targetReason: '', releases: [],
+            };
+          case 'profile_removal_preview': {
+            const target = profiles.find((item) => item.id === args?.id) ?? profiles[0];
+            return {
+              targetId: target.id, targetName: target.name, targetVersion: '1', active: target.active,
+              sourceType: 'local', guard: `guard:${target.id}`, subscriptions: [],
+              replacements: profiles
+                .filter((item) => item.id !== target.id)
+                .map((item, index) => ({ id: item.id, name: item.name, reason: index === 1 ? '配置校验未通过' : null })),
+              runtime: { state: 'offline', coreInstanceId: null, configRevision: null, managedPid: null },
+              blockedReason: null, pending: false, overrideCount: 0,
+            };
+          }
+          case 'subscriptions_list':
+          case 'subscription_list':
+          case 'plugins_list':
+          case 'gui_list_rules':
+          case 'gui_list_policy_groups':
+          case 'gui_policy_groups':
+          case 'gui_config_policy_groups':
+          case 'gui_proxy_nodes':
+            return [];
+          case 'rule_set_list':
+            return ruleSets;
+          default:
+            return null;
+        }
+      },
+    };
+  }, { longName: LONG_PROFILE_NAME, theme: opts.theme, ruleSets: opts.ruleSets ?? [] });
+
+  await page.goto('/mobile-v2-ui-polish.html?view=shell-toast');
+  await expect(page.locator('[data-fixture-ready="true"]')).toBeVisible();
+  await page.evaluate(({ theme, desktopDark }) => {
+    document.documentElement.dataset.mobileTheme = theme;
+    document.documentElement.classList.toggle('dark', desktopDark);
+  }, opts);
+  if (opts.route || opts.sheet) {
+    await page.evaluate(({ route, routeParams, sheet }) => {
+      const fixture = (window as unknown as {
+        __mobileUiPolishFixture: {
+          openPage: (page: string, params?: Record<string, string>) => void;
+          openSheet: (sheet: Record<string, unknown>) => void;
+        };
+      }).__mobileUiPolishFixture;
+      if (route) fixture.openPage(route, routeParams);
+      if (sheet) fixture.openSheet(sheet);
+    }, { route: opts.route, routeParams: opts.routeParams, sheet: opts.sheet });
+  }
+}

@@ -12,6 +12,7 @@
 	import { Card } from '$lib/components/ui/card';
 	import { Input } from '$lib/components/ui/input';
 	import { Progress } from '$lib/components/ui/progress';
+	import { MOBILE_MENU_CHECK_CLASS, MOBILE_MENU_SURFACE_CLASS } from '$lib/components/ui/select/mobile-menu';
 	import * as SegmentedControl from '$lib/components/AppSegmentedControl';
 	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
@@ -39,7 +40,12 @@
 	import RegionBadge from '../shared/RegionBadge.svelte';
 	import AppServiceIcon from '../connections/AppServiceIcon.svelte';
 
+	// Same neutral highlight as the shared mobile select rows (see mobile-menu.ts).
+	const MOBILE_MENU_HIGHLIGHT_ROW_CLASS =
+		'active:bg-[color-mix(in_srgb,var(--m-text)_6%,transparent)] focus-visible:bg-[color-mix(in_srgb,var(--m-text)_6%,transparent)]';
+
 	let periodMenuOpen = $state(false);
+	let periodTriggerEl = $state<HTMLButtonElement | null>(null);
 	let endDateInputEl = $state<HTMLInputElement | null>(null);
 
 	const period = $derived(mobileApp.trafficStatsPeriod);
@@ -49,7 +55,7 @@
 		if (!periodMenuOpen) return;
 		return mobileNav.registerBackGuard(() => {
 			if (!periodMenuOpen) return false;
-			periodMenuOpen = false;
+			closePeriodMenu();
 			return true;
 		});
 	});
@@ -102,9 +108,14 @@
 	const topAppBytes = $derived(Math.max(1, appRankings[0]?.totalBytes ?? 1));
 	const topRuleBytes = $derived(Math.max(1, ruleRankings[0]?.totalBytes ?? 1));
 
+	function closePeriodMenu() {
+		periodMenuOpen = false;
+		periodTriggerEl?.focus();
+	}
+
 	function selectPeriod(next: TrafficStatsPeriod) {
 		mobileApp.trafficStatsPeriod = next;
-		periodMenuOpen = false;
+		closePeriodMenu();
 	}
 
 	function handleStartDateInput(event: Event) {
@@ -157,6 +168,7 @@
 		<!-- Period Dropdown -->
 		<div class="relative z-20 mx-4 mb-3 flex-none">
 			<button
+				bind:this={periodTriggerEl}
 				data-slot="surface-button"
 				data-mobile-compact=""
 				data-traffic-period-trigger=""
@@ -166,6 +178,12 @@
 				aria-label="统计周期"
 				onclick={() => {
 					periodMenuOpen = !periodMenuOpen;
+				}}
+				onkeydown={(event) => {
+					if (event.key === 'Escape' && periodMenuOpen) {
+						event.preventDefault();
+						periodMenuOpen = false;
+					}
 				}}
 				class="inline-flex h-[36px] items-center gap-1.5 rounded-full bg-m-card pr-3 pl-3.5 text-[15px] leading-[20px] font-medium text-m-blue-text shadow-(--m-chip-shadow) transition-opacity active:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
 			>
@@ -194,7 +212,14 @@
 					data-traffic-period-menu=""
 					role="listbox"
 					aria-label="统计周期选项"
-					class="absolute top-[42px] left-0 z-30 w-[168px] overflow-hidden rounded-[14px] bg-m-elev py-1 shadow-[0_8px_24px_rgba(0,0,0,0.12)] ring-1 ring-m-edge m-dark:shadow-[0_12px_32px_rgba(0,0,0,0.55)]"
+					tabindex="-1"
+					onkeydown={(event) => {
+						if (event.key === 'Escape') {
+							event.preventDefault();
+							closePeriodMenu();
+						}
+					}}
+					class="absolute top-[42px] left-0 z-30 w-[168px] overflow-hidden {MOBILE_MENU_SURFACE_CLASS}"
 				>
 					{#each TRAFFIC_PERIOD_OPTIONS as opt (opt.id)}
 						{@const selected = opt.id === period}
@@ -205,13 +230,13 @@
 							role="option"
 							aria-selected={selected}
 							onclick={() => selectPeriod(opt.id)}
-							class="flex h-[42px] w-full items-center justify-between px-3.5 text-left text-[15px] leading-[20px] transition-colors active:bg-m-fill focus-visible:bg-m-fill focus-visible:outline-none {selected
-								? 'font-medium text-m-blue-text'
-								: 'font-normal text-m-text'}"
+							class="flex min-h-[44px] w-full items-center justify-between gap-2 rounded-[10px] pr-3 pl-3 text-left text-[15px] leading-[20px] font-normal text-m-text transition-colors focus-visible:outline-none {selected
+								? 'bg-m-blue-soft'
+								: MOBILE_MENU_HIGHLIGHT_ROW_CLASS}"
 						>
 							<span>{opt.label}</span>
 							{#if selected}
-								<Check size={16} strokeWidth={2} class="flex-none text-m-blue-text" aria-hidden="true" />
+								<Check size={16} strokeWidth={2} class="flex-none {MOBILE_MENU_CHECK_CLASS}" aria-hidden="true" />
 							{/if}
 						</button>
 					{/each}

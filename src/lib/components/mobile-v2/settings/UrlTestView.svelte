@@ -233,18 +233,18 @@
 					>
 						<span class="truncate">{selectedSourceLabel}</span>
 					</Select.Trigger>
-					<Select.Content class="rounded-[14px] border border-m-line bg-m-card p-1 text-m-text shadow-lg">
+					<Select.Content variant="mobile" align="end">
 						{#each URL_TEST_PRESETS as preset (preset.url)}
 							<Select.Item
 								value={preset.url}
 								label={preset.label}
-								class="min-h-[44px] rounded-[10px] py-2 pr-9 pl-3 text-[14px] leading-[20px] text-m-text data-highlighted:bg-m-fill data-highlighted:text-m-text"
+								variant="mobile"
 							/>
 						{/each}
 						<Select.Item
 							value={CUSTOM_PRESET}
 							label="自定义"
-							class="min-h-[44px] rounded-[10px] py-2 pr-9 pl-3 text-[14px] leading-[20px] text-m-text data-highlighted:bg-m-fill data-highlighted:text-m-text"
+							variant="mobile"
 						/>
 					</Select.Content>
 				</Select.Root>

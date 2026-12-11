@@ -4,6 +4,7 @@ export const MAX_QR_IMAGE_BYTES = 15 * 1024 * 1024;
 export const MAX_QR_TEXT_BYTES = 256 * 1024;
 const MAX_CANVAS_SCAN_DIMENSION = 640;
 const MAX_CANVAS_GALLERY_DIMENSION = 1280;
+const CAMERA_FRAME_TIMEOUT_MS = 8_000;
 
 export type QrDecodeResult =
 	| { ok: true; text: string }
@@ -262,11 +263,48 @@ export function sanitizeDecodedQrText(raw: string): QrDecodeResult {
 	return { ok: true, text: cleaned };
 }
 
+function hasQrVideoFrame(video: HTMLVideoElement): boolean {
+	return video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.videoWidth > 0 && video.videoHeight > 0;
+}
+
+// Keep the scanner's own viewfinder visible until the WebView has playable camera pixels.
+export async function startQrCameraPreview(video: HTMLVideoElement, signal: AbortSignal): Promise<void> {
+	if (signal.aborted) throw signal.reason;
+	const frameEvents = ['loadeddata', 'playing', 'resize'] as const;
+	let cleanup = () => {};
+	try {
+		await new Promise<void>((resolve, reject) => {
+			let playbackStarted = false;
+			const checkFrame = () => {
+				if (playbackStarted && hasQrVideoFrame(video)) resolve();
+			};
+			const abort = () => reject(signal.reason);
+			const fail = () => reject(new Error('Camera frame unavailable'));
+			const timer = setTimeout(fail, CAMERA_FRAME_TIMEOUT_MS);
+			cleanup = () => {
+				clearTimeout(timer);
+				for (const event of frameEvents) video.removeEventListener(event, checkFrame);
+				video.removeEventListener('error', fail);
+				signal.removeEventListener('abort', abort);
+			};
+			for (const event of frameEvents) video.addEventListener(event, checkFrame);
+			video.addEventListener('error', fail);
+			signal.addEventListener('abort', abort, { once: true });
+			Promise.resolve(video.play()).then(() => {
+				playbackStarted = true;
+				checkFrame();
+			}, reject);
+		});
+	} finally {
+		cleanup();
+	}
+}
+
 export async function decodeQrFromVideoFrame(
 	video: HTMLVideoElement,
 	detector: BarcodeDetectorLike,
 ): Promise<QrDecodeResult | null> {
-	if (video.readyState < 2 || video.videoWidth <= 0 || video.videoHeight <= 0) {
+	if (!hasQrVideoFrame(video)) {
 		return null;
 	}
 	const hits = await detector.detect(video);

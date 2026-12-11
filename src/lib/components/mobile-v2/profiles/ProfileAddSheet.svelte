@@ -73,11 +73,15 @@
 		onOpenChange?: (v: boolean) => void;
 	} = $props();
 
+	const REMOTE_SOURCE_MAX_LINES = 4;
+	const REMOTE_SOURCE_DEFAULT_LINE_HEIGHT = 24;
+
 	let activeTab = $state<AddTab>(untrack(() => initialTab));
 	let activeCard = $state<ActiveCardId | null>(defaultCardForTab(untrack(() => initialTab)));
 	let remoteFooterHasBorder = $state(false);
 	let localFooterHasBorder = $state(false);
 	let remoteSource = $state('');
+	let remoteSourceRef = $state<HTMLElement | null>(null);
 	let remoteName = $state('');
 	let lastAutoFilledRemoteName = $state('');
 	let autoUpdateHours = $state<UpdateIntervalOption>(12);
@@ -171,6 +175,64 @@
 		}
 	}
 
+	function syncRemoteSourceHeight(el: HTMLElement | null) {
+		if (!(el instanceof HTMLTextAreaElement) || typeof window === 'undefined') return;
+		if (el.offsetWidth === 0) return;
+		const style = window.getComputedStyle(el);
+		const lineHeight = parseFloat(style.lineHeight) || REMOTE_SOURCE_DEFAULT_LINE_HEIGHT;
+		const padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+		const minHeight = lineHeight + padY;
+		const maxHeight = lineHeight * REMOTE_SOURCE_MAX_LINES + padY;
+
+		const wasScrollable = el.dataset.scrollable === 'true';
+		const prevScrollTop = el.scrollTop;
+		const atEndWhileFocused =
+			typeof document !== 'undefined' &&
+			document.activeElement === el &&
+			el.selectionStart === el.value.length &&
+			el.selectionEnd === el.value.length;
+		const scrollContainer = el.closest('.overflow-y-auto');
+		const prevContainerScrollTop = scrollContainer?.scrollTop ?? null;
+
+		delete el.dataset.scrollable;
+		el.style.height = '0px';
+		const rawScrollHeight = el.scrollHeight;
+
+		const overflows = rawScrollHeight > maxHeight + 1;
+		let nextHeight: number;
+		if (overflows) {
+			nextHeight = maxHeight;
+			el.dataset.scrollable = 'true';
+		} else {
+			const contentHeight = Math.max(0, rawScrollHeight - padY);
+			const nearestLines = Math.max(
+				1,
+				Math.min(REMOTE_SOURCE_MAX_LINES, Math.round(contentHeight / lineHeight)),
+			);
+			const snapped = nearestLines * lineHeight + padY;
+			nextHeight =
+				Math.abs(rawScrollHeight - snapped) <= 1.5
+					? snapped
+					: Math.min(maxHeight, Math.max(minHeight, Math.ceil(rawScrollHeight)));
+		}
+
+		el.style.height = `${nextHeight}px`;
+
+		if (overflows) {
+			el.scrollTop = !wasScrollable && atEndWhileFocused ? el.scrollHeight : prevScrollTop;
+		} else {
+			el.scrollTop = 0;
+		}
+
+		if (
+			scrollContainer &&
+			prevContainerScrollTop !== null &&
+			scrollContainer.scrollTop !== prevContainerScrollTop
+		) {
+			scrollContainer.scrollTop = prevContainerScrollTop;
+		}
+	}
+
 	function trackFooterBorder(node: HTMLElement, onChange: (visible: boolean) => void) {
 		let rafId: number | null = null;
 		let lastVisible: boolean | null = null;
@@ -202,7 +264,12 @@
 		resizeObserver?.observe(node);
 		const mutationObserver =
 			typeof MutationObserver !== 'undefined' ? new MutationObserver(scheduleUpdate) : null;
-		mutationObserver?.observe(node, { childList: true, subtree: true });
+		mutationObserver?.observe(node, {
+			childList: true,
+			subtree: true,
+			attributes: true,
+			attributeFilter: ['style'],
+		});
 		return {
 			destroy() {
 				if (rafId !== null && typeof cancelAnimationFrame !== 'undefined') {
@@ -216,6 +283,28 @@
 			},
 		};
 	}
+
+	$effect(() => {
+		const el = remoteSourceRef;
+		void remoteSource;
+		if (!(el instanceof HTMLTextAreaElement)) return;
+		syncRemoteSourceHeight(el);
+	});
+
+	$effect(() => {
+		const el = remoteSourceRef;
+		if (!(el instanceof HTMLTextAreaElement) || typeof ResizeObserver === 'undefined') return;
+		let lastWidth = el.offsetWidth;
+		const observer = new ResizeObserver(() => {
+			const nextWidth = el.offsetWidth;
+			if (nextWidth > 0 && nextWidth !== lastWidth) {
+				lastWidth = nextWidth;
+				syncRemoteSourceHeight(el);
+			}
+		});
+		observer.observe(el);
+		return () => observer.disconnect();
+	});
 
 	$effect(() => {
 		if (open) {
@@ -318,6 +407,9 @@
 		if (remoteSource.trim() !== text.trim()) pendingSubscriptionId = null;
 		remoteSource = text;
 		syncRemoteNameFromSource(text);
+		if (remoteSourceRef instanceof HTMLTextAreaElement) {
+			remoteSourceRef.scrollTop = 0;
+		}
 	}
 
 	function handleQrDetected(text: string) {
@@ -532,7 +624,7 @@
 	<!-- Keep the slide animation, but never interpolate the form height when Android resizes for its keyboard. -->
 	<Sheet.Content variant="mobile" data-profile-add-sheet="" class="flex h-[88dvh] max-h-none flex-col overflow-hidden transition-none">
 		<Sheet.Title class="mb-3 shrink-0 text-center text-[17px] leading-[22px] font-semibold tracking-[-0.015em] text-m-text">
-			添加配置
+			导入订阅
 		</Sheet.Title>
 
 		<!-- Pinned Remote / Local Segmented Control -->
@@ -565,57 +657,61 @@
 					<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 					<div
 						data-active-card={activeCard === 'remote-source' ? 'true' : undefined}
-						class="mb-3 rounded-[var(--m-r-card-sheet)] bg-m-card px-4 pt-3 pb-2.5 transition-[box-shadow] duration-180 ease-out {cardRingClass('remote-source')}"
+						class="mb-3 rounded-[var(--m-r-card-sheet)] bg-m-card px-4 pt-3 pb-3 transition-[box-shadow] duration-180 ease-out {cardRingClass('remote-source')}"
 						onfocusin={() => (activeCard = 'remote-source')}
 						onclick={(e) => activateInputCard('remote-source', 'profile-add-remote-source', e)}
 					>
-						<label
-							for="profile-add-remote-source"
-							class="block text-[13px] leading-[18px] font-normal text-m-sub"
-						>
-							订阅链接或内容
-						</label>
-						<div class="mt-0.5 -mr-1 flex items-center gap-1">
-							<Textarea
-								id="profile-add-remote-source"
-								rows={1}
-								bind:value={remoteSource}
-								oninput={() => {
-									clearFeedback();
-									pendingSubscriptionId = null;
-									syncRemoteNameFromSource(remoteSource);
-								}}
-								disabled={submitting}
-								placeholder="https://example.com/sub"
-								autocomplete="off"
-								autocapitalize="off"
-								spellcheck={false}
-								class="min-h-8 max-h-24 min-w-0 flex-1 resize-none border-0 bg-transparent px-0 py-1 text-[16px] leading-[22px] font-normal text-m-text shadow-none outline-none placeholder:truncate placeholder:font-normal placeholder:text-m-placeholder focus-visible:border-transparent focus-visible:shadow-none focus-visible:outline-none"
-							/>
-							<button
-								data-slot="surface-button"
-								type="button"
-								disabled={pasting || submitting}
-								aria-label="从剪贴板粘贴"
-								class="relative grid size-10 flex-none place-items-center rounded-xl text-m-blue transition-opacity duration-150 after:absolute after:-inset-0.5 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
-								onclick={() => void handlePasteFromClipboard()}
+						<div class="m-add-link-header">
+							<label
+								for="profile-add-remote-source"
+								class="block min-w-0 text-[13px] leading-[18px] font-normal text-m-sub"
 							>
-								<ClipboardPaste size={20} strokeWidth={1.75} aria-hidden="true" />
-							</button>
-							<button
-								data-slot="surface-button"
-								type="button"
-								disabled={submitting}
-								aria-label="扫码添加订阅"
-								class="relative grid size-10 flex-none place-items-center rounded-xl text-m-blue transition-opacity duration-150 after:absolute after:-inset-0.5 active:bg-m-blue-soft/60 active:opacity-75 disabled:cursor-not-allowed disabled:text-m-disabled-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue"
-								onclick={() => {
-									clearFeedback();
-									qrScanOpen = true;
-								}}
-							>
-								<QrCode size={20} strokeWidth={1.75} aria-hidden="true" />
-							</button>
+								订阅链接或内容
+							</label>
+							<div class="m-add-link-actions">
+								<button
+									data-slot="surface-button"
+									type="button"
+									disabled={pasting || submitting}
+									aria-label="从剪贴板粘贴"
+									class="m-add-link-action disabled:cursor-not-allowed disabled:text-m-disabled-fg"
+									onclick={() => void handlePasteFromClipboard()}
+								>
+									<ClipboardPaste size={20} strokeWidth={1.75} aria-hidden="true" />
+								</button>
+								<button
+									data-slot="surface-button"
+									type="button"
+									disabled={submitting}
+									aria-label="扫码添加订阅"
+									class="m-add-link-action disabled:cursor-not-allowed disabled:text-m-disabled-fg"
+									onclick={() => {
+										clearFeedback();
+										qrScanOpen = true;
+									}}
+								>
+									<QrCode size={20} strokeWidth={1.75} aria-hidden="true" />
+								</button>
+							</div>
 						</div>
+						<Textarea
+							id="profile-add-remote-source"
+							bind:ref={remoteSourceRef}
+							rows={1}
+							bind:value={remoteSource}
+							oninput={() => {
+								clearFeedback();
+								pendingSubscriptionId = null;
+								syncRemoteNameFromSource(remoteSource);
+								syncRemoteSourceHeight(remoteSourceRef);
+							}}
+							disabled={submitting}
+							placeholder="https://example.com/sub"
+							autocomplete="off"
+							autocapitalize="off"
+							spellcheck={false}
+							class="m-add-link-input mt-2 min-h-6 max-h-24 resize-none border-0 bg-transparent p-0 text-[16px] leading-[24px] font-normal text-m-text shadow-none outline-none placeholder:truncate placeholder:font-normal placeholder:text-m-placeholder focus-visible:border-transparent focus-visible:shadow-none focus-visible:outline-none"
+						/>
 					</div>
 
 					<!-- Name Card -->
@@ -1076,7 +1172,7 @@
 					class="flex h-[50px] w-full items-center justify-center rounded-[var(--m-r-cta)] bg-m-accent-solid text-[16px] leading-[22px] font-semibold text-white transition-transform duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:bg-m-disabled-bg disabled:text-m-disabled-fg"
 					onclick={() => void handleSubmitRemote()}
 				>
-					{submitting ? (mobileApp.activeImportStageLabel ?? '正在添加…') : '添加'}
+					{submitting ? (mobileApp.activeImportStageLabel ?? '正在导入…') : '导入订阅'}
 				</button>
 			</div>
 		{:else}

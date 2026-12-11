@@ -209,8 +209,11 @@
 								<span>切换为其他配置并删除</span>
 							</label>
 							{#if mode === 'replace'}
-								<div class="pl-7">
+								<!-- Field spans the card content width so its menu covers the option below cleanly. -->
+								<div class="pb-1">
 									<FieldSelect
+										variant="mobile"
+										class="min-h-11 text-[14px]"
 										aria-label="选择替代配置"
 										value={replacementId}
 										options={replacementOptions}

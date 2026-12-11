@@ -152,6 +152,7 @@ export type ConnProtocolFilter = 'all' | 'tcp' | 'udp' | 'dns';
 export type ConnectionVisualState = 'disconnected' | 'connecting' | 'connected';
 
 export type MobileToastTone = 'success' | 'info' | 'off' | 'error' | 'progress';
+export type MobileToastIconTone = MobileToastTone | 'disconnect';
 
 export type SubscriptionSyncStage =
   | 'fetching_config'
@@ -2258,6 +2259,15 @@ export function createMobileToastPayload(
   const tone = explicitTone ?? options.tone ?? inferMobileToastTone(message);
   const highlight = options.highlight;
   return highlight !== undefined ? { id, message, highlight, tone } : { id, message, tone };
+}
+
+export function resolveMobileToastIconTone(
+  toast: Pick<MobileToast, 'tone' | 'message'>,
+): MobileToastIconTone {
+  if (toast.tone === 'off' && toast.message.trim() === '代理连接已断开') {
+    return 'disconnect';
+  }
+  return toast.tone;
 }
 
 export interface AndroidTunToggleOutcome {

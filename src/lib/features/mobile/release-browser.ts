@@ -16,9 +16,11 @@ export function releaseComparison(catalog: MobileReleaseCatalog | null, current:
   const target = catalog.releases[0].version;
   // The existing desktop comparator uses Number; avoid unsafe numeric versions
   // or its lexical fallback when a current mobile build is not a semantic version.
-  const comparable = (version: string | null): version is string => Boolean(version
-    && /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(version)
-    && version.replace(/^v/, '').split('+', 1)[0].split(/[.-]/).every(part => !/^\d+$/.test(part) || Number.isSafeInteger(Number(part))));
+  const comparable = (version: string | null): version is string => {
+    const match = version?.match(/^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/);
+    return Boolean(match && [...match.slice(1, 4), ...(match[4]?.split('.') ?? [])].every(part =>
+      !/^\d+$/.test(part) || Number.isSafeInteger(Number(part)) && String(Number(part)) === part));
+  };
   if (!comparable(current) || !comparable(target)) return 'current-unknown';
   return compareAppVersions(target, current) > 0 ? 'available' : 'no-update';
 }
@@ -70,6 +72,8 @@ export class MobileReleaseBrowser {
       if (this.disposed || generation !== this.generation) return;
       if (catalog.source !== source || catalog.channel !== channel || !validReleaseCatalog(catalog)) throw new Error('invalid scope');
       this.publish({ ...this.state, phase: 'ready', catalog, catalogCurrent: true, error: null });
+      // The caller may bind explicit intent to this result, not to a separately observed cache update.
+      return catalog;
     } catch {
       if (this.disposed || generation !== this.generation) return;
       this.publish({ ...this.state, phase: 'error', catalogCurrent: false, error: '发行目录检查失败，无法确认是否有更新。请检查网络后重试。' });

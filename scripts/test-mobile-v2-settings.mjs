@@ -11,6 +11,25 @@ const coreSrc = readFileSync('src/lib/services/core.ts', 'utf8');
 const dnsConfigSrc = readFileSync('src/lib/services/dns-config.ts', 'utf8');
 const bypassDefaults = JSON.parse(readFileSync('src/lib/constants/bypass-defaults.json', 'utf8'));
 
+const staticExitSource = readFileSync('src/lib/features/mobile-v2/static-exit-draft.svelte.ts', 'utf8');
+const loadStaticExitOwner = new Function(
+  '$state',
+  'localStorage',
+  stripTypeScriptTypes(staticExitSource.replace(/\bexport\s+(?=(?:type|interface|function|const)\b)/g, ''))
+    + '\nreturn { STATIC_EXIT_DRAFT_STORAGE_KEY, STATIC_EXIT_MODES, STATIC_EXIT_PROTOCOLS, STATIC_EXIT_RELAY_STRATEGIES, STATIC_EXIT_SCOPES, createDefaultStaticExitDraft, createNextStaticExitProxyEntry, sanitizeStaticExitDraft, formatStaticExitSummary, getStaticExitProtocolPatch, validateStaticExitDraft, buildStaticExitTopology, staticExitDraftStore };',
+);
+
+function loadStaticExitDraft(initialRaw = null) {
+  const key = 'zero.mobile.staticExitDraft.v1';
+  const storage = new Map([[key, initialRaw]]);
+  // The store's persistence is independent of Svelte reactivity.
+  const owner = loadStaticExitOwner((value) => value, {
+    getItem: (key) => storage.get(key) ?? null,
+    setItem: (key, value) => storage.set(key, value),
+  });
+  return { ...owner, readRaw: () => storage.get(key) };
+}
+
 function loadPureCoreMappers() {
   const mapStart = coreSrc.indexOf('export function mapProxyModeStatus(');
   const mapEnd = coreSrc.indexOf('function mapCoreOverview(');
@@ -76,7 +95,7 @@ function loadPureHelpersFromState(dnsConfigHelpers, coreErrorHelpers) {
     'setDnsMode',
     'validateDnsDraft',
     'getAppErrorInfo',
-    `${jsSlice}\nreturn { CONNECTION_DOG_OPTIONS, isConnectionDogStyle, getConnectionDogLabel, validateRemoteDnsInput, validateOptionalDnsInput, formatDnsServerToRemoteDns, parseDnsExcludeDomains, formatMobileDnsSummary, readMobileDnsFromConfig, createRecommendedMobileDnsDraft, buildMobileDnsDraft, computeDnsSnapshotDigest, checkDnsConcurrency, buildMobileDnsPatch, readEffectiveTunDualStack, readEffectiveTunMtu, readEffectiveTunSniff, readEffectiveTunSniffOverrideDestination, readTunBypassLanFromConfig, mergeBypassLanRules, DEFAULT_URL_TEST_URL, DEFAULT_URL_TEST_TOLERANCE_MS, DEFAULT_LOCAL_PROXY_HOST, DEFAULT_LOCAL_PROXY_PORT, DEFAULT_TUN_MTU, MIN_TUN_MTU, MAX_TUN_MTU, URL_TEST_PRESETS, validateUrlTestUrl, validateUrlTestTolerance, formatUrlTestHostSubtitle, isValidLocalProxyHost, validateLocalProxyEndpoint, buildLocalProxyPartialPatch, buildUrlTestPartialPatch, formatLocalProxyEndpoint, formatMixedEndpointSummary, validateTunMtu, parseCustomBypassRules, extractCustomBypassRules, buildBypassConfigWithCustomRules, OVERVIEW_MBPS_TO_BPS, overviewRateMbToBps, extractMobileSpeedSeries, validateProfileWebsiteUrl, validateSubscriptionHttpUrl, buildSubscriptionImportPayload, formatFlowCloseError, summarizeFlowCloseReceipt, resolvePowerOrbTapAction, summarizeCloseConnectionsOutcome, isDnsConflictError, validateDnsSavePreconditions, validateBatchCloseInventoryId, formatMobileErrorMessage, resolveDisconnectFailureDisposition, resolveMobileLivePollingScope, resolveMobileSessionBytes, resolveMobileConnectionVisualState, shouldApplyLiveSessionUpdate, isNoActiveProxyConfigMessage, resolveMobileProxyMode, resolveMobileProxyModeUnconfirmed, shouldMobilePowerToggleDisconnect, resolveMobilePowerOpAction, commitPlatformSnapshot, MOBILE_TOAST_DURATION_MS, inferMobileToastTone, createMobileToastPayload, resolveAndroidTunToggleOutcome, projectMobileProfile, resolveNodeProbeTargets, resolveNodeProbeBannerState, resolveMobileSystemProxySupported, resolveAndroidSystemProxyToggleOutcome, shouldAutoActivateImportedSubscription, resolveFallbackActivatableProfileId, isAutomaticPolicyGroupKind, resolveNextProgressToastState, formatSubscriptionSyncStageLabel, UNEXPECTED_DISCONNECT_MESSAGE, evaluateUnexpectedDisconnectTransition };`,
+    `${jsSlice}\nreturn { CONNECTION_DOG_OPTIONS, isConnectionDogStyle, getConnectionDogLabel, validateRemoteDnsInput, validateOptionalDnsInput, formatDnsServerToRemoteDns, parseDnsExcludeDomains, formatMobileDnsSummary, readMobileDnsFromConfig, createRecommendedMobileDnsDraft, buildMobileDnsDraft, computeDnsSnapshotDigest, checkDnsConcurrency, buildMobileDnsPatch, readEffectiveTunDualStack, readEffectiveTunMtu, readEffectiveTunSniff, readEffectiveTunSniffOverrideDestination, readTunBypassLanFromConfig, mergeBypassLanRules, DEFAULT_URL_TEST_URL, DEFAULT_URL_TEST_TOLERANCE_MS, DEFAULT_LOCAL_PROXY_HOST, DEFAULT_LOCAL_PROXY_PORT, DEFAULT_TUN_MTU, MIN_TUN_MTU, MAX_TUN_MTU, URL_TEST_PRESETS, validateUrlTestUrl, validateUrlTestTolerance, formatUrlTestHostSubtitle, isValidLocalProxyHost, validateLocalProxyEndpoint, buildLocalProxyPartialPatch, buildUrlTestPartialPatch, formatLocalProxyEndpoint, formatMixedEndpointSummary, validateTunMtu, parseCustomBypassRules, extractCustomBypassRules, buildBypassConfigWithCustomRules, OVERVIEW_MBPS_TO_BPS, overviewRateMbToBps, extractMobileSpeedSeries, validateProfileWebsiteUrl, validateSubscriptionHttpUrl, buildSubscriptionImportPayload, formatFlowCloseError, summarizeFlowCloseReceipt, resolvePowerOrbTapAction, summarizeCloseConnectionsOutcome, isDnsConflictError, validateDnsSavePreconditions, validateBatchCloseInventoryId, formatMobileErrorMessage, resolveDisconnectFailureDisposition, resolveMobileLivePollingScope, resolveMobileSessionBytes, resolveMobileConnectionVisualState, shouldApplyLiveSessionUpdate, isNoActiveProxyConfigMessage, resolveMobileProxyMode, resolveMobileProxyModeUnconfirmed, shouldMobilePowerToggleDisconnect, resolveMobilePowerOpAction, commitPlatformSnapshot, MOBILE_TOAST_DURATION_MS, inferMobileToastTone, createMobileToastPayload, resolveMobileToastIconTone, resolveAndroidTunToggleOutcome, projectMobileProfile, resolveNodeProbeTargets, resolveNodeProbeBannerState, resolveMobileSystemProxySupported, resolveAndroidSystemProxyToggleOutcome, shouldAutoActivateImportedSubscription, resolveFallbackActivatableProfileId, isAutomaticPolicyGroupKind, resolveNextProgressToastState, formatSubscriptionSyncStageLabel, UNEXPECTED_DISCONNECT_MESSAGE, evaluateUnexpectedDisconnectTransition };`,
   );
   return factory(
     bypassDefaults,
@@ -1252,7 +1271,8 @@ test('P1-4: Android client update entry is reachable via Settings -> 检查更�
   assert.match(updateViewSrc, /AndroidUpdateController/);
   assert.match(updateViewSrc, /handleCheckUpdates/);
   assert.match(updateViewSrc, /检查更新/);
-  assert.match(updateViewSrc, /下载并安装/);
+  assert.match(updateViewSrc, /下载更新/);
+  assert.match(updateViewSrc, /<AndroidUpdateDialog/);
   assert.match(updateViewSrc, /更新偏好/);
   assert.match(updateViewSrc, /更新渠道/);
   assert.match(updateViewSrc, /稳定版/);
@@ -1323,7 +1343,7 @@ test('P1-4: Android client update entry is reachable via Settings -> 检查更�
   assert.doesNotMatch(kernelSelectMatch[0], /handleCheckKernelUpdates/);
   // 操作 -> 检查更新 button uses Kubai line sync icon with currentColor and checking-only animate-spin
   const clientCheckBtnMatch = updateViewSrc.match(
-    /onclick=\{\(\) => void handleCheckUpdates\(\)\}[\s\S]*?<\/button>/,
+    /onclick=\{\(event\) => void handleCheckUpdates\(event.currentTarget\)\}[\s\S]*?<\/button>/,
   );
   assert.ok(clientCheckBtnMatch, 'ClientUpdateView must render 操作 -> 检查更新 button');
   const clientCheckBtn = clientCheckBtnMatch[0];
@@ -3296,18 +3316,8 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   });
   assert.equal(mdnsOnlyWebRtc.tone, 'ok');
 
-  // 2. Pure static-exit-draft.svelte.ts logic (redesigned multi-proxy, 3 modes, 10 protocols incl. SSH, topology)
-  const staticExitSrc = readFileSync('src/lib/features/mobile-v2/static-exit-draft.svelte.ts', 'utf8');
-  const seStart = staticExitSrc.indexOf("export const STATIC_EXIT_DRAFT_STORAGE_KEY = 'zero.mobile.staticExitDraft.v1';");
-  const seEnd = staticExitSrc.indexOf('function readStoredStaticExitDraft(): StaticExitDraft {');
-  assert.ok(seStart >= 0 && seEnd > seStart, 'pure static exit helpers must exist');
-  const seJs = stripTypeScriptTypes(
-    staticExitSrc.slice(seStart, seEnd).replace(/\bexport\s+(?=(?:type|interface|function|const)\b)/g, ''),
-    { mode: 'strip' },
-  );
-  const se = new Function(
-    `${seJs}\nreturn { STATIC_EXIT_DRAFT_STORAGE_KEY, STATIC_EXIT_MODES, STATIC_EXIT_PROTOCOLS, STATIC_EXIT_RELAY_STRATEGIES, STATIC_EXIT_SCOPES, createDefaultStaticExitDraft, createNextStaticExitProxyEntry, sanitizeStaticExitDraft, parseStaticExitDraftJson, formatStaticExitSummary, validateStaticExitDraft, buildStaticExitTopology };`,
-  )();
+  // 2. Static exit draft owner (multi-proxy, four selectable protocols, topology)
+  const se = loadStaticExitDraft();
 
   assert.equal(se.STATIC_EXIT_DRAFT_STORAGE_KEY, 'zero.mobile.staticExitDraft.v1');
   assert.deepEqual(
@@ -3315,10 +3325,9 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
     ['代理模式', '国内直连', '链式代理'],
   );
   assert.deepEqual(
-    se.STATIC_EXIT_PROTOCOLS.map((p) => p.label),
-    ['SOCKS5', 'HTTP(S)', 'Shadowsocks', 'Trojan', 'VMess', 'VLESS', 'Hysteria2', 'mieru', 'WireGuard', 'SSH'],
+    se.STATIC_EXIT_PROTOCOLS.map(({ value, label, defaultPort }) => [value, label, defaultPort]),
+    [['http', 'HTTP', '8080'], ['https', 'HTTPS', '443'], ['socks5', 'SOCKS5', '1080'], ['ssh', 'SSH', '22']],
   );
-  assert.equal(se.STATIC_EXIT_PROTOCOLS.some((p) => /anytls|tuic/i.test(p.label) || /anytls|tuic/i.test(p.value)), false);
   assert.deepEqual(
     se.STATIC_EXIT_RELAY_STRATEGIES.map((r) => r.label),
     ['自动选择最快节点', '跟随当前已选节点', '指定中转分组'],
@@ -3332,35 +3341,84 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   assert.equal(defDraft.enabled, false);
   assert.equal(defDraft.mode, 'chained');
   assert.equal(defDraft.scope, 'ai-only');
-  assert.equal(defDraft.proxies.length, 2);
-  assert.equal(defDraft.proxies[0].host, '');
+  assert.deepEqual(defDraft.proxies, []);
+  assert.equal(defDraft.selectedProxyId, '');
+  assert.equal(se.validateStaticExitDraft(defDraft).ok, false, 'empty draft is a starting state, not a saveable configuration');
+  assert.deepEqual(se.buildStaticExitTopology(defDraft).edges, []);
   assert.equal(se.formatStaticExitSummary(defDraft), '未启用');
-  assert.equal(se.formatStaticExitSummary({ ...defDraft, enabled: true, mode: 'chained' }), '链式 · 原型');
-  assert.equal(se.formatStaticExitSummary({ ...defDraft, enabled: true, mode: 'direct-cn' }), '直连 · 原型');
-  assert.equal(se.formatStaticExitSummary({ ...defDraft, enabled: true, mode: 'proxy' }), '代理 · 原型');
+  const invalidEmpty = se.sanitizeStaticExitDraft({ enabled: true, proxies: [], selectedProxyId: 'missing' });
+  assert.deepEqual(invalidEmpty.proxies, []);
+  assert.equal(invalidEmpty.selectedProxyId, '');
+  assert.equal(invalidEmpty.enabled, false);
+  const first = se.createNextStaticExitProxyEntry(defDraft.proxies);
+  assert.equal(first.id, 'proxy-1');
+  const configured = { ...defDraft, enabled: true, proxies: [first], selectedProxyId: first.id };
+  assert.equal(se.formatStaticExitSummary(configured), '链式 · 原型');
+  assert.equal(se.formatStaticExitSummary({ ...configured, mode: 'direct-cn' }), '直连 · 原型');
+  assert.equal(se.formatStaticExitSummary({ ...configured, mode: 'proxy' }), '代理 · 原型');
 
   // Legacy single-entry v1 draft migrates cleanly and maps legacy mode 'direct' -> 'proxy'
-  const migrated = se.sanitizeStaticExitDraft({
+  const v1 = loadStaticExitDraft(JSON.stringify({
     enabled: true,
     mode: 'direct',
-    protocol: 'ssh',
-    name: '自购出口',
-    host: '198.51.100.10',
-    port: '22',
-  });
+    protocol: 'shadowsocks',
+    name: '旧出口',
+    host: 'exit.example.net',
+    port: '08388',
+  }));
+  const migrated = v1.staticExitDraftStore.draft;
   assert.equal(migrated.mode, 'proxy');
   assert.equal(migrated.proxies.length, 1);
-  assert.equal(migrated.proxies[0].protocol, 'ssh');
-  assert.equal(migrated.proxies[0].name, '自购出口');
+  assert.equal(migrated.proxies[0].protocol, 'shadowsocks');
+  assert.equal(migrated.proxies[0].port, '08388');
+  assert.equal(migrated.proxies[0].name, '旧出口');
+  assert.equal(migrated.selectedProxyId, migrated.proxies[0].id);
+  assert.equal(v1.staticExitDraftStore.save(migrated), true);
+  assert.deepEqual(loadStaticExitDraft(v1.readRaw()).staticExitDraftStore.draft.proxies, migrated.proxies);
+
+  // Exercise real load/save/reload for all supported values and legacy-only values.
+  const legacyProtocols = [
+    ['shadowsocks', '8388'], ['trojan', '443'], ['vmess', '443'], ['vless', '443'],
+    ['hysteria2', '443'], ['mieru', '8080'], ['wireguard', '51820'],
+  ];
+  for (const [protocol, port] of [
+    ...se.STATIC_EXIT_PROTOCOLS.map(({ value, defaultPort }) => [value, defaultPort]),
+    ...legacyProtocols,
+    ['wireguard', ''], ['wireguard', ' 51337 '],
+  ]) {
+    const entry = { ...first, protocol, port, host: 'exit.example.net' };
+    const draft = { ...defDraft, proxies: [entry], selectedProxyId: entry.id };
+    const loaded = loadStaticExitDraft(JSON.stringify(draft));
+    assert.deepEqual(loaded.staticExitDraftStore.draft.proxies, [entry]);
+    assert.equal(se.validateStaticExitDraft(loaded.staticExitDraftStore.draft).ok, true);
+    assert.equal(loaded.staticExitDraftStore.save(loaded.staticExitDraftStore.draft), true);
+    const roundTrip = loadStaticExitDraft(loaded.readRaw()).staticExitDraftStore.draft;
+    assert.deepEqual(roundTrip.proxies, [entry]);
+    assert.equal(roundTrip.selectedProxyId, entry.id);
+  }
+  for (const [protocol, defaultPort] of legacyProtocols) {
+    const legacy = loadStaticExitDraft(JSON.stringify({ protocol })).staticExitDraftStore.draft.proxies[0];
+    assert.equal(legacy.port, defaultPort, 'a missing legacy port retains its historical fallback');
+    assert.equal(se.getStaticExitProtocolPatch(first, protocol), undefined, 'cannot select a legacy protocol');
+    assert.deepEqual(se.getStaticExitProtocolPatch(legacy, 'http'), { protocol: 'http', port: defaultPort });
+  }
+  assert.deepEqual(se.getStaticExitProtocolPatch(first, 'ssh'), { protocol: 'ssh', port: '22' });
+  assert.deepEqual(se.getStaticExitProtocolPatch({ protocol: 'https', port: '' }, 'http'), { protocol: 'http', port: '8080' });
+  assert.deepEqual(se.getStaticExitProtocolPatch({ protocol: 'http', port: '443' }, 'https'), { protocol: 'https', port: '443' });
+  assert.equal(se.getStaticExitProtocolPatch(first, 'socks5'), undefined);
+  assert.equal(se.getStaticExitProtocolPatch(first, 'unknown'), undefined);
+  const invalidProtocol = loadStaticExitDraft(JSON.stringify({ protocol: 'unknown' })).staticExitDraftStore.draft.proxies[0];
+  assert.equal(invalidProtocol.protocol, 'socks5');
 
   // Multi-proxy addition and per-entry validation
-  const addedEntry = se.createNextStaticExitProxyEntry(defDraft.proxies);
+  const second = se.createNextStaticExitProxyEntry([first]);
+  const addedEntry = se.createNextStaticExitProxyEntry([first, second]);
   const multiDraft = {
     ...defDraft,
     enabled: true,
     proxies: [
-      { ...defDraft.proxies[0], host: '10.0.0.1', port: '1080' },
-      { ...defDraft.proxies[1], host: '10.0.0.2', port: '8080' },
+      { ...first, host: '10.0.0.1', port: '1080' },
+      { ...second, protocol: 'http', host: '10.0.0.2', port: '8080' },
       { ...addedEntry, protocol: 'ssh', name: 'SSH 出口 C', host: '10.0.0.3', port: '22' },
     ],
     selectedProxyId: addedEntry.id,
@@ -3372,7 +3430,9 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   });
   assert.equal(badPortRes.ok, false);
   assert.equal(badPortRes.invalidProxyId, addedEntry.id);
-  assert.equal(se.parseStaticExitDraftJson('{broken json').enabled, false);
+  const invalidJson = loadStaticExitDraft('{broken json');
+  assert.deepEqual(invalidJson.staticExitDraftStore.draft, defDraft);
+  assert.equal(invalidJson.readRaw(), '{broken json');
 
   // Topology shows only names and flow direction (never host/port), marks sample data
   const topo = se.buildStaticExitTopology(multiDraft);
@@ -3594,8 +3654,10 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   assert.match(staticExitViewSrc, /STATIC_EXIT_SCOPES/);
   assert.match(staticExitViewSrc, /网络拓扑/);
   assert.match(staticExitViewSrc, /示例数据/);
-  assert.match(staticExitViewSrc, /disabled:text-m-disabled-fg/);
-  assert.match(staticExitViewSrc, /disabled:cursor-not-allowed/);
+  // Save remains reachable so submission can reveal errors on a collapsed row. The browser
+  // regression verifies that invalid input opens that row without writing anything to storage.
+  assert.match(staticExitViewSrc, /type="submit"\s+form=\{formId\}/);
+  assert.doesNotMatch(staticExitViewSrc, /disabled=\{!validation\.ok\}/);
   assert.match(staticExitViewSrc, /草稿已保存（不含密码）/);
   assert.match(staticExitViewSrc, /本地存储不可用，当前仅本次会话保留/);
   assert.match(staticExitViewSrc, /密码仅本次会话保留，不会写入本地草稿/);
@@ -3737,60 +3799,46 @@ test('A-10 / A-12 / A-13 Frontend Blockers & Dual-Mode QR Scanner Integration', 
   assert.match(leakViewSrc, /onDestroy\(\(\) => \{\s*mounted = false;\s*cancelActiveWebRtcProbe\(\);\s*\}\);/);
 
   // ── A-13: StaticExitProxy never persists password & handles save failures ───
-  const staticExitSrc = readFileSync('src/lib/features/mobile-v2/static-exit-draft.svelte.ts', 'utf8');
   const staticExitViewSrc = readFileSync('src/lib/components/mobile-v2/settings/StaticExitProxyView.svelte', 'utf8');
-  const seStart = staticExitSrc.indexOf("export const STATIC_EXIT_DRAFT_STORAGE_KEY = 'zero.mobile.staticExitDraft.v1';");
-  const seEnd = staticExitSrc.indexOf('function readStoredStaticExitDraft(): StaticExitDraft {');
-  const seJs = stripTypeScriptTypes(
-    staticExitSrc.slice(seStart, seEnd).replace(/\bexport\s+(?=(?:type|interface|function|const)\b)/g, ''),
-    { mode: 'strip' },
-  );
-  const se = new Function(
-    `${seJs}\nreturn { createDefaultStaticExitDraft, stripStaticExitDraftSecrets, serializeStaticExitDraftForStorage, parseStaticExitDraftJson };`,
-  )();
+  const se = loadStaticExitDraft();
 
   const baseDraft = se.createDefaultStaticExitDraft();
+  const first = se.createNextStaticExitProxyEntry([]);
+  const second = se.createNextStaticExitProxyEntry([first]);
   const draftWithSecret = {
     ...baseDraft,
     enabled: true,
-    proxies: baseDraft.proxies.map((entry, idx) => ({
+    selectedProxyId: second.id,
+    proxies: [first, second].map((entry, idx) => ({
       ...entry,
       host: idx === 0 ? '198.51.100.24' : '203.0.113.88',
       username: `res_user_${idx}`,
       password: `super-secret-password-999-${idx}`,
     })),
   };
-  const persistedObj = se.stripStaticExitDraftSecrets(draftWithSecret);
-  assert.equal('password' in persistedObj, false, 'stripStaticExitDraftSecrets must omit top-level password');
+  assert.equal(se.staticExitDraftStore.save(draftWithSecret), true);
+  const serialized = se.readRaw();
+  const persistedObj = JSON.parse(serialized);
+  assert.equal('password' in persistedObj, false, 'local draft must omit top-level password');
   assert.equal(
     persistedObj.proxies.every((entry) => !('password' in entry)),
     true,
-    'stripStaticExitDraftSecrets must omit password on every proxy entry',
+    'local draft must omit password on every proxy entry',
   );
-  const serialized = se.serializeStaticExitDraftForStorage(draftWithSecret);
-  assert.equal(serialized.includes('password'), false, 'serialized localStorage draft must not contain password key');
+  assert.equal(loadStaticExitDraft(serialized).staticExitDraftStore.draft.selectedProxyId, second.id);
   assert.equal(serialized.includes('super-secret-password-999'), false, 'serialized localStorage draft must not contain password value');
 
-  const legacyHydrated = se.parseStaticExitDraftJson(
-    JSON.stringify({ enabled: true, host: '198.51.100.24', password: 'leaked-old-password' }),
-  );
-  assert.equal(
-    legacyHydrated.proxies.every((entry) => entry.password === ''),
-    true,
-    'parseStaticExitDraftJson must always strip legacy persisted password',
-  );
-  const multiHydrated = se.parseStaticExitDraftJson(
-    JSON.stringify({
-      enabled: true,
-      proxies: [
-        { id: 'proxy-1', protocol: 'socks5', name: 'A', host: '10.0.0.1', port: '1080', username: 'u', password: 'leaked-entry-password' },
-      ],
-    }),
-  );
-  assert.equal(multiHydrated.proxies[0].password, '', 'parseStaticExitDraftJson must strip per-entry persisted password');
+  for (const raw of [
+    { enabled: true, protocol: 'trojan', host: 'exit.example.net', port: '8443', password: 'old-demo-only' },
+    { enabled: true, proxies: [{ ...first, protocol: 'trojan', port: '8443', password: 'old-demo-only' }] },
+  ]) {
+    const loaded = loadStaticExitDraft(JSON.stringify(raw));
+    assert.equal(loaded.staticExitDraftStore.draft.proxies[0].password, '');
+    assert.equal(loaded.readRaw().includes('password'), false, 'hydration must scrub storage too');
+    assert.equal(JSON.parse(loaded.readRaw()).proxies[0].protocol, 'trojan');
+    assert.equal(JSON.parse(loaded.readRaw()).proxies[0].port, '8443');
+  }
 
-  assert.match(staticExitSrc, /serializeStaticExitDraftForStorage\(clean\)/);
-  assert.doesNotMatch(staticExitSrc, /localStorage\.setItem\(STATIC_EXIT_DRAFT_STORAGE_KEY,\s*JSON\.stringify\(clean\)\)/);
   assert.match(staticExitViewSrc, /const saved = staticExitDraftStore\.save\(currentDraft\);/);
   assert.match(staticExitViewSrc, /if \(saved\) \{\s*mobileApp\.showToast\('草稿已保存（不含密码）'\);/);
   assert.match(staticExitViewSrc, /本地存储不可用，当前仅本次会话保留/);
@@ -3893,7 +3941,7 @@ test('Round-2 Dual-Review Blockers: QR-1/QR-2/QR-3, Carbon B-01..B-03, A-10 Forw
   const importHubSrc = readFileSync('src/lib/components/mobile-v2/profiles/ImportHubView.svelte', 'utf8');
   const importQrSrc = readFileSync('src/lib/components/mobile-v2/profiles/ImportQrView.svelte', 'utf8');
 
-  // QR-1: videoEl must NOT be $state, $effect must isolate startCameraScan via untrack, video.play() rejection must stop tracks and set error state
+  // QR-1: keep the ref out of reactive startup, and release the current stream when preview startup fails.
   assert.doesNotMatch(qrSheetSrc, /let videoEl = \$state/);
   assert.match(qrSheetSrc, /let videoEl:\s*HTMLVideoElement \| null = null;/);
   assert.match(qrSheetSrc, /\$effect\(\(\) => \{\s*const isOpen = open;/);
@@ -3901,7 +3949,7 @@ test('Round-2 Dual-Review Blockers: QR-1/QR-2/QR-3, Carbon B-01..B-03, A-10 Forw
   assert.match(qrSheetSrc, /await tick\(\);/);
   assert.match(
     qrSheetSrc,
-    /await Promise\.resolve\(videoEl\.play\(\)\);\s*\}\s*catch\s*\{[\s\S]*?stopMediaStream\(stream\);[\s\S]*?stopCameraResources\(false\);[\s\S]*?cameraState = 'error';/,
+    /await startQrCameraPreview\(videoEl, startup\.signal\);\s*\}\s*catch\s*\{\s*if \(!isCameraSessionActive\(sheetSession, camSession\)\) return false;\s*stopCameraResources\(false\);\s*cameraState = 'error';/,
   );
 
   // QR-2: separated sheetSessionId / cameraSessionId / galleryTaskId / nativeTaskId checked across camera, gallery, native bridge, and handleScanSuccess
@@ -6828,9 +6876,49 @@ test('Kubai top status toast: tone inference, 3s lifecycle, top-center visual co
     tone: 'error',
   });
 
+  // 1b. Proxy-disconnected toast resolves to the dedicated theme-adaptive 'disconnect' icon tone while preserving tone === 'off'
+  assert.equal(
+    helpers.resolveMobileToastIconTone({ tone: 'off', message: '代理连接已断开' }),
+    'disconnect',
+  );
+  assert.equal(
+    helpers.resolveMobileToastIconTone({ tone: 'off', message: ' 代理连接已断开 ' }),
+    'disconnect',
+  );
+  for (const otherOffMessage of [
+    '系统代理已关闭',
+    'TUN 模式已关闭',
+    '配置或内核变更，测速已中断',
+    '当前分组暂无可测速节点',
+    '已停止测速 (2/5)',
+    '已断开该连接',
+    '该连接已结束',
+    '已关闭流量嗅探',
+    '已关闭自动更新',
+    '已关闭启动后自动连接',
+    '已关闭开机自启',
+  ]) {
+    assert.equal(
+      helpers.resolveMobileToastIconTone({ tone: 'off', message: otherOffMessage }),
+      'off',
+      `other off toast "${otherOffMessage}" must keep the off power icon`,
+    );
+  }
+  assert.equal(helpers.resolveMobileToastIconTone({ tone: 'error', message: '请先导入配置文件' }), 'error');
+  assert.equal(helpers.resolveMobileToastIconTone({ tone: 'error', message: '系统代理切换失败' }), 'error');
+  assert.equal(helpers.resolveMobileToastIconTone({ tone: 'success', message: '代理连接已建立' }), 'success');
+  assert.equal(helpers.resolveMobileToastIconTone({ tone: 'info', message: '系统代理已开启' }), 'info');
+  assert.equal(helpers.resolveMobileToastIconTone({ tone: 'progress', message: '正在更新订阅...' }), 'progress');
+
   // 2. MobileAppShell top-centered Kubai card visuals, enter-from-top motion, no buttons, single-slot key
   assert.match(shellSrc, /data-slot="mobile-status-toast"/);
   assert.match(shellSrc, /data-toast-tone=\{activeToast\.tone\}/);
+  assert.match(shellSrc, /\{@const iconTone = resolveMobileToastIconTone\(activeToast\)\}/);
+  assert.match(shellSrc, /MOBILE_TOAST_TILE_CLASSES\[iconTone\]/);
+  assert.match(shellSrc, /disconnect:\s*'bg-m-toast-disconnect-bg text-m-toast-disconnect-fg'/);
+  assert.match(shellSrc, /\{#if iconTone === 'off'\}/);
+  assert.match(shellSrc, /\{:else if iconTone === 'error' \|\| iconTone === 'disconnect'\}/);
+  assert.match(shellSrc, /: activeToast\.tone === 'error'\s*\?\s*'line-clamp-2 break-words'/);
   assert.match(shellSrc, /top-\[calc\(env\(safe-area-inset-top,0px\)\+10px\)\]/);
   assert.doesNotMatch(shellSrc, /bottom-\[calc\(72px\+env\(safe-area-inset-bottom,0px\)\)\]/);
   assert.doesNotMatch(shellSrc, /from '@lucide\/svelte'/, 'MobileAppShell toast must replace lucide Info icon');
@@ -6847,9 +6935,86 @@ test('Kubai top status toast: tone inference, 3s lifecycle, top-center visual co
   assert.match(shellSrc, /M5 12\.5l4\.2 4\.2L19 7\.2/);
   assert.match(shellSrc, /M12 3\.5v7\.5/, 'off toast must render Power icon stem instead of dash');
   assert.match(shellSrc, /M17\.2 6\.6a7\.5 7\.5 0 1 1-10\.4 0/, 'off toast must render Power icon arc');
+  assert.match(shellSrc, /M12 7\.2v5\.8/, 'disconnect/error toast must reuse the existing exclamation stem');
+  assert.match(shellSrc, /cx="12" cy="16\.8" r="1\.35"/, 'disconnect/error toast must reuse the existing exclamation dot');
   assert.doesNotMatch(shellSrc, /M6\.5 12h11/, 'off toast must no longer render raw horizontal dash');
   assert.match(appCss, /@keyframes m-toast-in/);
   assert.match(appCss, /translateY\(-12px\)/);
+
+  // 2b. Theme-adaptive disconnect toast variables exist across all 7 themes with >= 3:1 icon contrast
+  assert.match(appCss, /--color-m-toast-disconnect-bg:\s*var\(--m-toast-disconnect-bg\);/);
+  assert.match(appCss, /--color-m-toast-disconnect-fg:\s*var\(--m-toast-disconnect-fg\);/);
+  assert.equal((appCss.match(/--m-toast-disconnect-bg:/g) ?? []).length, 7, 'all 7 themes must define --m-toast-disconnect-bg');
+  assert.equal((appCss.match(/--m-toast-disconnect-fg:/g) ?? []).length, 7, 'all 7 themes must define --m-toast-disconnect-fg');
+
+  const parseHexRgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  const rgbLum = (rgb) => {
+    const lin = rgb.map((v) => {
+      const s = v / 255;
+      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+  };
+  const rgbContrast = (a, b) => {
+    const la = rgbLum(a);
+    const lb = rgbLum(b);
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+  };
+  const compositeOver = (fg, alpha, bg) => fg.map((c, i) => c * alpha + bg[i] * (1 - alpha));
+  const readVar = (block, name) => {
+    const m = block.match(new RegExp(`${name}:\\s*([^;]+);`));
+    assert.ok(m, `missing ${name}`);
+    return m[1].trim();
+  };
+  const resolveColor = (block, expr) => {
+    if (expr.startsWith('#')) return { rgb: parseHexRgb(expr), alpha: 1 };
+    const varRef = expr.match(/^var\((--m-[a-z0-9-]+)\)$/);
+    if (varRef) return resolveColor(block, readVar(block, varRef[1]));
+    const rgbaMatch = expr.match(/^rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([0-9.]+)\s*\)$/);
+    if (rgbaMatch) {
+      return {
+        rgb: [Number(rgbaMatch[1]), Number(rgbaMatch[2]), Number(rgbaMatch[3])],
+        alpha: Number(rgbaMatch[4]),
+      };
+    }
+    const mixMatch = expr.match(/^color-mix\(\s*in srgb\s*,\s*([^\s,]+)\s+([0-9.]+)%\s*,\s*transparent\s*\)$/);
+    if (mixMatch) {
+      const base = resolveColor(block, mixMatch[1]);
+      return { rgb: base.rgb, alpha: base.alpha * (Number(mixMatch[2]) / 100) };
+    }
+    throw new Error(`Unsupported color expression: ${expr}`);
+  };
+  const disconnectThemeBlocks = [
+    ['light', appCss.slice(appCss.indexOf('/* Zero Mobile UI v2 light tokens */'), appCss.indexOf(':root[data-mobile-theme="dark"]')), ['#FFFFFF', '#F7F9FC']],
+    ['dark', appCss.slice(appCss.indexOf(':root[data-mobile-theme="dark"]'), appCss.indexOf(':root[data-mobile-theme="orange"]')), ['#25252A', '#1D1D22']],
+    ['orange', appCss.slice(appCss.indexOf(':root[data-mobile-theme="orange"]'), appCss.indexOf(':root[data-mobile-theme="pink"]')), ['#FFFFFF', '#F7F9FC']],
+    ['pink', appCss.slice(appCss.indexOf(':root[data-mobile-theme="pink"]'), appCss.indexOf(':root[data-mobile-theme="lavender"]')), ['#FFFFFF', '#F7F9FC']],
+    ['lavender', appCss.slice(appCss.indexOf(':root[data-mobile-theme="lavender"]'), appCss.indexOf(':root[data-mobile-theme="mint"]')), ['#FFFFFF', '#F7F9FC']],
+    ['mint', appCss.slice(appCss.indexOf(':root[data-mobile-theme="mint"]'), appCss.indexOf(':root[data-mobile-theme="peach"]')), ['#FFFFFF', '#F7F9FC']],
+    ['peach', appCss.slice(appCss.indexOf(':root[data-mobile-theme="peach"]'), appCss.indexOf('[data-mobile-theme-bridge]')), ['#FFFFFF', '#F7F9FC']],
+  ];
+  for (const [themeName, block, pillStops] of disconnectThemeBlocks) {
+    const bgExpr = readVar(block, '--m-toast-disconnect-bg');
+    const fgExpr = readVar(block, '--m-toast-disconnect-fg');
+    const bg = resolveColor(block, bgExpr);
+    const fg = resolveColor(block, fgExpr);
+    assert.equal(fg.alpha, 1, `${themeName} --m-toast-disconnect-fg must be opaque`);
+    if (themeName === 'light') {
+      assert.equal(bgExpr, '#FFECEA', 'light --m-toast-disconnect-bg must match the light error tile background');
+      assert.equal(fgExpr, '#D70015', 'light --m-toast-disconnect-fg must match the light error icon colour');
+    } else if (themeName === 'dark') {
+      assert.equal(bgExpr, '#2B2D35', 'dark --m-toast-disconnect-bg must match the original dark off tile background');
+      assert.equal(fgExpr, '#AEB6C4', 'dark --m-toast-disconnect-fg must match the original dark off icon colour');
+    }
+    for (const pillStop of pillStops) {
+      const compositedBg = compositeOver(bg.rgb, bg.alpha, parseHexRgb(pillStop));
+      const ratio = rgbContrast(fg.rgb, compositedBg);
+      assert.ok(
+        ratio >= 3,
+        `${themeName} disconnect icon (${fgExpr}) on ${bgExpr} over ${pillStop} must reach >= 3:1 (got ${ratio.toFixed(2)}:1)`,
+      );
+    }
+  }
 
   const toastStart = shellSrc.indexOf('data-slot="mobile-status-toast"');
   const toastEnd = shellSrc.indexOf('<!-- Active root tab or pushed subpage -->');
@@ -7009,7 +7174,9 @@ test('HomeView profile info card, inline refresh beside name, conditional traffi
 
 test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 flows, sorting, activity time, static/chained/mixed-hop scenes, and Settings 连接动画', async () => {
   const connsViewSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionsView.svelte', 'utf8');
+  const ratePairSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionRatePair.svelte', 'utf8');
   const reqCardSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionRequestCard.svelte', 'utf8');
+  const appTabsListSrc = readFileSync('src/lib/components/AppTabs/List.svelte', 'utf8');
   const appReqsSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionAppRequestsView.svelte', 'utf8');
   const ruleReqsSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionRuleRequestsView.svelte', 'utf8');
   const sortBarSrc = readFileSync('src/lib/components/mobile-v2/connections/ConnectionSortBar.svelte', 'utf8');
@@ -7025,6 +7192,7 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   // 0. Plan A strict guards on new & updated connection views
   for (const [name, src] of [
     ['ConnectionsView', connsViewSrc],
+    ['ConnectionRatePair', ratePairSrc],
     ['ConnectionRequestCard', reqCardSrc],
     ['ConnectionAppRequestsView', appReqsSrc],
     ['ConnectionRuleRequestsView', ruleReqsSrc],
@@ -7081,15 +7249,31 @@ test('ConnectionsView deplastic dog path stage, 按应用/按规则/按请求 fl
   assert.match(sortBarSrc, /trafficDirection === 'asc' \? '↑' : '↓'/);
   assert.doesNotMatch(sortBarSrc, /最少/);
 
-  // 1b. Deplastic live-blink animation & 5-theme semantic tokens
+  // 1b. Deplastic live-blink animation & 7-theme semantic tokens + frameless rounded rate icons
   assert.match(appCss, /@keyframes m-live-blink\s*\{\s*0%, 100% \{\s*opacity: 1;\s*\}\s*50% \{\s*opacity: 0\.22;\s*\}\s*\}/);
   assert.match(appCss, /animation: m-live-blink 1\.2s ease-in-out infinite;/);
-  assert.match(appCss, /--m-rate-down: #4E7194;/);
-  assert.match(appCss, /--m-rate-up: #4F7D62;/);
+  assert.match(appCss, /--m-rate-down: #2563EB;/);
+  assert.match(appCss, /--m-rate-up: #16964B;/);
   assert.equal((appCss.match(/--m-rate-down:/g) ?? []).length, 7, 'all 7 themes must define --m-rate-down');
   assert.equal((appCss.match(/--m-rate-up:/g) ?? []).length, 7, 'all 7 themes must define --m-rate-up');
   assert.equal((appCss.match(/--m-live-dot:/g) ?? []).length, 7, 'all 7 themes must define --m-live-dot');
   assert.equal((appCss.match(/--m-stage-active-border:/g) ?? []).length, 7, 'all 7 themes must define --m-stage-active-border');
+  assert.match(connsViewSrc, /<ConnectionRatePair[\s\S]*variant="strip"/);
+  assert.match(connsViewSrc, /<ConnectionRatePair[\s\S]*variant="stacked"/);
+  assert.match(reqCardSrc, /<ConnectionRatePair[\s\S]*variant="stacked"/);
+  assert.match(ratePairSrc, /w-\[82px\]/);
+  assert.match(ratePairSrc, /data-rate-icon="down"/);
+  assert.match(ratePairSrc, /data-rate-icon="up"/);
+  assert.match(ratePairSrc, /<span class="sr-only">下载 <\/span>/);
+  assert.match(ratePairSrc, /<span class="sr-only">上传 <\/span>/);
+  assert.match(connsViewSrc, /text-m-blue-text/);
+  assert.match(sortBarSrc, /text-m-blue-text/);
+  assert.doesNotMatch(sortBarSrc, /after:bg-m-text/, 'secondary sort bar must not duplicate the primary filter tab underline');
+  assert.match(
+    appTabsListSrc,
+    /:not\(\.znet-tabs-list-transparent\)\[data-variant='default'\]\s+\[data-slot='tabs-trigger'\]\.znet-tabs-trigger:is\(\[data-state='active'\], \[data-active\]\)/,
+    'AppTabs transparent surface must not apply opaque segment-active background to active triggers',
+  );
 
   // 2. ConnectionDogStage keeps yellow/black dogs untouched, adds leg-fixed third dog ('brown'), removes pink/purple halos & redundant rule/relay subtitles, and renders count on all chained landing cards (including direct)
   assert.match(dogStageSrc, /data-dog-style=\{dogStyle\}/);

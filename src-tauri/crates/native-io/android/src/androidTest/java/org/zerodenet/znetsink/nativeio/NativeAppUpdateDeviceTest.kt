@@ -19,7 +19,8 @@ class NativeAppUpdateDeviceTest {
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { stream -> val buffer = ByteArray(64 * 1024); while (true) { val n = stream.read(buffer); if (n < 0) break; digest.update(buffer, 0, n) } }
         @Suppress("DEPRECATION") val installed = context.packageManager.getPackageInfo(context.packageName, 0)
-        val request = JSONObject().put("size", file.length()).put("sha256", NativeAppUpdates.hex(digest.digest())).put("version", installed.versionName)
+        // The standalone library test APK may have no versionName; the owner maps that to empty.
+        val request = JSONObject().put("size", file.length()).put("sha256", NativeAppUpdates.hex(digest.digest())).put("version", installed.versionName.orEmpty())
         try { NativeAppUpdates.verify(context, request, file); fail("same installed APK must not pass newer-version check") }
         catch (error: IllegalStateException) { assertEquals("version-not-newer", error.message) }
     }

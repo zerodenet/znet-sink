@@ -84,10 +84,6 @@
 		'h-11 rounded-none border-0 bg-transparent p-0 font-num tnum text-[16px] leading-[22px] font-normal text-m-text placeholder:text-m-placeholder shadow-none caret-m-blue focus-visible:border-0 focus-visible:shadow-none focus-visible:ring-0 aria-[invalid=true]:text-m-red-text';
 	const SELECT_TRIGGER_CLASS =
 		'flex h-11 w-auto min-w-0 max-w-[64%] items-center justify-end gap-1.5 rounded-[10px] border-0 bg-transparent px-1 text-right text-[16px] leading-[22px] font-normal text-m-blue-text shadow-none focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue [&_svg]:size-4 [&_svg]:stroke-[2] [&_svg]:text-m-dim';
-	const SELECT_CONTENT_CLASS =
-		'rounded-[14px] border border-m-line bg-m-card p-1 text-m-text shadow-lg';
-	const SELECT_ITEM_CLASS =
-		'min-h-[44px] rounded-[10px] py-2 pr-9 pl-3 text-[14px] leading-[20px] text-m-text data-highlighted:bg-m-fill data-highlighted:text-m-text';
 
 	const MODE_DESCRIPTIONS: Record<DnsMode, string> = {
 		fake_ip: '连接更快、防污染更稳，推荐日常使用。',
@@ -533,11 +529,11 @@
 						>
 							<span class="truncate">{defaultChoiceLabel}</span>
 						</Select.Trigger>
-						<Select.Content class={SELECT_CONTENT_CLASS}>
+						<Select.Content variant="mobile" align="end">
 							{#each DEFAULT_DNS_PRESETS as preset (preset.value)}
-								<Select.Item value={preset.value} label={preset.label} class={SELECT_ITEM_CLASS} />
+								<Select.Item value={preset.value} label={preset.label} variant="mobile" />
 							{/each}
-							<Select.Item value={CUSTOM_PRESET} label="自定义" class={SELECT_ITEM_CLASS} />
+							<Select.Item value={CUSTOM_PRESET} label="自定义" variant="mobile" />
 						</Select.Content>
 					</Select.Root>
 				</div>
@@ -581,11 +577,11 @@
 						>
 							<span class="truncate">{directChoiceLabel}</span>
 						</Select.Trigger>
-						<Select.Content class={SELECT_CONTENT_CLASS}>
+						<Select.Content variant="mobile" align="end">
 							{#each DIRECT_DNS_PRESETS as preset (preset.value)}
-								<Select.Item value={preset.value} label={preset.label} class={SELECT_ITEM_CLASS} />
+								<Select.Item value={preset.value} label={preset.label} variant="mobile" />
 							{/each}
-							<Select.Item value={CUSTOM_PRESET} label="自定义" class={SELECT_ITEM_CLASS} />
+							<Select.Item value={CUSTOM_PRESET} label="自定义" variant="mobile" />
 						</Select.Content>
 					</Select.Root>
 				</div>
@@ -626,9 +622,9 @@
 						<Select.Trigger aria-label="IP 版本" class={SELECT_TRIGGER_CLASS}>
 							<span class="truncate">{selectedAddressFamilyLabel}</span>
 						</Select.Trigger>
-						<Select.Content class={SELECT_CONTENT_CLASS}>
+						<Select.Content variant="mobile" align="end">
 							{#each ADDRESS_FAMILY_OPTIONS as option (option.value)}
-								<Select.Item value={option.value} label={option.label} class={SELECT_ITEM_CLASS} />
+								<Select.Item value={option.value} label={option.label} variant="mobile" />
 							{/each}
 						</Select.Content>
 					</Select.Root>
@@ -711,11 +707,11 @@
 							>
 								<span class="truncate">{nodeChoiceLabel}</span>
 							</Select.Trigger>
-							<Select.Content class={SELECT_CONTENT_CLASS}>
+							<Select.Content variant="mobile" align="end">
 								{#each NODE_DNS_PRESETS as preset (preset.value)}
-									<Select.Item value={preset.value} label={preset.label} class={SELECT_ITEM_CLASS} />
+									<Select.Item value={preset.value} label={preset.label} variant="mobile" />
 								{/each}
-								<Select.Item value={CUSTOM_PRESET} label="自定义" class={SELECT_ITEM_CLASS} />
+								<Select.Item value={CUSTOM_PRESET} label="自定义" variant="mobile" />
 							</Select.Content>
 						</Select.Root>
 					</div>
