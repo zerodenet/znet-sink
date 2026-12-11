@@ -83,7 +83,7 @@ test.describe('Mobile v2 menus', () => {
     await expect(page.locator('[data-active-route="root"]')).toBeVisible();
   });
 
-  test('long protocol list scrolls in place and keeps first, last and selected rows reachable', async ({ page }) => {
+  test('static exits offer four protocols and switching preserves the custom port', async ({ page }) => {
     await seedStaticExitDraft(page);
     await openMobileMenusFixture(page, { theme: 'mint', width: 360, height: 640, route: 'static-exit-proxy' });
     await page.getByRole('button', { name: /^示例落地 A/, expanded: false }).click();
@@ -92,18 +92,23 @@ test.describe('Mobile v2 menus', () => {
     const menu = page.getByRole('listbox');
     await expectMobileMenuGrammar(page, menu);
     const options = menu.getByRole('option');
-    // WebKit rounds scrolled rows to a sub-pixel offset (ratio ≈ 0.9995); full visibility is what matters.
-    await expect(menu.getByRole('option', { selected: true })).toBeInViewport({ ratio: 0.99 });
-    await menu.locator('[data-select-viewport]').hover();
-    await page.mouse.wheel(0, 2000);
-    await expect(options.last()).toBeInViewport({ ratio: 0.99 });
-    await page.keyboard.press('Home');
-    await expect(options.first()).toBeInViewport({ ratio: 0.99 });
-    const lastLabel = ((await options.last().textContent()) ?? '').trim();
-    await options.last().click();
+    await expect(options).toHaveText(['HTTP', 'HTTPS', 'SOCKS5', 'SSH']);
+    await expect(menu.getByRole('option', { selected: true })).toHaveText('SOCKS5');
+    for (const option of await options.all()) await expect(option).toBeInViewport({ ratio: 0.99 });
+    await menu.getByRole('option', { name: 'HTTPS', exact: true }).click();
     await expect(menu).toBeHidden();
     await expect(trigger).toBeFocused();
-    await expect(trigger).toContainText(lastLabel);
+    await expect(trigger).toHaveText('HTTPS');
+    const port = page.getByRole('textbox', { name: '端口' });
+    await expect(port).toHaveValue('443');
+    await trigger.press('Enter');
+    await menu.getByRole('option', { name: 'HTTP', exact: true }).click();
+    await expect(port).toHaveValue('8080');
+    await port.fill('443'); // Common for HTTPS, but custom for HTTP.
+    await trigger.press('Enter');
+    await menu.getByRole('option', { name: 'SSH', exact: true }).click();
+    await expect(trigger).toHaveText('SSH');
+    await expect(port).toHaveValue('443');
   });
 
   test('update channel menu follows the mobile theme when the desktop class disagrees', async ({ page, browserName }) => {

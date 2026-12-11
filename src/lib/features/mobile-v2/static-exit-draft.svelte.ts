@@ -1,17 +1,8 @@
 export const STATIC_EXIT_DRAFT_STORAGE_KEY = 'zero.mobile.staticExitDraft.v1';
 
 export type StaticExitMode = 'proxy' | 'direct-cn' | 'chained';
-export type StaticExitProtocol =
-	| 'socks5'
-	| 'http'
-	| 'shadowsocks'
-	| 'trojan'
-	| 'vmess'
-	| 'vless'
-	| 'hysteria2'
-	| 'mieru'
-	| 'wireguard'
-	| 'ssh';
+type SelectableStaticExitProtocol = (typeof STATIC_EXIT_PROTOCOLS)[number]['value'];
+export type StaticExitProtocol = SelectableStaticExitProtocol | (typeof LEGACY_STATIC_EXIT_PROTOCOLS)[number]['value'];
 export type StaticExitRelayStrategy = 'auto-fastest' | 'follow-current' | 'specific-group';
 export type StaticExitScope = 'ai-only' | 'ai-and-custom' | 'all-proxy';
 
@@ -61,15 +52,15 @@ export const STATIC_EXIT_MODES: readonly StaticExitModeOption[] = [
 	},
 ];
 
-export interface StaticExitProtocolOption {
-	value: StaticExitProtocol;
-	label: string;
-	defaultPort: string;
-}
-
-export const STATIC_EXIT_PROTOCOLS: readonly StaticExitProtocolOption[] = [
+export const STATIC_EXIT_PROTOCOLS = [
+	{ value: 'http', label: 'HTTP', defaultPort: '8080' },
+	{ value: 'https', label: 'HTTPS', defaultPort: '443' },
 	{ value: 'socks5', label: 'SOCKS5', defaultPort: '1080' },
-	{ value: 'http', label: 'HTTP(S)', defaultPort: '8080' },
+	{ value: 'ssh', label: 'SSH', defaultPort: '22' },
+] as const;
+
+// Retain existing local drafts without advertising these in the picker.
+const LEGACY_STATIC_EXIT_PROTOCOLS = [
 	{ value: 'shadowsocks', label: 'Shadowsocks', defaultPort: '8388' },
 	{ value: 'trojan', label: 'Trojan', defaultPort: '443' },
 	{ value: 'vmess', label: 'VMess', defaultPort: '443' },
@@ -77,8 +68,8 @@ export const STATIC_EXIT_PROTOCOLS: readonly StaticExitProtocolOption[] = [
 	{ value: 'hysteria2', label: 'Hysteria2', defaultPort: '443' },
 	{ value: 'mieru', label: 'mieru', defaultPort: '8080' },
 	{ value: 'wireguard', label: 'WireGuard', defaultPort: '51820' },
-	{ value: 'ssh', label: 'SSH', defaultPort: '22' },
-];
+] as const;
+const KNOWN_STATIC_EXIT_PROTOCOLS = [...STATIC_EXIT_PROTOCOLS, ...LEGACY_STATIC_EXIT_PROTOCOLS];
 
 export interface StaticExitRelayOption {
 	value: StaticExitRelayStrategy;
@@ -169,13 +160,7 @@ export function formatStaticExitProxyName(
 }
 
 export function getDefaultPortForProtocol(protocol: StaticExitProtocol): string {
-	return STATIC_EXIT_PROTOCOLS.find((item) => item.value === protocol)?.defaultPort ?? '1080';
-}
-
-export function isKnownDefaultProtocolPort(port: string): boolean {
-	const trimmed = port.trim();
-	if (!trimmed) return true;
-	return STATIC_EXIT_PROTOCOLS.some((item) => item.defaultPort === trimmed);
+	return KNOWN_STATIC_EXIT_PROTOCOLS.find((item) => item.value === protocol)?.defaultPort ?? '1080';
 }
 
 export function createNextStaticExitProxyEntry(
@@ -215,8 +200,12 @@ export function isStaticExitMode(value: unknown): value is StaticExitMode {
 	return value === 'proxy' || value === 'direct-cn' || value === 'chained';
 }
 
-export function isStaticExitProtocol(value: unknown): value is StaticExitProtocol {
+export function isSelectableStaticExitProtocol(value: unknown): value is SelectableStaticExitProtocol {
 	return STATIC_EXIT_PROTOCOLS.some((item) => item.value === value);
+}
+
+function isStaticExitProtocol(value: unknown): value is StaticExitProtocol {
+	return KNOWN_STATIC_EXIT_PROTOCOLS.some((item) => item.value === value);
 }
 
 export function isStaticExitRelayStrategy(value: unknown): value is StaticExitRelayStrategy {
@@ -359,7 +348,7 @@ export function formatStaticExitModeLabel(mode: StaticExitMode): string {
 }
 
 export function formatStaticExitProtocolLabel(protocol: StaticExitProtocol): string {
-	return STATIC_EXIT_PROTOCOLS.find((item) => item.value === protocol)?.label ?? 'SOCKS5';
+	return KNOWN_STATIC_EXIT_PROTOCOLS.find((item) => item.value === protocol)?.label ?? 'SOCKS5';
 }
 
 export function formatStaticExitRelayLabel(strategy: StaticExitRelayStrategy): string {

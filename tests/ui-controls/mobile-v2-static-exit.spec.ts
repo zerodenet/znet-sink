@@ -76,7 +76,7 @@ test('accordion keeps per-proxy drafts and reveals a password only for its open 
 
   const a = row(page, '示例落地 A');
   const b = row(page, '示例落地 B');
-  const bCurrent = row(page, '示例落地 B HTTP\\(S\\) 当前');
+  const bCurrent = row(page, '示例落地 B HTTP 当前');
   const secret = page.getByLabel('密码', { exact: true });
   const unsaved = 'session-only-demo';
   await expect(a).toHaveAttribute('aria-expanded', 'false');
@@ -173,6 +173,24 @@ test('save opens and focuses the invalid row without selecting it; valid drafts 
   await expect(port).toHaveValue('9443');
   await expect(host).toHaveValue('long-static-exit-hostname.example.net');
   await expect(page.getByLabel('密码', { exact: true })).toHaveValue('');
+});
+
+test('an existing legacy proxy can still be read and saved without appearing in new choices', async ({ page }) => {
+  const first = { ...STATIC_EXIT_SEED.proxies[0], protocol: 'wireguard', port: '51820' };
+  await seedStaticExitDraft(page, { ...STATIC_EXIT_SEED, proxies: [first, STATIC_EXIT_SEED.proxies[1]] });
+  await openMobileMenusFixture(page, { route: 'static-exit-proxy' });
+  const legacy = row(page, '示例落地 A WireGuard');
+  await legacy.click();
+  const trigger = page.getByRole('button', { name: '静态代理协议', exact: true });
+  await expect(trigger).toHaveText('WireGuard');
+  await trigger.press('Enter');
+  await expect(page.getByRole('listbox').getByRole('option')).toHaveText(['HTTP', 'HTTPS', 'SOCKS5', 'SSH']);
+  await page.keyboard.press('Escape');
+  await expect(trigger).toHaveText('WireGuard');
+  await page.getByRole('button', { name: '保存', exact: true }).click();
+  expect((await storedDraft(page)).proxies[0]).toMatchObject(first);
+  await openMobileMenusFixture(page, { route: 'static-exit-proxy' });
+  await expect(legacy).toBeVisible();
 });
 
 test('add opens without selecting; delete keeps current or falls back to its neighbor', async ({ page }) => {

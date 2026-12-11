@@ -22,16 +22,14 @@
 		formatStaticExitRelayLabel,
 		formatStaticExitScopeLabel,
 		getDefaultPortForProtocol,
-		isKnownDefaultProtocolPort,
+		isSelectableStaticExitProtocol,
 		isStaticExitMode,
-		isStaticExitProtocol,
 		isStaticExitRelayStrategy,
 		isStaticExitScope,
 		staticExitDraftStore,
 		validateStaticExitDraft,
 		type StaticExitDraft,
 		type StaticExitMode,
-		type StaticExitProtocol,
 		type StaticExitProxyEntry,
 		type StaticExitRelayStrategy,
 		type StaticExitScope,
@@ -301,11 +299,11 @@
 	}
 
 	function handleProtocolChange(entry: StaticExitProxyEntry, value: string) {
-		if (!isStaticExitProtocol(value)) return;
-		const nextProtocol: StaticExitProtocol = value;
-		const nextPatch: Partial<StaticExitProxyEntry> = { protocol: nextProtocol };
-		if (isKnownDefaultProtocolPort(entry.port)) {
-			nextPatch.port = getDefaultPortForProtocol(nextProtocol);
+		if (!isSelectableStaticExitProtocol(value) || entry.protocol === value) return;
+		const nextPatch: Partial<StaticExitProxyEntry> = { protocol: value };
+		const port = entry.port.trim();
+		if (!port || port === getDefaultPortForProtocol(entry.protocol)) {
+			nextPatch.port = getDefaultPortForProtocol(value);
 		}
 		updateProxy(entry.id, nextPatch);
 	}
@@ -623,7 +621,7 @@
 		{#snippet proxyEditor(entry: StaticExitProxyEntry, displayName: string, selected: boolean)}
 			{@const portError = !validation.ok && validation.invalidProxyId === entry.id ? validation.error : null}
 			<div class="m-divider-list m-divider-inset-text border-t-[length:var(--m-hairline)] border-m-line pb-2">
-				<!-- Protocol dropdown (10 protocols including SSH) -->
+				<!-- Protocol dropdown -->
 				<div class="m-divider-row flex min-h-[52px] items-center justify-between gap-3 px-4">
 					<span class="flex-none text-[16px] leading-[22px] font-normal text-m-text">协议</span>
 					<Select.Root

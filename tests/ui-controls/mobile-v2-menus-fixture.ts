@@ -28,10 +28,10 @@ export const STATIC_EXIT_SEED = {
   ],
 };
 
-export async function seedStaticExitDraft(page: Page) {
+export async function seedStaticExitDraft(page: Page, draft = STATIC_EXIT_SEED) {
   await page.addInitScript(({ key, draft }) => {
     if (localStorage.getItem(key) === null) localStorage.setItem(key, JSON.stringify(draft));
-  }, { key: STATIC_EXIT_STORAGE_KEY, draft: STATIC_EXIT_SEED });
+  }, { key: STATIC_EXIT_STORAGE_KEY, draft });
 }
 
 /**

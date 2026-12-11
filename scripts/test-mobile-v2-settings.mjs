@@ -3299,7 +3299,7 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   });
   assert.equal(mdnsOnlyWebRtc.tone, 'ok');
 
-  // 2. Pure static-exit-draft.svelte.ts logic (redesigned multi-proxy, 3 modes, 10 protocols incl. SSH, topology)
+  // 2. Pure static-exit-draft.svelte.ts logic (multi-proxy, four selectable protocols, topology)
   const staticExitSrc = readFileSync('src/lib/features/mobile-v2/static-exit-draft.svelte.ts', 'utf8');
   const seStart = staticExitSrc.indexOf("export const STATIC_EXIT_DRAFT_STORAGE_KEY = 'zero.mobile.staticExitDraft.v1';");
   const seEnd = staticExitSrc.indexOf('function readStoredStaticExitDraft(): StaticExitDraft {');
@@ -3309,7 +3309,7 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
     { mode: 'strip' },
   );
   const se = new Function(
-    `${seJs}\nreturn { STATIC_EXIT_DRAFT_STORAGE_KEY, STATIC_EXIT_MODES, STATIC_EXIT_PROTOCOLS, STATIC_EXIT_RELAY_STRATEGIES, STATIC_EXIT_SCOPES, createDefaultStaticExitDraft, createNextStaticExitProxyEntry, sanitizeStaticExitDraft, parseStaticExitDraftJson, formatStaticExitSummary, validateStaticExitDraft, buildStaticExitTopology };`,
+    `${seJs}\nreturn { STATIC_EXIT_DRAFT_STORAGE_KEY, STATIC_EXIT_MODES, STATIC_EXIT_PROTOCOLS, STATIC_EXIT_RELAY_STRATEGIES, STATIC_EXIT_SCOPES, createDefaultStaticExitDraft, createNextStaticExitProxyEntry, sanitizeStaticExitDraft, serializeStaticExitDraftForStorage, parseStaticExitDraftJson, formatStaticExitSummary, validateStaticExitDraft, buildStaticExitTopology };`,
   )();
 
   assert.equal(se.STATIC_EXIT_DRAFT_STORAGE_KEY, 'zero.mobile.staticExitDraft.v1');
@@ -3318,10 +3318,9 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
     ['代理模式', '国内直连', '链式代理'],
   );
   assert.deepEqual(
-    se.STATIC_EXIT_PROTOCOLS.map((p) => p.label),
-    ['SOCKS5', 'HTTP(S)', 'Shadowsocks', 'Trojan', 'VMess', 'VLESS', 'Hysteria2', 'mieru', 'WireGuard', 'SSH'],
+    se.STATIC_EXIT_PROTOCOLS.map(({ value, label, defaultPort }) => [value, label, defaultPort]),
+    [['http', 'HTTP', '8080'], ['https', 'HTTPS', '443'], ['socks5', 'SOCKS5', '1080'], ['ssh', 'SSH', '22']],
   );
-  assert.equal(se.STATIC_EXIT_PROTOCOLS.some((p) => /anytls|tuic/i.test(p.label) || /anytls|tuic/i.test(p.value)), false);
   assert.deepEqual(
     se.STATIC_EXIT_RELAY_STRATEGIES.map((r) => r.label),
     ['自动选择最快节点', '跟随当前已选节点', '指定中转分组'],
@@ -3365,6 +3364,15 @@ test('Security Leak Check (DNS + Proxy + WebRTC + BrowserLeaks), Static Exit Pro
   assert.equal(migrated.proxies[0].protocol, 'ssh');
   assert.equal(migrated.proxies[0].name, '自购出口');
   assert.equal(migrated.selectedProxyId, migrated.proxies[0].id);
+
+  // Removed picker options remain readable and saveable without changing their meaning.
+  for (const protocol of ['http', 'https', 'shadowsocks', 'trojan', 'vmess', 'vless', 'hysteria2', 'mieru', 'wireguard']) {
+    const entry = { ...first, protocol, port: '8443', host: 'exit.example.net' };
+    const draft = { ...defDraft, proxies: [entry], selectedProxyId: entry.id };
+    const roundTrip = se.parseStaticExitDraftJson(se.serializeStaticExitDraftForStorage(draft));
+    assert.deepEqual(roundTrip.proxies, [entry]);
+    assert.equal(roundTrip.selectedProxyId, entry.id);
+  }
 
   // Multi-proxy addition and per-entry validation
   const second = se.createNextStaticExitProxyEntry([first]);
