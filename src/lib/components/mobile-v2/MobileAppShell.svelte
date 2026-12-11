@@ -112,7 +112,17 @@
 				),
 			);
 
+		// An open select menu owns the first back/Escape: close it, never pop the page underneath.
+		const hasOpenSelectMenu = () =>
+			typeof document !== 'undefined' &&
+			Boolean(document.querySelector('[data-slot="select-content"][data-state="open"]'));
+
 		const onAndroidBack = (event: Event) => {
+			if (hasOpenSelectMenu()) {
+				document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+				event.preventDefault();
+				return;
+			}
 			if (mobileOnboarding.visible) {
 				handleOnboardingComplete();
 				event.preventDefault();
@@ -147,6 +157,7 @@
 
 		const onEscape = (event: KeyboardEvent) => {
 			if (event.key !== 'Escape' || event.defaultPrevented) return;
+			if (hasOpenSelectMenu()) return;
 			if (mobileOnboarding.visible) {
 				handleOnboardingComplete();
 				event.preventDefault();

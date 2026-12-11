@@ -13,7 +13,11 @@
   import AppBypassView from '$lib/components/mobile-v2/settings/AppBypassView.svelte';
   import MobileAppShell from '$lib/components/mobile-v2/MobileAppShell.svelte';
   import { mobileApp, type ConnectionDogStyle } from '$lib/features/mobile-v2/state.svelte';
-  import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
+  import {
+    mobileNav,
+    type MobileV2Page,
+    type MobileV2Sheet,
+  } from '$lib/features/mobile-v2/navigation.svelte';
   import { guiState } from '$lib/services/gui-state.svelte';
 
   const params = new URLSearchParams(window.location.search);
@@ -27,6 +31,8 @@
     document.documentElement.dataset.znetPlatform = 'android';
     const fixtureWindow = window as unknown as {
       __mobileUiPolishFixture?: {
+        openPage: (page: MobileV2Page, params?: Record<string, string>) => void;
+        openSheet: (sheet: MobileV2Sheet) => void;
         refreshLiveConnections: () => Promise<void>;
         setConnectionDogStyle: (style: ConnectionDogStyle) => void;
       };
@@ -39,6 +45,8 @@
       };
     };
     fixtureWindow.__mobileUiPolishFixture = {
+      openPage: (page, params) => mobileNav.open(page, params),
+      openSheet: (sheet) => mobileNav.openSheet(sheet),
       refreshLiveConnections: () => mobileApp.refreshLiveConnections(),
       setConnectionDogStyle: (style: ConnectionDogStyle) => mobileApp.setConnectionDogStyle(style),
     };

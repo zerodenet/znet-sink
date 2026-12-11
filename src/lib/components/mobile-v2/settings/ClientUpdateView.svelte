@@ -50,12 +50,8 @@
 	const ALLOWED_RELEASE_URL_RE = /^https:\/\/github\.com\/zerodenet\/(?:znet-sink|core)\/releases(?:\/|$)/;
 	const SELECT_TRIGGER_CLASS =
 		'flex h-11 w-auto min-w-0 max-w-[64%] items-center justify-end gap-1.5 rounded-[10px] border-0 bg-transparent px-1 text-right text-[16px] leading-[22px] font-normal text-m-blue-text shadow-none focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue [&_svg]:size-4 [&_svg]:stroke-[2] [&_svg]:text-m-dim';
-	const SELECT_CONTENT_CLASS =
-		'rounded-[14px] border border-m-line bg-m-card p-1 text-m-text shadow-lg';
-	const SELECT_ITEM_CLASS =
-		'min-h-[44px] rounded-[10px] py-2 pr-9 pl-3 font-num tnum text-[14px] leading-[20px] text-m-text data-highlighted:bg-m-fill data-highlighted:text-m-text';
-	const KERNEL_SELECT_ITEM_CLASS =
-		`${SELECT_ITEM_CLASS} [overflow-wrap:anywhere] data-highlighted:bg-m-line data-selected:bg-m-blue-soft data-selected:data-highlighted:bg-m-blue-soft [&_.cn-select-item-indicator-icon]:text-m-blue-text`;
+	// Menu surface, rows and selected state come from the shared mobile select variant.
+	const SELECT_ITEM_CLASS = 'font-num tnum';
 	const CHANNELS: ReadonlyArray<{ value: MobileReleaseChannel; label: string }> = [
 		{ value: 'stable', label: '稳定版' },
 		{ value: 'preview', label: '测试版' },
@@ -1065,20 +1061,21 @@
 						</span>
 					</Select.Trigger>
 					<Select.Content
+						variant="mobile"
 						customAnchor={kernelVersionRow}
 						side="top"
 						align="start"
 						collisionPadding={16}
-						showScrollButtons={false}
-						class={`${SELECT_CONTENT_CLASS} w-(--bits-floating-anchor-width) bg-m-elev`}
-						viewportClass="min-w-0 max-h-none overscroll-contain touch-pan-y"
+						class="w-(--bits-floating-anchor-width)"
+						viewportClass="min-w-0 max-h-none"
 					>
 						{#if kernelReleases.length > 0}
 							{#each kernelReleases as release, index (release.tagName)}
 								<Select.Item
 									value={release.tagName}
 									label={formatKernelOptionLabel(release, index)}
-									class={KERNEL_SELECT_ITEM_CLASS}
+									variant="mobile"
+									class={SELECT_ITEM_CLASS}
 								/>
 							{/each}
 						{:else}
@@ -1090,7 +1087,8 @@
 									: kernelCatalogState.phase === 'error'
 										? '获取失败，请点上方刷新重试'
 										: '暂无可选内核版本'}
-								class="min-h-[44px] rounded-[10px] py-2 pr-9 pl-3 text-[13px] leading-[18px] text-m-muted"
+								variant="mobile"
+								class="text-[13px] leading-[18px] text-m-muted"
 							/>
 						{/if}
 					</Select.Content>
@@ -1155,13 +1153,9 @@
 							{preferenceBusy ? '同步中…' : activeChannelLabel}
 						</span>
 					</Select.Trigger>
-					<Select.Content class={SELECT_CONTENT_CLASS}>
+					<Select.Content variant="mobile" align="end">
 						{#each CHANNELS as item (item.value)}
-							<Select.Item
-								value={item.value}
-								label={item.label}
-								class={SELECT_ITEM_CLASS}
-							/>
+							<Select.Item variant="mobile" value={item.value} label={item.label} />
 						{/each}
 					</Select.Content>
 				</Select.Root>

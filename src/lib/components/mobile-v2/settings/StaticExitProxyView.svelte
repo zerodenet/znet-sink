@@ -41,12 +41,10 @@
 		'h-10 rounded-[var(--m-r-field)] border border-transparent bg-m-fill px-3 font-num tnum text-[16px] leading-[22px] font-normal text-m-text shadow-none caret-m-blue placeholder:text-m-placeholder transition-colors focus-visible:border-m-blue/40 focus-visible:bg-m-card focus-visible:shadow-none focus-visible:ring-0 aria-[invalid=true]:border-m-red/50 aria-[invalid=true]:text-m-red-text';
 	const SELECT_TRIGGER_CLASS =
 		'flex h-11 w-auto min-w-0 max-w-[66%] items-center justify-end gap-1.5 rounded-[var(--m-r-field)] border-0 bg-transparent px-1 text-right text-[15px] leading-[20px] font-medium text-m-blue-text shadow-none focus-visible:ring-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-m-blue [&_svg]:size-4 [&_svg]:stroke-[2] [&_svg]:text-m-blue-text';
-	const SELECT_CONTENT_CLASS =
-		'rounded-[16px] border border-m-line bg-m-card p-1 text-m-text shadow-lg';
-	const SELECT_ITEM_CLASS =
-		'min-h-[44px] rounded-[10px] py-2 pr-9 pl-3 text-[15px] leading-[20px] text-m-text data-highlighted:bg-m-fill data-highlighted:text-m-text [&_svg]:text-m-blue-text';
-	const PROTOCOL_SELECT_CONTENT_CLASS = `${SELECT_CONTENT_CLASS} max-h-[min(calc(100dvh-1rem),var(--bits-floating-available-height,calc(100dvh-1rem)))]`;
-	const PROTOCOL_SELECT_VIEWPORT_CLASS = 'max-h-[none] scroll-my-0 overscroll-contain touch-pan-y';
+	const SELECT_ITEM_CLASS = 'text-[15px]';
+	const PROTOCOL_SELECT_CONTENT_CLASS =
+		'max-h-[min(calc(100dvh-1rem),var(--bits-floating-available-height,calc(100dvh-1rem)))]';
+	const PROTOCOL_SELECT_VIEWPORT_CLASS = 'max-h-[none] scroll-my-0';
 	const PROTOCOL_SELECT_ITEM_CLASS = `${SELECT_ITEM_CLASS} whitespace-nowrap`;
 
 	const initial = staticExitDraftStore.draft;
@@ -330,15 +328,9 @@
 						<Select.Trigger aria-label="出口模式" class={SELECT_TRIGGER_CLASS}>
 							<span class="truncate">{formatStaticExitModeLabel(mode)}</span>
 						</Select.Trigger>
-						<Select.Content align="end" class={SELECT_CONTENT_CLASS}>
+						<Select.Content variant="mobile" align="end">
 							{#each STATIC_EXIT_MODES as option (option.value)}
-								<Select.Item value={option.value} label={option.label} class={SELECT_ITEM_CLASS}>
-									{#snippet children({ selected })}
-										<span class={selected ? 'font-medium text-m-blue-text' : 'text-m-text'}>
-											{option.label}
-										</span>
-									{/snippet}
-								</Select.Item>
+								<Select.Item value={option.value} label={option.label} variant="mobile" class={SELECT_ITEM_CLASS} />
 							{/each}
 						</Select.Content>
 					</Select.Root>
@@ -427,6 +419,7 @@
 						<span class="truncate">{selectedProtocolLabel}</span>
 					</Select.Trigger>
 					<Select.Content
+						variant="mobile"
 						side="top"
 						align="end"
 						sideOffset={4}
@@ -436,17 +429,7 @@
 						viewportClass={PROTOCOL_SELECT_VIEWPORT_CLASS}
 					>
 						{#each STATIC_EXIT_PROTOCOLS as option (option.value)}
-							<Select.Item
-								value={option.value}
-								label={option.label}
-								class={PROTOCOL_SELECT_ITEM_CLASS}
-							>
-								{#snippet children({ selected })}
-									<span class={selected ? 'font-medium text-m-blue-text' : 'text-m-text'}>
-										{option.label}
-									</span>
-								{/snippet}
-							</Select.Item>
+							<Select.Item value={option.value} label={option.label} variant="mobile" class={PROTOCOL_SELECT_ITEM_CLASS} />
 						{/each}
 					</Select.Content>
 				</Select.Root>
@@ -583,15 +566,9 @@
 							<Select.Trigger aria-label="前置中转" class={SELECT_TRIGGER_CLASS}>
 								<span class="truncate">{formatStaticExitRelayLabel(relayStrategy)}</span>
 							</Select.Trigger>
-							<Select.Content align="end" class={SELECT_CONTENT_CLASS}>
+							<Select.Content variant="mobile" align="end">
 								{#each STATIC_EXIT_RELAY_STRATEGIES as option (option.value)}
-									<Select.Item value={option.value} label={option.label} class={SELECT_ITEM_CLASS}>
-										{#snippet children({ selected })}
-											<span class={selected ? 'font-medium text-m-blue-text' : 'text-m-text'}>
-												{option.label}
-											</span>
-										{/snippet}
-									</Select.Item>
+									<Select.Item value={option.value} label={option.label} variant="mobile" class={SELECT_ITEM_CLASS} />
 								{/each}
 							</Select.Content>
 						</Select.Root>
@@ -616,15 +593,9 @@
 									<Select.Trigger aria-label="选择前置中转分组" class={SELECT_TRIGGER_CLASS}>
 										<span class="truncate">{relayGroup || availableGroups[0]}</span>
 									</Select.Trigger>
-									<Select.Content align="end" class={SELECT_CONTENT_CLASS}>
+									<Select.Content variant="mobile" align="end">
 										{#each availableGroups as groupName (groupName)}
-											<Select.Item value={groupName} label={groupName} class={SELECT_ITEM_CLASS}>
-												{#snippet children({ selected })}
-													<span class={selected ? 'font-medium text-m-blue-text' : 'text-m-text'}>
-														{groupName}
-													</span>
-												{/snippet}
-											</Select.Item>
+											<Select.Item value={groupName} label={groupName} variant="mobile" class={SELECT_ITEM_CLASS} />
 										{/each}
 									</Select.Content>
 								</Select.Root>
@@ -653,15 +624,9 @@
 						<Select.Trigger aria-label="生效范围" class={SELECT_TRIGGER_CLASS}>
 							<span class="truncate">{formatStaticExitScopeLabel(scope)}</span>
 						</Select.Trigger>
-						<Select.Content align="end" class={SELECT_CONTENT_CLASS}>
+						<Select.Content variant="mobile" align="end">
 							{#each STATIC_EXIT_SCOPES as option (option.value)}
-								<Select.Item value={option.value} label={option.label} class={SELECT_ITEM_CLASS}>
-									{#snippet children({ selected })}
-										<span class={selected ? 'font-medium text-m-blue-text' : 'text-m-text'}>
-											{option.label}
-										</span>
-									{/snippet}
-								</Select.Item>
+								<Select.Item value={option.value} label={option.label} variant="mobile" class={SELECT_ITEM_CLASS} />
 							{/each}
 						</Select.Content>
 					</Select.Root>
