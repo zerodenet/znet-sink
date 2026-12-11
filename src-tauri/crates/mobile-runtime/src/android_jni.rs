@@ -29,7 +29,7 @@ use zero_api::{AuthContext, CommandRequest, Permission, QueryRequest};
 
 use crate::android_bridge::{
     owner_shutdown_to_stop_outcome, prepare_android_config_with_dns_hijack,
-    prepare_android_probe_config, runtime_error_code, sanitize_json_error, sanitize_last_error,
+    prepare_android_probe_runtime_config, runtime_error_code, sanitize_json_error, sanitize_last_error,
     validate_tun_params, BeginStartOutcome, ControlEnvelope, RuntimeSlot, RuntimeSlotState,
     SnapshotReceipt, StartReceipt, StartWithTimeoutError, StopOutcome, StopReceipt,
     DEFAULT_TUN_TAG, PREVIOUS_RUNTIME_STOP_UNCONFIRMED, START_TIMEOUT_IN_PROGRESS,
@@ -389,6 +389,7 @@ fn start_inner<'local>(
         Ok(prepared) => prepared,
         Err(error) => return StartReceipt::err(error),
     };
+    drop(config_json);
 
     let default_protector: Arc<dyn SocketProtector> =
         match JniSocketProtector::new(env, &default_network, "Android default network") {
@@ -1091,14 +1092,11 @@ fn probe_start_inner<'local>(
         Ok(value) => value,
         Err(error) => return StartReceipt::err(error),
     };
-    let probe_json = match prepare_android_probe_config(&config_json) {
-        Ok(json) => json,
+    let runtime_config = match prepare_android_probe_runtime_config(&config_json) {
+        Ok(cfg) => cfg,
         Err(error) => return StartReceipt::err(error),
     };
-    let runtime_config = match RuntimeConfig::parse(&probe_json) {
-        Ok(cfg) => cfg,
-        Err(_) => return StartReceipt::err("runtime_config_invalid"),
-    };
+    drop(config_json);
     let rt = match bridge_runtime() {
         Ok(rt) => rt,
         Err(error) => return StartReceipt::err(error),

@@ -441,8 +441,10 @@ pub fn prepare_android_config_with_dns_hijack(
     let managed_http_proxy_port = detect_managed_http_proxy_port(&value);
     let sanitized_json =
         serde_json::to_string(&value).map_err(|error| sanitize_json_error("serialize", &error))?;
+    drop(value);
     let runtime_config =
         RuntimeConfig::parse(&sanitized_json).map_err(|error| sanitize_config_error(&error))?;
+    drop(sanitized_json);
 
     Ok(PreparedAndroidConfig {
         runtime_config,
@@ -451,25 +453,22 @@ pub fn prepare_android_config_with_dns_hijack(
     })
 }
 
-/// Prepare a minimal, port-free, rule-free Zero Core JSON config strictly for
-/// temporary offline outbound latency probing on Android (no VpnService, no TUN,
-/// no listening inbounds, no external rule-set disk I/O).
-pub fn prepare_android_probe_config(config_json: &str) -> Result<String, String> {
-    let value: Value =
+fn build_probe_config_json(config_json: &str) -> Result<String, String> {
+    let mut value: Value =
         serde_json::from_str(config_json).map_err(|error| sanitize_json_error("parse", &error))?;
     let root = value
-        .as_object()
+        .as_object_mut()
         .ok_or_else(|| "config_invalid_root:field=root:category=type".to_owned())?;
 
     let mut probe_root = serde_json::Map::new();
-    if let Some(schema_version) = root.get("schema_version").cloned() {
+    if let Some(schema_version) = root.remove("schema_version") {
         probe_root.insert("schema_version".to_owned(), schema_version);
     }
-    probe_root.insert("inbounds".to_owned(), serde_json::json!([]));
-    if let Some(outbounds) = root.get("outbounds").cloned() {
+    probe_root.insert("inbounds".to_owned(), Value::Array(Vec::new()));
+    if let Some(outbounds) = root.remove("outbounds") {
         probe_root.insert("outbounds".to_owned(), outbounds);
     }
-    if let Some(groups) = root.get("outbound_groups").cloned() {
+    if let Some(groups) = root.remove("outbound_groups") {
         probe_root.insert("outbound_groups".to_owned(), groups);
     }
     probe_root.insert(
@@ -480,35 +479,47 @@ pub fn prepare_android_probe_config(config_json: &str) -> Result<String, String>
         }),
     );
     let mut runtime = serde_json::Map::new();
-    if let Some(source) = root.get("runtime").and_then(Value::as_object) {
-        for key in [
-            "latency_test_mode",
-            "latency_test_timeout_ms",
-            "diagnostic_max_operations",
-            "latency_test_url",
-        ] {
-            if let Some(value) = source.get(key) {
-                runtime.insert(key.into(), value.clone());
+    if let Some(mut source) = root.remove("runtime") {
+        if let Some(source_obj) = source.as_object_mut() {
+            for key in [
+                "latency_test_mode",
+                "latency_test_timeout_ms",
+                "diagnostic_max_operations",
+                "latency_test_url",
+            ] {
+                if let Some(v) = source_obj.remove(key) {
+                    runtime.insert(key.into(), v);
+                }
+            }
+            if let Some(mut dns_val) = source_obj.remove("dns") {
+                let dns_obj = dns_val
+                    .as_object_mut()
+                    .ok_or_else(|| "config_invalid:field=runtime.dns:category=type".to_owned())?;
+                // Probe DNS has no traffic dispatch, rule-set assets or Fake-IP state.
+                let mut dns = serde_json::Map::new();
+                for key in ["servers", "default_server", "policy"] {
+                    if let Some(v) = dns_obj.remove(key) {
+                        dns.insert(key.to_owned(), v);
+                    }
+                }
+                runtime.insert("dns".into(), Value::Object(dns));
             }
         }
-    }
-    if let Some(source) = value.pointer("/runtime/dns") {
-        let source = source
-            .as_object()
-            .ok_or_else(|| "config_invalid:field=runtime.dns:category=type".to_owned())?;
-        // Probe DNS has no traffic dispatch, rule-set assets or Fake-IP state.
-        let dns: serde_json::Map<String, Value> = ["servers", "default_server", "policy"]
-            .into_iter()
-            .filter_map(|key| source.get(key).map(|value| (key.to_owned(), value.clone())))
-            .collect();
-        runtime.insert("dns".into(), Value::Object(dns));
     }
     if !runtime.is_empty() {
         probe_root.insert("runtime".to_owned(), Value::Object(runtime));
     }
+    drop(value);
 
-    let sanitized_json = serde_json::to_string(&Value::Object(probe_root))
-        .map_err(|error| sanitize_json_error("serialize", &error))?;
+    serde_json::to_string(&Value::Object(probe_root))
+        .map_err(|error| sanitize_json_error("serialize", &error))
+}
+
+/// Prepare a minimal, port-free, rule-free Zero Core JSON config strictly for
+/// temporary offline outbound latency probing on Android (no VpnService, no TUN,
+/// no listening inbounds, no external rule-set disk I/O).
+pub fn prepare_android_probe_config(config_json: &str) -> Result<String, String> {
+    let sanitized_json = build_probe_config_json(config_json)?;
     let config =
         RuntimeConfig::parse(&sanitized_json).map_err(|error| sanitize_config_error(&error))?;
     if config
@@ -520,6 +531,27 @@ pub fn prepare_android_probe_config(config_json: &str) -> Result<String, String>
         return Err("runtime_system_dns_disallowed".to_owned());
     }
     Ok(sanitized_json)
+}
+
+/// Single-parse variant used by Android JNI `nativeProbeStart` to avoid
+/// deserializing 1024-node configs twice in memory.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn prepare_android_probe_runtime_config(
+    config_json: &str,
+) -> Result<RuntimeConfig, String> {
+    let sanitized_json = build_probe_config_json(config_json)?;
+    let config =
+        RuntimeConfig::parse(&sanitized_json).map_err(|error| sanitize_config_error(&error))?;
+    drop(sanitized_json);
+    if config
+        .runtime
+        .dns
+        .as_ref()
+        .is_some_and(|dns| dns.uses_system_dns())
+    {
+        return Err("runtime_system_dns_disallowed".to_owned());
+    }
+    Ok(config)
 }
 
 pub const STOP_TIMEOUT_IN_PROGRESS: &str = "stop_timeout_in_progress";
