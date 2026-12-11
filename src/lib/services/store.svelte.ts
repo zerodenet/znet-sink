@@ -8,7 +8,7 @@ import {
   shouldStartDesktopGuide,
   resetOnboarding as resetOnboardingStorage,
 } from './onboarding';
-import { listConfigurations } from './configuration-catalog';
+import { listProxyConfigs } from './config';
 import type { InteractionSurfaceItem } from '$lib/types/capability';
 
 export type UIMode = 'lite' | 'pro';
@@ -29,6 +29,8 @@ class AppStateStore {
   isSwitchingUiMode = $state(false);
   activeTab = $state('overview');
   settingsSection = $state<SettingsSection>('general');
+  preferredDnsScope = $state<'proxy' | 'client' | null>(null);
+  pendingEndpointEditTag = $state<string | null>(null);
   private returnLocation: { tab: string; section: SettingsSection } | null = null;
   selectedNodeId = $state('node-1');
   selectedTheme = $state<ThemeMode>('system');
@@ -45,6 +47,8 @@ class AppStateStore {
   private onboardingRequired = true;
   private uiModeGeneration = 0;
   private interactionSurfaceGeneration = 0;
+  private interactionSurfaceMode = $state<UIMode | null>(null);
+  private lastProNavigation = new Map<string, InteractionSurfaceItem>();
   private uiModePersistence: Promise<unknown> = Promise.resolve();
 
   constructor() {
@@ -78,11 +82,16 @@ class AppStateStore {
       }
 
       if (surfaceGeneration === this.interactionSurfaceGeneration) {
+        const navigation = new Map(surface.navigation.map((item) => [item.key, item]));
         this.interactionSurface = {
-          navigation: new Map(surface.navigation.map((item) => [item.key, item])),
+          navigation,
           actions: new Map(surface.actions.map((item) => [item.key, item])),
           features: new Map(surface.features.map((item) => [item.key, item])),
         };
+        this.interactionSurfaceMode = this.uiMode;
+        if (this.uiMode === 'pro') {
+          this.lastProNavigation = navigation;
+        }
       }
 
       if (config.ui.defaultRoute && this.isNavVisible(config.ui.defaultRoute === 'subscriptions' ? 'profiles' : config.ui.defaultRoute)) {
@@ -92,7 +101,7 @@ class AppStateStore {
       this.desktopRuntime = desktop;
       if (desktop && this.onboardingRequired && !this.isInitialized && this.uiMode === 'lite') {
         // A failed catalog read is unknown, not an empty upgrade.
-        const count = await listConfigurations().then(entries => entries.length, () => null);
+        const count = await listProxyConfigs().then(entries => entries.length, () => null);
         this.desktopGuideOpen = shouldStartDesktopGuide(this.onboardingRequired, this.uiMode, count);
         this.deferDesktopAutoConnect = this.desktopGuideOpen;
       }
@@ -130,9 +139,17 @@ class AppStateStore {
     this.isInitialized = true;
   }
 
-  openSettings(section: SettingsSection = 'core') {
+  openSettings(section: SettingsSection = 'core', options?: { dnsScope?: 'proxy' | 'client' }) {
+    if (section === 'dns') {
+      this.preferredDnsScope = options?.dnsScope ?? null;
+    }
     this.openTab('settings');
     this.settingsSection = section;
+  }
+
+  openEndpointPolicyEditor(endpointTag: string) {
+    this.pendingEndpointEditTag = endpointTag;
+    this.openTab('endpoints');
   }
 
   openTab(tab: string) {
@@ -147,8 +164,12 @@ class AppStateStore {
   returnToPreviousPage() {
     const target = this.returnLocation;
     this.returnLocation = null;
-    this.activeTab = target?.tab ?? 'overview';
-    if (target) this.settingsSection = target.section;
+    if (target && this.isNavVisible(target.tab)) {
+      this.activeTab = target.tab;
+      this.settingsSection = target.section;
+    } else {
+      this.activeTab = 'overview';
+    }
   }
 
   async switchUIMode(mode: UIMode) {
@@ -203,11 +224,16 @@ class AppStateStore {
         console.timeEnd('[ZNet] refreshInteractionSurface');
         return;
       }
+      const navigation = new Map(surface.navigation.map((item) => [item.key, item]));
       this.interactionSurface = {
-        navigation: new Map(surface.navigation.map((item) => [item.key, item])),
+        navigation,
         actions: new Map(surface.actions.map((item) => [item.key, item])),
         features: new Map(surface.features.map((item) => [item.key, item])),
       };
+      this.interactionSurfaceMode = this.uiMode;
+      if (this.uiMode === 'pro') {
+        this.lastProNavigation = navigation;
+      }
 
       // Visibility controls navigation discovery, never an already open page.
       console.timeEnd('[ZNet] refreshInteractionSurface');
@@ -222,10 +248,13 @@ class AppStateStore {
 
   isNavVisible(key: string): boolean {
     if (key === 'subscriptions') return false;
-    // Apply the local mode boundary synchronously. The cached interaction
-    // surface still describes the previous mode until its background refresh
-    // completes, which can take seconds when the core is busy.
+    // Apply the local mode boundary synchronously in both directions. The cached
+    // interaction surface still describes the previous mode until its background
+    // refresh completes, which can otherwise cause a visible nav lag on switch.
     if (!this.mobilePresentation && this.uiMode === 'lite' && !LITE_MODE_NAV.has(key)) return false;
+    if (!this.mobilePresentation && this.uiMode === 'pro' && this.interactionSurfaceMode === 'lite') {
+      return this.lastProNavigation.get(key)?.visible ?? true;
+    }
 
     const item = this.interactionSurface.navigation.get(key);
     if (this.mobilePresentation) return true;

@@ -1,4 +1,4 @@
-import type { ManagedSubscriptionSource } from '$lib/types/domain';
+import type { ManagedSource } from '$lib/types/domain';
 
 export interface MobileNodeItem {
   id: string;
@@ -54,7 +54,7 @@ export interface MobileProfileItem {
   createdAtMs?: number;
   updatedAtMs: number;
   lastSyncAtMs?: number | null;
-  managedSource?: ManagedSubscriptionSource | null;
+  managedSource?: ManagedSource | null;
   active: boolean;
   subscriptionId?: string;
 }

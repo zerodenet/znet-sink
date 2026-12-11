@@ -122,6 +122,84 @@ pub struct GuiOutboundDeviceHealth {
     pub endpoint_resolution_failed: bool,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuiDeviceCapacity {
+    pub used_bytes: u64,
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+    pub accounting_basis: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuiProcessLoad {
+    pub rss_bytes: Option<u64>,
+    pub cgroup_memory_bytes: Option<u64>,
+    pub cgroup_memory_limit_bytes: Option<u64>,
+    pub accounting_basis: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuiDeviceInterfaceLoad {
+    pub name: String,
+    pub display_name: Option<String>,
+    pub accounting_basis: String,
+    pub rx_bytes_per_second: Option<f64>,
+    pub tx_bytes_per_second: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuiDeviceLoadSnapshot {
+    pub core_instance_id: String,
+    pub sampled_at_unix_ms: u64,
+    pub window_ms: Option<u64>,
+    pub cpu_percent: Option<f64>,
+    pub cpu_accounting_basis: String,
+    pub memory: Option<GuiDeviceCapacity>,
+    pub filesystem: Option<GuiDeviceCapacity>,
+    pub network: Option<Vec<GuiDeviceInterfaceLoad>>,
+    pub process: Option<GuiProcessLoad>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuiDnsQueryFilter {
+    pub qname: Option<String>,
+    pub outcome: Option<String>,
+    pub limit: Option<usize>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuiDnsQueryRecord {
+    pub query_id: u64,
+    pub occurred_at_unix_ms: u64,
+    pub origin: String,
+    pub qname: String,
+    pub qtype: String,
+    pub server_tag: Option<String>,
+    pub outcome: String,
+    pub rcode: Option<String>,
+    pub answers: Vec<String>,
+    pub ttl_secs: Option<u32>,
+    pub latency_ms: u64,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuiPassiveRelayHealthChangedEvent {
+    pub policy_tag: String,
+    pub member_tag: String,
+    pub target: String,
+    pub port: u16,
+    pub state: String,
+    pub quarantine_duration_ms: Option<u64>,
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GuiTrafficStats {
@@ -261,6 +339,8 @@ pub struct GuiPolicyMember {
     pub delay_ms: Option<u64>,
     pub last_checked_unix_ms: Option<u64>,
     pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_kind: Option<crate::client_core::ProbeFailureKind>,
 }
 
 /// Proxy node extracted from the active proxy config file (static data).
@@ -597,6 +677,13 @@ pub enum GuiEventData {
     StackStatus(GuiStackStatusEvent),
     /// IPC client connection lifecycle (v0.0.11+)
     IpcStatus(GuiIpcStatusEvent),
+    /// Zero v2 endpoint, DNS, passive relay, packet route & device load observations
+    EndpointStateChanged(Value),
+    EndpointStatsSampled(Value),
+    DnsQueryCompleted(Value),
+    PassiveRelayHealthChanged(Value),
+    DeviceLoadSampled(Value),
+    PacketRouteClosed(Value),
     Unknown(GuiUnknownEvent),
 }
 

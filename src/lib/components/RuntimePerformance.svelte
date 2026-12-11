@@ -21,8 +21,8 @@
   function formatMemory(bytes: number | null | undefined): string {
     if (bytes == null) return '—';
     const mib = bytes / 1024 / 1024;
-    if (mib >= 1024) return `${(mib / 1024).toFixed(2)} GB`;
-    return `${mib.toFixed(mib >= 100 ? 0 : 1)} MB`;
+    if (mib >= 1024) return `${(mib / 1024).toFixed(2)} GiB`;
+    return `${mib.toFixed(mib >= 100 ? 0 : 1)} MiB`;
   }
 
   async function refresh(): Promise<void> {
@@ -103,21 +103,18 @@
 
 <style>
   .runtime-lite {
-    width: min(100%, 720px);
-    min-height: 22px;
-    margin: 0 auto;
-    padding: 0 4px;
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    justify-content: center;
-    flex-shrink: 0;
+    min-width: 0;
+    max-width: 100%;
     color: var(--muted-foreground);
   }
 
   .runtime-lite-metrics {
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    justify-content: center;
+    flex-wrap: wrap;
+    gap: 4px 6px;
     max-width: 100%;
     min-width: 0;
   }
@@ -132,51 +129,38 @@
     align-items: baseline;
     gap: 4px;
     min-width: 0;
-    padding: 0 12px;
     white-space: nowrap;
   }
 
   .runtime-lite-metric:not(:last-child)::after {
-    content: '';
-    position: absolute;
-    top: 50%;
-    right: 0;
-    width: 1px;
-    height: 10px;
-    transform: translateY(-50%);
-    background: color-mix(in srgb, var(--border) 72%, transparent);
+    content: '·';
+    margin-left: 6px;
+    color: color-mix(in srgb, var(--muted-foreground) 60%, transparent);
   }
 
   .runtime-lite-metric small {
-    font-size: 9px;
+    font-size: 11px;
     font-weight: 500;
     color: var(--muted-foreground);
-    opacity: 0.76;
   }
 
   .runtime-lite-metric strong {
-    max-width: 100px;
+    max-width: 110px;
     overflow: hidden;
     text-overflow: ellipsis;
     font-family: var(--font-mono, monospace);
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
-    color: color-mix(in srgb, var(--foreground) 76%, var(--muted-foreground));
+    color: var(--foreground);
   }
 
   .runtime-lite-state {
-    font-size: 9.5px;
+    font-size: 11px;
     color: var(--muted-foreground);
-    opacity: 0.72;
   }
 
   .runtime-lite-state.error {
     color: var(--destructive);
-    opacity: 0.78;
-  }
-
-  @media (max-width: 640px) {
-    .runtime-lite-metric { padding: 0 9px; gap: 3px; }
   }
 </style>

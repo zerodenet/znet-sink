@@ -54,13 +54,6 @@ pub(super) fn validate(records: &[Record]) -> AppResult<()> {
             || target.route_id.len() > 1024
             || target.core_instance_id.trim().is_empty()
             || target.core_instance_id.len() > 1024
-            || target
-                .config_revision
-                .parse::<u64>()
-                .ok()
-                .map(|value| value.to_string())
-                .as_ref()
-                != Some(&target.config_revision)
             || !token(&row.operation_id, "packet-close-")
             || !token(&row.origin_process_id, "host-")
             || row

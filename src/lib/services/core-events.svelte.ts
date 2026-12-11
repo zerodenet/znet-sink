@@ -1,21 +1,37 @@
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { startGuiEvents, stopGuiEvents, appendLog, getGuiObservationSnapshot } from '$lib/services/core';
+import { startGuiEvents, stopGuiEvents, appendLog, getGuiObservationSnapshot, mapRuntimeStateSnapshot } from '$lib/services/core';
 import { overviewData } from '$lib/services/overview-data.svelte';
 import { guiState } from '$lib/services/gui-state.svelte';
 import { EventLifecycleQueue } from '$lib/services/event-lifecycle';
 import { parseConnectionNetworkContext } from '$lib/services/connection-network';
 import { warning as showWarningToast } from '$lib/services/toast.svelte';
-import type { CoreEventStatus, GuiEventPayload, TunStatusEvent, StackStatusEvent } from '$lib/types/core';
+import type { AppError, CoreEventStatus, GuiEventPayload, TunStatusEvent, StackStatusEvent } from '$lib/types/core';
 import type { GuiConnectionItem, PolicyProbeCompletedEvent, TrafficRateSample } from '$lib/types/gui-api';
 
 import { connectionObservations, type ConnectionDelta } from '$lib/features/observations/connections.svelte';
+import {
+  OVERVIEW_DIGEST_EVENT,
+  overviewDigest,
+  type OverviewObservabilityDigest,
+} from '$lib/features/observations/overview-digest.svelte';
+import { runtimeSignals } from '$lib/features/observations/runtime-signals.svelte';
 
-type Incoming = { kind: 'event'; payload: GuiEventPayload } | { kind: 'status'; payload: CoreEventStatus };
+type Incoming =
+  | { kind: 'event'; payload: GuiEventPayload }
+  | { kind: 'status'; payload: CoreEventStatus }
+  | { kind: 'traffic'; payload: TrafficRateSample & { generation: number } };
+type ProcessRestarted = {
+  capture?: {
+    tunRestoreError?: AppError | null;
+    systemProxyRestoreError?: AppError | null;
+  };
+};
 
 const EVENT_NAME = 'gui:event';
 const STATUS_NAME = 'gui:event-status';
 const HOST_NETWORK_CHANGED_EVENT = 'host-network:changed';
 const TRAFFIC_RATE_SAMPLE_EVENT = 'traffic:rate-sampled';
+const RUNTIME_STATE_EVENT = 'runtime:state';
 
 // ── Exported types ──
 
@@ -41,6 +57,9 @@ class CoreEventsService {
   // 核心状态刷新计数器（CoreStatusCard 响应）
   statusTick = $state(0);
 
+  // 端点状态推送计数器（NetworkEndpointsPanel 响应）
+  endpointTick = $state(0);
+
   // 内核警告
   lastWarning = $state<CoreWarning | null>(null);
   warnings = $state<CoreWarning[]>([]);
@@ -62,17 +81,30 @@ class CoreEventsService {
   private _unlistenEvent: UnlistenFn | null = null;
   private _unlistenStatus: UnlistenFn | null = null;
   private _unlistenProcess: UnlistenFn | null = null;
+  private _unlistenRestart: UnlistenFn | null = null;
   private _unlistenHostNetwork: UnlistenFn | null = null;
   private _unlistenTrafficRate: UnlistenFn | null = null;
+  private _unlistenOverviewDigest: UnlistenFn | null = null;
+  private _unlistenRuntimeState: UnlistenFn | null = null;
   private _activeGeneration: number | null = null;
   private _lifecycle = new EventLifecycleQueue();
+  private _retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private _retryAttempts = 0;
 
   private _stopped = true;
+  private _clearRetryTimer() {
+    if (this._retryTimer !== null) {
+      clearTimeout(this._retryTimer);
+      this._retryTimer = null;
+    }
+  }
   start(events?: string[]): Promise<void> {
+    this._clearRetryTimer();
     return this._lifecycle.enqueue(() => this._start(events));
   }
 
   private async _start(events?: string[]) {
+    this._clearRetryTimer();
     // The app lifecycle owns this stream. Repeated calls must not rotate the
     // backend generation because an older async start can otherwise overwrite
     // the active generation selected by a newer call.
@@ -82,8 +114,11 @@ class CoreEventsService {
       && this._unlistenEvent
       && this._unlistenStatus
       && this._unlistenProcess
+      && this._unlistenRestart
       && this._unlistenHostNetwork
       && this._unlistenTrafficRate
+      && this._unlistenOverviewDigest
+      && this._unlistenRuntimeState
     ) {
       return;
     }
@@ -113,6 +148,19 @@ class CoreEventsService {
           this._handleProcessExited(event.payload);
         });
       }
+      if (!this._unlistenRestart) {
+        this._unlistenRestart = await listen<ProcessRestarted>('core:process-restarted', (event) => {
+          if (this._stopped) return;
+          this.statusTick++;
+          const capture = event.payload.capture;
+          if (capture?.tunRestoreError) {
+            showWarningToast(`内核重启后 TUN 恢复失败：${capture.tunRestoreError.message}`, 8000);
+          }
+          if (capture?.systemProxyRestoreError) {
+            showWarningToast(`内核重启后系统代理恢复失败：${capture.systemProxyRestoreError.message}`, 8000);
+          }
+        });
+      }
       if (!this._unlistenHostNetwork) {
         this._unlistenHostNetwork = await listen<{ reason: string; occurredAtUnixMs: number }>(
           HOST_NETWORK_CHANGED_EVENT,
@@ -128,7 +176,7 @@ class CoreEventsService {
               });
             }
             void guiState.probeNetwork();
-            void guiState.refreshSelfTest();
+            void guiState.refreshTunStatus?.();
           },
         );
       }
@@ -136,8 +184,31 @@ class CoreEventsService {
         this._unlistenTrafficRate = await listen<TrafficRateSample & { generation: number }>(
           TRAFFIC_RATE_SAMPLE_EVENT,
           (event) => {
-            if (this._stopped || event.payload.generation !== this._activeGeneration) return;
-            overviewData.applyTrafficRateSample(event.payload);
+            this._receive({ kind: 'traffic', payload: event.payload });
+          },
+        );
+      }
+      if (!this._unlistenOverviewDigest) {
+        this._unlistenOverviewDigest = await listen<OverviewObservabilityDigest>(
+          OVERVIEW_DIGEST_EVENT,
+          (event) => {
+            if (this._stopped) return;
+            if (event.payload.generation && this._activeGeneration && event.payload.generation !== this._activeGeneration) return;
+            guiState.noteEventStreamHeartbeat();
+            overviewDigest.apply(event.payload);
+          },
+        );
+      }
+      if (!this._unlistenRuntimeState) {
+        this._unlistenRuntimeState = await listen<Record<string, unknown>>(
+          RUNTIME_STATE_EVENT,
+          (event) => {
+            if (this._stopped || !event.payload || typeof event.payload !== 'object') return;
+            guiState.noteEventStreamHeartbeat();
+            const mapped = typeof mapRuntimeStateSnapshot === 'function'
+              ? mapRuntimeStateSnapshot(event.payload)
+              : event.payload as unknown as import('$lib/types/gui-api').GuiRuntimeStateSnapshot;
+            guiState.applyRuntimeStateSnapshot?.(mapped, 'push');
           },
         );
       }
@@ -145,17 +216,32 @@ class CoreEventsService {
       const sub = await startGuiEvents(events);
       if (this._startOverflow) throw new Error('Observation startup event buffer overflow; retry subscription');
       this._activeGeneration = sub.generation;
+      this._retryAttempts = 0;
       const pending = this._starting;
       this._starting = null;
       for (const incoming of pending ?? []) this._receive(incoming);
     } catch (e) {
+      const overflow = this._startOverflow;
       await this._stop();
       this.status = 'error';
       this.lastError = formatEventStreamError(e, '事件流连接失败');
+      if (!overflow && this._retryAttempts < 5) {
+        const delayMs = Math.min(15_000, 2_000 * (this._retryAttempts + 1));
+        this._retryAttempts += 1;
+        this._retryTimer = setTimeout(() => {
+          this._retryTimer = null;
+          void this.start(events);
+        }, delayMs);
+        if (typeof this._retryTimer === 'object' && this._retryTimer && 'unref' in this._retryTimer) {
+          (this._retryTimer as { unref?: () => void }).unref?.();
+        }
+      }
     }
   }
 
   stop(): Promise<void> {
+    this._clearRetryTimer();
+    this._retryAttempts = 0;
     return this._lifecycle.enqueue(() => this._stop());
   }
 
@@ -173,6 +259,9 @@ class CoreEventsService {
     this._scope++;
     this._starting = null;
     connectionObservations.reset();
+    runtimeSignals.resetAll();
+    overviewDigest.reset();
+    guiState.setEventStreamLive(false);
     try {
       await stopGuiEvents();
     } catch {
@@ -184,13 +273,19 @@ class CoreEventsService {
     this._unlistenEvent?.();
     this._unlistenStatus?.();
     this._unlistenProcess?.();
+    this._unlistenRestart?.();
     this._unlistenHostNetwork?.();
     this._unlistenTrafficRate?.();
+    this._unlistenOverviewDigest?.();
+    this._unlistenRuntimeState?.();
     this._unlistenEvent = null;
     this._unlistenStatus = null;
     this._unlistenProcess = null;
+    this._unlistenRestart = null;
     this._unlistenHostNetwork = null;
     this._unlistenTrafficRate = null;
+    this._unlistenOverviewDigest = null;
+    this._unlistenRuntimeState = null;
   }
 
   /** 获取并清空待处理的连接增量事件 */
@@ -212,19 +307,28 @@ class CoreEventsService {
     }
     if (incoming.payload.generation !== this._activeGeneration) return;
     if (incoming.kind === 'event') this._routeEvent(incoming.payload);
-    else this._handleStatus(incoming.payload);
+    else if (incoming.kind === 'traffic') {
+      guiState.noteEventStreamHeartbeat();
+      overviewData.applyTrafficRateSample(incoming.payload);
+    } else this._handleStatus(incoming.payload);
   }
 
   private _handleStatus(status: CoreEventStatus) {
     if (this._stopped || status.generation !== this._activeGeneration) return;
     this._scope++;
-    if (status.status !== 'subscribed') connectionObservations.reset();
+    if (status.status !== 'subscribed') {
+      connectionObservations.reset();
+      runtimeSignals.resetAll();
+      overviewDigest.reset();
+      guiState.setEventStreamLive(false);
+    }
 
     switch (status.status) {
       case 'subscribed':
         this.isSubscribed = true;
         this.status = 'subscribed';
         this.lastError = null;
+        guiState.setEventStreamLive(true);
         awaitIgnore(this._applyResyncSnapshot(status.response));
         this.statusTick++;
         break;
@@ -232,6 +336,7 @@ class CoreEventsService {
         this.isSubscribed = false;
         this.status = 'reconnecting';
         overviewData.isLive = false;
+        overviewData.finishRecovery?.(null);
         this.statusTick++;
         break;
       case 'offline':
@@ -239,17 +344,20 @@ class CoreEventsService {
         this.status = 'offline';
         this.lastError = status.error?.message ?? 'core is not available';
         overviewData.isLive = false;
+        overviewData.finishRecovery?.(null);
         this.statusTick++;
         break;
       case 'disconnected':
         this.isSubscribed = false;
         this.status = 'disconnected';
         overviewData.isLive = false;
+        overviewData.finishRecovery?.(null);
         this.statusTick++;
         break;
       case 'stopped':
         this.isSubscribed = false;
         this.status = 'idle';
+        overviewData.finishRecovery?.(null);
         this.statusTick++;
         break;
       case 'error':
@@ -257,6 +365,7 @@ class CoreEventsService {
         this.status = 'error';
         this.lastError = status.error?.message ?? 'unknown error';
         overviewData.isLive = false;
+        overviewData.finishRecovery?.(null);
         this.statusTick++;
         break;
     }
@@ -269,6 +378,7 @@ class CoreEventsService {
     if (_gen !== this._activeGeneration) return;
 
     const eventType = event.eventType;
+    guiState.noteEventStreamHeartbeat();
     if (eventType.startsWith('connection.') && !this.isSubscribed) return;
     const eventPayload = event.payload;
     const data = this._eventData(eventPayload);
@@ -285,24 +395,49 @@ class CoreEventsService {
       return;
     }
 
+    if (eventType === 'deviceLoad.sampled') {
+      runtimeSignals.applyDeviceLoad(data);
+      return;
+    }
+
+    if (eventType === 'dns.queryCompleted') {
+      runtimeSignals.applyDnsQuery(data);
+      return;
+    }
+
+    if (eventType === 'policy.passiveRelayHealthChanged') {
+      runtimeSignals.applyPassiveRelayHealth(data);
+      return;
+    }
+
+    if (eventType === 'endpoint.stateChanged') {
+      this.endpointTick++;
+      return;
+    }
+
     if (eventType === 'policy.probeCompleted') {
       const probe = data as PolicyProbeCompletedEvent;
       if (probe?.policyTag && Array.isArray(probe.members)) {
         guiState.applyPolicyProbeCompleted(probe);
       }
-      awaitIgnore(overviewData.refreshPolicyNodes());
-      this.statusTick++;
+      // When the Rust host projection is active, it already coalesces a
+      // `runtime:state` refresh on `policy.probeCompleted`.
+      if (!guiState.hostRuntimeStateActive) {
+        awaitIgnore(guiState.refreshPolicyGroups());
+      }
       return;
     }
 
     if (eventType === 'policy.selected') {
-      awaitIgnore(overviewData.refreshPolicyNodes());
-      this.statusTick++;
+      if (!guiState.hostRuntimeStateActive) {
+        awaitIgnore(guiState.refreshPolicyGroups());
+      }
       return;
     }
 
     if (eventType === 'core.configChanged') {
       this._scope++;
+      runtimeSignals.clearPassiveRelayHealth();
       awaitIgnore(this._refreshAfterConfigChanged());
       this.statusTick++;
       return;
@@ -455,6 +590,8 @@ class CoreEventsService {
     // 引擎恢复 → 触发状态更新，下游组件可依此对账
     if (healthy) {
       awaitIgnore(this._fetchInitialState());
+    } else {
+      runtimeSignals.resetAll();
     }
     this.statusTick++;
   }
@@ -471,6 +608,9 @@ class CoreEventsService {
       const msg = this.tunStateMessage ?? 'TUN interface error';
       showWarningToast(`TUN: ${msg}`, 5000);
     }
+    if (!guiState.hostRuntimeStateActive) {
+      void guiState.refreshTunStatus?.();
+    }
   }
 
   private _handleTunError(data: unknown) {
@@ -478,6 +618,9 @@ class CoreEventsService {
     this.tunState = 'error';
     this.tunStateMessage = typeof obj['message'] === 'string' ? obj['message'] : 'TUN interface error';
     showWarningToast(`TUN 错误: ${this.tunStateMessage}`, 6000);
+    if (!guiState.hostRuntimeStateActive) {
+      void guiState.refreshTunStatus?.();
+    }
   }
 
   // ── 内核进程退出（崩溃监控线程通知）──
@@ -635,7 +778,7 @@ class CoreEventsService {
       }
     }
 
-    if (policies) await guiState.refreshPolicyGroups();
+    if (policies && !guiState.hostRuntimeStateActive) await guiState.refreshPolicyGroups();
   }
 
   private async _fetchInitialState() {

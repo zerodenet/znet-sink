@@ -4,7 +4,7 @@
 //! Zero-specific route/interface metadata does not get flattened into a
 //! boolean capability flag.
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 use crate::errors::{AppError, AppResult};
 use crate::models::app_config::AppTunConfig;
@@ -19,6 +19,10 @@ pub async fn tun_status(options: Option<CoreIpcOptions>) -> AppResult<GuiTunStat
     decode_tun_status(queries::query_value(json!({"tun_status": {}}), "tun_status", options).await)
 }
 
+pub(crate) async fn observe_tun_once(options: CoreIpcOptions) -> AppResult<GuiTunStatus> {
+    decode_tun_status(queries::query_value_once("tun_status", options).await)
+}
+
 fn decode_tun_status(result: AppResult<Value>) -> AppResult<GuiTunStatus> {
     parse_tun_status(&result?)
 }
@@ -27,7 +31,7 @@ pub async fn enable_tun(
     tun: AppTunConfig,
     options: Option<CoreIpcOptions>,
 ) -> AppResult<GuiTunStatus> {
-    enable_tun_params(build_tun_start_params(tun), options).await
+    enable_tun_params(build_tun_start_params(tun)?, options).await
 }
 
 pub(crate) async fn enable_tun_params(
@@ -57,9 +61,17 @@ pub(crate) async fn prepare_tun_runtime() -> AppResult<()> {
 }
 
 pub async fn recover_tun(options: Option<CoreIpcOptions>) -> AppResult<GuiTunStatus> {
-    tokio::task::spawn_blocking(crate::capture::dns::retry_failed)
+    let dns_retry_error = tokio::task::spawn_blocking(crate::capture::dns::retry_failed)
         .await
-        .map_err(|e| AppError::internal(e.to_string()))??;
+        .map_err(|e| AppError::internal(e.to_string()))
+        .and_then(|r| r)
+        .err();
+    if let Some(error) = &dns_retry_error {
+        crate::services::file_logger::line(&format!(
+            "TUN recover: host DNS reset warning (continuing tun.recover): {}",
+            error.message
+        ));
+    }
     commands::run_command("tun.recover", json!({}), options.clone()).await?;
     tun_status(options).await
 }
@@ -70,53 +82,35 @@ pub async fn disable_tun(options: Option<CoreIpcOptions>) -> AppResult<GuiTunSta
             tokio::task::spawn_blocking(crate::capture::dns::release)
                 .await
                 .map_err(|e| AppError::internal(e.to_string()))??;
-            return Ok(status);
+            return tun_status(options).await.or(Ok(status));
         }
     }
 
-    // Restore the host resolver while its TUN destination is still alive.
-    tokio::task::spawn_blocking(crate::capture::dns::release)
+    // Restore the host resolver while its TUN destination is still alive, but
+    // never let a host DNS cleanup error strand TUN enabled in the kernel.
+    let dns_release_error = tokio::task::spawn_blocking(crate::capture::dns::release)
         .await
-        .map_err(|e| AppError::internal(e.to_string()))??;
+        .map_err(|e| AppError::internal(e.to_string()))
+        .and_then(|r| r)
+        .err();
+    if let Some(error) = &dns_release_error {
+        crate::services::file_logger::line(&format!(
+            "TUN disable: host DNS release failed (continuing tun.stop): {}",
+            error.message
+        ));
+    }
     commands::run_command("tun.stop", json!({}), options.clone()).await?;
-    tun_status(options).await
+    let status = tun_status(options).await?;
+    if let Some(error) = dns_release_error {
+        return Err(error);
+    }
+    Ok(status)
 }
 
-pub(crate) fn build_tun_start_params(tun: AppTunConfig) -> Value {
-    let mut params = Map::new();
-    if let Some(name) = tun.name {
-        params.insert("name".to_string(), json!(name));
-    }
-    params.insert("addr".to_string(), json!(tun.addr));
-    params.insert("mask".to_string(), json!(tun.mask));
-    if tun.dual_stack {
-        if let Some(secondary_addr) = tun.secondary_addr {
-            params.insert("secondary_addr".to_string(), json!(secondary_addr));
-        }
-    }
-    params.insert("tag".to_string(), json!(tun.tag));
-    params.insert("mtu".to_string(), json!(tun.mtu));
-    params.insert("include_cidrs".to_string(), json!(tun.include_cidrs));
-    params.insert("exclude_cidrs".to_string(), json!(tun.exclude_cidrs));
-
-    // ZNet-Sink's command-managed TUN mode means full system capture. These
-    // are Zero runtime parameters, but they are client policy rather than user
-    // preferences: route installation must be attempted and failure must roll
-    // the activation back instead of leaving a half-captured session.
-    params.insert("auto_route".to_string(), json!(true));
-    params.insert("strict_route".to_string(), json!(true));
-    params.insert("dual_stack".to_string(), json!(tun.dual_stack));
-
-    // DNS hijack is only user-selectable after the DNS configuration surface
-    // has validated and persisted runtime.dns. The frontend guards the
-    // precondition and Zero remains the final authority at tun.start.
-    params.insert("dns_hijack".to_string(), json!(tun.dns_hijack));
-    params.insert("sniff".to_string(), json!(tun.sniff));
-    params.insert(
-        "sniff_override_destination".to_string(),
-        json!(tun.sniff_override_destination),
-    );
-    Value::Object(params)
+pub(crate) fn build_tun_start_params(tun: AppTunConfig) -> AppResult<Value> {
+    let mut app = crate::models::app_config::AppConfig::default();
+    app.system_proxy.tun = tun;
+    crate::configuration::compose::build_tun_params(&app)
 }
 
 pub(crate) fn parse_tun_status(value: &Value) -> AppResult<GuiTunStatus> {
@@ -136,11 +130,34 @@ pub(crate) fn parse_tun_status(value: &Value) -> AppResult<GuiTunStatus> {
     }
     .to_string();
 
+    // Zero's TunStatusSnapshot uses `skip_serializing_if = "Vec::is_empty"` on
+    // `include_cidrs` and `exclude_cidrs`, so a structured runtime snapshot that
+    // omits either key represents an explicit empty list `[]`, whereas a bare
+    // legacy stub like `{"running": true}` omits all route metadata and stays `None`.
+    let has_route_snapshot_schema = value.get("include_cidrs").is_some()
+        || value.get("includeCidrs").is_some()
+        || value.get("exclude_cidrs").is_some()
+        || value.get("excludeCidrs").is_some()
+        || value.get("auto_route").is_some()
+        || value.get("autoRoute").is_some()
+        || value.get("strict_route").is_some()
+        || value.get("strictRoute").is_some()
+        || value.get("lifecycle_phase").is_some()
+        || value.get("lifecyclePhase").is_some();
+    let parse_route_cidrs = |snake: &str, camel: &str| {
+        value
+            .get(snake)
+            .or_else(|| value.get(camel))
+            .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
+            .or_else(|| has_route_snapshot_schema.then(Vec::new))
+    };
+
     let mut status = GuiTunStatus {
         key: "tun".to_string(),
         supported,
         enabled: running,
         state,
+        lifecycle_phase: parsing::string_at(value, &["lifecycle_phase", "lifecyclePhase"]),
         reason: last_error.clone(),
         name: parsing::string_at(value, &["name", "interface_name", "interfaceName"]),
         addr: parsing::string_at(value, &["addr", "address"]),
@@ -149,14 +166,8 @@ pub(crate) fn parse_tun_status(value: &Value) -> AppResult<GuiTunStatus> {
         tag: parsing::string_at(value, &["tag"]),
         healthy,
         auto_route: bool_at(value, &["auto_route", "autoRoute"]).unwrap_or(false),
-        include_cidrs: value
-            .get("include_cidrs")
-            .or_else(|| value.get("includeCidrs"))
-            .and_then(|value| serde_json::from_value(value.clone()).ok()),
-        exclude_cidrs: value
-            .get("exclude_cidrs")
-            .or_else(|| value.get("excludeCidrs"))
-            .and_then(|value| serde_json::from_value(value.clone()).ok()),
+        include_cidrs: parse_route_cidrs("include_cidrs", "includeCidrs"),
+        exclude_cidrs: parse_route_cidrs("exclude_cidrs", "excludeCidrs"),
         dual_stack: bool_at(value, &["dual_stack", "dualStack"]).unwrap_or(false),
         strict_route: bool_at(value, &["strict_route", "strictRoute"]).unwrap_or(false),
         dns_hijack: bool_at(value, &["dns_hijack", "dnsHijack"]).unwrap_or(false),
@@ -187,6 +198,13 @@ pub(crate) fn parse_tun_status(value: &Value) -> AppResult<GuiTunStatus> {
         ),
         network_generation: parsing::u64_at(value, &["network_generation", "networkGeneration"])
             .unwrap_or(0),
+        reconciled_network_generation: parsing::u64_at(
+            value,
+            &[
+                "reconciled_network_generation",
+                "reconciledNetworkGeneration",
+            ],
+        ),
         address_family_policy: parsing::string_at(
             value,
             &["address_family_policy", "addressFamilyPolicy"],
@@ -264,30 +282,28 @@ mod tests {
     #[test]
     fn tun_start_uses_full_capture_policy_and_persisted_interface_values() {
         let tun = AppTunConfig {
-            enabled: Some(true),
+            enabled: true,
             name: Some("CustomTun".to_string()),
             addr: "10.88.0.1/24".to_string(),
-            mask: "255.255.255.0".to_string(),
             secondary_addr: Some("fd88::1/64".to_string()),
             tag: "tun-in".to_string(),
             mtu: 1400,
             include_cidrs: vec!["0.0.0.0/0".to_string()],
-            exclude_cidrs: vec!["16.0.0.0/8".to_string()],
             dual_stack: true,
             dns_hijack: true,
-            sniff: false,
-            sniff_override_destination: false,
+            sniff: Some(false),
+            sniff_override_destination: Some(false),
             ..AppTunConfig::default()
         };
 
-        let params = build_tun_start_params(tun);
+        let params = build_tun_start_params(tun).unwrap();
         assert_eq!(params["name"], "CustomTun");
         assert_eq!(params["addr"], "10.88.0.1/24");
+        assert_eq!(params["mask"], "255.255.255.0");
         assert_eq!(params["secondary_addr"], "fd88::1/64");
         assert_eq!(params["tag"], "tun-in");
         assert_eq!(params["mtu"], 1400);
         assert_eq!(params["include_cidrs"], json!(["0.0.0.0/0"]));
-        assert_eq!(params["exclude_cidrs"], json!(["16.0.0.0/8"]));
         assert_eq!(params["auto_route"], true);
         assert_eq!(params["strict_route"], true);
         assert_eq!(params["dual_stack"], true);
@@ -304,7 +320,7 @@ mod tests {
             ..AppTunConfig::default()
         };
 
-        let params = build_tun_start_params(tun);
+        let params = build_tun_start_params(tun).unwrap();
         assert!(params.get("secondary_addr").is_none());
         assert_eq!(params["dual_stack"], false);
     }
@@ -376,5 +392,41 @@ mod tests {
         let status = parse_tun_status(&json!({"running": true})).unwrap();
         assert!(status.include_cidrs.is_none());
         assert!(status.exclude_cidrs.is_none());
+    }
+
+    #[test]
+    fn structured_zero_snapshot_treats_omitted_empty_route_lists_as_empty() {
+        let status = parse_tun_status(&json!({
+            "running": true,
+            "healthy": true,
+            "addr": "198.18.0.1/15",
+            "mtu": 1500,
+            "tag": "tun-in",
+            "auto_route": true,
+            "strict_route": true,
+            "dual_stack": true,
+            "dns_hijack": false,
+            "exclude_cidrs": ["10.0.0.0/8"]
+        }))
+        .unwrap();
+        assert_eq!(status.include_cidrs, Some(vec![]));
+        assert_eq!(status.exclude_cidrs, Some(vec!["10.0.0.0/8".to_string()]));
+        assert_eq!(status.lifecycle_phase, None);
+        assert_eq!(status.reconciled_network_generation, None);
+    }
+
+    #[test]
+    fn parses_tun_lifecycle_phase_and_reconciled_network_generation() {
+        let status = parse_tun_status(&json!({
+            "running": true,
+            "healthy": true,
+            "lifecycle_phase": "running",
+            "network_generation": 12,
+            "reconciled_network_generation": 11
+        }))
+        .unwrap();
+        assert_eq!(status.lifecycle_phase.as_deref(), Some("running"));
+        assert_eq!(status.network_generation, 12);
+        assert_eq!(status.reconciled_network_generation, Some(11));
     }
 }

@@ -37,6 +37,7 @@ fn setup() -> (tempfile::TempDir, Host, Manager) {
             kind: PageKind::Management,
             html: "<!doctype html><html><head></head><body>Signed page</body></html>".into(),
         }],
+        widgets: Vec::new(),
     };
     let registration:Registration=serde_json::from_value(serde_json::json!({"id":"org.example.page","repository":"https://github.com/example/page","publisher":{"id":"example","public_key":STANDARD.encode(ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key().to_bytes())},"name":"Page","description":"Test","license":"MIT","maintainers":["example"],"release_source":{"type":"github-releases","metadata_asset":"marketplace-entry.json"},"surfaces":["znet-sink.ui.management.v1"],"capabilities":["files.selection.read"]})).unwrap();
     let directory = Directory {

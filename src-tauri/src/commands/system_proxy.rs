@@ -6,7 +6,6 @@ use crate::kernel::adapter::KernelAdapter;
 use crate::kernel::zero::ZeroAdapter;
 use crate::models::core::CoreIpcOptions;
 use crate::models::core_process::CoreProcessState;
-use crate::services::common::lock;
 use crate::services::core_config;
 use crate::services::system_proxy::{self, SystemProxyStatus};
 use crate::services::{core_process, local_proxy, network_probe, system_proxy_guard};
@@ -17,9 +16,7 @@ const CORE_READY_WAIT_INTERVAL: Duration = Duration::from_millis(100);
 
 fn default_ipc_opts(state: &AppState) -> CoreIpcOptions {
     core_config::ipc_options_from_app_config(
-        &lock(state.app_config(), "app_config")
-            .map(|c| c.core.clone())
-            .unwrap_or_default(),
+        &state.get_app_config().map(|c| c.core).unwrap_or_default(),
     )
 }
 
@@ -35,20 +32,16 @@ pub async fn system_proxy_enable(
     #[cfg(not(target_os = "android"))]
     {
         let _operation = state.proxy_config_operation().lock().await;
+        state.runtime_host().revise_proxy_intent();
         let status = crate::services::native_operation::execute_async(
             state.inner(),
             "system.proxy",
             "enable",
             Duration::from_secs(30),
             async {
-                ensure_active_proxy_config(state.inner())?;
+                crate::capture::connection::ensure_active_proxy_config(state.inner())?;
                 ensure_core_ready(app_handle.clone(), state.clone()).await?;
-                let (configured_host, configured_port, bypass) =
-                    crate::configuration::preferences::proxy_settings(state.inner())?;
-                let (host, port) = state
-                    .runtime_host()
-                    .running_local_proxy_endpoint()
-                    .unwrap_or((configured_host, configured_port));
+                let (host, port, bypass) = crate::capture::connection::live_proxy_settings(state.inner())?;
                 tauri::async_runtime::spawn_blocking(move || {
                     local_proxy::wait_until_listening(&host, port)?;
                     system_proxy_guard::enable_with_guard_and_bypass(&host, port, &bypass)?;
@@ -63,27 +56,11 @@ pub async fn system_proxy_enable(
         .await?;
 
         network_probe::emit_host_network_changed(&app_handle, "system_proxy.enabled");
+        crate::services::runtime_state::schedule_refresh(
+            &app_handle,
+            crate::services::runtime_state::RefreshScope::Full,
+        );
         Ok(status)
-    }
-}
-
-fn ensure_active_proxy_config(state: &AppState) -> AppResult<()> {
-    let has_active_proxy_config =
-        lock(state.proxy_configs(), "proxy_config")?
-            .iter()
-            .any(|profile| {
-                profile.active
-                    && profile
-                        .content
-                        .as_ref()
-                        .is_some_and(|content| content.is_object())
-            });
-    if has_active_proxy_config {
-        Ok(())
-    } else {
-        Err(AppError::invalid_argument(
-            "no active proxy config; import or sync a config before enabling system proxy",
-        ))
     }
 }
 
@@ -99,6 +76,7 @@ pub async fn system_proxy_disable(
     #[cfg(not(target_os = "android"))]
     {
         let _operation = state.proxy_config_operation().lock().await;
+        state.runtime_host().revise_proxy_intent();
         let status = crate::services::native_operation::execute_async(
             state.inner(),
             "system.proxy",
@@ -118,6 +96,10 @@ pub async fn system_proxy_disable(
         .await?;
 
         network_probe::emit_host_network_changed(&app_handle, "system_proxy.disabled");
+        crate::services::runtime_state::schedule_refresh(
+            &app_handle,
+            crate::services::runtime_state::RefreshScope::Full,
+        );
         Ok(status)
     }
 }
@@ -146,6 +128,7 @@ pub async fn system_proxy_reset(
     state: State<'_, AppState>,
 ) -> AppResult<SystemProxyStatus> {
     let _operation = state.proxy_config_operation().lock().await;
+    state.runtime_host().revise_proxy_intent();
     let status = crate::services::native_operation::execute_async(
         state.inner(),
         "system.proxy",
@@ -159,13 +142,17 @@ pub async fn system_proxy_reset(
     )
     .await?;
     network_probe::emit_host_network_changed(&app_handle, "system_proxy.reset");
+    crate::services::runtime_state::schedule_refresh(
+        &app_handle,
+        crate::services::runtime_state::RefreshScope::Full,
+    );
     Ok(status)
 }
 
 async fn ensure_core_ready(app_handle: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
     let adapter = ZeroAdapter::new();
     let opts = default_ipc_opts(state.inner());
-    if adapter.readiness_health(opts).await.is_ok() {
+    if matches!(adapter.readiness_health(opts).await, Ok(health) if health.healthy) {
         return Ok(());
     }
 
@@ -215,23 +202,15 @@ async fn wait_for_core_ready(state: &AppState) -> AppResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::ensure_active_proxy_config;
-    use crate::models::{
-        app_config::AppConfig,
-        proxy_config::{ProxyConfigCapabilities, ProxyConfigProfile},
-    };
+    use crate::capture::connection::ensure_active_proxy_config;
+    use crate::models::proxy_config::{ProxyConfig, ProxyConfigCapabilities};
     use crate::state::app_state::AppState;
     use serde_json::json;
 
     #[test]
     fn enabling_system_proxy_requires_active_proxy_config_content() {
-        let state = AppState::with_domain_data(
-            AppConfig::default(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-        );
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::open_in_dir(dir.path()).unwrap();
 
         let error = ensure_active_proxy_config(&state).unwrap_err();
 
@@ -241,30 +220,30 @@ mod tests {
 
     #[test]
     fn active_proxy_config_content_allows_system_proxy_enable_flow() {
-        let state = AppState::with_domain_data(
-            AppConfig::default(),
-            vec![ProxyConfigProfile {
-                preserve_rules: None,
-                prefer_profile_dns: None,
-                policy_selections: Default::default(),
-                id: "active".to_string(),
-                name: "Active".to_string(),
-                kernel: "zero".to_string(),
-                format: "json".to_string(),
-                path: None,
-                content: Some(
-                    json!({ "outbounds": [], "route": { "final": { "type": "direct" } } }),
-                ),
-                active: true,
-                managed_source: None,
-                updated_at_unix_ms: 1,
-                created_at_unix_ms: 1,
-                capabilities: ProxyConfigCapabilities::default(),
-            }],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-        );
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+        let mut config = ProxyConfig {
+            preserve_rules: None,
+            prefer_profile_dns: None,
+            id: "active".to_string(),
+            name: "Active".to_string(),
+            position: 0,
+            content: Some(json!({ "outbounds": [], "route": { "final": { "type": "direct" } } })),
+            subscription: None,
+            selections: Default::default(),
+            rule_sets: Vec::new(),
+            endpoint_preferences: Default::default(),
+            managed_source: None,
+            revision: 1,
+            created_at_unix_ms: 1,
+            updated_at_unix_ms: 1,
+            capabilities: ProxyConfigCapabilities::default(),
+        };
+        state
+            .db()
+            .upsert_proxy_config(&mut config, None, true)
+            .unwrap();
+        state.sync_memory_from_db().unwrap();
 
         ensure_active_proxy_config(&state).unwrap();
     }

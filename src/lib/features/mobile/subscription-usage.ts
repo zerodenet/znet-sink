@@ -1,5 +1,5 @@
-import type {SubscriptionProfile} from '$lib/types/domain';
-type UsageInput=Pick<SubscriptionProfile,'usedBytes'|'uploadBytes'|'downloadBytes'|'totalBytes'>;
+import type { SubscriptionOptions } from '$lib/types/domain';
+type UsageInput = Pick<SubscriptionOptions, 'usedBytes' | 'uploadBytes' | 'downloadBytes' | 'totalBytes'>;
 const counter=(value:unknown):number|null=>typeof value==='number'&&Number.isSafeInteger(value)&&value>=0?value:null;
 /** Missing directions do not establish an aggregate, and unsafe DTO numbers
  * must never be rounded into an executable or apparently measured value. */

@@ -3126,16 +3126,11 @@ test('Merged 2A, Site ICO, 32-char limit, sing-box UpdateView, and Dual-Audit Fr
   // 9. Desktop 'uri' format & anti-overwrite preservation
   const catalogSrc = readFileSync('src/lib/features/configuration/catalog.ts', 'utf8');
   const subEditorSrc = readFileSync('src/lib/components/configuration/SubscriptionEditor.svelte', 'utf8');
-  const subSourcesSrc = readFileSync('src/lib/components/configuration/SubscriptionSources.svelte', 'utf8');
   assert.match(catalogSrc, /'uri'/);
   assert.match(subEditorSrc, /value:\s*'uri'/);
   assert.match(subEditorSrc, /nodeFilter:\s*source\?\.nodeFilter/);
   assert.match(subEditorSrc, /websiteUrl:\s*source\?\.websiteUrl/);
   assert.match(subEditorSrc, /fetchSiteIcon:\s*source\?\.fetchSiteIcon/);
-  assert.match(subSourcesSrc, /value:\s*'uri'/);
-  assert.match(subSourcesSrc, /nodeFilter:\s*sub\.nodeFilter/);
-  assert.match(subSourcesSrc, /nodeFilter:\s*existing\?\.nodeFilter/);
-  assert.match(subSourcesSrc, /useProxy:\s*existing\?\.useProxy/);
 
   // 10. Global ui/progress and ui/sheet primitives default to desktop tokens and support variant="mobile"
   const progressSrc = readFileSync('src/lib/components/ui/progress/progress.svelte', 'utf8');

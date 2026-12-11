@@ -250,10 +250,10 @@ pub fn prepare_version(
     let executable_path = dir.join(executable_name);
     let state = app.state::<crate::state::app_state::AppState>();
     let (current_executable_path, current_config_path) = {
-        let app_config = common::lock(state.app_config(), "app_config")?;
+        let app_config = state.get_app_config()?;
         (
             core_config::resolve_executable_path(&app_config.core),
-            app_config.core.config_path.clone().map(PathBuf::from),
+            core_config::default_export_path().ok(),
         )
     };
     let default_install_dir = data_dir()?.join("core");
@@ -327,6 +327,91 @@ pub fn detect_installed_version(config: &AppCoreConfig) -> AppResult<KernelVersi
             executable_exists: false,
         }),
     }
+}
+
+pub(crate) fn validate_local_executable(raw_path: &str) -> AppResult<(String, String)> {
+    crate::mobile_host::require_desktop_runtime("kernel_switch_executable")?;
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::invalid_argument("内核可执行文件路径不能为空"));
+    }
+
+    let candidate_path = {
+        let path = PathBuf::from(trimmed);
+        if path.is_absolute() {
+            path
+        } else {
+            std::env::current_dir()
+                .map(|dir| dir.join(&path))
+                .unwrap_or(path)
+        }
+    };
+
+    let metadata = fs::metadata(&candidate_path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            AppError::invalid_argument(format!(
+                "所选内核文件不存在：{}，当前内核保持不变",
+                candidate_path.display()
+            ))
+        } else {
+            AppError::invalid_argument(format!("无法读取所选内核文件（{error}），当前内核保持不变"))
+        }
+    })?;
+
+    if !metadata.is_file() {
+        return Err(AppError::invalid_argument(format!(
+            "所选路径不是可执行文件：{}，当前内核保持不变",
+            candidate_path.display()
+        )));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return Err(AppError::invalid_argument(
+                "所选文件缺少可执行权限，请先赋予可执行权限（chmod +x）后再切换；当前内核保持不变",
+            ));
+        }
+    }
+
+    let mut last_probe_error = None;
+    let mut detected_version = None;
+    for args in [["--version"].as_slice(), ["version"].as_slice()] {
+        match preflight::run(&candidate_path, args, Duration::from_secs(10)) {
+            Ok(output) => {
+                if let Some(version) = extract_semver(&output) {
+                    detected_version = Some(version);
+                    break;
+                }
+            }
+            Err(error) => {
+                last_probe_error = Some(error);
+            }
+        }
+    }
+
+    let version = match detected_version {
+        Some(version) => version,
+        None => {
+            if let Some(error) = last_probe_error {
+                return Err(AppError::invalid_argument(error.message));
+            }
+            return Err(AppError::invalid_argument(
+                "所选文件未返回有效的 Zero 版本信息，请确认选择的是 Zero 内核可执行文件；当前内核保持不变",
+            ));
+        }
+    };
+
+    let help = preflight::run(&candidate_path, &["help"], Duration::from_secs(10))
+        .map_err(|error| AppError::invalid_argument(error.message))?;
+    if !help.contains("--parent-lifetime-stdin") {
+        return Err(AppError::invalid_argument(
+            "所选可执行文件不是受支持的 Zero 内核（缺少托管生命周期参数），当前内核保持不变",
+        ));
+    }
+
+    Ok((path_to_string(&candidate_path), version))
 }
 
 fn detect_cli_version(path: &Path) -> Option<String> {
@@ -538,13 +623,16 @@ fn extract_archive(archive: &Path, dest: &Path) -> AppResult<()> {
             .args(["-xzf", &archive_str, "-C", &dest_str])
             .status()
     } else {
+        let archive_lit = archive_str.replace('\'', "''");
+        let dest_lit = dest_str.replace('\'', "''");
         common::background_command("powershell")
             .args([
                 "-NoProfile",
+                "-NonInteractive",
                 "-Command",
                 &format!(
-                    "Expand-Archive -Path '{}' -DestinationPath '{}' -Force",
-                    archive_str, dest_str
+                    "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+                    archive_lit, dest_lit
                 ),
             ])
             .status()
@@ -1027,5 +1115,52 @@ mod tests {
     fn parse_iso8601_rejects_malformed() {
         assert_eq!(parse_iso8601_to_unix_ms("not-a-date"), None);
         assert_eq!(parse_iso8601_to_unix_ms("2026-05-20"), None); // missing T-time
+    }
+
+    #[test]
+    fn validate_local_executable_rejects_empty_missing_and_directory() {
+        let empty = validate_local_executable("   ").unwrap_err();
+        assert_eq!(empty.code, "invalid_argument");
+
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("does-not-exist");
+        let missing_err = validate_local_executable(&path_to_string(&missing)).unwrap_err();
+        assert!(missing_err.message.contains("不存在"));
+
+        let dir_err = validate_local_executable(&path_to_string(dir.path())).unwrap_err();
+        assert!(dir_err.message.contains("不是可执行文件"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_local_executable_requires_exec_bit_semver_and_managed_flag() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let non_exec = dir.path().join("zero-no-exec");
+        fs::write(&non_exec, "#!/bin/sh\necho 'zero 1.2.3'\n").unwrap();
+        let err = validate_local_executable(&path_to_string(&non_exec)).unwrap_err();
+        assert!(err.message.contains("可执行权限"));
+
+        let bad_cli = dir.path().join("not-zero");
+        fs::write(
+            &bad_cli,
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'tool 2.0.0'; else echo 'usage: tool'; fi\n",
+        )
+        .unwrap();
+        fs::set_permissions(&bad_cli, fs::Permissions::from_mode(0o755)).unwrap();
+        let err = validate_local_executable(&path_to_string(&bad_cli)).unwrap_err();
+        assert!(err.message.contains("托管生命周期"));
+
+        let good = dir.path().join("zero-ok");
+        fs::write(
+            &good,
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'zero 0.0.4-dev.1'; else echo '--parent-lifetime-stdin'; fi\n",
+        )
+        .unwrap();
+        fs::set_permissions(&good, fs::Permissions::from_mode(0o755)).unwrap();
+        let (resolved, version) = validate_local_executable(&path_to_string(&good)).unwrap();
+        assert_eq!(resolved, path_to_string(&good));
+        assert_eq!(version, "0.0.4-dev.1");
     }
 }

@@ -97,7 +97,7 @@ mod ipc {
             writeln!(
                 stream,
                 "{}",
-                json!({"id":subscribe["id"],"api_id":"zero.api.v1","ok":true,"result":"subscribed"})
+                json!({"id":subscribe["id"],"api_id":zero_api::API_ID,"ok":true,"result":"subscribed"})
             )
             .unwrap();
             line.clear();
@@ -106,7 +106,7 @@ mod ipc {
             writeln!(
                 stream,
                 "{}",
-                json!({"id":request["id"],"api_id":"zero.api.v1","ok":true,"result":result})
+                json!({"id":request["id"],"api_id":zero_api::API_ID,"ok":true,"result":result})
             )
             .unwrap();
             request

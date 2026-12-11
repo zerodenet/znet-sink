@@ -56,6 +56,8 @@ pub struct Snapshot {
     pub checked: bool,
     pub components: Vec<ComponentView>,
     pub pages: Vec<PageView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub widgets: Vec<WidgetView>,
     pub notices: Vec<String>,
 }
 
@@ -65,6 +67,19 @@ pub struct PageView {
     pub id: String,
     pub title: String,
     pub kind: PageKind,
+}
+
+#[derive(Clone, Serialize)]
+pub struct WidgetView {
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub component_id: String,
+    pub span: znet_plugin_sandbox::sdk::PluginWidgetSpan,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh_interval_seconds: Option<u64>,
 }
 
 #[derive(Clone, Serialize)]

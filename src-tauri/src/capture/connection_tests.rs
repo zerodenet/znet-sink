@@ -36,147 +36,41 @@ fn idle_proxy_recovery_propagates_failure_instead_of_claiming_off() {
 
 #[test]
 fn connect_requires_active_proxy_config_with_object_content() {
-    use crate::models::{
-        app_config::AppConfig,
-        proxy_config::{ProxyConfigCapabilities, ProxyConfigProfile},
-    };
     use serde_json::json;
-
-    let profile = |id: &str, active: bool, content: Option<serde_json::Value>| ProxyConfigProfile {
-        preserve_rules: None,
-        prefer_profile_dns: None,
-        policy_selections: Default::default(),
-        id: id.into(),
-        name: id.into(),
-        kernel: "zero".into(),
-        format: "json".into(),
-        path: None,
-        content,
-        active,
-        managed_source: None,
-        updated_at_unix_ms: 1,
-        created_at_unix_ms: 1,
-        capabilities: ProxyConfigCapabilities::default(),
-    };
-
-    for profiles in [
-        vec![],
-        vec![profile("inactive", false, Some(json!({ "outbounds": [] })))],
-        vec![profile("missing-content", true, None)],
-        vec![profile("non-object", true, Some(json!([])))],
-    ] {
-        let state =
-            AppState::with_domain_data(AppConfig::default(), profiles, vec![], vec![], vec![]);
-        let error = require_active_proxy_config_id(&state).unwrap_err();
+    for (content, active) in [(None, None), (Some(json!({"outbounds":[]})), None),
+        (None, Some("profile")), (Some(json!([])), Some("profile"))] {
+        let state = AppState::with_test_configs(Default::default(), vec![fixture(content)], active);
+        let error = ensure_active_proxy_config(&state).unwrap_err();
         assert_eq!(error.code, "invalid_argument");
         assert!(error.message.contains("no active proxy config"));
     }
+    let state = AppState::with_test_configs(Default::default(),
+        vec![fixture(Some(json!({"outbounds":[]})))], Some("profile"));
+    ensure_active_proxy_config(&state).unwrap();
+}
 
-    let valid_state = AppState::with_domain_data(
-        AppConfig::default(),
-        vec![profile("active", true, Some(json!({ "outbounds": [] })))],
-        vec![],
-        vec![],
-        vec![],
-    );
-    assert_eq!(
-        require_active_proxy_config_id(&valid_state).unwrap(),
-        "active"
-    );
+fn fixture(content: Option<serde_json::Value>) -> crate::models::proxy_config::ProxyConfig {
+    crate::models::proxy_config::ProxyConfig {
+        id: "profile".into(), name: "Profile".into(), position: 0, content,
+        preserve_rules: None, prefer_profile_dns: None, subscription: None,
+        selections: Default::default(), rule_sets: vec![], endpoint_preferences: Default::default(),
+        managed_source: None, revision: 1, created_at_unix_ms: 1, updated_at_unix_ms: 1,
+        capabilities: Default::default(),
+    }
 }
 
 #[test]
-fn local_proxy_endpoint_falls_back_to_empty_when_no_proxy_inbound_and_preserves_parse_errors() {
-    use crate::models::{
-        app_config::AppConfig,
-        proxy_config::{ProxyConfigCapabilities, ProxyConfigProfile},
-    };
+fn local_proxy_endpoint_projects_selected_listener_and_has_no_idle_phantom_endpoint() {
     use serde_json::json;
-
-    let with_content = |app: AppConfig, content: serde_json::Value| {
-        AppState::with_domain_data(
-            app,
-            vec![ProxyConfigProfile {
-                preserve_rules: None,
-                prefer_profile_dns: None,
-                policy_selections: Default::default(),
-                id: "active".into(),
-                name: "Active".into(),
-                kernel: "zero".into(),
-                format: "json".into(),
-                path: None,
-                content: Some(content),
-                active: true,
-                managed_source: None,
-                updated_at_unix_ms: 1,
-                created_at_unix_ms: 1,
-                capabilities: ProxyConfigCapabilities::default(),
-            }],
-            vec![],
-            vec![],
-            vec![],
-        )
-    };
-
-    let empty_inbounds = with_content(AppConfig::default(), json!({ "inbounds": [] }));
-    assert_eq!(
-        local_proxy_endpoint(&empty_inbounds).unwrap(),
-        (String::new(), 0)
-    );
-
-    let tun_only = with_content(
-        AppConfig::default(),
-        json!({ "inbounds": [{ "tag": "tun-in", "protocol": { "type": "tun" } }] }),
-    );
-    assert_eq!(local_proxy_endpoint(&tun_only).unwrap(), (String::new(), 0));
-
-    let with_mixed = with_content(
-        AppConfig::default(),
-        json!({
-            "inbounds": [{
-                "tag": "mixed-in",
-                "listen": { "address": "127.0.0.2", "port": 7891 },
-                "protocol": { "type": "mixed" }
-            }]
-        }),
-    );
-    assert_eq!(
-        local_proxy_endpoint(&with_mixed).unwrap(),
-        ("127.0.0.2".to_string(), 7891)
-    );
-
-    // No active profile must NOT fabricate a phantom 127.0.0.1:7890 endpoint.
-    let no_active =
-        AppState::with_domain_data(AppConfig::default(), vec![], vec![], vec![], vec![]);
-    assert_eq!(
-        local_proxy_endpoint(&no_active).unwrap(),
-        (String::new(), 0)
-    );
-
-    // Historical corrupt client_edits must be sanitized on read rather than blocking
-    // status queries, disconnect, or idle system proxy recovery.
-    let mut corrupt = AppConfig::default();
-    corrupt.client_edits = Some(std::collections::BTreeMap::from([(
-        "localProxy.host".into(),
-        json!("224.0.0.1"),
-    )]));
-    let corrupt_empty = with_content(corrupt.clone(), json!({ "inbounds": [] }));
-    assert_eq!(
-        local_proxy_endpoint(&corrupt_empty).unwrap(),
-        (String::new(), 0)
-    );
-    let corrupt_with_mixed = with_content(
-        corrupt,
-        json!({
-            "inbounds": [{
-                "tag": "mixed-in",
-                "listen": { "address": "127.0.0.2", "port": 7891 },
-                "protocol": { "type": "mixed" }
-            }]
-        }),
-    );
-    assert_eq!(
-        local_proxy_endpoint(&corrupt_with_mixed).unwrap(),
-        ("127.0.0.2".to_string(), 7891)
-    );
+    let with_content = |content| AppState::with_test_configs(Default::default(),
+        vec![fixture(Some(content))], Some("profile"));
+    assert_eq!(local_proxy_endpoint(&AppState::default()).unwrap(), (String::new(), 0));
+    let empty = with_content(json!({"inbounds":[]}));
+    let cfg = empty.get_app_config().unwrap();
+    assert_eq!(local_proxy_endpoint(&empty).unwrap(), (cfg.system_proxy.local_proxy.host, cfg.system_proxy.local_proxy.port));
+    let mixed = with_content(json!({"inbounds":[{
+        "tag":"mixed-in", "listen":{"address":"127.0.0.2","port":7891}, "protocol":{"type":"mixed"}
+    }]}));
+    assert_eq!(local_proxy_endpoint(&mixed).unwrap(), ("127.0.0.2".into(), 7891));
+    assert!(local_proxy_endpoint(&with_content(json!({"inbounds":{}}))).is_err());
 }

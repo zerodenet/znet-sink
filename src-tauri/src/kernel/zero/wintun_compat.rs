@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 use crate::errors::{AppError, AppResult};
 
 #[cfg(windows)]
-use crate::services::{app_config_store, common, core_config};
+use crate::services::{app_database::AppDatabase, common, core_config};
 
 #[cfg(any(windows, test))]
 const WINTUN_VERSION: &str = "0.14.1";
@@ -40,9 +40,18 @@ const WINTUN_LICENSE: &str = "wintun-LICENSE.txt";
 #[cfg(windows)]
 const RUNTIME_MANIFEST_FILE: &str = ".znet-sink-zero-runtime.json";
 #[cfg(windows)]
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 #[cfg(windows)]
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45);
+
+#[cfg(any(windows, test))]
+fn wintun_arch_dir() -> &'static str {
+    match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86" => "x86",
+        _ => "amd64",
+    }
+}
 
 pub async fn ensure_for_current_runtime() -> AppResult<()> {
     #[cfg(not(windows))]
@@ -62,8 +71,8 @@ pub async fn ensure_for_current_runtime() -> AppResult<()> {
 
 #[cfg(windows)]
 fn ensure_for_current_runtime_blocking() -> AppResult<()> {
-    let config_path = app_config_store::default_config_path()?;
-    let app_config = app_config_store::load_or_default(&config_path)?;
+    let data_dir = crate::services::data_dir()?;
+    let app_config = AppDatabase::open_in(&data_dir)?.load_all()?.app_config;
     let executable = core_config::resolve_executable_path(&app_config.core).ok_or_else(|| {
         AppError::invalid_argument(
             "Zero supports TUN, but its executable path cannot be resolved; configure a managed Zero runtime or provide wintun.dll next to the external zero.exe",
@@ -122,9 +131,13 @@ fn repair_managed_runtime(executable: &Path, install_dir: &Path) -> AppResult<()
     expand_archive(&archive_path, &extract_dir)?;
 
     let distribution_root = extract_dir.join("wintun");
-    let dll_source = distribution_root.join("bin").join("amd64").join(WINTUN_DLL);
+    let arch_dir = wintun_arch_dir();
+    let dll_source = distribution_root
+        .join("bin")
+        .join(arch_dir)
+        .join(WINTUN_DLL);
     let license_source = distribution_root.join("LICENSE.txt");
-    ensure_regular_file(&dll_source, "pinned Wintun amd64 runtime")?;
+    ensure_regular_file(&dll_source, &format!("pinned Wintun {arch_dir} runtime"))?;
     ensure_regular_file(&license_source, "pinned Wintun license")?;
 
     let dll_target = install_dir.join(WINTUN_DLL);

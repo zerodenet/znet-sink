@@ -264,9 +264,7 @@
       }
       const installed = await pluginApi.install(path);
       if (!alive) return;
-      snapshot = installed;
-      installOpen = false;
-      message = '插件已安装';
+      installationFinished(installed, review);
       toast.success('插件已安装');
     } catch (reason) {
       if (!alive) return;
@@ -449,10 +447,23 @@
     } finally { if (alive) { runningKey = null; await reload(true).catch(() => {}); } }
   }
   async function stop(component: PluginComponent) {
-    if (!component.review) return;
+    if (busy || !component.review) return;
     ++runGeneration;
-    try { snapshot = await pluginApi.stop(component.review.key, component.review); clearResult(); message = '组件已停用；已批准权限仍然保留'; error = ''; }
-    catch (reason) { error = getAppErrorInfo(reason, '停用失败').message; }
+    busy = true;
+    error = '';
+    message = '';
+    try {
+      snapshot = await pluginApi.stop(component.review.key, component.review);
+      if (!alive) return;
+      clearResult();
+      message = '组件已停用；已批准权限仍然保留';
+    } catch (reason) {
+      if (!alive) return;
+      error = getAppErrorInfo(reason, '停用失败').message;
+      await reload(true).catch(() => {});
+    } finally {
+      if (alive) busy = false;
+    }
   }
   async function revokePermissions(component: PluginComponent) {
     if (!component.review) return;
@@ -528,15 +539,33 @@
   {/if}
   {#if snapshot.platform?.taskScheduling?.mode === 'android-job-scheduler'}<PluginJobStatus />{/if}
   {#if selectedPlugin}
-    <div class="plugins-detail-header"><Button variant="ghost" size="sm" onclick={closeDetails}><ArrowLeft size={15} />返回已安装插件</Button><span title={selectedPlugin.name}>{selectedPlugin.name}</span></div>
+    <div class="plugins-detail-header">
+      <Button variant="ghost" size="sm" onclick={closeDetails}><ArrowLeft size={15} />返回已安装插件</Button>
+      <span title={selectedPlugin.name}>{selectedPlugin.name}</span>
+      <div class="plugins-detail-header-actions">
+        <Button variant="ghost" size="sm" onclick={() => { removePlugin = null; removeOpen = true; }}>卸载记录</Button>
+      </div>
+    </div>
   {:else}
     <div class="plugins-header">
-      <div class="plugins-title-group"><h2>插件管理</h2><p>查看已安装插件，管理状态、权限和设置</p></div>
-      {#if supported}<Button size="sm" disabled={busy || runningKey !== null || !installationAllowed} onclick={openInstallModal}><Plus size={14} />安装插件</Button>{/if}
+      <div class="plugins-title-group">
+        <h2>已安装插件</h2>
+        {#if supported}
+          <span class="plugins-count-badge">{allPlugins.length}</span>
+        {/if}
+      </div>
+      <div class="plugins-header-actions">
+        <Button variant="ghost" size="sm" onclick={() => { removePlugin = null; removeOpen = true; }}>卸载记录</Button>
+        {#if supported}
+          <Button variant="outline" size="sm" aria-label="检查已安装插件" disabled={busy || checkingUpdates || runningKey !== null} onclick={refreshInstalled}>
+            <RefreshCw size={13} class={busy || checkingUpdates ? 'animate-spin' : ''} />检查更新
+          </Button>
+          <Button size="sm" disabled={busy || runningKey !== null || !installationAllowed} onclick={openInstallModal}><Plus size={14} />安装插件</Button>
+        {/if}
+      </div>
     </div>
   {/if}
 
-  <div class="plugin-uninstall-entry"><Button variant="outline" size="sm" onclick={() => { removePlugin=null;removeOpen=true; }}>卸载记录</Button></div>
   {#if supported === null}<div class="plugins-empty" role="status">正在读取插件状态…</div>
   {:else if !supported}<div class="plugins-empty"><Puzzle size={28} />当前设备尚未开放插件运行。</div>
   {:else if snapshot.platform && (snapshot.platform.state === 'starting' || snapshot.platform.state === 'unavailable')}<div class="plugins-empty" role="status">原生设备身份尚未核对，暂不将缓存或空列表视为当前安装结果。</div>
@@ -584,7 +613,7 @@
                   <div class="plugin-section-actions"><Button size="sm" disabled={busy || !configurationValid(component, configurationDrafts[componentKey(component)] ?? {})} onclick={() => saveConfiguration(component)}>保存配置</Button><Button size="sm" variant="outline" disabled={busy} onclick={() => loadConfigurationDraft(component)}>放弃草稿并重新载入</Button></div>
                 </div>
               {/if}
-              <details class="plugin-diagnostics"><summary>开发诊断</summary><div class="plugin-section-actions">{#if component.enabled}<Button size="sm" variant="outline" onclick={() => stop(component)}><Square size={14} />停用组件</Button>{/if}<Button size="sm" disabled={busy || runningKey !== null || !component.enabled || !!component.blocked} onclick={() => run(component)}><Play size={14} />运行诊断</Button></div>{#if result}<div class="plugins-result" role="status"><strong>{resultTitle}</strong><p>{resultDescription}</p><details><summary>查看技术结果</summary><pre>{result}</pre></details></div>{/if}</details>
+              <details class="plugin-diagnostics"><summary>开发诊断</summary><div class="plugin-section-actions">{#if component.enabled}<Button size="sm" variant="outline" disabled={busy} onclick={() => stop(component)}><Square size={14} />停用组件</Button>{/if}<Button size="sm" disabled={busy || runningKey !== null || !component.enabled || !!component.blocked} onclick={() => run(component)}><Play size={14} />运行诊断</Button></div>{#if result}<div class="plugins-result" role="status"><strong>{resultTitle}</strong><p>{resultDescription}</p><details><summary>查看技术结果</summary><pre>{result}</pre></details></div>{/if}</details>
             </section>
           {/each}
         {/if}
@@ -610,7 +639,7 @@
                 <label class="permission-row"><Choice checked={(permissionSelections[componentKey(component)] ?? []).includes(permissionKey(permission.request))} onchange={(event) => changePermission(component, permissionKey(permission.request), event.currentTarget.checked)} disabled={!permission.supported || component.enabled} /><span>{permissionLabel(permission.request.capability)}{permission.required ? '（必需）' : '（可选）'}<small>{permission.request.scope === 'self' ? '仅此插件的身份信息' : permission.request.scope}{permission.supported ? '' : ` · ${permission.unsupported_reason ?? '暂不可用'}`}</small></span></label>
               {/each}
               {#if component.permissions.length === 0}<p class="plugin-muted-block">此组件没有申请宿主访问权限。</p>{/if}
-              <div class="plugin-section-actions">{#if component.permissions.some(permission => permission.granted)}<Button size="sm" variant="ghost" disabled={busy} onclick={() => revokePermissions(component)}>撤销已批准权限</Button>{/if}{#if component.enabled}<Button size="sm" variant="outline" onclick={() => stop(component)}><Square size={14} />停用组件</Button>{:else}<Button size="sm" disabled={busy || !canApprove(component, permissionSelections[componentKey(component)] ?? [])} onclick={() => approve(component)}><ShieldCheck size={14} />允许并启用</Button>{/if}</div>
+              <div class="plugin-section-actions">{#if component.permissions.some(permission => permission.granted)}<Button size="sm" variant="ghost" disabled={busy} onclick={() => revokePermissions(component)}>撤销已批准权限</Button>{/if}{#if component.enabled}<Button size="sm" variant="outline" disabled={busy} onclick={() => stop(component)}><Square size={14} />停用组件</Button>{:else}<Button size="sm" disabled={busy || !canApprove(component, permissionSelections[componentKey(component)] ?? [])} onclick={() => approve(component)}><ShieldCheck size={14} />允许并启用</Button>{/if}</div>
             </div>
           {/each}
         </section>
@@ -630,23 +659,27 @@
       {/if}
     </div>
   {:else}
-    <div class="plugins-toolbar">
-      <div class="plugins-toolbar-title"><strong>已安装插件</strong><span>{allPlugins.length} 个</span></div>
-      <div class="plugins-toolbar-actions">
-        {#if allPlugins.length}
-          <SegmentedControl.Root value={installedViewMode} onValueChange={(value) => setInstalledViewMode(value as ViewMode)} aria-label="已安装插件显示方式">
-            <SegmentedControl.Item value="card" size="icon" title="卡片视图" aria-label="卡片视图"><LayoutGrid class="h-3.5 w-3.5" /></SegmentedControl.Item>
-            <SegmentedControl.Item value="list" size="icon" title="列表视图" aria-label="列表视图"><List class="h-3.5 w-3.5" /></SegmentedControl.Item>
-          </SegmentedControl.Root>
-        {/if}
-        <div class="plugins-search"><Search size={14} aria-hidden="true" /><Input class="pl-8" aria-label="搜索已安装插件" placeholder="搜索已安装插件…" bind:value={installedQuery} /></div>
-        <Button variant="outline" size="sm" disabled={busy || checkingUpdates || runningKey !== null} onclick={refreshInstalled}><RefreshCw size={14} class={busy || checkingUpdates ? 'animate-spin' : ''} />检查已安装插件</Button>
+    {#if allPlugins.length > 0 || installedQuery.trim() || checkingUpdates || updateCheckMessage}
+      <div class="plugins-toolbar">
+        <div class="plugins-toolbar-status">
+          {#if checkingUpdates}
+            <span class="plugins-inline-status" role="status">正在核对{pluginChannelLabel[releaseChannel]}发行包…</span>
+          {:else if updateCheckMessage}
+            <span class="plugins-inline-status" role="status" title={updateCheckMessage}>{updateCheckMessage}</span>
+          {/if}
+        </div>
+        <div class="plugins-toolbar-actions">
+          <div class="plugins-search"><Search size={14} aria-hidden="true" /><Input class="pl-8" aria-label="搜索已安装插件" placeholder="搜索已安装插件…" bind:value={installedQuery} /></div>
+          {#if allPlugins.length}
+            <SegmentedControl.Root value={installedViewMode} onValueChange={(value) => setInstalledViewMode(value as ViewMode)} aria-label="已安装插件显示方式">
+              <SegmentedControl.Item value="card" size="icon" title="卡片视图" aria-label="卡片视图"><LayoutGrid class="h-3.5 w-3.5" /></SegmentedControl.Item>
+              <SegmentedControl.Item value="list" size="icon" title="列表视图" aria-label="列表视图"><List class="h-3.5 w-3.5" /></SegmentedControl.Item>
+            </SegmentedControl.Root>
+          {/if}
+        </div>
       </div>
-    </div>
+    {/if}
     <div class="plugins-scroll">
-      <p class="plugins-hint">每个条目代表一个完整插件。点击条目进入详情；状态、权限和卸载始终由客户端管理。</p>
-      {#if checkingUpdates}<p class="plugins-notice" role="status">正在核对{pluginChannelLabel[releaseChannel]}发行包…</p>{/if}
-      {#if updateCheckMessage}<p class="plugins-notice" role="status">{updateCheckMessage}</p>{/if}
       {#if updateCheckError}<p class="plugins-notice plugins-error" role="alert">{updateCheckError}</p>{/if}
       {#if pendingAuthorization}<div class="plugin-authorization-notice" role="status"><span>插件包已安装，运行权限尚未确认，因此暂未启用。</span><Button size="sm" onclick={() => openPermissionGuide(pendingAuthorization!)}>检查权限并启用</Button></div>{/if}
       {#if !snapshot.checked}<p class="plugins-notice">请先检查插件登记，再确认访问权限。</p>{/if}
@@ -660,10 +693,25 @@
           {#each installedPlugins as plugin (plugin.id)}
             <article class="plugin-card installed-plugin-card">
               <button class="plugin-card-open" data-slot="surface-button" type="button" aria-label={`打开 ${plugin.name} 详情`} onclick={() => openDetails(plugin)}></button>
-              <div class="plugin-card-heading"><div class="plugin-icon"><Puzzle size={18} /></div><div class="plugin-identity"><strong title={plugin.name}>{plugin.name}</strong><span class="plugin-meta" title={`发布者 ${plugin.publisher}`}>发布者 {plugin.publisher} · 当前 {plugin.version}</span></div>{#if !updateCandidates[plugin.id]}<span class="plugin-version" title={plugin.version}>{plugin.version}</span>{/if}</div>
+              <div class="plugin-card-heading">
+                <div class="plugin-icon"><Puzzle size={17} /></div>
+                <div class="plugin-identity">
+                  <div class="plugin-name-row">
+                    <strong title={plugin.name}>{plugin.name}</strong>
+                    <span class="plugin-version" title={plugin.version}>{plugin.version}</span>
+                  </div>
+                  <span class="plugin-meta" title={`发布者 ${plugin.publisher}`}>{plugin.publisher}</span>
+                </div>
+              </div>
               {#if updateCandidates[plugin.id]}<Button variant="outline" size="sm" class="plugin-update-indicator" aria-label={`${plugin.name}有更新：${pluginChannelLabel[releaseChannel]} ${updateCandidates[plugin.id].tag_name}`} title={`更新到 ${updateCandidates[plugin.id].tag_name}（${pluginChannelLabel[releaseChannel]}）`} onclick={() => openUpdate(plugin.id, updateCandidates[plugin.id].tag_name)}><ArrowUpCircle size={13} />更新</Button>{/if}
-              <p class="plugin-description">{plugin.description}</p><div class="plugin-card-id" title={plugin.id}>ID：{plugin.id}</div>
-              <div class="plugin-card-actions plugin-toggle-action"><label class="plugin-card-toggle"><span>{pluginStatus(plugin)}</span><Switch size="sm" checked={pluginEnabled(plugin)} disabled={busy || runningKey !== null || !snapshot.checked} onCheckedChange={(checked) => void togglePlugin(plugin, checked)} aria-label={`${plugin.name}${pluginEnabled(plugin) ? '停用' : '启用'}`} /></label></div>
+              <p class="plugin-description">{plugin.description}</p>
+              <div class="plugin-card-actions plugin-toggle-action">
+                <span class="plugin-card-id" title={plugin.id}>{plugin.id}</span>
+                <label class="plugin-card-toggle">
+                  <span class="plugin-status-text" class:active={pluginEnabled(plugin)}>{pluginStatus(plugin)}</span>
+                  <Switch size="sm" checked={pluginEnabled(plugin)} disabled={busy || runningKey !== null || !snapshot.checked} onCheckedChange={(checked) => void togglePlugin(plugin, checked)} aria-label={`${plugin.name}${pluginEnabled(plugin) ? '停用' : '启用'}`} />
+                </label>
+              </div>
             </article>
           {/each}
         </div>

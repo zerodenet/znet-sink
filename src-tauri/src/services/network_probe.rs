@@ -8,11 +8,28 @@ use crate::models::app_config::default_network_probe_urls;
 pub const HOST_NETWORK_CHANGED_EVENT: &str = "host-network:changed";
 
 #[cfg(target_os = "windows")]
-static HOST_NETWORK_MONITOR: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+static HOST_NETWORK_MONITOR: std::sync::Mutex<Option<(usize, usize)>> = std::sync::Mutex::new(None);
 
 #[cfg(target_os = "windows")]
 static LAST_HOST_NETWORK_EVENT_MS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
+
+pub fn stop_host_network_monitor() {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::{
+            Foundation::HANDLE, NetworkManagement::IpHelper::CancelMibChangeNotify2,
+        };
+        if let Ok(mut guard) = HOST_NETWORK_MONITOR.lock() {
+            if let Some((handle, context)) = guard.take() {
+                unsafe {
+                    CancelMibChangeNotify2(handle as HANDLE);
+                    drop(Box::from_raw(context as *mut AppHandle));
+                }
+            }
+        }
+    }
+}
 
 pub fn emit_host_network_changed(app_handle: &AppHandle, reason: &str) {
     let _ = app_handle.emit(
@@ -38,13 +55,15 @@ fn start_host_network_monitor_platform(app_handle: &AppHandle) -> AppResult<()> 
     use windows_sys::Win32::{
         Foundation::{ERROR_SUCCESS, HANDLE},
         NetworkManagement::IpHelper::{
-            CancelMibChangeNotify2, NotifyIpInterfaceChange, MIB_IPINTERFACE_ROW,
-            MIB_NOTIFICATION_TYPE,
+            NotifyIpInterfaceChange, MIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE,
         },
         Networking::WinSock::AF_UNSPEC,
     };
 
-    if HOST_NETWORK_MONITOR.get().is_some() {
+    let mut guard = HOST_NETWORK_MONITOR
+        .lock()
+        .map_err(|_| AppError::internal("host network monitor lock poisoned"))?;
+    if guard.is_some() {
         return Ok(());
     }
 
@@ -54,16 +73,24 @@ fn start_host_network_monitor_platform(app_handle: &AppHandle) -> AppResult<()> 
         _notification_type: MIB_NOTIFICATION_TYPE,
     ) {
         use std::sync::atomic::Ordering;
+        use tauri::Manager;
 
         if context.is_null() {
             return;
         }
-        let now = crate::services::common::now_unix_ms();
-        let previous = LAST_HOST_NETWORK_EVENT_MS.swap(now, Ordering::Relaxed);
-        if now.saturating_sub(previous) < 1_500 {
+        let app_handle = unsafe { &*(context as *const AppHandle) };
+        if app_handle
+            .try_state::<crate::state::app_state::AppState>()
+            .is_some_and(|s| s.is_shutting_down())
+        {
             return;
         }
-        let app_handle = unsafe { &*(context as *const AppHandle) };
+        let now = crate::services::common::now_unix_ms();
+        let previous = LAST_HOST_NETWORK_EVENT_MS.load(Ordering::Relaxed);
+        if now.saturating_sub(previous) < 2_500 {
+            return;
+        }
+        LAST_HOST_NETWORK_EVENT_MS.store(now, Ordering::Relaxed);
         emit_host_network_changed(app_handle, "ip_interface.changed");
     }
 
@@ -85,15 +112,7 @@ fn start_host_network_monitor_platform(app_handle: &AppHandle) -> AppResult<()> 
         )));
     }
 
-    if HOST_NETWORK_MONITOR
-        .set((notification_handle as usize, context as usize))
-        .is_err()
-    {
-        unsafe {
-            CancelMibChangeNotify2(notification_handle);
-            drop(Box::from_raw(context));
-        }
-    }
+    *guard = Some((notification_handle as usize, context as usize));
     Ok(())
 }
 

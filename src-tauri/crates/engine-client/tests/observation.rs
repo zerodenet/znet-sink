@@ -185,3 +185,27 @@ async fn camel_case_runtime_identity_is_supported() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn v2_traffic_accepts_instance_only_and_rejects_changed_or_malformed_identity() {
+    for after in [
+        json!({"core_instance_id":"a"}),
+        json!({"core_instance_id":"b"}),
+        json!({"core_instance_id":"a","config_revision":1}),
+        json!({"core_instance_id":"a","config_revision":false}),
+        json!({"core_instance_id":" "}),
+    ] {
+        let before = json!({"core_instance_id":"a"});
+        let observation = client(vec![
+            (json!({"runtime":{}}), Ok(before.clone())),
+            (json!({"stats":{}}), Ok(json!({"bytes_up":7}))),
+            (json!({"runtime":{}}), Ok(after.clone())),
+        ]);
+        let result = observation.traffic().await;
+        if before == after {
+            assert_eq!(result.unwrap().1["bytes_up"], 7);
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}

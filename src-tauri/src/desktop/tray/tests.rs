@@ -246,16 +246,16 @@ fn single_line_tray_title_orders_upload_before_download() {
 
 #[test]
 fn stacked_rate_layout_keeps_arrow_closer_to_value_than_to_icon() {
-    let flipped = compute_stacked_layout(92.0, 22.0, Some(28.0), 5.5, 44.0, true);
+    let flipped = compute_stacked_layout(22.0, Some(28.0), 5.5, 44.0, true);
     // arrow_glyph = ceil(5.5) = 6.0, arrow_width = 10.0
-    // visual arrow left = arrow_x + 2 = 28.0 + 4.0 = 32.0 -> arrow_x = 30.0
-    // visual value left = value_x + 2 = 32.0 + 6.0 + 0.5 = 38.5 -> value_x = 36.5
-    assert_eq!(flipped.arrow_x, 30.0);
+    // The cell adds its own 2pt inset to the visible start of each label.
+    assert_eq!(flipped.arrow_x, 38.0);
     assert_eq!(flipped.arrow_width, 10.0);
-    assert_eq!(flipped.value_x, 36.5);
+    assert_eq!(flipped.value_x, 44.5);
     assert_eq!(flipped.value_width, 48.0);
     let icon_to_arrow = (flipped.arrow_x + 2.0) - 28.0;
     let arrow_to_value = (flipped.value_x + 2.0) - (flipped.arrow_x + 2.0 + 6.0);
+    assert_eq!(icon_to_arrow, 12.0);
     assert!(
         arrow_to_value < icon_to_arrow,
         "arrow-to-value gap ({arrow_to_value}) must be noticeably tighter than icon-to-arrow ({icon_to_arrow})"
@@ -264,12 +264,12 @@ fn stacked_rate_layout_keeps_arrow_closer_to_value_than_to_icon() {
     assert_eq!(flipped.down_y, 10.0);
     assert_eq!(flipped.field_height, 10.0);
 
-    let tall = compute_stacked_layout(92.0, 37.0, Some(28.0), 5.5, 44.0, true);
+    let tall = compute_stacked_layout(37.0, Some(28.0), 5.5, 44.0, true);
     assert_eq!(tall.up_y, 9.0);
     assert_eq!(tall.down_y, 18.0);
 
-    let unflipped = compute_stacked_layout(92.0, 22.0, None, 4.0, 38.0, false);
-    assert_eq!(unflipped.arrow_x, 30.0);
+    let unflipped = compute_stacked_layout(22.0, None, 4.0, 38.0, false);
+    assert_eq!(unflipped.arrow_x, 38.0);
     assert_eq!(unflipped.arrow_width, 9.0);
     assert_eq!(unflipped.value_width, 46.0);
     assert_eq!(unflipped.up_y, 11.0);

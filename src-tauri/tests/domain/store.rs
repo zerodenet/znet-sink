@@ -1,306 +1,320 @@
-use gui_lib::models::{
-    proxy_config::{ProxyConfigCapabilities, ProxyConfigProfile},
-    rule_set::RuleSetProfile,
-    subscription::SubscriptionProfile,
+//! End-to-end v2 architecture acceptance tests (isolated temp directories,
+//! never touching production user data).
+
+use gui_lib::configuration::{compose, route_editor};
+use gui_lib::models::proxy_config::{
+    CreateProxyConfigInput, RemoveProxyConfigInput, SubscriptionFormat, SubscriptionOptions,
 };
-use gui_lib::services::domain_store;
+use gui_lib::models::route_editor::{RouteRuleRow, SaveRoutesInput};
+use gui_lib::services::app_database::AppDatabase;
+use gui_lib::services::{proxy_config, rule_artifact};
+use gui_lib::state::app_state::AppState;
+use serde_json::json;
 
-#[test]
-fn domain_store_roundtrips_profiles() {
-    let dir = isolated_data_dir("domain-store-roundtrip");
-
-    domain_store::save_proxy_configs_to_dir(
-        &dir,
-        &[ProxyConfigProfile {
-            preserve_rules: None,
-            prefer_profile_dns: None,
-            policy_selections: Default::default(),
-            id: "proxy-config-1".to_string(),
-            name: "Local".to_string(),
-            kernel: "zero".to_string(),
-            format: "json".to_string(),
-            path: None,
-            content: None,
-            active: true,
-            managed_source: None,
-            updated_at_unix_ms: 1,
-            created_at_unix_ms: 1,
-            capabilities: ProxyConfigCapabilities::default(),
-        }],
-    )
-    .unwrap();
-    domain_store::save_subscriptions_to_dir(
-        &dir,
-        &[SubscriptionProfile {
-            node_filter: None,
-            website_url: None,
-            decrypt_password: None,
-            has_decrypt_password: false,
-            reload_after_update: None,
-            probe_after_update: None,
-            send_device_id: None,
-            preserve_rules: None,
-            prefer_profile_dns: None,
-            fetch_site_icon: None,
-            site_icon_data_url: None,
-            id: "subscription-1".to_string(),
-            name: "Remote".to_string(),
-            url: "https://example.com/sub".to_string(),
-            enabled: true,
-            kernel: "zero".to_string(),
-            format: "auto".to_string(),
-            target_proxy_config_id: None,
-            managed_source: None,
-            policy_selections: Default::default(),
-            update_interval_secs: None,
-            user_agent: None,
-            last_resolved_user_agent: None,
-            use_proxy: None,
-            node_count: None,
-            upload_bytes: None,
-            download_bytes: None,
-            used_bytes: Some(375),
-            total_bytes: Some(1000),
-            expire_at_unix_ms: Some(1_800_000_000_000),
-            updated_at_unix_ms: 1,
-            last_sync_at_unix_ms: None,
-            last_error: None,
-        }],
-    )
-    .unwrap();
-    domain_store::save_rule_sets_to_dir(
-        &dir,
-        &[RuleSetProfile {
-            id: "rule-set-1".to_string(),
-            name: "GeoIP".to_string(),
-            enabled: true,
-            built_in: false,
-            provenance: None,
-            managed_by_subscription_id: None,
-            common_binding: None,
-            semantic_ir: serde_json::json!({
-                "version": 1,
-                "name": "GeoIP",
-                "rules": [{"type":"domain_suffix","value":"example.com"}]
-            }),
-            source: None,
-            source_state: Default::default(),
-            artifact: None,
-            updated_at_unix_ms: 1,
-            last_sync_at_unix_ms: None,
-            last_error: None,
-        }],
-    )
-    .unwrap();
-
-    let data = domain_store::load_all_from_dir(&dir).unwrap();
-
-    assert_eq!(data.proxy_configs.len(), 1);
-    assert_eq!(data.subscriptions.len(), 1);
-    assert_eq!(data.subscriptions[0].used_bytes, Some(375));
-    assert_eq!(data.subscriptions[0].total_bytes, Some(1000));
-    assert_eq!(
-        data.subscriptions[0].expire_at_unix_ms,
-        Some(1_800_000_000_000)
-    );
-    assert_eq!(data.rule_sets.len(), 1);
-    assert!(dir.join("znet-sink.db").is_file());
-    assert!(!dir.join("proxy-configs.json").exists());
-    assert!(!dir.join("subscriptions.json").exists());
-    assert!(dir.join("rule-sets.json").is_file());
-
-    let _ = std::fs::remove_dir_all(&dir);
+fn sample_zero_config(node_tag: &str) -> serde_json::Value {
+    json!({
+        "inbounds": [],
+        "outbounds": [
+            { "tag": "direct", "protocol": { "type": "direct" } },
+            { "tag": "block", "protocol": { "type": "block" } },
+            { "tag": node_tag, "protocol": { "type": "direct" } }
+        ],
+        "outbound_groups": [
+            { "tag": "PROXY", "type": "selector", "outbounds": [node_tag, "direct"] }
+        ],
+        "route": {
+            "rules": [
+                {
+                    "condition": { "type": "domain", "values": ["example.com"] },
+                    "action": { "type": "route", "outbound": "PROXY" }
+                }
+            ],
+            "rule_sets": [],
+            "final": { "type": "route", "outbound": "PROXY" }
+        },
+        "runtime": {}
+    })
 }
 
-#[test]
-fn domain_store_imports_legacy_relational_json_only_once() {
-    let dir = isolated_data_dir("domain-store-sqlite-migration");
-    std::fs::create_dir_all(&dir).unwrap();
-    let proxy = proxy_profile("proxy-config-legacy");
-    let subscription = subscription_profile(
-        "subscription-legacy",
-        "https://example.com/original",
-        Some(proxy.id.clone()),
-    );
-    std::fs::write(
-        dir.join("proxy-configs.json"),
-        serde_json::to_vec_pretty(&vec![proxy]).unwrap(),
-    )
-    .unwrap();
-    std::fs::write(
-        dir.join("subscriptions.json"),
-        serde_json::to_vec_pretty(&vec![subscription]).unwrap(),
-    )
-    .unwrap();
-
-    let imported = domain_store::load_all_from_dir(&dir).unwrap();
-    assert_eq!(imported.proxy_configs.len(), 1);
-    assert_eq!(
-        imported.subscriptions[0].url,
-        "https://example.com/original"
-    );
-    assert_eq!(
-        imported.subscriptions[0].target_proxy_config_id.as_deref(),
-        Some("proxy-config-legacy")
-    );
-
-    let changed_legacy = subscription_profile(
-        "subscription-legacy",
-        "https://example.com/changed-after-migration",
-        Some("proxy-config-legacy".to_string()),
-    );
-    std::fs::write(
-        dir.join("subscriptions.json"),
-        serde_json::to_vec_pretty(&vec![changed_legacy]).unwrap(),
-    )
-    .unwrap();
-
-    let reloaded = domain_store::load_all_from_dir(&dir).unwrap();
-    assert_eq!(
-        reloaded.subscriptions[0].url,
-        "https://example.com/original"
-    );
-    assert!(dir.join("znet-sink.db").is_file());
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn domain_store_rolls_back_invalid_subscription_relationship() {
-    let dir = isolated_data_dir("domain-store-sqlite-foreign-key");
-    let proxy = proxy_profile("proxy-config-1");
-    domain_store::save_proxy_configs_to_dir(&dir, &[proxy]).unwrap();
-    let valid = subscription_profile(
-        "subscription-1",
-        "https://example.com/valid",
-        Some("proxy-config-1".to_string()),
-    );
-    domain_store::save_subscriptions_to_dir(&dir, &[valid]).unwrap();
-
-    let invalid = subscription_profile(
-        "subscription-1",
-        "https://example.com/must-not-commit",
-        Some("missing-proxy-config".to_string()),
-    );
-    assert!(domain_store::save_subscriptions_to_dir(&dir, &[invalid]).is_err());
-
-    let reloaded = domain_store::load_all_from_dir(&dir).unwrap();
-    assert_eq!(reloaded.subscriptions[0].url, "https://example.com/valid");
-    assert_eq!(
-        reloaded.subscriptions[0].target_proxy_config_id.as_deref(),
-        Some("proxy-config-1")
-    );
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn domain_store_migrates_legacy_rule_profiles_to_semantic_assets() {
-    let dir = isolated_data_dir("domain-store-rule-migration");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join("rule-sets.json"),
-        serde_json::to_vec_pretty(&serde_json::json!([{
-            "id": "legacy",
-            "name": "Legacy",
-            "format": "clash-yaml",
-            "enabled": true,
-            "source": {"kind":"remote","url":"https://example.com/rules.yaml","path":null,"content":null},
-            "compiledIr": {"version":1,"name":"Legacy","rules":[{"type":"domain_exact","value":"example.com"}]},
-            "ruleCount": 1,
-            "updatedAtUnixMs": 1
-        }]))
-        .unwrap(),
-    )
-    .unwrap();
-
-    let data = domain_store::load_all_from_dir(&dir).unwrap();
-    let migrated = &data.rule_sets[0];
-    assert_eq!(migrated.semantic_ir["version"], 1);
-    assert_eq!(
-        migrated.source.as_ref().unwrap().format,
-        "clash-classical-yaml"
-    );
-    assert!(migrated.artifact.is_none());
-    let _ = std::fs::remove_dir_all(&dir);
-}
-#[test]
-fn domain_store_preserves_managed_rule_fetch_preferences_on_reload() {
+#[tokio::test]
+async fn singleton_app_config_and_independent_proxy_configs_persist_across_restart() {
     let dir = tempfile::tempdir().unwrap();
-    let profile: RuleSetProfile = serde_json::from_value(serde_json::json!({
-        "id":"synthetic-rule","name":"Synthetic","enabled":true,"managedBySubscriptionId":"synthetic",
-        "semanticIr":{"version":1,"name":"Synthetic","rules":[]},"updatedAtUnixMs":1,
-        "source":{"url":"https://example.invalid/rules","format":"zrs","updateIntervalSecs":3600,"userAgent":"fixture"},
-        "sourceState":{"etag":"fixture"}
-    })).unwrap();
-    domain_store::save_rule_sets_to_dir(dir.path(), std::slice::from_ref(&profile)).unwrap();
-    let stored = domain_store::load_all_from_dir(dir.path()).unwrap();
+    let state = AppState::open_in_dir(dir.path()).unwrap();
+
+    let (cfg_a, _) = proxy_config::create(
+        &state,
+        CreateProxyConfigInput {
+            preserve_rules: None,
+            prefer_profile_dns: None,
+            name: "Profile A".into(),
+            content: sample_zero_config("hk-1"),
+            activate: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    let (cfg_b, _) = proxy_config::create(
+        &state,
+        CreateProxyConfigInput {
+            preserve_rules: None,
+            prefer_profile_dns: None,
+            name: "Profile B".into(),
+            content: sample_zero_config("us-1"),
+            activate: false,
+        },
+    )
+    .await
+    .unwrap();
+
+    // Active ID stored once in singleton AppConfig
     assert_eq!(
-        serde_json::to_vec(&stored.rule_sets[0]).unwrap(),
-        serde_json::to_vec(&profile).unwrap()
+        state
+            .get_app_config()
+            .unwrap()
+            .active_proxy_config_id
+            .as_deref(),
+        Some(cfg_a.id.as_str())
     );
-}
-fn isolated_data_dir(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
+    assert_eq!(state.get_proxy_configs().unwrap().len(), 2);
+
+    // Record selection on A only; B remains unaffected
+    proxy_config::record_active_selection(&state, "PROXY", "hk-1").unwrap();
+
+    // Restart from fresh AppState pointing at the same SQLite v2 database
+    drop(state);
+    let reopened = AppState::open_in_dir(dir.path()).unwrap();
+    assert_eq!(
+        reopened
+            .get_app_config()
+            .unwrap()
+            .active_proxy_config_id
+            .as_deref(),
+        Some(cfg_a.id.as_str())
+    );
+    let reloaded_a = reopened.get_proxy_config(&cfg_a.id).unwrap().unwrap();
+    let reloaded_b = reopened.get_proxy_config(&cfg_b.id).unwrap().unwrap();
+    assert_eq!(
+        reloaded_a.selections.get("PROXY").map(String::as_str),
+        Some("hk-1")
+    );
+    assert!(reloaded_b.selections.is_empty());
+    assert!(dir.path().join("znet-sink-v2.db").is_file());
+    assert!(!dir.path().join("znet-sink.db").exists());
 }
 
-fn proxy_profile(id: &str) -> ProxyConfigProfile {
-    ProxyConfigProfile {
-        preserve_rules: None,
-        prefer_profile_dns: None,
-        policy_selections: Default::default(),
-        id: id.to_string(),
-        name: "Local".to_string(),
-        kernel: "zero".to_string(),
-        format: "json".to_string(),
-        path: None,
-        content: Some(serde_json::json!({ "outbounds": [] })),
-        active: true,
-        managed_source: None,
-        updated_at_unix_ms: 1,
-        created_at_unix_ms: 1,
-        capabilities: ProxyConfigCapabilities::default(),
-    }
-}
+#[tokio::test]
+async fn detach_subscription_and_delete_matrix_follow_v2_invariants() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::open_in_dir(dir.path()).unwrap();
 
-fn subscription_profile(
-    id: &str,
-    url: &str,
-    target_proxy_config_id: Option<String>,
-) -> SubscriptionProfile {
-    SubscriptionProfile {
+    // Create config A (active) and config B (inactive subscription)
+    let (cfg_a, _) = proxy_config::create(
+        &state,
+        CreateProxyConfigInput {
+            preserve_rules: None,
+            prefer_profile_dns: None,
+            name: "Active Config".into(),
+            content: sample_zero_config("jp-1"),
+            activate: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    let (mut cfg_b, _) = proxy_config::create(
+        &state,
+        CreateProxyConfigInput {
+            preserve_rules: None,
+            prefer_profile_dns: None,
+            name: "Sub Config".into(),
+            content: sample_zero_config("sg-1"),
+            activate: false,
+        },
+    )
+    .await
+    .unwrap();
+    cfg_b.subscription = Some(SubscriptionOptions {
+        use_proxy: None,
+        last_resolved_user_agent: None,
+        pending_apply: None,
         node_filter: None,
         website_url: None,
-        decrypt_password: None,
-        has_decrypt_password: false,
-        reload_after_update: None,
         probe_after_update: None,
         send_device_id: None,
-        preserve_rules: None,
-        prefer_profile_dns: None,
         fetch_site_icon: None,
         site_icon_data_url: None,
-        id: id.to_string(),
-        name: "Remote".to_string(),
-        url: url.to_string(),
+        decrypt_secret: None,
+        has_decrypt_secret: false,
+        url: "https://example.invalid/sub".into(),
         enabled: true,
-        kernel: "zero".to_string(),
-        format: "auto".to_string(),
-        target_proxy_config_id,
-        managed_source: None,
-        policy_selections: Default::default(),
-        update_interval_secs: None,
+        reload_after_update: true,
+        update_interval_secs: 3600,
+        format: SubscriptionFormat::Auto,
         user_agent: None,
-        last_resolved_user_agent: None,
-        use_proxy: None,
-        node_count: None,
+        etag: None,
+        last_modified: None,
+        content_sha256: None,
+        last_updated_at_unix_ms: None,
+        last_checked_at_unix_ms: None,
+        last_error: None,
+        node_count: Some(1),
         upload_bytes: None,
         download_bytes: None,
         used_bytes: None,
         total_bytes: None,
         expire_at_unix_ms: None,
-        updated_at_unix_ms: 1,
-        last_sync_at_unix_ms: None,
-        last_error: None,
-    }
+    });
+    let rev = cfg_b.revision;
+    state
+        .db()
+        .upsert_proxy_config(&mut cfg_b, Some(rev), false)
+        .unwrap();
+    state.sync_memory_from_db().unwrap();
+
+    // Detach subscription -> preserves content, clears subscription attribute
+    let detached = proxy_config::detach_subscription(&state, &cfg_b.id).unwrap();
+    assert!(detached.subscription.is_none());
+    assert!(detached.content.is_some());
+
+    // Delete inactive config -> never touches active config
+    let rm_inactive = proxy_config::remove(
+        &state,
+        RemoveProxyConfigInput {
+            expected_revision: None,
+            expected_active: None,
+            id: cfg_b.id.clone(),
+            replacement_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!rm_inactive.was_active);
+    assert_eq!(
+        rm_inactive.next_active_id.as_deref(),
+        Some(cfg_a.id.as_str())
+    );
+
+    // Delete last (active) config -> active_proxy_config_id becomes None
+    let rm_last = proxy_config::remove(
+        &state,
+        RemoveProxyConfigInput {
+            expected_revision: None,
+            expected_active: None,
+            id: cfg_a.id.clone(),
+            replacement_id: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(rm_last.was_active);
+    assert!(rm_last.next_active_id.is_none());
+    assert!(state
+        .get_app_config()
+        .unwrap()
+        .active_proxy_config_id
+        .is_none());
+    assert!(state.get_proxy_configs().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn direct_route_editing_isolates_configs_and_compose_is_pure_and_deterministic() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::open_in_dir(dir.path()).unwrap();
+
+    let (cfg_a, _) = proxy_config::create(
+        &state,
+        CreateProxyConfigInput {
+            preserve_rules: None,
+            prefer_profile_dns: None,
+            name: "Route A".into(),
+            content: sample_zero_config("hk-1"),
+            activate: true,
+        },
+    )
+    .await
+    .unwrap();
+    let (cfg_b, _) = proxy_config::create(
+        &state,
+        CreateProxyConfigInput {
+            preserve_rules: None,
+            prefer_profile_dns: None,
+            name: "Route B".into(),
+            content: sample_zero_config("us-1"),
+            activate: false,
+        },
+    )
+    .await
+    .unwrap();
+
+    // Edit route rules directly on A
+    let snap_a = route_editor::snapshot(&state, &cfg_a.id).unwrap();
+    assert_eq!(snap_a.rules.len(), 1);
+    let save_out = route_editor::save(
+        &state,
+        SaveRoutesInput {
+            config_id: cfg_a.id.clone(),
+            expected_revision: snap_a.revision,
+            rules: vec![RouteRuleRow {
+                id: "rule-1".into(),
+                enabled: true,
+                rule: json!({
+                    "condition": { "type": "domain", "values": ["custom.example.org"] },
+                    "action": { "type": "route", "outbound": "direct" }
+                }),
+                placement: Default::default(),
+            }],
+            final_action: json!({ "type": "route", "outbound": "PROXY" }),
+            attach_builtin_rule_set_ids: vec![],
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(save_out.revision, snap_a.revision + 1);
+
+    // B's routes remain completely isolated and untouched
+    let snap_b = route_editor::snapshot(&state, &cfg_b.id).unwrap();
+    assert_eq!(
+        snap_b.rules[0].rule["condition"]["values"][0],
+        json!("example.com")
+    );
+
+    // Pure deterministic composition never mutates ProxyConfig
+    let app = state.get_app_config().unwrap();
+    let active_before = state.get_active_proxy_config().unwrap().unwrap();
+    let bundle_1 = compose::build_runtime_config(&app, &active_before, dir.path(), None).unwrap();
+    let bundle_2 = compose::build_runtime_config(&app, &active_before, dir.path(), None).unwrap();
+    assert_eq!(bundle_1, bundle_2);
+    let active_after = state.get_active_proxy_config().unwrap().unwrap();
+    assert_eq!(active_before, active_after);
+    assert!(bundle_1.kernel_config.pointer("/runtime/dns").is_some());
+}
+
+#[test]
+fn content_addressed_rule_artifacts_deduplicate_and_gc_safely() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = AppDatabase::open_in(dir.path()).unwrap();
+    let ir = json!({
+        "version": 1,
+        "name": "test-rules",
+        "rules": [{ "type": "domain_suffix", "value": "example.com" }]
+    });
+    let ir_bytes = serde_json::to_vec(&ir).unwrap();
+
+    let zrs_bytes =
+        rule_artifact::compile_rule_payload(&ir_bytes, "zero-rule-ir-v1", "test-rules", true)
+            .unwrap();
+
+    let meta_1 = rule_artifact::store_verified_zrs(&db, dir.path(), &zrs_bytes).unwrap();
+    let meta_2 = rule_artifact::store_verified_zrs(&db, dir.path(), &zrs_bytes).unwrap();
+
+    // Identical content shares the exact same SHA-256 content-addressed artifact
+    assert_eq!(meta_1.sha256, meta_2.sha256);
+    let path = rule_artifact::artifact_path(dir.path(), &meta_1.sha256);
+    assert!(path.is_file());
+
+    // GC with no references removes the unreferenced artifact cleanly
+    let removed = rule_artifact::gc_unreferenced_artifacts(&db, &[], &[], &[]).unwrap();
+    assert_eq!(removed, 1);
+    assert!(!path.exists());
 }

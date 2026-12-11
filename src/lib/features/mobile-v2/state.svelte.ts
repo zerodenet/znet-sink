@@ -1,17 +1,16 @@
 import { browser } from '$app/environment';
 import { invoke } from '@tauri-apps/api/core';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import type { UnlistenFn } from '@tauri-apps/api/event';
 import bypassDefaults from '$lib/constants/bypass-defaults.json';
 import { guiState } from '$lib/services/gui-state.svelte';
 import { overviewData } from '$lib/services/overview-data.svelte';
 import {
   getAppConfig,
   getAppErrorInfo,
-  getClientSettings,
+  getDnsEditSnapshot,
   getGuiConnections,
   getGuiTrafficStats,
   getLogs,
-  getProfileSettings,
   guiApplyDnsConfig,
   guiConnect,
   guiDisconnect,
@@ -24,13 +23,11 @@ import {
 } from '$lib/services/core';
 import { enableAndroidTun, disableAndroidTun } from '$lib/services/tun';
 import {
-  applyMobileAppBypassRules,
   computeAppBypassFingerprint,
   formatAppBypassCaptureScope,
   formatAppBypassSubtitle,
   formatAppBypassSummary,
-  fromNativeAppBypassMode,
-  getMobileAppBypassConfig,
+  readAppBypassSelection,
   listInstalledAndroidApps,
   normalizeAndroidPackages,
   saveMobileAppBypassConfig,
@@ -38,23 +35,22 @@ import {
   type InstalledAndroidApp,
 } from '$lib/services/mobile-app-bypass';
 import {
+  getProfileSettings,
   isLocallyEdited,
+  projectSettings,
   restoreProfileSettings,
   saveProfileSettings,
+  type AppBypassConfig,
+  type AppDnsConfig,
+  type AppDnsConfigPatch,
   type ProfileSettings,
-} from '$lib/services/profile-settings';
+} from '$lib/features/mobile-v2/settings-snapshot';
 import {
-  getProxyConfig,
-  getSubscription,
-  importProxyConfig,
-  listProxyConfigs,
-  listRuleSets,
-  listSubscriptions,
-  setActiveProxyConfig,
-  syncSubscription,
-  upsertProxyConfig,
-  upsertSubscription,
+  addSubscriptionConfig, createProxyConfig, getProxyConfig, importProxyConfig,
+  listProxyConfigs, listUserRuleSets, listenSubscriptionConfigProgress, setActiveProxyConfig,
+  syncSubscriptionConfig, updateProxyConfig, type SubscriptionProgress,
 } from '$lib/services/config';
+import { checkApply, isUnknownConfigApply } from '$lib/services/apply-outcome';
 import { cancelProbeJob, getProbeJob, startProbeJob } from '$lib/features/node-probes/client';
 import { flowClosePorts } from '$lib/features/flow-close/client';
 import type {
@@ -88,30 +84,24 @@ import {
 import {
   createRecommendedDnsConfig,
   getDnsAddressFamilyPolicy,
-  loadGlobalDnsSettings,
   projectDnsSettings,
   readDnsSettings,
   setDnsAddressFamilyPolicy,
   setDnsMode,
   validateDnsDraft,
 } from '$lib/services/dns-config';
-import type {
-  AppBypassConfig,
-  AppConfig,
-  AppDnsConfig,
-  AppDnsConfigPatch,
-} from '$lib/types/app-config';
+import type { AppConfig } from '$lib/types/app-config';
 import type {
   DnsAddressFamilyPolicy,
   DnsConfig,
   DnsDraftIssue,
-  DnsMode,
+  DnsMode as KernelDnsMode,
   DnsServerConfig,
   DnsSettingsDraft,
   DnsSettingsInput,
 } from '$lib/types/dns';
 import type { GuiConnectionItem, ProbeJobSnapshot, ProxyMode } from '$lib/types/gui-api';
-import type { ProxyConfigProfile, SubscriptionProfile } from '$lib/types/domain';
+import type { ProxyConfig, SubscriptionOptionsPatch } from '$lib/types/domain';
 import type {
   MobileBypassAppItem,
   MobileConnectionItem,
@@ -148,11 +138,12 @@ import {
 
 const PREF_NODE_ICON_KEY = 'zero.mobile.nodeIconStyle';
 const PREF_CONNECTION_DOG_KEY = 'zero.mobile.connectionDogStyle';
-const PREF_BYPASS_MODE_KEY = 'zero.mobile.appBypassMode';
-const PREF_BYPASS_APPS_KEY = 'zero.mobile.appBypassExcluded';
-const PREF_BYPASS_MIGRATED_KEY = 'zero.mobile.appBypassMigratedV2';
+
+const DEMO_BYPASS_PREF = 'zero.demo.appBypassSelection';
 const PREF_DEMO_KEY = 'zero.mobile.demoMode';
 const PREF_AUTO_HIDE_TIMEOUT_NODES_KEY = 'zero.mobile.autoHideTimeoutNodes';
+
+export type DnsMode = KernelDnsMode | 'disabled';
 
 export type NodeIconStyle = 'letter' | 'flag';
 export type ConnectionDogStyle = 'yellow' | 'black' | 'brown' | 'crab';
@@ -285,7 +276,7 @@ export type MobileDnsDraftBuildResult =
       ok: true;
       draft: DnsSettingsDraft;
       issues: DnsDraftIssue[];
-      projected: DnsSettingsInput;
+      projected: DnsSettingsInput & { enabled: boolean };
       patch: AppDnsConfigPatch;
     }
   | {
@@ -536,8 +527,8 @@ export function readMobileDnsFromConfig(dns: AppDnsConfig | undefined): MobileDn
   const fakeIpAnswer = draft.dns.answer.type === 'fake_ip' ? draft.dns.answer : undefined;
 
   return {
-    mode: draft.mode,
-    dnsHijack: draft.mode !== 'disabled' && draft.dnsHijack,
+    mode: dns?.enabled === false ? 'disabled' : draft.mode,
+    dnsHijack: dns?.enabled !== false && draft.dnsHijack,
     defaultServer,
     directServer,
     nodeServer,
@@ -721,8 +712,7 @@ export function buildMobileDnsDraft(
   input: MobileDnsDraftInput,
 ): MobileDnsDraftBuildResult {
   const source: DnsSettingsInput = {
-    enabled: existing?.enabled === true,
-    config: existing?.config,
+    config: existing?.config ?? createRecommendedDnsConfig('real'),
     dnsHijack: existing?.dnsHijack === true,
   };
   let draft = readDnsSettings(source, source.dnsHijack);
@@ -732,22 +722,10 @@ export function buildMobileDnsDraft(
   const nodeValidation = validateOptionalDnsInput(input.nodeServer);
 
   if (input.mode === 'disabled') {
-    if (defaultValidation.ok) applyDefaultDnsServer(draft.dns, defaultValidation);
-    if (directValidation.ok) applyPolicyRoleServer(draft.dns, 'direct', directValidation);
-    if (nodeValidation.ok) applyPolicyRoleServer(draft.dns, 'node', nodeValidation);
-    draft.dns = setDnsAddressFamilyPolicy(draft.dns, input.addressFamily);
-    draft = setDnsMode(draft, 'disabled');
-    const projected = projectDnsSettings(source, draft);
     return {
-      ok: true,
-      draft,
-      issues: [],
-      projected,
-      patch: {
-        enabled: projected.enabled,
-        config: projected.config ?? null,
-        dnsHijack: projected.dnsHijack,
-      },
+      ok: true, draft, issues: [],
+      projected: { config: draft.dns, enabled: false, dnsHijack: false },
+      patch: { enabled: false, dnsHijack: false },
     };
   }
 
@@ -794,7 +772,7 @@ export function buildMobileDnsDraft(
     };
   }
 
-  const projected = projectDnsSettings(source, draft);
+  const projected = { ...projectDnsSettings(source, draft), enabled: true };
   return {
     ok: true,
     draft,
@@ -872,29 +850,22 @@ export function buildMobileDnsPatch(
 }
 
 export function readEffectiveTunDualStack(cfg: AppConfig | null | undefined): boolean {
-  const edit = cfg?.clientEdits?.['tun.dualStack'];
-  if (typeof edit === 'boolean') return edit;
-  return Boolean(cfg?.tun?.dualStack);
+  return Boolean(cfg?.systemProxy?.tun?.dualStack);
 }
 
 export function readEffectiveTunMtu(cfg: AppConfig | null | undefined): number {
-  const edit = cfg?.clientEdits?.['tun.mtu'];
-  const raw = typeof edit === 'number' ? edit : cfg?.tun?.mtu;
+  const raw = cfg?.systemProxy?.tun?.mtu;
   return typeof raw === 'number' && Number.isInteger(raw) && raw > 0 ? raw : DEFAULT_TUN_MTU;
 }
 
 export function readEffectiveTunSniff(cfg: AppConfig | null | undefined): boolean {
-  const edit = cfg?.clientEdits?.['tun.sniff'];
-  if (typeof edit === 'boolean') return edit;
-  if (typeof cfg?.tun?.sniff === 'boolean') return cfg.tun.sniff;
+  if (typeof cfg?.systemProxy?.tun?.sniff === 'boolean') return cfg.systemProxy.tun.sniff;
   return true;
 }
 
 export function readEffectiveTunSniffOverrideDestination(cfg: AppConfig | null | undefined): boolean {
-  const edit = cfg?.clientEdits?.['tun.sniffOverrideDestination'];
-  if (typeof edit === 'boolean') return edit;
-  if (typeof cfg?.tun?.sniffOverrideDestination === 'boolean') {
-    return cfg.tun.sniffOverrideDestination;
+  if (typeof cfg?.systemProxy?.tun?.sniffOverrideDestination === 'boolean') {
+    return cfg.systemProxy.tun.sniffOverrideDestination;
   }
   return true;
 }
@@ -2340,126 +2311,39 @@ export function resolveAndroidTunToggleOutcome(params: {
   };
 }
 
-export function applySubscriptionReceiptToProfile(
-  profile: MobileProfileItem,
-  synced: SubscriptionProfile | null | undefined,
-): MobileProfileItem {
-  if (!synced || typeof synced !== 'object') return profile;
-  const hasTrafficFromReceipt =
-    synced.uploadBytes !== undefined ||
-    synced.downloadBytes !== undefined ||
-    synced.usedBytes !== undefined ||
-    synced.totalBytes !== undefined ||
-    synced.expireAtUnixMs !== undefined;
+export function projectMobileProfile(config: ProxyConfig, activeId: string | null): MobileProfileItem {
+  const source = config.subscription;
   return {
-    ...profile,
-    kind: 'subscription',
-    subscriptionId: synced.id ?? profile.subscriptionId,
-    url: synced.url ?? profile.url,
-    nodeCount: synced.nodeCount ?? profile.nodeCount,
-    autoUpdateHours: synced.updateIntervalSecs
-      ? Math.round(synced.updateIntervalSecs / 3600)
-      : profile.autoUpdateHours,
-    userAgent: synced.userAgent ?? profile.userAgent,
-    lastResolvedUserAgent:
-      synced.lastResolvedUserAgent !== undefined
-        ? synced.lastResolvedUserAgent
-        : profile.lastResolvedUserAgent,
-    useProxy: synced.useProxy ?? profile.useProxy,
-    nodeFilter: synced.nodeFilter ?? profile.nodeFilter,
-    websiteUrl: synced.websiteUrl ?? profile.websiteUrl,
-    hasDecryptPassword: synced.hasDecryptPassword ?? profile.hasDecryptPassword,
-    reloadAfterUpdate: synced.reloadAfterUpdate ?? profile.reloadAfterUpdate,
-    probeAfterUpdate: synced.probeAfterUpdate ?? profile.probeAfterUpdate,
-    sendDeviceId: synced.sendDeviceId ?? profile.sendDeviceId,
-    preserveRules: synced.preserveRules ?? profile.preserveRules,
-    preferProfileDns: synced.preferProfileDns ?? profile.preferProfileDns,
-    fetchSiteIcon: synced.fetchSiteIcon ?? profile.fetchSiteIcon,
-    siteIconDataUrl:
-      synced.siteIconDataUrl !== undefined ? synced.siteIconDataUrl : profile.siteIconDataUrl,
-    uploadBytes: hasTrafficFromReceipt ? synced.uploadBytes : profile.uploadBytes,
-    downloadBytes: hasTrafficFromReceipt ? synced.downloadBytes : profile.downloadBytes,
-    usedBytes: hasTrafficFromReceipt ? synced.usedBytes : profile.usedBytes,
-    totalBytes: hasTrafficFromReceipt ? synced.totalBytes : profile.totalBytes,
-    expireAtUnixMs: hasTrafficFromReceipt ? synced.expireAtUnixMs : profile.expireAtUnixMs,
-    lastSyncAtMs: synced.lastSyncAtUnixMs ?? profile.lastSyncAtMs ?? null,
-    managedSource:
-      synced.managedSource !== undefined ? synced.managedSource : (profile.managedSource ?? null),
+    id: config.id, name: config.name, kind: source ? 'subscription' : 'local', url: source?.url,
+    nodeCount: source?.nodeCount ?? countProfileProxyNodes(config.content) ?? 0,
+    autoUpdateHours: source?.enabled && source.updateIntervalSecs > 0 ? Math.round(source.updateIntervalSecs / 3600) : undefined,
+    userAgent: source?.userAgent ?? undefined, lastResolvedUserAgent: source?.lastResolvedUserAgent ?? undefined,
+    useProxy: source?.useProxy ?? undefined, nodeFilter: source?.nodeFilter ?? undefined,
+    websiteUrl: source?.websiteUrl ?? undefined, hasDecryptPassword: source?.hasDecryptPassword,
+    reloadAfterUpdate: source?.reloadAfterUpdate, probeAfterUpdate: source?.probeAfterUpdate ?? undefined,
+    sendDeviceId: source?.sendDeviceId ?? undefined, preserveRules: config.preserveRules ?? undefined,
+    preferProfileDns: config.preferProfileDns ?? undefined, fetchSiteIcon: source?.fetchSiteIcon ?? undefined,
+    siteIconDataUrl: source?.siteIconDataUrl ?? null, uploadBytes: source?.uploadBytes ?? undefined,
+    downloadBytes: source?.downloadBytes ?? undefined, usedBytes: source?.usedBytes ?? undefined,
+    totalBytes: source?.totalBytes ?? undefined, expireAtUnixMs: source?.expireAtUnixMs ?? undefined,
+    updatedAtMs: config.updatedAtUnixMs, createdAtMs: config.createdAtUnixMs,
+    lastSyncAtMs: source?.lastUpdatedAtUnixMs ?? null, managedSource: config.managedSource ?? null,
+    active: config.id === activeId, subscriptionId: source ? config.id : undefined,
   };
 }
 
-export function mergeProxyConfigsWithSubscriptions(params: {
-  configs: ProxyConfigProfile[];
-  subscriptions: SubscriptionProfile[] | null;
-  previousProfiles: MobileProfileItem[];
-  activeNodeCount: number;
-}): MobileProfileItem[] {
-  const { configs, subscriptions, previousProfiles, activeNodeCount } = params;
-  if (!Array.isArray(configs)) return previousProfiles;
-  const previousById = new Map(previousProfiles.map((item) => [item.id, item]));
+function subscriptionProgressRequestId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+}
 
-  return configs.map((p) => {
-    const linkedSub =
-      subscriptions !== null
-        ? subscriptions.find((s) => s.targetProxyConfigId === p.id)
-        : undefined;
-    if (subscriptions === null) {
-      const prev = previousById.get(p.id);
-      if (prev?.kind === 'subscription') {
-        return {
-          ...prev,
-          id: p.id,
-          name: p.name,
-          kind: 'subscription',
-          nodeCount:
-            countProfileProxyNodes(p.content) ??
-            prev.nodeCount ??
-            (p.active ? activeNodeCount : 0),
-          updatedAtMs: p.updatedAtUnixMs,
-          createdAtMs: p.createdAtUnixMs,
-          managedSource: prev.managedSource ?? p.managedSource ?? null,
-          active: p.active,
-        };
-      }
-    }
-    return {
-      id: p.id,
-      name: p.name,
-      kind: linkedSub ? 'subscription' : 'local',
-      url: linkedSub?.url,
-      nodeCount:
-        linkedSub?.nodeCount ??
-        countProfileProxyNodes(p.content) ??
-        (p.active ? activeNodeCount : 0),
-      autoUpdateHours: linkedSub?.updateIntervalSecs
-        ? Math.round(linkedSub.updateIntervalSecs / 3600)
-        : undefined,
-      userAgent: linkedSub?.userAgent,
-      lastResolvedUserAgent: linkedSub?.lastResolvedUserAgent,
-      useProxy: linkedSub?.useProxy,
-      nodeFilter: linkedSub?.nodeFilter,
-      websiteUrl: linkedSub?.websiteUrl,
-      hasDecryptPassword: linkedSub?.hasDecryptPassword,
-      reloadAfterUpdate: linkedSub?.reloadAfterUpdate,
-      probeAfterUpdate: linkedSub?.probeAfterUpdate,
-      sendDeviceId: linkedSub?.sendDeviceId,
-      preserveRules: linkedSub ? linkedSub.preserveRules : p.preserveRules,
-      preferProfileDns: linkedSub ? linkedSub.preferProfileDns : p.preferProfileDns,
-      fetchSiteIcon: linkedSub?.fetchSiteIcon,
-      siteIconDataUrl: linkedSub?.siteIconDataUrl ?? null,
-      uploadBytes: linkedSub?.uploadBytes,
-      downloadBytes: linkedSub?.downloadBytes,
-      usedBytes: linkedSub?.usedBytes,
-      totalBytes: linkedSub?.totalBytes,
-      expireAtUnixMs: linkedSub?.expireAtUnixMs,
-      updatedAtMs: p.updatedAtUnixMs,
-      createdAtMs: p.createdAtUnixMs,
-      lastSyncAtMs: linkedSub?.lastSyncAtUnixMs ?? null,
-      managedSource: linkedSub?.managedSource ?? p.managedSource ?? null,
-      active: p.active,
-      subscriptionId: linkedSub?.id,
-    };
-  });
+function launchProgressLabel(progress: SubscriptionProgress): string {
+  switch (progress.stage) {
+    case 'fetching_config': return '正在加载配置文件…';
+    case 'parsing_config': return '正在解析配置…';
+    case 'loading_rules': return `正在加载规则集（${progress.completed}/${progress.total}）…`;
+    case 'saving_config': return '正在校验并保存配置…';
+    case 'applying_config': return '正在应用配置…';
+  }
 }
 
 const INVALID_PROBE_OUTBOUND_TAGS = new Set([
@@ -2613,8 +2497,6 @@ export function resolveAndroidSystemProxyToggleOutcome(params: {
   return { confirmed: false, message: refreshError || fallbackError, tone: 'error' };
 }
 
-export const SUBSCRIPTION_SYNC_PROGRESS_EVENT = 'subscription:sync-progress';
-
 export function shouldAutoActivateImportedSubscription(params: {
   targetProxyConfigId?: string | null;
   profiles: ReadonlyArray<Pick<MobileProfileItem, 'active'>>;
@@ -2732,27 +2614,12 @@ function hasTauriBackend(): boolean {
   return '__TAURI_INTERNALS__' in window;
 }
 
-interface MobileEffectiveDnsSnapshotResponse {
-  dns: AppDnsConfig;
-  digest: string;
-}
-
-async function invokeMobileEffectiveDnsSnapshot(): Promise<MobileEffectiveDnsSnapshotResponse> {
-  const res = await invoke<MobileEffectiveDnsSnapshotResponse>('mobile_get_effective_dns_snapshot');
-  if (!res || typeof res !== 'object' || typeof res.digest !== 'string' || !res.digest.trim()) {
-    throw new Error('后端未返回有效的 DNS 快照摘要');
+async function loadMobileDnsEditSnapshot(): Promise<{ dns: AppDnsConfig; digest: string }> {
+  const snapshot = await getDnsEditSnapshot();
+  if (!snapshot || typeof snapshot.digest !== 'string' || !snapshot.digest.trim() || !snapshot.config) {
+    throw new Error('后端未返回有效的 DNS 编辑快照');
   }
-  return res;
-}
-
-async function invokeMobileSaveEffectiveDnsCas(
-  dns: AppDnsConfig,
-  expectedDigest: string,
-): Promise<MobileEffectiveDnsSnapshotResponse> {
-  return invoke<MobileEffectiveDnsSnapshotResponse>('mobile_save_effective_dns_cas', {
-    dns,
-    expectedDigest,
-  });
+  return { dns: { enabled: !snapshot.disabled, config: snapshot.config, dnsHijack: snapshot.dnsHijack }, digest: snapshot.digest };
 }
 
 const DEV_DEMO_ALLOWED = import.meta.env.DEV;
@@ -2951,7 +2818,6 @@ class MobileV2AppStore {
   private appBypassPendingApply = $state(false);
   private appBypassAppliedFingerprint = $state<string | null>(null);
   private appBypassSaveSeq = 0;
-  private appBypassMigrationChecked = false;
   bypassApps = $state<MobileBypassAppItem[]>([]);
   private mobileOpSeq = 0;
   private activeMobileOpToken = $state<number | null>(null);
@@ -2995,7 +2861,7 @@ class MobileV2AppStore {
   private demoConnectionsForModeFn:
     | ((mode: ProxyMode, base?: MobileConnectionItem[]) => MobileConnectionItem[])
     | null = null;
-  private savedExcludedBypassApps: Set<string> | null = null;
+  private demoBypassPackages: Set<string> | null = null;
 
   // Probe state
   probe = $state<MobileProbeState>({
@@ -3048,6 +2914,7 @@ class MobileV2AppStore {
   private liveOutboundTrafficByKey = new Map<string, OutboundTrafficTotal>();
   private realUptimeSec = $state(0);
   private pendingImportSubscriptionByUrl = new Map<string, string>();
+  private uncertainImportUrls = new Set<string>();
   private lastCreatedImportSubscriptionId: string | null = null;
   private selectedFlatNodeTag = $state<string | null>(null);
   private autoHideTimeoutNodesByProfile = $state<Record<string, boolean>>({});
@@ -3092,16 +2959,11 @@ class MobileV2AppStore {
         }
       }
       if (DEV_DEMO_ALLOWED && !hasTauriBackend()) {
-        const bm = localStorage.getItem(PREF_BYPASS_MODE_KEY);
-        if (bm === 'all' || bm === 'direct' || bm === 'proxy' || bm === 'whitelist' || bm === 'blacklist') {
-          this.appBypassMode = fromNativeAppBypassMode(bm);
-        }
-        const savedApps = localStorage.getItem(PREF_BYPASS_APPS_KEY);
-        if (savedApps) {
-          const parsed = JSON.parse(savedApps);
-          if (Array.isArray(parsed)) {
-            this.savedExcludedBypassApps = new Set<string>(parsed.filter((v): v is string => typeof v === 'string'));
-          }
+        const raw = localStorage.getItem(DEMO_BYPASS_PREF);
+        if (raw) {
+          const saved = readAppBypassSelection(JSON.parse(raw));
+          this.appBypassMode = saved.mode;
+          this.demoBypassPackages = new Set(saved.packages);
         }
       }
     } catch {
@@ -3139,7 +3001,7 @@ class MobileV2AppStore {
       this.demoUpSeries = demo.DEMO_SPEED_UP.map((v) => v * OVERVIEW_MBPS_TO_BPS);
       this.bypassApps = demo.DEMO_BYPASS_APPS.map((a) => ({
         ...a,
-        excluded: this.savedExcludedBypassApps ? this.savedExcludedBypassApps.has(a.id) : a.excluded,
+        excluded: this.demoBypassPackages ? this.demoBypassPackages.has(a.packageName) : a.excluded,
       }));
       this.installedApps = demo.DEMO_BYPASS_APPS.map((a) => ({
         packageName: a.packageName,
@@ -3584,7 +3446,7 @@ class MobileV2AppStore {
   }
 
   get appBypassRequiresSelection(): boolean {
-    return this.appBypassMode === 'proxy' && this.selectedBypassPackages.length === 0;
+    return this.appBypassMode === 'whitelist' && this.selectedBypassPackages.length === 0;
   }
 
   get appBypassHasUnappliedChanges(): boolean {
@@ -3718,25 +3580,25 @@ class MobileV2AppStore {
 
   private syncFromAppConfig(cfg: AppConfig) {
     this.lastAppConfig = cfg;
-    this.localProxyHost = cfg.localProxy?.host?.trim() || DEFAULT_LOCAL_PROXY_HOST;
-    this.mixedPort = cfg.localProxy?.port || DEFAULT_LOCAL_PROXY_PORT;
-    this.urlTestUrl = cfg.urlTest?.url?.trim() || DEFAULT_URL_TEST_URL;
+    this.localProxyHost = cfg.systemProxy?.localProxy?.host?.trim() || DEFAULT_LOCAL_PROXY_HOST;
+    this.mixedPort = cfg.systemProxy?.localProxy?.port || DEFAULT_LOCAL_PROXY_PORT;
+    this.urlTestUrl = cfg.core.urlTest?.url?.trim() || DEFAULT_URL_TEST_URL;
     this.urlTestToleranceMs =
-      typeof cfg.urlTest?.toleranceMs === 'number' &&
-      Number.isSafeInteger(cfg.urlTest.toleranceMs) &&
-      cfg.urlTest.toleranceMs >= 0
-        ? cfg.urlTest.toleranceMs
+      typeof cfg.core.urlTest?.toleranceMs === 'number' &&
+      Number.isSafeInteger(cfg.core.urlTest.toleranceMs) &&
+      cfg.core.urlTest.toleranceMs >= 0
+        ? cfg.core.urlTest.toleranceMs
         : DEFAULT_URL_TEST_TOLERANCE_MS;
-    this.autoConnectEnabled = Boolean(cfg.core?.autoConnect);
+    this.autoConnectEnabled = Boolean(cfg.startup?.autoConnect);
     this.ipv6Enabled = readEffectiveTunDualStack(cfg);
     this.tunMtu = readEffectiveTunMtu(cfg);
     this.tunSniffEnabled = readEffectiveTunSniff(cfg);
     this.tunSniffOverrideDestination = readEffectiveTunSniffOverrideDestination(cfg);
-    this.tunBypassLan = readTunBypassLanFromConfig(cfg.bypass);
-    this.tunCustomBypassRules = extractCustomBypassRules(cfg.bypass);
+    const bypass = projectSettings(cfg).settings.bypass;
+    this.tunBypassLan = readTunBypassLanFromConfig(bypass);
+    this.tunCustomBypassRules = extractCustomBypassRules(bypass);
     if (!this.appBypassSaving) {
-      const mode = fromNativeAppBypassMode(cfg.tun?.appBypassMode);
-      const packages = normalizeAndroidPackages(cfg.tun?.appBypassPackages ?? []);
+      const { mode, packages } = readAppBypassSelection(cfg.systemProxy.tun);
       this.appBypassMode = mode;
       this.selectedBypassPackages = packages;
       if (this.tunEnabled && this.appBypassAppliedFingerprint === null && !this.appBypassPendingApply) {
@@ -3745,43 +3607,6 @@ class MobileV2AppStore {
         this.appBypassAppliedFingerprint = null;
         this.appBypassPendingApply = false;
       }
-      this.maybeMigrateLegacyAppBypassPrefs(mode, packages);
-    }
-  }
-
-  private maybeMigrateLegacyAppBypassPrefs(
-    backendMode: AppBypassMode,
-    backendPackages: readonly string[],
-  ) {
-    if (this.appBypassMigrationChecked || !browser || this.demoMode || !hasTauriBackend()) {
-      return;
-    }
-    this.appBypassMigrationChecked = true;
-    try {
-      if (localStorage.getItem(PREF_BYPASS_MIGRATED_KEY) === '1') return;
-      const legacyModeRaw = localStorage.getItem(PREF_BYPASS_MODE_KEY);
-      const legacyAppsRaw = localStorage.getItem(PREF_BYPASS_APPS_KEY);
-      localStorage.setItem(PREF_BYPASS_MIGRATED_KEY, '1');
-      localStorage.removeItem(PREF_BYPASS_MODE_KEY);
-      localStorage.removeItem(PREF_BYPASS_APPS_KEY);
-      if (backendMode !== 'all' || backendPackages.length > 0) return;
-      if (!legacyModeRaw && !legacyAppsRaw) return;
-      const legacyMode = fromNativeAppBypassMode(legacyModeRaw);
-      let legacyPackages: string[] = [];
-      if (legacyAppsRaw) {
-        const parsed = JSON.parse(legacyAppsRaw);
-        if (Array.isArray(parsed)) {
-          legacyPackages = normalizeAndroidPackages(
-            parsed.filter((item): item is string => typeof item === 'string'),
-          );
-        }
-      }
-      if (legacyMode === 'all' || legacyPackages.length === 0) return;
-      this.appBypassMode = legacyMode;
-      this.selectedBypassPackages = legacyPackages;
-      void saveMobileAppBypassConfig(legacyMode, legacyPackages, false).catch(() => {});
-    } catch {
-      // Ignore legacy storage migration errors.
     }
   }
 
@@ -3856,30 +3681,8 @@ class MobileV2AppStore {
     this.dnsLoadState = 'loading';
     this.dnsLoadError = null;
     try {
-      if (hasTauriBackend()) {
-        const snapshot = await invokeMobileEffectiveDnsSnapshot();
-        const effectiveDns: AppDnsConfig = {
-          enabled: snapshot.dns.enabled,
-          config: snapshot.dns.config,
-          dnsHijack: snapshot.dns.dnsHijack,
-        };
-        const digest = typeof snapshot.digest === 'string' ? snapshot.digest.trim() : '';
-        if (!digest) {
-          throw new Error('后端未返回有效的 DNS 快照版本');
-        }
-        this.syncEffectiveDns(effectiveDns, digest);
-        return {
-          dns: JSON.parse(JSON.stringify(effectiveDns)) as AppDnsConfig,
-          digest,
-        };
-      }
-      const loaded = await loadGlobalDnsSettings();
-      const effectiveDns: AppDnsConfig = {
-        enabled: loaded.source.enabled,
-        config: loaded.source.config,
-        dnsHijack: loaded.source.dnsHijack,
-      };
-      this.syncEffectiveDns(effectiveDns);
+      const { dns, digest } = await loadMobileDnsEditSnapshot();
+      this.syncEffectiveDns(dns, digest);
       return this.dnsEffectiveSnapshot;
     } catch (err) {
       this.dnsLoadState = 'error';
@@ -3930,26 +3733,16 @@ class MobileV2AppStore {
         clientSettingsRes,
         profileSettingsRes,
         profRes,
-        subRes,
         ruleRes,
         connRes,
         logRes,
       ] = await Promise.allSettled([
         getMobilePlatformSnapshot(),
         getAppConfig(),
-        hasTauriBackend()
-          ? invokeMobileEffectiveDnsSnapshot().then((snap) => ({
-              dns: snap.dns,
-              digest: snap.digest,
-            }))
-          : getClientSettings().then((settings) => ({
-              dns: settings.dns,
-              digest: null as string | null,
-            })),
+        loadMobileDnsEditSnapshot(),
         getProfileSettings(),
         listProxyConfigs(),
-        listSubscriptions(),
-        listRuleSets(),
+        listUserRuleSets(),
         getGuiConnections({ limit: 200 }),
         getLogs({ limit: 60 }),
         guiState.refreshConfigNodes(),
@@ -3990,33 +3783,19 @@ class MobileV2AppStore {
         this.dnsEffectiveDigest = null;
       }
 
-      const subs = subRes.status === 'fulfilled' ? subRes.value : null;
-      if (profRes.status === 'fulfilled') {
-        this.profiles = mergeProxyConfigsWithSubscriptions({
-          configs: profRes.value,
-          subscriptions: subs,
-          previousProfiles: this.profiles,
-          activeNodeCount: this.nodes.length,
-        });
+      if (profRes.status === 'fulfilled' && cfgRes.status === 'fulfilled') {
+        this.profiles = profRes.value.filter(cfg => cfg.content != null || cfg.managedSource)
+          .map(cfg => projectMobileProfile(cfg, cfgRes.value.activeProxyConfigId));
       }
 
       // Sync nodes & groups from guiState
       this.syncNodesFromGuiState();
 
       if (ruleRes.status === 'fulfilled') {
-        this.rules = ruleRes.value.slice(0, 60).map((rs) => {
-          const action = rs.commonBinding?.action;
-          const policy: 'auto' | 'direct' | 'reject' =
-            action === 'direct' ? 'direct' : action === 'reject' ? 'reject' : 'auto';
-          return {
-            id: rs.id,
-            type: 'RULE-SET',
-            match: rs.name,
-            outbound: policy === 'direct' ? '直连' : policy === 'reject' ? '拒绝' : '自动选择',
-            policy,
-            hitCount: rs.editableRuleCount ?? 0,
-          };
-        });
+        this.rules = ruleRes.value.ruleSets.slice(0, 60).map((rs) => ({
+          id: rs.tag, type: 'RULE-SET', match: rs.name,
+          outbound: '自动选择', policy: 'auto', hitCount: rs.entryCount ?? 0,
+        }));
       }
 
       if (connRes.status === 'fulfilled') {
@@ -4742,105 +4521,40 @@ class MobileV2AppStore {
     this.clearToast();
   }
 
-  private async subscribeSyncProgress(
-    subscriptionId: string,
-    progressKey: string,
-    mode: 'import' | 'update',
-    trackImportStage: boolean,
-  ): Promise<UnlistenFn | null> {
-    if (!hasTauriBackend()) return null;
+  private async listenForImportProgress(requestId: string, key: string, importing: boolean) {
     try {
-      let lastAppliedStage: SubscriptionSyncStage | null = null;
-      let lastTickAppliedAt = 0;
-      let pendingTickTimer: ReturnType<typeof setTimeout> | null = null;
-      let pendingTick: { label: string; percent: number | null; stage: SubscriptionSyncStage } | null =
-        null;
-
-      const applyTick = (
-        label: string,
-        percent: number | null,
-        stage: SubscriptionSyncStage,
-      ) => {
-        lastAppliedStage = stage;
-        lastTickAppliedAt = Date.now();
-        this.updateProgressToast(progressKey, label, percent, stage);
-        if (trackImportStage) {
-          this.activeImportStageLabel = label;
-        }
-      };
-
-      const flushPendingTick = () => {
-        if (pendingTickTimer !== null) {
-          clearTimeout(pendingTickTimer);
-          pendingTickTimer = null;
-        }
-        if (pendingTick) {
-          const next = pendingTick;
-          pendingTick = null;
-          applyTick(next.label, next.percent, next.stage);
-        }
-      };
-
-      const rawUnlisten = await listen<SubscriptionSyncProgressPayload>(
-        SUBSCRIPTION_SYNC_PROGRESS_EVENT,
-        (event) => {
-          const payload = event.payload;
-          if (!payload || payload.subscriptionId !== subscriptionId) return;
-          if (payload.stage === 'completed') {
-            flushPendingTick();
-            // Keep progress toast alive until activation & refreshAll finish; the caller invokes completeProgressToast().
-            return;
-          }
-          const label = formatSubscriptionSyncStageLabel(payload, mode);
-          const percent =
-            typeof payload.percent === 'number' && Number.isFinite(payload.percent)
-              ? Math.max(0, Math.min(99, payload.percent))
-              : null;
-          const isSameStageTick =
-            payload.stage === 'loading_rules' && lastAppliedStage === 'loading_rules';
-          const isFinalCountTick =
-            typeof payload.total === 'number' &&
-            payload.total > 0 &&
-            typeof payload.completed === 'number' &&
-            payload.completed >= payload.total;
-
-          // Always apply stage transitions and final rule count immediately;
-          // coalesce rapid mid-stage rule counter bursts (60ms) to avoid layout thrashing.
-          if (!isSameStageTick || isFinalCountTick || Date.now() - lastTickAppliedAt >= 60) {
-            if (pendingTickTimer !== null) {
-              clearTimeout(pendingTickTimer);
-              pendingTickTimer = null;
-            }
-            pendingTick = null;
-            applyTick(label, percent, payload.stage);
-            return;
-          }
-
-          pendingTick = { label, percent, stage: payload.stage };
-          if (pendingTickTimer === null) {
-            const delay = Math.max(16, 60 - (Date.now() - lastTickAppliedAt));
-            pendingTickTimer = setTimeout(() => {
-              pendingTickTimer = null;
-              if (pendingTick) {
-                const next = pendingTick;
-                pendingTick = null;
-                applyTick(next.label, next.percent, next.stage);
-              }
-            }, delay);
-          }
-        },
-      );
-
-      return () => {
-        if (pendingTickTimer !== null) {
-          clearTimeout(pendingTickTimer);
-          pendingTickTimer = null;
-        }
-        pendingTick = null;
-        rawUnlisten();
-      };
+      return await listenSubscriptionConfigProgress(requestId, (event) => {
+        const stage = event.stage === 'saving_config' ? 'applying_config' : event.stage;
+        const percent = event.stage === 'loading_rules' && event.total > 0
+          ? 40 + Math.floor(45 * event.completed / event.total) : null;
+        const label = launchProgressLabel(event);
+        if (importing) this.activeImportStageLabel = label;
+        if (this.toast?.persistentKey !== key) this.beginProgressToast(key, label, percent, stage);
+        else this.updateProgressToast(key, label, percent, stage);
+      });
     } catch {
       return null;
+    }
+  }
+
+  private profileSelectionGeneration = 0;
+  private selectionInFlight = false;
+
+  private acceptConfigReceipt(config: ProxyConfig, activeId = this.profiles.find(p => p.active)?.id ?? null) {
+    const row = projectMobileProfile(config, activeId);
+    const exists = this.profiles.some(p => p.id === row.id);
+    const next = this.profiles.map(p => p.id === row.id ? row : { ...p, active: p.id === activeId });
+    this.profiles = exists ? next : [row, ...next];
+  }
+
+  private async selectImportedProfile(id: string, generation: number): Promise<boolean> {
+    if (generation !== this.profileSelectionGeneration || this.selectionInFlight) return false;
+    this.selectionInFlight = true;
+    try {
+      await setActiveProxyConfig(id);
+      return true;
+    } finally {
+      this.selectionInFlight = false;
     }
   }
 
@@ -4852,27 +4566,14 @@ class MobileV2AppStore {
     let fallbackId = resolveFallbackActivatableProfileId(this.profiles);
     if (!fallbackId && this.profiles.length === 0 && hasTauriBackend()) {
       try {
-        const [configs, subs] = await Promise.all([
-          listProxyConfigs(),
-          listSubscriptions().catch(() => null),
-        ]);
-        this.profiles = mergeProxyConfigsWithSubscriptions({
-          configs,
-          subscriptions: subs,
-          previousProfiles: this.profiles,
-          activeNodeCount: this.nodes.length,
-        });
+        const [configs, settings] = await Promise.all([listProxyConfigs(), getAppConfig()]);
+        this.profiles = configs.filter(config => config.content != null || config.managedSource)
+          .map(config => projectMobileProfile(config, settings.activeProxyConfigId));
         if (this.profiles.some((p) => p.active)) {
-          await Promise.allSettled([guiState.refreshAll(), this.refreshAll()]);
-          return this.hasActiveProfile || this.profiles.some((p) => p.active);
+          await this.refreshAll();
+          return true;
         }
         fallbackId = resolveFallbackActivatableProfileId(this.profiles);
-        if (!fallbackId && subs) {
-          const syncedSub = subs.find(
-            (s) => typeof s.targetProxyConfigId === 'string' && s.targetProxyConfigId.trim().length > 0,
-          );
-          fallbackId = syncedSub?.targetProxyConfigId?.trim() || null;
-        }
       } catch {
         return false;
       }
@@ -5338,7 +5039,7 @@ class MobileV2AppStore {
 
     // Power ON must start ONLY the proxy core without auto-restoring TUN or enabling system proxy.
     if (guiState.savedTunEnabled === true && !guiState.isTunEnabled) {
-      await updateAppConfig({ tun: { enabled: false } }).catch(() => undefined);
+      await updateAppConfig({ systemProxy: { tun: { enabled: false } } }).catch(() => undefined);
     }
 
     this.userInitiatedDisconnect = false;
@@ -5568,9 +5269,13 @@ class MobileV2AppStore {
       if (target) this.showToast('已切换配置为', target.name);
       return;
     }
+    if (this.selectionInFlight) return;
+    this.profileSelectionGeneration++;
+    this.selectionInFlight = true;
     try {
       await setActiveProxyConfig(profileId);
-      await Promise.allSettled([guiState.refreshAll(), this.refreshAll()]);
+      this.profiles = this.profiles.map(p => ({ ...p, active: p.id === profileId }));
+      await this.refreshAll();
       mobileNav.closeSheet();
       const target = this.profiles.find((p) => p.id === profileId);
       if (target) this.showToast('已切换配置为', target.name);
@@ -5579,8 +5284,10 @@ class MobileV2AppStore {
         title: '切换配置失败',
         message: '应用所选配置时出现问题，已保留原有配置。',
         detail: formatMobileErrorMessage(err, '请检查配置格式是否完整'),
-        onRetry: () => this.selectProfile(profileId),
+        ...(isUnknownConfigApply(err) ? {} : { onRetry: () => this.selectProfile(profileId) }),
       });
+    } finally {
+      this.selectionInFlight = false;
     }
   }
 
@@ -5612,33 +5319,23 @@ class MobileV2AppStore {
       this.showToast('订阅已更新', profile.name);
       return;
     }
-    const progressKey = `sub-update:${profile.subscriptionId ?? profile.id}`;
-    let unlisten: UnlistenFn | null = null;
+    const progressKey = `sub-update:${profileId}`;
+    const requestId = subscriptionProgressRequestId();
+    const unlisten = await this.listenForImportProgress(requestId, progressKey, false);
     try {
-      if (profile.subscriptionId) {
-        this.beginProgressToast(progressKey, '正在加载配置文件…', null, 'fetching_config');
-        unlisten = await this.subscribeSyncProgress(
-          profile.subscriptionId,
-          progressKey,
-          'update',
-          false,
-        );
-        const synced = await syncSubscription(profile.subscriptionId);
-        if (synced && typeof synced === 'object') {
-          this.profiles = this.profiles.map((p) =>
-            p.id === profileId ? applySubscriptionReceiptToProfile(p, synced) : p,
-          );
-        }
-        await Promise.allSettled([guiState.refreshAll(), this.refreshAll()]);
-        this.completeProgressToast(progressKey, '订阅更新成功');
-      }
+      const result = await syncSubscriptionConfig(profileId, requestId);
+      this.acceptConfigReceipt(result.config);
+      checkApply(result.applyOutcome);
+      if (this.profiles.some(p => p.id === profileId && p.active)) await this.refreshAll();
+      this.completeProgressToast(progressKey, '订阅更新成功');
     } catch (err) {
       this.cancelProgressToast(progressKey);
       this.openErrorSheet({
-        title: '订阅更新失败',
-        message: '无法从服务器获取配置，已保留上次成功的版本。',
+        title: '订阅更新失败', message: '请核对已保存配置和运行状态。',
         detail: formatMobileErrorMessage(err, '请检查订阅链接与网络连通性'),
-        onRetry: () => this.updateProfileSubscription(profileId),
+        ...(isUnknownConfigApply(err)
+          ? { onRetry: () => this.refreshAll(), retryLabel: '刷新核对' }
+          : { onRetry: () => this.updateProfileSubscription(profileId) }),
       });
     } finally {
       unlisten?.();
@@ -5762,97 +5459,20 @@ class MobileV2AppStore {
     }
 
     try {
-      if (profile.subscriptionId) {
-        const existingSub = await getSubscription(profile.subscriptionId);
-        const nextProbe =
-          typeof options.probeAfterUpdate === 'boolean'
-            ? options.probeAfterUpdate
-            : existingSub.probeAfterUpdate;
-        const nextPreserveRules =
-          typeof options.preserveRules === 'boolean'
-            ? options.preserveRules
-            : existingSub.preserveRules;
-        const nextPreferProfileDns =
-          typeof options.preferProfileDns === 'boolean'
-            ? options.preferProfileDns
-            : existingSub.preferProfileDns;
-        const nextFetchSiteIcon =
-          typeof options.fetchSiteIcon === 'boolean'
-            ? options.fetchSiteIcon
-            : existingSub.fetchSiteIcon;
-
-        await upsertSubscription({
-          id: existingSub.id,
-          name: trimmedName,
-          url: trimmedUrl ?? existingSub.url,
-          enabled: existingSub.enabled,
-          kernel: existingSub.kernel,
-          format: existingSub.format,
-          targetProxyConfigId: existingSub.targetProxyConfigId ?? profile.id,
-          updateIntervalSecs: existingSub.updateIntervalSecs,
-          userAgent: options.userAgent !== undefined ? normalizedUserAgent : existingSub.userAgent,
-          useProxy:
-            typeof options.useProxy === 'boolean' ? options.useProxy : existingSub.useProxy,
-          nodeFilter:
-            options.nodeFilter !== undefined ? explicitNodeFilter : existingSub.nodeFilter,
-          websiteUrl:
-            options.websiteUrl !== undefined ? explicitWebsiteUrl : existingSub.websiteUrl,
-          ...(nextDecryptPassword !== undefined ? { decryptPassword: nextDecryptPassword } : {}),
-          ...(clearDecryptPassword ? { clearDecryptPassword: true } : {}),
-          reloadAfterUpdate:
-            typeof options.reloadAfterUpdate === 'boolean'
-              ? options.reloadAfterUpdate
-              : existingSub.reloadAfterUpdate,
-          probeAfterUpdate: nextProbe,
-          sendDeviceId:
-            typeof options.sendDeviceId === 'boolean'
-              ? options.sendDeviceId
-              : existingSub.sendDeviceId,
-          preserveRules: nextPreserveRules,
-          preferProfileDns: nextPreferProfileDns,
-          fetchSiteIcon: nextFetchSiteIcon,
-        });
-        const existingCfg = await getProxyConfig(profile.id).catch(() => null);
-        const nameChanged = Boolean(existingCfg && existingCfg.name !== trimmedName);
-        const preferDnsChanged = Boolean(
-          existingCfg &&
-            typeof options.preferProfileDns === 'boolean' &&
-            existingCfg.preferProfileDns !== nextPreferProfileDns,
-        );
-        if (existingCfg && (nameChanged || preferDnsChanged)) {
-          await upsertProxyConfig({
-            id: existingCfg.id,
-            name: trimmedName,
-            kernel: existingCfg.kernel,
-            format: existingCfg.format,
-            path: existingCfg.path,
-            content: existingCfg.content,
-            active: existingCfg.active,
-            preserveRules: nextPreserveRules,
-            preferProfileDns: nextPreferProfileDns,
-          });
-        }
-      } else {
-        const existingCfg = await getProxyConfig(profile.id);
-        await upsertProxyConfig({
-          id: existingCfg.id,
-          name: trimmedName,
-          kernel: existingCfg.kernel,
-          format: existingCfg.format,
-          path: existingCfg.path,
-          content: existingCfg.content,
-          active: existingCfg.active,
-          preserveRules:
-            typeof options.preserveRules === 'boolean'
-              ? options.preserveRules
-              : existingCfg.preserveRules,
-          preferProfileDns:
-            typeof options.preferProfileDns === 'boolean'
-              ? options.preferProfileDns
-              : existingCfg.preferProfileDns,
-        });
-      }
-      await this.refreshAll();
+      const existing = await getProxyConfig(profile.id);
+      const subscription: SubscriptionOptionsPatch | undefined = existing.subscription ? {
+        url: trimmedUrl,
+        userAgent: options.userAgent === undefined ? undefined : normalizedUserAgent ?? null,
+        useProxy: options.useProxy, nodeFilter: explicitNodeFilter, websiteUrl: explicitWebsiteUrl,
+        decryptPassword: nextDecryptPassword, clearDecryptPassword,
+        reloadAfterUpdate: options.reloadAfterUpdate, probeAfterUpdate: options.probeAfterUpdate,
+        sendDeviceId: options.sendDeviceId, fetchSiteIcon: options.fetchSiteIcon,
+      } : undefined;
+      const [saved] = await updateProxyConfig({
+        id: existing.id, expectedRevision: existing.revision, name: trimmedName,
+        subscription, preserveRules: options.preserveRules, preferProfileDns: options.preferProfileDns,
+      });
+      this.acceptConfigReceipt(saved);
       this.showToast('已保存配置修改', trimmedName);
       return true;
     } catch (err) {
@@ -6063,6 +5683,21 @@ class MobileV2AppStore {
       return false;
     }
     const cleanUrl = urlCheck.normalized;
+    if (this.uncertainImportUrls.has(cleanUrl)) {
+      this.lastActionError = '上一次应用结果尚未确认。没有重新下载或应用。';
+      return false;
+    }
+    // Check the host's durable intent before an import retry can update or
+    // download anything, including after a WebView reload.
+    if (!(DEV_DEMO_ALLOWED && this.demoMode)) {
+      const settings = await getAppConfig().catch(() => null);
+      if (!settings || settings.pendingProxyConfigActivation) {
+        this.lastActionError = settings
+          ? '上一次配置切换尚未确认。请关闭窗口并刷新核对运行状态。'
+          : '无法核对客户端保存状态，没有提交订阅导入。';
+        return false;
+      }
+    }
     const reusedSubscriptionId =
       options?.existingSubscriptionId?.trim() ||
       this.pendingImportSubscriptionByUrl.get(cleanUrl) ||
@@ -6114,6 +5749,8 @@ class MobileV2AppStore {
       this.showToast('已导入并应用配置', payload.name);
       return true;
     }
+    const selectionGeneration = this.profileSelectionGeneration;
+    const requestId = subscriptionProgressRequestId();
     let createdSubscriptionId = reusedSubscriptionId;
     const progressKey = `sub-import:${Date.now()}`;
     let unlisten: UnlistenFn | null = null;
@@ -6138,31 +5775,45 @@ class MobileV2AppStore {
           }
         }, 150);
       }
-      const sub = await upsertSubscription(payload);
-      createdSubscriptionId = sub.id;
-      this.pendingImportSubscriptionByUrl.set(payload.url, sub.id);
-      this.lastCreatedImportSubscriptionId = sub.id;
-      unlisten = await this.subscribeSyncProgress(sub.id, progressKey, 'import', true);
-      const synced = await syncSubscription(sub.id);
-      this.pendingImportSubscriptionByUrl.delete(payload.url);
-      if (this.lastCreatedImportSubscriptionId === sub.id) {
-        this.lastCreatedImportSubscriptionId = null;
+      unlisten = await this.listenForImportProgress(requestId, progressKey, true);
+      const { id: pendingId, name: displayName, preserveRules, preferProfileDns, ...subscription } = payload;
+      const result = pendingId
+        ? await (async () => {
+            const current = await getProxyConfig(pendingId);
+            if (!current.subscription || current.managedSource || current.subscription.url !== cleanUrl) {
+              throw new Error('待重试配置已变化，请核对后重新添加');
+            }
+            await updateProxyConfig({
+              id: pendingId, expectedRevision: current.revision, name: displayName,
+              subscription: { ...subscription, updateIntervalSecs: subscription.updateIntervalSecs ?? 0 },
+              preserveRules, preferProfileDns,
+            });
+            return syncSubscriptionConfig(pendingId, requestId);
+          })()
+        : await addSubscriptionConfig({
+            ...subscription, name: displayName, preserveRules, preferProfileDns, activate: false,
+          }, requestId);
+      const saved = result.config;
+      createdSubscriptionId = saved.id;
+      this.pendingImportSubscriptionByUrl.set(cleanUrl, saved.id);
+      this.lastCreatedImportSubscriptionId = saved.id;
+      if (saved.content == null || saved.subscription?.lastError) {
+        throw new Error(saved.subscription?.lastError || '订阅未返回可用配置');
       }
-      const targetId = synced?.targetProxyConfigId?.trim() || null;
-      if (
-        targetId &&
-        shouldAutoActivateImportedSubscription({
-          targetProxyConfigId: targetId,
-          profiles: this.profiles,
-          isConnected: this.isConnected,
-        })
-      ) {
-        clearProgressToastTimer();
-        this.activeImportStageLabel = '正在校验并保存配置…';
-        this.updateProgressToast(progressKey, '正在校验并保存配置…', 95, 'applying_config');
-        await setActiveProxyConfig(targetId);
+      let chosen = false;
+      if (selectionGeneration === this.profileSelectionGeneration && !this.selectionInFlight) {
+        const settings = await getAppConfig();
+        if (!settings.activeProxyConfigId || !this.isConnected) {
+          clearProgressToastTimer();
+          this.activeImportStageLabel = '正在应用配置…';
+          this.updateProgressToast(progressKey, this.activeImportStageLabel, 95, 'applying_config');
+          chosen = await this.selectImportedProfile(saved.id, selectionGeneration);
+        }
       }
-      await Promise.allSettled([guiState.refreshAll(), this.refreshAll()]);
+      this.acceptConfigReceipt(saved, chosen ? saved.id : undefined);
+      if (chosen) await this.refreshAll();
+      this.pendingImportSubscriptionByUrl.delete(cleanUrl);
+      if (this.lastCreatedImportSubscriptionId === saved.id) this.lastCreatedImportSubscriptionId = null;
       if (!inProfileAddSheet && this.isImportSubpage()) {
         mobileNav.back();
       }
@@ -6172,7 +5823,11 @@ class MobileV2AppStore {
     } catch (err) {
       clearProgressToastTimer();
       this.cancelProgressToast(progressKey);
-      if (createdSubscriptionId) {
+      if (isUnknownConfigApply(err)) {
+        this.uncertainImportUrls.add(cleanUrl);
+        this.pendingImportSubscriptionByUrl.delete(cleanUrl);
+        this.lastCreatedImportSubscriptionId = null;
+      } else if (createdSubscriptionId) {
         this.pendingImportSubscriptionByUrl.set(payload.url, createdSubscriptionId);
         this.lastCreatedImportSubscriptionId = createdSubscriptionId;
       }
@@ -6183,11 +5838,11 @@ class MobileV2AppStore {
           title: '导入订阅失败',
           message: '无法拉取或校验该订阅链接，请确认链接有效。',
           detail,
-          onRetry: () =>
-            this.importSubscriptionLink(url, name, {
-              ...options,
-              existingSubscriptionId: createdSubscriptionId,
+          ...(isUnknownConfigApply(err) ? {} : {
+            onRetry: () => this.importSubscriptionLink(url, name, {
+              ...options, existingSubscriptionId: createdSubscriptionId,
             }),
+          }),
         });
       }
       return false;
@@ -6239,16 +5894,17 @@ class MobileV2AppStore {
     try {
       this.activeImportStageLabel = '正在加载配置文件…';
       this.beginProgressToast(progressKey, '正在加载配置文件…', 32, 'fetching_config');
-      await importProxyConfig({
+      const [saved] = await importProxyConfig({
         name: displayName,
         content: trimmedContent,
-        active: true,
+        activate: true,
         ...(preserveRules !== undefined ? { preserveRules } : {}),
         ...(preferProfileDns !== undefined ? { preferProfileDns } : {}),
       });
       this.activeImportStageLabel = '正在校验并保存配置…';
       this.updateProgressToast(progressKey, '正在校验并保存配置…', 84, 'applying_config');
-      await Promise.allSettled([guiState.refreshAll(), this.refreshAll()]);
+      this.acceptConfigReceipt(saved, saved.id);
+      await this.refreshAll();
       if (!inProfileAddSheet && this.isImportSubpage()) {
         mobileNav.back();
       }
@@ -6316,19 +5972,19 @@ class MobileV2AppStore {
       return true;
     }
     try {
-      await upsertProxyConfig({
+      const [saved] = await createProxyConfig({
         name: displayName,
-        format: 'json',
         content: {
           inbounds: [],
           outbounds: [{ tag: 'direct', protocol: { type: 'direct' } }],
           route: { rules: [], final: { type: 'direct' } },
         },
-        active: shouldActivate,
+        activate: shouldActivate,
         ...(preserveRules !== undefined ? { preserveRules } : {}),
         ...(preferProfileDns !== undefined ? { preferProfileDns } : {}),
       });
-      await this.refreshAll();
+      this.acceptConfigReceipt(saved, shouldActivate ? saved.id : undefined);
+      if (shouldActivate) await this.refreshAll();
       if (shouldActivate) {
         this.showToast('已创建本地配置', displayName);
       } else {
@@ -6370,28 +6026,12 @@ class MobileV2AppStore {
       return false;
     }
     try {
-      const existing = await getSubscription(profile.subscriptionId);
-      await upsertSubscription({
-        id: existing.id,
-        name: existing.name,
-        url: existing.url,
-        enabled: existing.enabled,
-        kernel: existing.kernel,
-        format: existing.format,
-        targetProxyConfigId: existing.targetProxyConfigId ?? profile.id,
-        userAgent: existing.userAgent,
-        useProxy: existing.useProxy,
-        nodeFilter: existing.nodeFilter,
-        websiteUrl: existing.websiteUrl,
-        reloadAfterUpdate: existing.reloadAfterUpdate,
-        probeAfterUpdate: existing.probeAfterUpdate,
-        sendDeviceId: existing.sendDeviceId,
-        preserveRules: existing.preserveRules,
-        preferProfileDns: existing.preferProfileDns,
-        fetchSiteIcon: existing.fetchSiteIcon,
-        updateIntervalSecs: normalizedHours > 0 ? normalizedHours * 3600 : undefined,
+      const existing = await getProxyConfig(profile.id);
+      const [saved] = await updateProxyConfig({
+        id: existing.id, expectedRevision: existing.revision,
+        subscription: { updateIntervalSecs: normalizedHours * 3600 },
       });
-      await this.refreshAll();
+      this.acceptConfigReceipt(saved);
       this.showToast(label);
       return true;
     } catch {
@@ -7314,9 +6954,9 @@ class MobileV2AppStore {
     this.autoConnectEnabled = enabled;
     if (!this.demoMode) {
       try {
-        const updated = await updateAppConfig({ core: { autoConnect: enabled } });
+        const updated = await updateAppConfig({ startup: { autoConnect: enabled } });
         this.lastAppConfig = updated;
-        this.autoConnectEnabled = Boolean(updated.core?.autoConnect);
+        this.autoConnectEnabled = Boolean(updated.startup?.autoConnect);
       } catch (err) {
         this.autoConnectEnabled = prev;
         const msg = formatMobileErrorMessage(err, '保存自动连接设置失败');
@@ -7478,125 +7118,26 @@ class MobileV2AppStore {
       return false;
     }
 
-    const expectedDigest = pre.expectedDigest;
-    const baseDns = pre.baseDns;
-
-    if (hasTauriBackend()) {
-      const built = buildMobileDnsDraft(baseDns, input);
-      if (!built.ok) {
-        this.lastActionError = built.error;
-        this.showToast(built.error);
-        return false;
-      }
-
-      const nextDns: AppDnsConfig = {
-        enabled: built.projected.enabled,
-        config: built.projected.config,
-        dnsHijack: built.projected.dnsHijack,
-      };
-
-      try {
-        const saved = await invokeMobileSaveEffectiveDnsCas(nextDns, expectedDigest);
-        if (saved && saved.dns && typeof saved.digest === 'string' && saved.digest.trim()) {
-          this.syncEffectiveDns(saved.dns, saved.digest);
-        } else {
-          await this.refreshEffectiveDns();
-        }
-        void this.refreshProfileSettings();
-        this.showToast('DNS 设置已更新');
-        return true;
-      } catch (err) {
-        if (isDnsConflictError(err)) {
-          await this.refreshEffectiveDns();
-          const msg = 'DNS 配置已被其他页面修改，已刷新为最新配置，请确认后重新保存';
-          this.lastActionError = msg;
-          this.showToast(msg);
-          return false;
-        }
-        const msg = formatMobileErrorMessage(err, '保存 DNS 设置失败');
-        this.lastActionError = msg;
-        this.showToast(msg);
-        return false;
-      }
-    }
-
-    let latestEffectiveDns: AppDnsConfig;
-    try {
-      const latestLoaded = await loadGlobalDnsSettings();
-      latestEffectiveDns = {
-        enabled: latestLoaded.source.enabled,
-        config: latestLoaded.source.config,
-        dnsHijack: latestLoaded.source.dnsHijack,
-      };
-    } catch (err) {
-      const msg = formatMobileErrorMessage(
-        err,
-        '保存前核对最新有效 DNS 配置失败，已中止保存以避免覆盖桌面端配置',
-      );
-      this.lastActionError = msg;
-      this.showToast(msg);
-      return false;
-    }
-
-    const concurrency = checkDnsConcurrency(expectedDigest, latestEffectiveDns);
-    if (!concurrency.ok) {
-      this.syncEffectiveDns(latestEffectiveDns);
-      this.lastActionError = concurrency.error;
-      this.showToast(concurrency.error);
-      return false;
-    }
-
-    const built = buildMobileDnsDraft(baseDns, input);
+    const built = buildMobileDnsDraft(pre.baseDns, input);
     if (!built.ok) {
       this.lastActionError = built.error;
       this.showToast(built.error);
       return false;
     }
-
-    const nextAppDns: AppDnsConfig = {
-      enabled: built.projected.enabled,
-      config: built.projected.config,
-      dnsHijack: built.projected.dnsHijack,
-    };
-
     try {
-      const dnsPatch = buildMobileDnsPatch(baseDns, input);
-      if (this.isConnected) {
-        const result = (await guiApplyDnsConfig({
-          enabled: Boolean(dnsPatch.enabled),
-          config: dnsPatch.config ?? undefined,
-          dnsHijack: Boolean(dnsPatch.dnsHijack),
-        })) as Record<string, unknown> | null | undefined;
-        if (result && result.ok === false) {
-          const errObj = result.error as Record<string, unknown> | undefined;
-          const reason =
-            errObj && typeof errObj.message === 'string' && errObj.message.trim()
-              ? errObj.message.trim()
-              : '内核拒绝了 DNS 配置';
-          throw new Error(reason);
-        }
-      } else {
-        const updated = await updateAppConfig({ dns: dnsPatch });
-        this.lastAppConfig = updated;
-      }
-
-      const refreshed = await loadGlobalDnsSettings().catch(() => null);
-      if (refreshed) {
-        this.syncEffectiveDns({
-          enabled: refreshed.source.enabled,
-          config: refreshed.source.config,
-          dnsHijack: refreshed.source.dnsHijack,
-        });
-      } else {
-        this.syncEffectiveDns(nextAppDns);
-      }
-      void this.refreshProfileSettings();
+      await guiApplyDnsConfig({
+        config: built.projected.config,
+        disabled: !built.projected.enabled,
+        dnsHijack: built.projected.dnsHijack,
+        expectedDigest: pre.expectedDigest,
+      });
+      await this.refreshEffectiveDns();
       this.showToast('DNS 设置已更新');
       return true;
-    } catch (err) {
-      const msg = formatMobileErrorMessage(err, '保存 DNS 设置失败');
-      this.lastActionError = msg;
-      this.showToast(msg);
+    } catch (error) {
+      if (isDnsConflictError(error)) await this.refreshEffectiveDns();
+      this.lastActionError = formatMobileErrorMessage(error, '保存 DNS 设置失败');
+      this.showToast(this.lastActionError);
       return false;
     }
   }
@@ -7606,7 +7147,7 @@ class MobileV2AppStore {
     this.ipv6Enabled = enabled;
     if (!this.demoMode) {
       try {
-        const updated = await updateAppConfig({ tun: { dualStack: enabled } });
+        const updated = await updateAppConfig({ systemProxy: { tun: { dualStack: enabled } } });
         this.syncFromAppConfig(updated);
       } catch {
         this.ipv6Enabled = prev;
@@ -7621,16 +7162,16 @@ class MobileV2AppStore {
     if (!this.demoMode) {
       try {
         const snapshot = this.profileSettingsSnapshot ?? (await getProfileSettings().catch(() => null));
-        const currentBypass = snapshot?.settings.bypass ?? this.lastAppConfig?.bypass;
+        const currentBypass = snapshot?.settings.bypass ?? (this.lastAppConfig ? projectSettings(this.lastAppConfig).settings.bypass : undefined);
         const nextBypass = mergeBypassLanRules(currentBypass, enabled);
         if (snapshot) {
           const next = await saveProfileSettings(snapshot, { bypass: nextBypass });
           this.syncFromProfileSettings(next);
         } else {
-          const updated = await updateAppConfig({ bypass: nextBypass });
+          const updated = await updateAppConfig({ systemProxy: { bypassRules: nextBypass.rules } });
           this.lastAppConfig = updated;
-          this.tunBypassLan = readTunBypassLanFromConfig(updated.bypass);
-          this.tunCustomBypassRules = extractCustomBypassRules(updated.bypass);
+          this.tunBypassLan = readTunBypassLanFromConfig(projectSettings(updated).settings.bypass);
+          this.tunCustomBypassRules = extractCustomBypassRules(projectSettings(updated).settings.bypass);
         }
       } catch {
         this.tunBypassLan = prev;
@@ -7849,8 +7390,9 @@ class MobileV2AppStore {
   async refreshAppBypassConfig(): Promise<void> {
     if (this.demoMode || !hasTauriBackend()) return;
     try {
-      const cfg = await getMobileAppBypassConfig();
-      if (!this.appBypassSaving) {
+      const seq = this.appBypassSaveSeq;
+      const cfg = readAppBypassSelection((await getAppConfig()).systemProxy.tun);
+      if (seq === this.appBypassSaveSeq && !this.appBypassSaving) {
         this.appBypassMode = cfg.mode;
         this.selectedBypassPackages = cfg.packages;
         if (this.tunEnabled && this.appBypassAppliedFingerprint === null) {
@@ -7904,19 +7446,22 @@ class MobileV2AppStore {
     packages: string[],
     options?: { toastOnPendingTun?: boolean },
   ): Promise<void> {
+    if (!this.demoMode && !hasTauriBackend()) {
+      this.showToast('分应用代理需要宿主连接', { tone: 'error' });
+      return;
+    }
     const cleanPackages = normalizeAndroidPackages(packages);
     this.appBypassMode = mode;
     this.selectedBypassPackages = cleanPackages;
 
-    if (this.demoMode || !hasTauriBackend()) {
+    if (this.demoMode) {
       if (browser) {
         try {
-          localStorage.setItem(PREF_BYPASS_MODE_KEY, mode);
-          localStorage.setItem(PREF_BYPASS_APPS_KEY, JSON.stringify(cleanPackages));
+          localStorage.setItem(DEMO_BYPASS_PREF, JSON.stringify({ appBypassMode: mode, appBypassPackages: cleanPackages }));
         } catch {}
       }
       if (options?.toastOnPendingTun && !this.tunEnabled) {
-        if (mode === 'proxy' && cleanPackages.length === 0) {
+        if (mode === 'whitelist' && cleanPackages.length === 0) {
           this.showToast('请至少选择 1 个应用后生效', { tone: 'info' });
         } else {
           this.showToast('已保存，开启 TUN 后生效', { tone: 'info' });
@@ -7989,7 +7534,7 @@ class MobileV2AppStore {
   }
 
   async applyAppBypassRules(options?: { silentIfPendingTun?: boolean }): Promise<boolean> {
-    if (this.appBypassApplying) return false;
+    if (this.appBypassApplying || (!this.demoMode && !hasTauriBackend())) return false;
     if (this.appBypassRequiresSelection) {
       this.showToast('「经过代理」模式请至少选择 1 个应用后生效', { tone: 'error' });
       return false;
@@ -8011,14 +7556,12 @@ class MobileV2AppStore {
 
     this.appBypassApplying = true;
     try {
-      // Ensure latest in-memory selection is persisted before rebuilding TUN.
-      await saveMobileAppBypassConfig(this.appBypassMode, this.selectedBypassPackages, false);
-      const res = await applyMobileAppBypassRules();
+      const res = await saveMobileAppBypassConfig(this.appBypassMode, this.selectedBypassPackages, true);
       if (res.applied) {
         this.appBypassPendingApply = false;
         this.appBypassAppliedFingerprint = computeAppBypassFingerprint(
-          this.appBypassMode,
-          this.selectedBypassPackages,
+          res.config.mode,
+          res.config.packages,
         );
         await Promise.allSettled([guiState.refreshTunStatus()]);
         this.showToast(res.message || '已应用分应用规则', { tone: 'success' });

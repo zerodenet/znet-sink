@@ -246,7 +246,7 @@ class ZNetVpnService : VpnService() {
         }
         Log.i(
             "ZNetVpnService",
-            "$contextLabel per-app policy: mode=${NativeVpnPolicy.normalizeBypassMode(bypassMode)} " +
+            "$contextLabel per-app policy: mode=$bypassMode " +
                 "allowed=${appliedAllowed.size}${if (appliedAllowed.isNotEmpty()) " $appliedAllowed" else ""} " +
                 "disallowed=${appliedDisallowed.size}${if (appliedDisallowed.isNotEmpty()) " $appliedDisallowed" else ""}",
         )

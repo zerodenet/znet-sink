@@ -10,10 +10,10 @@ export async function inventory(gateway:TrafficGateway,limit:number,alive:()=>bo
         if(!alive())throw new Error('统计读取已取消');
         const query:TrafficQuery={offset,limit};
         if(includeHost)query.include_host_interfaces=true;
-        if(first){query.expected_core_instance_id=first.core_instance_id;query.expected_config_revision=first.config_revision;query.expected_registry_revision=first.registry_revision;}
+        if(first){query.expected_core_instance_id=first.core_instance_id;query.expected_registry_revision=first.registry_revision;}
         const page=await gateway.page(query);
         if(!first)first=page;
-        if(page.core_instance_id!==first.core_instance_id||page.config_revision!==first.config_revision||page.registry_revision!==first.registry_revision||page.total!==first.total)throw {code:'conflict',message:'统计库存分页期间发生变化'};
+        if(page.core_instance_id!==first.core_instance_id||page.registry_revision!==first.registry_revision||page.total!==first.total)throw {code:'conflict',message:'统计库存分页期间发生变化'};
         if(page.total>MAX_SCOPES||page.scopes.length>limit)throw new Error('统计库存超出客户端有界读取上限');
         for(const row of page.scopes){if(row.scope.kind==='host_interface'&&!includeHost)throw new Error('内核返回未协商的宿主网卡统计');const key=scopeKey(row.scope);if(keys.has(key))throw new Error('统计分页含重复身份');keys.add(key);scopes.push(row);}
         if(page.next_offset===null){if(scopes.length!==first.total)throw new Error('统计库存分页不完整');return {...first,scopes,next_offset:null};}

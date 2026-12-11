@@ -1,5 +1,5 @@
-import { removalConfirmed, removalInput } from '$lib/features/profile-removal/types';
-import type { RemovalAction, RemovalGateway, RemovalPreview, RemovalResult } from '$lib/features/profile-removal/types';
+import { removalConfirmed, removalInput } from './types.ts';
+import type { RemovalAction, RemovalGateway, RemovalPreview, RemovalResult } from './types.ts';
 export interface RemovalView { targetId: string | null; preview: RemovalPreview | null; loading: boolean; busy: boolean; error: unknown; result: RemovalResult | null; unconfirmed: boolean }
 export class RemovalSession {
   view: RemovalView = { targetId: null, preview: null, loading: false, busy: false, error: null, result: null, unconfirmed: false };

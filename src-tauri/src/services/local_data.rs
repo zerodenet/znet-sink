@@ -27,9 +27,7 @@ pub struct LocalDataSummary {
 }
 
 pub(crate) fn summary(state: &AppState) -> AppResult<LocalDataSummary> {
-    let log_limit = super::common::lock(state.app_config(), "app_config")?
-        .logs
-        .max_entries;
+    let log_limit = state.get_app_config()?.logs.max_entries;
     Ok(LocalDataSummary {
         sampled_at_unix_ms: super::common::now_unix_ms().to_string(),
         stores: vec![

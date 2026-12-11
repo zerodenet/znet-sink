@@ -10,68 +10,47 @@ use std::{
 #[test]
 fn exit_persists_tun_off_for_next_launch_without_losing_network_settings() {
     use crate::models::app_config::AppConfig;
-    use crate::services::app_config_store;
-
-    for intent in [Some(true), None, Some(false)] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("app-config.json");
+    use crate::state::app_state::AppState;
+    for intent in [true, false] {
         let mut config = AppConfig::default();
-        config.tun.enabled = intent;
-        config.tun.addr = "10.77.0.1/24".into();
-        config.tun.mask = "255.255.255.0".into();
-        config.tun.mtu = 1280;
-        config.core.auto_connect = false;
-        config.core.cleanup_proxy_on_exit = false;
-        config.dns.enabled = false;
-        config
-            .client_edits
-            .as_mut()
-            .unwrap()
-            .insert("tun.mtu".into(), json!(1400));
-        // Live AppState has already passed the store's load normalization.
-        crate::services::bypass::normalize(&mut config).unwrap();
-        app_config_store::save(&path, &config).unwrap();
-        let mut expected = config.clone();
-        expected.tun.enabled = Some(false);
-
-        super::clear_saved_tun_intent(&mut config, &path).unwrap();
-        assert_eq!(config, expected);
-        let loaded = app_config_store::load_or_default(&path).unwrap();
+        config.system_proxy.tun.enabled = intent;
+        config.system_proxy.tun.addr = "10.77.0.1/24".into();
+        config.system_proxy.tun.mtu = 1280;
+        let state = AppState::new(config.clone());
+        let mut expected = config;
+        expected.system_proxy.tun.enabled = false;
+        super::clear_saved_tun_intent(&state).unwrap();
+        assert_eq!(state.get_app_config().unwrap(), expected);
+        let loaded = state.db().load_all().unwrap().app_config;
         assert_eq!(loaded, expected);
-        // Even an imported TUN block cannot activate capture on startup;
-        // composition strips it and restoration sees the saved OFF intent.
-        let source = json!({"runtime":{"tun":{"enabled":true,"addr":"10.99.0.1/24"}}});
+        let source = json!({"route":{"rules":[],"final":{"type":"direct"}},"runtime":{"tun":{"enabled":true,"addr":"10.99.0.1/24"}}});
         let original = source.clone();
-        let (app, resolved) =
-            crate::configuration::local_edits::resolve(&loaded, Some("imported"), &source).unwrap();
-        let candidate = crate::configuration::composition::finalize(
+        let candidate = crate::configuration::compose::build_protected_runtime_config(
+            &loaded,
             &source,
-            resolved,
-            &crate::configuration::composition::Inputs {
-                source_profile_id: Some("imported".into()),
-                app,
-                supports_tolerance: false,
-                selections: Default::default(),
-            },
+            state.db().data_dir(),
+            None,
         )
         .unwrap();
-        assert!(candidate.config.pointer("/runtime/tun").is_none());
+        assert!(candidate.kernel_config.pointer("/runtime/tun").is_none());
         assert_eq!(source, original);
-        let bytes = std::fs::read(&path).unwrap();
-        super::clear_saved_tun_intent(&mut config, &path).unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        super::clear_saved_tun_intent(&state).unwrap();
+        assert_eq!(state.db().load_all().unwrap().app_config, expected);
     }
 }
 
 #[test]
 fn exit_does_not_claim_saved_tun_off_when_storage_fails() {
-    let dir = tempfile::tempdir().unwrap();
     let mut config = crate::models::app_config::AppConfig::default();
-    config.tun.enabled = Some(true);
-    let previous = config.clone();
-    // A directory cannot be used as the configuration file.
-    assert!(super::clear_saved_tun_intent(&mut config, dir.path()).is_err());
-    assert_eq!(config, previous);
+    config.system_proxy.tun.enabled = true;
+    let state = crate::state::app_state::AppState::new(config.clone());
+    let path = crate::services::app_database::database_path(state.db().data_dir());
+    rusqlite::Connection::open(path).unwrap().execute_batch(
+        "CREATE TRIGGER reject_save BEFORE INSERT ON app_config BEGIN SELECT RAISE(ABORT, 'storage failure'); END;"
+    ).unwrap();
+    assert!(super::clear_saved_tun_intent(&state).is_err());
+    assert_eq!(state.get_app_config().unwrap(), config);
+    assert_eq!(state.db().load_all().unwrap().app_config, config);
 }
 
 #[tokio::test]
@@ -118,7 +97,7 @@ async fn shutdown_checks_owned_peer_does_not_replay_and_confirms_stopped_state()
                 if writeln!(
                     writer,
                     "{}",
-                    json!({"api_id":"zero.api.v1","id":request["id"],"ok":true,"result":result})
+                    json!({"api_id":zero_api::API_ID,"id":request["id"],"ok":true,"result":result})
                 )
                 .is_err()
                 {

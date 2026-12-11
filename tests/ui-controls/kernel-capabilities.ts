@@ -8,7 +8,7 @@ export function capabilityFixture(): GuiZeroCapabilities {
   return { available: true, features: [], buildFeatures: [], globalLimitations: [],
     errorCodes: [], permissions: [], adapters: [], sinks: [],
     contracts: { capabilities: { current: 1, minimumSupported: 1 },
-      controlApi: { current: 1, minimumSupported: 1 }, configSchema: { current: 1, minimumSupported: 1 },
+      controlApi: { current: 2, minimumSupported: 2 }, configSchema: { current: 1, minimumSupported: 1 },
       errorCodes: { current: 1, minimumSupported: 1 } },
     protocols: old ? [] : [{ name: 'wireguard', status: 'experimental', compiled,
       compatibilityBaseline: 'gotatun_v0.9.2', inboundTcp: compiled, inboundUdp: compiled,

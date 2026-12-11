@@ -1,4 +1,5 @@
-use super::*;
+#[cfg(target_os = "macos")]
+use super::{active_network_services, run_networksetup_output, AppResult, ProxyBackup};
 
 pub(super) fn parse(output: &str) -> Vec<String> {
     output

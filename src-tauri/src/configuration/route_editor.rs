@@ -1,617 +1,574 @@
-//! Fixed local route-rule previews. No IPC, process, TUN or proxy-retarget IO.
-use super::{native_validation, route_rules, workspace};
-use crate::{
-    errors::{AppError, AppResult},
-    models::{
-        app_config::AppConfig, proxy_config::ProxyConfigProfile, route_editor::*,
-        subscription::SubscriptionProfile,
-    },
-    services::{
-        app_config_store,
-        app_database::workspace_recovery,
-        common::{lock, now_unix_ms},
-        domain_store,
-        file_history::{self, Domain},
-    },
-    state::app_state::AppState,
-};
-use serde_json::{json, Value};
-use std::{
-    collections::BTreeMap,
-    sync::Mutex,
-    time::{Duration, Instant},
-};
+//! Direct route-rule editor operating directly on `ProxyConfig.content.route`.
+//!
+//! Eliminates `AppConfig.profile_edits[id].routeRules`, `ruleSetReferences`,
+//! and `sourceDigest`. Route display, editing, persistence, and runtime
+//! execution all read from the exact same `ProxyConfig.content.route` object.
 
-const SCOPE: &str =
-    "原生来源与路由规则 schema、引用校验；本地保存待应用，不证明完整运行组合、协议或平台可用";
-const MAX_PLANS: usize = 4;
-const MAX_ROWS: usize = 1000;
-const MAX_BYTES: usize = 16 * 1024 * 1024;
-const TTL: Duration = Duration::from_secs(300);
-#[derive(Default)]
-pub(crate) struct Owner {
-    plans: Mutex<BTreeMap<String, Prepared>>,
-    #[cfg(test)]
-    fail_after_write: std::sync::atomic::AtomicBool,
-    #[cfg(test)]
-    after_publish: Mutex<Option<fn(&AppState)>>,
-}
-struct Prepared {
-    binding: workspace::Binding,
-    next_app: AppConfig,
-    plan: Plan,
-    status: Status,
-    deadline: Instant,
-}
-struct Context {
-    profile: ProxyConfigProfile,
-    app: AppConfig,
-    binding: workspace::Binding,
-}
-fn failure(code: &'static str, message: &str) -> AppError {
-    AppError {
-        code,
-        message: message.into(),
-        details: None,
-    }
-}
-fn conflict() -> AppError {
-    failure(
-        "route_editor_conflict",
-        "来源、关系、设置、规则或实例已变化；草稿保留，请明确刷新后重新预览",
-    )
-}
-fn storage() -> AppError {
-    failure(
-        "route_editor_storage",
-        "路由规则本地材料读取失败；草稿保留，请核对存储状态",
-    )
-}
-fn readonly() -> AppError {
-    failure(
-        "route_editor_read_only",
-        "此来源不能在路由规则编辑器修改；请到来源管理或配置工作区查看原因",
-    )
-}
-fn validate_id(id: &str) -> AppResult<()> {
-    if id.is_empty() || id.len() > 512 || id.chars().any(char::is_control) {
-        return Err(conflict());
-    }
-    Ok(())
-}
-fn admission<'a>(
-    profile: &ProxyConfigProfile,
-    subscriptions: &[SubscriptionProfile],
-) -> Option<&'a str> {
-    if profile.managed_source.is_some()
-        || subscriptions.iter().any(|s| {
-            s.target_proxy_config_id.as_deref() == Some(&profile.id) && s.managed_source.is_some()
-        })
-    {
-        Some("此配置由插件托管；普通路由编辑器不读取或修改正文，请到来源插件管理")
-    } else if profile.content.is_none() {
-        Some("此来源没有普通可读正文；受保护或路径材料不在此入口读取")
-    } else if profile.kernel != "zero" {
-        Some("此入口只支持 Zero 原生配置")
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::{json, Value};
+use zero_config::RouteActionConfig;
+
+use crate::configuration::runtime_apply::{self, ApplyTrigger};
+use crate::configuration::{route_integrity, targets};
+use crate::errors::{AppError, AppResult};
+use crate::models::proxy_config::{ProxyRuleSet, ProxyRuleSetSource};
+use crate::models::route_editor::{
+    RouteEditorSnapshot, RouteRuleRow, SaveRoutesInput, SaveRoutesOutcome,
+};
+use crate::services::common::now_unix_ms;
+use crate::services::{rule_artifact, subscription_parser};
+use crate::state::app_state::AppState;
+
+const MAX_ROUTE_RULES: usize = 2000;
+
+/// Build a route-editor snapshot directly from `ProxyConfig.content.route`
+/// paired with the unified target catalog for that exact `config_id`.
+pub fn snapshot(state: &AppState, config_id: &str) -> AppResult<RouteEditorSnapshot> {
+    let app = state.get_app_config()?;
+    let config = state
+        .get_proxy_config(config_id)?
+        .ok_or_else(|| AppError::not_found("proxy_config", config_id.to_string()))?;
+    let builtins = state.get_builtin_rule_sets()?;
+
+    let read_only_reason = if config.is_managed() {
+        Some("插件托管配置禁止直接修改路由规则".to_string())
+    } else if config.content.is_none() {
+        Some("配置尚未获取有效内容，请先更新订阅".to_string())
     } else {
         None
-    }
-}
-fn source_guard(source: &Value) -> AppResult<()> {
-    // The typed native gate rejects dependency paths before RuntimeConfig::parse.
-    native_validation::validate_text(&source.to_string()).map(|_| ())
-}
-fn token(context: &Context) -> AppResult<String> {
-    workspace::digest(&(&context.profile.id, &context.binding))
-}
-fn context(state: &AppState, id: &str) -> AppResult<Context> {
-    validate_id(id)?;
-    let profiles = lock(state.proxy_configs(), "proxy_config")?;
-    let subs = lock(state.subscriptions(), "subscription")?;
-    let profile = profiles.iter().find(|p| p.id == id).ok_or_else(conflict)?;
-    // No source clone, projection or temporary DTO before source admission.
-    if admission(profile, &subs).is_some() {
-        return Err(readonly());
-    }
-    workspace::ensure_unblocked(state, id)?;
-    source_guard(profile.content.as_ref().ok_or_else(readonly)?)?;
-    let rules = lock(state.rule_sets(), "rule_set")?;
-    let app = lock(state.app_config(), "app_config")?;
-    let snapshot = state.client_core_snapshot();
-    if snapshot.scope_generation.0 == 0 || snapshot.scope_generation.0 > 9_007_199_254_740_991 {
-        return Err(conflict());
-    }
-    let dir = workspace::recovery::directory(state)?;
-    let app_file = file_history::acquire(&dir.join("app-config.json"), Domain::AppConfig)
-        .map_err(|_| storage())?;
-    let rules_file = file_history::acquire(&dir.join("rule-sets.json"), Domain::RuleSets)
-        .map_err(|_| storage())?;
-    if app_config_store::read_current_locked(&app_file).map_err(|_| storage())? != *app
-        || workspace::digest(
-            &domain_store::read_rule_sets_locked(&rules_file).map_err(|_| storage())?,
-        )? != workspace::digest(&*rules)?
-    {
-        return Err(conflict());
-    }
-    let binding = workspace::Binding {
-        host_session_id: state.host_session_id()?.into(),
-        domain_epoch: workspace_recovery::current_epoch(&dir).map_err(|_| storage())?,
-        app_history: app_file.token().map_err(|_| storage())?,
-        rules_history: rules_file.token().map_err(|_| storage())?,
-        scope: snapshot.scope,
-        generation: snapshot.scope_generation.0,
-        source_digest: workspace::digest(profile)?,
-        graph_digest: workspace::digest(&(&*profiles, &*subs))?,
-        app_digest: workspace::digest(&*app)?,
-        rules_digest: workspace::digest(&*rules)?,
     };
-    Ok(Context {
-        profile: profile.clone(),
-        app: app.clone(),
-        binding,
+
+    let content = config.content.as_ref();
+    let rules = extract_route_rows(content);
+    let final_action = content
+        .and_then(|c| c.pointer("/route/final"))
+        .cloned()
+        .unwrap_or_else(|| json!({ "type": "direct" }));
+    let catalog = targets::catalog_for_config(&app, Some(&config));
+
+    Ok(RouteEditorSnapshot {
+        config_id: config.id,
+        config_name: config.name,
+        revision: config.revision,
+        read_only_reason,
+        rules,
+        final_action,
+        targets: catalog.targets,
+        target_conflicts: catalog.conflicts,
+        rule_sets: config.rule_sets,
+        user_rule_sets: app.user_rule_sets,
+        builtin_rule_sets: builtins,
     })
 }
-fn overlay<'a>(app: &'a AppConfig, id: &str) -> Option<&'a Value> {
-    app.profile_edits.get(id).and_then(|e| e.get("routeRules"))
-}
-fn source_rows(source: &Value) -> AppResult<Vec<Row>> {
-    source
-        .pointer("/route/rules")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .enumerate()
-        .map(|(index, rule)| {
-            Ok(Row {
-                id: format!("source-{index}-{}", workspace::digest(rule)?),
-                enabled: true,
-                rule_json: workspace::pretty(rule)?,
-            })
-        })
-        .collect()
-}
-fn overlay_rows(value: &Value) -> AppResult<Vec<Row>> {
-    route_rules::validate(value)?;
-    value["rows"]
-        .as_array()
-        .ok_or_else(conflict)?
-        .iter()
-        .map(|r| {
-            Ok(Row {
-                id: r["id"].as_str().ok_or_else(conflict)?.into(),
-                enabled: r["enabled"].as_bool().ok_or_else(conflict)?,
-                rule_json: workspace::pretty(&r["rule"])?,
-            })
-        })
-        .collect()
-}
-pub(crate) fn snapshot(
-    state: &AppState,
-    profile_id: &str,
-    from_source: bool,
-) -> AppResult<Snapshot> {
-    validate_id(profile_id)?;
-    {
-        let profiles = lock(state.proxy_configs(), "proxy_config")?;
-        let subs = lock(state.subscriptions(), "subscription")?;
-        let profile = profiles
+
+/// Validate and save route changes directly into `ProxyConfig.content.route`.
+///
+/// - Uses optimistic concurrency (`expected_revision`) in SQLite.
+/// - Attaches any newly referenced read-only built-in rule sets to
+///   `ProxyConfig.rule_sets`.
+/// - If the edited config is currently active and Zero is running, triggers
+///   the single `runtime_apply::apply_active` path.
+pub async fn save(state: &AppState, input: SaveRoutesInput) -> AppResult<SaveRoutesOutcome> {
+    if input.rules.len() > MAX_ROUTE_RULES {
+        return Err(AppError::invalid_argument(format!(
+            "route rules exceed maximum limit of {MAX_ROUTE_RULES}"
+        )));
+    }
+
+    let mut config = state
+        .get_proxy_config(&input.config_id)?
+        .ok_or_else(|| AppError::not_found("proxy_config", input.config_id.clone()))?;
+
+    if config.is_managed() {
+        return Err(AppError::invalid_argument(
+            "cannot edit route rules of a plugin-managed proxy configuration",
+        ));
+    }
+
+    let mut content = config.content.clone().ok_or_else(|| {
+        AppError::invalid_argument("proxy configuration has no content to edit routes on")
+    })?;
+
+    let builtins = state.get_builtin_rule_sets()?;
+    let mut rule_sets = config.rule_sets.clone();
+
+    // Attach requested built-in rule sets (read-only) if not already declared.
+    for builtin_id in &input.attach_builtin_rule_set_ids {
+        let builtin = builtins
             .iter()
-            .find(|p| p.id == profile_id)
-            .ok_or_else(conflict)?;
-        let reason = admission(profile, &subs).or_else(|| {
-            source_guard(profile.content.as_ref()?).err().map(|_| {
-                "来源的 schema、引用或文件依赖不适合此入口；规则集与 GeoIP 依赖不会在此读取"
-            })
-        });
-        if let Some(reason) = reason {
-            return Ok(Snapshot {
-                profile_id: profile.id.clone(),
-                profile_name: profile.name.clone(),
-                binding: None,
-                read_only_reason: Some(reason.into()),
-                stale_reason: None,
-                has_local_overlay: false,
-                rows: vec![],
-                targets: vec![],
-                source_updated_at_unix_ms: profile.updated_at_unix_ms.to_string(),
-                validation_scope: SCOPE.into(),
-                pending_apply: true,
+            .find(|b| b.id == *builtin_id)
+            .ok_or_else(|| AppError::not_found("builtin_rule_set", builtin_id.clone()))?;
+        if !rule_sets.iter().any(|rs| rs.tag == builtin.id) {
+            rule_sets.push(ProxyRuleSet {
+                tag: builtin.id.clone(),
+                name: builtin.name.clone(),
+                source: ProxyRuleSetSource::Builtin {
+                    id: builtin.id.clone(),
+                },
+                read_only: true,
+                etag: None,
+                last_modified: None,
+                raw_sha256: None,
+                artifact_sha256: Some(builtin.artifact_sha256.clone()),
+                entry_count: Some(builtin.entry_count),
+                last_checked_at_unix_ms: Some(builtin.updated_at_unix_ms),
+                last_updated_at_unix_ms: Some(builtin.updated_at_unix_ms),
+                last_error: None,
             });
         }
     }
-    snapshot_from(context(state, profile_id)?, from_source)
-}
-fn snapshot_from(current: Context, from_source: bool) -> AppResult<Snapshot> {
-    let profile_id = current.profile.id.as_str();
-    let source = current.profile.content.as_ref().ok_or_else(readonly)?;
-    let saved = overlay(&current.app, profile_id);
-    let stale = saved.is_some_and(|v| {
-        v["sourceDigest"].as_str() != route_rules::source_digest(source).ok().as_deref()
-    });
-    let rows = if !from_source {
-        saved
-            .map(overlay_rows)
-            .transpose()?
-            .unwrap_or(source_rows(source)?)
+
+    let app = state.get_app_config()?;
+    let catalog = targets::catalog_for_config(&app, Some(&config));
+    validate_route_rows(&input.rules, &catalog)?;
+    validate_final_action(&input.final_action, &catalog)?;
+
+    // Write rules directly into `content.route`.
+    let root = content
+        .as_object_mut()
+        .ok_or_else(|| AppError::invalid_argument("proxy config content must be a JSON object"))?;
+    let route = root
+        .entry("route".to_string())
+        .or_insert_with(|| json!({ "rule_sets": [], "rules": [], "final": { "type": "direct" } }))
+        .as_object_mut()
+        .ok_or_else(|| AppError::invalid_argument("route must be a JSON object"))?;
+
+    let mut stored_rules = Vec::with_capacity(input.rules.len());
+    for row in &input.rules {
+        let mut rule_obj = row
+            .rule
+            .as_object()
+            .ok_or_else(|| AppError::invalid_argument("each route rule must be a JSON object"))?
+            .clone();
+        if row.enabled {
+            rule_obj.remove("disabled");
+        } else {
+            rule_obj.insert("disabled".to_string(), Value::Bool(true));
+        }
+        stored_rules.push(Value::Object(rule_obj));
+    }
+    route.insert("rules".to_string(), Value::Array(stored_rules));
+    route.insert("final".to_string(), input.final_action.clone());
+
+    // Build candidate `route.rule_sets` entries for validation & integrity check.
+    let mut candidate_for_check = content.clone();
+    {
+        let mut rs_entries = Vec::new();
+        let mut seen_tags: BTreeSet<String> = BTreeSet::new();
+        for rs in &rule_sets {
+            if let Some(sha) = &rs.artifact_sha256 {
+                let path = rule_artifact::verify_cached_artifact(state.db().data_dir(), sha)?;
+                rs_entries.push(json!({
+                    "tag": rs.tag,
+                    "type": "file",
+                    "format": "zrs",
+                    "path": path.to_string_lossy(),
+                }));
+                seen_tags.insert(rs.tag.clone());
+            }
+        }
+        // Include verified client-owned rule sets so profile route rules can
+        // reference them cleanly without copying them into ProxyConfig.
+        for rs in &app.user_rule_sets {
+            if seen_tags.contains(&rs.tag) {
+                continue;
+            }
+            if let Some(sha) = &rs.artifact_sha256 {
+                if let Ok(path) = rule_artifact::verify_cached_artifact(state.db().data_dir(), sha)
+                {
+                    rs_entries.push(json!({
+                        "tag": rs.tag,
+                        "type": "file",
+                        "format": "zrs",
+                        "path": path.to_string_lossy(),
+                    }));
+                    seen_tags.insert(rs.tag.clone());
+                }
+            }
+        }
+        // Keep any inline/file rule_sets already present in content that aren't in `rule_sets`.
+        let managed_tags: BTreeSet<&str> = rule_sets.iter().map(|r| r.tag.as_str()).collect();
+        if let Some(existing_arr) = content
+            .pointer("/route/rule_sets")
+            .and_then(Value::as_array)
+        {
+            for item in existing_arr {
+                if item
+                    .get("tag")
+                    .and_then(Value::as_str)
+                    .is_none_or(|t| !managed_tags.contains(t) && !seen_tags.contains(t))
+                {
+                    rs_entries.push(item.clone());
+                }
+            }
+        }
+        candidate_for_check["route"]["rule_sets"] = Value::Array(rs_entries);
+    }
+
+    // Validate only enabled rules for Zero syntax & route_integrity.
+    strip_disabled_rules_for_runtime(&mut candidate_for_check);
+    route_integrity::validate(&candidate_for_check)?;
+
+    config.content = Some(content);
+    config.rule_sets = rule_sets;
+    config.capabilities = subscription_parser::inspect_capabilities(config.content.as_ref());
+    config.updated_at_unix_ms = now_unix_ms();
+
+    state
+        .db()
+        .upsert_proxy_config(&mut config, Some(input.expected_revision), false)?;
+    state.sync_memory_from_db()?;
+
+    let is_active =
+        state.get_app_config()?.active_proxy_config_id.as_deref() == Some(config.id.as_str());
+
+    let apply_outcome = if is_active {
+        Some(runtime_apply::apply_active(state, ApplyTrigger::RouteEdited).await?)
     } else {
-        source_rows(source)?
+        None
     };
-    if rows.len() > MAX_ROWS || serde_json::to_vec(&rows).map_err(|_| storage())?.len() > MAX_BYTES
-    {
-        return Err(failure(
-            "route_editor_budget",
-            "规则数量或正文超过此编辑器预算；请使用配置工作区",
-        ));
-    }
-    let mut targets = vec![
-        Target {
-            kind: "direct",
-            tag: None,
-            label: "直连".into(),
-        },
-        Target {
-            kind: "reject",
-            tag: None,
-            label: "拒绝".into(),
-        },
-    ];
-    // The native parser materializes canonical endpoints into the actual
-    // outbound namespace; raw outbounds alone would omit these valid targets.
-    // source_guard above has already denied all filesystem dependencies.
-    let native = zero_config::RuntimeConfig::parse(&source.to_string())
-        .map_err(|_| failure("route_editor_validation", "原生路由目标校验失败；来源保留"))?;
-    for tag in native
-        .outbounds
-        .iter()
-        .map(|v| &v.tag)
-        .chain(native.outbound_groups.iter().map(|v| &v.tag))
-    {
-        targets.push(Target {
-            kind: "route",
-            tag: Some(tag.clone()),
-            label: tag.clone(),
-        });
-    }
-    Ok(Snapshot {
-        profile_id: current.profile.id.clone(),
-        profile_name: current.profile.name.clone(),
-        binding: (!stale || from_source)
-            .then(|| token(&current))
-            .transpose()?,
-        read_only_reason: None,
-        stale_reason: (stale && !from_source)
-            .then(|| "来源已更新；旧覆盖仅供历史查看，请明确使用当前来源重新编辑或恢复来源".into()),
-        has_local_overlay: saved.is_some(),
-        rows,
-        targets,
-        source_updated_at_unix_ms: current.profile.updated_at_unix_ms.to_string(),
-        validation_scope: SCOPE.into(),
-        pending_apply: true,
+
+    let applied = apply_outcome
+        .as_ref()
+        .is_some_and(|o| o.status == runtime_apply::ApplyStatus::Succeeded);
+
+    Ok(SaveRoutesOutcome {
+        config_id: config.id,
+        revision: config.revision,
+        applied,
+        apply_outcome,
     })
 }
-fn ensure_unblocked(owner: &Owner, id: &str) -> AppResult<()> {
-    if lock(&owner.plans, "route_editor")?
-        .values()
-        .any(|p| p.plan.profile_id == id && p.status.state == "submitted_unknown")
+
+/// Remove rules marked `"disabled": true` when composing final Zero runtime JSON.
+pub(crate) fn strip_disabled_rules_for_runtime(config: &mut Value) {
+    if let Some(rules) = config
+        .pointer_mut("/route/rules")
+        .and_then(Value::as_array_mut)
     {
-        return Err(failure(
-            "route_editor_unknown",
-            "原规则保存结果未确认；请只读核对原操作，不会重放或建立替代提交",
-        ));
-    }
-    Ok(())
-}
-fn random_id() -> AppResult<String> {
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).map_err(|_| storage())?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
-}
-pub(crate) fn preview(state: &AppState, input: PreviewInput) -> AppResult<Plan> {
-    ensure_unblocked(state.route_editor(), &input.profile_id)?;
-    let current = context(state, &input.profile_id)?;
-    if token(&current)? != input.binding {
-        return Err(conflict());
-    }
-    if input.rows.len() > MAX_ROWS
-        || serde_json::to_vec(&input.rows)
-            .map_err(|_| storage())?
-            .len()
-            > MAX_BYTES
-    {
-        return Err(failure(
-            "route_editor_budget",
-            "规则数量或正文超过此编辑器预算",
-        ));
-    }
-    let mut next = current.app.clone();
-    let edits = next
-        .profile_edits
-        .entry(input.profile_id.clone())
-        .or_default();
-    let canonical;
-    if input.mode == Mode::RestoreSource {
-        if !input.rows.is_empty() {
-            return Err(conflict());
+        rules.retain(|rule| {
+            !rule
+                .get("disabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        });
+        for rule in rules.iter_mut() {
+            if let Some(obj) = rule.as_object_mut() {
+                obj.remove("disabled");
+            }
         }
-        edits.remove("routeRules");
-        canonical = vec![];
-    } else {
-        let rows = input
-            .rows
-            .iter()
-            .map(|r| {
-                let rule: Value = serde_json::from_str(&r.rule_json).map_err(|_| {
-                    failure("route_editor_validation", "规则 JSON 不合法；草稿保留")
-                })?;
-                // Validate original text first: duplicate native fields must not be erased by Value.
-                serde_json::from_str::<zero_config::RouteRuleConfig>(&r.rule_json).map_err(
-                    |_| failure("route_editor_validation", "规则字段或类型不合法；草稿保留"),
-                )?;
-                Ok(json!({"id":r.id,"enabled":r.enabled,"rule":rule}))
-            })
-            .collect::<AppResult<Vec<_>>>()?;
-        let source = current.profile.content.as_ref().ok_or_else(readonly)?;
-        let metadata =
-            json!({"version":1,"sourceDigest":route_rules::source_digest(source)?,"rows":rows});
-        route_rules::apply(source, &metadata)?;
-        // The preview confirms the exact submitted text; canonical Value is
-        // persisted separately and the later snapshot may pretty-print it.
-        canonical = input.rows.clone();
-        edits.insert("routeRules".into(), metadata);
     }
-    if next
-        .profile_edits
-        .get(&input.profile_id)
-        .is_some_and(BTreeMap::is_empty)
-    {
-        next.profile_edits.remove(&input.profile_id);
-    }
-    // Validate the same explicit source/global/profile edits consumed on apply,
-    // without loading public rule-set artifacts or any source dependency path.
-    let (_, edited) = super::local_edits::resolve(
-        &next,
-        Some(&input.profile_id),
-        current.profile.content.as_ref().ok_or_else(readonly)?,
-    )
-    .map_err(|_| {
-        failure(
-            "route_editor_validation",
-            "客户端配置覆盖校验失败；请检查覆盖和引用，草稿保留",
-        )
-    })?;
-    source_guard(&edited)?;
-    if token(&context(state, &input.profile_id)?)? != input.binding {
-        return Err(conflict());
-    }
-    let id = random_id()?;
-    let plan = Plan {
-        plan_id: id.clone(),
-        profile_id: input.profile_id,
-        mode: input.mode,
-        rows: canonical,
-        expires_at_unix_ms: now_unix_ms()
-            .saturating_add(TTL.as_millis() as u64)
-            .to_string(),
-        state: "prepared",
-        notice: "仅保存当前配置的客户端规则覆盖；来源不变，运行生效需另行进入工作区预检与应用"
-            .into(),
+}
+
+fn extract_route_rows(content: Option<&Value>) -> Vec<RouteRuleRow> {
+    let Some(rules) = content
+        .and_then(|c| c.pointer("/route/rules"))
+        .and_then(Value::as_array)
+    else {
+        return Vec::new();
     };
-    let mut plans = lock(&state.route_editor().plans, "route_editor")?;
-    if plans
-        .values()
-        .any(|p| p.plan.profile_id == plan.profile_id && p.status.state == "submitted_unknown")
-    {
-        return Err(conflict());
-    }
-    plans.retain(|_, p| p.status.state == "submitted_unknown" || p.deadline > Instant::now());
-    while plans.len() >= MAX_PLANS {
-        let evict = plans
-            .iter()
-            .find(|(_, p)| matches!(p.status.state, "saved_pending_apply" | "rejected"))
-            .map(|(id, _)| id.clone())
-            .ok_or_else(|| {
-                failure(
-                    "route_editor_busy",
-                    "已有四个规则预览或未确认保存，请关闭预览后继续",
-                )
-            })?;
-        plans.remove(&evict);
-    }
-    plans.insert(
-        id.clone(),
-        Prepared {
-            binding: current.binding,
-            next_app: next,
-            plan: plan.clone(),
-            deadline: Instant::now() + TTL,
-            status: Status {
-                plan_id: id,
-                profile_id: plan.profile_id.clone(),
-                state: "prepared",
-                reason: plan.notice.clone(),
-                snapshot: None,
-            },
-        },
-    );
-    Ok(plan)
+    rules
+        .iter()
+        .enumerate()
+        .map(|(idx, rule)| {
+            let enabled = !rule
+                .get("disabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut clean = rule.clone();
+            if let Some(obj) = clean.as_object_mut() {
+                obj.remove("disabled");
+            }
+            RouteRuleRow {
+                id: format!("rule-{}", idx + 1),
+                enabled,
+                rule: clean,
+                placement: Default::default(),
+            }
+        })
+        .collect()
 }
-pub(crate) fn status(state: &AppState, id: &str) -> AppResult<Status> {
-    lock(&state.route_editor().plans, "route_editor")?
-        .get(id)
-        .map(|p| p.status.clone())
-        .ok_or_else(conflict)
-}
-pub(crate) fn discard(state: &AppState, id: &str) -> AppResult<()> {
-    let mut plans = lock(&state.route_editor().plans, "route_editor")?;
-    if plans
-        .get(id)
-        .is_some_and(|p| p.status.state == "submitted_unknown")
-    {
-        return Err(failure(
-            "route_editor_unknown",
-            "原保存结果未确认；不能丢弃记录或重放",
-        ));
+
+fn parse_route_action(action: &Value, context: &str) -> AppResult<RouteActionConfig> {
+    let parsed: RouteActionConfig = serde_json::from_value(action.clone()).map_err(|error| {
+        AppError::invalid_argument(format!(
+            "{context} 必须是合法的 Zero RouteActionConfig（direct / reject / route）：{error}"
+        ))
+    })?;
+    if let RouteActionConfig::Route { outbound } = &parsed {
+        if outbound.trim().is_empty() {
+            return Err(AppError::invalid_argument(format!(
+                "{context} 的 route 动作必须指定非空出站目标"
+            )));
+        }
     }
-    plans.remove(id);
+    Ok(parsed)
+}
+
+fn validate_action_target(
+    action: &RouteActionConfig,
+    catalog: &targets::ConfigTargetCatalog,
+    context: &str,
+) -> AppResult<()> {
+    let RouteActionConfig::Route { outbound } = action else {
+        return Ok(());
+    };
+    let outbound = outbound.trim();
+    let by_tag: BTreeMap<&str, &targets::UnifiedTargetEntry> = catalog
+        .targets
+        .iter()
+        .map(|entry| (entry.tag.as_str(), entry))
+        .collect();
+    if let Some(entry) = by_tag.get(outbound) {
+        if entry.availability == "inbound_only" {
+            return Err(AppError::invalid_argument(format!(
+                "{context} 指向仅入站端点「{outbound}」，仅入站端点不可作为路由出口目标"
+            )));
+        }
+        if entry.availability == "conflict" {
+            return Err(AppError::invalid_argument(format!(
+                "{context} 指向存在名称冲突的目标「{outbound}」，请先重命名解决冲突"
+            )));
+        }
+    }
     Ok(())
 }
 
-/// Caller owns proxy_config_operation. Locks never span an await.
-pub(crate) fn save(state: &AppState, id: &str) -> AppResult<Status> {
-    let (binding, next, profile_id) = {
-        let plans = lock(&state.route_editor().plans, "route_editor")?;
-        let p = plans.get(id).ok_or_else(conflict)?;
-        if p.status.state != "prepared" {
-            return Ok(p.status.clone());
-        }
-        if p.deadline <= Instant::now() {
-            return Err(failure(
-                "route_editor_expired",
-                "规则预览已过期；请重新预览",
-            ));
-        }
-        if plans.values().any(|other| {
-            other.plan.profile_id == p.plan.profile_id && other.status.state == "submitted_unknown"
-        }) {
-            return Err(conflict());
-        }
-        (
-            p.binding.clone(),
-            p.next_app.clone(),
-            p.plan.profile_id.clone(),
-        )
-    };
-    let result = publish(state, id, &profile_id, &binding, next);
-    let mut plans = lock(&state.route_editor().plans, "route_editor")?;
-    let p = plans.get_mut(id).ok_or_else(conflict)?;
-    match result {
-        Ok(view) => {
-            p.status.state = "saved_pending_apply";
-            p.status.reason = "客户端规则覆盖已保存，运行尚未应用；请进入工作区预检和应用".into();
-            p.status.snapshot = Some(view);
-        }
-        Err(error) => {
-            if p.status.state != "submitted_unknown" {
-                p.status.state = "rejected";
-                p.status.reason = error.message;
-            } else {
-                p.status.reason =
-                    "本地规则保存已进入提交，但结果未确认；保留原计划，只读核对，不会自动重放"
-                        .into();
-            }
-        }
-    }
-    Ok(p.status.clone())
+pub(crate) fn validate_route_rows_public(
+    rows: &[RouteRuleRow],
+    catalog: &targets::ConfigTargetCatalog,
+) -> AppResult<()> {
+    validate_route_rows(rows, catalog)
 }
-fn publish(
-    state: &AppState,
-    id: &str,
-    profile_id: &str,
-    binding: &workspace::Binding,
-    next: AppConfig,
-) -> AppResult<Snapshot> {
-    let next_digest = workspace::digest(&next)?;
-    let current = context(state, profile_id)?;
-    if workspace::digest(&current.binding)? != workspace::digest(binding)? {
-        return Err(conflict());
-    }
-    let profiles = lock(state.proxy_configs(), "proxy_config")?;
-    let subs = lock(state.subscriptions(), "subscription")?;
-    let rules = lock(state.rule_sets(), "rule_set")?;
-    let mut app = lock(state.app_config(), "app_config")?;
-    if workspace::digest(&(&*profiles, &*subs))? != binding.graph_digest
-        || workspace::digest(&*rules)? != binding.rules_digest
-        || workspace::digest(&*app)? != binding.app_digest
-    {
-        return Err(conflict());
-    }
-    let profile = profiles
-        .iter()
-        .find(|p| p.id == profile_id)
-        .ok_or_else(conflict)?;
-    if admission(profile, &subs).is_some() {
-        return Err(readonly());
-    }
-    let active = profiles.iter().find(|p| p.active).cloned();
-    let dir = workspace::recovery::directory(state)?;
-    let (mut app_file, _rules_file) = workspace::recovery::guard_files(
-        &dir,
-        &binding.app_history,
-        &binding.rules_history,
-        &binding.app_digest,
-        &binding.rules_digest,
-    )
-    .map_err(|_| conflict())?;
-    let written_history =
-        state.with_client_scope_generation(&binding.scope, binding.generation, || {
-            if state.host_session_id()? != binding.host_session_id {
-                return Err(conflict());
-            }
-            workspace_recovery::with_graph_epoch(
-                &dir,
-                binding.domain_epoch,
-                &binding.graph_digest,
-                || {
-                    {
-                        let mut plans = lock(&state.route_editor().plans, "route_editor")?;
-                        let plan = plans.get_mut(id).ok_or_else(conflict)?;
-                        if plan.status.state != "prepared" || plan.deadline <= Instant::now() {
-                            return Err(conflict());
-                        }
-                        plan.status.state = "submitted_unknown";
-                    }
-                    let receipt = app_config_store::save_owned_locked(&mut app_file, &next, id)
-                        .map_err(|_| storage())?;
-                    #[cfg(test)]
-                    if state
-                        .route_editor()
-                        .fail_after_write
-                        .swap(false, std::sync::atomic::Ordering::SeqCst)
-                    {
-                        return Err(storage());
-                    }
-                    *app = next;
-                    Ok(receipt.after)
-                },
-            )
-        })?;
-    drop(_rules_file);
-    drop(app_file);
-    drop(app);
-    drop(rules);
-    drop(subs);
-    drop(profiles);
-    if active.as_ref().is_some_and(|p| p.id == profile_id) {
-        state.client_core_configuration_committed(active.as_ref());
-    }
-    #[cfg(test)]
-    {
-        let hook = lock(&state.route_editor().after_publish, "route_test_hook")?.take();
-        if let Some(run) = hook {
-            run(state);
+
+fn validate_route_rows(
+    rows: &[RouteRuleRow],
+    catalog: &targets::ConfigTargetCatalog,
+) -> AppResult<()> {
+    for (idx, row) in rows.iter().enumerate() {
+        let context = format!("路由规则 #{}", idx + 1);
+        let obj = row
+            .rule
+            .as_object()
+            .ok_or_else(|| AppError::invalid_argument(format!("{context} 必须是 JSON 对象")))?;
+        if obj.get("condition").is_none() {
+            return Err(AppError::invalid_argument(format!(
+                "{context} 缺少 condition 字段"
+            )));
+        }
+        let action_value = obj
+            .get("action")
+            .ok_or_else(|| AppError::invalid_argument(format!("{context} 缺少 action 字段")))?;
+        let action = parse_route_action(action_value, &context)?;
+        if row.enabled {
+            validate_action_target(&action, catalog, &context)?;
         }
     }
-    // A subsequent writer's snapshot is not the original operation's receipt.
-    // Check exact publication facts before delivering an immutable local view.
-    let after = context(state, profile_id)?;
-    let expected_generation = binding.generation.saturating_add(u64::from(
-        active.as_ref().is_some_and(|p| p.id == profile_id),
-    ));
-    if after.binding.app_digest != next_digest
-        || after.binding.app_history != written_history
-        || after.binding.rules_history != binding.rules_history
-        || after.binding.source_digest != binding.source_digest
-        || after.binding.graph_digest != binding.graph_digest
-        || after.binding.domain_epoch != binding.domain_epoch
-        || after.binding.rules_digest != binding.rules_digest
-        || after.binding.scope != binding.scope
-        || after.binding.generation != expected_generation
-        || after.binding.host_session_id != binding.host_session_id
-    {
-        return Err(conflict());
-    }
-    snapshot_from(after, false)
+    Ok(())
+}
+
+fn validate_final_action(action: &Value, catalog: &targets::ConfigTargetCatalog) -> AppResult<()> {
+    let parsed = parse_route_action(action, "route.final")?;
+    validate_action_target(&parsed, catalog, "route.final")
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+    use crate::models::app_config::AppConfig;
+    use crate::models::proxy_config::ProxyConfig;
+    use crate::services::app_database::AppDatabase;
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    fn wg(tag: &str, enabled: bool, inbound: bool, outbound: bool, byte: u8) -> Value {
+        let mut obj = json!({
+            "tag": tag,
+            "enabled": enabled,
+            "directions": { "inbound": inbound, "outbound": outbound },
+            "protocol": {
+                "type": "wireguard",
+                "private_key": STANDARD.encode([byte; 32]),
+                "addresses": ["10.9.0.2/32"],
+                "peers": [{
+                    "public_key": STANDARD.encode([byte + 1; 32]),
+                    "endpoint": "198.51.100.10:51820",
+                    "allowed_ips": ["192.168.1.0/24"]
+                }]
+            }
+        });
+        if inbound {
+            obj["listen"] = json!({ "address": "0.0.0.0", "port": 51820 });
+        }
+        obj
+    }
+
+    #[test]
+    fn route_action_config_round_trip_accepts_direct_reject_route_and_rejects_block() {
+        assert_eq!(
+            parse_route_action(&json!({"type": "direct"}), "test").unwrap(),
+            RouteActionConfig::Direct
+        );
+        assert_eq!(
+            parse_route_action(&json!({"type": "reject"}), "test").unwrap(),
+            RouteActionConfig::Reject
+        );
+        assert_eq!(
+            parse_route_action(&json!({"type": "route", "outbound": "Starters"}), "test").unwrap(),
+            RouteActionConfig::Route {
+                outbound: "Starters".to_string()
+            }
+        );
+        assert!(parse_route_action(&json!({"type": "block"}), "test").is_err());
+    }
+
+    #[tokio::test]
+    async fn dog_sub_snapshot_exposes_local_starters_rejects_inbound_only_and_never_copies_endpoint_definition(
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = AppDatabase::open_in(dir.path()).unwrap();
+
+        let mut dog_sub = ProxyConfig {
+            preserve_rules: None,
+            prefer_profile_dns: None,
+            id: "dog-sub".to_string(),
+            name: "dog-sub".to_string(),
+            position: 0,
+            content: Some(json!({
+                "outbounds": [
+                    { "tag": "direct", "protocol": { "type": "direct" } },
+                    { "tag": "hk-1", "protocol": { "type": "socks5", "server": "1.2.3.4", "port": 1080 } }
+                ],
+                "outbound_groups": [
+                    { "tag": "Proxy", "type": "selector", "outbounds": ["hk-1"] }
+                ],
+                "route": {
+                    "rule_sets": [],
+                    "rules": [],
+                    "final": { "type": "route", "outbound": "Proxy" }
+                }
+            })),
+            subscription: None,
+            selections: BTreeMap::new(),
+            rule_sets: Vec::new(),
+            endpoint_preferences: BTreeMap::new(),
+            managed_source: None,
+            revision: 1,
+            created_at_unix_ms: 1,
+            updated_at_unix_ms: 1,
+            capabilities: Default::default(),
+        };
+        db.upsert_proxy_config(&mut dog_sub, None, false).unwrap();
+
+        let mut app = AppConfig::default();
+        app.active_proxy_config_id = Some("dog-sub".to_string());
+        app.user_endpoints = vec![
+            wg("Starters", true, false, true, 11),
+            wg("Listen-only", true, true, false, 12),
+        ];
+        db.save_app_config(&app).unwrap();
+        drop(db);
+
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+        let snap = snapshot(&state, "dog-sub").unwrap();
+
+        let starters = snap.targets.iter().find(|t| t.tag == "Starters").unwrap();
+        assert_eq!(starters.source, "local_endpoint");
+        assert!(starters.outbound_usable);
+
+        let listen = snap
+            .targets
+            .iter()
+            .find(|t| t.tag == "Listen-only")
+            .unwrap();
+        assert!(!listen.outbound_usable);
+        assert_eq!(listen.availability, "inbound_only");
+
+        // Reject saving an enabled rule targeting inbound-only Listen-only
+        let bad = save(
+            &state,
+            SaveRoutesInput {
+                config_id: "dog-sub".to_string(),
+                expected_revision: snap.revision,
+                rules: vec![RouteRuleRow {
+                    id: "new-1".to_string(),
+                    enabled: true,
+                    rule: json!({
+                        "condition": { "type": "domain", "values": ["corp.internal"] },
+                        "action": { "type": "route", "outbound": "Listen-only" }
+                    }),
+                    placement: Default::default(),
+                }],
+                final_action: json!({ "type": "route", "outbound": "Proxy" }),
+                attach_builtin_rule_set_ids: Vec::new(),
+            },
+        )
+        .await;
+        assert!(bad.is_err());
+
+        // Save rule targeting local endpoint Starters -> succeeds & re-opens identically
+        let saved = save(
+            &state,
+            SaveRoutesInput {
+                config_id: "dog-sub".to_string(),
+                expected_revision: snap.revision,
+                rules: vec![RouteRuleRow {
+                    id: "new-1".to_string(),
+                    enabled: true,
+                    rule: json!({
+                        "condition": { "type": "domain", "values": ["corp.internal"] },
+                        "action": { "type": "route", "outbound": "Starters" }
+                    }),
+                    placement: Default::default(),
+                }],
+                final_action: json!({ "type": "route", "outbound": "Proxy" }),
+                attach_builtin_rule_set_ids: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(saved.revision, snap.revision + 1);
+
+        // Persisted ProxyConfig must keep native outbound tag and NOT copy local endpoint definition
+        let reloaded_cfg = state.get_proxy_config("dog-sub").unwrap().unwrap();
+        assert!(reloaded_cfg
+            .content
+            .as_ref()
+            .unwrap()
+            .get("endpoints")
+            .is_none());
+
+        let reopened = snapshot(&state, "dog-sub").unwrap();
+        assert_eq!(reopened.rules.len(), 1);
+        assert_eq!(
+            reopened.rules[0]
+                .rule
+                .pointer("/action/outbound")
+                .and_then(Value::as_str),
+            Some("Starters")
+        );
+
+        // Composing final runtime config merges Starters and keeps the route pointing to Starters
+        let bundle = crate::configuration::compose::build_runtime_config(
+            &app,
+            &reloaded_cfg,
+            dir.path(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            bundle
+                .kernel_config
+                .pointer("/route/rules/0/action/outbound")
+                .and_then(Value::as_str),
+            Some("Starters")
+        );
+        assert!(bundle
+            .kernel_config
+            .pointer("/endpoints")
+            .and_then(Value::as_array)
+            .unwrap()
+            .iter()
+            .any(|ep| ep["tag"] == "Starters"));
+    }
+}

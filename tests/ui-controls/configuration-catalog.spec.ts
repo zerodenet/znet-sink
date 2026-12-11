@@ -21,7 +21,7 @@ test('unified catalog local editor preserves host text and saves without activat
 for (const mode of ['unified-lite','unified-pro']) {
   test(`${mode}: shared sources have one configuration, unsynced sources remain actionable`, async ({page}) => {
     await page.goto(`/?panel=profiles&mode=${mode}`);
-    await expect(page.getByRole('heading',{name:'配置管理'})).toBeVisible();
+    await expect(page.getByRole('group',{name:'配置管理'})).toBeVisible();
     await expect(page.getByRole('article',{name:'配置 工作配置',exact:true})).toHaveCount(1);
     const shared=page.getByRole('article',{name:'配置 工作配置',exact:true});
     await expect(shared).toContainText('2 个更新来源');
@@ -29,6 +29,7 @@ for (const mode of ['unified-lite','unified-pro']) {
     const details = page.getByRole('dialog');
     await expect(details.getByText('来源一',{exact:true})).toBeVisible();
     await expect(details.getByText('来源二',{exact:true})).toBeVisible();
+    await expect(details.getByRole('region',{name:'更新来源 来源一',exact:true})).toContainText('每 1 小时更新');
     await page.keyboard.press('Escape');
     await expect(page.getByRole('article',{name:'配置 待同步来源',exact:true})).toContainText('待更新');
     await page.getByRole('radio',{name:'订阅',exact:true}).click();
@@ -44,6 +45,8 @@ test('editing a source preserves its target and preferences, without association
   const dialog=page.getByRole('dialog');
   await expect(dialog.getByLabel('名称',{exact:true})).toHaveValue('来源一');
   await expect(dialog.getByLabel('User-Agent',{exact:true})).toHaveValue('Custom-UA');
+  await expect(dialog.getByRole('spinbutton', {name:'更新间隔',exact:true})).toHaveValue('1');
+  await expect(dialog.getByRole('button', {name:'更新间隔单位',exact:true})).toContainText('小时');
   await expect(dialog.getByText('关联配置',{exact:true})).toHaveCount(0);
   await dialog.getByLabel('名称',{exact:true}).fill('新来源名称');
   await dialog.getByRole('button',{name:'保存来源',exact:true}).click();
@@ -65,15 +68,99 @@ test('shared configuration cannot be deleted along with one of its sources',asyn
   await expect(page.getByRole('region',{name:'更新来源 来源一',exact:true})).toHaveCount(0);
   await expect(page.getByLabel('保存结果')).toContainText('"removeConfig":false');
 });
+
+for (const action of ['replace', 'stop'] as const) {
+  test(`configuration card confirms active subscription deletion with ${action}`, async ({ page }, testInfo) => {
+    const calls: { command: string; args: unknown }[] = [];
+    await page.exposeFunction('recordRemovalCall', (call: (typeof calls)[number]) => calls.push(call));
+    await page.addInitScript(() => {
+      const fixture = window as unknown as {
+        recordRemovalCall: (call: { command: string; args: unknown }) => Promise<void>;
+        __TAURI_INTERNALS__: { invoke: (command: string, args: unknown) => Promise<unknown> };
+      };
+      fixture.__TAURI_INTERNALS__ = { invoke: async (command, args) => {
+        await fixture.recordRemovalCall({ command, args });
+        if (command === 'profile_removal_preview') return {
+          targetId: 'work', targetName: '工作配置', active: true, blockedReason: null, pending: false,
+          guard: 'work-source-and-runtime-guard', subscriptions: [
+            { id: 'source-one', name: '来源一' }, { id: 'source-two', name: '来源二' },
+          ],
+          replacements: [{ id: 'main', name: '日常网络配置', reason: null }],
+          runtime: { state: 'running' },
+        };
+        if (command === 'profile_removal_commit') {
+          const { input } = args as {input: { action: {kind: string; replacementId?: string} }};
+          return { status: 'confirmed', removedId: 'work', replacementId: input.action.replacementId ?? null,
+            runtimeStopped: input.action.kind === 'stop', message: '已删除配置和订阅' };
+        }
+        throw new Error(`Unexpected IPC: ${command}`);
+      } };
+    });
+    await page.setViewportSize(action === 'replace' ? { width: 900, height: 650 } : { width: 1200, height: 800 });
+    await page.goto(`/?panel=profiles&mode=unified&theme=${action === 'replace' ? 'dark' : 'light'}`);
+    const card = page.getByRole('article', {name: '配置 工作配置', exact: true});
+    await card.getByRole('button', {name: '启用配置'}).click();
+    await expect(card.getByText('使用中', {exact: true})).toBeVisible();
+    const remove = card.getByRole('button', {name: '删除配置和订阅'});
+    await remove.click();
+    const dialog = page.getByRole('dialog', {name: '删除配置和订阅'});
+    await expect(dialog).toContainText('来源一');
+    await expect(dialog).toContainText('来源二');
+    const confirm = dialog.getByRole('button', {name: '确认删除'});
+    await expect(confirm).toBeDisabled();
+    if (action === 'replace') {
+      await dialog.getByRole('radio', {name: '切换到其他配置'}).check();
+      await expect(confirm).toBeDisabled();
+      await dialog.getByRole('button', {name: '替代配置'}).click();
+      await page.getByRole('option', {name: '日常网络配置'}).click();
+    } else {
+      await dialog.getByRole('radio', {name: '停止运行'}).check();
+    }
+    expect(calls.filter(call => call.command === 'profile_removal_commit')).toEqual([]);
+    await expect(confirm).toBeEnabled();
+    await dialog.screenshot({path: testInfo.outputPath(`subscription-removal-${action}.png`)});
+    await confirm.click();
+    await expect(dialog).toHaveCount(0);
+    expect(calls.filter(call => call.command === 'profile_removal_commit')).toEqual([{
+      command: 'profile_removal_commit', args: {input: {
+        targetId: 'work', guard: 'work-source-and-runtime-guard', removeSubscriptions: true,
+        action: action === 'replace' ? {kind: action, replacementId: 'main'} : {kind: action},
+      }},
+    }]);
+  });
+}
+
+test('pending subscription can be deleted from its card without removing another configuration', async ({ page }, testInfo) => {
+  await page.goto('/?panel=profiles&mode=unified');
+  const card = page.getByRole('article', {name: '配置 待同步来源', exact: true});
+  const remove = card.getByRole('button', {name: '删除订阅', exact: true});
+  await remove.click();
+  const dialog = page.getByRole('dialog', {name: '删除订阅', exact: true});
+  await expect(dialog).toContainText('待同步来源');
+  await dialog.screenshot({animations: 'disabled', path: testInfo.outputPath('pending-subscription-deletion.png')});
+  await dialog.getByRole('button', {name: '取消', exact: true}).click();
+  await expect(card).toBeVisible();
+  await remove.click();
+  await dialog.getByRole('button', {name: '确认删除', exact: true}).click();
+  await expect(card).toHaveCount(0);
+  await expect(page.getByRole('article', {name: '配置 工作配置', exact: true})).toBeVisible();
+  await expect(page.getByLabel('保存结果')).toContainText(
+    '{"id":"pending","removeConfig":false,"onlyWithoutProfile":true}'
+  );
+});
+
 test('failed initial update leaves one saved source and cannot create duplicates by resubmission',async({page})=>{
   await page.goto('/?panel=profiles&mode=unified');
   await page.getByRole('button',{name:'添加配置',exact:true}).click();
   await page.getByRole('button',{name:'URL 订阅',exact:true}).click();
   const dialog=page.getByRole('dialog');
+  await expect(dialog.getByRole('spinbutton', {name:'更新间隔',exact:true})).toHaveValue('24');
+  await expect(dialog.getByRole('button', {name:'更新间隔单位',exact:true})).toContainText('小时');
   await dialog.getByLabel('名称',{exact:true}).fill('新增来源');
   await dialog.getByLabel('订阅地址',{exact:true}).fill('https://new.test/sub');
   await dialog.getByRole('button',{name:'保存并更新'}).click();
   await expect(dialog.getByRole('alert')).toContainText('来源已保存');
+  await expect(page.getByLabel('保存结果')).toContainText('"updateIntervalSecs":86400');
   await expect(dialog.getByRole('button',{name:'保存并更新'})).toBeDisabled();
   await dialog.getByRole('button',{name:'关闭',exact:true}).first().click();
   await expect(page.getByRole('article',{name:'配置 新增来源',exact:true})).toHaveCount(1);
@@ -123,7 +210,7 @@ for (const [width,height,theme] of [[1200,800,'light'],[900,650,'light'],[900,65
     await page.goto(`/?panel=profiles-shell&mode=unified-preview&theme=${theme}`);
     const rows = page.getByRole('article');
     await expect(rows).toHaveCount(6);
-    await expect(page.getByRole('heading',{name:'配置管理'})).toBeVisible();
+    await expect(page.getByRole('group',{name:'配置管理'})).toBeVisible();
     await expect(page.locator('.config-list')).not.toContainText('https://');
     await page.evaluate(async () => { await document.fonts.ready; await Promise.all(Array.from(document.images, image => image.decode())); });
     const remote = page.getByRole('article',{name:'配置 办公专线'});

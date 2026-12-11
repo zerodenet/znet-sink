@@ -45,7 +45,7 @@ pub struct SystemProxyStatus {
 /// contain a protocol map with different endpoints. The other optional
 /// Windows fields use `None` to mean the registry value was absent before the
 /// GUI touched the system and therefore must be absent again after restore.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProxyBackup {
     /// Whether the OS proxy was enabled before the GUI touched it.
@@ -234,6 +234,21 @@ pub(crate) fn format_http_proxy_url(host: &str, port: u16) -> String {
         }
     }
     format_proxy_url("http", trimmed, port)
+}
+
+pub(crate) fn plugin_network_proxy_url(state: &crate::state::app_state::AppState) -> Option<String> {
+    // An absent HTTP listener (including a SOCKS-only profile) is not
+    // permission to route plugin requests through a configured or stale port.
+    #[cfg(not(target_os = "android"))]
+    let endpoint = state.runtime_host().running_http_proxy_endpoint();
+    #[cfg(target_os = "android")]
+    let endpoint = crate::mobile_host::android_vpn::owned_managed_http_proxy().and_then(|proxy| {
+        match proxy.endpoint {
+            crate::runtime_host::LocalHttpProxyEndpoint::Http { host, port } => Some((host, port)),
+            _ => None,
+        }
+    });
+    endpoint.and_then(|(host, port)| normalize_concrete_http_proxy_url(&format_http_proxy_url(&host, port)))
 }
 
 pub(crate) fn normalize_concrete_http_proxy_url(raw: &str) -> Option<String> {
@@ -448,6 +463,20 @@ fn windows_restore_server(backup: &ProxyBackup) -> Option<String> {
 }
 
 #[cfg(any(target_os = "windows", test))]
+fn windows_proxy_override_value(bypass: &[String]) -> AppResult<String> {
+    let value = bypass.join(";");
+    let max_len = crate::services::bypass::MAX_WINDOWS_PROXY_OVERRIDE_LEN;
+    if value.len() > max_len {
+        return Err(AppError::invalid_argument(format!(
+            "Windows 系统代理绕过列表展开后共 {} 字符，超过 WinINET 上限（{} 字符），已取消写入以避免系统代理配置被清空",
+            value.len(),
+            max_len
+        )));
+    }
+    Ok(value)
+}
+
+#[cfg(any(target_os = "windows", test))]
 fn windows_bypass_equal(actual: Option<&str>, expected: &[String]) -> bool {
     let entries = |value: &str| -> std::collections::BTreeSet<String> {
         value
@@ -597,8 +626,10 @@ fn set_proxy_platform(
     if enable {
         let bypass: Vec<_> = bypass
             .iter()
-            .filter(|value| value.as_str() != "<local>")
+            .map(|value| value.trim())
+            .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("<local>"))
             .map(|value| value.trim_matches(['[', ']']).to_string())
+            .filter(|value| !value.is_empty())
             .collect();
         for service in &services {
             commands.push(macos_bypass::command(service, &bypass));
@@ -673,10 +704,12 @@ fn capture_backup_platform() -> AppResult<ProxyBackup> {
 #[cfg(target_os = "macos")]
 fn restore_platform(backup: &ProxyBackup) -> AppResult<()> {
     let services = active_network_services()?;
-    let web = backup
-        .enabled
+    let web = (backup.enabled && !backup.host.is_empty() && backup.port > 0)
         .then_some((backup.host.as_str(), backup.port));
-    let socks = (backup.enabled && backup.socks_enabled)
+    let socks = (backup.enabled
+        && backup.socks_enabled
+        && !backup.socks_host.is_empty()
+        && backup.socks_port > 0)
         .then_some((backup.socks_host.as_str(), backup.socks_port));
     let mut commands = macos_proxy_commands(&services, web, socks);
     for service in &services {
@@ -940,6 +973,12 @@ fn set_proxy_platform(
     bypass: &[String],
 ) -> AppResult<()> {
     if enable {
+        let override_value = if bypass.is_empty() {
+            None
+        } else {
+            Some(windows_proxy_override_value(bypass)?)
+        };
+
         // Windows Settings exposes one manual proxy endpoint. A protocol map
         // such as `http=...;https=...;socks=...` is only partially supported
         // by consumers and is not round-trippable through the Settings UI.
@@ -948,10 +987,10 @@ fn set_proxy_platform(
         // Never send loopback or LAN traffic back into the local mixed
         // listener. This also protects adapters that appear after Wi-Fi is
         // enabled while the application proxy is already active.
-        if bypass.is_empty() {
-            delete_internet_setting("ProxyOverride");
+        if let Some(override_value) = override_value {
+            write_internet_setting_sz("ProxyOverride", &override_value)?;
         } else {
-            write_internet_setting_sz("ProxyOverride", &bypass.join(";"))?;
+            delete_internet_setting("ProxyOverride");
         }
 
         // A PAC script can take precedence over the manual proxy for some
@@ -1093,8 +1132,10 @@ fn query_internet_setting(value_name: &str) -> Option<String> {
             continue;
         };
         let rest = rest.trim_start();
-        // rest = "REG_SZ    <value>" — skip the type token to get the value.
-        let kind_end = rest.find(' ')?;
+        // rest = "REG_SZ    <value>" or "REG_SZ" when empty — skip the type token.
+        let Some(kind_end) = rest.find(char::is_whitespace) else {
+            return Some(String::new());
+        };
         return Some(rest[kind_end..].trim().to_string());
     }
     None
@@ -1263,6 +1304,8 @@ fn notify_settings_changed() {
 #[cfg(any(target_os = "windows", test))]
 fn split_windows_host_port(value: &str) -> (String, u16) {
     let value = value.trim();
+    let value = value.split_once("://").map_or(value, |(_, authority)| authority);
+    let value = value.split('/').next().unwrap_or_default();
     if value.is_empty() {
         return (String::new(), 0);
     }
@@ -1297,7 +1340,7 @@ fn parse_named_server(server: &str, name: &str) -> (String, u16) {
     server
         .split(';')
         .filter_map(|item| item.split_once('='))
-        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .find(|(key, _)| key.trim().eq_ignore_ascii_case(name))
         .map(|(_, value)| split_windows_host_port(value))
         .unwrap_or_default()
 }
@@ -1626,7 +1669,7 @@ mod tests {
         checked_gsettings_output, format_host_port, format_http_proxy_url, format_proxy_url,
         linux_bypass_literal, linux_bypass_values, macos_proxy_commands,
         networksetup_requires_admin, parse_linux_bypass_literal, parse_named_server,
-        parse_network_services, parse_server, windows_bypass_equal, windows_proxy_server,
+        parse_network_services, parse_server, windows_bypass_equal, windows_proxy_override_value, windows_proxy_server,
         windows_restore_server, ProxyBackup,
     };
 
@@ -1744,6 +1787,20 @@ mod tests {
         assert!(!windows_bypass_equal(Some("<local>;127.*"), &expected));
         assert!(!windows_bypass_equal(None, &expected));
         assert!(windows_bypass_equal(None, &[]));
+    }
+
+    #[test]
+    fn windows_proxy_override_rejects_strings_exceeding_wininet_2064_char_limit() {
+        let ok_entries = vec!["localhost".into(), "127.*".into(), "<local>".into()];
+        assert_eq!(
+            windows_proxy_override_value(&ok_entries).unwrap(),
+            "localhost;127.*;<local>"
+        );
+        let oversized: Vec<String> = (0..220)
+            .map(|i| format!("host-{i:03}.internal.example"))
+            .collect();
+        let err = windows_proxy_override_value(&oversized).unwrap_err();
+        assert!(err.message.contains("2064"));
     }
 
     #[test]
@@ -2177,8 +2234,10 @@ pub fn bypass_matches(bypass: &[String]) -> AppResult<bool> {
     {
         let expected: std::collections::BTreeSet<_> = bypass
             .iter()
-            .filter(|v| v.as_str() != "<local>")
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("<local>"))
             .map(|v| v.trim_matches(['[', ']']).to_ascii_lowercase())
+            .filter(|v| !v.is_empty())
             .collect();
         for service in active_network_services()? {
             let output = run_networksetup_output(&["-getproxybypassdomains", &service])?;

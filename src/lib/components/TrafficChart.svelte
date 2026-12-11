@@ -12,7 +12,6 @@
   };
 
   const DISPLAY_HISTORY = 120;
-  const SCALE_HISTORY = 45;
   const CHART_WIDTH = 400;
   const CHART_HEIGHT = 120;
   const PLOT_LEFT = 6;
@@ -49,9 +48,11 @@
   }
 
   function buildScale(points: TrafficPoint[]): ChartScale {
-    const recent = points.slice(-SCALE_HISTORY);
-    const source = recent.length > 0 ? recent : points;
-    const values = source
+    // Scale against the entire visible window so earlier peaks never get
+    // chopped flat against the top border while scrolling across the 2-minute
+    // history. Keep a zero baseline so upload and download remain directly
+    // comparable on one honest axis.
+    const values = points
       .flatMap((point) => [point.up, point.down])
       .filter((value) => Number.isFinite(value) && value >= 0);
     const positive = values.filter((value) => value > 0);
@@ -66,34 +67,7 @@
       };
     }
 
-    // The chart is a trend surface, while the header carries the exact current
-    // upload/download values. Detect a steady dominant traffic band separately
-    // from the smaller direction so a quiet upload stream does not force a
-    // stable multi-MB/s download curve onto an unnecessarily large zero-based
-    // scale. The smaller series remains clamped to the visual baseline.
-    const dominantValues = source
-      .map((point) => Math.max(point.up, point.down))
-      .filter((value) => value > 0);
-    const dominantPeak = dominantValues.length > 0 ? Math.max(...dominantValues) : peak;
-    const dominantMin = dominantValues.length > 0 ? Math.min(...dominantValues) : 0;
-    const steadyEnough = dominantValues.length >= 15 && dominantMin / dominantPeak >= 0.72;
-
-    if (steadyEnough) {
-      const observedRange = Math.max(dominantPeak - dominantMin, dominantPeak * 0.06);
-      const padding = observedRange * 0.7;
-      const targetMin = Math.max(0, dominantMin - padding);
-      const targetMax = dominantPeak + padding;
-      const step = niceStep((targetMax - targetMin) / TICK_COUNT);
-      const min = Math.max(0, Math.floor(targetMin / step) * step);
-      const max = Math.max(min + step * TICK_COUNT, Math.ceil(targetMax / step) * step);
-      return {
-        min,
-        max,
-        ticks: Array.from({ length: TICK_COUNT + 1 }, (_, index) => min + (max - min) * index / TICK_COUNT),
-      };
-    }
-
-    const targetMax = Math.max(MIN_VISIBLE_SCALE_MBPS, peak * 1.12);
+    const targetMax = Math.max(MIN_VISIBLE_SCALE_MBPS, peak * 1.15);
     const step = niceStep(targetMax / TICK_COUNT);
     const max = Math.max(MIN_VISIBLE_SCALE_MBPS, Math.ceil(targetMax / step) * step);
     return {
@@ -130,12 +104,18 @@
     return `${path} L ${lastX.toFixed(2)} ${PLOT_BOTTOM} L ${firstX.toFixed(2)} ${PLOT_BOTTOM} Z`;
   }
 
-  const { history, unsupported = false, unavailableReason = null, onOpenConnections }: {
+  const { history, unsupported = false, unavailableReason = null, recovering = false, compactHeader = false, onOpenConnections }: {
     history: TrafficPoint[];
     unsupported?: boolean;
     unavailableReason?: string | null;
+    recovering?: boolean;
+    compactHeader?: boolean;
     onOpenConnections?: () => void;
   } = $props();
+
+  const uid = $props.id();
+  const downGradId = `traffic-down-grad-${uid}`;
+  const upGradId = `traffic-up-grad-${uid}`;
 
   const unavailable = $derived(unsupported || !!unavailableReason);
   const trafficTotals = $derived(overviewTrafficTotals(overviewData.totalUpBytes, overviewData.totalDownBytes, unavailable));
@@ -149,7 +129,7 @@
 
   const currentDown = $derived(history.length > 0 ? history[history.length - 1].down : 0);
   const currentUp = $derived(history.length > 0 ? history[history.length - 1].up : 0);
-  const hasTraffic = $derived(displayHistory.some((sample) => sample.down >= 0.001 || sample.up >= 0.001));
+  const hasTraffic = $derived(displayHistory.some((sample) => sample.down > 0 || sample.up > 0));
   const lastPointIndex = $derived(Math.max(0, displayHistory.length - 1));
   const lastPointX = $derived(pointX(lastPointIndex, displayHistory.length));
   const lastDownY = $derived(pointY(currentDown, scale));
@@ -160,20 +140,22 @@
   <div class="chart-header">
     <div class="chart-title">
       <span class="chart-title-text">实时速率</span>
-      <span class="chart-subtitle">最近 2 分钟 · {scaleLabel}</span>
+      <span class="chart-subtitle">最近 2 分钟 · {scaleLabel}{recovering && !unavailable ? ' · 同步中' : ''}</span>
     </div>
+    {#if !compactHeader}
     <div class="chart-speeds">
       <div class="speed-item down">
-        <span class="speed-dot" class:pulse={hasTraffic}></span>
+        <span class="speed-dot"></span>
         <span class="speed-val">{unavailable ? '—' : formatSpeed(currentDown)}</span>
         <span class="speed-label">↓</span>
       </div>
       <div class="speed-item up">
-        <span class="speed-dot" class:pulse={hasTraffic}></span>
+        <span class="speed-dot"></span>
         <span class="speed-val">{unavailable ? '—' : formatSpeed(currentUp)}</span>
         <span class="speed-label">↑</span>
       </div>
     </div>
+    {/if}
   </div>
 
   <div class="chart-stats">
@@ -201,6 +183,17 @@
 
   <div class="chart-body">
     <svg viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`} class="chart-svg" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <linearGradient id={downGradId} x1="0%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stop-color="var(--traffic-down)" stop-opacity="0.16"/>
+          <stop offset="100%" stop-color="var(--traffic-down)" stop-opacity="0"/>
+        </linearGradient>
+        <linearGradient id={upGradId} x1="0%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stop-color="var(--traffic-up)" stop-opacity="0.16"/>
+          <stop offset="100%" stop-color="var(--traffic-up)" stop-opacity="0"/>
+        </linearGradient>
+      </defs>
+
       {#each scale.ticks.slice(1, -1) as tick}
         {@const y = pointY(tick, scale)}
         <line
@@ -214,8 +207,8 @@
       {/each}
 
       {#if displayHistory.length > 1}
-        <path d={downArea} fill="url(#downGrad)" class="traffic-area down" />
-        <path d={upArea} fill="url(#upGrad)" class="traffic-area up" />
+        <path d={downArea} fill={`url(#${downGradId})`} class="traffic-area down" />
+        <path d={upArea} fill={`url(#${upGradId})`} class="traffic-area up" />
 
         <path
           d={downLine}
@@ -230,17 +223,6 @@
           vector-effect="non-scaling-stroke"
         />
       {/if}
-
-      <defs>
-        <linearGradient id="downGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-          <stop offset="0%" stop-color="var(--traffic-down)" stop-opacity="0.16"/>
-          <stop offset="100%" stop-color="var(--traffic-down)" stop-opacity="0"/>
-        </linearGradient>
-        <linearGradient id="upGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-          <stop offset="0%" stop-color="var(--traffic-up)" stop-opacity="0.16"/>
-          <stop offset="100%" stop-color="var(--traffic-up)" stop-opacity="0"/>
-        </linearGradient>
-      </defs>
     </svg>
 
     {#if displayHistory.length > 1 && hasTraffic}
@@ -345,12 +327,6 @@
 
   .speed-item.down .speed-dot { background: var(--traffic-down); }
   .speed-item.up .speed-dot { background: var(--traffic-up); }
-  .speed-dot.pulse { animation: pulse-dot 1.6s ease-in-out infinite; }
-
-  @keyframes pulse-dot {
-    0%, 100% { opacity: 1; }
-    50% { opacity: 0.35; }
-  }
 
   .speed-val {
     font-size: 11px;

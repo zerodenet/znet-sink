@@ -16,7 +16,6 @@ pub struct Target {
 pub struct Inventory {
     pub inventory_id: String,
     pub core_instance_id: String,
-    pub config_revision: String,
     pub client_scope_generation: String,
     pub observed_at_unix_ms: String,
     pub targets: Vec<Target>,
@@ -48,7 +47,6 @@ pub struct PreviewTarget {
 pub struct Preview {
     pub plan_id: String,
     pub core_instance_id: String,
-    pub config_revision: String,
     pub expires_at_unix_ms: String,
     pub targets: Vec<PreviewTarget>,
     pub notice: String,

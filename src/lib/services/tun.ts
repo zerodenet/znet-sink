@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import {
+  getAppConfig,
   getClientSettings,
   getGuiConnectionStatus,
   getGuiCoreHealth,
@@ -20,11 +21,6 @@ const CORE_READY_INTERVAL_MS = 100;
 const TUN_STATE_RECONCILE_TIMEOUT_MS = 15_000;
 const TUN_STATE_RECONCILE_INTERVAL_MS = 250;
 
-interface TunPolicy {
-  appConfig: AppConfig;
-
-}
-
 export interface TunDnsHijackReadiness {
   state: 'ready' | 'blocked' | 'unknown';
   code?: string;
@@ -36,15 +32,11 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
 }
 
-async function resolveTunPolicy(): Promise<TunPolicy> {
-  return {appConfig: await getClientSettings()};
-}
-
-function enrichTunStatus(status: GuiTunStatus, policy: TunPolicy): GuiManagedTunStatus {
+function enrichTunStatus(status: GuiTunStatus, savedIntent: boolean | undefined): GuiManagedTunStatus {
   let configSource: TunConfigSource | undefined;
   let configSourceName: string | undefined;
 
-  if (policy.appConfig.tun.enabled === true) {
+  if (savedIntent === true) {
     configSource = 'app';
     configSourceName = 'ZNet-Sink';
   } else if (status.enabled) {
@@ -53,8 +45,7 @@ function enrichTunStatus(status: GuiTunStatus, policy: TunPolicy): GuiManagedTun
     configSource = 'runtime';
   }
 
-  const desiredEnabled = policy.appConfig.tun.enabled === true
-    || (policy.appConfig.tun.enabled === undefined && status.enabled);
+  const desiredEnabled = savedIntent ?? status.enabled;
 
   return {
     ...status,
@@ -130,11 +121,11 @@ export function evaluateTunDnsHijackReadiness(
   dns: AppConfig['dns'],
   features?: ClientKernelFeatures,
 ): TunDnsHijackReadiness {
-  if (!dns.enabled || !dns.config || Object.keys(dns.config.servers).length === 0) {
+  if (!dns || Object.keys(dns.servers).length === 0) {
     return {
       state: 'blocked',
       code: 'tun_dns_hijack_requires_dns',
-      message: '开启 TUN DNS 劫持前，请先在 DNS 设置中启用并保存 Real DNS 或 Fake-IP。',
+      message: '开启 TUN DNS 劫持前，请先在 DNS 设置中配置并保存 DNS 服务器。',
       features,
     };
   }
@@ -146,12 +137,20 @@ export function evaluateTunDnsHijackReadiness(
       features,
     };
   }
-  const usesSystemDns = Object.values(dns.config.servers).some((server) => server.type === 'system');
+  const usesSystemDns = Object.values(dns.servers).some((server) => server.type === 'system');
   if (usesSystemDns && features?.tunDnsSystemAuto.state === 'unsupported') {
     return {
       state: 'blocked',
       code: 'tun_dns_system_auto_unsupported',
       message: '当前内核不能为 TUN 自动排除 system DNS。请升级内核、关闭 DNS 劫持或改用显式网络 DNS。',
+      features,
+    };
+  }
+  if (usesSystemDns) {
+    return {
+      state: 'blocked',
+      code: 'tun_dns_hijack_requires_explicit_dns',
+      message: '宿主 DNS 接管要求显式网络 DNS 上游，不能包含 system 类型服务器（否则会回环到 TUN）。请改用 DoH/DoT/UDP 上游或关闭 DNS 劫持。',
       features,
     };
   }
@@ -185,9 +184,9 @@ export async function inspectTunDnsHijackReadiness(
   );
 }
 
-async function validateAppDnsHijackPrecondition(policy: TunPolicy): Promise<void> {
-  if (!policy.appConfig.tun.dnsHijack) return;
-  const readiness = await inspectTunDnsHijackReadiness(policy.appConfig.dns);
+async function validateAppDnsHijackPrecondition(settings: AppConfig): Promise<void> {
+  if (!settings.systemProxy.tun.dnsHijack) return;
+  const readiness = await inspectTunDnsHijackReadiness(settings.dns);
   if (readiness.state === 'blocked') {
     throw {
       code: readiness.code,
@@ -198,13 +197,13 @@ async function validateAppDnsHijackPrecondition(policy: TunPolicy): Promise<void
 
 export async function getGuiTunStatus(): Promise<GuiManagedTunStatus> {
   const status = await rawTunStatus();
-  return enrichTunStatus(status, await resolveTunPolicy());
+  const { systemProxy: { tun } } = await getAppConfig();
+  return enrichTunStatus(status, tun.enabled);
 }
 
 /**
  * Directly toggle the Android native VpnService TUN layer without running
- * desktop-only `ensureCoreReady()` / `startCoreProcess()` or persisting desktop
- * `app_config.tun.enabled` auto-restore intent.
+ * desktop process startup or persisting desktop auto-restore intent.
  */
 export async function enableAndroidTun(): Promise<GuiTunStatus> {
   return invoke('gui_tun_enable');
@@ -218,47 +217,38 @@ export async function disableAndroidTun(): Promise<GuiTunStatus> {
  * Reconcile the current Core instance with the persisted local desired state.
  * Profile/static runtime.tun is removed by composition; the local preference is
  * replayed through tun.start/tun.stop and never through config.apply.
- *
- * `enabled: undefined` is a migration state, not an implicit OFF. Until the
- * user explicitly toggles TUN, preserve whatever command-managed state is
- * already observed instead of mutating it during an unrelated config refresh.
  */
 export async function reconcileGuiTunRuntime(): Promise<GuiManagedTunStatus> {
-  const policy = await resolveTunPolicy();
+  const { systemProxy: { tun: { enabled: desired } } } = await getAppConfig();
   let current = await rawTunStatus();
 
   if (current.enabled && current.managedByConfig) {
     throw runtimeOwnershipError();
   }
 
-  const desired = policy.appConfig.tun.enabled;
-  if (desired === undefined) {
-    return enrichTunStatus(current, policy);
-  }
-
   if (desired && !current.enabled) {
-    await validateAppDnsHijackPrecondition(policy);
+    await validateAppDnsHijackPrecondition(await getClientSettings());
     await ensureCoreReady();
     current = await invoke('gui_tun_enable');
   } else if (!desired && current.enabled) {
     current = await invoke('gui_tun_disable');
   }
 
-  return enrichTunStatus(current, policy);
+  return enrichTunStatus(current, desired);
 }
 
 export async function enableGuiTun(): Promise<GuiManagedTunStatus> {
   await ensureCoreReady();
-  const policy = await resolveTunPolicy();
+  const settings = await getClientSettings();
   const current = await rawTunStatus();
 
-  await validateAppDnsHijackPrecondition(policy);
+  await validateAppDnsHijackPrecondition(settings);
   if (current.enabled && current.managedByConfig) {
     throw runtimeOwnershipError();
   }
 
-  const previousDesired = policy.appConfig.tun.enabled === true;
-  await updateAppConfig({ tun: { enabled: true } });
+  const previousDesired = settings.systemProxy.tun.enabled === true;
+  await updateAppConfig({ systemProxy: { tun: { enabled: true } } });
 
   try {
     if (!current.enabled) {
@@ -268,17 +258,10 @@ export async function enableGuiTun(): Promise<GuiManagedTunStatus> {
     if (!confirmed.enabled || !confirmed.healthy) throw { code: 'tun_start_unconfirmed', message: 'Zero 未确认 TUN 已健康启动' };
     return confirmed;
   } catch (error) {
-    // tun.start can finish its platform route work after the IPC response
-    // deadline. Reconcile the authoritative runtime state before reporting a
-    // false failure or rolling the persisted desired state back to OFF.
     const reconciled = await waitForTunStateAfterTransientIpcError(true, error);
     if (reconciled) return reconciled;
 
-    // A failed explicit enable should not leave a new persisted ON intent that
-    // will be replayed on every subsequent Core generation. AppConfig's patch
-    // model cannot restore legacy undefined, so failure falls back to explicit
-    // OFF, which is safer than an unintended future auto-start.
-    await updateAppConfig({ tun: { enabled: previousDesired } }).catch(() => undefined);
+    await updateAppConfig({ systemProxy: { tun: { enabled: previousDesired } } }).catch(() => undefined);
     throw error;
   }
 }
@@ -293,18 +276,13 @@ export async function recoverGuiTun(): Promise<GuiManagedTunStatus> {
 }
 
 export async function disableGuiTun(): Promise<GuiManagedTunStatus> {
-  const policy = await resolveTunPolicy();
-
-  // Cancelling a saved ON intent must work even while the runtime is
-  // unreachable. Failure to confirm the stop remains an error, not an OFF
-  // snapshot, but the next Core generation must not replay the old intent.
   const current = await rawTunStatus().catch(() => null);
   if (current?.enabled && current.managedByConfig) {
     throw runtimeOwnershipError();
   }
-  await updateAppConfig({ tun: { enabled: false } });
+  await updateAppConfig({ systemProxy: { tun: { enabled: false } } });
 
-  if (!current || current.enabled) {
+  if (!current || current.enabled || current.hostDns?.state === 'error') {
     try {
       await invoke('gui_tun_disable');
     } catch (error) {
@@ -315,6 +293,12 @@ export async function disableGuiTun(): Promise<GuiManagedTunStatus> {
     }
   }
   const confirmed = await getGuiTunStatus();
-  if (confirmed.enabled || confirmed.lastError) throw { code: 'tun_stop_unconfirmed', message: confirmed.lastError ? `TUN 关闭未完成：${confirmed.lastError}；已取消自动恢复` : 'Zero 未确认 TUN 已关闭；已取消自动恢复' };
+  if (confirmed.enabled || confirmed.lastError || confirmed.hostDns?.state === 'error') {
+    const detail = confirmed.lastError ?? confirmed.hostDns?.error;
+    throw {
+      code: 'tun_stop_unconfirmed',
+      message: detail ? `TUN 关闭未完成：${detail}；已取消自动恢复` : 'Zero 未确认 TUN 已关闭；已取消自动恢复',
+    };
+  }
   return confirmed;
 }

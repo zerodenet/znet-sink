@@ -12,7 +12,9 @@
  const busy=$derived(['loading','previewing','submitting'].includes(view.phase)||view.checking);
  const targets=$derived(view.inventory?.targets.filter(t=>[t.destination,t.flowId,t.network].join(' ').toLowerCase().includes(search.toLowerCase().trim()))??[]);
  const expired=$derived(!view.plan || BigInt(view.plan.expiresAtUnixMs)<=BigInt(now));
- export function begin(from:'list'|'legacy-row'='list'){fromOldRow=from==='legacy-row';search='';open=true;void session.start();}
+ let pendingSearch = '';
+ export function prefill(initialSearch: string){pendingSearch=initialSearch;}
+ export function begin(from:'list'|'legacy-row'='list'){fromOldRow=from==='legacy-row';search=pendingSearch;pendingSearch='';open=true;void session.start();}
  function close(){if(busy)return;session.cancel();open=false;}
  onMount(()=>{const unsubscribe=session.subscribe(value=>view=value);const timer=setInterval(()=>now=Date.now(),1000);return()=>{unsubscribe();clearInterval(timer);};});
 </script>
@@ -24,7 +26,7 @@
   {#if view.phase==='previewing'}<p role="status">正在预检原固定目标…</p>{/if}
   {#if view.phase==='loading'}<p role="status">正在读取实际连接与控制资格…</p>{/if}
   {#if view.phase==='selecting' && view.inventory}
-   <dl><dt>运行实例</dt><dd>{view.inventory.coreInstanceId}</dd><dt>配置版本</dt><dd>{view.inventory.configRevision}</dd><dt>核对时间</dt><dd>{displayTime(view.inventory.observedAtUnixMs)}</dd></dl>
+   <dl><dt>运行实例</dt><dd>{view.inventory.coreInstanceId}</dd><dt>核对时间</dt><dd>{displayTime(view.inventory.observedAtUnixMs)}</dd></dl>
    <p>{view.inventory.notice}</p>
    <p>本次最多核对 {view.inventory.limit} 条。{view.inventory.truncated ? '列表已截断，窗口外还有多少连接未知；不是全部连接。' : '仅对此次返回的实际连接负责。'}</p>
    <Input aria-label="搜索待关闭连接" placeholder="搜索目标、ID 或协议" bind:value={search}/>
@@ -34,7 +36,7 @@
    <p role="status">已选择 {view.selectedKeys.length} 条。尚未发出关闭命令。</p>
   {/if}
   {#if view.plan && ['confirming','submitting','results'].includes(view.phase)}
-   <p class="flow-close-id">原操作：{view.plan.planId}</p><dl><dt>原运行实例</dt><dd>{view.plan.coreInstanceId}</dd><dt>原配置版本</dt><dd>{view.plan.configRevision}</dd></dl><p>这里是原操作的固定事实；当前配置或实例变化后仅供历史核对，不授予新对象控制权。</p>
+   <p class="flow-close-id">原操作：{view.plan.planId}</p><dl><dt>原运行实例</dt><dd>{view.plan.coreInstanceId}</dd></dl><p>这里是原操作的固定事实；当前配置或实例变化后仅供历史核对，不授予新对象控制权。</p>
    {#if view.phase!=='results'}<p>固定 {view.plan.targets.length} 个目标，新建立的连接不加入。预览有效至 {displayTime(view.plan.expiresAtUnixMs)}。{expired ? '预览已过期，不能提交。' : ''}</p><p>{view.plan.notice}</p>
     <ul class="flow-close-targets" aria-label="固定关闭目标">{#each view.plan.targets as target(target.targetKey)}<li><strong>{target.destination || '目标未提供'}</strong><span>#{target.flowId} · {target.network.toUpperCase()} · {target.state==='active'?'活动':target.state==='ended'?'已结束':'不可用'}</span></li>{/each}</ul>
    {:else}

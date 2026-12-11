@@ -457,7 +457,7 @@ mod tests {
 #[cfg(feature = "tool-dns")]
 mod dns;
 #[cfg(feature = "tool-dns")]
-pub use dns::{clear_fake_ip, dns_cache, dns_lookup, fakeip_lookup};
+pub use dns::{clear_fake_ip, dns_cache, dns_lookup, dns_lookup_with_record_type, fakeip_lookup};
 #[cfg(feature = "tool-route")]
 mod route;
 #[cfg(feature = "tool-route")]

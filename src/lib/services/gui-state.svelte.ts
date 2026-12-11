@@ -1,6 +1,7 @@
 import { NetworkProbeState } from '$lib/features/probes/network.svelte';
 import { PolicyState } from '$lib/features/policies/state.svelte';
 import { RuntimeObservation } from '$lib/features/runtime/observation.svelte';
+import { runtimeSignals } from '$lib/features/observations/runtime-signals.svelte';
 import {
   getGuiSelfTestSnapshot,
   getGuiConnectionStatus,
@@ -15,10 +16,13 @@ import {
   guiSetProxyMode,
   guiSelectPolicy,
   getGuiCoreOverview,
+  getGuiRuntimeState,
   getGuiPolicyGroups,
   getConfigProxyNodes,
   getConfigPolicyGroups,
   getGuiZeroCapabilities,
+  getGuiDeviceLoad,
+  getGuiRecentDnsQueries,
   guiNetworkProbe,
   type NetworkProbeResult,
   trayUpdateStatus,
@@ -35,6 +39,8 @@ import type {
   GuiTunStatus,
   ProxyModeStatus,
   CoreOverview,
+  GuiRuntimeStateSnapshot,
+  GuiZeroCapabilities,
   PolicyGroup,
   ProxyMode,
 } from '$lib/types/gui-api';
@@ -103,6 +109,14 @@ class GuiStateStore {
 
   get supportsTrafficStats() { return this.runtimeObservation.supportsTrafficStats; }
   set supportsTrafficStats(value: boolean) { this.runtimeObservation.supportsTrafficStats = value; }
+  get supportsDeviceLoad() { return this.runtimeObservation.supportsDeviceLoad; }
+  set supportsDeviceLoad(value: boolean) { this.runtimeObservation.supportsDeviceLoad = value; }
+  get supportsRecentDnsQueries() { return this.runtimeObservation.supportsRecentDnsQueries; }
+  set supportsRecentDnsQueries(value: boolean) { this.runtimeObservation.supportsRecentDnsQueries = value; }
+  get supportsOutboundDeviceDiagnostics() { return this.runtimeObservation.supportsOutboundDeviceDiagnostics; }
+  set supportsOutboundDeviceDiagnostics(value: boolean) { this.runtimeObservation.supportsOutboundDeviceDiagnostics = value; }
+  get supportsSystemStack() { return this.runtimeObservation.supportsSystemStack; }
+  set supportsSystemStack(value: boolean | null) { this.runtimeObservation.supportsSystemStack = value; }
 
   systemProxyRecoveryOpen = $state(false);
   isInitializing = $state(true);
@@ -118,10 +132,17 @@ class GuiStateStore {
   isSwitchingTun = $state(false);
   isSwitchingMode = $state(false);
   isSelectingPolicy = $state(false);
+  /** True once the Rust host `runtime:state` projection is driving this store. */
+  hostRuntimeStateActive = $state(false);
 
   private isInitialized = false;
   private lastStatusTick = -1;
+  private lastRuntimeStateSeq = 0;
   private internetSharingWarningShown = false;
+  private eventStreamLive = false;
+  private lastEventHeartbeatAt = 0;
+  private lastConnectionPollAt = 0;
+  private lastSlowReconcileAt = 0;
   private connectionRefreshGate = this.runtimeObservation.connectionGate;
   private proxyModeRefreshGate = this.policyState.proxyModeRefreshGate;
   private runtimeStatusObserver = new RuntimeStatusObserver(async () => {
@@ -129,11 +150,79 @@ class GuiStateStore {
     // do not gate on an observed process state, which may itself be stale.
     if (this.isStartingCore || this.isStoppingCore || this.isConnecting || this.isDisconnecting
       || this.isSwitchingSystemProxy || this.isSwitchingTun || this.isSwitchingMode || this.isSelectingPolicy) return;
+    const now = Date.now();
+    const streamHealthy = this.eventStreamLive
+      && this.lastEventHeartbeatAt > 0
+      && now - this.lastEventHeartbeatAt <= 10_000
+      && !this.connectionError
+      && !this.tunStatusError
+      && !this.policyGroupsError;
+    if (streamHealthy) {
+      // Live IPC pushes drive policy/TUN/config transitions. Keep a ~10s OS
+      // proxy ownership check and a ~30s low-frequency safety reconcile instead
+      // of firing 4 IPC queries every 5 seconds. Use 8.5s / 28.5s thresholds
+      // inside the 5s observer so 1-1500ms timer jitter or phase offset never
+      // skips a 10s tick to 15s and collides with the 15s freshness boundary.
+      const tasks: Promise<unknown>[] = [];
+      if (now - this.lastConnectionPollAt >= 8_500) {
+        this.lastConnectionPollAt = now;
+        tasks.push(this.refreshConnectionStatus());
+      }
+      if (now - this.lastSlowReconcileAt >= 28_500) {
+        this.lastSlowReconcileAt = now;
+        tasks.push(this.refreshProxyMode(), this.refreshPolicyGroups(), this.refreshTunStatus());
+      }
+      if (tasks.length > 0) await Promise.allSettled(tasks);
+      return;
+    }
+    this.lastConnectionPollAt = now;
+    this.lastSlowReconcileAt = now;
     await Promise.allSettled([
       this.refreshConnectionStatus(), this.refreshProxyMode(),
       this.refreshPolicyGroups(), this.refreshTunStatus(),
     ]);
   });
+
+  setEventStreamLive(live: boolean) {
+    this.eventStreamLive = live;
+    if (live) {
+      const now = Date.now();
+      this.lastEventHeartbeatAt = now;
+      this.lastConnectionPollAt = now;
+      this.lastSlowReconcileAt = now;
+    } else {
+      this.lastEventHeartbeatAt = 0;
+    }
+  }
+
+  noteEventStreamHeartbeat(now = Date.now()) {
+    if (!this.eventStreamLive) return;
+    this.lastEventHeartbeatAt = now;
+    // Live kernel pushes confirm the subscribed stream is active; keep the
+    // already-confirmed connection & policy snapshots fresh between periodic
+    // reconciles WITHOUT mutating reactive state on every event (otherwise
+    // high-frequency flow/DNS/traffic pushes would invalidate Overview derived
+    // state dozens of times per second). Refreshing once every 8s stays well
+    // within the 15s freshness window while real disconnects/errors still
+    // surface immediately via setEventStreamLive(false) or connectionError.
+    if (
+      this.connectionUpdatedAt > 0
+      && now - this.connectionUpdatedAt >= 8_000
+      && !this.connectionError
+      && this.connection?.coreAvailable
+    ) {
+      this.connectionUpdatedAt = now;
+    }
+    if (
+      this.policyGroupsUpdatedAt > 0
+      && now - this.policyGroupsUpdatedAt >= 8_000
+      && !this.policyGroupsError
+      && !this.connectionError
+      && this.connection?.coreAvailable
+    ) {
+      this.policyGroupsUpdatedAt = now;
+    }
+  }
 
   async initialize({ deferAutoConnect = false } = {}) {
     if (this.isInitialized) return;
@@ -156,10 +245,10 @@ class GuiStateStore {
 
     try {
       const appConfig = await getAppConfig();
-      if (appConfig.core.autoConnect) {
+      if (appConfig.startup.autoConnect) {
         await this.autoConnectForMode(
           appConfig.ui.uiMode === 'lite' ? 'lite' : 'pro',
-          appConfig.tun.enabled,
+          appConfig.systemProxy.tun.enabled,
         );
       }
     } catch {
@@ -199,7 +288,144 @@ class GuiStateStore {
     }
   }
 
+  private applyCapabilitiesSnapshot(caps: GuiZeroCapabilities) {
+    const features = caps?.features ?? [];
+    this.supportsTrafficStats =
+      caps.available && (features.includes('query') || features.includes('runtime_snapshot'));
+    this.supportsDeviceLoad = caps.available && features.includes('device_load_v1');
+    this.supportsRecentDnsQueries = caps.available && features.includes('dns_query_events_v1');
+    this.supportsOutboundDeviceDiagnostics =
+      caps.available && features.includes('outbound_device_diagnostics_v1');
+    this.supportsSystemStack = caps.available
+      ? features.some((f) => ['system-stack', 'stack', 'stack-status'].includes(f.toLowerCase()))
+      : null;
+    if (this.supportsDeviceLoad && !runtimeSignals.deviceLoad) {
+      void this.refreshDeviceLoad();
+    } else if (!this.supportsDeviceLoad) {
+      runtimeSignals.deviceLoad = null;
+      runtimeSignals.deviceLoadUpdatedAt = 0;
+      runtimeSignals.deviceLoadHistory = [];
+    }
+    if (this.supportsRecentDnsQueries && !runtimeSignals.recentDnsQueriesUpdatedAt) {
+      void this.refreshRecentDnsQueries(100);
+    }
+  }
+
+  /**
+   * Apply the single-owner runtime projection published by the Rust host.
+   *
+   * Guarded by the host's strictly monotonic `seq` so an older async pull can
+   * never overwrite a fresher host push. Once host push delivery is active,
+   * the legacy frontend 5s polling loop and WebView -> Rust tray bounce-back
+   * stop automatically.
+   */
+  applyRuntimeStateSnapshot(
+    snapshot: GuiRuntimeStateSnapshot,
+    source: 'push' | 'pull' = 'push',
+  ): boolean {
+    if (!snapshot || snapshot.seq < this.lastRuntimeStateSeq) return false;
+    if (snapshot.seq === this.lastRuntimeStateSeq) {
+      if (source !== 'pull') return false;
+      // A forced pull can return the full snapshot for the exact same `seq`
+      // whose broadcast push omitted unchanged collections. Hydrate any
+      // omitted collections without rolling back newer state.
+      let hydrated = false;
+      if (snapshot.policyGroups !== undefined) {
+        this.policyGroups = snapshot.policyGroups;
+        if (snapshot.policyGroupsUpdatedAtUnixMs > 0) {
+          this.policyGroupsUpdatedAt = Date.now();
+        }
+        hydrated = true;
+      }
+      if (snapshot.configNodes !== undefined) {
+        this.configNodes = snapshot.configNodes;
+        hydrated = true;
+      }
+      if (snapshot.configPolicyGroups !== undefined) {
+        this.configPolicyGroups = snapshot.configPolicyGroups;
+        hydrated = true;
+      }
+      return hydrated;
+    }
+    this.lastRuntimeStateSeq = snapshot.seq;
+    if (source === 'push' && !this.hostRuntimeStateActive) {
+      this.hostRuntimeStateActive = true;
+      this.runtimeStatusObserver.stop();
+    }
+
+    // Supersede any in-flight per-endpoint reads started before this snapshot.
+    this.connectionRefreshGate.reset();
+    this.tunStatusRefreshGate.reset();
+    this.proxyModeRefreshGate.reset();
+    this.runtimeObservation.overviewGate.reset();
+    this.runtimeObservation.capabilitiesGate.reset();
+    this.policyState.policyGroupsRefreshGate.reset();
+    this.policyState.configNodesRefreshGate.reset();
+    this.policyState.configPolicyGroupsRefreshGate.reset();
+
+    const now = Date.now();
+    this.eventStreamLive = snapshot.eventStreamStatus === 'subscribed';
+    if (this.eventStreamLive) {
+      this.lastEventHeartbeatAt = now;
+    }
+
+    this.connection = snapshot.connection;
+    this.connectionError = snapshot.connectionError;
+    if (snapshot.connection && !snapshot.connectionError) {
+      this.connectionUpdatedAt = now;
+    }
+    this.coreOverview = snapshot.coreOverview;
+    this.tunStatus = snapshot.tun;
+    this.tunStatusError = snapshot.tunError;
+    if (snapshot.savedTunEnabled !== undefined) {
+      this.savedTunEnabled = snapshot.savedTunEnabled;
+    } else if (snapshot.tun) {
+      this.savedTunEnabled = snapshot.tun.desiredEnabled;
+    }
+
+    this.proxyMode = snapshot.proxyMode;
+    this.policyState.modeError = snapshot.proxyModeError;
+    if (snapshot.configNodes !== undefined) {
+      this.configNodes = snapshot.configNodes;
+    }
+    if (snapshot.configPolicyGroups !== undefined) {
+      this.configPolicyGroups = snapshot.configPolicyGroups;
+    }
+    if (snapshot.policyGroups !== undefined) {
+      this.policyGroups = snapshot.policyGroups;
+    }
+    this.policyGroupsError = snapshot.policyGroupsError;
+    if (snapshot.policyGroupsUpdatedAtUnixMs > 0) {
+      this.policyGroupsUpdatedAt = now;
+    } else if (!snapshot.connection?.coreAvailable) {
+      this.policyGroupsUpdatedAt = 0;
+    }
+
+    if (snapshot.capabilities) {
+      this.applyCapabilitiesSnapshot(snapshot.capabilities);
+    }
+
+    // Host already synced the desktop tray directly when emitting `runtime:state`.
+    return true;
+  }
+
+  private async refreshViaHostState(force = true): Promise<boolean> {
+    if (typeof getGuiRuntimeState !== 'function') return false;
+    try {
+      const snapshot = await getGuiRuntimeState(force);
+      if (!snapshot || typeof snapshot.seq !== 'number') return false;
+      this.applyRuntimeStateSnapshot(snapshot, 'pull');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async refreshAll() {
+    if (await this.refreshViaHostState(true)) {
+      await Promise.allSettled([this.refreshSelfTest()]);
+      return;
+    }
     await Promise.allSettled([
       this.refreshSelfTest(),
       this.refreshConnectionStatus(),
@@ -213,9 +439,40 @@ class GuiStateStore {
     ]);
   }
 
+  /**
+   * Coalesced runtime readback used when returning from background, Stage
+   * Manager, minimize, or sleep/wake. Refreshes connection, TUN, proxy mode,
+   * and policy latencies together so overview cards stay consistent.
+   */
+  async refreshForForegroundResume() {
+    if (await this.refreshViaHostState(true)) {
+      if (
+        this.supportsDeviceLoad
+        && (runtimeSignals.deviceLoadUpdatedAt === 0 || Date.now() - runtimeSignals.deviceLoadUpdatedAt > 12_000)
+      ) {
+        await this.refreshDeviceLoad();
+      }
+      return;
+    }
+    const tasks: Promise<unknown>[] = [
+      this.refreshConnectionStatus(),
+      this.refreshProxyMode(),
+      this.refreshPolicyGroups(),
+      this.refreshTunStatus(),
+    ];
+    if (this.supportsDeviceLoad) {
+      tasks.push(this.refreshDeviceLoad());
+    }
+    await Promise.allSettled(tasks);
+  }
+
   refreshOnTick(tick: number) {
     if (tick > 0 && tick !== this.lastStatusTick) {
       this.lastStatusTick = tick;
+      if (this.hostRuntimeStateActive) {
+        if (this.selfTest === null) void this.refreshSelfTest();
+        return;
+      }
       void this.refreshRuntimeState();
     }
   }
@@ -228,16 +485,21 @@ class GuiStateStore {
       if (!gate.canApply(request)) return;
       this.selfTest = snapshot;
       this.selfTestUpdatedAt = Date.now();
-      const internetSharingWarning = snapshot.checks.some(
-        (check) => check.key === 'internetSharing' && check.status === 'warn',
-      );
+      const internetSharingWarning = snapshot.checks.some((check) => {
+        if (check.key !== 'internetSharing' || check.status !== 'warn') {
+          return false;
+        }
+        const details = check.details as { active?: unknown } | null | undefined;
+        return details?.active === true;
+      });
       if (internetSharingWarning && !this.internetSharingWarningShown) {
         toastWarning('检测到 Windows 热点或网络共享；其他设备不会自动使用本机系统代理。');
       }
       this.internetSharingWarningShown = internetSharingWarning;
     } catch {
       if (!gate.canApply(request)) return;
-      this.selfTest = null;
+      // Preserve the last trusted self-test snapshot through transient IPC
+      // errors so primary connect/core/TUN controls do not permanently lock out.
     }
   }
 
@@ -329,7 +591,7 @@ class GuiStateStore {
       // intent separately so users can cancel ON while status is unavailable.
       const config = await getAppConfig().catch(() => null);
       if (this.tunStatusRefreshGate.canApply(request) && config) {
-        this.savedTunEnabled = config.tun.enabled;
+        this.savedTunEnabled = config.systemProxy.tun.enabled;
       }
     }
   }
@@ -340,16 +602,38 @@ class GuiStateStore {
     try {
       const caps = await getGuiZeroCapabilities();
       if (!gate.canApply(request)) return;
-      const features = caps?.features ?? [];
-      this.supportsTrafficStats =
-        caps.available && (features.includes('query') || features.includes('runtime_snapshot'));
+      this.applyCapabilitiesSnapshot(caps);
     } catch {
       if (!gate.canApply(request)) return;
       // Kernel not connected yet; keep the optimistic default.
     }
   }
 
+  async refreshDeviceLoad() {
+    if (!this.supportsDeviceLoad) return;
+    try {
+      const snapshot = await getGuiDeviceLoad();
+      if (snapshot) runtimeSignals.applyDeviceLoad(snapshot);
+    } catch {
+      // Older or temporarily busy kernels remain non-fatal.
+    }
+  }
+
+  async refreshRecentDnsQueries(limit = 50) {
+    if (!this.supportsRecentDnsQueries) return;
+    try {
+      const records = await getGuiRecentDnsQueries({ limit });
+      runtimeSignals.seedDnsQueries(records);
+    } catch {
+      // Optional observation surface must not disrupt DNS inspection.
+    }
+  }
+
   private async refreshRuntimeState() {
+    if (await this.refreshViaHostState(true)) {
+      if (this.selfTest === null) await this.refreshSelfTest();
+      return;
+    }
     await Promise.allSettled([
       this.refreshConnectionStatus(),
       this.refreshCoreOverview(),
@@ -357,10 +641,12 @@ class GuiStateStore {
       this.refreshPolicyGroups(),
       this.refreshTunStatus(),
       this.refreshCapabilities(),
+      ...(this.selfTest === null ? [this.refreshSelfTest()] : []),
     ]);
   }
 
   private async refreshPolicyPanels() {
+    if (await this.refreshViaHostState(true)) return;
     await Promise.allSettled([
       this.refreshProxyMode(),
       this.refreshCoreOverview(),
@@ -369,6 +655,7 @@ class GuiStateStore {
   }
 
   private async refreshModeState() {
+    if (await this.refreshViaHostState(true)) return;
     await Promise.allSettled([
       this.refreshConnectionStatus(),
       this.refreshProxyMode(),
@@ -383,7 +670,8 @@ class GuiStateStore {
     return typeof e?.message === 'string' ? e.message : typeof e === 'string' ? e : '未知错误';
   }
 
-  syncTrayStatus() {
+  syncTrayStatus(force = false) {
+    if (this.hostRuntimeStateActive && !force) return;
     void trayUpdateStatus(
       this.isProcessRunning,
       this.isSystemProxyEnabled,
@@ -397,7 +685,7 @@ class GuiStateStore {
   openSystemProxyRecovery() {
     this.systemProxyRecoveryOpen = true;
     // macOS toggles a check menu item before dispatch. Reapply observed state.
-    this.syncTrayStatus();
+    this.syncTrayStatus(true);
   }
 
   probeNetwork() { return this.networkState.run(); }
@@ -503,6 +791,8 @@ class GuiStateStore {
     this.connectionRefreshGate.reset();
     this.proxyModeRefreshGate.reset();
     this.tunStatusRefreshGate.reset();
+    this.policyState.policyGroupsRefreshGate.reset();
+    this.policyState.policyGroupsUpdatedAt = 0;
     this.tunStatus = null;
     this.tunStatusError = '正在重启内核，等待确认 TUN 状态';
   }
@@ -667,7 +957,7 @@ class GuiStateStore {
   }
 
   async setProxyMode(mode: ProxyMode, { notify = true, globalOutbound, expectedScope }: CommandOptions & { globalOutbound?: string; expectedScope?: ClientScope } = {}): Promise<CommandResult> {
-    if (this.isSwitchingMode || this.isCoreBusy || !this.connection?.coreAvailable || !this.proxyMode?.availableModes.includes(mode)) {
+    if (this.isSwitchingMode || this.isCoreBusy || !this.connection?.coreAvailable || !this.proxyMode?.availableModes?.includes(mode)) {
       return { ok: false, message: '当前无法切换代理模式，请检查内核状态与支持的模式' };
     }
     this.isSwitchingMode = true;
@@ -711,6 +1001,8 @@ class GuiStateStore {
 
   destroy() {
     this.isInitialized = false;
+    this.hostRuntimeStateActive = false;
+    this.lastRuntimeStateSeq = 0;
     this.runtimeStatusObserver.stop();
     this.runtimeObservation.invalidate();
     this.policyState.invalidate();
@@ -777,7 +1069,8 @@ class GuiStateStore {
   }
 
   get canConnect(): boolean {
-    if (!this.connection || !this.selfTest || !this.tunStatus) return false;
+    if (!this.connection || !this.selfTest) return false;
+    if (this.isProcessRunning && !this.tunStatus) return false;
     const selfTestBlocking = this.selfTest !== null && !this.selfTest.ready;
     const missingProxyConfig = this.selfTest !== null && !this.selfTest.activeProxyConfigId;
     return (!selfTestBlocking || this.isProcessRunning)
@@ -789,7 +1082,7 @@ class GuiStateStore {
   }
 
   get canDisconnect(): boolean {
-    if (!this.connection || !this.tunStatus) return false;
+    if (!this.connection) return false;
     return !this.isConnecting
       && !this.isDisconnecting
       && !this.isSwitchingTun

@@ -225,7 +225,7 @@ test('local package review stays inside the install window and returns to the ca
 
   await returnedMarket.getByRole('button', { name: '从本地安装', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: '信任并安装', exact: true }).click();
-  await expect(page.getByText('当前 1.0.0-local', { exact: false })).toBeVisible();
+  await expect(page.getByText('1.0.0-local', { exact: true })).toBeVisible();
   await expect(page.getByRole('dialog')).toHaveCount(0);
 });
 
@@ -563,4 +563,25 @@ test('small plugin windows keep catalog and permission actions reachable', async
   await expect(panel.getByRole('button', { name: '允许并启用' })).toBeInViewport();
   await expect.poll(() => panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await page.screenshot({ path: '/tmp/znet-plugins-small-permissions.png' });
+});
+
+test('plugin management page syncs live light and dark theme switches without reloading', async ({ page }) => {
+  await fixture(page, false, 1, true, false, true, '1.0.0', false, 1, false, true, { enabled: true });
+  await openInstalledPlugin(page);
+  const frame = page.frameLocator('iframe[title="Connect 管理"]');
+  await expect(frame.getByRole('heading', { name: 'Connect 管理' })).toBeVisible();
+  await expect(frame.locator('html')).toHaveAttribute('data-znet-theme', 'light');
+  await expect(frame.locator('html')).not.toHaveClass(/dark/);
+
+  // Toggle host theme to dark; iframe updates CSS tokens & class in place without reloading.
+  await page.evaluate(() => document.documentElement.classList.add('dark'));
+  await expect(frame.locator('html')).toHaveAttribute('data-znet-theme', 'dark');
+  await expect(frame.locator('html')).toHaveClass(/dark/);
+  expect(await page.evaluate(() => (window as any).__pluginFixture.pageLoads())).toBe(1);
+
+  // Toggle back to light cleanly.
+  await page.evaluate(() => document.documentElement.classList.remove('dark'));
+  await expect(frame.locator('html')).toHaveAttribute('data-znet-theme', 'light');
+  await expect(frame.locator('html')).not.toHaveClass(/dark/);
+  expect(await page.evaluate(() => (window as any).__pluginFixture.pageLoads())).toBe(1);
 });

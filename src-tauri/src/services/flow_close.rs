@@ -194,29 +194,19 @@ async fn strict_identity(control: &BoundControl) -> AppResult<KernelRuntimeIdent
         .and_then(Value::as_str)
         .filter(|id| !id.trim().is_empty() && id.len() <= 512 && !id.chars().any(char::is_control))
         .ok_or_else(stale)?;
-    let revision = runtime
-        .get("config_revision")
-        .and_then(|v| {
-            v.as_u64().or_else(|| {
-                let s = v.as_str()?;
-                let n = s.parse::<u64>().ok()?;
-                (n.to_string() == s).then_some(n)
-            })
-        })
-        .ok_or_else(stale)?;
     Ok(KernelRuntimeIdentity {
         core_instance_id: instance.into(),
-        config_revision: revision,
     })
 }
 fn capabilities(raw: &Value) -> AppResult<()> {
     let c = parsing::parse_capabilities(raw.get("capabilities").unwrap_or(raw), None);
+    let required_api = u64::from(zero_api::CONTROL_API_VERSION);
     if !c.available
         || !c.contracts.as_ref().is_some_and(|c| {
             c.capabilities.minimum_supported == 1
                 && c.capabilities.current >= 1
-                && c.control_api.minimum_supported == 1
-                && c.control_api.current >= 1
+                && c.control_api.minimum_supported <= required_api
+                && c.control_api.current >= required_api
         })
         || !["runtime_snapshot", "flow_snapshot"]
             .iter()
@@ -370,7 +360,6 @@ pub(crate) async fn inventory(state: &AppState) -> AppResult<Inventory> {
     let view = Inventory {
         inventory_id: id.clone(),
         core_instance_id: live.identity.core_instance_id.clone(),
-        config_revision: live.identity.config_revision.to_string(),
         client_scope_generation: live.generation.to_string(),
         observed_at_unix_ms: now_unix_ms().to_string(),
         targets,
@@ -489,7 +478,6 @@ pub(crate) async fn preview(state: &AppState, input: PreviewInput) -> AppResult<
     let view = Preview {
         plan_id: id.clone(),
         core_instance_id: collection.live.identity.core_instance_id.clone(),
-        config_revision: collection.live.identity.config_revision.to_string(),
         expires_at_unix_ms: now_unix_ms().saturating_add(300_000).to_string(),
         targets: selected,
         notice: NOTICE.into(),

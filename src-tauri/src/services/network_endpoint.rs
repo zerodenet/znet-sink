@@ -19,6 +19,17 @@ pub struct Directions {
     pub outbound: bool,
 }
 
+impl Directions {
+    pub(crate) fn validate(&self) -> AppResult<()> {
+        if !self.inbound && !self.outbound {
+            return Err(AppError::invalid_argument(
+                "至少保留一个方向；如需停用，请使用端点总开关",
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
@@ -46,7 +57,6 @@ pub enum Persistence {
 pub struct ControlInput {
     pub endpoint_id: String,
     pub core_instance_id: String,
-    pub expected_intent_revision: u64,
     pub action: Action,
 }
 
@@ -58,12 +68,13 @@ pub struct Catalog {
 }
 
 fn supports(caps: &GuiZeroCapabilities, feature: &str) -> bool {
+    let required_api = u64::from(zero_api::CONTROL_API_VERSION);
     caps.available
         && caps.contracts.as_ref().is_some_and(|contracts| {
             contracts.capabilities.minimum_supported == 1
                 && contracts.capabilities.current >= 1
-                && contracts.control_api.minimum_supported == 1
-                && contracts.control_api.current >= 1
+                && contracts.control_api.minimum_supported <= required_api
+                && contracts.control_api.current >= required_api
         })
         && caps.features.iter().any(|item| item == feature)
 }
@@ -104,10 +115,7 @@ pub async fn catalog(options: CoreIpcOptions) -> AppResult<Catalog> {
             if !identities.insert(row["endpoint_id"].as_str().unwrap().to_owned()) {
                 return Err(AppError::internal("duplicate endpoint identity in catalog"));
             }
-            let current = (
-                row["core_instance_id"].clone(),
-                row["config_revision"].clone(),
-            );
+            let current = row["core_instance_id"].clone();
             if let Some(previous) = &scope {
                 if previous != &current {
                     return Err(AppError::conflict(
@@ -147,10 +155,7 @@ pub async fn details(id: String, instance: String, options: CoreIpcOptions) -> A
     .await?;
     let after = get(&id, options).await?;
     ensure_instance(&after, &instance)?;
-    if current["config_revision"] != after["config_revision"]
-        || current["generation"] != after["generation"]
-        || result["generation"] != after["generation"]
-    {
+    if current["generation"] != after["generation"] || result["generation"] != after["generation"] {
         return Err(AppError::conflict(
             "endpoint",
             id,
@@ -189,16 +194,14 @@ pub fn control_params(
         return Err(unsupported("当前内核未声明端点控制能力"));
     }
     ensure_instance(current, &input.core_instance_id)?;
-    if current["endpoint_id"].as_str() != Some(&input.endpoint_id)
-        || current["intent_revision"].as_u64() != Some(input.expected_intent_revision)
-    {
+    if current["endpoint_id"].as_str() != Some(&input.endpoint_id) {
         return Err(AppError::conflict(
             "endpoint",
             &input.endpoint_id,
-            "端点意图已变化，请刷新后重试",
+            "端点标识不匹配，请刷新后重试",
         ));
     }
-    let mut params = json!({"endpoint_id":input.endpoint_id,"expected_intent_revision":input.expected_intent_revision});
+    let mut params = json!({"endpoint_id": input.endpoint_id});
     if supports(caps, "network_endpoint_control_preconditions_v1") {
         params["expected_core_instance_id"] = json!(input.core_instance_id);
     }
@@ -215,6 +218,7 @@ pub fn control_params(
             directions,
             persistence,
         } => {
+            directions.validate()?;
             if (directions.inbound
                 && current
                     .pointer("/supported/directions/inbound")
@@ -246,26 +250,11 @@ pub fn control_params(
 }
 
 pub async fn control(input: ControlInput, options: CoreIpcOptions) -> AppResult<Value> {
-    control_at_revision(input, options, None).await
-}
-
-pub(crate) async fn control_at_revision(
-    input: ControlInput,
-    options: CoreIpcOptions,
-    revision: Option<u64>,
-) -> AppResult<Value> {
     let caps = queries::zero_capabilities(Some(options.clone())).await?;
     if !supports(&caps, "network_endpoint_control_v1") {
         return Err(unsupported("当前内核未声明端点控制能力"));
     }
     let current = get(&input.endpoint_id, options.clone()).await?;
-    if revision.is_some_and(|revision| current["config_revision"].as_u64() != Some(revision)) {
-        return Err(AppError::conflict(
-            "endpoint",
-            &input.endpoint_id,
-            "端点配置已变化，请刷新",
-        ));
-    }
     let (method, params) = control_params(&input, &current, &caps)?;
     // Kernel reconciliation and rollback each have a bounded 15s wait. Keep
     // connection deadlines short, allow both phases to finish before reporting.

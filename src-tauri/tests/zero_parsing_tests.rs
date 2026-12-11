@@ -6,7 +6,7 @@ use serde_json::json;
 #[test]
 fn policy_probe_completed_preserves_runtime_details() {
     let event = events::normalize_event(&json!({
-        "schema_id": "zero.event.v1",
+        "schema_id": "zero.event.v2",
         "event_type": "policy.probe.completed",
         "payload": {
             "policy_tag": "auto",
@@ -42,7 +42,7 @@ fn policy_probe_completed_preserves_runtime_details() {
 #[test]
 fn policy_probe_completed_maps_selected_member_snapshot() {
     let event = events::normalize_event(&json!({
-        "schema_id": "zero.event.v1",
+        "schema_id": "zero.event.v2",
         "event_type": "policy.probe.completed",
         "occurred_at_unix_ms": 1784294531467_u64,
         "payload": {
@@ -148,8 +148,8 @@ fn parse_health_defaults_healthy_when_missing() {
 fn parse_capabilities_maps_api_id_field() {
     let caps = parsing::parse_capabilities(
         &json!({
-            "api_id": "zero.api.v1",
-            "schema_id": "zero.event.v1",
+            "api_id": "zero.api.v2",
+            "schema_id": "zero.event.v2",
             "features": ["query", "config_snapshot"],
             "permissions": ["read"],
             "adapters": [{ "kind": "in_process", "enabled": true }],
@@ -159,8 +159,8 @@ fn parse_capabilities_maps_api_id_field() {
     );
 
     assert!(caps.available);
-    assert_eq!(caps.api_version.as_deref(), Some("zero.api.v1"));
-    assert_eq!(caps.schema_version.as_deref(), Some("zero.event.v1"));
+    assert_eq!(caps.api_version.as_deref(), Some("zero.api.v2"));
+    assert_eq!(caps.schema_version.as_deref(), Some("zero.event.v2"));
     assert_eq!(caps.features, vec!["query", "config_snapshot"]);
     assert_eq!(caps.adapters.len(), 1);
     assert_eq!(caps.adapters[0].kind, "in_process");
@@ -171,7 +171,7 @@ fn parse_capabilities_maps_api_id_field() {
 fn parse_capabilities_maps_protocol_matrix_and_build_features() {
     let caps = parsing::parse_capabilities(
         &json!({
-            "api_id": "zero.api.v1",
+            "api_id": "zero.api.v2",
             "contracts": {
                 "capabilities": { "current": 1, "minimum_supported": 1 },
                 "control_api": { "current": 1, "minimum_supported": 1 },
@@ -347,7 +347,7 @@ fn unwrap_core_envelope_passes_through_non_envelope() {
 fn unwrap_query_variant_returns_config_entity() {
     let result = parsing::unwrap_query_variant(
         json!({
-            "api_id": "zero.api.v1",
+            "api_id": "zero.api.v2",
             "ok": true,
             "id": "config-1",
             "result": {
@@ -661,7 +661,7 @@ fn flow_snapshot_normalizes_to_connection_snapshot() {
 fn unwrap_query_variant_returns_policies_entity() {
     let result = parsing::unwrap_query_variant(
         json!({
-            "api_id": "zero.api.v1",
+            "api_id": "zero.api.v2",
             "ok": true,
             "id": "policies-1",
             "result": {
@@ -705,7 +705,7 @@ fn unwrap_query_variant_strips_capabilities_key() {
             "ok": true,
             "result": {
                 "capabilities": {
-                    "api_id": "zero.api.v1",
+                    "api_id": "zero.api.v2",
                     "features": ["query"],
                     "permissions": [],
                     "adapters": [],
@@ -717,7 +717,7 @@ fn unwrap_query_variant_strips_capabilities_key() {
     )
     .unwrap();
 
-    assert_eq!(result["api_id"], json!("zero.api.v1"));
+    assert_eq!(result["api_id"], json!("zero.api.v2"));
     assert_eq!(result["features"], json!(["query"]));
 }
 
@@ -797,7 +797,7 @@ fn unwrap_query_variant_rejects_ok_false() {
 #[test]
 fn full_health_roundtrip_with_variant() {
     let response = json!({
-        "api_id": "zero.api.v1",
+        "api_id": "zero.api.v2",
         "ok": true,
         "id": 1,
         "result": {
@@ -820,12 +820,12 @@ fn full_health_roundtrip_with_variant() {
 #[test]
 fn full_capabilities_roundtrip_with_variant() {
     let response = json!({
-        "api_id": "zero.api.v1",
+        "api_id": "zero.api.v2",
         "ok": true,
         "result": {
             "capabilities": {
-                "api_id": "zero.api.v1",
-                "schema_id": "zero.event.v1",
+                "api_id": "zero.api.v2",
+                "schema_id": "zero.event.v2",
                 "features": ["query", "config_snapshot", "runtime_snapshot"],
                 "permissions": ["read"],
                 "adapters": [{ "kind": "in_process", "enabled": true }],
@@ -847,7 +847,7 @@ fn full_capabilities_roundtrip_with_variant() {
 #[test]
 fn full_active_flows_roundtrip_with_variant() {
     let response = json!({
-        "api_id": "zero.api.v1",
+        "api_id": "zero.api.v2",
         "ok": true,
         "result": {
             "active_flows": [

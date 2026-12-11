@@ -143,7 +143,8 @@ struct Inner {
     next_pending_nonce: AtomicU64,
     event_tx: broadcast::Sender<Value>,
     alive: AtomicBool,
-    last_received_at_ms: AtomicU64,
+    started_at: Instant,
+    last_received_offset_ms: AtomicU64,
     /// Set during `connect()` so the reader can signal when the subscribe
     /// acknowledgement arrives.  Taken by the reader on first response
     /// frame whose `id` matches [`SUBSCRIBE_FRAME_ID`], then read by
@@ -202,7 +203,8 @@ impl MultiplexedConnection {
             next_pending_nonce: AtomicU64::new(1),
             event_tx,
             alive: AtomicBool::new(true),
-            last_received_at_ms: AtomicU64::new(crate::services::common::now_unix_ms()),
+            started_at: Instant::now(),
+            last_received_offset_ms: AtomicU64::new(0),
             subscribe_ack_tx: Mutex::new(Some(subscribe_ack_tx)),
         });
 
@@ -383,11 +385,9 @@ impl MultiplexedConnection {
             Ok(Ok(Err(error))) => {
                 self.inner.remove_pending(&request_id);
                 self.retire();
-                return Err(AppError::from_io(
-                    "failed to write IPC request",
-                    &endpoint,
-                    error,
-                ));
+                let error = AppError::from_io("failed to write IPC request", &endpoint, error);
+                log_event_ipc_error("stream.write", &error);
+                return Err(error);
             }
             Ok(Err(error)) => {
                 self.inner.remove_pending(&request_id);
@@ -397,7 +397,15 @@ impl MultiplexedConnection {
                 )));
             }
             Err(_) => {
-                return Err(AppError {code:"timeout",message:"IPC request write result is unconfirmed; the in-flight write was not cancelled".into(),details:None});
+                self.inner.remove_pending(&request_id);
+                self.retire();
+                let error = AppError {
+                    code: "timeout",
+                    message: "IPC request write result is unconfirmed; the in-flight write was not cancelled".into(),
+                    details: None,
+                };
+                log_event_ipc_error("stream.write", &error);
+                return Err(error);
             }
         }
 
@@ -479,8 +487,8 @@ impl MultiplexedConnection {
     }
 
     pub(crate) fn received_within(&self, window: Duration) -> bool {
-        let now = crate::services::common::now_unix_ms();
-        let last = self.inner.last_received_at_ms.load(Ordering::Acquire);
+        let now = self.inner.started_at.elapsed().as_millis() as u64;
+        let last = self.inner.last_received_offset_ms.load(Ordering::Acquire);
         now.saturating_sub(last) <= window.as_millis() as u64
     }
 
@@ -535,9 +543,11 @@ fn reader_loop(reader: KernelReader, inner: Arc<Inner>) {
                 break;
             }
         };
-        inner
-            .last_received_at_ms
-            .store(crate::services::common::now_unix_ms(), Ordering::Release);
+
+        inner.last_received_offset_ms.store(
+            inner.started_at.elapsed().as_millis() as u64,
+            Ordering::Release,
+        );
 
         let is_response = frame
             .as_object()
@@ -645,6 +655,8 @@ fn reader_loop(reader: KernelReader, inner: Arc<Inner>) {
         let _ = tx.send(SubscribeNotice::ReaderStopped(
             read_failure.unwrap_or_else(|| AppError::connection_closed(&inner.endpoint)),
         ));
+    } else if let Some(error) = read_failure {
+        log_event_ipc_error("stream.read", &error);
     }
     let drained: HashMap<String, PendingRequest> = {
         let mut guard = recover_lock(&inner.pending);
@@ -662,10 +674,9 @@ fn validate_subscribe_ack(frame: &Value) -> AppResult<()> {
     if frame.get("ok").and_then(Value::as_bool) != Some(true) {
         return Err(AppError::core_response(frame.clone()));
     }
-    if !matches!(
-        frame.get("api_id").and_then(Value::as_str),
-        Some("zero.api.v1" | "zero.api.v2")
-    ) {
+    // This is the desktop multiplexed connection. Android's embedded bridge
+    // does not establish a desktop subscription or relax its pinned contract.
+    if frame.get("api_id").and_then(Value::as_str) != Some(zero_api::API_ID) {
         return Err(AppError {
             code: "invalid_response",
             message: "core IPC subscribe acknowledgement has an invalid api_id".to_string(),
@@ -732,7 +743,9 @@ pub fn get_or_connect(
         }
     }
 
-    let conn = MultiplexedConnection::connect(endpoint, connect_timeout)?;
+    let conn = MultiplexedConnection::connect(endpoint, connect_timeout).inspect_err(|error| {
+        log_event_ipc_error("subscribe", error);
+    })?;
 
     // Publish while the connect gate is still held, so no concurrent cold
     // caller can create a second reader/subscription.
@@ -762,82 +775,28 @@ pub fn reset_endpoint(endpoint: &CoreEndpoint) {
     }
 }
 
-/// Verify IPC health over the shared multiplexed channel.
-///
-/// Recent inbound traffic already proves that the shared channel is alive,
-/// so no ping is sent while events or responses are flowing. If an idle
-/// channel fails its ping, retire it and make one bounded reconnect attempt
-/// using a new persistent subscribe connection. This never uses the
-/// single-shot transport.
-///
-/// Returns `true` when the check had to rebuild the shared connection.
-pub async fn ensure_healthy(
-    endpoint: CoreEndpoint,
-    timeout: Duration,
-    activity_window: Duration,
-) -> AppResult<bool> {
-    let conn = connect_for_health(endpoint.clone(), timeout).await?;
-    if conn.received_within(activity_window) || conn.has_pending_requests() {
-        return Ok(false);
-    }
-
-    match ping_connection(conn, timeout).await {
-        Ok(()) => Ok(false),
-        Err(_) => ping_once(endpoint, timeout).await.map(|()| true),
-    }
-}
-
-async fn ping_once(endpoint: CoreEndpoint, timeout: Duration) -> AppResult<()> {
-    let conn = connect_for_health(endpoint, timeout).await?;
-    ping_connection(conn, timeout).await
-}
-
-async fn connect_for_health(
-    endpoint: CoreEndpoint,
-    timeout: Duration,
-) -> AppResult<MultiplexedConnection> {
-    tauri::async_runtime::spawn_blocking(move || get_or_connect(endpoint, timeout))
-        .await
-        .map_err(|error| AppError::internal(format!("IPC health connect worker failed: {error}")))?
-}
-
-async fn ping_connection(conn: MultiplexedConnection, timeout: Duration) -> AppResult<()> {
-    static NEXT_HEALTH_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-    let request_id = format!(
-        "znet-sink-health-{}",
-        NEXT_HEALTH_ID.fetch_add(1, Ordering::Relaxed)
-    );
-    let frame = serde_json::json!({
-        "type": "ping",
-        "id": request_id,
-    });
-    let frame_bytes = transport::serialize_frame(&frame)?;
-    let response = match conn.request(frame_bytes, request_id.clone(), timeout).await {
-        Ok(response) => response,
-        Err(error) => {
-            conn.retire();
-            return Err(error);
-        }
-    };
-
-    if response.get("ok").and_then(Value::as_bool) != Some(true) {
-        conn.retire();
-        return Err(AppError::core_response(response));
-    }
-    let response_id = response
-        .get("id")
-        .or_else(|| response.get("request_id"))
-        .or_else(|| response.get("requestId"))
-        .and_then(Value::as_str);
-    if response_id != Some(request_id.as_str()) {
-        conn.retire();
-        return Err(AppError::internal(
-            "kernel IPC health response id did not match the request",
-        ));
-    }
-
-    Ok(())
+fn log_event_ipc_error(phase: &str, error: &crate::errors::AppError) {
+    let core_code = error
+        .details
+        .as_ref()
+        .and_then(|details| details.pointer("/error/code"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("-");
+    let io_stage = error
+        .details
+        .as_ref()
+        .and_then(|details| details.get("ioStage"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("-");
+    let os_code = error
+        .details
+        .as_ref()
+        .and_then(|details| details.get("osErrorCode"))
+        .and_then(serde_json::Value::as_i64);
+    crate::services::file_logger::line(&format!(
+        "event IPC phase={phase} code={} coreCode={core_code} ioStage={io_stage} osCode={os_code:?}: {}",
+        error.code, crate::kernel::redaction::text(&error.message)
+    ));
 }
 
 #[cfg(test)]
@@ -848,7 +807,8 @@ mod tests {
     #[test]
     fn subscribe_ack_requires_the_documented_success_envelope() {
         validate_subscribe_ack(&json!({
-            "api_id": "zero.api.v1",
+            "api_id": zero_api::API_ID,
+            "version": zero_api::KERNEL_VERSION,
             "ok": true,
             "id": "znet-sink-subscribe",
             "result": "subscribed"
@@ -859,7 +819,7 @@ mod tests {
     #[test]
     fn subscribe_ack_preserves_kernel_rejection() {
         let error = validate_subscribe_ack(&json!({
-            "api_id": "zero.api.v1",
+            "api_id": zero_api::API_ID,
             "ok": false,
             "id": "znet-sink-subscribe",
             "error": { "code": "permission_denied", "message": "denied" }
@@ -880,7 +840,8 @@ mod tests {
         for frame in [
             json!({"api_id":"other", "ok":true, "result":"subscribed"}),
             json!({"api_id":"zero.api.v1", "ok":true, "result":"unexpected"}),
-            json!({"api_id":"zero.api.v2", "ok":true, "result":"unexpected"}),
+            json!({"api_id":"zero.api.v1", "ok":true, "result":"subscribed"}),
+            json!({"api_id":zero_api::API_ID, "ok":true, "result":"unexpected"}),
         ] {
             assert_eq!(
                 validate_subscribe_ack(&frame).unwrap_err().code,

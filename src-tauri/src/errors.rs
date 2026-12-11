@@ -140,6 +140,8 @@ impl AppError {
                 "transport": endpoint.transport,
                 "endpoint": endpoint.path,
                 "ioKind": format!("{:?}", error.kind()),
+                "ioStage": context,
+                "osErrorCode": error.raw_os_error(),
             })),
         }
     }

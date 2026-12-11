@@ -1,4 +1,4 @@
-import '../../src/app.css';
+import './styles.css';
 import { mount } from 'svelte';
 import ToolJobScopeFixture from './ToolJobScopeFixture.svelte';
 import type { ClientCoreSnapshot, StartToolJobRequest, ToolJobSnapshot } from '../../src/lib/types/gui-api';

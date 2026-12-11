@@ -1,10 +1,13 @@
+import { checkApply } from './apply-outcome';
 import { invoke } from '@tauri-apps/api/core';
 import { warning } from './toast.svelte';
 import type { CoreProcessStatus, CoreCallResult, CoreEndpoint, CoreEventSubscription, CoreConfigSnapshot, CoreConfigExportResult, CoreIpcOptions, AppError, CoreKernelInfo } from '$lib/types/core';
 import type { AppConfig, AppConfigPatch, KernelSettingsExportResult } from '$lib/types/app-config';
 import type { LogEntry, LogAppend, LogPage, LogQuery } from '$lib/types/logs';
 import type { GuiCapabilitySnapshot, InteractionSurfaceSnapshot } from '$lib/types/capability';
-import type { ClientCoreSnapshot, ClientScope, NodeScreenSnapshot, ConfigProxyNode, SelfTestSnapshot, ConnectionStatus, ProxyModeStatus, CoreOverview, TrafficStats, PolicyGroup, PolicyOutbound, ProxyMode, GuiCoreHealth, GuiZeroCapabilities, GuiFeatureStatus, GuiPolicySelectionResult, GuiConnectionList, GuiConnectionItem, GuiConnectionCloseResult, ConfigWorkspaceApplyInput, ConfigWorkspaceDraftInput, ConfigWorkspaceOperation, ConfigWorkspaceSaveResult, ConfigWorkspacePlan, ConfigWorkspaceSnapshot, ConfigTransactionReceipt } from '$lib/types/gui-api';
+import type { ClientCoreSnapshot, ClientScope, NodeScreenSnapshot, ConfigProxyNode, SelfTestSnapshot, ConnectionStatus, ProxyModeStatus, CoreOverview, GuiRuntimeStateSnapshot, TrafficStats, PolicyGroup, PolicyOutbound, ProxyMode, ProbeFailureKind, GuiCoreHealth, GuiOutboundDeviceHealth, GuiDeviceLoadSnapshot, GuiDnsQueryFilter, GuiDnsQueryRecord, GuiZeroCapabilities, GuiFeatureStatus, GuiPolicySelectionResult, GuiConnectionList, GuiConnectionItem, GuiConnectionCloseResult, GuiTunStatus } from '$lib/types/gui-api';
+import type { GuiManagedTunStatus, TunConfigSource } from '$lib/types/tun';
+import type { ApplyOutcome } from '$lib/types/domain';
 import type { DnsSettingsInput } from '$lib/types/dns';
 
 export type { CoreProcessStatus, CoreCallResult, CoreEndpoint, CoreEventSubscription, CoreConfigSnapshot, CoreConfigExportResult, CoreIpcOptions, AppError, CoreKernelInfo, GuiCapabilitySnapshot, InteractionSurfaceSnapshot };
@@ -262,17 +265,27 @@ export async function getAppConfig(): Promise<AppConfig> {
   return invoke('app_config_get');
 }
 
-/** Current source resolved with explicit global settings and fallback defaults. */
 export async function getClientSettings(): Promise<AppConfig> {
-  return invoke('client_settings_get');
+  return getAppConfig();
+}
+
+export async function updateAppConfigWithOutcome(
+  patch: AppConfigPatch,
+): Promise<[AppConfig, ApplyOutcome | null]> {
+  const result = await invoke<[AppConfig, ApplyOutcome | null]>('app_config_update', { patch });
+  checkApply(result[1]);
+  return result;
 }
 
 export async function updateAppConfig(patch: AppConfigPatch): Promise<AppConfig> {
-  return invoke('app_config_update', { patch });
+  const [config] = await updateAppConfigWithOutcome(patch);
+  return config;
 }
 
-export async function applyTunSettings(tun: NonNullable<AppConfigPatch['tun']>): Promise<AppConfig> {
-  return invoke('app_config_apply_tun', { tun });
+export async function applyTunSettings(
+  tun: NonNullable<NonNullable<AppConfigPatch['systemProxy']>['tun']>,
+): Promise<AppConfig> {
+  return updateAppConfig({ systemProxy: { tun } });
 }
 
 export async function exportClientKernelSettings(path: string): Promise<KernelSettingsExportResult> {
@@ -280,7 +293,9 @@ export async function exportClientKernelSettings(path: string): Promise<KernelSe
 }
 
 export async function importClientKernelSettings(path: string): Promise<AppConfig> {
-  return invoke('app_config_import_kernel_settings', { path });
+  const [config, outcome] = await invoke<[AppConfig, ApplyOutcome | null]>('app_config_import_kernel_settings', { path });
+  checkApply(outcome);
+  return config;
 }
 
 // Logs
@@ -370,9 +385,22 @@ export async function getGuiCoreOverview(): Promise<CoreOverview> {
   return mapCoreOverview(raw);
 }
 
+export async function getGuiRuntimeState(force = false): Promise<GuiRuntimeStateSnapshot> {
+  const raw = await invoke<Record<string, unknown>>('gui_runtime_state', { force });
+  return mapRuntimeStateSnapshot(raw);
+}
+
 export async function getGuiTrafficStats(): Promise<TrafficStats> {
   const raw = await invoke<Record<string, unknown>>('gui_traffic_snapshot');
   return mapTrafficStats(raw);
+}
+
+export async function getGuiDeviceLoad(): Promise<GuiDeviceLoadSnapshot | null> {
+  return invoke<GuiDeviceLoadSnapshot | null>('gui_device_load');
+}
+
+export async function getGuiRecentDnsQueries(filter?: GuiDnsQueryFilter): Promise<GuiDnsQueryRecord[]> {
+  return invoke<GuiDnsQueryRecord[]>('gui_recent_dns_queries', { filter: filter ?? null });
 }
 
 export async function getConfigProxyNodes(): Promise<ConfigProxyNode[]> {
@@ -463,6 +491,10 @@ export async function guiApplyDnsConfig(input: DnsSettingsInput): Promise<unknow
   return invoke('gui_apply_dns_config', { input });
 }
 
+export async function getDnsEditSnapshot(): Promise<import('$lib/types/dns').DnsEditSnapshot> {
+  return invoke('gui_dns_edit_snapshot');
+}
+
 export async function guiValidateConfig(config: Record<string, unknown>): Promise<unknown> {
   return invoke('gui_validate_config', { config });
 }
@@ -479,50 +511,45 @@ export interface EffectiveConfigSource {
   count?: number;
 }
 
+export interface DnsEndpointInjectionInfo {
+  endpointTag: string;
+  active: boolean;
+  servers: string[];
+  searchDomains: string[];
+  useAsDefault: boolean;
+  overridesDefault: boolean;
+  previousDefault?: string | null;
+  effectiveDefault?: string | null;
+}
+
 export interface DnsEffectiveConfigInspection {
-  activeProfileName?: string;
+  activeProfileName?: string | null;
   baseConfig?: Record<string, unknown>;
   effectiveConfig?: Record<string, unknown>;
   sources: EffectiveConfigSource[];
+  baseDnsOwner?: 'proxy_config' | 'client_default' | string;
+  effectiveDefaultServer?: string | null;
+  effectiveNodeServer?: string | null;
+  effectiveFallbackServers?: string[];
+  endpointInjections?: DnsEndpointInjectionInfo[];
   reason?: string;
 }
 
 export async function guiInspectDnsEffectiveConfig(
-  input: DnsSettingsInput,
+  input: DnsSettingsInput & {
+    configId?: string | null;
+    scope?: 'proxy' | 'client';
+    restoreInherit?: boolean;
+  },
 ): Promise<DnsEffectiveConfigInspection> {
   return invoke('gui_inspect_dns_effective_config', { input });
 }
 
-export async function getConfigWorkspaceSnapshot(): Promise<ConfigWorkspaceSnapshot> {
-  return invoke('gui_config_workspace_snapshot');
-}
-
-export async function planConfigWorkspace(input: ConfigWorkspaceDraftInput): Promise<ConfigWorkspacePlan> {
-  return invoke('gui_config_workspace_plan', { input });
-}
-export async function saveConfigWorkspaceLocal(input: ConfigWorkspaceDraftInput): Promise<ConfigWorkspaceSaveResult> {
-  return invoke('gui_config_workspace_save_local', { input });
-}
-export async function formatConfigWorkspace(sourceJson: string): Promise<string> {
-  return invoke('gui_config_workspace_format', { sourceJson });
-}
-export async function validateConfigWorkspace(input: ConfigWorkspaceDraftInput): Promise<{sourceJson: string; effectiveJson: string}> {
-  return invoke('gui_config_workspace_validate', { input });
-}
-export async function applyConfigWorkspace(input: ConfigWorkspaceApplyInput): Promise<ConfigWorkspaceOperation> {
-  return invoke('gui_config_workspace_apply', { input });
-}
-export async function inspectConfigWorkspaceOperation(planId: string): Promise<ConfigWorkspaceOperation> {
-  return invoke('gui_config_workspace_operation', { planId });
-}
-export async function discardConfigWorkspacePlan(planId: string): Promise<void> {
-  return invoke('gui_config_workspace_discard', { planId });
-}
-export async function reviewConfigWorkspaceRecovery(planId: string): Promise<import('$lib/types/gui-api').ConfigWorkspaceRecoveryReview> {
-  return invoke('gui_config_workspace_recovery_review', { planId });
-}
-export async function completeConfigWorkspaceLocal(input: { planId: string; reviewId: string }): Promise<ConfigWorkspaceOperation> {
-  return invoke('gui_config_workspace_complete_local', { input });
+export async function guiDnsLookup(
+  hostname: string,
+  recordType?: 'A' | 'AAAA' | 'BOTH',
+): Promise<Record<string, unknown>> {
+  return invoke('gui_dns_lookup', recordType ? { hostname, recordType } : { hostname });
 }
 
 // Mode hot-switch
@@ -726,6 +753,26 @@ function mapCoreOverview(raw: Record<string, unknown>): CoreOverview {
   const health = objectFrom(raw, ['health']);
   const stats = objectFrom(raw, ['stats']);
   const available = boolFrom(raw, ['available']) ?? false;
+  const rawDevices = valuesFromContainer(health ?? {}, ['outboundDevices', 'outbound_devices']);
+  const outboundDevices = rawDevices.reduce<GuiOutboundDeviceHealth[]>((acc, item) => {
+    if (!item || typeof item !== 'object') return acc;
+    const dev = item as Record<string, unknown>;
+    const tag = stringFrom(dev, ['tag']);
+    const peerIndex = numberFrom(dev, ['peerIndex', 'peer_index']);
+    if (!tag || peerIndex == null) return acc;
+    acc.push({
+      tag,
+      peerIndex,
+      state: stringFrom(dev, ['state']) ?? 'unknown',
+      lastHandshakeAgeMs: numberFrom(dev, ['lastHandshakeAgeMs', 'last_handshake_age_ms']),
+      lastAuthenticatedPacketAgeMs: numberFrom(dev, [
+        'lastAuthenticatedPacketAgeMs',
+        'last_authenticated_packet_age_ms',
+      ]),
+      endpointResolutionFailed: boolFrom(dev, ['endpointResolutionFailed', 'endpoint_resolution_failed']) ?? false,
+    });
+    return acc;
+  }, []);
 
   return {
     coreState: available ? 'running' : processStateToCoreState(stringFrom(process, ['state'])),
@@ -733,6 +780,7 @@ function mapCoreOverview(raw: Record<string, unknown>): CoreOverview {
     uptimeMs: uptimeFromProcess(process),
     memoryUsageBytes: numberFrom(stats, ['memory_usage_bytes', 'memoryUsageBytes']),
     cpuUsagePercent: numberFrom(stats, ['cpu_usage_percent', 'cpuUsagePercent']),
+    outboundDevices: outboundDevices.length > 0 ? outboundDevices : undefined,
   };
 }
 
@@ -746,7 +794,73 @@ function mapTrafficStats(raw: Record<string, unknown>): TrafficStats {
     totalUploadBytes: numberFrom(totals, ['bytes_up', 'bytesUp']) ?? 0,
     totalDownloadBytes: numberFrom(totals, ['bytes_down', 'bytesDown']) ?? 0,
     connectionCount: numberFrom(totals, ['active_sessions', 'activeSessions']) ?? 0,
+    sampledAtUnixMs: numberFrom(raw, ['sampled_at_unix_ms', 'sampledAtUnixMs']) ?? undefined,
     stable: boolFrom(raw, ['stable']),
+  };
+}
+
+function enrichHostTunStatus(status: GuiTunStatus, savedIntent: boolean | undefined): GuiManagedTunStatus {
+  let configSource: TunConfigSource | undefined;
+  let configSourceName: string | undefined;
+
+  if (savedIntent === true) {
+    configSource = 'app';
+    configSourceName = 'ZNet-Sink';
+  } else if (status.enabled) {
+    configSource = 'runtime';
+  }
+
+  return {
+    ...status,
+    desiredEnabled: savedIntent ?? status.enabled,
+    configSource,
+    configSourceName,
+  };
+}
+
+export function mapRuntimeStateSnapshot(raw: Record<string, unknown>): GuiRuntimeStateSnapshot {
+  const savedTunEnabled = boolFrom(raw, ['savedTunEnabled', 'saved_tun_enabled']);
+  const rawConnection = raw['connection'];
+  const rawCoreOverview = raw['coreOverview'] ?? raw['core_overview'];
+  const rawTun = raw['tun'];
+  const rawProxyMode = raw['proxyMode'] ?? raw['proxy_mode'];
+  const rawCapabilities = raw['capabilities'];
+  const rawPolicyGroups = raw['policyGroups'] ?? raw['policy_groups'];
+  const rawConfigNodes = raw['configNodes'] ?? raw['config_nodes'];
+  const rawConfigPolicyGroups = raw['configPolicyGroups'] ?? raw['config_policy_groups'];
+
+  return {
+    seq: numberFrom(raw, ['seq']) ?? 0,
+    sampledAtUnixMs: numberFrom(raw, ['sampledAtUnixMs', 'sampled_at_unix_ms']) ?? Date.now(),
+    eventStreamStatus: stringFrom(raw, ['eventStreamStatus', 'event_stream_status']) ?? 'idle',
+    connection: rawConnection && typeof rawConnection === 'object' && !Array.isArray(rawConnection)
+      ? mapConnectionStatus(rawConnection as Record<string, unknown>)
+      : null,
+    connectionError: stringFrom(raw, ['connectionError', 'connection_error']) ?? null,
+    coreOverview: rawCoreOverview && typeof rawCoreOverview === 'object' && !Array.isArray(rawCoreOverview)
+      ? mapCoreOverview(rawCoreOverview as Record<string, unknown>)
+      : null,
+    tun: rawTun && typeof rawTun === 'object' && !Array.isArray(rawTun)
+      ? enrichHostTunStatus(rawTun as GuiTunStatus, savedTunEnabled)
+      : null,
+    tunError: stringFrom(raw, ['tunError', 'tun_error']) ?? null,
+    savedTunEnabled,
+    proxyMode: rawProxyMode && typeof rawProxyMode === 'object' && !Array.isArray(rawProxyMode)
+      ? mapProxyModeStatus(rawProxyMode as Record<string, unknown>)
+      : null,
+    proxyModeError: stringFrom(raw, ['proxyModeError', 'proxy_mode_error']) ?? null,
+    capabilities: rawCapabilities && typeof rawCapabilities === 'object' && !Array.isArray(rawCapabilities)
+      ? rawCapabilities as GuiZeroCapabilities
+      : null,
+    policyGroups: Array.isArray(rawPolicyGroups)
+      ? mapPolicyGroups(rawPolicyGroups as Record<string, unknown>[])
+      : undefined,
+    policyGroupsUpdatedAtUnixMs: numberFrom(raw, ['policyGroupsUpdatedAtUnixMs', 'policy_groups_updated_at_unix_ms']) ?? 0,
+    policyGroupsError: stringFrom(raw, ['policyGroupsError', 'policy_groups_error']) ?? null,
+    configNodes: Array.isArray(rawConfigNodes) ? rawConfigNodes as ConfigProxyNode[] : undefined,
+    configPolicyGroups: Array.isArray(rawConfigPolicyGroups)
+      ? mapPolicyGroups(rawConfigPolicyGroups as Record<string, unknown>[])
+      : undefined,
   };
 }
 
@@ -770,6 +884,7 @@ function mapPolicyGroups(raw: Record<string, unknown>[]): PolicyGroup[] {
             alive: boolFrom(item, ['alive', 'healthy', 'available']),
             lastCheckedUnixMs: numberFrom(item, ['lastCheckedUnixMs', 'last_checked_unix_ms']),
             lastError: stringFrom(item, ['lastError', 'last_error', 'error']),
+            failureKind: stringFrom(item, ['failureKind', 'failure_kind']) as ProbeFailureKind | undefined,
           });
           return acc;
         }, []),
@@ -864,31 +979,39 @@ function stageToState(stage: string): ConnectionStatus['state'] {
   }
 }
 
-export interface ProfileSettings {
-  applied?: boolean;
-  profileId: string;
-  settings: AppConfig;
-  editedFields: string[];
-  sourceEndpoint?: [string, number];
-  sourceBypass?: unknown;
-  groupTolerances?: number[];
-}
-export async function getProfileSettings(): Promise<ProfileSettings> {
-  return invoke('profile_settings_get');
-}
-export async function applyProfileSettings(profileId: string, changes: Record<string, unknown>, reset: string[] = []): Promise<ProfileSettings> {
-  return invoke('profile_settings_apply', {profileId, changes, reset});
-}
-
 export type DebugCaptureStatus = { detailed: boolean; expiresAtMs: number };
 export async function setDebugCapture(enabled?: boolean): Promise<DebugCaptureStatus> {
   return invoke('gui_debug_capture', { enabled });
 }
 
-/** Explicit local metadata reads; never query/apply runtime or grant control. */
-export async function inspectWorkspaceStorage(): Promise<import('$lib/features/storage-inspection/model').WorkspaceStorageInspection> {
-  return invoke('gui_workspace_storage_inspect');
-}
 export async function inspectPacketLedger(): Promise<import('$lib/features/storage-inspection/model').PacketLedgerInspection> {
   return invoke('gui_packet_ledger_inspect');
+}
+
+export interface ClientBuildIdentity {
+  version: string;
+  gitCommit: string;
+  gitDirty: boolean;
+  buildTimeUtc: string;
+  profile: string;
+  target: string;
+  pid: number;
+  executablePath: string | null;
+}
+
+export interface KernelBuildIdentity {
+  version: string | null;
+  executablePath: string | null;
+  pid: number | null;
+  running: boolean;
+  managed: boolean;
+}
+
+export interface AppBuildInfo {
+  client: ClientBuildIdentity;
+  kernel: KernelBuildIdentity;
+}
+
+export async function getAppBuildInfo(): Promise<AppBuildInfo> {
+  return invoke('gui_app_build_info');
 }

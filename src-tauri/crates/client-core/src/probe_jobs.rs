@@ -40,6 +40,11 @@ impl ProbeJobs {
         self.probe_jobs.get(&id).cloned()
     }
 
+    /// Read only the timeout metadata, without cloning targets or results.
+    pub fn probe_job_deadline_at_unix_ms(&self, id: ProbeJobId) -> Option<u64> {
+        self.probe_jobs.get(&id).map(|job| job.deadline_at_unix_ms)
+    }
+
     pub fn list_probe_jobs(&self, profile_id: Option<&ProfileId>) -> Vec<ProbeJobSnapshot> {
         self.probe_jobs
             .values()

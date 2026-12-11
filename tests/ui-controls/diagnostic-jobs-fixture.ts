@@ -5,8 +5,10 @@ const requests: StartToolJobRequest[]=[];
 const jobs:ToolJobSnapshot[]=[];
 const copies:string[]=[];
 let denied=false;
+let detailedCapture=false;
 const emit=(name:string,payload:unknown)=>window.dispatchEvent(new CustomEvent(name,{detail:payload}));
 Object.defineProperty(window,'__TAURI_INTERNALS__',{value:{invoke:async(command:string,args:Record<string,unknown>)=>{
+ if(command==='gui_debug_capture'){if(typeof args.enabled==='boolean')detailedCapture=args.enabled;return {detailed:detailedCapture};}
  if(command==='gui_client_core_snapshot')return structuredClone(current);
  if(command==='gui_tool_job_list')return structuredClone(jobs);
  if(command==='platform_clipboard_write'){copies.push(String(args.text));return;}

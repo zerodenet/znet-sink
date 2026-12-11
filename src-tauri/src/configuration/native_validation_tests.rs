@@ -213,4 +213,30 @@ fn fifo_rule_and_geoip_dependencies_return_before_opening_a_reader() {
         assert_eq!(reason(&error), "dependency_authorization_required");
         worker.join().unwrap();
     }
+
+    #[test]
+    fn accepts_zero_v2_top_level_hosts_and_rejects_invalid_wildcards() {
+        let valid = r#"{
+            "inbounds": [],
+            "outbounds": [{ "tag": "direct", "protocol": { "type": "direct" } }],
+            "route": { "rules": [], "final": { "type": "direct" } },
+            "hosts": {
+                "app.internal": "10.0.0.1",
+                "*.corp.internal": ["10.0.0.2", "fd00::2"]
+            }
+        }"#;
+        let parsed = validate_text(valid).expect("valid top-level hosts should be accepted");
+        assert!(parsed.get("hosts").is_some());
+
+        let invalid = r#"{
+            "inbounds": [],
+            "outbounds": [{ "tag": "direct", "protocol": { "type": "direct" } }],
+            "route": { "rules": [], "final": { "type": "direct" } },
+            "hosts": {
+                "bad.*.internal": "10.0.0.1"
+            }
+        }"#;
+        let err = validate_text(invalid).unwrap_err();
+        assert_eq!(reason(&err), "invalid_hosts");
+    }
 }

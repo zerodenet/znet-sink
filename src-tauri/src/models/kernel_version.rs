@@ -68,6 +68,16 @@ pub struct KernelInstallResult {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct KernelLocalSwitchResult {
+    pub success: bool,
+    pub executable_path: String,
+    pub version: Option<String>,
+    pub restarted: bool,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct KernelVersionDetect {
     pub version: Option<String>,
     pub source: String,

@@ -1,4 +1,5 @@
 import type { EndpointCatalog, EndpointGateway, NetworkEndpoint } from '../../src/lib/features/endpoints/types';
+import { getAppConfig } from './config';
 import { capabilityFixture } from './kernel-capabilities';
 let configuredPeer = 'example.test:51820';
 window.addEventListener('fixture-change-peer', () => { configuredPeer = 'changed.test:51820'; });
@@ -7,10 +8,13 @@ const base = (tag: string, protocol: string): NetworkEndpoint => ({
   endpoint_id:`resource:${tag}`,tag,protocol,inbound_tags:[`endpoint/${tag}`],outbound_tags:[tag],
   supported:{directions:{inbound:true,outbound:true},operations:['list','get','details','set_state','set_directions','restart','clear_overrides'],packet:true,stream:false,datagram:false,derived_stream:true,derived_datagram:true},
   enabled:true,allowed:{inbound:true,outbound:true},effective:{inbound:true,outbound:true},state:'running',health:'unknown',state_source:'config',
-  core_instance_id:'core-1',config_revision:1,intent_revision:7,generation:1,observed_at_unix_ms:Date.now(),started_at_unix_ms:Date.now()-180000,
+  core_instance_id:'core-1',generation:1,observed_at_unix_ms:Date.now(),started_at_unix_ms:Date.now()-180000,
   counters:{inner_rx_bytes:null,inner_tx_bytes:null,outer_rx_bytes:null,outer_tx_bytes:null,active_packet_routes:null,active_stream_flows:0,active_datagram_flows:2},last_error:null,
 });
 let endpoints=[base('wg-a','wireguard'),base('mesh-b','future_mesh')];
+if (params().has('tailscale')) {
+  endpoints = [base('wg-a', 'wireguard'), base('ts-office', 'tailscale')];
+}
 window.addEventListener('fixture-endpoint-remove', () => { endpoints = endpoints.filter(row => row.tag !== 'wg-a'); });
 if (params().has('legacy-role-stats')) endpoints=endpoints.map(row=>({...row,configuration:{origin:'legacy'},endpoint_id:`opaque-role/${row.tag}`,inbound_tags:[],allowed:{inbound:false,outbound:true},effective:{inbound:false,outbound:true},counters:{...row.counters,active_stream_flows:0,active_datagram_flows:0,active_packet_routes:null}}));
 if (params().has('long-details')) {
@@ -49,9 +53,11 @@ window.addEventListener('fixture-endpoint-read-state',event=>{
   readState={...readState,...(event as CustomEvent<typeof readState>).detail};
 });
 window.addEventListener('fixture-endpoint-facts',event=>{
-  const facts=(event as CustomEvent<{error?:boolean;addresses?:boolean}>).detail;
+  const facts=(event as CustomEvent<{error?:boolean;addresses?:boolean;health?:NetworkEndpoint['health'];recovery?:NetworkEndpoint['recovery']}>).detail;
   if(facts.addresses!==undefined)showAddresses=facts.addresses;
   if(facts.error!==undefined)endpoints[0].last_error=facts.error?{code:'transport',message:'端点握手暂时失败。'.repeat(20)}:null;
+  if(facts.health!==undefined)endpoints[0].health=facts.health;
+  if(facts.recovery!==undefined)endpoints[0].recovery=facts.recovery;
 });
 
 window.addEventListener('fixture-reload-config', () => {
@@ -61,13 +67,16 @@ window.addEventListener('fixture-reload-config', () => {
     row.allowed={...(preference?.directions ?? {inbound:true,outbound:true})};
     row.state=row.enabled?'running':'stopped';
     row.effective=row.enabled?{...row.allowed}:{inbound:false,outbound:false};
-    row.config_revision++;row.intent_revision++;row.generation=(row.generation??0)+1;
+    row.generation=(row.generation??0)+1;
     row.state_source='config';
   });
 });
 export const endpointGateway: EndpointGateway = {
   async catalog(): Promise<EndpointCatalog> {
     window.dispatchEvent(new Event('fixture-endpoint-catalog-read'));
+    if (params().has('invalid-local-directions') && userEndpointsStore.some(row => !row.directions.inbound && !row.directions.outbound)) {
+      throw { code: 'invalid_argument', message: '端点必须启用至少一个方向' };
+    }
     if(holdCatalog)await new Promise<void>(resolve=>{releaseCatalog=resolve;window.dispatchEvent(new Event('fixture-endpoint-held'));});
     if(readState.delay)await new Promise(resolve=>setTimeout(resolve,readState.delay));
     if(readState.catalogError)throw {code:'connection_closed',message:'端点目录连接中断。'.repeat(20)};
@@ -86,23 +95,22 @@ export const endpointGateway: EndpointGateway = {
     if (params().has('conflict')) throw {code:'conflict',message:'端点意图已变化，请刷新后重试'};
     if (params().has('delayed')) await new Promise(resolve=>setTimeout(resolve,700));
     const row=endpoints.find(row=>row.endpoint_id===input.endpointId)!;
-    if (input.profileId!=='profile-a' || input.configRevision!==row.config_revision || input.expectedIntentRevision!==row.intent_revision) throw {message:'配置已变化'};
+    if (input.profileId!=='profile-a') throw {message:'配置已变化'};
     const action=input.action;
     const restartRequired=action.operation==='set_directions' && row.state==='running' &&
       ((row.allowed.outbound && !action.directions.outbound) || (params().has('old-control') && row.allowed.inbound && !action.directions.inbound));
     if(restartRequired && action.operation==='set_directions') {
       const original=structuredClone(row);
-      row.enabled=false;row.state='stopped';row.intent_revision++;
-      row.allowed={...action.directions};row.intent_revision++;
+      row.enabled=false;row.state='stopped';
+      row.allowed={...action.directions};
       if(params().has('restart-failure')) {
-        row.allowed={...original.allowed};row.enabled=original.enabled;row.state=original.state;row.intent_revision+=2;
+        row.allowed={...original.allowed};row.enabled=original.enabled;row.state=original.state;
         throw {code:'internal',message:'方向切换失败，已恢复原状态：端点启用失败'};
       }
-      row.enabled=original.enabled;row.state=original.state;row.intent_revision++;
+      row.enabled=original.enabled;row.state=original.state;
     } else {
       if(action.operation==='set_state') row.enabled=action.enabled;
       if(action.operation==='set_directions') row.allowed={...action.directions};
-      if(action.operation!=='restart') row.intent_revision++;
     }
     if(action.operation==='set_state') (localOverrides[row.endpoint_id] ??= {}).enabled=action.enabled;
     if(action.operation==='set_directions') (localOverrides[row.endpoint_id] ??= {}).directions={...action.directions};
@@ -117,7 +125,164 @@ export const endpointGateway: EndpointGateway = {
     if(readState.detailsError)throw {code:'connection_closed',message:'协议详情读取中断'};
     if (params().has('slow-observation')) await new Promise(resolve => setTimeout(resolve, 250));
     const row=endpoints.find(row=>row.endpoint_id===endpointId)!;
+    if (row.protocol === 'tailscale') {
+      return {
+        endpoint_id: endpointId,
+        generation: row.generation,
+        schema_id: 'zero.endpoint.tailscale.v1',
+        schema_version: 1,
+        details: {
+          phase: 'running',
+          self_node_key: 'nodekey:7f2e91b8a4c01234567890abcdef',
+          self_addresses: ['100.64.0.12', 'fd7a:115c:a1e0::12'],
+          home_derp: 4,
+          selected_exit_node: null,
+          magic_dns_suffix: 'tailnet-demo.ts.net',
+          connected_derp_regions: [4, 12],
+          last_error: null,
+          peers: [
+            {
+              public_key: 'nodekey:peer-alpha-99887766',
+              home_derp: 4,
+              best_addr: '203.0.113.42:41641',
+              trusted_direct: true,
+              last_handshake_age_ms: 4200,
+            },
+          ],
+        },
+      };
+    }
     return {endpoint_id:endpointId,generation:row.generation,schema_id:row.protocol==='wireguard'?'zero.endpoint.wireguard.v1':'zero.endpoint.future.v1',schema_version:1,
       details:row.protocol==='wireguard'?{peers:[{peer_id:'peer-1',public_key:params().has('long-details') ? 'q3b2T3yN7WvK5sR8dM1xP4cL6jH9aF0uE2nG5zB7kVQ=' : 'public-only',allowed_ips:params().has('long-details') ? ['10.0.0.0/24','fd00:1234:5678:9abc::/64'] : ['10.0.0.0/24'],configured_endpoint:params().has('long-details') ? 'wireguard.' + 'long-hostname.'.repeat(6) + 'example.test:51820' : configuredPeer,authenticated_endpoint:null,source_known:null,health:null}]}:{connected:null}};
   },
+};
+
+let userEndpointsStore: import('../../src/lib/features/endpoints/library').UserEndpoint[] = [];
+if (params().has('invalid-local-directions')) {
+  userEndpointsStore = [{tag:'wg-a', enabled:true, directions:{inbound:false,outbound:false},
+    protocol:{type:'wireguard', private_key:btoa('a'.repeat(32)), addresses:['10.66.0.2/32'],
+      peers:[{public_key:btoa('b'.repeat(32)), endpoint:'example.test:51820', allowed_ips:['10.0.0.0/24']}]}}];
+}
+let userEndpointsRev = 1;
+export const loadUserEndpoints = async (): Promise<import('../../src/lib/features/endpoints/library').UserEndpointLibrary> => ({
+  protocols: [
+    { type: 'wireguard', label: 'WireGuard' },
+    { type: 'tailscale', label: 'Tailscale' },
+  ],
+  revision: `rev-${userEndpointsRev}`,
+  endpoints: structuredClone(userEndpointsStore),
+});
+export const saveUserEndpoints = async (
+  expectedRevision: string,
+  nextEndpoints: import('../../src/lib/features/endpoints/library').UserEndpoint[],
+): Promise<import('../../src/lib/features/endpoints/library').UserEndpointLibrary> => {
+  if (expectedRevision !== `rev-${userEndpointsRev}`) {
+    throw { code: 'conflict', message: '本地端点列表已变化，请刷新后重新编辑' };
+  }
+  if (nextEndpoints.some(row => !row.directions.inbound && !row.directions.outbound)) {
+    throw {code:'invalid_argument', message:'端点必须启用至少一个方向'};
+  }
+  userEndpointsStore = structuredClone(nextEndpoints);
+  if (params().has('invalid-local-directions')) {
+    for (const saved of nextEndpoints) {
+      const row = endpoints.find(row => row.tag === saved.tag);
+      if (!row) continue;
+      row.allowed = {...saved.directions}; row.enabled = saved.enabled;
+      row.state = saved.enabled ? 'running' : 'stopped';
+      row.effective = saved.enabled ? {...saved.directions} : {inbound:false,outbound:false};
+    }
+  }
+  userEndpointsRev += 1;
+  window.dispatchEvent(new CustomEvent('fixture-save', { detail: { userEndpoints: structuredClone(userEndpointsStore) } }));
+  return loadUserEndpoints();
+};
+
+export const inspectEndpointPolicies = async (
+  _profileId?: string | null,
+): Promise<import('../../src/lib/features/endpoints/library').EndpointPoliciesInspection> => {
+  let source = userEndpointsStore;
+  if (source.length === 0) {
+    try {
+      const app = (await getAppConfig()) as { userEndpoints?: unknown };
+      if (Array.isArray(app.userEndpoints) && app.userEndpoints.length > 0) {
+        source = app.userEndpoints as import('../../src/lib/features/endpoints/library').UserEndpoint[];
+      }
+    } catch {
+      // ignore fallback errors in test harness
+    }
+  }
+  const summaries = source.map((row) => {
+    const active = row.enabled !== false && row.directions?.outbound !== false;
+    const inactiveReason = row.enabled === false ? '端点已停用' : row.directions?.outbound === false ? '端点仅入站（未启用出站）' : null;
+    return {
+      tag: row.tag,
+      protocol: row.protocol?.type ?? 'wireguard',
+      configuredEnabled: row.enabled !== false,
+      effectiveEnabled: row.enabled !== false,
+      inbound: Boolean(row.directions?.inbound),
+      outbound: row.directions?.outbound !== false,
+      active,
+      inactiveReason,
+      captureCidrs: row.policy?.capture_cidrs ?? [],
+      dnsServers: row.dns?.servers ?? [],
+      dnsDomains: row.policy?.dns_domains ?? [],
+      searchDomains: row.dns?.search_domains ?? [],
+      useAsDefault: Boolean(row.dns?.use_as_default),
+      capabilities: { captureCidrs: true, dnsDomains: true },
+    };
+  });
+  return {
+    profileId: 'profile-a',
+    profileName: 'dog-sub',
+    endpoints: summaries,
+    derivedRoutes: summaries
+      .filter((s) => s.captureCidrs.length > 0)
+      .map((s) => ({
+        id: `endpoint-route:${s.tag}`,
+        endpointTag: s.tag,
+        protocol: s.protocol,
+        cidrs: s.captureCidrs,
+        outbound: s.tag,
+        active: s.active,
+        inactiveReason: s.inactiveReason,
+      })),
+    derivedDnsServers: summaries.flatMap((s) =>
+      s.dnsServers.map((address, idx) => ({
+        serverTag: `client-endpoint-dns-${s.tag}-${idx}`,
+        endpointTag: s.tag,
+        address,
+        port: 53,
+        detour: s.tag,
+        useAsDefault: s.useAsDefault && idx === 0,
+        active: s.active,
+        inactiveReason: s.inactiveReason,
+      })),
+    ),
+    derivedDnsDispatches: summaries
+      .filter((s) => s.dnsDomains.length > 0 && s.dnsServers.length > 0)
+      .map((s) => ({
+        id: `endpoint-dns-dispatch:${s.tag}`,
+        endpointTag: s.tag,
+        serverTag: `client-endpoint-dns-${s.tag}-0`,
+        domains: s.dnsDomains,
+        active: s.active,
+        inactiveReason: s.inactiveReason,
+      })),
+    bypassPlan: {
+      savedRules: ['127.0.0.0/8', '192.168.0.0/16', 'localhost', '<local>'],
+      subtractedCidrs: summaries
+        .filter((s) => s.active)
+        .flatMap((s) => s.captureCidrs.map((cidr) => ({ cidr, endpointTag: s.tag }))),
+      effectiveTunExcludeCidrs: ['127.0.0.0/8', '192.168.0.0/16'],
+      tunExcludeCount: 2,
+      tunExcludeLimit: 128,
+      tunExcludeError: null,
+      platform: 'windows',
+      effectiveSystemProxyBypass: ['127.*', '192.168.*', 'localhost', '<local>'],
+      unsupportedSystemProxyCidrs: [],
+      windowsProxyOverrideLength: 35,
+      windowsProxyOverrideLimit: 2064,
+    },
+    conflicts: [],
+  };
 };

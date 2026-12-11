@@ -1,32 +1,250 @@
 import assert from 'node:assert/strict';
-import {test} from 'node:test';
-import {readFileSync} from 'node:fs';
-import {RouteEditor} from '../src/lib/features/route-editor/state.ts';
-const raw='{ "condition":{"type":"and","items":[{"type":"domain_regex","values":["^api\\\\.example$"]}]},"action":{"type":"direct"},"mode":"packet","opaque_test_u64":18446744073709551615 }';
-const row=(id='source-1')=>({id,enabled:true,ruleJson:raw});
-const snap=(patch={})=>({profileId:'main',profileName:'普通配置',binding:'source-app-graph-rules-binding',readOnlyReason:null,staleReason:null,hasLocalOverlay:false,rows:[row()],targets:[{kind:'direct',tag:null,label:'直连'}],sourceUpdatedAtUnixMs:'18446744073709551615',validationScope:'native schema',pendingApply:false,...patch});
-const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
-function fixture(){const calls=[];const ports={snapshot:async(id,fromSource)=>{calls.push(['snapshot',id,fromSource]);return snap()},preview:async input=>{calls.push(['preview',structuredClone(input)]);return {planId:'plan-original',profileId:input.profileId,rows:input.rows,mode:input.mode,expiresAtUnixMs:String(Date.now()+300000),state:'prepared',notice:'local only'}},save:async id=>{calls.push(['save',id]);return {planId:id,profileId:'main',state:'saved_pending_apply',reason:'local only',snapshot:snap({pendingApply:true})}},status:async id=>{calls.push(['status',id]);return {planId:id,profileId:'main',state:'submitted_unknown',reason:'unknown',snapshot:null}},discard:async id=>{calls.push(['discard',id]);}};return {editor:new RouteEditor(ports),ports,calls};}
-test('raw u64 and complete advanced text reach fixed preview unchanged without JS serialization',async()=>{const f=fixture();await f.editor.load('main');f.editor.update('source-1',raw+'\n');await f.editor.preview();assert.equal(f.calls.find(c=>c[0]==='preview')[1].rows[0].ruleJson,raw+'\n');assert.equal(f.editor.view.phase,'confirming');});
-test('add edit delete order and disable are client metadata outside native JSON',async()=>{const f=fixture();await f.editor.load('main');f.editor.add();const id=f.editor.view.rows[1].id;f.editor.update(id,'NATIVE RAW');f.editor.toggle(id);f.editor.move(id,-1);assert.deepEqual(f.editor.view.rows[0],{id,enabled:false,ruleJson:'NATIVE RAW'});f.editor.remove('source-1');await f.editor.preview();assert.equal(f.editor.view.plan.rows.length,1);assert.equal(f.editor.view.plan.rows[0].ruleJson,'NATIVE RAW');});
-test('only planId is saved and local save never applies runtime',async()=>{const f=fixture();await f.editor.load('main');await f.editor.preview();await f.editor.save();assert.deepEqual(f.calls.find(c=>c[0]==='save'),['save','plan-original']);assert.equal(f.editor.view.phase,'saved');assert.match(f.editor.view.message,/待应用/);});
-test('cancel fixed preview retains edited raw draft and does not save',async()=>{const f=fixture();await f.editor.load('main');f.editor.update('source-1',raw+' ');await f.editor.preview();f.editor.cancelPreview();assert.equal(f.editor.view.rows[0].ruleJson,raw+' ');assert.equal(f.calls.filter(c=>c[0]==='save').length,0);});
-test('unknown is one original attempt; load preview and save cannot replay even after status',async()=>{const f=fixture();await f.editor.load('main');f.ports.save=async id=>{f.calls.push(['save',id]);throw {code:'io_error',message:'SECRET_CANARY'}};await f.editor.preview();await f.editor.save();await f.editor.save();await f.editor.load('other',true);await f.editor.preview();await f.editor.check();assert.equal(f.calls.filter(c=>c[0]==='save').length,1);assert.equal(f.editor.view.plan.planId,'plan-original');assert.equal(f.editor.view.phase,'unknown');assert.ok(!f.editor.view.message.includes('SECRET_CANARY'));});
-test('missing malformed or mismatched saved receipts remain unknown with draft',async()=>{for(const patch of [{profileId:'other'},{planId:'other'},{snapshot:null},{snapshot:snap({pendingApply:false})},{snapshot:snap({readOnlyReason:'readonly',binding:null,rows:[]})}]){const f=fixture();await f.editor.load('main');await f.editor.preview();f.ports.save=async()=>({planId:'plan-original',profileId:'main',state:'saved_pending_apply',reason:'',snapshot:snap({pendingApply:true}),...patch});await f.editor.save();assert.equal(f.editor.view.phase,'unknown');assert.equal(f.editor.view.rows[0].ruleJson,raw);}});
-test('strict status rejects unsupported enum instead of treating it as success',async()=>{const f=fixture();await f.editor.load('main');await f.editor.preview();f.ports.save=async()=>{throw Error()};await f.editor.save();f.ports.status=async()=>({planId:'plan-original',profileId:'main',state:'done',snapshot:snap()});await f.editor.check();assert.equal(f.editor.view.phase,'unknown');});
-test('readonly is source admitted and never reveals fallback or permits edit preview save',async()=>{const f=fixture();f.ports.snapshot=async()=>snap({binding:null,readOnlyReason:'插件托管，正文未提供',rows:[]});await f.editor.load('main');f.editor.add();await f.editor.preview();await f.editor.save();assert.equal(f.editor.view.rows.length,0);assert.equal(f.calls.length,0);});
-test('invalid host readonly body is rejected rather than exposing it',async()=>{const f=fixture();f.ports.snapshot=async()=>snap({binding:null,readOnlyReason:'protected'});await f.editor.load('main');assert.equal(f.editor.view.phase,'error');assert.equal(f.editor.view.snapshot,null);});
-test('source-digest drift disables old overlay without rebinding indexes; explicit source read is separate',async()=>{const f=fixture();f.ports.snapshot=async(id,fromSource)=>snap(fromSource?{hasLocalOverlay:true}:{binding:null,staleReason:'source changed',hasLocalOverlay:true});await f.editor.load('main');await f.editor.preview();assert.equal(f.editor.view.plan,null);await f.editor.load('main',true);assert.equal(f.editor.view.dirty,true);await f.editor.preview('restore_source');assert.equal(f.editor.view.plan.mode,'restore_source');assert.deepEqual(f.editor.view.plan.rows,[]);});
-test('replace empty array is distinct from restore source',async()=>{const f=fixture();await f.editor.load('main');f.editor.remove('source-1');await f.editor.preview();assert.equal(f.editor.view.plan.mode,'replace');assert.deepEqual(f.editor.view.plan.rows,[]);});
-test('scope changes during preview preserve raw draft and retire late plan with zero saves',async()=>{const f=fixture();await f.editor.load('main');const d=deferred();f.ports.preview=()=>d.promise;const p=f.editor.preview();f.editor.sourceChanged();d.resolve({planId:'late',profileId:'main',state:'prepared',rows:[row()],mode:'replace',expiresAtUnixMs:String(Date.now()+100000),notice:''});await p;assert.equal(f.editor.view.conflict,true);assert.equal(f.editor.view.plan,null);assert.equal(f.calls.filter(c=>c[0]==='save').length,0);});
-test('scope changes during save leave original receipt historical and preserve raw draft',async()=>{const f=fixture();await f.editor.load('main');await f.editor.preview();const d=deferred();f.ports.save=()=>d.promise;const p=f.editor.save();f.editor.sourceChanged();d.resolve({planId:'plan-original',profileId:'main',state:'saved_pending_apply',reason:'',snapshot:snap({pendingApply:true})});await p;assert.equal(f.editor.view.phase,'unknown');assert.equal(f.editor.view.rows[0].ruleJson,raw);assert.equal(f.editor.view.plan.planId,'plan-original');await f.editor.check();assert.equal(f.editor.view.phase,'unknown');});
-test('submitting deduplicates and rejects raw edits until actual receipt',async()=>{const f=fixture();await f.editor.load('main');await f.editor.preview();const d=deferred();let count=0;f.ports.save=()=>{count++;return d.promise};const p=f.editor.save();await f.editor.save();f.editor.update('source-1','WRONG');assert.equal(f.editor.view.rows[0].ruleJson,raw);d.resolve({planId:'plan-original',profileId:'main',state:'rejected',reason:'no',snapshot:null});await p;assert.equal(count,1);assert.equal(f.editor.view.phase,'editing');});
-test('expired preview issues zero saves and requires a new explicit preview',async()=>{const f=fixture();await f.editor.load('main');await f.editor.preview();f.editor.view.plan.expiresAtUnixMs='1';await f.editor.save();assert.equal(f.calls.filter(c=>c[0]==='save').length,0);assert.match(f.editor.view.message,/过期/);});
-test('dirty reset preserves native raw original, save failures never emit raw errors',async()=>{const f=fixture();await f.editor.load('main');f.editor.update('source-1','INVALID');f.editor.resetDraft();assert.equal(f.editor.view.rows[0].ruleJson,raw);f.ports.preview=async()=>{throw {code:'native_validation_failed',message:'SECRET_CANARY'}};await f.editor.preview();assert.equal(f.editor.view.phase,'editing');assert.ok(!f.editor.view.message.includes('SECRET_CANARY'));});
-test('duplicate row identity or unsafe timestamp is not a writable snapshot',async()=>{for(const patch of [{rows:[row(),row()]},{sourceUpdatedAtUnixMs:'18446744073709551616'}]){const f=fixture();f.ports.snapshot=async()=>snap(patch);await f.editor.load('main');assert.equal(f.editor.view.phase,'error');}});
-test('frontend source contains no body parse stringify, no runtime or ruleset save fallback',()=>{for(const file of ['src/lib/features/route-editor/state.ts','src/lib/components/tabs/RouteRulesWorkspace.svelte']){const source=readFileSync(new URL('../'+file,import.meta.url),'utf8');assert.ok(!/JSON\.(parse|stringify)/.test(source));assert.ok(!/upsertRuleSet|coreCloseFlow|guiConfigApply/.test(source));}});
-test('remounted scope metadata mismatch or read failure preserves draft and makes cached save receipt historical',async()=>{for(const mode of ['changed','failed']){const f=fixture();await f.editor.load('main');f.editor.update('source-1','DRAFT');f.ports.snapshot=async()=>{if(mode==='failed')throw Error();return snap({binding:'new-host-binding'})};await f.editor.reconcile('main');assert.equal(f.editor.view.conflict,true);assert.equal(f.editor.view.rows[0].ruleJson,'DRAFT');await f.editor.preview();assert.equal(f.editor.view.plan,null);}});
-test('host expiry is a proven pre-submit rejection, editable without automatic new preview',async()=>{const f=fixture();await f.editor.load('main');await f.editor.preview();f.ports.save=async()=>{throw{code:'route_editor_expired'}};await f.editor.save();assert.equal(f.editor.view.phase,'editing');assert.equal(f.editor.view.plan,null);assert.match(f.editor.view.message,/未提交/);});
-test('cached saved status after scope drift stays historical and cannot authorize current preview',async()=>{const f=fixture();await f.editor.load('main');await f.editor.preview();f.ports.save=async()=>{throw Error()};await f.editor.save();f.editor.sourceChanged();f.ports.status=async()=>({planId:'plan-original',profileId:'main',state:'saved_pending_apply',reason:'saved',snapshot:snap({pendingApply:true})});await f.editor.check();assert.equal(f.editor.view.phase,'unknown');assert.equal(f.editor.view.conflict,true);assert.match(f.editor.view.message,/仅供历史/);assert.equal(f.editor.view.rows[0].ruleJson,raw);});
-test('lost saved receipt may confirm local facts only when fresh snapshot matches its new binding',async()=>{const f=fixture();await f.editor.load('main');await f.editor.preview();f.ports.save=async()=>{throw Error()};await f.editor.save();const saved=snap({binding:'post-own-write',pendingApply:true});f.ports.snapshot=async()=>saved;f.ports.status=async()=>({planId:'plan-original',profileId:'main',state:'saved_pending_apply',snapshot:saved});await f.editor.check('main');assert.equal(f.editor.view.phase,'saved');assert.match(f.editor.view.message,/待应用/);});
-test('cached saved status mismatching fresh local binding or selected profile remains history',async()=>{for(const mode of ['binding','profile']){const f=fixture();await f.editor.load('main');await f.editor.preview();f.ports.save=async()=>{throw Error()};await f.editor.save();f.ports.status=async()=>({planId:'plan-original',profileId:'main',state:'saved_pending_apply',snapshot:snap({binding:'own-write',pendingApply:true})});f.ports.snapshot=async()=>snap({binding:'external-change',pendingApply:true});await f.editor.check(mode==='profile'?'other':'main');assert.equal(f.editor.view.phase,'unknown');assert.equal(f.editor.view.conflict,true);}});
+import { test } from 'node:test';
+import ts from 'typescript';
+import { readFileSync } from 'node:fs';
+import { RouteEditor } from '../src/lib/features/route-editor/state.ts';
+import { summarizeRuleJson, formatSimpleRuleJson } from '../src/lib/features/route-editor/summary.ts';
+
+const sampleRule = {
+  condition: { type: 'domain', values: ['example.com'] },
+  action: { type: 'route', outbound: 'proxy' },
+  mode: 'packet',
+};
+
+const snap = (patch = {}) => ({
+  configId: 'main',
+  configName: '普通配置',
+  revision: 3,
+  readOnlyReason: null,
+  rules: [{ id: 'rule-1', enabled: true, rule: structuredClone(sampleRule) }],
+  finalAction: { type: 'route', outbound: 'proxy' },
+  targets: [
+    { kind: 'direct', tag: 'direct', label: '直连' },
+    { kind: 'route', tag: 'proxy', label: 'proxy' },
+  ],
+  ruleSets: [],
+  builtinRuleSets: [
+    {
+      id: 'cn-domain',
+      name: '中国大陆域名',
+      artifactSha256: 'a'.repeat(64),
+      entryCount: 100,
+      updatedAtUnixMs: 1,
+      provenance: { repository: 'r', revision: '1', license: 'MPL-2.0', sourceUrl: '', sourceSha256: 'a'.repeat(64), irSha256: 'a'.repeat(64) },
+    },
+  ],
+  ...patch,
+});
+
+function fixture() {
+  const calls = [];
+  let rev = 3;
+  const ports = {
+    snapshot: async (id) => {
+      calls.push(['snapshot', id]);
+      return snap({ revision: rev });
+    },
+    save: async (input) => {
+      calls.push(['save', structuredClone(input)]);
+      rev += 1;
+      return { configId: input.configId, revision: rev, applied: true, applyOutcome: null };
+    },
+  };
+  return { editor: new RouteEditor(ports), ports, calls };
+}
+
+test('host catalog IDs supply candidates and attach only undeclared referenced builtins', async () => {
+  const catalog = JSON.parse(readFileSync(new URL('../tests/fixtures/builtin-rule-sets.json', import.meta.url), 'utf8'));
+  const id = catalog[0].id;
+  for (const existing of [[], [{ tag: id }], [{ tag: 'private-alias' }]]) {
+    const f = fixture();
+    f.ports.snapshot = async () => snap({ builtinRuleSets: catalog, ruleSets: existing });
+    await f.editor.load('main');
+    assert.deepEqual(f.editor.view.snapshot.availableRuleSets,
+      [...new Set([...existing.map(rs => rs.tag), ...catalog.map(rs => rs.id)])]);
+    f.editor.add(JSON.stringify({ condition: { type: 'rule_set', tag: id }, action: { type: 'direct' } }));
+    f.editor.add(JSON.stringify({ condition: { type: 'rule_set', tag: 'unrecognized' }, action: { type: 'direct' } }));
+    assert.equal(await f.editor.save(), true);
+    const saved = f.calls.find(c => c[0] === 'save')[1];
+    assert.deepEqual(saved.attachBuiltinRuleSetIds, existing.some(rs => rs.tag === id) ? [] : [id]);
+  }
+});
+
+test('direct route editor loads rules from ProxyConfig and saves directly with expectedRevision', async () => {
+  const f = fixture();
+  await f.editor.load('main');
+  assert.equal(f.editor.view.phase, 'editing');
+  assert.equal(f.editor.view.rows.length, 1);
+  assert.deepEqual(f.editor.view.snapshot.availableRuleSets, ['cn-domain']);
+
+  const id = f.editor.add(
+    JSON.stringify({ condition: { type: 'rule_set', tag: 'cn-domain' }, action: { type: 'direct' } }),
+    0,
+  );
+  assert.ok(id);
+  assert.equal(f.editor.view.rows[0].id, id);
+  assert.equal(f.editor.view.dirty, true);
+
+  const ok = await f.editor.save();
+  assert.equal(ok, true);
+  assert.equal(f.editor.view.phase, 'saved');
+  const saveCall = f.calls.find((c) => c[0] === 'save')[1];
+  assert.equal(saveCall.configId, 'main');
+  assert.equal(saveCall.expectedRevision, 3);
+  assert.equal(saveCall.rules.length, 2);
+  assert.deepEqual(saveCall.attachBuiltinRuleSetIds, ['cn-domain']);
+});
+
+test('move, toggle, remove, and resetDraft operate directly on draft rows', async () => {
+  const f = fixture();
+  await f.editor.load('main');
+  const id = f.editor.add();
+  f.editor.toggle(id);
+  f.editor.move(id, -1);
+  assert.equal(f.editor.view.rows[0].id, id);
+  assert.equal(f.editor.view.rows[0].enabled, false);
+  f.editor.remove('rule-1');
+  assert.equal(f.editor.view.rows.length, 1);
+  f.editor.resetDraft();
+  assert.equal(f.editor.view.rows.length, 1);
+  assert.equal(f.editor.view.rows[0].id, 'rule-1');
+  assert.equal(f.editor.view.dirty, false);
+});
+
+test('read-only sealed configs block edits and saves', async () => {
+  const f = fixture();
+  f.ports.snapshot = async () => snap({ readOnlyReason: '密封托管配置不可编辑', rules: [] });
+  await f.editor.load('main');
+  assert.equal(f.editor.writable, false);
+  assert.equal(f.editor.add(), null);
+  assert.equal(await f.editor.save(), false);
+  assert.equal(f.calls.filter((c) => c[0] === 'save').length, 0);
+});
+
+test('invalid rule JSON fails before calling host save', async () => {
+  const f = fixture();
+  await f.editor.load('main');
+  f.editor.update('rule-1', '{broken');
+  const ok = await f.editor.save();
+  assert.equal(ok, false);
+  assert.match(f.editor.view.message, /JSON 无效/);
+  assert.equal(f.calls.filter((c) => c[0] === 'save').length, 0);
+});
+
+test('rule summary inspects simple, compound, and u64 native rules without JSON.parse/stringify', () => {
+  const summarySource = readFileSync(new URL('../src/lib/features/route-editor/summary.ts', import.meta.url), 'utf8');
+  assert.ok(!/JSON\.(parse|stringify)/.test(summarySource));
+  const simple = summarizeRuleJson(
+    '{"condition":{"type":"domain","values":["example.com","a.test"]},"action":{"type":"route","outbound":"Auto"},"mode":"flow"}',
+  );
+  assert.equal(simple.valid, true);
+  assert.equal(simple.conditionLabel, '域名');
+  assert.equal(simple.actionLabel, 'Auto');
+  assert.equal(simple.mode, 'flow');
+  const formatted = formatSimpleRuleJson({ ...simple.simple, actionKind: 'direct', outbound: '', mode: 'auto' });
+  assert.match(formatted, /"type": "direct"/);
+  assert.ok(!formatted.includes('"mode"'));
+  const raw =
+    '{ "condition":{"type":"and","items":[{"type":"domain_regex","values":["^api\\\\.example$"]}]},"action":{"type":"direct"},"mode":"packet","opaque_test_u64":18446744073709551615 }';
+  const compound = summarizeRuleJson(raw);
+  assert.equal(compound.valid, true);
+  assert.equal(compound.conditionKind, 'and');
+  assert.equal(compound.simple, null);
+  const broken = summarizeRuleJson('{bad');
+  assert.equal(broken.valid, false);
+});
+
+test('C2 unified target metadata preserves direct/reject semantics, local endpoints, inbound-only status, conflicts, and route.final edits', async () => {
+  const f = fixture();
+  f.ports.snapshot = async () =>
+    snap({
+      targets: [
+        { kind: 'direct', tag: 'direct', label: '直连 (direct)', targetType: 'builtin', source: 'builtin', enabled: true, directions: { inbound: false, outbound: true }, outboundUsable: true, inboundUsable: false, availability: 'available', reason: null },
+        { kind: 'reject', tag: 'reject', label: '拒绝 (reject)', targetType: 'builtin', source: 'builtin', enabled: true, directions: { inbound: false, outbound: true }, outboundUsable: true, inboundUsable: false, availability: 'available', reason: null },
+        { kind: 'route', tag: 'Starters', label: '端点 · Starters（本地）', targetType: 'endpoint', source: 'local_endpoint', protocol: 'wireguard', enabled: true, directions: { inbound: false, outbound: true }, outboundUsable: true, inboundUsable: false, availability: 'available', reason: null },
+        { kind: 'route', tag: 'Listen-only', label: '端点 · Listen-only（本地 · 仅入站）', targetType: 'endpoint', source: 'local_endpoint', protocol: 'wireguard', enabled: true, directions: { inbound: true, outbound: false }, outboundUsable: false, inboundUsable: true, availability: 'inbound_only', reason: '仅入站端点不可作为出口' },
+      ],
+      targetConflicts: [{ tag: 'Dup', sources: ['local_endpoint', 'proxy_config'], message: '名称冲突' }],
+    });
+  await f.editor.load('main');
+  assert.equal(f.editor.view.snapshot.targets[0].kind, 'direct');
+  assert.equal(f.editor.view.snapshot.targets[1].kind, 'reject');
+  assert.equal(f.editor.view.snapshot.targets[2].source, 'local_endpoint');
+  assert.equal(f.editor.view.snapshot.targets[2].outboundUsable, true);
+  assert.equal(f.editor.view.snapshot.targets[3].outboundUsable, false);
+  assert.equal(f.editor.view.snapshot.targets[3].availability, 'inbound_only');
+  assert.equal(f.editor.view.snapshot.targetConflicts.length, 1);
+
+  f.editor.setFinalAction({ type: 'route', outbound: 'Starters' });
+  assert.equal(f.editor.view.dirty, true);
+  await f.editor.save();
+  const saveCall = f.calls.find((c) => c[0] === 'save')[1];
+  assert.deepEqual(saveCall.finalAction, { type: 'route', outbound: 'Starters' });
+});
+
+function loadService(file, deps = {}) {
+  const { outputText } = ts.transpileModule(readFileSync(file, 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  const exports = {};
+  new Function('require', 'exports', '$state', outputText)((name) => {
+    assert.ok(name in deps, name);
+    return deps[name];
+  }, exports, value => value);
+  return exports;
+}
+
+test('real save service publishes its owner without swallowing active-config notifications', async () => {
+  const { proxyConfigSignal } = loadService('src/lib/services/proxy-config-signal.svelte.ts');
+  const { checkApply } = loadService('src/lib/services/apply-outcome.ts');
+  let outcome = { configId: 'main', revision: 4, applied: true, applyOutcome: { status: 'succeeded' } };
+  const service = loadService('src/lib/services/config.ts', {
+    './apply-outcome': { checkApply }, '@tauri-apps/api/core': { invoke: async () => outcome },
+    './core-events.svelte': { coreEvents: {} }, './proxy-config-signal.svelte': { proxyConfigSignal },
+    './rule-set-signal.svelte': { ruleSetSignal: { markChanged() {} } }, './tun': {},
+  });
+  const f = fixture();
+  f.ports.save = service.saveRouteEditor;
+  let notices = 0;
+  proxyConfigSignal.onActiveChanged(({ origin }) => {
+    notices++;
+    if (origin !== f.editor) f.editor.sourceChanged();
+  });
+  await f.editor.load('main');
+  f.editor.add();
+  assert.equal(await f.editor.save(), true);
+  assert.equal(notices, 1);
+  assert.equal(proxyConfigSignal.revision, 1);
+  assert.equal(f.editor.view.conflict, false);
+  assert.equal(f.editor.view.dirty, false);
+  assert.equal(f.editor.view.phase, 'saved');
+  f.editor.add();
+  outcome = { ...outcome, applied: false, applyOutcome: { status: 'failed', message: 'rejected' } };
+  assert.equal(await f.editor.save(), false);
+  assert.equal(f.editor.view.dirty, true);
+  assert.match(f.editor.view.message, /rejected/);
+  proxyConfigSignal.markChanged(true);
+  assert.equal(f.editor.view.conflict, true);
+});
+
+test('external change during save or readback preserves draft and invalidates late success', async () => {
+  for (const boundary of ['save', 'snapshot']) {
+    const f = fixture();
+    await f.editor.load('main');
+    f.editor.add();
+    let resume;
+    const pending = new Promise(resolve => { resume = resolve; });
+    let entered;
+    const started = new Promise(resolve => { entered = resolve; });
+    const original = f.ports[boundary];
+    f.ports[boundary] = async (...args) => { entered(); await pending; return original(...args); };
+    const saving = f.editor.save();
+    await started;
+    f.editor.sourceChanged();
+    resume();
+    assert.equal(await saving, false);
+    assert.equal(f.editor.view.conflict, true);
+    assert.equal(f.editor.view.dirty, true);
+    assert.equal(f.editor.view.rows.length, 2);
+  }
+});

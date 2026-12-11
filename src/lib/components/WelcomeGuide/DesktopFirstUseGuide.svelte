@@ -2,14 +2,17 @@
   import { onMount, tick, untrack } from 'svelte';
   import { X } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
-  import { listConfigurations } from '$lib/services/configuration-catalog';
+  import { listProxyConfigs } from '$lib/services/config';
+  import { getAppConfig } from '$lib/services/core';
   import { detectKernelVersion } from '$lib/services/kernel-version';
   import { proxyConfigSignal } from '$lib/services/proxy-config-signal.svelte';
   import { guiState } from '$lib/services/gui-state.svelte';
   import { store } from '$lib/services/store.svelte';
   import { desktopGuideStep } from '$lib/services/onboarding';
+  import type { ProxyConfig } from '$lib/types/domain';
 
-  let entries = $state<Awaited<ReturnType<typeof listConfigurations>> | null>(null);
+  let entries = $state<ProxyConfig[] | null>(null);
+  let activeId = $state<string | null>(null);
   let kernel = $state<boolean | null>(null);
   let checking = $state(false);
   let readError = $state(false);
@@ -18,7 +21,7 @@
   let covered = $state(false);
   let request = 0;
 
-  const active = $derived(entries?.some(entry => entry.active && entry.hasContent && !!entry.profileId) ?? false);
+  const active = $derived(entries?.some(entry => entry.id === activeId && entry.content != null) ?? false);
   // Confirm both Lite capture paths and their health; this does not prove internet access.
   const connected = $derived(!guiState.isConnecting && !guiState.connectionError && !guiState.tunStatusError
     && guiState.connection?.coreAvailable === true && guiState.isConnected
@@ -42,10 +45,11 @@
     kernel = null;
     if (refreshRuntime) void guiState.refreshAll();
     try {
-      const list = await listConfigurations();
+      const [list, appConfig] = await Promise.all([listProxyConfigs(), getAppConfig()]);
       if (token !== request) return;
       entries = list;
-      if (list.some(entry => entry.active && entry.hasContent && !!entry.profileId)) {
+      activeId = appConfig.activeProxyConfigId;
+      if (list.some(entry => entry.id === appConfig.activeProxyConfigId && entry.content != null)) {
         const detected = await detectKernelVersion();
         if (token === request) kernel = detected.executableExists && Boolean(detected.version);
       } else kernel = null;
@@ -66,7 +70,19 @@
     untrack(() => { void read(); });
   });
 
-  onMount(() => () => { request++; });
+  onMount(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !covered) {
+        event.stopPropagation();
+        void closeGuide();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      request++;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  });
 
   $effect(() => {
     const id = anchor;
@@ -178,7 +194,7 @@
     border-radius: 12px;
     background: var(--popover);
     color: var(--popover-foreground);
-    box-shadow: 0 8px 24px color-mix(in srgb, var(--foreground) 14%, transparent);
+    box-shadow: var(--dialog-shadow);
   }
   .near-top { bottom: auto; top: 96px; }
   header { display: flex; width: 100%; align-items: center; justify-content: space-between; }

@@ -2,7 +2,7 @@ use crate::{
     errors::AppResult,
     models::core::CoreIpcOptions,
     services::{
-        common, core_config,
+        core_config,
         traffic_observation::{self, ListInput, ResetInput, Scope},
     },
     state::app_state::AppState,
@@ -11,7 +11,7 @@ use serde_json::Value;
 use tauri::State;
 fn options(state: &AppState) -> AppResult<CoreIpcOptions> {
     Ok(core_config::ipc_options_from_app_config(
-        &common::lock(state.app_config(), "app_config")?.core,
+        &state.get_app_config()?.core,
     ))
 }
 #[tauri::command]

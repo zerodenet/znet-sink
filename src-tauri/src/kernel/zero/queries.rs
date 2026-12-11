@@ -10,14 +10,16 @@ use crate::errors::{AppError, AppResult};
 use crate::kernel::protocol;
 use crate::models::core::CoreIpcOptions;
 use crate::models::gui_core::{
-    GuiConnection, GuiConnectionList, GuiConnectionListOptions, GuiCoreHealth, GuiFeatureStatus,
-    GuiPolicyGroup, GuiTrafficStats, GuiZeroCapabilities,
+    GuiConnection, GuiConnectionList, GuiConnectionListOptions, GuiCoreHealth,
+    GuiDeviceLoadSnapshot, GuiDnsQueryFilter, GuiDnsQueryRecord, GuiFeatureStatus, GuiPolicyGroup,
+    GuiTrafficStats, GuiZeroCapabilities,
 };
 
 use super::parsing::{
     normalize_optional, parse_capabilities, parse_connection, parse_connection_list,
-    parse_feature_runtime_status, parse_health, parse_policy_groups, parse_stats, string_at,
-    u64_at, unwrap_call_result,
+    parse_device_load, parse_dns_query_records, parse_feature_runtime_status,
+    parse_health_response, parse_policy_groups, parse_stats, response_kernel_version, string_at,
+    unwrap_call_result,
 };
 
 const DEFAULT_CONNECTION_LIMIT: u32 = 100;
@@ -40,40 +42,75 @@ pub(crate) fn parse_runtime_identity(value: &Value) -> AppResult<KernelRuntimeId
     let core_instance_id = string_at(value, &["core_instance_id", "coreInstanceId"])
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| AppError::internal("core response omitted core_instance_id"))?;
-    let config_revision = u64_at(value, &["config_revision", "configRevision"])
-        .ok_or_else(|| AppError::internal("core response omitted config_revision"))?;
-    Ok(KernelRuntimeIdentity {
-        core_instance_id,
-        config_revision,
-    })
+    Ok(KernelRuntimeIdentity { core_instance_id })
 }
 
 /// Query detailed kernel health (version, uptime, etc.).
 pub async fn core_health(options: Option<CoreIpcOptions>) -> AppResult<GuiCoreHealth> {
-    let value = query_variant(json!({"health": {}}), "health", options).await?;
-    Ok(parse_health(&value))
+    let call = protocol::get_health(options).await?;
+    parse_health_response(call.response, call.error)
 }
 
-/// Fast liveness check — ping first, then optionally enrich with health.
+/// Fast liveness check — query `health` directly (1 IPC round-trip) and only
+/// fall back to `ping` when an older kernel lacks `query.health`.
 pub async fn core_readiness_health(options: Option<CoreIpcOptions>) -> AppResult<GuiCoreHealth> {
-    let ping = protocol::ping(options.clone()).await?;
-    unwrap_call_result(ping.response, ping.error)?;
-
-    match query_variant_with_timeout(json!({"health": {}}), "health", 2_000, options).await {
-        Ok(value) => Ok(parse_health(&value)),
-        Err(_) => Ok(GuiCoreHealth {
-            healthy: true,
-            engine_version: None,
-            started_at_unix_ms: None,
-            outbound_devices: Vec::new(),
-        }),
+    let mut health_opts = options.clone().unwrap_or_default();
+    health_opts.timeout_ms = Some(health_opts.timeout_ms.unwrap_or(2_000).min(2_000));
+    if let Ok(health) = core_health(Some(health_opts)).await {
+        return Ok(health);
     }
+
+    let ping = protocol::ping(options).await?;
+    let ping_version = ping.response.as_ref().and_then(response_kernel_version);
+    unwrap_call_result(ping.response, ping.error)?;
+    Ok(GuiCoreHealth {
+        healthy: true,
+        engine_version: ping_version,
+        started_at_unix_ms: None,
+        outbound_devices: Vec::new(),
+    })
 }
 
 /// Query traffic counters.
 pub async fn traffic_stats(options: Option<CoreIpcOptions>) -> AppResult<GuiTrafficStats> {
     let value = query_variant(json!({"stats": {}}), "stats", options).await?;
     Ok(parse_stats(&value))
+}
+
+/// Query latest host/process device load snapshot (`device_load_v1`).
+pub async fn device_load(
+    options: Option<CoreIpcOptions>,
+) -> AppResult<Option<GuiDeviceLoadSnapshot>> {
+    let value = query_variant(json!({"device_load": {}}), "device_load", options).await?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    Ok(parse_device_load(&value))
+}
+
+/// Query recent DNS completion records (`dns_query_events_v1`).
+pub async fn recent_dns_queries(
+    filter: Option<GuiDnsQueryFilter>,
+    options: Option<CoreIpcOptions>,
+) -> AppResult<Vec<GuiDnsQueryRecord>> {
+    let filter = filter.unwrap_or_default();
+    let mut query = Map::new();
+    if let Some(qname) = normalize_optional(filter.qname) {
+        query.insert("qname".to_string(), json!(qname));
+    }
+    if let Some(outcome) = normalize_optional(filter.outcome) {
+        query.insert("outcome".to_string(), json!(outcome));
+    }
+    let limit = filter.limit.unwrap_or(50).clamp(1, 200);
+    query.insert("limit".to_string(), json!(limit));
+
+    let value = query_variant(
+        json!({"recent_dns_queries": Value::Object(query)}),
+        "recent_dns_queries",
+        options,
+    )
+    .await?;
+    Ok(parse_dns_query_records(&value))
 }
 
 /// Query kernel capabilities surface.
@@ -328,6 +365,16 @@ pub async fn query_value(
     unwrap_query_variant_wrapped(response, variant)
 }
 
+pub(crate) async fn query_value_once(variant: &str, options: CoreIpcOptions) -> AppResult<Value> {
+    let call = protocol::request_single_shot(
+        json!({"type": "query", "request": {variant: {}}}),
+        Some(options),
+    )
+    .await?;
+    let response = unwrap_call_result(call.response, call.error)?;
+    unwrap_query_variant_wrapped(response, variant)
+}
+
 async fn query_variant(
     request: Value,
     variant: &str,
@@ -336,24 +383,11 @@ async fn query_variant(
     query_value(request, variant, options).await
 }
 
-async fn query_variant_with_timeout(
-    request: Value,
-    variant: &str,
-    timeout_ms: u64,
-    options: Option<CoreIpcOptions>,
-) -> AppResult<Value> {
-    let mut opts = options.unwrap_or_default();
-    opts.timeout_ms = Some(timeout_ms);
-    let call = protocol::query(request, Some(opts)).await?;
-    let response = unwrap_call_result(call.response, call.error)?;
-    unwrap_query_variant_wrapped(response, variant)
-}
-
 /// Unwrap the externally-tagged QueryResponse variant from a `result` value.
 /// IPC Query responses wrap data as `result.{variant_key}`, e.g.
 /// `result.health`, `result.active_flows`, etc.
 /// Falls back to the raw value if the variant key is not present.
-fn unwrap_query_variant_wrapped(result: Value, variant: &str) -> AppResult<Value> {
+pub(super) fn unwrap_query_variant_wrapped(result: Value, variant: &str) -> AppResult<Value> {
     if let Some(obj) = result.as_object() {
         if let Some(variant_data) = obj.get(variant) {
             return Ok(variant_data.clone());

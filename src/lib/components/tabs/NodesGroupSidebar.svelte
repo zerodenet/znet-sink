@@ -89,13 +89,9 @@
     gap: 1px;
     padding: 10px 8px;
     border-right: 1px solid var(--border);
-    background: var(--surface, rgba(0, 0, 0, 0.015));
+    background: var(--surface);
     min-height: 0;
     overflow: hidden;
-  }
-
-  :global(.dark) .group-sidebar {
-    background: rgba(255, 255, 255, 0.012);
   }
 
   .group-header {

@@ -69,7 +69,11 @@
           <ArrowLeft size={16} />
         </Button>
       {/if}
-      <Tabs.Root bind:value={store.activeTab} class="app-nav-root">
+      <Tabs.Root
+        value={store.activeTab}
+        onValueChange={(next) => { if (next) store.openTab(next); }}
+        class="app-nav-root"
+      >
         <Tabs.List surface="transparent" class="app-nav-list">
           {#each NAV_TABS as tab}
             {#if store.isNavVisible(tab.id) || store.activeTab === tab.id}

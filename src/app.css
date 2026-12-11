@@ -123,7 +123,7 @@
   --primary-foreground: #FAFAFC;
   --secondary:         #E9ECF1;
   --secondary-foreground: #232732;
-  --input:             rgba(15, 23, 42, 0.14);
+  --input:             rgba(15, 23, 42, 0.22);
   --ring:              #2563EB;
 
   /* Muted: calibrated neutral-slate (WCAG AA >= 4.8:1 on card/ground) */
@@ -134,11 +134,16 @@
   --accent:            rgba(37, 99, 235, 0.08);
   --accent-foreground: #1D4ED8;
 
-  /* Semantic */
+  /* Semantic & telemetry series (WCAG AA >= 4.5:1 on white) */
   --destructive:       #DC2626;
   --destructive-foreground: #FFFFFF;
-  --success:           #16A34A;
-  --warning:           #D97706;
+  --success:           #15803D;
+  --warning:           #B45309;
+  --info:              #2563EB;
+  --traffic-down:      #087E8B;
+  --traffic-up:        #6553B8;
+  --chart-download:    #087E8B;
+  --chart-upload:      #6553B8;
 
   /* Title bar: calm opaque desktop chrome */
   --titlebar:          #ECEEF2;
@@ -151,7 +156,10 @@
 
   /* Segmented control */
   --segment-bg:        rgba(15, 23, 42, 0.055);
+  --segment-border:    rgba(15, 23, 42, 0.06);
+  --segment-hover-bg:  rgba(15, 23, 42, 0.04);
   --segment-active-bg: #FFFFFF;
+  --segment-active-fg: var(--foreground);
   --segment-active-shadow: 0 1px 2px rgba(15, 23, 42, 0.10), 0 0 0 0.5px rgba(15, 23, 42, 0.06);
 
   /* Control sizing — follows Settings > General */
@@ -794,7 +802,7 @@ button[data-slot="surface-button"][class*="disabled:text-m-blue"]:disabled {
   --primary-foreground: #0D0F12;
   --secondary:         rgba(255, 255, 255, 0.09);
   --secondary-foreground: #F1F3F6;
-  --input:             rgba(255, 255, 255, 0.14);
+  --input:             rgba(255, 255, 255, 0.20);
   --ring:              #3B82F6;
 
   --muted:             rgba(255, 255, 255, 0.055);
@@ -807,6 +815,11 @@ button[data-slot="surface-button"][class*="disabled:text-m-blue"]:disabled {
   --destructive-foreground: #1A0A0A;
   --success:           #4ADE80;
   --warning:           #FBBF24;
+  --info:              #60A5FA;
+  --traffic-down:      #63D0DF;
+  --traffic-up:        #BAA7FF;
+  --chart-download:    #63D0DF;
+  --chart-upload:      #BAA7FF;
 
   --titlebar:          #12151A;
   --titlebar-border:   rgba(255, 255, 255, 0.08);
@@ -815,9 +828,14 @@ button[data-slot="surface-button"][class*="disabled:text-m-blue"]:disabled {
   --dialog-overlay-bg: rgba(0, 0, 0, 0.56);
   --dialog-shadow:     0 24px 64px rgba(0, 0, 0, 0.52), 0 0 0 1px rgba(255, 255, 255, 0.07);
 
-  --segment-bg:        rgba(255, 255, 255, 0.065);
-  --segment-active-bg: #232833;
-  --segment-active-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+  /* Recessed well darker than both --titlebar and --card, paired with an
+     elevated selection pill so active segments remain readable at a glance. */
+  --segment-bg:        #0B0D11;
+  --segment-border:    rgba(255, 255, 255, 0.09);
+  --segment-hover-bg:  rgba(255, 255, 255, 0.05);
+  --segment-active-bg: #2B3654;
+  --segment-active-fg: #F5F8FF;
+  --segment-active-shadow: 0 1px 3px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 0 0 1px rgba(147, 179, 255, 0.36);
 }
 
 /* ============================================
@@ -867,34 +885,17 @@ body {
 }
 
 /* ============================================
-   SCROLLBARS — thin, desktop-native
+   SCROLLBARS — hidden chrome, native smooth scroll
    ============================================ */
-::-webkit-scrollbar {
-  width: 4px;
-  height: 4px;
-}
-
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-::-webkit-scrollbar-thumb {
-  background: rgba(128, 128, 160, 0.2);
-  border-radius: 2px;
-  transition: background 0.15s ease;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(128, 128, 160, 0.38);
-}
-
-::-webkit-scrollbar-corner {
-  background: transparent;
-}
-
 * {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(128, 128, 160, 0.18) transparent;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+*::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 /* ============================================

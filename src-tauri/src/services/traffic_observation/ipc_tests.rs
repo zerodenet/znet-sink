@@ -52,7 +52,7 @@ impl Peer {
                     break;
                 };
                 reply["id"] = request["id"].clone();
-                reply["api_id"] = json!("zero.api.v1");
+                reply["api_id"] = json!(zero_api::API_ID);
                 if writeln!(writer, "{reply}").is_err() {
                     break;
                 }
@@ -78,7 +78,7 @@ impl Drop for Peer {
 }
 
 fn capabilities() -> Value {
-    json!({"features":["traffic_observation_v1","traffic_period_reset_v1","traffic_scopes_sampling_v1"],"contracts":{"capabilities":{"current":1,"minimum_supported":1},"control_api":{"current":1,"minimum_supported":1}},"traffic_statistics":{"contract_version":1,"queries":["traffic_stat","traffic_stats"],"reset_command":"stats.reset","reset_permission":"admin","resettable_scopes":["global","inbound","outbound","endpoint","peer"],"reset_policy":"all_available_cumulative_no_cascade","maximum_reset_targets":256}})
+    json!({"features":["traffic_observation_v1","traffic_period_reset_v1","traffic_scopes_sampling_v1"],"contracts":{"capabilities":{"current":1,"minimum_supported":1},"control_api":{"current":2,"minimum_supported":2}},"traffic_statistics":{"contract_version":1,"queries":["traffic_stat","traffic_stats"],"reset_command":"stats.reset","reset_permission":"admin","resettable_scopes":["global","inbound","outbound","endpoint","peer"],"reset_policy":"all_available_cumulative_no_cascade","maximum_reset_targets":256}})
 }
 fn ok(value: Value) -> Option<Value> {
     Some(json!({"ok":true,"result":value}))
@@ -94,11 +94,11 @@ async fn traffic_ipc_queries_keep_variant_and_u64_and_exact_cas() {
         }
         if request["request"].get("traffic_stats").is_some() {
             assert_eq!(
-                request["request"]["traffic_stats"]["expected_config_revision"],
+                request["request"]["traffic_stats"]["expected_registry_revision"],
                 u64::MAX
             );
             return ok(
-                json!({"traffic_stats":{"core_instance_id":"core-a","config_revision":u64::MAX,"registry_revision":2,"sampled_at_unix_ms":201,"scopes":[super::tests::snapshot()],"total":1,"next_offset":null}}),
+                json!({"traffic_stats":{"core_instance_id":"core-a","registry_revision":u64::MAX,"sampled_at_unix_ms":201,"scopes":[super::tests::snapshot()],"total":1,"next_offset":null}}),
             );
         }
         assert_eq!(request["method"], "stats.reset");
@@ -119,11 +119,11 @@ async fn traffic_ipc_queries_keep_variant_and_u64_and_exact_cas() {
         true
     );
     let query = ListInput {
-        expected_config_revision: Some(u64::MAX.to_string()),
+        expected_registry_revision: Some(u64::MAX.to_string()),
         ..Default::default()
     };
     let value = page(query, peer.options.clone()).await.unwrap();
-    assert_eq!(value["config_revision"], u64::MAX.to_string());
+    assert_eq!(value["registry_revision"], u64::MAX.to_string());
     assert_eq!(value["total"], 1);
     let result = reset(input(), peer.options.clone()).await.unwrap();
     assert_eq!(
@@ -222,11 +222,11 @@ async fn traffic_query_only_ipc_falls_back_after_refusal_but_reset_never_replays
                 recorded.lock().unwrap().push(request.clone());
                 if index == 0 {
                     assert_eq!(request["type"], "subscribe");
-                    writeln!(writer,"{}",json!({"api_id":"zero.api.v1","id":request["id"],"ok":false,"error":{"code":"unsupported","message":"queries only"}})).unwrap();
+                    writeln!(writer,"{}",json!({"api_id":zero_api::API_ID,"id":request["id"],"ok":false,"error":{"code":"unsupported","message":"queries only"}})).unwrap();
                 } else {
                     assert_eq!(request["method"], "stats.reset");
                     if !lost {
-                        writeln!(writer,"{}",json!({"api_id":"zero.api.v1","id":request["id"],"ok":true,"result":{"accepted":true,"result":{"operation_id":"test","core_instance_id":"a","snapshots":[]}}})).unwrap();
+                        writeln!(writer,"{}",json!({"api_id":zero_api::API_ID,"id":request["id"],"ok":true,"result":{"accepted":true,"result":{"operation_id":"test","core_instance_id":"a","snapshots":[]}}})).unwrap();
                     }
                 }
             }
@@ -287,7 +287,7 @@ async fn traffic_ipc_host_discovery_is_opt_in_and_reset_never_reaches_transport(
         host["planes"][0]["plane"] = json!("host");
         host["source_sampled_at_monotonic_ns"] = json!(u64::MAX);
         ok(
-            json!({"traffic_stats":{"core_instance_id":"core-a","config_revision":u64::MAX,"registry_revision":2,"sampled_at_unix_ms":201,"scopes":[host],"total":1,"next_offset":null}}),
+            json!({"traffic_stats":{"core_instance_id":"core-a","registry_revision":2,"sampled_at_unix_ms":201,"scopes":[host],"total":1,"next_offset":null}}),
         )
     });
     let mut input = input();

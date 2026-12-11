@@ -5,29 +5,28 @@ use std::sync::atomic::{AtomicU8, Ordering};
 #[test]
 fn native_exit_without_request_persists_tun_off_before_returning() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("app-config.json");
     let mut config = AppConfig::default();
-    config.tun.enabled = Some(true);
-    crate::services::app_config_store::save(&path, &config).unwrap();
+    config.system_proxy.tun.enabled = true;
+    let state = crate::state::app_state::AppState::open_in_dir(directory.path()).unwrap();
+    crate::services::app_config::replace(&state, config).unwrap();
     let stage = AtomicU8::new(0);
     let mut stopped = false;
 
     complete_final_exit(
         &tauri::RunEvent::Exit,
         &stage,
-        || clear_saved_tun_intent(&mut config, &path).unwrap(),
+        || clear_saved_tun_intent(&state).unwrap(),
         || stopped = true,
     );
 
     assert!(stopped);
     assert_eq!(stage.load(Ordering::SeqCst), 2);
-    assert_eq!(
-        crate::services::app_config_store::load_or_default(&path)
-            .unwrap()
-            .tun
-            .enabled,
-        Some(false)
-    );
+    let reloaded = crate::services::app_database::AppDatabase::open_in(directory.path())
+        .unwrap()
+        .load_all()
+        .unwrap()
+        .app_config;
+    assert!(!reloaded.system_proxy.tun.enabled);
     complete_final_exit(
         &tauri::RunEvent::Exit,
         &stage,

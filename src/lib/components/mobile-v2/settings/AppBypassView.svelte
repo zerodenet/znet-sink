@@ -36,7 +36,7 @@
 
 	const mode = $derived(mobileApp.appBypassMode);
 	const selectedSet = $derived(mobileApp.selectedBypassPackageSet);
-	const isAppListMode = $derived(mode === 'direct' || mode === 'proxy');
+	const isAppListMode = $derived(mode === 'blacklist' || mode === 'whitelist');
 	const isLoadingApps = $derived(mobileApp.installedAppsState === 'loading');
 
 	const visibleApps = $derived.by(() => {
@@ -376,7 +376,7 @@
 
 							<Switch
 								size="ios"
-								aria-label={`${app.label}（${mode === 'direct' ? '直连绕过' : '经过代理'}）`}
+								aria-label={`${app.label}（${mode === 'blacklist' ? '直连绕过' : '经过代理'}）`}
 								checked={isSelected}
 								onCheckedChange={() => void mobileApp.toggleBypassPackage(app.packageName)}
 							/>

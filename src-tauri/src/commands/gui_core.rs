@@ -16,12 +16,12 @@ use crate::client_core::{ProbeJobId, ProbeJobKind, ProbeJobSnapshot, StartProbeR
 use crate::errors::{AppError, AppResult};
 use crate::kernel::adapter::KernelAdapter;
 use crate::kernel::zero::{self, build_traffic_snapshot, TrafficSample, ZeroAdapter};
-use crate::models::app_config::AppDnsConfig;
 use crate::models::core_process::CoreProcessState;
 use crate::models::dns_config::ClientDnsConfig;
 use crate::models::gui_core::{
     ConfigProxyNode, GuiConnection, GuiConnectionCloseResult, GuiConnectionList,
-    GuiConnectionListOptions, GuiCoreHealth, GuiCoreOverview, GuiFeatureStatus, GuiPolicyGroup,
+    GuiConnectionListOptions, GuiCoreHealth, GuiCoreOverview, GuiDeviceLoadSnapshot,
+    GuiDnsQueryFilter, GuiDnsQueryRecord, GuiFeatureStatus, GuiPolicyGroup,
     GuiPolicySelectionResult, GuiTrafficSnapshot, GuiTrafficStats, GuiZeroCapabilities,
 };
 use crate::models::zero_runtime::GuiTunStatus;
@@ -31,7 +31,6 @@ use crate::state::app_state::AppState;
 
 mod diagnostic_export;
 mod dns_apply;
-mod dns_transaction;
 
 const CORE_READY_WAIT_TIMEOUT: Duration = Duration::from_secs(8);
 const CORE_READY_WAIT_INTERVAL: Duration = Duration::from_millis(100);
@@ -145,9 +144,7 @@ pub async fn gui_probe_job_start(
 
 fn default_opts(state: &AppState) -> crate::models::core::CoreIpcOptions {
     core_config::ipc_options_from_app_config(
-        &common::lock(state.app_config(), "app_config")
-            .map(|c| c.core.clone())
-            .unwrap_or_default(),
+        &state.get_app_config().map(|c| c.core).unwrap_or_default(),
     )
 }
 
@@ -206,7 +203,58 @@ pub async fn gui_traffic_stats(state: State<'_, AppState>) -> AppResult<GuiTraff
 }
 
 #[tauri::command]
-pub async fn gui_traffic_snapshot(state: State<'_, AppState>) -> AppResult<GuiTrafficSnapshot> {
+pub async fn gui_device_load(
+    state: State<'_, AppState>,
+) -> AppResult<Option<GuiDeviceLoadSnapshot>> {
+    let opts = default_opts(state.inner());
+    zero::queries::device_load(Some(opts)).await
+}
+
+#[tauri::command]
+pub async fn gui_recent_dns_queries(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    filter: Option<GuiDnsQueryFilter>,
+) -> AppResult<Vec<GuiDnsQueryRecord>> {
+    let opts = default_opts(state.inner());
+    let records = zero::queries::recent_dns_queries(filter, Some(opts)).await?;
+    crate::services::overview_aggregator::seed_dns_queries(0, &records);
+    crate::services::overview_aggregator::flush_if_due(&app, 0, std::time::Instant::now(), true);
+    Ok(records)
+}
+
+#[tauri::command]
+pub fn gui_overview_digest() -> crate::services::overview_aggregator::OverviewObservabilityDigest {
+    crate::services::overview_aggregator::current_digest()
+}
+
+#[tauri::command]
+pub async fn gui_runtime_state(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    force: Option<bool>,
+) -> AppResult<crate::services::runtime_state::GuiRuntimeStateSnapshot> {
+    crate::services::runtime_state::get_or_refresh(&app, state.inner(), force.unwrap_or(false))
+        .await
+}
+
+#[tauri::command]
+pub fn gui_set_detail_streams(app: AppHandle, connections: Option<bool>, dns: Option<bool>) {
+    crate::services::overview_aggregator::set_detail_streams(&app, connections, dns);
+}
+
+#[tauri::command]
+pub async fn gui_traffic_snapshot(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<GuiTrafficSnapshot> {
+    // Reuse the active event stream's latest stable rate snapshot when fresh
+    // (<= 2.5s old) so foreground resume readbacks avoid redundant IPC and
+    // cannot collide with a <500ms sub-interval against the 1Hz push baseline.
+    if let Some(cached) = crate::services::traffic_sampler::latest_stable_snapshot(&app, 2_500) {
+        return Ok(cached);
+    }
+
     let adapter = ZeroAdapter::new();
     let opts = default_opts(state.inner());
     let totals = adapter.traffic_stats(opts).await?;
@@ -229,146 +277,69 @@ pub async fn gui_traffic_snapshot(state: State<'_, AppState>) -> AppResult<GuiTr
 }
 
 #[tauri::command]
+pub async fn gui_app_build_info(
+    state: State<'_, AppState>,
+) -> AppResult<crate::services::build_info::AppBuildInfo> {
+    Ok(crate::services::build_info::app_build_info(state.inner()))
+}
+
+#[tauri::command]
 pub async fn gui_policy_groups(state: State<'_, AppState>) -> AppResult<Vec<GuiPolicyGroup>> {
-    let adapter = ZeroAdapter::new();
-    let opts = default_opts(state.inner());
-
-    // Always extract the protocol map from config (with saved policy selections applied)
-    // so offline fallback reflects persisted selections and runtime data gets protocol types.
-    let active_content =
-        crate::services::policy_selection::active_profile_content_with_selections(state.inner())?;
-    let kind_map = active_content
-        .as_ref()
-        .map(zero::config::outbound_kind_map)
-        .unwrap_or_default();
-
-    match adapter.policy_groups(opts).await {
-        Ok(mut groups) if !groups.is_empty() => {
-            // Layer config-sourced protocol types onto kernel runtime data.
-            for group in &mut groups {
-                for member in &mut group.outbounds {
-                    if member.kind.is_none() || member.kind.as_deref() == Some("unknown") {
-                        member.kind = kind_map.get(&member.tag).cloned();
-                    }
-                }
-            }
-            Ok(groups)
-        }
-        Ok(_) | Err(_) => {
-            // Fallback: extract from static config
-            let config_content = active_content.unwrap_or(serde_json::json!({}));
-            adapter.policy_groups_from_config(&config_content)
-        }
-    }
-}
-
-fn is_runtime_offline_error(error: &AppError) -> bool {
-    if matches!(
-        error.code,
-        "connection_closed" | "core_unavailable" | "unavailable" | "not_running"
-    ) {
-        return true;
-    }
-    if error.code == "core_error" {
-        if let Some(inner_code) = error
-            .details
-            .as_ref()
-            .and_then(|details| details.pointer("/error/code"))
-            .and_then(serde_json::Value::as_str)
-        {
-            return matches!(
-                inner_code,
-                "connection_closed" | "core_unavailable" | "unavailable" | "not_running"
-            );
-        }
-    }
-    false
-}
-
-pub(crate) async fn select_policy_inner(
-    state: &AppState,
-    policy_tag: String,
-    target_tag: String,
-    expected_scope: Option<ClientScope>,
-) -> AppResult<GuiPolicySelectionResult> {
-    let _operation = state.proxy_config_operation().lock().await;
-    state.ensure_client_scope(expected_scope.as_ref())?;
-    let policy_tag = policy_tag.trim().to_string();
-    let target_tag = target_tag.trim().to_string();
-    if policy_tag.is_empty() {
-        return Err(AppError::invalid_argument("policyTag must not be empty"));
-    }
-    if target_tag.is_empty() {
-        return Err(AppError::invalid_argument("targetTag must not be empty"));
-    }
-
-    #[cfg(target_os = "android")]
-    let (runtime_running, runtime_profile_id) =
-        crate::mobile_host::android_vpn::runtime_status_for_policy_select().await;
-    #[cfg(not(target_os = "android"))]
-    let (runtime_running, runtime_profile_id): (bool, Option<String>) = (
-        core_process::refresh_status(state)?.state == CoreProcessState::Running,
-        None,
-    );
-
-    if !runtime_running {
-        crate::services::policy_selection::record_offline_active_selection(
-            state,
-            &policy_tag,
-            &target_tag,
-        )?;
-        return Ok(GuiPolicySelectionResult {
-            policy_tag,
-            target_tag: target_tag.clone(),
-            selected: Some(target_tag),
-            accepted: true,
-            message: None,
-        });
-    }
-
-    let opts = default_opts(state);
-    match ZeroAdapter::new()
-        .select_policy(policy_tag.clone(), target_tag.clone(), opts)
-        .await
-    {
-        Ok(result) => {
-            if result.accepted {
-                let selected = result.selected.as_deref().unwrap_or(&target_tag);
-                crate::services::policy_selection::record_configuration_selection_with_fallback(
-                    state,
-                    runtime_profile_id.as_deref(),
-                    &policy_tag,
-                    selected,
-                )?;
-            }
-            Ok(result)
-        }
-        Err(error) if is_runtime_offline_error(&error) => {
-            crate::services::policy_selection::record_offline_active_selection(
-                state,
-                &policy_tag,
-                &target_tag,
-            )?;
-            Ok(GuiPolicySelectionResult {
-                policy_tag,
-                target_tag: target_tag.clone(),
-                selected: Some(target_tag),
-                accepted: true,
-                message: None,
-            })
-        }
-        Err(error) => Err(error),
-    }
+    crate::services::policy_screen::snapshot(state.inner()).await
 }
 
 #[tauri::command]
 pub async fn gui_select_policy(
+    app_handle: AppHandle,
     state: State<'_, AppState>,
     policy_tag: String,
     target_tag: String,
     expected_scope: Option<ClientScope>,
 ) -> AppResult<GuiPolicySelectionResult> {
-    select_policy_inner(state.inner(), policy_tag, target_tag, expected_scope).await
+    let _operation = state.runtime_apply_lock().lock().await;
+    state.ensure_client_scope(expected_scope.as_ref())?;
+    let policy_tag = policy_tag.trim().to_string();
+    let target_tag = target_tag.trim().to_string();
+    if policy_tag.is_empty() || target_tag.is_empty() {
+        return Err(AppError::invalid_argument("policyTag and targetTag are required"));
+    }
+    let active = state.get_active_proxy_config()?.ok_or_else(|| AppError::invalid_argument("无活动配置"))?;
+    let opts = default_opts(state.inner());
+    #[cfg(target_os = "android")]
+    let running = {
+        let observed = crate::mobile_host::android_vpn::owned_profile_for_policy_select().await?;
+        if observed.as_ref().is_some_and(|id| id != &active.id) {
+            return Err(AppError::conflict("proxy_config", &active.id, "运行配置并非当前选中的配置"));
+        }
+        observed.is_some()
+    };
+    #[cfg(not(target_os = "android"))]
+    let running = match core_process::refresh_status(state.inner())?.state {
+        CoreProcessState::Running => true,
+        CoreProcessState::Starting => return Err(AppError::internal("内核正在启动，请稍后核对")),
+        _ => false,
+    };
+    let result = if running {
+        ZeroAdapter::new().select_policy(policy_tag.clone(), target_tag.clone(), opts).await?
+    } else {
+        let config = active.content.as_ref().ok_or_else(|| AppError::invalid_argument("配置没有正文"))?;
+        let allowed = config["outbound_groups"].as_array().into_iter().flatten().any(|group| {
+            group["tag"].as_str() == Some(&policy_tag) && group["type"].as_str() == Some("select")
+                && group["outbounds"].as_array().is_some_and(|members| members.iter().any(|m| m.as_str() == Some(&target_tag)))
+        });
+        if !allowed {
+            return Err(AppError::invalid_argument("策略组不支持该节点的手动选择"));
+        }
+        GuiPolicySelectionResult { policy_tag: policy_tag.clone(), target_tag: target_tag.clone(),
+            selected: Some(target_tag.clone()), accepted: true, message: None }
+    };
+    if result.accepted {
+        state.ensure_client_scope(expected_scope.as_ref())?;
+        let selected = result.selected.as_deref().unwrap_or(&target_tag);
+        crate::services::proxy_config::record_active_selection(state.inner(), &policy_tag, selected)?;
+        crate::services::runtime_state::schedule_refresh(&app_handle, crate::services::runtime_state::RefreshScope::Full);
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -440,37 +411,40 @@ pub async fn gui_tun_enable(
 ) -> AppResult<GuiTunStatus> {
     #[cfg(target_os = "android")]
     {
-        return crate::mobile_host::android_vpn::tun_enable(app_handle, state).await;
+        let outcome = crate::mobile_host::android_vpn::tun_enable(app_handle.clone(), state).await;
+        crate::services::runtime_state::schedule_refresh(&app_handle, crate::services::runtime_state::RefreshScope::Full);
+        outcome
     }
     #[cfg(not(target_os = "android"))]
     {
         let _operation = state.proxy_config_operation().lock().await;
-        let result = crate::services::native_operation::execute_async(
+        let status = crate::services::native_operation::execute_async(
             state.inner(),
             "system.tun",
             "enable",
-            Duration::from_secs(60),
+            Duration::from_secs(90),
             async {
-                if !crate::configuration::preferences::has_active_content(state.inner())? {
-                    return Err(AppError::invalid_argument(
-                        "当前没有可用的活动配置；请先导入或激活配置后再开启 TUN",
-                    ));
-                }
                 ensure_core_ready(app_handle.clone(), state.clone()).await?;
-                let tun = { common::lock(state.app_config(), "app_config")?.tun.clone() };
+                let (app, active) = state.snapshot_app_and_active()?;
                 let opts = default_opts(state.inner());
                 zero::runtime::enable_tun_params(
-                    crate::configuration::preferences::tun_params(state.inner(), tun)?,
+                    crate::configuration::compose::build_tun_params_for_profile(&app, active.as_ref())?,
                     Some(opts),
                 )
                 .await
             },
         )
-        .await;
-        if result.is_ok() {
-            crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
-        }
-        result
+        .await?;
+        state
+            .runtime_host()
+            .remember_tun_state(status.enabled && !status.managed_by_config);
+        crate::capture::dns::wake();
+        crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
+        crate::services::runtime_state::schedule_refresh(
+            &app_handle,
+            crate::services::runtime_state::RefreshScope::Full,
+        );
+        Ok(status)
     }
 }
 
@@ -484,13 +458,18 @@ pub async fn gui_tun_recover(
         state.inner(),
         "system.tun",
         "recover",
-        Duration::from_secs(60),
+        Duration::from_secs(90),
         zero::runtime::recover_tun(Some(default_opts(state.inner()))),
     )
     .await;
     if result.is_ok() {
+        crate::capture::dns::wake();
         crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
     }
+    crate::services::runtime_state::schedule_refresh(
+        &app_handle,
+        crate::services::runtime_state::RefreshScope::Full,
+    );
     result
 }
 
@@ -501,23 +480,31 @@ pub async fn gui_tun_disable(
 ) -> AppResult<GuiTunStatus> {
     #[cfg(target_os = "android")]
     {
-        return crate::mobile_host::android_vpn::tun_disable(app_handle, state).await;
+        let outcome = crate::mobile_host::android_vpn::tun_disable(app_handle.clone(), state).await;
+        crate::services::runtime_state::schedule_refresh(&app_handle, crate::services::runtime_state::RefreshScope::Full);
+        outcome
     }
     #[cfg(not(target_os = "android"))]
     {
         let _operation = state.proxy_config_operation().lock().await;
+        state.runtime_host().cancel_tun_restore();
         let opts = default_opts(state.inner());
         let result = crate::services::native_operation::execute_async(
             state.inner(),
             "system.tun",
             "disable",
-            Duration::from_secs(60),
+            Duration::from_secs(90),
             zero::runtime::disable_tun(Some(opts)),
         )
         .await;
         if result.is_ok() {
+            crate::capture::dns::wake();
             crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
         }
+        crate::services::runtime_state::schedule_refresh(
+            &app_handle,
+            crate::services::runtime_state::RefreshScope::Full,
+        );
         result
     }
 }
@@ -538,21 +525,12 @@ pub async fn gui_rule_status(state: State<'_, AppState>) -> AppResult<GuiFeature
 /// Does NOT require the core to be running — this is static config data.
 #[tauri::command]
 pub fn gui_proxy_nodes(state: State<'_, AppState>) -> AppResult<Vec<ConfigProxyNode>> {
-    let active = common::lock(state.proxy_configs(), "proxy_config")?
-        .iter()
-        .find(|p| p.active)
-        .cloned();
-
-    let Some(active) = active else {
-        return Ok(Vec::new());
-    };
-
-    let Some(content) = &active.content else {
+    let Some(content) = crate::configuration::user_endpoints::active_source(state.inner())? else {
         return Ok(Vec::new());
     };
 
     let adapter = ZeroAdapter::new();
-    adapter.proxy_nodes_from_config(content)
+    adapter.proxy_nodes_from_config(&content)
 }
 
 /// Return policy groups directly from the active proxy config file.
@@ -561,9 +539,7 @@ pub fn gui_proxy_nodes(state: State<'_, AppState>) -> AppResult<Vec<ConfigProxyN
 /// with kernel runtime state (selected, latency, alive) layered on top.
 #[tauri::command]
 pub fn gui_config_policy_groups(state: State<'_, AppState>) -> AppResult<Vec<GuiPolicyGroup>> {
-    let Some(content) =
-        crate::services::policy_selection::active_profile_content_with_selections(state.inner())?
-    else {
+    let Some(content) = crate::configuration::user_endpoints::active_source(state.inner())? else {
         return Ok(Vec::new());
     };
 
@@ -572,34 +548,152 @@ pub fn gui_config_policy_groups(state: State<'_, AppState>) -> AppResult<Vec<Gui
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GuiDnsSettingsInput {
-    pub enabled: bool,
+    pub config: ClientDnsConfig,
+    /// Explicitly disable the client policy or re-enable it. Omission keeps the setting.
+    pub disabled: Option<bool>,
+    /// Optional edit snapshot token; when given, check in the host apply transaction.
+    pub expected_digest: Option<String>,
     #[serde(default)]
-    pub config: Option<ClientDnsConfig>,
+    pub dns_hijack: Option<bool>,
     #[serde(default)]
-    pub dns_hijack: bool,
+    pub config_id: Option<String>,
+    /// `"proxy"` to preview editing the target ProxyConfig's `runtime.dns`;
+    /// `"client"` (default) to preview editing `AppConfig.dns`.
+    #[serde(default)]
+    pub scope: Option<String>,
+    /// When `true` in `"proxy"` scope, preview restoring inheritance from `AppConfig.dns`.
+    #[serde(default)]
+    pub restore_inherit: Option<bool>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SaveProxyDnsInput {
+    pub config_id: String,
+    pub expected_revision: u64,
+    /// `Some(dns)` writes `ProxyConfig.content.runtime.dns`; `None` removes it (restore inherit).
+    #[serde(default)]
+    pub dns: Option<ClientDnsConfig>,
 }
 
 fn validate_dns_settings(input: &GuiDnsSettingsInput) -> AppResult<()> {
-    if input.enabled {
-        let config = input.config.as_ref().ok_or_else(|| {
-            AppError::invalid_argument("global DNS requires a configuration when enabled")
-        })?;
-        config.validate_client_shape()?;
-    }
+    input.config.validate_client_shape()?;
     Ok(())
+}
+
+pub(crate) async fn save_proxy_dns_inner(
+    state: &AppState,
+    input: SaveProxyDnsInput,
+) -> AppResult<(
+    crate::models::proxy_config::ProxyConfig,
+    Option<crate::configuration::runtime_apply::ApplyOutcome>,
+)> {
+    let _operation = state.runtime_apply_lock().lock().await;
+    let mut config = state
+        .get_proxy_config(&input.config_id)?
+        .ok_or_else(|| AppError::not_found("proxy_config", input.config_id.clone()))?;
+
+    if config.is_managed() {
+        return Err(AppError::invalid_argument(
+            "插件托管配置为只读，无法直接修改其 DNS 设置",
+        ));
+    }
+
+    let mut content = config.content.clone().ok_or_else(|| {
+        AppError::invalid_argument("当前代理配置尚未获取有效内容，请先更新或编辑配置")
+    })?;
+    let root = content
+        .as_object_mut()
+        .ok_or_else(|| AppError::invalid_argument("代理配置内容必须是 JSON 对象"))?;
+
+    match input.dns {
+        Some(dns_cfg) => {
+            dns_cfg.validate_client_shape()?;
+            let dns_value = serde_json::to_value(&dns_cfg)
+                .map_err(|e| AppError::internal(format!("序列化代理配置 DNS 失败：{e}")))?;
+            let runtime = root
+                .entry("runtime".to_string())
+                .or_insert_with(|| serde_json::json!({}))
+                .as_object_mut()
+                .ok_or_else(|| AppError::invalid_argument("代理配置的 runtime 必须是 JSON 对象"))?;
+            runtime.insert("dns".to_string(), dns_value);
+        }
+        None => {
+            if let Some(runtime) = root
+                .get_mut("runtime")
+                .and_then(serde_json::Value::as_object_mut)
+            {
+                runtime.remove("dns");
+            }
+        }
+    }
+
+    config.content = Some(content);
+    let app = state.get_app_config()?;
+    let candidate = crate::configuration::compose::build_runtime_config(
+        &app, &config, state.db().data_dir(), None,
+    )?;
+    crate::configuration::compose::validate_kernel_candidate(&candidate)?;
+    config.capabilities =
+        crate::services::subscription_parser::inspect_capabilities(config.content.as_ref());
+    config.updated_at_unix_ms = crate::services::common::now_unix_ms();
+
+    state
+        .db()
+        .upsert_proxy_config(&mut config, Some(input.expected_revision), false)?;
+    state.sync_memory_from_db()?;
+
+    let is_active =
+        state.get_app_config()?.active_proxy_config_id.as_deref() == Some(config.id.as_str());
+    let outcome = if is_active {
+        Some(
+            crate::configuration::runtime_apply::apply_active_locked(
+                state,
+                crate::configuration::runtime_apply::ApplyTrigger::ConfigEdited,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+
+    Ok((crate::services::proxy_config::redact_for_ui(config), outcome))
+}
+
+/// Save or clear (`dns: null` to restore inheritance) `runtime.dns` directly on
+/// a specific `ProxyConfig` with optimistic revision check. Never modifies
+/// `AppConfig.dns` or global TUN `dns_hijack`.
+#[tauri::command]
+pub async fn gui_save_proxy_dns(
+    app_handle: AppHandle,
+    state: State<'_, AppState>,
+    input: SaveProxyDnsInput,
+) -> AppResult<(
+    crate::models::proxy_config::ProxyConfig,
+    Option<crate::configuration::runtime_apply::ApplyOutcome>,
+)> {
+    let id = input.config_id.clone();
+    let result = save_proxy_dns_inner(state.inner(), input).await?;
+    let _ = app_handle.emit("proxy-configs:updated", &id);
+    Ok(result)
 }
 
 #[tauri::command]
 pub async fn gui_apply_dns_config(
-    app_handle: AppHandle,
+    _app_handle: AppHandle,
     state: State<'_, AppState>,
     input: GuiDnsSettingsInput,
 ) -> AppResult<serde_json::Value> {
     validate_dns_settings(&input)?;
-    let _operation = state.proxy_config_operation().lock().await;
-    dns_apply::apply(app_handle, state.clone(), input).await
+    dns_apply::apply(state.inner(), input).await
+}
+
+/// Read unmodified editable DNS, including a previously persisted invalid value.
+#[tauri::command]
+pub async fn gui_dns_edit_snapshot(state: State<'_, AppState>) -> AppResult<serde_json::Value> {
+    dns_apply::edit_snapshot(state.inner()).await
 }
 
 /// Validate a config without applying it.
@@ -609,8 +703,31 @@ pub async fn gui_validate_config(
     config: serde_json::Value,
 ) -> AppResult<serde_json::Value> {
     let opts = default_opts(state.inner());
+    let app = state.get_app_config()?;
+    let data_dir = crate::services::data_dir()?;
+    let mut temp_proxy = state.get_active_proxy_config()?.unwrap_or_else(|| {
+        crate::models::proxy_config::ProxyConfig {
+            preserve_rules: None,
+            prefer_profile_dns: None,
+            id: "validate".into(),
+            name: "validate".into(),
+            position: 0,
+            content: None,
+            subscription: None,
+            selections: Default::default(),
+            rule_sets: Vec::new(),
+            endpoint_preferences: Default::default(),
+            managed_source: None,
+            revision: 1,
+            created_at_unix_ms: 0,
+            updated_at_unix_ms: 0,
+            capabilities: Default::default(),
+        }
+    });
+    temp_proxy.content = Some(config);
     let effective =
-        crate::services::rule_overlay::compose_effective_config(state.inner(), &config)?;
+        crate::configuration::compose::build_runtime_config(&app, &temp_proxy, &data_dir, None)?
+            .kernel_config;
     ZeroAdapter::new().validate_config(effective, opts).await
 }
 
@@ -620,26 +737,215 @@ pub async fn gui_validate_dns_config(
     input: GuiDnsSettingsInput,
 ) -> AppResult<serde_json::Value> {
     validate_dns_settings(&input)?;
-    let active_content = common::lock(state.proxy_configs(), "proxy_config")?
-        .iter()
-        .find(|profile| profile.active)
-        .and_then(|profile| profile.content.clone());
-    let Some(content) = active_content else {
+    let Some(active) = state.get_active_proxy_config()? else {
         return Ok(serde_json::json!({ "valid": true, "errors": [] }));
     };
-    let dns = AppDnsConfig {
-        enabled: input.enabled,
-        config: input.config,
-        dns_hijack: input.enabled && input.dns_hijack,
-    };
-    let effective = crate::services::rule_overlay::compose_effective_config_with_dns(
-        state.inner(),
-        &content,
-        &dns,
-    )?;
+    if active.content.is_none() {
+        return Ok(serde_json::json!({ "valid": true, "errors": [] }));
+    }
+    let mut app = state.get_app_config()?;
+    app.dns = input.config;
+    if let Some(hijack) = input.dns_hijack {
+        app.system_proxy.tun.dns_hijack = hijack;
+    }
+    let data_dir = crate::services::data_dir()?;
+    let effective =
+        crate::configuration::compose::build_runtime_config(&app, &active, &data_dir, None)?
+            .kernel_config;
     ZeroAdapter::new()
         .validate_config(effective, default_opts(state.inner()))
         .await
+}
+
+fn inspect_dns_effective_inner(
+    state: &AppState,
+    input: GuiDnsSettingsInput,
+    data_dir: &std::path::Path,
+) -> AppResult<serde_json::Value> {
+    if !input.restore_inherit.unwrap_or(false) {
+        validate_dns_settings(&input)?;
+    }
+    let profile_opt = match input.config_id.as_deref() {
+        Some(id) => state.get_proxy_config(id)?,
+        None => state.get_active_proxy_config()?,
+    };
+    let Some(mut profile) = profile_opt.filter(|p| p.content.is_some()) else {
+        return Ok(serde_json::json!({
+            "activeProfileName": null,
+            "baseConfig": null,
+            "effectiveConfig": null,
+            "sources": [],
+            "endpointInjections": [],
+            "reason": "no_active_proxy_profile"
+        }));
+    };
+    let base_config = profile.content.clone();
+    let mut app = state.get_app_config()?;
+    let scope = input.scope.as_deref().unwrap_or("client");
+    if scope == "proxy" {
+        if let Some(root) = profile
+            .content
+            .as_mut()
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            if input.restore_inherit.unwrap_or(false) {
+                if let Some(rt) = root
+                    .get_mut("runtime")
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    rt.remove("dns");
+                }
+            } else {
+                let dns_val = serde_json::to_value(&input.config)
+                    .map_err(|e| AppError::internal(format!("序列化预览 DNS 失败：{e}")))?;
+                let rt = root
+                    .entry("runtime".to_string())
+                    .or_insert_with(|| serde_json::json!({}))
+                    .as_object_mut()
+                    .ok_or_else(|| AppError::invalid_argument("runtime 必须是 JSON 对象"))?;
+                rt.insert("dns".to_string(), dns_val);
+            }
+        }
+    } else {
+        app.dns = input.config;
+        if let Some(hijack) = input.dns_hijack {
+            app.system_proxy.tun.dns_hijack = hijack;
+        }
+    }
+
+    let has_profile_dns = profile
+        .content
+        .as_ref()
+        .and_then(|c| c.pointer("/runtime/dns"))
+        .is_some_and(|v| !v.is_null());
+    let original_default = if has_profile_dns {
+        profile
+            .content
+            .as_ref()
+            .and_then(|c| c.pointer("/runtime/dns/default_server"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    } else {
+        Some(app.dns.default_server.clone())
+    };
+    let effective =
+        crate::configuration::compose::build_runtime_config(&app, &profile, data_dir, None)?
+            .kernel_config;
+    let effective_dns = effective.pointer("/runtime/dns");
+    let effective_default = effective_dns
+        .and_then(|d| d.get("default_server"))
+        .and_then(serde_json::Value::as_str);
+    let effective_node = effective_dns
+        .and_then(|d| d.pointer("/policy/node_server"))
+        .and_then(serde_json::Value::as_str);
+    let effective_fallbacks: Vec<String> = effective_dns
+        .and_then(|d| d.pointer("/policy/fallback_servers"))
+        .and_then(serde_json::Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut endpoint_injections = Vec::new();
+    for row in &app.user_endpoints {
+        let Some(tag) = row.get("tag").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let Some(dns_obj) = row.get("dns").and_then(serde_json::Value::as_object) else {
+            continue;
+        };
+        let enabled = row
+            .get("enabled")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(true);
+        let outbound = row
+            .pointer("/directions/outbound")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(row.get("directions").is_none());
+        let use_as_default = dns_obj
+            .get("use_as_default")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let servers: Vec<String> = dns_obj
+            .get("servers")
+            .and_then(serde_json::Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let search_domains: Vec<String> = dns_obj
+            .get("search_domains")
+            .and_then(serde_json::Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        endpoint_injections.push(serde_json::json!({
+            "endpointTag": tag,
+            "active": enabled && outbound,
+            "servers": servers,
+            "searchDomains": search_domains,
+            "useAsDefault": use_as_default,
+            "overridesDefault": enabled && outbound && use_as_default,
+            "previousDefault": original_default,
+            "effectiveDefault": effective_default,
+        }));
+    }
+
+    let effective_hosts_count = effective_dns
+        .and_then(|d| d.get("hosts"))
+        .and_then(serde_json::Value::as_object)
+        .map(|obj| obj.len())
+        .unwrap_or(0);
+    let sources = vec![
+        serde_json::json!({
+            "id": "client_dns",
+            "label": if has_profile_dns { "代理配置自带 DNS" } else { "继承客户端默认 DNS" },
+            "paths": ["runtime.dns"],
+            "enabled": true
+        }),
+        serde_json::json!({
+            "id": "client_hosts",
+            "label": "静态 Hosts 映射（客户端覆盖 / 挂载文件 / 配置）",
+            "paths": ["runtime.dns.hosts"],
+            "enabled": effective_hosts_count > 0,
+            "count": effective_hosts_count
+        }),
+        serde_json::json!({
+            "id": "endpoint_dns",
+            "label": "本地端点 DNS 注入",
+            "paths": ["runtime.dns.servers", "runtime.dns.policy"],
+            "enabled": endpoint_injections.iter().any(|e| e["active"] == true),
+            "count": endpoint_injections.iter().filter(|e| e["active"] == true).count()
+        }),
+        serde_json::json!({
+            "id": "tun_dns_hijack",
+            "label": "TUN DNS 劫持启动参数（全局）",
+            "paths": ["client.tun.dns_hijack"],
+            "enabled": app.system_proxy.tun.dns_hijack
+        }),
+    ];
+    Ok(serde_json::json!({
+        "activeProfileName": profile.name,
+        "baseConfig": base_config,
+        "effectiveConfig": effective,
+        "sources": sources,
+        "baseDnsOwner": if has_profile_dns { "proxy_config" } else { "client_default" },
+        "effectiveDefaultServer": effective_default,
+        "effectiveNodeServer": effective_node,
+        "effectiveFallbackServers": effective_fallbacks,
+        "endpointInjections": endpoint_injections,
+        "reason": null
+    }))
 }
 
 /// Inspect the exact base and client-composed configuration without applying it.
@@ -650,57 +956,8 @@ pub fn gui_inspect_dns_effective_config(
     state: State<'_, AppState>,
     input: GuiDnsSettingsInput,
 ) -> AppResult<serde_json::Value> {
-    validate_dns_settings(&input)?;
-    let active = common::lock(state.proxy_configs(), "proxy_config")?
-        .iter()
-        .find(|profile| profile.active)
-        .map(|profile| (profile.name.clone(), profile.content.clone()));
-    let Some((profile_name, Some(base))) = active else {
-        return Ok(serde_json::json!({
-            "activeProfileName": null,
-            "baseConfig": null,
-            "effectiveConfig": null,
-            "sources": [],
-            "reason": "no_active_proxy_profile"
-        }));
-    };
-    let dns = AppDnsConfig {
-        enabled: input.enabled,
-        config: input.config,
-        dns_hijack: input.enabled && input.dns_hijack,
-    };
-    let effective = crate::services::rule_overlay::compose_effective_config_with_dns(
-        state.inner(),
-        &base,
-        &dns,
-    )?;
-    let common_rules = crate::services::rule_overlay::status(state.inner())?;
-    let mut sources = vec![serde_json::json!({
-        "id": "global_dns",
-        "label": "全局 DNS",
-        "paths": ["runtime.dns"],
-        "enabled": dns.enabled
-    })];
-    sources.push(serde_json::json!({
-        "id": "tun_dns_hijack",
-        "label": "TUN DNS 劫持启动参数",
-        "paths": ["client.tun.dns_hijack"],
-        "enabled": dns.dns_hijack
-    }));
-    sources.push(serde_json::json!({
-        "id": "common_rules",
-        "label": "公共规则覆盖",
-        "paths": ["route.rule_sets", "route.rules"],
-        "enabled": common_rules.effective,
-        "count": common_rules.injected_count
-    }));
-    Ok(serde_json::json!({
-        "activeProfileName": profile_name,
-        "baseConfig": base,
-        "effectiveConfig": effective,
-        "sources": sources,
-        "reason": null
-    }))
+    let data_dir = crate::services::data_dir()?;
+    inspect_dns_effective_inner(state.inner(), input, &data_dir)
 }
 
 /// Dry-run config apply — returns impact analysis without applying changes.
@@ -767,9 +1024,10 @@ pub async fn gui_set_mode(
 pub async fn gui_dns_lookup(
     state: State<'_, AppState>,
     hostname: String,
+    record_type: Option<String>,
 ) -> AppResult<serde_json::Value> {
     let opts = default_opts(state.inner());
-    ZeroAdapter::new().dns_lookup(hostname, opts).await
+    zero::commands::dns_lookup_with_record_type(hostname, record_type, Some(opts)).await
 }
 
 #[cfg(feature = "tool-dns")]
@@ -855,7 +1113,7 @@ pub async fn gui_diagnostics(state: State<'_, AppState>) -> AppResult<serde_json
 async fn ensure_core_ready(app_handle: AppHandle, state: State<'_, AppState>) -> AppResult<()> {
     let adapter = ZeroAdapter::new();
     let opts = default_opts(state.inner());
-    if adapter.readiness_health(opts).await.is_ok() {
+    if matches!(adapter.readiness_health(opts).await, Ok(health) if health.healthy) {
         return Ok(());
     }
 
@@ -910,10 +1168,7 @@ async fn wait_for_core_ready(state: &AppState) -> AppResult<()> {
 pub async fn gui_network_probe(
     state: State<'_, AppState>,
 ) -> AppResult<crate::services::network_probe::NetworkProbeResult> {
-    let probe_urls = {
-        let config = common::lock(state.app_config(), "app_config")?;
-        config.core.network_probe_urls.clone()
-    };
+    let probe_urls = state.get_app_config()?.core.network_probe_urls;
     let capabilities = state.capabilities().clone();
 
     tauri::async_runtime::spawn_blocking(move || {
@@ -1025,178 +1280,242 @@ pub fn gui_discard_diagnostics(
 }
 
 #[cfg(test)]
-mod policy_select_tests {
+mod dns_scope_tests {
     use super::*;
     use crate::models::app_config::AppConfig;
-    use crate::models::proxy_config::ProxyConfigProfile;
+    use crate::models::dns_config::{
+        ClientDnsConfig, ClientDnsDispatch, ClientDnsPolicy, ClientDnsServer,
+    };
+    use crate::models::proxy_config::{ManagedSource, ProxyConfig};
+    use crate::services::app_database::AppDatabase;
+    use base64::{engine::general_purpose::STANDARD, Engine};
     use serde_json::json;
     use std::collections::BTreeMap;
 
-    fn sample_profile(id: &str, active: bool) -> ProxyConfigProfile {
-        ProxyConfigProfile {
-            id: id.into(),
-            name: format!("Test {id}"),
-            kernel: "zero".into(),
-            format: "zero-json".into(),
-            path: None,
-            content: Some(json!({
-                "outbounds": [
-                    { "tag": "node-a", "protocol": { "type": "vless" } },
-                    { "tag": "node-b", "protocol": { "type": "trojan" } },
-                    { "tag": "direct", "protocol": { "type": "direct" } }
-                ],
-                "outbound_groups": [
-                    {
-                        "tag": "Proxy",
-                        "type": "selector",
-                        "outbounds": ["node-a", "node-b", "Auto"]
-                    },
-                    {
-                        "tag": "Auto",
-                        "type": "url_test",
-                        "outbounds": ["node-a", "node-b"]
-                    },
-                    {
-                        "tag": "Failover",
-                        "type": "fallback",
-                        "outbounds": ["node-a", "node-b"]
-                    }
-                ]
-            })),
-            active,
-            capabilities: Default::default(),
-            managed_source: None,
+    fn starters_endpoint(use_as_default: bool) -> serde_json::Value {
+        json!({
+            "tag": "Starters",
+            "enabled": true,
+            "directions": { "inbound": false, "outbound": true },
+            "protocol": {
+                "type": "wireguard",
+                "private_key": STANDARD.encode([7u8; 32]),
+                "addresses": ["10.9.0.2/32"],
+                "peers": [{
+                    "public_key": STANDARD.encode([8u8; 32]),
+                    "endpoint": "198.51.100.10:51820",
+                    "allowed_ips": ["192.168.1.0/24"]
+                }]
+            },
+            "dns": {
+                "servers": ["192.168.1.180"],
+                "search_domains": ["corp.internal"],
+                "use_as_default": use_as_default
+            }
+        })
+    }
+
+    fn dog_sub_config(id: &str, managed: bool) -> ProxyConfig {
+        ProxyConfig {
             preserve_rules: None,
             prefer_profile_dns: None,
-            policy_selections: BTreeMap::new(),
-            updated_at_unix_ms: 1,
+            id: id.to_string(),
+            name: id.to_string(),
+            position: 0,
+            content: Some(json!({
+                "outbounds": [
+                    { "tag": "direct", "protocol": { "type": "direct" } },
+                    { "tag": "hk-1", "protocol": { "type": "socks5", "server": "1.2.3.4", "port": 1080 } }
+                ],
+                "outbound_groups": [
+                    { "tag": "Proxy", "type": "selector", "outbounds": ["hk-1"] }
+                ],
+                "route": {
+                    "rule_sets": [],
+                    "rules": [],
+                    "final": { "type": "route", "outbound": "Proxy" }
+                },
+                "runtime": {
+                    "dns": {
+                        "servers": {
+                            "alidns": { "type": "udp", "host": "223.5.5.5", "port": 53 }
+                        },
+                        "default_server": "alidns",
+                        "dispatch": [],
+                        "answer": { "type": "real" }
+                    }
+                }
+            })),
+            subscription: None,
+            selections: BTreeMap::new(),
+            rule_sets: Vec::new(),
+            endpoint_preferences: BTreeMap::new(),
+            managed_source: managed.then(|| ManagedSource {
+                plugin_id: "org.example.plugin".to_string(),
+                provider_id: "provider-1".to_string(),
+                remote_subscription_id: "m-1".to_string(),
+                revision: None,
+                source_name: Some("Plugin".to_string()),
+                sealed: true,
+            }),
+            revision: 1,
             created_at_unix_ms: 1,
+            updated_at_unix_ms: 1,
+            capabilities: Default::default(),
         }
     }
 
-    #[test]
-    fn offline_select_policy_persists_selection_and_updates_static_policy_groups() {
+    #[tokio::test]
+    async fn save_proxy_dns_writes_only_target_config_enforces_revision_preserves_tun_hijack_and_restores_inherit(
+    ) {
         let dir = tempfile::tempdir().unwrap();
-        crate::services::with_test_data_dir(dir.path(), || {
-            let state = AppState::with_domain_data(
-                AppConfig::default(),
-                vec![sample_profile("p1", true)],
-                vec![],
-                vec![],
-                vec![],
-            );
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
+        let db = AppDatabase::open_in(dir.path()).unwrap();
+        let mut dog = dog_sub_config("dog-sub", false);
+        let mut managed = dog_sub_config("sealed-sub", true);
+        db.upsert_proxy_config(&mut dog, None, false).unwrap();
+        db.upsert_proxy_config(&mut managed, None, false).unwrap();
 
-            let result = runtime
-                .block_on(select_policy_inner(
-                    &state,
-                    "Proxy".into(),
-                    "node-b".into(),
-                    None,
-                ))
-                .unwrap();
-            assert!(result.accepted);
-            assert_eq!(result.policy_tag, "Proxy");
-            assert_eq!(result.selected.as_deref(), Some("node-b"));
+        let mut app = AppConfig::default();
+        app.active_proxy_config_id = Some("dog-sub".to_string());
+        app.system_proxy.tun.dns_hijack = true;
+        app.user_endpoints = vec![starters_endpoint(false)];
+        db.save_app_config(&app).unwrap();
+        drop(db);
 
-            let content =
-                crate::services::policy_selection::active_profile_content_with_selections(&state)
-                    .unwrap()
-                    .unwrap();
-            let groups = ZeroAdapter::new()
-                .policy_groups_from_config(&content)
-                .unwrap();
-            let proxy_group = groups.iter().find(|g| g.name == "Proxy").unwrap();
-            assert_eq!(proxy_group.selected.as_deref(), Some("node-b"));
-            assert!(
-                proxy_group
-                    .outbounds
-                    .iter()
-                    .find(|m| m.tag == "node-b")
-                    .unwrap()
-                    .selected
-            );
-        });
-    }
+        let state = AppState::open_in_dir(dir.path()).unwrap();
 
-    #[test]
-    fn offline_select_policy_rejects_automatic_groups_invalid_targets_and_missing_active_profile() {
-        let dir = tempfile::tempdir().unwrap();
-        crate::services::with_test_data_dir(dir.path(), || {
-            let state = AppState::with_domain_data(
-                AppConfig::default(),
-                vec![sample_profile("p1", true)],
-                vec![],
-                vec![],
-                vec![],
-            );
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
+        // Managed read-only config must be rejected
+        let managed_err = save_proxy_dns_inner(
+            &state,
+            SaveProxyDnsInput {
+                config_id: "sealed-sub".to_string(),
+                expected_revision: 1,
+                dns: None,
+            },
+        )
+        .await;
+        assert!(managed_err.is_err());
 
-            let auto_err = runtime
-                .block_on(select_policy_inner(
-                    &state,
-                    "Auto".into(),
-                    "node-b".into(),
-                    None,
-                ))
-                .unwrap_err();
-            assert_eq!(auto_err.code, "invalid_argument");
-            assert!(auto_err.message.contains("自动策略组不支持手动切换节点"));
+        // Stale revision must be rejected
+        let stale_err = save_proxy_dns_inner(
+            &state,
+            SaveProxyDnsInput {
+                config_id: "dog-sub".to_string(),
+                expected_revision: 99,
+                dns: None,
+            },
+        )
+        .await;
+        assert!(stale_err.is_err());
 
-            let fallback_err = runtime
-                .block_on(select_policy_inner(
-                    &state,
-                    "Failover".into(),
-                    "node-b".into(),
-                    None,
-                ))
-                .unwrap_err();
-            assert_eq!(fallback_err.code, "invalid_argument");
-            assert!(fallback_err
-                .message
-                .contains("自动策略组不支持手动切换节点"));
+        // Save internal split DNS directly onto dog-sub: corp.internal -> Starters -> 192.168.1.180:53, external -> alidns
+        let mut servers = BTreeMap::new();
+        servers.insert(
+            "alidns".to_string(),
+            ClientDnsServer::Udp {
+                host: "223.5.5.5".to_string(),
+                port: 53,
+                bootstrap: Vec::new(),
+                detour: None,
+                extra: BTreeMap::new(),
+            },
+        );
+        servers.insert(
+            "office".to_string(),
+            ClientDnsServer::Udp {
+                host: "192.168.1.180".to_string(),
+                port: 53,
+                bootstrap: Vec::new(),
+                detour: Some("Starters".to_string()),
+                extra: BTreeMap::new(),
+            },
+        );
+        let custom_dns = ClientDnsConfig {
+            servers,
+            default_server: "alidns".to_string(),
+            dispatch: vec![ClientDnsDispatch {
+                condition: json!({ "type": "domain", "values": ["corp.internal"] }),
+                server: "office".to_string(),
+                extra: BTreeMap::new(),
+            }],
+            cache: None,
+            reverse_mapping: None,
+            answer: Default::default(),
+            policy: Some(ClientDnsPolicy {
+                timeout_ms: None,
+                server_timeout_ms: None,
+                fallback_servers: None,
+                node_server: Some("alidns".to_string()),
+                node_fallback_servers: None,
+                direct_server: None,
+                direct_fallback_servers: None,
+                reject_address_cidrs: None,
+                address_family: None,
+                extra: BTreeMap::new(),
+            }),
+            extra: BTreeMap::new(),
+        };
 
-            let invalid_target_err = runtime
-                .block_on(select_policy_inner(
-                    &state,
-                    "Proxy".into(),
-                    "non-existent-node".into(),
-                    None,
-                ))
-                .unwrap_err();
-            assert_eq!(invalid_target_err.code, "invalid_argument");
-            assert!(invalid_target_err.message.contains("is not a member"));
+        let (updated, _) = save_proxy_dns_inner(
+            &state,
+            SaveProxyDnsInput {
+                config_id: "dog-sub".to_string(),
+                expected_revision: 1,
+                dns: Some(custom_dns.clone()),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(updated.revision, 2);
+        // Global TUN hijack & AppConfig.dns untouched
+        let after_app = state.get_app_config().unwrap();
+        assert!(after_app.system_proxy.tun.dns_hijack);
+        assert_ne!(after_app.dns.default_server, "alidns");
 
-            let empty_state = AppState::default();
-            let missing_profile_err = runtime
-                .block_on(select_policy_inner(
-                    &empty_state,
-                    "Proxy".into(),
-                    "node-a".into(),
-                    None,
-                ))
-                .unwrap_err();
-            assert_eq!(missing_profile_err.code, "invalid_argument");
-            assert!(missing_profile_err
-                .message
-                .contains("请先导入或启用配置文件后再切换节点"));
-        });
-    }
+        // Inspect effective preview in proxy scope
+        let preview = inspect_dns_effective_inner(
+            &state,
+            GuiDnsSettingsInput {
+                disabled: None,
+                expected_digest: None,
+                config: custom_dns,
+                dns_hijack: None,
+                config_id: Some("dog-sub".to_string()),
+                scope: Some("proxy".to_string()),
+                restore_inherit: Some(false),
+            },
+            dir.path(),
+        )
+        .unwrap();
+        assert_eq!(preview["baseDnsOwner"], "proxy_config");
+        assert_eq!(preview["effectiveDefaultServer"], "alidns");
+        assert_eq!(preview["effectiveNodeServer"], "alidns");
+        assert_eq!(
+            preview["effectiveConfig"]["runtime"]["dns"]["dispatch"][0]["server"],
+            "office"
+        );
+        assert_eq!(
+            preview["effectiveConfig"]["runtime"]["dns"]["servers"]["office"]["detour"],
+            "Starters"
+        );
 
-    #[cfg(feature = "tool-node-probe")]
-    #[test]
-    fn offline_android_probe_request_requires_active_config_only() {
-        let empty_state = AppState::default();
-        let err =
-            crate::mobile_host::android_vpn::prepare_android_probe_start_request(&empty_state, &[])
-                .unwrap_err();
-        assert_eq!(err.code, "invalid_argument");
-        assert_eq!(err.message, "请先导入配置文件后再测速");
+        // Restore inheritance removes runtime.dns from dog-sub and inherits AppConfig.dns
+        let (restored, _) = save_proxy_dns_inner(
+            &state,
+            SaveProxyDnsInput {
+                config_id: "dog-sub".to_string(),
+                expected_revision: 2,
+                dns: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(restored.revision, 3);
+        assert!(restored
+            .content
+            .as_ref()
+            .unwrap()
+            .pointer("/runtime/dns")
+            .is_none());
     }
 }

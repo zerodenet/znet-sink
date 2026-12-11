@@ -1,34 +1,92 @@
-import {dnsMigrationSettings} from './dns-migration';
-import {profileEditorListing} from './profile-editor';
-import {mobileLocationProfiles,mobileLocationNodes,mobileLocationClientSnapshot} from './mobile-location';
+import builtinCatalog from '../fixtures/builtin-rule-sets.json';
+import { mobileLocationActiveProfileId, mobileLocationProfiles, mobileLocationNodes, mobileLocationClientSnapshot } from './mobile-location';
+import { nodeRecoverySnapshot } from './node-recovery';
 // In-memory fixture only: the UI suite must never call Tauri, DNS or a kernel.
-import type { CommonRuleBindingInput, RuleSetSummary, RuleSetUpsert } from '../../src/lib/types/domain';
+import type {
+  AddSubscriptionInput,
+  ApplyOutcome,
+  BuiltinRuleSet,
+  CreateProxyConfigInput,
+  ImportProxyConfigInput,
+  ProxyConfig,
+  RemoveProxyConfigInput,
+  RemoveProxyConfigOutcome,
+  RuleSetUpdateSummary,
+  SaveUserRuleSetInput,
+  SyncAllOutcome,
+  SyncProxyConfigOutcome,
+  UpdateProxyConfigInput,
+  UserRuleSet,
+  UserRuleSetLibrary,
+} from '../../src/lib/types/domain';
 import type { CoreKernelInfo } from '../../src/lib/types/core';
 
-const names = ['私有网络地址', '中国大陆域名', '中国大陆 IP', 'GFW 域名'];
-let items: RuleSetSummary[] = names.map((name, index) => ({
-  id: String(index), name, enabled: true, builtIn: true, editableRuleCount: 0,
-  sourceState: {}, updatedAtUnixMs: 0,
-  commonBinding: { enabled: true, action: index === 3 ? 'proxy' : 'direct', order: (index + 1) * 10 },
-  artifact: { path: '', majorVersion: 1, minorVersion: 0, checksum: 1, fileSize: 1024, entryCount: index === 1 ? 111868 : 18, builtAtUnixMs: 0 },
-}));
-export const listRuleSets = async () => new URLSearchParams(location.search).get('fixture')==='rule-migration'
-  ? (await import('./rule-migration')).ruleMigrationList() : structuredClone(items);
-export const getCommonRuleInjectionStatus = async () => ({ enabled: true, effective: true, eligibleCount: 4, injectedCount: 4 });
-export const setCommonRuleInjectionEnabled = getCommonRuleInjectionStatus;
-export const setCommonRuleBinding = async ({ ruleSetId, ...commonBinding }: CommonRuleBindingInput) => {
-  const item = items.find((item) => item.id === ruleSetId)!;
-  item.commonBinding = commonBinding;
-  return structuredClone(item);
+const builtinRuleSets: BuiltinRuleSet[] = [
+  { id: 'private', name: '私有网络地址', artifactSha256: 'a'.repeat(64), entryCount: 18, updatedAtUnixMs: 1, provenance: { repository: 'zerodenet/rules', revision: 'v1', license: 'MPL-2.0', sourceUrl: '', sourceSha256: 'a'.repeat(64), irSha256: 'a'.repeat(64) } },
+  { id: 'cn-domain', name: '中国大陆域名', artifactSha256: 'b'.repeat(64), entryCount: 111868, updatedAtUnixMs: 1, provenance: { repository: 'zerodenet/rules', revision: 'v1', license: 'MPL-2.0', sourceUrl: '', sourceSha256: 'b'.repeat(64), irSha256: 'b'.repeat(64) } },
+];
+export const listBuiltinRuleSets = async (): Promise<BuiltinRuleSet[]> => {
+  const params = new URLSearchParams(location.search);
+  if (params.has('host-builtin-catalog')) return structuredClone(builtinCatalog);
+  if (params.get('mode') === 'rule-read-failure') throw new Error('Rule inventory unavailable');
+  if (params.has('many-rules')) {
+    return Array.from({ length: 28 }, (_, i) => ({
+      id: `builtin-${i + 1}`,
+      name: `内置规则集 ${i + 1}`,
+      artifactSha256: `${(i + 1).toString(16).padStart(2, '0')}`.repeat(32),
+      entryCount: 100 + i * 25,
+      updatedAtUnixMs: 1,
+      provenance: {
+        repository: 'zerodenet/rules',
+        revision: 'v1',
+        license: 'MPL-2.0',
+        sourceUrl: '',
+        sourceSha256: 'a'.repeat(64),
+        irSha256: 'a'.repeat(64),
+      },
+    }));
+  }
+  return structuredClone(builtinRuleSets);
 };
-export const getRuleSet = async () => { throw new Error('Full rule content must not be loaded by this suite'); };
-export const removeRuleSet = async (id: string) => { items = items.filter((item) => item.id !== id); };
-export const upsertRuleSet = async (input: RuleSetUpsert) => {
-  window.dispatchEvent(new CustomEvent('fixture-save', { detail: input }));
+export const updateConfigRuleSet = async (configId: string, _tag: string): Promise<[ProxyConfig, ApplyOutcome | null]> => [await getProxyConfig(configId), null];
+export const updateAllConfigRuleSets = async (_configId: string): Promise<[RuleSetUpdateSummary, ApplyOutcome | null]> => [{ total: 0, updated: 0, unchanged: 0, failed: 0, errors: [] }, null];
+let fixtureUserRuleSets: UserRuleSet[] = [];
+let fixtureUserRuleSetsRev = 1;
+export const listUserRuleSets = async (): Promise<UserRuleSetLibrary> => ({
+  revision: String(fixtureUserRuleSetsRev),
+  ruleSets: structuredClone(fixtureUserRuleSets),
+});
+export const saveUserRuleSet = async (input: SaveUserRuleSetInput): Promise<UserRuleSetLibrary> => {
+  const entryCount =
+    input.source.kind === 'local'
+      ? input.source.rulesText
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter((l) => l && !l.startsWith('#')).length
+      : 12;
+  const item: UserRuleSet = {
+    tag: input.tag,
+    name: input.name || input.tag,
+    source: structuredClone(input.source),
+    artifactSha256: 'c'.repeat(64),
+    entryCount,
+    lastUpdatedAtUnixMs: Date.now(),
+    lastCheckedAtUnixMs: Date.now(),
+    lastError: null,
+  };
+  const orig = input.originalTag ?? input.tag;
+  const idx = fixtureUserRuleSets.findIndex((r) => r.tag === orig);
+  if (idx >= 0) fixtureUserRuleSets[idx] = item;
+  else fixtureUserRuleSets.push(item);
+  fixtureUserRuleSetsRev += 1;
+  return listUserRuleSets();
 };
-export const updateAllRuleSets = async () => ({ total: 4, updated: 4, unchanged: 0, failed: 0 });
-export const updateBuiltinRuleSets = updateAllRuleSets;
-export const updateRuleSet = async () => items[0];
+export const updateUserRuleSet = async (_tag: string): Promise<UserRuleSetLibrary> => listUserRuleSets();
+export const deleteUserRuleSet = async (tag: string): Promise<UserRuleSetLibrary> => {
+  fixtureUserRuleSets = fixtureUserRuleSets.filter((r) => r.tag !== tag);
+  fixtureUserRuleSetsRev += 1;
+  return listUserRuleSets();
+};
 export const getAppErrorMessage = (error: unknown, fallback: string) => (error as { message?: string })?.message ?? fallback;
 export const getAppErrorInfo = (error: unknown, fallback: string) => ({ code: (error as { code?: string })?.code, message: getAppErrorMessage(error, fallback) });
 export const handleAppError = (_error: unknown, _fallback: string) => {};
@@ -42,17 +100,27 @@ let precedenceOverrides = {listener:false,dns:false,tun:false,urlTest:false,bypa
 let menuUi: { uiMode: string; hiddenMenuKeys: string[]; endpointsMenuVisible?: boolean } = {
   uiMode: 'pro', hiddenMenuKeys: new URLSearchParams(location.search).has('menu-hidden') ? ['endpoints'] : [],
 };
+const dnsEndpointFixture = () => new URLSearchParams(location.search).has('dns-endpoints');
 export const getAppConfig = async () => {
-  const panel = new URLSearchParams(location.search).get('panel');
-  if (panel === 'dns') return { dns: { enabled: true, dnsHijack: false, config: {
+  const params = new URLSearchParams(location.search);
+  const panel = params.get('panel');
+  if (params.get('fixture') === 'mobile-location') {
+    return { ...(await getTunConfig()), activeProxyConfigId: mobileLocationActiveProfileId() };
+  }
+  if (panel === 'endpoints-shell' && dnsEndpointFixture()) return { userEndpoints: [{ tag: 'Starters', enabled: true, directions: { inbound: false, outbound: true }, dns: { servers: ['192.168.1.180'], use_as_default: false } }] };
+  if (panel === 'dns') return { activeProxyConfigId: 'main', systemProxy: { tun: { dnsHijack: false } }, userEndpoints: dnsEndpointFixture() ? [
+    { tag: 'Mac-home', enabled: true, directions: { inbound: true, outbound: true }, protocol: {type:'wireguard'} },
+    { tag: 'Starters', enabled: true, directions: { inbound: false, outbound: true }, protocol: {type:'wireguard'} },
+    { tag: 'Listen-only', enabled: true, directions: { inbound: true, outbound: false }, protocol: {type:'wireguard'} },
+  ] : [], dns: {
     servers: { system: { type: 'system' }, 'wg-a-dns': {
-      type: 'udp', host: '192.168.1.180', port: 53, detour: 'wg-a',
+      type: 'udp', host: '192.168.1.180', port: 53, detour: dnsEndpointFixture() ? undefined : 'wg-a',
     } }, default_server: 'system', answer: { type: 'real' },
     policy: { node_server: 'system' },
     dispatch: [{ condition: new URLSearchParams(location.search).get('mode')?.startsWith('rule-')
       ? { type: 'rule_set', tag: 'dler-domestic' }
       : { type: 'domain', values: ['office.internal.test'] }, server: 'wg-a-dns' }],
-  } } };
+  } };
   if (panel === 'settings' && new URLSearchParams(location.search).get('mode') === 'precedence') {
     return { ...(await getTunConfig()), core: {cleanupProxyOnExit:true}, localProxy: {host:'127.0.0.1',port:7890,bypass:[]},
       overrides:precedenceOverrides, urlTest:{url:'https://client.test/204',toleranceMs:50},
@@ -73,12 +141,22 @@ export const getAppConfig = async () => {
   if (panel === 'kernel') return { core: { kernel: 'zero', executablePath: '/fixture/zero', networkProbeUrls: ['https://example.test'] } };
   return getTunConfig();
 };
-export const getCoreConfigSnapshot = async (): Promise<CoreKernelInfo> => ({ kernel:'zero', executableExists:true, executablePath:'/fixture/zero', recommendedInstallDir:'/fixture', hasActiveConfig:true, warnings:[] });
+import { getFixtureKernelState } from './kernel-version';
+export const getCoreConfigSnapshot = async (): Promise<CoreKernelInfo> => {
+  const kernel = getFixtureKernelState();
+  const fileName = kernel.executablePath.split(/[\\/]/).pop() ?? 'zero';
+  return { kernel:'zero', executableExists:true, executablePath:kernel.executablePath, fileName, recommendedInstallDir:'/fixture', hasActiveConfig:true, warnings:[] };
+};
 export const getCoreProcessStatus = async () => ({ state:isDesktopGuideFixture() ? 'stopped' : 'running' });
 import { capabilityFixture, healthFixture } from './kernel-capabilities';
 const isCapabilitiesPanel = () => new URLSearchParams(location.search).get('panel') === 'capabilities';
-export const getGuiCoreHealth = async () => isCapabilitiesPanel() ? healthFixture() : ({ engineVersion:'0.0.17-rc.1' });
+export const getGuiCoreHealth = async () => isCapabilitiesPanel() ? healthFixture() : ({ engineVersion: getFixtureKernelState().runningVersion });
 export const updateAppConfig = async (input?: unknown) => {
+  if (new URLSearchParams(location.search).get('panel') === 'dns') {
+    const patch = input as import('../../src/lib/types/app-config').AppConfigPatch;
+    window.dispatchEvent(new CustomEvent('fixture-save', { detail: patch }));
+    return { ...await getAppConfig(), ...patch };
+  }
   if (new URLSearchParams(location.search).get('mode') === 'endpoint-menu') {
     window.dispatchEvent(new CustomEvent('fixture-save', { detail: input }));
     await new Promise<void>(resolve => window.addEventListener('fixture-finish-menu-write', () => resolve(), { once: true }));
@@ -110,169 +188,381 @@ export const getRuntimePerformanceSnapshot = async () => ({ core: null });
 export const getGuiStackStatus = async () => ({ key: 'stack', supported: true, enabled: true });
 
 import { proxyConfigSignal } from '../../src/lib/services/proxy-config-signal.svelte';
-import type { ProxyConfigProfile, SubscriptionProfile } from '../../src/lib/types/domain';
-const profiles: ProxyConfigProfile[] = ['main', 'work'].map((id, i) => ({
-  id, name: i ? '工作配置' : '日常网络配置', active: !i, kernel: 'zero', format: 'zero', updatedAtUnixMs: 1, createdAtUnixMs: 1,
+let activeProxyConfigId: string | null = 'main';
+const profiles: ProxyConfig[] = ['main', 'work'].map((id, i) => ({
+  id,
+  name: i ? '工作配置' : '日常网络配置',
+  position: i,
   content: { route: { final: { type: 'outbound', outbound: 'proxy' } } },
-  capabilities: {} as ProxyConfigProfile['capabilities'],
+  selections: {},
+  ruleSets: [],
+  revision: 1,
+  createdAtUnixMs: 1,
+  updatedAtUnixMs: 1,
+  capabilities: { hasProxyNodes: true, hasProxyGroups: true, hasRouteRules: false, hasRuleSets: false, hasSelector: true, hasUrlTest: true, featureKeys: [] },
 }));
-if (new URLSearchParams(location.search).get('mode') === 'managed-config') {
-  profiles[0].name = '狗梯 - company';
-  profiles[0].format = 'json';
-  profiles[0].managedSource = {pluginId:'connect',providerId:'provider',remoteSubscriptionId:'company',sourceName:'狗梯'};
-}
 const isDesktopGuideFixture = () => new URLSearchParams(location.search).get('panel') === 'desktop-guide';
-if (isDesktopGuideFixture() && !new URLSearchParams(location.search).has('existing-profile')) profiles.splice(0);
-export const listProxyConfigs = async () => { void proxyConfigSignal.revision; if(new URLSearchParams(location.search).get('fixture')==='mobile-location')return mobileLocationProfiles();return new URLSearchParams(location.search).get('fixture')==='rule-migration'
-  ? (await import('./rule-migration')).ruleMigrationProfiles() : structuredClone(profileEditorListing(profiles)); };
-export const getProxyConfig = async (id: string) => structuredClone(profiles.find(profile => profile.id === id)!);
-let catalogSources: SubscriptionProfile[] | null = isDesktopGuideFixture() ? [] : null;
-if (new URLSearchParams(location.search).get('mode')?.startsWith('unified')) {
-  const base = {name:'远端来源',url:'https://example.test/sub',enabled:true,kernel:'zero',format:'zero',targetProxyConfigId:'work',policySelections:{Proxy:'selected'},updatedAtUnixMs:1};
-  catalogSources=[{...base,id:'source-one',name:'来源一',updateIntervalSecs:3600,userAgent:'Custom-UA'},
-    {...base,id:'source-two',name:'来源二'},
-    {...base,id:'pending',name:'待同步来源',targetProxyConfigId:undefined}];
+if (isDesktopGuideFixture() && !new URLSearchParams(location.search).has('existing-profile')) {
+  profiles.splice(0);
+  activeProxyConfigId = null;
 }
-const mixedCards = new URLSearchParams(location.search).get('mode') === 'unified-mixed';
-if (mixedCards && catalogSources) {
-  catalogSources.push(
-    {...catalogSources[2], id:'uncertain-card', name:'未知结果配置', lastError:'结果未确认'},
-    {...catalogSources[2], id:'plugin-card', name:'托管配置', managedSource:{pluginId:'connect',providerId:'provider',remoteSubscriptionId:'remote'}},
-  );
-}
-if (new URLSearchParams(location.search).get('mode') === 'unified-preview' && catalogSources) {
-  catalogSources[2].name = '旅行备用';
-  profiles.push({...profiles[1], id:'remote-office', name:'办公专线'});
-  catalogSources.push({...catalogSources[0], id:'office-url', name:'办公专线', targetProxyConfigId:'remote-office',
-    updateIntervalSecs:new URLSearchParams(location.search).has('manual-update') ? 0 : 3600,
-    usedBytes:18.5 * 2 ** 30, totalBytes:80 * 2 ** 30, lastSyncAtUnixMs:Date.UTC(2026,11,1), expireAtUnixMs:Date.UTC(2026,11,31)});
-  catalogSources[0].usedBytes = 32;
-  catalogSources[1].usedBytes = 120;
-  if (new URLSearchParams(location.search).has('zero')) {
-    Object.assign(catalogSources.at(-1)!, {usedBytes:0, expireAtUnixMs:1});
+const buildCountProfiles = (count: number): ProxyConfig[] => {
+  const now = Date.now();
+  const base: ProxyConfig[] = [
+    {
+      id: 'main',
+      name: '日常网络配置（超长名称用于验证两行截断与自适应卡片宽度不会撑爆整行容器布局测试）',
+      position: 0,
+      content: { route: { final: { type: 'route', outbound: 'proxy' } } },
+      subscription: {
+        url: 'https://sub.example.test/daily',
+        enabled: true,
+        updateIntervalSecs: 3600,
+        format: 'auto',
+        uploadBytes: 4 * 1024 ** 3,
+        downloadBytes: 14.5 * 1024 ** 3,
+        totalBytes: 80 * 1024 ** 3,
+        expireAtUnixMs: now + 20 * 86400 * 1000,
+        lastUpdatedAtUnixMs: now - 3600 * 1000,
+      },
+      selections: {},
+      ruleSets: [],
+      revision: 1,
+      createdAtUnixMs: now - 86400 * 1000,
+      updatedAtUnixMs: now - 3600 * 1000,
+      capabilities: { hasProxyNodes: true, hasProxyGroups: true, hasRouteRules: false, hasRuleSets: false, hasSelector: true, hasUrlTest: true, featureKeys: [] },
+    },
+    {
+      id: 'local-clean',
+      name: '本地直连配置',
+      position: 1,
+      content: { route: { final: { type: 'direct' } } },
+      selections: {},
+      ruleSets: [],
+      revision: 1,
+      createdAtUnixMs: now - 86400 * 1000,
+      updatedAtUnixMs: now - 7200 * 1000,
+      capabilities: { hasProxyNodes: false, hasProxyGroups: false, hasRouteRules: false, hasRuleSets: false, hasSelector: false, hasUrlTest: false, featureKeys: [] },
+    },
+    {
+      id: 'sub-expired',
+      name: '已到期专线订阅',
+      position: 2,
+      content: { route: { final: { type: 'route', outbound: 'proxy' } } },
+      subscription: {
+        url: 'https://sub.example.test/expired',
+        enabled: true,
+        updateIntervalSecs: 86400,
+        format: 'auto',
+        uploadBytes: 1024 ** 3,
+        downloadBytes: 79 * 1024 ** 3,
+        totalBytes: 80 * 1024 ** 3,
+        expireAtUnixMs: now - 3 * 86400 * 1000,
+        lastUpdatedAtUnixMs: now - 4 * 86400 * 1000,
+      },
+      selections: {},
+      ruleSets: [],
+      revision: 1,
+      createdAtUnixMs: now - 10 * 86400 * 1000,
+      updatedAtUnixMs: now - 4 * 86400 * 1000,
+      capabilities: { hasProxyNodes: true, hasProxyGroups: true, hasRouteRules: false, hasRuleSets: false, hasSelector: true, hasUrlTest: true, featureKeys: [] },
+    },
+    {
+      id: 'sub-error',
+      name: '更新失败订阅源',
+      position: 3,
+      content: { route: { final: { type: 'route', outbound: 'proxy' } } },
+      subscription: {
+        url: 'https://sub.example.test/broken',
+        enabled: true,
+        updateIntervalSecs: 3600,
+        format: 'auto',
+        lastUpdatedAtUnixMs: now - 6 * 3600 * 1000,
+        lastError: '订阅拉取超时（HTTP 504），已保留上一份可用配置',
+      },
+      selections: {},
+      ruleSets: [],
+      revision: 1,
+      createdAtUnixMs: now - 5 * 86400 * 1000,
+      updatedAtUnixMs: now - 6 * 3600 * 1000,
+      capabilities: { hasProxyNodes: true, hasProxyGroups: true, hasRouteRules: false, hasRuleSets: false, hasSelector: true, hasUrlTest: true, featureKeys: [] },
+    },
+    {
+      id: 'sub-pending',
+      name: '待拉取新订阅',
+      position: 4,
+      content: null,
+      subscription: {
+        url: 'https://sub.example.test/pending',
+        enabled: true,
+        updateIntervalSecs: 3600,
+        format: 'auto',
+      },
+      selections: {},
+      ruleSets: [],
+      revision: 1,
+      createdAtUnixMs: now - 600 * 1000,
+      updatedAtUnixMs: now - 600 * 1000,
+      capabilities: { hasProxyNodes: false, hasProxyGroups: false, hasRouteRules: false, hasRuleSets: false, hasSelector: false, hasUrlTest: false, featureKeys: [] },
+    },
+  ];
+  const result = base.slice(0, Math.min(count, base.length));
+  for (let i = result.length; i < count; i += 1) {
+    result.push({
+      id: `extra-${i + 1}`,
+      name: i % 3 === 0 ? `办公专线节点配置 #${i + 1}` : `本地工作配置 #${i + 1}`,
+      position: i,
+      content: { route: { final: { type: 'direct' } } },
+      subscription:
+        i % 3 === 0
+          ? {
+              url: `https://sub.example.test/extra-${i + 1}`,
+              enabled: true,
+              updateIntervalSecs: 3600,
+              format: 'auto',
+              uploadBytes: 1024 ** 3,
+              downloadBytes: 5 * 1024 ** 3,
+              totalBytes: 50 * 1024 ** 3,
+              lastUpdatedAtUnixMs: now - i * 3600 * 1000,
+            }
+          : null,
+      selections: {},
+      ruleSets: [],
+      revision: 1,
+      createdAtUnixMs: now - i * 86400 * 1000,
+      updatedAtUnixMs: now - i * 3600 * 1000,
+      capabilities: { hasProxyNodes: true, hasProxyGroups: false, hasRouteRules: false, hasRuleSets: false, hasSelector: false, hasUrlTest: false, featureKeys: [] },
+    });
   }
-  profiles.push({...profiles[1], id:'lab', name:'实验室 · IPv6 测试环境', managedSource:{pluginId:'connect',providerId:'provider',remoteSubscriptionId:'lab'}});
-  profiles.push({...profiles[1], id:'home', name:'家庭网络'});
-  profiles.forEach(profile => { profile.updatedAtUnixMs = Date.UTC(2026,10,28); });
-}
-let managedLastSync = 1;
-let syncedSourceTarget: string | undefined;
-let recoveredOrdinarySource = false;
-window.addEventListener('fixture-subscription-synced', (event) => {
-  managedLastSync = (event as CustomEvent<number>).detail;
-});
-export const listSubscriptions = async (): Promise<SubscriptionProfile[]> => {
-  if(catalogSources) return structuredClone(catalogSources);
-  const mode = new URLSearchParams(location.search).get('mode');
-  if(mode==='quota-facts')return [
-    {id:'unknown',name:'额度已提供但用量未知',totalBytes:100},
-    {id:'partial',name:'只有上传已采样',uploadBytes:10,totalBytes:100},
-    {id:'zero',name:'明确的零用量',uploadBytes:0,downloadBytes:0,totalBytes:100},
-    {id:'unsafe',name:'数值无法确认',usedBytes:Number.MAX_SAFE_INTEGER+1,totalBytes:100},
-    {id:'paused',name:'自动暂停仍可手动',enabled:false,totalBytes:100,lastError:'source failed https://example.test?token=private-canary'},
-    {id:'cache',name:'条件记录损坏',lastError:'订阅条件请求记录无法读取、校验或保存；配置材料未因此删除，请检查本地存储后重试'},
-    {id:'uncertain',name:'原运行提交待核对',lastError:'订阅材料准备或运行提交结果未确认；请先核对已保存材料和运行状态，不要自动重放'},
-  ].map(item=>({url:'https://example.test/sub',enabled:true,kernel:'zero',format:'zero',targetProxyConfigId:'work',policySelections:{},updatedAtUnixMs:1,...item,
-    ...(item.id==='uncertain' && recoveredOrdinarySource ? {lastError:undefined,lastSyncAtUnixMs:2,updatedAtUnixMs:2}: {})}));
-  if (mode === 'source-failure') {
-    return profiles.map(profile => ({id:`sub-${profile.id}`,name:`订阅-${profile.name}`,url:'https://example.test/sub',enabled:true,kernel:'zero',format:'zero',targetProxyConfigId:profile.id,policySelections:{},updatedAtUnixMs:1}));
+  return result;
+};
+export const listProxyConfigs = async (): Promise<ProxyConfig[]> => {
+  void proxyConfigSignal.revision;
+  const params = new URLSearchParams(location.search);
+  if (params.get('fixture') === 'mobile-location') return mobileLocationProfiles();
+  const countParam = Number(params.get('profile-count'));
+  if (Number.isInteger(countParam) && countParam > 0) {
+    return buildCountProfiles(countParam);
   }
-  if (mode === 'local-with-subscriptions' || mode === 'managed-config') {
-    return [{id:'sub-work',name:'工作订阅',url:'https://example.test/sub',enabled:true,kernel:'zero',format:'zero',targetProxyConfigId:'work',policySelections:{},updatedAtUnixMs:1}];
+  return structuredClone(profiles);
+};
+export const getProxyConfig = async (id: string): Promise<ProxyConfig> => {
+  const params = new URLSearchParams(location.search);
+  const profile = structuredClone(profiles.find((profile) => profile.id === id) ?? profiles[0]);
+  if (dnsEndpointFixture()) {
+    profile.name = 'dog-sub';
+    profile.content = {runtime:{dns:{servers:{alidns:{type:'udp',host:'223.5.5.5',port:53}},default_server:'alidns'}}};
   }
-  if (mode === 'unsynced-source') {
-    return [{id:'new-sub',name:'新订阅',url:'https://example.test/sub',enabled:true,kernel:'zero',format:'zero',targetProxyConfigId:syncedSourceTarget,policySelections:{},updatedAtUnixMs:1},
-      {id:'disabled-sub',name:'停用订阅',url:'https://example.test/disabled',enabled:false,kernel:'zero',format:'zero',policySelections:{},updatedAtUnixMs:1}];
+  if (params.get('mode') === 'client-dns-rules') {
+    profile.ruleSets = [
+      {tag:'gui-common-domestic',name:'中国大陆域名',source:{kind:'builtin',id:'cn-domain'},readOnly:true},
+      {tag:'gui-common-office',name:'办公域名',source:{kind:'local'},readOnly:false},
+      {tag:'subscription-media',name:'订阅媒体',source:{kind:'remote',url:'https://example.test/media',format:'zrs'},readOnly:true},
+    ];
   }
-  if (mode === 'managed-usage') {
-    return [{
-      id: 'managed-connect', name: '狗梯 / Developer Licenses', url: 'https://example.com', enabled: true,
-      kernel: 'zero', format: 'zero', targetProxyConfigId: 'work', policySelections: {}, updatedAtUnixMs: 1,
-      lastSyncAtUnixMs: managedLastSync,
-      usedBytes: 375, totalBytes: 1000, expireAtUnixMs: 1_800_000_000_000,
-      managedSource: { pluginId: 'org.zerodenet.connect.znet-sink', providerId: 'https://example.com', remoteSubscriptionId: '1', sourceName: '狗梯', revision: 'r1' },
+  if (params.has('rich-rules')) {
+    const now = Date.now();
+    profile.name = 'dog-sub';
+    profile.ruleSets = [
+      {
+        tag: 'sub-geosite-ai',
+        name: 'AI 服务域名',
+        source: { kind: 'remote', url: 'https://rules.example.test/ai.zrs', format: 'zrs' },
+        artifactSha256: '1a2b3c4d5e6f'.padEnd(64, '0'),
+        entryCount: 412,
+        lastUpdatedAtUnixMs: now - 3600 * 1000,
+        readOnly: true,
+      },
+      {
+        tag: 'sub-media-broken',
+        name: '流媒体远端集',
+        source: { kind: 'remote', url: 'https://rules.example.test/media.zrs', format: 'zrs' },
+        artifactSha256: '9f8e7d6c5b4a'.padEnd(64, '0'),
+        entryCount: 1280,
+        lastUpdatedAtUnixMs: now - 86400 * 1000,
+        lastError: '远端下载 502 Bad Gateway',
+        readOnly: true,
+      },
+      {
+        tag: 'sub-pending-cdn',
+        name: '待下载 CDN 列表',
+        source: { kind: 'remote', url: 'https://rules.example.test/cdn.zrs', format: 'zrs' },
+        readOnly: true,
+      },
+      {
+        tag: 'office-local',
+        name: '公司内网域名',
+        source: { kind: 'local' },
+        artifactSha256: 'abcdef123456'.padEnd(64, '0'),
+        entryCount: 16,
+        lastUpdatedAtUnixMs: now - 1800 * 1000,
+        readOnly: false,
+      },
+    ];
+    profile.content = {
+      route: {
+        rules: [
+          { condition: { type: 'rule_set', tag: 'sub-geosite-ai' }, action: { type: 'route', outbound: 'proxy' } },
+          {
+            condition: {
+              type: 'all',
+              conditions: [
+                { type: 'rule_set', tag: 'sub-geosite-ai' },
+                { type: 'rule_set', tag: 'office-local' },
+              ],
+            },
+            action: { type: 'route', outbound: 'Starters' },
+          },
+          { condition: { type: 'rule_set', tag: 'cn-domain' }, action: { type: 'direct' } },
+        ],
+        final: { type: 'route', outbound: 'proxy' },
+      },
+      runtime: {
+        dns: {
+          servers: { alidns: { type: 'udp', host: '223.5.5.5', port: 53 } },
+          default_server: 'alidns',
+          dispatch: [
+            { condition: { type: 'rule_set', tag: 'sub-geosite-ai' }, server: 'alidns' },
+            { condition: { type: 'rule_set', tag: 'cn-domain' }, server: 'alidns' },
+            { condition: { type: 'rule_set', tag: 'sub-media-broken' }, server: 'alidns' },
+          ],
+        },
+      },
+    };
+  }
+  if (params.has('builtin-alias')) {
+    profile.ruleSets = [{
+      tag: 'private-alias', name: 'Private alias',
+      source: { kind: 'builtin', id: builtinCatalog[0].id }, readOnly: true,
+    }, {
+      tag: 'private-second', name: 'Second alias',
+      source: { kind: 'builtin', id: builtinCatalog[0].id }, readOnly: true,
     }];
+    profile.content = {
+      route: { rules: [{ condition: { type: 'all', conditions: [
+        { type: 'rule_set', tag: 'private-alias' }, { type: 'rule_set', tag: 'private-second' },
+      ] }, action: { type: 'direct' } }] },
+      runtime: { dns: { dispatch: [{ condition: { type: 'rule_set', tag: 'private-alias' }, server: 'alidns' }] } },
+    };
   }
-  return [];
+  return profile;
 };
-export const setActiveProxyConfig = async (id: string) => {
-  if (new URLSearchParams(location.search).get('mode') === 'source-failure' && id === 'work') throw new Error('配置未通过校验');
-  if (mixedCards) window.dispatchEvent(new CustomEvent('fixture-card-command', {detail:['activate',id]}));
-  if (isDesktopGuideFixture() && !profiles.some(profile => profile.id === id)) {
-    const imported = profileEditorListing(profiles).find(profile => profile.id === id);
-    if (imported) profiles.push(imported);
-  }
-  for (const profile of profiles) profile.active = profile.id === id;
+export const setActiveProxyConfig = async (id: string | null): Promise<ApplyOutcome> => {
+  activeProxyConfigId = id;
   proxyConfigSignal.markChanged(true);
-  return structuredClone(profiles.find(profile => profile.id === id)!);
+  return { status: 'succeeded', trigger: 'switch-config', profileId: id };
 };
-export const importProxyConfig = async () => structuredClone(profiles[0]);
-export const upsertProxyConfig = async () => structuredClone(profiles[0]);
-export const removeProxyConfig = async () => {};
-export const syncSubscription = async (id: string): Promise<SubscriptionProfile> => {
-  if(new URLSearchParams(location.search).get('mode')==='quota-facts'){
-    window.dispatchEvent(new CustomEvent('fixture-subscription-manual-sync',{detail:id}));
-    return {...(await listSubscriptions()).find(sub=>sub.id===id)!,lastSyncAtUnixMs:2};
+export const createProxyConfig = async (input: CreateProxyConfigInput): Promise<[ProxyConfig, ApplyOutcome | null]> => {
+  const created: ProxyConfig = {
+    id: `cfg-${profiles.length + 1}`,
+    name: input.name,
+    position: profiles.length,
+    content: input.content,
+    selections: {},
+    ruleSets: [],
+    revision: 1,
+    createdAtUnixMs: Date.now(),
+    updatedAtUnixMs: Date.now(),
+    capabilities: { hasProxyNodes: false, hasProxyGroups: false, hasRouteRules: false, hasRuleSets: false, hasSelector: false, hasUrlTest: false, featureKeys: [] },
+  };
+  profiles.push(created);
+  proxyConfigSignal.markChanged(Boolean(input.activate));
+  return [structuredClone(created), null];
+};
+export const importProxyConfig = async (input: ImportProxyConfigInput): Promise<[ProxyConfig, ApplyOutcome | null]> =>
+  createProxyConfig({ name: input.name, content: {}, activate: input.activate });
+export const updateProxyConfig = async (input: UpdateProxyConfigInput): Promise<[ProxyConfig, ApplyOutcome | null]> => {
+  const existing = profiles.find((p) => p.id === input.id) ?? profiles[0];
+  if (input.name) existing.name = input.name;
+  if (input.content !== undefined) existing.content = input.content;
+  existing.revision += 1;
+  proxyConfigSignal.markChanged(existing.id === activeProxyConfigId);
+  return [structuredClone(existing), null];
+};
+export const removeProxyConfig = async (input: RemoveProxyConfigInput): Promise<RemoveProxyConfigOutcome> => {
+  const idx = profiles.findIndex((p) => p.id === input.id);
+  if (idx >= 0) profiles.splice(idx, 1);
+  const wasActive = activeProxyConfigId === input.id;
+  if (wasActive) activeProxyConfigId = input.replacementId ?? null;
+  proxyConfigSignal.markChanged(wasActive);
+  return { removedId: input.id, wasActive, nextActiveId: activeProxyConfigId, stoppedRuntime: wasActive && !activeProxyConfigId };
+};
+export const addSubscriptionConfig = async (input: AddSubscriptionInput): Promise<SyncProxyConfigOutcome> => {
+  const [created] = await createProxyConfig({ name: input.name, content: {}, activate: input.activate });
+  created.subscription = { url: input.url, enabled: input.enabled ?? true, updateIntervalSecs: input.updateIntervalSecs ?? 3600, format: 'auto' };
+  return { config: created, contentUpdated: true, ruleSetsUpdated: 0, applyOutcome: null };
+};
+export const syncSubscriptionConfig = async (id: string): Promise<SyncProxyConfigOutcome> => ({
+  config: await getProxyConfig(id),
+  contentUpdated: true,
+  ruleSetsUpdated: 0,
+  applyOutcome: null,
+});
+export const syncAllSubscriptionConfigs = async (): Promise<SyncAllOutcome> => ({
+  total: 0,
+  succeeded: 0,
+  failed: 0,
+  errors: [],
+});
+export const detachSubscriptionConfig = async (id: string): Promise<ProxyConfig> => {
+  const cfg = await getProxyConfig(id);
+  cfg.subscription = null;
+  return cfg;
+};
+export const getConfigTargetCatalog = async (configId?: string | null) => {
+  const app = await getAppConfig();
+  const nodes = await getConfigProxyNodes().catch(() => null);
+  const groups = await getConfigPolicyGroups().catch(() => null);
+  if (nodes === null && groups === null) throw new Error('Target catalog unavailable');
+  const targets: import('../../src/lib/types/domain').RouteTargetOption[] = [
+    { kind: 'direct', tag: 'direct', label: '直连 (direct)', targetType: 'builtin', source: 'builtin', enabled: true, directions: { inbound: false, outbound: true }, outboundUsable: true, inboundUsable: false, availability: 'available' },
+    { kind: 'reject', tag: 'reject', label: '拒绝 (reject)', targetType: 'builtin', source: 'builtin', enabled: true, directions: { inbound: false, outbound: true }, outboundUsable: true, inboundUsable: false, availability: 'available' },
+  ];
+  for (const ep of (app as { userEndpoints?: Array<Record<string, unknown>> }).userEndpoints ?? []) {
+    const tag = typeof ep.tag === 'string' ? ep.tag : '';
+    if (!tag) continue;
+    const dirs = (ep.directions as { inbound?: boolean; outbound?: boolean } | undefined) ?? { inbound: false, outbound: true };
+    const enabled = ep.enabled !== false;
+    const inboundOnly = dirs.outbound === false;
+    targets.push({
+      kind: 'route',
+      tag,
+      label: `端点 · ${tag}${!enabled ? '（已停用）' : inboundOnly ? '（仅入站）' : ''}`,
+      targetType: 'endpoint',
+      source: 'local_endpoint',
+      protocol: 'wireguard',
+      enabled,
+      directions: { inbound: Boolean(dirs.inbound), outbound: dirs.outbound !== false },
+      outboundUsable: enabled && !inboundOnly,
+      inboundUsable: enabled && Boolean(dirs.inbound),
+      availability: !enabled ? 'disabled' : inboundOnly ? 'inbound_only' : 'available',
+    });
   }
-  if (mixedCards) window.dispatchEvent(new CustomEvent('fixture-card-command', {detail:['sync',id]}));
-  if ((isDesktopGuideFixture() || mixedCards) && catalogSources) {
-    const source = catalogSources.find(item => item.id === id)!;
-    if (new URLSearchParams(location.search).has('sync-error')) throw new Error('来源暂时不可达');
-    if (mixedCards && source.targetProxyConfigId) return structuredClone(source);
-    profiles.push({id:'guide-profile',name:source.name,active:false,kernel:'zero',format:'zero',
-      updatedAtUnixMs:3,createdAtUnixMs:3,content:{},capabilities:{} as ProxyConfigProfile['capabilities']});
-    source.targetProxyConfigId = 'guide-profile';
-    proxyConfigSignal.markChanged(true);
-    return structuredClone(source);
+  for (const g of groups ?? []) {
+    targets.push({ kind: 'route', tag: g.name, label: `策略组 · ${g.name}`, targetType: 'group', source: 'proxy_config', enabled: true, directions: { inbound: false, outbound: true }, outboundUsable: true, inboundUsable: false, availability: 'available' });
   }
-  if(catalogSources) throw new Error('来源暂时不可达');
-  if (new URLSearchParams(location.search).get('mode') !== 'unsynced-source' || id !== 'new-sub') throw new Error('No subscription network calls in this fixture');
-  profiles.push({...structuredClone(profiles[0]),id:'synced',name:'新订阅配置',active:false});
-  syncedSourceTarget = 'synced';
-  return {id,name:'新订阅',url:'https://example.test/sub',enabled:true,kernel:'zero',format:'zero',targetProxyConfigId:'synced',policySelections:{},updatedAtUnixMs:1};
-};
-export const resetSubscriptionConditionalCache=async(id:string,version:number)=>{window.dispatchEvent(new CustomEvent('fixture-subscription-cache-reset',{detail:{id,version}}));return {cleared:true};};
-export const reconcileUnknownSubscription=async(id:string,version:number,profileId:string|null):Promise<import('../../src/lib/services/config').SubscriptionReconciliation>=>{
-  window.dispatchEvent(new CustomEvent('fixture-subscription-inspection',{detail:{id,version,profileId}}));
-  const mode=new URLSearchParams(location.search).get('inspection');
-  if(mode==='late')await new Promise<void>(resolve=>window.addEventListener('fixture-release-inspection',()=>resolve(),{once:true}));
-  const confirmed=['confirmed','recovery-late','recovery-fail'].includes(mode??'');
-  const recorded=confirmed || mode==='prepared' || mode==='stale';
-  return {status:confirmed?'local-publication-pending':'result-unknown',source:{id,updatedAtUnixMs:String(version),lastSyncAtUnixMs:null},material:{status:'saved-valid',profileId,updatedAtUnixMs:'1',active:true,validation:'native-schema-only'},evidence:{candidate:recorded?'recorded':'not-recorded',receipt:confirmed || mode==='stale'?'confirmed':'not-recorded'},runtime:{status:'readable',coreInstanceId:'actual-fixture-instance',configRevision:'18446744073709551615',reasonCode:confirmed?'confirmed_receipt_matches':'runtime_identity_only',reason:confirmed?'真实应用回执与当前运行身份一致。':'当前运行身份可读，不代表原操作生效。'},canResolve:confirmed,recoveryId:recorded?'fixture-record':null,reason:confirmed?'原应用已确认，仅本地发布尚未完成。':'没有可核对一致的持久候选材料及应用回执；结果仍未确认。'};
-};
-export const recoverConfirmedSubscriptionLocal=async(id:string,expectedUpdatedAtUnixMs:string,recoveryId:string):Promise<SubscriptionProfile>=>{
-  window.dispatchEvent(new CustomEvent('fixture-subscription-local-recovery',{detail:{id,expectedUpdatedAtUnixMs,recoveryId}}));
-  const mode=new URLSearchParams(location.search).get('inspection');
-  if(mode==='recovery-late')await new Promise<void>(resolve=>window.addEventListener('fixture-release-recovery',()=>resolve(),{once:true}));
-  if(mode==='recovery-fail')throw new Error('Local publication conflict');
-  recoveredOrdinarySource=true;
-  return (await listSubscriptions()).find(source=>source.id===id)!;
-};
-export const upsertSubscription = async (input: import('../../src/lib/types/domain').SubscriptionUpsert): Promise<SubscriptionProfile> => {
-  if(!catalogSources) throw new Error('No subscription writes in this fixture');
-  window.dispatchEvent(new CustomEvent('fixture-save',{detail:input}));
-  const existing=catalogSources.find(source=>source.id===input.id);
-  const updated={...existing,...input,id:input.id??'created',policySelections:existing?.policySelections??{},updatedAtUnixMs:2} as SubscriptionProfile;
-  catalogSources=catalogSources.filter(source=>source.id!==updated.id).concat(updated);
-  if (isDesktopGuideFixture()) proxyConfigSignal.markChanged();
-  return structuredClone(updated);
-};
-export const removeSubscription = async (id: string, removeConfig: boolean) => {
-  if(catalogSources) {
-    const source=catalogSources.find(source=>source.id===id);
-    if(removeConfig&&source?.targetProxyConfigId) profiles.splice(profiles.findIndex(profile=>profile.id===source.targetProxyConfigId),1);
-    catalogSources=catalogSources.filter(source=>source.id!==id);
-    window.dispatchEvent(new CustomEvent('fixture-save',{detail:{id,removeConfig}}));
+  for (const n of nodes ?? []) {
+    if (n.tag === 'direct' || n.tag === 'block') continue;
+    targets.push({ kind: 'route', tag: n.tag, label: `出站 · ${n.tag} (${n.protocol})`, targetType: 'outbound', source: 'proxy_config', protocol: n.protocol, enabled: true, directions: { inbound: false, outbound: true }, outboundUsable: true, inboundUsable: false, availability: 'available' });
   }
-  return {removedProxyConfig:removeConfig,removedManagedRuleSetCount:0};
+  return { configId: configId ?? activeProxyConfigId, configName: 'fixture', targets, conflicts: [] };
 };
-export const getSubscriptionRemovalPreview = async (id: string) => {
-  const source=(await listSubscriptions()).find(source=>source.id===id);
-  const target=profiles.find(profile=>profile.id===source?.targetProxyConfigId);
-  return {subscriptionId:id,managedRuleSetCount:0,targetProxyConfig:target?{id:target.id,name:target.name,active:target.active,
-    sharedBySubscriptionCount:(await listSubscriptions()).filter(item=>item.id!==id&&item.targetProxyConfigId===target.id).length}:undefined};
+export const inspectEndpointImpact = async (tag: string) => ({ tag, references: [] });
+export const saveProxyConfigDns = async (input: { configId: string; expectedRevision: number; dns: unknown | null }) => {
+  window.dispatchEvent(new CustomEvent('fixture-save', { detail: { proxyDnsSave: input } }));
+  const cfg = await getProxyConfig(input.configId);
+  const content = (cfg.content ?? {}) as Record<string, unknown>;
+  const runtime = ((content.runtime ?? {}) as Record<string, unknown>);
+  if (input.dns === null) {
+    delete runtime.dns;
+  } else {
+    runtime.dns = input.dns;
+  }
+  content.runtime = runtime;
+  cfg.content = content;
+  cfg.revision = input.expectedRevision + 1;
+  return [cfg, { status: 'succeeded', trigger: 'config-edited', profileId: cfg.id }];
 };
-export const syncAllSubscriptions = async () => ({ total: 0, succeeded: 0, failed: 0 });
 
 export const guiLogPaths = async () => ({ logFile: '/fixture/logs/gui.log.jsonl', coreLogFile: '/fixture/logs/core.log.jsonl', logsDir: '/fixture/logs', dataDir: '/fixture' });
 export const appendLog = async (_input: unknown) => {};
@@ -315,19 +605,73 @@ export const getEffectiveRuleSetOptions = async () => {
   ];
   return [];
 };
-export const getConfigPolicyGroups = async () => new URLSearchParams(location.search).get('panel') === 'dns'
-  ? [{ name: 'Proxy', kind: 'selector', outbounds: [], available: true }] : [];
+export const getConfigPolicyGroups = async () => {
+  const params = new URLSearchParams(location.search);
+  if (params.has('failed-groups')) throw new Error('Groups unavailable');
+  if (dnsEndpointFixture()) return Array.from({length:17}, (_, i) => ({ name: 'Policy-' + i, kind: 'selector', outbounds: [], available: true }));
+  return params.get('panel') === 'dns' ? [{ name: 'Proxy', kind: 'selector', outbounds: [], available: true }] : [];
+};
 export const getConfigProxyNodes = async () => {
   const params = new URLSearchParams(location.search);
   if (params.get('panel') !== 'dns' || params.get('mode') === 'missing-target') return [];
   if (params.get('mode') === 'target-read-failure') throw new Error('Cannot read active config');
+  if (dnsEndpointFixture()) return [
+    ...Array.from({length:102}, (_,i) => ({tag:'节点-' + i,protocol:'socks5'})),
+    {tag:'direct',protocol:'direct'}, {tag:'block',protocol:'block'},
+    {tag:'Mac-home',protocol:'wireguard'}, {tag:'Starters',protocol:'wireguard'},
+  ];
   return [{ tag: 'wg-a', protocol: 'wireguard', udp: true }, { tag: 'node-a', protocol: 'socks5' }];
 };
 export const guiInspectDnsEffectiveConfig = async () => { throw new Error('No kernel in UI fixture'); };
-export const getGuiZeroCapabilities = async () => isCapabilitiesPanel() ? capabilityFixture() : ({ available: false, globalLimitations: [] });
+export const guiDnsLookup = async (hostname: string, recordType?: 'A' | 'AAAA' | 'BOTH') => {
+  const internal = hostname.endsWith('.internal');
+  const addresses = internal ? ['192.168.1.50'] : ['110.242.68.66'];
+  const server = internal ? 'office' : 'alidns';
+  const outbound = internal ? 'Starters' : 'direct';
+  return {
+    hostname,
+    record_type: recordType ?? 'BOTH',
+    terminal_status: 'succeeded',
+    resolved_addresses: addresses,
+    addresses,
+    count: addresses.length,
+    cache_hit: false,
+    cached: false,
+    selection_source: internal ? 'dispatch' : 'default',
+    selected_server: server,
+    server,
+    effective_outbound: outbound,
+    egress: outbound,
+    fallback_used: false,
+  };
+};
+export const getGuiZeroCapabilities = async () => {
+  if (isCapabilitiesPanel()) return capabilityFixture();
+  const params = new URLSearchParams(location.search);
+  if (params.has('dns-limitations')) {
+    return {
+      available: true,
+      apiVersion: 'zero.api.v2',
+      schemaVersion: 'zero.event.v2',
+      features: ['dns_split_dispatch', 'tun_dns_hijack_udp_tcp', 'tun_dns_system_auto', 'dns_address_family_policy', 'dns_fake_ip_dual_stack', 'dns_real_reverse_mapping'],
+      buildFeatures: ['dns'],
+      globalLimitations: [
+        'dns_doq_detour_unsupported',
+        'dns_system_upstream_no_egress_binding',
+        'dns_ech_hostname_recovery_unavailable',
+        'dns_encrypted_client_queries_not_intercepted',
+        'dns_future_unknown_code',
+      ],
+      contracts: { capabilities: { current: 1, minimumSupported: 1 }, controlApi: { current: 2, minimumSupported: 2 } },
+    };
+  }
+  return { available: false, globalLimitations: [] };
+};
 export const getGuiCapabilitiesSnapshot = async () => ({ management: [], proxyFeatures: [] });
 export const getCoreRuntime = async () => null;
 export const getCoreStats = async () => null;
+export const getGuiDeviceLoad = async () => null;
+export const getGuiRecentDnsQueries = async () => [];
 export const guiValidateConfig = async () => ({ valid: true, errors: [] });
 export const guiApplyConfig = async () => ({ accepted: true });
 export const guiPlanApplyConfig = async () => ({ hotReload: [], requiresRestart: [] });
@@ -346,6 +690,7 @@ export const guiSelectPolicy = async (policy: string, tag: string) => {
   return {accepted: true};
 };
 export const getNodeScreenSnapshot = async (): Promise<import('../../src/lib/types/gui-api').NodeScreenSnapshot> => {
+  if (new URLSearchParams(location.search).has('node-recovery')) return nodeRecoverySnapshot();
   if (new URLSearchParams(location.search).get('fixture')==='mobile-location') return mobileLocationNodes();
   const scope = {profileId: 'fixture', configRevision: 1, coreInstanceId: 1};
   const params = new URLSearchParams(location.search);
@@ -367,6 +712,13 @@ export const getNodeScreenSnapshot = async (): Promise<import('../../src/lib/typ
         selectedIn:groups.filter(group=>group.selected===tag).map(group=>group.tag),runtimeAvailable:true,actionValid:true,activeProbeJobIds:[],history:[]}))};
   }
   const compactLayout = params.get('layout') === 'compact';
+  const cardContents = params.has('card-contents') ? [
+    { protocol: 'shadowsocks', udp: true, alive: true, latencyMs: 483 },
+    { protocol: 'shadowsocks', udp: true, alive: false, latencyMs: 0 },
+    { protocol: 'mieru', alive: true, latencyMs: 2700 },
+    { protocol: 'hysteria2', udp: true, tls: true, network: 'quic', alive: true, latencyMs: 13240 },
+    { protocol: 'trojan', alive: false, latencyMs: 0 },
+  ] : [];
   const tags = compactLayout
     ? ['日本 SS [01] [Lite]', '日本 IX [0x01] [Lite]', '日本 ME [01] [Lite]', '日本 HY [01] [Lite]', '日本 TR [01] [Lite]', '日本 VM [01] [Lite]']
     : ['node-a', 'node-b'];
@@ -375,7 +727,8 @@ export const getNodeScreenSnapshot = async (): Promise<import('../../src/lib/typ
   const groupedWireguard = params.get('mode') === 'wg-in-group';
   const memberTags = groupedWireguard ? [...tags, 'wg-a'] : tags;
   const selected = compactLayout && selectedNode === 'node-a' ? tags[1] : selectedNode;
-  const largeProbeTargets = params.get('probe') === 'large'
+  const probeFixture = params.get('probe');
+  const largeProbeTargets = probeFixture === 'large' || probeFixture === 'mixed'
     ? Array.from({length: 1234}, (_, index) => `probe-node-${index + 1}`)
     : [];
   const activeProbeJobs = largeProbeTargets.length > 0 ? [{
@@ -388,10 +741,21 @@ export const getNodeScreenSnapshot = async (): Promise<import('../../src/lib/typ
     completed: 987, succeeded: 987, failed: 0,
     startedAtUnixMs: 1, updatedAtUnixMs: 2, deadlineAtUnixMs: 60_000,
   }] : [];
+  if (probeFixture === 'single' || probeFixture === 'mixed') activeProbeJobs.push({
+    id: 100, scope, kind: 'outbound', state: 'running',
+    targetTags: [tags[0]], results: [], completed: 0, succeeded: 0, failed: 0,
+    startedAtUnixMs: 1, updatedAtUnixMs: 2, deadlineAtUnixMs: 60_000,
+  });
   return {revision: 1, scope, sourceStatus: 'ready', activeProbeJobs,
-    groups: [{id: {profileId:'fixture', configRevision:1, tag:policyTag}, tag:policyTag, kind:compactLayout ? 'urltest' : 'selector', selected, memberTags, runtimeAvailable:true, available:true}],
-    nodes: [...tags.map((tag,index) => ({id: {profileId:'fixture',configRevision:1,tag},tag, protocol:'vless', groupTags:[policyTag], selectedIn:tag === selected ? [policyTag] : [], runtimeAvailable:true,alive:true,latencyMs:42+index,lastObservedAtUnixMs:Date.now(),lastObservationSource:'scheduled_policy' as const,activeProbeJobIds:[],actionValid:true,
-      history:[{scope,jobKind:'scheduled_policy_observation' as const,targetTag:tag,reachable:true,latencyMs:42+index,source:'scheduled_policy' as const,observedAtUnixMs:Date.now()}]})),
+    groups: [{id: {profileId:'fixture', configRevision:1, tag:policyTag}, tag:policyTag, kind:compactLayout && !cardContents.length ? 'urltest' : 'selector', selected, memberTags, runtimeAvailable:true, available:true}],
+    nodes: [...tags.map((tag,index) => {
+      const observation = cardContents[index] ?? { protocol: 'vless', alive: true, latencyMs: 42 + index };
+      const observedAtUnixMs = Date.now() - (cardContents[index] ? 60_000 : 0);
+      return { id: {profileId:'fixture',configRevision:1,tag}, tag, ...observation,
+        groupTags:[policyTag], selectedIn:tag === selected ? [policyTag] : [], runtimeAvailable:true,
+        lastObservedAtUnixMs:observedAtUnixMs,lastObservationSource:'scheduled_policy' as const,activeProbeJobIds:[],actionValid:true,
+        history:[{scope,selectedTag: params.has('long-target') && index === 5 ? '🇯🇵 日本 IX [0x01] [Pro] 高速线路 123456789' : undefined,jobKind:'scheduled_policy_observation' as const,targetTag:tag,reachable:observation.alive,latencyMs:observation.latencyMs,source:'scheduled_policy' as const,observedAtUnixMs}] };
+    }),
       ...(wireguard ? ['wg-a', 'wg-multi'].map((tag, index) => ({
         id: {profileId:'fixture',configRevision:1,tag},tag,protocol:'wireguard',
         server: index === 0 ? '2001:db8::1' : undefined, port: index === 0 ? 51820 : undefined,
@@ -402,34 +766,7 @@ export const getNodeScreenSnapshot = async (): Promise<import('../../src/lib/typ
     ]};
 };
 
-let localFieldEdits: Record<string, unknown> = {};
-export const getProfileSettings = async () => {
-  if(new URLSearchParams(location.search).get('fixture')==='dns-migration') return dnsMigrationSettings(await getAppConfig());
-  if (new URLSearchParams(location.search).has('config-unavailable')) throw new Error('当前配置不可用');
-  const defaults = await getAppConfig();
-  const settings = JSON.parse(JSON.stringify(defaults));
-  const mode = new URLSearchParams(location.search).get('mode');
-  if (mode === 'precedence') settings.localProxy = {host:'127.0.0.2',port:7891,bypass:[]};
-  for (const [key,value] of Object.entries(localFieldEdits)) {
-    const [section,field] = key.split('.');
-    if (field) {settings[section] ??= {}; settings[section][field] = value;}
-    else settings[section] = value;
-  }
-  return {profileId:'fixture-profile',settings,editedFields:Object.keys(localFieldEdits)};
-};
-
-export const getClientSettings = async () => (await getProfileSettings()).settings;
-export const applyProfileSettings = async (profileId: string, changes: Record<string,unknown>, reset: string[] = []) => {
-  if (new URLSearchParams(location.search).get('panel') === 'tun') {
-    await new Promise(resolve=>setTimeout(resolve,300));
-    if (new URLSearchParams(location.search).get('mode') === 'failure') throw new Error('已恢复旧 TUN 配置');
-  }
-  if (new URLSearchParams(location.search).get('failure') === 'apply') throw new Error('端口占用，已恢复此前状态');
-  for (const key of reset) delete localFieldEdits[key];
-  Object.assign(localFieldEdits, changes);
-  window.dispatchEvent(new CustomEvent('fixture-save',{detail:{profileId,changes,reset}}));
-  return {...(await getProfileSettings()), applied: !new URLSearchParams(location.search).has("stopped")};
-};
+export const getClientSettings = async () => getAppConfig();
 
 export const closeFlow = async () => { throw new Error('not available in connection fixture'); };
 export const guiCloseConnection = closeFlow;
@@ -477,3 +814,115 @@ export const getClientCoreSnapshot = async () => {
 };
 // Explicit metadata reads only; never invoke the operation/Packet fixture gateway.
 export { inspectWorkspaceStorage, inspectPacketLedger } from './storage-inspection';
+export const startGuiEvents = async () => {};
+export const stopGuiEvents = async () => {};
+export const getGuiObservationSnapshot = async () => ({
+  revision: 1,
+  scope: { profileId: 'fixture', configRevision: '1', coreInstanceId: 1 },
+  sourceStatus: 'ready',
+  activeProbeJobs: [],
+  activeToolJobs: [],
+  toolRuntime: [],
+});
+export const getAppBuildInfo = async () => ({
+  client: {
+    version: '0.0.3-dev.202610131010',
+    gitCommit: 'fixture000001',
+    gitDirty: false,
+    buildTimeUtc: '2026-12-10T00:00:00Z',
+    profile: 'debug',
+    target: 'x86_64-pc-windows-msvc',
+    pid: 1000,
+    executablePath: null,
+  },
+  kernel: {
+    version: '0.0.3-dev.202612070823',
+    executablePath: null,
+    pid: null,
+    running: false,
+    managed: false,
+  },
+});
+
+let fixtureHostsConfig: import('../../src/lib/types/hosts').ClientHostsConfig = {
+  entries: [],
+  mountedFiles: [],
+};
+
+function buildFixtureHostsSnapshot(): import('../../src/lib/types/hosts').HostsSnapshot {
+  const effectiveMap = new Map<string, import('../../src/lib/types/hosts').EffectiveHostEntry>();
+  const mountedFileStatuses: import('../../src/lib/types/hosts').MountedHostsFileStatus[] =
+    fixtureHostsConfig.mountedFiles.map((file) => {
+      const sampleEntries = file.path.includes('hosts')
+        ? [{ pattern: 'sys.internal', addresses: ['127.0.0.1'] }]
+        : [];
+      if (file.enabled) {
+        for (const item of sampleEntries) {
+          effectiveMap.set(item.pattern, {
+            pattern: item.pattern,
+            addresses: [...item.addresses],
+            sourceKind: 'mounted_file',
+            sourceLabel: `挂载 · ${file.name}`,
+            wildcard: item.pattern.startsWith('*.'),
+          });
+        }
+      }
+      return {
+        id: file.id,
+        name: file.name,
+        path: file.path,
+        enabled: file.enabled,
+        readable: true,
+        entryCount: sampleEntries.length,
+        warningCount: 0,
+        warnings: [],
+      };
+    });
+
+  for (const entry of fixtureHostsConfig.entries) {
+    if (!entry.enabled) continue;
+    const prev = effectiveMap.get(entry.pattern);
+    effectiveMap.set(entry.pattern, {
+      pattern: entry.pattern,
+      addresses: [...entry.addresses],
+      sourceKind: 'manual',
+      sourceLabel: '手动覆盖',
+      wildcard: entry.pattern.startsWith('*.'),
+      ...(prev ? { overriddenSources: [prev.sourceLabel] } : {}),
+    });
+  }
+
+  const effectiveEntries = Array.from(effectiveMap.values()).sort((a, b) =>
+    a.pattern.localeCompare(b.pattern),
+  );
+  return {
+    config: structuredClone(fixtureHostsConfig),
+    systemHostsPath: 'C:\\Windows\\System32\\drivers\\etc\\hosts',
+    systemHostsReadable: true,
+    activeProfileName: '日常网络配置',
+    mountedFileStatuses,
+    effectiveEntries,
+    hasWildcardEntries: effectiveEntries.some((entry) => entry.wildcard),
+  };
+}
+
+export const getHostsSnapshot = async (): Promise<import('../../src/lib/types/hosts').HostsSnapshot> =>
+  buildFixtureHostsSnapshot();
+
+export const saveHostsConfig = async (
+  config: import('../../src/lib/types/hosts').ClientHostsConfig,
+): Promise<[import('../../src/lib/types/hosts').HostsSnapshot, ApplyOutcome | null]> => {
+  fixtureHostsConfig = structuredClone(config);
+  window.dispatchEvent(new CustomEvent('fixture-save', { detail: { hosts: config } }));
+  return [
+    buildFixtureHostsSnapshot(),
+    { status: 'succeeded', trigger: 'app_settings_changed' } as unknown as ApplyOutcome,
+  ];
+};
+
+export const reloadMountedHostsFiles = async (): Promise<
+  [import('../../src/lib/types/hosts').HostsSnapshot, ApplyOutcome | null]
+> => [
+  buildFixtureHostsSnapshot(),
+  { status: 'succeeded', trigger: 'app_settings_changed' } as unknown as ApplyOutcome,
+];

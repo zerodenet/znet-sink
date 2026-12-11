@@ -3,7 +3,7 @@ import type { EndpointAction, EndpointCatalog, NetworkEndpoint, RestorationRecei
 
 function compatibleControl(catalog: EndpointCatalog | null): boolean {
   const contract = catalog?.capabilities.contracts?.controlApi;
-  return !!contract && contract.minimumSupported === 1 && contract.current >= 1;
+  return !!contract && contract.minimumSupported <= 2 && contract.current >= 2;
 }
 export function catalogSupported(catalog: EndpointCatalog | null): boolean {
   return compatibleControl(catalog) && kernelFeatureSupport(catalog?.capabilities, 'network_endpoint_catalog_v1').state === 'supported';
@@ -11,9 +11,7 @@ export function catalogSupported(catalog: EndpointCatalog | null): boolean {
 export function operationReason(catalog: EndpointCatalog | null, endpoint: NetworkEndpoint, action: EndpointAction): string | null {
   if (!compatibleControl(catalog) || kernelFeatureSupport(catalog?.capabilities, 'network_endpoint_control_v1').state !== 'supported') return '当前内核未声明端点控制能力';
   if (!catalog?.profileId || !catalog.editableEndpointIds.includes(endpoint.endpoint_id)) return '此端点没有关联到当前配置的端点声明，仅可观测';
-  if (!Number.isSafeInteger(endpoint.config_revision)) return '配置版本超过客户端可安全处理的范围';
   if (!endpoint.supported.operations.includes(action.operation)) return '此端点未注册该操作';
-  if (!Number.isSafeInteger(endpoint.intent_revision)) return '端点版本超过客户端可安全处理的范围';
   if (endpoint.state === 'starting' || endpoint.state === 'stopping') return '端点正在协调，请等待完成';
   if (action.operation === 'clear_overrides') {
     if (kernelFeatureSupport(catalog?.capabilities, 'network_endpoint_control_preconditions_v1').state !== 'supported') return '当前内核缺少安全恢复所需的实例前置条件';
@@ -23,6 +21,7 @@ export function operationReason(catalog: EndpointCatalog | null, endpoint: Netwo
   if (action.operation === 'restart' && !endpoint.enabled) return '请先启用端点';
   if (action.operation === 'set_directions') {
     const requested = action.directions;
+    if (!requested.inbound && !requested.outbound) return '至少保留一个方向；如需停用，请使用端点总开关';
     if ((requested.inbound && !endpoint.supported.directions.inbound) || (requested.outbound && !endpoint.supported.directions.outbound)) return '此方向没有配置执行角色';
     if (directionRequiresRestart(catalog, endpoint, requested) &&
       (kernelFeatureSupport(catalog?.capabilities, 'network_endpoint_control_preconditions_v1').state !== 'supported' || !endpoint.supported.operations.includes('set_state'))) return '当前内核缺少安全切换方向的控制能力，请升级内核';
@@ -41,7 +40,31 @@ export function directionRequiresRestart(catalog: EndpointCatalog | null, endpoi
     (limits.includes('endpoint_live_outbound_direction_contraction_requires_stop') && shrinkOutbound);
 }
 export function endpointStateLabel(endpoint: NetworkEndpoint): string {
+  const recovery = endpoint.recovery;
+  if (endpoint.state === 'running' && recovery) {
+    if (recovery.phase === 'retrying') return '网络恢复重试中';
+    if (recovery.phase === 'recovering') return '网络恢复中';
+  }
   return { stopped: '已停止', starting: '启动中', running: '运行中', stopping: '停止中', failed: '失败' }[endpoint.state] ?? endpoint.state;
+}
+
+export function endpointRecoverySummary(endpoint: NetworkEndpoint): string | null {
+  const recovery = endpoint.recovery;
+  if (!recovery || (recovery.phase !== 'retrying' && recovery.phase !== 'recovering')) return null;
+  const parts: string[] = [
+    recovery.phase === 'retrying' ? '端点正在等待网络恢复重试' : '端点正在随网络变更重新绑定',
+    `网络代次 ${recovery.network_generation}`,
+  ];
+  if (recovery.reconciled_network_generation != null) {
+    parts.push(`已收敛代次 ${recovery.reconciled_network_generation}`);
+  }
+  if (recovery.retry_after_ms != null && recovery.retry_after_ms > 0) {
+    parts.push(`${Math.ceil(recovery.retry_after_ms / 1000)} 秒后重试`);
+  }
+  if (recovery.error) {
+    parts.push(recovery.error);
+  }
+  return parts.join(' · ');
 }
 export function directionLabel(directions: NetworkEndpoint['allowed']): string {
   return directions.inbound && directions.outbound ? '入站 + 出站' : directions.inbound ? '仅入站' : directions.outbound ? '仅出站' : '均不允许';

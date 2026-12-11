@@ -11,7 +11,7 @@ use crate::kernel::adapter::KernelAdapter;
 use crate::kernel::zero::ZeroAdapter;
 use crate::models::gui_core::{ConfigProxyNode, GuiPolicyGroup, GuiPolicyMember};
 use crate::models::logs::LogLevel;
-use crate::services::{common, core_config, logs};
+use crate::services::{core_config, logs};
 use crate::state::app_state::AppState;
 
 pub async fn snapshot(state: &AppState, reason: Option<&str>) -> AppResult<NodeScreenSnapshot> {
@@ -42,8 +42,7 @@ pub async fn snapshot(state: &AppState, reason: Option<&str>) -> AppResult<NodeS
         return Ok(snapshot);
     };
 
-    let active_content =
-        crate::services::policy_selection::active_profile_content_with_selections(state)?;
+    let active_content = crate::configuration::user_endpoints::active_source(state)?;
     let adapter = ZeroAdapter::new();
     let config_nodes = active_content
         .as_ref()
@@ -56,10 +55,7 @@ pub async fn snapshot(state: &AppState, reason: Option<&str>) -> AppResult<NodeS
         .transpose()?
         .unwrap_or_default();
 
-    let options = {
-        let config = common::lock(state.app_config(), "app_config")?;
-        core_config::ipc_options_from_app_config(&config.core)
-    };
+    let options = core_config::ipc_options_from_app_config(&state.get_app_config()?.core);
     let (runtime_groups, runtime_available, runtime_error_code, runtime_error_message) =
         match if cfg!(target_os = "ios") {
             Err(crate::mobile_host::unavailable("gui_policy_groups"))
@@ -74,6 +70,9 @@ pub async fn snapshot(state: &AppState, reason: Option<&str>) -> AppResult<NodeS
                 Some(error.message),
             ),
         };
+    if runtime_available {
+        state.ensure_client_scope_generation(&client.scope, client.scope_generation.0)?;
+    }
 
     // Configuration is the ordering and membership skeleton. Runtime state
     // overlays it by tag, but must never reorder groups/nodes or replace a
@@ -132,39 +131,16 @@ pub async fn snapshot(state: &AppState, reason: Option<&str>) -> AppResult<NodeS
             }
         }
 
-        // A nested group tag may also appear as a member of its parent.
-        // Only the nested group's own summary may drive its card state.
-        if group_indexes.contains_key(&observation.target_tag) && !policy_summary {
-            continue;
-        }
-        let Some(node) = node_indexes
+        if let Some(node) = node_indexes
             .get(&observation.target_tag)
             .and_then(|index| nodes.get_mut(*index))
-        else {
-            continue;
-        };
-        // Older persisted member observations may carry the URLTest group's
-        // selected route. That field describes the policy summary, not the
-        // concrete leaf target, so never expose it through leaf-node history.
-        let mut history_observation = observation.clone();
-        if !policy_summary {
-            history_observation.selected_tag = None;
-        }
-        node.history.push(history_observation);
-        if node
-            .last_observed_at_unix_ms
-            .is_some_and(|current| current > observation.observed_at_unix_ms)
         {
-            continue;
+            apply_probe_observation(
+                node,
+                &observation,
+                group_indexes.contains_key(&observation.target_tag),
+            );
         }
-        node.alive = Some(observation.reachable);
-        node.latency_ms = observation.latency_ms;
-        node.last_observed_at_unix_ms = Some(observation.observed_at_unix_ms);
-        node.last_observation_source = Some(match observation.source {
-            ProbeObservationSource::ManualOutbound => NodeObservationSource::ManualOutbound,
-            ProbeObservationSource::ManualPolicy => NodeObservationSource::ManualPolicy,
-            ProbeObservationSource::ScheduledPolicy => NodeObservationSource::ScheduledPolicy,
-        });
     }
 
     // One failed runtime policy query means this projection is stale, not that
@@ -196,6 +172,54 @@ pub async fn snapshot(state: &AppState, reason: Option<&str>) -> AppResult<NodeS
     );
     Ok(snapshot)
 }
+
+/// Direct diagnostics target the group itself. Only observations borrowed from
+/// another policy's member list must be excluded from that group's card.
+fn apply_probe_observation(
+    node: &mut NodeSnapshot,
+    observation: &crate::client_core::ProbeObservation,
+    is_group: bool,
+) {
+    let policy_summary = observation.policy_tag.as_deref() == Some(observation.target_tag.as_str());
+    if is_group && observation.policy_tag.is_some() && !policy_summary {
+        return;
+    }
+    let mut history = observation.clone();
+    if !policy_summary {
+        history.selected_tag = None;
+    }
+    node.history.push(history);
+    if node.last_observed_at_unix_ms.is_some_and(|current| {
+        current > observation.observed_at_unix_ms
+            || (current == observation.observed_at_unix_ms
+                && (node.alive == Some(false) || observation.reachable))
+    }) {
+        return;
+    }
+    node.alive = Some(observation.reachable);
+    node.latency_ms = observation
+        .reachable
+        .then_some(observation.latency_ms)
+        .flatten();
+    node.last_observed_at_unix_ms = Some(observation.observed_at_unix_ms);
+    node.last_observation_source = Some(match observation.source {
+        ProbeObservationSource::ManualOutbound => NodeObservationSource::ManualOutbound,
+        ProbeObservationSource::ManualPolicy => NodeObservationSource::ManualPolicy,
+        ProbeObservationSource::ScheduledPolicy => NodeObservationSource::ScheduledPolicy,
+    });
+    node.last_failure_kind = if observation.reachable {
+        None
+    } else {
+        Some(crate::client_core::classify_probe_failure(
+            None,
+            observation.message.as_deref(),
+        ))
+    };
+}
+
+#[cfg(test)]
+#[path = "node_screen_observation_tests.rs"]
+mod observation_tests;
 
 fn snapshot_source_status(client_status: SourceStatus, _runtime_available: bool) -> SourceStatus {
     client_status
@@ -271,6 +295,7 @@ fn node_from_config(
         latency_ms: None,
         last_observed_at_unix_ms: None,
         last_observation_source: None,
+        last_failure_kind: None,
         active_probe_job_ids: Vec::new(),
         history: Vec::new(),
         action_valid: false,
@@ -440,6 +465,7 @@ fn node_from_member(
         last_observation_source: member
             .last_checked_unix_ms
             .map(|_| NodeObservationSource::RuntimeSnapshot),
+        last_failure_kind: member.failure_kind,
         active_probe_job_ids: Vec::new(),
         history: Vec::new(),
         action_valid: false,
@@ -467,17 +493,26 @@ fn apply_member_state(
         }
     }
     let use_observation = match (node.last_observed_at_unix_ms, member.last_checked_unix_ms) {
-        (None, _) => true,
+        (None, Some(_)) => true,
+        (None, None) => node.alive.is_none() && member.alive.is_some(),
         (Some(_), None) => false,
-        (Some(current), Some(next)) => next >= current,
+        (Some(current), Some(next)) => {
+            next > current
+                || (next == current && member.alive == Some(false) && node.alive != Some(false))
+        }
     };
     if use_observation {
         node.alive = member.alive;
-        node.latency_ms = member.delay_ms;
+        node.latency_ms = if member.alive == Some(false) {
+            None
+        } else {
+            member.delay_ms
+        };
         node.last_observed_at_unix_ms = member.last_checked_unix_ms;
         node.last_observation_source = member
             .last_checked_unix_ms
             .map(|_| NodeObservationSource::RuntimeSnapshot);
+        node.last_failure_kind = member.failure_kind;
     }
 }
 
@@ -518,6 +553,7 @@ mod tests {
             delay_ms,
             last_checked_unix_ms: delay_ms.map(|_| 1_000),
             last_error: None,
+            failure_kind: None,
         }
     }
 

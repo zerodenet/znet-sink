@@ -1,7 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 
-export type AppBypassMode = 'all' | 'direct' | 'proxy';
-export type NativeAppBypassMode = 'all' | 'blacklist' | 'whitelist';
+import type { AppTunConfig } from '$lib/types/app-config';
+
+export type AppBypassMode = AppTunConfig['appBypassMode'];
 
 export interface InstalledAndroidApp {
   packageName: string;
@@ -29,13 +30,6 @@ export interface MobileAppBypassSaveResult {
   message: string | null;
 }
 
-export interface MobileAppBypassApplyResult {
-  applied: boolean;
-  tunRunning: boolean;
-  status: MobileAppBypassSaveStatus;
-  message: string;
-}
-
 export interface AppBypassModeOption {
   value: AppBypassMode;
   label: string;
@@ -49,12 +43,12 @@ export const APP_BYPASS_MODE_OPTIONS: readonly AppBypassModeOption[] = [
     description: '所有应用流量均经过代理。',
   },
   {
-    value: 'direct',
+    value: 'blacklist',
     label: '直连',
     description: '以下选中的应用直连绕过代理，其余应用经过代理。',
   },
   {
-    value: 'proxy',
+    value: 'whitelist',
     label: '经过代理',
     description: '仅以下选中的应用经过代理，其余应用直连。',
   },
@@ -74,7 +68,7 @@ const FALLBACK_TILE_COLORS = [
 ] as const;
 
 export function isAppBypassMode(value: string): value is AppBypassMode {
-  return value === 'all' || value === 'direct' || value === 'proxy';
+  return value === 'all' || value === 'blacklist' || value === 'whitelist';
 }
 
 export function isValidAndroidPackageName(raw: string): boolean {
@@ -94,24 +88,11 @@ export function normalizeAndroidPackages(packages: readonly string[]): string[] 
   return out;
 }
 
-export function toNativeAppBypassMode(mode: AppBypassMode): NativeAppBypassMode {
-  if (mode === 'direct') return 'blacklist';
-  if (mode === 'proxy') return 'whitelist';
-  return 'all';
-}
-
-export function fromNativeAppBypassMode(raw: string | null | undefined): AppBypassMode {
-  const normalized = raw?.trim().toLowerCase();
-  if (normalized === 'blacklist' || normalized === 'direct') return 'direct';
-  if (normalized === 'whitelist' || normalized === 'proxy') return 'proxy';
-  return 'all';
-}
-
 export function formatAppBypassModeLabel(mode: AppBypassMode): string {
   switch (mode) {
-    case 'direct':
+    case 'blacklist':
       return '直连';
-    case 'proxy':
+    case 'whitelist':
       return '经过代理';
     default:
       return '全部';
@@ -120,9 +101,9 @@ export function formatAppBypassModeLabel(mode: AppBypassMode): string {
 
 export function formatAppBypassModeDescription(mode: AppBypassMode): string {
   switch (mode) {
-    case 'direct':
+    case 'blacklist':
       return '以下选中的应用直连绕过代理，其余应用经过代理。';
-    case 'proxy':
+    case 'whitelist':
       return '仅以下选中的应用经过代理，其余应用直连。';
     default:
       return '所有应用流量均经过代理。';
@@ -131,17 +112,17 @@ export function formatAppBypassModeDescription(mode: AppBypassMode): string {
 
 export function formatAppBypassSummary(mode: AppBypassMode, selectedCount: number): string {
   const count = Math.max(0, Math.floor(selectedCount));
-  if (mode === 'direct') return `直连 · ${count} 个`;
-  if (mode === 'proxy') return `经过代理 · ${count} 个`;
+  if (mode === 'blacklist') return `直连 · ${count} 个`;
+  if (mode === 'whitelist') return `经过代理 · ${count} 个`;
   return '全部';
 }
 
 export function formatAppBypassSubtitle(mode: AppBypassMode, selectedCount: number): string {
   const count = Math.max(0, Math.floor(selectedCount));
-  if (mode === 'direct') {
+  if (mode === 'blacklist') {
     return count > 0 ? `${count} 个应用直连绕过代理` : '暂未选择直连绕过应用';
   }
-  if (mode === 'proxy') {
+  if (mode === 'whitelist') {
     return count > 0 ? `仅 ${count} 个已选应用经过代理` : '请至少选择 1 个应用';
   }
   return '所有应用流量均经过代理';
@@ -149,10 +130,10 @@ export function formatAppBypassSubtitle(mode: AppBypassMode, selectedCount: numb
 
 export function formatAppBypassCaptureScope(mode: AppBypassMode, selectedCount: number): string {
   const count = Math.max(0, Math.floor(selectedCount));
-  if (mode === 'proxy') {
+  if (mode === 'whitelist') {
     return count > 0 ? `仅代理已选 ${count} 个应用` : '未选择代理应用';
   }
-  if (mode === 'direct') {
+  if (mode === 'blacklist') {
     return count > 0 ? `全部流量（直连排除 ${count} 个）` : '全部流量';
   }
   return '全部流量';
@@ -183,17 +164,16 @@ export function pickAppFallbackVisual(
   };
 }
 
-interface RawNativeAppBypassConfig {
-  mode?: string;
-  packages?: string[];
+function selection(mode: unknown, packages: unknown): MobileAppBypassConfig {
+  if (typeof mode !== 'string' || !isAppBypassMode(mode) || !Array.isArray(packages) ||
+      !packages.every((pkg) => typeof pkg === 'string' && isValidAndroidPackageName(pkg))) {
+    throw new Error('无效的分应用代理配置');
+  }
+  return { mode, packages: normalizeAndroidPackages(packages) };
 }
 
-interface RawNativeAppBypassSaveResult {
-  config?: RawNativeAppBypassConfig;
-  applied?: boolean;
-  tunRunning?: boolean;
-  status?: MobileAppBypassSaveStatus;
-  message?: string | null;
+export function readAppBypassSelection(tun: AppTunConfig): MobileAppBypassConfig {
+  return selection(tun.appBypassMode, tun.appBypassPackages);
 }
 
 export async function listInstalledAndroidApps(
@@ -224,50 +204,19 @@ export async function listInstalledAndroidApps(
     }));
 }
 
-export async function getMobileAppBypassConfig(): Promise<MobileAppBypassConfig> {
-  const raw = await invoke<RawNativeAppBypassConfig>('mobile_get_app_bypass_config');
-  return {
-    mode: fromNativeAppBypassMode(raw?.mode),
-    packages: normalizeAndroidPackages(Array.isArray(raw?.packages) ? raw.packages : []),
-  };
-}
-
 export async function saveMobileAppBypassConfig(
   mode: AppBypassMode,
   packages: readonly string[],
   applyIfRunning = false,
 ): Promise<MobileAppBypassSaveResult> {
-  const cleanPackages = normalizeAndroidPackages(packages);
-  const raw = await invoke<RawNativeAppBypassSaveResult>('mobile_save_app_bypass_config', {
-    mode: toNativeAppBypassMode(mode),
-    packages: cleanPackages,
-    applyIfRunning,
+  const request = selection(mode, packages);
+  const result = await invoke<MobileAppBypassSaveResult>('mobile_save_app_bypass_config', {
+    ...request, applyIfRunning,
   });
-  return {
-    config: {
-      mode: fromNativeAppBypassMode(raw?.config?.mode ?? mode),
-      packages: normalizeAndroidPackages(
-        Array.isArray(raw?.config?.packages) ? raw.config.packages : cleanPackages,
-      ),
-    },
-    applied: Boolean(raw?.applied),
-    tunRunning: Boolean(raw?.tunRunning),
-    status: raw?.status ?? 'saved_pending_tun',
-    message: typeof raw?.message === 'string' ? raw.message : null,
-  };
-}
-
-export async function applyMobileAppBypassRules(): Promise<MobileAppBypassApplyResult> {
-  const raw = await invoke<MobileAppBypassApplyResult>('mobile_apply_app_bypass_rules');
-  return {
-    applied: Boolean(raw?.applied),
-    tunRunning: Boolean(raw?.tunRunning),
-    status: raw?.status ?? 'saved_pending_tun',
-    message:
-      typeof raw?.message === 'string' && raw.message.trim().length > 0
-        ? raw.message.trim()
-        : raw?.applied
-          ? '已应用分应用规则'
-          : '已保存，开启 TUN 后生效',
-  };
+  const config = selection(result.config?.mode, result.config?.packages);
+  if (!['applied', 'saved_pending_apply', 'saved_pending_tun', 'requires_selection'].includes(result.status) ||
+      typeof result.tunRunning !== 'boolean' || result.applied !== (result.status === 'applied')) {
+    throw new Error('无效的分应用代理保存回执');
+  }
+  return { ...result, config };
 }

@@ -10,7 +10,7 @@ use crate::state::app_state::AppState;
 pub(crate) use menu::install;
 use presentation::{format_tray_status_summary, tray_presentation};
 use rate::{apply_live_diff, update_style, TrayLiveState};
-pub(crate) use rate::{clear_rate, set_rate_display_enabled, update_rate};
+pub(crate) use rate::{clear_rate, update_rate};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Mutex,
@@ -82,6 +82,33 @@ pub(crate) struct TrayMenuItems {
 /// Called from the frontend whenever connection or process state changes
 /// so the system-tray icon always reflects reality (e.g.
 /// "ZNet Sink · 服务中") without the user opening the window.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sync_from_host(
+    app: &tauri::AppHandle,
+    domain: &AppState,
+    running: bool,
+    system_proxy_enabled: bool,
+    tun_enabled: bool,
+    system_proxy_owned: bool,
+    proxy_status_known: bool,
+    proxy_mode: Option<String>,
+) {
+    let Some(menu) = app.try_state::<TrayMenuItems>() else {
+        return;
+    };
+    apply_tray_status(
+        app,
+        menu.inner(),
+        domain,
+        running,
+        system_proxy_enabled,
+        tun_enabled,
+        system_proxy_owned,
+        proxy_status_known,
+        proxy_mode,
+    );
+}
+
 #[tauri::command]
 pub(crate) fn tray_update_status(
     app: tauri::AppHandle,
@@ -94,17 +121,40 @@ pub(crate) fn tray_update_status(
     proxy_status_known: bool,
     proxy_mode: Option<String>,
 ) {
+    apply_tray_status(
+        &app,
+        menu.inner(),
+        domain.inner(),
+        running,
+        system_proxy_enabled,
+        tun_enabled,
+        system_proxy_owned,
+        proxy_status_known,
+        proxy_mode,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_tray_status(
+    app: &tauri::AppHandle,
+    menu: &TrayMenuItems,
+    domain: &AppState,
+    running: bool,
+    system_proxy_enabled: bool,
+    tun_enabled: bool,
+    system_proxy_owned: bool,
+    proxy_status_known: bool,
+    proxy_mode: Option<String>,
+) {
     let ui_mode = domain
-        .app_config()
-        .lock()
-        .map(|config| config.ui.ui_mode.clone())
+        .get_app_config()
+        .map(|config| config.ui.ui_mode)
         .unwrap_or_else(|_| "lite".to_string());
-    let profile_name = domain.proxy_configs().lock().ok().and_then(|profiles| {
-        profiles
-            .iter()
-            .find(|profile| profile.active)
-            .map(|profile| profile.name.clone())
-    });
+    let profile_name = domain
+        .get_active_proxy_config()
+        .ok()
+        .flatten()
+        .map(|profile| profile.name);
     let presentation = tray_presentation(
         &ui_mode,
         running,
@@ -123,8 +173,8 @@ pub(crate) fn tray_update_status(
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .set_status(&status_summary);
-    apply_live_diff(&app, &menu, diff);
-    update_style(&app, presentation.rate_style);
+    apply_live_diff(app, menu, diff);
+    update_style(app, presentation.rate_style);
 
     let _ = menu.status.set_text(format!("状态：{status_summary}"));
     let _ = menu.profile.set_text(format!(

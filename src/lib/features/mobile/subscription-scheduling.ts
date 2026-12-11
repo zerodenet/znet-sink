@@ -1,7 +1,9 @@
-import type { SubscriptionProfile } from '$lib/types/domain';
+import type { ManagedSource, SubscriptionOptions } from '$lib/types/domain';
 
 export type SchedulePlatform = 'mobile-unadapted' | 'mobile-foreground' | 'desktop' | 'unknown';
-type ScheduleInput = Pick<SubscriptionProfile, 'enabled' | 'updateIntervalSecs' | 'managedSource'>;
+type ScheduleInput = Pick<SubscriptionOptions, 'enabled' | 'updateIntervalSecs'> & {
+  managedSource?: ManagedSource | null;
+};
 
 /** Saved policy is independent of an actual scheduled/finished system task. */
 export function subscriptionScheduling(profile: ScheduleInput, platform: SchedulePlatform): string | null {

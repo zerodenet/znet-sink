@@ -61,14 +61,32 @@ fn redirected_host_dns_cannot_be_used_as_a_kernel_upstream() {
     assert!(explicit_upstreams(&json!({}), "10.66.0.2").is_err());
 }
 
+fn proxy_with(content: serde_json::Value) -> crate::models::proxy_config::ProxyConfig {
+    crate::models::proxy_config::ProxyConfig {
+        preserve_rules: None,
+        prefer_profile_dns: None,
+        id: "test-profile".into(),
+        name: "Test Profile".into(),
+        position: 0,
+        content: Some(content),
+        subscription: None,
+        selections: Default::default(),
+        rule_sets: Vec::new(),
+        endpoint_preferences: Default::default(),
+        managed_source: None,
+        revision: 1,
+        created_at_unix_ms: 0,
+        updated_at_unix_ms: 0,
+        capabilities: Default::default(),
+    }
+}
+
 #[test]
 fn recommended_dns_remains_independent_after_host_capture() {
-    let mut app = crate::models::app_config::AppConfig::default();
-    app.dns.enabled = true;
-    app.overrides.dns = true;
-    let source = json!({"outbounds":[{"tag":"proxy"}],
-        "route":{"final":{"type":"route","outbound":"proxy"}}});
-    let dns = super::preflight::effective_dns(&app, &source).unwrap();
+    let app = crate::models::app_config::AppConfig::default();
+    let cfg = proxy_with(json!({"outbounds":[{"tag":"proxy"}],
+        "route":{"final":{"type":"route","outbound":"proxy"}}}));
+    let dns = super::preflight::effective_dns(&app, Some(&cfg)).unwrap();
     explicit_upstreams(&dns, "10.66.0.2").unwrap();
     for tag in ["alidns", "114dns"] {
         assert!(dns["servers"][tag].get("detour").is_none());
@@ -94,25 +112,127 @@ fn independent_literal_doh_profile_is_preserved_and_accepted_for_capture() {
     assert_eq!(profile, before);
     let app = crate::models::app_config::AppConfig::default();
     let source = json!({"runtime":{"dns":value}});
-    let dns = super::preflight::effective_dns(&app, &source).unwrap();
+    let cfg = proxy_with(source.clone());
+    let dns = super::preflight::effective_dns(&app, Some(&cfg)).unwrap();
     assert_eq!(dns, source["runtime"]["dns"]);
     explicit_upstreams(&dns, "10.66.0.2").unwrap();
 }
 
 #[test]
-fn disabled_global_dns_cannot_authorize_capture_using_a_saved_configuration() {
-    let mut app = crate::models::app_config::AppConfig::default();
-    app.dns.enabled = false;
-    assert!(app.dns.config.is_some());
-    assert!(super::preflight::effective_dns(&app, &json!({})).is_err());
+fn proxy_config_dns_takes_precedence_and_client_default_dns_fills_when_absent() {
+    let app = crate::models::app_config::AppConfig::default();
+    // When proxy config has no DNS, client AppConfig.dns fills cleanly.
+    let empty_cfg = proxy_with(json!({"route": {"final": {"type": "direct"}}}));
+    let fallback_dns = super::preflight::effective_dns(&app, Some(&empty_cfg)).unwrap();
+    explicit_upstreams(&fallback_dns, "10.66.0.2").unwrap();
+    // When proxy config declares its own DNS, that DNS is preserved without conflict.
     let source = json!({"runtime":{"dns":{"servers":{"a":{"type":"udp","host":"1.1.1.1"}},"default_server":"a"}}});
-    app.overrides.dns = false;
+    let cfg = proxy_with(source.clone());
     assert_eq!(
-        super::preflight::effective_dns(&app, &source).unwrap(),
+        super::preflight::effective_dns(&app, Some(&cfg)).unwrap(),
         source["runtime"]["dns"]
     );
-    app.overrides.dns = true;
-    assert!(super::preflight::effective_dns(&app, &source).is_err());
+}
+
+#[test]
+fn preflight_merges_global_user_endpoints_and_enforces_directions_and_conflicts() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let wg_key_a = STANDARD.encode([1u8; 32]);
+    let wg_key_b = STANDARD.encode([2u8; 32]);
+    let mut app = crate::models::app_config::AppConfig::default();
+    app.user_endpoints = vec![
+        json!({
+            "tag": "office",
+            "enabled": true,
+            "directions": { "inbound": false, "outbound": true },
+            "protocol": {
+                "type": "wireguard",
+                "private_key": wg_key_a,
+                "addresses": ["10.10.0.11/32"],
+                "peers": [{
+                    "public_key": wg_key_b,
+                    "endpoint": "vpn.example.test:51820",
+                    "allowed_ips": ["192.168.1.0/24"]
+                }]
+            }
+        }),
+        json!({
+            "tag": "listen-only",
+            "enabled": true,
+            "directions": { "inbound": true, "outbound": false },
+            "listen": { "address": "0.0.0.0", "port": 51821 },
+            "protocol": {
+                "type": "wireguard",
+                "private_key": wg_key_a,
+                "addresses": ["10.10.0.12/32"],
+                "peers": [{
+                    "public_key": wg_key_b,
+                    "allowed_ips": ["10.10.0.13/32"]
+                }]
+            }
+        }),
+    ];
+
+    // 1. Global user endpoint `office` is accepted as DNS detour without a wrapper selector.
+    let cfg = proxy_with(json!({
+        "outbounds": [{ "tag": "proxy" }],
+        "route": { "final": { "type": "route", "outbound": "proxy" } },
+        "runtime": {
+            "dns": {
+                "servers": {
+                    "alidns": { "type": "udp", "host": "223.5.5.5", "port": 53 },
+                    "office-internal": { "type": "udp", "host": "192.168.1.180", "port": 53, "detour": "office" }
+                },
+                "default_server": "alidns",
+                "policy": { "node_server": "alidns" },
+                "dispatch": [{
+                    "condition": { "type": "domain", "values": ["corp.example.com"] },
+                    "server": "office-internal"
+                }]
+            }
+        }
+    }));
+    let dns = super::preflight::effective_dns(&app, Some(&cfg)).unwrap();
+    assert_eq!(dns["servers"]["office-internal"]["detour"], "office");
+    explicit_upstreams(&dns, "10.66.0.2").unwrap();
+
+    // 2. Inbound-only global endpoint is rejected as DNS detour.
+    let bad_inbound_cfg = proxy_with(json!({
+        "runtime": {
+            "dns": {
+                "servers": {
+                    "alidns": { "type": "udp", "host": "223.5.5.5", "port": 53 },
+                    "bad": { "type": "udp", "host": "192.168.1.180", "port": 53, "detour": "listen-only" }
+                },
+                "default_server": "alidns",
+                "policy": { "node_server": "alidns" }
+            }
+        }
+    }));
+    assert!(super::preflight::effective_dns(&app, Some(&bad_inbound_cfg)).is_err());
+
+    // 3. Per-config endpoint preference disabling outbound rejects detour.
+    let mut pref_disabled = cfg.clone();
+    pref_disabled.endpoint_preferences.insert(
+        "office".into(),
+        crate::models::proxy_config::EndpointPreference {
+            protocol: "wireguard".into(),
+            enabled: Some(true),
+            directions: Some(crate::models::proxy_config::EndpointDirections {
+                inbound: Some(true),
+                outbound: Some(false),
+            }),
+        },
+    );
+    assert!(super::preflight::effective_dns(&app, Some(&pref_disabled)).is_err());
+
+    // 4. Conflicting endpoint definition between global user endpoint and config fails.
+    let mut conflict_cfg = cfg.clone();
+    conflict_cfg.content.as_mut().unwrap()["endpoints"] = json!([{
+        "tag": "office",
+        "protocol": { "type": "tailscale", "auth_key": "tskey-auth-other" }
+    }]);
+    assert!(super::preflight::effective_dns(&app, Some(&conflict_cfg)).is_err());
 }
 
 #[test]

@@ -1,379 +1,499 @@
-use std::collections::BTreeSet;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use tauri::State;
+//! Singleton `AppConfig` validation, persistence, and runtime-effect detection.
 
+use std::collections::BTreeSet;
+use std::net::{IpAddr, Ipv6Addr};
+
+use crate::configuration::runtime_apply::{self, ApplyOutcome, ApplyStatus, ApplyTrigger};
 use crate::errors::{AppError, AppResult};
-use crate::models::app_config::{AppConfig, AppConfigPatch, AppTunConfig};
-use crate::models::dns_config::ClientDnsConfig;
-use crate::services::app_config_store;
-use crate::services::common::{lock, normalize_optional};
+use crate::models::app_config::{AppConfig, AppConfigPatch};
+use crate::services::bypass;
+use crate::services::common::normalize_optional;
 use crate::state::app_state::AppState;
 
 const LOG_LEVELS: &[&str] = &["trace", "debug", "info", "warn", "error"];
 const THEMES: &[&str] = &["light", "dark", "system"];
 const UI_MODES: &[&str] = &["lite", "pro"];
+const CONFIGURABLE_UI_PAGES: &[&str] = &["overview", "debug"];
+const MAX_WIDGETS_PER_PAGE: usize = 32;
 
-pub fn get(state: State<'_, AppState>) -> AppResult<AppConfig> {
-    Ok(lock(state.app_config(), "app_config")?.clone())
+pub fn get(state: &AppState) -> AppResult<AppConfig> {
+    state.get_app_config()
 }
 
-pub fn update(state: State<'_, AppState>, patch: AppConfigPatch) -> AppResult<AppConfig> {
-    let start = std::time::Instant::now();
-    let current = lock(state.app_config(), "app_config")?.clone();
-    let config = prepare_update(&current, patch)?;
-    replace(state.inner(), config.clone())?;
-    eprintln!("[ZNet] app_config_update: took {:?}", start.elapsed());
-    Ok(config)
+pub fn replace(state: &AppState, next: AppConfig) -> AppResult<()> {
+    let mut guard = state
+        .app_config()
+        .write()
+        .map_err(|_| AppError::internal("app_config write lock poisoned"))?;
+    state.db().save_app_config(&next)?;
+    *guard = next;
+    Ok(())
 }
 
-/// Keep the legacy mask projection consistent with the CIDR address. The UI
-/// exposes only `addr`, so its prefix is the authoritative subnet definition.
-pub(crate) fn normalize_tun_mask(tun: &mut AppTunConfig) -> bool {
-    let Some(mask) = tun_mask_from_cidr(&tun.addr) else {
-        return false;
-    };
-    if tun.mask == mask {
-        return false;
+/// Persist validated client settings and, ONLY if runtime-relevant settings
+/// changed, trigger the single `runtime_apply::apply_active` coordinator.
+///
+/// Changing UI preferences (theme, Lite/Pro mode, layout, language, logs,
+/// update preferences) NEVER touches the kernel or proxy state.
+pub async fn update_and_apply(
+    state: &AppState,
+    patch: AppConfigPatch,
+) -> AppResult<(AppConfig, Option<ApplyOutcome>)> {
+    let _apply_guard = state.runtime_apply_lock().lock().await;
+    let old = state.get_app_config()?;
+    let next = prepare_update(&old, patch)?;
+    if next == old {
+        return Ok((next, None));
     }
-    tun.mask = mask;
-    true
+    commit_and_apply_locked(state, old, next).await
 }
 
-fn tun_mask_from_cidr(value: &str) -> Option<String> {
-    let (address, prefix) = value.trim().split_once('/')?;
-    let address = address.parse::<IpAddr>().ok()?;
-    let prefix = prefix.parse::<u8>().ok()?;
-    match address {
-        IpAddr::V4(_) if prefix <= 32 => {
-            let bits = if prefix == 0 {
-                0
-            } else {
-                u32::MAX << (32 - prefix)
-            };
-            Some(Ipv4Addr::from(bits).to_string())
+/// Shared atomic persistence + runtime-apply boundary for all `AppConfig`
+/// mutations (settings update, kernel settings import, local endpoint edits).
+///
+/// Invariants:
+/// 1. Pre-validates TUN CIDR budgets and pure runtime composition BEFORE writing
+///    to SQLite so deterministic rejections leave zero persisted garbage.
+/// 2. Serializes on `runtime_apply_lock` when runtime-relevant settings change.
+/// 3. On deterministic `ApplyStatus::Failed`, rolls back SQLite + `AppState` to
+///    `old` so persisted state, runtime state, and UI receipt agree.
+/// 4. On `ApplyStatus::Unknown`, never blindly rewrites SQLite.
+pub async fn commit_and_apply(
+    state: &AppState,
+    old: AppConfig,
+    next: AppConfig,
+) -> AppResult<(AppConfig, Option<ApplyOutcome>)> {
+    if next == old {
+        return Ok((next, None));
+    }
+
+    // Validate derived platform plans before any persistence or network side effects.
+    let active = state.get_active_proxy_config()?;
+    bypass::tun_exclude_cidrs_for_profile(&next, active.as_ref())?;
+    let _ = bypass::system_proxy_bypass_for_profile(&next, active.as_ref())?;
+
+    if !requires_runtime_apply(&old, &next) {
+        replace(state, next.clone())?;
+        return Ok((next, None));
+    }
+
+    let _apply_guard = state.runtime_apply_lock().lock().await;
+    commit_and_apply_locked(state, old, next).await
+}
+
+/// Caller already holds `state.runtime_apply_lock()` (or its alias
+/// `state.proxy_config_operation()`).
+pub(crate) async fn commit_and_apply_locked(
+    state: &AppState,
+    old: AppConfig,
+    next: AppConfig,
+) -> AppResult<(AppConfig, Option<ApplyOutcome>)> {
+    if next == old {
+        return Ok((next, None));
+    }
+
+    let active = state.get_active_proxy_config()?;
+    bypass::tun_exclude_cidrs_for_profile(&next, active.as_ref())?;
+    let next_proxy_bypass = bypass::system_proxy_bypass_for_profile(&next, active.as_ref())?;
+
+    if !requires_runtime_apply(&old, &next) {
+        replace(state, next.clone())?;
+        return Ok((next, None));
+    }
+
+    let dns_changed = old.dns != next.dns || old.dns_disabled != next.dns_disabled
+        || old.dns_prefer_client != next.dns_prefer_client;
+    if old.dns != next.dns || (old.dns_disabled && !next.dns_disabled) {
+        let dns = serde_json::to_value(&next.dns)
+            .map_err(|_| AppError::internal("failed to serialize client DNS settings"))?;
+        crate::configuration::dns::validate_kernel_dns_shape(&dns)?;
+    }
+
+    // Pre-check pure runtime composition against the current active profile
+    // before mutating SQLite, preventing invalid detours/conflicts from landing on disk.
+    if let Some(active) = active {
+        if active.content.is_some() {
+            let log_path = crate::services::core_config::managed_core_log_path().ok();
+            let bundle = crate::configuration::compose::build_runtime_config(
+                &next,
+                &active,
+                state.db().data_dir(),
+                log_path.as_deref(),
+            )?;
+            if dns_changed {
+                crate::configuration::compose::validate_kernel_candidate(&bundle)?;
+            }
         }
-        IpAddr::V6(_) if prefix <= 128 => {
-            let bits = if prefix == 0 {
-                0
-            } else {
-                u128::MAX << (128 - prefix)
-            };
-            Some(Ipv6Addr::from(bits).to_string())
+    }
+
+    replace(state, next.clone())?;
+
+    let outcome =
+        match runtime_apply::apply_active_locked(state, ApplyTrigger::AppSettingsChanged).await {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                if error.code != "config_apply_uncertain" {
+                    let _ = replace(state, old);
+                }
+                return Err(error);
+            }
+        };
+
+    reconcile_post_apply(state, old, next, next_proxy_bypass, outcome)
+}
+
+fn reconcile_post_apply(
+    state: &AppState,
+    old: AppConfig,
+    next: AppConfig,
+    next_proxy_bypass: Vec<String>,
+    mut outcome: ApplyOutcome,
+) -> AppResult<(AppConfig, Option<ApplyOutcome>)> {
+    match outcome.status {
+        ApplyStatus::Succeeded => Ok((next, Some(outcome))),
+        ApplyStatus::NotSubmitted => {
+            // Even when the kernel is not running, keep an already-owned OS system
+            // proxy in sync with updated host/port/bypass rules.
+            let proxy_changed = old.system_proxy.local_proxy != next.system_proxy.local_proxy
+                || old.system_proxy.bypass_rules != next.system_proxy.bypass_rules
+                || old.user_endpoints != next.user_endpoints;
+            if proxy_changed {
+                if let Err(error) = crate::capture::system_proxy::retarget_if_enabled_with_bypass(
+                    &next.system_proxy.local_proxy.host,
+                    next.system_proxy.local_proxy.port,
+                    &next_proxy_bypass,
+                ) {
+                    if let Err(rollback_err) = replace(state, old) {
+                        return Err(AppError {
+                            code: "config_apply_uncertain",
+                            message: format!(
+                                "更新系统代理绕过规则失败（{}），且恢复已保存配置失败（{}）",
+                                error.message, rollback_err.message
+                            ),
+                            details: None,
+                        });
+                    }
+                    return Err(AppError::internal(format!(
+                        "更新系统代理绕过规则失败，已恢复原保存配置：{}",
+                        error.message
+                    )));
+                }
+            }
+            Ok((next, Some(outcome)))
         }
-        _ => None,
+        ApplyStatus::Failed => {
+            let reason = outcome
+                .message
+                .clone()
+                .unwrap_or_else(|| "内核或接管层拒绝应用候选配置".to_string());
+            match replace(state, old.clone()) {
+                Ok(()) => {
+                    outcome.message =
+                        Some(format!("应用失败，已恢复原保存配置与运行状态：{reason}"));
+                    Ok((old, Some(outcome)))
+                }
+                Err(rollback_err) => Err(AppError {
+                    code: "config_apply_uncertain",
+                    message: format!(
+                        "运行应用失败（{reason}），且恢复已保存配置失败（{}）",
+                        rollback_err.message
+                    ),
+                    details: None,
+                }),
+            }
+        }
+        ApplyStatus::Unknown | ApplyStatus::InProgress => {
+            // Do not blindly rewrite persisted state when runtime outcome is uncertain.
+            Ok((next, Some(outcome)))
+        }
     }
 }
 
-pub(crate) fn prepare_update(current: &AppConfig, patch: AppConfigPatch) -> AppResult<AppConfig> {
-    // Validate a detached snapshot so callers can apply runtime changes before
-    // publishing it. A rejected field never mutates the current configuration.
+pub fn requires_runtime_apply(old: &AppConfig, next: &AppConfig) -> bool {
+    let tun_params_changed = old.system_proxy.tun.name != next.system_proxy.tun.name
+        || old.system_proxy.tun.tag != next.system_proxy.tun.tag
+        || old.system_proxy.tun.addr != next.system_proxy.tun.addr
+        || old.system_proxy.tun.secondary_addr != next.system_proxy.tun.secondary_addr
+        || old.system_proxy.tun.mtu != next.system_proxy.tun.mtu
+        || old.system_proxy.tun.include_cidrs != next.system_proxy.tun.include_cidrs
+        || old.system_proxy.tun.dual_stack != next.system_proxy.tun.dual_stack
+        || old.system_proxy.tun.dns_hijack != next.system_proxy.tun.dns_hijack
+        || old.system_proxy.tun.sniff != next.system_proxy.tun.sniff
+        || old.system_proxy.tun.sniff_override_destination
+            != next.system_proxy.tun.sniff_override_destination;
+    // Exclude `tun.enabled` and `cleanup_proxy_on_exit` — neither changes the
+    // generated Zero runtime config, TUN parameters, or system proxy bypass.
+    old.system_proxy.local_proxy != next.system_proxy.local_proxy
+        || old.system_proxy.bypass_rules != next.system_proxy.bypass_rules
+        || tun_params_changed
+        || old.dns != next.dns
+        || old.dns_disabled != next.dns_disabled
+        || old.dns_prefer_client != next.dns_prefer_client
+        || old.hosts != next.hosts
+        || old.user_endpoints != next.user_endpoints
+        || old.user_rule_sets != next.user_rule_sets
+        || old.user_route_rules != next.user_route_rules
+        || old.core.url_test != next.core.url_test
+        || old.core.udp_upstream_idle_timeout_seconds != next.core.udp_upstream_idle_timeout_seconds
+}
+
+pub fn prepare_update(current: &AppConfig, patch: AppConfigPatch) -> AppResult<AppConfig> {
     let mut config = current.clone();
-    let legacy_bypass_patch = patch.bypass.is_none()
-        && (patch
-            .local_proxy
-            .as_ref()
-            .is_some_and(|p| p.bypass.is_some())
-            || patch
-                .tun
-                .as_ref()
-                .is_some_and(|p| p.exclude_cidrs.is_some()));
-    let explicit_bypass_patch = patch.bypass.is_some();
-    if let Some(bypass) = patch.bypass {
-        config.bypass = Some(bypass);
+
+    if let Some(ui) = patch.ui {
+        if let Some(theme) = ui.theme {
+            let t = theme.trim().to_ascii_lowercase();
+            if !THEMES.contains(&t.as_str()) {
+                return Err(AppError::invalid_argument(format!(
+                    "unsupported theme '{t}'"
+                )));
+            }
+            config.ui.theme = t;
+        }
+        if let Some(mode) = ui.ui_mode {
+            let m = mode.trim().to_ascii_lowercase();
+            if !UI_MODES.contains(&m.as_str()) {
+                return Err(AppError::invalid_argument(format!(
+                    "unsupported uiMode '{m}'"
+                )));
+            }
+            config.ui.ui_mode = m;
+        }
+        if let Some(lang) = ui.language {
+            let l = lang.trim().to_string();
+            if l.is_empty() {
+                return Err(AppError::invalid_argument("ui.language must not be empty"));
+            }
+            config.ui.language = l;
+        }
+        if let Some(v) = ui.sidebar_collapsed {
+            config.ui.sidebar_collapsed = v;
+        }
+        if let Some(keys) = ui.hidden_menu_keys {
+            config.ui.hidden_menu_keys = keys;
+        }
+        if let Some(v) = ui.endpoints_menu_visible {
+            config.ui.endpoints_menu_visible = v;
+        }
+        if let Some(v) = ui.traffic_ball_enabled {
+            config.ui.traffic_ball_enabled = v;
+        }
+        if let Some(v) = ui.tray_rate_enabled {
+            config.ui.tray_rate_enabled = v;
+        }
+        if let Some(route) = ui.default_route {
+            config.ui.default_route = normalize_optional(route);
+        }
+        if let Some(pages) = ui.pages {
+            let mut normalized = std::collections::BTreeMap::new();
+            for (page_id, page_cfg) in pages {
+                let id = page_id.trim().to_ascii_lowercase();
+                if !CONFIGURABLE_UI_PAGES.contains(&id.as_str()) {
+                    return Err(AppError::invalid_argument(format!(
+                        "unsupported configurable UI page '{id}'"
+                    )));
+                }
+                let mut widgets = Vec::new();
+                for widget in page_cfg.widgets {
+                    let widget = widget.trim().to_string();
+                    if widget.is_empty() || widgets.contains(&widget) {
+                        continue;
+                    }
+                    if widgets.len() >= MAX_WIDGETS_PER_PAGE {
+                        return Err(AppError::invalid_argument(format!(
+                            "ui.pages.{id}.widgets exceeds maximum ({MAX_WIDGETS_PER_PAGE})"
+                        )));
+                    }
+                    widgets.push(widget);
+                }
+                normalized.insert(id, crate::models::app_config::AppUiPageConfig { widgets });
+            }
+            config.ui.pages = normalized;
+        }
     }
 
-    if let Some(overrides) = patch.overrides {
-        config.overrides = overrides;
+    if let Some(startup) = patch.startup {
+        if let Some(v) = startup.auto_start {
+            config.startup.auto_start = v;
+        }
+        if let Some(v) = startup.auto_connect {
+            config.startup.auto_connect = v;
+        }
+        if let Some(v) = startup.mobile_notifications_enabled {
+            config.startup.mobile_notifications_enabled = v;
+        }
     }
+
     if let Some(core) = patch.core {
-        if let Some(kernel) = core.kernel {
-            let kernel = kernel.trim().to_ascii_lowercase();
-            if kernel.is_empty() {
-                return Err(AppError::invalid_argument("core.kernel must not be empty"));
+        if let Some(v) = core.executable_path {
+            config.core.executable_path = normalize_optional(v);
+        }
+        if let Some(v) = core.download_url {
+            config.core.download_url = normalize_optional(v);
+        }
+        if let Some(v) = core.working_dir {
+            config.core.working_dir = normalize_optional(v);
+        }
+        if let Some(v) = core.socket {
+            config.core.socket = normalize_optional(v);
+        }
+        if let Some(urls) = core.network_probe_urls {
+            config.core.network_probe_urls = urls
+                .into_iter()
+                .map(|u| u.trim().to_string())
+                .filter(|u| !u.is_empty())
+                .collect();
+        }
+        if let Some(url_test) = core.url_test {
+            if let Some(url) = url_test.url {
+                let u = url.trim().to_string();
+                if !(u.starts_with("http://") || u.starts_with("https://")) {
+                    return Err(AppError::invalid_argument(
+                        "urlTest.url must start with http:// or https://",
+                    ));
+                }
+                config.core.url_test.url = u;
             }
-            let current_kernel = config.core.kernel.trim().to_ascii_lowercase();
-            if kernel != current_kernel {
-                return Err(AppError::invalid_argument("core.kernel is read-only"));
+            if let Some(tol) = url_test.tolerance_ms {
+                if tol > 60_000 {
+                    return Err(AppError::invalid_argument(
+                        "urlTest.toleranceMs must be <= 60000",
+                    ));
+                }
+                config.core.url_test.tolerance_ms = tol;
             }
-            config.core.kernel = current_kernel;
         }
-        if let Some(auto_connect) = core.auto_connect {
-            config.core.auto_connect = auto_connect;
-        }
-        if let Some(auto_start) = core.auto_start {
-            config.core.auto_start = auto_start;
-        }
-        if let Some(cleanup_proxy_on_exit) = core.cleanup_proxy_on_exit {
-            config.core.cleanup_proxy_on_exit = cleanup_proxy_on_exit;
-        }
-        if let Some(executable_path) = core.executable_path {
-            config.core.executable_path = normalize_optional(executable_path);
-        }
-        if let Some(download_url) = core.download_url {
-            config.core.download_url = normalize_optional(download_url);
-        }
-        if let Some(config_path) = core.config_path {
-            config.core.config_path = normalize_optional(config_path);
-        }
-        if let Some(working_dir) = core.working_dir {
-            config.core.working_dir = normalize_optional(working_dir);
-        }
-        if let Some(socket) = core.socket {
-            config.core.socket = normalize_optional(socket);
-        }
-        if let Some(network_probe_urls) = core.network_probe_urls {
-            config.core.network_probe_urls = normalize_network_probe_urls(network_probe_urls)?;
+        if let Some(timeout) = core.udp_upstream_idle_timeout_seconds {
+            if !(5..=3600).contains(&timeout) {
+                return Err(AppError::invalid_argument(
+                    "udpUpstreamIdleTimeoutSeconds must be between 5 and 3600",
+                ));
+            }
+            config.core.udp_upstream_idle_timeout_seconds = timeout;
         }
     }
 
     if let Some(logs) = patch.logs {
         if let Some(level) = logs.level {
-            let level = level.trim().to_ascii_lowercase();
-            if !LOG_LEVELS.contains(&level.as_str()) {
-                return Err(AppError::invalid_argument(
-                    "logs.level must be one of trace, debug, info, warn, error",
-                ));
+            let l = level.trim().to_ascii_lowercase();
+            if !LOG_LEVELS.contains(&l.as_str()) {
+                return Err(AppError::invalid_argument(format!(
+                    "unsupported log level '{l}'"
+                )));
             }
-            config.logs.level = level;
+            config.logs.level = l;
         }
-        if let Some(max_entries) = logs.max_entries {
-            if max_entries == 0 {
+        if let Some(max) = logs.max_entries {
+            if !(50..=50_000).contains(&max) {
                 return Err(AppError::invalid_argument(
-                    "logs.maxEntries must be greater than 0",
+                    "logs.maxEntries must be between 50 and 50000",
                 ));
             }
-            config.logs.max_entries = max_entries;
+            config.logs.max_entries = max;
         }
     }
 
-    if let Some(ui) = patch.ui {
-        if let Some(theme) = ui.theme {
-            let theme = theme.trim().to_ascii_lowercase();
-            if !THEMES.contains(&theme.as_str()) {
-                return Err(AppError::invalid_argument(
-                    "ui.theme must be one of light, dark, system",
-                ));
-            }
-            config.ui.theme = theme;
-        }
-        if let Some(ui_mode) = ui.ui_mode {
-            let ui_mode = ui_mode.trim().to_ascii_lowercase();
-            if !UI_MODES.contains(&ui_mode.as_str()) {
-                return Err(AppError::invalid_argument(
-                    "ui.uiMode must be one of lite, pro",
-                ));
-            }
-            config.ui.ui_mode = ui_mode;
-        }
-        if let Some(sidebar_collapsed) = ui.sidebar_collapsed {
-            config.ui.sidebar_collapsed = sidebar_collapsed;
-        }
-        if let Some(hidden_menu_keys) = ui.hidden_menu_keys {
-            config.ui.hidden_menu_keys = normalize_menu_keys(hidden_menu_keys);
-        }
-        if let Some(visible) = ui.endpoints_menu_visible {
-            config.ui.endpoints_menu_visible = Some(visible);
-        }
-        if let Some(traffic_ball_enabled) = ui.traffic_ball_enabled {
-            config.ui.traffic_ball_enabled = traffic_ball_enabled;
-        }
-        if let Some(tray_rate_enabled) = ui.tray_rate_enabled {
-            config.ui.tray_rate_enabled = tray_rate_enabled;
-        }
-        if let Some(default_route) = ui.default_route {
-            config.ui.default_route = normalize_optional(default_route);
-        }
+    if let Some(update) = patch.update {
+        config.update = update;
     }
 
-    if let Some(local_proxy) = patch.local_proxy {
-        if let Some(host) = local_proxy.host {
-            config.local_proxy.host = validate_local_proxy_host(&host)?;
-        }
-        if let Some(port) = local_proxy.port {
-            validate_port(port, "localProxy.port")?;
-            config.local_proxy.port = port;
-        }
-        if let Some(source_proxy_config_id) = local_proxy.source_proxy_config_id {
-            config.local_proxy.source_proxy_config_id = normalize_optional(source_proxy_config_id);
-        }
-        if let Some(bypass) = local_proxy.bypass {
-            config.local_proxy.bypass = normalize_proxy_bypass(bypass)?;
-        }
-    }
-
-    if let Some(tun) = patch.tun {
-        if let Some(enabled) = tun.enabled {
-            config.tun.enabled = Some(enabled);
-        }
-        if let Some(name) = tun.name {
-            config.tun.name = normalize_optional(name);
-        }
-        if let Some(addr) = tun.addr {
-            let addr = addr.trim().to_string();
-            if addr.is_empty() {
-                return Err(AppError::invalid_argument("tun.addr must not be empty"));
+    if let Some(sp) = patch.system_proxy {
+        if let Some(lp) = sp.local_proxy {
+            if let Some(host) = lp.host {
+                config.system_proxy.local_proxy.host = validate_local_proxy_host(&host)?;
             }
-            config.tun.addr = addr;
-        }
-        if let Some(mask) = tun.mask {
-            let mask = mask.trim().to_string();
-            if mask.is_empty() {
-                return Err(AppError::invalid_argument("tun.mask must not be empty"));
+            if let Some(port) = lp.port {
+                validate_port(port, "localProxy.port")?;
+                config.system_proxy.local_proxy.port = port;
             }
-            config.tun.mask = mask;
         }
-        if let Some(secondary_addr) = tun.secondary_addr {
-            config.tun.secondary_addr = normalize_optional(secondary_addr);
+        if let Some(cleanup) = sp.cleanup_proxy_on_exit {
+            config.system_proxy.cleanup_proxy_on_exit = cleanup;
         }
-        if let Some(tag) = tun.tag {
-            let tag = tag.trim().to_string();
-            if tag.is_empty() {
-                return Err(AppError::invalid_argument("tun.tag must not be empty"));
+        if let Some(rules) = sp.bypass_rules {
+            config.system_proxy.bypass_rules = bypass::normalize_rules(&rules)?;
+        }
+        if let Some(tun) = sp.tun {
+            if let Some(v) = tun.enabled {
+                config.system_proxy.tun.enabled = v;
             }
-            config.tun.tag = tag;
-        }
-        if let Some(mtu) = tun.mtu {
-            if mtu < 576 {
-                return Err(AppError::invalid_argument("tun.mtu must be at least 576"));
+            if let Some(name) = tun.name {
+                config.system_proxy.tun.name = normalize_optional(name);
             }
-            config.tun.mtu = mtu;
-        }
-        if let Some(include_cidrs) = tun.include_cidrs {
-            config.tun.include_cidrs = normalize_tun_cidrs(include_cidrs, "tun.includeCidrs")?;
-        }
-        if let Some(exclude_cidrs) = tun.exclude_cidrs {
-            config.tun.exclude_cidrs = normalize_tun_cidrs(exclude_cidrs, "tun.excludeCidrs")?;
-        }
-        if let Some(dual_stack) = tun.dual_stack {
-            config.tun.dual_stack = dual_stack;
-        }
-        if let Some(dns_hijack) = tun.dns_hijack {
-            config.tun.dns_hijack = dns_hijack;
-        }
-        if let Some(sniff) = tun.sniff {
-            config.tun.sniff = sniff;
-        }
-        if let Some(sniff_override_destination) = tun.sniff_override_destination {
-            config.tun.sniff_override_destination = sniff_override_destination;
-        }
-        if let Some(app_bypass_mode) = tun.app_bypass_mode {
-            config.tun.app_bypass_mode = normalize_app_bypass_mode(&app_bypass_mode)?;
-        }
-        if let Some(app_bypass_packages) = tun.app_bypass_packages {
-            config.tun.app_bypass_packages = normalize_app_bypass_packages(app_bypass_packages)?;
+            if let Some(tag) = tun.tag {
+                let t = tag.trim().to_string();
+                if t.is_empty() {
+                    return Err(AppError::invalid_argument("tun.tag must not be empty"));
+                }
+                config.system_proxy.tun.tag = t;
+            }
+            if let Some(addr) = tun.addr {
+                validate_cidr(&addr, "tun.addr")?;
+                config.system_proxy.tun.addr = addr.trim().to_string();
+            }
+            if let Some(secondary) = tun.secondary_addr {
+                let normalized = normalize_optional(secondary);
+                if let Some(ref s) = normalized {
+                    validate_cidr(s, "tun.secondaryAddr")?;
+                }
+                config.system_proxy.tun.secondary_addr = normalized;
+            }
+            if let Some(mtu) = tun.mtu {
+                if !(576..=9000).contains(&mtu) {
+                    return Err(AppError::invalid_argument(
+                        "tun.mtu must be between 576 and 9000",
+                    ));
+                }
+                config.system_proxy.tun.mtu = mtu;
+            }
+            if let Some(cidrs) = tun.include_cidrs {
+                for cidr in &cidrs {
+                    validate_cidr(cidr, "tun.includeCidrs")?;
+                }
+                config.system_proxy.tun.include_cidrs = cidrs;
+            }
+            if let Some(v) = tun.dual_stack {
+                config.system_proxy.tun.dual_stack = v;
+            }
+            if let Some(v) = tun.dns_hijack {
+                config.system_proxy.tun.dns_hijack = v;
+            }
+            if let Some(v) = tun.sniff {
+                config.system_proxy.tun.sniff = Some(v);
+            }
+            if let Some(v) = tun.sniff_override_destination {
+                config.system_proxy.tun.sniff_override_destination = Some(v);
+            }
+            if let Some(mode) = tun.app_bypass_mode {
+                config.system_proxy.tun.app_bypass_mode = normalize_app_bypass_mode(&mode)?;
+            }
+            if let Some(packages) = tun.app_bypass_packages {
+                config.system_proxy.tun.app_bypass_packages =
+                    normalize_app_bypass_packages(packages)?;
+            }
         }
     }
 
     if let Some(dns) = patch.dns {
-        if let Some(enabled) = dns.enabled {
-            config.dns.enabled = enabled;
-        }
-        if let Some(dns_config) = dns.config {
-            if let Some(ref value) = dns_config {
-                value.validate_client_shape()?;
-            }
-            config.dns.config = dns_config;
-        }
-        if let Some(dns_hijack) = dns.dns_hijack {
-            config.dns.dns_hijack = dns_hijack;
-        }
-        if config.dns.enabled && config.dns.config.is_none() {
-            return Err(AppError::invalid_argument(
-                "dns.config is required when dns.enabled is true",
-            ));
-        }
-        if !config.dns.enabled {
-            config.dns.dns_hijack = false;
-        }
+        dns.validate_client_shape()?;
+        config.dns = dns;
+    }
+    if let Some(disabled) = patch.dns_disabled {
+        config.dns_disabled = disabled;
+    }
+    if let Some(prefer_client) = patch.dns_prefer_client {
+        config.dns_prefer_client = prefer_client;
     }
 
-    if let Some(routing) = patch.routing {
-        if let Some(inject_common_rules) = routing.inject_common_rules {
-            config.routing.inject_common_rules = inject_common_rules;
-        }
+    if let Some(hosts) = patch.hosts {
+        config.hosts = crate::models::hosts::validate_client_hosts_config(&hosts)?;
     }
 
-    if let Some(url_test) = patch.url_test {
-        if let Some(url) = url_test.url {
-            config.url_test.url = super::url_test::normalize_url(&url)?;
-        }
-        if let Some(tolerance_ms) = url_test.tolerance_ms {
-            config.url_test.tolerance_ms = tolerance_ms;
-        }
-    }
+    // Enforce TUN exclude CIDR coalesced budget before any persistence or network side effects.
+    bypass::tun_exclude_cidrs(&config)?;
+    bypass::system_proxy_bypass(&config)?;
 
-    if let Some(runtime) = patch.runtime {
-        if let Some(timeout) = runtime.udp_upstream_idle_timeout_seconds {
-            if timeout == 0 {
-                return Err(AppError::invalid_argument(
-                    "runtime.udpUpstreamIdleTimeoutSeconds must be greater than 0",
-                ));
-            }
-            config.runtime.udp_upstream_idle_timeout_seconds = timeout;
-        }
-    }
-
-    if legacy_bypass_patch {
-        config.bypass = None;
-    }
-    config.local_proxy.source_proxy_config_id = None;
-    if explicit_bypass_patch || legacy_bypass_patch {
-        super::bypass::normalize(&mut config)?;
-    } else {
-        // Historical corrupt `app.bypass` must not interlock saving unrelated settings.
-        let _ = super::bypass::normalize(&mut config);
-    }
-    normalize_tun_mask(&mut config.tun);
     Ok(config)
-}
-
-fn normalize_proxy_bypass(values: Vec<String>) -> AppResult<Vec<String>> {
-    let mut seen = BTreeSet::new();
-    let mut normalized = Vec::new();
-    for value in values {
-        let value = value.trim();
-        if value.is_empty() {
-            continue;
-        }
-        if value.contains([';', '\r', '\n']) {
-            return Err(AppError::invalid_argument(
-                "localProxy.bypass entries must not contain semicolons or newlines",
-            ));
-        }
-        let value = normalize_proxy_bypass_entry(value)?;
-        let key = value.to_ascii_lowercase();
-        if seen.insert(key) {
-            normalized.push(value);
-        }
-    }
-    Ok(normalized)
-}
-
-fn normalize_proxy_bypass_entry(value: &str) -> AppResult<String> {
-    let Some((address, prefix)) = value.split_once('/') else {
-        return Ok(value.to_string());
-    };
-    let address = address.parse::<std::net::Ipv4Addr>().map_err(|_| {
-        AppError::invalid_argument(
-            "localProxy.bypass uses host patterns; IPv6 CIDRs are unsupported here",
-        )
-    })?;
-    let prefix = prefix.parse::<u8>().map_err(|_| {
-        AppError::invalid_argument("localProxy.bypass contains an invalid IPv4 CIDR prefix")
-    })?;
-    if !matches!(prefix, 8 | 16 | 24 | 32) {
-        return Err(AppError::invalid_argument(
-            "localProxy.bypass only converts IPv4 CIDRs with /8, /16, /24 or /32; use TUN exclude CIDRs for arbitrary networks",
-        ));
-    }
-    let octets = address.octets();
-    Ok(match prefix {
-        8 => format!("{}.*", octets[0]),
-        16 => format!("{}.{}.*", octets[0], octets[1]),
-        24 => format!("{}.{}.{}.*", octets[0], octets[1], octets[2]),
-        32 => address.to_string(),
-        _ => unreachable!(),
-    })
 }
 
 pub(crate) fn normalize_app_bypass_mode(mode: &str) -> AppResult<String> {
@@ -410,148 +530,6 @@ pub(crate) fn normalize_app_bypass_packages(values: Vec<String>) -> AppResult<Ve
         }
     }
     Ok(normalized)
-}
-
-pub(crate) fn normalize_tun_cidrs(values: Vec<String>, field: &str) -> AppResult<Vec<String>> {
-    if values.len() > 128 {
-        return Err(AppError::invalid_argument(format!(
-            "{field} supports at most 128 entries"
-        )));
-    }
-    let mut seen = BTreeSet::new();
-    let mut normalized = Vec::new();
-    for value in values {
-        let value = value.trim();
-        if value.is_empty() {
-            continue;
-        }
-        validate_ip_cidr(value, field)?;
-        if seen.insert(value.to_ascii_lowercase()) {
-            normalized.push(value.to_string());
-        }
-    }
-    Ok(normalized)
-}
-
-fn validate_ip_cidr(value: &str, field: &str) -> AppResult<()> {
-    let (address, prefix) = value.split_once('/').ok_or_else(|| {
-        AppError::invalid_argument(format!("{field} entries must use CIDR notation"))
-    })?;
-    let address = address.parse::<std::net::IpAddr>().map_err(|_| {
-        AppError::invalid_argument(format!("{field} contains an invalid IP address"))
-    })?;
-    let prefix = prefix
-        .parse::<u8>()
-        .map_err(|_| AppError::invalid_argument(format!("{field} contains an invalid prefix")))?;
-    let maximum = if address.is_ipv4() { 32 } else { 128 };
-    if prefix > maximum {
-        return Err(AppError::invalid_argument(format!(
-            "{field} prefix exceeds /{maximum}"
-        )));
-    }
-    Ok(())
-}
-
-pub(crate) fn replace(state: &AppState, config: AppConfig) -> AppResult<()> {
-    app_config_store::save(&app_config_store::default_config_path()?, &config)?;
-    *lock(state.app_config(), "app_config")? = config.clone();
-
-    let mut entries = lock(state.logs(), "logs")?;
-    if entries.len() > config.logs.max_entries {
-        let remove_count = entries.len() - config.logs.max_entries;
-        entries.drain(0..remove_count);
-    }
-    Ok(())
-}
-
-/// Save a confirmed local settings candidate without touching the runtime.
-/// The caller owns the configuration-operation lock and validates its scope.
-pub(crate) fn compare_and_replace_local(
-    state: &AppState,
-    expected: &AppConfig,
-    candidate: AppConfig,
-) -> AppResult<()> {
-    compare_and_replace_local_at(
-        state,
-        expected,
-        candidate,
-        &app_config_store::default_config_path()?,
-    )
-}
-
-pub(crate) fn compare_and_replace_local_at(
-    state: &AppState,
-    expected: &AppConfig,
-    candidate: AppConfig,
-    path: &std::path::Path,
-) -> AppResult<()> {
-    compare_and_replace_local_at_checked(state, expected, candidate, path, None)
-}
-
-pub(crate) fn compare_and_replace_local_at_authorized(
-    state: &AppState,
-    expected: &AppConfig,
-    candidate: AppConfig,
-    path: &std::path::Path,
-    authorize: &dyn Fn() -> AppResult<()>,
-) -> AppResult<()> {
-    compare_and_replace_local_at_checked(state, expected, candidate, path, Some(authorize))
-}
-fn compare_and_replace_local_at_checked(
-    state: &AppState,
-    expected: &AppConfig,
-    candidate: AppConfig,
-    path: &std::path::Path,
-    authorize: Option<&dyn Fn() -> AppResult<()>>,
-) -> AppResult<()> {
-    let mut current = lock(state.app_config(), "app_config")?;
-    if &*current != expected {
-        return Err(AppError::conflict(
-            "settings",
-            "",
-            "设置已变化，请重新预览导入范围",
-        ));
-    }
-    if let Some(authorize) = authorize {
-        authorize()?;
-        app_config_store::save_authorized(path, &candidate, authorize)?;
-    } else {
-        app_config_store::save(path, &candidate)?;
-    }
-    *current = candidate;
-    Ok(())
-}
-
-/// Upgrade only the previous client-owned node DNS defaults. Imported or
-/// user-edited server definitions and fallback orders remain authoritative.
-pub(crate) fn migrate_legacy_recommended_node_dns(config: &mut AppConfig) -> bool {
-    config
-        .dns
-        .config
-        .as_mut()
-        .is_some_and(ClientDnsConfig::migrate_legacy_recommended_node_resolution)
-}
-
-/// Add newly shipped client-owned resolver presets to configurations that
-/// still use the recommended resolver scaffold. The presets remain unselected
-/// until the user references them from dispatch or fallback policy.
-pub(crate) fn migrate_builtin_domestic_resolvers(config: &mut AppConfig) -> bool {
-    config
-        .dns
-        .config
-        .as_mut()
-        .is_some_and(ClientDnsConfig::migrate_missing_builtin_domestic_resolvers)
-}
-
-pub fn normalize_menu_keys(keys: Vec<String>) -> Vec<String> {
-    keys.into_iter()
-        .filter_map(|key| {
-            let key = key.trim().to_ascii_lowercase();
-            (!key.is_empty() && key != "settings").then_some(key)
-        })
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect()
 }
 
 fn is_multicast_ip(ip: IpAddr) -> bool {
@@ -606,361 +584,297 @@ pub fn validate_port(port: u16, field: &'static str) -> AppResult<()> {
     Ok(())
 }
 
-pub fn normalize_network_probe_urls(urls: Vec<String>) -> AppResult<Vec<String>> {
-    let mut seen = BTreeSet::new();
-    let mut normalized = Vec::new();
-
-    for raw in urls {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        let parsed = reqwest::Url::parse(trimmed).map_err(|error| {
-            AppError::invalid_argument(format!(
-                "core.networkProbeUrls contains an invalid URL `{trimmed}`: {error}"
-            ))
-        })?;
-
-        if !matches!(parsed.scheme(), "http" | "https") {
-            return Err(AppError::invalid_argument(format!(
-                "core.networkProbeUrls only supports http(s) URLs: {trimmed}"
-            )));
-        }
-
-        if parsed.host_str().is_none() {
-            return Err(AppError::invalid_argument(format!(
-                "core.networkProbeUrls is missing a host: {trimmed}"
-            )));
-        }
-
-        let normalized_url = parsed.to_string();
-        if seen.insert(normalized_url.clone()) {
-            normalized.push(normalized_url);
-        }
+fn validate_cidr(value: &str, field: &str) -> AppResult<()> {
+    let trimmed = value.trim();
+    let Some((ip, prefix)) = trimmed.split_once('/') else {
+        return Err(AppError::invalid_argument(format!(
+            "{field} must be a valid CIDR (e.g. 10.66.0.1/30)"
+        )));
+    };
+    let ip = ip
+        .parse::<IpAddr>()
+        .map_err(|_| AppError::invalid_argument(format!("{field} contains an invalid IP")))?;
+    let prefix = prefix
+        .parse::<u8>()
+        .map_err(|_| AppError::invalid_argument(format!("{field} contains an invalid prefix")))?;
+    let valid = match ip {
+        IpAddr::V4(_) => prefix <= 32,
+        IpAddr::V6(_) => prefix <= 128,
+    };
+    if !valid {
+        return Err(AppError::invalid_argument(format!(
+            "{field} prefix length out of range"
+        )));
     }
-
-    if normalized.is_empty() {
-        return Err(AppError::invalid_argument(
-            "core.networkProbeUrls must contain at least one http(s) URL",
-        ));
-    }
-
-    Ok(normalized)
+    Ok(())
 }
 
 #[cfg(test)]
+mod f1_config_tests;
+
+#[cfg(test)]
 mod tests {
-    #[test]
-    fn endpoint_menu_updates_preserve_explicit_false_across_unrelated_settings() {
-        use crate::models::app_config::{AppConfig, AppConfigPatch};
-        use serde_json::json;
-        let current = AppConfig::default();
-        for visible in [false, true] {
-            let patch: AppConfigPatch =
-                serde_json::from_value(json!({"ui":{"endpointsMenuVisible":visible}})).unwrap();
-            let updated = super::prepare_update(&current, patch).unwrap();
-            assert_eq!(updated.ui.endpoints_menu_visible, Some(visible));
-            let unrelated: AppConfigPatch =
-                serde_json::from_value(json!({"ui":{"theme":"dark"}})).unwrap();
-            let updated = super::prepare_update(&updated, unrelated).unwrap();
-            assert_eq!(updated.ui.endpoints_menu_visible, Some(visible));
-        }
-    }
+    use super::*;
+    use crate::models::app_config::{AppConfigPatch, AppSystemProxyConfigPatch};
+    use crate::models::proxy_config::ProxyConfig;
+    use serde_json::json;
 
     #[test]
-    fn tray_rate_and_traffic_ball_toggles_are_mutually_independent() {
-        use crate::models::app_config::{AppConfig, AppConfigPatch};
-        use serde_json::json;
-
-        let current = AppConfig::default();
-        assert!(current.ui.traffic_ball_enabled);
-        assert!(current.ui.tray_rate_enabled);
-
-        let hide_tray: AppConfigPatch =
-            serde_json::from_value(json!({"ui":{"trayRateEnabled":false}})).unwrap();
-        let tray_hidden = super::prepare_update(&current, hide_tray).unwrap();
-        assert!(!tray_hidden.ui.tray_rate_enabled);
-        assert!(tray_hidden.ui.traffic_ball_enabled);
-
-        let hide_ball: AppConfigPatch =
-            serde_json::from_value(json!({"ui":{"trafficBallEnabled":false}})).unwrap();
-        let both_hidden = super::prepare_update(&tray_hidden, hide_ball).unwrap();
-        assert!(!both_hidden.ui.tray_rate_enabled);
-        assert!(!both_hidden.ui.traffic_ball_enabled);
-
-        let show_tray: AppConfigPatch =
-            serde_json::from_value(json!({"ui":{"trayRateEnabled":true}})).unwrap();
-        let tray_only = super::prepare_update(&both_hidden, show_tray).unwrap();
-        assert!(tray_only.ui.tray_rate_enabled);
-        assert!(!tray_only.ui.traffic_ball_enabled);
-    }
-    use super::{
-        migrate_builtin_domestic_resolvers, migrate_legacy_recommended_node_dns,
-        normalize_network_probe_urls, normalize_proxy_bypass, normalize_tun_cidrs,
-        normalize_tun_mask, prepare_update, validate_local_proxy_host,
-    };
-    use crate::models::app_config::{default_network_probe_urls, AppConfig, AppConfigPatch};
-
-    #[test]
-    fn network_probe_urls_trim_and_deduplicate() {
-        let urls = normalize_network_probe_urls(vec![
-            " https://ipinfo.io/json ".to_string(),
-            "https://ipinfo.io/json".to_string(),
-            "https://httpbin.org/ip".to_string(),
-        ])
+    fn android_vpn_plan_validates_packages_and_saves_without_forcing_runtime_apply() {
+        let app = AppConfig::default();
+        let valid: AppConfigPatch = serde_json::from_value(json!({"systemProxy": {"tun": {
+            "appBypassMode": " Whitelist ",
+            "appBypassPackages": [" com.example.valid ", "com.example.valid"],
+        }}}))
         .unwrap();
-
+        let next = prepare_update(&app, valid).unwrap();
+        assert_eq!(next.system_proxy.tun.app_bypass_mode, "whitelist");
         assert_eq!(
-            urls,
-            vec![
-                "https://ipinfo.io/json".to_string(),
-                "https://httpbin.org/ip".to_string(),
-            ]
+            next.system_proxy.tun.app_bypass_packages,
+            vec!["com.example.valid"]
+        );
+        assert!(!requires_runtime_apply(&app, &next));
+
+        let invalid: AppConfigPatch = serde_json::from_value(json!({"systemProxy": {"tun": {
+            "appBypassPackages": ["com.example/invalid"],
+        }}}))
+        .unwrap();
+        assert!(prepare_update(&next, invalid).is_err());
+        assert_eq!(
+            next.system_proxy.tun.app_bypass_packages,
+            vec!["com.example.valid"]
         );
     }
 
     #[test]
-    fn legacy_tun_mask_is_derived_from_the_authoritative_cidr() {
-        let mut config = AppConfig::default();
-        config.tun.addr = "10.0.0.1/24".to_owned();
-        config.tun.mask = "255.255.255.252".to_owned();
+    fn toggling_tun_enabled_or_cleanup_on_exit_does_not_trigger_runtime_config_apply() {
+        let old = AppConfig::default();
+        let mut next = old.clone();
+        next.system_proxy.tun.enabled = !old.system_proxy.tun.enabled;
+        next.system_proxy.cleanup_proxy_on_exit = !old.system_proxy.cleanup_proxy_on_exit;
+        assert!(!requires_runtime_apply(&old, &next));
 
-        assert!(normalize_tun_mask(&mut config.tun));
-        assert_eq!(config.tun.mask, "255.255.255.0");
-        assert!(!normalize_tun_mask(&mut config.tun));
+        let mut next_mtu = old.clone();
+        next_mtu.system_proxy.tun.mtu = 1400;
+        assert!(requires_runtime_apply(&old, &next_mtu));
     }
 
-    #[test]
-    fn changing_tun_cidr_updates_its_compatibility_mask() {
-        let current = AppConfig::default();
-        let patch: AppConfigPatch = serde_json::from_value(serde_json::json!({
-            "tun": { "addr": "10.88.0.1/24" }
-        }))
-        .unwrap();
+    #[tokio::test]
+    async fn over_budget_bypass_rules_are_rejected_before_db_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+        let original = state.get_app_config().unwrap();
 
-        let updated = prepare_update(&current, patch).unwrap();
+        let too_many: Vec<String> = (0u32..129)
+            .map(|i| format!("10.220.{}.{}/32", (i * 2) / 256, (i * 2) % 256))
+            .collect();
+        let err = update_and_apply(
+            &state,
+            AppConfigPatch {
+                system_proxy: Some(AppSystemProxyConfigPatch {
+                    bypass_rules: Some(too_many),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.message.contains("129"));
+        assert!(err.message.contains("128"));
 
-        assert_eq!(updated.tun.addr, "10.88.0.1/24");
-        assert_eq!(updated.tun.mask, "255.255.255.0");
+        // Neither in-memory state nor SQLite should contain the rejected candidate.
+        assert_eq!(state.get_app_config().unwrap(), original);
+        assert_eq!(state.db().load_all().unwrap().app_config, original);
     }
 
-    #[test]
-    fn network_probe_urls_require_http_scheme_and_non_empty_result() {
-        assert!(normalize_network_probe_urls(vec!["socks5://127.0.0.1".to_string()]).is_err());
-        assert!(normalize_network_probe_urls(vec!["   ".to_string()]).is_err());
-        assert!(!default_network_probe_urls().is_empty());
-    }
+    #[tokio::test]
+    async fn composition_rejection_prevents_persisting_invalid_dns_detour() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+        let mut cfg = ProxyConfig {
+            preserve_rules: None,
+            prefer_profile_dns: None,
+            id: "p1".into(),
+            name: "Profile 1".into(),
+            position: 0,
+            content: Some(json!({
+                "outbounds": [{ "tag": "proxy" }],
+                "route": { "final": { "type": "route", "outbound": "proxy" } }
+            })),
+            subscription: None,
+            selections: Default::default(),
+            rule_sets: Vec::new(),
+            endpoint_preferences: Default::default(),
+            managed_source: None,
+            revision: 1,
+            created_at_unix_ms: 1,
+            updated_at_unix_ms: 1,
+            capabilities: Default::default(),
+        };
+        state
+            .db()
+            .upsert_proxy_config(&mut cfg, None, true)
+            .unwrap();
+        state.sync_memory_from_db().unwrap();
+        let app = state.get_app_config().unwrap();
 
-    #[test]
-    fn proxy_bypass_entries_trim_and_deduplicate_case_insensitively() {
-        let bypass = normalize_proxy_bypass(vec![
-            " localhost ".to_string(),
-            "LOCALHOST".to_string(),
-            "192.168.*".to_string(),
-            "".to_string(),
-        ])
-        .unwrap();
-
-        assert_eq!(
-            bypass,
-            vec!["localhost".to_string(), "192.168.*".to_string()]
-        );
-    }
-
-    #[test]
-    fn proxy_bypass_entries_reject_platform_separators() {
-        assert!(normalize_proxy_bypass(vec!["localhost;example.com".to_string()]).is_err());
-        assert!(normalize_proxy_bypass(vec!["localhost\nexample.com".to_string()]).is_err());
-    }
-
-    #[test]
-    fn proxy_bypass_converts_octet_aligned_ipv4_cidrs_to_host_patterns() {
-        let bypass = normalize_proxy_bypass(vec![
-            "16.0.0.0/8".to_string(),
-            "192.168.0.0/16".to_string(),
-            "10.20.30.0/24".to_string(),
-            "10.20.30.40/32".to_string(),
-        ])
-        .unwrap();
-
-        assert_eq!(
-            bypass,
-            vec!["16.*", "192.168.*", "10.20.30.*", "10.20.30.40"]
-        );
-        assert!(normalize_proxy_bypass(vec!["10.0.0.0/9".to_string()]).is_err());
-    }
-
-    #[test]
-    fn tun_cidrs_trim_deduplicate_and_validate() {
-        assert_eq!(
-            normalize_tun_cidrs(
-                vec![
-                    " 16.0.0.0/8 ".to_string(),
-                    "16.0.0.0/8".to_string(),
-                    "fd00::/8".to_string(),
-                ],
-                "tun.excludeCidrs",
-            )
-            .unwrap(),
-            vec!["16.0.0.0/8", "fd00::/8"]
-        );
-        assert!(normalize_tun_cidrs(vec!["16.0.0.0/99".to_string()], "tun.excludeCidrs").is_err());
-    }
-
-    #[test]
-    fn app_bypass_patch_normalizes_packages_and_rejects_invalid_values() {
-        let current = AppConfig::default();
-        let patch: AppConfigPatch = serde_json::from_value(serde_json::json!({
-            "tun": {
-                "appBypassMode": "blacklist",
-                "appBypassPackages": [
-                    " com.android.chrome ",
-                    "com.android.chrome",
-                    "",
-                    "org.mozilla.firefox"
-                ]
-            }
-        }))
-        .unwrap();
-        let updated = prepare_update(&current, patch).unwrap();
-        assert_eq!(updated.tun.app_bypass_mode, "blacklist");
-        assert_eq!(
-            updated.tun.app_bypass_packages,
-            vec!["com.android.chrome", "org.mozilla.firefox"]
-        );
-
-        let bad_mode: AppConfigPatch = serde_json::from_value(serde_json::json!({
-            "tun": { "appBypassMode": "direct" }
-        }))
-        .unwrap();
-        assert!(prepare_update(&current, bad_mode).is_err());
-
-        let bad_pkg: AppConfigPatch = serde_json::from_value(serde_json::json!({
-            "tun": { "appBypassPackages": ["bad pkg"] }
-        }))
-        .unwrap();
-        assert!(prepare_update(&current, bad_pkg).is_err());
-    }
-
-    #[test]
-    fn migrates_only_the_previous_client_owned_node_dns_defaults() {
-        let mut config = AppConfig::default();
-        let dns = config.dns.config.as_mut().unwrap();
-        dns.servers.insert(
-            "system".into(),
-            crate::models::dns_config::ClientDnsServer::System {
+        let mut bad_dns = app.dns.clone();
+        bad_dns.servers.insert(
+            "broken".into(),
+            crate::models::dns_config::ClientDnsServer::Udp {
+                host: "192.168.1.180".into(),
+                port: 53,
+                bootstrap: Vec::new(),
+                detour: Some("missing-endpoint".into()),
                 extra: Default::default(),
             },
         );
-        for tag in ["cloudflare-bootstrap", "google-bootstrap"] {
-            if let Some(crate::models::dns_config::ClientDnsServer::Doh { detour, .. }) =
-                dns.servers.get_mut(tag)
-            {
-                *detour = None;
-            }
-        }
-        dns.policy.as_mut().unwrap().node_server = Some("cloudflare-bootstrap".to_string());
-        dns.policy.as_mut().unwrap().node_fallback_servers =
-            Some(vec!["google-bootstrap".to_string(), "system".to_string()]);
+        let err = update_and_apply(
+            &state,
+            AppConfigPatch {
+                dns: Some(bad_dns),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(err.message.contains("missing-endpoint"));
+        assert_eq!(state.get_app_config().unwrap(), app);
+        assert_eq!(state.db().load_all().unwrap().app_config, app);
+    }
 
-        assert!(migrate_legacy_recommended_node_dns(&mut config));
-        let policy = config.dns.config.unwrap().policy.unwrap();
-        assert_eq!(policy.node_server.as_deref(), Some("alidns"));
-        assert_eq!(
-            policy.node_fallback_servers,
-            Some(vec!["114dns".to_string()])
+    #[test]
+    fn deterministic_apply_failure_rolls_back_db_and_memory_while_unknown_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+        let old = state.get_app_config().unwrap();
+        let mut next = old.clone();
+        next.system_proxy.bypass_rules = vec!["192.168.0.0/24".into()];
+        replace(&state, next.clone()).unwrap();
+
+        // Deterministic Failed -> restores `old` in both memory and SQLite.
+        let failed = ApplyOutcome {
+            status: ApplyStatus::Failed,
+            trigger: ApplyTrigger::AppSettingsChanged,
+            profile_id: Some("p1".into()),
+            core_instance_id: None,
+            config_revision: None,
+            message: Some("TUN exclude CIDRs rejected".into()),
+        };
+        let (returned, out) = reconcile_post_apply(
+            &state,
+            old.clone(),
+            next.clone(),
+            vec!["192.168.0.*".into()],
+            failed,
+        )
+        .unwrap();
+        assert_eq!(returned, old);
+        assert_eq!(state.get_app_config().unwrap(), old);
+        assert_eq!(state.db().load_all().unwrap().app_config, old);
+        assert!(out
+            .unwrap()
+            .message
+            .unwrap()
+            .contains("已恢复原保存配置与运行状态"));
+
+        // Uncertain Unknown -> does not blindly overwrite persisted candidate.
+        replace(&state, next.clone()).unwrap();
+        let unknown = ApplyOutcome {
+            status: ApplyStatus::Unknown,
+            trigger: ApplyTrigger::AppSettingsChanged,
+            profile_id: Some("p1".into()),
+            core_instance_id: None,
+            config_revision: None,
+            message: Some("IPC timeout".into()),
+        };
+        let (returned_u, _) = reconcile_post_apply(
+            &state,
+            old.clone(),
+            next.clone(),
+            vec!["192.168.0.*".into()],
+            unknown,
+        )
+        .unwrap();
+        assert_eq!(returned_u, next);
+        assert_eq!(state.db().load_all().unwrap().app_config, next);
+    }
+
+    #[test]
+    fn ui_pages_overrides_validate_allowed_pages_and_never_trigger_runtime_apply() {
+        let base = AppConfig::default();
+        let mut pages = std::collections::BTreeMap::new();
+        pages.insert(
+            "overview".into(),
+            crate::models::app_config::AppUiPageConfig {
+                widgets: vec![
+                    " kpi_strip ".into(),
+                    "traffic_trend".into(),
+                    "kpi_strip".into(),
+                    "".into(),
+                ],
+            },
         );
+        let next = prepare_update(
+            &base,
+            AppConfigPatch {
+                ui: Some(crate::models::app_config::AppUiConfigPatch {
+                    pages: Some(pages),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!requires_runtime_apply(&base, &next));
+        assert_eq!(
+            next.ui.pages.get("overview").unwrap().widgets,
+            vec!["kpi_strip".to_string(), "traffic_trend".to_string()]
+        );
+
+        let mut invalid = std::collections::BTreeMap::new();
+        invalid.insert(
+            "profiles".into(),
+            crate::models::app_config::AppUiPageConfig {
+                widgets: vec!["kpi_strip".into()],
+            },
+        );
+        let err = prepare_update(
+            &base,
+            AppConfigPatch {
+                ui: Some(crate::models::app_config::AppUiConfigPatch {
+                    pages: Some(invalid),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.message.contains("unsupported configurable UI page"));
     }
 
     #[test]
-    fn adds_domestic_resolvers_only_to_the_recommended_scaffold() {
-        let mut config = AppConfig::default();
-        let dns = config.dns.config.as_mut().unwrap();
-        dns.servers.remove("alidns");
-        dns.servers.remove("114dns");
-
-        assert!(migrate_builtin_domestic_resolvers(&mut config));
-        let dns = config.dns.config.as_ref().unwrap();
-        assert!(dns.servers.contains_key("alidns"));
-        assert!(dns.servers.contains_key("114dns"));
-        assert!(!migrate_builtin_domestic_resolvers(&mut config));
-    }
-
-    #[test]
-    fn local_proxy_host_accepts_valid_ips_and_localhost_and_rejects_invalid_hosts() {
-        for (raw, expected) in [
-            ("127.0.0.1", "127.0.0.1"),
-            (" 127.0.0.1 ", "127.0.0.1"),
-            ("0.0.0.0", "0.0.0.0"),
-            ("::1", "::1"),
-            ("[::1]", "::1"),
-            (" [::1] ", "::1"),
-            ("[2001:db8::1]", "2001:db8::1"),
-            ("::ffff:127.0.0.1", "::ffff:127.0.0.1"),
-            ("[::ffff:127.0.0.1]", "::ffff:127.0.0.1"),
-            ("::", "::"),
-            ("[::]", "::"),
-            ("localhost", "localhost"),
-            (" LOCALHOST ", "localhost"),
-            ("192.168.1.5", "192.168.1.5"),
-        ] {
-            assert_eq!(validate_local_proxy_host(raw).unwrap(), expected, "{raw}");
-            let patch: AppConfigPatch = serde_json::from_value(serde_json::json!({
-                "localProxy": { "host": raw }
-            }))
-            .unwrap();
-            let updated = prepare_update(&AppConfig::default(), patch).unwrap();
-            assert_eq!(updated.local_proxy.host, expected, "{raw}");
-        }
-
-        for empty in ["", "   "] {
-            let error = validate_local_proxy_host(empty).unwrap_err();
-            assert_eq!(error.code, "invalid_argument");
-            assert_eq!(error.message, "监听地址不能为空");
-        }
-
-        for invalid in [
-            "-1",
-            "abc",
-            "999.0.0.1",
-            "127.0.0.1:7890",
-            "127.0.0.1 foo",
-            "[::1",
-            "::1]",
-            "[127.0.0.1]",
-            "[localhost]",
-            "[LOCALHOST]",
-        ] {
-            let error = validate_local_proxy_host(invalid).unwrap_err();
-            assert_eq!(error.code, "invalid_argument", "{invalid}");
-            assert_eq!(
-                error.message, "监听地址必须是有效的 IP 地址或 localhost",
-                "{invalid}"
-            );
-            let patch: AppConfigPatch = serde_json::from_value(serde_json::json!({
-                "localProxy": { "host": invalid }
-            }))
-            .unwrap();
-            let patch_error = prepare_update(&AppConfig::default(), patch).unwrap_err();
-            assert_eq!(patch_error.code, "invalid_argument", "{invalid}");
-            assert_eq!(
-                patch_error.message, "监听地址必须是有效的 IP 地址或 localhost",
-                "{invalid}"
-            );
-        }
-
-        for multicast in [
-            "224.0.0.1",
-            "239.255.255.250",
-            "ff02::1",
-            "[ff02::1]",
-            "::ffff:224.0.0.1",
-            "[::ffff:224.0.0.1]",
-        ] {
-            let error = validate_local_proxy_host(multicast).unwrap_err();
-            assert_eq!(error.code, "invalid_argument", "{multicast}");
-            assert_eq!(error.message, "监听地址不能是组播地址", "{multicast}");
-        }
+    fn changing_client_hosts_triggers_runtime_apply_and_validates_entries() {
+        let base = AppConfig::default();
+        let next = prepare_update(
+            &base,
+            AppConfigPatch {
+                hosts: Some(crate::models::hosts::ClientHostsConfig {
+                    entries: vec![crate::models::hosts::ClientHostsEntry {
+                        id: "h1".into(),
+                        pattern: "*.Corp.Internal.".into(),
+                        addresses: vec!["10.10.0.5".into()],
+                        enabled: true,
+                        comment: None,
+                    }],
+                    mounted_files: Vec::new(),
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(requires_runtime_apply(&base, &next));
+        assert_eq!(next.hosts.entries[0].pattern, "*.corp.internal");
     }
 }

@@ -1,19 +1,19 @@
 <script lang="ts">
-  import {saveProfileSettings, restoreProfileSettings, isLocallyEdited, type ProfileSettings} from '$lib/services/profile-settings';
-  let networkSnapshot = $state<ProfileSettings | null>(null);
-  async function restoreBypass() {
-    if (!networkSnapshot) return;
-    loading = true;
-    try {networkSnapshot = await restoreProfileSettings(networkSnapshot, 'bypass'); await refreshConfig();}
-    catch (cause) {updateError = getAppErrorMessage(cause, '恢复绕过配置失败');}
-    finally {loading = false;}
-  }
-
   import bypassDefaults from '$lib/constants/bypass-defaults.json';
-  import { Check } from '@lucide/svelte';
+  import {
+    Activity,
+    LayoutDashboard,
+    Layers,
+    Network,
+    Puzzle,
+    ScrollText,
+    Server,
+    Shield,
+    Terminal,
+  } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import { Textarea } from '$lib/components/ui/textarea';
-  import { appendLog, getAppErrorMessage, getAppConfig, getProfileSettings, updateAppConfig, guiLogPaths, type GuiLogPaths } from '$lib/services/core';
+  import { appendLog, getAppErrorMessage, getAppConfig, updateAppConfig, guiLogPaths, type GuiLogPaths } from '$lib/services/core';
   import { copyTextToClipboard } from '$lib/services/clipboard';
   import { store } from '$lib/services/store.svelte';
   import { setTheme, type ThemeMode } from '$lib/services/theme.svelte';
@@ -25,6 +25,8 @@
   import { onDestroy, tick } from 'svelte';
   import { openPath, revealItemInDir } from '$lib/services/platform';
   import { warning } from '$lib/services/toast.svelte';
+  import { inspectEndpointPolicies } from '$lib/features/endpoints/client';
+  import type { EndpointPoliciesInspection } from '$lib/features/endpoints/library';
 
   type SettingsScope = 'general' | 'network' | 'logs';
   let { scope = 'general' }: { scope?: SettingsScope } = $props();
@@ -40,6 +42,7 @@
   let copiedField = $state<string | null>(null);
   let pathActionError = $state<string | null>(null);
   let proxyBypassDraft = $state('');
+  let policyInspection = $state<EndpointPoliciesInspection | null>(null);
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
   let configRequestGeneration = 0;
 
@@ -51,6 +54,18 @@
   }
 
   const menuTabs = NAV_TABS.filter((tab) => tab.id !== 'settings');
+  const MENU_TAB_ICONS: Record<string, typeof LayoutDashboard> = {
+    overview: LayoutDashboard,
+    nodes: Server,
+    endpoints: Network,
+    profiles: Layers,
+    rules: Shield,
+    connections: Activity,
+    logs: ScrollText,
+    plugins: Puzzle,
+    debug: Terminal,
+  };
+  const visibleMenuCount = $derived(menuTabs.filter((tab) => isMenuVisible(tab.id)).length);
 
   function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
@@ -68,11 +83,13 @@
     configError = null;
     updateError = null;
     try {
-      let next = await getAppConfig();
-      if (scope === "network") { networkSnapshot = await getProfileSettings(); next = networkSnapshot.settings; }
+      const next = await getAppConfig();
       if (generation !== configRequestGeneration) return;
       config = next;
       proxyBypassDraft = visibleBypassRules(next).join('\n');
+      if (scope === 'network') {
+        policyInspection = await inspectEndpointPolicies().catch(() => null);
+      }
     } catch (error) {
       if (generation === configRequestGeneration) {
         configError = getAppErrorMessage(error, '加载应用配置失败');
@@ -82,16 +99,32 @@
     }
   }
 
-  async function toggleCoreSetting(key: 'autoStart' | 'autoConnect' | 'cleanupProxyOnExit') {
+  async function toggleStartupSetting(key: 'autoStart' | 'autoConnect') {
     if (!config) return;
     loading = true;
     updateError = null;
     try {
-      const current = config.core[key];
-      const updated = await updateAppConfig({ core: { [key]: !current } });
+      const current = config.startup[key];
+      const updated = await updateAppConfig({ startup: { [key]: !current } });
       config = updated;
     } catch (error) {
-      updateError = getAppErrorMessage(error, '更新应用设置失败');
+      updateError = getAppErrorMessage(error, '更新启动设置失败');
+    } finally {
+      loading = false;
+    }
+  }
+
+  async function toggleCleanupProxyOnExit() {
+    if (!config) return;
+    loading = true;
+    updateError = null;
+    try {
+      const updated = await updateAppConfig({
+        systemProxy: { cleanupProxyOnExit: !config.systemProxy.cleanupProxyOnExit },
+      });
+      config = updated;
+    } catch (error) {
+      updateError = getAppErrorMessage(error, '更新系统代理设置失败');
     } finally {
       loading = false;
     }
@@ -121,11 +154,13 @@
   }
 
   function visibleBypassRules(value: AppConfig): string[] {
-    return [...new Set([
-      ...(value.bypass?.localNetworks ? bypassDefaults : []),
-      ...(value.bypass?.rules ?? []),
-    ])];
+    return [...new Set(value.systemProxy.bypassRules ?? [])];
   }
+
+  let bypassSaveSuccess = $state<string | null>(null);
+  let bypassSuccessTimer: ReturnType<typeof setTimeout> | null = null;
+  const savedProxyBypassText = $derived(config ? visibleBypassRules(config).join('\n') : '');
+  const proxyBypassDirty = $derived(config !== null && proxyBypassDraft.trim() !== savedProxyBypassText.trim());
 
   function parseProxyBypass(value: string): string[] {
     return value.split(/\r?\n/).map((item) => item.trim()).filter(Boolean);
@@ -135,16 +170,22 @@
     if (!config) return;
     loading = true;
     updateError = null;
+    bypassSaveSuccess = null;
     try {
-      if (!networkSnapshot) return;
-      networkSnapshot = await saveProfileSettings(networkSnapshot, {
-        bypass: { localNetworks: false, rules: parseProxyBypass(proxyBypassDraft) },
+      const updated = await updateAppConfig({
+        systemProxy: { bypassRules: parseProxyBypass(proxyBypassDraft) },
       });
-      const updated = networkSnapshot.settings;
       config = updated;
       proxyBypassDraft = visibleBypassRules(updated).join('\n');
+      policyInspection = await inspectEndpointPolicies().catch(() => null);
+      bypassSaveSuccess = '绕过规则已保存并应用';
+      if (bypassSuccessTimer) clearTimeout(bypassSuccessTimer);
+      bypassSuccessTimer = setTimeout(() => {
+        bypassSaveSuccess = null;
+        bypassSuccessTimer = null;
+      }, 3500);
     } catch (error) {
-      updateError = getAppErrorMessage(error, '更新本地地址绕过配置失败');
+      updateError = getAppErrorMessage(error, '更新绕过规则失败');
     } finally {
       loading = false;
     }
@@ -380,7 +421,12 @@
 
       <div class="menu-panel">
         <div class="menu-panel-head">
-          <div class="label-text">专业模式菜单</div>
+          <div class="menu-panel-title-row">
+            <div class="label-text">专业模式菜单</div>
+            {#if config}
+              <span class="menu-count-badge">已显示 {visibleMenuCount} / {menuTabs.length}</span>
+            {/if}
+          </div>
           <div class="label-desc">选择需要显示在主导航中的功能入口；设置入口始终保留。</div>
         </div>
 
@@ -389,23 +435,29 @@
         {:else if !config}
           <div class="config-loading error-copy">应用配置不可用，请先重试加载。</div>
         {:else}
-          <div class="menu-button-row">
+          <div class="menu-button-row" role="group" aria-label="专业模式导航入口">
             {#each menuTabs as tab}
               {@const visible = isMenuVisible(tab.id)}
-              <Button variant="outline" size="sm"
+              {@const TabIcon = MENU_TAB_ICONS[tab.id] ?? LayoutDashboard}
+              <button
                 type="button"
-                class="menu-toggle-chip"
+                data-slot="surface-button"
+                class="menu-toggle-item"
+                class:is-visible={visible}
                 onclick={() => toggleMenuVisibility(tab.id)}
                 disabled={updatingMenuKey !== null || loading}
                 aria-pressed={visible}
               >
-                {#if visible}
-                  <Check class="h-3 w-3 shrink-0" aria-hidden="true" />
-                {:else}
-                  <span class="menu-chip-dot" aria-hidden="true"></span>
-                {/if}
-                <span>{TAB_LABELS[tab.id] ?? tab.label}{tab.comingSoon ? '（敬请期待）' : ''}</span>
-              </Button>
+                <span class="menu-item-left">
+                  <span class="menu-item-icon" aria-hidden="true">
+                    <TabIcon class="h-3.5 w-3.5" />
+                  </span>
+                  <span class="menu-item-label">{TAB_LABELS[tab.id] ?? tab.label}{tab.comingSoon ? '（敬请期待）' : ''}</span>
+                </span>
+                <span class="menu-switch-track" aria-hidden="true">
+                  <span class="menu-switch-thumb"></span>
+                </span>
+              </button>
             {/each}
           </div>
         {/if}
@@ -429,8 +481,8 @@
           <span class="label-desc">打开 ZNet Sink 后自动启动当前配置的内核。</span>
         </div>
         <Switch
-          checked={config.core.autoStart}
-          onCheckedChange={() => toggleCoreSetting('autoStart')}
+          checked={config.startup.autoStart}
+          onCheckedChange={() => toggleStartupSetting('autoStart')}
           disabled={loading}
           aria-label="启动应用时启动内核"
         />
@@ -442,8 +494,8 @@
           <span class="label-desc">内核可用后，自动启用由 ZNet Sink 管理的系统代理。</span>
         </div>
         <Switch
-          checked={config.core.autoConnect}
-          onCheckedChange={() => toggleCoreSetting('autoConnect')}
+          checked={config.startup.autoConnect}
+          onCheckedChange={() => toggleStartupSetting('autoConnect')}
           disabled={loading}
           aria-label="内核就绪后自动连接"
         />
@@ -459,7 +511,13 @@
     <div class="config-row">
       <div class="config-row-label">
         <span class="label-text">重新显示新手引导</span>
-        <span class="label-desc">{store.mobilePresentation ? '下次进入应用时重新显示当前版本的引导，不会重置其他设置。' : '在简约模式重新打开操作引导，不会重置设置或连接。'}</span>
+        <span class="label-desc">
+          {store.mobilePresentation
+            ? '下次进入应用时重新显示当前版本的引导，不会重置其他设置。'
+            : store.uiMode === 'lite'
+              ? '在简约模式重新打开操作引导，不会重置设置或连接。'
+              : '操作引导仅面向简约模式；当前为专业模式，可先切换至简约模式再开启。'}
+        </span>
       </div>
       <Button variant="outline" size="sm" disabled={!store.mobilePresentation && store.uiMode !== 'lite'} onclick={reopenGuide}>
         重新显示
@@ -490,46 +548,107 @@
           <span class="label-desc">退出时关闭 TUN 和内核，并清理本应用的系统代理。关闭窗口会继续后台运行。</span>
         </div>
         <Switch
-          checked={config.core.cleanupProxyOnExit}
-          onCheckedChange={() => toggleCoreSetting('cleanupProxyOnExit')}
+          checked={config.systemProxy.cleanupProxyOnExit}
+          onCheckedChange={toggleCleanupProxyOnExit}
           disabled={loading}
           aria-label="退出时清理系统代理"
         />
       </div>
 
       <div class="proxy-bypass-editor">
-        <p class="text-xs text-muted-foreground">{isLocallyEdited(networkSnapshot, 'bypass') ? '客户端设置 · 全局生效' : '来自配置 · 下方表单用于设置本地替换规则'}</p>
-        {#if networkSnapshot?.sourceBypass && !isLocallyEdited(networkSnapshot, 'bypass')}
-          <details><summary>当前配置中的绕过规则</summary><pre class="text-xs whitespace-pre-wrap break-all">{JSON.stringify(networkSnapshot.sourceBypass, null, 2)}</pre></details>
-        {/if}
         <div class="config-row-label">
-          <span class="label-text">绕过规则</span>
-          <span class="label-desc">保存后覆盖所有配置的绕过规则；恢复配置值会移除全局覆盖。</span>
-        </div>
-        <div class="config-row-label">
-          <label class="label-text" for="custom-bypass-rules">绕过地址与域名</label>
-          <span class="label-desc">默认规则也列在下方，可逐条编辑或删除。每行填写一个 IP、CIDR 或域名；清空并保存后，不再添加客户端默认绕过规则。</span>
+          <label class="label-text" for="custom-bypass-rules">绕过规则（直连地址与域名）</label>
+          <span class="label-desc">每行一个 IP、CIDR 或域名，系统代理与 TUN 共用同一份全局权威规则。</span>
         </div>
         <Textarea
           id="custom-bypass-rules"
           class="font-mono"
           bind:value={proxyBypassDraft}
           disabled={loading}
-          rows={12}
+          rows={7}
           spellcheck="false"
-          placeholder="没有客户端绕过规则"
+          placeholder="每行填写一个 IP、CIDR 或域名"
         ></Textarea>
-        <p class="label-desc">恢复默认会将本机、私有网络、链路本地地址及本地域名填入列表；点击保存并应用后生效。</p>
         <div class="bypass-actions">
-          <Button variant="outline" size="sm" onclick={restoreBypass} disabled={loading || !isLocallyEdited(networkSnapshot, 'bypass')}>恢复配置值</Button>
+          {#if bypassSaveSuccess}
+            <span class="text-xs font-medium text-success mr-auto" role="status">{bypassSaveSuccess}</span>
+          {:else if proxyBypassDirty}
+            <span class="text-xs text-warning mr-auto">有未保存更改</span>
+          {/if}
+          {#if proxyBypassDirty}
+            <Button variant="ghost" size="sm"
+              onclick={() => { proxyBypassDraft = savedProxyBypassText; bypassSaveSuccess = null; }}
+              disabled={loading}
+            >撤销修改</Button>
+          {/if}
           <Button variant="outline" size="sm"
-
-            onclick={() => { proxyBypassDraft = bypassDefaults.join('\n'); }}
+            onclick={() => { proxyBypassDraft = bypassDefaults.join('\n'); bypassSaveSuccess = null; }}
             disabled={loading}
-          >恢复默认</Button>
-          <Button variant="default" size="sm"  onclick={saveProxyBypass} disabled={loading}>保存并应用</Button>
+          >填入默认内网</Button>
+          <Button variant="default" size="sm" onclick={saveProxyBypass} disabled={loading}>保存并应用</Button>
         </div>
       </div>
+
+      {#if policyInspection}
+        {@const plan = policyInspection.bypassPlan}
+        <div class="effective-bypass-card" data-testid="effective-bypass-plan">
+          <div class="effective-bypass-head">
+            <strong>实际生效的接管与绕过计划（含端点扣除）</strong>
+            <span class="effective-budget">
+              TUN 排除：{plan.tunExcludeCount} / {plan.tunExcludeLimit}
+              {#if plan.platform === 'windows'}
+                · Windows 系统代理：{plan.windowsProxyOverrideLength} / {plan.windowsProxyOverrideLimit} 字符
+              {/if}
+            </span>
+          </div>
+
+          {#if plan.tunExcludeError}
+            <div class="settings-error" role="alert">{plan.tunExcludeError}</div>
+          {/if}
+
+          {#if plan.subtractedCidrs.length > 0}
+            <div class="effective-bypass-block">
+              <span class="effective-subtitle">已由启用端点接管（从局域网绕过中精确扣除）</span>
+              <div class="effective-chips">
+                {#each plan.subtractedCidrs as item (`${item.endpointTag}:${item.cidr}`)}
+                  <button
+                    type="button"
+                    data-slot="surface-button"
+                    class="effective-chip subtracted"
+                    onclick={() => store.openEndpointPolicyEditor(item.endpointTag)}
+                    title="点击编辑该端点接管策略"
+                  >
+                    <code>{item.cidr}</code>
+                    <span>← 端点 {item.endpointTag}</span>
+                  </button>
+                {/each}
+              </div>
+            </div>
+          {/if}
+
+          <div class="effective-bypass-block">
+            <span class="effective-subtitle">实际生效 TUN 排除网段（去重合并后）</span>
+            <div class="effective-chips">
+              {#each plan.effectiveTunExcludeCidrs as cidr (cidr)}
+                <code class="effective-chip">{cidr}</code>
+              {/each}
+            </div>
+          </div>
+
+          {#if plan.unsupportedSystemProxyCidrs.length > 0}
+            <div class="effective-bypass-block">
+              <span class="effective-subtitle warn">
+                当前平台（{plan.platform}）系统代理原生语法不支持以下网段（仅在 TUN 模式下生效）
+              </span>
+              <div class="effective-chips">
+                {#each plan.unsupportedSystemProxyCidrs as cidr (cidr)}
+                  <code class="effective-chip warn">{cidr}</code>
+                {/each}
+              </div>
+            </div>
+          {/if}
+        </div>
+      {/if}
     {/if}
   </div>
 {:else}
@@ -694,42 +813,130 @@
     gap: 2px;
   }
 
-  .menu-button-row {
-    display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+  .menu-panel-title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
     gap: 8px;
   }
 
-  .menu-button-row :global(.menu-toggle-chip) {
-    width: 100%;
-    justify-content: center;
-  }
-
-  .menu-chip-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    border: 1.25px solid currentColor;
-    opacity: 0.6;
-    flex-shrink: 0;
-  }
-
-  .menu-button-row :global(.menu-toggle-chip[aria-pressed='false']) {
+  .menu-count-badge {
+    font-size: 11px;
     color: var(--muted-foreground);
-    border-style: dashed;
-    border-color: color-mix(in srgb, var(--foreground) 20%, var(--border));
-    background: transparent;
-    opacity: 0.92;
+    font-variant-numeric: tabular-nums;
   }
 
-  .menu-button-row :global(.menu-toggle-chip[aria-pressed='false']:hover:not(:disabled)) {
+  .menu-button-row {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 1px;
+    background: var(--border);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    overflow: hidden;
+  }
+
+  .menu-toggle-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    padding: 10px 12px;
+    background: var(--card);
+    color: var(--muted-foreground);
+    border: none;
+    cursor: pointer;
+    text-align: left;
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+
+  .menu-toggle-item:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--muted) 55%, var(--card));
     color: var(--foreground);
-    border-color: color-mix(in srgb, var(--foreground) 34%, var(--border));
-    background: var(--muted);
-    opacity: 1;
   }
 
-  @media (max-width: 640px) {
+  .menu-toggle-item:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
+    position: relative;
+    z-index: 1;
+  }
+
+  .menu-toggle-item:disabled {
+    opacity: 0.55;
+    cursor: wait;
+  }
+
+  .menu-toggle-item.is-visible {
+    color: var(--foreground);
+  }
+
+  .menu-item-left {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+  }
+
+  .menu-item-icon {
+    width: 26px;
+    height: 26px;
+    border-radius: 7px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    background: var(--muted);
+    color: var(--muted-foreground);
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+
+  .menu-toggle-item.is-visible .menu-item-icon {
+    background: var(--accent);
+    color: var(--accent-foreground);
+  }
+
+  .menu-item-label {
+    font-size: 13px;
+    font-weight: 500;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .menu-switch-track {
+    width: 30px;
+    height: 17px;
+    border-radius: 999px;
+    padding: 2px;
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    background: var(--input);
+    border: 1px solid var(--border);
+    transition: background-color 150ms ease, border-color 150ms ease;
+  }
+
+  .menu-toggle-item.is-visible .menu-switch-track {
+    background: var(--success, #16a34a);
+    border-color: var(--success, #16a34a);
+  }
+
+  .menu-switch-thumb {
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    background: #ffffff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+    transition: transform 150ms ease;
+  }
+
+  .menu-toggle-item.is-visible .menu-switch-thumb {
+    transform: translateX(13px);
+  }
+
+  @media (max-width: 680px) {
     .menu-button-row {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
@@ -768,6 +975,87 @@
     display: flex;
     justify-content: flex-end;
     gap: 6px;
+  }
+
+  .effective-bypass-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: 8px;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    font-size: 12px;
+  }
+
+  .effective-bypass-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 12px;
+  }
+
+  .effective-bypass-head strong {
+    color: var(--foreground);
+    font-weight: 600;
+  }
+
+  .effective-budget {
+    color: var(--muted-foreground);
+    font-size: 11.5px;
+    font-family: var(--font-mono);
+  }
+
+  .effective-bypass-block {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .effective-subtitle {
+    color: var(--muted-foreground);
+    font-size: 11.5px;
+  }
+
+  .effective-subtitle.warn {
+    color: var(--warning, #b45309);
+  }
+
+  .effective-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .effective-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 7px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--foreground);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+  }
+
+  .effective-chip.subtracted {
+    cursor: pointer;
+    border-color: color-mix(in srgb, var(--primary) 38%, var(--border));
+    background: color-mix(in srgb, var(--primary) 8%, var(--card));
+    font-family: inherit;
+  }
+
+  .effective-chip.subtracted:hover {
+    border-color: var(--primary);
+  }
+
+  .effective-chip.warn {
+    border-color: color-mix(in srgb, var(--warning, #d97706) 40%, var(--border));
+    color: var(--warning, #b45309);
   }
 
   @media (max-width: 760px) {

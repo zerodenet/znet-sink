@@ -192,26 +192,27 @@ export function gradeDelay(delay: number, alive?: boolean): DelayStyle {
     return { level: 'dead', color: 'var(--destructive)', bg: 'rgba(239,68,68,0.10)', bar: '#EF4444', grade: 'timeout' };
   }
   if (alive === false && delay <= 0) {
-    return { level: 'dead', color: 'var(--destructive)', bg: 'rgba(239,68,68,0.10)', bar: '#EF4444', grade: '离线' };
+    return { level: 'dead', color: 'var(--destructive)', bg: 'color-mix(in srgb, var(--destructive) 12%, transparent)', bar: 'var(--destructive)', grade: '' };
   }
   if (delay <= 0) {
     return { level: 'idle', color: 'var(--muted-foreground)', bg: 'transparent', bar: 'transparent', grade: '—' };
   }
   if (delay < 100) {
-    return { level: 'excellent', color: 'var(--success)', bg: 'rgba(34,197,94,0.10)', bar: '#22C55E', grade: '优' };
+    return { level: 'excellent', color: 'var(--success)', bg: 'color-mix(in srgb, var(--success) 12%, transparent)', bar: 'var(--success)', grade: '优' };
   }
   if (delay < 200) {
-    return { level: 'good', color: 'var(--success)', bg: 'rgba(34,197,94,0.10)', bar: '#22C55E', grade: '良' };
+    return { level: 'good', color: 'var(--success)', bg: 'color-mix(in srgb, var(--success) 12%, transparent)', bar: 'var(--success)', grade: '良' };
   }
   if (delay < 500) {
-    return { level: 'medium', color: '#D97706', bg: 'rgba(245,158,11,0.10)', bar: '#F59E0B', grade: '中' };
+    return { level: 'medium', color: 'var(--warning)', bg: 'color-mix(in srgb, var(--warning) 12%, transparent)', bar: 'var(--warning)', grade: '中' };
   }
-  return { level: 'slow', color: '#DC2626', bg: 'rgba(239,68,68,0.10)', bar: '#EF4444', grade: '慢' };
+  return { level: 'slow', color: 'var(--destructive)', bg: 'color-mix(in srgb, var(--destructive) 12%, transparent)', bar: 'var(--destructive)', grade: '慢' };
 }
 
 /** Format a delay value for compact display. */
-export function formatDelay(delay: number): string {
-  if (delay < 0) return 'timeout';
+export function formatDelay(delay: number, alive?: boolean): string {
+  if (delay < 0) return '--';
+  if (alive === false && delay <= 0) return '--';
   if (delay <= 0) return '—';
   if (delay < 1000) return String(delay);
   return `${(delay / 1000).toFixed(1)}s`;
@@ -238,9 +239,8 @@ export interface ProbeTimeStyle {
  * Format a Unix-ms timestamp as a relative human-readable string.
  * Returns "未测速" if timestamp is undefined.
  */
-export function formatProbeTime(timestamp?: number): string {
+export function formatProbeTime(timestamp?: number, now = Date.now()): string {
   if (!timestamp) return '未测速';
-  const now = Date.now();
   const diff = now - timestamp;
   if (diff < 0) return '刚刚';
 
@@ -264,9 +264,9 @@ export function formatProbeTime(timestamp?: number): string {
  * - old: > 30 minutes
  * - never: undefined
  */
-export function getProbeFreshness(timestamp?: number): Freshness {
+export function getProbeFreshness(timestamp?: number, now = Date.now()): Freshness {
   if (!timestamp) return 'never';
-  const diff = Date.now() - timestamp;
+  const diff = now - timestamp;
   if (diff < 5 * 60 * 1000) return 'fresh';
   if (diff < 30 * 60 * 1000) return 'stale';
   return 'old';
@@ -275,16 +275,16 @@ export function getProbeFreshness(timestamp?: number): Freshness {
 /**
  * Get display style for probe time based on freshness.
  */
-export function getProbeTimeStyle(timestamp?: number): ProbeTimeStyle {
-  const level = getProbeFreshness(timestamp);
-  const label = formatProbeTime(timestamp);
+export function getProbeTimeStyle(timestamp?: number, now = Date.now()): ProbeTimeStyle {
+  const level = getProbeFreshness(timestamp, now);
+  const label = formatProbeTime(timestamp, now);
   switch (level) {
     case 'fresh':
       return { label, color: 'var(--muted-foreground)', level };
     case 'stale':
-      return { label, color: '#D97706', level };
+      return { label, color: 'var(--warning)', level };
     case 'old':
-      return { label, color: '#DC2626', level };
+      return { label, color: 'var(--destructive)', level };
     case 'never':
       return { label, color: 'var(--muted-foreground)', level };
   }

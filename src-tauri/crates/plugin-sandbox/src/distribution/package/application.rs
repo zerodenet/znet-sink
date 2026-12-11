@@ -1,4 +1,6 @@
-use super::{verify_payload, PageKind, Payload, SourceComponent, SourcePage, VerifiedPackage};
+use super::{
+    verify_payload, PageKind, Payload, SourceComponent, SourcePage, SourceWidget, VerifiedPackage,
+};
 use crate::{
     contract::{sha256, Manifest},
     distribution::{directory::Registration, Result, MAX_PACKAGE_BYTES},
@@ -49,6 +51,8 @@ pub struct ApplicationPage {
     pub scripts: Vec<String>,
 }
 
+pub type ApplicationWidget = SourceWidget;
+
 /// Signed root manifest for the application package v1. `files` is generated
 /// by the packer and covers every archive member other than this manifest and
 /// the detached signature envelope.
@@ -62,6 +66,8 @@ pub struct ApplicationManifest {
     pub components: Vec<ApplicationComponent>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pages: Vec<ApplicationPage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub widgets: Vec<ApplicationWidget>,
     #[serde(default)]
     pub files: BTreeMap<String, FileDigest>,
 }
@@ -323,6 +329,7 @@ fn build_payload(
         version: manifest.version.clone(),
         components,
         pages,
+        widgets: manifest.widgets.clone(),
     })
 }
 
@@ -482,6 +489,7 @@ fn validate_root(manifest: &ApplicationManifest) -> Result<()> {
         || manifest.components.is_empty()
         || manifest.components.len() > 8
         || manifest.pages.len() > 4
+        || manifest.widgets.len() > 4
     {
         return Err("invalid application manifest".into());
     }

@@ -83,6 +83,13 @@ export type GuiEventType =
   | 'stack.statusChanged'
   // v0.0.11+: IPC client connection lifecycle
   | 'core.ipcStatus'
+  // Zero v2 runtime observations
+  | 'endpoint.stateChanged'
+  | 'endpoint.statsSampled'
+  | 'dns.queryCompleted'
+  | 'policy.passiveRelayHealthChanged'
+  | 'deviceLoad.sampled'
+  | 'packetRoute.closed'
   | 'core.unknownEvent';
 
 export interface GuiEventEnvelope {

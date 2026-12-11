@@ -1104,24 +1104,15 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
         } else {
             null
         }
-        val bypassMode = if (raw.has("bypassMode") && !raw.isNull("bypassMode")) {
-            (raw.opt("bypassMode") as? String)?.trim()
-                ?: throw IllegalArgumentException("invalid-bypass-mode")
-        } else {
-            "all"
+        val bypassMode = NativeVpnPolicy.parseBypassMode(raw.opt("bypassMode") as? String)
+            ?: throw IllegalArgumentException("invalid-bypass-mode")
+        val array = raw.optJSONArray("bypassPackages")
+            ?: throw IllegalArgumentException("invalid-bypass-packages")
+        if (array.length() > NativeVpnPolicy.MAX_BYPASS_PACKAGES) {
+            throw IllegalArgumentException("invalid-bypass-packages")
         }
-        val bypassPackages = mutableListOf<String>()
-        if (raw.has("bypassPackages") && !raw.isNull("bypassPackages")) {
-            val array = raw.optJSONArray("bypassPackages")
-                ?: throw IllegalArgumentException("invalid-bypass-packages")
-            if (array.length() > NativeVpnPolicy.MAX_BYPASS_PACKAGES) {
-                throw IllegalArgumentException("invalid-bypass-packages")
-            }
-            for (index in 0 until array.length()) {
-                val item = array.opt(index)
-                if (item !is String) throw IllegalArgumentException("invalid-bypass-package-entry")
-                bypassPackages.add(item)
-            }
+        val bypassPackages = List(array.length()) { index ->
+            array.opt(index) as? String ?: throw IllegalArgumentException("invalid-bypass-package-entry")
         }
         val sessionName = (raw.opt("sessionName") as? String)?.takeIf { it.isNotBlank() }
             ?: NativeVpnPolicy.DEFAULT_SESSION_NAME

@@ -26,6 +26,7 @@ use crate::errors::{AppError, AppResult};
 use base64::{engine::general_purpose::STANDARD, Engine};
 pub use model::{
     ComponentView, InstallReview, PageView, PermissionChangeView, PermissionView, Review, Snapshot,
+    WidgetView,
 };
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(crate) use scheduler::spawn as spawn_scheduler;
@@ -42,7 +43,7 @@ use znet_plugin_sandbox::{
     contract::{Component, Isolation, Request, Target},
     distribution::{
         directory::{Directory, Registration},
-        package::VerifiedPage,
+        package::{VerifiedPage, VerifiedWidget},
         store::Store,
     },
     policy::Authority,
@@ -73,6 +74,7 @@ struct State {
     directory: Option<Directory>,
     loaded: BTreeMap<String, Loaded>,
     pages: BTreeMap<String, BTreeMap<String, VerifiedPage>>,
+    widgets: BTreeMap<String, BTreeMap<String, VerifiedWidget>>,
     notices: Vec<String>,
 }
 struct Loaded {
@@ -159,6 +161,36 @@ impl Host {
                     })
                 })
                 .collect(),
+            widgets: {
+                let loaded_map = &state.loaded;
+                let policies_ref = &policies;
+                state
+                    .widgets
+                    .iter()
+                    .flat_map(move |(plugin_id, widgets)| {
+                        widgets.values().filter_map(move |widget| {
+                            let key = format!("{plugin_id}/{}", widget.component_id);
+                            let loaded = loaded_map.get(&key)?;
+                            let enabled = policies_ref.iter().any(|p| {
+                                p.key == key && p.identity == loaded.component.digest() && p.enabled
+                            });
+                            if !enabled || loaded.blocked.is_some() {
+                                return None;
+                            }
+                            Some(WidgetView {
+                                plugin_id: plugin_id.clone(),
+                                plugin_name: loaded.name.clone(),
+                                id: widget.id.clone(),
+                                title: widget.title.clone(),
+                                description: widget.description.clone(),
+                                component_id: widget.component_id.clone(),
+                                span: widget.span,
+                                refresh_interval_seconds: widget.refresh_interval_seconds,
+                            })
+                        })
+                    })
+                    .collect()
+            },
             components: state
                 .loaded
                 .iter()
@@ -260,6 +292,7 @@ impl Host {
         }
         state.loaded.clear();
         state.pages.clear();
+        state.widgets.clear();
         state.directory = None;
     }
     fn checked_rescan(&self, manager: &Manager) -> AppResult<()> {
@@ -284,6 +317,7 @@ impl Host {
         };
         let mut next = BTreeMap::new();
         let mut next_pages = BTreeMap::new();
+        let mut next_widgets = BTreeMap::new();
         let mut notices = Vec::new();
         for id in ids {
             if self.uninstall_available(&id).is_err() {
@@ -314,6 +348,14 @@ impl Host {
                     .pages
                     .into_iter()
                     .map(|page| (page.id.clone(), page))
+                    .collect(),
+            );
+            next_widgets.insert(
+                id.clone(),
+                package
+                    .widgets
+                    .into_iter()
+                    .map(|widget| (widget.id.clone(), widget))
                     .collect(),
             );
             for component in package.components {
@@ -441,6 +483,7 @@ impl Host {
         }
         state.loaded = next;
         state.pages = next_pages;
+        state.widgets = next_widgets;
         state.notices = notices;
         Ok(())
     }
@@ -459,6 +502,66 @@ impl Host {
             .and_then(|pages| pages.get(page_id))
             .map(render_page)
             .ok_or_else(|| AppError::invalid_argument("插件管理页面不存在"))
+    }
+    pub fn render_widget(
+        &self,
+        manager: &Manager,
+        app: Option<tauri::AppHandle>,
+        plugin_id: &str,
+        widget_id: &str,
+    ) -> AppResult<znet_plugin_sandbox::sdk::PluginWidgetData> {
+        self.restore_cached(manager);
+        let widget = {
+            let state = self.state.lock().unwrap();
+            let widget = state
+                .widgets
+                .get(plugin_id)
+                .and_then(|widgets| widgets.get(widget_id))
+                .cloned()
+                .ok_or_else(|| AppError::invalid_argument("插件小组件未注册或不可用"))?;
+            let key = format!("{plugin_id}/{}", widget.component_id);
+            let loaded = state
+                .loaded
+                .get(&key)
+                .ok_or_else(|| AppError::invalid_argument("插件组件未加载"))?;
+            if loaded.blocked.is_some() {
+                return Err(AppError::invalid_argument("插件组件当前不可用"));
+            }
+            let enabled = manager
+                .component_snapshots()
+                .into_iter()
+                .any(|p| p.key == key && p.identity == loaded.component.digest() && p.enabled);
+            if !enabled {
+                return Err(AppError::invalid_argument("插件尚未启用，无法渲染小组件"));
+            }
+            widget
+        };
+        let raw = self.invoke(
+            manager,
+            app,
+            plugin_id,
+            &widget.component_id,
+            widget.action.clone(),
+            serde_json::json!({ "widgetId": widget.id }),
+        )?;
+        let data: znet_plugin_sandbox::sdk::PluginWidgetData = serde_json::from_value(raw)
+            .map_err(|_| AppError::invalid_argument("插件小组件返回的数据不符合声明式结构要求"))?;
+        let data = data.validate_and_clamp().map_err(|reason| {
+            AppError::invalid_argument(format!("插件小组件数据无效：{reason}"))
+        })?;
+        if let Some(action) = &data.action {
+            let has_page = self
+                .state
+                .lock()
+                .unwrap()
+                .pages
+                .get(plugin_id)
+                .is_some_and(|pages| pages.contains_key(&action.page_id));
+            if !has_page {
+                return Err(AppError::invalid_argument("插件小组件跳转目标页面不存在"));
+            }
+        }
+        Ok(data)
     }
     fn current_review(
         &self,

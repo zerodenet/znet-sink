@@ -4,7 +4,6 @@ use std::future::Future;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeIdentity {
     pub core_instance_id: String,
-    pub config_revision: u64,
 }
 
 pub trait ConfigBackend: Send + Sync {

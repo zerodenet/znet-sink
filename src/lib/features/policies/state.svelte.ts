@@ -16,11 +16,11 @@ export class PolicyState {
     this._proxyMode = value;
     this.ports.onProxyModeChange?.();
   }
-  policyGroups = $state<PolicyGroup[]>([]);
+  policyGroups = $state.raw<PolicyGroup[]>([]);
   policyGroupsUpdatedAt = $state(0);
   policyGroupsError = $state<string | null>(null);
-  configNodes = $state<ConfigProxyNode[]>([]);
-  configPolicyGroups = $state<PolicyGroup[]>([]);
+  configNodes = $state.raw<ConfigProxyNode[]>([]);
+  configPolicyGroups = $state.raw<PolicyGroup[]>([]);
   readonly configNodesRefreshGate = createLatestRequestGate();
   readonly configPolicyGroupsRefreshGate = createLatestRequestGate();
   readonly policyGroupsRefreshGate = createLatestRequestGate();
@@ -112,11 +112,25 @@ export class PolicyState {
     if (!shouldApplyPolicyProbeEvent(this.configPolicyGroups, this.policyGroups, event.policyTag)) return;
     this.policyGroupsRefreshGate.reset();
     const previousMembers = new Map(existing?.outbounds.map((member) => [member.tag, member]) ?? []);
-    const outbounds = event.members.map((member) => ({
-      ...previousMembers.get(member.tag),
-      ...member,
-      lastCheckedUnixMs: member.lastCheckedUnixMs ?? event.completedAtUnixMs,
-    }));
+    const outbounds = event.members.map((member) => {
+      const previous = previousMembers.get(member.tag);
+      const checked = member.lastCheckedUnixMs ?? event.completedAtUnixMs;
+      // A delayed automatic event must not undo a newer manual diagnostic
+      // already reconciled by the host's policy projection.
+      if (previous?.lastCheckedUnixMs != null && (checked == null
+        || previous.lastCheckedUnixMs > checked
+        || previous.lastCheckedUnixMs === checked && previous.alive === false)) return previous;
+      return {
+        ...previous,
+        tag: member.tag,
+        type: member.type ?? previous?.type ?? 'unknown',
+        alive: member.alive,
+        delayMs: member.alive === false ? undefined : member.delayMs,
+        lastCheckedUnixMs: checked,
+        lastError: member.alive === true ? undefined : member.lastError,
+        failureKind: member.alive === true ? undefined : member.failureKind,
+      };
+    });
     const updated = {
       ...existing,
       name: event.policyTag,
@@ -127,6 +141,7 @@ export class PolicyState {
     this.policyGroups = existing
       ? this.policyGroups.map((group) => group.name === event.policyTag ? updated : group)
       : [...this.policyGroups, updated];
+    this.policyGroupsUpdatedAt = Date.now();
   }
 
 }

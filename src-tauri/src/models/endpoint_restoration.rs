@@ -72,5 +72,4 @@ pub struct RestorationReceipt {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RuntimeReceipt {
     pub core_instance_id: String,
-    pub config_revision: String,
 }

@@ -375,6 +375,19 @@ struct SubscriptionApplyArgs {
     format: String,
     #[serde(default)]
     revision: Option<String>,
+    #[serde(default)]
+    sealed: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ManagedUsageArgs {
+    #[serde(default)]
+    used_bytes: Option<u64>,
+    #[serde(default)]
+    total_bytes: Option<u64>,
+    #[serde(default)]
+    expire_at_unix_ms: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -382,7 +395,7 @@ struct SubscriptionApplyArgs {
 struct SubscriptionMetadataUpdateArgs {
     provider_id: String,
     remote_subscription_id: String,
-    usage: crate::models::subscription::ManagedSubscriptionUsage,
+    usage: ManagedUsageArgs,
 }
 
 #[derive(Deserialize)]
@@ -398,21 +411,22 @@ struct SubscriptionSyncCompleteArgs {
 struct SubscriptionRemoveArgs {
     subscription_id: String,
     #[serde(default)]
+    #[allow(dead_code)]
     remove_associated_config: bool,
 }
 
 pub(crate) struct PreparedManagedSubscription {
-    input: crate::models::subscription::ManagedSubscriptionApply,
+    input: crate::models::proxy_config::ManagedConfigApplyInput,
     authorization: ManagedSubscriptionAuthorization,
 }
 
 pub(crate) struct PreparedManagedSubscriptionMetadataUpdate {
-    pub(crate) input: crate::models::subscription::ManagedSubscriptionMetadataUpdate,
+    pub(crate) input: crate::models::proxy_config::ManagedConfigMetadataUpdate,
     pub(crate) authorization: ManagedSubscriptionAuthorization,
 }
 
 pub(crate) struct PreparedManagedSubscriptionSyncComplete {
-    pub(crate) input: crate::models::subscription::ManagedSubscriptionSyncComplete,
+    pub(crate) input: crate::models::proxy_config::ManagedConfigSyncComplete,
     pub(crate) authorization: ManagedSubscriptionAuthorization,
 }
 
@@ -420,7 +434,7 @@ impl PreparedManagedSubscription {
     pub(crate) fn into_parts(
         self,
     ) -> (
-        crate::models::subscription::ManagedSubscriptionApply,
+        crate::models::proxy_config::ManagedConfigApplyInput,
         ManagedSubscriptionAuthorization,
     ) {
         (self.input, self.authorization)
@@ -501,7 +515,7 @@ impl Host {
         lease: &znet_plugin_sandbox::policy::Lease,
         call: Call,
     ) -> AppResult<(
-        crate::models::subscription::ManagedSubscriptionApply,
+        crate::models::proxy_config::ManagedConfigApplyInput,
         Request,
     )> {
         if !call.validate()
@@ -516,15 +530,20 @@ impl Host {
         let request = call.request;
         let args: SubscriptionApplyArgs = decode(call.arguments)?;
         Ok((
-            crate::models::subscription::ManagedSubscriptionApply {
+            crate::models::proxy_config::ManagedConfigApplyInput {
                 plugin_id: plugin_id.to_owned(),
+                url: args.provider_id.clone(),
                 provider_id: args.provider_id,
                 remote_subscription_id: args.remote_subscription_id,
-                source_name: args.source_name,
-                subscription_name: args.subscription_name,
+                name: args.subscription_name,
+                source_name: Some(args.source_name),
                 content: args.content,
                 format: args.format,
                 revision: args.revision,
+                sealed: args.sealed,
+                used_bytes: None,
+                total_bytes: None,
+                expire_at_unix_ms: None,
             },
             request,
         ))
@@ -555,7 +574,7 @@ impl Host {
         lease: &znet_plugin_sandbox::policy::Lease,
         call: Call,
     ) -> AppResult<(
-        crate::models::subscription::ManagedSubscriptionMetadataUpdate,
+        crate::models::proxy_config::ManagedConfigMetadataUpdate,
         Request,
     )> {
         if !call.validate()
@@ -570,11 +589,13 @@ impl Host {
         let request = call.request;
         let args: SubscriptionMetadataUpdateArgs = decode(call.arguments)?;
         Ok((
-            crate::models::subscription::ManagedSubscriptionMetadataUpdate {
+            crate::models::proxy_config::ManagedConfigMetadataUpdate {
                 plugin_id: plugin_id.to_owned(),
                 provider_id: args.provider_id,
                 remote_subscription_id: args.remote_subscription_id,
-                usage: args.usage,
+                used_bytes: args.usage.used_bytes,
+                total_bytes: args.usage.total_bytes,
+                expire_at_unix_ms: args.usage.expire_at_unix_ms,
             },
             request,
         ))
@@ -586,7 +607,7 @@ impl Host {
         lease: &znet_plugin_sandbox::policy::Lease,
         call: Call,
     ) -> AppResult<(
-        crate::models::subscription::ManagedSubscriptionSyncComplete,
+        crate::models::proxy_config::ManagedConfigSyncComplete,
         Request,
     )> {
         if !call.validate()
@@ -601,11 +622,11 @@ impl Host {
         let request = call.request;
         let args: SubscriptionSyncCompleteArgs = decode(call.arguments)?;
         Ok((
-            crate::models::subscription::ManagedSubscriptionSyncComplete {
+            crate::models::proxy_config::ManagedConfigSyncComplete {
                 plugin_id: plugin_id.to_owned(),
                 provider_id: args.provider_id,
                 remote_subscription_id: args.remote_subscription_id,
-                revision: args.revision,
+                revision: Some(args.revision),
             },
             request,
         ))
@@ -638,15 +659,20 @@ impl Host {
             .map_err(invocation_failure)?;
         let args: SubscriptionApplyArgs = decode(call.arguments)?;
         Ok(PreparedManagedSubscription {
-            input: crate::models::subscription::ManagedSubscriptionApply {
+            input: crate::models::proxy_config::ManagedConfigApplyInput {
                 plugin_id: plugin_id.to_owned(),
+                url: args.provider_id.clone(),
                 provider_id: args.provider_id,
                 remote_subscription_id: args.remote_subscription_id,
-                source_name: args.source_name,
-                subscription_name: args.subscription_name,
+                name: args.subscription_name,
+                source_name: Some(args.source_name),
                 content: args.content,
                 format: args.format,
                 revision: args.revision,
+                sealed: args.sealed,
+                used_bytes: None,
+                total_bytes: None,
+                expire_at_unix_ms: None,
             },
             authorization: ManagedSubscriptionAuthorization {
                 _activity: self.activity_checked(manager, plugin_id)?,
@@ -720,11 +746,13 @@ impl Host {
             .map_err(invocation_failure)?;
         let args: SubscriptionMetadataUpdateArgs = decode(call.arguments)?;
         Ok(PreparedManagedSubscriptionMetadataUpdate {
-            input: crate::models::subscription::ManagedSubscriptionMetadataUpdate {
+            input: crate::models::proxy_config::ManagedConfigMetadataUpdate {
                 plugin_id: plugin_id.to_owned(),
                 provider_id: args.provider_id,
                 remote_subscription_id: args.remote_subscription_id,
-                usage: args.usage,
+                used_bytes: args.usage.used_bytes,
+                total_bytes: args.usage.total_bytes,
+                expire_at_unix_ms: args.usage.expire_at_unix_ms,
             },
             authorization: ManagedSubscriptionAuthorization {
                 _activity: self.activity_checked(manager, plugin_id)?,
@@ -761,11 +789,11 @@ impl Host {
             .map_err(invocation_failure)?;
         let args: SubscriptionSyncCompleteArgs = decode(call.arguments)?;
         Ok(PreparedManagedSubscriptionSyncComplete {
-            input: crate::models::subscription::ManagedSubscriptionSyncComplete {
+            input: crate::models::proxy_config::ManagedConfigSyncComplete {
                 plugin_id: plugin_id.to_owned(),
                 provider_id: args.provider_id,
                 remote_subscription_id: args.remote_subscription_id,
-                revision: args.revision,
+                revision: Some(args.revision),
             },
             authorization: ManagedSubscriptionAuthorization {
                 _activity: self.activity_checked(manager, plugin_id)?,
@@ -970,6 +998,12 @@ impl Host {
                     log_state.ok_or_else(|| AppError::invalid_argument("插件日志宿主不可用"))?;
                 self.write_plugin_log(state, plugin_id, component_id, call.arguments)?;
                 Value::Bool(true)
+            }
+            Method::RuntimeStatusRead => {
+                let state =
+                    log_state.ok_or_else(|| AppError::invalid_argument("运行态宿主不可用"))?;
+                let summary = read_runtime_status_summary(state);
+                serde_json::to_value(summary).map_err(io::failure)?
             }
             Method::StorageGet => {
                 let args: StorageGetArgs = decode(call.arguments)?;
@@ -1722,6 +1756,97 @@ impl Host {
 
 fn method_matches(method: Method, capability: Capability) -> bool {
     method.capability() == capability
+}
+
+fn read_runtime_status_summary(
+    state: &crate::state::app_state::AppState,
+) -> znet_plugin_sandbox::sdk::RuntimeStatusSummary {
+    let cached = crate::services::runtime_state::latest_cached();
+    let traffic = state
+        .traffic_sample()
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone());
+    let active_profile_name = state
+        .get_active_proxy_config()
+        .ok()
+        .flatten()
+        .map(|profile| profile.name.chars().take(120).collect());
+
+    let ready = cached
+        .as_ref()
+        .and_then(|snap| snap.connection.as_ref())
+        .is_some_and(|conn| conn.core_available);
+    let core_running = cached
+        .as_ref()
+        .and_then(|snap| snap.connection.as_ref())
+        .is_some_and(|conn| {
+            conn.process.state == crate::models::core_process::CoreProcessState::Running
+        });
+    let proxy_mode = cached
+        .as_ref()
+        .and_then(|snap| snap.proxy_mode.as_ref())
+        .and_then(|status| status.mode.as_ref())
+        .map(|mode| {
+            match mode {
+                crate::models::gui_core::GuiProxyMode::Global => "global",
+                crate::models::gui_core::GuiProxyMode::Rule => "rule",
+                crate::models::gui_core::GuiProxyMode::Direct => "direct",
+            }
+            .to_string()
+        });
+    let tun_enabled = cached
+        .as_ref()
+        .and_then(|snap| snap.tun.as_ref())
+        .is_some_and(|tun| tun.enabled);
+    let tun_healthy = cached
+        .as_ref()
+        .and_then(|snap| snap.tun.as_ref())
+        .is_some_and(|tun| tun.enabled && tun.healthy);
+    let system_proxy_enabled = cached
+        .as_ref()
+        .and_then(|snap| snap.connection.as_ref())
+        .and_then(|conn| conn.system_proxy.as_ref())
+        .is_some_and(|proxy| proxy.enabled);
+
+    let (active_connections, upload_total_bytes, download_total_bytes, traffic_sampled_at) =
+        if let Some(sample) = traffic {
+            (
+                sample.stats.active_sessions,
+                sample.stats.bytes_up,
+                sample.stats.bytes_down,
+                sample.sampled_at_unix_ms,
+            )
+        } else if let Some(conn) = cached.as_ref().and_then(|snap| snap.connection.as_ref()) {
+            (
+                conn.stats.active_sessions,
+                conn.stats.bytes_up,
+                conn.stats.bytes_down,
+                0,
+            )
+        } else {
+            (0, 0, 0, 0)
+        };
+
+    let sampled_at_unix_ms = cached
+        .as_ref()
+        .map(|snap| snap.sampled_at_unix_ms)
+        .unwrap_or(0)
+        .max(traffic_sampled_at);
+
+    znet_plugin_sandbox::sdk::RuntimeStatusSummary {
+        ready,
+        core_running,
+        proxy_mode,
+        tun_enabled,
+        tun_healthy,
+        system_proxy_enabled,
+        active_profile_name,
+        active_connections,
+        upload_total_bytes,
+        download_total_bytes,
+        sampled_at_unix_ms,
+    }
 }
 
 #[cfg(test)]

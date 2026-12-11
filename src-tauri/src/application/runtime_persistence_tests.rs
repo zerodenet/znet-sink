@@ -87,7 +87,7 @@ fn cold_restart_restores_runtime_history_and_checkpoint_revisions() {
             .unwrap();
         }
         let connection = rusqlite::Connection::open_with_flags(
-            dir.path().join("znet-sink.db"),
+            dir.path().join(crate::services::app_database::DATABASE_FILE),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
         .unwrap();

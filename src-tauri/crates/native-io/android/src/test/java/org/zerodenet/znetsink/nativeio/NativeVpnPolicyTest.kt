@@ -11,6 +11,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NativeVpnPolicyTest {
+    @Test
+    fun onlyExplicitWireModesAreAccepted() {
+        for (mode in listOf("all", "blacklist", "whitelist")) {
+            assertEquals(mode, NativeVpnPolicy.parseBypassMode(mode))
+        }
+        for (mode in listOf(null, "", "direct", "proxy", " ALL ", "Whitelist")) {
+            assertNull(NativeVpnPolicy.parseBypassMode(mode))
+        }
+    }
+
     private val sampleConfig = """{"route":{"final":{"type":"direct"}}}"""
 
     @Test

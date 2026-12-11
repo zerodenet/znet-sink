@@ -2121,7 +2121,7 @@ dependencies = [
 [[package]]
 name = "hysteria2"
 version = "2.12.2"
-source = "git+https://github.com/zerodenet/core.git?rev=0ed986312a56651a0f2d165451da8d0fa6ff30f8#0ed986312a56651a0f2d165451da8d0fa6ff30f8"
+source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
 dependencies = [
  "async-trait",
  "url",
@@ -2709,7 +2709,7 @@ dependencies = [
 [[package]]
 name = "mieru-config"
 version = "3.33.0"
-source = "git+https://github.com/zerodenet/core.git?rev=0ed986312a56651a0f2d165451da8d0fa6ff30f8#0ed986312a56651a0f2d165451da8d0fa6ff30f8"
+source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
 dependencies = [
  "serde",
 ]
@@ -4200,10 +4200,11 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.149"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83fc039473c5595ace860d8c4fafa220ff474b3fc6bfdb4293327f1a37e94d86"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash 0.2.0",
  "indexmap 2.14.0",
  "itoa",
  "memchr",
@@ -4365,7 +4366,7 @@ dependencies = [
 [[package]]
 name = "shadowsocks"
 version = "1.21.2"
-source = "git+https://github.com/zerodenet/core.git?rev=0ed986312a56651a0f2d165451da8d0fa6ff30f8#0ed986312a56651a0f2d165451da8d0fa6ff30f8"
+source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -4452,7 +4453,7 @@ dependencies = [
 [[package]]
 name = "socks5"
 version = "0.0.1"
-source = "git+https://github.com/zerodenet/core.git?rev=0ed986312a56651a0f2d165451da8d0fa6ff30f8#0ed986312a56651a0f2d165451da8d0fa6ff30f8"
+source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
 dependencies = [
  "zero-core",
  "zero-traits",
@@ -4653,6 +4654,14 @@ dependencies = [
  "pkg-config",
  "toml 0.8.2",
  "version-compare",
+]
+
+[[package]]
+name = "tailscale"
+version = "1.106.4"
+source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
+dependencies = [
+ "zero-traits",
 ]
 
 [[package]]
@@ -5548,7 +5557,7 @@ dependencies = [
 [[package]]
 name = "trojan"
 version = "0.10.6"
-source = "git+https://github.com/zerodenet/core.git?rev=0ed986312a56651a0f2d165451da8d0fa6ff30f8#0ed986312a56651a0f2d165451da8d0fa6ff30f8"
+source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
 dependencies = [
  "async-trait",
  "zero-core",
@@ -5735,7 +5744,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "vless"
 version = "26.3.27"
-source = "git+https://github.com/zerodenet/core.git?rev=0ed986312a56651a0f2d165451da8d0fa6ff30f8#0ed986312a56651a0f2d165451da8d0fa6ff30f8"
+source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5750,7 +5759,7 @@ dependencies = [
 [[package]]
 name = "vmess"
 version = "26.3.27"
-source = "git+https://github.com/zerodenet/core.git?rev=0ed986312a56651a0f2d165451da8d0fa6ff30f8#0ed986312a56651a0f2d165451da8d0fa6ff30f8"
+source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
 dependencies = [
  "zero-core",
  "zero-traits",
@@ -6622,7 +6631,7 @@ dependencies = [
 [[package]]
 name = "wireguard"
 version = "0.9.2"
-source = "git+https://github.com/zerodenet/core.git?rev=0ed986312a56651a0f2d165451da8d0fa6ff30f8#0ed986312a56651a0f2d165451da8d0fa6ff30f8"
+source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
 dependencies = [
  "base64 0.22.1",
  "zero-traits",
@@ -6936,8 +6945,8 @@ dependencies = [
 
 [[package]]
 name = "zero-api"
-version = "0.0.3-dev.202612050148"
-source = "git+https://github.com/zerodenet/core.git?rev=0ed986312a56651a0f2d165451da8d0fa6ff30f8#0ed986312a56651a0f2d165451da8d0fa6ff30f8"
+version = "0.0.3-dev.202612070823"
+source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
 dependencies = [
  "serde",
  "serde_json",
@@ -6946,8 +6955,8 @@ dependencies = [
 
 [[package]]
 name = "zero-config"
-version = "0.0.3-dev.202612050148"
-source = "git+https://github.com/zerodenet/core.git?rev=0ed986312a56651a0f2d165451da8d0fa6ff30f8#0ed986312a56651a0f2d165451da8d0fa6ff30f8"
+version = "0.0.3-dev.202612070823"
+source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
 dependencies = [
  "hysteria2",
  "ipnet",
@@ -6956,6 +6965,7 @@ dependencies = [
  "serde_json",
  "shadowsocks",
  "socks5",
+ "tailscale",
  "thiserror 1.0.69",
  "trojan",
  "vless",
@@ -6971,8 +6981,8 @@ dependencies = [
 
 [[package]]
 name = "zero-core"
-version = "0.0.3-dev.202612050148"
-source = "git+https://github.com/zerodenet/core.git?rev=0ed986312a56651a0f2d165451da8d0fa6ff30f8#0ed986312a56651a0f2d165451da8d0fa6ff30f8"
+version = "0.0.3-dev.202612070823"
+source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
 dependencies = [
  "async-trait",
  "zero-traits",
@@ -6980,8 +6990,8 @@ dependencies = [
 
 [[package]]
 name = "zero-router"
-version = "0.0.3-dev.202612050148"
-source = "git+https://github.com/zerodenet/core.git?rev=0ed986312a56651a0f2d165451da8d0fa6ff30f8#0ed986312a56651a0f2d165451da8d0fa6ff30f8"
+version = "0.0.3-dev.202612070823"
+source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
 dependencies = [
  "ipnet",
  "maxminddb",
@@ -6992,8 +7002,8 @@ dependencies = [
 
 [[package]]
 name = "zero-rule"
-version = "0.0.3-dev.202612050148"
-source = "git+https://github.com/zerodenet/core.git?rev=0ed986312a56651a0f2d165451da8d0fa6ff30f8#0ed986312a56651a0f2d165451da8d0fa6ff30f8"
+version = "0.0.3-dev.202612070823"
+source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
 dependencies = [
  "crc32fast",
  "fst",
@@ -7007,8 +7017,8 @@ dependencies = [
 
 [[package]]
 name = "zero-traits"
-version = "0.0.3-dev.202612050148"
-source = "git+https://github.com/zerodenet/core.git?rev=0ed986312a56651a0f2d165451da8d0fa6ff30f8#0ed986312a56651a0f2d165451da8d0fa6ff30f8"
+version = "0.0.3-dev.202612070823"
+source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
 dependencies = [
  "bytes",
 ]
@@ -7192,8 +7202,8 @@ dependencies = [
 
 [[package]]
 name = "ztls"
-version = "0.0.3-dev.202612050148"
-source = "git+https://github.com/zerodenet/core.git?rev=0ed986312a56651a0f2d165451da8d0fa6ff30f8#0ed986312a56651a0f2d165451da8d0fa6ff30f8"
+version = "0.0.3-dev.202612070823"
+source = "git+https://github.com/zerodenet/core.git?rev=7f733f915015074b2c630fecadc6416681cc0e02#7f733f915015074b2c630fecadc6416681cc0e02"
 dependencies = [
  "base64 0.22.1",
  "url",

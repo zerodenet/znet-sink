@@ -16,8 +16,9 @@
 		validateRemoteDnsInput,
 	} from '$lib/features/mobile-v2/state.svelte';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
-	import type { AppDnsConfig } from '$lib/types/app-config';
-	import type { DnsAddressFamilyPolicy, DnsMode } from '$lib/types/dns';
+	import type { AppDnsConfig } from '$lib/features/mobile-v2/settings-snapshot';
+	import type { DnsMode } from '$lib/features/mobile-v2/state.svelte';
+	import type { DnsAddressFamilyPolicy } from '$lib/types/dns';
 	import MobileSubHeader from '../shared/MobileSubHeader.svelte';
 
 	const CUSTOM_PRESET = '__custom__';

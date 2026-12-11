@@ -1,5 +1,19 @@
 import { expect, test } from '@playwright/test';
 
+test('empty live connections retain the bordered workspace and table headers', async ({page}, testInfo) => {
+  await page.setViewportSize({ width: 900, height: 650 });
+  await page.goto('/?panel=connections-shell&theme=dark&empty');
+  const workspace = page.locator('.connections-shell');
+  await expect(workspace).toHaveCSS('border-top-width', '1px');
+  await expect(workspace.getByRole('table', {name:'实时连接'}).getByRole('columnheader', {name:'目标地址'})).toBeVisible();
+  await expect(workspace.getByText('暂无活动连接', {exact:true})).toBeVisible();
+  await expect(workspace.locator('footer')).toContainText('显示 0 条');
+  const bounds = (await workspace.boundingBox())!;
+  const footer = (await workspace.locator('footer').boundingBox())!;
+  expect(bounds.y + bounds.height - footer.y - footer.height).toBeLessThan(2);
+  await page.screenshot({path:testInfo.outputPath('connections-live-empty.png'),animations:'disabled'});
+});
+
 for (const [width, height, theme] of [[1200, 800, 'light'], [900, 650, 'dark']] as const) {
   test(`desktop connection sample at ${width}px in ${theme}`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height });

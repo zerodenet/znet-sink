@@ -1,8 +1,8 @@
 //! System tray real-time upload/download speed presentation across all three
 //! desktop clients (macOS, Windows, Linux).
 //!
-//! - **macOS**: renders upload (`↑`, top) and download (`↓`, bottom) tightly
-//!   beside the tray icon with crisp monochrome typography (Pure Black on
+//! - **macOS**: renders upload (`↑`, top) and download (`↓`, bottom) as a
+//!   separate group beside the tray icon with crisp monochrome typography (Pure Black on
 //!   light/colorful bars, Pure White on dark bars, Pure White on Standby),
 //!   a vivid white-halo routing-mode status badge on the bottom-right corner
 //!   of the icon (double-ring for Combined Proxy + TUN), directional Core
@@ -44,11 +44,9 @@ pub(super) const RATE_CELL_HORIZONTAL_INSET: f64 = 2.0;
 pub(super) const RATE_FALLBACK_MARGIN_X: f64 = 10.0;
 #[cfg(any(target_os = "macos", test))]
 pub(super) const RATE_ICON_WIDTH: f64 = 18.0;
-/// Breathing room between the 18pt icon bounds and the `↑`/`↓` arrows so the
-/// bottom-right white-halo status dot never crowds the arrows while keeping
-/// the readout tightly paired with the icon.
+/// Space between the drawn logo and the start of the stacked rate readout.
 #[cfg(any(target_os = "macos", test))]
-pub(super) const RATE_ICON_TO_ARROW_GAP: f64 = 4.0;
+pub(super) const RATE_ICON_TO_ARROW_GAP: f64 = 12.0;
 /// Tight optical spacing between the `↑`/`↓` arrow glyph and the first digit
 /// so each row reads as one cohesive unit rather than two disconnected columns.
 #[cfg(any(target_os = "macos", test))]
@@ -115,10 +113,9 @@ pub(super) struct StackedRateLayout {
 
 /// Compute vertically centered, tightly icon-anchored coordinates for the
 /// four stacked speed fields (`↑`/`↓` arrow fields + left-aligned value fields)
-/// inside a status bar button of size `(bounds_width, bounds_height)`.
+/// inside a status bar button of height `bounds_height`.
 #[cfg(any(target_os = "macos", test))]
 pub(super) fn compute_stacked_layout(
-    bounds_width: f64,
     bounds_height: f64,
     image_right: Option<f64>,
     arrow_glyph_width: f64,
@@ -137,11 +134,7 @@ pub(super) fn compute_stacked_layout(
     // Position the arrow's visual left edge at `icon_right + RATE_ICON_TO_ARROW_GAP`,
     // and the value's visual left edge `RATE_ARROW_TO_VALUE_GAP` after the arrow's
     // visual right edge (overlapping the invisible 2pt NSTextField cell insets).
-    let total_visual_width = arrow_glyph + RATE_ARROW_TO_VALUE_GAP + value_glyph;
-    let total_frame_width = total_visual_width + RATE_CELL_HORIZONTAL_INSET * 2.0;
-    let desired_arrow_x = icon_right + RATE_ICON_TO_ARROW_GAP - RATE_CELL_HORIZONTAL_INSET;
-    let max_arrow_x = (bounds_width - total_frame_width).max(0.0);
-    let arrow_x = desired_arrow_x.min(max_arrow_x).max(0.0);
+    let arrow_x = icon_right + RATE_ICON_TO_ARROW_GAP - RATE_CELL_HORIZONTAL_INSET;
     let value_x = arrow_x + arrow_glyph + RATE_ARROW_TO_VALUE_GAP;
 
     let total_block_height = RATE_LINE_STEP + RATE_FIELD_HEIGHT;

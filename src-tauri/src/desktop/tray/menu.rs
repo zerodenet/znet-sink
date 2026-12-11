@@ -118,8 +118,7 @@ pub(crate) fn install(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Er
         .try_state::<crate::state::app_state::AppState>()
         .and_then(|state| {
             state
-                .app_config()
-                .lock()
+                .get_app_config()
                 .ok()
                 .map(|cfg| cfg.ui.tray_rate_enabled)
         })

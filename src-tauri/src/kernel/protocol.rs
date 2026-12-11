@@ -70,7 +70,7 @@ pub(crate) fn response_timeout_from_options(
 
 /// Send a bare `ping` frame.
 pub async fn ping(options: Option<CoreIpcOptions>) -> AppResult<CoreCallResult> {
-    request(json!({ "type": "ping" }), options).await
+    request_single_shot(json!({ "type": "ping" }), options).await
 }
 
 /// Send a `query` frame with the given request payload.
@@ -148,18 +148,27 @@ pub(crate) async fn request_single_shot(
     {
         let endpoint = endpoint_from_options(options.as_ref())?;
         let timeout = timeout_from_options(options.as_ref())?;
-        let (frame, id) = ensure_request_id(frame)?;
-        let bytes = transport::serialize_frame(&frame)?;
-        let target = endpoint.clone();
-        let response = tauri::async_runtime::spawn_blocking(move || {
-            transport::send_json_line_request(target, bytes, timeout)
-        })
-        .await
-        .map_err(|error| AppError::internal(format!("IPC request worker failed: {error}")))?;
-        let response =
-            response.and_then(|value| validate_response_id(&value, id.as_ref()).map(|_| value));
-        Ok(CoreCallResult::from_core_result(endpoint, id, response))
+        request_single_shot_bound(frame, endpoint, timeout).await
     }
+}
+
+#[cfg(not(target_os = "android"))]
+pub(crate) async fn request_single_shot_bound(
+    frame: Value,
+    endpoint: CoreEndpoint,
+    timeout: Duration,
+) -> AppResult<CoreCallResult> {
+    let (frame, id) = ensure_request_id(frame)?;
+    let bytes = transport::serialize_frame(&frame)?;
+    let target = endpoint.clone();
+    let response = tauri::async_runtime::spawn_blocking(move || {
+        transport::send_json_line_request(target, bytes, timeout)
+    })
+    .await
+    .map_err(|error| AppError::internal(format!("IPC request worker failed: {error}")))?;
+    let response =
+        response.and_then(|value| validate_response_id(&value, id.as_ref()).map(|_| value));
+    Ok(CoreCallResult::from_core_result(endpoint, id, response))
 }
 
 async fn request_with_response_timeout(

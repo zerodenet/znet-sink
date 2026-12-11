@@ -188,9 +188,13 @@ async fn page_sdk_execute(
                 .managed_subscription_input_with_lease(&plugin_id, &lease, call)?;
             let auth_binding = binding.clone();
             let auth_lease = lease.clone();
-            crate::services::subscription::apply_managed_authorized(app.clone(), input, move || {
-                auth_binding.check_lease(&auth_lease, Some(&permission))
-            })
+            let state = app.state::<AppState>().inner().clone();
+            crate::services::proxy_config::apply_managed_config(
+                &state,
+                Some(&app),
+                input,
+                move || auth_binding.check_lease(&auth_lease, Some(&permission)),
+            )
             .await
             .and_then(|value| {
                 serde_json::to_value(value)
@@ -205,9 +209,10 @@ async fn page_sdk_execute(
             let auth_binding = binding.clone();
             let auth_lease = lease.clone();
             let work_app = app.clone();
-            blocking(app.clone(), move |_| {
-                crate::services::subscription::update_managed_metadata_authorized(
-                    work_app,
+            blocking(app.clone(), move |state| {
+                crate::services::proxy_config::update_managed_metadata(
+                    state,
+                    Some(&work_app),
                     input,
                     move || auth_binding.check_lease(&auth_lease, Some(&permission)),
                 )
@@ -226,9 +231,10 @@ async fn page_sdk_execute(
             let auth_binding = binding.clone();
             let auth_lease = lease.clone();
             let work_app = app.clone();
-            blocking(app.clone(), move |_| {
-                crate::services::subscription::complete_managed_sync_authorized(
-                    work_app,
+            blocking(app.clone(), move |state| {
+                crate::services::proxy_config::complete_managed_sync(
+                    state,
+                    Some(&work_app),
                     input,
                     move || auth_binding.check_lease(&auth_lease, Some(&permission)),
                 )
@@ -246,11 +252,13 @@ async fn page_sdk_execute(
                 .managed_subscription_removal_with_lease(&lease, call)?;
             let auth_binding = binding.clone();
             let auth_lease = lease.clone();
-            crate::services::subscription::remove_managed_authorized(
-                app.clone(),
-                id,
-                remove_config,
-                plugin_id.clone(),
+            let state = app.state::<AppState>().inner().clone();
+            let _ = remove_config;
+            crate::services::proxy_config::remove_managed_config(
+                &state,
+                Some(&app),
+                &id,
+                &plugin_id,
                 move || auth_binding.check_lease(&auth_lease, Some(&permission)),
             )
             .await
@@ -267,8 +275,7 @@ async fn page_sdk_execute(
             let use_plugin = plugin_id.clone();
             blocking(app.clone(), move |state| {
                 use_binding.check_lease(&use_lease, Some(&use_request))?;
-                let network_proxy =
-                    crate::configuration::preferences::plugin_network_proxy_url(state);
+                let network_proxy = crate::services::system_proxy::plugin_network_proxy_url(state);
                 let value = state.plugins().sdk_call_with_lease(
                     state.capabilities(),
                     &use_plugin,
@@ -361,62 +368,20 @@ pub async fn plugins_page_protected_load(
         }
         let state = app.state::<AppState>();
         binding.check_lease(&lease, Some(&request))?;
-        crate::configuration::preferences::require_capture_compatible(
+        let outcome = crate::configuration::runtime_apply::apply_protected(
             state.inner(),
             &content,
-            None,
+            lease.host_lease(),
         )
         .await?;
-        let content = crate::services::rule_overlay::compose_effective_config_for(
-            state.inner(),
-            &content,
-            None,
-        )?;
-        let options = {
-            let config = crate::services::common::lock(state.app_config(), "app_config")?;
-            crate::services::core_config::ipc_options_from_app_config(&config.core)
-        };
-        crate::kernel::zero::ZeroAdapter::new()
-            .validate_config(content.clone(), options.clone())
-            .await?;
-        binding.check_lease(&lease, Some(&request))?;
-        let endpoint = crate::kernel::protocol::endpoint_from_options(Some(&options))?;
-        let _config_apply_guard = state.runtime_host().lock_config_apply().await;
-        let suspended = state
-            .runtime_host()
-            .suspend_managed_http_proxy_if_changing(Some(endpoint.path.as_str()), &content);
-        let identity = match crate::configuration::apply::apply_authorized_for(
-            lease.host_lease(),
-            znet_client_core::capability::Permission::new(
-                "runtime.protected.load",
-                "active-runtime",
-            ),
-            content.clone(),
-            options,
-        )
-        .await
-        {
-            Ok(identity) => identity,
-            Err(error) => {
-                state
-                    .runtime_host()
-                    .restore_suspended_managed_http_proxy(suspended, &error);
-                return Err(error);
-            }
-        };
-        state.runtime_host().update_managed_http_proxy_for_endpoint(
-            &endpoint.path,
-            Some(identity.core_instance_id.as_str()),
-            None,
-            &content,
-        );
         binding.check_lease(&lease, Some(&request))?;
         state
             .plugins()
             .page_check(state.capabilities(), &document_review)?;
         Ok(serde_json::json!({
-            "state": "applied", "coreInstanceId": identity.core_instance_id,
-            "configRevision": identity.config_revision,
+            "state": "applied",
+            "coreInstanceId": outcome.core_instance_id,
+            "configRevision": outcome.config_revision,
         }))
     }
     .await;

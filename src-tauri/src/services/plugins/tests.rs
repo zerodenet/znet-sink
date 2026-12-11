@@ -20,9 +20,7 @@ struct ExternalPluginBootstrap {
 }
 
 struct ExternalManagedAcceptanceStore {
-    dir: std::path::PathBuf,
-    profiles: Vec<crate::models::proxy_config::ProxyConfigProfile>,
-    subscriptions: Vec<crate::models::subscription::SubscriptionProfile>,
+    state: crate::state::app_state::AppState,
     apply_count: usize,
     metadata_update_count: usize,
     sync_complete_count: usize,
@@ -31,10 +29,10 @@ struct ExternalManagedAcceptanceStore {
 
 impl ExternalManagedAcceptanceStore {
     fn new(dir: std::path::PathBuf) -> Self {
+        let state = crate::state::app_state::AppState::open_in_dir(&dir)
+            .expect("open isolated v2 acceptance store");
         Self {
-            dir,
-            profiles: Vec::new(),
-            subscriptions: Vec::new(),
+            state,
             apply_count: 0,
             metadata_update_count: 0,
             sync_complete_count: 0,
@@ -44,64 +42,67 @@ impl ExternalManagedAcceptanceStore {
 
     fn seed_manual_collision(
         &mut self,
-        input: &crate::models::subscription::ManagedSubscriptionApply,
+        input: &crate::models::proxy_config::ManagedConfigApplyInput,
     ) {
-        if !self.profiles.is_empty() || !self.subscriptions.is_empty() {
+        if !self.state.get_proxy_configs().unwrap().is_empty() {
             return;
         }
-        self.profiles
-            .push(crate::models::proxy_config::ProxyConfigProfile {
-                policy_selections: Default::default(),
-                id: "manual-config".into(),
-                name: "Manual active".into(),
-                kernel: "zero".into(),
-                format: "json".into(),
-                path: None,
-                content: Some(serde_json::json!({"outbounds": []})),
-                active: true,
-                managed_source: None,
-                preserve_rules: None,
-                prefer_profile_dns: None,
-                updated_at_unix_ms: 1,
-                created_at_unix_ms: 1,
-                capabilities: Default::default(),
-            });
-        self.subscriptions
-            .push(crate::models::subscription::SubscriptionProfile {
+        let mut manual = crate::models::proxy_config::ProxyConfig {
+            preserve_rules: None,
+            prefer_profile_dns: None,
+            id: "manual-config".into(),
+            name: format!(
+                "{} / {}",
+                input.source_name.as_deref().unwrap_or("source"),
+                input.name
+            ),
+            position: 0,
+            content: Some(serde_json::json!({"outbounds": []})),
+            subscription: Some(crate::models::proxy_config::SubscriptionOptions {
+                use_proxy: None,
+                last_resolved_user_agent: None,
+                pending_apply: None,
                 node_filter: None,
                 website_url: None,
-                decrypt_password: None,
-                has_decrypt_password: false,
-                reload_after_update: None,
                 probe_after_update: None,
                 send_device_id: None,
-                preserve_rules: None,
-                prefer_profile_dns: None,
                 fetch_site_icon: None,
                 site_icon_data_url: None,
-                id: "manual-subscription".into(),
-                name: format!("{} / {}", input.source_name, input.subscription_name),
-                url: input.provider_id.clone(),
+                decrypt_secret: None,
+                has_decrypt_secret: false,
+                url: input.url.clone(),
                 enabled: true,
-                kernel: "zero".into(),
-                format: input.format.clone(),
-                target_proxy_config_id: Some("manual-config".into()),
-                managed_source: None,
-                policy_selections: Default::default(),
-                update_interval_secs: None,
+                reload_after_update: true,
+                update_interval_secs: 0,
+                format: crate::models::proxy_config::SubscriptionFormat::parse(Some(&input.format)),
                 user_agent: None,
-                last_resolved_user_agent: None,
-                use_proxy: None,
+                etag: None,
+                last_modified: None,
+                content_sha256: None,
+                last_updated_at_unix_ms: None,
+                last_checked_at_unix_ms: None,
+                last_error: None,
                 node_count: None,
                 upload_bytes: None,
                 download_bytes: None,
                 used_bytes: None,
                 total_bytes: None,
                 expire_at_unix_ms: None,
-                updated_at_unix_ms: 1,
-                last_sync_at_unix_ms: None,
-                last_error: None,
-            });
+            }),
+            selections: Default::default(),
+            rule_sets: Vec::new(),
+            endpoint_preferences: Default::default(),
+            managed_source: None,
+            revision: 1,
+            created_at_unix_ms: 1,
+            updated_at_unix_ms: 1,
+            capabilities: Default::default(),
+        };
+        self.state
+            .db()
+            .upsert_proxy_config(&mut manual, None, true)
+            .unwrap();
+        self.state.sync_memory_from_db().unwrap();
     }
 }
 const SEED: [u8; 32] = [17; 32];
@@ -172,6 +173,7 @@ fn setup_component_with_configuration(
             source: source.into(),
         }],
         pages: Vec::new(),
+        widgets: Vec::new(),
     };
     let bytes = package::sign(&serde_json::to_vec(&payload).unwrap(), &SEED).unwrap();
     let directory = Directory {
@@ -568,21 +570,20 @@ fn external_local_package_import_runs_in_vm_when_requested() {
                                 );
                                 let mut store = store.lock().unwrap();
                                 store.seed_manual_collision(&managed);
-                                let (profiles, subscriptions, committed) =
-                                    crate::services::subscription::apply_managed_to_acceptance_store(
-                                        &store.dir,
-                                        store.profiles.clone(),
-                                        store.subscriptions.clone(),
+                                let committed = tauri::async_runtime::block_on(
+                                    crate::services::proxy_config::apply_managed_config(
+                                        &store.state,
+                                        None,
                                         managed,
+                                        || Ok(()),
+                                    ),
+                                )
+                                .unwrap_or_else(|error| {
+                                    panic!(
+                                        "managed subscription acceptance apply failed for {:?}: {} ({}) {:?}",
+                                        managed_debug, error.message, error.code, error.details
                                     )
-                                    .unwrap_or_else(|error| {
-                                        panic!(
-                                            "managed subscription acceptance apply failed for {:?}: {} ({}) {:?}",
-                                            managed_debug, error.message, error.code, error.details
-                                        )
-                                    });
-                                store.profiles = profiles;
-                                store.subscriptions = subscriptions;
+                                });
                                 store.apply_count += 1;
                                 store.managed_subscription_id = Some(committed.id.clone());
                                 return serde_json::to_value(committed).map_err(|_| {
@@ -608,11 +609,12 @@ fn external_local_package_import_runs_in_vm_when_requested() {
                                         znet_plugin_sandbox::contract::Error::PermissionDenied
                                     })?;
                                 let mut store = store.lock().unwrap();
-                                let (subscriptions, committed) =
-                                    crate::services::subscription::update_managed_metadata_in_acceptance_store(
-                                        &store.dir,
-                                        store.subscriptions.clone(),
+                                let committed =
+                                    crate::services::proxy_config::update_managed_metadata(
+                                        &store.state,
+                                        None,
                                         input,
+                                        || Ok(()),
                                     )
                                     .map_err(|error| {
                                         eprintln!(
@@ -621,7 +623,6 @@ fn external_local_package_import_runs_in_vm_when_requested() {
                                         );
                                         znet_plugin_sandbox::contract::Error::PermissionDenied
                                     })?;
-                                store.subscriptions = subscriptions;
                                 store.metadata_update_count += 1;
                                 return serde_json::to_value(committed).map_err(|_| {
                                     znet_plugin_sandbox::contract::Error::InvalidOutput
@@ -634,12 +635,13 @@ fn external_local_package_import_runs_in_vm_when_requested() {
                                     .managed_subscription_sync_complete_with_lease(&dispatch_plugin, lease, call)
                                     .map_err(|_| znet_plugin_sandbox::contract::Error::PermissionDenied)?;
                                 let mut store = store.lock().unwrap();
-                                let (subscriptions, committed) =
-                                    crate::services::subscription::complete_managed_sync_in_acceptance_store(
-                                        &store.dir, &store.subscriptions, input,
+                                let committed =
+                                    crate::services::proxy_config::complete_managed_sync(
+                                        &store.state,
+                                        None,
+                                        input,
                                         || lease.check(Some(&request)).map_err(super::io::failure),
                                     ).map_err(|_| znet_plugin_sandbox::contract::Error::PermissionDenied)?;
-                                store.subscriptions = subscriptions;
                                 store.sync_complete_count += 1;
                                 return serde_json::to_value(committed)
                                     .map_err(|_| znet_plugin_sandbox::contract::Error::InvalidOutput);
@@ -749,7 +751,7 @@ fn external_local_package_import_runs_in_vm_when_requested() {
                 usage_error, "null",
                 "real Connect usage refresh reported an error"
             );
-            let mut store = store.lock().unwrap();
+            let store = store.lock().unwrap();
             assert_eq!(
                 store.apply_count, 1,
                 "not_modified content must not reapply the managed configuration"
@@ -759,68 +761,61 @@ fn external_local_package_import_runs_in_vm_when_requested() {
                 "scheduled usage refresh must remain independent of content changes"
             );
             assert_eq!(store.sync_complete_count, 1);
-            assert_eq!(store.profiles.len(), 2);
-            assert_eq!(store.subscriptions.len(), 2);
-            let manual_profile = store
-                .profiles
-                .iter()
-                .find(|profile| profile.id == "manual-config")
-                .unwrap();
-            assert!(manual_profile.active);
+            let configs = store.state.get_proxy_configs().unwrap();
+            assert_eq!(configs.len(), 2);
+            assert_eq!(
+                store
+                    .state
+                    .get_app_config()
+                    .unwrap()
+                    .active_proxy_config_id
+                    .as_deref(),
+                Some("manual-config")
+            );
+            let manual_profile = configs.iter().find(|p| p.id == "manual-config").unwrap();
             assert!(manual_profile.managed_source.is_none());
-            let manual_subscription = store
-                .subscriptions
-                .iter()
-                .find(|subscription| subscription.id == "manual-subscription")
-                .unwrap();
-            assert!(manual_subscription.managed_source.is_none());
             let managed_id = store.managed_subscription_id.clone().unwrap();
-            let managed = store
-                .subscriptions
-                .iter()
-                .find(|subscription| subscription.id == managed_id)
-                .unwrap();
-            assert_eq!(managed.used_bytes, Some(375));
-            assert_eq!(managed.total_bytes, Some(1000));
-            assert_eq!(managed.expire_at_unix_ms, Some(1_800_000_000_000));
+            let managed = configs.iter().find(|p| p.id == managed_id).unwrap();
+            let sub = managed.subscription.as_ref().unwrap();
+            assert_eq!(sub.used_bytes, Some(375));
+            assert_eq!(sub.total_bytes, Some(1000));
+            assert_eq!(sub.expire_at_unix_ms, Some(1_800_000_000_000));
             assert_eq!(
                 managed.managed_source.as_ref().unwrap().plugin_id,
                 plugin_id
             );
-            let managed_config = store
-                .profiles
-                .iter()
-                .find(|profile| {
-                    managed.target_proxy_config_id.as_deref() == Some(profile.id.as_str())
-                })
-                .unwrap();
-            assert!(!managed_config.active);
 
-            let wrong_owner = crate::services::subscription::remove_managed_from_acceptance_store(
-                &store.dir,
-                store.profiles.clone(),
-                store.subscriptions.clone(),
-                &managed_id,
-                "org.example.foreign",
+            let wrong_owner = tauri::async_runtime::block_on(
+                crate::services::proxy_config::remove_managed_config(
+                    &store.state,
+                    None,
+                    &managed_id,
+                    "org.example.foreign",
+                    || Ok(()),
+                ),
             )
             .unwrap_err();
             assert_eq!(wrong_owner.code, "conflict");
-            let (profiles, subscriptions) =
-                crate::services::subscription::remove_managed_from_acceptance_store(
-                    &store.dir,
-                    store.profiles.clone(),
-                    store.subscriptions.clone(),
-                    &managed_id,
-                    &plugin_id,
-                )
-                .expect("remove managed subscription with exact package owner");
-            store.profiles = profiles;
-            store.subscriptions = subscriptions;
-            assert_eq!(store.profiles.len(), 1);
-            assert_eq!(store.subscriptions.len(), 1);
-            assert_eq!(store.profiles[0].id, "manual-config");
-            assert!(store.profiles[0].active);
-            assert_eq!(store.subscriptions[0].id, "manual-subscription");
+            tauri::async_runtime::block_on(crate::services::proxy_config::remove_managed_config(
+                &store.state,
+                None,
+                &managed_id,
+                &plugin_id,
+                || Ok(()),
+            ))
+            .expect("remove managed subscription with exact package owner");
+            let remaining = store.state.get_proxy_configs().unwrap();
+            assert_eq!(remaining.len(), 1);
+            assert_eq!(remaining[0].id, "manual-config");
+            assert_eq!(
+                store
+                    .state
+                    .get_app_config()
+                    .unwrap()
+                    .active_proxy_config_id
+                    .as_deref(),
+                Some("manual-config")
+            );
         }
     }
 
@@ -866,6 +861,7 @@ fn unpublished_local_package_uses_embedded_publisher_trust_and_survives_restart(
             kind: package::PageKind::Management,
             html: "<!doctype html><button>Sign in</button>".into(),
         }],
+        widgets: Vec::new(),
     };
     let bytes = package::sign_with_registration(
         &serde_json::to_vec(&payload).unwrap(),
@@ -945,6 +941,7 @@ fn legacy_local_package_uses_cached_key_without_marketplace_surface_ceiling() {
             kind: package::PageKind::Management,
             html: "<!doctype html><button>Sign in</button>".into(),
         }],
+        widgets: Vec::new(),
     };
     let bytes = package::sign(&serde_json::to_vec(&payload).unwrap(), &SEED).unwrap();
     let directory = Directory {
@@ -1098,7 +1095,7 @@ fn managed_sync_completion_derives_plugin_identity_and_obeys_revocation() {
         )
         .unwrap();
     assert_eq!(prepared.input.plugin_id, "org.example.plugin");
-    assert_eq!(prepared.input.revision, "rev-2");
+    assert_eq!(prepared.input.revision.as_deref(), Some("rev-2"));
     let mut forged = call();
     forged.arguments["pluginId"] = serde_json::json!("another-plugin");
     assert!(host
@@ -1263,6 +1260,7 @@ fn verified_install_upgrade_preserves_compatible_consent_and_invalid_bytes_prese
             source: source.into(),
         }],
         pages: Vec::new(),
+        widgets: Vec::new(),
     };
     let bytes = package::sign(&serde_json::to_vec(&payload).unwrap(), &SEED).unwrap();
     assert!(host
@@ -1324,6 +1322,7 @@ fn removing_a_declared_permission_retracts_its_grant_and_preserves_enabled_inten
             source: source.into(),
         }],
         pages: Vec::new(),
+        widgets: Vec::new(),
     };
     let bytes = package::sign(&serde_json::to_vec(&payload).unwrap(), &SEED).unwrap();
     let review = host
@@ -1379,6 +1378,7 @@ fn unchanged_permission_upgrade_keeps_a_stopped_component_stopped() {
             source: source.into(),
         }],
         pages: Vec::new(),
+        widgets: Vec::new(),
     };
     let bytes = package::sign(&serde_json::to_vec(&payload).unwrap(), &SEED).unwrap();
     let next = host
@@ -1476,6 +1476,7 @@ fn permission_expanding_upgrade_requires_package_specific_confirmation() {
             source: source.into(),
         }],
         pages: Vec::new(),
+        widgets: Vec::new(),
     };
     let bytes = package::sign(&serde_json::to_vec(&payload).unwrap(), &SEED).unwrap();
     let review = host
@@ -1538,6 +1539,7 @@ fn enabled_startup_hook_restores_consent_and_atomically_updates_opaque_state() {
         version: "1.0.0".into(),
         components: vec![SourceComponent { manifest, source }],
         pages: Vec::new(),
+        widgets: Vec::new(),
     };
     let bytes = package::sign(&serde_json::to_vec(&payload).unwrap(), &SEED).unwrap();
     let directory = Directory {

@@ -134,6 +134,7 @@ fn desktop_commands_are_gated_while_local_drafts_are_available() {
         "gui_tun_enable",
         "gui_disconnect",
         "kernel_install_version",
+        "kernel_switch_executable",
         "platform_open_path",
         "tray_update_status",
     ] {
@@ -221,6 +222,7 @@ fn android_admits_native_vpn_runtime_commands_while_denying_desktop_only_command
         "core_get_runtime",
         "system_proxy_reset",
         "kernel_install_version",
+        "kernel_switch_executable",
         "tray_update_status",
         "app_install_update",
         "platform_open_path",

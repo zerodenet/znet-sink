@@ -19,9 +19,10 @@ test('WireGuard DNS detour is editable and persists as a global client DNS edit'
   const saved = page.getByLabel('保存结果');
   await expect(saved).toContainText('"dns"');
   const result = JSON.parse((await saved.textContent())!);
-  expect(result.changes.dns.config.servers['wg-a-dns']).toMatchObject({ detour: 'wg-a', port: 5353 });
-  expect(result.changes.dns.config.dispatch[0].server).toBe('wg-a-dns');
-  expect(Object.keys(result.changes)).toEqual(['dns']);
+  expect(result.dns.servers['wg-a-dns']).toMatchObject({ detour: 'wg-a', port: 5353 });
+  expect(result.dns.dispatch[0].server).toBe('wg-a-dns');
+  expect(result.systemProxy).toEqual({ tun: { dnsHijack: false } });
+  expect(Object.keys(result).sort()).toEqual(['dns', 'systemProxy']);
 });
 
 test('missing concrete detours still block save', async ({ page }) => {
@@ -84,14 +85,175 @@ test('DNS dispatch can select client-managed and subscription rule sets and save
   await dialog.getByRole('button', { name: 'DNS 分流条件类型' }).click();
   await page.getByRole('option', { name: '规则集', exact: true }).click();
   await dialog.getByRole('button', { name: 'DNS 分流规则集' }).click();
-  await expect(page.getByRole('option', { name: '订阅媒体 · 订阅 · subscription-media', exact: true })).toBeVisible();
+  await expect(page.getByRole('option', { name: '订阅媒体 · 远端 · subscription-media', exact: true })).toBeVisible();
   await expect(page.getByRole('option', { name: '办公域名 · 本地 · gui-common-office', exact: true })).toBeVisible();
   await page.getByRole('option', { name: '中国大陆域名 · 内置 · gui-common-domestic', exact: true }).click();
   await expect(dialog.getByText('DNS 引用不依赖公共路由规则开关。', { exact: false })).toBeVisible();
   await expect(dialog.getByRole('button', { name: '管理规则集', exact: true })).toBeVisible();
   await dialog.getByRole('button', { name: '添加分流', exact: true }).click();
   await page.getByRole('button', { name: '保存并应用', exact: true }).click();
+  await expect(page.getByLabel('保存结果')).toContainText('gui-common-domestic');
   const saved = JSON.parse((await page.getByLabel('保存结果').textContent())!);
-  expect(saved.changes.dns.config.dispatch[1].condition).toEqual({ type: 'rule_set', tag: 'gui-common-domestic' });
-  expect(Object.keys(saved.changes)).toEqual(['dns']);
+  expect(saved.dns.dispatch[1].condition).toEqual({ type: 'rule_set', tag: 'gui-common-domestic' });
+  expect(Object.keys(saved).sort()).toEqual(['dns', 'systemProxy']);
+});
+
+for (const extra of ['', '&failed-groups', '&mode=target-read-failure']) {
+  test('local DNS endpoints are selectable before the long proxy list ' + (extra || 'with all sources'), async ({ page }) => {
+    await page.goto('/?panel=dns&dns-endpoints' + extra);
+    await page.getByRole('button', {name:'编辑 wg-a-dns', exact:true}).click();
+    const dialog = page.getByRole('dialog');
+    const trigger = dialog.getByRole('button', {name:'DNS 上游经由出站'});
+    await trigger.click();
+    const endpoint = page.getByRole('option', {name:'端点 · Starters',exact:true});
+    await expect(endpoint).toBeInViewport();
+    await expect(page.getByRole('option', {name:/Starters/})).toHaveCount(1);
+    await expect(page.getByRole('option', {name:/Listen-only/})).toHaveCount(0);
+    await endpoint.click();
+    await expect(trigger).toContainText('端点 · Starters');
+    await dialog.getByRole('button', {name:'保存修改', exact:true}).click();
+    await expect(page.getByText(/dog-sub.*自带 DNS/).first()).toBeVisible();
+    await page.getByRole('button', {name:'保存客户端默认 DNS',exact:true}).click();
+    const saved = page.getByLabel('保存结果');
+    await expect(saved).toContainText('"detour":"Starters"');
+    expect(JSON.parse((await saved.textContent())!).dns.servers['wg-a-dns']).toMatchObject({host:'192.168.1.180',port:53,detour:'Starters'});
+  });
+}
+
+test('C4 DNS capability limitations are collapsed as notes, include Chinese fallbacks, and never block UDP/DoH save', async ({ page }) => {
+  await page.goto('/?panel=dns&dns-endpoints&dns-limitations', { waitUntil: 'domcontentloaded' });
+  const notes = page.getByTestId('dns-capability-notes');
+  await expect(notes).toBeVisible();
+  await expect(notes).not.toHaveAttribute('open', '');
+  await expect(notes).toContainText('内核 DNS 能力与边界说明（5 项，非当前错误）');
+
+  // Ordinary UDP split dispatch stays savable even with all 4 limitations + unknown code present
+  const save = page.getByRole('button', { name: '保存客户端默认 DNS', exact: true });
+  await expect(save).toBeEnabled();
+
+  // Expanding reveals categorized Chinese descriptions, suggestions, and raw codes
+  await notes.locator('summary').click();
+  await expect(notes).toHaveAttribute('open', '');
+  await expect(notes).toContainText('DoQ 上游暂不支持指定出口');
+  await expect(notes).toContainText('系统解析器由操作系统选择出口');
+  await expect(notes).toContainText('ECH 握手内层主机名不可还原');
+  await expect(notes).toContainText('应用自带加密 DNS 可能绕过本机劫持');
+  await expect(notes).toContainText('内核声明的附加 DNS 能力边界');
+  await expect(notes).toContainText('dns_future_unknown_code');
+  await expect(notes.getByRole('button', { name: '复制原始诊断码', exact: true })).toBeVisible();
+
+  // Toggling DNS hijack reveals contextual takeover note
+  await page.getByRole('switch', { name: 'DNS 劫持', exact: true }).click();
+  await expect(page.getByText(/应用或浏览器自带的 DoH\/DoT\/DoQ 查询会绕过本机 53 端口劫持/)).toBeVisible();
+
+  // Contextual hints inside server dialog for system and DoQ
+  await page.getByRole('button', { name: '新增', exact: true }).first().click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'DNS 服务器协议' }).click();
+  await page.getByRole('option', { name: 'system', exact: true }).click();
+  await expect(dialog).toContainText('系统解析器由操作系统选择出口');
+  await dialog.getByRole('button', { name: 'DNS 服务器协议' }).click();
+  await page.getByRole('option', { name: 'DoQ', exact: true }).click();
+  await expect(dialog).toContainText('当前内核不支持 DoQ 经指定出口转发');
+  await dialog.getByRole('button', { name: '取消', exact: true }).click();
+});
+
+test('C3 proxy-scoped DNS editing, dry-run/live query, safe server removal, and protocol switch prompt', async ({ page }) => {
+  // 1. Open in proxy scope for dog-sub (which has its own alidns)
+  await page.goto('/?panel=dns&dns-endpoints&scope=proxy', { waitUntil: 'domcontentloaded' });
+  const scopeGroup = page.getByRole('group', { name: 'DNS 配置作用域' });
+  await expect(scopeGroup.getByRole('button', { name: '当前代理配置「dog-sub」', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByText('TUN DNS 劫持（全局应用开关）')).toBeVisible();
+  await expect(page.getByRole('button', { name: '恢复继承客户端默认', exact: true })).toBeVisible();
+
+  // Add internal server office -> 192.168.1.180:53 via Starters
+  await page.getByRole('button', { name: '新增', exact: true }).first().click();
+  const serverDialog = page.getByRole('dialog');
+  await serverDialog.getByLabel('服务器名称', { exact: true }).fill('office');
+  await serverDialog.getByLabel('Host', { exact: true }).fill('192.168.1.180');
+  await serverDialog.getByRole('button', { name: 'DNS 上游经由出站' }).click();
+  await page.getByRole('option', { name: '端点 · Starters', exact: true }).click();
+
+  // Protocol switch to DoQ with detour prompts before dropping detour; keeping keeps detour intact
+  await serverDialog.getByRole('button', { name: 'DNS 服务器协议' }).click();
+  await page.getByRole('option', { name: 'DoQ', exact: true }).click();
+  await expect(serverDialog.getByTestId('dns-type-switch-confirm')).toBeVisible();
+  await serverDialog.getByRole('button', { name: '保持原协议', exact: true }).click();
+  await expect(serverDialog.getByTestId('dns-type-switch-confirm')).toHaveCount(0);
+  await serverDialog.getByRole('button', { name: '添加服务器', exact: true }).click();
+
+  // Add split dispatch rule: corp.internal -> office
+  await page.getByRole('button', { name: '新增 DNS 分流', exact: true }).click();
+  const dispatchDialog = page.getByRole('dialog');
+  await dispatchDialog.locator('textarea').fill('corp.internal');
+  await dispatchDialog.getByRole('button', { name: '分流 DNS 服务器' }).click();
+  await page.getByRole('option', { name: 'office', exact: true }).click();
+  await dispatchDialog.getByRole('button', { name: '添加分流', exact: true }).click();
+
+  // Dry-run test: internal domain hits office via Starters; external hits alidns direct
+  const tester = page.getByTestId('dns-query-tester');
+  await tester.getByLabel('试算或查询域名').fill('git.corp.internal');
+  await tester.getByRole('button', { name: '本地试算', exact: true }).click();
+  await expect(tester.getByTestId('dns-dry-run-result')).toContainText('草稿试算');
+  await expect(tester.getByTestId('dns-dry-run-result')).toContainText('office');
+  await expect(tester.getByTestId('dns-dry-run-result')).toContainText('经由 Starters');
+
+  await tester.getByLabel('试算或查询域名').fill('www.baidu.com');
+  await tester.getByRole('button', { name: '本地试算', exact: true }).click();
+  await expect(tester.getByTestId('dns-dry-run-result')).toContainText('alidns');
+  await expect(tester.getByTestId('dns-dry-run-result')).toContainText('直接连接');
+
+  // Safe server removal: shows references, cancel keeps original draft intact
+  await page.getByRole('button', { name: '删除 office', exact: true }).click();
+  const removeDialog = page.getByRole('dialog', { name: '删除 DNS 服务器「office」？' });
+  await expect(removeDialog).toBeVisible();
+  await expect(removeDialog).toContainText('分流规则 #1');
+  await removeDialog.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(page.getByRole('button', { name: '删除 office', exact: true })).toBeVisible();
+
+  // Adding a detoured server automatically expands Advanced Options and requires a direct node_server
+  await expect(page.getByText(/存在通过出站转发的 DNS 上游，必须选择一个直连的节点解析服务器/)).toBeVisible();
+  await page.getByRole('button', { name: '节点解析服务器' }).click();
+  await page.getByRole('option', { name: 'alidns', exact: true }).click();
+
+  // Save proxy DNS (must write proxyDnsSave with expectedRevision and NOT global tun hijack)
+  await page.getByRole('button', { name: '保存当前配置 DNS 并应用', exact: true }).click();
+  const saved = page.getByLabel('保存结果');
+  await expect(saved).toContainText('"proxyDnsSave"');
+  const payload = JSON.parse((await saved.textContent())!);
+  expect(payload.proxyDnsSave.configId).toBe('main');
+  expect(payload.proxyDnsSave.expectedRevision).toBe(1);
+  expect(payload.proxyDnsSave.dns.servers.office).toMatchObject({ host: '192.168.1.180', port: 53, detour: 'Starters' });
+  expect(payload.systemProxy).toBeUndefined();
+});
+
+test('Hosts subtab mounts system hosts, validates wildcards, and saves merged overrides', async ({ page }) => {
+  await page.goto('/?panel=dns', { waitUntil: 'domcontentloaded' });
+  await page.getByTestId('dns-panel-subtab').getByRole('radio', { name: 'Hosts 映射', exact: true }).click();
+  await expect(page.getByTestId('hosts-settings-section')).toBeVisible();
+
+  // Mount OS system hosts file in one click
+  await page.getByTestId('hosts-mount-system-btn').click();
+  await expect(page.getByTestId('hosts-mounted-files-section')).toContainText('系统 Hosts');
+  await expect(page.getByTestId('hosts-mount-system-btn')).toBeDisabled();
+
+  // Add a manual wildcard override & reject malformed wildcard first
+  await page.getByTestId('hosts-add-entry-btn').click();
+  await page.getByTestId('hosts-entry-pattern-input').fill('bad.*.internal');
+  await page.getByTestId('hosts-entry-addresses-input').fill('10.0.0.5');
+  await page.getByTestId('hosts-entry-confirm-btn').click();
+  await expect(page.getByRole('alert')).toContainText('通配符');
+
+  await page.getByTestId('hosts-entry-pattern-input').fill('*.Corp.Internal.');
+  await page.getByTestId('hosts-entry-addresses-input').fill('10.0.0.5, fd00::5');
+  await page.getByTestId('hosts-entry-confirm-btn').click();
+
+  // Save and verify effective preview shows both mounted file and wildcard manual override
+  await page.getByTestId('hosts-save-button').click();
+  const preview = page.getByTestId('hosts-effective-preview-section');
+  await expect(preview).toContainText('*.corp.internal');
+  await expect(preview).toContainText('10.0.0.5, fd00::5');
+  await expect(preview).toContainText('sys.internal');
+  await expect(preview).toContainText('手动覆盖');
+  await expect(preview).toContainText('挂载 · 系统 Hosts');
 });

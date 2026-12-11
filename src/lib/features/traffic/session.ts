@@ -30,7 +30,6 @@ export class TrafficSession {
   private retiredInstances: string[] = [];
   private retiredEpochs = new Map<string, string[]>();
   private instance?: string;
-  private config?: string;
   private registry?: string;
   private lastQuery = 0;
   private lastAttempt = 0;
@@ -89,9 +88,19 @@ export class TrafficSession {
     const cap = this.view.discovery!.capabilities.trafficStatistics!;
     const round = Math.ceil(Math.max(1, this.view.order.length) / Math.max(1, cap.sample_page_size)) * Math.max(1000, cap.sample_interval_ms);
     const staleAfter = Math.max(10_000, round * 3);
-    const missing = this.view.streaming && this.view.order.some(k => this.now() - this.view.rows[k].seenAt > staleAfter);
-    if (missing) this.invalidate();
-    if ((missing || this.now() - this.lastQuery >= (this.view.streaming ? 30_000 : 3000)) && this.now() - this.lastAttempt >= 3000) void this.refresh();
+    const staleKeys = this.view.streaming
+      ? this.view.order.filter(k => this.now() - this.view.rows[k].seenAt > staleAfter)
+      : [];
+    if (staleKeys.length > 0) {
+      // Rebaseline only the specific stale scopes rather than punching gaps
+      // into every healthy endpoint's live curve.
+      const rows = { ...this.view.rows };
+      for (const key of staleKeys) {
+        if (rows[key]) rows[key] = rebaseline(rows[key]);
+      }
+      this.emit({ rows, stale: staleKeys.length === this.view.order.length });
+    }
+    if ((staleKeys.length > 0 || this.now() - this.lastQuery >= (this.view.streaming ? 30_000 : 3000)) && this.now() - this.lastAttempt >= 3000) void this.refresh();
   }
   private invalidate() {
     const rows = Object.fromEntries(Object.entries(this.view.rows).map(([key, row]) => [key, rebaseline(row)]));
@@ -168,7 +177,7 @@ export class TrafficSession {
       this.emit({ rows: {}, order: [] });
     }
     for (const snapshot of page.scopes) if (this.retiredEpochs.get(scopeKey(snapshot.scope))?.includes(snapshot.stats_epoch)) throw new Error('忽略已结束统计周期的快照');
-    this.instance = page.core_instance_id; this.config = page.config_revision; this.registry = page.registry_revision;
+    this.instance = page.core_instance_id; this.registry = page.registry_revision;
     const rows: Record<string, Observation> = {};
     for (const snapshot of page.scopes) {
       const key = scopeKey(snapshot.scope), previous = this.view.rows[key];
@@ -186,7 +195,7 @@ export class TrafficSession {
     if (!this.alive || this.retiredInstances.includes(event.instance) || (this.view.discovery && !supported(this.view.discovery))) return;
     if (!this.visible) { this.pendingRecovery = true; return; }
     const snapshots = event.type === 'sample' ? (event.payload as TrafficPage).scopes : (event.payload as ResetSnapshot).snapshots;
-    if (event.instance !== this.instance || (event.type === 'sample' && (event.payload as TrafficPage).config_revision !== this.config)) {
+    if (event.instance !== this.instance) {
       this.recover(); return;
     }
     if (event.type === 'sample' && (event.payload as TrafficPage).registry_revision !== this.registry) {
@@ -208,7 +217,7 @@ export class TrafficSession {
     if(snapshot.scope.kind==='host_interface'&&!hostSupported(this.view.discovery))return;
     const key = scopeKey(snapshot.scope), previous = this.view.rows[key];
     if (this.retiredEpochs.get(key)?.includes(snapshot.stats_epoch)) return;
-    if (!previous || snapshot.stats_epoch !== previous.snapshot.stats_epoch || snapshot.generation !== previous.snapshot.generation || snapshot.config_revision !== this.config) {
+    if (!previous || snapshot.stats_epoch !== previous.snapshot.stats_epoch || snapshot.generation !== previous.snapshot.generation) {
       this.recover(); return;
     }
     if (BigInt(snapshot.sampled_at_monotonic_ns) <= BigInt(previous.snapshot.sampled_at_monotonic_ns)) return;

@@ -297,6 +297,19 @@ mod host {
         .await
     }
     #[tauri::command]
+    pub async fn plugins_widget_render(
+        app: AppHandle,
+        plugin_id: String,
+        widget_id: String,
+    ) -> AppResult<znet_plugin_sandbox::sdk::PluginWidgetData> {
+        blocking(app.clone(), move |state| {
+            state
+                .plugins()
+                .render_widget(state.capabilities(), Some(app), &plugin_id, &widget_id)
+        })
+        .await
+    }
+    #[tauri::command]
     pub async fn plugins_sdk_call(
         app: AppHandle,
         plugin_id: String,
@@ -327,11 +340,17 @@ mod host {
                     call.method,
                     match tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), {
                         let (input, authorization) = prepared.into_parts();
-                        crate::services::subscription::apply_managed_authorized(
-                            app.clone(),
-                            input,
-                            move || authorization.check(),
-                        )
+                        let state = app.state::<AppState>().inner().clone();
+                        let handle = app.clone();
+                        async move {
+                            crate::services::proxy_config::apply_managed_config(
+                                &state,
+                                Some(&handle),
+                                input,
+                                move || authorization.check(),
+                            )
+                            .await
+                        }
                     })
                     .await
                     {
@@ -379,10 +398,11 @@ mod host {
                     &component_id,
                     call.method,
                     match tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), {
-                        let app = app.clone();
-                        blocking(app.clone(), move |_| {
-                            crate::services::subscription::update_managed_metadata_authorized(
-                                app,
+                        let handle = app.clone();
+                        blocking(app.clone(), move |state| {
+                            crate::services::proxy_config::update_managed_metadata(
+                                state,
+                                Some(&handle),
                                 prepared.input,
                                 move || prepared.authorization.check(),
                             )
@@ -432,10 +452,11 @@ mod host {
                     &component_id,
                     call.method,
                     match tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), {
-                        let app = app.clone();
-                        blocking(app.clone(), move |_| {
-                            crate::services::subscription::complete_managed_sync_authorized(
-                                app,
+                        let handle = app.clone();
+                        blocking(app.clone(), move |state| {
+                            crate::services::proxy_config::complete_managed_sync(
+                                state,
+                                Some(&handle),
                                 prepared.input,
                                 move || prepared.authorization.check(),
                             )
@@ -486,13 +507,17 @@ mod host {
                     call.method,
                     match tokio::time::timeout(
                         std::time::Duration::from_millis(timeout_ms),
-                        crate::services::subscription::remove_managed_authorized(
-                            app.clone(),
-                            prepared.subscription_id,
-                            prepared.remove_associated_config,
-                            plugin_id.clone(),
-                            move || prepared.authorization.check(),
-                        ),
+                        async {
+                            let state = app.state::<AppState>().inner().clone();
+                            crate::services::proxy_config::remove_managed_config(
+                                &state,
+                                Some(&app),
+                                &prepared.subscription_id,
+                                &plugin_id,
+                                move || prepared.authorization.check(),
+                            )
+                            .await
+                        },
                     )
                     .await
                     {
@@ -519,7 +544,7 @@ mod host {
         let log_plugin_id = plugin_id.clone();
         let log_component_id = component_id.clone();
         let result = blocking(app.clone(), move |state| {
-            let network_proxy = crate::configuration::preferences::plugin_network_proxy_url(state);
+            let network_proxy = crate::services::system_proxy::plugin_network_proxy_url(state);
             state.plugins().sdk_call_with_network_proxy(
                 state.capabilities(),
                 &plugin_id,
@@ -603,61 +628,19 @@ mod host {
                 ));
             }
             let state = app.state::<AppState>();
-            crate::configuration::preferences::require_capture_compatible(
+            let outcome = crate::configuration::runtime_apply::apply_protected(
                 state.inner(),
                 &content,
-                None,
+                lease.host_lease(),
             )
             .await?;
-            let content = crate::services::rule_overlay::compose_effective_config_for(
-                state.inner(),
-                &content,
-                None,
-            )?;
-            let options = {
-                let config = crate::services::common::lock(state.app_config(), "app_config")?;
-                crate::services::core_config::ipc_options_from_app_config(&config.core)
-            };
-            crate::kernel::zero::ZeroAdapter::new()
-                .validate_config(content.clone(), options.clone())
-                .await?;
-            let endpoint = crate::kernel::protocol::endpoint_from_options(Some(&options))?;
-            let _config_apply_guard = state.runtime_host().lock_config_apply().await;
-            let suspended = state
-                .runtime_host()
-                .suspend_managed_http_proxy_if_changing(Some(endpoint.path.as_str()), &content);
-            let identity = match crate::configuration::apply::apply_authorized_for(
-                lease.host_lease(),
-                znet_client_core::capability::Permission::new(
-                    "runtime.protected.load",
-                    "active-runtime",
-                ),
-                content.clone(),
-                options,
-            )
-            .await
-            {
-                Ok(identity) => identity,
-                Err(error) => {
-                    state
-                        .runtime_host()
-                        .restore_suspended_managed_http_proxy(suspended, &error);
-                    return Err(error);
-                }
-            };
-            state.runtime_host().update_managed_http_proxy_for_endpoint(
-                &endpoint.path,
-                Some(identity.core_instance_id.as_str()),
-                None,
-                &content,
-            );
             lease.check(None).map_err(|error| {
                 crate::errors::AppError::invalid_argument(format!("受保护配置授权已失效：{error}"))
             })?;
             Ok(serde_json::json!({
-                "state":"applied",
-                "coreInstanceId":identity.core_instance_id,
-                "configRevision":identity.config_revision,
+                "state": "applied",
+                "coreInstanceId": outcome.core_instance_id,
+                "configRevision": outcome.config_revision,
             }))
         }
         .await;

@@ -1,0 +1,62 @@
+[
+  {
+    "id": "builtin-private-ip",
+    "name": "私有网络地址",
+    "artifactSha256": "eb31273195582e0e46b148bd0085dd68f6f41aaeba62a22c4510f9a6173e82ef",
+    "entryCount": 18,
+    "provenance": {
+      "repository": "https://github.com/MetaCubeX/meta-rules-dat",
+      "revision": "f1fedafc389862084dab3ff0232e856bcfbbc042",
+      "license": "GPL-3.0-only",
+      "sourceUrl": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/f1fedafc389862084dab3ff0232e856bcfbbc042/geo/geoip/private.yaml",
+      "sourceSha256": "397ddcfd2969af6b7ed3a6e586b512ad0124a99d5cd7cc614e9fd74d434400f5",
+      "irSha256": "260f4bbb76816ef8614cbd7c390040048b36278c437a29d9320dab199ceeac5a"
+    },
+    "updatedAtUnixMs": 1784688400068
+  },
+  {
+    "id": "builtin-cn-domain",
+    "name": "中国大陆域名",
+    "artifactSha256": "e0d220f33fb80d0dcd9e2b1e6fa9003fe04aae6cfa1ea1eeee174d47e9aef570",
+    "entryCount": 111868,
+    "provenance": {
+      "repository": "https://github.com/MetaCubeX/meta-rules-dat",
+      "revision": "f1fedafc389862084dab3ff0232e856bcfbbc042",
+      "license": "GPL-3.0-only",
+      "sourceUrl": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/f1fedafc389862084dab3ff0232e856bcfbbc042/geo/geosite/cn.yaml",
+      "sourceSha256": "034ae397a03f265d74b6dd6e9026b1eed7913b4b61394201912262235c56875f",
+      "irSha256": "13c5ace24c66de76ce7e0fc777dca0d0f06e1d3c3f6659aa6d9f38140ad31fbd"
+    },
+    "updatedAtUnixMs": 1784688400068
+  },
+  {
+    "id": "builtin-cn-ip",
+    "name": "中国大陆 IP",
+    "artifactSha256": "00068f9f98bb9e866fe56389fabaffaeeadf521d69105a475b2b2fbf1ad2223e",
+    "entryCount": 3994,
+    "provenance": {
+      "repository": "https://github.com/MetaCubeX/meta-rules-dat",
+      "revision": "f1fedafc389862084dab3ff0232e856bcfbbc042",
+      "license": "GPL-3.0-only",
+      "sourceUrl": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/f1fedafc389862084dab3ff0232e856bcfbbc042/geo/geoip/cn.yaml",
+      "sourceSha256": "bcfb22d9693cab2631bd964862d35ed87d808f5ff772cce5e4c931231a8270b2",
+      "irSha256": "9b75b8b7a6025400fe9efd408196a6c991dfc3c42696af82c2be65e01b7d7a8b"
+    },
+    "updatedAtUnixMs": 1784688400068
+  },
+  {
+    "id": "builtin-gfw-domain",
+    "name": "GFW 域名",
+    "artifactSha256": "0ccd474347c585c8aa4cce8f6bc44320b299e7e9ae3de9516daa81057c47139f",
+    "entryCount": 4329,
+    "provenance": {
+      "repository": "https://github.com/MetaCubeX/meta-rules-dat",
+      "revision": "f1fedafc389862084dab3ff0232e856bcfbbc042",
+      "license": "GPL-3.0-only",
+      "sourceUrl": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/f1fedafc389862084dab3ff0232e856bcfbbc042/geo/geosite/gfw.yaml",
+      "sourceSha256": "1c9402ed0b889daf763eda86c0f347e226710cc77527e897214b75bcc5235694",
+      "irSha256": "0f8bd6f81f602d7b644cf7a47a1bd5b620618a329c6cd2e7bee765e1f9f552b1"
+    },
+    "updatedAtUnixMs": 1784688400068
+  }
+]

@@ -22,7 +22,20 @@ export const guiState = $state({
   isSwitchingTun: false,
   tunStatus: { configSource: mode === 'profile' ? 'profile' : 'app', configSourceName: '测试配置' },
   refreshTunStatus: async () => {},
+  refreshAll: async () => {},
   refreshNodeStateAfterConfigChange: async () => {},
+  moduleDiagnostics: () => [
+    {
+      id: 'runtime-observation',
+      title: '运行状态观测',
+      state: 'ready' as const,
+      summary: '规则模式 · 测试配置',
+      facts: [
+        { label: '代理模式', value: 'rule' },
+        { label: '配置来源', value: '测试配置' },
+      ],
+    },
+  ],
 });
 window.addEventListener('fixture-mode-changed', event => {
   guiState.proxyMode = {...guiState.proxyMode,currentMode:(event as CustomEvent<string>).detail};
@@ -37,10 +50,39 @@ export const inspectTunDnsHijackReadiness = async (): Promise<TunDnsHijackReadin
   features: { tunDualStack: { state: 'supported' }, tunDnsHijack: { state: 'supported' } },
 });
 let config = {
-  tun: { enabled: mode !== 'stopped', name: null, addr: '10.66.0.1/24', mask: '255.255.255.0',
-    secondaryAddr: null, tag: 'tun', mtu: 1500, includeCidrs: [], excludeCidrs: ['16.0.0.0/8'],
-    dualStack: true, dnsHijack: false },
-  dns: { enabled: false, config: null, dnsHijack: false },
+  schemaVersion: 2,
+  activeProxyConfigId: 'main',
+  ui: { uiMode: 'pro', hiddenMenuKeys: [], trayRateEnabled: true },
+  startup: { autoStart: false, autoConnect: false, mobileNotificationsEnabled: false },
+  logs: { maxLogEntries: 1000, retentionDays: 7 },
+  core: {
+    kernel: 'zero',
+    networkProbeUrls: [],
+    urlTest: { url: 'http://www.gstatic.com/generate_204', toleranceMs: 50 },
+    udpUpstreamIdleTimeoutSeconds: 30,
+  },
+  systemProxy: {
+    localProxy: { host: '127.0.0.1', port: 7890 },
+    cleanupProxyOnExit: true,
+    bypassRules: ['16.0.0.0/8'],
+    tun: {
+      enabled: mode !== 'stopped',
+      name: null,
+      addr: '10.66.0.1/24',
+      secondaryAddr: null,
+      tag: 'tun',
+      mtu: 1500,
+      includeCidrs: [],
+      dualStack: true,
+      dnsHijack: false,
+    },
+  },
+  dns: {
+    servers: { system: { type: 'system' } },
+    default_server: 'system',
+    dispatch: [],
+    answer: { type: 'real' },
+  },
 } as unknown as AppConfig;
 
 export const getTunConfig = async () => structuredClone(config);
@@ -48,11 +90,20 @@ export async function applyFixtureTun(patch: AppTunConfigPatch): Promise<AppConf
   // Keep the UI busy long enough to test duplicate-submit protection.
   await new Promise((resolve) => setTimeout(resolve, 400));
   if (mode === 'failure') throw { code: 'internal', message: '路由安装失败；已恢复旧 TUN 配置' };
-  config = { ...config, tun: { ...config.tun, ...patch,
-    name: patch.name === null ? undefined : patch.name ?? config.tun.name,
-    secondaryAddr: patch.secondaryAddr === null ? undefined : patch.secondaryAddr ?? config.tun.secondaryAddr,
-  } };
-  window.dispatchEvent(new CustomEvent('fixture-save', { detail: config.tun }));
+  const currentTun = config.systemProxy.tun;
+  config = {
+    ...config,
+    systemProxy: {
+      ...config.systemProxy,
+      tun: {
+        ...currentTun,
+        ...patch,
+        name: patch.name === null ? undefined : patch.name ?? currentTun.name,
+        secondaryAddr: patch.secondaryAddr === null ? undefined : patch.secondaryAddr ?? currentTun.secondaryAddr,
+      },
+    },
+  };
+  window.dispatchEvent(new CustomEvent('fixture-save', { detail: config.systemProxy.tun }));
   return structuredClone(config);
 }
 

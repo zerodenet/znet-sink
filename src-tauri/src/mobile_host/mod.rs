@@ -185,23 +185,5 @@ pub fn gui_mobile_platform_snapshot() -> MobilePlatformSnapshot {
     snapshot()
 }
 
-#[tauri::command]
-pub fn gui_mobile_subscription_schedule_snapshot(
-    state: tauri::State<'_, crate::state::app_state::AppState>,
-    window: tauri::Window,
-) -> AppResult<crate::services::mobile_subscription_scheduler::MobileScheduleSnapshot> {
-    crate::services::native_documents::require_host(window.label())?;
-    if !snapshot().mobile {
-        return Err(AppError {
-            code: "unsupported",
-            message: "当前宿主没有原生移动生命周期；移动后台执行仍未适配。".into(),
-            details: Some(
-                serde_json::json!({"status":"unsupported","reasonCode":"native_foreground_lifecycle_not_available","dependencyIds":["CLIENT-02"]}),
-            ),
-        });
-    }
-    state.mobile_subscription_scheduler().snapshot()
-}
-
 #[cfg(test)]
 mod tests;

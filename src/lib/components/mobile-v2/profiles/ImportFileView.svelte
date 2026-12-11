@@ -3,6 +3,7 @@
 	import { Card } from '$lib/components/ui/card';
 	import { Input } from '$lib/components/ui/input';
 	import { Switch } from '$lib/components/ui/switch';
+	import { MobileImportFileTooLarge, readMobileImportFile } from '$lib/features/mobile-v2/import-file';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
 	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
 	import MobileSubHeader from '../shared/MobileSubHeader.svelte';
@@ -18,6 +19,8 @@
 	let preserveRules = $state(true);
 	let preferProfileDns = $state(false);
 	let importing = $state(false);
+	let readingFile = $state(false);
+	let fileReadSequence = 0;
 	let fileInputRef = $state<HTMLElement | null>(null);
 
 	const candidates = $derived<FileCandidate[]>([
@@ -29,30 +32,36 @@
 		candidates.find((item) => item.name === selectedName) ?? candidates[0] ?? null,
 	);
 
-	const canImport = $derived(Boolean(selectedFile) && !importing);
+	const canImport = $derived(Boolean(selectedFile) && !importing && !readingFile);
 
 	async function handleLocalFile(event: Event) {
 		const input = event.currentTarget as HTMLInputElement | null;
 		const file = input?.files?.[0];
-		if (!file) return;
+		if (!file || importing) return;
+		if (input) input.value = '';
+		const sequence = ++fileReadSequence;
+		readingFile = true;
 		try {
-			const content = await file.text();
-			const sizeKb = Math.max(1, Math.round(file.size / 1024));
+			const { name, content, sizeKb } = await readMobileImportFile(file);
+			if (sequence !== fileReadSequence) return;
 			pickedFile = {
-				name: file.name,
+				name,
 				meta: `${sizeKb} KB · 本机文件`,
 				content,
 			};
-			selectedName = file.name;
-		} catch {
-			mobileApp.showToast('读取本机文件失败，请重试');
+			selectedName = name;
+		} catch (cause) {
+			if (sequence !== fileReadSequence) return;
+			mobileApp.showToast(cause instanceof MobileImportFileTooLarge
+				? cause.message
+				: '读取本机文件失败，请重试');
 		} finally {
-			if (input) input.value = '';
+			if (sequence === fileReadSequence) readingFile = false;
 		}
 	}
 
 	async function handleImport() {
-		if (!selectedFile || importing) return;
+		if (!selectedFile || !canImport) return;
 		importing = true;
 		try {
 			const content = selectedFile.content ?? `name: ${selectedFile.name}\n`;

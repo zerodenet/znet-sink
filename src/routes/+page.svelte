@@ -8,6 +8,7 @@
   import { guiState } from '$lib/services/gui-state.svelte';
   import { coreEvents } from '$lib/services/core-events.svelte';
   import { overviewData } from '$lib/services/overview-data.svelte';
+  import { foregroundObservationRecovery } from '$lib/features/observations/foreground-resume.svelte';
   import { initTheme, applyTheme } from '$lib/services/theme.svelte';
   import { updater } from '$lib/services/updater.svelte';
   import { fade } from 'svelte/transition';
@@ -95,12 +96,19 @@
       if (sourceDisposed) stop(); else unlistenSources = stop;
     }).catch(console.warn);
     let unlistenTrayAction: UnlistenFn | null = null;
+    function nodeErrorContext() {
+      if (renderedTab !== 'nodes') return {};
+      // WebKit may omit the stack. Only include fixed UI states, never node names.
+      const data = document.querySelector<HTMLElement>('[data-nodes-view]')?.dataset;
+      return data ? { nodesView: data.nodesView, nodesHistory: data.nodesHistory, nodesProbing: data.nodesProbing } : {};
+    }
     const uninstallGlobalErrorTelemetry = installGlobalErrorTelemetry(() => ({
       tab: store.activeTab,
       renderedTab,
       settingsSection: store.activeTab === 'settings' ? store.settingsSection : undefined,
       uiMode: store.uiMode,
       visibility: document.visibilityState,
+      ...nodeErrorContext(),
     }));
     const uninstallDesktopWebviewGuards = mobilePlatform.runtimePlatform === 'desktop'
       ? installDesktopWebviewGuards() : () => {};
@@ -183,6 +191,7 @@
     const shouldInitialize = store.isInitialized;
     if (!shouldInitialize) {
       untrack(() => {
+        foregroundObservationRecovery.stop();
         guiState.destroy();
         updater.stopPeriodicChecks();
       });
@@ -192,10 +201,10 @@
     const abortController = new AbortController();
     const isDesktopRuntime = mobilePlatform.runtimePlatform === 'desktop';
     untrack(() => {
-      // Desktop runtime owns guiState + coreEvents stream and desktop updater.
-      // Mobile runtimes do not expose desktop gui_events IPC and must not spin in a retry loop.
+      // Mobile runtimes do not expose desktop gui_events IPC.
       if (isDesktopRuntime) {
         void initializeRuntime(abortController.signal);
+        foregroundObservationRecovery.start();
         updater.startPeriodicChecks();
       }
     });
@@ -203,6 +212,7 @@
       abortController.abort();
       untrack(() => {
         if (isDesktopRuntime) {
+          foregroundObservationRecovery.stop();
           guiState.destroy();
           void coreEvents.stop();
         }
@@ -269,15 +279,9 @@
   <TitleBar />
 
   <!-- Nav header: 38px -->
-  <div class="flex-shrink-0 px-5 pt-2 pb-1.5">
+  <div class="flex-shrink-0 px-5 pt-2 pb-1">
     <AppHeader />
   </div>
-
-  <!-- Separator -->
-  <div
-    class="flex-shrink-0 mx-5"
-    style="height: 1px; background: var(--border);"
-  ></div>
 
   <!-- Main content area -->
   <div class="flex-1 min-h-0 px-3 sm:px-5 py-2.5 sm:py-3.5 flex flex-col overflow-hidden">

@@ -1,4 +1,9 @@
-type ActiveConfigListener = () => void;
+export interface ActiveConfigChange {
+  /** In-process mutation owner; never sent to the host or persisted. */
+  origin?: object;
+}
+
+type ActiveConfigListener = (change: ActiveConfigChange) => void;
 
 class ProxyConfigSignal {
   /**
@@ -12,12 +17,12 @@ class ProxyConfigSignal {
 
   private activeListeners = new Set<ActiveConfigListener>();
 
-  markChanged(activeSourceMayHaveChanged = false): void {
+  markChanged(activeSourceMayHaveChanged = false, origin?: object): void {
     this.revision += 1;
     if (!activeSourceMayHaveChanged) return;
 
     for (const listener of this.activeListeners) {
-      listener();
+      listener({ origin });
     }
   }
 

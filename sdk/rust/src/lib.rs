@@ -58,6 +58,8 @@ pub enum Capability {
     SubscriptionsManage,
     #[serde(rename = "runtime.protected.load")]
     RuntimeProtectedLoad,
+    #[serde(rename = "runtime.status.read")]
+    RuntimeStatusRead,
 }
 
 impl Capability {
@@ -85,6 +87,7 @@ impl Capability {
             Self::CryptoDeviceUse => "crypto.device.use",
             Self::SubscriptionsManage => "subscriptions.manage",
             Self::RuntimeProtectedLoad => "runtime.protected.load",
+            Self::RuntimeStatusRead => "runtime.status.read",
         }
     }
 
@@ -101,7 +104,8 @@ impl Capability {
             | Self::PersistentSecretsRead
             | Self::PersistentSecretsWrite
             | Self::CryptoDeviceUse
-            | Self::SubscriptionsManage => scope == "self",
+            | Self::SubscriptionsManage
+            | Self::RuntimeStatusRead => scope == "self",
             Self::FilesSelectionRead | Self::FilesSelectionWrite => scope == "user",
             Self::MaterialsSubmit => scope == "configuration",
             Self::RuntimeProtectedLoad => scope == "active-runtime",
@@ -215,6 +219,7 @@ pub enum Method {
     SubscriptionSyncComplete,
     SubscriptionRemove,
     ProtectedLoad,
+    RuntimeStatusRead,
 }
 
 impl Method {
@@ -258,6 +263,7 @@ impl Method {
             | Self::SubscriptionSyncComplete
             | Self::SubscriptionRemove => Capability::SubscriptionsManage,
             Self::ProtectedLoad => Capability::RuntimeProtectedLoad,
+            Self::RuntimeStatusRead => Capability::RuntimeStatusRead,
         }
     }
 }
@@ -574,5 +580,207 @@ impl<T: Transport> Client<T> {
                 "usage": usage,
             }),
         )
+    }
+
+    /// Read a strictly non-sensitive, cached summary of the active runtime state.
+    pub fn read_runtime_status(&self) -> Result<Reply, T::Error> {
+        self.call(
+            Capability::RuntimeStatusRead,
+            "self",
+            Method::RuntimeStatusRead,
+            json!({}),
+        )
+    }
+}
+
+/// Strictly non-sensitive summary of the active client runtime state returned
+/// by `runtime.status.read` / `runtime_status_read`. Never carries credentials,
+/// subscription URLs, or raw profile payloads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RuntimeStatusSummary {
+    pub ready: bool,
+    pub core_running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_mode: Option<String>,
+    pub tun_enabled: bool,
+    pub tun_healthy: bool,
+    pub system_proxy_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_profile_name: Option<String>,
+    pub active_connections: u64,
+    pub upload_total_bytes: u64,
+    pub download_total_bytes: u64,
+    pub sampled_at_unix_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginWidgetSpan {
+    #[default]
+    Third,
+    Full,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginWidgetTone {
+    #[default]
+    Neutral,
+    Success,
+    Warning,
+    Danger,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginWidgetMetric {
+    pub label: String,
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<PluginWidgetTone>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginWidgetProgress {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub percent: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<PluginWidgetTone>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginWidgetRow {
+    pub label: String,
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<PluginWidgetTone>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginWidgetAction {
+    pub label: String,
+    pub page_id: String,
+    pub route: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+}
+
+/// Host-rendered declarative widget payload returned by a plugin widget action.
+/// Contains strictly bounded plain text — never raw HTML, SVG, CSS, or script.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PluginWidgetData {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_tone: Option<PluginWidgetTone>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub metrics: Vec<PluginWidgetMetric>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<PluginWidgetProgress>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rows: Vec<PluginWidgetRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at_unix_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<PluginWidgetAction>,
+}
+
+fn sanitize_text(value: &str, max_chars: usize) -> String {
+    value
+        .chars()
+        .filter(|ch| !ch.is_control() || *ch == ' ')
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(max_chars)
+        .collect()
+}
+
+fn safe_widget_ref(value: &str, max_len: usize) -> bool {
+    !value.is_empty()
+        && value.len() <= max_len
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+}
+
+impl PluginWidgetData {
+    pub const MAX_METRICS: usize = 6;
+    pub const MAX_ROWS: usize = 8;
+
+    pub fn validate_and_clamp(mut self) -> Result<Self, &'static str> {
+        self.title = sanitize_text(&self.title, 80);
+        if self.title.is_empty() {
+            return Err("widget title must not be empty");
+        }
+        self.subtitle = self
+            .subtitle
+            .map(|value| sanitize_text(&value, 140))
+            .filter(|value| !value.is_empty());
+        self.status_label = self
+            .status_label
+            .map(|value| sanitize_text(&value, 32))
+            .filter(|value| !value.is_empty());
+        if self.metrics.len() > Self::MAX_METRICS {
+            return Err("widget metrics exceed maximum count");
+        }
+        for metric in &mut self.metrics {
+            metric.label = sanitize_text(&metric.label, 40);
+            metric.value = sanitize_text(&metric.value, 64);
+            if metric.label.is_empty() || metric.value.is_empty() {
+                return Err("widget metric label and value must not be empty");
+            }
+        }
+        if let Some(progress) = &mut self.progress {
+            if !progress.percent.is_finite() {
+                return Err("widget progress percent must be finite");
+            }
+            progress.percent = progress.percent.clamp(0.0, 100.0);
+            progress.label = progress
+                .label
+                .take()
+                .map(|value| sanitize_text(&value, 64))
+                .filter(|value| !value.is_empty());
+            progress.detail = progress
+                .detail
+                .take()
+                .map(|value| sanitize_text(&value, 96))
+                .filter(|value| !value.is_empty());
+        }
+        if self.rows.len() > Self::MAX_ROWS {
+            return Err("widget rows exceed maximum count");
+        }
+        for row in &mut self.rows {
+            row.label = sanitize_text(&row.label, 48);
+            row.value = sanitize_text(&row.value, 96);
+            if row.label.is_empty() || row.value.is_empty() {
+                return Err("widget row label and value must not be empty");
+            }
+        }
+        if let Some(action) = &mut self.action {
+            action.label = sanitize_text(&action.label, 32);
+            if action.label.is_empty()
+                || !safe_widget_ref(&action.page_id, 80)
+                || !safe_widget_ref(&action.route, 80)
+                || action
+                    .reference
+                    .as_deref()
+                    .is_some_and(|value| !safe_widget_ref(value, 160))
+            {
+                return Err("widget action target is invalid");
+            }
+        }
+        Ok(self)
     }
 }

@@ -639,14 +639,12 @@ internal object NativeVpnPolicy {
     fun validPackageName(name: String): Boolean =
         name.length in 3..192 && PACKAGE_NAME_PATTERN.matches(name)
 
-    fun parseBypassMode(mode: String?): String? = when (mode?.trim()?.lowercase()) {
-        null, "", "all" -> "all"
+    fun parseBypassMode(mode: String?): String? = when (mode) {
+        "all" -> "all"
         "blacklist" -> "blacklist"
         "whitelist" -> "whitelist"
         else -> null
     }
-
-    fun normalizeBypassMode(mode: String?): String = parseBypassMode(mode) ?: "all"
 
     fun normalizeBypassPackages(packages: List<String>): List<String> = packages
         .asSequence()

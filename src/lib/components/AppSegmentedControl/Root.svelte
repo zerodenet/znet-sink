@@ -64,11 +64,12 @@
   :global([data-slot='segmented-root'].znet-segmented-root) {
     display: inline-flex;
     align-items: center;
-    gap: 1px;
+    gap: 2px;
     padding: 2px;
     border: 0;
     border-radius: var(--control-radius);
     background: var(--segment-bg);
+    box-shadow: inset 0 0 0 1px var(--segment-border, transparent);
     flex-shrink: 0;
   }
 </style>

@@ -155,7 +155,7 @@ fn append_record(
         occurred_at_unix_ms: now_unix_ms(),
     };
 
-    let max_entries = lock(state.app_config(), "app_config")?.logs.max_entries;
+    let max_entries = state.get_app_config()?.logs.max_entries;
     let mut entries = lock(state.logs(), "logs")?;
     entries.push(entry.clone());
     if entries.len() > max_entries {

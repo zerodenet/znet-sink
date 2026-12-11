@@ -1,12 +1,14 @@
 use serde_json::{Map, Value};
 use tauri::{AppHandle, State};
 
+use crate::configuration::runtime_apply::{self, ApplyTrigger};
 use crate::errors::{AppError, AppResult};
 use crate::models::{
     core_process::CoreProcessState,
     gui_core::{GuiProxyMode, GuiProxyModeStatus, GuiSetProxyModeInput},
+    proxy_config::ProxyConfig,
 };
-use crate::services::{common, core_process, proxy_config, system_proxy};
+use crate::services::{common, core_process, system_proxy};
 use crate::state::app_state::AppState;
 
 mod target;
@@ -81,7 +83,7 @@ pub async fn set(
     state: State<'_, AppState>,
     input: GuiSetProxyModeInput,
 ) -> AppResult<GuiProxyModeStatus> {
-    let _operation = state.proxy_config_operation().lock().await;
+    let _operation = state.runtime_apply_lock().lock().await;
     state.ensure_client_scope(input.expected_scope.as_ref())?;
     #[cfg(target_os = "android")]
     let (core_was_running, expected_core_instance_id) = {
@@ -102,9 +104,10 @@ pub async fn set(
     })?;
     let normalized_outbound = common::normalize_optional(input.global_outbound);
     apply_route_mode(content, &input.mode, normalized_outbound.as_deref())?;
-    // The same confirmed apply-and-persist path owns profile edits, subscription
-    // updates and mode changes. A rejected/timed-out apply never implies restart.
-    proxy_config::upsert_runtime_locked(app_handle.clone(), profile_input(candidate)).await?;
+    #[cfg(not(target_os = "android"))]
+    runtime_apply::apply_profile_edit_locked(state.inner(), &previous, candidate.clone(), ApplyTrigger::RouteEdited).await?.require_committed_edit()?;
+    #[cfg(target_os = "android")]
+    let saved = save_mode_candidate(state.inner(), &previous, candidate)?;
     #[cfg(target_os = "android")]
     {
         if core_was_running {
@@ -130,7 +133,6 @@ pub async fn set(
                 .map(|detected| detected.mode);
             let previous_outbound = previous.content.as_ref().and_then(route_global_outbound);
             let adapter = crate::kernel::zero::ZeroAdapter::new();
-            let app_for_rollback = app_handle.clone();
             let previous_for_rollback = previous.clone();
             let apply_res = apply_android_runtime_mode(
                 &input.mode,
@@ -162,12 +164,7 @@ pub async fn set(
                     })
                 },
                 || async move {
-                    proxy_config::upsert_runtime_locked(
-                        app_for_rollback,
-                        profile_input(previous_for_rollback),
-                    )
-                    .await
-                    .map(|_| ())
+                    save_mode_candidate(state.inner(), &saved, previous_for_rollback).map(|_| ())
                 },
             )
             .await;
@@ -213,11 +210,13 @@ pub async fn set(
                 .await
                 .and_then(|result| result.require_restored());
             if let Err(mut error) = result {
-                match proxy_config::upsert_runtime_locked(
-                    app_handle.clone(),
-                    profile_input(previous),
-                )
-                .await
+                match active_proxy_config(state.inner()).and_then(|current| {
+                    let current = current.ok_or_else(|| AppError::invalid_argument("no active proxy config"))?;
+                    if current.id != candidate.id || current.content != candidate.content {
+                        return Err(AppError::conflict("proxy_config", &candidate.id, "配置已变化，未回滚模式"));
+                    }
+                    save_mode_candidate(state.inner(), &current, previous)
+                })
                 {
                     Err(rollback) => error
                         .message
@@ -250,33 +249,25 @@ pub async fn set(
     }
 }
 
-fn profile_input(
-    profile: crate::models::proxy_config::ProxyConfigProfile,
-) -> crate::models::proxy_config::ProxyConfigUpsert {
-    crate::models::proxy_config::ProxyConfigUpsert {
-        id: Some(profile.id),
-        name: profile.name,
-        kernel: Some(profile.kernel),
-        format: Some(profile.format),
-        path: profile.path,
-        content: profile.content,
-        active: Some(profile.active),
-        preserve_rules: profile.preserve_rules,
-        prefer_profile_dns: profile.prefer_profile_dns,
+fn save_mode_candidate(state: &AppState, previous: &ProxyConfig, mut candidate: ProxyConfig) -> AppResult<ProxyConfig> {
+    if previous.id != candidate.id {
+        return Err(AppError::conflict("proxy_config", &previous.id, "配置已变化，未保存模式"));
     }
+    let app = state.get_app_config()?;
+    let bundle = crate::configuration::compose::build_runtime_config(&app, &candidate, state.db().data_dir(), None)?;
+    crate::configuration::compose::validate_kernel_candidate(&bundle)?;
+    candidate.updated_at_unix_ms = common::now_unix_ms();
+    state.db().upsert_proxy_config(&mut candidate, Some(previous.revision), false)?;
+    state.sync_memory_from_db()?;
+    Ok(candidate)
 }
 
-fn active_proxy_config(
-    state: &AppState,
-) -> AppResult<Option<crate::models::proxy_config::ProxyConfigProfile>> {
-    Ok(common::lock(state.proxy_configs(), "proxy_config")?
-        .iter()
-        .find(|profile| profile.active)
-        .cloned())
+fn active_proxy_config(state: &AppState) -> AppResult<Option<ProxyConfig>> {
+    state.get_active_proxy_config()
 }
 
 async fn build_status_from_active(
-    active: Option<&crate::models::proxy_config::ProxyConfigProfile>,
+    active: Option<&ProxyConfig>,
     exported: bool,
     core_running: bool,
     restarted_core: bool,

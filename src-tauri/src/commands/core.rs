@@ -5,13 +5,12 @@ use crate::errors::AppResult;
 use crate::kernel::protocol as ipc;
 use crate::kernel::zero::queries;
 use crate::models::core::{CoreCallResult, CoreEndpoint, CoreEventSubscription, CoreIpcOptions};
-use crate::services::common::lock;
 use crate::services::{core_config, core_events};
 use crate::state::app_state::AppState;
 
 #[tauri::command]
 pub fn core_ipc_default_endpoint(state: State<'_, AppState>) -> AppResult<CoreEndpoint> {
-    let config = lock(state.app_config(), "app_config")?.core.clone();
+    let config = state.get_app_config()?.core;
     Ok(core_config::snapshot_from_config(&config)?.endpoint)
 }
 
@@ -237,7 +236,7 @@ fn resolve_options(
 }
 
 fn default_options(state: &AppState) -> AppResult<CoreIpcOptions> {
-    let config = lock(state.app_config(), "app_config")?.core.clone();
+    let config = state.get_app_config()?.core;
     Ok(core_config::ipc_options_from_app_config(&config))
 }
 
@@ -254,6 +253,7 @@ async fn managed_config_command(
         .ok_or_else(|| crate::errors::AppError::invalid_argument("config is required"))?;
     let options = resolve_options(state, options)?.unwrap_or_default();
     let endpoint = ipc::endpoint_from_options(Some(&options))?;
+    *crate::services::common::lock(&state.last_applied, "last_applied")? = None;
     let endpoint_path = endpoint.path.clone();
     let _config_apply_guard = state.runtime_host().lock_config_apply().await;
     let suspended = state
@@ -274,8 +274,8 @@ async fn managed_config_command(
                 &config,
             );
             Ok(serde_json::json!({
-                "api_id":"zero.api.v1", "id":id, "ok":true,
-                "result":{"accepted":true,"result":{"applied":true,"persistence":"runtime_only","core_instance_id":identity.core_instance_id,"config_revision":identity.config_revision}}
+                "api_id":zero_api::API_ID, "id":id, "ok":true,
+                "result":{"accepted":true,"result":{"applied":true,"persistence":"runtime_only","core_instance_id":identity.core_instance_id}}
             }))
         }
         Err(error) => {

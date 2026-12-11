@@ -364,7 +364,8 @@ pub(crate) fn preview(state: &AppState) -> AppResult<DiagnosticPreview> {
         config_revision: scope.config_revision.0.to_string(),
         client_instance_id: scope.core_instance_id.0.to_string(),
     };
-    let document = json!({"schemaVersion":"znet.mobile-diagnostics.v3","createdAtUnixMs":now.to_string(),"appVersion":env!("CARGO_PKG_VERSION"),"platform":std::env::consts::OS,"architecture":std::env::consts::ARCH,"scope":public_scope,"platformContract":crate::mobile_host::snapshot(),"clientSourceStatus":state.client_core_snapshot().source_status,"historyScope":"bounded_client_storage_across_instances","capture":crate::models::debug::capture_status(),"logs":logs,"frames":frames,"tasks":tasks,"omissions":omissions});
+    let build = crate::services::build_info::client_identity();
+    let document = json!({"schemaVersion":"znet.mobile-diagnostics.v3","createdAtUnixMs":now.to_string(),"appVersion":build.version,"gitCommit":build.git_commit,"gitDirty":build.git_dirty,"buildTimeUtc":build.build_time_utc,"buildProfile":build.profile,"platform":std::env::consts::OS,"architecture":std::env::consts::ARCH,"scope":public_scope,"platformContract":crate::mobile_host::snapshot(),"clientSourceStatus":state.client_core_snapshot().source_status,"historyScope":"bounded_client_storage_across_instances","capture":crate::models::debug::capture_status(),"logs":logs,"frames":frames,"tasks":tasks,"omissions":omissions});
     let bytes = bounded_document(&document)?;
     state.ensure_client_scope_generation(&scope, scope_generation)?;
     let mut random = [0u8; 16];
@@ -556,21 +557,22 @@ mod tests {
         assert_eq!(take(&state, "fixed").unwrap(), b"original");
         assert!(take(&state, "fixed").is_err());
     }
-    fn transient_profile() -> crate::models::proxy_config::ProxyConfigProfile {
-        crate::models::proxy_config::ProxyConfigProfile {
+    fn transient_profile() -> crate::models::proxy_config::ProxyConfig {
+        crate::models::proxy_config::ProxyConfig {
             preserve_rules: None,
             prefer_profile_dns: None,
-            policy_selections: Default::default(),
             id: "transient".into(),
             name: "fixture".into(),
-            kernel: "zero".into(),
-            format: "json".into(),
-            path: None,
+            position: 0,
             content: Some(json!({"outbounds": []})),
-            active: true,
+            subscription: None,
+            selections: Default::default(),
+            rule_sets: Vec::new(),
+            endpoint_preferences: Default::default(),
             managed_source: None,
-            updated_at_unix_ms: 1,
+            revision: 1,
             created_at_unix_ms: 1,
+            updated_at_unix_ms: 1,
             capabilities: Default::default(),
         }
     }
@@ -716,7 +718,7 @@ mod tests {
             json!({"ok":true,"result":{"config":{"rx_bytes":87654321}}}),
             json!({"ok":true,"result":{"diagnostics":{"count":87654321}}}),
             json!({"ok":true,"result":{"stats":{"rx_bytes":87654321}},"method":"stats","telemetry":"query_stats"}),
-            json!({"schema_id":"zero.event.v1","event_type":"stats.sampled","payload":{"rx_bytes":87654321}}),
+            json!({"schema_id":zero_api::EVENT_SCHEMA_ID,"event_type":"stats.sampled","payload":{"rx_bytes":87654321}}),
         ] {
             let entry = telemetry_frame(payload);
             let exported = frame(&entry);

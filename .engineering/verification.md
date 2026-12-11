@@ -2,6 +2,12 @@
 
 For how to introduce or change an enforcement rule, see [engineering enforcement](enforcement.md).
 
+## Android optimization acceptance
+
+For Android integration, prove that the shipped client reaches the new implementation through its real entry point. Source presence, compilation, and mock calls alone do not establish this. Identify the previously optimized APK and candidate by hash. Record build variant, ABI, toolchain, compression, and source fingerprints; compare on the same device and local fixtures. Exercise new protocols with traffic confirmed on the intended outbound.
+
+Report comparable cold start, steady CPU, peak memory, import latency, network success rate, throughput and tail latency, plus APK bytes and installed footprint separately. Keep prior safety and stability gates. Require a repeatable improvement in the claimed dimension without a reproducible regression in the protected dimensions; a smaller APK does not excuse slower networking or removed functionality. Missing samples, excessive variance, or emulator-only evidence for a physical-device gate mean **unverified**, not passed.
+
 ## Choose evidence that matches the change
 
 | Change | Evidence |
@@ -15,7 +21,7 @@ For how to introduce or change an enforcement rule, see [engineering enforcement
 ## Reuse the existing checks
 
 - Use the narrowest existing regression first. For cross-layer work, run `pnpm verify` when the environment supports it. For browser interaction, also use `pnpm test:ui-browser`; it is not part of `pnpm verify`.
-- For Rust subscription changes, use `cargo test --manifest-path src-tauri/Cargo.toml --locked --lib subscription_`. The existing Windows CI job also runs the release-mode subscription suite. Do not treat frontend tests as a substitute for the Rust suite.
+- For Rust proxy-configuration, subscription, rule-artifact, or runtime-composition changes, run `cargo test --manifest-path src-tauri/Cargo.toml --workspace --locked` (or targeted suites such as `--test domain_tests` and `--lib proxy_config`). Always verify persistence against an isolated temporary directory or `ZNET_SINK_DATA_DIR`, never production user data. Do not treat frontend tests as a substitute for the Rust suite.
 - For shared contracts, keep the existing desktop and mobile regression checks. Mobile build, device or VPN qualification is a separate claim.
 - Reserve host installation and privileged network checks for the intended platform. Do not run them against a live user setup by default.
 

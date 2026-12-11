@@ -3,10 +3,12 @@
 use crate::errors::{AppError, AppResult};
 use crate::kernel::configuration::BoundControl;
 use crate::kernel::zero::{queries::KernelRuntimeIdentity, runtime};
-use crate::models::{core::CoreIpcOptions, zero_runtime::GuiTunStatus};
+use crate::models::{
+    core::CoreIpcOptions, gui_core::GuiZeroCapabilities, zero_runtime::GuiTunStatus,
+};
 use crate::state::app_state::AppState;
 use serde_json::{json, Value};
-use std::{future::Future, sync::Mutex, time::Duration};
+use std::{collections::BTreeSet, future::Future, net::IpAddr, sync::Mutex, time::Duration};
 
 mod parameters;
 use parameters::{matches, matches_plan};
@@ -16,12 +18,8 @@ pub(crate) struct Snapshot {
     pub tun: GuiTunStatus,
 }
 trait Backend: Sync {
-    // Legacy callers retain their existing compensation contract. A fixed
-    // workspace plan has not captured authoritative previous runtime material.
-    fn can_restore_previous(&self) -> bool {
-        true
-    }
     fn snapshot(&self) -> impl Future<Output = AppResult<Snapshot>> + Send;
+    fn supports_live_reload_under_tun(&self) -> impl Future<Output = bool> + Send;
     fn apply(
         &self,
         config: &Value,
@@ -31,13 +29,11 @@ trait Backend: Sync {
 }
 struct Live<'a> {
     state: &'a AppState,
-    options: CoreIpcOptions,
-    pinned: Option<Pinned>,
+    pinned: Pinned,
 }
 struct Pinned {
     control: BoundControl,
     expected: Mutex<KernelRuntimeIdentity>,
-    capture: Value,
 }
 impl Pinned {
     fn expected(&self) -> AppResult<KernelRuntimeIdentity> {
@@ -55,123 +51,43 @@ impl Pinned {
         Ok(())
     }
 }
-pub(crate) struct Receipt {
+/// Last successful application, scoped to this child. Never persisted.
+#[derive(Clone)]
+pub(crate) struct ConfirmedBundle {
     pub identity: KernelRuntimeIdentity,
-    previous_config: Value,
-    applied_config: Value,
-    previous_params: Value,
-    applied_params: Value,
-    options: CoreIpcOptions,
-}
-impl Receipt {
-    /// Host-only confirmation evidence. These values remain in memory; the
-    /// ordinary recovery journal stores only their fingerprints and identity.
-    pub(crate) fn applied_config(&self) -> &Value {
-        &self.applied_config
-    }
-    pub(crate) fn applied_capture_parameters(&self) -> &Value {
-        &self.applied_params
-    }
-    // Publication failures compensate the exact confirmed runtime transaction,
-    // even when restoring profile storage has already changed local defaults.
-    pub(crate) async fn restore(&self, state: &AppState) -> AppResult<()> {
-        let backend = Live {
-            state,
-            options: self.options.clone(),
-            pinned: None,
-        };
-        restore_receipt(
-            &backend,
-            &self.identity,
-            &self.applied_config,
-            &self.previous_config,
-            &self.applied_params,
-            &self.previous_params,
-        )
-        .await
-    }
-}
-async fn restore_receipt(
-    backend: &impl Backend,
-    identity: &KernelRuntimeIdentity,
-    applied: &Value,
-    previous: &Value,
-    applied_params: &Value,
-    previous_params: &Value,
-) -> AppResult<()> {
-    owned_identity(identity, &backend.snapshot().await?.identity)?;
-    apply(backend, applied, previous, applied_params, previous_params)
-        .await
-        .map(|_| ())
+    config: Value,
+    params: Value,
 }
 impl Backend for Live<'_> {
-    fn can_restore_previous(&self) -> bool {
-        self.pinned.is_none()
-    }
     async fn snapshot(&self) -> AppResult<Snapshot> {
-        if let Some(pinned) = &self.pinned {
-            let identity = pinned.control.identity().await?;
-            owned_identity(&pinned.expected()?, &identity)?;
-            let tun = pinned.control.tun_status().await?;
-            owned_identity(&identity, &pinned.control.identity().await?)?;
-            return Ok(Snapshot { identity, tun });
-        }
-        let identity =
-            crate::kernel::zero::queries::runtime_identity(Some(self.options.clone())).await?;
-        let tun = runtime::tun_status(Some(self.options.clone())).await?;
-        owned_identity(
-            &identity,
-            &crate::kernel::zero::queries::runtime_identity(Some(self.options.clone())).await?,
-        )?;
+        let pinned = &self.pinned;
+        let identity = pinned.control.identity().await?;
+        owned_identity(&pinned.expected()?, &identity)?;
+        let tun = pinned.control.tun_status().await?;
+        owned_identity(&identity, &pinned.control.identity().await?)?;
         Ok(Snapshot { identity, tun })
+    }
+    async fn supports_live_reload_under_tun(&self) -> bool {
+        self.pinned
+            .control
+            .capabilities()
+            .await
+            .is_ok_and(|caps| capabilities_support_live_reload_under_tun(&caps))
     }
     async fn apply(&self, config: &Value) -> AppResult<KernelRuntimeIdentity> {
         let _config_apply_guard = self.state.runtime_host().lock_config_apply().await;
-        if let Some(pinned) = &self.pinned {
-            let expected = pinned.expected()?;
-            let suspended = self
-                .state
-                .runtime_host()
-                .suspend_managed_http_proxy_if_changing(
-                    Some(pinned.control.endpoint_path()),
-                    config,
-                );
-            let receipt = match super::apply::apply_with_bound_identity(
-                self.state.capabilities(),
-                config.clone(),
-                pinned.control.clone(),
-                &expected,
-            )
-            .await
-            {
-                Ok(receipt) => receipt,
-                Err(error) => {
-                    self.state
-                        .runtime_host()
-                        .restore_suspended_managed_http_proxy(suspended, &error);
-                    return Err(error);
-                }
-            };
-            pinned.advance(&receipt)?;
-            self.state
-                .runtime_host()
-                .update_managed_http_proxy_for_endpoint(
-                    pinned.control.endpoint_path(),
-                    Some(receipt.core_instance_id.as_str()),
-                    None,
-                    config,
-                );
-            return Ok(receipt);
-        }
-        let endpoint = crate::kernel::protocol::endpoint_from_options(Some(&self.options))?;
+        let pinned = &self.pinned;
+        let expected = pinned.expected()?;
+        let endpoint = pinned.control.endpoint_path();
         let suspended = self
             .state
             .runtime_host()
-            .suspend_managed_http_proxy_if_changing(Some(endpoint.path.as_str()), config);
-        let receipt = match super::apply::apply_with_identity(
+            .suspend_managed_http_proxy_if_changing(Some(endpoint), config);
+        let receipt = match super::apply::apply_with_bound_identity(
             self.state.capabilities(),
             config.clone(),
-            self.options.clone(),
+            pinned.control.clone(),
+            &expected,
         )
         .await
         {
@@ -183,10 +99,11 @@ impl Backend for Live<'_> {
                 return Err(error);
             }
         };
+        pinned.advance(&receipt)?;
         self.state
             .runtime_host()
             .update_managed_http_proxy_for_endpoint(
-                &endpoint.path,
+                endpoint,
                 Some(receipt.core_instance_id.as_str()),
                 None,
                 config,
@@ -200,23 +117,18 @@ impl Backend for Live<'_> {
             "disable",
             Duration::from_secs(60),
             async {
-                if let Some(pinned) = &self.pinned {
-                    pinned.verify().await?;
-                    // Preserve the existing host resolver release before the
-                    // original tunnel disappears. No endpoint rediscovery.
-                    tokio::task::spawn_blocking(crate::capture::dns::release)
-                        .await
-                        .map_err(|e| AppError::internal(e.to_string()))??;
-                    pinned.verify().await?;
-                    pinned.control.command("tun.stop", json!({})).await?;
-                    pinned.control.tun_status().await?;
-                    pinned.verify().await?;
-                    Ok(())
-                } else {
-                    runtime::disable_tun(Some(self.options.clone()))
-                        .await
-                        .map(|_| ())
-                }
+                let pinned = &self.pinned;
+                pinned.verify().await?;
+                // Preserve the existing host resolver release before the
+                // original tunnel disappears. No endpoint rediscovery.
+                tokio::task::spawn_blocking(crate::capture::dns::release)
+                    .await
+                    .map_err(|e| AppError::internal(e.to_string()))??;
+                pinned.verify().await?;
+                pinned.control.command("tun.stop", json!({})).await?;
+                pinned.control.tun_status().await?;
+                pinned.verify().await?;
+                Ok(())
             },
         )
         .await
@@ -229,150 +141,117 @@ impl Backend for Live<'_> {
             "enable",
             Duration::from_secs(60),
             async {
-                if let Some(pinned) = &self.pinned {
-                    pinned.verify().await?;
-                    let status = pinned.control.tun_status().await?;
-                    if status.enabled || !status.supported {
-                        return Ok(());
-                    }
-                    runtime::prepare_tun_runtime().await?;
-                    pinned.verify().await?;
-                    pinned.control.command("tun.start", params.clone()).await?;
-                    pinned.control.tun_status().await?;
-                    pinned.verify().await?;
-                    Ok(())
-                } else {
-                    runtime::enable_tun_params(params.clone(), Some(self.options.clone()))
-                        .await
-                        .map(|_| ())
+                let pinned = &self.pinned;
+                pinned.verify().await?;
+                let status = pinned.control.tun_status().await?;
+                if status.enabled {
+                    return Ok(());
                 }
+                if !status.supported {
+                    return Err(AppError::invalid_argument("当前内核或平台不支持 TUN 接管"));
+                }
+                runtime::prepare_tun_runtime().await?;
+                pinned.verify().await?;
+                pinned.control.command("tun.start", params.clone()).await?;
+                pinned.control.tun_status().await?;
+                pinned.verify().await?;
+                Ok(())
             },
         )
         .await
         .map(|_| ())
     }
 }
-/// Freeze the platform capture plan using the same composition as apply_profile.
-/// Callers fingerprint this plan, then compare the actual confirmed Receipt.
+/// Freeze the platform capture plan from `AppConfig`.
 pub(crate) fn candidate_capture_parameters(
     state: &AppState,
-    source: &Value,
-    profile: Option<&str>,
+    _source: &Value,
+    _profile: Option<&str>,
 ) -> AppResult<Value> {
-    let app = crate::services::common::lock(state.app_config(), "app_config")?.clone();
-    let (next_app, next_source) = super::local_edits::resolve(&app, profile, source)?;
-    super::preferences::tun_params_for(&next_app, &next_source, next_app.tun.clone())
+    let (app, active) = state.snapshot_app_and_active()?;
+    super::compose::build_tun_params_for_profile(&app, active.as_ref())
 }
 
-pub(crate) async fn apply_profile(
-    state: &AppState,
-    source: &Value,
-    profile: Option<&str>,
-    config: Value,
-    options: CoreIpcOptions,
-) -> AppResult<Receipt> {
-    apply_profile_inner(state, source, profile, config, options, None).await
+pub(crate) fn is_proven_pre_side_effect(error: &AppError) -> bool {
+    error.code == "capture_preflight_rejected"
+        || error
+            .details
+            .as_ref()
+            .is_some_and(|d| d["preSideEffect"] == true)
 }
 
-/// Keep the original plan identity through capture changes and config apply.
-/// The remote reads and commands remain separate wire operations.
-pub(crate) async fn apply_profile_expected(
-    state: &AppState,
-    source: &Value,
-    profile: Option<&str>,
-    config: Value,
-    options: CoreIpcOptions,
-    expected: &KernelRuntimeIdentity,
-    expected_capture: &Value,
-) -> AppResult<Receipt> {
-    let control = BoundControl::connect(options.clone()).await?;
-    apply_profile_inner(
-        state,
-        source,
-        profile,
-        config,
-        options,
-        Some(Pinned {
-            control,
-            expected: Mutex::new(expected.clone()),
-            capture: expected_capture.clone(),
-        }),
-    )
-    .await
+pub(crate) fn is_proven_unapplied(error: &AppError) -> bool {
+    is_proven_pre_side_effect(error)
+        || error
+            .details
+            .as_ref()
+            .is_some_and(|d| d["captureRollback"]["succeeded"] == true)
 }
 
-async fn apply_profile_inner(
-    state: &AppState,
-    source: &Value,
-    profile: Option<&str>,
-    config: Value,
-    options: CoreIpcOptions,
-    pinned: Option<Pinned>,
-) -> AppResult<Receipt> {
-    let app = crate::services::common::lock(state.app_config(), "app_config")?.clone();
-    let (previous_app, previous_source) = super::preferences::current(state)?;
-    let previous_params = super::preferences::tun_params_for(
-        &previous_app,
-        &previous_source,
-        previous_app.tun.clone(),
-    )?;
-    let (next_app, next_source) = super::local_edits::resolve(&app, profile, source)?;
-    let next_params =
-        super::preferences::tun_params_for(&next_app, &next_source, next_app.tun.clone())?;
-    ensure_capture_plan(pinned.as_ref().map(|p| &p.capture), &next_params)?;
-    let previous_active = crate::services::common::lock(state.proxy_configs(), "proxy_config")?
-        .iter()
-        .find(|p| p.active)
-        .cloned();
-    let previous_id = previous_active
-        .as_ref()
-        .filter(|p| p.content.as_ref().is_some_and(Value::is_object))
-        .map(|p| p.id.clone());
-    let previous_config = if previous_id.is_some() {
-        crate::services::rule_overlay::compose_effective_config_for(
-            state,
-            &previous_source,
-            previous_id.as_deref(),
-        )?
-    } else {
-        // Bootstrap empty state has no active profile material; do not compose `{}`
-        // (which lacks `route.final` and would deadlock first-time import/sync/activation).
-        json!({
-            "inbounds": [],
-            "outbounds": [{ "tag": "direct", "protocol": { "type": "direct" } }],
-            "route": { "final": { "type": "direct" } }
-        })
-    };
-    let identity = Box::pin(apply(
-        &Live {
-            state,
-            options: options.clone(),
-            pinned,
-        },
-        &previous_config,
-        &config,
-        &previous_params,
-        &next_params,
-    ))
-    .await?;
-    Ok(Receipt {
-        identity,
-        previous_config,
-        applied_config: config,
-        previous_params,
-        applied_params: next_params,
-        options,
-    })
+fn pre_side_effect(mut error: AppError) -> AppError {
+    error.details = Some(match error.details.take() {
+        Some(Value::Object(mut map)) => {
+            map.insert("preSideEffect".into(), json!(true));
+            Value::Object(map)
+        }
+        other => json!({"preSideEffect": true, "cause": other}),
+    });
+    error
 }
-fn ensure_capture_plan(expected: Option<&Value>, actual: &Value) -> AppResult<()> {
-    if expected.is_some_and(|expected| expected != actual) {
-        return Err(AppError {
-            code: "capture_preflight_rejected",
-            message: "冻结捕获参数已变化；未发送TUN或配置命令，请重新预检".into(),
-            details: None,
-        });
+
+/// Unified capture-aware apply used by `configuration::runtime_apply`.
+/// Takes the already-composed `kernel_config` and `tun_params` from
+/// `compose::build_runtime_config` without re-running composition.
+pub(crate) async fn apply_bundle(
+    state: &AppState,
+    config: &Value,
+    tun_params: &Value,
+    options: CoreIpcOptions,
+    expected_core_instance_id: Option<&str>,
+) -> AppResult<KernelRuntimeIdentity> {
+    let control = BoundControl::connect(options).await?;
+    let identity = control.identity().await?;
+    if expected_core_instance_id.is_some_and(|expected| expected != identity.core_instance_id) {
+        return Err(pre_side_effect(conflict()));
     }
-    Ok(())
+    let previous = crate::services::common::lock(&state.last_applied, "last_applied")?
+        .clone()
+        .filter(|bundle| bundle.identity == identity);
+    let live = Live {
+        state,
+        pinned: Pinned {
+            control,
+            expected: Mutex::new(identity),
+        },
+    };
+    let result = apply(
+        &live,
+        previous.as_ref().map(|b| (&b.config, &b.params)),
+        config,
+        tun_params,
+    )
+    .await;
+    let mut confirmed = crate::services::common::lock(&state.last_applied, "last_applied")?;
+    match &result {
+        Ok(identity) => {
+            *confirmed = Some(ConfirmedBundle {
+                identity: identity.clone(),
+                config: config.clone(),
+                params: tun_params.clone(),
+            })
+        }
+        Err(error)
+            if uncertain(error)
+                || error
+                    .details
+                    .as_ref()
+                    .is_some_and(|d| d["captureRollback"]["succeeded"] == false) =>
+        {
+            *confirmed = None
+        }
+        _ => {}
+    }
+    result
 }
 fn conflict() -> AppError {
     AppError::conflict(
@@ -453,46 +332,109 @@ async fn transition(
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
-async fn apply(
-    backend: &impl Backend,
+/// Modern Zero v2 kernels reconcile endpoints, outbounds, inbounds, and
+/// detour-bound DNS atomically under a live command-managed TUN without
+/// needing a client-orchestrated TUN stop/start cycle. Older kernels fall
+/// back conservatively to rebuilding TUN on any network section change.
+pub(crate) fn capabilities_support_live_reload_under_tun(caps: &GuiZeroCapabilities) -> bool {
+    let v2_control = caps.contracts.as_ref().is_some_and(|contracts| {
+        contracts.control_api.minimum_supported <= 2 && contracts.control_api.current >= 2
+    });
+    if !v2_control {
+        return false;
+    }
+    let has = |code: &str| caps.features.iter().any(|feature| feature == code);
+    has("network_endpoint_orchestration_lifecycle_v1") && has("tun_runtime_egress_reconciliation")
+}
+
+/// Extract the exact DNS footprint that affects Zero's TUN physical bypass
+/// routes (`uses_system_dns` + direct non-detour upstream IP addresses).
+/// Only `servers` is inspected so new `dispatch` / `policy` fields never cause
+/// false-positive TUN rebuilds, while matching Zero's `tun_route_exclusion_addresses`.
+fn direct_dns_route_footprint(config: &Value) -> Option<(bool, BTreeSet<IpAddr>)> {
+    let Some(dns_value) = config.pointer("/runtime/dns") else {
+        return Some((true, BTreeSet::new()));
+    };
+    if dns_value.is_null() {
+        return Some((true, BTreeSet::new()));
+    }
+    let servers_value = dns_value.get("servers")?;
+    let servers: std::collections::BTreeMap<String, zero_config::DnsServerConfig> =
+        serde_json::from_value(servers_value.clone()).ok()?;
+    let mut uses_system = false;
+    let mut exclusions = BTreeSet::new();
+    for server in servers.values() {
+        if server.detour().is_some() {
+            continue;
+        }
+        if matches!(server, zero_config::DnsServerConfig::System) {
+            uses_system = true;
+            continue;
+        }
+        let addresses = server.endpoint_addresses().ok()?;
+        exclusions.extend(addresses);
+    }
+    Some((uses_system, exclusions))
+}
+
+fn requires_tun_rebuild(
     old: &Value,
     next: &Value,
-    previous: &Value,
+    previous_tun: &Value,
+    candidate_tun: &Value,
+    live_reload_supported: bool,
+) -> bool {
+    if previous_tun != candidate_tun {
+        return true;
+    }
+    if !live_reload_supported {
+        return [
+            "/runtime/dns",
+            "/runtime/network",
+            "/endpoints",
+            "/outbounds",
+            "/inbounds",
+        ]
+        .iter()
+        .any(|path| old.pointer(path) != next.pointer(path));
+    }
+    if old.pointer("/runtime/network") != next.pointer("/runtime/network")
+        || old.pointer("/runtime/system_tun_task_limit")
+            != next.pointer("/runtime/system_tun_task_limit")
+    {
+        return true;
+    }
+    if old.pointer("/runtime/dns") != next.pointer("/runtime/dns") {
+        return match (
+            direct_dns_route_footprint(old),
+            direct_dns_route_footprint(next),
+        ) {
+            (Some(old_fp), Some(next_fp)) => old_fp != next_fp,
+            // Conservative fallback if either side is not a full DnsConfig.
+            _ => true,
+        };
+    }
+    false
+}
+
+async fn apply(
+    backend: &impl Backend,
+    confirmed: Option<(&Value, &Value)>,
+    next: &Value,
     candidate: &Value,
 ) -> AppResult<KernelRuntimeIdentity> {
-    let before = backend.snapshot().await?;
+    let before = backend.snapshot().await.map_err(pre_side_effect)?;
     if !before.tun.enabled || before.tun.managed_by_config {
         return backend.apply(next).await;
     }
-    // A workspace's local previous configuration is not evidence of the live
-    // device. In particular, the route-only fast path must not confirm stored
-    // candidate parameters when the actual command-owned TUN has an override.
-    if !backend.can_restore_previous() && !matches(&before.tun, previous) {
-        return Err(conflict());
+    // Do not stop a live tunnel without the previous child's confirmed material.
+    let (old, previous) = confirmed.ok_or_else(|| pre_side_effect(conflict()))?;
+    if !matches_plan(&before.tun, previous) {
+        return Err(pre_side_effect(conflict()));
     }
-    // Rule-only edits can use live reload. Rebuild capture when its plan,
-    // DNS bootstrap, execution resources or outbound carriers change.
-    let network_changed = [
-        "/runtime/dns",
-        "/runtime/network",
-        "/endpoints",
-        "/outbounds",
-        "/inbounds",
-    ]
-    .iter()
-    .any(|path| old.pointer(path) != next.pointer(path));
-    if !network_changed && previous == candidate {
-        let confirmed = backend.apply(next).await?;
-        if !backend.can_restore_previous() {
-            let current = observe(backend, &confirmed).await?;
-            if !matches(&current.tun, candidate) {
-                return Err(conflict());
-            }
-        }
-        return Ok(confirmed);
-    }
-    if !matches(&before.tun, previous) {
-        return Err(conflict());
+    let live_reload_supported = backend.supports_live_reload_under_tun().await;
+    if !requires_tun_rebuild(old, next, previous, candidate, live_reload_supported) {
+        return backend.apply(next).await;
     }
     let mut expected = before.identity;
     let mut applied = false;
@@ -513,7 +455,7 @@ async fn apply(
     let Err(mut error) = result else {
         return result;
     };
-    let recovery = if uncertain(&error) || !backend.can_restore_previous() {
+    let recovery = if uncertain(&error) {
         Err(AppError::internal(
             "执行结果、归属或原运行材料未确认，未自动重发或回滚",
         ))
@@ -544,6 +486,9 @@ async fn apply(
         }
         .await
     };
+    if recovery.is_err() {
+        error.code = "config_apply_uncertain";
+    }
     error.message.push_str(if recovery.is_ok() {
         "；已恢复原配置和 TUN"
     } else {
@@ -554,6 +499,162 @@ async fn apply(
     );
     Err(error)
 }
+
 #[cfg(test)]
-#[path = "capture_apply_tests.rs"]
-mod tests;
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct Fake {
+        enabled: Mutex<bool>,
+        writes: Mutex<Vec<Value>>,
+        live_reload_supported: bool,
+    }
+
+    impl Backend for Fake {
+        async fn snapshot(&self) -> AppResult<Snapshot> {
+            Ok(Snapshot {
+                identity: KernelRuntimeIdentity {
+                    core_instance_id: "child".into(),
+                },
+                tun: GuiTunStatus {
+                    enabled: *self.enabled.lock().unwrap(),
+                    healthy: true,
+                    addr: Some("10.0.0.1/30".into()),
+                    mtu: Some(1400),
+                    include_cidrs: Some(vec![]),
+                    exclude_cidrs: Some(vec![]),
+                    ..Default::default()
+                },
+            })
+        }
+        async fn supports_live_reload_under_tun(&self) -> bool {
+            self.live_reload_supported
+        }
+        async fn apply(&self, config: &Value) -> AppResult<KernelRuntimeIdentity> {
+            self.writes.lock().unwrap().push(config.clone());
+            Ok(self.snapshot().await?.identity)
+        }
+        async fn stop(&self) -> AppResult<()> {
+            self.writes.lock().unwrap().push(json!("stop"));
+            *self.enabled.lock().unwrap() = false;
+            Ok(())
+        }
+        async fn start(&self, params: &Value) -> AppResult<()> {
+            self.writes.lock().unwrap().push(params.clone());
+            if params["mtu"] != 1400 {
+                return Err(AppError::internal("rejected"));
+            }
+            *self.enabled.lock().unwrap() = true;
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn live_tun_requires_confirmed_material_and_restores_exact_previous_bundle() {
+        let backend = Fake::default();
+        *backend.enabled.lock().unwrap() = true;
+        let old = json!({"outbounds":[{"tag":"original"}]});
+        let new = json!({"outbounds":[{"tag":"replacement"}]});
+        let previous = json!({"addr":"10.0.0.1/30","mtu":1400,"auto_route":false,"strict_route":false,"dual_stack":false,"dns_hijack":false,"include_cidrs":[],"exclude_cidrs":[]});
+        let mut candidate = previous.clone();
+        candidate["mtu"] = json!(1500);
+        let err = apply(&backend, None, &new, &candidate).await.unwrap_err();
+        assert!(is_proven_pre_side_effect(&err));
+        assert!(backend.writes.lock().unwrap().is_empty());
+        let err = apply(&backend, Some((&old, &previous)), &new, &candidate)
+            .await
+            .unwrap_err();
+        assert!(is_proven_unapplied(&err));
+        assert_eq!(
+            *backend.writes.lock().unwrap(),
+            vec![json!("stop"), new, candidate, old, previous]
+        );
+        assert!(*backend.enabled.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn modern_kernel_hot_reloads_endpoints_and_detour_dns_without_stopping_tun() {
+        let backend = Fake {
+            enabled: Mutex::new(true),
+            writes: Mutex::new(Vec::new()),
+            live_reload_supported: true,
+        };
+        let tun_plan = json!({"addr":"10.0.0.1/30","mtu":1400,"auto_route":false,"strict_route":false,"dual_stack":false,"dns_hijack":false,"include_cidrs":[],"exclude_cidrs":[]});
+        let old = json!({
+            "endpoints": [{"tag": "Mac-home", "enabled": true}],
+            "outbounds": [{"tag": "proxy-a"}],
+            "runtime": {
+                "dns": {
+                    "servers": {
+                        "alidns": {"type": "udp", "host": "223.5.5.5", "port": 53}
+                    },
+                    "default_server": "alidns"
+                }
+            }
+        });
+        let next = json!({
+            "endpoints": [
+                {"tag": "Mac-home", "enabled": false},
+                {"tag": "Starters", "enabled": true}
+            ],
+            "outbounds": [{"tag": "proxy-b"}],
+            "runtime": {
+                "dns": {
+                    "servers": {
+                        "alidns": {"type": "udp", "host": "223.5.5.5", "port": 53},
+                        "corp": {"type": "udp", "host": "192.168.1.180", "port": 53, "detour": "Starters"}
+                    },
+                    "default_server": "alidns",
+                    "dispatch": [{
+                        "condition": {"type": "domain_suffix", "values": ["starmerx.com"]},
+                        "server": "corp"
+                    }]
+                }
+            }
+        });
+
+        apply(&backend, Some((&old, &tun_plan)), &next, &tun_plan)
+            .await
+            .expect("modern kernel should live-reload without touching TUN");
+        assert_eq!(*backend.writes.lock().unwrap(), vec![next.clone()]);
+        assert!(*backend.enabled.lock().unwrap());
+
+        // Changing a direct (non-detour) DNS server IP must still rebuild TUN.
+        let mut direct_dns_changed = next.clone();
+        direct_dns_changed["runtime"]["dns"]["servers"]["alidns"]["host"] = json!("119.29.29.29");
+        backend.writes.lock().unwrap().clear();
+        apply(
+            &backend,
+            Some((&next, &tun_plan)),
+            &direct_dns_changed,
+            &tun_plan,
+        )
+        .await
+        .expect("direct DNS IP change should rebuild TUN cleanly");
+        assert_eq!(
+            *backend.writes.lock().unwrap(),
+            vec![json!("stop"), direct_dns_changed, tun_plan]
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_kernel_conservatively_rebuilds_tun_on_endpoint_changes() {
+        let backend = Fake {
+            enabled: Mutex::new(true),
+            writes: Mutex::new(Vec::new()),
+            live_reload_supported: false,
+        };
+        let tun_plan = json!({"addr":"10.0.0.1/30","mtu":1400,"auto_route":false,"strict_route":false,"dual_stack":false,"dns_hijack":false,"include_cidrs":[],"exclude_cidrs":[]});
+        let old = json!({"endpoints": [{"tag": "Mac-home", "enabled": true}]});
+        let next = json!({"endpoints": [{"tag": "Mac-home", "enabled": false}]});
+
+        apply(&backend, Some((&old, &tun_plan)), &next, &tun_plan)
+            .await
+            .expect("legacy kernel fallback should stop/apply/start TUN");
+        assert_eq!(
+            *backend.writes.lock().unwrap(),
+            vec![json!("stop"), next, tun_plan]
+        );
+    }
+}

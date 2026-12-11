@@ -4,7 +4,7 @@
   import type { UnlistenFn } from '@tauri-apps/api/event';
   import { open as openFile } from '@tauri-apps/plugin-dialog';
   import { openExternalUrl as openLink } from '$lib/services/platform';
-  import { AlertTriangle, Download, FolderOpen, RefreshCcw, Save, X } from '@lucide/svelte';
+  import { AlertTriangle, ArrowRightLeft, Download, FolderOpen, RefreshCcw, Save } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
   import { Badge } from '$lib/components/ui/badge';
@@ -16,9 +16,11 @@
     getGuiCoreHealth,
     getAppErrorMessage,
   } from '$lib/services/core';
+  import { guiState } from '$lib/services/gui-state.svelte';
   import {
     listKernelVersions,
     installKernelVersion,
+    switchLocalKernel,
     detectKernelVersion,
     onDownloadProgress,
     onInstallProgress,
@@ -51,7 +53,10 @@
   let networkProbeUrlsDraft = $state('');
   let loading = $state(false);
   let saving = $state(false);
+  let switching = $state(false);
+  let isCoreRunning = $state(false);
   let message = $state<string | null>(null);
+  let messageTone = $state<'info' | 'error'>('info');
 
   // Version management state
   let installedVersion = $state<string | null>(null);
@@ -71,12 +76,18 @@
   const kernelName = $derived(kernelInfo?.kernel ?? appConfig?.core.kernel ?? 'zero');
   const hasExecutable = $derived(Boolean(kernelInfo?.executableExists));
   const recommendedInstallDir = $derived(kernelInfo?.recommendedInstallDir ?? '');
-  const pathDirty = $derived(executablePathDraft.trim() !== (kernelInfo?.executablePath ?? ''));
+  const trimmedPathDraft = $derived(executablePathDraft.trim());
+  const pathDirty = $derived(trimmedPathDraft !== (kernelInfo?.executablePath ?? ''));
+  const canSwitchLocal = $derived(trimmedPathDraft.length > 0 && (pathDirty || isCoreRunning));
+  const busy = $derived(loading || saving || switching || installBusy);
   const normalizedNetworkProbeUrlsDraft = $derived.by(() => parseNetworkProbeUrls(networkProbeUrlsDraft));
   const networkProbeUrlsDirty = $derived(
     normalizedNetworkProbeUrlsDraft.join('\n') !== (appConfig?.core.networkProbeUrls ?? []).join('\n'),
   );
   const currentVersion = $derived(runningVersion ?? installedVersion ?? null);
+  const versionMismatch = $derived(
+    Boolean(runningVersion && installedVersion && runningVersion !== installedVersion),
+  );
 
   const channelFilteredVersions = $derived(
     (versionList?.versions ?? []).filter((v) => v.channel === activeChannel),
@@ -89,9 +100,12 @@
       .filter(Boolean);
   }
 
-  async function refresh() {
+  async function refresh(options: { preserveMessage?: boolean } = {}) {
     loading = true;
-    message = null;
+    if (!options.preserveMessage) {
+      message = null;
+      messageTone = 'info';
+    }
     try {
       const [config, info, process] = await Promise.all([
         getAppConfig(),
@@ -102,6 +116,7 @@
       kernelInfo = info;
       executablePathDraft = info.executablePath ?? '';
       networkProbeUrlsDraft = (config.core.networkProbeUrls ?? []).join('\n');
+      isCoreRunning = process?.state === 'running';
 
       // Detect installed version
       try {
@@ -113,7 +128,7 @@
 
       // Skip runtime health probing when the kernel is intentionally stopped
       // (for example right after a successful install swap).
-      if (process?.state === 'running') {
+      if (isCoreRunning) {
         try {
           const health = await getGuiCoreHealth();
           runningVersion = health.engineVersion ? stripV(health.engineVersion) : null;
@@ -124,29 +139,48 @@
         runningVersion = null;
       }
     } catch (error) {
-      message = error instanceof Error ? error.message : String(error);
+      message = getAppErrorMessage(error, '读取内核信息失败');
+      messageTone = 'error';
     } finally {
       loading = false;
     }
   }
 
-  async function saveExecutablePath() {
-    if (!appConfig) return;
-    saving = true;
+  async function switchExecutablePath(targetPath?: string) {
+    const target = (targetPath ?? executablePathDraft).trim();
+    if (!target) {
+      const notice = '请输入或选择内核可执行文件路径';
+      message = notice;
+      messageTone = 'error';
+      warning(notice);
+      return;
+    }
+    switching = true;
     message = null;
+    messageTone = 'info';
     try {
-      const updated = await updateAppConfig({
-        core: {
-          executablePath: executablePathDraft.trim() || null,
-        },
-      });
-      appConfig = updated;
-      message = executablePathDraft.trim() ? '已保存内核路径' : '已清空内核路径';
-      await refresh();
+      const result = await switchLocalKernel(target);
+      executablePathDraft = result.executablePath;
+      if (result.version) {
+        installedVersion = stripV(result.version);
+        if (result.restarted) {
+          runningVersion = stripV(result.version);
+        }
+      }
+      const notice = result.message || '已切换内核可执行文件';
+      message = notice;
+      messageTone = 'info';
+      success(notice);
+      await refresh({ preserveMessage: true });
+      void guiState.refreshAll?.();
     } catch (error) {
-      message = error instanceof Error ? error.message : String(error);
+      const notice = getAppErrorMessage(error, '切换内核失败，当前内核保持不变');
+      message = notice;
+      messageTone = 'error';
+      warning(notice);
+      await refresh({ preserveMessage: true });
     } finally {
-      saving = false;
+      switching = false;
     }
   }
 
@@ -157,12 +191,14 @@
     if (urls.length === 0) {
       const notice = '请至少保留一个网络检测地址';
       message = notice;
+      messageTone = 'error';
       warning(notice);
       return;
     }
 
     saving = true;
     message = null;
+    messageTone = 'info';
     try {
       const updated = await updateAppConfig({
         core: { networkProbeUrls: urls },
@@ -170,8 +206,10 @@
       appConfig = updated;
       networkProbeUrlsDraft = updated.core.networkProbeUrls.join('\n');
       message = '已保存网络检测地址';
+      messageTone = 'info';
     } catch (error) {
-      message = error instanceof Error ? error.message : String(error);
+      message = getAppErrorMessage(error, '保存网络检测地址失败');
+      messageTone = 'error';
     } finally {
       saving = false;
     }
@@ -185,8 +223,9 @@
       directory: false,
     });
     if (typeof selected === 'string' && selected.trim()) {
-      executablePathDraft = selected.trim();
-      await saveExecutablePath();
+      const nextPath = selected.trim();
+      executablePathDraft = nextPath;
+      await switchExecutablePath(nextPath);
     }
   }
 
@@ -260,6 +299,7 @@
         // Writing it again can cause an unnecessary second core transition.
         success(`内核 ${result.version} 安装成功`);
         await refresh();
+        void guiState.refreshAll?.();
       } else {
         installError = result.message || '安装未完成，请重试';
       }
@@ -335,15 +375,11 @@
     </div>
 
     <div class="actions">
-      <Button variant={hasExecutable ? 'outline' : 'default'} size="sm" data-desktop-guide-target="kernel" onclick={openVersionManager} disabled={loading || saving || installBusy}>
+      <Button variant={hasExecutable ? 'outline' : 'default'} size="sm" data-desktop-guide-target="kernel" onclick={openVersionManager} disabled={busy}>
         <Download class="h-3.5 w-3.5" />
         <span>版本管理</span>
       </Button>
-      <Button variant="outline" size="sm" onclick={chooseExecutablePath} disabled={loading || saving || installBusy}>
-        <FolderOpen class="h-3.5 w-3.5" />
-        <span>选择文件</span>
-      </Button>
-      <Button variant="ghost" size="icon-sm" aria-label="刷新内核信息" onclick={refresh} disabled={loading || saving || installBusy}>
+      <Button variant="ghost" size="icon-sm" aria-label="刷新内核信息" onclick={() => refresh()} disabled={busy}>
         <RefreshCcw class="h-3.5 w-3.5" />
       </Button>
     </div>
@@ -361,11 +397,11 @@
         通过版本管理安装内核，或手动选择已有的可执行文件。
       </div>
       <div class="empty-actions">
-        <Button onclick={openVersionManager} disabled={loading || saving || installBusy}>
+        <Button onclick={openVersionManager} disabled={busy}>
           <Download class="h-3.5 w-3.5" />
           <span>版本管理</span>
         </Button>
-        <Button variant="outline" onclick={chooseExecutablePath} disabled={loading || saving || installBusy}>
+        <Button variant="outline" onclick={chooseExecutablePath} disabled={busy}>
           <FolderOpen class="h-3.5 w-3.5" />
           <span>选择文件</span>
         </Button>
@@ -381,21 +417,41 @@
 
         <div class="field">
           <div class="field-label">当前版本</div>
-          <div class="value mono">{currentVersion ?? '—'}</div>
+          {#if versionMismatch}
+            <div class="value mono">运行中 v{runningVersion}</div>
+            <div class="field-hint mismatch">磁盘文件为 v{installedVersion}，点击“重载内核”以生效</div>
+          {:else}
+            <div class="value mono">{currentVersion ?? '—'}</div>
+          {/if}
         </div>
 
         <div class="field">
           <div class="field-label">可执行文件</div>
           <div class="path-row">
-            <Input bind:value={executablePathDraft} class="mono" placeholder="请选择内核可执行文件" disabled={loading || saving || installBusy} />
-            <Button variant="outline" size="sm" onclick={chooseExecutablePath} disabled={loading || saving || installBusy}>
+            <Input bind:value={executablePathDraft} class="mono" placeholder="请选择内核可执行文件" disabled={busy} />
+            <Button variant="outline" size="sm" onclick={chooseExecutablePath} disabled={busy}>
               <FolderOpen class="h-3.5 w-3.5" />
               <span>选择</span>
             </Button>
-            <Button size="sm" onclick={saveExecutablePath} disabled={loading || saving || installBusy || !pathDirty}>
-              <Save class="h-3.5 w-3.5" />
-              <span>保存</span>
+            <Button
+              size="sm"
+              onclick={() => switchExecutablePath()}
+              disabled={busy || !canSwitchLocal}
+              title={pathDirty ? '校验并切换至所选内核可执行文件' : '重新校验并重启当前路径的内核可执行文件'}
+            >
+              {#if switching}
+                <span>切换中…</span>
+              {:else if pathDirty || !isCoreRunning}
+                <ArrowRightLeft class="h-3.5 w-3.5" />
+                <span>切换内核</span>
+              {:else}
+                <RefreshCcw class="h-3.5 w-3.5" />
+                <span>重载内核</span>
+              {/if}
             </Button>
+          </div>
+          <div class="field-hint">
+            切换本地文件时会先校验 Zero 版本，运行中自动重启并恢复代理与 TUN，失败自动回滚。
           </div>
         </div>
 
@@ -438,7 +494,7 @@
           <Button
             size="sm"
             onclick={saveNetworkProbeUrls}
-            disabled={loading || saving || !networkProbeUrlsDirty}
+            disabled={busy || !networkProbeUrlsDirty}
           >
             <Save class="h-3.5 w-3.5" />
             <span>保存地址</span>
@@ -450,7 +506,7 @@
           class="font-mono"
           rows={4}
           spellcheck="false"
-          disabled={loading || saving || installBusy}
+          disabled={busy}
           placeholder="https://ipinfo.io/json"
         ></Textarea>
       </div>
@@ -458,7 +514,13 @@
   {/if}
 
   {#if message}
-    <div class="message">{message}</div>
+    <div
+      class="message"
+      class:message-error={messageTone === 'error'}
+      role={messageTone === 'error' ? 'alert' : 'status'}
+    >
+      {message}
+    </div>
   {/if}
 </div>
 
@@ -720,6 +782,16 @@
     color: var(--muted-foreground);
   }
 
+  .field-hint {
+    font-size: 11px;
+    color: var(--muted-foreground);
+    line-height: 1.45;
+  }
+
+  .field-hint.mismatch {
+    color: var(--warning);
+  }
+
   .path-row {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto auto;
@@ -799,7 +871,14 @@
   .message {
     padding: 10px 12px;
     font-size: 12px;
+    line-height: 1.45;
     color: var(--foreground);
+  }
+
+  .message-error {
+    border-color: color-mix(in srgb, var(--destructive) 40%, transparent);
+    background: color-mix(in srgb, var(--destructive) 8%, var(--card));
+    color: var(--destructive);
   }
 
   /* Modal content styles (layout provided by DraggableModal) */

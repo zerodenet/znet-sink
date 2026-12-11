@@ -3,13 +3,7 @@ use tauri::{AppHandle, Manager};
 
 pub(crate) fn persist_exit_tun_intent(app_handle: &AppHandle) {
     let state = app_handle.state::<AppState>();
-    let saved_intent = (|| {
-        let mut config = lock(state.app_config(), "app_config")?;
-        crate::capture::shutdown::clear_saved_tun_intent(
-            &mut config,
-            &crate::services::app_config_store::default_config_path()?,
-        )
-    })();
+    let saved_intent = crate::capture::shutdown::clear_saved_tun_intent(state.inner());
     if let Err(error) = saved_intent {
         state.runtime_host().record_error(error.message.clone());
         crate::services::file_logger::line(&format!(
@@ -48,8 +42,14 @@ pub async fn shutdown_managed_runtime(app_handle: AppHandle) {
             ));
         }
     }
+    crate::services::network_probe::stop_host_network_monitor();
     state.capabilities().shutdown();
-    let _operation = state.proxy_config_operation().lock().await;
+    let _operation = tokio::time::timeout(
+        std::time::Duration::from_secs(4),
+        state.proxy_config_operation().lock(),
+    )
+    .await
+    .ok();
     let stop_app = app_handle.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let state = stop_app.state::<AppState>();
@@ -66,10 +66,20 @@ pub async fn shutdown_managed_runtime(app_handle: AppHandle) {
                     .zip(process.endpoint.as_ref())
                     .map(|(child, endpoint)| (child.id(), endpoint.path.clone()))
             };
+            // Always restore host DNS BEFORE stopping TUN so resolver cleanup
+            // happens while the TUN route is still alive and also runs even if
+            // the kernel already exited.
+            if let Err(error) = crate::capture::dns::release() {
+                state.runtime_host().record_error(error.message.clone());
+                crate::services::file_logger::line(&format!(
+                    "shutdown: host DNS release failed ({}); continuing TUN cleanup",
+                    error.message
+                ));
+            }
             if let Some((pid, endpoint)) = owned {
                 let cleanup = tauri::async_runtime::block_on(async {
                     tokio::time::timeout(
-                        std::time::Duration::from_secs(4),
+                        std::time::Duration::from_secs(10),
                         crate::capture::shutdown::stop_owned_tun(pid, endpoint),
                     )
                     .await
@@ -86,8 +96,9 @@ pub async fn shutdown_managed_runtime(app_handle: AppHandle) {
                     ));
                 }
             }
-            let cleanup_proxy = lock(state.app_config(), "app_config")
-                .map(|config| config.core.cleanup_proxy_on_exit)
+            let cleanup_proxy = state
+                .get_app_config()
+                .map(|config| config.system_proxy.cleanup_proxy_on_exit)
                 .unwrap_or(true);
             super::stop::stop_for_exit(stop_app.clone(), state.clone(), cleanup_proxy)
         })

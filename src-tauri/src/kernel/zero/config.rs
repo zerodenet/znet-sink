@@ -19,6 +19,7 @@ const UDP_BY_DEFAULT: &[&str] = &[
     "hysteria2",
     "tuic",
     "wireguard",
+    "tailscale",
     "shadowsocks",
     "socks",
 ];
@@ -56,6 +57,7 @@ pub fn proxy_nodes_from_config(config_content: &Value) -> Vec<ConfigProxyNode> {
             let protocol = resolve_outbound_protocol(node).to_string();
             let protocol_obj = node.get("protocol").and_then(|p| p.as_object());
             let endpoint = wireguard_endpoint(node);
+            let tailscale_server = tailscale_display_server(node);
             Some(ConfigProxyNode {
                 tag: tag.to_string(),
                 protocol: protocol.clone(),
@@ -63,7 +65,8 @@ pub fn proxy_nodes_from_config(config_content: &Value) -> Vec<ConfigProxyNode> {
                 server: protocol_obj
                     .and_then(|o| string_at_obj(o, &["server", "address", "host"]))
                     .or_else(|| string_at(node, &["server", "address", "host"]))
-                    .or_else(|| endpoint.as_ref().map(|(host, _)| host.clone())),
+                    .or_else(|| endpoint.as_ref().map(|(host, _)| host.clone()))
+                    .or(tailscale_server),
                 port: protocol_obj
                     .and_then(|o| u16_at_obj(o, &["port"]))
                     .or_else(|| u16_at_value(node, &["port"]))
@@ -124,6 +127,36 @@ fn wireguard_endpoint(node: &Value) -> Option<(String, u16)> {
         return None;
     }
     Some((host.to_owned(), port.parse().ok()?))
+}
+
+fn tailscale_display_server(node: &Value) -> Option<String> {
+    if resolve_outbound_protocol(node) != "tailscale" {
+        return None;
+    }
+    let protocol = node
+        .get("protocol")
+        .filter(|p| p.is_object())
+        .unwrap_or(node);
+    if let Some(hostname) = protocol
+        .get("hostname")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(hostname.to_string());
+    }
+    let control_url = protocol
+        .get("control_url")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("https://controlplane.tailscale.com");
+    control_url
+        .strip_prefix("https://")
+        .or_else(|| control_url.strip_prefix("http://"))
+        .and_then(|rest| rest.split('/').next())
+        .filter(|host| !host.is_empty())
+        .map(str::to_string)
 }
 
 /// Resolve the protocol name from an outbound definition.
@@ -335,6 +368,7 @@ fn parse_config_policy_member(
         delay_ms: None,
         last_checked_unix_ms: None,
         last_error: None,
+        failure_kind: None,
     })
 }
 

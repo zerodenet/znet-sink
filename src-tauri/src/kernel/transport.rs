@@ -95,25 +95,26 @@ pub fn default_endpoint(kernel_name: &str) -> AppResult<CoreEndpoint> {
 
 /// Connect to `endpoint`, send a single JSON-line `frame`, read one JSON response.
 ///
-/// Opens a fresh connection per call. Only suitable for one-off probes — the
-/// kernel closes non-subscribe connections after responding, so this cannot
-/// be used for request multiplexing. For the multiplexed path see
-/// [`crate::kernel::connection`].
+/// Opens a fresh connection per call. The peer never subscribes to events.
 pub fn send_json_line_request(
     endpoint: CoreEndpoint,
     frame: Vec<u8>,
     timeout: Duration,
 ) -> AppResult<Value> {
-    let mut stream = connect(&endpoint, StreamTimeouts::request(timeout))?;
+    send_request_platform(&endpoint, &frame, timeout)
+}
+
+fn write_request(
+    stream: &mut (impl Write + ?Sized),
+    endpoint: &CoreEndpoint,
+    frame: &[u8],
+) -> AppResult<()> {
     stream
-        .write_all(&frame)
-        .map_err(|error| AppError::from_io("failed to write IPC request", &endpoint, error))?;
+        .write_all(frame)
+        .map_err(|error| AppError::from_io("write request", endpoint, error))?;
     stream
         .flush()
-        .map_err(|error| AppError::from_io("failed to flush IPC request", &endpoint, error))?;
-
-    let mut reader = BufReader::new(stream);
-    read_json_line(&mut reader, &endpoint)
+        .map_err(|error| AppError::from_io("flush request", endpoint, error))
 }
 
 /// Connect to `endpoint`, send a subscribe `frame`, return a persistent `EventStream`.
@@ -467,6 +468,65 @@ fn connect_platform(
     Ok(Box::new(pipe))
 }
 
+#[cfg(not(windows))]
+fn send_request_platform(
+    endpoint: &CoreEndpoint,
+    frame: &[u8],
+    timeout: Duration,
+) -> AppResult<Value> {
+    let mut stream = connect(endpoint, StreamTimeouts::request(timeout))?;
+    write_request(&mut *stream, endpoint, frame)?;
+    read_json_line(&mut BufReader::new(stream), endpoint)
+}
+
+#[cfg(windows)]
+fn send_request_platform(
+    endpoint: &CoreEndpoint,
+    frame: &[u8],
+    timeout: Duration,
+) -> AppResult<Value> {
+    let mut pipe = NamedPipeClient::connect(&endpoint.path, StreamTimeouts::request(timeout))
+        .map_err(|error| AppError::from_io("connect", endpoint, error))?;
+    let shared = Arc::clone(&pipe.0);
+    let mut operation = OverlappedOperation::new()
+        .map_err(|error| AppError::from_io("prepare response read", endpoint, error))?;
+    let mut initial = [0_u8; 8192];
+    let mut count = 0;
+    // Older servers can close just after writing the response. Have a native
+    // read already pending before sending the request so the reply reaches
+    // this process even if the server disconnects immediately after writing.
+    let ready = unsafe {
+        ReadFile(
+            shared.handle,
+            initial.as_mut_ptr(),
+            initial.len() as u32,
+            &mut count,
+            operation.overlapped_mut(),
+        )
+    } != 0;
+    if !ready {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(ERROR_IO_PENDING as i32) {
+            return Err(AppError::from_io("post response read", endpoint, error));
+        }
+    }
+    if let Err(error) = write_request(&mut pipe, endpoint, frame) {
+        if !ready {
+            shared.cancel_and_reap(operation.overlapped_mut());
+        }
+        return Err(error);
+    }
+    let count = if ready {
+        count as usize
+    } else {
+        shared
+            .wait_for_completion(operation.overlapped_mut(), Some(timeout))
+            .map_err(|error| AppError::from_io("read response", endpoint, error))?
+    };
+    let stream = std::io::Cursor::new(&initial[..count]).chain(pipe);
+    read_json_line(&mut BufReader::new(stream), endpoint)
+}
+
 /// Single-owner named pipe client used by the single-shot connect path.
 ///
 /// Thin wrapper over an [`SharedPipe`] (reference-counted so the same handle
@@ -650,20 +710,25 @@ impl SharedPipe {
             return Err(io::Error::from_raw_os_error(error as i32));
         }
 
+        self.wait_for_completion(overlapped, timeout)
+    }
+
+    fn wait_for_completion(
+        &self,
+        overlapped: *mut OVERLAPPED,
+        timeout: Option<Duration>,
+    ) -> io::Result<usize> {
         if let Some(timeout) = timeout {
             let wait_result =
                 unsafe { WaitForSingleObject((*overlapped).hEvent, duration_to_millis(timeout)) };
-            if wait_result == WAIT_TIMEOUT {
-                unsafe {
-                    CancelIoEx(self.handle, overlapped);
-                }
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "named pipe operation timed out",
-                ));
-            }
             if wait_result != WAIT_OBJECT_0 {
-                return Err(io::Error::last_os_error());
+                let error = if wait_result == WAIT_TIMEOUT {
+                    io::Error::new(io::ErrorKind::TimedOut, "named pipe operation timed out")
+                } else {
+                    io::Error::last_os_error()
+                };
+                self.cancel_and_reap(overlapped);
+                return Err(error);
             }
         }
 
@@ -675,6 +740,16 @@ impl SharedPipe {
         }
 
         Ok(transferred as usize)
+    }
+
+    fn cancel_and_reap(&self, overlapped: *mut OVERLAPPED) {
+        // CancelIoEx only requests cancellation. The original OVERLAPPED
+        // and its buffer must stay live until the operation completes.
+        unsafe {
+            CancelIoEx(self.handle, overlapped);
+            let mut transferred = 0;
+            GetOverlappedResult(self.handle, overlapped, &mut transferred, true.into());
+        }
     }
 
     fn cancel_all_io(&self) {

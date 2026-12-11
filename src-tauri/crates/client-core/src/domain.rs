@@ -209,6 +209,100 @@ pub struct ClientCoreError {
     pub message: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProbeFailureKind {
+    RemoteUnreachable,
+    LocalRecovering,
+    Cancelled,
+    NotSubmitted,
+    Unknown,
+}
+
+impl ProbeFailureKind {
+    /// Whether this failure class is evidence that the remote node/path itself
+    /// is unreachable (and may be hidden as timed-out or surfaced as a remote
+    /// exit failure), as opposed to a local recovery/cancellation/unsubmitted
+    /// condition that must NOT be blamed on the remote node.
+    pub fn implies_remote_failure(self) -> bool {
+        matches!(self, Self::RemoteUnreachable | Self::Unknown)
+    }
+}
+
+/// Unified client-side classification of probe failures across manual outbound
+/// diagnostics, policy URLTests, and live runtime events.
+pub fn classify_probe_failure(code: Option<&str>, message: Option<&str>) -> ProbeFailureKind {
+    let code_norm = code.unwrap_or_default().trim().to_ascii_lowercase();
+    let msg_norm = message.unwrap_or_default().trim().to_ascii_lowercase();
+
+    if matches!(
+        code_norm.as_str(),
+        "probe_cancelled" | "cancelled" | "canceled" | "stale_probe_scope"
+    ) || msg_norm.contains("cancelled")
+        || msg_norm.contains("canceled")
+        || msg_norm.contains("已取消")
+        || msg_norm.contains("stale_probe_scope")
+        || msg_norm.contains("invalidated")
+    {
+        return ProbeFailureKind::Cancelled;
+    }
+
+    if matches!(
+        code_norm.as_str(),
+        "probe_not_submitted"
+            | "not_submitted"
+            | "probe_queue_full"
+            | "invalid_argument"
+            | "unsupported"
+            | "feature_disabled"
+    ) || msg_norm.contains("notsubmitted")
+        || msg_norm.contains("not_submitted")
+        || msg_norm.contains("not submitted")
+        || msg_norm.contains("未提交")
+        || msg_norm.contains("ipc config error")
+    {
+        return ProbeFailureKind::NotSubmitted;
+    }
+
+    if matches!(
+        code_norm.as_str(),
+        "probe_local_recovering" | "core_unavailable" | "component_stopped"
+    ) || msg_norm.contains("component was stopped")
+        || msg_norm.contains("engine stopped")
+        || msg_norm.contains("shutting down")
+        || msg_norm.contains("reloading")
+        || msg_norm.contains("no physical egress")
+        || msg_norm.contains("egress unavailable")
+        || msg_norm.contains("native dns owner")
+        || msg_norm.contains("本地组件恢复中")
+        || msg_norm.contains("本地恢复中")
+    {
+        return ProbeFailureKind::LocalRecovering;
+    }
+
+    if matches!(
+        code_norm.as_str(),
+        "probe_timeout" | "timeout" | "timed_out" | "deadline_exceeded"
+    ) || msg_norm.contains("timed out")
+        || msg_norm.contains("timeout")
+        || msg_norm.contains("超时")
+        || msg_norm.contains("connection refused")
+        || msg_norm.contains("connection reset")
+        || msg_norm.contains("broken pipe")
+        || msg_norm.contains("unexpected eof")
+        || msg_norm.contains("handshake")
+        || msg_norm.contains("tls")
+        || msg_norm.contains("dial")
+        || msg_norm.contains("unreachable")
+        || msg_norm.contains("http status")
+        || msg_norm.contains("socks")
+    {
+        return ProbeFailureKind::RemoteUnreachable;
+    }
+
+    ProbeFailureKind::Unknown
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NodeObservationSource {
@@ -241,6 +335,8 @@ pub struct NodeSnapshot {
     pub latency_ms: Option<u64>,
     pub last_observed_at_unix_ms: Option<u64>,
     pub last_observation_source: Option<NodeObservationSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_failure_kind: Option<ProbeFailureKind>,
     pub active_probe_job_ids: Vec<ProbeJobId>,
     pub history: Vec<ProbeObservation>,
     pub action_valid: bool,
@@ -300,5 +396,41 @@ impl ClientScope {
             config_revision: self.config_revision,
             tag: tag.into(),
         })
+    }
+}
+
+#[cfg(test)]
+mod failure_classification_tests {
+    use super::{classify_probe_failure, ProbeFailureKind};
+
+    #[test]
+    fn classifies_local_recovery_unsubmitted_cancelled_and_remote_failures() {
+        assert_eq!(
+            classify_probe_failure(None, Some("component was stopped")),
+            ProbeFailureKind::LocalRecovering
+        );
+        assert_eq!(
+            classify_probe_failure(
+                None,
+                Some("TUN capture route is active but no physical egress interface is available")
+            ),
+            ProbeFailureKind::LocalRecovering
+        );
+        assert_eq!(
+            classify_probe_failure(None, Some("Prepare: Io (Component, NotSubmitted)")),
+            ProbeFailureKind::NotSubmitted
+        );
+        assert_eq!(
+            classify_probe_failure(Some("stale_probe_scope"), Some("scope changed")),
+            ProbeFailureKind::Cancelled
+        );
+        assert_eq!(
+            classify_probe_failure(Some("timeout"), Some("request timed out")),
+            ProbeFailureKind::RemoteUnreachable
+        );
+        assert!(!ProbeFailureKind::LocalRecovering.implies_remote_failure());
+        assert!(!ProbeFailureKind::NotSubmitted.implies_remote_failure());
+        assert!(!ProbeFailureKind::Cancelled.implies_remote_failure());
+        assert!(ProbeFailureKind::RemoteUnreachable.implies_remote_failure());
     }
 }

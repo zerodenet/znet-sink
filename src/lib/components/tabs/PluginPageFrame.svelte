@@ -22,6 +22,11 @@
     type PageTicket,
   } from '$lib/features/plugin-pages/channel';
   import type { PluginNavigationRequest } from '$lib/services/plugin-navigation.svelte';
+  import {
+    formatThemeCssDeclarations,
+    readHostThemeSnapshot,
+    type HostPluginThemeSnapshot,
+  } from '$lib/features/plugin-pages/theme';
 
   let {
     pluginId,
@@ -239,35 +244,15 @@
     );
   }
 
-  const themeTokens = [
-    ['--background', '#f2f2f5'],
-    ['--foreground', '#1a1a1e'],
-    ['--card', '#ffffff'],
-    ['--border', 'rgba(0,0,0,.055)'],
-    ['--surface', 'rgba(255,255,255,.65)'],
-    ['--primary', '#18181b'],
-    ['--primary-foreground', '#fafafa'],
-    ['--secondary', '#e7e7ec'],
-    ['--secondary-foreground', '#27272a'],
-    ['--input', 'rgba(24,24,27,.14)'],
-    ['--ring', '#2563eb'],
-    ['--muted', 'rgba(0,0,0,.04)'],
-    ['--muted-foreground', '#78788c'],
-    ['--accent', 'rgba(59,130,246,.08)'],
-    ['--accent-foreground', '#1d4ed8'],
-    ['--destructive', '#ef4444'],
-    ['--success', '#22c55e'],
-    ['--warning', '#f59e0b'],
-    ['--font-sans', 'system-ui,-apple-system,sans-serif'],
-  ] as const;
-
   function sdk(
     channelId: string,
     id: string,
     navigation: PluginNavigationRequest | null,
+    initialTheme: HostPluginThemeSnapshot,
   ) {
     const plugin = scriptJson(id),
       channelValue = scriptJson(channelId);
+    const themeValue = scriptJson(initialTheme);
     const navigationValue = scriptJson(
       navigation
         ? {
@@ -291,6 +276,27 @@
   const documentProof = Array.from(crypto.getRandomValues(new Uint32Array(4)),value=>value.toString(16).padStart(8,'0')).join('');
   const pluginId = ${plugin};
   const initialNavigation = ${navigationValue};
+  let currentTheme = ${themeValue};
+  const themeListeners = new Set();
+  function applyHostTheme(next) {
+    if (!next || (next.mode !== 'light' && next.mode !== 'dark') || !next.tokens || typeof next.tokens !== 'object') return;
+    currentTheme = next;
+    const root = originalDocument.documentElement;
+    if (root) {
+      root.dataset.znetTheme = next.mode;
+      root.classList.toggle('dark', next.mode === 'dark');
+      root.style.colorScheme = next.mode;
+      for (const [name, value] of Object.entries(next.tokens)) {
+        if (name.startsWith('--') && typeof value === 'string') {
+          root.style.setProperty(name, value);
+        }
+      }
+    }
+    for (const listener of themeListeners) {
+      try { listener(currentTheme); } catch {}
+    }
+  }
+  applyHostTheme(currentTheme);
   let nextId = 1;
   let readyResolve, initialized=false; const ready=new Promise(resolve=>readyResolve=resolve);
   const pending = new Map();
@@ -306,6 +312,9 @@
   function receiveReply(value) {
     if(!sameDocument()||!value||value.source!=='znet-plugin-host-v1'||value.channel!==channel)return;
     if(value.id===0&&value.ok){
+      if(value.value&&value.value.phase==='theme'&&value.value.theme&&sameDocument()){
+        applyHostTheme(value.value.theme);return;
+      }
       if(value.value&&value.value.phase==='document-check'&&typeof value.value.nonce==='string'&&value.value.nonce.length<=64&&sameDocument()){
         send({source:'znet-plugin-page-v1',channel,id:0,method:'document_checked',args:{nonce:value.value.nonce,documentProof}},'*');return;
       }
@@ -422,6 +431,17 @@
       crypto: (componentId, argumentsValue) => sdkCall(componentId, 'crypto.session.use', 'self', 'crypto_use', argumentsValue),
       loadRuntime: (componentId, handle) => sdkCall(componentId, 'runtime.protected.load', 'active-runtime', 'protected_load', { handle })
     }),
+    runtime: Object.freeze({
+      status: componentId => sdkCall(componentId, 'runtime.status.read', 'self', 'runtime_status_read', {})
+    }),
+    theme: Object.freeze({
+      current: () => currentTheme,
+      subscribe: listener => {
+        if (typeof listener !== 'function') return () => {};
+        themeListeners.add(listener);
+        return () => themeListeners.delete(listener);
+      }
+    }),
     capabilities: Object.freeze({ call: sdkCall }),
     invoke: (componentId, action, payload = null) => request('component.invoke', { componentId, action, payload })
   }), writable: false, configurable: false });
@@ -432,24 +452,12 @@
 <\/script>`;
   }
 
-  function hostUi() {
-    const computed = getComputedStyle(document.documentElement);
-    const tokens = themeTokens
-      .map(([name, fallback]) => {
-        const value =
-          computed
-            .getPropertyValue(name)
-            .trim()
-            .replace(/[<>{};]/g, '') || fallback;
-        return `${name}:${value}`;
-      })
-      .join(';');
-    const scheme = document.documentElement.classList.contains('dark')
-      ? 'dark'
-      : 'light';
+  function hostUi(snapshot: HostPluginThemeSnapshot) {
+    const tokens = formatThemeCssDeclarations(snapshot);
+    const scheme = snapshot.mode;
     return `<style data-znet-plugin-ui="1">
 :root{${tokens};color-scheme:${scheme};font-family:var(--font-sans)}
-*{box-sizing:border-box}html,body{width:100%;height:100%;margin:0;overflow:hidden}body{background:var(--background);color:var(--foreground);font:12px/1.55 var(--font-sans);-webkit-font-smoothing:antialiased}button,input{font:inherit}button{cursor:pointer}button:focus-visible,input:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
+*{box-sizing:border-box;scrollbar-width:none}*::-webkit-scrollbar{display:none}html,body{width:100%;height:100%;margin:0;overflow:hidden}body{background:var(--background);color:var(--foreground);font:12px/1.55 var(--font-sans);-webkit-font-smoothing:antialiased}button,input{font:inherit}button{cursor:pointer}button:focus-visible,input:focus-visible{outline:2px solid var(--ring);outline-offset:2px}
 [hidden]{display:none!important}[data-znet-layout="settings"]{display:flex;width:100%;height:100%;overflow:hidden;background:var(--card)}
 [data-znet-settings-nav]{display:flex;width:min(156px,30vw);min-width:112px;flex-shrink:0;flex-direction:column;gap:1px;padding:14px 8px;border-right:1px solid var(--border);background:var(--surface)}
 [data-znet-nav-title]{padding:4px 8px 10px;color:var(--muted-foreground);font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;opacity:.65}
@@ -476,10 +484,26 @@
     id: string,
     navigation: PluginNavigationRequest | null,
   ) {
-    const head = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline' data:; script-src 'unsafe-inline' data:; connect-src 'none'; media-src data:; object-src 'none'; base-uri 'none'; form-action 'none'">${hostUi()}${sdk(channelId, id, navigation)}`;
+    const theme = readHostThemeSnapshot();
+    const head = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline' data:; script-src 'unsafe-inline' data:; connect-src 'none'; media-src data:; object-src 'none'; base-uri 'none'; form-action 'none'">${hostUi(theme)}${sdk(channelId, id, navigation, theme)}`;
     // Guest HTML may contain pre-head scripts, malformed markup or a fake head
     // inside a comment. Never parse any guest bytes before our real CSP/bootstrap.
-    return `<!doctype html><html><head><meta charset="utf-8">${head}</head><body>${html}</body></html>`;
+    return `<!doctype html><html class="${theme.mode === 'dark' ? 'dark' : ''}" data-znet-theme="${theme.mode}"><head><meta charset="utf-8">${head}</head><body>${html}</body></html>`;
+  }
+
+  function pushHostTheme() {
+    const current = bridge.current;
+    if (!current || current.target !== frame?.contentWindow) return;
+    current.target.postMessage(
+      {
+        source: 'znet-plugin-host-v1',
+        channel: current.channel,
+        id: 0,
+        ok: true,
+        value: { phase: 'theme', theme: readHostThemeSnapshot() },
+      },
+      '*',
+    );
   }
 
   async function load() {
@@ -868,12 +892,20 @@
     const pageshow = (event: PageTransitionEvent) => {
       if (event.persisted) visibility();
     };
+    const themeObserver = new MutationObserver(() => {
+      pushHostTheme();
+    });
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['class', 'data-theme'],
+    });
     addEventListener('message', receive);
     document.addEventListener('visibilitychange', visibility);
     addEventListener('pagehide', pagehide);
     addEventListener('pageshow', pageshow);
     return () => {
       mounted = false;
+      themeObserver.disconnect();
       retire();
       removeEventListener('message', receive);
       document.removeEventListener('visibilitychange', visibility);

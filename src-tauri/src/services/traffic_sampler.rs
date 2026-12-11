@@ -46,6 +46,7 @@ static TRAFFIC_BALL_CREATING: AtomicBool = AtomicBool::new(false);
 struct RateBaseline {
     generation: u64,
     sample: Option<TrafficSample>,
+    latest_snapshot: Option<crate::models::gui_core::GuiTrafficSnapshot>,
 }
 
 impl RateBaseline {
@@ -58,9 +59,47 @@ impl RateBaseline {
         if self.generation != generation {
             self.generation = generation;
             self.sample = None;
+            self.latest_snapshot = None;
         }
-        rate_sample(&mut self.sample, totals, sampled_at)
+        let snapshot = rate_sample(&mut self.sample, totals, sampled_at)?;
+        self.latest_snapshot = Some(snapshot.clone());
+        Some(snapshot)
     }
+
+    fn fresh_stable(
+        &self,
+        now_unix_ms: u64,
+        max_age_ms: u64,
+    ) -> Option<crate::models::gui_core::GuiTrafficSnapshot> {
+        let snapshot = self.latest_snapshot.as_ref()?;
+        if !snapshot.stable {
+            return None;
+        }
+        if now_unix_ms.saturating_sub(snapshot.sampled_at_unix_ms) > max_age_ms {
+            return None;
+        }
+        Some(snapshot.clone())
+    }
+}
+
+/// Return the latest stable traffic snapshot calculated by the active event
+/// stream when it is still fresh (preserving the real observation timestamp).
+pub(crate) fn latest_stable_snapshot(
+    app: &AppHandle,
+    max_age_ms: u64,
+) -> Option<crate::models::gui_core::GuiTrafficSnapshot> {
+    let baseline = tray_baseline()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    if baseline.generation == 0
+        || !app
+            .state::<AppState>()
+            .observations()
+            .is_current(baseline.generation)
+    {
+        return None;
+    }
+    baseline.fresh_stable(crate::services::common::now_unix_ms(), max_age_ms)
 }
 
 fn tray_baseline() -> &'static Mutex<RateBaseline> {
@@ -151,6 +190,16 @@ fn rate_sample(
     totals: &GuiTrafficStats,
     sampled_at_unix_ms: u64,
 ) -> Option<crate::models::gui_core::GuiTrafficSnapshot> {
+    // If the host wall-clock steps backward noticeably (e.g. NTP sync after
+    // wake), re-establish the baseline immediately instead of dropping every
+    // sample until the clock catches up. Smaller <=2s delayed duplicates are
+    // still discarded below.
+    if baseline
+        .as_ref()
+        .is_some_and(|prev| prev.sampled_at_unix_ms.saturating_sub(sampled_at_unix_ms) > 2_000)
+    {
+        *baseline = None;
+    }
     if baseline.as_ref().is_some_and(|prev| {
         sampled_at_unix_ms <= prev.sampled_at_unix_ms
             || sampled_at_unix_ms - prev.sampled_at_unix_ms < 500
@@ -329,5 +378,66 @@ mod tests {
                 .download_bps,
             1000
         );
+    }
+
+    #[test]
+    fn backward_clock_step_rebuilds_baseline_instead_of_stalling() {
+        use crate::models::gui_core::GuiTrafficStats;
+        let stats = |bytes| GuiTrafficStats {
+            bytes_down: bytes,
+            ..Default::default()
+        };
+        let mut baseline = None;
+        assert!(
+            !rate_sample(&mut baseline, &stats(100), 10_000)
+                .unwrap()
+                .stable
+        );
+        assert_eq!(
+            rate_sample(&mut baseline, &stats(1_100), 11_000)
+                .unwrap()
+                .rates
+                .download_bps,
+            1000
+        );
+        // A >2s backward clock jump (e.g. NTP sync) re-establishes baseline and
+        // resumes rate delivery on the following sample instead of dropping all
+        // updates until wall-clock catches up.
+        assert!(
+            !rate_sample(&mut baseline, &stats(2_100), 5_000)
+                .unwrap()
+                .stable
+        );
+        let recovered = rate_sample(&mut baseline, &stats(4_100), 6_000).unwrap();
+        assert!(recovered.stable);
+        assert_eq!(recovered.rates.download_bps, 2000);
+    }
+
+    #[test]
+    fn latest_stable_snapshot_preserves_real_timestamp_and_expires_honestly() {
+        use crate::models::gui_core::GuiTrafficStats;
+        let stats = |bytes| GuiTrafficStats {
+            bytes_down: bytes,
+            active_sessions: 12,
+            ..Default::default()
+        };
+        let mut baseline = RateBaseline::default();
+        // First sample is not yet stable and must not be served as a fresh rate.
+        assert!(!baseline.next(1, &stats(1_000), 10_000).unwrap().stable);
+        assert!(baseline.fresh_stable(10_200, 2_500).is_none());
+
+        // Second sample produces a real stable rate with its actual sampled_at timestamp.
+        assert!(baseline.next(1, &stats(5_000), 11_000).unwrap().stable);
+        let fresh = baseline.fresh_stable(12_500, 2_500).unwrap();
+        assert_eq!(fresh.sampled_at_unix_ms, 11_000);
+        assert_eq!(fresh.rates.download_bps, 4_000);
+        assert_eq!(fresh.totals.active_sessions, 12);
+
+        // Once older than max_age_ms it expires without fabricating a newer timestamp.
+        assert!(baseline.fresh_stable(14_000, 2_500).is_none());
+
+        // Rotating generation clears the cached snapshot immediately.
+        assert!(!baseline.next(2, &stats(10), 14_100).unwrap().stable);
+        assert!(baseline.fresh_stable(14_200, 2_500).is_none());
     }
 }

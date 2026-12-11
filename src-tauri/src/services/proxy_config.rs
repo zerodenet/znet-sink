@@ -1,1894 +1,2059 @@
-use serde_json::Value;
-use tauri::{AppHandle, Manager, State};
+//! Unified `ProxyConfig` lifecycle, subscription sync, scheduler, and
+//! plugin-managed configuration service.
+//!
+//! Replaces the legacy split across `proxy_config.rs`, `proxy_config_wrapper.rs`,
+//! `subscription.rs`, `subscription_wrapper.rs`, `configuration_catalog.rs`,
+//! `ordinary_subscription_recovery.rs`, `subscription_reconciliation.rs`,
+//! `profile_removal.rs`, and `policy_selection.rs`.
 
+use std::collections::BTreeMap;
+use std::fs;
+use std::time::Duration;
+
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use tauri::{AppHandle, Emitter, Manager};
+use znet_client_capabilities::network::Validators;
+
+use crate::configuration::compose;
+use crate::configuration::runtime_apply::{self, ApplyOutcome, ApplyTrigger};
 use crate::errors::{AppError, AppResult};
-use crate::kernel::adapter::KernelAdapter;
-use crate::kernel::zero::ZeroAdapter;
-use crate::models::core_process::CoreProcessState;
 use crate::models::proxy_config::{
-    ProxyConfigCapabilities, ProxyConfigImport, ProxyConfigProfile, ProxyConfigUpsert,
+    AddSubscriptionInput, CreateProxyConfigInput, ImportProxyConfigInput, ManagedConfigApplyInput,
+    ManagedConfigMetadataUpdate, ManagedConfigSyncComplete, ManagedSource, ProxyConfig,
+    RemoveProxyConfigInput, RemoveProxyConfigOutcome, SubscriptionFormat, SubscriptionOptions,
+    SyncAllOutcome, SyncFailureItem, SyncProxyConfigOutcome, UpdateProxyConfigInput,
 };
-use crate::models::subscription::{ManagedSubscriptionSource, SubscriptionProfile};
-use crate::services::common::{
-    generated_store_id, lock, normalize_optional, normalize_required, now_unix_ms,
-};
-use crate::services::{core_config, core_process, system_proxy_guard};
+use crate::models::rule_set::RuleSetUpdateSummary;
+use crate::services::app_database::SchedulerRetryState;
+use crate::services::common::now_unix_ms;
+use crate::services::{core_process, rule_artifact, subscription_parser};
 use crate::state::app_state::AppState;
 
-fn normalize_config_format(input: Option<String>) -> AppResult<String> {
-    let Some(format) = normalize_optional(input) else {
-        return Ok("json".to_string());
+pub(crate) mod subscription_options;
+
+pub(crate) type RouteResolver = std::sync::Arc<
+    dyn Fn(&str) -> AppResult<znet_client_capabilities::network::HopRoute<AppError>> + Send + Sync,
+>;
+
+fn subscription_route(state: &AppState, use_proxy: Option<bool>) -> AppResult<RouteResolver> {
+    use crate::runtime_host::LocalHttpProxyEndpoint;
+    use znet_client_capabilities::network::{DialAcquire, DialLease, DialVerify, HopRoute, Route};
+    if use_proxy != Some(true) {
+        let route = if use_proxy == Some(false) || cfg!(target_os = "android") { Route::Direct } else { Route::System };
+        return Ok(std::sync::Arc::new(move |_| Ok(HopRoute::Static(route.clone()))));
+    }
+    #[cfg(target_os = "android")]
+    let owned = crate::mobile_host::android_vpn::owned_managed_http_proxy;
+    #[cfg(not(target_os = "android"))]
+    let owned = {
+        let state = state.clone();
+        move || state.runtime_host().owned_http_proxy()
     };
-
-    if format.trim().eq_ignore_ascii_case("json") {
-        Ok("json".to_string())
-    } else {
-        Err(AppError::invalid_argument(
-            "proxy config format must be json",
-        ))
-    }
-}
-
-fn normalize_active_flag(items: &mut [ProxyConfigProfile]) {
-    let mut active_index = None;
-    for (index, item) in items.iter_mut().enumerate() {
-        if item.active {
-            if active_index.is_none() {
-                active_index = Some(index);
-            } else {
-                item.active = false;
-            }
-        }
-    }
-
-    // No active profile is a durable user choice after confirmed stop/removal.
-}
-
-pub fn list(state: State<'_, AppState>) -> AppResult<Vec<ProxyConfigProfile>> {
-    Ok(lock(state.proxy_configs(), "proxy_config")?.clone())
-}
-
-pub fn get(state: State<'_, AppState>, id: String) -> AppResult<ProxyConfigProfile> {
-    let id = normalize_required(id, "id")?;
-    lock(state.proxy_configs(), "proxy_config")?
-        .iter()
-        .find(|profile| profile.id == id)
-        .cloned()
-        .ok_or_else(|| AppError::not_found("proxy_config", id))
-}
-
-pub fn upsert(
-    state: State<'_, AppState>,
-    input: ProxyConfigUpsert,
-) -> AppResult<ProxyConfigProfile> {
-    let previous = lock(state.proxy_configs(), "proxy_config")?.clone();
-    let (next, profile) = build_upsert_profiles(&previous, input)?;
-    persist_profile_transition(state.inner(), &previous, next)?;
-    Ok(profile)
-}
-
-pub(crate) fn build_upsert_profiles(
-    previous: &[ProxyConfigProfile],
-    input: ProxyConfigUpsert,
-) -> AppResult<(Vec<ProxyConfigProfile>, ProxyConfigProfile)> {
-    let name = normalize_required(input.name, "name")?;
-    let id = normalize_optional(input.id).unwrap_or_else(|| generated_store_id("proxy-config"));
-    let kernel = normalize_optional(input.kernel).unwrap_or_else(|| "zero".to_string());
-    let format = normalize_config_format(input.format)?;
-    let path = normalize_optional(input.path);
-    let active = input.active.unwrap_or_else(|| {
-        previous
-            .iter()
-            .find(|profile| profile.id == id)
-            .map(|profile| profile.active)
-            .unwrap_or(previous.is_empty())
+    let unavailable = || AppError {
+        code: "managed_proxy_lost", message: "未确认可用的受管 HTTP 代理；没有改为直连下载".into(), details: None,
+    };
+    let expected = owned().ok_or_else(unavailable)?;
+    let LocalHttpProxyEndpoint::Http { host, port } = expected.endpoint.clone() else {
+        return Err(unavailable());
+    };
+    let for_dial = expected.clone();
+    let state = state.clone();
+    let acquire_dial_lease: DialAcquire<AppError> = std::sync::Arc::new(move || {
+        #[cfg(target_os = "android")]
+        let guard = crate::mobile_host::android_vpn::begin_managed_proxy_dial(&for_dial);
+        #[cfg(not(target_os = "android"))]
+        let guard = state.runtime_host().begin_managed_proxy_dial(&for_dial);
+        let _ = &state;
+        Ok(Box::new(guard.ok_or_else(unavailable)?) as DialLease)
     });
-    let updated_at_unix_ms = now_unix_ms();
-    let capabilities = analyze_capabilities(input.content.as_ref());
+    let verify_after_transfer: DialVerify<AppError> = std::sync::Arc::new(move || {
+        if owned().as_ref() == Some(&expected) { Ok(()) } else { Err(unavailable()) }
+    });
+    Ok(std::sync::Arc::new(move |_| Ok(HopRoute::GuardedProxy {
+        host: host.clone(), port,
+        acquire_dial_lease: acquire_dial_lease.clone(), verify_after_transfer: verify_after_transfer.clone(),
+    })))
+}
 
-    let existing_profile = previous.iter().find(|profile| profile.id == id);
-    // Creation time is written once: a brand-new configuration starts at the
-    // upsert time, while renames, content edits and subscription syncs keep the
-    // original value for the lifetime of the record.
-    let created_at_unix_ms = existing_profile
-        .map(|profile| profile.created_at_unix_ms)
-        .unwrap_or(updated_at_unix_ms);
-    let profile = ProxyConfigProfile {
-        policy_selections: existing_profile
-            .map(|profile| profile.policy_selections.clone())
-            .unwrap_or_default(),
-        id: id.clone(),
+const MAX_SUBSCRIPTION_BYTES: usize = 8 * 1024 * 1024;
+const MAX_MANAGED_BYTES: usize = 5 * 1024 * 1024;
+const DEFAULT_USER_AGENT: &str = concat!("ZNet-Sink/", env!("CARGO_PKG_VERSION"));
+const AUTO_SYNC_WARMUP_SECS: u64 = 15;
+const AUTO_SYNC_TICK_SECS: u64 = 60;
+const AUTO_SYNC_MAX_RETRIES: u32 = 3;
+
+/// Deterministic `ProxyConfig.id` for a plugin-managed configuration.
+pub fn managed_config_id(
+    plugin_id: &str,
+    provider_id: &str,
+    remote_subscription_id: &str,
+) -> String {
+    let digest =
+        Sha256::digest(format!("{plugin_id}\0{provider_id}\0{remote_subscription_id}").as_bytes());
+    let suffix: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
+    format!("managed-{suffix}")
+}
+
+/// Redact raw `content` for sealed plugin-managed configurations before returning
+/// to UI callers. Internal runtime composition reads unredacted state directly.
+pub fn redact_for_ui(mut config: ProxyConfig) -> ProxyConfig {
+    if config.is_sealed() {
+        config.content = None;
+    }
+    if let Some(sub) = config.subscription.as_mut() {
+        sub.has_decrypt_secret |= sub.decrypt_secret.take().is_some();
+    }
+    config
+}
+
+// ── Read Operations (Lock-free w.r.t. kernel IPC & network downloads) ──
+
+pub fn list(state: &AppState) -> AppResult<Vec<ProxyConfig>> {
+    Ok(state
+        .get_proxy_configs()?
+        .into_iter()
+        .map(redact_for_ui)
+        .collect())
+}
+
+pub fn get(state: &AppState, id: &str) -> AppResult<ProxyConfig> {
+    let config = state
+        .get_proxy_config(id)?
+        .ok_or_else(|| AppError::not_found("proxy_config", id.to_string()))?;
+    Ok(redact_for_ui(config))
+}
+
+// ── Create / Import / Update Ordinary Configs ──
+
+pub async fn create(
+    state: &AppState,
+    input: CreateProxyConfigInput,
+) -> AppResult<(ProxyConfig, Option<ApplyOutcome>)> {
+    let name = validate_name(&input.name)?;
+    validate_json_content(&input.content)?;
+
+    let now = now_unix_ms();
+    let position = next_position(state)?;
+    let capabilities = subscription_parser::inspect_capabilities(Some(&input.content));
+    let mut config = ProxyConfig {
+        id: new_config_id(),
         name,
-        kernel,
-        format,
-        path,
-        content: input.content,
-        active,
-        managed_source: existing_profile.and_then(|profile| profile.managed_source.clone()),
-        preserve_rules: input
-            .preserve_rules
-            .or_else(|| existing_profile.and_then(|profile| profile.preserve_rules)),
-        prefer_profile_dns: input
-            .prefer_profile_dns
-            .or_else(|| existing_profile.and_then(|profile| profile.prefer_profile_dns)),
-        updated_at_unix_ms,
-        created_at_unix_ms,
+        position,
+        content: Some(input.content),
+        preserve_rules: input.preserve_rules,
+        prefer_profile_dns: input.prefer_profile_dns,
+        subscription: None,
+        selections: BTreeMap::new(),
+        rule_sets: Vec::new(),
+        endpoint_preferences: BTreeMap::new(),
+        managed_source: None,
+        revision: 1,
+        created_at_unix_ms: now,
+        updated_at_unix_ms: now,
         capabilities,
     };
 
-    let mut profiles = previous.to_vec();
-    if profile.active {
-        for item in profiles.iter_mut() {
-            item.active = false;
-        }
-    }
+    // Verify the new configuration can compose cleanly before saving.
+    let app = state.get_app_config()?;
+    compose::build_runtime_config(&app, &config, state.db().data_dir(), None)?;
 
-    match profiles.iter_mut().find(|item| item.id == id) {
-        Some(existing) => {
-            *existing = profile.clone();
-        }
-        None => profiles.push(profile.clone()),
-    }
-    normalize_active_flag(&mut profiles);
-    let profile = profiles
-        .iter()
-        .find(|item| item.id == id)
-        .cloned()
-        .ok_or_else(|| AppError::internal("failed to persist proxy config"))?;
-    Ok((profiles, profile))
+    state.db().upsert_proxy_config(&mut config, None, false)?;
+    state.sync_memory_from_db()?;
+
+    let apply_outcome = if input.activate {
+        Some(set_active(state, Some(config.id.clone())).await?)
+    } else {
+        None
+    };
+    Ok((redact_for_ui(config), apply_outcome))
 }
 
-pub(crate) use crate::configuration::persistence::commit as persist_profile_transition;
-
-pub fn import(
-    state: State<'_, AppState>,
-    input: ProxyConfigImport,
-) -> AppResult<ProxyConfigProfile> {
-    let input = import_to_upsert(state.capabilities(), input)?;
-    upsert(state, input)
-}
-
-fn import_to_upsert(
-    manager: &znet_client_core::capability::Manager,
-    input: ProxyConfigImport,
-) -> AppResult<ProxyConfigUpsert> {
-    let preserve_rules = input.preserve_rules != Some(false);
-    let mut parsed = crate::configuration::material::import_with_options(
-        manager,
+pub async fn import(
+    state: &AppState,
+    input: ImportProxyConfigInput,
+) -> AppResult<(ProxyConfig, Option<ApplyOutcome>)> {
+    let content = crate::configuration::material::import_with_options(
+        state.capabilities(),
         input.content,
-        normalize_optional(input.path.clone()),
-        preserve_rules,
+        input.path,
+        input.preserve_rules,
     )?;
-    if !preserve_rules {
-        crate::services::subscription::advanced::strip_imported_route_rules(&mut parsed);
+    create(
+        state,
+        CreateProxyConfigInput {
+            name: input.name,
+            content,
+            preserve_rules: Some(input.preserve_rules),
+            prefer_profile_dns: input.prefer_profile_dns,
+            activate: input.activate,
+        },
+    )
+    .await
+}
+
+pub async fn update(
+    state: &AppState,
+    input: UpdateProxyConfigInput,
+) -> AppResult<(ProxyConfig, Option<ApplyOutcome>)> {
+    let _operation = state.runtime_apply_lock().lock().await;
+    runtime_apply::require_no_pending_activation(&state.get_app_config()?)?;
+    let mut config = state
+        .get_proxy_config(&input.id)?
+        .ok_or_else(|| AppError::not_found("proxy_config", input.id.clone()))?;
+
+    if config.is_managed() {
+        return Err(AppError::invalid_argument(
+            "plugin-managed proxy configurations cannot be modified directly",
+        ));
     }
-    Ok(ProxyConfigUpsert {
-        id: input.id,
-        name: input.name,
-        kernel: input.kernel,
-        format: Some(normalize_config_format(input.format)?),
-        path: input.path,
-        content: Some(parsed),
-        active: input.active,
+    require_refresh_admitted(&config)?;
+
+    if let Some(name) = input.name {
+        config.name = validate_name(&name)?;
+    }
+    let old_dns = config.content.as_ref().and_then(|v| v.pointer("/runtime/dns")).cloned();
+    let mut content_changed = false;
+    if let Some(value) = input.preserve_rules {
+        content_changed |= config.preserve_rules != Some(value);
+        config.preserve_rules = Some(value);
+    }
+    if let Some(value) = input.prefer_profile_dns {
+        content_changed |= config.prefer_profile_dns != Some(value);
+        config.prefer_profile_dns = Some(value);
+    }
+    if let Some(content) = input.content {
+        validate_json_content(&content)?;
+        config.capabilities = subscription_parser::inspect_capabilities(Some(&content));
+        config.content = Some(content);
+        content_changed = true;
+    }
+    if let Some(patch) = input.subscription {
+        let sub = config.subscription.as_mut().ok_or_else(|| {
+            AppError::invalid_argument("cannot update subscription options on an ordinary config")
+        })?;
+        let before = sub.clone();
+        if let Some(url) = patch.url {
+            let url = validate_http_url(&url)?;
+            if sub.url != url {
+                sub.url = url;
+                sub.etag = None;
+                sub.last_modified = None;
+                sub.content_sha256 = None;
+            }
+        }
+        if let Some(enabled) = patch.enabled {
+            sub.enabled = enabled;
+        }
+        if let Some(reload_after_update) = patch.reload_after_update {
+            sub.reload_after_update = reload_after_update;
+        }
+        if let Some(interval) = patch.update_interval_secs {
+            validate_interval(interval)?;
+            sub.update_interval_secs = interval;
+        }
+        if let Some(format) = patch.format {
+            sub.format = SubscriptionFormat::parse(Some(&format));
+        }
+        if let Some(ua) = patch.user_agent {
+            sub.user_agent = normalize_optional_string(ua);
+        }
+        if let Some(value) = patch.use_proxy { sub.use_proxy = Some(value); }
+        if let Some(value) = patch.node_filter { sub.node_filter = subscription_options::validate_node_filter(&value)?; }
+        if let Some(value) = patch.website_url { sub.website_url = subscription_options::validate_website_url(&value)?; }
+        if let Some(value) = patch.probe_after_update { sub.probe_after_update = Some(value); }
+        if let Some(value) = patch.send_device_id { sub.send_device_id = Some(value); }
+        if let Some(value) = patch.fetch_site_icon {
+            sub.fetch_site_icon = Some(value);
+            if !value { sub.site_icon_data_url = None; }
+        }
+        if patch.clear_decrypt_secret == Some(true) {
+            sub.decrypt_secret = None;
+        } else if let Some(secret) = patch.decrypt_secret {
+            sub.decrypt_secret = validate_secret(Some(secret))?;
+        }
+        sub.has_decrypt_secret = sub.decrypt_secret.is_some();
+        if before.format != sub.format || before.user_agent != sub.user_agent
+            || before.node_filter != sub.node_filter || before.decrypt_secret != sub.decrypt_secret
+            || before.send_device_id != sub.send_device_id || before.use_proxy != sub.use_proxy
+            || content_changed
+        {
+            sub.etag = None;
+            sub.last_modified = None;
+            sub.content_sha256 = None;
+        }
+    }
+
+    if content_changed && config.content.is_some() {
+        let app = state.get_app_config()?;
+        let candidate = compose::build_runtime_config(&app, &config, state.db().data_dir(), None)?;
+        let new_dns = config.content.as_ref().and_then(|v| v.pointer("/runtime/dns"));
+        if old_dns.as_ref() != new_dns || input.prefer_profile_dns.is_some() {
+            if let Some(dns) = new_dns.filter(|dns| !dns.is_null()) {
+                crate::configuration::dns::validate_kernel_dns_shape(dns)?;
+            }
+        }
+        compose::validate_kernel_candidate(&candidate)?;
+    }
+    config.updated_at_unix_ms = now_unix_ms();
+
+    state
+        .db()
+        .upsert_proxy_config(&mut config, input.expected_revision, false)?;
+    state.sync_memory_from_db()?;
+
+    let is_active =
+        state.get_app_config()?.active_proxy_config_id.as_deref() == Some(config.id.as_str());
+    let apply_outcome = if is_active && content_changed {
+        Some(runtime_apply::apply_active_locked(state, ApplyTrigger::ConfigEdited).await?)
+    } else {
+        None
+    };
+
+    Ok((redact_for_ui(config), apply_outcome))
+}
+
+// ── Unified Subscription Operations (Attribute on ProxyConfig) ──
+
+/// Observational phases only. The operation return value is the sole outcome.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+#[serde(tag = "stage", rename_all = "snake_case")]
+pub(crate) enum SubscriptionSyncStage {
+    FetchingConfig,
+    ParsingConfig,
+    LoadingRules { completed: usize, total: usize },
+    SavingConfig,
+    ApplyingConfig,
+}
+
+pub(crate) type SubscriptionSyncObserver<'a> =
+    Option<&'a (dyn Fn(&str, SubscriptionSyncStage) + Sync)>;
+
+fn notify_sync(observer: SubscriptionSyncObserver<'_>, id: &str, stage: SubscriptionSyncStage) {
+    if let Some(observer) = observer {
+        observer(id, stage);
+    }
+}
+
+/// Add a subscription by creating a `ProxyConfig` carrying `SubscriptionOptions`,
+/// then immediately attempting its initial download, parse, rule-set fetch, and
+/// validation.
+///
+/// If the initial download or validation fails, the `ProxyConfig` is retained
+/// with `content: None` and `last_error` populated so the user can retry or
+/// delete it without introducing any separate subscription entity.
+pub(crate) async fn add_subscription(
+    state: &AppState,
+    input: AddSubscriptionInput,
+    observer: SubscriptionSyncObserver<'_>,
+) -> AppResult<SyncProxyConfigOutcome> {
+    let name = validate_name(&input.name)?;
+    let url = validate_http_url(&input.url)?;
+    validate_interval(input.update_interval_secs)?;
+    let decrypt_secret = validate_secret(input.decrypt_secret)?;
+    let node_filter = input.node_filter.as_deref().map(subscription_options::validate_node_filter).transpose()?.flatten();
+    let website_url = input.website_url.as_deref().map(subscription_options::validate_website_url).transpose()?.flatten();
+
+    let now = now_unix_ms();
+    let position = next_position(state)?;
+    let mut config = ProxyConfig {
+        id: new_config_id(),
+        name,
+        position,
+        content: None,
         preserve_rules: input.preserve_rules,
         prefer_profile_dns: input.prefer_profile_dns,
-    })
-}
-
-/// Compose and natively validate a candidate Zero profile BEFORE persisting it
-/// over previously confirmed material (covers `reload_after_update == false`
-/// and non-running updates).
-pub(crate) fn validate_profile_before_persist(
-    state: &AppState,
-    next_profiles: &[ProxyConfigProfile],
-    next_subscriptions: &[SubscriptionProfile],
-    profile: &ProxyConfigProfile,
-) -> AppResult<()> {
-    if profile.kernel != "zero" {
-        return Ok(());
-    }
-    let Some(source) = profile.content.as_ref() else {
-        return Ok(());
-    };
-    let app = lock(state.app_config(), "app_config")?.clone();
-    let prefer_profile_dns = crate::configuration::composition::resolve_prefer_profile_dns_from(
-        next_profiles,
-        next_subscriptions,
-        Some(&profile.id),
-        Some(source),
-    );
-    let preserve_rules = crate::configuration::composition::resolve_preserve_rules_from(
-        next_profiles,
-        next_subscriptions,
-        Some(&profile.id),
-        Some(source),
-    );
-    let effective_source = if preserve_rules {
-        source.clone()
-    } else {
-        let mut stripped = source.clone();
-        crate::services::subscription::advanced::strip_imported_route_rules(&mut stripped);
-        stripped
-    };
-    let candidate =
-        crate::services::rule_overlay::compose_effective_candidate_with_app_and_options(
-            state,
-            &effective_source,
-            Some(&profile.id),
-            &app,
-            crate::configuration::composition::CompositionOptions { prefer_profile_dns },
-        )?;
-    validate_composed_zero_candidate(&candidate.config)?;
-    Ok(())
-}
-
-/// Async variant of `validate_profile_before_persist` that offloads CPU-heavy
-/// JSON serialization and `RuntimeConfig::parse` off the Tokio executor thread.
-pub(crate) async fn validate_profile_before_persist_async(
-    state: &AppState,
-    next_profiles: &[ProxyConfigProfile],
-    next_subscriptions: &[SubscriptionProfile],
-    profile: &ProxyConfigProfile,
-) -> AppResult<()> {
-    if profile.kernel != "zero" {
-        return Ok(());
-    }
-    let Some(source) = profile.content.as_ref() else {
-        return Ok(());
-    };
-    let app = lock(state.app_config(), "app_config")?.clone();
-    let prefer_profile_dns = crate::configuration::composition::resolve_prefer_profile_dns_from(
-        next_profiles,
-        next_subscriptions,
-        Some(&profile.id),
-        Some(source),
-    );
-    let preserve_rules = crate::configuration::composition::resolve_preserve_rules_from(
-        next_profiles,
-        next_subscriptions,
-        Some(&profile.id),
-        Some(source),
-    );
-    let effective_source = if preserve_rules {
-        source.clone()
-    } else {
-        let mut stripped = source.clone();
-        crate::services::subscription::advanced::strip_imported_route_rules(&mut stripped);
-        stripped
-    };
-    let candidate =
-        crate::services::rule_overlay::compose_effective_candidate_with_app_and_options(
-            state,
-            &effective_source,
-            Some(&profile.id),
-            &app,
-            crate::configuration::composition::CompositionOptions { prefer_profile_dns },
-        )?;
-    let config_value = candidate.config;
-    tauri::async_runtime::spawn_blocking(move || validate_composed_zero_candidate(&config_value))
-        .await
-        .map_err(|error| AppError::internal(format!("profile validation worker failed: {error}")))?
-}
-
-fn validate_composed_zero_candidate(config: &Value) -> AppResult<()> {
-    zero_config::RuntimeConfig::parse(&config.to_string()).map_err(|error| {
-        crate::services::file_logger::emit(
-            "warn",
-            "proxy_config",
-            "proxy_config.zero_native_validation_failed",
-            Some(serde_json::json!({
-                "errorKind": zero_config_error_kind(&error),
-            })),
-        );
-        AppError::invalid_argument(user_facing_zero_validation_message(&error))
-    })?;
-    Ok(())
-}
-
-fn user_facing_zero_validation_message(error: &zero_config::ConfigError) -> &'static str {
-    use zero_config::ConfigError::*;
-    match error {
-        ParseConfig(_) | UnsupportedSchemaVersion { .. } => {
-            "配置内容校验未通过（存在不支持的协议或字段格式错误），未应用新配置"
-        }
-        InvalidOutbound(_) => "配置内容校验未通过（部分代理节点参数无效或不受支持），未应用新配置",
-        InvalidOutboundGroup(_) => "配置内容校验未通过（策略组配置或节点引用无效），未应用新配置",
-        InvalidRuleSet(_) | UndefinedRuleSetTag { .. } => {
-            "配置内容校验未通过（规则集定义缺失或不可用），未应用新配置"
-        }
-        InvalidRouteAction(_) | InvalidRuleCondition(_) | UndefinedRouteTargetTag { .. } => {
-            "配置内容校验未通过（分流规则格式或目标出口无效），未应用新配置"
-        }
-        InvalidDns(_) => "配置内容校验未通过（DNS 配置参数无效），未应用新配置",
-        InvalidInbound(_) | DuplicateInboundListen { .. } => {
-            "配置内容校验未通过（本地代理端口或入站配置无效），未应用新配置"
-        }
-        EmptyTag { .. } | DuplicateTag { .. } | DuplicateRouteTargetTag { .. } => {
-            "配置内容校验未通过（存在空白或重复的节点/策略组名称），未应用新配置"
-        }
-        InvalidRuntime(_)
-        | InvalidApi(_)
-        | InvalidMode(_)
-        | ReadConfig { .. }
-        | ReadRuleSet { .. } => "配置内容校验未通过，未应用新配置",
-    }
-}
-
-fn zero_config_error_kind(error: &zero_config::ConfigError) -> &'static str {
-    use zero_config::ConfigError::*;
-    match error {
-        ParseConfig(_) => "parse_config",
-        UnsupportedSchemaVersion { .. } => "unsupported_schema_version",
-        InvalidInbound(_) | DuplicateInboundListen { .. } => "invalid_inbound",
-        InvalidOutbound(_) => "invalid_outbound",
-        InvalidOutboundGroup(_) => "invalid_outbound_group",
-        InvalidRuntime(_) => "invalid_runtime",
-        InvalidApi(_) => "invalid_api",
-        InvalidMode(_) => "invalid_mode",
-        InvalidDns(_) => "invalid_dns",
-        InvalidRuleSet(_) | UndefinedRuleSetTag { .. } => "invalid_rule_set",
-        InvalidRouteAction(_) | InvalidRuleCondition(_) | UndefinedRouteTargetTag { .. } => {
-            "invalid_route_or_reference"
-        }
-        EmptyTag { .. } | DuplicateTag { .. } | DuplicateRouteTargetTag { .. } => {
-            "invalid_or_duplicate_tag"
-        }
-        ReadConfig { .. } | ReadRuleSet { .. } => "read_dependency",
-    }
-}
-
-pub async fn upsert_runtime(
-    app_handle: AppHandle,
-    input: ProxyConfigUpsert,
-) -> AppResult<ProxyConfigProfile> {
-    let state = app_handle.state::<AppState>();
-    let _operation = state.proxy_config_operation().lock().await;
-    upsert_runtime_locked(app_handle.clone(), input).await
-}
-
-/// Ordinary active-source replacement with a durable confirmed-apply journal.
-/// Cases requiring an OS system-proxy retarget retain the existing transaction
-/// and compensation chain; they are not claimed as local-only recoverable.
-pub(crate) async fn upsert_ordinary_subscription_runtime(
-    app_handle: AppHandle,
-    input: ProxyConfigUpsert,
-    expected_source: &SubscriptionProfile,
-    next_source: SubscriptionProfile,
-) -> AppResult<(ProxyConfigProfile, Option<SubscriptionProfile>)> {
-    let state = app_handle.state::<AppState>();
-    let _operation = state.proxy_config_operation().lock().await;
-    crate::services::ordinary_subscription_recovery::require_sync_allowed(
-        state.inner(),
-        &expected_source.id,
-    )?;
-    let previous = lock(state.proxy_configs(), "proxy_config")?.clone();
-    let (next, profile) = build_upsert_profiles(&previous, input.clone())?;
-    if profile.managed_source.is_some() || expected_source.managed_source.is_some() {
-        return Err(AppError::invalid_argument(
-            "普通订阅不能修改托管或受保护配置",
-        ));
-    }
-    let previous_active = previous.iter().find(|profile| profile.active);
-    let next_active = next.iter().find(|profile| profile.active);
-    let runtime_changed = previous_active.map(|item| {
-        (
-            &item.id,
-            &item.content,
-            item.prefer_profile_dns,
-            item.preserve_rules,
-        )
-    }) != next_active.map(|item| {
-        (
-            &item.id,
-            &item.content,
-            item.prefer_profile_dns,
-            item.preserve_rules,
-        )
-    });
-    let running = core_process::refresh_status(state.inner())?.state == CoreProcessState::Running;
-    // When reload_after_update is explicitly disabled, compose & validate with
-    // zero_config BEFORE persisting, and if the kernel is running, preserve the
-    // running config_revision & runtime_bridge without hot-reloading.
-    if expected_source.reload_after_update == Some(false)
-        || next_source.reload_after_update == Some(false)
-    {
-        let previous_subscriptions = lock(state.subscriptions(), "subscription")?.clone();
-        let mut next_subscriptions = previous_subscriptions.clone();
-        if let Some(slot) = next_subscriptions
-            .iter_mut()
-            .find(|item| item.id == expected_source.id)
-        {
-            *slot = next_source.clone();
-        } else {
-            return Err(AppError::not_found(
-                "subscription",
-                expected_source.id.clone(),
-            ));
-        }
-        validate_profile_before_persist_async(state.inner(), &next, &next_subscriptions, &profile)
-            .await?;
-        if running {
-            crate::configuration::persistence::commit_relational_preserving_runtime(
-                state.inner(),
-                &previous,
-                &previous_subscriptions,
-                next,
-                next_subscriptions,
-            )?;
-        } else {
-            crate::configuration::persistence::commit_relational(
-                state.inner(),
-                &previous,
-                &previous_subscriptions,
-                next,
-                next_subscriptions,
-            )?;
-        }
-        return Ok((profile, Some(next_source)));
-    }
-    if !running || !runtime_changed {
-        let subscriptions = lock(state.subscriptions(), "subscription")?.clone();
-        validate_profile_before_persist_async(state.inner(), &next, &subscriptions, &profile)
-            .await?;
-        let profile = upsert_runtime_locked(app_handle.clone(), input).await?;
-        return Ok((profile, None));
-    }
-    let active = next_active
-        .filter(|active| active.id == profile.id)
-        .ok_or_else(|| AppError::invalid_argument("普通订阅应用目标不是当前配置"))?;
-    let source = active
-        .content
-        .clone()
-        .ok_or_else(|| AppError::invalid_argument("普通订阅没有有效配置正文"))?;
-    let app = lock(state.app_config(), "app_config")?.clone();
-    let rules_fingerprint = crate::services::app_database::ordinary_recovery::fingerprint(&*lock(
-        state.rule_sets(),
-        "rule_set",
-    )?)?;
-    let prefer_profile_dns = crate::configuration::composition::resolve_prefer_profile_dns_from(
-        &next,
-        std::slice::from_ref(&next_source),
-        Some(&active.id),
-        Some(&source),
-    );
-    let effective =
-        crate::services::rule_overlay::compose_effective_candidate_with_app_and_options(
-            state.inner(),
-            &source,
-            Some(&active.id),
-            &app,
-            crate::configuration::composition::CompositionOptions { prefer_profile_dns },
-        )?
-        .config;
-    if !ordinary_local_recovery_has_no_proxy_retarget(state.inner(), &app, &source, &active.id)? {
-        let profile = upsert_runtime_locked(app_handle.clone(), input).await?;
-        return Ok((profile, None));
-    }
-    let options = ipc_options(state.inner())?;
-    ZeroAdapter::new()
-        .validate_config(effective.clone(), options.clone())
-        .await?;
-    let capture = crate::configuration::capture_apply::candidate_capture_parameters(
-        state.inner(),
-        &source,
-        Some(&active.id),
-    )?;
-    let record = crate::services::ordinary_subscription_recovery::prepare_locked(
-        state.inner(),
-        expected_source,
-        profile.clone(),
-        next_source,
-        &effective,
-        &capture,
-        &app,
-        &rules_fingerprint,
-    )?;
-    let record = crate::services::ordinary_subscription_recovery::mark_apply_pending_locked(
-        state.inner(),
-        record,
-    )?;
-    // A dispatched request or confirmation persistence failure leaves the
-    // durable barrier. Never compensate/replay this ordinary journal path.
-    let receipt = crate::configuration::capture_apply::apply_profile(
-        state.inner(),
-        &source,
-        Some(&active.id),
-        effective,
-        options,
-    )
-    .await?;
-    let confirmed = crate::services::ordinary_subscription_recovery::confirm_locked(
-        state.inner(),
-        &record,
-        &receipt,
-    )?;
-    let subscription = crate::services::ordinary_subscription_recovery::finish_confirmed_locked(
-        state.inner(),
-        confirmed,
-    )?;
-    Ok((profile, Some(subscription)))
-}
-
-fn ordinary_local_recovery_has_no_proxy_retarget(
-    state: &AppState,
-    app: &crate::models::app_config::AppConfig,
-    source: &Value,
-    profile: &str,
-) -> AppResult<bool> {
-    if !system_proxy_guard::is_enabled_by_guard()? {
-        return Ok(true);
-    }
-    let current = crate::configuration::preferences::proxy_settings(state)?;
-    let (resolved_app, resolved_source) =
-        crate::configuration::local_edits::resolve(app, Some(profile), source)?;
-    let (host, port) =
-        crate::configuration::preferences::endpoint_for(&resolved_app, &resolved_source)?;
-    let bypass =
-        if !resolved_app.overrides.bypass && resolved_source.pointer("/route/bypass").is_some() {
-            Vec::new()
-        } else {
-            resolved_app.local_proxy.bypass.clone()
-        };
-    if current != (host.clone(), port, bypass.clone()) {
-        return Ok(false);
-    }
-    let actual = crate::services::system_proxy::status_fresh()?;
-    Ok(actual.enabled
-        && actual.host == host
-        && actual.port == port
-        && crate::services::system_proxy::bypass_matches(&bypass)?)
-}
-
-pub(crate) async fn upsert_runtime_locked(
-    app_handle: AppHandle,
-    input: ProxyConfigUpsert,
-) -> AppResult<ProxyConfigProfile> {
-    upsert_runtime_transition(app_handle, input, None, ProfilePublication::ProfilesOnly).await
-}
-
-pub(crate) async fn upsert_managed_subscription_runtime_locked(
-    app_handle: AppHandle,
-    input: ProxyConfigUpsert,
-    owner: ManagedSubscriptionSource,
-    previous_subscriptions: Vec<SubscriptionProfile>,
-    next_subscriptions: Vec<SubscriptionProfile>,
-) -> AppResult<ProxyConfigProfile> {
-    upsert_runtime_transition(
-        app_handle,
-        input,
-        Some(owner),
-        ProfilePublication::Relational {
-            previous_subscriptions,
-            next_subscriptions,
-        },
-    )
-    .await
-}
-
-enum ProfilePublication {
-    ProfilesOnly,
-    Relational {
-        previous_subscriptions: Vec<SubscriptionProfile>,
-        next_subscriptions: Vec<SubscriptionProfile>,
-    },
-}
-
-impl ProfilePublication {
-    fn commit(
-        &self,
-        state: &AppState,
-        previous: &[ProxyConfigProfile],
-        next: Vec<ProxyConfigProfile>,
-    ) -> AppResult<()> {
-        match self {
-            Self::ProfilesOnly => persist_profile_transition(state, previous, next),
-            Self::Relational {
-                previous_subscriptions,
-                next_subscriptions,
-            } => crate::configuration::persistence::commit_relational(
-                state,
-                previous,
-                previous_subscriptions,
-                next,
-                next_subscriptions.clone(),
-            ),
-        }
-    }
-
-    fn restore(&self, state: &AppState, previous: &[ProxyConfigProfile]) -> AppResult<()> {
-        match self {
-            Self::ProfilesOnly => restore_profiles(state, previous),
-            Self::Relational {
-                previous_subscriptions,
-                ..
-            } => {
-                let current_profiles = lock(state.proxy_configs(), "proxy_config")?.clone();
-                let current_subscriptions = lock(state.subscriptions(), "subscription")?.clone();
-                crate::configuration::persistence::commit_relational(
-                    state,
-                    &current_profiles,
-                    &current_subscriptions,
-                    previous.to_vec(),
-                    previous_subscriptions.clone(),
-                )
-            }
-        }
-    }
-}
-
-/// Shared ownership projection for UI/runtime and OS job local publication.
-pub(super) fn prepare_owned_upsert(
-    previous: &[ProxyConfigProfile],
-    input: ProxyConfigUpsert,
-    managed_owner: Option<ManagedSubscriptionSource>,
-) -> AppResult<(Vec<ProxyConfigProfile>, ProxyConfigProfile)> {
-    let (mut next, mut profile) = build_upsert_profiles(previous, input)?;
-    let previous_target = previous.iter().find(|item| item.id == profile.id);
-    match (
-        &managed_owner,
-        previous_target.and_then(|item| item.managed_source.as_ref()),
-    ) {
-        (Some(expected), Some(actual)) if !actual.same_namespace(expected) => {
-            return Err(managed_config_ownership_conflict(
-                &profile.id,
-                expected,
-                Some(actual),
-            ));
-        }
-        (Some(expected), None) if previous_target.is_some() => {
-            return Err(managed_config_ownership_conflict(
-                &profile.id,
-                expected,
-                None,
-            ));
-        }
-        (None, Some(_)) => {
-            return Err(AppError::conflict(
-                "proxy_config",
-                profile.id,
-                "managed proxy configuration is owned by its plugin source",
-            ));
-        }
-        _ => {}
-    }
-    if let Some(owner) = managed_owner {
-        profile.managed_source = Some(owner.clone());
-        let target = next
-            .iter_mut()
-            .find(|item| item.id == profile.id)
-            .ok_or_else(|| AppError::internal("failed to prepare managed proxy config"))?;
-        target.managed_source = Some(owner);
-    }
-    Ok((next, profile))
-}
-
-async fn upsert_runtime_transition(
-    app_handle: AppHandle,
-    input: ProxyConfigUpsert,
-    managed_owner: Option<ManagedSubscriptionSource>,
-    publication: ProfilePublication,
-) -> AppResult<ProxyConfigProfile> {
-    let state = app_handle.state::<AppState>();
-    let previous = lock(state.proxy_configs(), "proxy_config")?.clone();
-    let previous_active = previous.iter().find(|profile| profile.active).cloned();
-    let (next, profile) = prepare_owned_upsert(&previous, input, managed_owner)?;
-    let next_active = next.iter().find(|item| item.active).cloned();
-    let runtime_changed = previous_active.as_ref().map(|item| {
-        (
-            &item.id,
-            &item.content,
-            item.prefer_profile_dns,
-            item.preserve_rules,
-        )
-    }) != next_active.as_ref().map(|item| {
-        (
-            &item.id,
-            &item.content,
-            item.prefer_profile_dns,
-            item.preserve_rules,
-        )
-    });
-    let running = core_process::refresh_status(state.inner())?.state == CoreProcessState::Running;
-
-    if !running || !runtime_changed {
-        let current_subscriptions = match &publication {
-            ProfilePublication::Relational {
-                next_subscriptions, ..
-            } => next_subscriptions.clone(),
-            ProfilePublication::ProfilesOnly => {
-                lock(state.subscriptions(), "subscription")?.clone()
-            }
-        };
-        validate_profile_before_persist(state.inner(), &next, &current_subscriptions, &profile)?;
-        publication.commit(state.inner(), &previous, next)?;
-        if let Err(mut error) = retarget_active(state.clone()) {
-            append_recovery(
-                &mut error,
-                "profile storage",
-                publication.restore(state.inner(), &previous),
-            );
-            append_recovery(&mut error, "system proxy", retarget_active(state.clone()));
-            return Err(error);
-        }
-        return get(state, profile.id);
-    }
-
-    let next_active = next_active.ok_or_else(|| {
-        AppError::invalid_argument("a running kernel requires an active proxy config")
-    })?;
-    let content = next_active.content.clone().ok_or_else(|| {
-        AppError::invalid_argument("cannot apply a proxy config without parsed content")
-    })?;
-    let source = content.clone();
-    let current_subscriptions = match &publication {
-        ProfilePublication::Relational {
-            next_subscriptions, ..
-        } => next_subscriptions.clone(),
-        ProfilePublication::ProfilesOnly => lock(state.subscriptions(), "subscription")?.clone(),
-    };
-    let prefer_profile_dns = crate::configuration::composition::resolve_prefer_profile_dns_from(
-        &next,
-        &current_subscriptions,
-        Some(&next_active.id),
-        Some(&source),
-    );
-    let preserve_rules = crate::configuration::composition::resolve_preserve_rules_from(
-        &next,
-        &current_subscriptions,
-        Some(&next_active.id),
-        Some(&source),
-    );
-    let compose_base = if preserve_rules {
-        content
-    } else {
-        let mut stripped = content;
-        crate::services::subscription::advanced::strip_imported_route_rules(&mut stripped);
-        stripped
-    };
-    let content = crate::services::rule_overlay::compose_effective_config_for_with_options(
-        state.inner(),
-        &compose_base,
-        Some(&next_active.id),
-        crate::configuration::composition::CompositionOptions { prefer_profile_dns },
-    )?;
-    let options = ipc_options(state.inner())?;
-    let adapter = ZeroAdapter::new();
-    adapter
-        .validate_config(content.clone(), options.clone())
-        .await?;
-    match crate::configuration::capture_apply::apply_profile(
-        state.inner(),
-        &source,
-        Some(&next_active.id),
-        content,
-        options,
-    )
-    .await
-    {
-        Ok(receipt) => {
-            if let Err(mut error) = publication.commit(state.inner(), &previous, next) {
-                append_recovery(&mut error, "runtime", receipt.restore(state.inner()).await);
-                return Err(error);
-            }
-            if let Err(mut error) = retarget_active(state.clone()) {
-                append_recovery(
-                    &mut error,
-                    "profile storage",
-                    publication.restore(state.inner(), &previous),
-                );
-                append_recovery(&mut error, "runtime", receipt.restore(state.inner()).await);
-                append_recovery(&mut error, "system proxy", retarget_active(state.clone()));
-                return Err(error);
-            }
-            get(state, profile.id)
-        }
-        Err(error) => Err(error),
-    }
-}
-
-fn managed_config_ownership_conflict(
-    id: &str,
-    expected: &ManagedSubscriptionSource,
-    actual: Option<&ManagedSubscriptionSource>,
-) -> AppError {
-    AppError {
-        code: "conflict",
-        message: "managed proxy configuration namespace is already owned".into(),
-        details: Some(serde_json::json!({
-            "resource": "proxy_config",
-            "id": id,
-            "expectedOwner": expected,
-            "actualOwner": actual,
-        })),
-    }
-}
-
-pub async fn import_runtime(
-    app_handle: AppHandle,
-    input: ProxyConfigImport,
-) -> AppResult<ProxyConfigProfile> {
-    let state = app_handle.state::<AppState>();
-    let input = import_to_upsert(state.capabilities(), input)?;
-    upsert_runtime(app_handle, input).await
-}
-
-pub fn set_active(state: State<'_, AppState>, id: String) -> AppResult<ProxyConfigProfile> {
-    let id = normalize_required(id, "id")?;
-    let previous = lock(state.proxy_configs(), "proxy_config")?.clone();
-    if !previous.iter().any(|profile| profile.id == id) {
-        return Err(AppError::not_found("proxy_config", id));
-    }
-    let mut next = previous.clone();
-    for profile in next.iter_mut() {
-        profile.active = profile.id == id;
-    }
-    normalize_active_flag(&mut next);
-    let active = next
-        .iter()
-        .find(|profile| profile.active)
-        .cloned()
-        .ok_or_else(|| AppError::internal("failed to activate proxy config"))?;
-    persist_profile_transition(state.inner(), &previous, next)?;
-
-    Ok(active)
-}
-
-/// Mirror a hot-applied config into the active profile's `content`.
-///
-/// Called after confirmed runtime application so that config-derived views
-/// and the next managed startup both use the selected material.
-/// Re-derives capabilities and bumps
-/// `updated_at`. No-op when no profile is active.
-pub fn update_active_content(state: &AppState, content: Value) -> AppResult<()> {
-    let previous = lock(state.proxy_configs(), "proxy_config")?.clone();
-    let mut next = previous.clone();
-    let Some(active) = next.iter_mut().find(|profile| profile.active) else {
-        return Ok(());
-    };
-    active.capabilities = analyze_capabilities(Some(&content));
-    active.content = Some(content);
-    active.updated_at_unix_ms = now_unix_ms();
-    persist_profile_transition(state, &previous, next)?;
-    Ok(())
-}
-
-pub fn remove(state: State<'_, AppState>, id: String) -> AppResult<()> {
-    let id = normalize_required(id, "id")?;
-    let previous = lock(state.proxy_configs(), "proxy_config")?.clone();
-    if let Some(removed) = previous.iter().find(|profile| profile.id == id) {
-        legacy_removal_admission(removed, None)?;
-    }
-    let mut next = previous.clone();
-    next.retain(|profile| profile.id != id);
-    if next.len() == previous.len() {
-        return Err(AppError::not_found("proxy_config", id));
-    }
-    normalize_active_flag(&mut next);
-    persist_profile_transition(state.inner(), &previous, next)?;
-
-    Ok(())
-}
-
-pub async fn activate_runtime(app_handle: AppHandle, id: String) -> AppResult<ProxyConfigProfile> {
-    #[cfg(target_os = "android")]
-    let _vpn_lifecycle = crate::mobile_host::android_vpn::lock_vpn_lifecycle().await;
-    let state = app_handle.state::<AppState>();
-    let _operation = state.proxy_config_operation().lock().await;
-    let id = normalize_required(id, "id")?;
-    let boundary = crate::services::profile_switch::capture(state.inner(), &id).await?;
-    let active = activate_runtime_locked(app_handle.clone(), id).await?;
-    if let Some((options, boundary)) = boundary {
-        crate::services::profile_switch::reconcile(state.inner(), options, boundary).await;
-    }
-    Ok(active)
-}
-
-async fn activate_runtime_locked(
-    app_handle: AppHandle,
-    id: String,
-) -> AppResult<ProxyConfigProfile> {
-    let state = app_handle.state::<AppState>();
-    let (previous_active, target) = {
-        let profiles = lock(state.proxy_configs(), "proxy_config")?;
-        let target = profiles
-            .iter()
-            .find(|profile| profile.id == id)
-            .cloned()
-            .ok_or_else(|| AppError::not_found("proxy_config", id.clone()))?;
-        let previous = profiles.iter().find(|profile| profile.active).cloned();
-        (previous, target)
-    };
-    #[cfg(target_os = "android")]
-    {
-        let applied_live = crate::mobile_host::android_vpn::apply_profile_if_running_under_locks(
-            app_handle.clone(),
-            state.inner(),
-            &target,
-        )
-        .await?;
-        let active = match set_active(state.clone(), id) {
-            Ok(active) => active,
-            Err(error) => {
-                if applied_live {
-                    if let Some(prev) = previous_active.as_ref() {
-                        let _ =
-                            crate::mobile_host::android_vpn::apply_profile_if_running_under_locks(
-                                app_handle.clone(),
-                                state.inner(),
-                                prev,
-                            )
-                            .await;
-                    }
-                }
-                return Err(error);
-            }
-        };
-        if let Err(error) = retarget_active(state.clone()) {
-            rollback_stopped_activation(state.clone(), previous_active.as_ref());
-            if applied_live {
-                if let Some(prev) = previous_active.as_ref() {
-                    let _ = crate::mobile_host::android_vpn::apply_profile_if_running_under_locks(
-                        app_handle.clone(),
-                        state.inner(),
-                        prev,
-                    )
-                    .await;
-                }
-            }
-            return Err(error);
-        }
-        return Ok(active);
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        let running =
-            core_process::refresh_status(state.inner())?.state == CoreProcessState::Running;
-        if !running {
-            let active = set_active(state.clone(), id)?;
-            if let Err(error) = retarget_active(state.clone()) {
-                rollback_stopped_activation(state.clone(), previous_active.as_ref());
-                return Err(error);
-            }
-            return Ok(active);
-        }
-
-        let content = target.content.clone().ok_or_else(|| {
-            AppError::invalid_argument("cannot activate a proxy config without parsed content")
-        })?;
-        let source = content.clone();
-        let content = crate::services::rule_overlay::compose_effective_config_for(
-            state.inner(),
-            &content,
-            Some(&target.id),
-        )?;
-        let options = ipc_options(state.inner())?;
-        let adapter = ZeroAdapter::new();
-        adapter
-            .validate_config(content.clone(), options.clone())
-            .await?;
-        match crate::configuration::capture_apply::apply_profile(
-            state.inner(),
-            &source,
-            Some(&target.id),
-            content,
-            options,
-        )
-        .await
-        {
-            Ok(receipt) => match set_active(state.clone(), id) {
-                Ok(active) => {
-                    if let Err(mut error) = retarget_active(state.clone()) {
-                        rollback_hot_activation(
-                            state.clone(),
-                            previous_active.as_ref(),
-                            &receipt,
-                            &mut error,
-                        )
-                        .await;
-                        return Err(error);
-                    }
-                    Ok(active)
-                }
-                Err(mut error) => {
-                    rollback_hot_activation(
-                        state.clone(),
-                        previous_active.as_ref(),
-                        &receipt,
-                        &mut error,
-                    )
-                    .await;
-                    Err(error)
-                }
-            },
-            Err(error) => Err(error),
-        }
-    }
-}
-
-pub async fn remove_runtime(app_handle: AppHandle, id: String) -> AppResult<()> {
-    remove_runtime_owned(app_handle, id, None).await
-}
-
-pub(crate) async fn remove_managed_runtime(
-    app_handle: AppHandle,
-    id: String,
-    owner: ManagedSubscriptionSource,
-) -> AppResult<()> {
-    remove_runtime_owned(app_handle, id, Some(owner)).await
-}
-
-async fn remove_runtime_owned(
-    app_handle: AppHandle,
-    id: String,
-    managed_owner: Option<ManagedSubscriptionSource>,
-) -> AppResult<()> {
-    let state = app_handle.state::<AppState>();
-    let _operation = state.proxy_config_operation().lock().await;
-    let id = normalize_required(id, "id")?;
-    let (removed, replacement) = {
-        let profiles = lock(state.proxy_configs(), "proxy_config")?;
-        let removed = profiles
-            .iter()
-            .find(|profile| profile.id == id)
-            .cloned()
-            .ok_or_else(|| AppError::not_found("proxy_config", id.clone()))?;
-        let replacement = removed
-            .active
-            .then(|| profiles.iter().find(|profile| profile.id != id).cloned())
-            .flatten();
-        (removed, replacement)
-    };
-    let removed_edits = lock(state.app_config(), "app_config")?
-        .profile_edits
-        .get(&removed.id)
-        .cloned();
-    match (&managed_owner, removed.managed_source.as_ref()) {
-        (Some(expected), Some(actual)) if actual.same_namespace(expected) => {}
-        (Some(expected), actual) => {
-            return Err(managed_config_ownership_conflict(
-                &removed.id,
-                expected,
-                actual,
-            ));
-        }
-        (None, Some(_)) => {
-            return Err(AppError::conflict(
-                "proxy_config",
-                removed.id,
-                "managed proxy configuration can only be removed by its owning plugin source",
-            ));
-        }
-        (None, None) => {}
-    }
-    legacy_removal_admission(&removed, managed_owner.as_ref())?;
-    if !removed.active {
-        return remove(state.clone(), id);
-    }
-
-    let running = core_process::refresh_status(state.inner())?.state == CoreProcessState::Running;
-    let managed_proxy_enabled = if cfg!(any(target_os = "android", target_os = "ios")) {
-        false // This host owns no desktop proxy; this is not VPN state.
-    } else {
-        system_proxy_guard::is_enabled_by_guard().unwrap_or(false)
-    };
-    let Some(replacement) = replacement else {
-        if running {
-            stop_core(app_handle.clone()).await?;
-        } else if managed_proxy_enabled {
-            system_proxy_guard::disable_with_guard()?;
-        }
-        if let Err(error) = remove_with_replacement(state.clone(), id, None) {
-            if running {
-                let _ = restart_core(app_handle.clone()).await;
-            }
-            let _ = restore_managed_system_proxy_if_needed(state.inner(), managed_proxy_enabled);
-            return Err(error);
-        }
-        return Ok(());
+        subscription: Some(SubscriptionOptions {
+            pending_apply: None,
+            url,
+            enabled: input.enabled,
+            reload_after_update: input.reload_after_update,
+            update_interval_secs: input.update_interval_secs,
+            format: SubscriptionFormat::parse(input.format.as_deref()),
+            user_agent: normalize_optional_string(input.user_agent),
+            use_proxy: input.use_proxy,
+            node_filter,
+            website_url,
+            probe_after_update: input.probe_after_update,
+            send_device_id: input.send_device_id,
+            fetch_site_icon: input.fetch_site_icon,
+            site_icon_data_url: None,
+            last_resolved_user_agent: None,
+            has_decrypt_secret: decrypt_secret.is_some(),
+            decrypt_secret,
+            etag: None,
+            last_modified: None,
+            content_sha256: None,
+            last_updated_at_unix_ms: None,
+            last_checked_at_unix_ms: None,
+            last_error: None,
+            node_count: None,
+            upload_bytes: None,
+            download_bytes: None,
+            used_bytes: None,
+            total_bytes: None,
+            expire_at_unix_ms: None,
+        }),
+        selections: BTreeMap::new(),
+        rule_sets: Vec::new(),
+        endpoint_preferences: BTreeMap::new(),
+        managed_source: None,
+        revision: 1,
+        created_at_unix_ms: now,
+        updated_at_unix_ms: now,
+        capabilities: Default::default(),
     };
 
-    if !running {
-        remove_with_replacement(state.clone(), id, Some(&replacement.id))?;
-        retarget_managed_system_proxy(state.inner())?;
-        return Ok(());
-    }
+    state.db().upsert_proxy_config(&mut config, None, false)?;
+    state.sync_memory_from_db()?;
 
-    let content = replacement.content.clone().ok_or_else(|| {
-        AppError::invalid_argument("cannot promote a proxy config without parsed content")
-    })?;
-    let source = content.clone();
-    let content = crate::services::rule_overlay::compose_effective_config_for(
-        state.inner(),
-        &content,
-        Some(&replacement.id),
-    )?;
-    let options = ipc_options(state.inner())?;
-    let adapter = ZeroAdapter::new();
-    adapter
-        .validate_config(content.clone(), options.clone())
-        .await?;
-    match crate::configuration::capture_apply::apply_profile(
-        state.inner(),
-        &source,
-        Some(&replacement.id),
-        content,
-        options,
-    )
-    .await
-    {
-        Ok(receipt) => {
-            if let Err(mut error) =
-                remove_with_replacement(state.clone(), id, Some(&replacement.id))
-            {
-                append_recovery(&mut error, "runtime", receipt.restore(state.inner()).await);
-                return Err(error);
+    let id = config.id.clone();
+    match sync_subscription_observed(state, &id, observer).await {
+        Ok(mut outcome) => {
+            if input.activate && outcome.config.content.is_some() {
+                notify_sync(observer, &id, SubscriptionSyncStage::ApplyingConfig);
+                let apply_outcome = set_active(state, Some(id)).await?;
+                outcome.apply_outcome = Some(apply_outcome);
             }
-            if let Err(mut error) = retarget_managed_system_proxy(state.inner()) {
-                // Restore client intent as well as the removed profile before
-                // recomposing its runtime during a failed deletion rollback.
-                append_recovery(
-                    &mut error,
-                    "local endpoint preferences",
-                    (|| {
-                        let mut app = lock(state.app_config(), "app_config")?.clone();
-                        crate::configuration::endpoints::restore_profile(
-                            &mut app,
-                            &removed.id,
-                            removed_edits.as_ref(),
-                        );
-                        crate::configuration::endpoints::store(state.inner(), app)
-                    })(),
-                );
-                append_recovery(
-                    &mut error,
-                    "profile storage",
-                    restore_removed_profile(state.clone(), removed.clone()),
-                );
-                append_recovery(&mut error, "runtime", receipt.restore(state.inner()).await);
-                append_recovery(
-                    &mut error,
-                    "system proxy",
-                    retarget_managed_system_proxy(state.inner()),
-                );
-                return Err(error);
-            }
-            Ok(())
+            Ok(outcome)
         }
-        Err(error) => Err(error),
-    }
-}
-
-fn legacy_removal_admission(
-    removed: &ProxyConfigProfile,
-    owner: Option<&ManagedSubscriptionSource>,
-) -> AppResult<()> {
-    if removed.active && owner.is_none() {
-        let mut error = AppError::invalid_argument(
-            "删除使用中的普通配置需要明确选择替代或停止；请从配置列表重新打开删除预检",
-        );
-        error.details = Some(
-            serde_json::json!({"requiredPreviewCommand":"profile_removal_preview","requiredCommitCommand":"profile_removal_commit"}),
-        );
-        return Err(error);
-    }
-    if removed.active && cfg!(any(target_os = "android", target_os = "ios")) {
-        return Err(AppError::invalid_argument(
-            "平台 VPN/服务状态未确认，不能删除使用中的托管配置；请通过来源管理重新核对",
-        ));
-    }
-    Ok(())
-}
-fn planned_removal(
-    previous: &[ProxyConfigProfile],
-    id: &str,
-    replacement: Option<&str>,
-) -> AppResult<Vec<ProxyConfigProfile>> {
-    let removed = previous
-        .iter()
-        .find(|p| p.id == id)
-        .ok_or_else(|| AppError::not_found("proxy_config", id))?;
-    if replacement.is_some_and(|r| r == id || !previous.iter().any(|p| p.id == r)) {
-        return Err(AppError::invalid_argument("删除计划中的替代配置无效"));
-    }
-    Ok(previous
-        .iter()
-        .filter(|p| p.id != id)
-        .cloned()
-        .map(|mut p| {
-            if removed.active {
-                p.active = replacement == Some(p.id.as_str());
-            }
-            p
-        })
-        .collect())
-}
-fn remove_with_replacement(
-    state: State<'_, AppState>,
-    id: String,
-    replacement: Option<&str>,
-) -> AppResult<()> {
-    let previous = lock(state.proxy_configs(), "proxy_config")?.clone();
-    let next = planned_removal(&previous, &id, replacement)?;
-    persist_profile_transition(state.inner(), &previous, next)
-}
-
-fn append_recovery(error: &mut AppError, component: &str, recovery: AppResult<()>) {
-    if let Err(rollback) = recovery {
-        error.message.push_str(&format!(
-            "; {component} rollback failed: {}",
-            rollback.message
-        ));
-        if component == "runtime" {
-            error.code = "config_apply_uncertain";
-        }
-        error.details = Some(serde_json::json!({"cause":error.details,
-            "recovery":{"component":component,"code":rollback.code,"message":rollback.message}}));
-    }
-}
-
-fn ipc_options(state: &AppState) -> AppResult<crate::models::core::CoreIpcOptions> {
-    let config = lock(state.app_config(), "app_config")?;
-    Ok(core_config::ipc_options_from_app_config(&config.core))
-}
-
-#[cfg(not(target_os = "android"))]
-async fn rollback_hot_activation(
-    state: State<'_, AppState>,
-    previous: Option<&ProxyConfigProfile>,
-    receipt: &crate::configuration::capture_apply::Receipt,
-    error: &mut AppError,
-) {
-    let Some(previous) = previous else {
-        return;
-    };
-    append_recovery(error, "runtime", receipt.restore(state.inner()).await);
-    append_recovery(
-        error,
-        "profile storage",
-        set_active(state.clone(), previous.id.clone()).map(|_| ()),
-    );
-    append_recovery(error, "system proxy", retarget_active(state));
-}
-
-fn rollback_stopped_activation(state: State<'_, AppState>, previous: Option<&ProxyConfigProfile>) {
-    let Some(previous) = previous else {
-        return;
-    };
-    if set_active(state.clone(), previous.id.clone()).is_ok() {
-        let _ = retarget_managed_system_proxy(state.inner());
-    }
-}
-
-fn retarget_active(state: State<'_, AppState>) -> AppResult<()> {
-    retarget_managed_system_proxy(state.inner())
-}
-
-fn restore_removed_profile(
-    state: State<'_, AppState>,
-    removed: ProxyConfigProfile,
-) -> AppResult<()> {
-    let previous = lock(state.proxy_configs(), "proxy_config")?.clone();
-    let mut next = previous.clone();
-    if removed.active {
-        for profile in &mut next {
-            profile.active = false;
-        }
-    }
-    next.push(removed.clone());
-    normalize_active_flag(&mut next);
-    persist_profile_transition(state.inner(), &previous, next)?;
-    Ok(())
-}
-
-pub(crate) fn restore_profiles(state: &AppState, previous: &[ProxyConfigProfile]) -> AppResult<()> {
-    let current = lock(state.proxy_configs(), "proxy_config")?.clone();
-    persist_profile_transition(state, &current, previous.to_vec())
-}
-
-async fn restart_core(app_handle: AppHandle) -> AppResult<()> {
-    crate::commands::core_process::restart_managed(app_handle)
-        .await?
-        .require_restored()
-        .map(|_| ())
-}
-
-async fn stop_core(app_handle: AppHandle) -> AppResult<()> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app_handle.state::<AppState>();
-        core_process::stop(app_handle.clone(), state).map(|_| ())
-    })
-    .await
-    .map_err(|error| AppError::internal(format!("core stop task failed: {error}")))?
-}
-
-fn local_proxy_endpoint(state: &AppState) -> AppResult<(String, u16, Vec<String>)> {
-    crate::configuration::preferences::proxy_settings(state)
-}
-
-pub(crate) fn retarget_managed_system_proxy(state: &AppState) -> AppResult<()> {
-    znet_client_core::mobile::desktop_profile_effect(
-        cfg!(any(target_os = "android", target_os = "ios")),
-        || {
-            if !system_proxy_guard::is_enabled_by_guard()? {
-                return Ok(());
-            }
-            let (host, port, bypass) = local_proxy_endpoint(state)?;
-            system_proxy_guard::enable_with_guard_and_bypass(&host, port, &bypass)
-        },
-    )
-    .map(|_| ())
-}
-
-fn enable_managed_system_proxy(state: &AppState) -> AppResult<()> {
-    let (host, port, bypass) = local_proxy_endpoint(state)?;
-    system_proxy_guard::enable_with_guard_and_bypass(&host, port, &bypass)
-}
-
-fn restore_managed_system_proxy_if_needed(state: &AppState, was_enabled: bool) -> AppResult<()> {
-    if was_enabled && !system_proxy_guard::is_enabled_by_guard().unwrap_or(false) {
-        enable_managed_system_proxy(state)?;
-    }
-    Ok(())
-}
-
-pub fn analyze_capabilities(config: Option<&Value>) -> ProxyConfigCapabilities {
-    let mut capabilities = ProxyConfigCapabilities::default();
-    let Some(config) = config else {
-        return capabilities;
-    };
-
-    capabilities.has_proxy_nodes = has_non_empty_array(config, &["proxies", "outbounds"]);
-    capabilities.has_proxy_groups = has_non_empty_array(
-        config,
-        &["proxy-groups", "proxy_groups", "policy_groups", "policies"],
-    );
-    capabilities.has_route_rules =
-        has_non_empty_nested_array(config, &[&["rules"], &["route", "rules"]]);
-    capabilities.has_rule_sets = has_non_empty_array(
-        config,
-        &["rule-providers", "rule_providers", "rule_sets", "ruleSets"],
-    );
-    capabilities.has_selector = contains_kind(config, &["select", "selector"]);
-    capabilities.has_url_test = contains_kind(config, &["url-test", "urltest", "url_test"]);
-
-    capabilities.feature_keys = [
-        ("proxyNodes", capabilities.has_proxy_nodes),
-        ("proxyGroups", capabilities.has_proxy_groups),
-        ("routing", capabilities.has_route_rules),
-        ("ruleSets", capabilities.has_rule_sets),
-        ("selector", capabilities.has_selector),
-        ("urlTest", capabilities.has_url_test),
-    ]
-    .into_iter()
-    .filter(|(_, enabled)| *enabled)
-    .map(|(key, _)| key.to_string())
-    .collect();
-
-    capabilities
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LocalProxyProtocol {
-    Mixed,
-    Http,
-    Socks5,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LocalProxyEndpoint {
-    pub host: String,
-    pub port: u16,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct LocalProxyInbound {
-    host: String,
-    port: u16,
-    protocol: LocalProxyProtocol,
-}
-
-pub fn extract_local_proxy(config: &Value) -> Option<LocalProxyEndpoint> {
-    config
-        .get("inbounds")
-        .and_then(Value::as_array)
-        .and_then(|inbounds| inbounds.iter().find_map(extract_inbound_endpoint))
-}
-
-/// Extract an HTTP-capable local proxy inbound (`mixed` or `http`), skipping pure `socks5`.
-pub fn extract_local_http_proxy(config: &Value) -> Option<LocalProxyEndpoint> {
-    config
-        .get("inbounds")
-        .and_then(Value::as_array)
-        .and_then(|inbounds| {
-            inbounds
-                .iter()
-                .filter_map(extract_inbound_with_protocol)
-                .find(|inbound| {
-                    matches!(
-                        inbound.protocol,
-                        LocalProxyProtocol::Mixed | LocalProxyProtocol::Http
-                    )
-                })
-                .map(|inbound| LocalProxyEndpoint {
-                    host: inbound.host,
-                    port: inbound.port,
-                })
-        })
-}
-
-pub fn parse_config_content(content: &str) -> AppResult<Value> {
-    parse_config_content_with_options(content, true)
-}
-
-pub(crate) fn parse_config_content_with_options(
-    content: &str,
-    preserve_rules: bool,
-) -> AppResult<Value> {
-    let content = content.trim();
-    if content.is_empty() {
-        return Err(AppError::invalid_argument(
-            "proxy config content must not be empty",
-        ));
-    }
-
-    match serde_json::from_str::<Value>(content) {
-        Ok(value) => {
-            if crate::services::subscription::looks_like_singbox_config(&value) {
-                return crate::services::subscription::convert_singbox_config(&value);
-            }
-            Ok(value)
-        }
-        Err(error) => {
-            if crate::services::subscription::looks_like_surge_config(content) {
-                return crate::services::subscription::parse_surge_config_value(content);
-            }
-            if !content.starts_with('{') && !content.starts_with('[') {
-                if let Some(clash_result) = try_parse_local_clash_yaml(content, preserve_rules) {
-                    return clash_result;
-                }
-                if let Some(third_party_result) =
-                    crate::services::subscription::parse_base64_third_party_config_if_applicable(
-                        content,
-                        preserve_rules,
-                        try_parse_local_clash_yaml,
-                    )
-                {
-                    return third_party_result;
-                }
-                if let Some(uri_result) =
-                    crate::services::subscription::parse_uri_list_if_applicable(content)
-                {
-                    return uri_result;
-                }
-            }
-            Err(AppError {
-                code: "invalid_argument",
-                message: format!("proxy config must be valid JSON: {error}"),
-                details: None,
+        Err(_) => {
+            // Initial download failed: keep the created subscription-backed
+            // ProxyConfig (content: None, last_error populated) for retry/delete.
+            let saved = state
+                .get_proxy_config(&id)?
+                .ok_or_else(|| AppError::not_found("proxy_config", id))?;
+            Ok(SyncProxyConfigOutcome {
+                config: redact_for_ui(saved),
+                content_updated: false,
+                rule_sets_updated: 0,
+                apply_outcome: None,
             })
         }
     }
 }
 
-fn try_parse_local_clash_yaml(content: &str, preserve_rules: bool) -> Option<AppResult<Value>> {
-    let yaml_root = serde_yaml::from_str::<Value>(content).ok()?;
-    let obj = yaml_root.as_object()?;
-    let has_inline_proxies = obj
-        .get("proxies")
-        .and_then(Value::as_array)
-        .is_some_and(|items| !items.is_empty());
-    let proxy_provider_names: std::collections::BTreeSet<&str> = obj
-        .get("proxy-providers")
-        .and_then(Value::as_object)
-        .map(|items| items.keys().map(String::as_str).collect())
-        .unwrap_or_default();
-    let has_proxy_providers = !proxy_provider_names.is_empty();
-    let references_proxy_providers = has_proxy_providers
-        && obj
-            .get("proxy-groups")
-            .and_then(Value::as_array)
-            .is_some_and(|groups| {
-                groups.iter().any(|group| {
-                    let Some(g) = group.as_object() else {
-                        return false;
-                    };
-                    let includes_providers = g
-                        .get("include-all")
-                        .or_else(|| g.get("include_all"))
-                        .or_else(|| g.get("include-all-providers"))
-                        .or_else(|| g.get("include_all_providers"))
-                        .and_then(Value::as_bool)
-                        == Some(true);
-                    let uses_provider =
-                        g.get("use").and_then(Value::as_array).is_some_and(|uses| {
-                            uses.iter()
-                                .filter_map(Value::as_str)
-                                .any(|name| proxy_provider_names.contains(name.trim()))
-                        });
-                    includes_providers || uses_provider
-                })
-            });
-    if has_proxy_providers && (!has_inline_proxies || references_proxy_providers) {
-        return Some(Err(AppError::invalid_argument(
-            "本地 YAML 包含未解析的远端 proxy-providers 依赖，请改用远程订阅链接导入",
-        )));
+/// Refresh a subscription-backed `ProxyConfig`.
+///
+/// - Downloads remote config and associated rule sets WITHOUT holding any
+///   global lock.
+/// - Even when remote config returns 304 Not Modified, checks and updates
+///   associated remote rule sets.
+/// - On success, replaces `content` (overwriting local route modifications),
+///   preserves `id`, `subscription` configuration, and latest valid `selections`.
+/// - On failure, preserves the previous valid `content` and records `last_error`.
+/// - If the config was deleted or detached while downloading, discards the
+///   downloaded payload cleanly (never resurrects a deleted config).
+pub async fn sync_subscription(state: &AppState, id: &str) -> AppResult<SyncProxyConfigOutcome> {
+    sync_subscription_observed(state, id, None).await
+}
+
+pub(crate) async fn sync_subscription_observed(
+    state: &AppState,
+    id: &str,
+    observer: SubscriptionSyncObserver<'_>,
+) -> AppResult<SyncProxyConfigOutcome> {
+    let token = state.sync_registry().try_begin(id).ok_or_else(|| {
+        AppError::conflict(
+            "proxy_config",
+            id.to_string(),
+            "subscription sync is already in progress for this configuration",
+        )
+    })?;
+
+    let snapshot = state
+        .get_proxy_config(id)?
+        .ok_or_else(|| AppError::not_found("proxy_config", id.to_string()))?;
+    require_refresh_admitted(&snapshot)?;
+    if snapshot.is_managed() {
+        return Err(AppError::invalid_argument(
+            "plugin-managed configurations are synchronized by their owning plugin",
+        ));
     }
-    if obj.contains_key("proxies") || has_proxy_providers {
-        let parsed = match crate::services::subscription::parse_subscription_content_with_options(
-            content,
-            "clash",
-            preserve_rules,
-        ) {
-            Ok(parsed) => parsed,
-            Err(error) => return Some(Err(error)),
-        };
-        if parsed.has_proxy_providers() {
-            return Some(Err(AppError::invalid_argument(
-                "本地 YAML 包含未解析的远端 proxy-providers 依赖，请改用远程订阅链接导入",
-            )));
+    let sub = snapshot.subscription.clone().ok_or_else(|| {
+        AppError::invalid_argument("this proxy configuration does not have a subscription")
+    })?;
+
+    let capabilities = state.capabilities().clone();
+    let url = sub.url.clone();
+    let route = match subscription_route(state, sub.use_proxy) {
+        Ok(value) => value,
+        Err(error) => {
+            record_sync_error_if_valid(state, &token, &snapshot, &error.message);
+            return Err(error);
         }
-        if preserve_rules && parsed.has_rule_providers() {
-            return Some(Err(AppError::invalid_argument(
-                "本地 YAML 包含远端 rule-providers 依赖，请改用远程订阅链接导入或移除远端规则集引用",
-            )));
-        }
-        return Some(Ok(parsed.content));
-    }
-    None
-}
-
-fn has_non_empty_array(config: &Value, keys: &[&str]) -> bool {
-    keys.iter().any(|key| {
-        config
-            .get(*key)
-            .and_then(Value::as_array)
-            .is_some_and(|items| !items.is_empty())
-    })
-}
-
-fn extract_inbound_endpoint(inbound: &Value) -> Option<LocalProxyEndpoint> {
-    extract_inbound_with_protocol(inbound).map(|inbound| LocalProxyEndpoint {
-        host: inbound.host,
-        port: inbound.port,
-    })
-}
-
-fn extract_inbound_with_protocol(inbound: &Value) -> Option<LocalProxyInbound> {
-    let protocol = match inbound
-        .get("protocol")?
-        .get("type")?
-        .as_str()?
-        .trim()
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "mixed" => LocalProxyProtocol::Mixed,
-        "http" => LocalProxyProtocol::Http,
-        "socks5" => LocalProxyProtocol::Socks5,
-        _ => return None,
     };
-    let listen = inbound.get("listen")?;
-    let port = listen.get("port")?.as_u64()?;
-    let port = u16::try_from(port).ok().filter(|port| *port != 0)?;
-    let raw_host = listen
-        .get("address")
-        .and_then(Value::as_str)
-        .unwrap_or("127.0.0.1");
-    let host = crate::services::system_proxy::strip_ipv6_brackets(raw_host);
-    if host.is_empty() {
-        return None;
-    }
+    let data_dir = state.db().data_dir().to_path_buf();
+    let fetch_route = route.clone();
+    // Explicit direct/proxy choices are strict. Auto may fall back only to a
+    // currently owned, leased HTTP listener after a transport failure.
+    let fallback_route = (cfg!(target_os = "android") && sub.use_proxy.is_none())
+        .then(|| subscription_route(state, Some(true)).ok()).flatten();
+    let send_device_id = sub.send_device_id == Some(true);
+    let fetch_site_icon = sub.fetch_site_icon == Some(true);
+    let website_url = sub.website_url.clone();
+    let candidates = subscription_user_agents(&sub);
+    let last_agent = sub.last_resolved_user_agent.clone();
+    let validator = if snapshot.content.is_some() {
+        Validators {
+            etag: sub.etag.clone(),
+            last_modified: sub.last_modified.clone(),
+        }
+    } else {
+        Validators::default()
+    };
 
-    Some(LocalProxyInbound {
-        host: match host {
-            "0.0.0.0" | "::" => "127.0.0.1".to_string(),
-            _ => host.to_string(),
-        },
-        port,
-        protocol,
-    })
-}
-
-pub(crate) fn ensure_managed_system_proxy_compatible(content: Option<&Value>) -> AppResult<()> {
-    znet_client_core::mobile::desktop_profile_effect(
-        cfg!(any(target_os = "android", target_os = "ios")),
-        || {
-            if system_proxy_guard::is_enabled_by_guard()?
-                && content.is_none_or(|v| v.get("inbounds").is_some() && extract_local_proxy(v).is_none())
-            {
-                return Err(AppError::invalid_argument(
-                    "disable the GUI-managed system proxy before activating a config without a local proxy inbound",
-                ));
-            }
-            Ok(())
-        },
-    )
-    .map(|_| ())
-}
-
-fn has_non_empty_nested_array(config: &Value, paths: &[&[&str]]) -> bool {
-    paths.iter().any(|path| {
-        path.iter()
-            .try_fold(config, |value, key| value.get(*key))
-            .and_then(Value::as_array)
-            .is_some_and(|items| !items.is_empty())
-    })
-}
-
-fn contains_kind(value: &Value, candidates: &[&str]) -> bool {
-    match value {
-        Value::Object(object) => {
-            if let Some(kind) = object
-                .get("type")
-                .or_else(|| object.get("kind"))
-                .and_then(Value::as_str)
-            {
-                if candidates
-                    .iter()
-                    .any(|candidate| kind.eq_ignore_ascii_case(candidate))
-                {
-                    return true;
+    notify_sync(observer, id, SubscriptionSyncStage::FetchingConfig);
+    let fetch_result = tokio::task::spawn_blocking(move || {
+        use znet_client_capabilities::network::{self, ConditionalGetBatch, RouteResolveError};
+        use znet_client_core::capability::Error as CapabilityError;
+        let headers = if send_device_id {
+            subscription_options::anonymous_device_headers_in_dir(&data_dir)?
+        } else {
+            BTreeMap::new()
+        };
+        let batch = ConditionalGetBatch::default();
+        let request = |ua: &str, route: &RouteResolver| {
+            let lease = znet_client_capabilities::subscription::web_read(&capabilities, "builtin.subscription", MAX_SUBSCRIPTION_BYTES)
+                .map_err(RouteResolveError::Capability)?;
+            let empty = Validators::default();
+            let bound = if last_agent.as_deref() == Some(ua) { &validator } else { &empty };
+            network::get_conditional_in_batch_with_route_resolver_and_headers(
+                &lease, &url, ua, MAX_SUBSCRIPTION_BYTES, &["etag", "last-modified", "subscription-userinfo"],
+                bound, &headers, Some(&batch), |hop| route(hop),
+            )?.take(&lease).map_err(RouteResolveError::Capability)
+        };
+        let mut chosen_route = fetch_route;
+        let mut fallback_route = fallback_route;
+        let count = candidates.len();
+        for (i, ua) in candidates.into_iter().enumerate() {
+            let mut response = request(&ua, &chosen_route);
+            if matches!(response, Err(RouteResolveError::Capability(CapabilityError::Transport))) {
+                if let Some(fallback) = fallback_route.take() {
+                    chosen_route = fallback;
+                    response = request(&ua, &chosen_route);
                 }
             }
-
-            object
-                .values()
-                .any(|value| contains_kind(value, candidates))
+            let response = response.map_err(|error| match error {
+                RouteResolveError::Route(error) => error,
+                _ => AppError::internal("订阅下载失败，未应用新配置"),
+            })?;
+            let retry = matches!(response.status, 204 | 400 | 403 | 406 | 415 | 422)
+                || (response.status == 200 && response.body.is_empty());
+            if retry && i + 1 < count { continue; }
+            let site_icon = if fetch_site_icon && matches!(response.status, 200 | 304) {
+                subscription_options::fetch_site_icon_blocking(&capabilities, website_url.as_deref(), &url, DEFAULT_USER_AGENT, &chosen_route, None)
+            } else { None };
+            return Ok((response, site_icon, ua, chosen_route));
         }
-        Value::Array(items) => items.iter().any(|value| contains_kind(value, candidates)),
-        _ => false,
+        Err(AppError::internal("订阅未返回可用响应"))
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("subscription fetch task panicked: {e}")))?;
+
+    let (response, site_icon, fetched_user_agent, route) = match fetch_result {
+        Ok(resp) => resp,
+        Err(error) => {
+            record_sync_error_if_valid(state, &token, &snapshot, &error.message);
+            return Err(error);
+        }
+    };
+
+    if !token.is_valid() {
+        return Err(AppError::conflict(
+            "proxy_config",
+            id.to_string(),
+            "configuration was deleted or detached while downloading",
+        ));
     }
+
+    let now = now_unix_ms();
+    let etag = response.headers.get("etag").cloned();
+    let last_modified = response.headers.get("last-modified").cloned();
+
+    if response.status == 304 && !response.sent_conditional_headers {
+        let error = AppError::invalid_argument("订阅服务器返回未经条件请求验证的 304 响应");
+        record_sync_error_if_valid(state, &token, &snapshot, &error.message);
+        return Err(error);
+    }
+    if response.status == 304 {
+        // Even when the subscription body is 304 Not Modified, check and
+        // update associated remote rule sets.
+        let mut next_rule_sets = snapshot.rule_sets.clone();
+        let mut rule_sets_updated = 0usize;
+        let total = next_rule_sets.iter().filter(|rs| matches!(
+            rs.source, crate::models::proxy_config::ProxyRuleSetSource::Remote { .. }
+        )).count();
+        let mut completed = 0;
+        if total > 0 {
+            notify_sync(observer, id, SubscriptionSyncStage::LoadingRules { completed, total });
+        }
+        for rs in &mut next_rule_sets {
+            if matches!(
+                rs.source,
+                crate::models::proxy_config::ProxyRuleSetSource::Remote { .. }
+            ) {
+                match rule_artifact::refresh_subscription_rule_set(
+                    state.capabilities().clone(),
+                    state.db().clone(),
+                    rs,
+                    route.clone(),
+                )
+                .await
+                {
+                    Ok(true) => rule_sets_updated += 1,
+                    Ok(false) => {},
+                    Err(error) => rs.last_error = Some(error.message),
+                }
+                completed += 1;
+                notify_sync(observer, id, SubscriptionSyncStage::LoadingRules { completed, total });
+            }
+        }
+
+        notify_sync(observer, id, SubscriptionSyncStage::SavingConfig);
+        let committed = state.db().update_proxy_config_tx(id, |cfg| {
+            if !token.is_valid() || !subscription_snapshot_matches(cfg, &snapshot) {
+                return Ok(false);
+            }
+            if let Some(s) = cfg.subscription.as_mut() {
+                if etag.is_some() {
+                    s.etag = etag.clone();
+                }
+                if last_modified.is_some() {
+                    s.last_modified = last_modified.clone();
+                }
+                s.last_checked_at_unix_ms = Some(now);
+                s.site_icon_data_url = site_icon.clone().or_else(|| s.site_icon_data_url.clone());
+                s.last_resolved_user_agent = Some(fetched_user_agent.clone());
+                s.last_error = None;
+            }
+            cfg.rule_sets = next_rule_sets.clone();
+            cfg.updated_at_unix_ms = now;
+            Ok(true)
+        })?;
+
+        let Some(updated_cfg) = committed else {
+            return Err(AppError::conflict(
+                "proxy_config",
+                id.to_string(),
+                "configuration or subscription changed while syncing",
+            ));
+        };
+        let _ = state.db().clear_scheduler_state(id);
+        state.sync_memory_from_db()?;
+
+        let apply_outcome = if rule_sets_updated > 0 {
+            runtime_apply::apply_subscription_refresh(state, &snapshot, &updated_cfg, ApplyTrigger::RuleSetUpdated, || {
+                notify_sync(observer, id, SubscriptionSyncStage::ApplyingConfig);
+            }).await?
+        } else {
+            None
+        };
+
+        return Ok(SyncProxyConfigOutcome {
+            config: get(state, id)?,
+            content_updated: false,
+            rule_sets_updated,
+            apply_outcome,
+        });
+    }
+
+    let userinfo = response
+        .headers
+        .get("subscription-userinfo")
+        .map(|v| subscription_parser::parse_subscription_userinfo(v));
+    notify_sync(observer, id, SubscriptionSyncStage::ParsingConfig);
+    let body_sha256 = rule_artifact::sha256_hex(&response.body);
+    let text = match String::from_utf8(response.body) {
+        Ok(t) => t,
+        Err(error) => {
+            let msg = format!("subscription body is not valid UTF-8: {error}");
+            record_sync_error_if_valid(state, &token, &snapshot, &msg);
+            return Err(AppError::invalid_argument(msg));
+        }
+    };
+
+    let (parsed, has_providers) = match async {
+        let text = match sub.decrypt_secret.as_ref() {
+            Some(secret) => subscription_options::decrypt_subscription_payload(&text, &secret.0)?,
+            None => text,
+        };
+        let providers = subscription_parser::parse_provider_source(&text, sub.format)?;
+        let has_providers = providers.is_some();
+        let mut parsed = if let Some(provider_source) = providers {
+            let dependencies = provider_source.requests().map(|(name, url)| (name.to_owned(), url.to_owned())).collect();
+            let fetched = fetch_subscription_providers(state, dependencies, &sub, &fetched_user_agent, route.clone()).await?;
+            if !token.is_valid() {
+                return Err(AppError::conflict("proxy_config", id, "订阅已变化，未应用代理提供者结果"));
+            }
+            provider_source.resolve(fetched, snapshot.preserve_rules != Some(false))?
+        } else {
+            subscription_parser::parse_subscription_content(&text, sub.format)?
+        };
+        if snapshot.preserve_rules == Some(false) {
+            parsed.remote_rule_sets.clear();
+        }
+        if let Some(filter) = sub.node_filter.as_deref() {
+            let pending: Vec<String> = parsed.remote_rule_sets.iter().map(|rule| rule.tag.clone()).collect();
+            subscription_options::apply_node_filter_with_pending_rule_sets(&mut parsed.content, filter, &pending)?;
+            parsed.node_count = subscription_parser::count_proxy_nodes(&parsed.content);
+        }
+        Ok::<_, AppError>((parsed, has_providers))
+    }.await {
+        Ok(p) => p,
+        Err(error) => {
+            record_sync_error_if_valid(state, &token, &snapshot, &error.message);
+            return Err(error);
+        }
+    };
+
+    let (synced_rule_sets, rule_sets_updated) =
+        match rule_artifact::sync_remote_rule_sets_for_config_observed(
+            state.capabilities().clone(),
+            state.db().clone(),
+            &parsed.remote_rule_sets,
+            &snapshot.rule_sets,
+            &|completed, total| notify_sync(observer, id, SubscriptionSyncStage::LoadingRules { completed, total }),
+            Some(route.clone()),
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(error) => {
+                record_sync_error_if_valid(state, &token, &snapshot, &error.message);
+                return Err(error);
+            }
+        };
+
+    // Validate full composed config BEFORE committing replacement.
+    let mut candidate = snapshot.clone();
+    candidate.content = Some(parsed.content.clone());
+    candidate.rule_sets = synced_rule_sets.clone();
+    let app = state.get_app_config()?;
+    if let Err(error) = compose::build_runtime_config(&app, &candidate, state.db().data_dir(), None)
+        .and_then(|bundle| compose::validate_kernel_candidate(&bundle))
+    {
+        record_sync_error_if_valid(state, &token, &snapshot, &error.message);
+        return Err(error);
+    }
+
+    let capabilities = subscription_parser::inspect_capabilities(Some(&parsed.content));
+
+    // Atomic commit inside SQLite IMMEDIATE transaction:
+    // - Checks token.is_valid() AND row still exists AND still has subscription.
+    // - Replaces `content` and `rule_sets` (remote overwrites local routes).
+    // - Preserves `id`, user subscription settings, and latest `selections`!
+    notify_sync(observer, id, SubscriptionSyncStage::SavingConfig);
+    let committed = state.db().update_proxy_config_tx(id, |cfg| {
+        if !token.is_valid() || !subscription_snapshot_matches(cfg, &snapshot) {
+            return Ok(false);
+        }
+        cfg.content = Some(parsed.content.clone());
+        cfg.rule_sets = synced_rule_sets.clone();
+        cfg.capabilities = capabilities.clone();
+        cfg.updated_at_unix_ms = now;
+        if let Some(s) = cfg.subscription.as_mut() {
+            // A provider can change independently of its parent URL. Until
+            // its own validators are recorded, re-read the provider inventory.
+            s.etag = if has_providers { None } else { etag.clone() };
+            s.last_modified = if has_providers { None } else { last_modified.clone() };
+            s.content_sha256 = Some(body_sha256.clone());
+            s.last_checked_at_unix_ms = Some(now);
+            s.last_updated_at_unix_ms = Some(now);
+            s.site_icon_data_url = site_icon.clone().or_else(|| s.site_icon_data_url.clone());
+            s.last_resolved_user_agent = Some(fetched_user_agent.clone());
+            s.last_error = None;
+            s.node_count = Some(parsed.node_count);
+            if let Some(info) = &userinfo {
+                s.upload_bytes = info.upload;
+                s.download_bytes = info.download;
+                s.total_bytes = info.total;
+                s.expire_at_unix_ms = info.expire_secs.map(|sec| sec.saturating_mul(1000));
+            }
+        }
+        Ok(true)
+    })?;
+
+    let Some(updated_cfg) = committed else {
+        return Err(AppError::conflict(
+            "proxy_config",
+            id.to_string(),
+            "configuration was deleted or detached while downloading",
+        ));
+    };
+    let _ = state.db().clear_scheduler_state(id);
+    state.sync_memory_from_db()?;
+
+    let apply_outcome = runtime_apply::apply_subscription_refresh(
+        state, &snapshot, &updated_cfg, ApplyTrigger::SubscriptionUpdated, || {
+            notify_sync(observer, id, SubscriptionSyncStage::ApplyingConfig);
+        },
+    ).await?;
+
+    Ok(SyncProxyConfigOutcome {
+        config: get(state, id)?,
+        content_updated: true,
+        rule_sets_updated,
+        apply_outcome,
+    })
+}
+
+async fn fetch_subscription_providers(
+    state: &AppState, dependencies: Vec<(String, String)>, sub: &SubscriptionOptions, user_agent: &str, route: RouteResolver,
+) -> AppResult<Vec<(String, String)>> {
+    use znet_client_capabilities::network::{self, ConditionalGetBatch, TargetAddressPolicy};
+    let manager = state.capabilities().clone();
+    let ua = user_agent.to_owned();
+    let fixed_agent = sub.user_agent.is_some();
+    let source_origin = network::origin(&sub.url).ok();
+    tokio::task::spawn_blocking(move || {
+        let batch = ConditionalGetBatch::default();
+        let mut remaining = MAX_SUBSCRIPTION_BYTES;
+        let mut fetched = Vec::new();
+        for (name, url) in dependencies {
+            if remaining == 0 {
+                return Err(AppError::invalid_argument("订阅代理提供者响应总量超过上限"));
+            }
+            let lease = znet_client_capabilities::subscription::web_read(&manager, "builtin.subscription", remaining)
+                .map_err(|_| AppError::internal("代理提供者请求未获授权"))?;
+            let ua = if fixed_agent && network::origin(&url).ok() != source_origin { DEFAULT_USER_AGENT } else { &ua };
+            let response = network::get_conditional_in_batch_with_route_resolver_and_policy(
+                &lease, &url, ua, remaining, &[], &Validators::default(),
+                TargetAddressPolicy::PublicDomainsAllowProxied, Some(&batch), |hop| route(hop),
+            ).ok().and_then(|resource| resource.take(&lease).ok());
+            if let Some(response) = response.filter(|response| response.status == 200) {
+                remaining = remaining.saturating_sub(response.body.len());
+                if let Ok(body) = String::from_utf8(response.body) { fetched.push((name, body)); }
+            }
+        }
+        Ok(fetched)
+    }).await.map_err(|_| AppError::internal("代理提供者读取未完成"))?
+}
+
+pub async fn sync_all_subscriptions(state: &AppState, app: &AppHandle) -> AppResult<SyncAllOutcome> {
+    let targets: Vec<(String, String)> = state
+        .get_proxy_configs()?
+        .into_iter()
+        .filter(|cfg| cfg.subscription.is_some() && !cfg.is_managed())
+        .map(|cfg| (cfg.id, cfg.name))
+        .collect();
+
+    let total = targets.len();
+    let mut succeeded = 0usize;
+    let mut errors = Vec::new();
+
+    for (id, name) in targets {
+        match sync_subscription(state, &id).await {
+            Ok(result) => match result.apply_outcome.as_ref().map(check_switch).transpose() {
+                Ok(_) => {
+                    maybe_probe_after_sync(app, state, &result).await;
+                    succeeded += 1;
+                }
+                Err(e) => errors.push(SyncFailureItem {
+                    id,
+                    name,
+                    message: e.message,
+                }),
+            },
+            Err(error) => errors.push(SyncFailureItem {
+                id,
+                name,
+                message: error.message,
+            }),
+        }
+    }
+
+    Ok(SyncAllOutcome {
+        total,
+        succeeded,
+        failed: errors.len(),
+        errors,
+    })
+}
+
+pub(crate) async fn maybe_probe_after_sync(app: &AppHandle, state: &AppState, result: &SyncProxyConfigOutcome) {
+    #[cfg(feature = "tool-node-probe")]
+    {
+        use crate::client_core::{ProbeJobKind, StartProbeRequest};
+        let config = &result.config;
+        let Some(outcome) = result.apply_outcome.as_ref() else { return };
+        if outcome.status != runtime_apply::ApplyStatus::Succeeded
+            || !config.subscription.as_ref().is_some_and(|s| s.probe_after_update == Some(true))
+            || outcome.profile_id.as_deref() != Some(&config.id)
+        { return; }
+        let scope = state.client_core_snapshot().scope;
+        if !state.get_active_proxy_config().ok().flatten().is_some_and(|live| live.id == config.id && live.revision == config.revision) {
+            return;
+        }
+        let Some(content) = config.content.as_ref() else { return };
+        let target_tags = subscription_options::proxy_node_tags(content);
+        if target_tags.is_empty() { return; }
+        // Use the scoped production probe scheduler; never create an unscoped
+        // alternate probe or turn a probe admission failure into a sync retry.
+        let _ = crate::commands::gui_core::gui_probe_job_start(
+            app.clone(), app.state::<AppState>(),
+            StartProbeRequest { kind: ProbeJobKind::Outbound, target_tags, timeout_ms: None }, Some(scope),
+        ).await;
+    }
+    #[cfg(not(feature = "tool-node-probe"))]
+    let _ = (app, state, result);
+}
+
+/// Remove the subscription attribute from a `ProxyConfig`, preserving its
+/// existing content and turning it into an ordinary configuration.
+pub fn detach_subscription(state: &AppState, id: &str) -> AppResult<ProxyConfig> {
+    runtime_apply::require_no_pending_activation(&state.get_app_config()?)?;
+    let current = state
+        .get_proxy_config(id)?
+        .ok_or_else(|| AppError::not_found("proxy_config", id.to_string()))?;
+    require_refresh_admitted(&current)?;
+    if current.is_managed() {
+        return Err(AppError::invalid_argument(
+            "plugin-managed configurations cannot be detached directly",
+        ));
+    }
+    if current.subscription.is_none() {
+        return Ok(redact_for_ui(current));
+    }
+
+    state.sync_registry().cancel(id);
+    let _ = state.db().clear_scheduler_state(id);
+
+    let updated = state
+        .db()
+        .update_proxy_config_tx(id, |cfg| {
+            cfg.subscription = None;
+            cfg.updated_at_unix_ms = now_unix_ms();
+            Ok(true)
+        })?
+        .ok_or_else(|| AppError::not_found("proxy_config", id.to_string()))?;
+
+    state.sync_memory_from_db()?;
+    Ok(redact_for_ui(updated))
+}
+
+// ── Active Switch & Removal ──
+
+pub async fn set_active(state: &AppState, id: Option<String>) -> AppResult<ApplyOutcome> {
+    let _guard = state.runtime_apply_lock().lock().await;
+    runtime_apply::require_no_pending_activation(&state.get_app_config()?)?;
+    if let Some(target_id) = id {
+        let cfg = state
+            .get_proxy_config(&target_id)?
+            .ok_or_else(|| AppError::not_found("proxy_config", target_id))?;
+        if cfg.content.is_none() {
+            return Err(AppError::invalid_argument(
+                "cannot activate a configuration that has not been downloaded yet",
+            ));
+        }
+        return runtime_apply::switch_locked(state, cfg, None).await;
+    }
+    #[cfg(target_os = "android")]
+    if let Some(active) = state.get_active_proxy_config()? {
+        require_refresh_admitted(&active)?;
+        stop_for_selection(state, &active.id, false).await?;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        core_process::stop_if_running(state).await?;
+        state.db().set_active_proxy_config(None)?;
+    }
+    state.sync_memory_from_db()?;
+    Ok(ApplyOutcome::not_submitted(
+        ApplyTrigger::SwitchConfig,
+        None,
+        "active proxy configuration cleared",
+    ))
+}
+
+#[cfg(target_os = "android")]
+async fn stop_for_selection(state: &AppState, id: &str, remove: bool) -> AppResult<bool> {
+    let current = state.get_proxy_config(id)?.ok_or_else(|| AppError::not_found("proxy_config", id))?;
+    let intent = crate::models::app_config::PendingProxyConfigActivation {
+        target_id: current.id, target_revision: current.revision, started_at_unix_ms: now_unix_ms(),
+    };
+    state.db().compare_exchange_pending_activation(None, Some(intent.clone()))?;
+    state.sync_memory_from_db()?;
+    match crate::mobile_host::android_vpn::stop_profile_for_removal(id).await {
+        Ok(stopped) => {
+            state.db().commit_confirmed_profile_stop(&intent, remove)?;
+            Ok(stopped)
+        }
+        Err(error) if error.code == "conflict" => {
+            state.db().compare_exchange_pending_activation(Some(&intent), None)?;
+            state.sync_memory_from_db()?;
+            Err(error)
+        }
+        Err(_) => Err(AppError { code: "config_apply_uncertain", message: "Android 停止结果未确认，未改动保存选择".into(), details: None }),
+    }
+}
+
+/// Return an error before reporting a replacement as successful. Offline
+/// selection is committed locally and will be applied by the next startup.
+fn check_switch(outcome: &ApplyOutcome) -> AppResult<()> {
+    if outcome.status == runtime_apply::ApplyStatus::NotSubmitted {
+        return Ok(());
+    }
+    outcome.require_success()
+}
+
+/// Delete a `ProxyConfig` following the exact 4.4 matrix:
+/// - Inactive (ordinary / subscription / never-synced): immediately cancels
+///   any in-flight download, deletes from SQLite without touching kernel or
+///   acquiring `runtime_apply_lock`.
+/// - Active: switches to `replacement_id` (if given) or stops runtime and
+///   clears `active_proxy_config_id` to `None`.
+pub async fn remove(
+    state: &AppState,
+    input: RemoveProxyConfigInput,
+) -> AppResult<RemoveProxyConfigOutcome> {
+    let target = state
+        .get_proxy_config(&input.id)?
+        .ok_or_else(|| AppError::not_found("proxy_config", input.id.clone()))?;
+
+    if target.is_managed() {
+        return Err(AppError::invalid_argument(
+            "plugin-managed proxy configurations must be removed by their owning plugin",
+        ));
+    }
+
+    let app = state.get_app_config()?;
+    runtime_apply::require_no_pending_activation(&app)?;
+    require_refresh_admitted(&target)?;
+    let was_active = app.active_proxy_config_id.as_deref() == Some(input.id.as_str());
+    if input.expected_active.is_some_and(|active| active != was_active)
+        || input.expected_revision.is_some_and(|revision| revision != target.revision)
+    {
+        return Err(AppError::conflict("proxy_config", input.id, "配置已变化，请重新确认删除范围"));
+    }
+    // Fence an in-flight download only after the request passed the guards.
+    state.sync_registry().cancel(&input.id);
+
+    if !was_active {
+        // Inactive config: pure local SQLite delete; NEVER touches kernel or runtime_apply_lock.
+        if !state.db().delete_proxy_config(&input.id, None)? {
+            return Err(AppError::not_found("proxy_config", input.id));
+        }
+        state.sync_memory_from_db()?;
+        return Ok(RemoveProxyConfigOutcome {
+            removed_id: input.id,
+            was_active: false,
+            next_active_id: app.active_proxy_config_id,
+            stopped_runtime: false,
+        });
+    }
+
+    let _guard = state.runtime_apply_lock().lock().await;
+    if !is_active_config(state, &input.id)? {
+        return Err(AppError::conflict(
+            "proxy_config",
+            input.id,
+            "活动配置已变化，请刷新后重试",
+        ));
+    }
+    if input.expected_revision.is_some_and(|revision| state.get_proxy_config(&input.id).ok().flatten().map(|cfg| cfg.revision) != Some(revision)) {
+        return Err(AppError::conflict("proxy_config", input.id, "配置已变化，请重新确认删除范围"));
+    }
+    if let Some(ref replacement_id) = input.replacement_id {
+        if replacement_id == &input.id {
+            return Err(AppError::invalid_argument(
+                "replacement_id cannot be the config being deleted",
+            ));
+        }
+        let replacement = state
+            .get_proxy_config(replacement_id)?
+            .ok_or_else(|| AppError::not_found("proxy_config", replacement_id.clone()))?;
+        if replacement.content.is_none() {
+            return Err(AppError::invalid_argument(
+                "replacement configuration has no valid content",
+            ));
+        }
+        let result = runtime_apply::switch_locked(state, replacement, Some(&input.id)).await?;
+        check_switch(&result)?;
+        Ok(RemoveProxyConfigOutcome {
+            removed_id: input.id,
+            was_active: true,
+            next_active_id: Some(replacement_id.clone()),
+            stopped_runtime: false,
+        })
+    } else {
+        #[cfg(target_os = "android")]
+        let stopped = stop_for_selection(state, &input.id, true).await?;
+        #[cfg(not(target_os = "android"))]
+        let stopped = core_process::stop_if_running(state).await?;
+        #[cfg(not(target_os = "android"))]
+        state.db().delete_proxy_config(&input.id, Some(None))?;
+        state.sync_memory_from_db()?;
+        Ok(RemoveProxyConfigOutcome {
+            removed_id: input.id,
+            was_active: true,
+            next_active_id: None,
+            stopped_runtime: stopped,
+        })
+    }
+}
+
+// ── Selector Preferences ──
+
+pub fn record_active_selection(state: &AppState, group: &str, member: &str) -> AppResult<()> {
+    let Some(active_id) = state.get_app_config()?.active_proxy_config_id else {
+        return Ok(());
+    };
+    state.db().record_selection(&active_id, group, member)?;
+    state.sync_memory_from_db()?;
+    Ok(())
+}
+
+// ── Per-Config Remote Rule Set Updates ──
+
+pub async fn update_rule_set(
+    state: &AppState,
+    config_id: &str,
+    tag: &str,
+) -> AppResult<(ProxyConfig, Option<ApplyOutcome>)> {
+    let snapshot = state
+        .get_proxy_config(config_id)?
+        .ok_or_else(|| AppError::not_found("proxy_config", config_id.to_string()))?;
+    let mut target_rs = snapshot
+        .rule_sets
+        .iter()
+        .find(|rs| rs.tag == tag)
+        .cloned()
+        .ok_or_else(|| AppError::not_found("rule_set", tag.to_string()))?;
+
+    let changed = rule_artifact::refresh_remote_rule_set(
+        state.capabilities().clone(),
+        state.db().clone(),
+        &mut target_rs,
+    )
+    .await?;
+
+    let committed = state
+        .db()
+        .update_proxy_config_tx(config_id, |cfg| {
+            if let Some(slot) = cfg.rule_sets.iter_mut().find(|rs| rs.tag == tag) {
+                *slot = target_rs.clone();
+                cfg.updated_at_unix_ms = now_unix_ms();
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        })?
+        .ok_or_else(|| AppError::not_found("proxy_config", config_id.to_string()))?;
+    state.sync_memory_from_db()?;
+
+    let apply_outcome = if changed && is_active_config(state, config_id)? {
+        Some(runtime_apply::apply_active(state, ApplyTrigger::RuleSetUpdated).await?)
+    } else {
+        None
+    };
+
+    Ok((redact_for_ui(committed), apply_outcome))
+}
+
+pub async fn update_all_rule_sets(
+    state: &AppState,
+    config_id: &str,
+) -> AppResult<(RuleSetUpdateSummary, Option<ApplyOutcome>)> {
+    let snapshot = state
+        .get_proxy_config(config_id)?
+        .ok_or_else(|| AppError::not_found("proxy_config", config_id.to_string()))?;
+
+    let mut next_rule_sets = snapshot.rule_sets.clone();
+    let mut total = 0usize;
+    let mut updated = 0usize;
+    let mut unchanged = 0usize;
+    let mut failed = 0usize;
+    let mut errors = Vec::new();
+
+    for rs in &mut next_rule_sets {
+        if !matches!(
+            rs.source,
+            crate::models::proxy_config::ProxyRuleSetSource::Remote { .. }
+        ) {
+            continue;
+        }
+        total += 1;
+        match rule_artifact::refresh_remote_rule_set(
+            state.capabilities().clone(),
+            state.db().clone(),
+            rs,
+        )
+        .await
+        {
+            Ok(true) => updated += 1,
+            Ok(false) => unchanged += 1,
+            Err(error) => {
+                failed += 1;
+                rs.last_error = Some(error.message.clone());
+                errors.push(format!("{}: {}", rs.tag, error.message));
+            }
+        }
+    }
+
+    let _ = state.db().update_proxy_config_tx(config_id, |cfg| {
+        cfg.rule_sets = next_rule_sets.clone();
+        cfg.updated_at_unix_ms = now_unix_ms();
+        Ok(true)
+    })?;
+    state.sync_memory_from_db()?;
+
+    let apply_outcome = if updated > 0 && is_active_config(state, config_id)? {
+        Some(runtime_apply::apply_active(state, ApplyTrigger::RuleSetUpdated).await?)
+    } else {
+        None
+    };
+
+    Ok((
+        RuleSetUpdateSummary {
+            total,
+            updated,
+            unchanged,
+            failed,
+            errors,
+        },
+        apply_outcome,
+    ))
+}
+
+// ── Plugin-Managed ProxyConfig Operations ──
+
+pub async fn apply_managed_config<F>(
+    state: &AppState,
+    app: Option<&AppHandle>,
+    input: ManagedConfigApplyInput,
+    authorize: F,
+) -> AppResult<ProxyConfig>
+where
+    F: Fn() -> AppResult<()> + Send + Sync,
+{
+    authorize()?;
+    if input.content.len() > MAX_MANAGED_BYTES {
+        return Err(AppError::invalid_argument(
+            "managed subscription payload exceeds 5 MiB",
+        ));
+    }
+    let name = validate_name(&input.name)?;
+    let url = validate_http_url(&input.url)?;
+    let id = managed_config_id(
+        &input.plugin_id,
+        &input.provider_id,
+        &input.remote_subscription_id,
+    );
+    let managed_source = ManagedSource {
+        plugin_id: input.plugin_id.clone(),
+        provider_id: input.provider_id.clone(),
+        remote_subscription_id: input.remote_subscription_id.clone(),
+        revision: input.revision.clone(),
+        source_name: input.source_name.clone(),
+        sealed: input.sealed,
+    };
+
+    if let Some(existing) = state.get_proxy_config(&id)? {
+        if existing
+            .managed_source
+            .as_ref()
+            .is_none_or(|m| !m.same_namespace(&managed_source))
+        {
+            return Err(AppError::conflict(
+                "proxy_config",
+                id,
+                "configuration id belongs to a different owner namespace",
+            ));
+        }
+    }
+
+    let format = SubscriptionFormat::parse(Some(&input.format));
+    let parsed = subscription_parser::parse_subscription_content(&input.content, format)?;
+    authorize()?;
+
+    let existing_rule_sets = state
+        .get_proxy_config(&id)?
+        .map(|c| c.rule_sets)
+        .unwrap_or_default();
+    let (synced_rule_sets, _) = rule_artifact::sync_remote_rule_sets_for_config(
+        state.capabilities().clone(),
+        state.db().clone(),
+        &parsed.remote_rule_sets,
+        &existing_rule_sets,
+    )
+    .await?;
+    authorize()?;
+
+    let now = now_unix_ms();
+    let capabilities = subscription_parser::inspect_capabilities(Some(&parsed.content));
+    let existing = state.get_proxy_config(&id)?;
+
+    let mut cfg = match existing {
+        Some(mut prev) => {
+            prev.name = name;
+            prev.content = Some(parsed.content);
+            prev.rule_sets = synced_rule_sets;
+            prev.managed_source = Some(managed_source);
+            prev.capabilities = capabilities;
+            prev.updated_at_unix_ms = now;
+            if let Some(s) = prev.subscription.as_mut() {
+                s.url = url;
+                s.format = format;
+                s.last_checked_at_unix_ms = Some(now);
+                s.last_updated_at_unix_ms = Some(now);
+                s.last_error = None;
+                s.node_count = Some(parsed.node_count);
+                s.used_bytes = input.used_bytes.or(s.used_bytes);
+                s.total_bytes = input.total_bytes.or(s.total_bytes);
+                s.expire_at_unix_ms = input.expire_at_unix_ms.or(s.expire_at_unix_ms);
+            }
+            prev
+        }
+        None => ProxyConfig {
+            preserve_rules: None,
+            prefer_profile_dns: None,
+            id: id.clone(),
+            name,
+            position: next_position(state)?,
+            content: Some(parsed.content),
+            subscription: Some(SubscriptionOptions {
+                pending_apply: None,
+                use_proxy: None,
+                node_filter: None,
+                website_url: None,
+                probe_after_update: None,
+                send_device_id: None,
+                fetch_site_icon: None,
+                site_icon_data_url: None,
+                last_resolved_user_agent: None,
+                decrypt_secret: None,
+                has_decrypt_secret: false,
+                url,
+                enabled: false,
+                reload_after_update: true,
+                update_interval_secs: 0,
+                format,
+                user_agent: None,
+                etag: None,
+                last_modified: None,
+                content_sha256: None,
+                last_updated_at_unix_ms: Some(now),
+                last_checked_at_unix_ms: Some(now),
+                last_error: None,
+                node_count: Some(parsed.node_count),
+                upload_bytes: None,
+                download_bytes: None,
+                used_bytes: input.used_bytes,
+                total_bytes: input.total_bytes,
+                expire_at_unix_ms: input.expire_at_unix_ms,
+            }),
+            selections: BTreeMap::new(),
+            rule_sets: synced_rule_sets,
+            endpoint_preferences: BTreeMap::new(),
+            managed_source: Some(managed_source),
+            revision: 1,
+            created_at_unix_ms: now,
+            updated_at_unix_ms: now,
+            capabilities,
+        },
+    };
+
+    let app_cfg = state.get_app_config()?;
+    compose::build_runtime_config(&app_cfg, &cfg, state.db().data_dir(), None)?;
+    authorize()?;
+
+    state.db().upsert_proxy_config(&mut cfg, None, false)?;
+    state.sync_memory_from_db()?;
+
+    if app.is_some() && is_active_config(state, &id)? {
+        check_switch(
+            &runtime_apply::apply_active(state, ApplyTrigger::SubscriptionUpdated).await?,
+        )?;
+    }
+    if let Some(handle) = app {
+        let _ = handle.emit("proxy-configs:updated", &id);
+    }
+
+    Ok(redact_for_ui(cfg))
+}
+
+pub fn update_managed_metadata<F>(
+    state: &AppState,
+    app: Option<&AppHandle>,
+    input: ManagedConfigMetadataUpdate,
+    authorize: F,
+) -> AppResult<ProxyConfig>
+where
+    F: Fn() -> AppResult<()>,
+{
+    authorize()?;
+    let id = managed_config_id(
+        &input.plugin_id,
+        &input.provider_id,
+        &input.remote_subscription_id,
+    );
+    let updated = state
+        .db()
+        .update_proxy_config_tx(&id, |cfg| {
+            let owned = cfg.managed_source.as_ref().is_some_and(|m| {
+                m.plugin_id == input.plugin_id
+                    && m.provider_id == input.provider_id
+                    && m.remote_subscription_id == input.remote_subscription_id
+            });
+            if !owned {
+                return Err(AppError::conflict(
+                    "proxy_config",
+                    id.clone(),
+                    "plugin does not own this managed configuration",
+                ));
+            }
+            if let Some(sub) = cfg.subscription.as_mut() {
+                sub.used_bytes = input.used_bytes;
+                sub.total_bytes = input.total_bytes;
+                sub.expire_at_unix_ms = input.expire_at_unix_ms;
+            }
+            cfg.updated_at_unix_ms = now_unix_ms();
+            Ok(true)
+        })?
+        .ok_or_else(|| AppError::not_found("proxy_config", id.clone()))?;
+    state.sync_memory_from_db()?;
+    if let Some(handle) = app {
+        let _ = handle.emit("proxy-configs:updated", &id);
+    }
+    Ok(redact_for_ui(updated))
+}
+
+pub fn complete_managed_sync<F>(
+    state: &AppState,
+    app: Option<&AppHandle>,
+    input: ManagedConfigSyncComplete,
+    authorize: F,
+) -> AppResult<ProxyConfig>
+where
+    F: Fn() -> AppResult<()>,
+{
+    authorize()?;
+    let id = managed_config_id(
+        &input.plugin_id,
+        &input.provider_id,
+        &input.remote_subscription_id,
+    );
+    let now = now_unix_ms();
+    let updated = state
+        .db()
+        .update_proxy_config_tx(&id, |cfg| {
+            let Some(m) = cfg.managed_source.as_ref() else {
+                return Err(AppError::conflict(
+                    "proxy_config",
+                    id.clone(),
+                    "configuration is not plugin-managed",
+                ));
+            };
+            if m.plugin_id != input.plugin_id
+                || m.provider_id != input.provider_id
+                || m.remote_subscription_id != input.remote_subscription_id
+            {
+                return Err(AppError::conflict(
+                    "proxy_config",
+                    id.clone(),
+                    "plugin does not own this managed configuration",
+                ));
+            }
+            if let Some(expected_rev) = &input.revision {
+                if m.revision.as_deref() != Some(expected_rev.as_str()) {
+                    return Err(AppError::conflict(
+                        "proxy_config",
+                        id.clone(),
+                        "managed configuration revision mismatch",
+                    ));
+                }
+            }
+            if let Some(sub) = cfg.subscription.as_mut() {
+                sub.last_checked_at_unix_ms = Some(now);
+                sub.last_updated_at_unix_ms = Some(now);
+                sub.last_error = None;
+            }
+            cfg.updated_at_unix_ms = now;
+            Ok(true)
+        })?
+        .ok_or_else(|| AppError::not_found("proxy_config", id.clone()))?;
+    state.sync_memory_from_db()?;
+    if let Some(handle) = app {
+        let _ = handle.emit("proxy-configs:updated", &id);
+    }
+    Ok(redact_for_ui(updated))
+}
+
+pub async fn remove_managed_config<F>(
+    state: &AppState,
+    app: Option<&AppHandle>,
+    id: &str,
+    plugin_id: &str,
+    authorize: F,
+) -> AppResult<RemoveProxyConfigOutcome>
+where
+    F: Fn() -> AppResult<()> + Send + Sync,
+{
+    authorize()?;
+    let target = state
+        .get_proxy_config(id)?
+        .ok_or_else(|| AppError::not_found("proxy_config", id.to_string()))?;
+    if target
+        .managed_source
+        .as_ref()
+        .is_none_or(|m| m.plugin_id != plugin_id)
+    {
+        return Err(AppError::conflict(
+            "proxy_config",
+            id.to_string(),
+            "plugin does not own this configuration",
+        ));
+    }
+
+    state.sync_registry().cancel(id);
+    let was_active = is_active_config(state, id)?;
+    let mut stopped_runtime = false;
+
+    if was_active {
+        if app.is_none() {
+            return Err(AppError::conflict(
+                "proxy_config",
+                id.to_string(),
+                "cannot remove an active managed configuration in headless mode",
+            ));
+        }
+        let _guard = state.runtime_apply_lock().lock().await;
+        stopped_runtime = core_process::stop_if_running(state).await?;
+        state.db().delete_proxy_config(id, Some(None))?;
+    } else {
+        state.db().delete_proxy_config(id, None)?;
+    }
+
+    state.sync_memory_from_db()?;
+    if let Some(handle) = app {
+        let _ = handle.emit("proxy-configs:updated", id);
+    }
+    Ok(RemoveProxyConfigOutcome {
+        removed_id: id.to_string(),
+        was_active,
+        next_active_id: if was_active {
+            None
+        } else {
+            state.get_app_config()?.active_proxy_config_id
+        },
+        stopped_runtime,
+    })
+}
+
+// ── Unified Auto-Sync Scheduler (Keyed by ProxyConfig.id) ──
+
+pub fn spawn_auto_sync_scheduler(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(AUTO_SYNC_WARMUP_SECS)).await;
+        let mut ticker = tokio::time::interval(Duration::from_secs(AUTO_SYNC_TICK_SECS));
+        loop {
+            ticker.tick().await;
+            let state = app.state::<AppState>();
+            if state.is_shutting_down() {
+                break;
+            }
+            run_scheduler_tick(state.inner(), Some(&app)).await;
+        }
+    });
+}
+
+pub(crate) async fn run_scheduler_tick(state: &AppState, app: Option<&AppHandle>) {
+    let now = now_unix_ms();
+    let due_ids = collect_due_config_ids(state, now).unwrap_or_default();
+    for id in due_ids {
+        if state.is_shutting_down() {
+            break;
+        }
+        if state.sync_registry().is_in_flight(&id) {
+            continue;
+        }
+        match sync_subscription(state, &id).await {
+            Ok(result) => {
+                if let Some(handle) = app {
+                    maybe_probe_after_sync(handle, state, &result).await;
+                    let _ = handle.emit("proxy-configs:updated", &id);
+                }
+            }
+            Err(_) => {
+                let _ = record_scheduler_failure(state, &id, now_unix_ms());
+            }
+        }
+    }
+}
+
+pub(crate) fn collect_due_config_ids(state: &AppState, now_ms: u64) -> AppResult<Vec<String>> {
+    let configs = state.get_proxy_configs()?;
+    let retries = state.db().load_scheduler_states()?;
+    let mut due = Vec::new();
+    for cfg in configs {
+        if cfg.is_managed() {
+            continue;
+        }
+        let Some(sub) = &cfg.subscription else {
+            continue;
+        };
+        if !sub.enabled || sub.update_interval_secs < 60 {
+            continue;
+        }
+        if let Some(retry) = retries.get(&cfg.id) {
+            if now_ms < retry.next_attempt_at_unix_ms {
+                continue;
+            }
+        }
+        let last = sub
+            .last_checked_at_unix_ms
+            .or(sub.last_updated_at_unix_ms)
+            .unwrap_or(0);
+        if now_ms.saturating_sub(last) >= sub.update_interval_secs.saturating_mul(1000) {
+            due.push(cfg.id);
+        }
+    }
+    Ok(due)
+}
+
+fn record_scheduler_failure(state: &AppState, config_id: &str, now_ms: u64) -> AppResult<()> {
+    let Some(cfg) = state.get_proxy_config(config_id)? else {
+        return Ok(());
+    };
+    let interval_secs = cfg
+        .subscription
+        .as_ref()
+        .map(|s| s.update_interval_secs)
+        .unwrap_or(3600)
+        .max(AUTO_SYNC_TICK_SECS);
+    let retries = state.db().load_scheduler_states()?;
+    let attempts = retries
+        .get(config_id)
+        .map(|r| r.failed_attempts)
+        .unwrap_or(0)
+        .saturating_add(1);
+    let delay_secs = if attempts <= AUTO_SYNC_MAX_RETRIES {
+        znet_client_core::scheduling::retry_delay_seconds(attempts, 60, 900)
+    } else {
+        interval_secs
+    };
+    state.db().save_scheduler_state(&SchedulerRetryState {
+        proxy_config_id: config_id.to_string(),
+        failed_attempts: attempts,
+        next_attempt_at_unix_ms: now_ms.saturating_add(delay_secs.saturating_mul(1000)),
+        updated_at_unix_ms: now_ms,
+    })
+}
+
+// ── Helpers ──
+
+// Allow concurrent selection/name/position edits (the transform preserves them),
+// but do not publish fetched material, validators or errors against new input.
+fn subscription_snapshot_matches(current: &ProxyConfig, snapshot: &ProxyConfig) -> bool {
+    current.id == snapshot.id
+        && current.created_at_unix_ms == snapshot.created_at_unix_ms
+        && current.subscription.is_some()
+        && current.subscription == snapshot.subscription
+        && current.content == snapshot.content
+        && current.rule_sets == snapshot.rule_sets
+        && current.preserve_rules == snapshot.preserve_rules
+        && current.prefer_profile_dns == snapshot.prefer_profile_dns
+        && current.endpoint_preferences == snapshot.endpoint_preferences
+        && current.managed_source == snapshot.managed_source
+}
+
+pub(crate) fn require_refresh_admitted(config: &ProxyConfig) -> AppResult<()> {
+    if config.subscription.as_ref().is_some_and(|sub| sub.pending_apply.is_some()) {
+        return Err(AppError {
+            code: "subscription_local_recovery_pending",
+            message: "上一次订阅应用结果尚未确认；未重新下载或提交配置".into(),
+            details: None,
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn refresh_guard_allows_latest_selection_but_rejects_superseded_source() {
+    let mut current: ProxyConfig = serde_json::from_value(serde_json::json!({
+        "id": "sample",
+        "name": "Before",
+        "position": 0,
+        "createdAtUnixMs": 1,
+        "updatedAtUnixMs": 1,
+        "subscription": { "url": "https://example.invalid/source" }
+    })).unwrap();
+    let fetched_against = current.clone();
+    current.selections.insert("group".into(), "new-target".into());
+    current.name = "After".into();
+    current.revision += 1;
+    assert!(subscription_snapshot_matches(&current, &fetched_against));
+
+    current.subscription.as_mut().unwrap().url = "https://example.invalid/other".into();
+    assert!(!subscription_snapshot_matches(&current, &fetched_against));
+    current.subscription = fetched_against.subscription.clone();
+    current.content = Some(serde_json::json!({ "outbounds": [] }));
+    assert!(!subscription_snapshot_matches(&current, &fetched_against));
+}
+
+fn record_sync_error_if_valid(
+    state: &AppState,
+    token: &crate::state::sync_registry::SyncToken,
+    snapshot: &ProxyConfig,
+    message: &str,
+) {
+    let now = now_unix_ms();
+    let _ = state.db().update_proxy_config_tx(token.config_id(), |cfg| {
+        if !token.is_valid() || !subscription_snapshot_matches(cfg, snapshot) {
+            return Ok(false);
+        }
+        if let Some(sub) = cfg.subscription.as_mut() {
+            sub.last_checked_at_unix_ms = Some(now);
+            sub.last_error = Some(message.to_string());
+        }
+        cfg.updated_at_unix_ms = now;
+        Ok(true)
+    });
+    let _ = state.sync_memory_from_db();
+}
+
+fn is_active_config(state: &AppState, id: &str) -> AppResult<bool> {
+    Ok(state.get_app_config()?.active_proxy_config_id.as_deref() == Some(id))
+}
+
+fn next_position(state: &AppState) -> AppResult<u32> {
+    let configs = state.get_proxy_configs()?;
+    Ok(configs
+        .iter()
+        .map(|c| c.position)
+        .max()
+        .map(|m| m.saturating_add(1))
+        .unwrap_or(0))
+}
+
+fn new_config_id() -> String {
+    let mut bytes = [0u8; 12];
+    let _ = getrandom::fill(&mut bytes);
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!("cfg-{hex}")
+}
+
+fn validate_name(raw: &str) -> AppResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 {
+        return Err(AppError::invalid_argument(
+            "configuration name must be 1..=256 characters",
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_secret(secret: Option<crate::models::proxy_config::SubscriptionSecret>) -> AppResult<Option<crate::models::proxy_config::SubscriptionSecret>> {
+    match secret {
+        Some(secret) if secret.0.len() > 4096 || secret.0.trim().is_empty() =>
+            Err(AppError::invalid_argument("订阅解密密码不能为空或超过长度限制")),
+        any => Ok(any),
+    }
+}
+
+fn validate_http_url(raw: &str) -> AppResult<String> {
+    let trimmed = raw.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err(AppError::invalid_argument(
+            "subscription URL must start with http:// or https://",
+        ));
+    }
+    if trimmed.len() > 8192 {
+        return Err(AppError::invalid_argument(
+            "subscription URL exceeds maximum length",
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_interval(secs: u64) -> AppResult<()> {
+    if secs != 0 && secs < 60 {
+        return Err(AppError::invalid_argument(
+            "updateIntervalSecs must be 0 (manual) or at least 60 seconds",
+        ));
+    }
+    Ok(())
+}
+
+fn normalize_optional_string(value: Option<String>) -> Option<String> {
+    value
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+fn subscription_user_agents(sub: &SubscriptionOptions) -> Vec<String> {
+    const CLASH: &str = "Clash.Meta";
+    const SING_BOX: &str = "sing-box/1.11.0";
+    const V2RAY: &str = "v2rayN/7.0";
+    const SURGE: &str = "Surge/5";
+    const ROCKET: &str = "Shadowrocket/2099";
+    const FALLBACK: &[&str] = &[CLASH, "mihomo/1.19.28", "clash-verge/v2.2.3", SING_BOX, V2RAY, ROCKET, DEFAULT_USER_AGENT];
+    if let Some(manual) = sub.user_agent.as_deref().map(str::trim).filter(|ua| !ua.is_empty()) {
+        return vec![manual.to_owned()];
+    }
+    if sub.format != SubscriptionFormat::Auto {
+        return vec![(sub.format == SubscriptionFormat::ClashYaml).then_some(CLASH).unwrap_or(DEFAULT_USER_AGENT).to_owned()];
+    }
+    let url = sub.url.to_ascii_lowercase();
+    let key = |name: &str| reqwest::Url::parse(&url).ok().is_some_and(|u| u.query_pairs().any(|(k, _)| k == name));
+    let preferred = if url.contains("sing-box") || url.contains("singbox") || key("sb") { SING_BOX }
+        else if url.contains("v2ray") || key("b64") { V2RAY }
+        else if url.contains("shadowrocket") { ROCKET }
+        else if url.contains("surge") { SURGE }
+        else { CLASH };
+    let mut agents = Vec::new();
+    let cached = sub.last_resolved_user_agent.as_deref().filter(|ua| *ua == SURGE || FALLBACK.contains(ua));
+    for ua in cached.into_iter().chain(std::iter::once(preferred)).chain(FALLBACK.iter().copied()) {
+        if !agents.iter().any(|existing| existing == ua) { agents.push(ua.to_owned()); }
+    }
+    agents
+}
+
+fn validate_json_content(content: &Value) -> AppResult<()> {
+    if !content.is_object() {
+        return Err(AppError::invalid_argument(
+            "proxy configuration content must be a JSON object",
+        ));
+    }
+    Ok(())
+}
+
+pub fn parse_imported_config_text(raw: &str) -> AppResult<Value> {
+    crate::configuration::material::parse_config_content_with_options(raw, true)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::models::route_editor::{RouteRuleRow, SaveRoutesInput};
     use serde_json::json;
 
-    use super::{
-        build_upsert_profiles, extract_local_proxy, ProxyConfigProfile, ProxyConfigUpsert,
-    };
+    fn sample_json(outbound_tag: &str) -> Value {
+        json!({
+            "outbounds": [
+                { "tag": "direct", "protocol": { "type": "direct" } },
+                { "tag": "block", "protocol": { "type": "block" } },
+                { "tag": outbound_tag, "protocol": { "type": "socks5", "server": "127.0.0.1", "port": 1080 } }
+            ],
+            "outbound_groups": [
+                { "tag": "Proxy", "type": "selector", "outbounds": [outbound_tag, "direct"] }
+            ],
+            "route": {
+                "rule_sets": [],
+                "rules": [],
+                "final": { "type": "route", "outbound": "Proxy" }
+            }
+        })
+    }
 
-    fn profile(id: &str, active: bool) -> ProxyConfigProfile {
-        ProxyConfigProfile {
-            policy_selections: Default::default(),
-            id: id.to_string(),
-            name: id.to_string(),
-            kernel: "zero".to_string(),
-            format: "json".to_string(),
-            path: None,
-            content: Some(json!({ "id": id })),
-            active,
+    #[tokio::test]
+    async fn inactive_removal_and_last_config_removal_work_offline_without_kernel() {
+        let state = AppState::default();
+        let (cfg_a, _) = create(
+            &state,
+            CreateProxyConfigInput {
+                preserve_rules: None,
+                prefer_profile_dns: None,
+                name: "Config A".into(),
+                content: sample_json("node-a"),
+                activate: true,
+            },
+        )
+        .await
+        .unwrap();
+        let (cfg_b, _) = create(
+            &state,
+            CreateProxyConfigInput {
+                preserve_rules: None,
+                prefer_profile_dns: None,
+                name: "Config B".into(),
+                content: sample_json("node-b"),
+                activate: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            state
+                .get_app_config()
+                .unwrap()
+                .active_proxy_config_id
+                .as_deref(),
+            Some(cfg_a.id.as_str())
+        );
+
+        // Delete inactive B -> active A untouched.
+        let outcome_b = remove(
+            &state,
+            RemoveProxyConfigInput {
+                expected_revision: None,
+                expected_active: None,
+                id: cfg_b.id.clone(),
+                replacement_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(!outcome_b.was_active);
+        assert_eq!(outcome_b.next_active_id.as_deref(), Some(cfg_a.id.as_str()));
+
+        // Delete last remaining active A -> active_proxy_config_id becomes None.
+        let outcome_a = remove(
+            &state,
+            RemoveProxyConfigInput {
+                expected_revision: None,
+                expected_active: None,
+                id: cfg_a.id.clone(),
+                replacement_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert!(outcome_a.was_active);
+        assert_eq!(outcome_a.next_active_id, None);
+        assert_eq!(state.get_app_config().unwrap().active_proxy_config_id, None);
+        assert!(list(&state).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn routes_belong_directly_to_each_proxy_config_and_never_bleed_across_configs() {
+        let state = AppState::default();
+        let (cfg_a, _) = create(
+            &state,
+            CreateProxyConfigInput {
+                preserve_rules: None,
+                prefer_profile_dns: None,
+                name: "Config A".into(),
+                content: sample_json("node-a"),
+                activate: true,
+            },
+        )
+        .await
+        .unwrap();
+        let (cfg_b, _) = create(
+            &state,
+            CreateProxyConfigInput {
+                preserve_rules: None,
+                prefer_profile_dns: None,
+                name: "Config B".into(),
+                content: sample_json("node-b"),
+                activate: false,
+            },
+        )
+        .await
+        .unwrap();
+
+        let save_res = crate::configuration::route_editor::save(
+            &state,
+            SaveRoutesInput {
+                config_id: cfg_a.id.clone(),
+                expected_revision: cfg_a.revision,
+                rules: vec![RouteRuleRow {
+                    id: "r1".into(),
+                    enabled: true,
+                    rule: json!({
+                        "condition": { "type": "domain", "values": ["example.com"] },
+                        "action": { "type": "route", "outbound": "direct" }
+                    }),
+                    placement: Default::default(),
+                }],
+                final_action: json!({ "type": "route", "outbound": "Proxy" }),
+                attach_builtin_rule_set_ids: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(save_res.revision, cfg_a.revision + 1);
+
+        let snap_a = crate::configuration::route_editor::snapshot(&state, &cfg_a.id).unwrap();
+        let snap_b = crate::configuration::route_editor::snapshot(&state, &cfg_b.id).unwrap();
+        assert_eq!(snap_a.rules.len(), 1);
+        assert_eq!(snap_b.rules.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn detach_subscription_preserves_content_and_stops_scheduling() {
+        let state = AppState::default();
+        let now = now_unix_ms();
+        let mut cfg = ProxyConfig {
+            preserve_rules: None,
+            prefer_profile_dns: None,
+            id: "sub-detach-1".into(),
+            name: "Sub".into(),
+            position: 0,
+            content: Some(sample_json("node-1")),
+            subscription: Some(SubscriptionOptions {
+                pending_apply: None,
+                use_proxy: None,
+                node_filter: None,
+                website_url: None,
+                probe_after_update: None,
+                send_device_id: None,
+                fetch_site_icon: None,
+                site_icon_data_url: None,
+                last_resolved_user_agent: None,
+                decrypt_secret: None,
+                has_decrypt_secret: false,
+                url: "https://example.invalid/sub".into(),
+                enabled: true,
+                reload_after_update: true,
+                update_interval_secs: 600,
+                format: SubscriptionFormat::Auto,
+                user_agent: None,
+                etag: None,
+                last_modified: None,
+                content_sha256: None,
+                last_updated_at_unix_ms: None,
+                last_checked_at_unix_ms: None,
+                last_error: None,
+                node_count: Some(1),
+                upload_bytes: None,
+                download_bytes: None,
+                used_bytes: None,
+                total_bytes: None,
+                expire_at_unix_ms: None,
+            }),
+            selections: BTreeMap::from([("Proxy".into(), "node-1".into())]),
+            rule_sets: Vec::new(),
+            endpoint_preferences: BTreeMap::new(),
             managed_source: None,
-            preserve_rules: None,
-            prefer_profile_dns: None,
-            updated_at_unix_ms: 1,
-            created_at_unix_ms: 1,
+            revision: 1,
+            created_at_unix_ms: now,
+            updated_at_unix_ms: now,
             capabilities: Default::default(),
-        }
-    }
+        };
+        state
+            .db()
+            .upsert_proxy_config(&mut cfg, None, false)
+            .unwrap();
+        state.sync_memory_from_db().unwrap();
 
-    fn upsert(id: &str, active: Option<bool>) -> ProxyConfigUpsert {
-        ProxyConfigUpsert {
-            id: Some(id.to_string()),
-            name: format!("{id}-updated"),
-            kernel: None,
-            format: None,
-            path: None,
-            content: Some(json!({ "updated": true })),
-            active,
-            preserve_rules: None,
-            prefer_profile_dns: None,
-        }
-    }
-
-    #[test]
-    fn ordinary_active_legacy_remove_requires_fixed_preview() {
-        assert!(super::legacy_removal_admission(&profile("current", true), None).is_err());
-        assert!(super::legacy_removal_admission(&profile("inactive", false), None).is_ok());
-    }
-    #[test]
-    fn managed_deletion_publishes_exact_chosen_marker_and_stop_preserves_no_active() {
-        let previous = vec![
-            profile("current", true),
-            profile("first", false),
-            profile("chosen", false),
-        ];
-        let next = super::planned_removal(&previous, "current", Some("chosen")).unwrap();
-        assert_eq!(next.iter().find(|p| p.active).unwrap().id, "chosen");
-        let stopped = super::planned_removal(&previous, "current", None).unwrap();
-        assert!(stopped.iter().all(|p| !p.active));
-        let (edited, _) = build_upsert_profiles(&stopped, upsert("first", None)).unwrap();
-        assert!(edited.iter().all(|p| !p.active));
-    }
-
-    #[test]
-    fn new_config_records_creation_time_and_later_updates_preserve_it() {
-        let before = crate::services::common::now_unix_ms();
-        let (profiles, created) = build_upsert_profiles(
-            &[],
-            ProxyConfigUpsert {
-                id: None,
-                name: "Fresh".into(),
-                kernel: None,
-                format: None,
-                path: None,
-                content: Some(json!({ "outbounds": [] })),
-                active: None,
-                preserve_rules: None,
-                prefer_profile_dns: None,
-            },
-        )
-        .unwrap();
-        let after = crate::services::common::now_unix_ms();
-        assert_eq!(profiles.len(), 1);
-        assert!(created.created_at_unix_ms > 0);
-        assert!((before..=after).contains(&created.created_at_unix_ms));
-        assert_eq!(created.created_at_unix_ms, created.updated_at_unix_ms);
-
-        // A rename is an update: only the modification time moves.
-        std::thread::sleep(std::time::Duration::from_millis(3));
-        let (renamed_profiles, renamed) = build_upsert_profiles(
-            &profiles,
-            ProxyConfigUpsert {
-                id: Some(created.id.clone()),
-                name: "Renamed".into(),
-                kernel: None,
-                format: None,
-                path: None,
-                content: created.content.clone(),
-                active: None,
-                preserve_rules: None,
-                prefer_profile_dns: None,
-            },
-        )
-        .unwrap();
-        assert_eq!(renamed.name, "Renamed");
-        assert_eq!(renamed.created_at_unix_ms, created.created_at_unix_ms);
-        assert!(renamed.updated_at_unix_ms > created.updated_at_unix_ms);
-
-        // Replacing the content of an existing id keeps the creation time too.
-        std::thread::sleep(std::time::Duration::from_millis(3));
-        let (_, edited) = build_upsert_profiles(
-            &renamed_profiles,
-            ProxyConfigUpsert {
-                id: Some(created.id.clone()),
-                name: "Renamed".into(),
-                kernel: None,
-                format: None,
-                path: None,
-                content: Some(json!({ "outbounds": [{ "tag": "direct" }] })),
-                active: None,
-                preserve_rules: None,
-                prefer_profile_dns: None,
-            },
-        )
-        .unwrap();
-        assert_ne!(edited.content, renamed.content);
-        assert_eq!(edited.created_at_unix_ms, created.created_at_unix_ms);
-        assert!(edited.updated_at_unix_ms > renamed.updated_at_unix_ms);
-    }
-
-    #[test]
-    fn upsert_same_id_keeps_creation_time_from_the_existing_profile() {
-        let mut original = profile("kept", false);
-        original.created_at_unix_ms = 1_600_000_000_000;
-        original.updated_at_unix_ms = 1_600_000_000_000;
-        let (_, updated) = build_upsert_profiles(&[original], upsert("kept", None)).unwrap();
-        assert_eq!(updated.created_at_unix_ms, 1_600_000_000_000);
-        assert!(updated.updated_at_unix_ms > 1_600_000_000_000);
-    }
-
-    #[test]
-    fn replacing_configuration_content_keeps_its_selector_preferences() {
-        let mut original = profile("kept", true);
-        original
-            .policy_selections
-            .insert("Proxy".into(), "chosen".into());
-        let (_, updated) = build_upsert_profiles(&[original], upsert("kept", None)).unwrap();
-        assert_eq!(updated.policy_selections["Proxy"], "chosen");
-    }
-
-    #[test]
-    fn editing_active_profile_without_flag_preserves_activation() {
-        let previous = vec![profile("inactive", false), profile("active", true)];
-        let (next, updated) = build_upsert_profiles(&previous, upsert("active", None)).unwrap();
-
-        assert!(updated.active);
-        assert_eq!(next.iter().filter(|profile| profile.active).count(), 1);
-        assert!(
-            next.iter()
-                .find(|profile| profile.id == "active")
-                .unwrap()
-                .active
+        assert_eq!(
+            collect_due_config_ids(&state, now + 700_000).unwrap(),
+            vec!["sub-detach-1"]
         );
-    }
 
-    #[test]
-    fn activating_profile_deactivates_every_other_profile() {
-        let previous = vec![profile("first", true), profile("second", false)];
-        let (next, updated) =
-            build_upsert_profiles(&previous, upsert("second", Some(true))).unwrap();
-
-        assert!(updated.active);
-        assert!(
-            !next
-                .iter()
-                .find(|profile| profile.id == "first")
-                .unwrap()
-                .active
+        let detached = detach_subscription(&state, "sub-detach-1").unwrap();
+        assert!(detached.subscription.is_none());
+        assert!(detached.content.is_some());
+        assert_eq!(
+            detached.selections.get("Proxy").map(String::as_str),
+            Some("node-1")
         );
-        assert_eq!(next.iter().filter(|profile| profile.active).count(), 1);
+        assert!(collect_due_config_ids(&state, now + 700_000)
+            .unwrap()
+            .is_empty());
     }
 
-    #[test]
-    fn local_proxy_ignores_server_inbounds_and_normalizes_wildcard_listen() {
-        let config = json!({
-            "inbounds": [
-                {
-                    "tag": "server",
-                    "listen": { "address": "0.0.0.0", "port": 443 },
-                    "protocol": { "type": "trojan", "password": "secret" }
-                },
-                {
-                    "tag": "mixed-in",
-                    "listen": { "address": "0.0.0.0", "port": 7890 },
-                    "protocol": { "type": "mixed" }
-                }
-            ]
-        });
-
-        let endpoint = extract_local_proxy(&config).unwrap();
-        assert_eq!(endpoint.host, "127.0.0.1");
-        assert_eq!(endpoint.port, 7890);
+    fn parse_config_content(raw: &str) -> AppResult<Value> {
+        crate::configuration::material::parse_config_content_with_options(raw, true)
     }
 
-    #[test]
-    fn server_only_config_has_no_system_proxy_endpoint() {
-        let config = json!({
-            "inbounds": [{
-                "tag": "server",
-                "listen": { "address": "0.0.0.0", "port": 443 },
-                "protocol": { "type": "vless", "users": [] }
-            }]
-        });
-
-        assert_eq!(extract_local_proxy(&config), None);
-    }
-
-    #[test]
-    fn extract_local_proxy_strips_ipv6_brackets_and_normalizes_wildcard() {
-        for (address, expected_host) in [
-            ("[::1]", "::1"),
-            (" [::1] ", "::1"),
-            ("[2001:db8::1]", "2001:db8::1"),
-            ("[::]", "127.0.0.1"),
-            ("::", "127.0.0.1"),
-            ("0.0.0.0", "127.0.0.1"),
-        ] {
-            let config = json!({
-                "inbounds": [{
-                    "tag": "mixed-in",
-                    "listen": { "address": address, "port": 7890 },
-                    "protocol": { "type": "mixed" }
-                }]
-            });
-            let endpoint = extract_local_proxy(&config).unwrap();
-            assert_eq!(endpoint.host, expected_host, "address={address}");
-            assert_eq!(endpoint.port, 7890);
-
-            let http_endpoint = super::extract_local_http_proxy(&config).unwrap();
-            assert_eq!(http_endpoint.host, expected_host, "address={address}");
-            assert_eq!(http_endpoint.port, 7890);
-        }
-    }
-
-    #[test]
-    fn local_import_honors_preserve_rules_false_and_persists_prefer_profile_dns() {
-        use crate::models::app_config::AppConfig;
-        use crate::models::dns_config::ClientDnsConfig;
-        use crate::models::proxy_config::ProxyConfigImport;
-        use crate::state::app_state::AppState;
-
+    #[tokio::test]
+    async fn local_import_projects_rules_without_discarding_source_and_persists_profile_dns() {
         let raw = json!({
             "inbounds": [{
                 "tag": "mixed-in",
@@ -1916,151 +2081,36 @@ mod tests {
                 }
             }
         });
-        let manager = znet_client_core::capability::Manager::default();
-        let upsert_input = super::import_to_upsert(
-            &manager,
-            ProxyConfigImport {
-                id: Some("local-adv".into()),
-                name: "Local Adv".into(),
-                kernel: Some("zero".into()),
-                format: Some("json".into()),
-                path: None,
-                content: Some(raw.to_string()),
-                active: Some(true),
-                preserve_rules: Some(false),
-                prefer_profile_dns: Some(true),
-            },
-        )
-        .unwrap();
-
-        let content = upsert_input.content.as_ref().unwrap();
-        assert!(content.pointer("/route/rules").is_none());
-        assert!(content.pointer("/route/rule_sets").is_none());
-        assert_eq!(upsert_input.preserve_rules, Some(false));
-        assert_eq!(upsert_input.prefer_profile_dns, Some(true));
-
-        let (profiles, saved) = build_upsert_profiles(&[], upsert_input).unwrap();
+        let state = AppState::default();
+        let (saved, _) = import(&state, ImportProxyConfigInput {
+            name: "Local Adv".into(), content: Some(raw.to_string()), path: None,
+            activate: true, preserve_rules: false, prefer_profile_dns: Some(true),
+        }).await.unwrap();
+        assert_eq!(saved.content.as_ref(), Some(&raw));
         assert_eq!(saved.preserve_rules, Some(false));
         assert_eq!(saved.prefer_profile_dns, Some(true));
-
-        // Subsequent upsert omitting those optional fields preserves stored values.
-        let mut edit = upsert("local-adv", Some(true));
-        edit.content = saved.content.clone();
-        let (_, edited) = build_upsert_profiles(&profiles, edit).unwrap();
+        let (edited, _) = update(&state, UpdateProxyConfigInput {
+            id: saved.id, name: Some("Renamed".into()), content: None,
+            preserve_rules: None, prefer_profile_dns: None, subscription: None,
+            expected_revision: Some(saved.revision),
+        }).await.unwrap();
         assert_eq!(edited.preserve_rules, Some(false));
         assert_eq!(edited.prefer_profile_dns, Some(true));
+        let app = state.get_app_config().unwrap();
+        let runtime = compose::build_runtime_config(&app, &edited, state.db().data_dir(), None).unwrap();
+        let config = runtime.kernel_config;
+        assert!(config.pointer("/route/rules/0").is_none());
+        assert!(config.pointer("/route/rule_sets/0").is_none());
+        assert!(config.pointer("/runtime/dns/servers/profile-dns").is_some());
 
-        // Composing effective config via rule_overlay preserves profile DNS over global DNS.
-        let mut app = AppConfig::default();
-        app.overrides.dns = true;
-        app.dns.enabled = true;
-        app.dns.config = Some(
-            serde_json::from_value::<ClientDnsConfig>(json!({
-                "servers": {
-                    "global-dns": { "type": "udp", "host": "1.1.1.1", "port": 53 }
-                },
-                "default_server": "global-dns"
-            }))
-            .unwrap(),
-        );
-        let state = AppState::with_domain_data(app, vec![saved.clone()], vec![], vec![], vec![]);
-        let effective = crate::services::rule_overlay::compose_effective_config_for(
-            &state,
-            saved.content.as_ref().unwrap(),
-            Some(&saved.id),
-        )
-        .unwrap();
-        assert!(effective
-            .pointer("/runtime/dns/servers/profile-dns")
-            .is_some());
-        assert!(effective
-            .pointer("/runtime/dns/servers/global-dns")
-            .is_none());
-    }
-
-    #[test]
-    fn validate_profile_before_persist_rejects_invalid_and_preserve_rules_false_strips_in_composition(
-    ) {
-        let valid_content = json!({
-            "inbounds": [{
-                "tag": "mixed-in",
-                "listen": { "address": "127.0.0.1", "port": 7890 },
-                "protocol": { "type": "mixed" }
-            }],
-            "outbounds": [
-                { "tag": "direct", "protocol": { "type": "direct" } },
-                { "tag": "HK", "protocol": { "type": "trojan", "server": "1.1.1.1", "port": 443, "password": "p" } }
-            ],
-            "route": {
-                "rules": [{
-                    "condition": { "type": "domain", "values": ["example.com"] },
-                    "action": { "type": "route", "outbound": "HK" }
-                }],
-                "final": { "type": "route", "outbound": "HK" }
-            }
-        });
-        let valid_profile = ProxyConfigProfile {
-            preserve_rules: Some(false),
-            prefer_profile_dns: None,
-            policy_selections: Default::default(),
-            id: "local-strip".into(),
-            name: "Local Strip".into(),
-            kernel: "zero".into(),
-            format: "zero-json".into(),
-            path: None,
-            content: Some(valid_content.clone()),
-            active: true,
-            managed_source: None,
-            updated_at_unix_ms: 1,
-            created_at_unix_ms: 1,
-            capabilities: Default::default(),
-        };
-        let state = crate::state::app_state::AppState::with_domain_data(
-            crate::models::app_config::AppConfig::default(),
-            vec![valid_profile.clone()],
-            vec![],
-            vec![],
-            vec![],
-        );
-        super::validate_profile_before_persist(
-            &state,
-            &[valid_profile.clone()],
-            &[],
-            &valid_profile,
-        )
-        .unwrap();
-
-        // Runtime composition honors preserve_rules=Some(false) on local profiles.
-        let effective = crate::services::rule_overlay::compose_effective_config_for(
-            &state,
-            &valid_content,
-            Some("local-strip"),
-        )
-        .unwrap();
-        let rules = effective
-            .pointer("/route/rules")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-        assert!(
-            rules.is_empty(),
-            "preserve_rules=false on local profile must strip imported rules during composition"
-        );
-
-        // Invalid candidate (dangling route.final) must be rejected before persistence.
-        let mut invalid_profile = valid_profile;
-        invalid_profile.content = Some(json!({
-            "inbounds": [],
-            "outbounds": [{ "tag": "direct", "protocol": { "type": "direct" } }],
-            "route": { "final": { "type": "route", "outbound": "NonExistent" } }
-        }));
-        assert!(super::validate_profile_before_persist(
-            &state,
-            &[invalid_profile.clone()],
-            &[],
-            &invalid_profile
-        )
-        .is_err());
+        let invalid = json!({"outbounds":[], "route":{"final":{"type":"route","outbound":"missing"}}});
+        let error = update(&state, UpdateProxyConfigInput {
+            id: edited.id.clone(), content: Some(invalid), name: None,
+            preserve_rules: None, prefer_profile_dns: None, subscription: None,
+            expected_revision: Some(edited.revision),
+        }).await.unwrap_err();
+        assert_eq!(error.code, "invalid_argument");
+        assert_eq!(get(&state, &edited.id).unwrap().content, Some(raw));
     }
 
     #[test]
@@ -2078,7 +2128,7 @@ proxy-groups:
 rules:
   - MATCH,Proxy
 "#;
-        let err = super::parse_config_content(yaml).unwrap_err();
+        let err = parse_config_content(yaml).unwrap_err();
         assert_eq!(err.code, "invalid_argument");
         assert!(
             err.message.contains("proxy-providers") && err.message.contains("远程订阅"),
@@ -2113,7 +2163,7 @@ rules:
         })
         .to_string();
 
-        let parsed_sb = super::parse_config_content(&singbox_json).unwrap();
+        let parsed_sb = parse_config_content(&singbox_json).unwrap();
         assert_eq!(parsed_sb["outbounds"][2]["tag"], "HK-Local-SB");
         assert_eq!(parsed_sb["outbounds"][2]["protocol"]["type"], "vless");
         assert_eq!(parsed_sb["outbound_groups"][0]["tag"], "Proxy");
@@ -2122,7 +2172,7 @@ rules:
 
         // Base64-encoded sing-box JSON also imports locally.
         let sb_b64 = general_purpose::STANDARD.encode(singbox_json.as_bytes());
-        let parsed_sb_b64 = super::parse_config_content(&sb_b64).unwrap();
+        let parsed_sb_b64 = parse_config_content(&sb_b64).unwrap();
         assert_eq!(parsed_sb_b64, parsed_sb);
 
         // Plaintext Surge INI (starting with `[General]` / `[Proxy]`) imports locally.
@@ -2139,7 +2189,7 @@ Proxy = select, SG-Local, DIRECT
 [Rule]
 FINAL,Proxy
 ";
-        let parsed_surge = super::parse_config_content(surge_ini).unwrap();
+        let parsed_surge = parse_config_content(surge_ini).unwrap();
         assert_eq!(parsed_surge["outbounds"][2]["tag"], "SG-Local");
         assert_eq!(parsed_surge["outbounds"][2]["protocol"]["type"], "trojan");
         assert_eq!(parsed_surge["outbound_groups"][0]["tag"], "Proxy");
@@ -2148,7 +2198,7 @@ FINAL,Proxy
 
         // Base64-encoded Surge INI also imports locally.
         let surge_b64 = general_purpose::STANDARD.encode(surge_ini.as_bytes());
-        let parsed_surge_b64 = super::parse_config_content(&surge_b64).unwrap();
+        let parsed_surge_b64 = parse_config_content(&surge_b64).unwrap();
         assert_eq!(parsed_surge_b64, parsed_surge);
 
         // Zero native JSON still imports directly without alteration.
@@ -2159,24 +2209,23 @@ FINAL,Proxy
             ],
             "route": { "final": { "type": "direct" } }
         });
-        let parsed_zero = super::parse_config_content(&zero_native.to_string()).unwrap();
+        let parsed_zero = parse_config_content(&zero_native.to_string()).unwrap();
         assert_eq!(parsed_zero, zero_native);
 
         // A-09(a): Local import supports bounded Base64-encoded Zero native JSON.
         let zero_b64 = general_purpose::STANDARD.encode(zero_native.to_string().as_bytes());
-        let parsed_zero_b64 = super::parse_config_content(&zero_b64).unwrap();
+        let parsed_zero_b64 = parse_config_content(&zero_b64).unwrap();
         assert_eq!(parsed_zero_b64, zero_native);
 
         // Non-Zero arbitrary Base64 JSON is still rejected.
         let non_zero_b64 = general_purpose::STANDARD.encode(br#"{"hello":"world"}"#);
-        assert!(super::parse_config_content(&non_zero_b64).is_err());
+        assert!(parse_config_content(&non_zero_b64).is_err());
 
         // Remote subscription boundary STILL strictly rejects plaintext Zero JSON.
         assert!(
-            crate::services::subscription::parse_subscription_content_with_options(
+            subscription_parser::parse_subscription_content(
                 &zero_native.to_string(),
-                "auto",
-                true,
+                SubscriptionFormat::Auto,
             )
             .is_err()
         );
@@ -2206,7 +2255,7 @@ rules:
   - DOMAIN-SUFFIX,blocked.example,REJECT
   - MATCH,Proxy
 "#;
-        let mixed_err = super::parse_config_content(mixed_clash_yaml)
+        let mixed_err = parse_config_content(mixed_clash_yaml)
             .expect_err("local Clash YAML with unresolved proxy-providers must be rejected");
         assert!(
             mixed_err.message.contains("proxy-providers") && mixed_err.message.contains("远程订阅"),
@@ -2232,7 +2281,7 @@ rules:
   - RULE-SET,remote_ads,REJECT
   - MATCH,Inline-HK
 "#;
-        let rule_err = super::parse_config_content(rule_provider_clash)
+        let rule_err = parse_config_content(rule_provider_clash)
             .expect_err("local Clash YAML with referenced rule-providers must be rejected");
         assert!(
             rule_err.message.contains("rule-providers") && rule_err.message.contains("远程订阅"),
@@ -2280,7 +2329,7 @@ rules:
         );
 
         // preserve_rules=true imports wrapped Base64 Clash YAML with rules preserved.
-        let imported = super::parse_config_content(&wrapped_b64)
+        let imported = parse_config_content(&wrapped_b64)
             .expect("wrapped Base64 Clash YAML must import locally");
         assert_eq!(imported["outbounds"][2]["tag"], "HK-B64-Local");
         assert_eq!(imported["outbound_groups"][0]["tag"], "Proxy");
@@ -2294,7 +2343,7 @@ rules:
             .expect("locally imported Base64 Clash YAML must pass Zero Core RuntimeConfig::parse");
 
         // preserve_rules=false strips imported rules on Base64 Clash YAML just like plaintext YAML.
-        let stripped = super::parse_config_content_with_options(&wrapped_b64, false)
+        let stripped = crate::configuration::material::parse_config_content_with_options(&wrapped_b64, false)
             .expect("wrapped Base64 Clash YAML with preserve_rules=false must import locally");
         assert!(
             stripped
@@ -2329,7 +2378,7 @@ rules:
   - MATCH,Proxy
 "#,
         );
-        let pp_err = super::parse_config_content(&remote_proxy_provider_b64)
+        let pp_err = parse_config_content(&remote_proxy_provider_b64)
             .expect_err("Base64 Clash YAML with unresolved proxy-providers must be rejected");
         assert!(
             pp_err.message.contains("proxy-providers") && pp_err.message.contains("远程订阅"),
@@ -2357,7 +2406,7 @@ rules:
   - MATCH,Inline-HK
 "#,
         );
-        let rp_err = super::parse_config_content(&remote_rule_provider_b64)
+        let rp_err = parse_config_content(&remote_rule_provider_b64)
             .expect_err("Base64 Clash YAML with referenced rule-providers must be rejected");
         assert!(
             rp_err.message.contains("rule-providers") && rp_err.message.contains("远程订阅"),
@@ -2383,10 +2432,9 @@ rules:
 
         // 1. Third-party Base64 probe itself must surface Some(Err(budget)) rather than None.
         let probe_err =
-            crate::services::subscription::parse_base64_third_party_config_if_applicable(
+            subscription_parser::parse_base64_third_party_config_if_applicable(
                 &oversized_b64,
-                true,
-                super::try_parse_local_clash_yaml,
+                |_| None,
             )
             .expect(
                 "oversized Base64 must terminate probe with Some(Err), not fall through as None",
@@ -2400,7 +2448,7 @@ rules:
         );
 
         // 2. Full local import entry point must return the 8 MiB budget error directly.
-        let local_err = super::parse_config_content(&oversized_b64)
+        let local_err = parse_config_content(&oversized_b64)
             .expect_err("local import of >8 MiB Base64 payload must fail with budget error");
         assert_eq!(local_err.code, "invalid_argument");
         assert!(
@@ -2410,7 +2458,7 @@ rules:
         );
 
         // 3. Defense-in-depth: direct URI list Base64 probe also enforces the 8 MiB budget.
-        let uri_err = crate::services::subscription::parse_uri_list_if_applicable(&oversized_b64)
+        let uri_err = subscription_parser::parse_uri_list_if_applicable(&oversized_b64)
             .expect("URI list probe must return Some(Err) for >8 MiB Base64")
             .expect_err("URI list probe must reject >8 MiB Base64");
         assert_eq!(uri_err.code, "invalid_argument");

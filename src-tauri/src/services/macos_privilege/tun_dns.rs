@@ -26,6 +26,8 @@ unsafe extern "C" {
     ) -> Ref;
     fn CFDictionarySetValue(dict: Ref, key: Ref, value: Ref);
     static kCFBooleanTrue: Ref;
+    static kCFTypeDictionaryKeyCallBacks: c_void;
+    static kCFTypeDictionaryValueCallBacks: c_void;
 }
 #[link(name = "SystemConfiguration", kind = "framework")]
 unsafe extern "C" {
@@ -90,7 +92,12 @@ impl Resolver {
         }
         let name = Owned::string("ZNet Sink TUN DNS")?;
         let options = Owned::checked(unsafe {
-            CFDictionaryCreateMutable(ptr::null(), 1, ptr::null(), ptr::null())
+            CFDictionaryCreateMutable(
+                ptr::null(),
+                1,
+                &kCFTypeDictionaryKeyCallBacks as *const c_void,
+                &kCFTypeDictionaryValueCallBacks as *const c_void,
+            )
         })?;
         unsafe { CFDictionarySetValue(options.0, kSCDynamicStoreUseSessionKeys, kCFBooleanTrue) };
         let store = Owned::checked(unsafe {

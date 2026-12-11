@@ -9,8 +9,7 @@ use crate::models::{
     gui_core::{GuiConnectionStatus, GuiCoreHealth},
 };
 use crate::services::{
-    common::lock, core_config, core_process, local_proxy, network_probe, system_proxy,
-    system_proxy_guard,
+    core_config, core_process, local_proxy, network_probe, system_proxy, system_proxy_guard,
 };
 use crate::state::app_state::AppState;
 
@@ -38,7 +37,12 @@ pub async fn connect(
     #[cfg(not(target_os = "android"))]
     {
         let _operation = state.proxy_config_operation().lock().await;
-        let active_proxy_config_id = Some(require_active_proxy_config_id(state.inner())?);
+        if state.is_shutting_down() {
+            return Err(AppError::internal("application is shutting down"));
+        }
+        state.runtime_host().revise_proxy_intent();
+        ensure_active_proxy_config(state.inner())?;
+        let active_proxy_config_id = active_proxy_config_id(state.inner())?;
 
         let managed_running =
             core_process::refresh_status(state.inner())?.state == CoreProcessState::Running;
@@ -75,12 +79,7 @@ pub async fn connect(
             return Err(AppError::internal("core health check reported unhealthy"));
         }
 
-        let (configured_host, configured_port, bypass) =
-            crate::configuration::preferences::proxy_settings(state.inner())?;
-        let (host, port) = state
-            .runtime_host()
-            .running_local_proxy_endpoint()
-            .unwrap_or((configured_host, configured_port));
+        let (host, port, bypass) = live_proxy_settings(state.inner())?;
         if let Err(error) = tauri::async_runtime::spawn_blocking({
             let host = host.clone();
             move || local_proxy::wait_until_listening(&host, port)
@@ -120,6 +119,10 @@ pub async fn connect(
         }
 
         network_probe::emit_host_network_changed(&app_handle, "system_proxy.enabled");
+        crate::services::runtime_state::schedule_refresh(
+            &app_handle,
+            crate::services::runtime_state::RefreshScope::Full,
+        );
         Ok(status)
     }
 }
@@ -135,6 +138,7 @@ pub async fn disconnect(
     #[cfg(not(target_os = "android"))]
     {
         let _operation = state.proxy_config_operation().lock().await;
+        state.runtime_host().revise_proxy_intent();
         // Disconnect is intentionally proxy-only. The managed kernel remains
         // available so Lite can reconnect quickly; kernel lifecycle is not tied
         // to the big proxy switch.
@@ -142,6 +146,10 @@ pub async fn disconnect(
 
         let status = build_status(state.inner(), "disconnected", None).await?;
         network_probe::emit_host_network_changed(&app_handle, "system_proxy.disabled");
+        crate::services::runtime_state::schedule_refresh(
+            &app_handle,
+            crate::services::runtime_state::RefreshScope::Full,
+        );
         Ok(status)
     }
 }
@@ -163,8 +171,28 @@ async fn build_status(
     let adapter = ZeroAdapter::new();
     let opts = default_ipc_opts(state);
     let health = adapter.readiness_health(opts).await.ok();
-    let opts = default_ipc_opts(state);
-    let stats = adapter.traffic_stats(opts).await.unwrap_or_default();
+    // Reuse the latest `stats.sampled` push cached by the shared event stream
+    // instead of firing a redundant `query.stats` IPC on every status read,
+    // and never wait on `stats` when the kernel is already unreachable.
+    let stats = if health.is_some() {
+        let now_ms = crate::services::common::now_unix_ms();
+        let cached = state
+            .traffic_sample()
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+            .filter(|sample| now_ms.saturating_sub(sample.sampled_at_unix_ms) <= 5_000)
+            .map(|sample| sample.stats);
+        match cached {
+            Some(stats) => stats,
+            None => adapter
+                .traffic_stats(default_ipc_opts(state))
+                .await
+                .unwrap_or_default(),
+        }
+    } else {
+        crate::models::gui_core::GuiTrafficStats::default()
+    };
     let active_proxy_config_id = active_proxy_config_id(state).ok().flatten();
     let (local_proxy_host, local_proxy_port) = local_proxy_endpoint(state)?;
     let core_available = process.state == CoreProcessState::Running
@@ -180,11 +208,18 @@ async fn build_status(
     // Status polling must not undo an in-flight start/restart/upgrade that
     // deliberately preserves the owned proxy while its endpoint is replaced.
     if !core_available && system_proxy_owned {
-        match restore_idle_proxy(
-            state,
-            &process.state,
-            system_proxy_guard::disable_with_guard,
-        ) {
+        let process_state = process.state.clone();
+        let state_for_cleanup = state.clone();
+        let restored = tauri::async_runtime::spawn_blocking(move || {
+            restore_idle_proxy(
+                &state_for_cleanup,
+                &process_state,
+                system_proxy_guard::disable_with_guard,
+            )
+        })
+        .await
+        .unwrap_or_else(|e| Err(AppError::internal(format!("proxy cleanup worker: {e}"))));
+        match restored {
             Ok(true) => {
                 system_proxy = system_proxy::status_async().await.ok();
                 system_proxy_owned =
@@ -262,73 +297,72 @@ fn cleanup_failed_connect(state: State<'_, AppState>) {
 
 async fn wait_for_health(state: &AppState) -> AppResult<GuiCoreHealth> {
     // Give the core a moment to create its IPC pipe before we start hammering it.
-    let _ = tauri::async_runtime::spawn_blocking(|| {
-        std::thread::sleep(HEALTH_WAIT_INITIAL_DELAY);
-    })
-    .await;
+    tokio::time::sleep(HEALTH_WAIT_INITIAL_DELAY).await;
 
     let started = Instant::now();
     let mut last_error = None;
+    let mut last_unhealthy = None;
 
     let adapter = ZeroAdapter::new();
     while started.elapsed() < HEALTH_WAIT_TIMEOUT {
         let opts = default_ipc_opts(state);
         match adapter.readiness_health(opts).await {
             Ok(health) if health.healthy => return Ok(health),
-            Ok(health) => return Ok(health),
+            Ok(health) => {
+                last_unhealthy = Some(health);
+                tokio::time::sleep(HEALTH_WAIT_INTERVAL).await;
+            }
             Err(error) => {
                 last_error = Some(error);
-                let _ = tauri::async_runtime::spawn_blocking(|| {
-                    std::thread::sleep(HEALTH_WAIT_INTERVAL);
-                })
-                .await;
+                tokio::time::sleep(HEALTH_WAIT_INTERVAL).await;
             }
         }
     }
 
+    if let Some(health) = last_unhealthy {
+        return Ok(health);
+    }
     Err(last_error.unwrap_or_else(|| AppError::internal("core health check timed out")))
 }
 
-fn require_active_proxy_config_id(state: &AppState) -> AppResult<String> {
-    lock(state.proxy_configs(), "proxy_config")?
-        .iter()
-        .find(|profile| {
-            profile.active
-                && profile
-                    .content
-                    .as_ref()
-                    .is_some_and(|content| content.is_object())
-        })
-        .map(|profile| profile.id.clone())
-        .ok_or_else(|| {
-            AppError::invalid_argument(
-                "no active proxy config; import or sync a config before enabling system proxy",
-            )
-        })
+pub(crate) fn ensure_active_proxy_config(state: &AppState) -> AppResult<()> {
+    let has_active_proxy_config = state
+        .get_active_proxy_config()?
+        .and_then(|profile| profile.content)
+        .is_some_and(|content| content.is_object());
+    if has_active_proxy_config {
+        Ok(())
+    } else {
+        Err(AppError::invalid_argument(
+            "no active proxy config; import or sync a config before enabling system proxy",
+        ))
+    }
 }
 
 fn active_proxy_config_id(state: &AppState) -> AppResult<Option<String>> {
-    Ok(lock(state.proxy_configs(), "proxy_config")?
-        .iter()
-        .find(|profile| profile.active)
-        .map(|profile| profile.id.clone()))
+    Ok(state.get_app_config()?.active_proxy_config_id)
+}
+
+pub(crate) fn live_proxy_settings(state: &AppState) -> AppResult<(String, u16, Vec<String>)> {
+    let (host, port) = local_proxy_endpoint(state)?;
+    let (app, active) = state.snapshot_app_and_active()?;
+    let bypass = crate::services::bypass::system_proxy_bypass_for_profile(&app, active.as_ref())?;
+    Ok((host, port, bypass))
 }
 
 fn local_proxy_endpoint(state: &AppState) -> AppResult<(String, u16)> {
     if let Some(running) = state.runtime_host().running_local_proxy_endpoint() {
         return Ok(running);
     }
-    let (app, source) = crate::configuration::preferences::current_for_read(state)?;
-    Ok(
-        crate::configuration::preferences::endpoint_for(&app, &source)
-            .unwrap_or_else(|_| (String::new(), 0)),
-    )
+    let (app, active) = state.snapshot_app_and_active()?;
+    Ok(match active {
+        Some(config) => crate::configuration::compose::effective_local_proxy(&app, &config)?,
+        None => (String::new(), 0),
+    })
 }
 
 fn default_ipc_opts(state: &AppState) -> crate::models::core::CoreIpcOptions {
     core_config::ipc_options_from_app_config(
-        &lock(state.app_config(), "app_config")
-            .map(|c| c.core.clone())
-            .unwrap_or_default(),
+        &state.get_app_config().map(|c| c.core).unwrap_or_default(),
     )
 }

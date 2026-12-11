@@ -1,7 +1,7 @@
 /** All identities/counters are host-issued strings, never legacy GUI numbers. */
 export interface FlowCloseTarget {flowId:string;targetKey:string;startedAtUnixMs:string;network:string;destination:string;canClose:boolean;reason:string|null}
-export interface FlowCloseInventory {inventoryId:string;coreInstanceId:string;configRevision:string;clientScopeGeneration:string;observedAtUnixMs:string;targets:FlowCloseTarget[];limit:number;truncated:boolean;notice:string}
-export interface FlowClosePreview {planId:string;coreInstanceId:string;configRevision:string;expiresAtUnixMs:string;targets:(FlowCloseTarget & {state:'active'|'ended'|'unavailable'})[];notice:string}
+export interface FlowCloseInventory {inventoryId:string;coreInstanceId:string;clientScopeGeneration:string;observedAtUnixMs:string;targets:FlowCloseTarget[];limit:number;truncated:boolean;notice:string}
+export interface FlowClosePreview {planId:string;coreInstanceId:string;expiresAtUnixMs:string;targets:(FlowCloseTarget & {state:'active'|'ended'|'unavailable'})[];notice:string}
 export type FlowCloseOutcome='closed'|'ended'|'rejected'|'unknown'|'stale'|'not_submitted';
 export interface FlowCloseItem {flowId:string;outcome:FlowCloseOutcome;reason:string}
 export interface FlowCloseResult {planId:string;state:'finished';items:FlowCloseItem[];counts:{closed:number;ended:number;rejected:number;unknown:number;stale:number;notSubmitted:number}}

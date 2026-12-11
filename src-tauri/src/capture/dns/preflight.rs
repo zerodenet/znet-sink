@@ -2,27 +2,11 @@ use crate::errors::{AppError, AppResult};
 
 pub(super) fn effective_dns(
     app: &crate::models::app_config::AppConfig,
-    source: &serde_json::Value,
+    proxy_config: Option<&crate::models::proxy_config::ProxyConfig>,
 ) -> AppResult<serde_json::Value> {
-    effective_dns_with_preference(app, source, false)
-}
-
-pub(super) fn effective_dns_with_preference(
-    app: &crate::models::app_config::AppConfig,
-    source: &serde_json::Value,
-    prefer_profile_dns: bool,
-) -> AppResult<serde_json::Value> {
-    let mut config = source.clone();
-    crate::configuration::composition::apply_profile_dns_preference(
-        &mut config,
-        source,
-        app,
-        prefer_profile_dns,
-    )?;
-    config
-        .pointer("/runtime/dns")
-        .cloned()
-        .ok_or_else(|| AppError::internal("当前内核配置未启用独立 DNS，未修改系统解析入口"))
+    // Preflight must see the same DNS as the runtime generator, including
+    // endpoint DNS and the host overrides; never project a separate candidate.
+    crate::configuration::compose::compose_effective_dns(app, proxy_config)
 }
 
 pub(super) fn explicit_upstreams(dns: &serde_json::Value, peer: &str) -> AppResult<()> {

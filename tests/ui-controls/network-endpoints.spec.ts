@@ -10,6 +10,44 @@ async function menu(row: import('@playwright/test').Locator, action: string) {
   await row.getByRole('button', {name:action,exact:true}).click();
 }
 
+test('the last direction is unavailable while the endpoint power switch remains usable', async ({page}) => {
+  await open(page);
+  const row = page.getByRole('article', {name:'端点 wg-a', exact:true});
+  await row.getByLabel('wg-a 允许入站').click();
+  await expect(row.getByLabel('wg-a 允许入站')).not.toBeChecked();
+  await expect(row.getByLabel('wg-a 允许出站')).toBeDisabled();
+  await expect(row.getByLabel('wg-a 允许出站')).toBeChecked();
+  await expect(row).not.toContainText('至少保留一个方向');
+  await row.getByRole('switch', {name:'停用端点',exact:true}).click();
+  await expect(row.getByText('已停止',{exact:true})).toBeVisible();
+  await expect(row.getByLabel('wg-a 允许出站')).toBeChecked();
+  await expect(row.getByLabel('wg-a 允许入站')).toBeEnabled();
+  await page.screenshot({path:test.info().outputPath('endpoint-directions.png'),fullPage:true});
+});
+
+test('invalid saved directions can be repaired through the local editor when the runtime catalog fails', async ({page}) => {
+  await open(page, '&invalid-local-directions=1');
+  await expect(page.getByLabel('端点目录状态')).toContainText('同步失败');
+  const local = page.getByRole('article', {name:'本地端点 wg-a', exact:true});
+  await expect(local).toBeVisible();
+  await local.getByLabel('wg-a 更多操作').click();
+  await local.getByRole('button', {name:'编辑端点',exact:true}).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('此端点尚未选择方向');
+  await dialog.getByRole('checkbox', {name:'允许出站',exact:true}).check();
+  await expect(dialog.getByRole('checkbox', {name:'允许出站',exact:true})).toBeDisabled();
+  await dialog.getByRole('switch', {name:'启用此本地端点',exact:true}).click();
+  await dialog.getByRole('button', {name:'保存端点',exact:true}).click();
+  await expect(dialog).toHaveCount(0);
+  const runtime = page.getByRole('article', {name:'端点 wg-a',exact:true});
+  await expect(runtime.getByText('已停止',{exact:true})).toBeVisible();
+  await expect(runtime.getByLabel('wg-a 允许出站')).toBeChecked();
+  await expect(page.getByLabel('端点目录状态')).toContainText('已同步');
+  await expect(page.getByLabel('保存结果')).toContainText('"enabled":false');
+  await expect(page.getByLabel('保存结果')).toContainText('"directions":{"inbound":false,"outbound":true}');
+  await page.screenshot({path:test.info().outputPath('endpoint-direction-recovered.png'),fullPage:true});
+});
+
 test('endpoint refresh failures and card facts keep the entire directory layout stable',async({page})=>{
   await page.clock.install();await open(page);
   const row=page.getByRole('article',{name:'端点 wg-a',exact:true});
@@ -41,12 +79,14 @@ test('endpoint refresh failures and card facts keep the entire directory layout 
   expect(await boxes()).toEqual(before);
   await expect(row.getByRole('switch')).toBeEnabled();
   await page.evaluate(()=>{
+    window.dispatchEvent(new Event('fixture-endpoint-hold-read'));
     window.dispatchEvent(new Event('fixture-reload-config'));
     window.dispatchEvent(new CustomEvent('client-core:updated',{detail:{revision:3,scope:{profileId:'fixture',configRevision:2,coreInstanceId:1}}}));
   });
   await expect(row.getByRole('switch')).toBeDisabled();
   expect(await card!.evaluate(el=>el.isConnected)).toBe(true);
   expect(await boxes()).toEqual(before);
+  await page.evaluate(()=>window.dispatchEvent(new Event('fixture-endpoint-release-read')));
   await page.clock.runFor(1000);
   await expect(row.getByRole('switch')).toBeEnabled();
   expect(await boxes()).toEqual(before);
@@ -86,7 +126,7 @@ test('generic endpoint management renders actual facts and only confirmed change
   await expect(wg.getByText('运行中',{exact:true})).toBeVisible();
   await expect(wg.getByText('已停止',{exact:true})).toBeVisible();
   await expect(mesh.getByText('运行中',{exact:true})).toBeVisible();
-  await expect(page.getByLabel('保存结果')).toContainText('"expectedIntentRevision":7');
+  await expect(page.getByLabel('保存结果')).toContainText('"coreInstanceId":"core-1"');
   await wg.getByRole('switch',{name:'启用端点',exact:true}).click();
   await expect(wg.getByText('运行中',{exact:true})).toBeVisible();
   await menu(wg, '协议详情');
@@ -351,4 +391,119 @@ test('endpoint details retain long public facts at narrow widths and distinguish
   await expect(dialog).toContainText('健康未知');
   expect(await dialog.getByLabel('端点观测详情').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await page.screenshot({path:test.info().outputPath('observation-detail-360.png')});
+});
+
+for (const [width, height] of [[900, 650], [1200, 800]]) {
+  for (const theme of ['light', 'dark']) {
+    test(`endpoint DNS declaration remains accessible via toolbar dialog and card detail when runtime directory fails ${width} ${theme}`, async ({page}, info) => {
+      await page.setViewportSize({width, height});
+      await open(page, `&dns-endpoints&theme=${theme}`);
+      // Compact toolbar entry replaces the old bulky banner above the card grid.
+      await expect(page.locator('.endpoint-dns-bar')).toHaveCount(0);
+      const trigger = page.getByRole('button', {name: '端点策略与 DNS', exact: true});
+      await expect(trigger).toBeVisible();
+      await trigger.click();
+      const dialog = page.getByRole('dialog');
+      const dns = dialog.getByRole('region', {name: '端点 DNS 声明'});
+      await expect(dns).toContainText('Starters');
+      await expect(dns).toContainText('UDP 192.168.1.180:53');
+      await expect(dns).toContainText('非默认 · 需 DNS 分流规则');
+      await expect(dialog.getByRole('button', {name: 'DNS 设置与分流'})).toBeEnabled();
+      await dialog.getByRole('button', {name: '关闭', exact: true}).click();
+
+      // Still accessible even when runtime catalog refresh fails.
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('fixture-endpoint-read-state', {detail: {catalogError: true}})));
+      await page.getByRole('button', {name: '刷新端点', exact: true}).click();
+      await expect(page.getByLabel('端点目录状态')).toContainText('同步失败');
+      await expect(trigger).toBeEnabled();
+      await trigger.click();
+      await expect(page.getByRole('region', {name: '端点 DNS 声明'})).toContainText('Starters');
+      await page.screenshot({path: info.outputPath('endpoint-dns.png'), animations: 'disabled'});
+    });
+  }
+}
+test('tailscale endpoint renders zero.endpoint.tailscale.v1 protocol details and supports local authoring', async ({page}) => {
+  await page.addInitScript(() => {
+    (window as any).savedWrites = [];
+    window.addEventListener('fixture-save', event => (window as any).savedWrites.push((event as CustomEvent).detail));
+  });
+  await open(page, '&tailscale=1');
+
+  // 1. Inspect runtime Tailscale protocol details
+  const tsCard = page.getByRole('article', { name: '端点 ts-office', exact: true });
+  await expect(tsCard).toBeVisible();
+  await expect(tsCard).toContainText('tailscale');
+  await menu(tsCard, '协议详情');
+  const detailDialog = page.getByRole('dialog');
+  await expect(detailDialog).toContainText('Tailscale 节点状态');
+  await expect(detailDialog).toContainText('100.64.0.12');
+  await expect(detailDialog).toContainText('DERP #4');
+  await expect(detailDialog).toContainText('tailnet-demo.ts.net');
+  await expect(detailDialog).toContainText('直连已验证');
+  await expect(detailDialog).toContainText('203.0.113.42:41641');
+  await detailDialog.getByRole('button', { name: '关闭', exact: true }).click();
+
+  // 2. Author a new local Tailscale endpoint
+  await page.getByRole('button', { name: '创建端点', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: '创建本地端点' });
+  await expect(editor).toBeVisible();
+  await editor.getByRole('radio', { name: 'Tailscale', exact: true }).click();
+  await editor.getByLabel('端点名称（Tag）').fill('ts-lab');
+  await editor.getByLabel('Auth Key').fill('tskey-auth-demo-123456');
+  await editor.getByLabel('节点主机名（Hostname）').fill('lab-node');
+  await editor.getByRole('button', { name: '保存端点', exact: true }).click();
+  await expect(editor).toHaveCount(0);
+
+  await expect(page.getByRole('article', { name: '本地端点 ts-lab', exact: true })).toBeVisible();
+  const writes = await page.evaluate(() => (window as any).savedWrites);
+  expect(writes.at(-1)?.userEndpoints?.[0]).toMatchObject({
+    tag: 'ts-lab',
+    enabled: true,
+    protocol: {
+      type: 'tailscale',
+      control_url: 'https://controlplane.tailscale.com',
+      auth_key: 'tskey-auth-demo-123456',
+      hostname: 'lab-node',
+    },
+  });
+});
+
+test('endpoint policy authoring persists capture CIDRs, DNS server, and domain splits into overview dialog', async ({page}) => {
+  await page.addInitScript(() => {
+    (window as any).savedWrites = [];
+    window.addEventListener('fixture-save', event => (window as any).savedWrites.push((event as CustomEvent).detail));
+  });
+  await open(page, '&tailscale=1');
+
+  await page.getByRole('button', { name: '创建端点', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: '创建本地端点' });
+  await expect(editor).toBeVisible();
+  await editor.getByRole('radio', { name: 'Tailscale', exact: true }).click();
+  await editor.getByLabel('端点名称（Tag）').fill('office');
+  await editor.getByLabel('接管网段（IP / CIDR，每行或逗号分隔）').fill('192.168.1.0/24');
+  await editor.getByLabel('端点 DNS 服务器 IP（逗号或换行分隔）').fill('192.168.1.180');
+  await editor.getByLabel('DNS 分流域名（后缀，每行或逗号分隔）').fill('corp.example.com');
+  await editor.getByRole('button', { name: '保存端点', exact: true }).click();
+  await expect(editor).toHaveCount(0);
+
+  await page.getByRole('button', { name: '端点策略与 DNS', exact: true }).click();
+  const summaryDialog = page.getByRole('region', { name: '端点 DNS 声明' });
+  await expect(summaryDialog).toBeVisible();
+  await expect(summaryDialog).toContainText('office');
+  await expect(summaryDialog).toContainText('192.168.1.0/24');
+  await expect(summaryDialog).toContainText('UDP 192.168.1.180:53');
+  await expect(summaryDialog).toContainText('corp.example.com');
+
+  const writes = await page.evaluate(() => (window as any).savedWrites);
+  expect(writes.at(-1)?.userEndpoints?.[0]).toMatchObject({
+    tag: 'office',
+    dns: {
+      servers: ['192.168.1.180'],
+      use_as_default: false,
+    },
+    policy: {
+      capture_cidrs: ['192.168.1.0/24'],
+      dns_domains: ['corp.example.com'],
+    },
+  });
 });

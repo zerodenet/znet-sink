@@ -243,6 +243,9 @@
     clearArmTimer = null;
     clearing = true;
     queryGeneration = refreshGate.reset();
+    loading = false;
+    refreshing = false;
+    loadingMore = false;
     try {
       await clearLogs();
       logs = [];
@@ -332,7 +335,15 @@
       if(!disposed&&generation===exportGeneration)exportMessage=getAppErrorMessage(cause,'脱敏预览失败，筛选与列表保留');
     } finally {if(!disposed&&generation===exportGeneration)exportBusy=false;}
   }
-  async function copyLog(log:LogEntry):Promise<void>{await prepareExport([log]);}
+  async function copyLog(log:LogEntry):Promise<void>{
+    const text = `[${formatFullTime(log.occurredAtUnixMs)}] [${log.source}/${log.level}] ${displayMessage(log)}`;
+    try {
+      await navigator.clipboard.writeText(text);
+      showFeedback('success', '已复制日志内容');
+    } catch {
+      await prepareExport([log]);
+    }
+  }
   async function copyVisibleLogs():Promise<void>{await prepareExport(visibleLogs);}
   function closeExport() {
     exportOpen=false;exportGeneration++;
@@ -613,15 +624,15 @@
         <CircleAlert class="h-3.5 w-3.5" />
       </Button>
 
-      <Button variant="outline" size="sm"
-        type="button"
-        class="max-[900px]:px-2"
+      <Button
+        variant="outline"
+        size="icon-sm"
         onclick={copyVisibleLogs}
         disabled={visibleLogs.length === 0}
-        title="预览当前已加载筛选结果的脱敏日志；原文与任意字段省略"
+        aria-label="脱敏复制 / 导出"
+        title="脱敏复制 / 导出当前筛选日志"
       >
         <Copy class="h-3.5 w-3.5" />
-        <span>脱敏复制 / 导出</span>
       </Button>
 
       <Button variant="destructive" size="sm"
@@ -860,15 +871,15 @@
     height: 19px;
     padding: 0 6px;
     border-radius: 999px;
-    background: color-mix(in srgb, #22c55e 10%, transparent);
-    color: #16a34a;
-    font-size: 10px;
-    font-weight: 650;
+    background: color-mix(in srgb, var(--success) 12%, transparent);
+    color: var(--success);
+    font-size: 10.5px;
+    font-weight: 600;
   }
 
   .live-status.paused {
-    background: color-mix(in srgb, #f59e0b 11%, transparent);
-    color: #d97706;
+    background: color-mix(in srgb, var(--warning) 12%, transparent);
+    color: var(--warning);
   }
 
   .live-dot {
@@ -901,8 +912,8 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .summary-error { color: #ef4444; }
-  .summary-warning { color: #d97706; }
+  .summary-error { color: var(--destructive); }
+  .summary-warning { color: var(--warning); }
 
   .heading-actions {
     justify-content: flex-end;
@@ -916,8 +927,8 @@
     gap: 5px;
     min-width: 0;
     max-width: 230px;
-    color: #16a34a;
-    font-size: 10.5px;
+    color: var(--success);
+    font-size: 11px;
     white-space: nowrap;
   }
 
@@ -989,7 +1000,6 @@
     padding: 7px;
     background: color-mix(in srgb, var(--card) 97%, var(--muted));
     font-family: var(--font-sans, sans-serif);
-    scrollbar-gutter: stable;
     overflow-anchor: none;
   }
 

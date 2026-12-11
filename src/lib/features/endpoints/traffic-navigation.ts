@@ -9,7 +9,7 @@ import { supported } from '$lib/features/traffic/policy';
 /** Fixed source identity. Labels never supply a registry identity. */
 export interface EndpointTrafficTarget {
   profileId: string | null; endpointId: string; protocol: string; label: string;
-  coreInstanceId: string; configRevision: string; generation: string | null;
+  coreInstanceId: string; generation: string | null;
   legacyRole: Extract<TrafficScope, { kind: 'inbound' | 'outbound' }> | null;
 }
 /** UI return continuation; it grants neither statistics nor endpoint control. */
@@ -29,7 +29,7 @@ export function endpointClientBinding(snapshot: ClientCoreSnapshot): string | un
   return JSON.stringify([snapshot.scope.profileId ?? null, revision, snapshot.scope.coreInstanceId, generation]);
 }
 export function endpointTrafficTarget(profileId: string | null, endpoint: NetworkEndpoint): EndpointTrafficTarget | null {
-  if (!endpoint.endpoint_id || !endpoint.core_instance_id || !safe(endpoint.config_revision)
+  if (!endpoint.endpoint_id || !endpoint.core_instance_id
     || (endpoint.generation !== null && !safe(endpoint.generation))) return null;
   let legacyRole: EndpointTrafficTarget['legacyRole'] = null;
   if (endpoint.configuration?.origin === 'legacy') {
@@ -37,7 +37,7 @@ export function endpointTrafficTarget(profileId: string | null, endpoint: Networ
     else if (!endpoint.outbound_tags.length && endpoint.inbound_tags.length === 1) legacyRole = { kind: 'inbound', tag: endpoint.inbound_tags[0] };
   }
   return { profileId, endpointId: endpoint.endpoint_id, protocol: endpoint.protocol, label: endpoint.tag,
-    coreInstanceId: endpoint.core_instance_id, configRevision: String(endpoint.config_revision),
+    coreInstanceId: endpoint.core_instance_id,
     generation: endpoint.generation === null ? null : String(endpoint.generation), legacyRole };
 }
 
@@ -64,9 +64,9 @@ export function resolveEndpointTraffic(target: EndpointTrafficTarget, view: Traf
   }
   if (!key) return unavailable(view.loading || view.stale ? '统计目录尚未确认，请重新检查。' : '统计 registry 未登记此端点的范围；没有生成替代统计。');
   const snapshot = view.rows[key].snapshot;
-  if (snapshot.core_instance_id !== target.coreInstanceId || snapshot.config_revision !== target.configRevision
+  if (snapshot.core_instance_id !== target.coreInstanceId
     || (snapshot.scope.kind === 'endpoint' && snapshot.generation !== target.generation)) {
-    return unavailable('统计实例、配置版本或端点 generation 已变化，请返回端点目录重新选择。');
+    return unavailable('统计实例或端点 generation 已变化，请返回端点目录重新选择。');
   }
   const role = snapshot.scope.kind !== 'endpoint';
   const planes = availablePlanes([snapshot]);

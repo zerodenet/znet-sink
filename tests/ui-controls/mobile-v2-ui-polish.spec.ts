@@ -398,6 +398,10 @@ async function openUiPolishFixture(
               limit: 80,
             };
           case 'app_config_get':
+            return {
+              activeProxyConfigId: 'prof-1',
+              systemProxy: { tun: { ...tunState }, localProxy: { host: '127.0.0.1', port: 7890 } },
+            };
           case 'client_settings_get':
             return {
               version: 1,
@@ -607,24 +611,21 @@ async function openUiPolishFixture(
             };
           case 'mobile_list_installed_apps':
             return fixtureInstalledApps;
-          case 'mobile_get_app_bypass_config':
-            return {
-              mode: tunState.appBypassMode,
-              packages: [...tunState.appBypassPackages],
-            };
           case 'mobile_save_app_bypass_config': {
-            const nextMode = String(args?.mode ?? 'all') as 'all' | 'blacklist' | 'whitelist';
+            const nextMode = args?.mode;
+            if ((nextMode !== 'all' && nextMode !== 'blacklist' && nextMode !== 'whitelist') || typeof args?.applyIfRunning !== 'boolean') throw new Error('invalid split-tunnel intent');
             const nextPackages = Array.isArray(args?.packages)
               ? (args.packages as unknown[]).filter((v): v is string => typeof v === 'string')
               : [];
             tunState.appBypassMode = nextMode;
             tunState.appBypassPackages = [...nextPackages];
             const requiresSelection = nextMode === 'whitelist' && nextPackages.length === 0;
+            const applied = !requiresSelection && tunState.enabled && args.applyIfRunning;
             return {
               config: { mode: tunState.appBypassMode, packages: [...tunState.appBypassPackages] },
-              applied: false,
+              applied,
               tunRunning: tunState.enabled,
-              status: requiresSelection
+              status: applied ? 'applied' : requiresSelection
                 ? 'requires_selection'
                 : tunState.enabled
                   ? 'saved_pending_apply'
@@ -634,24 +635,6 @@ async function openUiPolishFixture(
                 : tunState.enabled
                   ? '规则已保存，点击「立即应用」生效'
                   : '已保存，开启 TUN 后生效',
-            };
-          }
-          case 'mobile_apply_app_bypass_rules': {
-            const requiresSelection =
-              tunState.appBypassMode === 'whitelist' && tunState.appBypassPackages.length === 0;
-            if (requiresSelection) {
-              return {
-                applied: false,
-                tunRunning: tunState.enabled,
-                status: 'requires_selection',
-                message: '「经过代理」模式至少需要选择 1 个应用',
-              };
-            }
-            return {
-              applied: tunState.enabled,
-              tunRunning: tunState.enabled,
-              status: tunState.enabled ? 'applied' : 'saved_pending_tun',
-              message: tunState.enabled ? '已应用分应用规则' : '已保存，开启 TUN 后生效',
             };
           }
           case 'gui_probe_settings_get':
@@ -2668,6 +2651,28 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
       expect(card.hasTraversedAttr).toBe(false);
     }
   });
+  test('AppBypassView loads the host selection without consuming or rewriting obsolete WebView keys', async ({ page }) => {
+    await page.addInitScript(() => {
+      localStorage.setItem('zero.mobile.appBypassMode', 'direct');
+      localStorage.setItem('zero.mobile.appBypassExcluded', '["com.example.stale"]');
+    });
+    await openUiPolishFixture(page, 'app-bypass', {
+      appBypassMode: 'whitelist', appBypassPackages: ['org.mozilla.firefox'],
+    });
+    await expect(page.getByRole('button', { name: '代理模式' })).toContainText('经过代理');
+    await expect(page.getByRole('switch', { name: /Firefox/ })).toHaveAttribute('aria-checked', 'true');
+    const result = await page.evaluate(() => ({
+      commands: (window as unknown as { __uiPolishCalls: PolishFixtureCall[] }).__uiPolishCalls.map(c => c.command),
+      mode: localStorage.getItem('zero.mobile.appBypassMode'),
+      packages: localStorage.getItem('zero.mobile.appBypassExcluded'),
+    }));
+    expect(result.commands).toContain('app_config_get');
+    expect(result.commands).not.toContain('mobile_get_app_bypass_config');
+    expect(result.commands).not.toContain('mobile_save_app_bypass_config');
+    expect(result.mode).toBe('direct');
+    expect(result.packages).toBe('["com.example.stale"]');
+  });
+
   test('AppBypassView replaces legacy segmented control with 3-state Select dropdown, loads real apps, and applies to running TUN', async ({ page }) => {
     await openUiPolishFixture(page, 'app-bypass', { tunEnabled: true });
 
@@ -2723,7 +2728,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
           (c.args.packages as string[]).includes('com.android.chrome'),
       ),
     ).toBe(true);
-    expect(callsAfterDirect.some((c) => c.command === 'mobile_apply_app_bypass_rules')).toBe(true);
+    expect(callsAfterDirect.some((c) => c.command === 'mobile_save_app_bypass_config' && c.args?.applyIfRunning === true && c.args?.mode === 'blacklist')).toBe(true);
 
     // Clear selection and switch to "经过代理" -> empty whitelist warning banner MUST appear
     await page.getByRole('button', { name: '清空已选' }).click();

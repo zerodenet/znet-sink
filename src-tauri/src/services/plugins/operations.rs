@@ -94,9 +94,9 @@ fn sdk_dispatcher_with_context(
                     .plugins()
                     .managed_subscription_input_with_lease(&plugin_id, lease, call)?;
                 return tauri::async_runtime::block_on(
-                    crate::services::subscription::apply_managed_authorized_state(
+                    crate::services::proxy_config::apply_managed_config(
                         &state,
-                        app.clone(),
+                        app.as_ref(),
                         managed,
                         authorize,
                     ),
@@ -107,7 +107,7 @@ fn sdk_dispatcher_with_context(
                 let (input, _) = state
                     .plugins()
                     .managed_subscription_metadata_with_lease(&plugin_id, lease, call)?;
-                return crate::services::subscription::update_managed_metadata_authorized_state(
+                return crate::services::proxy_config::update_managed_metadata(
                     &state,
                     app.as_ref(),
                     input,
@@ -119,7 +119,7 @@ fn sdk_dispatcher_with_context(
                 let (input, _) = state
                     .plugins()
                     .managed_subscription_sync_complete_with_lease(&plugin_id, lease, call)?;
-                return crate::services::subscription::complete_managed_sync_authorized_state(
+                return crate::services::proxy_config::complete_managed_sync(
                     &state,
                     app.as_ref(),
                     input,
@@ -128,22 +128,21 @@ fn sdk_dispatcher_with_context(
                 .and_then(|profile| serde_json::to_value(profile).map_err(io::failure));
             }
             if method == Method::SubscriptionRemove {
-                let (subscription_id, remove_associated_config, _) = state
+                let (config_id, _, _) = state
                     .plugins()
                     .managed_subscription_removal_with_lease(lease, call)?;
                 return tauri::async_runtime::block_on(
-                    crate::services::subscription::remove_managed_authorized_state(
+                    crate::services::proxy_config::remove_managed_config(
                         &state,
-                        app.clone(),
-                        subscription_id,
-                        remove_associated_config,
-                        plugin_id.clone(),
+                        app.as_ref(),
+                        &config_id,
+                        &plugin_id,
                         authorize,
                     ),
                 )
                 .and_then(|outcome| serde_json::to_value(outcome).map_err(io::failure));
             }
-            let network_proxy = crate::configuration::preferences::plugin_network_proxy_url(&state);
+            let network_proxy = crate::services::system_proxy::plugin_network_proxy_url(&state);
             let value = state.plugins().sdk_call_with_lease(
                 state.capabilities(),
                 &plugin_id,
@@ -665,7 +664,11 @@ impl Host {
         let input = serde_json::json!({
             "configuration": configuration,
             "state": plugin_state,
-            "invocation": { "action": action, "payload": payload }
+            "invocation": {
+                "action": action,
+                "payload": payload,
+                "now_unix_ms": now_unix_ms()
+            }
         });
         let receipt = executor
             .execute_reviewed(
@@ -1086,11 +1089,15 @@ impl Host {
                 }
             }
         }
-        registration.surfaces = if verified.pages.is_empty() {
-            Vec::new()
-        } else {
-            vec!["znet-sink.ui.management.v1".into()]
-        };
+        registration.surfaces = Vec::new();
+        if !verified.pages.is_empty() {
+            registration
+                .surfaces
+                .push("znet-sink.ui.management.v1".into());
+        }
+        if !verified.widgets.is_empty() {
+            registration.surfaces.push("znet-sink.ui.widget.v1".into());
+        }
 
         self.restore_cached(manager);
         if let Some(current) = self
@@ -1160,11 +1167,13 @@ impl Host {
         current_registration: Option<&Registration>,
         local_trust: bool,
     ) -> AppResult<InstallReview> {
-        let requested_surfaces = if verified.pages.is_empty() {
-            Vec::new()
-        } else {
-            vec!["znet-sink.ui.management.v1".into()]
-        };
+        let mut requested_surfaces: Vec<String> = Vec::new();
+        if !verified.pages.is_empty() {
+            requested_surfaces.push("znet-sink.ui.management.v1".into());
+        }
+        if !verified.widgets.is_empty() {
+            requested_surfaces.push("znet-sink.ui.widget.v1".into());
+        }
         let target = self.platform.target()?;
         verified
             .compatible(&target, env!("CARGO_PKG_VERSION"))
@@ -1246,9 +1255,18 @@ impl Host {
             }
         }
         let first_install = current.is_none();
-        let surface_expanded = current
-            .as_ref()
-            .is_some_and(|package| package.pages.is_empty() && !requested_surfaces.is_empty());
+        let surface_expanded = current.as_ref().is_some_and(|package| {
+            let mut current_surfaces = BTreeSet::new();
+            if !package.pages.is_empty() {
+                current_surfaces.insert("znet-sink.ui.management.v1");
+            }
+            if !package.widgets.is_empty() {
+                current_surfaces.insert("znet-sink.ui.widget.v1");
+            }
+            requested_surfaces
+                .iter()
+                .any(|surface| !current_surfaces.contains(surface.as_str()))
+        });
         Ok(InstallReview {
             host_generation: self.platform.review_generation(),
             plugin_id: verified.id,

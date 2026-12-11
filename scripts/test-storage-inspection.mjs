@@ -48,7 +48,7 @@ test('ordinary revision does not expire evidence but scopeGeneration detects uno
 });
 test('unrepresentable timestamps remain unknown without rounding into a date',()=>{assert.equal(inspectionTime('18446744073709551615'),'时间未提供');assert.ok(!inspectionTime('1000').includes('未提供'));});
 test('production RPC wrappers are separate parameterless readonly commands, with no operation/close calls',()=>{
- const source=readFileSync(new URL('../src/lib/services/core.ts',import.meta.url),'utf8');for(const [fn,rpc]of [['inspectWorkspaceStorage','gui_workspace_storage_inspect'],['inspectPacketLedger','gui_packet_ledger_inspect']]){const body=source.match(new RegExp(`export async function ${fn}\\(\\)[\\s\\S]*?\\n}`))?.[0];assert.ok(body);assert.ok(body.includes(`return invoke('${rpc}');`));assert.equal((body.match(/invoke\(/g)||[]).length,1);}
+ const source=readFileSync(new URL('../src/lib/services/core.ts',import.meta.url),'utf8');for(const [fn,rpc]of [['inspectPacketLedger','gui_packet_ledger_inspect']]){const body=source.match(new RegExp(`export async function ${fn}\\(\\)[\\s\\S]*?\\n}`))?.[0];assert.ok(body);assert.ok(body.includes(`return invoke('${rpc}');`));assert.equal((body.match(/invoke\(/g)||[]).length,1);}
 });
 
 test('WAL-active metadata is blocked rather than a valid empty main database or candidate confirmation',()=>{

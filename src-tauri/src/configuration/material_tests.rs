@@ -42,6 +42,21 @@ fn mobile_path_import_is_rejected_before_any_file_lease_and_offers_paste() {
 }
 
 #[test]
+fn blank_paste_does_not_allow_mobile_path_reads() {
+    let manager = Manager::default();
+    let error = import_for_platform(
+        &manager,
+        Some("  ".into()),
+        Some("/unselected/desktop/config.json".into()),
+        true,
+        true,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "mobile_file_import_not_adapted");
+    assert!(manager.operations().is_empty());
+}
+
+#[test]
 fn mobile_paste_import_never_consults_an_unauthorized_path() {
     let manager = Manager::default();
     let value = import_for_platform(

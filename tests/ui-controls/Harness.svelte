@@ -11,7 +11,6 @@
   import WorkspaceFixture from './WorkspaceFixture.svelte';
   import PluginPageFixture from './PluginPageFixture.svelte';
   import NativeDocumentsFixture from './NativeDocumentsFixture.svelte';
-  import ProfileRemovalFixture from './ProfileRemovalFixture.svelte';
   import ConnectionExportFixture from './ConnectionExportFixture.svelte';
   import MobileConfigurationFixture from "./MobileConfigurationFixture.svelte";
   import MobileNodesFixture from "./MobileNodesFixture.svelte";
@@ -23,7 +22,7 @@
   import NodesTab from '$lib/components/tabs/NodesTab.svelte';
   import DnsSettingsPanel from '$lib/components/settings/DnsSettingsPanel.svelte';
   import UrlTestSettingsPanel from '$lib/components/settings/UrlTestSettingsPanel.svelte';
-  import RuntimeNetworkSettingsPanel from '$lib/components/settings/RuntimeNetworkSettingsPanel.svelte';
+  import NetworkSettingsPanel from '$lib/components/settings/NetworkSettingsPanel.svelte';
   import DiagnosticsPanel from '$lib/components/tabs/DiagnosticsPanel.svelte';
   import ModuleDiagnosticsFixture from './ModuleDiagnosticsFixture.svelte';
   import Toast from '$lib/components/Toast.svelte';
@@ -36,9 +35,7 @@
   import RulesTab from '$lib/components/tabs/RulesTab.svelte';
   import TunSettingsPanel from '$lib/components/settings/TunSettingsPanel.svelte';
   import ProfileMaterials from '$lib/components/configuration/ProfileMaterials.svelte';
-  import SubscriptionSources from '$lib/components/configuration/SubscriptionSources.svelte';
   import ProfilesTab from '$lib/components/tabs/ProfilesTab.svelte';
-  import SubscriptionsTab from '$lib/components/tabs/SubscriptionsTab.svelte';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
   import { Textarea } from '$lib/components/ui/textarea';
@@ -59,8 +56,10 @@
   const selectedPanel = new URLSearchParams(window.location.search).get('panel');
   if (selectedPanel === 'connections-shell') {
     store.activeTab = 'connections';
-    connectionObservations.apply({ type: 'snapshot', connections: sampleConnections });
+    const empty = new URLSearchParams(window.location.search).has('empty');
+    connectionObservations.apply({ type: 'snapshot', connections: empty ? [] : sampleConnections });
   }
+  if (selectedPanel === 'nodes') store.activeTab = 'nodes';
   if (selectedPanel === 'diagnostics-shell') store.activeTab = 'debug';
   if (selectedPanel === 'profiles-shell') store.activeTab = 'profiles';
   const tunPanel = new URLSearchParams(window.location.search).get('panel') === 'tun';
@@ -97,8 +96,6 @@
   <PluginPageFixture />
 {:else if selectedPanel === 'native-documents'}
   <NativeDocumentsFixture />
-{:else if selectedPanel === 'profile-removal'}
-  <ProfileRemovalFixture />
 {:else if selectedPanel === 'connection-export'}
   <ConnectionExportFixture />
 {:else if selectedPanel === 'mobile-configuration'}
@@ -125,7 +122,7 @@
     <Switch aria-label="测试开关" />
   </section>
   <div class="flex h-[650px] min-h-0 flex-col">
-    {#if selectedPanel === 'local-data'}<LocalDataFixture />{:else if selectedPanel === 'capabilities'}<CapabilitiesTab />{:else if selectedPanel === 'plugins'}<PluginsTab />{:else if selectedPanel === 'connections'}<ConnectionInspectorWorkspace />{:else if selectedPanel === 'nodes'}<NodesTab />{:else if selectedPanel === 'dns'}<DnsSettingsPanel />{:else if selectedPanel === 'url-test'}<UrlTestSettingsPanel />{:else if selectedPanel === 'runtime-network'}<RuntimeNetworkSettingsPanel />{:else if selectedPanel === 'tools'}<DiagnosticsPanel />{:else if selectedPanel === 'modules'}<ModuleDiagnosticsFixture />{:else if selectedPanel === 'settings' || selectedPanel === 'logs'}<SettingsLogsFixture />{:else if selectedPanel === 'mode-overview'}<ModeOverviewFixture />{:else if selectedPanel === 'overview'}<OverviewFixture />{:else if selectedPanel === 'profiles'}{#if new URLSearchParams(window.location.search).get('fixture') === 'profile-editor' && !new URLSearchParams(window.location.search).get('mode')?.startsWith('unified')}<ProfileMaterials />{:else}<ProfilesTab />{/if}{:else if selectedPanel === 'subscriptions'}<SubscriptionSources />{:else if selectedPanel === 'endpoint'}<LocalProxyEndpointPanel />{:else if selectedPanel === 'kernel'}<CoreConfigPanel />{:else if selectedPanel === 'kernel-card'}<KernelVersionCard />{:else if tunPanel}<TunSettingsPanel />{:else}<RulesTab />{/if}
+    {#if selectedPanel === 'local-data'}<LocalDataFixture />{:else if selectedPanel === 'capabilities'}<CapabilitiesTab />{:else if selectedPanel === 'plugins'}<PluginsTab />{:else if selectedPanel === 'connections'}<ConnectionInspectorWorkspace />{:else if selectedPanel === 'nodes'}<NodesTab />{:else if selectedPanel === 'dns'}<DnsSettingsPanel />{:else if selectedPanel === 'url-test'}<UrlTestSettingsPanel />{:else if selectedPanel === 'runtime-network'}<NetworkSettingsPanel />{:else if selectedPanel === 'tools'}<DiagnosticsPanel />{:else if selectedPanel === 'modules'}<ModuleDiagnosticsFixture />{:else if selectedPanel === 'settings' || selectedPanel === 'logs'}<SettingsLogsFixture />{:else if selectedPanel === 'mode-overview'}<ModeOverviewFixture />{:else if selectedPanel === 'overview'}<OverviewFixture />{:else if selectedPanel === 'profiles'}{#if new URLSearchParams(window.location.search).get('fixture') === 'profile-editor'}<ProfileMaterials />{:else}<ProfilesTab />{/if}{:else if selectedPanel === 'subscriptions'}<ProfilesTab />{:else if selectedPanel === 'endpoint'}<LocalProxyEndpointPanel />{:else if selectedPanel === 'kernel'}<CoreConfigPanel />{:else if selectedPanel === 'kernel-card'}<KernelVersionCard />{:else if tunPanel}<TunSettingsPanel />{:else}<RulesTab />{/if}
   </div>
   <output aria-label="保存结果">{saved}</output>
 </main>

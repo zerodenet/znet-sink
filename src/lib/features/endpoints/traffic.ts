@@ -1,7 +1,7 @@
 import type { NetworkEndpoint } from './types';
-import { formatRate } from '$lib/features/traffic/history';
+import { formatRate, type TrafficGapReason } from '$lib/features/traffic/history';
 
-export interface TrafficPoint { at: number; rx: number | null; tx: number | null }
+export interface TrafficPoint { at: number; rx: number | null; tx: number | null; gapReason?: TrafficGapReason }
 export interface EndpointTraffic {
   scope: string;
   source: 'inner' | 'outer' | null;
@@ -20,7 +20,7 @@ export function sampleEndpointTraffic(previous: EndpointTraffic | undefined, end
   const outerRx = counter(endpoint.counters.outer_rx_bytes);
   const outerTx = counter(endpoint.counters.outer_tx_bytes);
   const source = innerRx !== null || innerTx !== null ? 'inner' : outerRx !== null || outerTx !== null ? 'outer' : null;
-  const scope = JSON.stringify([endpoint.core_instance_id, endpoint.endpoint_id, endpoint.config_revision, endpoint.generation, source]);
+  const scope = JSON.stringify([endpoint.core_instance_id, endpoint.endpoint_id, endpoint.generation, source]);
   const history: EndpointTraffic = previous?.scope === scope ? previous : { scope, source, baseline: null, points: [] };
   const at = endpoint.observed_at_unix_ms;
   if (!Number.isSafeInteger(at) || at <= 0 || (history.baseline && at <= history.baseline.at)) return history;
@@ -30,20 +30,38 @@ export function sampleEndpointTraffic(previous: EndpointTraffic | undefined, end
   const rate = (current: number | null, before: number | null | undefined) =>
     elapsed > 0 && elapsed <= MAX_SAMPLE_GAP_MS && current !== null && before != null && current >= before
       ? (current - before) * 1000 / elapsed : null;
-  const point = { at, rx: rate(rx, history.baseline?.rx), tx: rate(tx, history.baseline?.tx) };
+  const rxRate = rate(rx, history.baseline?.rx);
+  const txRate = rate(tx, history.baseline?.tx);
+  const hasRate = rxRate !== null || txRate !== null;
+  const gapReason: TrafficGapReason | undefined = hasRate
+    ? undefined
+    : previous && previous.scope !== scope
+      ? 'generation_changed'
+      : !history.baseline
+        ? 'baseline'
+        : elapsed > MAX_SAMPLE_GAP_MS
+          ? 'sampling_gap'
+          : (rx !== null && history.baseline.rx != null && rx < history.baseline.rx)
+            || (tx !== null && history.baseline.tx != null && tx < history.baseline.tx)
+            ? 'counter_reset'
+            : 'counter_missing';
+  const point: TrafficPoint = { at, rx: rxRate, tx: txRate, ...(gapReason ? { gapReason } : {}) };
   return { scope, source, baseline: { at, rx, tx }, points: [...history.points, point].filter(point => at - point.at <= TRAFFIC_WINDOW_MS).slice(-121) };
 }
 
 export function trafficPaths(points: TrafficPoint[], key: 'rx' | 'tx', ceiling: number): string {
   const end = points.at(-1)?.at ?? 0;
   let open = false;
-  return points.map(point => {
+  return points.map((point, index) => {
     const rate = point[key];
     if (rate === null) { open = false; return ''; }
     const x = Math.max(0, 300 - (end - point.at) / TRAFFIC_WINDOW_MS * 300);
     const y = 57 - Math.min(1, rate / ceiling) * 48;
-    const command = `${open ? 'L' : 'M'}${x.toFixed(2)},${y.toFixed(2)}`;
-    open = true;
+    const isolated = !open && (points[index + 1]?.[key] ?? null) === null;
+    const command = isolated
+      ? `M${Math.max(0, x - 1).toFixed(2)},${y.toFixed(2)} L${Math.min(300, x + 1).toFixed(2)},${y.toFixed(2)}`
+      : `${open ? 'L' : 'M'}${x.toFixed(2)},${y.toFixed(2)}`;
+    open = !isolated;
     return command;
   }).join(' ');
 }

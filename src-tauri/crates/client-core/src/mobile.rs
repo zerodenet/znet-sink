@@ -168,6 +168,7 @@ pub fn is_desktop_only_command(command: &str) -> bool {
                 | "gui_tun_recover"
                 | "core_download_latest"
                 | "kernel_install_version"
+                | "kernel_switch_executable"
                 | "platform_open_path"
                 | "platform_reveal_path"
                 // Mobile guests use reviewed document channels, not raw

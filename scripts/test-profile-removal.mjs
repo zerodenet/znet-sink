@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { RemovalSession } from '../src/lib/features/profile-removal/session.ts';
 import { removalInput } from '../src/lib/features/profile-removal/types.ts';
-import { createRemovalGateway } from '../src/lib/features/profile-removal/gateway.ts';
 const preview=()=>({targetId:'target',targetName:'source',targetVersion:'18446744073709551615',active:true,sourceType:'subscription',guard:'digest',subscriptions:[{id:'sub',name:'related'}],replacements:[{id:'first',name:'first',reason:null},{id:'chosen',name:'chosen',reason:null},{id:'managed',name:'plugin',reason:'protected'}],runtime:{state:'running',coreInstanceId:'core-a',configRevision:'18446744073709551615',managedPid:2},blockedReason:null,pending:false,overrideCount:1});
 const result=(changes={})=>({status:'confirmed',message:'confirmed',removedId:'target',replacementId:'chosen',runtimeStopped:false,...changes});
 const deferred=()=>{let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve};};
@@ -48,13 +47,12 @@ test('persistent pending preview forces reconcile; proven not-deleted requires f
  let commits=0;g.commit=async()=>{commits++;return result();};await s.commit({kind:'stop'});assert.equal(commits,0);
  g.preview=async()=>preview();g.reconcile=async()=>result({status:'not_deleted',removedId:null});await s.reconcile();assert.equal(s.view.unconfirmed,false);assert.equal(s.view.result.status,'not_deleted');assert.equal(commits,0);
 });
-test('shared change signals fire only for authoritative matching deletion receipts',async()=>{
- let signals=0,response=result();const calls=[];const gateway=createRemovalGateway(async(command,args)=>{calls.push({command,args});return response;},()=>signals++);
- const input=removalInput(preview(),{kind:'replace',replacementId:'chosen'});await gateway.commit(input);assert.equal(signals,1);
- response=result({status:'unconfirmed',removedId:null});await gateway.commit(input);assert.equal(signals,1);
- response=result({replacementId:'first'});await gateway.commit(input);assert.equal(signals,1);
- response=result({removedId:'other'});await gateway.reconcile('target');assert.equal(signals,1);
- response=result();await gateway.reconcile('target');assert.equal(signals,2);assert.equal(calls.at(-1).command,'profile_removal_reconcile');
+test('a read-only reconciliation with no bound receipt cannot publish deletion success',async()=>{
+ const {s,g,removed}=setup();await s.open('target');
+ g.commit=async()=>{throw {code:'config_apply_uncertain'};};
+ g.reconcile=async()=>result({status:'unconfirmed', removedId:null, replacementId:null});
+ await s.commit({kind:'replace',replacementId:'chosen'}); await s.reconcile();
+ assert.equal(s.view.unconfirmed,true); assert.equal(removed.length,0);
 });
 test('version or scope conflict invalidates the old confirmation until a new preview',async()=>{
  const {s,g}=setup();await s.open('target');let calls=0;g.commit=async()=>{calls++;throw {code:'conflict',message:'source changed'};};await s.commit({kind:'stop'});assert.equal(s.view.preview,null);await s.commit({kind:'stop'});assert.equal(calls,1);assert.equal(s.view.unconfirmed,false);

@@ -72,10 +72,8 @@ pub(crate) fn normalize_start_request(
             .count()
             .max(1);
         let (core_timeout_ms, concurrency) = {
-            let configs = common::lock(state.proxy_configs(), "proxy_config")?;
-            let runtime = configs
-                .iter()
-                .find(|profile| profile.active)
+            let active = state.get_active_proxy_config()?;
+            let runtime = active.as_ref()
                 .and_then(|profile| profile.content.as_ref())
                 .and_then(|content| content.get("runtime"))
                 .unwrap_or(&serde_json::Value::Null);
@@ -122,10 +120,9 @@ pub(crate) fn normalize_start_request(
         return Ok((request, None));
     }
 
-    let active_content = common::lock(state.proxy_configs(), "proxy_config")?
-        .iter()
-        .find(|profile| profile.active)
-        .and_then(|profile| profile.content.clone());
+    let active_content = state
+        .get_active_proxy_config()?
+        .and_then(|profile| profile.content);
     let adapter = ZeroAdapter::new();
     let groups = active_content
         .as_ref()
@@ -184,6 +181,7 @@ fn normalize_outbound_probe_failure(
     raw_message: Option<&str>,
     fallback_error_code: Option<&str>,
 ) -> OutboundProbeFailure {
+    use crate::client_core::{classify_probe_failure, ProbeFailureKind};
     let raw_message = raw_message
         .map(str::trim)
         .filter(|message| !message.is_empty());
@@ -203,9 +201,23 @@ fn normalize_outbound_probe_failure(
         };
     }
 
-    OutboundProbeFailure {
-        client_error_code: fallback_error_code.unwrap_or("probe_failed").to_string(),
-        client_message: raw_message.unwrap_or("节点延迟测速失败").to_string(),
+    match classify_probe_failure(fallback_error_code, raw_message) {
+        ProbeFailureKind::LocalRecovering => OutboundProbeFailure {
+            client_error_code: "probe_local_recovering".to_string(),
+            client_message: "本地组件恢复中，非远端节点离线".to_string(),
+        },
+        ProbeFailureKind::NotSubmitted => OutboundProbeFailure {
+            client_error_code: "probe_not_submitted".to_string(),
+            client_message: "测速请求未提交至出站".to_string(),
+        },
+        ProbeFailureKind::Cancelled => OutboundProbeFailure {
+            client_error_code: "probe_cancelled".to_string(),
+            client_message: "测速已取消".to_string(),
+        },
+        ProbeFailureKind::RemoteUnreachable | ProbeFailureKind::Unknown => OutboundProbeFailure {
+            client_error_code: fallback_error_code.unwrap_or("probe_failed").to_string(),
+            client_message: raw_message.unwrap_or("节点延迟测速失败").to_string(),
+        },
     }
 }
 
@@ -287,10 +299,10 @@ async fn probe_single_with_transport(
     // Persist the normalized Zero response at the Rust boundary. This remains
     // observable even when the node page is closed or misses a Tauri event.
     let remaining = state
-        .get_client_probe_job(job_id)
-        .map(|job| {
+        .client_probe_job_deadline_at_unix_ms(job_id)
+        .map(|deadline_at_unix_ms| {
             std::time::Duration::from_millis(
-                job.deadline_at_unix_ms
+                deadline_at_unix_ms
                     .saturating_sub(common::now_unix_ms())
                     .max(1),
             )
@@ -873,8 +885,8 @@ pub fn spawn_probe_timeout(app_handle: AppHandle, job: &ProbeJobSnapshot) {
                 // Keep the deadline as a final guard for an unfinished ledger.
                 if app_handle.state::<AppState>().get_client_probe_job(job_id)
                     .is_none_or(|job| job.state.is_terminal()) { return; }
-                let remaining = app_handle.state::<AppState>().get_client_probe_job(job_id)
-                    .map(|job| job.deadline_at_unix_ms.saturating_sub(common::now_unix_ms())).unwrap_or(0);
+                let remaining = app_handle.state::<AppState>().client_probe_job_deadline_at_unix_ms(job_id)
+                    .map(|deadline| deadline.saturating_sub(common::now_unix_ms())).unwrap_or(0);
                 tokio::time::sleep(std::time::Duration::from_millis(remaining)).await;
             },
             _=tokio::time::sleep(std::time::Duration::from_millis(wait_ms))=>{},
@@ -894,7 +906,7 @@ fn expire_job(app: &AppHandle, job_id: ProbeJobId) {
 fn default_ipc_options(
     state: &AppState,
 ) -> Result<Option<crate::models::core::CoreIpcOptions>, AppError> {
-    let config = common::lock(state.app_config(), "app_config")?.core.clone();
+    let config = state.get_app_config()?.core;
     Ok(Some(core_config::ipc_options_from_app_config(&config)))
 }
 

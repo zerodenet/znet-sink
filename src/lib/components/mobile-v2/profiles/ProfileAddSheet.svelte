@@ -24,6 +24,7 @@
 		MAX_PROFILE_NAME_LENGTH,
 		SUBSCRIPTION_USER_AGENT_PRESETS,
 	} from '$lib/features/mobile-v2/helpers';
+	import { MobileImportFileTooLarge, readMobileImportFile } from '$lib/features/mobile-v2/import-file';
 	import { mobileNav } from '$lib/features/mobile-v2/navigation.svelte';
 	import {
 		detectMobileImportSourceFormat,
@@ -439,19 +440,20 @@
 		clearFeedback();
 		clearPickedFile();
 		try {
-			const content = await file.text();
+			const selected = await readMobileImportFile(file);
 			if (seq !== fileSeq) return;
-			const sizeKb = Math.max(1, Math.round(file.size / 1024));
-			pickedFile = { name: file.name, content, sizeKb };
+			pickedFile = selected;
 			if (!localName.trim()) {
 				autoLocalName = clampProfileName(file.name.replace(/\.(yaml|yml|json|txt)$/i, ''));
 				localName = autoLocalName;
 			}
 			mobileApp.showToast('已选择文件', file.name);
-		} catch {
+		} catch (cause) {
 			if (seq !== fileSeq) return;
 			clearPickedFile();
-			submitError = '读取本地文件失败，请重新选择文件。';
+			submitError = cause instanceof MobileImportFileTooLarge
+				? cause.message
+				: '读取本地文件失败，请重新选择文件。';
 		}
 	}
 

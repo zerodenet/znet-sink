@@ -1,21 +1,25 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import { endpointTrafficTarget, endpointTrafficUnavailableReason, matchesEndpointTrafficTarget, type EndpointTrafficVisit } from '$lib/features/endpoints/traffic-navigation';
-  import { Network, MoreHorizontal, LoaderCircle, RotateCw, Info, ArrowDownToLine, ArrowUpFromLine, Cable, Boxes, Route, Pin, AlertTriangle, MapPin } from '@lucide/svelte';
+  import { Network, MoreHorizontal, LoaderCircle, RotateCw, Info, ArrowDownToLine, ArrowUpFromLine, Cable, Boxes, Route, Pin, AlertTriangle, MapPin, Pencil, Trash2, Globe } from '@lucide/svelte';
+  import * as SegmentedControl from '$lib/components/AppSegmentedControl';
   import EndpointObservationView from './EndpointObservationView.svelte';
   import EndpointDetailsView from './EndpointDetailsView.svelte';
+  import EndpointPolicyView from './EndpointPolicyView.svelte';
+  import type { EndpointPolicySummary } from '$lib/features/endpoints/library';
   import TrafficMiniChart from './TrafficMiniChart.svelte';
   import TrafficScopeDetails from './TrafficScopeDetails.svelte';
   import type { Observation } from '$lib/features/traffic/history';
   import EndpointTrafficChart from './EndpointTrafficChart.svelte';
   import { store } from '$lib/services/store.svelte';
   import { Button } from '$lib/components/ui/button';
+  import * as Tooltip from '$lib/components/ui/tooltip';
   import { getAppErrorMessage } from '$lib/services/core';
   import * as Dialog from '$lib/components/ui/dialog';
-  import { directionLabel, endpointStateLabel, operationReason, directionRequiresRestart, sourceRestoreReason, restorationUnresolved } from '$lib/features/endpoints/policy';
+  import { directionLabel, endpointRecoverySummary, endpointStateLabel, operationReason, directionRequiresRestart, sourceRestoreReason, restorationUnresolved } from '$lib/features/endpoints/policy';
   import type { EndpointTraffic } from '$lib/features/endpoints/traffic';
   import type { EndpointAction, EndpointCatalog, EndpointDetails, NetworkEndpoint, RestorationPlan, RestorationReceipt, RestoreMode } from '$lib/features/endpoints/types';
-  let { endpoint, catalog, disabled, onAction, onInspect, details = null, detailsError = null, inspecting = false, traffic, observation, observationAvailable = false, observationStale = false, pending = false, stale = false, onPreviewRestoration, onApplyRestoration, onReconcileRestoration, restoration = null, onTraffic, clientBinding, verifyCurrent, onUserInteraction }: {
+  let { endpoint, catalog, disabled, onAction, onInspect, details = null, detailsError = null, inspecting = false, traffic, observation, observationAvailable = false, observationStale = false, pending = false, stale = false, onPreviewRestoration, onApplyRestoration, onReconcileRestoration, restoration = null, onTraffic, clientBinding, verifyCurrent, onUserInteraction, onEditLocal, onDeleteLocal, localManagementDisabled = false, policySummary = null }: {
     verifyCurrent?: () => Promise<boolean>; onUserInteraction?: () => void;
     onTraffic?: (visit: EndpointTrafficVisit) => void; clientBinding?: string;
     endpoint: NetworkEndpoint; catalog: EndpointCatalog; disabled: boolean; details?: EndpointDetails | null; inspecting?: boolean;
@@ -28,6 +32,10 @@
     onApplyRestoration?: (plan:RestorationPlan,mode:RestoreMode)=>Promise<void>;
     onReconcileRestoration?: ()=>Promise<void>;
     restoration?: RestorationReceipt|null;
+    onEditLocal?: () => void;
+    onDeleteLocal?: () => void;
+    localManagementDisabled?: boolean;
+    policySummary?: EndpointPolicySummary | null;
   } = $props();
   let menuOpen = $state(false);
   let menuElement: HTMLDetailsElement | undefined = $state();
@@ -58,7 +66,16 @@
       showDetail(mode);
     } });
   }
-  let detailMode = $state<'protocol' | 'observation'>('protocol');
+  let detailMode = $state<'protocol' | 'observation' | 'policy'>('protocol');
+  const policyEntryLabel = $derived.by(() => {
+    if (!policySummary) return null;
+    const hasCapture = policySummary.captureCidrs.length > 0;
+    const hasDns = policySummary.dnsServers.length > 0 || policySummary.dnsDomains.length > 0;
+    if (hasCapture && hasDns) return '策略 · DNS';
+    if (hasDns) return 'DNS';
+    if (hasCapture) return '接管策略';
+    return null;
+  });
   const statisticsReason = $derived(endpointTrafficUnavailableReason(endpoint, stale, clientBinding));
   const stateAction = $derived<EndpointAction>({ operation: 'set_state', enabled: !endpoint.enabled });
   function directionAction(direction: 'inbound' | 'outbound'): EndpointAction {
@@ -91,18 +108,29 @@
   let restoreTarget = $state.raw<NetworkEndpoint | null>(null);
   const restartReason = $derived(operationReason(catalog, endpoint, { operation: 'restart' }));
   const addresses = $derived(catalog.configuredAddresses?.[endpoint.endpoint_id] ?? []);
+  const recoverySummary = $derived(endpointRecoverySummary(endpoint));
+  const isRecovering = $derived(!stale && recoverySummary !== null);
+  const healthMessage = $derived(endpoint.last_error?.message || (isRecovering ? recoverySummary : null) ||
+    (endpoint.health === 'degraded' ? '端点健康降级，内核未提供具体原因。' : endpoint.last_error ? '端点发生错误，内核未提供具体原因。' : null));
   function count(key: string) { return observationAvailable && observation ? observation.snapshot.activity[key] ?? '—' : endpoint.counters[key] == null ? '—' : String(endpoint.counters[key]); }
   function act(action: EndpointAction) { menuOpen = false; onAction(endpoint, action); }
-  function showDetail(mode: 'protocol' | 'observation') {
+  function showDetail(mode: 'protocol' | 'observation' | 'policy') {
     onUserInteraction?.();
     menuOpen = false; detailMode = mode; detailOpen = true;
     if (mode === 'protocol') onInspect(endpoint);
+  }
+  function switchDetailMode(next: string) {
+    if (next !== 'protocol' && next !== 'observation' && next !== 'policy') return;
+    detailMode = next;
+    if (next === 'protocol' && !details && !inspecting && endpoint.supported.operations.includes('details')) {
+      onInspect(endpoint);
+    }
   }
 </script>
 
 <article class="endpoint-card" aria-label={`端点 ${endpoint.tag}`}>
   <header>
-    <div class="identity"><div class="endpoint-icon"><Network size={20} /></div><div class="min-w-0"><h3>{endpoint.tag}</h3><span class="protocol">{endpoint.protocol}</span></div></div>
+    <div class="identity"><div class="endpoint-icon"><Network size={20} /></div><div class="min-w-0"><h3 title={endpoint.tag}>{endpoint.tag}</h3><span class="protocol">{endpoint.protocol}</span></div></div>
     <div class="header-tools">
       {#if pending}<LoaderCircle size={13} class="animate-spin" aria-label="正在应用" />{/if}
       {#if catalog.localOverrideIds.includes(endpoint.endpoint_id)}<span class="temporary" title="当前配置的本地覆盖；重启和订阅更新后保留"><Pin size={12} />本地</span>{/if}
@@ -119,12 +147,42 @@
           <div class="menu-divider"></div>
           <Button variant="ghost" size="sm" disabled={disabled || inspecting || !endpoint.supported.operations.includes('details')} aria-label="协议详情" onclick={() => showDetail('protocol')}><Network size={14} />协议详情</Button>
           <Button variant="ghost" size="sm" aria-label="观测详情" onclick={() => showDetail('observation')}><Info size={14} />观测详情</Button>
+          <Button variant="ghost" size="sm" aria-label="策略与 DNS" onclick={() => showDetail('policy')}><Globe size={14} />策略与 DNS</Button>
+          {#if onEditLocal || onDeleteLocal}
+            <div class="menu-divider"></div>
+            {#if onEditLocal}
+              <Button variant="ghost" size="sm" disabled={localManagementDisabled} aria-label="编辑本地端点" onclick={() => { menuOpen = false; onEditLocal(); }}><Pencil size={14} />编辑本地端点</Button>
+            {/if}
+            {#if onDeleteLocal}
+              <Button variant="ghost" size="sm" disabled={localManagementDisabled} aria-label="删除本地端点" onclick={() => { menuOpen = false; onDeleteLocal(); }}><Trash2 size={14} />删除本地端点</Button>
+            {/if}
+          {/if}
         </div>
       </details>
     </div>
   </header>
   <div class="local-addresses">{#if addresses.length}<MapPin size={12}/><span aria-label="本机隧道 IP" title={`本机隧道 IP（${stale ? '上次观测' : '当前配置值'}）：${addresses.join(' · ')}`}>{addresses.join(' · ')}</span>{/if}</div>
-  <div class="status-row"><span class="status" class:running={endpoint.state === 'running'} class:failed={endpoint.state === 'failed'}><i></i>{endpointStateLabel(endpoint)}</span><span class="health-indicator">{#if endpoint.last_error}<span role="alert" title={endpoint.last_error.message}><AlertTriangle size={13}/><span class="sr-only">{endpoint.last_error.message}</span></span>{:else if endpoint.health === 'degraded'}<AlertTriangle size={13} aria-label="健康降级" />{/if}</span><span class="effective" title="内核实际生效方向">{directionLabel(endpoint.effective)}</span></div>
+  <div class="status-row">
+    <span class="status" class:running={endpoint.state === 'running' && !stale && !isRecovering} class:recovering={isRecovering} class:failed={endpoint.state === 'failed'}><i></i>{endpoint.state === 'running' && stale ? '运行中 · 状态待同步' : endpointStateLabel(endpoint)}</span>
+    <span class="health-indicator">
+      {#if healthMessage}
+        {#if endpoint.last_error}<span role="alert" class="sr-only">{healthMessage}</span>{/if}
+        <Tooltip.Provider delayDuration={200}>
+          <Tooltip.Root>
+            <Tooltip.Trigger>
+              {#snippet child({ props })}
+                <Button {...props} variant="ghost" size="icon-xs" aria-label={`${endpoint.tag} 端点告警`}>
+                  <AlertTriangle class="text-destructive" aria-hidden="true" />
+                </Button>
+              {/snippet}
+            </Tooltip.Trigger>
+            <Tooltip.Content>{healthMessage}</Tooltip.Content>
+          </Tooltip.Root>
+        </Tooltip.Provider>
+      {/if}
+    </span>
+    <span class="effective" title="内核实际生效方向">{directionLabel(endpoint.effective)}</span>
+  </div>
   <div class="traffic-slot">
   {#if observationAvailable}
     <p class="observation-source">{#if observation?.snapshot.scope.kind === 'outbound' || observation?.snapshot.scope.kind === 'inbound'}<span title={`内核声明的${observation.snapshot.scope.kind === 'outbound' ? '出站' : '入站'} ${observation.snapshot.scope.tag} 统计；Inner 为内层流量，与 Flow、Outer 分开计量`}>{observation.snapshot.scope.kind === 'outbound' ? '出站' : '入站'} · Inner</span>{:else if !observation}暂无端点统计快照{/if}</p>
@@ -142,21 +200,41 @@
       <button data-slot="surface-button" role="checkbox" aria-checked={endpoint.allowed.inbound} class:active={endpoint.allowed.inbound} aria-label={`${endpoint.tag} 允许入站`} title={inboundReason ?? directionHint('inbound')} disabled={!endpoint.supported.directions.inbound || disabled || !!inboundReason} onclick={() => act(directionAction('inbound'))}><ArrowDownToLine size={14} />入站</button>
       <button data-slot="surface-button" role="checkbox" aria-checked={endpoint.allowed.outbound} class:active={endpoint.allowed.outbound} aria-label={`${endpoint.tag} 允许出站`} title={outboundReason ?? directionHint('outbound')} disabled={!endpoint.supported.directions.outbound || disabled || !!outboundReason} onclick={() => act(directionAction('outbound'))}><ArrowUpFromLine size={14} />出站</button>
     </div>
+    {#if policyEntryLabel}
+      <Button variant="ghost" size="xs" class="policy-entry" aria-label={`${endpoint.tag} 策略与 DNS`} title="查看此端点的接管网段、路由联动与 DNS 分流" onclick={() => showDetail('policy')}>
+        <Globe size={12} aria-hidden="true" />
+        <span>{policyEntryLabel}</span>
+      </Button>
+    {/if}
   </footer>
 </article>
 
 <Dialog.Root bind:open={detailOpen}>
   <Dialog.Content class="sm:max-w-[640px]">
-    <Dialog.Header><Dialog.Title>{endpoint.tag} · {detailMode === 'protocol' ? '协议详情' : '观测详情'}</Dialog.Title><Dialog.Description>{endpoint.protocol}</Dialog.Description></Dialog.Header>
+    <Dialog.Header>
+      <div class="detail-header-row">
+        <div>
+          <Dialog.Title>{endpoint.tag} · {detailMode === 'protocol' ? '协议详情' : detailMode === 'observation' ? '观测详情' : '策略与 DNS'}</Dialog.Title>
+          <Dialog.Description>{endpoint.protocol}</Dialog.Description>
+        </div>
+        <SegmentedControl.Root value={detailMode} onValueChange={switchDetailMode} aria-label="端点详情视图">
+          <SegmentedControl.Item value="protocol" disabled={disabled || !endpoint.supported.operations.includes('details')}>协议</SegmentedControl.Item>
+          <SegmentedControl.Item value="observation">观测</SegmentedControl.Item>
+          <SegmentedControl.Item value="policy">策略与 DNS</SegmentedControl.Item>
+        </SegmentedControl.Root>
+      </div>
+    </Dialog.Header>
     <Dialog.Body class="endpoint-details-body">
       {#if detailMode === 'protocol'}
         <section aria-label="端点协议详情">{#if details}<EndpointDetailsView snapshot={details} />{:else if detailsError}<p class="save-note failed" role="alert">{getAppErrorMessage(detailsError,'协议详情刷新失败')} 旧详情已隐藏，请重试。</p>{:else}<p class="save-note">{inspecting ? '正在读取…' : '暂无详情'}</p>{/if}</section>
+      {:else if detailMode === 'policy'}
+        <EndpointPolicyView endpointTag={endpoint.tag} {policySummary} {onEditLocal} onClose={() => { detailOpen = false; }} />
       {:else}
         {#if observationAvailable}{#if observation}<TrafficScopeDetails {observation} stale={stale || observationStale}/>{:else}<p class="save-note">此端点暂无统计快照</p>{/if}{:else}<EndpointObservationView {endpoint} />{/if}
       {/if}
-      {#if onTraffic && statisticsReason}<p class="save-note" role="status">{statisticsReason}</p>{/if}
+      {#if detailMode !== 'policy' && onTraffic && statisticsReason}<p class="save-note" role="status">{statisticsReason}</p>{/if}
     </Dialog.Body>
-    {#if onTraffic}<Dialog.Footer><Button disabled={!!statisticsReason} title={statisticsReason ?? '查看真实登记的统计范围'} onclick={openStatistics}>查看此端点统计</Button></Dialog.Footer>{/if}
+    {#if detailMode !== 'policy' && onTraffic}<Dialog.Footer><Button disabled={!!statisticsReason} title={statisticsReason ?? '查看真实登记的统计范围'} onclick={openStatistics}>查看此端点统计</Button></Dialog.Footer>{/if}
   </Dialog.Content>
 </Dialog.Root>
 
@@ -173,17 +251,19 @@
   .power-switch>span { display:block; width:12px; height:12px; border-radius:50%; background:white; box-shadow:0 1px 2px #0002; transition:transform .15s; }
   .power-switch[aria-checked=true] { background:var(--success,#16a34a); } .power-switch[aria-checked=true]>span { transform:translateX(14px); } .power-switch:disabled { opacity:.45; cursor:default; }
   .power-switch:focus-visible,summary:focus-visible { outline:2px solid var(--ring); outline-offset:3px; } .temporary { gap:3px; font-size:10px; color:var(--muted-foreground); white-space:nowrap; }
-  .status-row { gap:8px; margin-top:14px; font-size:11px; color:var(--muted-foreground); } .status { gap:5px; } .status i { width:6px; height:6px; border-radius:50%; background:var(--muted-foreground); } .running i { background:var(--success,#16a34a); } .failed i { background:var(--destructive); } .effective { margin-left:auto; }
+  .status-row { gap:8px; margin-top:14px; font-size:11px; color:var(--muted-foreground); } .status { gap:5px; } .status i { width:6px; height:6px; border-radius:50%; background:var(--muted-foreground); } .running i { background:var(--success,#16a34a); } .recovering i { background:var(--warning,#d97706); } .failed i { background:var(--destructive); } .effective { margin-left:auto; }
   .connections { gap:16px; font-size:11px; color:var(--muted-foreground); margin:1px 0 14px; } .connections>span { gap:5px; font-variant-numeric:tabular-nums; }
   .activity-count { display:inline-block; min-width:3ch; text-align:right; }
   .local-addresses { display:flex; align-items:center; gap:5px; margin-top:10px; height:17px; color:var(--muted-foreground); font-size:11px; }
   .local-addresses :global(svg) { flex-shrink:0; }
-  .local-addresses>span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--font-mono); }
+  .local-addresses>span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family:var(--font-mono); user-select:text; }
   .observation-source { height:16px; font-size:10px; color:var(--muted-foreground); margin-top:8px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .traffic-slot { height:140px; display:flex; flex-direction:column; justify-content:center; }
-  .health-indicator { width:13px; flex-shrink:0; color:var(--destructive); }
-  :global(.endpoint-details-body) { height:min(440px,60vh); flex-shrink:0; scrollbar-gutter:stable; }
+  .health-indicator { display:inline-flex; width:26px; height:26px; flex-shrink:0; align-items:center; }
+  :global(.endpoint-details-body) { height:min(440px,60vh); flex-shrink:0; }
   footer { border-top:1px solid var(--border); padding-top:12px; justify-content:space-between; gap:10px; } .directions { gap:6px; } .directions>button { position:relative; gap:5px; padding:5px 9px; border-radius:6px; border:1px solid transparent; font-size:11px; font-weight:500; color:var(--muted-foreground); cursor:pointer; background:var(--muted); transition:background .12s ease, border-color .12s ease, color .12s ease; }
+  :global(.policy-entry) { gap:4px; color:var(--muted-foreground); font-size:11px; }
+  .detail-header-row { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; flex-wrap:wrap; padding-right:24px; }
   .directions>button.active { color:var(--accent-foreground); background:var(--accent); border-color:color-mix(in srgb,var(--ring) 28%,transparent); } .directions>button:focus-visible { outline:2px solid var(--ring); } .directions>button:disabled { opacity:.45; cursor:default; }
   .options { position:relative; } summary { display:flex; padding:4px; list-style:none; cursor:pointer; color:var(--muted-foreground); border-radius:6px; } summary::-webkit-details-marker { display:none; } summary:hover { background:var(--muted); }
   .option-menu { position:absolute; right:0; top:30px; z-index:20; min-width:165px; display:flex; flex-direction:column; padding:5px; gap:2px; background:var(--popover); border:1px solid var(--border); border-radius:9px; box-shadow:0 6px 20px #0002; }
