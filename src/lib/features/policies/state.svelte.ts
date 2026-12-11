@@ -125,7 +125,7 @@ export class PolicyState {
         tag: member.tag,
         type: member.type ?? previous?.type ?? 'unknown',
         alive: member.alive,
-        delayMs: member.alive === false ? undefined : member.delayMs,
+        delayMs: member.alive === false ? null : (member.delayMs ?? null),
         lastCheckedUnixMs: checked,
         lastError: member.alive === true ? undefined : member.lastError,
         failureKind: member.alive === true ? undefined : member.failureKind,

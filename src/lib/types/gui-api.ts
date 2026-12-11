@@ -330,7 +330,8 @@ export interface ConfigProxyNode {
 export interface PolicyOutbound {
   tag: string;
   type: string;
-  delayMs?: number;
+  /** Host serializes an unmeasured latency as null. */
+  delayMs?: number | null;
   alive?: boolean;
   lastCheckedUnixMs?: number;
   lastError?: string;

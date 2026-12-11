@@ -6,6 +6,7 @@ import ts from 'typescript';
 function harness(reply, failure) {
   const calls = [];
   const changes = [];
+  const listeners = new Map();
   let tunWrites = 0;
   const outcome = {};
   const compiled = ts.transpileModule(
@@ -20,6 +21,12 @@ function harness(reply, failure) {
         calls.push([command, args]);
         if (failure) throw failure;
         return typeof reply === 'function' ? reply(command, args) : reply;
+      },
+    },
+    '@tauri-apps/api/event': {
+      listen: async (event, handler) => {
+        listeners.set(event, handler);
+        return () => { listeners.delete(event); };
       },
     },
     './core-events.svelte': { coreEvents: { stop: async () => {}, start: async () => {} } },
@@ -38,14 +45,27 @@ function harness(reply, failure) {
     assert.ok(name in deps, `unexpected dependency: ${name}`);
     return deps[name];
   }, exports);
-  return { service: exports, calls, changes, tunWrites: () => tunWrites };
+  return { service: exports, calls, changes, listeners, tunWrites: () => tunWrites };
 }
+
+test('subscription progress is scoped to the request and can be unsubscribed', async () => {
+  const h = harness();
+  const progress = [];
+  const unlisten = await h.service.listenSubscriptionConfigProgress('mine', (event) => progress.push(event));
+  const event = 'proxy-configs:sync-progress';
+  const payload = { requestId: 'mine', configId: 'cfg-1', stage: 'saving_config' };
+  h.listeners.get(event)({ payload: { ...payload, requestId: 'other' } });
+  h.listeners.get(event)({ payload });
+  assert.deepEqual(progress, [payload]);
+  unlisten();
+  assert.equal(h.listeners.has(event), false);
+});
 
 test('subscription sync uses unified proxy_config_sync_subscription without frontend TUN reconcile', async () => {
   const reply = { config: { id: 'cfg-1' }, contentUpdated: true, ruleSetsUpdated: 0, applyOutcome: null };
   const h = harness(reply);
-  assert.equal(await h.service.syncSubscriptionConfig('cfg-1'), reply);
-  assert.deepEqual(h.calls, [['proxy_config_sync_subscription', { id: 'cfg-1' }]]);
+  assert.equal(await h.service.syncSubscriptionConfig('cfg-1', 'sync-1'), reply);
+  assert.deepEqual(h.calls, [['proxy_config_sync_subscription', { id: 'cfg-1', requestId: 'sync-1' }]]);
   assert.equal(h.tunWrites(), 0);
   assert.deepEqual(h.changes, [['profiles', false], ['rules']]);
 });
