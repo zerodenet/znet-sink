@@ -8,6 +8,8 @@ import java.util.concurrent.BlockingQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -35,6 +37,9 @@ internal object NativeVpnPolicy {
     const val VPN_COMMAND_WORKER_THREADS = 8
     const val VPN_PROBE_WORKER_THREADS = 24
     const val VPN_PROBE_QUEUE_CAPACITY = 24
+    const val NETWORK_CHANGE_DEBOUNCE_MS = 200L
+    const val NETWORK_CHANGE_MAX_DELAY_MS = 500L
+    const val NETWORK_SWITCH_TRACE_CAPACITY = 64
     const val VPN_OUTBOUND_PROBE_METHOD = "diagnostics.probe_outbound"
     const val VPN_PREPARE_HARD_TIMEOUT_SECONDS = 300L
     const val VPN_PREPARE_RESUME_RECONCILE_MS = 1000L
@@ -84,7 +89,425 @@ internal object NativeVpnPolicy {
             threads, threads, 0L, TimeUnit.MILLISECONDS, queue,
             { runnable -> Thread(runnable, name).apply { isDaemon = true } },
             ThreadPoolExecutor.AbortPolicy(),
+        ).apply {
+            if (allowCoreTimeout && keepAliveSeconds > 0L) {
+                allowCoreThreadTimeOut(true)
+            }
+        }
+    }
+
+    /**
+     * Pure JVM-testable physical upstream network fingerprint & debounce coalescer (P2-07).
+     *
+     * Rules:
+     * - Tracks each physical (non-VPN, internet-capable) network by its `networkHandle`.
+     * - VPN networks (`notVpn == false`) and non-internet networks are ignored/removed.
+     * - Selects one authoritative primary upstream deterministically (validated > unvalidated,
+     *   Ethernet > Wi-Fi > Cellular > Other, sticky tie-break on current primary handle) so
+     *   standby secondary network callbacks or drops never trigger false notifications.
+     * - Same-handle changes to interface, default routes, address families, or DNS servers
+     *   change the fingerprint and emit exactly one debounced notification.
+     * - Bursts within `debounceMs` (200ms) coalesce into at most one notification; transient
+     *   bounces back to the last notified fingerprint emit zero notifications.
+     */
+    data class PhysicalNetworkFingerprint(
+        val handle: Long,
+        val interfaceName: String?,
+        val defaultRoutes: Set<String>,
+        val addressFamilies: Set<String>,
+        val dnsServers: Set<String>,
+    )
+
+    data class PhysicalNetworkSnapshot(
+        val handle: Long,
+        val hasInternet: Boolean,
+        val notVpn: Boolean,
+        val validated: Boolean,
+        val transportRank: Int,
+        val interfaceName: String? = null,
+        val defaultRoutes: Set<String> = emptySet(),
+        val addressFamilies: Set<String> = emptySet(),
+        val dnsServers: Set<String> = emptySet(),
+    ) {
+        fun isEligiblePhysical(): Boolean = hasInternet && notVpn
+
+        fun fingerprint(): PhysicalNetworkFingerprint = PhysicalNetworkFingerprint(
+            handle = handle,
+            interfaceName = interfaceName?.takeIf { it.isNotBlank() },
+            defaultRoutes = defaultRoutes,
+            addressFamilies = addressFamilies,
+            dnsServers = dnsServers,
         )
+    }
+
+    interface DebounceHandle {
+        fun cancel()
+    }
+
+    fun interface DebounceScheduler {
+        fun schedule(delayMs: Long, action: () -> Unit): DebounceHandle
+    }
+
+    class ExecutorDebounceScheduler(
+        private val executor: ScheduledExecutorService,
+    ) : DebounceScheduler {
+        override fun schedule(delayMs: Long, action: () -> Unit): DebounceHandle {
+            val future: ScheduledFuture<*> = executor.schedule(action, delayMs, TimeUnit.MILLISECONDS)
+            return object : DebounceHandle {
+                override fun cancel() {
+                    future.cancel(false)
+                }
+            }
+        }
+    }
+
+    enum class NetworkChangeTrigger(val wireName: String) {
+        PRIMARY_LOST_FAST_PATH("primary_lost_fast_path"),
+        MAX_DELAY_CAP("max_delay_cap"),
+        DEBOUNCED("debounced"),
+    }
+
+    data class NetworkChangeDispatch(
+        val trigger: NetworkChangeTrigger,
+        val fastPath: Boolean,
+        val eventElapsedNs: Long,
+        val primaryHandle: Long?,
+    )
+
+    data class NetworkSwitchTraceSample(
+        val eventElapsedNs: Long,
+        val notifyElapsedNs: Long,
+        val ackElapsedNs: Long,
+        val networkGeneration: Long,
+        val trigger: NetworkChangeTrigger,
+        val primaryHandle: Long?,
+    ) {
+        val eventToNotifyNs: Long get() = (notifyElapsedNs - eventElapsedNs).coerceAtLeast(0L)
+        val notifyToAckNs: Long get() = (ackElapsedNs - notifyElapsedNs).coerceAtLeast(0L)
+        val eventToAckNs: Long get() = (ackElapsedNs - eventElapsedNs).coerceAtLeast(0L)
+
+        /** Backward-compatible nativeCommand JSON payload with `event_elapsed_ns` for N0 trace alignment. */
+        fun toNativeCommandJson(): String {
+            val handlePart = primaryHandle?.toString() ?: "null"
+            return """{"method":"diagnostics.net_switch_trace","event_elapsed_ns":$eventElapsedNs,"params":{"event_elapsed_ns":$eventElapsedNs,"notify_elapsed_ns":$notifyElapsedNs,"ack_elapsed_ns":$ackElapsedNs,"event_to_notify_ns":$eventToNotifyNs,"notify_to_ack_ns":$notifyToAckNs,"event_to_ack_ns":$eventToAckNs,"network_generation":$networkGeneration,"fast_path":${trigger == NetworkChangeTrigger.PRIMARY_LOST_FAST_PATH},"trigger":"${trigger.wireName}","primary_handle":$handlePart}}"""
+        }
+    }
+
+    /** Bounded zero-I/O in-memory ring buffer for network switch trace samples. */
+    class NetworkSwitchTraceBuffer(private val capacity: Int = NETWORK_SWITCH_TRACE_CAPACITY) {
+        private val lock = Any()
+        private val ring = ArrayDeque<NetworkSwitchTraceSample>(capacity)
+
+        fun record(sample: NetworkSwitchTraceSample) {
+            synchronized(lock) {
+                while (ring.size >= capacity) {
+                    ring.removeFirst()
+                }
+                ring.addLast(sample)
+            }
+        }
+
+        fun snapshot(): List<NetworkSwitchTraceSample> = synchronized(lock) { ring.toList() }
+
+        fun clear() = synchronized(lock) { ring.clear() }
+    }
+
+    class NetworkChangeCoalescer(
+        private val debounceMs: Long = NETWORK_CHANGE_DEBOUNCE_MS,
+        private val maxDelayMs: Long = NETWORK_CHANGE_MAX_DELAY_MS,
+        private val scheduler: DebounceScheduler,
+        private val nowNs: () -> Long = { System.nanoTime() },
+        private val onNetworkChangedWithDetail: (NetworkChangeDispatch) -> Unit,
+    ) {
+        constructor(
+            debounceMs: Long = NETWORK_CHANGE_DEBOUNCE_MS,
+            scheduler: DebounceScheduler,
+            onNetworkChanged: () -> Unit,
+        ) : this(
+            debounceMs = debounceMs,
+            maxDelayMs = NETWORK_CHANGE_MAX_DELAY_MS,
+            scheduler = scheduler,
+            nowNs = { System.nanoTime() },
+            onNetworkChangedWithDetail = { onNetworkChanged() },
+        )
+
+        private val lock = Any()
+        private val tracked = LinkedHashMap<Long, PhysicalNetworkSnapshot>()
+        private var currentPrimaryHandle: Long? = null
+        private var baselineEstablished: Boolean = false
+        private var lastNotifiedFingerprint: PhysicalNetworkFingerprint? = null
+        private var confirmedPrimaryLost: Boolean = false
+        private var batchStartNs: Long? = null
+        private var batchEventElapsedNs: Long? = null
+        private var pendingTask: DebounceHandle? = null
+        private var closed: Boolean = false
+
+        fun seedBaseline(initialNetworks: Collection<PhysicalNetworkSnapshot>) {
+            synchronized(lock) {
+                if (closed) return
+                tracked.clear()
+                for (net in initialNetworks) {
+                    if (net.isEligiblePhysical()) {
+                        tracked[net.handle] = net
+                    }
+                }
+                val primary = selectPrimaryLocked()
+                currentPrimaryHandle = primary?.handle
+                lastNotifiedFingerprint = primary?.fingerprint()
+                baselineEstablished = primary != null
+                confirmedPrimaryLost = false
+                batchStartNs = null
+                batchEventElapsedNs = null
+                pendingTask?.cancel()
+                pendingTask = null
+            }
+        }
+
+        fun onCapabilitiesUpdated(
+            handle: Long,
+            hasInternet: Boolean,
+            notVpn: Boolean,
+            validated: Boolean,
+            transportRank: Int,
+            eventElapsedNs: Long = nowNs(),
+        ) {
+            val dispatch = synchronized(lock) {
+                if (closed) return
+                if (!hasInternet || !notVpn) {
+                    val wasPrimary = handle == currentPrimaryHandle || handle == lastNotifiedFingerprint?.handle
+                    if (tracked.remove(handle) != null) {
+                        return@synchronized evaluateLocked(primaryLost = wasPrimary, eventElapsedNs = eventElapsedNs)
+                    }
+                    return
+                }
+                val existing = tracked[handle]
+                tracked[handle] = if (existing != null) {
+                    existing.copy(
+                        hasInternet = true,
+                        notVpn = true,
+                        validated = validated,
+                        transportRank = transportRank,
+                    )
+                } else {
+                    PhysicalNetworkSnapshot(
+                        handle = handle,
+                        hasInternet = true,
+                        notVpn = true,
+                        validated = validated,
+                        transportRank = transportRank,
+                    )
+                }
+                evaluateLocked(primaryLost = false, eventElapsedNs = eventElapsedNs)
+            }
+            dispatch?.let(onNetworkChangedWithDetail)
+        }
+
+        fun onLinkPropertiesUpdated(
+            handle: Long,
+            interfaceName: String?,
+            defaultRoutes: Set<String>,
+            addressFamilies: Set<String>,
+            dnsServers: Set<String>,
+            hasInternet: Boolean = true,
+            notVpn: Boolean = true,
+            validated: Boolean? = null,
+            transportRank: Int? = null,
+            eventElapsedNs: Long = nowNs(),
+        ) {
+            val dispatch = synchronized(lock) {
+                if (closed) return
+                if (!hasInternet || !notVpn) {
+                    val wasPrimary = handle == currentPrimaryHandle || handle == lastNotifiedFingerprint?.handle
+                    if (tracked.remove(handle) != null) {
+                        return@synchronized evaluateLocked(primaryLost = wasPrimary, eventElapsedNs = eventElapsedNs)
+                    }
+                    return
+                }
+                val existing = tracked[handle]
+                tracked[handle] = PhysicalNetworkSnapshot(
+                    handle = handle,
+                    hasInternet = true,
+                    notVpn = true,
+                    validated = validated ?: existing?.validated ?: false,
+                    transportRank = transportRank ?: existing?.transportRank ?: 0,
+                    interfaceName = interfaceName,
+                    defaultRoutes = defaultRoutes.toSet(),
+                    addressFamilies = addressFamilies.toSet(),
+                    dnsServers = dnsServers.toSet(),
+                )
+                evaluateLocked(primaryLost = false, eventElapsedNs = eventElapsedNs)
+            }
+            dispatch?.let(onNetworkChangedWithDetail)
+        }
+
+        fun onNetworkLost(handle: Long, eventElapsedNs: Long = nowNs()) {
+            val dispatch = synchronized(lock) {
+                if (closed) return
+                val wasPrimary = handle == currentPrimaryHandle || handle == lastNotifiedFingerprint?.handle
+                if (tracked.remove(handle) == null) return
+                evaluateLocked(primaryLost = wasPrimary, eventElapsedNs = eventElapsedNs)
+            }
+            dispatch?.let(onNetworkChangedWithDetail)
+        }
+
+        fun reset() {
+            synchronized(lock) {
+                closed = true
+                tracked.clear()
+                currentPrimaryHandle = null
+                baselineEstablished = false
+                lastNotifiedFingerprint = null
+                confirmedPrimaryLost = false
+                batchStartNs = null
+                batchEventElapsedNs = null
+                pendingTask?.cancel()
+                pendingTask = null
+            }
+        }
+
+        private fun selectPrimaryLocked(): PhysicalNetworkSnapshot? {
+            var best: PhysicalNetworkSnapshot? = null
+            for (candidate in tracked.values) {
+                if (!candidate.isEligiblePhysical()) continue
+                if (best == null) {
+                    best = candidate
+                    continue
+                }
+                val cmp = comparePriorityLocked(candidate, best)
+                if (cmp > 0) {
+                    best = candidate
+                }
+            }
+            return best
+        }
+
+        private fun comparePriorityLocked(
+            a: PhysicalNetworkSnapshot,
+            b: PhysicalNetworkSnapshot,
+        ): Int {
+            if (a.validated != b.validated) return if (a.validated) 1 else -1
+            if (a.transportRank != b.transportRank) return a.transportRank.compareTo(b.transportRank)
+            if (a.handle == currentPrimaryHandle && b.handle != currentPrimaryHandle) return 1
+            if (b.handle == currentPrimaryHandle && a.handle != currentPrimaryHandle) return -1
+            return a.handle.compareTo(b.handle)
+        }
+
+        private fun evaluateLocked(
+            primaryLost: Boolean,
+            eventElapsedNs: Long,
+        ): NetworkChangeDispatch? {
+            val primary = selectPrimaryLocked()
+            currentPrimaryHandle = primary?.handle
+            val nextFingerprint = primary?.fingerprint()
+
+            if (!baselineEstablished) {
+                if (nextFingerprint != null) {
+                    lastNotifiedFingerprint = nextFingerprint
+                    baselineEstablished = true
+                }
+                return null
+            }
+
+            if (primaryLost) {
+                confirmedPrimaryLost = true
+            }
+
+            if (nextFingerprint == lastNotifiedFingerprint) {
+                pendingTask?.cancel()
+                pendingTask = null
+                batchStartNs = null
+                batchEventElapsedNs = null
+                if (nextFingerprint != null) {
+                    confirmedPrimaryLost = false
+                }
+                return null
+            }
+
+            // Fast path: confirmed primary network lost (or recovering from offline) and
+            // an eligible non-VPN Internet primary is already available -> bypass debounce.
+            if ((confirmedPrimaryLost || lastNotifiedFingerprint == null) &&
+                primary != null &&
+                primary.isEligiblePhysical()
+            ) {
+                pendingTask?.cancel()
+                pendingTask = null
+                val dispatchEventNs = if (primaryLost) {
+                    eventElapsedNs
+                } else {
+                    batchEventElapsedNs ?: eventElapsedNs
+                }
+                batchStartNs = null
+                batchEventElapsedNs = null
+                confirmedPrimaryLost = false
+                lastNotifiedFingerprint = nextFingerprint
+                return NetworkChangeDispatch(
+                    trigger = NetworkChangeTrigger.PRIMARY_LOST_FAST_PATH,
+                    fastPath = true,
+                    eventElapsedNs = dispatchEventNs,
+                    primaryHandle = primary.handle,
+                )
+            }
+
+            val now = nowNs()
+            val startedNs = batchStartNs ?: now.also {
+                batchStartNs = it
+                batchEventElapsedNs = eventElapsedNs
+            }
+            val elapsedMs = ((now - startedNs).coerceAtLeast(0L)) / 1_000_000L
+            val remainingMs = (maxDelayMs - elapsedMs).coerceAtLeast(0L)
+            val effectiveDelayMs = minOf(debounceMs, remainingMs)
+
+            if (effectiveDelayMs <= 0L) {
+                pendingTask?.cancel()
+                pendingTask = null
+                val dispatchEventNs = batchEventElapsedNs ?: eventElapsedNs
+                batchStartNs = null
+                batchEventElapsedNs = null
+                if (nextFingerprint != null) {
+                    confirmedPrimaryLost = false
+                }
+                lastNotifiedFingerprint = nextFingerprint
+                return NetworkChangeDispatch(
+                    trigger = NetworkChangeTrigger.MAX_DELAY_CAP,
+                    fastPath = false,
+                    eventElapsedNs = dispatchEventNs,
+                    primaryHandle = primary?.handle,
+                )
+            }
+
+            val cappedTrigger = if (effectiveDelayMs < debounceMs) {
+                NetworkChangeTrigger.MAX_DELAY_CAP
+            } else {
+                NetworkChangeTrigger.DEBOUNCED
+            }
+            pendingTask?.cancel()
+            pendingTask = scheduler.schedule(effectiveDelayMs) {
+                var dispatch: NetworkChangeDispatch? = null
+                synchronized(lock) {
+                    if (closed) return@synchronized
+                    pendingTask = null
+                    val currentPrimary = selectPrimaryLocked()
+                    val current = currentPrimary?.fingerprint()
+                    val dispatchEventNs = batchEventElapsedNs ?: nowNs()
+                    batchStartNs = null
+                    batchEventElapsedNs = null
+                    if (current != lastNotifiedFingerprint) {
+                        lastNotifiedFingerprint = current
+                        if (current != null) {
+                            confirmedPrimaryLost = false
+                        }
+                        dispatch = NetworkChangeDispatch(
+                            trigger = cappedTrigger,
+                            fastPath = false,
+                            eventElapsedNs = dispatchEventNs,
+                            primaryHandle = currentPrimary?.handle,
+                        )
+                    }
+                }
+                dispatch?.let(onNetworkChangedWithDetail)
+            }
+            return null
+        }
     }
 
     enum class VpnConsentOutcome {

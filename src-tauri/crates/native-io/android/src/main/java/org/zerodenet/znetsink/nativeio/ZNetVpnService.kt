@@ -17,11 +17,14 @@ import android.net.ProxyInfo
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.Keep
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
+import java.net.Inet4Address
+import java.net.Inet6Address
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -41,7 +44,7 @@ import java.util.concurrent.atomic.AtomicReference
 @Keep
 class ZNetVpnService : VpnService() {
     private val networkCallback = AtomicReference<ConnectivityManager.NetworkCallback?>(null)
-    private val lastPhysicalNetworkHandle = AtomicLong(-1L)
+    private val networkCoalescer = AtomicReference<NativeVpnPolicy.NetworkChangeCoalescer?>(null)
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         activeService.set(this)
@@ -855,39 +858,150 @@ class ZNetVpnService : VpnService() {
         return NativeVpnRuntime.safeDetachTun()
     }
 
+    private fun transportRankOf(caps: NetworkCapabilities): Int =
+        Companion.transportRankOf(caps)
+
+    private fun extractLinkFingerprintParts(
+        linkProperties: LinkProperties,
+    ): Triple<Set<String>, Set<String>, Set<String>> {
+        val defaultRoutes = linkedSetOf<String>()
+        for (route in linkProperties.routes) {
+            if (route.isDefaultRoute) {
+                val dest = route.destination.toString()
+                val gw = route.gateway?.hostAddress ?: ""
+                defaultRoutes.add("$dest->$gw")
+            }
+        }
+        val families = linkedSetOf<String>()
+        for (la in linkProperties.linkAddresses) {
+            val addr = la.address
+            when (addr) {
+                is Inet4Address -> {
+                    if (!addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
+                        families.add("v4:${addr.hostAddress}/${la.prefixLength}")
+                    }
+                }
+                is Inet6Address -> {
+                    if (!addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
+                        families.add("v6:${addr.hostAddress}/${la.prefixLength}")
+                    }
+                }
+            }
+        }
+        val dnsServers = linkProperties.dnsServers
+            .mapNotNull { it.hostAddress }
+            .toSet()
+        return Triple(defaultRoutes, families, dnsServers)
+    }
+
+    private fun buildPhysicalSnapshot(
+        cm: ConnectivityManager,
+        network: Network,
+        capsOverride: NetworkCapabilities? = null,
+        linkOverride: LinkProperties? = null,
+    ): NativeVpnPolicy.PhysicalNetworkSnapshot? {
+        val caps = capsOverride ?: runCatching { cm.getNetworkCapabilities(network) }.getOrNull() ?: return null
+        val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        val notVpn = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        if (!hasInternet || !notVpn) return null
+        val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        val link = linkOverride ?: runCatching { cm.getLinkProperties(network) }.getOrNull()
+        val (routes, families, dns) = if (link != null) {
+            extractLinkFingerprintParts(link)
+        } else {
+            Triple(emptySet(), emptySet(), emptySet())
+        }
+        return NativeVpnPolicy.PhysicalNetworkSnapshot(
+            handle = network.networkHandle,
+            hasInternet = true,
+            notVpn = true,
+            validated = validated,
+            transportRank = transportRankOf(caps),
+            interfaceName = link?.interfaceName,
+            defaultRoutes = routes,
+            addressFamilies = families,
+            dnsServers = dns,
+        )
+    }
+
     private fun registerPhysicalNetworkCallback(): Boolean {
         unregisterPhysicalNetworkCallback()
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        val coalescer = NativeVpnPolicy.NetworkChangeCoalescer(
+            debounceMs = NativeVpnPolicy.NETWORK_CHANGE_DEBOUNCE_MS,
+            maxDelayMs = NativeVpnPolicy.NETWORK_CHANGE_MAX_DELAY_MS,
+            scheduler = NativeVpnPolicy.ExecutorDebounceScheduler(networkDebounceExecutor),
+            nowNs = { SystemClock.elapsedRealtimeNanos() },
+            onNetworkChangedWithDetail = { dispatch -> notifyNativeNetworkChanged(dispatch) },
+        )
+        @Suppress("DEPRECATION")
+        val initial = runCatching {
+            cm.allNetworks.mapNotNull { net -> buildPhysicalSnapshot(cm, net) }
+        }.getOrDefault(emptyList())
+        coalescer.seedBaseline(initial)
+        networkCoalescer.set(coalescer)
+
         val request = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                physicalNetworkAvailable.set(true)
-                val handle = network.networkHandle
-                val previous = lastPhysicalNetworkHandle.getAndSet(handle)
-                if (previous != -1L && previous != handle) {
-                    notifyNativeNetworkChanged()
-                }
+                val eventElapsedNs = SystemClock.elapsedRealtimeNanos()
+                val snapshot = buildPhysicalSnapshot(cm, network) ?: return
+                coalescer.onLinkPropertiesUpdated(
+                    handle = snapshot.handle,
+                    interfaceName = snapshot.interfaceName,
+                    defaultRoutes = snapshot.defaultRoutes,
+                    addressFamilies = snapshot.addressFamilies,
+                    dnsServers = snapshot.dnsServers,
+                    hasInternet = snapshot.hasInternet,
+                    notVpn = snapshot.notVpn,
+                    validated = snapshot.validated,
+                    transportRank = snapshot.transportRank,
+                    eventElapsedNs = eventElapsedNs,
+                )
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                val eventElapsedNs = SystemClock.elapsedRealtimeNanos()
+                val hasInternet = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                val notVpn = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                val validated = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                coalescer.onCapabilitiesUpdated(
+                    handle = network.networkHandle,
+                    hasInternet = hasInternet,
+                    notVpn = notVpn,
+                    validated = validated,
+                    transportRank = transportRankOf(networkCapabilities),
+                    eventElapsedNs = eventElapsedNs,
+                )
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                physicalNetworkAvailable.set(true)
-                val handle = network.networkHandle
-                val previous = lastPhysicalNetworkHandle.getAndSet(handle)
-                if (previous != -1L && previous != handle) {
-                    notifyNativeNetworkChanged()
-                }
+                val eventElapsedNs = SystemClock.elapsedRealtimeNanos()
+                val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull() ?: return
+                val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                val notVpn = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                val (routes, families, dns) = extractLinkFingerprintParts(linkProperties)
+                coalescer.onLinkPropertiesUpdated(
+                    handle = network.networkHandle,
+                    interfaceName = linkProperties.interfaceName,
+                    defaultRoutes = routes,
+                    addressFamilies = families,
+                    dnsServers = dns,
+                    hasInternet = hasInternet,
+                    notVpn = notVpn,
+                    validated = validated,
+                    transportRank = transportRankOf(caps),
+                    eventElapsedNs = eventElapsedNs,
+                )
             }
 
             override fun onLost(network: Network) {
-                val stillOnline = hasPhysicalInternetNetwork(this@ZNetVpnService)
-                physicalNetworkAvailable.set(stillOnline)
-                if (lastPhysicalNetworkHandle.get() == network.networkHandle) {
-                    lastPhysicalNetworkHandle.set(-1L)
-                }
-                notifyNativeNetworkChanged()
+                val eventElapsedNs = SystemClock.elapsedRealtimeNanos()
+                coalescer.onNetworkLost(network.networkHandle, eventElapsedNs = eventElapsedNs)
             }
         }
         return try {
@@ -896,13 +1010,15 @@ class ZNetVpnService : VpnService() {
             true
         } catch (_: Exception) {
             networkCallback.set(null)
+            networkCoalescer.getAndSet(null)?.reset()
             false
         }
     }
 
     private fun unregisterPhysicalNetworkCallback() {
+        networkCoalescer.getAndSet(null)?.reset()
+        pendingNetworkDispatch.set(null)
         val callback = networkCallback.getAndSet(null) ?: return
-        lastPhysicalNetworkHandle.set(-1L)
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         try {
             cm.unregisterNetworkCallback(callback)
@@ -952,13 +1068,38 @@ class ZNetVpnService : VpnService() {
             .build()
     }
 
-    private fun notifyNativeNetworkChanged() {
-        vpnExecutor.execute {
-            val generation = NativeVpnRuntime.safeNotifyNetworkChanged()
-            if (generation < 0L) {
-                // Native notification panicked or timed out; do not treat as idle (0)
-                // or advance optimistic state. Next snapshot will reconcile runtime state.
-                return@execute
+    private fun notifyNativeNetworkChanged(dispatch: NativeVpnPolicy.NetworkChangeDispatch) {
+        // Coalesce onto a dedicated control executor so network generation updates
+        // never wait behind unrelated VPN lifecycle tasks while still preserving
+        // single-owner ordering and submitting the latest generation once.
+        val hadPending = pendingNetworkDispatch.getAndSet(dispatch) != null
+        if (hadPending) return
+        networkNotifyExecutor.execute {
+            while (true) {
+                val current = pendingNetworkDispatch.getAndSet(null) ?: break
+                val notifyStartNs = SystemClock.elapsedRealtimeNanos()
+                val generation = NativeVpnRuntime.safeNotifyNetworkChanged()
+                val ackElapsedNs = SystemClock.elapsedRealtimeNanos()
+                if (generation < 0L) {
+                    // Native notification panicked or timed out; do not treat as idle (0)
+                    // or advance optimistic state. Next snapshot will reconcile runtime state.
+                    continue
+                }
+                val sample = NativeVpnPolicy.NetworkSwitchTraceSample(
+                    eventElapsedNs = current.eventElapsedNs,
+                    notifyElapsedNs = notifyStartNs,
+                    ackElapsedNs = ackElapsedNs,
+                    networkGeneration = generation,
+                    trigger = current.trigger,
+                    primaryHandle = current.primaryHandle,
+                )
+                networkSwitchTrace.record(sample)
+                if (generation > 0L) {
+                    // Best-effort backward-compatible nativeCommand JSON with `event_elapsed_ns`
+                    // so N0 telemetry can correlate Kotlin callback -> notify -> ACK timings
+                    // without modifying any of the 14 frozen runtime JNI exports.
+                    NativeVpnRuntime.safeCommand(sample.toNativeCommandJson())
+                }
             }
         }
     }
@@ -1047,6 +1188,14 @@ class ZNetVpnService : VpnService() {
         private val vpnExecutor = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "znet-vpn-service").apply { isDaemon = true }
         }
+        private val networkDebounceExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "znet-vpn-net-debounce").apply { isDaemon = true }
+        }
+        private val networkNotifyExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "znet-vpn-net-notify").apply { isDaemon = true }
+        }
+        private val pendingNetworkDispatch = AtomicReference<NativeVpnPolicy.NetworkChangeDispatch?>(null)
+        internal val networkSwitchTrace = NativeVpnPolicy.NetworkSwitchTraceBuffer()
         private val lifecycleGate = NativeVpnPolicy.VpnLifecycleGate()
         private val proxyOpEpoch = AtomicLong(0L)
         private val activeService = AtomicReference<ZNetVpnService?>(null)
@@ -1068,6 +1217,13 @@ class ZNetVpnService : VpnService() {
             if (systemProxyAttached.get() && httpProxyOnlyPfd.get() != null) {
                 activeService.get()?.protect(fd) ?: false
             } else null
+
+        internal fun transportRankOf(caps: NetworkCapabilities): Int = when {
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 3
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 2
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 1
+            else -> 0
+        }
 
         private fun isServiceActive(): Boolean =
             starting.get() || lifecycleGate.isEstablished() || systemProxyAttached.get()
