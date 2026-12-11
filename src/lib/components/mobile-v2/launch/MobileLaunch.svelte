@@ -1,5 +1,7 @@
 <script module lang="ts">
-  const MAX_COVER_MS = 850;
+  const INK_TIMING_SCALE = 1.2;
+  const COMPLETED_GREETING_HOLD_MS = 300;
+  const MAX_COVER_MS = 1500;
   let launchClaimed = false;
 </script>
 
@@ -10,25 +12,40 @@
 
   let { pending, failed }: { pending: boolean; failed: boolean } = $props();
   let covering = $state(false);
+  let reducedMotion = $state(false);
+  let lastStrokeFinished = $state(false);
+  let greetingShown = $state(false);
   let skipExit = false;
 
   onMount(() => {
     if (launchClaimed) return;
     launchClaimed = true;
-    if (!pending || failed || document.hidden) return;
+    const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    reducedMotion = motion.matches;
+    if (failed || document.hidden || (reducedMotion && !pending)) return;
     covering = true;
+    const syncMotion = () => { reducedMotion = motion.matches; };
+    motion.addEventListener('change', syncMotion);
+
+    // Allow the shell to recover if the host or browser never settles.
+    // This deadline does not complete startup or consume any navigation intent.
+    const deadline = window.setTimeout(() => { covering = false; }, MAX_COVER_MS);
+    return () => {
+      window.clearTimeout(deadline);
+      motion.removeEventListener('change', syncMotion);
+    };
   });
 
   $effect(() => {
     if (!covering) return;
-    if (!pending || failed) {
+    if (failed || (!pending && (greetingShown || reducedMotion))) {
       covering = false;
-      return;
     }
+  });
 
-    // A visual deadline only. It neither completes startup nor changes the
-    // shell's loading, error, navigation, or onboarding state.
-    const timer = window.setTimeout(() => { covering = false; }, MAX_COVER_MS);
+  $effect(() => {
+    if (!covering || !lastStrokeFinished || reducedMotion) return;
+    const timer = window.setTimeout(() => { greetingShown = true; }, COMPLETED_GREETING_HOLD_MS);
     return () => window.clearTimeout(timer);
   });
 
@@ -91,9 +108,14 @@
       <img class="m-launch-mark rounded-[14px] ring-1 ring-m-line" src={launchLogo} width="56" height="56" alt="ZNet Sink" fetchpriority="high" />
       <svg class="block h-auto w-[min(84vw,316px)] max-w-full" viewBox="4 8 367 77"
         role="img" aria-label="Hello, world!" lang="en" fill="none" stroke="currentColor"
-        stroke-linecap="round" stroke-linejoin="round">
+        stroke-linecap="round" stroke-linejoin="round"
+        onanimationend={(event) => {
+          if (event.animationName === 'm-launch-write' && event.target === event.currentTarget.lastElementChild) {
+            lastStrokeFinished = true;
+          }
+        }}>
         {#each ink as [d, x, delay, duration, width = 3.9] (d)}
-          <path {d} transform={x ? `translate(${x} 0)` : undefined} pathLength="1" stroke-width={width} class="m-launch-ink" style:--ink-delay="{delay}ms" style:--ink-duration="{duration}ms" />
+          <path {d} transform={x ? `translate(${x} 0)` : undefined} pathLength="1" stroke-width={width} class="m-launch-ink" style:--ink-delay="{delay * INK_TIMING_SCALE}ms" style:--ink-duration="{duration * INK_TIMING_SCALE}ms" />
         {/each}
       </svg>
     </div>

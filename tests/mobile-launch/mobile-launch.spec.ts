@@ -25,35 +25,40 @@ test('paints the dark mobile ground before the app bundle can mount', async ({ p
   await expect(home(page)).toBeAttached();
 });
 
-test('hands off on first-pass readiness without waiting for the lettering', async ({ page }) => {
+test('fast startup waits for the final ink stroke and gives the complete greeting time to read', async ({ page }) => {
   await installLaunchFixture(page, { holdConfig: true, onboarding: false });
   await page.goto('/', { waitUntil: 'commit' });
   await expect(cover(page)).toBeAttached();
-  // With the final stroke still parked at its start, the layer must surrender
-  // hit-testing immediately on readiness, not at the visual deadline.
   const result = await page.evaluate(async () => {
     const overlay = document.querySelector<HTMLElement>('[data-mobile-launch]')!;
     const finalStroke = overlay.querySelector('path:last-child')!;
-    const animation = finalStroke.getAnimations()[0];
-    animation.pause();
-    animation.currentTime = 0;
-    const started = performance.now();
-    const handoff = new Promise<{ elapsed: number; dash: string }>((resolve) => {
+    let finishedAt: number | null = null;
+    finalStroke.addEventListener('animationend', () => { finishedAt = performance.now(); }, { once: true });
+    const handoff = new Promise<{ hold: number | null; dash: string }>((resolve) => {
       const observer = new MutationObserver(() => {
         if (overlay.style.pointerEvents !== 'none') return;
         observer.disconnect();
-        resolve({ elapsed: performance.now() - started, dash: getComputedStyle(finalStroke).strokeDashoffset });
+        resolve({ hold: finishedAt === null ? null : performance.now() - finishedAt, dash: getComputedStyle(finalStroke).strokeDashoffset });
       });
       observer.observe(overlay, { attributes: true, attributeFilter: ['style'] });
     });
     window.launchFixture.releaseConfig();
     return handoff;
   });
-  expect(parseFloat(result.dash)).toBeGreaterThan(1);
-  expect(result.elapsed).toBeLessThan(300);
+  expect(parseFloat(result.dash)).toBe(0);
+  expect(result.hold).not.toBeNull();
+  expect(result.hold!).toBeGreaterThanOrEqual(260);
   await expect(cover(page)).toHaveCount(0);
   await expect(home(page)).toBeAttached();
   expect(await calls(page, 'gui_connect')).toBe(0);
+});
+
+test('a completed shell can still play the cold-open greeting once', async ({ page }) => {
+  await installLaunchFixture(page, { onboarding: false });
+  await page.goto('/', { waitUntil: 'commit' });
+  await expect(cover(page).getByRole('img', { name: 'Hello, world!' })).toBeVisible();
+  await expect(cover(page)).toHaveCount(0);
+  await expect(home(page)).toBeAttached();
 });
 
 test('clears the lettering before revealing the home controls', async ({ page }) => {
@@ -82,7 +87,7 @@ test('a hung optional read does not keep the entry covered', async ({ page }) =>
   await installLaunchFixture(page, { holdOptionalData: true, onboarding: false });
   await page.goto('/', { waitUntil: 'commit' });
   await expect(cover(page).getByRole('status')).toHaveText('正在加载配置…');
-  await expect(cover(page)).toHaveCount(0, { timeout: 1800 });
+  await expect(cover(page)).toHaveCount(0, { timeout: 2200 });
   await expect(home(page)).toBeAttached();
   await page.getByRole('button', { name: '设置', exact: true }).click();
   await page.evaluate(() => window.launchFixture.releaseOptionalData());
