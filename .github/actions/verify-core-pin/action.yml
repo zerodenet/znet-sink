@@ -1,0 +1,27 @@
+name: Check out and verify the authorized Core pin
+description: Require a reviewed receipt, immutable checkout, and matching Cargo inputs before host work.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - name: Read authorized Core commit
+      id: pin
+      shell: bash
+      working-directory: znet-sink
+      run: |
+        commit=$(python3 scripts/verify-core-pin.py --commit)
+        echo "commit=$commit" >> "$GITHUB_OUTPUT"
+    - name: Check out the pinned commit and official tags
+      uses: actions/checkout@v4
+      with:
+        repository: zerodenet/core
+        ref: ${{ steps.pin.outputs.commit }}
+        fetch-depth: 0
+        persist-credentials: false
+        path: core
+    - name: Verify the Core checkout and Cargo binding
+      shell: bash
+      working-directory: znet-sink
+      run: python3 scripts/verify-core-pin.py

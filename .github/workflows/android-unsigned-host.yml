@@ -6,12 +6,6 @@ on:
   push:
     branches: [develop, main, feat/mobile-v0.0.3]
   workflow_dispatch:
-    inputs:
-      zero_core_ref:
-        description: 'Zero Core branch, tag, or commit to check out alongside znet-sink'
-        required: false
-        default: 'feat/android-mobile-core'
-        type: string
 
 permissions:
   contents: read
@@ -41,12 +35,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: znet-sink
-      - name: Check out sibling Zero Core
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ github.repository_owner }}/core
-          ref: ${{ inputs.zero_core_ref || 'feat/android-mobile-core' }}
-          path: core
+      - uses: ./znet-sink/.github/actions/verify-core-pin
       - uses: pnpm/action-setup@v4
         with:
           version: '10'

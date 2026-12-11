@@ -4,6 +4,11 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
 root="$PWD"
+python3 scripts/verify-core-pin.py
+if test -n "${ZNET_ANDROID_DEBUG_PREBUILT_MOBILE_RUNTIME_SO:-}"; then
+  echo 'The pinned Debug host must build the embedded runtime from the verified Core; unset ZNET_ANDROID_DEBUG_PREBUILT_MOBILE_RUNTIME_SO.' >&2
+  exit 1
+fi
 target="${ZNET_ANDROID_DEBUG_TARGET:-aarch64}"
 target_spec=$(node scripts/android-build-target.mjs "$target")
 read -r rust_target expected_abi gradle_arch <<< "$target_spec"
@@ -26,6 +31,7 @@ export PYTHONDONTWRITEBYTECODE=1
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 export CARGO_PROFILE_DEV_DEBUG=0
 export ZNET_PRODUCT_FEATURES="${ZNET_PRODUCT_FEATURES:-tool-dns,tool-route,tool-node-probe}"
+export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 : "${ANDROID_HOME:?Android SDK required}"
 : "${ANDROID_NDK_HOME:?Pinned Android NDK required}"
 source scripts/android-plugin-toolchain.sh
@@ -48,10 +54,6 @@ tools="$ANDROID_HOME/build-tools/35.0.0"
 test -x "$tools/apksigner"
 test -x "$tools/aapt"
 test -d "$ANDROID_HOME/platforms/android-36"
-if test ! -f "$root/../core/Cargo.toml"; then
-  echo 'Missing sibling Zero Core checkout at ../core/Cargo.toml; check out Zero Core beside znet-sink before building the Android Debug host.' >&2
-  exit 1
-fi
 MOBILE_RUNTIME_FEATURES="${ZNET_MOBILE_RUNTIME_FEATURES:-socks5,http,mixed,vless,hysteria2,shadowsocks,trojan,vmess,mieru,dns,wireguard}"
 python3 scripts/test-debug-android-apk.py 2>&1 | tee android-debug-host-evidence/verifier-tests.log
 pnpm test:licenses 2>&1 | tee android-debug-host-evidence/license-tests.log
@@ -83,22 +85,17 @@ node scripts/install-license-android-hook.mjs
 test ! -e "$ANDROID_USER_HOME/debug.keystore"
 # Build the isolated embedded Zero Core mobile runtime (.so) for the target ABI
 # without touching desktop src-tauri/Cargo.lock.
-if test -n "${ZNET_ANDROID_DEBUG_PREBUILT_MOBILE_RUNTIME_SO:-}"; then
-  mobile_runtime_so="$ZNET_ANDROID_DEBUG_PREBUILT_MOBILE_RUNTIME_SO"
-  printf 'Using prebuilt mobile runtime: %s\n' "$mobile_runtime_so" | tee android-debug-host-evidence/mobile-runtime-build.log
-else
-  mobile_runtime_target_dir="${CARGO_TARGET_DIR:-$root/src-tauri/crates/mobile-runtime/target}"
-  cargo rustc --lib \
-    --manifest-path src-tauri/crates/mobile-runtime/Cargo.toml \
-    --locked \
-    --release \
-    --target "$rust_target" \
-    --target-dir "$mobile_runtime_target_dir" \
-    --features "$MOBILE_RUNTIME_FEATURES" \
-    -- -C "$build_id_link_arg" -C "$page_size_link_arg" \
-    2>&1 | tee android-debug-host-evidence/mobile-runtime-build.log
-  mobile_runtime_so="$mobile_runtime_target_dir/$rust_target/release/libznet_mobile_runtime.so"
-fi
+mobile_runtime_target_dir="${CARGO_TARGET_DIR:-$root/src-tauri/crates/mobile-runtime/target}"
+cargo rustc --lib \
+  --manifest-path src-tauri/crates/mobile-runtime/Cargo.toml \
+  --locked \
+  --release \
+  --target "$rust_target" \
+  --target-dir "$mobile_runtime_target_dir" \
+  --features "$MOBILE_RUNTIME_FEATURES" \
+  -- -C "$build_id_link_arg" -C "$page_size_link_arg" \
+  2>&1 | tee android-debug-host-evidence/mobile-runtime-build.log
+mobile_runtime_so="$mobile_runtime_target_dir/$rust_target/release/libznet_mobile_runtime.so"
 test -f "$mobile_runtime_so"
 # Archive unstripped runtime symbols outside the APK keyed by ELF Build ID,
 # then strip non-LOAD .symtab/.strtab from the staged .so while preserving
