@@ -53,7 +53,7 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
     const profiles = [
       { id: 'prof-1', name: '日常订阅', format: 'zero', active: true, updatedAtUnixMs: now, createdAtUnixMs: now, content: { outbounds: [] } },
       { id: 'prof-2', name: longName, format: 'zero', active: false, updatedAtUnixMs: now, createdAtUnixMs: now, content: { outbounds: [] } },
-      { id: 'prof-3', name: '备用本地配置', format: 'zero', active: false, updatedAtUnixMs: now, createdAtUnixMs: now, content: { outbounds: [] } },
+      { id: 'prof-3', name: '备用本地配置', format: 'zero', active: false, updatedAtUnixMs: now, createdAtUnixMs: now, content: null },
     ];
     let callbackId = 0;
     const w = window as unknown as Record<string, unknown>;
@@ -92,21 +92,30 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
           case 'app_config_get':
           case 'client_settings_get':
             return {
-              version: 1, activeProxyConfigId: 'prof-1',
+              version: 1, activeProxyConfigId: 'prof-1', ui: {}, core: { urlTest: { url: 'http://example.invalid/check', toleranceMs: 50 } }, startup: {},
               tun: { enabled: false, mtu: 1500, dualStack: true, dnsHijack: true, bypassLan: true, sniff: true,
                 sniffOverrideDestination: true, strictRoute: true, bypassCidrs: [], bypassDomains: [],
                 excludePackages: [], appBypassMode: 'all', appBypassPackages: [] },
               clientEdits: {},
               dns: { enabled: false, listen: '127.0.0.1:5353', fakeIpEnabled: false, servers: [] },
               localProxy: { host: '127.0.0.1', port: 7890 },
+              systemProxy: {
+                tun: { enabled: false, mtu: 1500, dualStack: true, dnsHijack: true },
+                localProxy: { host: '127.0.0.1', port: 7890 }, bypassRules: [],
+              },
+              userRouteRules: ruleSets.flatMap((rule) => rule.commonBinding ? [{ id: `route:${rule.id}`, enabled: true,
+                rule: { condition: { type: 'rule_set', tag: rule.id }, action: { type: rule.commonBinding.action } },
+              }] : []),
             };
           case 'proxy_configs_list':
           case 'proxy_config_list':
             return profiles;
           case 'gui_probe_settings_get':
             return { url: 'https://www.gstatic.com/generate_204', timeoutMs: 5000 };
-          case 'mobile_get_effective_dns_snapshot':
-            return { dns: { enabled: false, dnsHijack: true, config: null }, digest: 'fixture-dns-digest' };
+          case 'gui_dns_edit_snapshot':
+            return { disabled: true, dnsHijack: false, digest: 'fixture-dns-digest', config: {
+              servers: { system: { type: 'system' } }, default_server: 'system', dispatch: [], answer: { type: 'real' },
+            } };
           case 'mobile_list_installed_apps':
             return [];
           case 'mobile_get_app_bypass_config':
@@ -122,18 +131,6 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
               checkedAtUnixMs: '1788697000000', catalogLimit: 30, requestId: 'req-menus', responseStatus: 200,
               reusedValidatedCache: false, targetStatus: 'bundled-via-client', targetReason: '', releases: [],
             };
-          case 'profile_removal_preview': {
-            const target = profiles.find((item) => item.id === args?.id) ?? profiles[0];
-            return {
-              targetId: target.id, targetName: target.name, targetVersion: '1', active: target.active,
-              sourceType: 'local', guard: `guard:${target.id}`, subscriptions: [],
-              replacements: profiles
-                .filter((item) => item.id !== target.id)
-                .map((item, index) => ({ id: item.id, name: item.name, reason: index === 1 ? '配置校验未通过' : null })),
-              runtime: { state: 'offline', coreInstanceId: null, configRevision: null, managedPid: null },
-              blockedReason: null, pending: false, overrideCount: 0,
-            };
-          }
           case 'subscriptions_list':
           case 'subscription_list':
           case 'plugins_list':
@@ -143,8 +140,8 @@ export async function openMobileMenusFixture(page: Page, options: MobileMenusFix
           case 'gui_config_policy_groups':
           case 'gui_proxy_nodes':
             return [];
-          case 'rule_set_list':
-            return ruleSets;
+          case 'gui_user_rule_sets_list':
+            return { revision: '1', ruleSets: ruleSets.map(({ id, name }) => ({ tag: id, name })) };
           default:
             return null;
         }

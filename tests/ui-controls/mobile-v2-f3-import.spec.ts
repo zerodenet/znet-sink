@@ -3,6 +3,7 @@ import { content1024, installHost, type HostSettings } from './mobile-v2-f3-host
 
 const source = 'https://fixture.example.invalid/1024';
 const addSheet = (page: Page) => page.locator('[data-profile-add-sheet]');
+const importSubscription = (page: Page) => addSheet(page).getByRole('button', { name: '导入订阅', exact: true });
 const activeCard = (page: Page, name: string) => page.getByRole('region', { name: `当前配置 ${name}`, exact: true });
 const inactiveCard = (page: Page, name: string) => page.getByRole('button', { name: `切换并展开配置：${name}`, exact: true });
 const calls = (page: Page, command: string) => page.evaluate((cmd) =>
@@ -92,10 +93,10 @@ async function fillRemote(page: Page, name: string) {
   await openAdd(page);
   await page.locator('#profile-add-remote-source').fill(source);
   await page.locator('#profile-add-remote-name').fill(name);
-  await expect(addSheet(page).getByRole('button', { name: '添加', exact: true })).toBeEnabled();
+  await expect(importSubscription(page)).toBeEnabled();
 }
 
-const submit = (page: Page) => addSheet(page).getByRole('button', { name: '添加', exact: true }).click();
+const submit = (page: Page) => importSubscription(page).click();
 const hold = (page: Page, command: string) => page.evaluate((cmd) => window.f3Host.hold(cmd), command);
 const release = (page: Page, command: string) => page.evaluate((cmd) => window.f3Host.release(cmd), command);
 
@@ -126,7 +127,7 @@ test('connected import publishes one inactive card; advanced options reach the h
   }
   const before = await page.evaluate(() => window.f3Host.calls.length);
   await hold(page, 'proxy_config_add_subscription');
-  await sheet.getByRole('button', { name: '添加', exact: true }).dblclick();
+  await importSubscription(page).dblclick();
   await expect.poll(async () => (await calls(page, 'proxy_config_add_subscription')).length).toBe(1);
   await expect(sheet).toBeVisible();
   await expect(sheet.getByRole('button', { name: /正在加载规则集/ })).toBeDisabled();

@@ -35,7 +35,7 @@
 	<MobileSubHeader title={onPickRule ? '选择规则出口' : '规则'} {scrolled} />
 	{#if onPickRule}
 		<p class="px-4 pt-2 text-[13px] leading-[18px] text-m-sub">
-			选择一条规则以预览其出口，不会修改规则或连接。
+			预览客户端规则配置，不代表请求的实际出口，也不会修改规则或连接。
 		</p>
 	{/if}
 

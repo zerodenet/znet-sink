@@ -105,6 +105,11 @@ async function openUiPolishFixture(
       appBypassMode: opts.appBypassMode ?? 'all',
       appBypassPackages: [...(opts.appBypassPackages ?? [])],
     };
+    const appConfig = () => ({
+      activeProxyConfigId: 'prof-1', ui: {}, startup: {},
+      core: { urlTest: { url: 'http://cp.cloudflare.com/generate_204', toleranceMs: 50 } },
+      systemProxy: { tun: { ...tunState }, localProxy: { host: '127.0.0.1', port: 7890 }, bypassRules: [] },
+    });
     const fixtureInstalledApps = [
       {
         packageName: 'com.android.chrome',
@@ -426,10 +431,7 @@ async function openUiPolishFixture(
               limit: 80,
             };
           case 'app_config_get':
-            return {
-              activeProxyConfigId: 'prof-1',
-              systemProxy: { tun: { ...tunState }, localProxy: { host: '127.0.0.1', port: 7890 } },
-            };
+            return appConfig();
           case 'client_settings_get':
             return {
               version: 1,
@@ -444,8 +446,8 @@ async function openUiPolishFixture(
               },
               localProxy: { host: '127.0.0.1', port: 7890 },
             };
-          case 'app_config_apply_tun': {
-            const patch = (args?.tun ?? {}) as Record<string, unknown>;
+          case 'app_config_update': {
+            const patch = (args?.patch as { systemProxy?: { tun?: Record<string, unknown> } })?.systemProxy?.tun ?? {};
             if (typeof patch.sniff === 'boolean') {
               tunState.sniff = patch.sniff;
               clientEdits['tun.sniff'] = patch.sniff;
@@ -462,12 +464,7 @@ async function openUiPolishFixture(
               tunState.mtu = patch.mtu;
               clientEdits['tun.mtu'] = patch.mtu;
             }
-            return {
-              version: 1,
-              activeProxyConfigId: 'prof-1',
-              tun: { ...tunState },
-              clientEdits: { ...clientEdits },
-            };
+            return [appConfig(), null];
           }
           case 'proxy_configs_list':
           case 'proxy_config_list':
@@ -497,6 +494,8 @@ async function openUiPolishFixture(
           case 'plugins_list':
           case 'gui_list_rules':
             return [];
+          case 'gui_user_rule_sets_list':
+            return { revision: '0', ruleSets: [] };
           case 'gui_list_policy_groups':
           case 'gui_policy_groups':
           case 'gui_config_policy_groups':
@@ -542,7 +541,7 @@ async function openUiPolishFixture(
             return await new Promise((resolve) => {
               (window as any).__finishFixturePaste = resolve;
             });
-          case 'subscription_upsert':
+          case 'proxy_config_add_subscription':
             throw { code: 'permission_denied', message: '测试拒绝添加配置' };
           case 'gui_probe_job_start': {
             const req = (args?.request ?? {}) as { targetTags?: string[] };
@@ -667,11 +666,10 @@ async function openUiPolishFixture(
           }
           case 'gui_probe_settings_get':
             return { url: 'https://www.gstatic.com/generate_204', timeoutMs: 5000 };
-          case 'mobile_get_effective_dns_snapshot':
-            return {
-              dns: { enabled: false, dnsHijack: true, config: null },
-              digest: 'fixture-dns-digest',
-            };
+          case 'gui_dns_edit_snapshot':
+            return { disabled: true, dnsHijack: false, digest: 'fixture-dns-digest', config: {
+              servers: { system: { type: 'system' } }, default_server: 'system', dispatch: [], answer: { type: 'real' },
+            } };
           case 'profile_settings_get':
           case 'gui_get_active_profile_settings':
             return {
@@ -864,9 +862,12 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
             id: 'clipboard-fixture-profile', name: input.name, format: 'zero', active: true,
             createdAtUnixMs: 0, updatedAtUnixMs: 0, content: JSON.parse(input.content),
           };
-          return saved;
+          return [saved, null];
         }
         if (command === 'proxy_config_list' && saved) return [saved];
+        if (command === 'app_config_get' && saved) {
+          return { ...await invoke(command, args) as Record<string, unknown>, activeProxyConfigId: saved.id };
+        }
         return invoke(command, args);
       };
     });
@@ -926,7 +927,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(read).toHaveCount(0);
     expect((await calls()).filter(({ command }) => command === 'proxy_config_import')).toEqual([
       { command: 'proxy_config_import', args: { input: {
-        name: '剪贴板配置', content, active: true, preserveRules: true, preferProfileDns: false,
+        name: '剪贴板配置', content, activate: true, preserveRules: true, preferProfileDns: false,
       } } },
     ]);
   });
@@ -1136,7 +1137,7 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     await expect(page.getByRole('switch', { name: '嗅探结果覆盖目标地址' })).toBeVisible();
     await expect(page.getByText('MTU 与绕过规则')).toBeVisible();
 
-    // Toggling "流量嗅探" off calls app_config_apply_tun with sniff: false and disables override toggle
+    // Toggling "流量嗅探" off submits a client settings patch and disables override.
     const sniffSwitch = page.getByRole('switch', { name: '流量嗅探' });
     const overrideSwitch = page.getByRole('switch', { name: '嗅探结果覆盖目标地址' });
     await expect(sniffSwitch).toHaveAttribute('aria-checked', 'true');
@@ -1152,8 +1153,8 @@ test.describe('Mobile v2 UI Polish, Settings Grouping & Zero Core Sniffing', () 
     );
     const sniffApply = calls.find(
       (entry) =>
-        entry.command === 'app_config_apply_tun' &&
-        (entry.args?.tun as Record<string, unknown> | undefined)?.sniff === false,
+        entry.command === 'app_config_update' &&
+        (entry.args?.patch as { systemProxy?: { tun?: { sniff?: boolean } } })?.systemProxy?.tun?.sniff === false,
     );
     expect(sniffApply).toBeTruthy();
   });

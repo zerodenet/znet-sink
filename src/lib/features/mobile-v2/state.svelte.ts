@@ -91,6 +91,7 @@ import {
   validateDnsDraft,
 } from '$lib/services/dns-config';
 import type { AppConfig } from '$lib/types/app-config';
+import { projectRuleSetPreviews } from '$lib/features/mobile-v2/rule-set-preview';
 import type {
   DnsAddressFamilyPolicy,
   DnsConfig,
@@ -3802,10 +3803,8 @@ class MobileV2AppStore {
       this.syncNodesFromGuiState();
 
       if (ruleRes.status === 'fulfilled') {
-        this.rules = ruleRes.value.ruleSets.slice(0, 60).map((rs) => ({
-          id: rs.tag, type: 'RULE-SET', match: rs.name,
-          outbound: '自动选择', policy: 'auto', hitCount: rs.entryCount ?? 0,
-        }));
+        this.rules = projectRuleSetPreviews(ruleRes.value.ruleSets,
+          cfgRes.status === 'fulfilled' ? cfgRes.value.userRouteRules ?? [] : []);
       }
 
       if (connRes.status === 'fulfilled') {

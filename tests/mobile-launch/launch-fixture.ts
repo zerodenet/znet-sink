@@ -88,7 +88,12 @@ export async function installLaunchFixture(page: Page, options: FixtureOptions =
         switch (command) {
           case 'app_config_get':
             if (holdConfig) await new Promise<void>((resolve, reject) => configRequests.push({ resolve, reject }));
-            return { ui: {} };
+            return { ui: {}, core: { urlTest: { url: 'http://example.invalid/check', toleranceMs: 50 } }, startup: {},
+              systemProxy: { tun: { enabled: false, mtu: 1500 }, localProxy: { host: '127.0.0.1', port: 7890 }, bypassRules: [] } };
+          case 'gui_dns_edit_snapshot':
+            return { disabled: true, dnsHijack: false, digest: 'launch-fixture-dns', config: {
+              servers: { system: { type: 'system' } }, default_server: 'system', dispatch: [], answer: { type: 'real' },
+            } };
           case 'gui_interaction_surface_snapshot':
             return { navigation: [], actions: [], features: [] };
           case 'gui_mobile_platform_snapshot':
@@ -104,7 +109,12 @@ export async function installLaunchFixture(page: Page, options: FixtureOptions =
           case 'gui_proxy_nodes':
           case 'gui_config_proxy_nodes':
           case 'gui_config_policy_groups':
+          case 'gui_policy_groups':
             return [];
+          case 'gui_user_rule_sets_list':
+            return { revision: '0', ruleSets: [] };
+          case 'core_events_start':
+            return { generation: 1 };
           case 'gui_connections':
             return { items: [], total: 0 };
           case 'logs_list':

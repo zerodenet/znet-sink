@@ -123,7 +123,7 @@ test.describe('Mobile v2 menus', () => {
     await expect(page.locator('[data-active-route="client-update"]')).toBeVisible();
   });
 
-  test('replacement field menu matches the field width, wraps long names and keeps disabled rows', async ({ page, browserName }) => {
+  test('replacement menu wraps long names and excludes entries without material', async ({ page }) => {
     await openMobileMenusFixture(page, {
       theme: 'peach',
       width: 360,
@@ -144,7 +144,7 @@ test.describe('Mobile v2 menus', () => {
     expect(longBox.y + longBox.height).toBeLessThanOrEqual(menuBox.y + menuBox.height);
     expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(800);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
-    await expect(menu.getByRole('option', { name: /配置校验未通过/ })).toHaveAttribute('data-disabled', '');
+    await expect(menu.getByRole('option', { name: '备用本地配置' })).toHaveCount(0);
     await long.click();
     await expect(menu).toBeHidden();
     await expect(trigger).toContainText('机场订阅');
@@ -190,10 +190,10 @@ test.describe('Mobile v2 menus', () => {
   });
 
   test('desktop select keeps the default popover grammar', async ({ page }) => {
-    await page.goto('/?panel=profile-removal&removal=replace');
-    await expect(page.getByRole('dialog', { name: '删除配置' })).toBeVisible();
-    await page.getByRole('radio', { name: '明确选择替代配置', exact: true }).check();
-    await page.getByRole('button', { name: '替代配置', exact: true }).click();
+    await page.goto('/');
+    await page.getByRole('button', { name: '更多选项' }).click();
+    await expect(page.getByRole('dialog', { name: '长菜单测试' })).toBeVisible();
+    await page.getByRole('button', { name: '长菜单', exact: true }).click();
     const menu = page.getByRole('listbox');
     await expect(menu).toHaveAttribute('data-variant', 'default');
     await expect(menu).toHaveClass(/bg-popover/);

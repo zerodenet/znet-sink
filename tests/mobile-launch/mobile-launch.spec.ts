@@ -7,6 +7,16 @@ const calls = (page: Page, command: string) => page.evaluate(
   (cmd) => window.launchFixture.calls.filter((name) => name === cmd).length, command,
 );
 
+const pageErrors = new WeakMap<Page, string[]>();
+test.beforeEach(({ page }) => {
+  const errors: string[] = [];
+  pageErrors.set(page, errors);
+  page.on('pageerror', (error) => errors.push(error.message));
+});
+test.afterEach(({ page }) => {
+  expect(pageErrors.get(page)).toEqual([]);
+});
+
 test('paints the dark mobile ground before the app bundle can mount', async ({ page }) => {
   await installLaunchFixture(page, { theme: 'dark', onboarding: false });
   let release!: () => void;

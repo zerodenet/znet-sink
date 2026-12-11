@@ -49,6 +49,7 @@ test('chained relay and scope stay grouped; picking a rule previews its outlet w
     ruleSets: [
       { id: 'rule-1', name: '测试直连规则', commonBinding: { action: 'direct' } },
       { id: 'rule-2', name: '测试拒绝规则', commonBinding: { action: 'reject' } },
+      { id: 'rule-3', name: '未绑定规则集' },
     ],
   });
   const mode = page.getByRole('button', { name: '出口模式', exact: true });
@@ -67,6 +68,7 @@ test('chained relay and scope stay grouped; picking a rule previews its outlet w
   await rulesLink.click();
   await expect(page.getByRole('heading', { name: '选择规则出口' })).toBeVisible();
   await expect(page.getByRole('button', { name: /^测试拒绝规则/ })).toBeDisabled();
+  await expect(page.getByRole('button', { name: /^未绑定规则集/ })).toContainText('未确认');
   await page.getByRole('button', { name: /^测试直连规则/ }).click();
   await expect(rulesLink).toHaveAccessibleName(/预览：直连/);
   await expect(rulesLink).toBeFocused();
