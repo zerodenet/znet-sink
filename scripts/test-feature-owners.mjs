@@ -137,5 +137,6 @@ test('late policy events retain newer manual recovery; newer failures still appl
  assert.equal(state.policyGroups[0].outbounds[0].delayMs,638);
  state.applyPolicyProbeCompleted({...event,completedAtUnixMs:3000,members:[{tag:'leaf',alive:false,delayMs:null,lastCheckedUnixMs:3000}]});
  assert.equal(state.policyGroups[0].outbounds[0].alive,false);
- assert.equal(state.policyGroups[0].outbounds[0].delayMs,undefined);
+ // GuiPolicyMember serializes an unmeasured delay as null, not an omitted field.
+ assert.equal(state.policyGroups[0].outbounds[0].delayMs,null);
 });
