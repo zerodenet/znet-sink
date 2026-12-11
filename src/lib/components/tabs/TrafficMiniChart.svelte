@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import type { Observation } from '$lib/features/traffic/history';
   import { byteKeys, chartPath, formatRate, metric } from '$lib/features/traffic/history';
+  import { scopeKey } from '$lib/features/traffic/types';
   import { chartCeiling, displayRate, displaySeries } from '$lib/features/traffic/presentation';
   let { observation, plane = 'flow', stale = false }: { observation?: Observation; plane?: string; stale?: boolean } = $props();
   const keys = $derived(observation ? byteKeys(observation.snapshot, plane) : ['rx_bytes', 'tx_bytes']);
@@ -12,7 +13,9 @@
   let scaleScope = '';
   $effect(() => {
     const snapshot = observation?.snapshot;
-    const scope = JSON.stringify([snapshot?.core_instance_id, snapshot?.scope, snapshot?.stats_epoch, snapshot?.generation, plane]);
+    const scope = snapshot
+      ? `${snapshot.core_instance_id}|${scopeKey(snapshot.scope)}|${snapshot.stats_epoch}|${snapshot.generation ?? ''}|${plane}`
+      : `|${plane}`;
     ceiling = chartCeiling(scope === scaleScope ? untrack(() => ceiling) : 0, peak);
     scaleScope = scope;
   });

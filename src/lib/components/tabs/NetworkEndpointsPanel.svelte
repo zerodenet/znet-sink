@@ -15,13 +15,13 @@
   import EndpointCard from './EndpointCard.svelte';
   import EndpointDnsSummary from './EndpointDnsSummary.svelte';
   import EndpointEditor from './EndpointEditor.svelte';
-  import type { TrafficView, TrafficSession } from '$lib/features/traffic/session';
+  import type { TrafficView, TrafficSessionController } from '$lib/features/traffic/session';
   import { endpointObservation } from '$lib/features/endpoints/observation';
   import { endpointClientBinding } from '$lib/features/endpoints/traffic-navigation';
   import { supported } from '$lib/features/traffic/policy';
-  let { trafficView, trafficSession, onTraffic, sourceIsVisible = () => true }: { trafficView?: TrafficView; trafficSession?: TrafficSession; sourceIsVisible?: () => boolean; onTraffic?: (visit: import('$lib/features/endpoints/traffic-navigation').EndpointTrafficVisit) => void } = $props();
+  let { trafficView, trafficSession, onTraffic, sourceIsVisible = () => true }: { trafficView?: TrafficView; trafficSession?: TrafficSessionController; sourceIsVisible?: () => boolean; onTraffic?: (visit: import('$lib/features/endpoints/traffic-navigation').EndpointTrafficVisit) => void } = $props();
   const session = new EndpointSession(endpointGateway, (next) => { view = next; });
-  let view = $state(session.view);
+  let view = $state.raw(session.view);
   let query = $state('');
   let userEndpoints = $state<UserEndpoint[]>([]);
   let policySummaries = $state<EndpointPolicySummary[]>([]);
@@ -51,7 +51,15 @@
         `${row.tag} ${row.protocol.type}`.toLowerCase().includes(query.toLowerCase()),
     ),
   );
-  $effect(() => { if (sourceIsVisible()) trafficSession?.watch(endpoints.map(row => endpointObservation(row, trafficView?.rows ?? {}).key)); });
+  let lastWatchedEndpointKeys = '';
+  $effect(() => {
+    if (!sourceIsVisible()) return;
+    const keys = endpoints.map(row => endpointObservation(row, trafficView?.rows ?? {}).key);
+    const sig = keys.join('\n');
+    if (sig === lastWatchedEndpointKeys) return;
+    lastWatchedEndpointKeys = sig;
+    trafficSession?.watch(keys);
+  });
   $effect(() => {
     const tag = store.pendingEndpointEditTag;
     if (tag && sourceIsVisible() && editor && !userBusy) {
@@ -130,12 +138,12 @@
     mounted = true;
     let unlisten: (() => void) | undefined;
     let pollCounter = 0;
-    // Prefer kernel `endpoint.stateChanged` pushes; keep a 15s safety reconcile
-    // while the event stream is subscribed (5s fallback when offline/legacy).
+    // Prefer kernel `endpoint.stateChanged` pushes; keep a 60s safety reconcile
+    // while the event stream is subscribed (10s fallback when offline/legacy).
     const timer = setInterval(() => {
       if (document.hidden || !sourceIsVisible()) return;
       pollCounter += 1;
-      if (coreEvents.isSubscribed && pollCounter % 3 !== 0) return;
+      if (coreEvents.isSubscribed ? pollCounter % 12 !== 0 : pollCounter % 2 !== 0) return;
       void session.refresh(false, true);
     }, 5000);
     const focused = () => { if (sourceIsVisible()) void session.refresh(false, true); };

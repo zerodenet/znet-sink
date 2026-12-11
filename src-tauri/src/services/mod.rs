@@ -70,6 +70,7 @@ pub(crate) mod text_encoding;
 pub(crate) mod tool_job_store;
 #[cfg(any(feature = "tool-dns", feature = "tool-route"))]
 pub mod tool_jobs;
+pub mod traffic_aggregator;
 pub mod traffic_observation;
 pub mod traffic_sampler;
 pub mod url_test;

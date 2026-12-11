@@ -16,8 +16,18 @@ export interface TrafficView {
   error: unknown;
   result: string | null;
 }
+export interface TrafficSessionController {
+  readonly view: TrafficView;
+  start(): Promise<void>;
+  setVisible(visible: boolean): void;
+  watch(keys: string[]): void;
+  refresh(rediscover?: boolean): Promise<void>;
+  plan(keys: string[]): ResetInput;
+  reset(plan: ResetInput): Promise<void>;
+  dispose(): void;
+}
 /** One inventory owner, one bounded history, no per-card network polling. */
-export class TrafficSession {
+export class TrafficSession implements TrafficSessionController {
   view: TrafficView = { discovery: null, rows: {}, order: [], loading: false, stale: true, streaming: false, resetting: false, error: null, result: null };
   private alive = true;
   private visible = true;
@@ -69,9 +79,20 @@ export class TrafficSession {
   watch(keys: string[]) {
     // Retain recently viewed scopes across filters, pagination and navigation.
     // Active scopes take priority; only LRU eviction drops local history.
-    const active = new Set(keys.slice(0, MAX_HISTORY_SCOPES));
-    this.watched = new Set([...this.watched].filter(key => !active.has(key))
+    const nextSlice = keys.slice(0, MAX_HISTORY_SCOPES);
+    const active = new Set(nextSlice);
+    const nextWatched = new Set([...this.watched].filter(key => !active.has(key))
       .concat([...active]).slice(-MAX_HISTORY_SCOPES));
+    if (nextWatched.size === this.watched.size) {
+      let same = true;
+      const a = [...this.watched];
+      const b = [...nextWatched];
+      for (let i = 0; i < a.length; i++) {
+        if (a[i] !== b[i]) { same = false; break; }
+      }
+      if (same) return;
+    }
+    this.watched = nextWatched;
     const rows = { ...this.view.rows };
     let changed = false;
     for (const [key, row] of Object.entries(rows)) if (!this.watched.has(key) && row.points.length) {
@@ -88,8 +109,11 @@ export class TrafficSession {
     const cap = this.view.discovery!.capabilities.trafficStatistics!;
     const round = Math.ceil(Math.max(1, this.view.order.length) / Math.max(1, cap.sample_page_size)) * Math.max(1000, cap.sample_interval_ms);
     const staleAfter = Math.max(10_000, round * 3);
+    const checkKeys = this.watched.size > 0
+      ? this.view.order.filter(k => this.watched.has(k))
+      : this.view.order;
     const staleKeys = this.view.streaming
-      ? this.view.order.filter(k => this.now() - this.view.rows[k].seenAt > staleAfter)
+      ? checkKeys.filter(k => this.now() - this.view.rows[k].seenAt > staleAfter)
       : [];
     if (staleKeys.length > 0) {
       // Rebaseline only the specific stale scopes rather than punching gaps
@@ -98,9 +122,9 @@ export class TrafficSession {
       for (const key of staleKeys) {
         if (rows[key]) rows[key] = rebaseline(rows[key]);
       }
-      this.emit({ rows, stale: staleKeys.length === this.view.order.length });
+      this.emit({ rows, stale: staleKeys.length === checkKeys.length });
     }
-    if ((staleKeys.length > 0 || this.now() - this.lastQuery >= (this.view.streaming ? 30_000 : 3000)) && this.now() - this.lastAttempt >= 3000) void this.refresh();
+    if ((staleKeys.length > 0 || this.now() - this.lastQuery >= (this.view.streaming ? 120_000 : 3000)) && this.now() - this.lastAttempt >= 3000) void this.refresh();
   }
   private invalidate() {
     const rows = Object.fromEntries(Object.entries(this.view.rows).map(([key, row]) => [key, rebaseline(row)]));
@@ -159,7 +183,7 @@ export class TrafficSession {
           void this.refresh(true);
         } else if (this.alive && !this.view.stale && !this.view.resetting) {
           const events = [...this.events.values()]; this.events.clear();
-          for (const snapshot of events) this.sample(snapshot);
+          this.sampleBatch(events);
         }
       }
     });
@@ -206,23 +230,35 @@ export class TrafficSession {
       if (this.registry && BigInt((event.payload as TrafficPage).registry_revision) < BigInt(this.registry)) return;
       this.recover(false); return;
     }
-    for (const snapshot of snapshots) {
-      if (this.work || this.view.resetting || this.view.stale) {
+    if (this.work || this.view.resetting || this.view.stale) {
+      for (const snapshot of snapshots) {
         if (this.events.size < 16384) this.events.set(scopeKey(snapshot.scope), snapshot);
         else this.pendingRecovery = true;
-      } else this.sample(snapshot);
+      }
+      return;
     }
+    this.sampleBatch(snapshots);
   }
-  private sample(snapshot: TrafficSnapshot) {
-    if(snapshot.scope.kind==='host_interface'&&!hostSupported(this.view.discovery))return;
-    const key = scopeKey(snapshot.scope), previous = this.view.rows[key];
-    if (this.retiredEpochs.get(key)?.includes(snapshot.stats_epoch)) return;
-    if (!previous || snapshot.stats_epoch !== previous.snapshot.stats_epoch || snapshot.generation !== previous.snapshot.generation) {
-      this.recover(); return;
+  private sampleBatch(snapshots: TrafficSnapshot[]) {
+    if (!snapshots.length) return;
+    let rows: Record<string, Observation> | null = null;
+    const now = this.now();
+    for (const snapshot of snapshots) {
+      if (snapshot.scope.kind === 'host_interface' && !hostSupported(this.view.discovery)) continue;
+      const key = scopeKey(snapshot.scope);
+      const currentRows = rows ?? this.view.rows;
+      const previous = currentRows[key];
+      if (this.retiredEpochs.get(key)?.includes(snapshot.stats_epoch)) continue;
+      if (!previous || snapshot.stats_epoch !== previous.snapshot.stats_epoch || snapshot.generation !== previous.snapshot.generation) {
+        if (rows) this.emit({ rows });
+        this.recover();
+        return;
+      }
+      if (BigInt(snapshot.sampled_at_monotonic_ns) <= BigInt(previous.snapshot.sampled_at_monotonic_ns)) continue;
+      if (!rows) rows = { ...this.view.rows };
+      rows[key] = observe(previous, snapshot, this.watched.has(key), now);
     }
-    if (BigInt(snapshot.sampled_at_monotonic_ns) <= BigInt(previous.snapshot.sampled_at_monotonic_ns)) return;
-    const next = observe(previous, snapshot, this.watched.has(key), this.now());
-    this.emit({ rows: { ...this.view.rows, [key]: next } });
+    if (rows) this.emit({ rows });
   }
   private recover(discardBaseline = true) {
     if (!this.view.stale) {
