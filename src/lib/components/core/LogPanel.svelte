@@ -335,14 +335,8 @@
       if(!disposed&&generation===exportGeneration)exportMessage=getAppErrorMessage(cause,'脱敏预览失败，筛选与列表保留');
     } finally {if(!disposed&&generation===exportGeneration)exportBusy=false;}
   }
-  async function copyLog(log:LogEntry):Promise<void>{
-    const text = `[${formatFullTime(log.occurredAtUnixMs)}] [${log.source}/${log.level}] ${displayMessage(log)}`;
-    try {
-      await navigator.clipboard.writeText(text);
-      showFeedback('success', '已复制日志内容');
-    } catch {
-      await prepareExport([log]);
-    }
+  async function copyLog(log: LogEntry): Promise<void> {
+    await prepareExport([log]);
   }
   async function copyVisibleLogs():Promise<void>{await prepareExport(visibleLogs);}
   function closeExport() {

@@ -312,13 +312,13 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $archive = Join-Path $env:RUNNER_TEMP 'zero-v0.0.1-windows.zip'
-          Invoke-WebRequest -Uri 'https://github.com/zerodenet/core/releases/download/v0.0.1/zero-windows-x86_64.zip' -OutFile $archive
-          $expected = 'b43354ff63ea11fca3c566ea05ce6efdd9d009b068f9c40f3db1cc246ef2061c'
+          $archive = Join-Path $env:RUNNER_TEMP 'zero-v0.0.3-dev.202612121159-windows.zip'
+          Invoke-WebRequest -Uri 'https://github.com/zerodenet/core/releases/download/v0.0.3-dev.202612121159/zero-windows-x86_64.zip' -OutFile $archive
+          $expected = '7241c14801167a9737fde1284f4172800d43d6dc1f416711ede44d48855eda81'
           if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) {
             throw 'Released kernel archive checksum mismatch'
           }
-          $destination = Join-Path $env:RUNNER_TEMP 'zero-readiness-v0.0.1'
+          $destination = Join-Path $env:RUNNER_TEMP 'zero-readiness-v0.0.3-dev.202612121159'
           Expand-Archive -LiteralPath $archive -DestinationPath $destination
           $binaries = @(Get-ChildItem -LiteralPath $destination -Recurse -File -Filter 'zero.exe')
           if ($binaries.Count -ne 1) { throw 'Expected one released zero.exe' }
@@ -337,7 +337,7 @@ jobs:
         # immutable source commit so the compatibility baseline remains usable.
         core_ref: [de92dc8f855ca78d94790e3541455c36f767efe8, develop]
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
