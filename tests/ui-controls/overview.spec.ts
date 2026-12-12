@@ -321,6 +321,7 @@ test('dark mode segmented controls keep recessed track and high-contrast active 
   await page.goto('/?panel=overview&mode=v2-widgets');
   await page.getByRole('button', { name: '切换主题' }).click();
   await expect(page.locator('html')).toHaveClass(/dark/);
+  await expect(page.locator('.mode-segment')).toHaveCSS('background-color', 'rgb(11, 13, 17)');
 
   const metrics = await page.evaluate(() => {
     const parseRgb = (raw: string): [number, number, number] => {
@@ -417,6 +418,7 @@ test('memory trend card uses calibrated headroom, renders host memory bar, and f
   // Dark mode screenshot check.
   await page.getByRole('button', { name: '切换主题' }).click();
   await expect(page.locator('html')).toHaveClass(/dark/);
+  await expect(page.locator('.mode-segment')).toHaveCSS('background-color', 'rgb(11, 13, 17)');
   await memCard.screenshot({ path: testInfo.outputPath('memory-trend-dark.png') });
 });
 
