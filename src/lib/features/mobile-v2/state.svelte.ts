@@ -6579,7 +6579,7 @@ class MobileV2AppStore {
       this.showToast(label);
       return true;
     }
-    if (!profile.subscriptionId) {
+    if (profile.kind !== 'subscription') {
       this.showToast('本地配置不支持自动更新');
       return false;
     }
