@@ -2293,7 +2293,7 @@ export function resolveAndroidTunToggleOutcome(params: {
 export function projectMobileProfile(config: ProxyConfig, activeId: string | null): MobileProfileItem {
   const source = config.subscription;
   return {
-    id: config.id, name: config.name, kind: source ? 'subscription' : 'local', url: source?.url,
+    id: config.id, revision: config.revision, name: config.name, kind: source ? 'subscription' : 'local', url: source?.url,
     nodeCount: source?.nodeCount ?? countProfileProxyNodes(config.content) ?? 0,
     autoUpdateHours: source?.enabled && source.updateIntervalSecs > 0 ? Math.round(source.updateIntervalSecs / 3600) : undefined,
     userAgent: source?.userAgent ?? undefined, lastResolvedUserAgent: source?.lastResolvedUserAgent ?? undefined,
@@ -3907,6 +3907,7 @@ class MobileV2AppStore {
       this.profiles = this.profiles.map(profile => {
         const config = byId.get(profile.id);
         if (!config?.subscription) return profile;
+        if (profile.revision != null && config.revision < profile.revision) return profile;
         return { ...profile, ...projectMobileProfile(config, profile.active ? profile.id : null) };
       });
       this.subscriptionsHydrated = true;
@@ -5067,6 +5068,8 @@ class MobileV2AppStore {
   private selectionInFlight = false;
 
   private acceptConfigReceipt(config: ProxyConfig, activeId = this.profiles.find(p => p.active)?.id ?? null) {
+    const current = this.profiles.find(p => p.id === config.id);
+    if (current?.revision != null && config.revision < current.revision) return;
     const row = projectMobileProfile(config, activeId);
     const exists = this.profiles.some(p => p.id === row.id);
     const next = this.profiles.map(p => p.id === row.id ? row : { ...p, active: p.id === activeId });

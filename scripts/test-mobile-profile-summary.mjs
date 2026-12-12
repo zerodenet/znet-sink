@@ -15,9 +15,10 @@ const projection = new Function(stripTypeScriptTypes(
     .replace('export function', 'function'),
 ) + '\nreturn projectMobileProfile;')();
 const methods = between('async ensureSubscriptionsLoaded(', 'async ensureRulesLoaded(')
-  + between('async updateProfileAutoUpdate(', 'async selectNodeInGroup(');
+  + between('async updateProfileAutoUpdate(', 'async selectNodeInGroup(')
+  + between('private acceptConfigReceipt(', 'private async selectImportedProfile(');
 
-function setup({ kind = 'subscription', active = false, content = null, details = 'delayed' } = {}) {
+function setup({ kind = 'subscription', active = false, content = null, details = 'delayed', failure } = {}) {
   const config = {
     id: 'synthetic-profile', name: 'Synthetic', revision: 7, content,
     createdAtUnixMs: 1, updatedAtUnixMs: 2,
@@ -30,8 +31,12 @@ function setup({ kind = 'subscription', active = false, content = null, details 
     'hasTauriBackend', 'projectMobileProfile',
     stripTypeScriptTypes(`class Subject { ${methods} }`) + '\nreturn Subject;',
   )(
-    async id => { calls.push(['get', id]); return config; },
-    async input => { calls.push(['update', input]); return [config]; },
+    async id => { calls.push(['get', id]); if (failure === 'read') throw Error('synthetic read failure'); return config; },
+    async input => {
+      calls.push(['update', input]);
+      if (failure === 'write' || failure === 'conflict') throw Error('synthetic ' + failure);
+      return [{ ...config, revision: 8, subscription: { ...config.subscription, updateIntervalSecs: input.subscription.updateIntervalSecs } }];
+    },
     () => details === 'delayed' ? pending : details === 'failed'
       ? Promise.reject(new Error('synthetic detail failure')) : Promise.resolve([config]),
     () => true, projection,
@@ -42,9 +47,8 @@ function setup({ kind = 'subscription', active = false, content = null, details 
     subscriptionsInFlight: false,
     profiles: [{ id: config.id, name: config.name, kind, active, hasContent: content !== null }],
     toasts: [], showToast(message) { this.toasts.push(message); },
-    acceptConfigReceipt(saved) { this.profiles = [projection(saved, active ? saved.id : null)]; },
   });
-  return { state, calls, finish: () => resolveList([config]) };
+  return { state, calls, finish: (extra = []) => resolveList([config, ...extra]) };
 }
 
 for (const details of ['delayed', 'failed', 'normal']) {
@@ -60,6 +64,8 @@ for (const details of ['delayed', 'failed', 'normal']) {
       assert.ok(!state.toasts.includes('本地配置不支持自动更新'));
       finish();
       await hydration;
+      assert.equal(state.profiles[0].autoUpdateHours, 4, 'late revision 7 list must not replace revision 8 saved interval');
+      assert.equal(state.profiles[0].revision, 8);
     });
   }
   test(`local summary rejects auto update without service mutation: ${details}`, async () => {
@@ -73,3 +79,34 @@ for (const details of ['delayed', 'failed', 'normal']) {
     await hydration;
   });
 }
+
+for (const failure of ['read', 'write', 'conflict']) {
+  test(`auto update ${failure} failure never reports success or accepts a receipt`, async () => {
+    const { state, calls } = setup({ details: 'normal', failure });
+    await state.ensureSubscriptionsLoaded();
+    const before = structuredClone(state.profiles);
+    assert.equal(await state.updateProfileAutoUpdate('synthetic-profile', 4), false);
+    assert.deepEqual(state.profiles, before);
+    assert.equal(calls.filter(([name]) => name === 'get').length, 1);
+    assert.equal(calls.filter(([name]) => name === 'update').length, failure === 'read' ? 0 : 1);
+    assert.deepEqual(state.toasts, ['更新自动刷新间隔失败']);
+  });
+}
+
+test('late list preserves newer receipt while hydrating other profiles', async () => {
+  const { state, finish } = setup();
+  // A second summary without a newer receipt is still hydrated by the same list.
+  state.profiles.push({ id: 'other', name: 'Other', kind: 'subscription', active: false });
+  const hydration = state.ensureSubscriptionsLoaded();
+  state.acceptConfigReceipt({ id: 'synthetic-profile', name: 'Synthetic', revision: 9,
+    subscription: { enabled: true, nodeCount: 0, updateIntervalSecs: 14400 } });
+  state.acceptConfigReceipt({ id: 'synthetic-profile', name: 'Stale receipt', revision: 8,
+    subscription: { enabled: true, nodeCount: 0, updateIntervalSecs: 0 } });
+  finish([{ id: 'other', name: 'Updated other', revision: 3,
+    subscription: { enabled: true, nodeCount: 0, updateIntervalSecs: 43200 } }]);
+  await hydration;
+  assert.equal(state.profiles.find(p => p.id === 'synthetic-profile').autoUpdateHours, 4);
+  assert.equal(state.profiles.find(p => p.id === 'synthetic-profile').revision, 9);
+  assert.equal(state.profiles.find(p => p.id === 'other').name, 'Updated other');
+  assert.equal(state.profiles.find(p => p.id === 'other').autoUpdateHours, 12);
+});
