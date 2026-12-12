@@ -10,17 +10,11 @@ use crate::models::{
         GuiConnectionStatus, GuiSelfTestCheck, GuiSelfTestCheckStatus, GuiSelfTestSnapshot,
     },
 };
-use crate::services::{
-    common::lock, core_config, core_process, gui_connection, internet_sharing, proxy_mode,
-    system_proxy,
-};
+use crate::services::{core_config, gui_connection, internet_sharing, proxy_mode, system_proxy};
 use crate::state::app_state::AppState;
 
 pub async fn snapshot(state: State<'_, AppState>) -> AppResult<GuiSelfTestSnapshot> {
-    let active = lock(state.proxy_configs(), "proxy_config")?
-        .iter()
-        .find(|profile| profile.active)
-        .cloned();
+    let active = state.get_active_proxy_config()?;
     let core_config = core_config::snapshot(state.clone())?;
     let proxy_mode = proxy_mode::status(state.inner()).await?;
     let connection = gui_connection::status(state.inner()).await?;
@@ -36,10 +30,7 @@ pub async fn snapshot(state: State<'_, AppState>) -> AppResult<GuiSelfTestSnapsh
     let tun = Some(crate::mobile_host::android_vpn::tun_status(state.inner()).await);
     #[cfg(not(target_os = "android"))]
     let tun = if connection.core_available {
-        let options = {
-            let config = lock(state.app_config(), "app_config")?;
-            core_config::ipc_options_from_app_config(&config.core)
-        };
+        let options = core_config::ipc_options_from_app_config(&state.get_app_config()?.core);
         Some(crate::kernel::zero::runtime::tun_status(Some(options)).await)
     } else {
         None
@@ -59,10 +50,13 @@ pub async fn snapshot(state: State<'_, AppState>) -> AppResult<GuiSelfTestSnapsh
             ));
         }
     }
-    if let Some(check) = check_internet_sharing(&connection) {
+    let connection_for_ics = connection.clone();
+    if let Ok(Some(check)) =
+        tokio::task::spawn_blocking(move || check_internet_sharing(&connection_for_ics)).await
+    {
         checks.push(check);
     }
-    checks.push(check_core_health(state.inner()).await);
+    checks.push(check_core_health(state.inner(), &connection).await);
 
     let blocking_issues: Vec<String> = checks
         .iter()
@@ -97,7 +91,7 @@ pub async fn snapshot(state: State<'_, AppState>) -> AppResult<GuiSelfTestSnapsh
 }
 
 fn check_active_proxy_config(
-    active: Option<&crate::models::proxy_config::ProxyConfigProfile>,
+    active: Option<&crate::models::proxy_config::ProxyConfig>,
 ) -> GuiSelfTestCheck {
     match active {
         Some(profile) => pass(
@@ -106,8 +100,7 @@ fn check_active_proxy_config(
             Some(json!({
                 "id": profile.id,
                 "name": profile.name,
-                "kernel": profile.kernel,
-                "format": profile.format,
+                "isSubscription": profile.subscription.is_some(),
             })),
         ),
         None => fail(
@@ -119,7 +112,7 @@ fn check_active_proxy_config(
 }
 
 fn check_active_proxy_content(
-    active: Option<&crate::models::proxy_config::ProxyConfigProfile>,
+    active: Option<&crate::models::proxy_config::ProxyConfig>,
 ) -> GuiSelfTestCheck {
     let Some(profile) = active else {
         return fail(
@@ -346,9 +339,10 @@ fn check_internet_sharing(connection: &GuiConnectionStatus) -> Option<GuiSelfTes
     }
 }
 
-async fn check_core_health(state: &AppState) -> GuiSelfTestCheck {
+async fn check_core_health(state: &AppState, connection: &GuiConnectionStatus) -> GuiSelfTestCheck {
     #[cfg(target_os = "android")]
     {
+        let _ = (state, connection);
         let mobile = crate::mobile_host::snapshot();
         if !mobile.bundled_kernel_available {
             return fail(
@@ -360,7 +354,7 @@ async fn check_core_health(state: &AppState) -> GuiSelfTestCheck {
         if mobile.kernel_state != znet_client_core::mobile::KernelState::Ready {
             return pass(
                 "coreHealth",
-                "Android 内置 Zero Core 已就绪，连接时按需启动",
+                "Android 内置 Zero Core 可在连接时按需启动",
                 Some(json!({ "vpnState": mobile.vpn_state })),
             );
         }
@@ -385,30 +379,39 @@ async fn check_core_health(state: &AppState) -> GuiSelfTestCheck {
     }
     #[cfg(not(target_os = "android"))]
     {
-        let process = match core_process::refresh_status(state) {
-            Ok(process) => process,
-            Err(error) => {
-                return fail(
-                    "coreHealth",
-                    format!("failed to read core process status: {}", error.message),
-                    None,
-                );
-            }
-        };
-
-        if process.state != CoreProcessState::Running {
+        if connection.process.state != CoreProcessState::Running {
             return warn(
                 "coreHealth",
                 "core is not running yet; call gui_connect during self-test",
-                Some(json!({ "process": process })),
+                Some(json!({ "process": connection.process })),
             );
         }
-
-        let opts = core_config::ipc_options_from_app_config(
-            &lock(state.app_config(), "app_config")
-                .map(|c| c.core.clone())
-                .unwrap_or_default(),
-        );
+        if let Some(health) = connection.health.as_ref() {
+            return if health.healthy {
+                pass(
+                    "coreHealth",
+                    "core health check is healthy",
+                    Some(json!(health)),
+                )
+            } else {
+                warn(
+                    "coreHealth",
+                    "core responded but health is not healthy",
+                    Some(json!(health)),
+                )
+            };
+        }
+        let core = match state.get_app_config() {
+            Ok(app) => app.core,
+            Err(error) => {
+                return fail(
+                    "coreHealth",
+                    format!("failed to read core settings: {}", error.message),
+                    None,
+                )
+            }
+        };
+        let opts = core_config::ipc_options_from_app_config(&core);
         let adapter = ZeroAdapter::new();
 
         match adapter.health(opts).await {

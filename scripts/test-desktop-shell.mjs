@@ -96,13 +96,12 @@ const overviewTab = read('src/lib/components/tabs/OverviewTab.svelte');
 const nodesTab = read('src/lib/components/tabs/NodesTab.svelte');
 const nodesToolbar = read('src/lib/components/tabs/NodesToolbar.svelte');
 const proxyConfigCommands = read('src-tauri/src/commands/proxy_config.rs');
-const configEditor = read('src/lib/services/config-workspace.svelte.ts');
+const configEditor = read('src/lib/components/settings/ConfigEditorPanel.svelte');
 const segmentedConsumers = [
   'src/lib/components/TitleBar.svelte',
   'src/lib/components/settings/AppConfigPanel.svelte',
   'src/lib/components/tabs/OverviewTab.svelte',
   'src/lib/components/tabs/NodesToolbar.svelte',
-  'src/lib/components/tabs/RulesTab.svelte',
   'src/lib/components/core/LogPanel.svelte',
 ].map(read);
 assert.ok(
@@ -175,14 +174,13 @@ assert.ok(
   'Lite Settings hide detailed entries but must mount explicitly requested TUN/config settings',
 );
 assert.ok(
-  configEditor.includes('getConfigWorkspaceSnapshot') &&
-    configEditor.includes('snapshot.sourceJson') &&
-    configEditor.includes('snapshot.effectiveJson') &&
+  configEditor.includes('getProxyConfig(') &&
+    configEditor.includes('updateProxyConfig(') &&
     !configEditor.includes('getCoreConfig'),
-  'the Pro config workspace must use lossless backend-owned source/effective text instead of the read-only core ConfigSnapshot',
+  'the Pro config editor must read and update the active ProxyConfig directly',
 );
 assert.ok(
-  overviewTab.includes("store.activeTab = 'nodes'") &&
+  (overviewTab.includes("store.openTab('nodes')") || overviewTab.includes("store.activeTab = 'nodes'")) &&
     overviewTab.includes('当前节点') &&
     overviewTab.includes('routeFinalOutbound(activeProxyConfig?.content)') &&
     overviewTab.includes('parseNodeName(resolved.leafTag)') &&
@@ -196,21 +194,22 @@ assert.ok(
 assert.ok(
   overviewTab.includes("store.openTab('profiles')") &&
     overviewTab.includes('配置来源') &&
-    overviewTab.includes('listConfigurations()') &&
+    overviewTab.includes('listProxyConfigs()') &&
     overviewTab.includes('activateSource') &&
-    overviewTab.includes('activateConfiguration(entry)') &&
+    overviewTab.includes('setActiveProxyConfig(id)') &&
     overviewTab.includes('configurationOptions(configurations)') &&
     overviewTab.includes('<Select.Root') &&
     overviewTab.includes('class="lite-proxy-segment"') &&
-    overviewTab.includes('class="lite-power-orbit"') &&
-    overviewTab.includes('class="lite-traffic-ring"') &&
+    overviewTab.includes('class="lite-hero"') &&
+    overviewTab.includes('class="lite-traffic-bar"') &&
+    overviewTab.includes('class="lite-scroll"') &&
     overviewTab.includes('onclick={() => powerOn ? guiState.disconnect() : guiState.connect()}') &&
     !overviewTab.includes('class="lite-chart"'),
-  'Lite Overview should keep the graphical power surface, mode selector, and narrow subscription source chooser',
+  'Lite Overview should keep the unified power hero card, full-width scroll host, mode selector, and narrow subscription source chooser',
 );
 assert.ok(
   proxyConfigCommands.includes('pub async fn proxy_config_set_active') &&
-    proxyConfigCommands.includes('proxy_config::activate_runtime(app_handle.clone(), id).await') &&
+    proxyConfigCommands.includes('proxy_config::set_active(state.inner(), id).await') &&
     !proxyConfigCommands.includes('subscription_authorized') &&
     !proxyConfigCommands.includes('require_pro_mode'),
   'profile activation must remain usable in either layout without a subscription-only authorization branch',

@@ -4,12 +4,12 @@ use crate::kernel::zero::parsing::parse_capabilities;
 pub(super) fn caps() -> GuiZeroCapabilities {
     parse_capabilities(
         &json!({"features":["network_endpoint_catalog_v1","network_endpoint_control_v1"],
-        "contracts":{"capabilities":{"current":1,"minimum_supported":1},"control_api":{"current":1,"minimum_supported":1}}}),
+        "contracts":{"capabilities":{"current":1,"minimum_supported":1},"control_api":{"current":2,"minimum_supported":2}}}),
         None,
     )
 }
 pub(super) fn current() -> Value {
-    json!({"endpoint_id":"opaque:/a", "tag":"a", "protocol":"future", "core_instance_id":"core-1", "config_revision":1, "intent_revision":7,
+    json!({"endpoint_id":"opaque:/a", "tag":"a", "protocol":"future", "core_instance_id":"core-1",
     "generation":null,"started_at_unix_ms":null,"observed_at_unix_ms":1,"enabled":true,
     "state":"running","health":"unknown","state_source":"config","inbound_tags":[],"outbound_tags":["a"],
     "allowed":{"inbound":false,"outbound":true},"effective":{"inbound":false,"outbound":true},
@@ -20,13 +20,53 @@ fn input(action: Action) -> ControlInput {
     ControlInput {
         endpoint_id: "opaque:/a".into(),
         core_instance_id: "core-1".into(),
-        expected_intent_revision: 7,
         action,
     }
 }
 
 #[test]
-fn endpoint_control_preserves_opaque_identity_revision_and_explicit_persistence() {
+fn empty_directions_are_rejected_before_dispatch_but_stop_and_repair_are_allowed() {
+    let action = || Action::SetDirections {
+        directions: Directions {
+            inbound: false,
+            outbound: false,
+        },
+        persistence: Persistence::RuntimeOnly,
+    };
+    for enabled in [true, false] {
+        let mut row = current();
+        row["enabled"] = json!(enabled);
+        let error = control_params(&input(action()), &row, &caps()).unwrap_err();
+        assert_eq!(error.code, "invalid_argument");
+        assert!(error.message.contains("端点总开关"));
+    }
+    let mut invalid = current();
+    invalid["allowed"] = json!({"inbound": false, "outbound": false});
+    assert!(control_params(
+        &input(Action::SetDirections {
+            directions: Directions {
+                inbound: false,
+                outbound: true
+            },
+            persistence: Persistence::RuntimeOnly,
+        }),
+        &invalid,
+        &caps()
+    )
+    .is_ok());
+    assert!(control_params(
+        &input(Action::SetState {
+            enabled: false,
+            persistence: Persistence::RuntimeOnly,
+        }),
+        &current(),
+        &caps()
+    )
+    .is_ok());
+}
+
+#[test]
+fn endpoint_control_preserves_opaque_identity_and_explicit_persistence() {
     let request = input(Action::SetState {
         enabled: false,
         persistence: Persistence::RuntimeOnly,
@@ -35,7 +75,7 @@ fn endpoint_control_preserves_opaque_identity_revision_and_explicit_persistence(
     assert_eq!(method, "endpoints.set_state");
     assert_eq!(
         params,
-        json!({"endpoint_id":"opaque:/a","expected_intent_revision":7,"enabled":false,"persistence":"runtime_only"})
+        json!({"endpoint_id":"opaque:/a","enabled":false,"persistence":"runtime_only"})
     );
     let request = input(Action::SetDirections {
         directions: Directions {
@@ -89,17 +129,9 @@ fn endpoint_control_rejects_old_cores_unregistered_operations_and_unconfigured_r
 }
 
 #[test]
-fn endpoint_control_rejects_stale_core_and_intent_before_sending() {
+fn endpoint_control_rejects_stale_core_before_sending() {
     let mut endpoint = current();
     endpoint["core_instance_id"] = json!("core-2");
-    assert_eq!(
-        control_params(&input(Action::Restart {}), &endpoint, &caps())
-            .unwrap_err()
-            .code,
-        "conflict"
-    );
-    endpoint = current();
-    endpoint["intent_revision"] = json!(8);
     assert_eq!(
         control_params(&input(Action::Restart {}), &endpoint, &caps())
             .unwrap_err()
@@ -141,7 +173,7 @@ fn endpoint_wire_validation_rejects_incomplete_rows_and_broken_pagination() {
     validate_endpoint(&current()).unwrap();
     for path in [
         "endpoint_id",
-        "intent_revision",
+        "observed_at_unix_ms",
         "supported",
         "counters",
         "inbound_tags",

@@ -141,6 +141,65 @@ test('overview fits narrow and dark layouts without horizontal clipping', async 
   await page.getByLabel('专业运行概览').screenshot({ path: testInfo.outputPath('overview-dark.png') });
 });
 
+test('high-frequency overview widgets render cleanly and support dashboard editing, reordering, and reset', async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 860 });
+  await page.goto('/?panel=overview&mode=v2-widgets');
+
+  await expect(page.getByRole('region', { name: '关键指标速览' })).toBeVisible();
+  await expect(page.getByRole('region', { name: '各出站连接分布' })).toContainText('26');
+  const dnsCard = page.getByRole('region', { name: 'DNS 查询结果' });
+  await expect(dnsCard).toContainText('120');
+  await expect(dnsCard.locator('.query-row').first()).toBeVisible();
+  await expect(page.getByRole('region', { name: '策略组当前节点' })).toContainText('日本 01 IX');
+  // Optional widgets stay hidden by default.
+  await expect(page.getByRole('region', { name: '流量排行' })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: '节点延迟分布' })).toHaveCount(0);
+
+  const overflowWide = await page.getByLabel('专业运行概览').evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+  expect(overflowWide).toBe(false);
+
+  // Verify no KPI card or child (long flagged policy name, sparkline) ever overflows its card border at 960px or 1200px.
+  for (const width of [960, 1200]) {
+    await page.setViewportSize({ width, height: 860 });
+    const cardOverflows = await page.locator('.kpi-card').evaluateAll((cards) =>
+      cards.map((card) => {
+        const rect = card.getBoundingClientRect();
+        const children = Array.from(card.querySelectorAll<HTMLElement>('.kpi-head, .kpi-body, .kpi-target, .spark'));
+        const childOverflow = children.some((child) => child.getBoundingClientRect().right > rect.right + 1);
+        return { scrollOverflow: card.scrollWidth > card.clientWidth + 1, childOverflow };
+      }),
+    );
+    expect(cardOverflows.length).toBeGreaterThanOrEqual(4);
+    for (const item of cardOverflows) {
+      expect(item.scrollOverflow).toBe(false);
+      expect(item.childOverflow).toBe(false);
+    }
+  }
+  await page.setViewportSize({ width: 1200, height: 860 });
+
+  // Open dashboard editor, hide network summary, enable optional widgets, and save.
+  await page.getByRole('button', { name: '编辑仪表盘' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('编辑概览仪表盘');
+  await dialog.getByRole('switch', { name: '显示 出口网络与自测' }).click();
+  await dialog.getByRole('switch', { name: '显示 流量排行' }).click();
+  await dialog.getByRole('switch', { name: '显示 节点延迟分布' }).click();
+  await dialog.getByRole('button', { name: '保存布局' }).click();
+  await expect(dialog).toHaveCount(0);
+
+  await expect(page.getByRole('region', { name: '网络检查摘要' })).toHaveCount(0);
+  await expect(page.getByRole('region', { name: '流量排行' })).toContainText('cdn.jsdelivr.net');
+  await expect(page.getByRole('region', { name: '节点延迟分布' })).toContainText('最快 18 ms');
+
+  // Reopen editor and restore defaults.
+  await page.getByRole('button', { name: '编辑仪表盘' }).click();
+  const editor = page.getByRole('dialog');
+  await editor.getByRole('button', { name: '恢复默认' }).click();
+  await editor.getByRole('button', { name: '保存布局' }).click();
+  await expect(page.getByRole('region', { name: '网络检查摘要' })).toBeVisible();
+  await expect(page.getByRole('region', { name: '流量排行' })).toHaveCount(0);
+});
+
 test('network reason dialog scrolls its body and keeps actions visible in a short window', async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 260 });
   await page.goto('/?panel=overview&mode=failure');
@@ -254,4 +313,154 @@ test('global overview identifies the explicit target and opens the dedicated tar
   await expect(page.getByRole('button',{name:'查看与切换策略组'})).toHaveCount(0);
   await shortcut.click();
   await expect(page.getByLabel('概览操作')).toHaveText('nodes');
+});
+
+test('dark mode segmented controls keep recessed track and high-contrast active pill', async ({ page }, testInfo) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 1200, height: 860 });
+  await page.goto('/?panel=overview&mode=v2-widgets');
+  await page.getByRole('button', { name: '切换主题' }).click();
+  await expect(page.locator('html')).toHaveClass(/dark/);
+
+  const metrics = await page.evaluate(() => {
+    const parseRgb = (raw: string): [number, number, number] => {
+      const match = raw.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+      if (!match) throw new Error(`unexpected color: ${raw}`);
+      return [Number(match[1]), Number(match[2]), Number(match[3])];
+    };
+    const relLum = ([r, g, b]: [number, number, number]) => {
+      const f = (c: number) => {
+        const s = c / 255;
+        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+    };
+    const contrast = (a: [number, number, number], b: [number, number, number]) => {
+      const la = relLum(a);
+      const lb = relLum(b);
+      return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+    };
+
+    const card = document.querySelector<HTMLElement>('.mode-card');
+    const root = document.querySelector<HTMLElement>('.mode-segment');
+    const active = root?.querySelector<HTMLElement>('[data-state="on"]');
+    const inactive = root?.querySelector<HTMLElement>('[data-state="off"]');
+    if (!card || !root || !active || !inactive) throw new Error('mode segmented control missing');
+
+    const cardBg = parseRgb(getComputedStyle(card).backgroundColor);
+    const trackBg = parseRgb(getComputedStyle(root).backgroundColor);
+    const activeBg = parseRgb(getComputedStyle(active).backgroundColor);
+    const activeFg = parseRgb(getComputedStyle(active).color);
+    const inactiveFg = parseRgb(getComputedStyle(inactive).color);
+
+    return {
+      cardLum: relLum(cardBg),
+      trackLum: relLum(trackBg),
+      activeLum: relLum(activeBg),
+      activeDeltaRgb: Math.hypot(activeBg[0] - trackBg[0], activeBg[1] - trackBg[1], activeBg[2] - trackBg[2]),
+      activeTextContrast: contrast(activeFg, activeBg),
+      inactiveTextContrast: contrast(inactiveFg, trackBg),
+      activeShadow: getComputedStyle(active).boxShadow,
+    };
+  });
+
+  // Track must sit recessed (darker than card), and active pill must stand clearly above track.
+  expect(metrics.trackLum).toBeLessThan(metrics.cardLum);
+  expect(metrics.activeLum).toBeGreaterThan(metrics.trackLum * 4);
+  expect(metrics.activeDeltaRgb).toBeGreaterThan(55);
+  expect(metrics.activeTextContrast).toBeGreaterThanOrEqual(7);
+  expect(metrics.inactiveTextContrast).toBeGreaterThanOrEqual(4.5);
+  expect(metrics.activeShadow).not.toBe('none');
+
+  await page.getByLabel('专业运行概览').screenshot({ path: testInfo.outputPath('overview-dark-segmented.png') });
+});
+
+test('memory trend card uses calibrated headroom, renders host memory bar, and focuses active host tab on inspect', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1200, height: 920 });
+  await page.goto('/?panel=overview&mode=v2-widgets');
+
+  await page.getByRole('button', { name: '编辑仪表盘' }).click();
+  const editor = page.getByRole('dialog');
+  await editor.getByRole('switch', { name: '显示 内存与进程趋势' }).click();
+  await editor.getByRole('button', { name: '保存布局' }).click();
+  await expect(editor).toHaveCount(0);
+
+  const memCard = page.getByRole('region', { name: '内存与进程趋势' });
+  await expect(memCard).toBeVisible();
+  await expect(memCard).toContainText('内核 RSS');
+  await expect(memCard).toContainText('上限');
+  await expect(memCard).toContainText('宿主机内存');
+  await expect(memCard.getByRole('progressbar', { name: '宿主机内存使用率' })).toBeVisible();
+
+  // Verify the RSS curve leaves clear headroom below the top border instead of flattening against it.
+  const minY = await memCard.locator('path.line.rss').evaluate((el) => {
+    const d = el.getAttribute('d') ?? '';
+    const ys = Array.from(d.matchAll(/[ML]\s*[-\d.]+\s+([-\d.]+)/g)).map((m) => Number(m[1]));
+    return ys.length ? Math.min(...ys) : -1;
+  });
+  expect(minY).toBeGreaterThan(14);
+  await memCard.screenshot({ path: testInfo.outputPath('memory-trend-light.png') });
+
+  // Verify clicking 查看详情 focuses the active 宿主机负载 tab (not 流量接管).
+  await memCard.getByRole('button', { name: '查看详情' }).click();
+  const inspectDialog = page.getByRole('dialog');
+  await expect(inspectDialog).toBeVisible();
+  const hostTab = inspectDialog.getByRole('radio', { name: '宿主机负载', exact: true });
+  const captureTab = inspectDialog.getByRole('radio', { name: '流量接管', exact: true });
+  await expect(hostTab).toHaveAttribute('data-state', 'on');
+  await expect(hostTab).toBeFocused();
+  await expect(captureTab).not.toBeFocused();
+  await inspectDialog.screenshot({ path: testInfo.outputPath('inspect-host-tab-focus.png') });
+  await inspectDialog.getByRole('button', { name: '完成', exact: true }).click();
+  await expect(inspectDialog).toHaveCount(0);
+
+  // Dark mode screenshot check.
+  await page.getByRole('button', { name: '切换主题' }).click();
+  await expect(page.locator('html')).toHaveClass(/dark/);
+  await memCard.screenshot({ path: testInfo.outputPath('memory-trend-dark.png') });
+});
+
+test('foreground live traffic samples continuously update TrafficChart SVG paths and totals in Pro overview', async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 860 });
+  await page.goto('/?panel=mode-overview');
+  await page.getByRole('button', { name: '专业视图', exact: true }).click();
+
+  const chart = page.locator('.chart-card');
+  await expect(chart).toBeVisible();
+
+  // Verify <defs> precedes <path class="traffic-area"> for WebKit paint-server compatibility.
+  const defsOrderOk = await chart.locator('svg.chart-svg').evaluate((svg) => {
+    const defs = svg.querySelector('defs');
+    const area = svg.querySelector('path.traffic-area');
+    if (!defs || !area) return false;
+    return Boolean(defs.compareDocumentPosition(area) & Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+  expect(defsOrderOk).toBe(true);
+
+  const initialDownPath = await chart.locator('path.traffic-line.down').getAttribute('d');
+  const initialUpPath = await chart.locator('path.traffic-line.up').getAttribute('d');
+  expect(initialDownPath).toBeTruthy();
+
+  await page.evaluate(() => {
+    window.dispatchEvent(new CustomEvent('fixture-traffic-sample', {
+      detail: { up: 18_000_000, down: 350_000_000, upRate: 420_000, downRate: 2_600_000 },
+    }));
+  });
+
+  await expect(chart.locator('.stat-val.down')).toHaveText('350.0 MB');
+  const nextDownPath = await chart.locator('path.traffic-line.down').getAttribute('d');
+  const nextUpPath = await chart.locator('path.traffic-line.up').getAttribute('d');
+  expect(nextDownPath).not.toBe(initialDownPath);
+  expect(nextUpPath).not.toBe(initialUpPath);
+
+  await page.evaluate(() => {
+    window.dispatchEvent(new CustomEvent('fixture-traffic-sample', {
+      detail: { up: 21_000_000, down: 362_000_000, upRate: 1_500_000, downRate: 6_400_000 },
+    }));
+  });
+
+  await expect(chart.locator('.stat-val.down')).toHaveText('362.0 MB');
+  await expect(chart.locator('.chart-subtitle')).toContainText('MB/s');
+  const thirdDownPath = await chart.locator('path.traffic-line.down').getAttribute('d');
+  expect(thirdDownPath).not.toBe(nextDownPath);
 });

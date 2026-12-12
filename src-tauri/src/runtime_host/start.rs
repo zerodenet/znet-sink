@@ -11,20 +11,28 @@ use super::{monitor::spawn_monitor, spawn::spawn_core_child, status::refresh_loc
 
 fn start_inner(app_handle: AppHandle, state: State<'_, AppState>) -> AppResult<CoreProcessStatus> {
     crate::mobile_host::require_desktop_runtime("core_process_start")?;
-    let monitor_generation = {
+    let (monitor_generation, cleanup) = {
         let mut process = lock(state.runtime_host().process(), "core_process")?;
-        refresh_locked_status(&mut process, state.inner())?;
+        let cleanup = refresh_locked_status(&mut process, state.inner())?;
         if process.child.is_some() {
-            return Ok(process.status.clone());
+            let status = process.status.clone();
+            drop(process);
+            if let Some(cleanup) = cleanup {
+                cleanup.run(state.inner());
+            }
+            return Ok(status);
         }
         // Invalidate an older restart loop before bootstrap/validation can fail.
-        state.next_core_process_monitor_generation()
+        (state.next_core_process_monitor_generation(), cleanup)
     };
+    if let Some(cleanup) = cleanup {
+        cleanup.run(state.inner());
+    }
     // Every managed source uses the same non-secret bootstrap. The selected
     // configuration is applied over the bound control connection after readiness.
     core_config::prepare_bootstrap(state.inner())?;
 
-    let config = { lock(state.app_config(), "app_config")?.core.clone() };
+    let config = state.get_app_config()?.core;
     let snapshot = core_config::snapshot_from_config(&config)?;
     if snapshot.config_path.is_none() || snapshot.config_exists != Some(true) {
         return Err(AppError {
@@ -57,11 +65,16 @@ fn start_inner(app_handle: AppHandle, state: State<'_, AppState>) -> AppResult<C
         return Err(AppError::invalid_argument(error));
     }
 
-    {
+    let pre_spawn_cleanup = {
         let mut process = lock(state.runtime_host().process(), "core_process")?;
-        refresh_locked_status(&mut process, state.inner())?;
+        let cleanup = refresh_locked_status(&mut process, state.inner())?;
         if process.child.is_some() {
-            return Ok(process.status.clone());
+            let status = process.status.clone();
+            drop(process);
+            if let Some(cleanup) = cleanup {
+                cleanup.run(state.inner());
+            }
+            return Ok(status);
         }
 
         // Supersede the previous watchdog before clearing the Stopped exit
@@ -83,13 +96,22 @@ fn start_inner(app_handle: AppHandle, state: State<'_, AppState>) -> AppResult<C
             exit_reason: None,
             last_error: None,
         };
+        cleanup
+    };
+    if let Some(cleanup) = pre_spawn_cleanup {
+        cleanup.run(state.inner());
     }
 
     // Pre-check the local proxy port before spawning. If something else
     // already occupies it (another proxy, a stale process), the kernel
     // will fail to bind and die immediately — which previously cascaded
     // into a destructive system-proxy disable. Surface the conflict now.
-    let endpoint = crate::configuration::preferences::endpoint(state.inner());
+    let endpoint = state.get_app_config().map(|cfg| {
+        (
+            cfg.system_proxy.local_proxy.host,
+            cfg.system_proxy.local_proxy.port,
+        )
+    });
     let port_check = endpoint
         .as_ref()
         .map(|(host, port)| local_proxy::check_port_available(host, *port));

@@ -25,13 +25,13 @@ export function snapshot(value:unknown):TrafficSnapshot {
   const identity=scope(v.scope);
   if(identity.kind==='host_interface' && (planes.length!==1 || planes[0].plane!=='host'))throw new Error('宿主网卡统计只能使用独立 Host 平面');
   if(identity.kind!=='host_interface' && planes.some(p=>p.plane==='host'))throw new Error('Host 统计不能归属代理资源');
-  return {scope:identity,core_instance_id:text(v.core_instance_id),config_revision:u64(v.config_revision),generation:v.generation==null?null:u64(v.generation),stats_epoch:text(v.stats_epoch),epoch_started_at_unix_ms:u64(v.epoch_started_at_unix_ms),capture_started_at_unix_ms:u64(v.capture_started_at_unix_ms),sampled_at_monotonic_ns:u64(v.sampled_at_monotonic_ns),sampled_at_unix_ms:u64(v.sampled_at_unix_ms),source_sampled_at_monotonic_ns:v.source_sampled_at_monotonic_ns==null?null:u64(v.source_sampled_at_monotonic_ns),source_sampled_at_unix_ms:v.source_sampled_at_unix_ms==null?null:u64(v.source_sampled_at_unix_ms),planes,activity:counters(v.activity),reset_policy:text(v.reset_policy)};
+  return {scope:identity,core_instance_id:text(v.core_instance_id),generation:v.generation==null?null:u64(v.generation),stats_epoch:text(v.stats_epoch),epoch_started_at_unix_ms:u64(v.epoch_started_at_unix_ms),capture_started_at_unix_ms:u64(v.capture_started_at_unix_ms),sampled_at_monotonic_ns:u64(v.sampled_at_monotonic_ns),sampled_at_unix_ms:u64(v.sampled_at_unix_ms),source_sampled_at_monotonic_ns:v.source_sampled_at_monotonic_ns==null?null:u64(v.source_sampled_at_monotonic_ns),source_sampled_at_unix_ms:v.source_sampled_at_unix_ms==null?null:u64(v.source_sampled_at_unix_ms),planes,activity:counters(v.activity),reset_policy:text(v.reset_policy)};
 }
 function size(v:unknown):number {if(typeof v!=='number'||!Number.isSafeInteger(v)||v<0)throw new Error('无效分页游标');return v;}
 export function page(value:unknown):TrafficPage {
   const v=object(value);if(!Array.isArray(v.scopes))throw new Error('统计页缺失');
-  const result={core_instance_id:text(v.core_instance_id),config_revision:u64(v.config_revision),registry_revision:u64(v.registry_revision),sampled_at_unix_ms:u64(v.sampled_at_unix_ms),scopes:v.scopes.map(snapshot),total:size(v.total),next_offset:v.next_offset==null?null:size(v.next_offset)};
-  if(result.scopes.some(s=>s.core_instance_id!==result.core_instance_id||s.config_revision!==result.config_revision))throw new Error('统计页混用了实例或配置版本');
+  const result={core_instance_id:text(v.core_instance_id),registry_revision:u64(v.registry_revision),sampled_at_unix_ms:u64(v.sampled_at_unix_ms),scopes:v.scopes.map(snapshot),total:size(v.total),next_offset:v.next_offset==null?null:size(v.next_offset)};
+  if(result.scopes.some(s=>s.core_instance_id!==result.core_instance_id))throw new Error('统计页混用了实例');
   return result;
 }
 export function reset(value:unknown):ResetSnapshot {

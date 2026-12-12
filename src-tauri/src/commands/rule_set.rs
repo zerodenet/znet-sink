@@ -1,107 +1,56 @@
-use tauri::{AppHandle, Manager, State};
+//! Read-only built-in rule-set library and client-owned rule-set commands.
+
+use tauri::{AppHandle, Emitter, State};
 
 use crate::errors::AppResult;
-use crate::models::rule_set::{
-    CommonRuleBindingInput, CommonRuleInjectionStatus, EffectiveRuleSetOption,
-    RuleSetKernelPayload, RuleSetProfile, RuleSetSummary, RuleSetSyncAllOutcome, RuleSetUpsert,
-};
-use crate::services::{builtin_rules, rule_overlay, rule_set};
+use crate::models::rule_set::{BuiltinRuleSet, SaveUserRuleSetInput, UserRuleSetLibrary};
+use crate::services::user_rules;
 use crate::state::app_state::AppState;
 
 #[tauri::command]
-pub fn rule_set_list(state: State<'_, AppState>) -> AppResult<Vec<RuleSetSummary>> {
-    rule_set::list(state)
+pub fn builtin_rule_set_list(state: State<'_, AppState>) -> AppResult<Vec<BuiltinRuleSet>> {
+    state.get_builtin_rule_sets()
 }
 
 #[tauri::command]
-pub fn rule_set_get(state: State<'_, AppState>, id: String) -> AppResult<RuleSetProfile> {
-    rule_set::get(state, id)
+pub fn gui_user_rule_sets_list(state: State<'_, AppState>) -> AppResult<UserRuleSetLibrary> {
+    user_rules::list_rule_sets(state.inner())
 }
 
 #[tauri::command]
-pub async fn rule_set_upsert(
-    app_handle: AppHandle,
-    input: RuleSetUpsert,
-) -> AppResult<RuleSetProfile> {
-    let state = app_handle.state::<AppState>();
-
-    let profile = rule_set::upsert(state, input).await?;
-    rule_overlay::reconcile_after_rule_change(app_handle).await?;
-    Ok(profile)
-}
-
-#[tauri::command]
-pub async fn rule_set_remove(app_handle: AppHandle, id: String) -> AppResult<()> {
-    let _ = (app_handle, id);
-    Err(crate::errors::AppError {
-        code: "rule_migration_preview_required",
-        message:
-            "规则集删除需要完整引用预览及固定确认；请使用规则集迁移入口，本请求没有删除或运行操作"
-                .into(),
-        details: None,
-    })
-}
-
-#[tauri::command]
-pub async fn rule_set_update(app_handle: AppHandle, id: String) -> AppResult<RuleSetProfile> {
-    let state = app_handle.state::<AppState>();
-
-    let profile = rule_set::update(state, id).await?;
-    rule_overlay::reconcile_after_rule_change(app_handle).await?;
-    Ok(profile)
-}
-
-#[tauri::command]
-pub async fn rule_set_update_all(app_handle: AppHandle) -> AppResult<RuleSetSyncAllOutcome> {
-    let state = app_handle.state::<AppState>();
-
-    let outcome = rule_set::update_all(state).await?;
-    rule_overlay::reconcile_after_rule_change(app_handle).await?;
-    Ok(outcome)
-}
-
-#[tauri::command]
-pub async fn rule_set_update_builtins(app_handle: AppHandle) -> AppResult<RuleSetSyncAllOutcome> {
-    let state = app_handle.state::<AppState>();
-
-    let outcome = builtin_rules::update_all(state.inner()).await?;
-    if outcome.updated > 0 {
-        rule_overlay::reconcile_after_rule_change(app_handle.clone()).await?;
-    }
-    Ok(outcome)
-}
-
-#[tauri::command]
-pub fn rule_set_common_status(state: State<'_, AppState>) -> AppResult<CommonRuleInjectionStatus> {
-    rule_overlay::status(state.inner())
-}
-
-#[tauri::command]
-pub async fn rule_set_set_common_enabled(
-    app_handle: AppHandle,
-    enabled: bool,
-) -> AppResult<CommonRuleInjectionStatus> {
-    rule_overlay::set_enabled(app_handle, enabled).await
-}
-
-#[tauri::command]
-pub async fn rule_set_set_common_binding(
-    app_handle: AppHandle,
-    input: CommonRuleBindingInput,
-) -> AppResult<RuleSetProfile> {
-    rule_overlay::set_binding(app_handle, input).await
-}
-
-#[tauri::command]
-pub fn rule_set_kernel_payloads(
+pub async fn gui_user_rule_set_save(
+    app: AppHandle,
     state: State<'_, AppState>,
-) -> AppResult<Vec<RuleSetKernelPayload>> {
-    rule_set::kernel_payloads(state)
+    input: SaveUserRuleSetInput,
+) -> AppResult<UserRuleSetLibrary> {
+    let library = user_rules::save_rule_set(state.inner(), input).await?;
+    let _ = app.emit("app-config:updated", ());
+    let _ = app.emit("rule-sets:updated", ());
+    Ok(library)
 }
 
 #[tauri::command]
-pub fn rule_set_effective_options(
+pub async fn gui_user_rule_set_update(
+    app: AppHandle,
     state: State<'_, AppState>,
-) -> AppResult<Vec<EffectiveRuleSetOption>> {
-    rule_overlay::effective_rule_set_options(state.inner())
+    tag: String,
+) -> AppResult<UserRuleSetLibrary> {
+    let result = user_rules::update_remote_rule_set(state.inner(), &tag).await;
+    let _ = app.emit("app-config:updated", ());
+    let _ = app.emit("rule-sets:updated", ());
+    result
+}
+
+#[tauri::command]
+pub async fn gui_user_rule_set_delete(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    tag: String,
+    expected_revision: Option<String>,
+) -> AppResult<UserRuleSetLibrary> {
+    let library =
+        user_rules::delete_rule_set(state.inner(), &tag, expected_revision.as_deref()).await?;
+    let _ = app.emit("app-config:updated", ());
+    let _ = app.emit("rule-sets:updated", ());
+    Ok(library)
 }

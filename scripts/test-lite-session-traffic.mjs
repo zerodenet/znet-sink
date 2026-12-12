@@ -44,14 +44,13 @@ assert.ok(
   'one mode-neutral session should span system-proxy and TUN capture until both are disabled',
 );
 assert.ok(
-  overview.includes('class="lite-power-orbit"') &&
-    overview.includes('class="lite-traffic-ring"') &&
+  overview.includes('class="lite-hero"') &&
+    overview.includes('class="lite-traffic-bar"') &&
     overview.includes('style={trafficRingStyle}') &&
-    overview.includes('background: conic-gradient(') &&
-    overview.includes('from 180deg') &&
+    overview.includes('background: linear-gradient(') &&
     overview.includes('--traffic-up-share') &&
     overview.includes('trafficTotalLabel'),
-  'Lite Overview should render one closed CSS conic-gradient ring around the power switch with the kernel cumulative total above it',
+  'Lite Overview should render a compact hero card with a proportional traffic bar and kernel cumulative total',
 );
 assert.ok(
   overview.includes('total <= 0) return 50') &&
@@ -69,7 +68,7 @@ assert.ok(
     overview.includes('class="lite-total-down lite-metric-help"') &&
     overview.includes('trafficUpLabel') &&
     overview.includes('trafficDownLabel'),
-  'the values beside the ring should be cumulative upload/download totals that match the ring composition',
+  'the cumulative upload/download totals should match the proportional traffic composition bar',
 );
 assert.ok(
   overview.includes('class="lite-live-rates"') &&

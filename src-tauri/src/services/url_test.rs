@@ -33,8 +33,8 @@ pub fn supports_tolerance(state: &AppState) -> bool {
         }
     }
 
-    let core = match common::lock(state.app_config(), "app_config") {
-        Ok(config) => config.core.clone(),
+    let core = match state.get_app_config() {
+        Ok(config) => config.core,
         Err(_) => return false,
     };
     kernel_manager::detect_installed_version(&core)
@@ -115,10 +115,10 @@ pub fn normalize_url(raw: &str) -> AppResult<String> {
     Ok(url.to_string())
 }
 
-#[cfg(feature = "tool-node-probe")]
-fn normalize_diagnostic_url(raw: &str) -> AppResult<String> {
+#[cfg(any(feature = "tool-node-probe", test))]
+fn normalize_diagnostic_url(raw: &str, http_only: bool) -> AppResult<String> {
     let url = normalize_url(raw)?;
-    if !url.starts_with("http://") {
+    if http_only && !url.starts_with("http://") {
         return Err(AppError::invalid_argument(
             "当前内核测速只支持 http://；已保留原地址，请在测速设置中选择 HTTP 地址",
         ));
@@ -128,15 +128,19 @@ fn normalize_diagnostic_url(raw: &str) -> AppResult<String> {
 
 #[cfg(feature = "tool-node-probe")]
 pub fn configured_url(state: &AppState) -> AppResult<String> {
-    let (config, source) = crate::configuration::preferences::current_for_read(state)?;
-    if !config.overrides.url_test {
+    let app = state.get_app_config()?;
+    let http_only = cfg!(target_os = "android");
+    if let Some(source) = state.get_active_proxy_config()?.and_then(|p| p.content) {
         if let Some(value) = source.pointer("/runtime/latency_test_url") {
-            return normalize_diagnostic_url(value.as_str().ok_or_else(|| {
-                AppError::invalid_argument("runtime.latency_test_url must be a URL string")
-            })?);
+            return normalize_diagnostic_url(
+                value.as_str().ok_or_else(|| {
+                    AppError::invalid_argument("runtime.latency_test_url must be a URL string")
+                })?,
+                http_only,
+            );
         }
     }
-    normalize_diagnostic_url(&config.url_test.url)
+    normalize_diagnostic_url(&app.core.url_test.url, http_only)
 }
 
 pub fn apply_url(config: &mut Value, url: &str) -> AppResult<()> {
@@ -178,7 +182,19 @@ pub fn apply_url_with_preference(config: &mut Value, url: &str, force: bool) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_default_tolerance, version_supports_tolerance};
+    use super::{apply_default_tolerance, normalize_diagnostic_url, version_supports_tolerance};
+
+    #[test]
+    fn mobile_diagnostic_rejects_https_without_rewriting_the_saved_endpoint() {
+        let https = "https://example.test/check";
+        let http = "http://example.test/check";
+        assert_eq!(super::normalize_url(https).unwrap(), https);
+        assert_eq!(normalize_diagnostic_url(https, false).unwrap(), https);
+        let error = normalize_diagnostic_url(https, true).unwrap_err();
+        assert_eq!(error.code, "invalid_argument");
+        assert_eq!(normalize_diagnostic_url(http, true).unwrap(), http);
+        assert!(normalize_diagnostic_url("http://user@example.test/check", false).is_err());
+    }
     use serde_json::json;
 
     #[test]

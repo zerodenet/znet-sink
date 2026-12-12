@@ -14,7 +14,6 @@ fn target(id: usize) -> PacketTarget {
         close_operation_id: None,
         route_id: format!("packet-{id}"),
         core_instance_id: "original-core".into(),
-        config_revision: u64::MAX.to_string(),
     }
 }
 fn child(path: &Path, mode: &str) -> Command {
@@ -279,7 +278,7 @@ fn bounded_record_budget_and_duplicate_identities_are_rejected() {
     wrong.origin_client_scope_generation = 0;
     assert!(journal::validate(&[wrong]).is_err());
     let mut wrong = row.clone();
-    wrong.target.config_revision = "01".into();
+    wrong.target.route_id.clear();
     assert!(journal::validate(&[wrong]).is_err());
     let mut payload = serde_json::to_value(&row).unwrap();
     payload["target"]["rawPayload"] = json!("no");

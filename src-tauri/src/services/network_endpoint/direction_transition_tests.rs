@@ -29,15 +29,10 @@ impl Fake {
     }
 }
 impl Backend for Fake {
-    async fn execute(&self, input: ControlInput, revision: u64) -> AppResult<Value> {
+    async fn execute(&self, input: ControlInput) -> AppResult<Value> {
         let mut row = self.row.lock().unwrap();
         assert_eq!(input.endpoint_id, row["endpoint_id"]);
         assert_eq!(input.core_instance_id, row["core_instance_id"]);
-        assert_eq!(
-            input.expected_intent_revision,
-            row["intent_revision"].as_u64().unwrap()
-        );
-        assert_eq!(revision, row["config_revision"].as_u64().unwrap());
         let mut calls = self.calls.lock().unwrap();
         let action = match input.action {
             Action::SetState {
@@ -85,7 +80,7 @@ impl Backend for Fake {
             "set_directions" => row["allowed"] = action["directions"].clone(),
             _ => unreachable!(),
         }
-        row["intent_revision"] = json!(row["intent_revision"].as_u64().unwrap() + 1);
+        row["generation"] = json!(row["generation"].as_u64().unwrap_or(0) + 1);
         row["effective"] = if row["enabled"] == true {
             row["allowed"].clone()
         } else {
@@ -109,14 +104,14 @@ fn target() -> Directions {
 }
 
 #[tokio::test]
-async fn endpoint_direction_switch_stops_changes_restores_enable_with_fresh_revisions() {
+async fn endpoint_direction_switch_stops_changes_restores_enable() {
     let backend = Fake::new(vec![]);
-    let row = transition(&backend, backend.snapshot(), target(), 1)
+    let row = transition(&backend, backend.snapshot(), target())
         .await
         .unwrap();
     assert_eq!(row["enabled"], true);
     assert_eq!(row["allowed"], json!(target()));
-    assert_eq!(row["intent_revision"], 10);
+    assert_eq!(row["generation"], 3);
     assert_eq!(
         *backend.calls.lock().unwrap(),
         vec![
@@ -131,7 +126,7 @@ async fn endpoint_direction_switch_recovers_each_failed_phase_without_saving_int
     for phase in [1, 2, 3] {
         let backend = Fake::new(vec![phase]);
         let original = backend.snapshot();
-        let error = transition(&backend, original.clone(), target(), 1)
+        let error = transition(&backend, original.clone(), target())
             .await
             .unwrap_err();
         assert!(error.message.contains("已恢复原状态"));
@@ -145,7 +140,7 @@ async fn endpoint_direction_switch_does_not_adopt_unknown_revisions_or_replay_lo
     for phase in [1, 2, 3] {
         let mut backend = Fake::new(vec![phase]);
         backend.lost_ack = true;
-        let error = transition(&backend, backend.snapshot(), target(), 1)
+        let error = transition(&backend, backend.snapshot(), target())
             .await
             .unwrap_err();
         assert!(!error.message.contains("已恢复原状态"));
@@ -157,13 +152,13 @@ async fn endpoint_direction_switch_does_not_adopt_unknown_revisions_or_replay_lo
 async fn endpoint_direction_switch_stops_recovery_on_core_change_or_compensation_failure() {
     let mut backend = Fake::new(vec![2]);
     backend.changed_on_failure = true;
-    let error = transition(&backend, backend.snapshot(), target(), 1)
+    let error = transition(&backend, backend.snapshot(), target())
         .await
         .unwrap_err();
     assert!(!error.message.contains("已恢复原状态"));
     assert_eq!(backend.calls.lock().unwrap().len(), 2);
     let backend = Fake::new(vec![3, 4]);
-    let error = transition(&backend, backend.snapshot(), target(), 1)
+    let error = transition(&backend, backend.snapshot(), target())
         .await
         .unwrap_err();
     assert_eq!(error.details.unwrap()["recovery"]["restored"], false);
@@ -201,7 +196,7 @@ async fn endpoint_direction_switch_does_not_claim_rollback_from_old_observation_
     for phase in [1, 2, 3] {
         let mut backend = Fake::new(vec![phase]);
         backend.pending_ack = true;
-        let error = transition(&backend, backend.snapshot(), target(), 1)
+        let error = transition(&backend, backend.snapshot(), target())
             .await
             .unwrap_err();
         assert!(!error.message.contains("已恢复原状态"));

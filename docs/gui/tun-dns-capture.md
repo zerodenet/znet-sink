@@ -51,5 +51,5 @@ No kernel files, dependency versions, release versions or unrelated plugin/subsc
 - GUI Rust capture/readiness/macOS helper/runtime tests: 33 passed (20 capture, 3 self-test, 4 macOS helper, 6 Zero runtime).
 - Rust formatting and diff whitespace checks passed.
 - Windows MSVC and Linux GNU targets: the production DNS guardian, native backend and platform guard modules passed isolated cross-compilation with their dependency surfaces. This is not a complete client build or native OS acceptance.
-- Live macOS kernel: querying the TUN peer 10.0.0.2:53 returned Fake-IP 198.18.0.3; DNS hijack count advanced from 0 to 1. Host OS DNS was not changed during this probe.
+- Live macOS kernel: querying the configured TUN DNS peer returned Fake-IP 198.18.0.3; DNS hijack count advanced from 0 to 1. Host OS DNS was not changed during this probe.
 - No new client installed or released. Real host DNS takeover/restoration and browser TLS recovery remain unverified; Windows/Linux native tests also remain pending.

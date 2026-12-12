@@ -7,12 +7,33 @@ import { scopeKey } from '../src/lib/features/traffic/types.ts';
 import { observe } from '../src/lib/features/traffic/history.ts';
 import { sample } from '../tests/fixtures/traffic.ts';
 import { formatEndpointRate } from '../src/lib/features/endpoints/traffic.ts';
-const caps = { available:true, features:['network_endpoint_catalog_v1','network_endpoint_control_v1','network_endpoint_control_preconditions_v1'], buildFeatures:[],globalLimitations:[],contracts:{capabilities:{current:1,minimumSupported:1},controlApi:{current:1,minimumSupported:1}} };
-const endpoint = () => ({ endpoint_id:'opaque:/a',tag:'a',protocol:'future',core_instance_id:'core-1',intent_revision:7,config_revision:1,generation:1,enabled:true,allowed:{inbound:true,outbound:true},effective:{inbound:true,outbound:true},state:'running',state_source:'config',supported:{operations:['set_state','set_directions','restart','details','clear_overrides'],directions:{inbound:true,outbound:true}},counters:{inner_rx_bytes:null,active_stream_flows:0} });
+const caps = { available:true, features:['network_endpoint_catalog_v1','network_endpoint_control_v1','network_endpoint_control_preconditions_v1'], buildFeatures:[],globalLimitations:[],contracts:{capabilities:{current:1,minimumSupported:1},controlApi:{current:2,minimumSupported:2}} };
+const endpoint = () => ({ endpoint_id:'opaque:/a',tag:'a',protocol:'future',core_instance_id:'core-1',generation:1,enabled:true,allowed:{inbound:true,outbound:true},effective:{inbound:true,outbound:true},state:'running',state_source:'config',supported:{operations:['set_state','set_directions','restart','details','clear_overrides'],directions:{inbound:true,outbound:true}},counters:{inner_rx_bytes:null,active_stream_flows:0} });
 const catalog = () => ({profileId:'profile-a',editableEndpointIds:['opaque:/a'],localOverrideIds:[],capabilities:structuredClone(caps),endpoints:[endpoint()]});
 const deferred = () => { let resolve; let reject; const promise = new Promise((a,b) => { resolve=a; reject=b; }); return {promise,resolve,reject}; };
 const gateway = () => ({ catalog:async () => catalog(), control:async () => endpoint(), details:async () => ({endpoint_id:'opaque:/a',generation:1,schema_id:'future',schema_version:1,details:{}}) });
 const stop = {operation:'set_state',enabled:false};
+
+test('last direction cannot be cleared; stopping and repairing an empty direction remain available', async () => {
+  const g = gateway(); let calls = 0;
+  g.control = async () => { calls++; return endpoint(); };
+  const session = new EndpointSession(g, () => {});
+  await session.refresh();
+  const none = {operation:'set_directions', directions:{inbound:false,outbound:false}};
+  await session.act(session.view.catalog.endpoints[0], none);
+  assert.equal(calls, 0);
+  assert.equal(session.view.stale, false);
+  assert.match(session.view.error.message, /至少保留一个方向/);
+  for (const allowed of [{inbound:true,outbound:false},{inbound:false,outbound:true},{inbound:false,outbound:false}]) {
+    const row = {...endpoint(), allowed};
+    assert.match(operationReason(catalog(), row, none), /端点总开关/);
+    assert.equal(operationReason(catalog(), row, stop), null);
+    assert.equal(operationReason(catalog(), row, {operation:'set_directions',directions:{inbound:false,outbound:true}}), null);
+  }
+  await session.act(session.view.catalog.endpoints[0], stop);
+  assert.equal(calls, 1);
+  session.dispose();
+});
 
 test('scope invalidation retains last-known cards but blocks stale controls until authoritative recovery',async()=>{
   const g=gateway();let controls=0;g.control=async()=>{controls++;return endpoint();};
@@ -39,23 +60,23 @@ test('legacy endpoint rates distinguish unavailable, idle and positive sub-byte 
 
 test('legacy endpoint roles use declared single role tags without decoding opaque IDs or changing planes',()=>{
  const e={...endpoint(),configuration:{origin:'legacy'},inbound_tags:[],outbound_tags:['declared-role']};
- const snapshot=sample({kind:'outbound',tag:'declared-role'});snapshot.core_instance_id=e.core_instance_id;snapshot.config_revision=String(e.config_revision);
+ const snapshot=sample({kind:'outbound',tag:'declared-role'});snapshot.core_instance_id=e.core_instance_id;
  snapshot.planes[1].counters.rx_bytes=null;snapshot.planes[1].available_metrics=[];
  const key=scopeKey(snapshot.scope),row=observe(undefined,snapshot,true),rows={[key]:row};
  assert.equal(endpointObservation(e,rows).observation,row);assert.equal(endpointObservation(e,rows).key,key);
  assert.equal(endpointObservation(e,rows).observation.snapshot.planes[1].counters.rx_bytes,null);
- for(const next of [{...e,configuration:{origin:'canonical'}},{...e,configuration:undefined},{...e,outbound_tags:['declared-role','other']},{...e,inbound_tags:['also-inbound']},{...e,core_instance_id:'other'},{...e,config_revision:2}]) assert.equal(endpointObservation(next,rows).observation,undefined);
+ for(const next of [{...e,configuration:{origin:'canonical'}},{...e,configuration:undefined},{...e,outbound_tags:['declared-role','other']},{...e,inbound_tags:['also-inbound']},{...e,core_instance_id:'other'}]) assert.equal(endpointObservation(next,rows).observation,undefined);
  const inbound={...e,inbound_tags:['declared-role'],outbound_tags:[]};snapshot.scope={kind:'inbound',tag:'declared-role'};
  const incoming=observe(undefined,snapshot,true);assert.equal(endpointObservation(inbound,{[scopeKey(snapshot.scope)]:incoming}).observation,incoming);
 });
 
 test('real endpoint observations take priority and reject mismatched instance revision or generation',()=>{
  const e={...endpoint(),configuration:{origin:'legacy'},inbound_tags:[],outbound_tags:['a']};
- const snapshot=sample({kind:'endpoint',endpoint_id:e.endpoint_id});snapshot.core_instance_id=e.core_instance_id;snapshot.config_revision=String(e.config_revision);snapshot.generation=String(e.generation);
+ const snapshot=sample({kind:'endpoint',endpoint_id:e.endpoint_id});snapshot.core_instance_id=e.core_instance_id;snapshot.generation=String(e.generation);
  const key=scopeKey(snapshot.scope),row=observe(undefined,snapshot,true),role=sample({kind:'outbound',tag:'a'});
  const rows={[key]:row,[scopeKey(role.scope)]:observe(undefined,role,true)};
  assert.equal(endpointObservation(e,rows).observation,row);
- for(const next of [{...e,core_instance_id:'other'},{...e,config_revision:2},{...e,generation:2}]) assert.equal(endpointObservation(next,rows).observation,undefined);
+ for(const next of [{...e,core_instance_id:'other'},{...e,generation:2}]) assert.equal(endpointObservation(next,rows).observation,undefined);
 });
 
 test('compatibility is capability based; direction contraction follows kernel limitations', () => {
@@ -82,9 +103,9 @@ test('no optimistic toggle; exact instance and intent are sent, polling skips pe
   const session=new EndpointSession(g,()=>{}); await session.refresh();
   const action=session.act(endpoint(),stop);
   assert.equal(session.view.catalog.endpoints[0].enabled,true);
-  assert.deepEqual(sent,{profileId:'profile-a',configRevision:1,endpointId:'opaque:/a',coreInstanceId:'core-1',expectedIntentRevision:7,action:stop});
+  assert.deepEqual(sent,{profileId:'profile-a',endpointId:'opaque:/a',coreInstanceId:'core-1',action:stop});
   await session.refresh(); assert.equal(queries,1);
-  pending.resolve({...endpoint(),enabled:false,state:'stopped',intent_revision:8}); await action;
+  pending.resolve({...endpoint(),enabled:false,state:'stopped',generation:2}); await action;
   assert.match(session.view.result,/确认操作完成/); assert.equal(queries,2);
 });
 
@@ -167,7 +188,7 @@ test('background reads are superseded by control and do not block its authoritat
   await session.refresh();
   const old = deferred(); g.catalog = () => old.promise;
   const refresh = session.refresh(false, true);
-  const updated = {...endpoint(),enabled:false,state:'stopped',intent_revision:8};
+  const updated = {...endpoint(),enabled:false,state:'stopped',generation:2};
   g.control = async () => updated;
   g.catalog = async () => ({...catalog(),endpoints:[updated]});
   await session.act(endpoint(),stop);
@@ -198,7 +219,7 @@ test('background observation hides incompatible generation details and exposes f
 test('stale row actions are refused locally and disposal stops details publication', async () => {
   const g=gateway();let calls=0;g.control=async()=>{calls++;return endpoint();};
   const session=new EndpointSession(g,()=>{});await session.refresh();
-  await session.act({...endpoint(),intent_revision:6},stop);assert.equal(calls,0);
+  await session.act({...endpoint(),generation:2},stop);assert.equal(calls,0);
   const pending=deferred();g.details=()=>pending.promise;
   const inspect=session.inspect(endpoint());session.dispose();pending.resolve({endpoint_id:'opaque:/a',generation:1});await inspect;
   assert.equal(session.view.details,null);
@@ -270,7 +291,7 @@ test('runtime override clearing preserves declared ownership preconditions and r
  const g=gateway();const current=catalog();current.endpoints=[e];g.catalog=async()=>current;
  let sent;g.control=async input=>{sent=input;return {...e,state_source:'config'};};
  const session=new EndpointSession(g,()=>{});await session.refresh();await session.act(e,action);
- assert.equal(sent.action.operation,'clear_overrides');assert.equal(sent.expectedIntentRevision,7);assert.equal(sent.coreInstanceId,'core-1');session.dispose();
+ assert.equal(sent.action.operation,'clear_overrides');assert.equal(sent.coreInstanceId,'core-1');session.dispose();
 });
 
 test('endpoint navigation resolves actual registry identity and rejects tag collisions or missing scopes',async()=>{
@@ -278,7 +299,7 @@ test('endpoint navigation resolves actual registry identity and rejects tag coll
  const {discovery}=await import('../tests/fixtures/traffic.ts');
  const e={...endpoint(),tag:'same-tag',inbound_tags:[],outbound_tags:[]};
  const target=endpointTrafficTarget('profile-a',e);
- const actual=sample({kind:'endpoint',endpoint_id:e.endpoint_id});actual.core_instance_id='core-1';actual.config_revision='1';actual.generation='1';
+ const actual=sample({kind:'endpoint',endpoint_id:e.endpoint_id});actual.core_instance_id='core-1';actual.generation='1';
  const unrelated=sample({kind:'outbound',tag:'same-tag'});
  const view={discovery:discovery(),order:[scopeKey(unrelated.scope)],rows:{[scopeKey(unrelated.scope)]:observe(undefined,unrelated,true)},loading:false,stale:false};
  assert.equal(resolveEndpointTraffic(target,view).key,null);
@@ -291,12 +312,11 @@ test('endpoint navigation checks instance revision and generation without trunca
  const {endpointTrafficTarget,resolveEndpointTraffic}=await import('../src/lib/features/endpoints/traffic-navigation.ts');
  const {discovery}=await import('../tests/fixtures/traffic.ts');
  const e={...endpoint(),inbound_tags:[],outbound_tags:[]};const target=endpointTrafficTarget('profile-a',e);
- const row=sample({kind:'endpoint',endpoint_id:e.endpoint_id});Object.assign(row,{core_instance_id:e.core_instance_id,config_revision:'1',generation:'1'});
+ const row=sample({kind:'endpoint',endpoint_id:e.endpoint_id});Object.assign(row,{core_instance_id:e.core_instance_id,generation:'1'});
  row.planes[1].counters.rx_bytes='18446744073709551615';
  const key=scopeKey(row.scope);const view={discovery:discovery(),order:[key],rows:{[key]:observe(undefined,row,true)},loading:false,stale:false};
  assert.equal(resolveEndpointTraffic(target,view).key,key);assert.equal(view.rows[key].snapshot.planes[1].counters.rx_bytes,'18446744073709551615');
- for(const patch of [{core_instance_id:'core-2'},{config_revision:'2'},{generation:'2'},{config_revision:'9007199254740993'}]){view.rows[key]=observe(undefined,{...row,...patch},true);assert.equal(resolveEndpointTraffic(target,view).key,null);}
- assert.equal(endpointTrafficTarget('profile-a',{...e,config_revision:Number.MAX_SAFE_INTEGER+1}),null);
+ for(const patch of [{core_instance_id:'core-2'},{generation:'2'}]){view.rows[key]=observe(undefined,{...row,...patch},true);assert.equal(resolveEndpointTraffic(target,view).key,null);}
  assert.equal(endpointTrafficTarget('profile-a',{...e,generation:Number.MAX_SAFE_INTEGER+1}),null);
 });
 
@@ -305,13 +325,13 @@ test('legacy navigation requires real unambiguous declared role and never bypass
  const {discovery}=await import('../tests/fixtures/traffic.ts');
  const e={...endpoint(),configuration:{origin:'legacy'},inbound_tags:[],outbound_tags:['actual-role']};
  const target=endpointTrafficTarget('profile-a',e),role=sample({kind:'outbound',tag:'actual-role'});
- Object.assign(role,{core_instance_id:e.core_instance_id,config_revision:'1'});role.planes=role.planes.filter(p=>p.plane==='inner');
+ Object.assign(role,{core_instance_id:e.core_instance_id});role.planes=role.planes.filter(p=>p.plane==='inner');
  const key=scopeKey(role.scope),view={discovery:discovery(),order:[key],rows:{[key]:observe(undefined,role,true)},loading:false,stale:false};
  const resolved=resolveEndpointTraffic(target,view);assert.equal(resolved.key,key);assert.equal(resolved.role,true);assert.deepEqual(resolved.planes,['inner']);assert.match(resolved.reason,/角色统计/);
  assert.equal(matchesEndpointTrafficTarget(target,'profile-b',e),false);assert.equal(matchesEndpointTrafficTarget(target,'profile-a',{...e,generation:2}),false);
  assert.equal(resolveEndpointTraffic(endpointTrafficTarget('profile-a',{...e,outbound_tags:['actual-role','other']}),view).key,null);
  assert.equal(resolveEndpointTraffic(endpointTrafficTarget('profile-a',{...e,configuration:{origin:'canonical'}}),view).key,null);
- const wrong=sample({kind:'endpoint',endpoint_id:e.endpoint_id});Object.assign(wrong,{core_instance_id:e.core_instance_id,config_revision:'1',generation:'2'});view.order.push(scopeKey(wrong.scope));view.rows[scopeKey(wrong.scope)]=observe(undefined,wrong,true);
+ const wrong=sample({kind:'endpoint',endpoint_id:e.endpoint_id});Object.assign(wrong,{core_instance_id:e.core_instance_id,generation:'2'});view.order.push(scopeKey(wrong.scope));view.rows[scopeKey(wrong.scope)]=observe(undefined,wrong,true);
  assert.equal(resolveEndpointTraffic(target,view).key,null);
 });
 

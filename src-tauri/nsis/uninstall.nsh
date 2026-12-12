@@ -34,6 +34,9 @@ Var DeleteAppData
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
+  ; Best-effort cleanup of any residual ZNet Sink NRPT DNS rule so uninstalling
+  ; after a crash or forced kill never strands host DNS.
+  nsExec::ExecToLog 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "try { $$rules = @(Get-DnsClientNrptRule -ErrorAction SilentlyContinue | Where-Object { $$_.Comment -like '\''ZNet Sink TUN DNS v1;*'\'' -and $$_.DisplayName -eq '\''ZNet Sink TUN DNS'\'' -and @($$_.Namespace).Count -eq 1 -and $$_.Namespace[0] -eq '\''.'\'' }); foreach ($$r in $$rules) { Remove-DnsClientNrptRule -Name $$r.Name -Force }; if ($$rules.Count -gt 0) { Clear-DnsClientCache } } catch {}"'
   ${If} $DeleteAppData == 1
     RMDir /r "$APPDATA\ZNet Sink"
   ${EndIf}

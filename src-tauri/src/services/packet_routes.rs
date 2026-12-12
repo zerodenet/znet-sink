@@ -28,7 +28,6 @@ fn route(w: RouteWire) -> AppResult<PacketRoute> {
     Ok(PacketRoute {
         route_id: w.route_id,
         core_instance_id: w.core_instance_id,
-        config_revision: w.config_revision.to_string(),
         inbound_tag: w.inbound_tag,
         outbound_tag: w.outbound_tag,
         endpoints: w
@@ -57,9 +56,10 @@ fn support_reason(caps: &GuiZeroCapabilities) -> Option<String> {
     if !caps.available {
         return Some("内核能力未确认，请重新检查".into());
     }
+    let required_api = u64::from(zero_api::CONTROL_API_VERSION);
     if !caps.contracts.as_ref().is_some_and(|c| {
-        c.control_api.minimum_supported == 1
-            && c.control_api.current >= 1
+        c.control_api.minimum_supported <= required_api
+            && c.control_api.current >= required_api
             && c.capabilities.minimum_supported == 1
             && c.capabilities.current >= 1
     }) {
@@ -86,30 +86,22 @@ fn close_reason(caps: &GuiZeroCapabilities) -> Option<String> {
     })
 }
 
-fn revision(target: &PacketTarget) -> AppResult<u64> {
+fn validate_target(target: &PacketTarget) -> AppResult<()> {
     if target.route_id.len() > 1024
         || target.core_instance_id.len() > 1024
         || target.route_id.trim().is_empty()
         || target.core_instance_id.trim().is_empty()
-        || target.config_revision.is_empty()
-        || !target.config_revision.bytes().all(|b| b.is_ascii_digit())
     {
         return Err(AppError::invalid_argument("Packet 会话目标身份无效"));
     }
-    target
-        .config_revision
-        .parse()
-        .map_err(|_| AppError::invalid_argument("Packet 配置版本超出 u64 范围"))
+    Ok(())
 }
 fn ensure(route: &PacketRoute, target: &PacketTarget) -> AppResult<()> {
-    if route.route_id != target.route_id
-        || route.core_instance_id != target.core_instance_id
-        || route.config_revision != target.config_revision
-    {
+    if route.route_id != target.route_id || route.core_instance_id != target.core_instance_id {
         return Err(AppError::conflict(
             "packet_route",
             &target.route_id,
-            "会话或配置已变化，请刷新后重新选择",
+            "会话或实例已变化，请刷新后重新选择",
         ));
     }
     Ok(())
@@ -163,7 +155,6 @@ async fn snapshot_with_ledger(
             close_reason,
             profile_id,
             core_instance_id: None,
-            config_revision: None,
             observed_at_unix_ms: None,
             routes: vec![],
             total: None,
@@ -175,7 +166,6 @@ async fn snapshot_with_ledger(
         expected.profile_id != profile_id
             || expected.client_scope_generation != client_scope_generation
             || expected.core_instance_id != before.core_instance_id
-            || expected.config_revision != before.config_revision.to_string()
     }) {
         return Err(AppError::conflict(
             "packet_page",
@@ -200,14 +190,11 @@ async fn snapshot_with_ledger(
         .await?,
     )?;
     let after = queries::runtime_identity(Some(options)).await?;
-    if before != after
-        || page.core_instance_id != after.core_instance_id
-        || page.config_revision != after.config_revision
-    {
+    if before != after || page.core_instance_id != after.core_instance_id {
         return Err(AppError::conflict(
             "packet_routes",
             "",
-            "内核实例或配置已变化，请重新检查",
+            "内核实例已变化，请重新检查",
         ));
     }
     let end = (query.offset as usize)
@@ -257,7 +244,6 @@ async fn snapshot_with_ledger(
         close_reason,
         profile_id,
         core_instance_id: Some(after.core_instance_id),
-        config_revision: Some(after.config_revision.to_string()),
         observed_at_unix_ms: Some(page.observed_at_unix_ms.to_string()),
         routes,
         total: Some(page.total),
@@ -286,7 +272,7 @@ async fn detail_with_ledger(
     options: CoreIpcOptions,
     ledger: &CloseLedger,
 ) -> AppResult<PacketRoute> {
-    revision(&target)?;
+    validate_target(&target)?;
     let original_operation = ledger.observe(&target)?;
     let caps = queries::zero_capabilities(Some(options.clone())).await?;
     if let Some(reason) = support_reason(&caps) {
@@ -362,7 +348,7 @@ async fn close_with_ledger(
             "原物理会话关闭仍在途或结果未确认，请只读核对原目标",
         ));
     }
-    let expected_revision = revision(&target)?;
+    validate_target(&target)?;
     let caps = queries::zero_capabilities(Some(options.clone())).await?;
     if let Some(reason) = close_reason(&caps) {
         return Err(AppError {
@@ -386,7 +372,6 @@ async fn close_with_ledger(
         json!(zero_api::PacketRouteCloseCommand {
             route_id: target.route_id.clone(),
             expected_core_instance_id: target.core_instance_id.clone(),
-            expected_config_revision: Some(expected_revision)
         }),
         Some(options.clone()),
     )
@@ -453,12 +438,10 @@ async fn close_with_ledger(
             ))
         }
     };
-    if identity.core_instance_id != target.core_instance_id
-        || identity.config_revision != expected_revision
-    {
+    if identity.core_instance_id != target.core_instance_id {
         return Ok(unconfirmed_for(
             &reservation,
-            "内核或配置已变化，原关闭结果仅供历史核对",
+            "内核实例已变化，原关闭结果仅供历史核对",
         ));
     }
     let current = get(&target.route_id, options.clone()).await;
@@ -550,9 +533,9 @@ mod tests {
     use super::*;
     #[test]
     fn u64_projection_is_lossless() {
-        let row: RouteWire = decode(json!({"route_id":"r","core_instance_id":"i","config_revision":u64::MAX,"inbound_tag":"in","outbound_tag":"out","endpoints":[{"endpoint_id":"e","generation":u64::MAX}],"source":"::1","destination":"::2","ip_protocol":58,"translated":false,"started_at_unix_ms":u64::MAX,"state":"active"})).unwrap();
+        let row: RouteWire = decode(json!({"route_id":"r","core_instance_id":"i","inbound_tag":"in","outbound_tag":"out","endpoints":[{"endpoint_id":"e","generation":u64::MAX}],"source":"::1","destination":"::2","ip_protocol":58,"translated":false,"started_at_unix_ms":u64::MAX,"state":"active"})).unwrap();
         let row = route(row).unwrap();
-        assert_eq!(row.config_revision, u64::MAX.to_string());
+        assert_eq!(row.started_at_unix_ms, u64::MAX.to_string());
         assert_eq!(row.endpoints[0].generation, Some(u64::MAX.to_string()));
     }
     #[test]
@@ -582,7 +565,7 @@ mod tests {
         )));
     }
     #[test]
-    fn rejects_invalid_identity_and_revision() {
+    fn rejects_invalid_identity() {
         let target = PacketTarget {
             profile_id: None,
             client_scope_generation: 1,
@@ -590,16 +573,13 @@ mod tests {
             host_session_id: "fixture-session".into(),
             route_id: "r".into(),
             core_instance_id: "i".into(),
-            config_revision: "18446744073709551615".into(),
         };
-        assert_eq!(revision(&target).unwrap(), u64::MAX);
+        assert!(validate_target(&target).is_ok());
         let mut invalid = target.clone();
-        invalid.config_revision = "18446744073709551616".into();
-        assert!(revision(&invalid).is_err());
-        invalid.config_revision = "1e2".into();
-        assert!(revision(&invalid).is_err());
+        invalid.route_id.clear();
+        assert!(validate_target(&invalid).is_err());
         invalid = target.clone();
         invalid.core_instance_id.clear();
-        assert!(revision(&invalid).is_err());
+        assert!(validate_target(&invalid).is_err());
     }
 }

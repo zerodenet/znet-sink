@@ -82,6 +82,7 @@ fn signed_application(version: &str) -> Vec<u8> {
             entry: "components/identity/index.js".into(),
         }],
         pages: Vec::new(),
+        widgets: Vec::new(),
         files: BTreeMap::new(),
     };
     let files = BTreeMap::from([

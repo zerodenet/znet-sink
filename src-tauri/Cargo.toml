@@ -30,14 +30,16 @@ tauri-build = { version = "2", features = [] }
 znet-client-core = { path = "crates/client-core" }
 znet-client-capabilities = { path = "crates/client-capabilities" }
 znet-engine-client = { path = "crates/engine-client" }
+znet-plugin-sandbox = { path = "crates/plugin-sandbox" }
 tauri-plugin-znet-native-io = { path = "crates/native-io" }
-tauri = { version = "2", features = ["macos-private-api"] }
+tauri = { version = "2", features = ["image-png", "macos-private-api"] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde_yaml = "0.9"
 semver = "1"
 base64 = "0.22"
+minisign-verify = "0.2"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "stream", "system-proxy"] }
 rusqlite = { version = "=0.40.2", default-features = false, features = ["bundled", "cache", "hooks", "limits"] }
 tokio = { version = "1", features = ["sync", "time", "macros"] }
@@ -45,6 +47,8 @@ sha2 = "0.10"
 getrandom = "0.3"
 zeroize = "1"
 ring = "0.17"
+ed25519-dalek = "2"
+hpke = { version = "=0.14.1", default-features = false, features = ["alloc", "chacha", "getrandom", "hkdfsha2", "x25519"] }
 tempfile = "3"
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
@@ -62,9 +66,9 @@ windows-sys = { version = "0.61", features = [
 tauri-plugin-dialog = "2.7.1"
 tauri-plugin-notification = "2"
 dirs = "6.0.0"
-zero-rule = { git = "https://github.com/zerodenet/core.git", rev = "0ed986312a56651a0f2d165451da8d0fa6ff30f8" }
-zero-api = { git = "https://github.com/zerodenet/core.git", rev = "0ed986312a56651a0f2d165451da8d0fa6ff30f8" }
-zero-config = { git = "https://github.com/zerodenet/core.git", rev = "0ed986312a56651a0f2d165451da8d0fa6ff30f8" }
+zero-rule = { git = "https://github.com/zerodenet/core.git", rev = "7f733f915015074b2c630fecadc6416681cc0e02" }
+zero-api = { git = "https://github.com/zerodenet/core.git", rev = "7f733f915015074b2c630fecadc6416681cc0e02" }
+zero-config = { git = "https://github.com/zerodenet/core.git", rev = "7f733f915015074b2c630fecadc6416681cc0e02" }
 tauri-plugin-clipboard-manager = { version = "2", default-features = false }
 libc = "0.2"
 
@@ -86,15 +90,8 @@ tool-route = []
 tool-node-probe = []
 acceptance-test-utils = ["znet-client-capabilities/acceptance-test-utils"]
 
-[target.'cfg(not(target_os = "android"))'.dependencies]
-tauri = { version = "2", features = ["image-png"] }
-znet-plugin-sandbox = { path = "crates/plugin-sandbox" }
-ed25519-dalek = "2"
-hpke = { version = "=0.14.1", default-features = false, features = ["alloc", "chacha", "getrandom", "hkdfsha2", "x25519"] }
-
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
-minisign-verify = "0.2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-process = "2"
 tauri-plugin-updater = "2"
@@ -164,3 +161,6 @@ objc2-foundation = { version = "=0.3.2", features = ["NSData", "NSDate", "NSRunL
 
 [target.'cfg(any(target_os = "windows", target_os = "linux", target_os = "dragonfly", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))'.dependencies]
 notify-rust = "=4.18.0"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "=0.21.1"

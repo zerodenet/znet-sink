@@ -137,17 +137,3 @@ fn real_kernel_bind_failure_is_never_reported_ready() {
         std::fs::read_to_string(dir.path().join("kernel-stderr.log")).unwrap_or_default()
     );
 }
-
-#[test]
-#[ignore = "requires ZNET_TEST_ZERO_BINARY pointing to a released kernel"]
-fn real_active_subscription_editor_hot_applies_without_restart() {
-    let dir = tempfile::tempdir().unwrap();
-    let (mut child, endpoint) = spawn(dir.path());
-    wait_for_ready(&mut child.0, &endpoint).unwrap();
-    crate::configuration::profile_editor::tests::save_with_real_core(&endpoint.path, |state| {
-        let mut process = state.runtime_host().process().lock().unwrap();
-        process.status.state = crate::models::core_process::CoreProcessState::Running;
-        process.status.pid = Some(child.0.id());
-    });
-    assert!(child.0.try_wait().unwrap().is_none());
-}

@@ -31,6 +31,9 @@ fn safe_reason(error: impl std::fmt::Display) -> String {
     if message.contains("package page exceeds registered surface ceiling") {
         return "安装包声明的管理页面超出线上插件登记范围".into();
     }
+    if message.contains("package widget exceeds registered surface ceiling") {
+        return "安装包声明的概览小组件超出线上插件登记范围".into();
+    }
     if message.contains("package exceeds registered capability ceiling") {
         return "安装包申请的权限超出线上插件登记范围".into();
     }

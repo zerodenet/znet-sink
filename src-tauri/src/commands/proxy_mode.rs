@@ -30,6 +30,10 @@ pub async fn gui_set_proxy_mode(
     .await;
     if result.is_ok() {
         crate::services::traffic_sampler::notify_traffic_ball_runtime_changed(&app_handle);
+        crate::services::runtime_state::schedule_refresh(
+            &app_handle,
+            crate::services::runtime_state::RefreshScope::Full,
+        );
     }
     result
 }

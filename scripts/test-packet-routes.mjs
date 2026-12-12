@@ -3,8 +3,8 @@ import { test } from 'node:test';
 import { packetGateway } from '../src/lib/features/packet/client.ts';
 import { PacketSession } from '../src/lib/features/packet/session.ts';
 import { closeReason, packetTime, physicalKey, validatePacketPage } from '../src/lib/features/packet/types.ts';
-const row = () => ({ routeId:'opaque:packet:1',coreInstanceId:'core-1',configRevision:'18446744073709551615',inboundTag:'tun',outboundTag:'wg',endpoints:[{endpointId:'device',generation:'18446744073709551615'}],source:'::1',destination:'::2',ipProtocol:58,translated:false,startedAtUnixMs:'18446744073709551615',state:'active' });
-const snapshot = () => ({ offset:0,limit:500,clientScopeGeneration:1,hostSessionId:'fixture-session',closeRecords:[],closeLedgerRecovery:{state:'ready',reason:null,recoveredCount:0},blockedTargets:[],closeLedgerFull:false,supported:true,canClose:true,reason:null,closeReason:null,profileId:'p1',coreInstanceId:'core-1',configRevision:'18446744073709551615',observedAtUnixMs:'10',routes:[row()],total:1,nextOffset:null });
+const row = () => ({ routeId:'opaque:packet:1',coreInstanceId:'core-1',inboundTag:'tun',outboundTag:'wg',endpoints:[{endpointId:'device',generation:'18446744073709551615'}],source:'::1',destination:'::2',ipProtocol:58,translated:false,startedAtUnixMs:'18446744073709551615',state:'active' });
+const snapshot = () => ({ offset:0,limit:500,clientScopeGeneration:1,hostSessionId:'fixture-session',closeRecords:[],closeLedgerRecovery:{state:'ready',reason:null,recoveredCount:0},blockedTargets:[],closeLedgerFull:false,supported:true,canClose:true,reason:null,closeReason:null,profileId:'p1',coreInstanceId:'core-1',observedAtUnixMs:'10',routes:[row()],total:1,nextOffset:null });
 const deferred = () => { let resolve;const promise=new Promise(r=>resolve=r);return {promise,resolve}; };
 function setup() { const g={snapshot:async()=>snapshot(),detail:async()=>row(),close:async()=>({status:'confirmed',message:'closed',route:{...row(),state:'closed'}})};const s=new PacketSession(g,()=>{});return {g,s}; }
 test('admission requires declared support, admin, current instance and revision; u64 is never rounded',()=>{
@@ -12,7 +12,6 @@ test('admission requires declared support, admin, current instance and revision;
  assert.match(closeReason({...c,supported:false,reason:'not supported'},r,false),/not supported/);
  assert.match(closeReason({...c,canClose:false,closeReason:'admin required'},r,false),/admin/);
  assert.match(closeReason(c,{...r,coreInstanceId:'core-2'},false),/变化/);
- assert.match(closeReason(c,{...r,configRevision:'18446744073709551614'},false),/变化/);
  assert.match(closeReason(c,r,true),/未确认/);
  assert.match(closeReason(c,{...r,state:'closing'},false),/正在关闭/);
  assert.equal(packetTime(r.startedAtUnixMs),'18446744073709551615');
@@ -55,7 +54,7 @@ test('background reads retain explicit action refusal and report a separate obse
 test('real paging sends fixed offset, limit and original identity; final item and previous page are reachable',async()=>{
  const {s,g}=setup();const calls=[];
  g.snapshot=async query=>{calls.push(query);const offset=query.offset;return {...snapshot(),offset,total:1001,nextOffset:offset<1000?offset+500:null,routes:Array.from({length:offset<1000?500:1},(_,i)=>({...row(),routeId:`packet:${offset+i}`}))};};
- await s.refresh();await s.next();assert.equal(s.view.snapshot.offset,500);await s.next();assert.equal(s.view.snapshot.routes[0].routeId,'packet:1000');assert.equal(s.view.snapshot.nextOffset,null);await s.previous();assert.equal(s.view.snapshot.offset,500);await s.refresh();assert.equal(calls.at(-1).offset,500);assert.deepEqual(calls[1].expected,{profileId:'p1',coreInstanceId:'core-1',configRevision:'18446744073709551615',clientScopeGeneration:1,hostSessionId:'fixture-session'});
+ await s.refresh();await s.next();assert.equal(s.view.snapshot.offset,500);await s.next();assert.equal(s.view.snapshot.routes[0].routeId,'packet:1000');assert.equal(s.view.snapshot.nextOffset,null);await s.previous();assert.equal(s.view.snapshot.offset,500);await s.refresh();assert.equal(calls.at(-1).offset,500);assert.deepEqual(calls[1].expected,{profileId:'p1',coreInstanceId:'core-1',clientScopeGeneration:1,hostSessionId:'fixture-session'});
 });
 test('failed next page preserves timestamped old page stale, retries exact offset, and never closes old selection',async()=>{
  const {s,g}=setup();g.snapshot=async query=>{if(query.offset===500)throw new Error('offline');return {...snapshot(),total:501,nextOffset:500,routes:Array.from({length:500},(_,i)=>({...row(),routeId:`packet:${i}`}))};};
@@ -90,7 +89,7 @@ test('empty offsets beyond total are valid; nonempty end past total, invalid cou
   {...snapshot(),offset:500,clientScopeGeneration:0},
   {...snapshot(),offset:500,clientScopeGeneration:Number.MAX_SAFE_INTEGER+1},
  ])assert.throws(()=>validatePacketPage(value,q));
- assert.notEqual(physicalKey({...row(),configRevision:'18446744073709551614'}),physicalKey(row()));
+ assert.notEqual(physicalKey({...row(),coreInstanceId:'core-2'}),physicalKey(row()));
 });
 test('unconfirmed in-flight result cannot be forgotten by a local invalidation before receipt',async()=>{
  const {s,g}=setup();await s.refresh();const pending=deferred();let closes=0;g.close=()=>{closes++;return pending.promise;};const running=s.close(s.target(row()));s.invalidate();pending.resolve({status:'unconfirmed',message:'unknown',route:null});await running;g.snapshot=async()=>({...snapshot(),clientScopeGeneration:3});await s.refresh();await s.close(s.target(row()));assert.equal(closes,1);assert.equal(s.view.blockedTargets.length,1);
@@ -99,12 +98,12 @@ test('unconfirmed in-flight result cannot be forgotten by a local invalidation b
 
 test('actual Tauri Packet gateway carries only the fixed bounded query and original target DTO',async()=>{
  const calls=[];globalThis.window={__TAURI_INTERNALS__:{invoke:async(command,args)=>{calls.push({command,args});return snapshot();}}};
- try{const query={offset:500,limit:500,expected:{profileId:'p1',coreInstanceId:'core-1',configRevision:'18446744073709551615',clientScopeGeneration:3,hostSessionId:'fixture-session'}};const target={...row(),profileId:'p1',clientScopeGeneration:3,hostSessionId:'fixture-session'};await packetGateway.snapshot(query);await packetGateway.detail(target);await packetGateway.close(target);
+ try{const query={offset:500,limit:500,expected:{profileId:'p1',coreInstanceId:'core-1',clientScopeGeneration:3,hostSessionId:'fixture-session'}};const target={...row(),profileId:'p1',clientScopeGeneration:3,hostSessionId:'fixture-session'};await packetGateway.snapshot(query);await packetGateway.detail(target);await packetGateway.close(target);
  assert.deepEqual(calls,[{command:'gui_packet_routes_snapshot',args:{query}},{command:'gui_packet_route_detail',args:{target}},{command:'gui_close_packet_route',args:{target}}]);
  }finally{delete globalThis.window;}
 });
 
-const closeRecord=(operationId='original-close')=>({target:{routeId:row().routeId,coreInstanceId:row().coreInstanceId,configRevision:row().configRevision},operationId,originProcessId:'retired-host-process',originProfileId:'old-profile',originClientScopeGeneration:'18446744073709551615',reservedAtUnixMs:'18446744073709551615',recovered:true});
+const closeRecord=(operationId='original-close')=>({target:{routeId:row().routeId,coreInstanceId:row().coreInstanceId},operationId,originProcessId:'retired-host-process',originProfileId:'old-profile',originClientScopeGeneration:'18446744073709551615',reservedAtUnixMs:'18446744073709551615',recovered:true});
 function recoveryFixture() {
  let records=[closeRecord()],hostSessionId='reconstructed-host',blocked=false;const calls=[];
  const gateway={snapshot:async query=>{calls.push(['snapshot',query]);return {...snapshot(),hostSessionId,closeRecords:records,blockedTargets:records.map(record=>record.target),closeLedgerRecovery:{state:blocked?'blocked':'ready',reason:blocked?'persistent storage unavailable':null,recoveredCount:blocked?null:records.length},canClose:!blocked,closeLedgerFull:blocked}},detail:async target=>{calls.push(['detail',target]);return {...row(),closeOperationId:target.closeOperationId,state:'active'}},close:async target=>{calls.push(['close',target]);return {status:'unconfirmed',message:'unknown',route:null,operationId:'new-close'}}};
@@ -115,7 +114,7 @@ test('reconstructed host ledger restores only historical fixed metadata and neve
  s.dispose();const recreated=f.session();await recreated.refresh();assert.equal(recreated.view.blockedTargets.length,1);assert.equal(recreated.view.snapshot.hostSessionId,'reconstructed-host');
 });
 test('explicit readonly recovery carries fresh host session plus exact original operation and never replays close',async()=>{
- const f=recoveryFixture(),s=f.session();await s.refresh();await s.reconcile(row());const target=f.calls.find(c=>c[0]==='detail')[1];assert.equal(target.hostSessionId,'reconstructed-host');assert.equal(target.closeOperationId,'original-close');assert.equal(target.configRevision,'18446744073709551615');assert.equal(s.view.blockedTargets.length,1);assert.equal(f.calls.filter(c=>c[0]==='close').length,0);
+ const f=recoveryFixture(),s=f.session();await s.refresh();await s.reconcile(row());const target=f.calls.find(c=>c[0]==='detail')[1];assert.equal(target.hostSessionId,'reconstructed-host');assert.equal(target.closeOperationId,'original-close');assert.equal(target.coreInstanceId,'core-1');assert.equal(s.view.blockedTargets.length,1);assert.equal(f.calls.filter(c=>c[0]==='close').length,0);
 });
 test('only an exact original operation ended receipt may clear a restored record',async()=>{
  const f=recoveryFixture(),s=f.session();await s.refresh();f.gateway.detail=async()=>({...row(),state:'closed',closeOperationId:'different-close'});await s.reconcile(row());assert.equal(s.view.blockedTargets.length,1);

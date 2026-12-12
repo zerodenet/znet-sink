@@ -9,8 +9,10 @@
   import DesktopDiagnosticExport from './DesktopDiagnosticExport.svelte';
   import {
     appendLog,
+    getAppBuildInfo,
     guiClearDebugStorage,
     guiDebugStorageSummary,
+    type AppBuildInfo,
     type GuiDiagnosticExport,
     type GuiDebugStorageSummary,
   } from '$lib/services/core';
@@ -22,6 +24,7 @@
 
   let appName = $state('ZNet Sink');
   let appVersion = $state('0.0.1');
+  let buildInfo = $state<AppBuildInfo | null>(null);
   let loaded = $state(false);
   let exportingDiagnostics = $state(false);
   let debugStorage = $state<GuiDebugStorageSummary | null>(null);
@@ -38,18 +41,42 @@
 
   async function loadAppInfo() {
     try {
-      const [name, ver] = await Promise.all([
+      const [name, ver, info] = await Promise.all([
         getName(),
         getVersion(),
+        getAppBuildInfo().catch(() => null),
       ]);
       appName = name;
-      appVersion = ver;
+      appVersion = info?.client.version || ver;
+      buildInfo = info;
     } catch {
       // running outside Tauri (browser dev), use defaults
       appName = 'ZNet Sink';
       appVersion = '0.0.1';
+      buildInfo = null;
     }
     loaded = true;
+  }
+
+  async function copyBuildIdentity() {
+    const lines = [
+      `Client: ${appName} v${appVersion}`,
+      ...(buildInfo ? [
+        `Client Commit: ${buildInfo.client.gitCommit}${buildInfo.client.gitDirty ? ' (dirty)' : ''}`,
+        `Client Build: ${buildInfo.client.buildTimeUtc} (${buildInfo.client.profile} / ${buildInfo.client.target})`,
+        `Client PID: ${buildInfo.client.pid}`,
+        `Client Path: ${buildInfo.client.executablePath ?? 'unknown'}`,
+        `Kernel Version: ${buildInfo.kernel.version ?? 'unknown'}`,
+        `Kernel State: ${buildInfo.kernel.running ? (buildInfo.kernel.managed ? `running (managed, PID ${buildInfo.kernel.pid ?? '?'})` : 'running (external)') : 'stopped'}`,
+        `Kernel Path: ${buildInfo.kernel.executablePath ?? 'unknown'}`,
+      ] : []),
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      toastSuccess('已复制客户端与内核构建身份');
+    } catch {
+      toastWarning('复制构建身份失败');
+    }
   }
 
   async function handleCheckUpdate() {
@@ -137,7 +164,7 @@
   }
 </script>
 
-<div class="about-root desk-card">
+<div class="about-root">
   <!-- Hero -->
   <div class="about-hero">
     <div class="about-logo">
@@ -158,7 +185,10 @@
 
   <!-- App info -->
   <div class="config-section">
-    <div class="config-section-title">应用信息</div>
+    <div class="config-section-title" style="display:flex;align-items:center;justify-content:space-between;">
+      <span>应用与构建身份</span>
+      <Button variant="outline" size="xs" onclick={copyBuildIdentity}>复制构建身份</Button>
+    </div>
 
     <div class="config-row">
       <span class="config-label">应用名称</span>
@@ -166,14 +196,44 @@
     </div>
 
     <div class="config-row">
-      <span class="config-label">版本号</span>
-      <span class="config-value mono">v{appVersion}</span>
+      <span class="config-label">客户端版本</span>
+      <span class="config-value mono">
+        v{appVersion}{#if buildInfo && buildInfo.client.gitCommit !== 'unknown'} ({buildInfo.client.gitCommit}{buildInfo.client.gitDirty ? '-dirty' : ''}){/if}
+      </span>
     </div>
 
-    <div class="config-row">
-      <span class="config-label">构建标识</span>
-      <span class="config-value mono">org.zerodenet.znetsink</span>
-    </div>
+    {#if buildInfo}
+      <div class="config-row">
+        <span class="config-label">构建时间与模式</span>
+        <span class="config-value mono">{buildInfo.client.buildTimeUtc} · {buildInfo.client.profile} ({buildInfo.client.target})</span>
+      </div>
+
+      {#if buildInfo.client.executablePath}
+        <div class="config-row">
+          <span class="config-label">客户端路径</span>
+          <span class="config-value mono" style="word-break:break-all;">{buildInfo.client.executablePath} (PID {buildInfo.client.pid})</span>
+        </div>
+      {/if}
+
+      <div class="config-row">
+        <span class="config-label">内核身份</span>
+        <span class="config-value mono">
+          {buildInfo.kernel.version ?? '未记录版本'} · {buildInfo.kernel.running ? (buildInfo.kernel.managed ? `托管运行 (PID ${buildInfo.kernel.pid ?? '?'})` : '外部运行') : '未运行'}
+        </span>
+      </div>
+
+      {#if buildInfo.kernel.executablePath}
+        <div class="config-row">
+          <span class="config-label">内核路径</span>
+          <span class="config-value mono" style="word-break:break-all;">{buildInfo.kernel.executablePath}</span>
+        </div>
+      {/if}
+    {:else}
+      <div class="config-row">
+        <span class="config-label">构建标识</span>
+        <span class="config-value mono">org.zerodenet.znetsink</span>
+      </div>
+    {/if}
   </div>
 
   <div class="config-separator"></div>
@@ -476,7 +536,8 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    max-width: 225px;
+    max-width: min(360px, 65%);
+    user-select: text;
   }
 
   .config-value.mono {

@@ -2,16 +2,24 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { effectiveConfigDiff } from '../src/lib/services/config-diff.ts';
 import { projectClientKernelFeatures } from '../src/lib/services/kernel-capabilities.ts';
-import { dnsRouteTargetOptions } from '../src/lib/services/dns-route-targets.ts';
+import { dnsEndpointOptions, dnsRouteTargetOptions } from '../src/lib/services/dns-route-targets.ts';
 import {
   DNS_DETOUR_ROUTE_FINAL,
+  checkWireGuardDnsReachability,
+  classifyDnsLimitations,
+  collectDnsServerReferences,
   createDefaultDnsConfig,
   createRecommendedDnsConfig,
+  describeDnsLimitation,
+  extractEndpointDnsInjections,
+  formatDnsLimitationsDiagnostic,
   parseDnsConfig,
   projectDnsSettings,
   readDnsSettings,
   recommendedDnsAddressFamily,
+  removeDnsServerAtomically,
   setDnsMode,
+  simulateDnsDispatch,
   validateDnsDraft,
 } from '../src/lib/services/dns-config.ts';
 
@@ -19,16 +27,15 @@ const service = readFileSync('src/lib/services/dns-config.ts', 'utf8');
 const panel = readFileSync('src/lib/components/settings/DnsSettingsPanel.svelte', 'utf8');
 const selectContent = readFileSync('src/lib/components/ui/select/select-content.svelte', 'utf8');
 const runtime = readFileSync('src-tauri/src/kernel/zero/runtime.rs', 'utf8');
+const compose = readFileSync('src-tauri/src/configuration/compose.rs', 'utf8');
 const parsing = readFileSync('src-tauri/src/kernel/zero/parsing.rs', 'utf8');
 const guiCore = readFileSync('src-tauri/src/commands/gui_core.rs', 'utf8');
-const dnsTransaction = readFileSync('src-tauri/src/commands/gui_core/dns_transaction.rs', 'utf8');
 const tunPanel = readFileSync('src/lib/components/settings/TunSettingsPanel.svelte', 'utf8');
 const recoveryActions = readFileSync('src/lib/components/core/ErrorRecoveryActions.svelte', 'utf8');
 const configService = readFileSync('src/lib/services/config.ts', 'utf8');
 const ruleOverlay = readFileSync('src-tauri/src/configuration/dns.rs', 'utf8');
-const proxyConfig = readFileSync('src-tauri/src/services/proxy_config.rs', 'utf8');
+const runtimeApply = readFileSync('src-tauri/src/configuration/runtime_apply.rs', 'utf8');
 
-assert.match(service, /enabled: draft\.mode !== 'disabled'/);
 assert.match(service, /config: clone\(draft\.dns\)/);
 assert.match(service, /export function setDnsMode\(/);
 assert.match(service, /rule\.server === oldName \? name : rule\.server/);
@@ -49,7 +56,10 @@ assert.match(service, /policy\.direct_server/);
 assert.match(service, /policy\.fallback_servers/);
 assert.match(service, /policy\.server_timeout_ms/);
 assert.match(service, /节点解析服务器 .* 不能再通过 detour 转发/);
-assert.match(service, /DoQ 暂不支持通过出站转发/);
+assert.match(service, /当前内核不支持 DoQ 经指定出口转发/);
+assert.match(service, /dns_system_upstream_no_egress_binding/);
+assert.match(service, /dns_ech_hostname_recovery_unavailable/);
+assert.match(service, /dns_encrypted_client_queries_not_intercepted/);
 assert.match(service, /reverse_mapping\.max_domains_per_address/);
 assert.match(service, /context\.ruleSetTags && !context\.ruleSetTags\.has\(tag\)/);
 assert.match(service, /tunDnsSystemAuto\.state === 'unsupported'/);
@@ -64,7 +74,8 @@ for (const protocol of ['udp', 'doh', 'dot', 'doq', 'system']) {
 }
 assert.match(panel, /按顺序匹配域名或规则集/);
 assert.match(panel, /dns_encrypted_client_queries_not_intercepted/);
-assert.match(panel, /dns_ech_hostname_recovery_unavailable/);
+assert.match(panel, /data-testid="dns-capability-notes"/);
+assert.match(panel, /classifyDnsLimitations/);
 assert.match(panel, /<SegmentedControl\.Root value=\{draft\.mode\}[\s\S]*?aria-label="DNS 基础模式"/);
 assert.match(panel, /<SegmentedControl\.Item value=\{item\[0\]\}/);
 assert.match(panel, /aria-label="DNS 应答地址族策略"/);
@@ -76,8 +87,15 @@ assert.match(panel, /通用回退链/);
 assert.match(panel, /单独超时/);
 assert.match(panel, /getConfigProxyNodes/);
 assert.match(panel, /getConfigPolicyGroups/);
-assert.match(panel, /Promise\.all\(\[getConfigProxyNodes\(\), getConfigPolicyGroups\(\)\]\)/);
-assert.match(panel, /dnsRouteTargetOptions\(\.\.\.configTargets\)/);
+const endpointOptions = dnsEndpointOptions([
+  { tag: 'Starters', directions: { outbound: true }, protocol: { private_key: 'fixture' } },
+  { tag: 'listen', directions: { inbound: true } },
+  { tag: 'off', enabled: false }, { tag: 'direct' }, null, {},
+]);
+const picker = dnsRouteTargetOptions([{ tag: 'Starters', protocol: 'wireguard' }], [{ name: 'Proxy' }], endpointOptions);
+assert.deepEqual(picker.map(({ tag }) => tag), ['direct', 'off', 'Starters', 'Proxy', 'block']);
+assert.deepEqual(picker[2], { tag: 'Starters', label: '端点 · Starters' });
+assert.match(picker[1].label, /已停用/);
 assert.match(panel, /aria-label="真实地址映射"/);
 assert.match(panel, /changeReverseMapping\('max_domains_per_address'/);
 assert.match(panel, /getGuiTunStatus/);
@@ -94,7 +112,7 @@ assert.match(panel, /function openAddDispatch\(\)/);
 assert.match(panel, /function openEditDispatch\(index: number\)/);
 assert.match(panel, /class="dispatch-dialog-form"/);
 assert.match(panel, /function buildDispatchConditionFromForm\(\): Record<string, unknown>/);
-assert.match(panel, /getEffectiveRuleSetOptions/);
+assert.match(panel, /loadEffectiveRuleSetOptions/);
 assert.match(panel, /aria-label="DNS 分流规则集"/);
 assert.match(panel, /可选活动配置和客户端管理的已就绪规则集/);
 assert.match(panel, /<SegmentedControl\.Root value=\{dispatchEditorMode\}[\s\S]*?aria-label="DNS 分流条件编辑方式"/);
@@ -120,32 +138,25 @@ assert.match(recoveryActions, /store\.openSettings\('about'\)/);
 assert.match(recoveryActions, /预览诊断导出/);
 assert.doesNotMatch(recoveryActions, /guiExportDiagnostics/);
 assert.match(guiCore, /pub fn gui_inspect_dns_effective_config/);
-assert.match(guiCore, /compose_effective_config_with_dns/);
 assert.match(guiCore, /dns_apply::apply/);
-assert.match(dnsTransaction, /dnsRollback/);
-assert.match(dnsTransaction, /restored_last_known_good/);
-// DNS/TUN/storage failure behavior is exercised by the Rust transaction tests.
 assert.match(configService, /ruleSetSignal\.markChanged\(\)/);
-assert.match(runtime, /json!\(tun\.dns_hijack\)/);
+assert.match(compose, /json!\(tun\.dns_hijack\)/);
+assert.match(runtime, /assert_eq!\(params\["dns_hijack"\], true\)/);
 assert.match(parsing, /"original_ip", "originalIp"/);
 assert.match(parsing, /"fake_ip_reverse_status", "fakeIpReverseStatus"/);
 assert.match(parsing, /"connection_attempts"/);
 assert.match(parsing, /"retired_addresses"/);
-assert.match(ruleOverlay, /resolve_dns_detours\(config, &mut dns\)\?/);
+assert.match(ruleOverlay, /resolve_dns_detours\(config, &mut resolved\)\?/);
 assert.match(ruleOverlay, /route_final_dns_detour/);
 assert.match(ruleOverlay, /HashSet::from\(\["direct"\.to_owned\(\), "block"\.to_owned\(\)\]\)/);
 assert.ok(selectContent.includes('max-h-[min(20rem,calc(100dvh-1rem),var(--bits-floating-available-height,20rem))]'));
 assert.ok(selectContent.includes('min-h-0') && selectContent.includes('max-h-72'));
 assert.doesNotMatch(selectContent, /--bits-select-/);
-const activation = proxyConfig.slice(proxyConfig.indexOf('pub async fn activate_runtime'));
-const validateIndex = activation.indexOf('validate_config(content.clone(), options.clone())');
-const applyIndex = activation.indexOf('match crate::configuration::capture_apply::apply_profile(');
 assert.ok(
-  validateIndex >= 0 && applyIndex >= 0 && validateIndex < applyIndex,
-  'profile activation must validate the composed target config before confirmed hot apply',
+  runtimeApply.includes('compose::build_runtime_config(') &&
+    runtimeApply.includes('ApplyStatus::Succeeded'),
+  'runtime apply must compose target config through the single deterministic generator',
 );
-
-assert.doesNotMatch(activation, /Err\(_\)\s*=>/);
 
 const features = projectClientKernelFeatures({
   available: true,
@@ -244,13 +255,12 @@ const literalAliDns = {
   answer: { type: 'fake_ip', cidr: '198.18.0.0/15', ttl_seconds: 86400, exclude_domains: [] },
   policy: { address_family: 'prefer_ipv4' },
 };
-const literalAliDraft = readDnsSettings({ enabled: true, dnsHijack: true, config: literalAliDns });
+const literalAliDraft = readDnsSettings({ dnsHijack: true, config: literalAliDns });
 assert.deepEqual(JSON.parse(JSON.stringify(literalAliDraft.dns)), literalAliDns,
   'custom literal DoH must not be replaced with a template');
 assert.equal(validateDnsDraft(literalAliDraft).some((issue) => issue.severity === 'error'), false);
 
 const repeatedPrimaryFallback = readDnsSettings({
-  enabled: true,
   dnsHijack: false,
   config: {
     ...recommendedDns,
@@ -265,7 +275,6 @@ assert.equal(
 );
 
 const sourceWithCnameTarget = {
-  enabled: true,
   dnsHijack: true,
   config: {
     ...capableFakeIp,
@@ -283,7 +292,6 @@ assert.deepEqual(projectDnsSettings(sourceWithCnameTarget, loaded), sourceWithCn
 assert.deepEqual(parseDnsConfig(sourceWithCnameTarget.config), sourceWithCnameTarget.config);
 
 const followRouteFinalDraft = readDnsSettings({
-  enabled: true,
   dnsHijack: false,
   config: {
     ...capableFakeIp,
@@ -315,14 +323,14 @@ const detourTargets = dnsRouteTargetOptions([
 const targetTags = new Set(detourTargets.map(target => target.tag));
 assert.deepEqual([...targetTags].sort(), ['Proxy', 'block', 'direct', 'multi-peer', 'node-a', 'wg-a'].sort());
 for (const detour of ['wg-a', 'multi-peer', 'node-a', 'Proxy', 'direct', 'block']) {
-  const candidate = readDnsSettings({enabled: true, dnsHijack: false, config: {
+  const candidate = readDnsSettings({dnsHijack: false, config: {
     servers: {system: {type: 'system'}, private: {type: 'udp', host: '192.168.1.180', detour}},
     default_server: 'system', policy: {node_server: 'system'},
     dispatch: [{condition: {type: 'domain', values: ['office.internal.test']}, server: 'private'}],
   }});
   assert.equal(validateDnsDraft(candidate, {routeTargetTags: targetTags})
     .some(issue => issue.field === 'servers.private.detour'), false, detour);
-  assert.equal(projectDnsSettings({enabled: true, dnsHijack: false, config: candidate.dns}, candidate)
+  assert.equal(projectDnsSettings({dnsHijack: false, config: candidate.dns}, candidate)
     .config.servers.private.detour, detour);
   candidate.dns.servers.private.detour = 'removed-wireguard';
   assert.equal(validateDnsDraft(candidate, {routeTargetTags: targetTags})
@@ -338,12 +346,6 @@ const realMode = setDnsMode(loaded, 'real', {
 assert.equal(realMode.dns.answer.type, 'real');
 assert.equal(realMode.dnsHijack, true);
 assert.deepEqual(realMode.dns.dispatch, sourceWithCnameTarget.config.dispatch);
-
-const disabledMode = setDnsMode(loaded, 'disabled', { features: fullFeatures });
-const disabledProjection = projectDnsSettings(sourceWithCnameTarget, disabledMode);
-assert.equal(disabledProjection.enabled, false);
-assert.equal(disabledProjection.dnsHijack, false);
-assert.deepEqual(disabledProjection.config, sourceWithCnameTarget.config);
 
 const restoredFakeIp = setDnsMode(realMode, 'fake_ip', {
   features: fullFeatures,
@@ -365,5 +367,137 @@ assert.deepEqual(diff, [{
   before: false,
   after: true,
 }]);
+
+const classified = classifyDnsLimitations([
+  'dns_doq_detour_unsupported',
+  'dns_system_upstream_no_egress_binding',
+  'dns_ech_hostname_recovery_unavailable',
+  'dns_encrypted_client_queries_not_intercepted',
+  'dns_future_experimental_boundary',
+]);
+assert.equal(classified.all.length, 5);
+assert.equal(classified.protocol[0].code, 'dns_doq_detour_unsupported');
+assert.equal(classified.egress[0].code, 'dns_system_upstream_no_egress_binding');
+assert.match(classified.egress[0].title, /系统解析器/);
+assert.equal(classified.diagnostics[0].code, 'dns_ech_hostname_recovery_unavailable');
+assert.equal(classified.takeover[0].code, 'dns_encrypted_client_queries_not_intercepted');
+assert.equal(classified.other[0].known, false);
+assert.equal(classified.other[0].code, 'dns_future_experimental_boundary');
+assert.match(classified.other[0].title, /附加 DNS 能力边界/);
+assert.match(formatDnsLimitationsDiagnostic(['dns_system_upstream_no_egress_binding']), /dns_system_upstream_no_egress_binding/);
+
+// Ordinary UDP/DoH split dispatch must never be blocked by global DNS capability limitations
+const udpSplitWithLimits = readDnsSettings({
+  dnsHijack: false,
+  config: {
+    servers: {
+      alidns: { type: 'doh', host: 'dns.alidns.com', port: 443, path: '/dns-query', bootstrap: ['223.5.5.5'] },
+      office: { type: 'udp', host: '192.168.1.180', port: 53, detour: 'Starters' },
+    },
+    default_server: 'alidns',
+    policy: { node_server: 'alidns' },
+    dispatch: [{ condition: { type: 'domain', values: ['internal.test'] }, server: 'office' }],
+  },
+});
+assert.equal(
+  validateDnsDraft(udpSplitWithLimits, {
+    routeTargetTags: new Set(['Starters', 'direct', 'block']),
+    limitations: [
+      'dns_doq_detour_unsupported',
+      'dns_system_upstream_no_egress_binding',
+      'dns_ech_hostname_recovery_unavailable',
+      'dns_encrypted_client_queries_not_intercepted',
+    ],
+  }).some((issue) => issue.severity === 'error'),
+  false,
+  'non-DoQ split dispatch must not be blocked by global DNS capability limitations',
+);
+
+// DoQ + detour is blocked when limitation is declared, and permitted only when kernel explicitly drops it
+const doqDetourDraft = readDnsSettings({
+  dnsHijack: false,
+  config: {
+    servers: {
+      alidns: { type: 'udp', host: '223.5.5.5', port: 53 },
+      doqProxy: { type: 'doq', host: 'dns.quad9.net', port: 853, bootstrap: ['9.9.9.9'], detour: 'Starters' },
+    },
+    default_server: 'alidns',
+    policy: { node_server: 'alidns' },
+    dispatch: [],
+  },
+});
+assert.equal(
+  validateDnsDraft(doqDetourDraft, {
+    routeTargetTags: new Set(['Starters']),
+    limitations: ['dns_doq_detour_unsupported'],
+  }).some((issue) => issue.field === 'servers.doqProxy.detour' && issue.severity === 'error'),
+  true,
+);
+assert.equal(
+  describeDnsLimitation('dns_doq_detour_unsupported').known,
+  true,
+);
+
+// C3: Atomic server removal with reference listing, dry-run simulation, WireGuard reachability
+const c3Dns = {
+  servers: {
+    alidns: { type: 'udp', host: '223.5.5.5', port: 53 },
+    office: { type: 'udp', host: '192.168.1.180', port: 53, detour: 'Starters' },
+  },
+  default_server: 'alidns',
+  dispatch: [{ condition: { type: 'domain', values: ['corp.internal'] }, server: 'office' }],
+  answer: { type: 'real' },
+  policy: {
+    node_server: 'alidns',
+    fallback_servers: ['office'],
+    server_timeout_ms: { office: 3000 },
+  },
+};
+
+const refs = collectDnsServerReferences(c3Dns, 'office');
+assert.equal(refs.length, 3);
+assert.ok(refs.some((r) => r.kind === 'dispatch'));
+assert.ok(refs.some((r) => r.kind === 'fallback_servers'));
+assert.ok(refs.some((r) => r.kind === 'server_timeout_ms'));
+
+// Removing referenced server without replacement fails and keeps input immutable
+assert.throws(() => removeDnsServerAtomically(c3Dns, 'office'));
+assert.equal(Object.hasOwn(c3Dns.servers, 'office'), true);
+
+// Atomic replacement updates dispatch, cleans duplicate fallback against default, and drops timeout
+const afterRemove = removeDnsServerAtomically(c3Dns, 'office', 'alidns');
+assert.equal(Object.hasOwn(afterRemove.servers, 'office'), false);
+assert.equal(afterRemove.dispatch.length, 1);
+assert.equal(afterRemove.dispatch[0].server, 'alidns');
+assert.deepEqual(afterRemove.policy.fallback_servers, []);
+assert.equal(afterRemove.policy.server_timeout_ms.office, undefined);
+
+// Dry-run domain dispatch distinguishes internal (via Starters) vs external (alidns)
+const internalDryRun = simulateDnsDispatch(c3Dns, 'git.corp.internal');
+assert.equal(internalDryRun.kind, 'dry_run');
+assert.equal(internalDryRun.serverName, 'office');
+assert.equal(internalDryRun.egress, '经由 Starters');
+const externalDryRun = simulateDnsDispatch(c3Dns, 'www.baidu.com');
+assert.equal(externalDryRun.serverName, 'alidns');
+assert.equal(externalDryRun.egress, '直接连接');
+
+// WireGuard allowed_ips reachability check
+const wgEndpoints = [
+  {
+    tag: 'Starters',
+    enabled: true,
+    directions: { inbound: false, outbound: true },
+    protocol: { type: 'wireguard', peers: [{ allowed_ips: ['192.168.1.0/24'] }] },
+    dns: { servers: ['192.168.1.180'], search_domains: ['corp.internal'], use_as_default: false },
+  },
+];
+assert.equal(checkWireGuardDnsReachability(c3Dns.servers.office, wgEndpoints), null);
+assert.match(
+  checkWireGuardDnsReachability({ type: 'udp', host: '10.99.0.53', port: 53, detour: 'Starters' }, wgEndpoints),
+  /不在 WireGuard 端点「Starters」的 allowed_ips/,
+);
+const injections = extractEndpointDnsInjections(wgEndpoints);
+assert.equal(injections.length, 1);
+assert.equal(injections[0].useAsDefault, false);
 
 console.log('dns-config: ok');

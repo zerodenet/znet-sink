@@ -4,7 +4,7 @@ use tauri::{AppHandle, Manager, State};
 use crate::commands::runtime_performance::{self, RuntimePerformanceSnapshot};
 use crate::errors::{AppError, AppResult};
 use crate::models::core_process::{CoreProcessState, CoreProcessStatus};
-use crate::services::{common, core_process};
+use crate::services::core_process;
 use crate::state::app_state::AppState;
 
 use crate::capture::tun_restore;
@@ -92,6 +92,10 @@ pub async fn core_process_start(app_handle: AppHandle) -> AppResult<CoreProcessT
     .map_err(|e| AppError::internal(format!("core start task failed: {e}")))??;
 
     let tun_restore_error = restore_app_tun_best_effort(state.inner(), "start").await;
+    crate::services::runtime_state::schedule_refresh(
+        &app_handle,
+        crate::services::runtime_state::RefreshScope::Full,
+    );
     Ok(CoreProcessTransitionResponse {
         status,
         tun_restore_error,
@@ -137,7 +141,7 @@ pub(crate) async fn restart_managed(
     app_handle: AppHandle,
 ) -> AppResult<CoreProcessTransitionResponse> {
     let state = app_handle.state::<AppState>();
-    let saved = common::lock(state.app_config(), "app_config")?.tun.enabled;
+    let saved = Some(state.get_app_config()?.system_proxy.tun.enabled);
     let running = core_process::refresh_status(state.inner())?.state == CoreProcessState::Running;
     let desired =
         tun_restore::restart_intent(saved, running, || app_tun_runtime_enabled(state.inner()))
@@ -151,6 +155,10 @@ pub(crate) async fn restart_managed(
         restore_app_tun_after_core_transition_with_desired(state.inner(), Some(desired))
             .await
             .err();
+    crate::services::runtime_state::schedule_refresh(
+        &app_handle,
+        crate::services::runtime_state::RefreshScope::Full,
+    );
     Ok(CoreProcessTransitionResponse {
         status,
         tun_restore_error,

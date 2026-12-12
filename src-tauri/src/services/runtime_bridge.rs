@@ -3,7 +3,6 @@
 use crate::{
     errors::{AppError, AppResult},
     kernel::configuration::BoundControl,
-    services::common::lock,
     state::app_state::AppState,
 };
 use serde::Serialize;
@@ -19,7 +18,6 @@ pub struct Inspection {
     pub status: &'static str,
     pub transport: &'static str,
     pub core_instance_id: String,
-    pub config_revision: String,
     pub receipt: OperationReceipt,
     pub vpn_observation: &'static str,
 }
@@ -57,7 +55,7 @@ pub(crate) async fn inspect(
     if scope.core_instance_id.0 == 0 {
         return Err(failure("尚未取得运行实例，控制通道暂不支持核对。"));
     }
-    let core = lock(state.app_config(), "app_config")?.core.clone();
+    let core = state.get_app_config()?.core;
     if core.kernel != "zero" {
         return Err(failure("当前内核没有此控制通道适配器。"));
     }
@@ -147,7 +145,7 @@ pub(crate) async fn inspect(
             _ => AppError::internal("控制通道读取结果未确认，请重新核对；不会重放写操作"),
         })?;
     state.ensure_client_scope(Some(&scope))?;
-    if lock(state.app_config(), "app_config")?.core != core {
+    if state.get_app_config()?.core != core {
         state.runtime_bridge().invalidate();
         return Err(AppError::conflict(
             "runtime_bridge",
@@ -167,7 +165,6 @@ fn confirmed_inspection(
         status: "confirmed",
         transport: "pinned-ipc",
         core_instance_id: identity.core_instance_id,
-        config_revision: identity.config_revision.to_string(),
         receipt,
         vpn_observation: "unprovided",
     }
@@ -206,12 +203,12 @@ mod tests {
                         assert_eq!(request["type"], "query");
                         assert!(request["request"].get("runtime").is_some());
                         queries += 1;
-                        json!({"runtime":{"core_instance_id":if replace_instance&&queries==4 {"new-instance"}else{"actual-instance"},"config_revision":9007199254740993u64,"secret":"never-export-runtime-secret"}})
+                        json!({"runtime":{"core_instance_id":if replace_instance&&queries==4 {"new-instance"}else{"actual-instance"},"secret":"never-export-runtime-secret"}})
                     };
                     if writeln!(
                         writer,
                         "{}",
-                        json!({"api_id":"zero.api.v1","id":request["id"],"ok":true,"result":result})
+                        json!({"api_id":zero_api::API_ID,"id":request["id"],"ok":true,"result":result})
                     )
                     .is_err()
                     {
@@ -266,7 +263,7 @@ mod tests {
                 let inspection = confirmed_inspection(identity, result.unwrap().receipt);
                 assert_eq!(inspection.receipt.state, ReceiptState::Confirmed);
                 let json = serde_json::to_string(&inspection).unwrap();
-                assert!(json.contains("9007199254740993"));
+                assert_eq!(inspection.core_instance_id, "actual-instance");
                 assert!(!json.contains("never-export-runtime-secret"));
                 assert_eq!(inspection.vpn_observation, "unprovided");
             }

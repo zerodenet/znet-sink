@@ -23,7 +23,6 @@ pub struct EventHint {
 #[serde(rename_all = "camelCase")]
 pub struct HintReplay {
     pub core_instance_id: String,
-    pub config_revision: String,
     pub profile_id: String,
     pub client_generation: String,
     pub requested_after: String,
@@ -134,7 +133,6 @@ impl EventBuffer {
         if self.bridge.binding().as_ref() != Some(&state.binding)
             || event.core_instance_id.as_deref()
                 != Some(state.binding.runtime.core_instance_id.as_str())
-            || event.config_revision != Some(state.binding.runtime.config_revision)
         {
             state.lost = true;
             return;
@@ -189,7 +187,6 @@ impl EventBuffer {
         let has_gap = state.lost || after < state.evicted_through || after > state.latest;
         Ok(HintReplay {
             core_instance_id: state.binding.runtime.core_instance_id.clone(),
-            config_revision: state.binding.runtime.config_revision.to_string(),
             profile_id: state.binding.profile_id.clone(),
             client_generation: state.binding.client_generation.to_string(),
             requested_after: after.to_string(),

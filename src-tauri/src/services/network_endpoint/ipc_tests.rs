@@ -52,7 +52,7 @@ impl Peer {
                     break;
                 };
                 reply["id"] = request["id"].clone();
-                reply["api_id"] = json!("zero.api.v1");
+                reply["api_id"] = json!(zero_api::API_ID);
                 if writeln!(writer, "{reply}").is_err() {
                     break;
                 }
@@ -78,7 +78,7 @@ impl Drop for Peer {
 }
 fn capabilities() -> Value {
     json!({"features":["network_endpoint_catalog_v1","network_endpoint_control_v1"],
-      "contracts":{"capabilities":{"current":1,"minimum_supported":1},"control_api":{"current":1,"minimum_supported":1}}})
+      "contracts":{"capabilities":{"current":1,"minimum_supported":1},"control_api":{"current":2,"minimum_supported":2}}})
 }
 fn ok(result: Value) -> Option<Value> {
     Some(json!({"ok":true,"result":result}))
@@ -154,7 +154,7 @@ async fn endpoint_ipc_control_preserves_admin_failure_and_never_replays_lost_ack
             assert_eq!(request["method"], "endpoints.set_state");
             assert_eq!(
                 request["params"],
-                json!({"endpoint_id":"opaque:/a","expected_intent_revision":7,"enabled":false,"persistence":"runtime_only"})
+                json!({"endpoint_id":"opaque:/a","enabled":false,"persistence":"runtime_only"})
             );
             match outcome {
                 "permission_denied" => Some(
@@ -210,7 +210,7 @@ async fn endpoint_ipc_details_discard_configuration_changed_during_read() {
         }
         reads += 1;
         let mut row = current();
-        row["config_revision"] = json!(reads);
+        row["generation"] = json!(reads);
         ok(json!({"endpoint":row}))
     });
     assert_eq!(
@@ -223,18 +223,18 @@ async fn endpoint_ipc_details_discard_configuration_changed_during_read() {
 }
 
 #[tokio::test]
-async fn endpoint_ipc_changed_configuration_refuses_control_before_mutation() {
+async fn endpoint_ipc_changed_instance_refuses_control_before_mutation() {
     let peer = Peer::new(|request| {
         assert_eq!(request["type"], "query");
         if request["request"].get("capabilities").is_some() {
             return ok(json!({"capabilities":capabilities()}));
         }
         let mut row = current();
-        row["config_revision"] = json!(2);
+        row["core_instance_id"] = json!("core-2");
         ok(json!({"endpoint":row}))
     });
     assert_eq!(
-        control_at_revision(input(Action::Restart {}), peer.options.clone(), Some(1))
+        control(input(Action::Restart {}), peer.options.clone())
             .await
             .unwrap_err()
             .code,
@@ -269,10 +269,7 @@ async fn endpoint_ipc_direction_switch_uses_three_confirmed_commands_with_atomic
             return ok(json!({"endpoint":row}));
         }
         assert_eq!(request["params"]["expected_core_instance_id"], "core-1");
-        assert_eq!(
-            request["params"]["expected_intent_revision"],
-            row["intent_revision"]
-        );
+        assert!(request["params"].get("expected_intent_revision").is_none());
         assert_eq!(request["params"]["persistence"], "runtime_only");
         if request["method"] == "endpoints.set_state" {
             row["enabled"] = request["params"]["enabled"].clone();
@@ -285,7 +282,7 @@ async fn endpoint_ipc_direction_switch_uses_three_confirmed_commands_with_atomic
             assert_eq!(row["state"], "stopped");
             row["allowed"] = request["params"]["directions"].clone();
         }
-        row["intent_revision"] = json!(row["intent_revision"].as_u64().unwrap() + 1);
+        row["generation"] = json!(row["generation"].as_u64().unwrap_or(0) + 1);
         ok(
             json!({"accepted":true,"result":{"applied":true,"reconciled":true,"persistence":"runtime_only","endpoint":row}}),
         )
@@ -304,7 +301,6 @@ async fn endpoint_ipc_direction_switch_uses_three_confirmed_commands_with_atomic
         original,
         &caps,
         peer.options.clone(),
-        1,
     )
     .await
     .unwrap();

@@ -21,7 +21,23 @@
     scaleScope = scope;
   });
   const sampled = $derived(points.some(point => point.rx !== null || point.tx !== null));
-  const label = $derived(expired ? '采样中断' : !traffic?.source ? '暂无流量数据' : !sampled ? '采样中…' : null);
+  const latestGapCue = $derived.by(() => {
+    const reason = latest?.gapReason;
+    if (reason === 'sampling_gap') return '采样间隔过大';
+    if (reason === 'counter_reset') return '计数重置';
+    if (reason === 'generation_changed') return '端点已重建';
+    if (reason === 'counter_missing') return '未上报计数';
+    return null;
+  });
+  const label = $derived(
+    expired
+      ? '采样中断'
+      : !traffic?.source
+        ? '暂无流量数据'
+        : !sampled
+          ? (latestGapCue ?? '采样中…')
+          : null,
+  );
 </script>
 
 <div class="traffic" class:stale={expired} aria-label="端点实时流量">

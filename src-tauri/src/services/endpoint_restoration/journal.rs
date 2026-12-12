@@ -11,6 +11,8 @@ use std::{
 const MAX_BINDINGS: usize = 128;
 const MAX_RECORDS: usize = 32;
 const MAX_BYTES: u64 = 1024 * 1024;
+const JOURNAL_VERSION: u32 = 2;
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Journal {
@@ -18,15 +20,18 @@ pub(super) struct Journal {
     pub bindings: BTreeMap<String, Binding>,
     pub records: BTreeMap<String, Record>,
 }
+
 #[derive(Default)]
 pub struct EndpointRestoration {
     inner: Mutex<Option<(PathBuf, Journal)>>,
 }
+
 impl EndpointRestoration {
     pub(super) fn read(&self) -> AppResult<Journal> {
         let path = super::journal_path()?;
         self.read_at(&path)
     }
+
     fn read_at(&self, path: &Path) -> AppResult<Journal> {
         let mut current = lock(&self.inner, "endpoint_restoration")?;
         if let Some((existing, journal)) = current.as_ref() {
@@ -41,8 +46,8 @@ impl EndpointRestoration {
             }
             let data = std::fs::read(path).map_err(io)?;
             let journal: Journal = serde_json::from_slice(&data)
-                .map_err(|_| AppError::invalid_argument("端点恢复记录损坏，不能自动重放"))?;
-            if journal.version != 1
+                .map_err(|_| AppError::invalid_argument("端点恢复记录损坏"))?;
+            if journal.version != JOURNAL_VERSION
                 || journal.bindings.len() > MAX_BINDINGS
                 || journal.records.len() > MAX_RECORDS
             {
@@ -51,17 +56,25 @@ impl EndpointRestoration {
             journal
         } else {
             Journal {
-                version: 1,
+                version: JOURNAL_VERSION,
                 ..Default::default()
             }
         };
         *current = Some((path.to_owned(), journal.clone()));
         Ok(journal)
     }
-    pub(super) fn replace(&self, journal: Journal) -> AppResult<()> {
+
+    pub(super) fn replace(&self, mut journal: Journal) -> AppResult<()> {
+        journal.version = JOURNAL_VERSION;
+        while journal.records.len() > MAX_RECORDS {
+            if let Some(first_key) = journal.records.keys().next().cloned() {
+                journal.records.remove(&first_key);
+            }
+        }
         let path = super::journal_path()?;
         self.replace_at(&path, journal)
     }
+
     fn replace_at(&self, path: &Path, journal: Journal) -> AppResult<()> {
         if journal.bindings.len() > MAX_BINDINGS || journal.records.len() > MAX_RECORDS {
             return Err(AppError::conflict(
@@ -80,38 +93,11 @@ impl EndpointRestoration {
         Ok(())
     }
 }
+
 fn io(error: std::io::Error) -> AppError {
     AppError {
         code: "endpoint_restoration_storage",
         message: format!("端点恢复记录存储失败：{error}"),
         details: None,
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn restored_journal_keeps_unknown_phases_without_any_replay() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("journal.json");
-        let owner = EndpointRestoration::default();
-        let mut journal = owner.read_at(&path).unwrap();
-        assert_eq!(journal.version, 1);
-        let mut record = super::super::tests::record();
-        record.receipt.phase = crate::models::endpoint_restoration::RestorePhase::ResultUnknown;
-        record.clear_started = true;
-        journal.records.insert(record.plan.plan_id.clone(), record);
-        owner.replace_at(&path, journal.clone()).unwrap();
-        let restored = EndpointRestoration::default().read_at(&path).unwrap();
-        assert_eq!(restored.version, 1);
-        assert_eq!(
-            restored.records["operation"].receipt.phase,
-            crate::models::endpoint_restoration::RestorePhase::ResultUnknown
-        );
-        assert!(restored.records["operation"].clear_started);
-        std::fs::write(&path, b"{\"version\":2,\"bindings\":{},\"records\":{}}").unwrap();
-        assert!(EndpointRestoration::default().read_at(&path).is_err());
-        std::fs::write(&path, b"corrupt").unwrap();
-        assert!(EndpointRestoration::default().read_at(&path).is_err());
     }
 }

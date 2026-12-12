@@ -41,8 +41,7 @@
 
   function openLogs(id: number) {
     dismissToast(id);
-    store.isInitialized = true;
-    store.activeTab = 'logs';
+    store.openTab('logs');
   }
 
   function runAction(toast: { id: number; action?: { run: () => void } }) {
@@ -119,16 +118,15 @@
 
 <style>
   .toast-container {
-    position: absolute;
-    top: calc(100% + 8px);
-    left: 50%;
+    position: fixed;
+    right: 16px;
+    bottom: 16px;
     z-index: 9999;
     width: fit-content;
-    max-width: min(520px, calc(100vw - 32px));
-    transform: translateX(-50%);
+    max-width: min(440px, calc(100vw - 32px));
     display: flex;
     flex-direction: column;
-    align-items: center;
+    align-items: flex-end;
     gap: 8px;
     pointer-events: none;
   }
@@ -140,19 +138,16 @@
     align-items: center;
     gap: 10px;
     width: fit-content;
-    min-width: min(300px, calc(100vw - 32px));
+    min-width: min(280px, calc(100vw - 32px));
     max-width: 100%;
     min-height: 44px;
     padding: 9px 10px 9px 12px;
-    background: color-mix(in srgb, var(--popover) 95%, transparent);
-    border: 1px solid color-mix(in srgb, var(--toast-tone) 22%, var(--border));
-    border-radius: 12px;
-    box-shadow:
-      0 12px 28px rgba(15, 23, 42, 0.12),
-      0 2px 6px rgba(15, 23, 42, 0.06);
-    animation: toast-in 0.24s cubic-bezier(0.16, 1, 0.3, 1);
-    backdrop-filter: blur(12px);
-    -webkit-backdrop-filter: blur(12px);
+    background: var(--popover);
+    border: 1px solid color-mix(in srgb, var(--toast-tone) 26%, var(--border));
+    border-left: 3px solid var(--toast-tone);
+    border-radius: 10px;
+    box-shadow: var(--dialog-shadow);
+    animation: toast-in 0.2s cubic-bezier(0.16, 1, 0.3, 1);
     transition: border-color 0.15s ease, box-shadow 0.15s ease;
   }
 
@@ -163,17 +158,12 @@
   }
 
   .toast-item.error {
-    border-color: color-mix(in srgb, var(--destructive) 32%, var(--border));
-    box-shadow:
-      0 12px 30px rgba(127, 29, 29, 0.14),
-      0 2px 6px rgba(15, 23, 42, 0.08);
+    border-color: color-mix(in srgb, var(--destructive) 36%, var(--border));
   }
 
   :global(.dark) .toast-item {
-    background: color-mix(in srgb, var(--popover) 94%, transparent);
-    box-shadow:
-      0 14px 36px rgba(0, 0, 0, 0.48),
-      0 0 0 0.5px rgba(255, 255, 255, 0.06);
+    background: var(--popover);
+    box-shadow: var(--dialog-shadow);
   }
 
   .toast-icon {

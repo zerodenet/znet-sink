@@ -33,8 +33,7 @@
   <dl class="metadata">
     <div class="resource"><dt>资源 ID</dt><dd class="mono">{endpoint.endpoint_id}</dd></div>
     <div><dt>实例版本</dt><dd>{endpoint.generation ?? '—'}</dd></div>
-    <div><dt>意图版本</dt><dd>{endpoint.intent_revision}</dd></div>
-    <div class="started"><dt>启动时间</dt><dd>{endpoint.started_at_unix_ms == null ? '—' : new Date(endpoint.started_at_unix_ms).toLocaleString()}</dd></div>
+      <div class="started"><dt>启动时间</dt><dd>{endpoint.started_at_unix_ms == null ? '—' : new Date(endpoint.started_at_unix_ms).toLocaleString()}</dd></div>
   </dl>
 </section>
 <style>

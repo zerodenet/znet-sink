@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import type { AppTunConfig } from '$lib/types/app-config';
 
 export type AppBypassMode = 'all' | 'direct' | 'proxy';
 export type NativeAppBypassMode = 'all' | 'blacklist' | 'whitelist';
@@ -194,6 +195,13 @@ interface RawNativeAppBypassSaveResult {
   tunRunning?: boolean;
   status?: MobileAppBypassSaveStatus;
   message?: string | null;
+}
+
+export function readAppBypassSelection(tun: AppTunConfig): MobileAppBypassConfig {
+  return {
+    mode: fromNativeAppBypassMode(tun.appBypassMode),
+    packages: normalizeAndroidPackages(tun.appBypassPackages),
+  };
 }
 
 export async function listInstalledAndroidApps(

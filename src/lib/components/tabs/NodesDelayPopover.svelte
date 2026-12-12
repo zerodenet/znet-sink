@@ -8,10 +8,11 @@
 
   interface Props {
     node: ProxyNode;
+    now?: number;
     hist: DelayEntry[];
   }
 
-  let { node, hist }: Props = $props();
+  let { node, hist, now = Date.now() }: Props = $props();
 
   type ViewMode = 'chart' | 'list';
   let viewMode = $state<ViewMode>('chart');
@@ -26,7 +27,7 @@
   const currentProbeAt = $derived(latestEntry?.at ?? node.lastProbeAt);
   const delayState = $derived(gradeDelay(currentDelay, currentAlive));
   const spark = $derived(buildSparkline(hist));
-  const lastProbeLabel = $derived(formatProbeTime(currentProbeAt));
+  const lastProbeLabel = $derived(formatProbeTime(currentProbeAt, now));
   const averageDelay = $derived(meanDelay(hist));
   const averageDelayLabel = $derived(averageDelay === '-' ? '—' : `${averageDelay}ms`);
   const latestTarget = $derived(
@@ -49,8 +50,8 @@
 
   function formatHistoryTime(ts: number): string {
     const date = new Date(ts);
-    const now = new Date();
-    if (isSameDay(date, now)) {
+    const refNow = new Date(now);
+    if (isSameDay(date, refNow)) {
       return new Intl.DateTimeFormat('zh-CN', {
         hour: '2-digit',
         minute: '2-digit',
@@ -59,7 +60,7 @@
       }).format(date);
     }
 
-    if (date.getFullYear() === now.getFullYear()) {
+    if (date.getFullYear() === refNow.getFullYear()) {
       return new Intl.DateTimeFormat('zh-CN', {
         month: '2-digit',
         day: '2-digit',
@@ -343,16 +344,6 @@
     height: 150px;
     overflow-y: auto;
     padding-right: 2px;
-  }
-
-  .delay-list::-webkit-scrollbar {
-    width: 3px;
-  }
-
-  .delay-list::-webkit-scrollbar-thumb {
-    background: var(--muted-foreground);
-    border-radius: 2px;
-    opacity: 0.3;
   }
 
   .delay-list-item {

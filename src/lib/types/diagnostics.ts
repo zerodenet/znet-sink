@@ -16,11 +16,21 @@ export interface DnsRecord {
   [key: string]: unknown;
 }
 
+export type DnsLookupRecordType = 'A' | 'AAAA' | 'BOTH';
+
 /** Result of a `diagnostics.dns_lookup` command. */
 export interface DnsLookupResult {
   hostname?: string;
+  record_type?: DnsLookupRecordType | string;
+  terminal_status?: 'succeeded' | 'failed' | string;
   resolved_addresses?: string[];
   count?: number;
+  cache_hit?: boolean;
+  selection_source?: string;
+  matched_dispatch_index?: number | null;
+  selected_server?: string | null;
+  effective_outbound?: string | null;
+  fallback_used?: boolean;
   answers?: DnsRecord[];
   records?: DnsRecord[];
   results?: DnsRecord[];
@@ -31,12 +41,14 @@ export interface DnsLookupResult {
   elapsedMs?: number;
   query_role?: string;
   attempts?: DnsBackendAttempt[];
-  error?: string;
+  error_code?: string | null;
+  error?: string | null;
   [key: string]: unknown;
 }
 
 export interface DnsBackendAttempt {
   role?: string;
+  record_type?: string;
   server_tag?: string;
   transport?: string;
   server_endpoints?: string[];

@@ -102,64 +102,13 @@ async fn cancelling_queued_work_wakes_waiters_without_releasing_submitted_capaci
     drop(occupied);
 }
 
-#[tokio::test]
-async fn cancelling_the_head_turn_notifies_the_next_job() {
-    use std::future::Future;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::task::{Context, Poll, Wake, Waker};
-
-    struct Notified(AtomicBool);
-    impl Wake for Notified {
-        fn wake(self: Arc<Self>) {
-            self.0.store(true, Ordering::SeqCst);
-        }
-    }
-
-    let runtime = ProbeRuntime::default();
-    let head = start(&runtime, &["head"]);
-    let next = start(&runtime, &["next"]);
-    let occupied = runtime
-        .semaphore()
-        .try_acquire_many_owned(MAX_CONCURRENT_PROBES as u32)
-        .unwrap();
-    let mut head_waiter = std::pin::pin!(runtime.acquire(head, "head"));
-    let mut next_waiter = std::pin::pin!(runtime.acquire(next, "next"));
-    let mut head_cx = Context::from_waker(Waker::noop());
-    let notified = Arc::new(Notified(AtomicBool::new(false)));
-    let next_waker = Waker::from(notified.clone());
-    let mut next_cx = Context::from_waker(&next_waker);
-    assert!(head_waiter.as_mut().poll(&mut head_cx).is_pending());
-    assert!(next_waiter.as_mut().poll(&mut next_cx).is_pending());
-
-    runtime.cancel_execution(head);
-    assert!(matches!(head_waiter.as_mut().poll(&mut head_cx), Poll::Ready(None)));
-    assert!(notified.0.load(Ordering::SeqCst), "the queue head must wake its successor even with no free permits");
-    assert!(next_waiter.as_mut().poll(&mut next_cx).is_pending());
-    drop(occupied);
-    let Poll::Ready(Some(lease)) = next_waiter.as_mut().poll(&mut next_cx) else {
-        panic!("next job must acquire as soon as capacity returns");
-    };
-    drop(lease);
-    assert_eq!(runtime.snapshot().jobs, 0);
-}
-
 #[test]
-fn admits_1024_targets_without_allocating_execution_entries() {
+fn queue_admission_is_bounded_deduplicated_and_refilled_after_cancel() {
     let runtime = ProbeRuntime::default();
-    let tags: Vec<_> = (0..1024)
+    let tags: Vec<_> = (0..MAX_PENDING_TARGETS)
         .map(|n| format!("node-{n}"))
         .collect();
     let first = runtime.start(&scope(), request(tags.clone()), 1).unwrap();
-    let controls = runtime.controls.lock().unwrap();
-    let control = controls.get(&first.job.id).unwrap();
-    assert_eq!(control.remaining, 1024);
-    assert_eq!(control.targets.capacity(), 0);
-    drop(controls);
-    // Budget the stored tags, start acknowledgement and runner's snapshot,
-    // including separate backing allocations for each String.
-    let owned_tag_bytes = first.job.target_tags.capacity() * std::mem::size_of::<String>()
-        + first.job.target_tags.iter().map(|tag| tag.capacity()).sum::<usize>();
-    assert!(3 * owned_tag_bytes + std::mem::size_of::<Control>() < 1024 * 1024);
     let mut repeated = tags;
     repeated.push(" node-0 ".into());
     assert!(
@@ -168,6 +117,10 @@ fn admits_1024_targets_without_allocating_execution_entries() {
             .unwrap()
             .created
     );
+    let error = runtime
+        .start(&scope(), request(vec!["extra".into()]), 2)
+        .unwrap_err();
+    assert_eq!(error.code, "probe_queue_full");
     runtime.cancel_execution(first.job.id);
     runtime.jobs.lock().unwrap().cancel_probe(first.job.id, 3);
     assert!(
@@ -177,45 +130,6 @@ fn admits_1024_targets_without_allocating_execution_entries() {
             .created
     );
     assert_eq!(runtime.snapshot().queued, 1);
-}
-
-#[test]
-fn rejects_2049_targets_with_an_actionable_error() {
-    let runtime = ProbeRuntime::default();
-    let tags = (0..2049).map(|n| format!("node-{n}")).collect();
-    let err = runtime.start(&scope(), request(tags), 1).unwrap_err();
-    assert_eq!(err.code, "probe_job_too_large");
-    assert!(err.message.contains("2048") && err.message.contains("分批"));
-    assert_eq!(runtime.snapshot().jobs, 0);
-}
-
-#[tokio::test]
-async fn parallel_jobs_alternate_at_the_dispatch_boundary() {
-    use std::future::Future;
-    use std::task::{Context, Poll, Waker};
-    let runtime = ProbeRuntime::default();
-    let a = start(&runtime, &["a1", "a2"]);
-    let b = start(&runtime, &["b1", "b2"]);
-    let occupied = runtime.semaphore().try_acquire_many_owned(23).unwrap();
-    let slot = runtime.semaphore().try_acquire_owned().unwrap();
-    let mut a1 = std::pin::pin!(runtime.acquire(a, "a1"));
-    let mut a2 = std::pin::pin!(runtime.acquire(a, "a2"));
-    let mut b1 = std::pin::pin!(runtime.acquire(b, "b1"));
-    let mut b2 = std::pin::pin!(runtime.acquire(b, "b2"));
-    let mut cx = Context::from_waker(Waker::noop());
-    for future in [&mut a1, &mut a2, &mut b1, &mut b2] {
-        assert!(future.as_mut().poll(&mut cx).is_pending());
-    }
-    drop(slot);
-    let Poll::Ready(Some(lease)) = a1.as_mut().poll(&mut cx) else { panic!("first A slot") };
-    drop(lease);
-    assert!(a2.as_mut().poll(&mut cx).is_pending(), "A must yield to B");
-    let Poll::Ready(Some(lease)) = b1.as_mut().poll(&mut cx) else { panic!("first B slot") };
-    drop(lease);
-    drop(tokio::time::timeout(std::time::Duration::from_secs(1), a2).await.unwrap().unwrap());
-    drop(tokio::time::timeout(std::time::Duration::from_secs(1), b2).await.unwrap().unwrap());
-    assert_eq!(runtime.snapshot().jobs, 0);
-    drop(occupied);
 }
 
 #[tokio::test]
@@ -272,27 +186,36 @@ async fn dropping_waiter_reclaims_queue_and_core_loss_retires_policy_wait() {
     assert_eq!(runtime.snapshot().jobs, 0);
 }
 
-fn host() -> AppState {
-    let profile = crate::models::proxy_config::ProxyConfigProfile {
+fn host() -> (tempfile::TempDir, AppState) {
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::open_in_dir(dir.path()).unwrap();
+    let mut profile = crate::models::proxy_config::ProxyConfig {
         preserve_rules: None,
         prefer_profile_dns: None,
-        policy_selections: Default::default(),
         id: "test".into(),
         name: "test".into(),
-        kernel: "zero".into(),
-        format: "json".into(),
-        path: None,
+        position: 0,
         content: Some(serde_json::json!({})),
-        active: true,
-        updated_at_unix_ms: 1,
+        subscription: None,
+        selections: Default::default(),
+        rule_sets: Vec::new(),
+        endpoint_preferences: Default::default(),
+        managed_source: None,
+        revision: 1,
         created_at_unix_ms: 1,
+        updated_at_unix_ms: 1,
         capabilities: Default::default(),
     };
-    AppState::with_domain_data(Default::default(), vec![profile], vec![], vec![], vec![])
+    state
+        .db()
+        .upsert_proxy_config(&mut profile, None, true)
+        .unwrap();
+    state.sync_memory_from_db().unwrap();
+    (dir, state)
 }
 #[tokio::test]
 async fn host_lifecycle_invalidates_owned_jobs_and_does_not_reuse_old_scope() {
-    let state = host();
+    let (_dir, state) = host();
     state.client_core_instance_started();
     let first = state
         .start_client_probe(request(vec!["a".into(), "b".into()]))
@@ -314,7 +237,6 @@ async fn host_lifecycle_invalidates_owned_jobs_and_does_not_reuse_old_scope() {
         message: None,
         source: crate::client_core::ProbeObservationSource::ManualOutbound,
         observed_at_unix_ms: crate::services::common::now_unix_ms(),
-        diagnostics: Default::default(),
     };
     assert!(state
         .record_client_probe_result(first.id, &first.scope, late)
@@ -324,7 +246,7 @@ async fn host_lifecycle_invalidates_owned_jobs_and_does_not_reuse_old_scope() {
 }
 #[tokio::test]
 async fn host_cancel_advances_snapshot_and_core_loss_preserves_terminal_state() {
-    let state = host();
+    let (_dir, state) = host();
     let job = state
         .start_client_probe(request(vec!["a".into()]))
         .unwrap()

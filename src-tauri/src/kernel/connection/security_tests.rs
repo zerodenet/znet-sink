@@ -36,7 +36,7 @@ impl Peer {
                 let request: Value = serde_json::from_str(&line).unwrap();
                 recorded.fetch_add(1, Ordering::Relaxed);
                 if request["type"] == "subscribe" {
-                    if writeln!(writer,"{}",json!({"api_id":"zero.api.v1","id":request["id"],"ok":true,"result":"subscribed"})).is_err(){break;}
+                    if writeln!(writer,"{}",json!({"api_id":zero_api::API_ID,"id":request["id"],"ok":true,"result":"subscribed"})).is_err(){break;}
                 } else {
                     handle(&request, &mut writer);
                 }
@@ -84,12 +84,12 @@ async fn stopping_actual_gui_listener_keeps_pending_control_and_new_observer_on_
         let _ = writeln!(
             writer,
             "{}",
-            json!({"api_id":"zero.api.v1","id":request["id"],"ok":true,"result":{"accepted":true}})
+            json!({"api_id":zero_api::API_ID,"id":request["id"],"ok":true,"result":{"accepted":true}})
         );
         let _ = writeln!(
             writer,
             "{}",
-            json!({"event_type":"flow.started","core_instance_id":"one","config_revision":1,"sequence":1,"payload":{}})
+            json!({"event_type":"flow.started","core_instance_id":"one","sequence":1,"payload":{}})
         );
     });
     let connection = peer.connect();
@@ -184,7 +184,7 @@ async fn oversized_event_is_gap_and_buffer_overflow_is_reported_to_each_listener
         let _ = writeln!(
             writer,
             "{}",
-            json!({"api_id":"zero.api.v1","id":request["id"],"ok":true,"result":{}})
+            json!({"api_id":zero_api::API_ID,"id":request["id"],"ok":true,"result":{}})
         );
     });
     let connection = peer.connect();
@@ -205,7 +205,7 @@ async fn oversized_event_is_gap_and_buffer_overflow_is_reported_to_each_listener
         let _ = writeln!(
             writer,
             "{}",
-            json!({"api_id":"zero.api.v1","id":request["id"],"ok":true,"result":{}})
+            json!({"api_id":zero_api::API_ID,"id":request["id"],"ok":true,"result":{}})
         );
     });
     let connection = single.connect();

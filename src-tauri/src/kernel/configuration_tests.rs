@@ -34,7 +34,7 @@ async fn bound_tun_command_keeps_long_response_budget_without_reconnecting_or_re
             if writeln!(
                 writer,
                 "{}",
-                json!({"api_id":"zero.api.v1","id":request["id"],"ok":true,"result":result})
+                json!({"api_id":zero_api::API_ID,"id":request["id"],"ok":true,"result":result})
             )
             .is_err()
             {
@@ -89,14 +89,13 @@ async fn bound_configuration_uses_the_real_envelope_and_never_replays_a_lost_sub
                 .set_read_timeout(Some(std::time::Duration::from_secs(30)))
                 .unwrap();
             let mut writer = stream.try_clone().unwrap();
-            let mut revision = 1;
             for line in BufReader::new(stream).lines() {
                 let Ok(line) = line else { break };
                 let request: Value = serde_json::from_str(&line).unwrap();
                 let result = match request["type"].as_str().unwrap() {
                     "subscribe" => json!("subscribed"),
                     "query" if request["request"].get("runtime").is_some() => {
-                        json!({"runtime":{"core_instance_id":"one","config_revision":revision}})
+                        json!({"runtime":{"core_instance_id":"one"}})
                     }
                     "query" => {
                         let query = &request["request"]["active_flows"];
@@ -110,18 +109,17 @@ async fn bound_configuration_uses_the_real_envelope_and_never_replays_a_lost_sub
                             .push(request["method"].as_str().unwrap().to_string());
                         assert_eq!(request["method"], "config.apply_runtime");
                         assert!(request["params"]["config"].is_object());
-                        revision += 1;
                         if lose_reply {
                             break;
                         }
-                        json!({"accepted":true,"result":{"applied":true,"persistence":persistence,"core_instance_id":"one","config_revision":revision}})
+                        json!({"accepted":true,"result":{"applied":true,"persistence":persistence,"core_instance_id":"one"}})
                     }
                     other => panic!("unexpected {other}"),
                 };
                 if writeln!(
                     writer,
                     "{}",
-                    json!({"api_id":"zero.api.v1","id":request["id"],"ok":true,"result":result})
+                    json!({"api_id":zero_api::API_ID,"id":request["id"],"ok":true,"result":result})
                 )
                 .is_err()
                 {
@@ -135,7 +133,7 @@ async fn bound_configuration_uses_the_real_envelope_and_never_replays_a_lost_sub
         };
         let bound = BoundControl::connect(options.clone()).await.unwrap();
         assert_eq!(bound.all_flow_ids().await.unwrap().len(), 700);
-        let outcome = crate::services::config_apply::apply(
+        let outcome = crate::configuration::apply::apply(
             &znet_client_core::capability::Manager::default(),
             json!({"inbounds":[]}),
             options.clone(),
@@ -224,7 +222,7 @@ async fn supplied_zero_confirms_config_application_without_restarting() {
     let address = reservation.local_addr().unwrap();
     config["inbounds"] = json!([{"tag":"runtime-listener","listen":{"address":"127.0.0.1","port":address.port()},"protocol":{"type":"mixed"}}]);
     drop(reservation);
-    crate::services::config_apply::apply(
+    crate::configuration::apply::apply(
         &znet_client_core::capability::Manager::default(),
         config,
         options.clone(),
@@ -248,8 +246,7 @@ async fn supplied_zero_confirms_config_application_without_restarting() {
     assert!(kernel.0.try_wait().unwrap().is_none());
     let after = control.identity().await.unwrap();
     assert_eq!(before.core_instance_id, after.core_instance_id);
-    assert!(after.config_revision > before.config_revision);
-    assert!(crate::services::config_apply::apply(
+    assert!(crate::configuration::apply::apply(
         &znet_client_core::capability::Manager::default(),
         json!({"inbounds":"invalid"}),
         options

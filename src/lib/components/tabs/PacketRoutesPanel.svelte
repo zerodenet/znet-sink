@@ -108,7 +108,7 @@
     <article aria-label="原 Packet 关闭屏障"><h3>在途或未确认的原目标（{view.blockedTargets.length}）</h3><p class="sample">最多128个物理目标；跨页、返回页面、宿主重建及配置切回均不解除。仅固定原操作的权威结束事实及本地账本持久确认可协调；恢复记录不授予新的关闭权限。</p>
       {#each view.blockedTargets as target (physicalKey(target))}
         {@const record = view.snapshot?.closeRecords.find(record => physicalKey(record.target) === physicalKey(target))}
-        <div class="barrier"><p class="target">{target.routeId} · 实例 {target.coreInstanceId} · 配置版本 {target.configRevision}</p>
+        <div class="barrier"><p class="target">{target.routeId} · 实例 {target.coreInstanceId}</p>
           {#if record}<p class="target">原操作：{record.operationId}</p><p class="sample">{record.recovered ? '从宿主持久记录恢复，仅供核对' : '本宿主已预留的原关闭操作'} · 原配置 {record.originProfileId ?? '未提供'} · 原客户端代次 {record.originClientScopeGeneration} · 发起于 {packetTime(record.reservedAtUnixMs)}</p>{/if}
           {#if view.snapshot?.coreInstanceId !== target.coreInstanceId}<p class="sample">原内核实例已变化；此记录仅作历史，不对当前同名会话执行操作。</p>{/if}
           <Button variant="outline" disabled={!controlsReady || view.stale || view.loading || !!view.busy || view.snapshot?.coreInstanceId !== target.coreInstanceId} onclick={() => session.reconcile(target)}>只读核对原会话</Button>
@@ -117,12 +117,12 @@
     </article>
   {/if}
   {#if view.snapshot?.closeLedgerRecovery.state !== 'blocked' && (view.snapshot?.closeLedgerFull || view.blockedTargets.length >= 128)}<p class="notice">关闭目标预算已满，暂停新增关闭操作；读取、筛选和翻页仍可用，请先核对原目标。</p>{/if}
-  {#if view.detail}<article aria-label="Packet 会话详情"><h3>会话详情</h3><dl><dt>会话 ID</dt><dd>{view.detail.routeId}</dd><dt>内核实例</dt><dd>{view.detail.coreInstanceId}</dd><dt>配置版本</dt><dd>{view.detail.configRevision}</dd><dt>状态</dt><dd>{view.detail.state}</dd><dt>源 / 目的</dt><dd>{view.detail.source} / {view.detail.destination}</dd></dl></article>{/if}
+  {#if view.detail}<article aria-label="Packet 会话详情"><h3>会话详情</h3><dl><dt>会话 ID</dt><dd>{view.detail.routeId}</dd><dt>内核实例</dt><dd>{view.detail.coreInstanceId}</dd><dt>状态</dt><dd>{view.detail.state}</dd><dt>源 / 目的</dt><dd>{view.detail.source} / {view.detail.destination}</dd></dl></article>{/if}
 </section>
 <Dialog.Root bind:open={confirmOpen}>
   <Dialog.Content class="packet-confirm">
     <Dialog.Header><Dialog.Title>关闭此 Packet 会话？</Dialog.Title><Dialog.Description>只关闭打开确认面板时的会话 ID；端点启用意图及其他 Flow 保持不变。应用可能建立新会话。</Dialog.Description></Dialog.Header>
-    <Dialog.Body><p class="target">{pending?.routeId}</p><p>实例：{pending?.coreInstanceId}<br/>配置版本：{pending?.configRevision}</p></Dialog.Body>
+    <Dialog.Body><p class="target">{pending?.routeId}</p><p>实例：{pending?.coreInstanceId}</p></Dialog.Body>
     <Dialog.Footer><Button variant="outline" onclick={() => { confirmOpen = false; pending = null; }}>取消</Button><Button disabled={!pending || !controlsReady || view.stale || view.loading || !!view.busy} onclick={() => { const target = pending; confirmOpen = false; pending = null; if (target) void session.close(target); }}>确认关闭</Button></Dialog.Footer>
   </Dialog.Content>
 </Dialog.Root>

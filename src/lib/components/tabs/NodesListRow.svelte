@@ -13,6 +13,7 @@
 
   interface Props {
     node: ProxyNode;
+    now?: number;
     isActive: boolean;
     isSwitching: boolean;
     isProbing: boolean;
@@ -29,6 +30,7 @@
 
   let {
     node,
+    now = Date.now(),
     isActive,
     isSwitching,
     isProbing,
@@ -46,7 +48,7 @@
   const delayState = $derived(gradeDelay(node.delay, node.alive));
   const protocolStyle = $derived(getProtocolStyle(node.protocol));
   const chips = $derived(getNodeChips(node));
-  const probeTimeState = $derived(getProbeTimeStyle(node.lastProbeAt));
+  const probeTimeState = $derived(getProbeTimeStyle(node.lastProbeAt, now));
 </script>
 
 <div class="node-row {isActive ? 'active' : ''}" role="listitem">
@@ -65,7 +67,7 @@
     </span>
 
     <div class="node-info">
-      <span class="node-name {isActive ? 'active-name' : ''}">
+      <span class="node-name {isActive ? 'active-name' : ''}" title={node.cleanName || node.name}>
         {#if node.flagCode}
           <span
             class="node-country-flag fi fi-{node.flagCode.toLowerCase()}"
@@ -86,9 +88,6 @@
         {#if node.domain && node.domain !== 'selected' && node.domain !== 'policy' && node.domain !== 'unavailable'}
           <span class="node-domain">{node.domain}</span>
         {/if}
-        {#if delayState.level === 'dead'}
-          <span class="node-unavailable">离线</span>
-        {/if}
       </div>
       <WireGuardEndpointSummary {node} />
     </div>
@@ -99,10 +98,15 @@
           class="delay-wrap"
           role="presentation"
           onmouseenter={(event) => onShowPopover(event, node)}
-          onmouseleave={onHidePopover}
+          onmouseleave={() => onHidePopover()}
         >
-          <span class="delay-pill" style="color: {delayState.color}; background: {delayState.bg};">
-            {formatDelay(node.delay)}
+          <span
+            class="delay-pill"
+            data-delay-level={delayState.level}
+            style="color: {delayState.color}; background: {delayState.bg};"
+            title={delayState.level === 'dead' ? '上次测速失败' : undefined}
+          >
+            {formatDelay(node.delay, node.alive)}
             {#if node.delay > 0 && node.delay < 1000}<span class="delay-unit">ms</span>{/if}
             {#if delayState.grade && delayState.grade !== '—'}
               <span class="delay-grade">{delayState.grade}</span>

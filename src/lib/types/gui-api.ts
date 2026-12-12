@@ -187,6 +187,13 @@ export type NodeObservationSource =
   | 'manual_policy'
   | 'scheduled_policy';
 
+export type ProbeFailureKind =
+  | 'remote_unreachable'
+  | 'local_recovering'
+  | 'cancelled'
+  | 'not_submitted'
+  | 'unknown';
+
 export interface NodeSnapshot {
   id: StableNodeId;
   tag: string;
@@ -206,6 +213,7 @@ export interface NodeSnapshot {
   latencyMs?: number;
   lastObservedAtUnixMs?: number;
   lastObservationSource?: NodeObservationSource;
+  lastFailureKind?: ProbeFailureKind;
   activeProbeJobIds: number[];
   history: ProbeObservation[];
   actionValid: boolean;
@@ -268,6 +276,32 @@ export interface CoreOverview {
   uptimeMs?: number;
   memoryUsageBytes?: number;
   cpuUsagePercent?: number;
+  /** Outbound device health snapshots when reported by Zero `query.health`. */
+  outboundDevices?: GuiOutboundDeviceHealth[];
+}
+
+/**
+ * Single-owner runtime/control-plane projection published by the Rust host
+ * (`runtime:state` event and `gui_runtime_state` command).
+ */
+export interface GuiRuntimeStateSnapshot {
+  seq: number;
+  sampledAtUnixMs: number;
+  eventStreamStatus: string;
+  connection: ConnectionStatus | null;
+  connectionError: string | null;
+  coreOverview: CoreOverview | null;
+  tun: import('./tun').GuiManagedTunStatus | null;
+  tunError: string | null;
+  savedTunEnabled?: boolean;
+  proxyMode: ProxyModeStatus | null;
+  proxyModeError: string | null;
+  capabilities: GuiZeroCapabilities | null;
+  policyGroups?: PolicyGroup[];
+  policyGroupsUpdatedAtUnixMs: number;
+  policyGroupsError: string | null;
+  configNodes?: ConfigProxyNode[];
+  configPolicyGroups?: PolicyGroup[];
 }
 
 export interface TrafficStats {
@@ -276,6 +310,7 @@ export interface TrafficStats {
   totalUploadBytes: number;
   totalDownloadBytes: number;
   connectionCount: number;
+  sampledAtUnixMs?: number;
   stable?: boolean;
 }
 
@@ -309,10 +344,11 @@ export interface ConfigProxyNode {
 export interface PolicyOutbound {
   tag: string;
   type: string;
-  delayMs?: number;
+  delayMs?: number | null;
   alive?: boolean;
   lastCheckedUnixMs?: number;
   lastError?: string;
+  failureKind?: ProbeFailureKind;
 }
 
 export interface PolicyProbeCompletedEvent {
@@ -358,6 +394,75 @@ export interface GuiOutboundDeviceHealth {
   lastHandshakeAgeMs?: number;
   lastAuthenticatedPacketAgeMs?: number;
   endpointResolutionFailed: boolean;
+}
+
+export interface GuiDeviceCapacity {
+  usedBytes: number;
+  totalBytes: number;
+  availableBytes: number;
+  accountingBasis: string;
+}
+
+export interface GuiProcessLoad {
+  rssBytes?: number | null;
+  cgroupMemoryBytes?: number | null;
+  cgroupMemoryLimitBytes?: number | null;
+  accountingBasis: string;
+}
+
+export interface GuiDeviceInterfaceLoad {
+  name: string;
+  displayName?: string | null;
+  accountingBasis: string;
+  rxBytesPerSecond?: number | null;
+  txBytesPerSecond?: number | null;
+}
+
+export interface GuiDeviceLoadSnapshot {
+  coreInstanceId: string;
+  sampledAtUnixMs: number;
+  windowMs?: number | null;
+  cpuPercent?: number | null;
+  cpuAccountingBasis: string;
+  memory?: GuiDeviceCapacity | null;
+  filesystem?: GuiDeviceCapacity | null;
+  network?: GuiDeviceInterfaceLoad[] | null;
+  process?: GuiProcessLoad | null;
+}
+
+export type GuiDnsQueryOrigin = 'wire' | 'internal' | 'node_bootstrap' | string;
+export type GuiDnsQueryOutcome = 'cache_hit' | 'fake_ip' | 'upstream_answer' | 'nx_domain' | 'error' | string;
+
+export interface GuiDnsQueryFilter {
+  qname?: string;
+  outcome?: GuiDnsQueryOutcome;
+  limit?: number;
+}
+
+export interface GuiDnsQueryRecord {
+  queryId: number;
+  occurredAtUnixMs: number;
+  origin: GuiDnsQueryOrigin;
+  qname: string;
+  qtype: string;
+  serverTag?: string | null;
+  outcome: GuiDnsQueryOutcome;
+  rcode?: string | null;
+  answers: string[];
+  ttlSecs?: number | null;
+  latencyMs: number;
+  error?: string | null;
+}
+
+export type GuiPassiveRelayHealthState = 'quarantined' | 'half_open' | 'healthy' | string;
+
+export interface GuiPassiveRelayHealthEvent {
+  policyTag: string;
+  memberTag: string;
+  target: string;
+  port: number;
+  state: GuiPassiveRelayHealthState;
+  quarantineDurationMs?: number | null;
 }
 
 export interface GuiZeroCapabilities {
@@ -456,6 +561,7 @@ export interface GuiTunFamilyEgress {
 
 export interface GuiTunStatus extends GuiFeatureStatus {
   hostDns?: { state: 'inactive' | 'pending' | 'configured' | 'error'; server?: string | null; error?: string | null } | null;
+  lifecyclePhase?: 'stopped' | 'starting' | 'running' | 'stopping' | string | null;
   name?: string;
   addr?: string;
   addresses: string[];
@@ -476,6 +582,7 @@ export interface GuiTunStatus extends GuiFeatureStatus {
   ipv4Egress: GuiTunFamilyEgress;
   ipv6Egress: GuiTunFamilyEgress;
   networkGeneration: number;
+  reconciledNetworkGeneration?: number | null;
   addressFamilyPolicy?: string;
   ipv6ToIpv4Fallbacks: number;
   lastError?: string;

@@ -8,6 +8,7 @@
   import { guiState } from '$lib/services/gui-state.svelte';
   import { coreEvents } from '$lib/services/core-events.svelte';
   import { overviewData } from '$lib/services/overview-data.svelte';
+  import { foregroundObservationRecovery } from '$lib/features/observations/foreground-resume.svelte';
   import { initTheme, applyTheme } from '$lib/services/theme.svelte';
   import { updater } from '$lib/services/updater.svelte';
   import { fade } from 'svelte/transition';
@@ -30,6 +31,12 @@
   ]);
   let renderedTab = $state(store.activeTab);
 
+  $effect(() => {
+    if (!store.isInitialized) return;
+    foregroundObservationRecovery.start();
+    return () => foregroundObservationRecovery.stop();
+  });
+
   onMount(() => {
     let unlistenNavigate: UnlistenFn | null = null;
     let sourceDisposed = false;
@@ -38,12 +45,18 @@
       if (sourceDisposed) stop(); else unlistenSources = stop;
     }).catch(console.warn);
     let unlistenTrayAction: UnlistenFn | null = null;
+    function nodeErrorContext() {
+      if (renderedTab !== 'nodes') return {};
+      const data = document.querySelector<HTMLElement>('[data-nodes-view]')?.dataset;
+      return data ? { nodesView: data.nodesView, nodesHistory: data.nodesHistory, nodesProbing: data.nodesProbing } : {};
+    }
     const uninstallGlobalErrorTelemetry = installGlobalErrorTelemetry(() => ({
       tab: store.activeTab,
       renderedTab,
       settingsSection: store.activeTab === 'settings' ? store.settingsSection : undefined,
       uiMode: store.uiMode,
       visibility: document.visibilityState,
+      ...nodeErrorContext(),
     }));
     const uninstallDesktopWebviewGuards = mobilePlatform.runtimePlatform === 'desktop'
       ? installDesktopWebviewGuards() : () => {};

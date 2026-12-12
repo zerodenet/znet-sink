@@ -1,6 +1,6 @@
 import type { MobileLocationBinding } from '../../src/lib/features/mobile/location';
 import type { ClientCoreSnapshot, NodeScreenSnapshot } from '../../src/lib/types/gui-api';
-import type { ProxyConfigProfile } from '../../src/lib/types/domain';
+import type { ProxyConfig } from '../../src/lib/types/domain';
 
 // Only host facts are replaced. All navigation, guards and target panels are real.
 const params = new URLSearchParams(location.search);
@@ -32,10 +32,22 @@ export async function getMobileLocationSnapshot() {
   if (mobileLocationFixture.failRead) throw {code:'location_unavailable',message:'宿主定位资料读取失败，请重新核对。'};
   return result;
 }
-export function mobileLocationProfiles(): ProxyConfigProfile[] {
-  return (mobileLocationFixture.noProfile ? ['work'] : ['main','work']).map(id=>({
-    id,name:'同名配置',kernel:'zero',format:'json',active:!mobileLocationFixture.noProfile && id===mobileLocationFixture.profileId,
-    updatedAtUnixMs:1,createdAtUnixMs:1,content:{},capabilities:{hasProxyNodes:true,hasProxyGroups:true,hasRouteRules:false,hasRuleSets:false,hasSelector:true,hasUrlTest:true,featureKeys:[]},
+export function mobileLocationActiveProfileId(): string | null {
+  return mobileLocationFixture.noProfile ? null : mobileLocationFixture.profileId;
+}
+
+export function mobileLocationProfiles(): ProxyConfig[] {
+  return (mobileLocationFixture.noProfile ? ['work'] : ['main', 'work']).map((id, position) => ({
+    id,
+    name: '同名配置',
+    position,
+    content: {},
+    selections: {},
+    ruleSets: [],
+    revision: 1,
+    createdAtUnixMs: 1,
+    updatedAtUnixMs: 1,
+    capabilities: { hasProxyNodes: true, hasProxyGroups: true, hasRouteRules: false, hasRuleSets: false, hasSelector: true, hasUrlTest: true, featureKeys: [] },
   }));
 }
 export function mobileLocationClientSnapshot(): ClientCoreSnapshot {

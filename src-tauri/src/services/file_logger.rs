@@ -40,11 +40,15 @@ struct Record<'a> {
 pub fn init() {
     match try_open() {
         Ok(path) => {
+            let identity = crate::services::build_info::client_identity();
             emit(
                 "info",
                 "file_logger",
                 "file logger initialized",
-                Some(serde_json::json!({ "path": path.to_string_lossy() })),
+                Some(serde_json::json!({
+                    "path": path.to_string_lossy(),
+                    "client": identity,
+                })),
             );
             install_panic_hook();
         }
@@ -87,11 +91,18 @@ fn install_panic_hook() {
             .name()
             .unwrap_or("<unnamed>")
             .to_string();
+        let identity = crate::services::build_info::client_identity();
         emit(
             "error",
             "panic",
             msg,
-            Some(serde_json::json!({ "location": location, "thread": thread })),
+            Some(serde_json::json!({
+                "location": location,
+                "thread": thread,
+                "version": identity.version,
+                "gitCommit": identity.git_commit,
+                "gitDirty": identity.git_dirty,
+            })),
         );
         default(info);
     }));

@@ -6,7 +6,6 @@ use crate::kernel::configuration::BoundControl;
 use crate::models::core::CoreIpcOptions;
 use crate::models::core_process::CoreProcessState;
 use crate::models::logs::LogLevel;
-use crate::services::common::lock;
 use crate::services::{core_config, core_process, logs};
 use crate::state::app_state::AppState;
 
@@ -21,10 +20,7 @@ pub(crate) async fn capture(
     state: &AppState,
     target_id: &str,
 ) -> AppResult<Option<(CoreIpcOptions, FlowBoundary)>> {
-    let active_id = lock(state.proxy_configs(), "proxy_config")?
-        .iter()
-        .find(|profile| profile.active)
-        .map(|profile| profile.id.clone());
+    let active_id = state.get_app_config()?.active_proxy_config_id;
     if active_id.as_deref() == Some(target_id) {
         return Ok(None);
     }
@@ -34,7 +30,7 @@ pub(crate) async fn capture(
     }
 
     let options = {
-        let config = lock(state.app_config(), "app_config")?;
+        let config = state.get_app_config()?;
         core_config::ipc_options_from_app_config(&config.core)
     };
     let boundary = capture_flow_boundary(options.clone())

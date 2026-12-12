@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { getCurrentWindow } from '@tauri-apps/api/window';
   import { getName, getVersion } from '@tauri-apps/api/app';
+  import { getAppBuildInfo, type AppBuildInfo } from '$lib/services/core';
   import { store } from '$lib/services/store.svelte';
   import AppLogo from '$lib/components/AppLogo.svelte';
   import * as SegmentedControl from '$lib/components/AppSegmentedControl';
@@ -13,6 +14,7 @@
   let appWindow: ReturnType<typeof getCurrentWindow> | null = null;
   let appName = $state('ZNet Sink');
   let appVersion = $state('');
+  let buildInfo = $state<AppBuildInfo | null>(null);
 
   $effect(() => {
     let mounted = true;
@@ -20,8 +22,16 @@
       try {
         appWindow = getCurrentWindow();
         if (mounted) {
-          appName = await getName();
-          appVersion = await getVersion();
+          const [name, ver, info] = await Promise.all([
+            getName(),
+            getVersion(),
+            getAppBuildInfo().catch(() => null),
+          ]);
+          if (mounted) {
+            appName = name;
+            appVersion = ver;
+            buildInfo = info;
+          }
         }
       } catch (e) {
         // 非 Tauri 环境下忽略
@@ -107,14 +117,16 @@
         class="titlebar-version"
         title={updater.prominentUpdateAvailable
           ? `新版本 v${updater.latestVersion} 可用 — 点击查看`
-          : '关于'}
+          : buildInfo && buildInfo.client.gitCommit !== 'unknown'
+            ? `关于 · ${buildInfo.client.gitCommit}${buildInfo.client.gitDirty ? '-dirty' : ''} · ${buildInfo.client.buildTimeUtc}`
+            : '关于'}
         aria-label="关于"
       >
         {#if updater.prominentUpdateAvailable}
           <span class="titlebar-update-dot" aria-hidden="true"></span>
         {/if}
         <span class="text-muted-foreground" style="font-size: 11px; line-height: 1; font-variant-numeric: tabular-nums;">
-          v{appVersion}
+          v{appVersion}{#if buildInfo && appVersion.includes('-dev') && buildInfo.client.gitCommit !== 'unknown'} · {buildInfo.client.gitCommit.slice(0, 7)}{/if}
         </span>
       </button>
     {/if}

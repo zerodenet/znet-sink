@@ -10,6 +10,101 @@ use znet_plugin_sandbox::{
     },
 };
 
+#[derive(serde::Deserialize)]
+struct ExternalPluginBootstrap {
+    configuration: BTreeMap<String, String>,
+    state: BTreeMap<String, String>,
+    vault_base64: BTreeMap<String, String>,
+    scheduled_action: String,
+    expected: serde_json::Value,
+}
+
+struct ExternalManagedAcceptanceStore {
+    state: crate::state::app_state::AppState,
+    apply_count: usize,
+    metadata_update_count: usize,
+    sync_complete_count: usize,
+    managed_subscription_id: Option<String>,
+}
+
+impl ExternalManagedAcceptanceStore {
+    fn new(dir: std::path::PathBuf) -> Self {
+        let state = crate::state::app_state::AppState::open_in_dir(&dir)
+            .expect("open isolated v2 acceptance store");
+        Self {
+            state,
+            apply_count: 0,
+            metadata_update_count: 0,
+            sync_complete_count: 0,
+            managed_subscription_id: None,
+        }
+    }
+
+    fn seed_manual_collision(
+        &mut self,
+        input: &crate::models::proxy_config::ManagedConfigApplyInput,
+    ) {
+        if !self.state.get_proxy_configs().unwrap().is_empty() {
+            return;
+        }
+        let mut manual = crate::models::proxy_config::ProxyConfig {
+            preserve_rules: None,
+            prefer_profile_dns: None,
+            id: "manual-config".into(),
+            name: format!(
+                "{} / {}",
+                input.source_name.as_deref().unwrap_or("source"),
+                input.name
+            ),
+            position: 0,
+            content: Some(serde_json::json!({"outbounds": []})),
+            subscription: Some(crate::models::proxy_config::SubscriptionOptions {
+                use_proxy: None,
+                last_resolved_user_agent: None,
+                pending_apply: None,
+                node_filter: None,
+                website_url: None,
+                probe_after_update: None,
+                send_device_id: None,
+                fetch_site_icon: None,
+                site_icon_data_url: None,
+                decrypt_secret: None,
+                has_decrypt_secret: false,
+                url: input.url.clone(),
+                enabled: true,
+                reload_after_update: true,
+                update_interval_secs: 0,
+                format: crate::models::proxy_config::SubscriptionFormat::parse(Some(&input.format)),
+                user_agent: None,
+                etag: None,
+                last_modified: None,
+                content_sha256: None,
+                last_updated_at_unix_ms: None,
+                last_checked_at_unix_ms: None,
+                last_error: None,
+                node_count: None,
+                upload_bytes: None,
+                download_bytes: None,
+                used_bytes: None,
+                total_bytes: None,
+                expire_at_unix_ms: None,
+            }),
+            selections: Default::default(),
+            rule_sets: Vec::new(),
+            endpoint_preferences: Default::default(),
+            managed_source: None,
+            revision: 1,
+            created_at_unix_ms: 1,
+            updated_at_unix_ms: 1,
+            capabilities: Default::default(),
+        };
+        self.state
+            .db()
+            .upsert_proxy_config(&mut manual, None, true)
+            .unwrap();
+        self.state.sync_memory_from_db().unwrap();
+    }
+}
 const SEED: [u8; 32] = [17; 32];
 
 #[test]
@@ -39,7 +134,7 @@ fn signed_page_resources_render_without_filesystem_or_network_urls() {
 // Fixtures exercise the real Host, which checks the compiled client version.
 const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
 fn registration() -> Registration {
-    serde_json::from_value(serde_json::json!({"id":"org.example.plugin","repository":"https://github.com/example/plugin","publisher":{"id":"example","public_key":STANDARD.encode(ed25519_dalek::SigningKey::from_bytes(&SEED).verifying_key().to_bytes())},"name":"Example","description":"Test","license":"MIT","maintainers":["example"],"release_source":{"type":"github-releases","metadata_asset":"marketplace-entry.json"},"surfaces":[],"capabilities":["plugin.self.read","network.get","network.request","network.configured.request","records.summary.read","tasks.schedule","plugin.storage.write","browser.callback"]})).unwrap()
+    serde_json::from_value(serde_json::json!({"id":"org.example.plugin","repository":"https://github.com/example/plugin","publisher":{"id":"example","public_key":STANDARD.encode(ed25519_dalek::SigningKey::from_bytes(&SEED).verifying_key().to_bytes())},"name":"Example","description":"Test","license":"MIT","maintainers":["example"],"release_source":{"type":"github-releases","metadata_asset":"marketplace-entry.json"},"surfaces":[],"capabilities":["plugin.self.read","network.get","network.request","network.configured.request","records.summary.read","subscriptions.manage","tasks.schedule","plugin.storage.write","browser.callback"]})).unwrap()
 }
 pub(super) fn setup(unsupported: bool) -> (tempfile::TempDir, Host, Manager) {
     let source = "JSON.parse(hostCall('{\"capability\":\"plugin.self.read\",\"scope\":\"self\"}'))";
@@ -78,6 +173,7 @@ fn setup_component_with_configuration(
             source: source.into(),
         }],
         pages: Vec::new(),
+        widgets: Vec::new(),
     };
     let bytes = package::sign(&serde_json::to_vec(&payload).unwrap(), &SEED).unwrap();
     let directory = Directory {
@@ -297,6 +393,448 @@ fn reviewed_configuration_and_controls_reject_stale_consent_without_replacing_dr
 /// inert during the ordinary suite and exercises the same local-import path as
 /// the desktop file picker when the two environment variables are provided.
 #[test]
+fn external_local_package_import_runs_in_vm_when_requested() {
+    let Ok(package_path) = std::env::var("ZNET_EXTERNAL_PLUGIN_PACKAGE") else {
+        return;
+    };
+    let plugin_id = std::env::var("ZNET_EXTERNAL_PLUGIN_ID")
+        .expect("ZNET_EXTERNAL_PLUGIN_ID is required with ZNET_EXTERNAL_PLUGIN_PACKAGE");
+    let bytes = std::fs::read(&package_path).expect("read external plugin package");
+    let managed_acceptance = std::env::var_os("ZNET_EXTERNAL_PLUGIN_MANAGED_ACCEPTANCE").is_some();
+    let mut bootstrap = std::env::var("ZNET_EXTERNAL_PLUGIN_BOOTSTRAP")
+        .ok()
+        .map(|path| {
+            serde_json::from_slice::<ExternalPluginBootstrap>(
+                &std::fs::read(path).expect("read external plugin bootstrap"),
+            )
+            .expect("decode external plugin bootstrap")
+        });
+    if managed_acceptance {
+        let bootstrap = bootstrap
+            .as_mut()
+            .expect("managed subscription acceptance requires a bootstrap fixture");
+        let binding = bootstrap
+            .state
+            .get_mut("source/source-1/subscription/binding")
+            .expect("managed subscription acceptance binding");
+        let mut value: serde_json::Value =
+            serde_json::from_str(binding).expect("decode managed subscription binding");
+        value["revision"] = serde_json::Value::Null;
+        *binding = serde_json::to_string(&value).unwrap();
+    }
+    #[cfg(feature = "acceptance-test-utils")]
+    if bootstrap.is_some() {
+        let ca_path = std::env::var("ZNET_EXTERNAL_PLUGIN_CA")
+            .expect("ZNET_EXTERNAL_PLUGIN_CA is required with a bootstrap fixture");
+        znet_client_capabilities::network::install_acceptance_root_certificate(
+            std::fs::read(ca_path).expect("read external plugin acceptance CA"),
+        )
+        .expect("install external plugin acceptance CA");
+    }
+    let root = tempfile::tempdir().unwrap();
+    let host = std::sync::Arc::new(Host {
+        root: Some(root.path().into()),
+        ..Host::default()
+    });
+    let manager = std::sync::Arc::new(Manager::default());
+    let managed_store = managed_acceptance.then(|| {
+        Arc::new(Mutex::new(ExternalManagedAcceptanceStore::new(
+            root.path().join("managed-subscription-store"),
+        )))
+    });
+
+    let review = host
+        .preview_local_bytes(&manager, &bytes, &plugin_id)
+        .expect("preview signed local package");
+    assert!(review.first_install);
+    assert!(review.local_trust);
+    assert!(review.requires_approval);
+    assert!(host
+        .install_local_bytes(&manager, &bytes, &plugin_id, None)
+        .is_err());
+    let mut installed = host
+        .install_local_bytes(&manager, &bytes, &plugin_id, Some(&review.candidate_digest))
+        .expect("install explicitly approved local package");
+    if let Some(bootstrap) = &bootstrap {
+        installed = host
+            .configure(
+                &manager,
+                &format!("{plugin_id}/provider-source"),
+                bootstrap.configuration.clone(),
+            )
+            .expect("configure external plugin acceptance source");
+    }
+    assert_eq!(installed.components.len(), 1);
+    assert_eq!(installed.pages.len(), 1);
+    assert_eq!(installed.pages[0].plugin_id, plugin_id);
+
+    let component = &installed.components[0];
+    assert_eq!(component.plugin_id, plugin_id);
+    assert!(component
+        .configuration
+        .as_ref()
+        .is_some_and(|value| value.configured));
+    let review = component
+        .review
+        .clone()
+        .expect("installed component review");
+    assert!(host.run(&manager, review.clone()).is_err());
+    let grants = component
+        .permissions
+        .iter()
+        .map(|permission| permission.request.clone())
+        .collect();
+    let authorized = host
+        .authorize(&manager, review, grants)
+        .expect("authorize declared external plugin permissions");
+    let review = authorized.components[0]
+        .review
+        .clone()
+        .expect("authorized component review");
+    let raw = host
+        .run(&manager, review.clone())
+        .expect("execute external plugin in QuickJS VM");
+    assert_eq!(raw["znet_plugin_result"], 1);
+    assert_eq!(raw["value"]["phase"], "needs-configuration");
+    let status = host
+        .invoke(
+            &manager,
+            None,
+            &plugin_id,
+            "provider-source",
+            "status.get".into(),
+            serde_json::Value::Null,
+        )
+        .expect("invoke installed external plugin");
+    assert_eq!(status["phase"], "needs-configuration");
+
+    if let Some(bootstrap) = bootstrap {
+        for (key, value) in bootstrap.state {
+            host.storage_put(
+                &plugin_id,
+                namespace::Area::State,
+                key,
+                STANDARD.encode(value.as_bytes()),
+            )
+            .expect("seed external plugin state");
+        }
+        for (key, value) in bootstrap.vault_base64 {
+            let value = STANDARD
+                .decode(value)
+                .expect("decode external plugin vault fixture");
+            host.vault_put(&plugin_id, &key, &value)
+                .expect("seed external plugin vault");
+        }
+        let (component, authority, configuration, publisher, mut plugin_state) = {
+            let state = host.state.lock().unwrap();
+            let loaded = state.loaded.get(&review.key).unwrap();
+            let mut configuration = loaded
+                .component
+                .manifest()
+                .configuration
+                .as_ref()
+                .map_or_else(BTreeMap::new, |schema| schema.defaults());
+            configuration.extend(loaded.configuration.clone());
+            (
+                loaded.component.clone(),
+                loaded.authority.clone().unwrap(),
+                configuration,
+                loaded.publisher_fingerprint.clone(),
+                namespace::runtime_state(root.path(), &loaded.publisher_fingerprint, &plugin_id)
+                    .unwrap(),
+            )
+        };
+        let dispatch_host = host.clone();
+        let dispatch_manager = manager.clone();
+        let dispatch_plugin = plugin_id.clone();
+        let dispatch_managed_store = managed_store.clone();
+        let dispatcher: znet_plugin_sandbox::runtime::HostSdkDispatcher = std::sync::Arc::new(
+            move |lease, input| {
+                let result = serde_json::from_str::<znet_plugin_sandbox::sdk::Call>(input)
+                    .map_err(|_| znet_plugin_sandbox::contract::Error::InvalidOutput)
+                    .and_then(|call| {
+                        if call.method == znet_plugin_sandbox::sdk::Method::SubscriptionApply {
+                            if let Some(store) = &dispatch_managed_store {
+                                let (managed, _) = dispatch_host
+                                    .managed_subscription_input_with_lease(
+                                        &dispatch_plugin,
+                                        lease,
+                                        call,
+                                    )
+                                    .map_err(|_| {
+                                        znet_plugin_sandbox::contract::Error::PermissionDenied
+                                    })?;
+                                let managed_debug = (
+                                    managed.format.clone(),
+                                    managed.content.chars().take(80).collect::<String>(),
+                                );
+                                let mut store = store.lock().unwrap();
+                                store.seed_manual_collision(&managed);
+                                let committed = tauri::async_runtime::block_on(
+                                    crate::services::proxy_config::apply_managed_config(
+                                        &store.state,
+                                        None,
+                                        managed,
+                                        || Ok(()),
+                                    ),
+                                )
+                                .unwrap_or_else(|error| {
+                                    panic!(
+                                        "managed subscription acceptance apply failed for {:?}: {} ({}) {:?}",
+                                        managed_debug, error.message, error.code, error.details
+                                    )
+                                });
+                                store.apply_count += 1;
+                                store.managed_subscription_id = Some(committed.id.clone());
+                                return serde_json::to_value(committed).map_err(|_| {
+                                    znet_plugin_sandbox::contract::Error::InvalidOutput
+                                });
+                            }
+                        }
+                        if call.method
+                            == znet_plugin_sandbox::sdk::Method::SubscriptionMetadataUpdate
+                        {
+                            if let Some(store) = &dispatch_managed_store {
+                                let (input, _) = dispatch_host
+                                    .managed_subscription_metadata_with_lease(
+                                        &dispatch_plugin,
+                                        lease,
+                                        call,
+                                    )
+                                    .map_err(|error| {
+                                        eprintln!(
+                                            "managed metadata SDK acceptance rejected: {} ({}) {:?}",
+                                            error.message, error.code, error.details
+                                        );
+                                        znet_plugin_sandbox::contract::Error::PermissionDenied
+                                    })?;
+                                let mut store = store.lock().unwrap();
+                                let committed =
+                                    crate::services::proxy_config::update_managed_metadata(
+                                        &store.state,
+                                        None,
+                                        input,
+                                        || Ok(()),
+                                    )
+                                    .map_err(|error| {
+                                        eprintln!(
+                                            "managed metadata persistence acceptance rejected: {} ({}) {:?}",
+                                            error.message, error.code, error.details
+                                        );
+                                        znet_plugin_sandbox::contract::Error::PermissionDenied
+                                    })?;
+                                store.metadata_update_count += 1;
+                                return serde_json::to_value(committed).map_err(|_| {
+                                    znet_plugin_sandbox::contract::Error::InvalidOutput
+                                });
+                            }
+                        }
+                        if call.method == znet_plugin_sandbox::sdk::Method::SubscriptionSyncComplete {
+                            if let Some(store) = &dispatch_managed_store {
+                                let (input, request) = dispatch_host
+                                    .managed_subscription_sync_complete_with_lease(&dispatch_plugin, lease, call)
+                                    .map_err(|_| znet_plugin_sandbox::contract::Error::PermissionDenied)?;
+                                let mut store = store.lock().unwrap();
+                                let committed =
+                                    crate::services::proxy_config::complete_managed_sync(
+                                        &store.state,
+                                        None,
+                                        input,
+                                        || lease.check(Some(&request)).map_err(super::io::failure),
+                                    ).map_err(|_| znet_plugin_sandbox::contract::Error::PermissionDenied)?;
+                                store.sync_complete_count += 1;
+                                return serde_json::to_value(committed)
+                                    .map_err(|_| znet_plugin_sandbox::contract::Error::InvalidOutput);
+                            }
+                        }
+                        dispatch_host
+                            .sdk_call_with_lease(
+                                &dispatch_manager,
+                                &dispatch_plugin,
+                                "provider-source",
+                                lease,
+                                call,
+                                None,
+                                None,
+                            )
+                            .map_err(|_| znet_plugin_sandbox::contract::Error::PermissionDenied)
+                    });
+                let reply = match result {
+                    Ok(value) => serde_json::json!({"version":1,"ok":true,"value":value}),
+                    Err(_) => serde_json::json!({
+                        "version":1,"ok":false,
+                        "error":{"code":"acceptance_host_call_failed","message":"acceptance host call failed"}
+                    }),
+                };
+                serde_json::to_string(&reply)
+                    .map_err(|_| znet_plugin_sandbox::contract::Error::InvalidOutput)
+            },
+        );
+        let scheduled_cases = if managed_acceptance {
+            vec![
+                (
+                    "lifecycle.scheduled.sync.source-1".to_owned(),
+                    serde_json::json!({"ok":true,"changed":true}),
+                ),
+                (
+                    "lifecycle.scheduled.sync.source-1".to_owned(),
+                    serde_json::json!({"ok":true,"changed":false}),
+                ),
+                (
+                    "lifecycle.scheduled.usage.source-1".to_owned(),
+                    serde_json::json!({"ok":true,"updated":true}),
+                ),
+                (
+                    "lifecycle.scheduled.usage.source-1".to_owned(),
+                    serde_json::json!({"ok":true,"updated":true}),
+                ),
+                (
+                    bootstrap.scheduled_action.clone(),
+                    bootstrap.expected.clone(),
+                ),
+            ]
+        } else {
+            vec![(
+                bootstrap.scheduled_action.clone(),
+                bootstrap.expected.clone(),
+            )]
+        };
+        for (action, expected) in scheduled_cases {
+            let envelope = znet_plugin_sandbox::runtime::execute_scheduled_for_host_with_input(
+                &component,
+                &authority,
+                serde_json::json!({
+                    "configuration": configuration,
+                    "state": plugin_state,
+                    "invocation": {
+                        "action": action.clone(),
+                        "payload": {},
+                        "now_unix_ms": crate::services::common::now_unix_ms()
+                    }
+                }),
+                std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                HOST_VERSION,
+                dispatcher.clone(),
+            )
+            .unwrap_or_else(|error| {
+                panic!("execute external plugin cross-host scheduled action {action}: {error:?}")
+            });
+            assert_eq!(envelope["znet_plugin_result"], 1);
+            assert_eq!(envelope["value"], expected);
+            let updates: BTreeMap<String, Option<String>> =
+                serde_json::from_value(envelope["state_updates"].clone()).unwrap();
+            namespace::apply_runtime_updates(root.path(), &publisher, &plugin_id, updates).unwrap();
+            plugin_state = namespace::runtime_state(root.path(), &publisher, &plugin_id).unwrap();
+        }
+        let summary = host
+            .storage_get(
+                &plugin_id,
+                namespace::Area::State,
+                "source/source-1/messages/summary",
+            )
+            .unwrap()
+            .expect("scheduled message summary update");
+        let summary = STANDARD.decode(summary).unwrap();
+        assert!(String::from_utf8(summary).unwrap().contains("checked_at"));
+
+        if let Some(store) = &managed_store {
+            let usage_error = host
+                .storage_get(
+                    &plugin_id,
+                    namespace::Area::State,
+                    "source/source-1/subscription/usage_error",
+                )
+                .unwrap()
+                .expect("scheduled usage error state");
+            let usage_error = String::from_utf8(STANDARD.decode(usage_error).unwrap()).unwrap();
+            assert_eq!(
+                usage_error, "null",
+                "real Connect usage refresh reported an error"
+            );
+            let store = store.lock().unwrap();
+            assert_eq!(
+                store.apply_count, 1,
+                "not_modified content must not reapply the managed configuration"
+            );
+            assert_eq!(
+                store.metadata_update_count, 2,
+                "scheduled usage refresh must remain independent of content changes"
+            );
+            assert_eq!(store.sync_complete_count, 1);
+            let configs = store.state.get_proxy_configs().unwrap();
+            assert_eq!(configs.len(), 2);
+            assert_eq!(
+                store
+                    .state
+                    .get_app_config()
+                    .unwrap()
+                    .active_proxy_config_id
+                    .as_deref(),
+                Some("manual-config")
+            );
+            let manual_profile = configs.iter().find(|p| p.id == "manual-config").unwrap();
+            assert!(manual_profile.managed_source.is_none());
+            let managed_id = store.managed_subscription_id.clone().unwrap();
+            let managed = configs.iter().find(|p| p.id == managed_id).unwrap();
+            let sub = managed.subscription.as_ref().unwrap();
+            assert_eq!(sub.used_bytes, Some(375));
+            assert_eq!(sub.total_bytes, Some(1000));
+            assert_eq!(sub.expire_at_unix_ms, Some(1_800_000_000_000));
+            assert_eq!(
+                managed.managed_source.as_ref().unwrap().plugin_id,
+                plugin_id
+            );
+
+            let wrong_owner = tauri::async_runtime::block_on(
+                crate::services::proxy_config::remove_managed_config(
+                    &store.state,
+                    None,
+                    &managed_id,
+                    "org.example.foreign",
+                    || Ok(()),
+                ),
+            )
+            .unwrap_err();
+            assert_eq!(wrong_owner.code, "conflict");
+            tauri::async_runtime::block_on(crate::services::proxy_config::remove_managed_config(
+                &store.state,
+                None,
+                &managed_id,
+                &plugin_id,
+                || Ok(()),
+            ))
+            .expect("remove managed subscription with exact package owner");
+            let remaining = store.state.get_proxy_configs().unwrap();
+            assert_eq!(remaining.len(), 1);
+            assert_eq!(remaining[0].id, "manual-config");
+            assert_eq!(
+                store
+                    .state
+                    .get_app_config()
+                    .unwrap()
+                    .active_proxy_config_id
+                    .as_deref(),
+                Some("manual-config")
+            );
+        }
+    }
+
+    let restarted = Host {
+        root: Some(root.path().into()),
+        ..Host::default()
+    };
+    let restarted_manager = Manager::default();
+    let restarted_snapshot = restarted.snapshot(&restarted_manager);
+    assert_eq!(restarted_snapshot.components.len(), 1);
+    assert_eq!(restarted_snapshot.pages.len(), 1);
+    assert!(restarted_snapshot.components[0].enabled);
+    restarted
+        .stop(&restarted_manager, &review.key)
+        .expect("stop external plugin after restart");
+    assert!(restarted.run(&restarted_manager, review).is_err());
+}
+
+#[test]
 fn unpublished_local_package_uses_embedded_publisher_trust_and_survives_restart() {
     let root = tempfile::tempdir().unwrap();
     let host = Host {
@@ -323,6 +861,7 @@ fn unpublished_local_package_uses_embedded_publisher_trust_and_survives_restart(
             kind: package::PageKind::Management,
             html: "<!doctype html><button>Sign in</button>".into(),
         }],
+        widgets: Vec::new(),
     };
     let bytes = package::sign_with_registration(
         &serde_json::to_vec(&payload).unwrap(),
@@ -402,6 +941,7 @@ fn legacy_local_package_uses_cached_key_without_marketplace_surface_ceiling() {
             kind: package::PageKind::Management,
             html: "<!doctype html><button>Sign in</button>".into(),
         }],
+        widgets: Vec::new(),
     };
     let bytes = package::sign(&serde_json::to_vec(&payload).unwrap(), &SEED).unwrap();
     let directory = Directory {
@@ -460,6 +1000,125 @@ fn declared_permission_ceiling_and_forged_grants_are_denied() {
         .is_err());
 }
 
+#[test]
+fn managed_metadata_call_derives_plugin_identity_and_obeys_revocation() {
+    use znet_plugin_sandbox::sdk::{Budget, Call, Method, SDK_VERSION};
+
+    let request = Request {
+        capability: Capability::SubscriptionsManage,
+        scope: "self".into(),
+    };
+    let (_root, host, manager) = setup_component("true", serde_json::to_value(&request).unwrap());
+    let call = || Call {
+        version: SDK_VERSION,
+        request: request.clone(),
+        method: Method::SubscriptionMetadataUpdate,
+        budget: Budget::default(),
+        arguments: serde_json::json!({
+            "providerId": "https://example.com",
+            "remoteSubscriptionId": "1",
+            "usage": {
+                "usedBytes": 123,
+                "totalBytes": 1000,
+                "expireAtUnixMs": 1_800_000_000_000u64
+            }
+        }),
+    };
+
+    assert!(host
+        .prepare_managed_subscription_metadata_update(
+            &manager,
+            "org.example.plugin",
+            "identity",
+            call(),
+        )
+        .is_err());
+
+    let review = approve(&host, &manager);
+    let prepared = host
+        .prepare_managed_subscription_metadata_update(
+            &manager,
+            "org.example.plugin",
+            "identity",
+            call(),
+        )
+        .unwrap();
+    assert_eq!(prepared.input.plugin_id, "org.example.plugin");
+
+    host.revoke_permissions(&manager, &review.key).unwrap();
+    assert!(host
+        .prepare_managed_subscription_metadata_update(
+            &manager,
+            "org.example.plugin",
+            "identity",
+            call(),
+        )
+        .is_err());
+}
+#[test]
+fn managed_sync_completion_derives_plugin_identity_and_obeys_revocation() {
+    use znet_plugin_sandbox::sdk::{Budget, Call, Method, SDK_VERSION};
+
+    let request = Request {
+        capability: Capability::SubscriptionsManage,
+        scope: "self".into(),
+    };
+    let (_root, host, manager) = setup_component("true", serde_json::to_value(&request).unwrap());
+    let call = || Call {
+        version: SDK_VERSION,
+        request: request.clone(),
+        method: Method::SubscriptionSyncComplete,
+        budget: Budget::default(),
+        arguments: serde_json::json!({
+            "providerId": "https://example.com",
+            "remoteSubscriptionId": "1",
+            "revision": "rev-2"
+        }),
+    };
+
+    assert!(host
+        .prepare_managed_subscription_sync_complete(
+            &manager,
+            "org.example.plugin",
+            "identity",
+            call(),
+        )
+        .is_err());
+
+    let review = approve(&host, &manager);
+    let prepared = host
+        .prepare_managed_subscription_sync_complete(
+            &manager,
+            "org.example.plugin",
+            "identity",
+            call(),
+        )
+        .unwrap();
+    assert_eq!(prepared.input.plugin_id, "org.example.plugin");
+    assert_eq!(prepared.input.revision.as_deref(), Some("rev-2"));
+    let mut forged = call();
+    forged.arguments["pluginId"] = serde_json::json!("another-plugin");
+    assert!(host
+        .prepare_managed_subscription_sync_complete(
+            &manager,
+            "org.example.plugin",
+            "identity",
+            forged,
+        )
+        .is_err());
+
+    assert!(prepared.authorization.check().is_ok());
+    host.revoke_permissions(&manager, &review.key).unwrap();
+    assert!(prepared.authorization.check().is_err());
+    assert!(host
+        .prepare_managed_subscription_sync_complete(
+            &manager,
+            "org.example.plugin",
+            "identity",
+            call(),
+        )
+        .is_err());
+}
 #[test]
 fn tampering_or_registry_withdrawal_revokes_an_already_authorized_component() {
     for tamper in [false, true] {
@@ -601,6 +1260,7 @@ fn verified_install_upgrade_preserves_compatible_consent_and_invalid_bytes_prese
             source: source.into(),
         }],
         pages: Vec::new(),
+        widgets: Vec::new(),
     };
     let bytes = package::sign(&serde_json::to_vec(&payload).unwrap(), &SEED).unwrap();
     assert!(host
@@ -662,6 +1322,7 @@ fn removing_a_declared_permission_retracts_its_grant_and_preserves_enabled_inten
             source: source.into(),
         }],
         pages: Vec::new(),
+        widgets: Vec::new(),
     };
     let bytes = package::sign(&serde_json::to_vec(&payload).unwrap(), &SEED).unwrap();
     let review = host
@@ -717,6 +1378,7 @@ fn unchanged_permission_upgrade_keeps_a_stopped_component_stopped() {
             source: source.into(),
         }],
         pages: Vec::new(),
+        widgets: Vec::new(),
     };
     let bytes = package::sign(&serde_json::to_vec(&payload).unwrap(), &SEED).unwrap();
     let next = host
@@ -814,6 +1476,7 @@ fn permission_expanding_upgrade_requires_package_specific_confirmation() {
             source: source.into(),
         }],
         pages: Vec::new(),
+        widgets: Vec::new(),
     };
     let bytes = package::sign(&serde_json::to_vec(&payload).unwrap(), &SEED).unwrap();
     let review = host
@@ -876,6 +1539,7 @@ fn enabled_startup_hook_restores_consent_and_atomically_updates_opaque_state() {
         version: "1.0.0".into(),
         components: vec![SourceComponent { manifest, source }],
         pages: Vec::new(),
+        widgets: Vec::new(),
     };
     let bytes = package::sign(&serde_json::to_vec(&payload).unwrap(), &SEED).unwrap();
     let directory = Directory {

@@ -37,11 +37,11 @@ pub fn run() {
 
     // ── Phase 3: State — construct AppState from loaded data ──
     crate::services::file_logger::line("lifecycle: entering phase state");
-    let app_state = AppState::with_domain_data(
+    let app_state = AppState::with_database(
+        data.db,
         data.app_config,
-        data.domain_data.proxy_configs,
-        data.domain_data.subscriptions,
-        data.domain_data.rule_sets,
+        data.proxy_configs,
+        data.builtin_rule_sets,
         data.logs,
     );
     restore_persisted_runtime_state(&app_state);
@@ -82,9 +82,8 @@ pub fn run() {
         Box::new({
             let stage = shutdown_stage.clone();
             let cleanup = app_state
-                .app_config()
-                .lock()
-                .map(|config| config.core.cleanup_proxy_on_exit)
+                .get_app_config()
+                .map(|config| config.system_proxy.cleanup_proxy_on_exit)
                 .unwrap_or(true);
             move || {
                 if cleanup && stage.load(std::sync::atomic::Ordering::SeqCst) == 0 {
@@ -178,12 +177,15 @@ pub fn run() {
                 tauri::async_runtime::spawn(async move {
                     let state = app_handle.state::<AppState>();
                     let _operation = state.proxy_config_operation().lock().await;
-                    let core_config = state
-                        .app_config()
-                        .lock()
-                        .map(|c| c.core.clone())
+                    let _ = tauri::async_runtime::spawn_blocking(|| {
+                        crate::capture::dns::cleanup_orphans_on_startup();
+                    })
+                    .await;
+                    let startup_config = state
+                        .get_app_config()
+                        .map(|c| c.startup)
                         .unwrap_or_default();
-                    if !core_config.auto_start {
+                    if !startup_config.auto_start {
                         crate::services::file_logger::line(
                             "auto_start disabled, not starting kernel",
                         );
@@ -201,7 +203,7 @@ pub fn run() {
                     drop(_operation);
 
                     match start_result {
-                        Ok(Ok(_)) if core_config.auto_connect => {
+                        Ok(Ok(_)) if startup_config.auto_connect => {
                             let connect_state = app_handle.state::<AppState>();
                             if let Err(error) = crate::services::gui_connection::connect(
                                 app_handle.clone(),
@@ -229,18 +231,14 @@ pub fn run() {
 
             crate::desktop::tray::install(app)?;
 
-            // Spawn the subscription auto-sync scheduler. It re-syncs
-            // any enabled subscription that has an update interval once
-            // that interval elapses. The first pass is delayed to let
-            // the kernel and network come up.
-            crate::services::subscription::spawn_auto_sync_scheduler(app.handle().clone());
-            crate::services::rule_set::spawn_auto_update_scheduler(app.handle().clone());
+            // Spawn the unified per-config auto-sync scheduler.
+            crate::services::proxy_config::spawn_auto_sync_scheduler(app.handle().clone());
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             crate::services::plugins::spawn_scheduler(app.handle().clone());
 
-            // Spawn the traffic sampler so the overview chart updates live —
-            // the kernel doesn't push traffic events on its own (TODO P5).
+            // Spawn the traffic sampler and single-owner runtime state hub.
             crate::services::traffic_sampler::spawn(app.handle().clone());
+            crate::services::runtime_state::spawn(app.handle().clone());
             crate::capture::dns::spawn(app.handle().clone());
 
             Ok(())

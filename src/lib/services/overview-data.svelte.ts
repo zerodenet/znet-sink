@@ -1,6 +1,6 @@
 import { getCorePolicies } from '$lib/services/core';
 import type { ProxyNode } from '$lib/types/protocol';
-import type { TrafficRateSample } from '$lib/types/gui-api';
+import type { TrafficRateSample, TrafficStats } from '$lib/types/gui-api';
 
 const MAX_HISTORY = 300; // 5 minutes at 1-second sampling
 const MIN_RATE_INTERVAL_MS = 500; // minimum interval for stable speed calculation
@@ -195,12 +195,15 @@ function pickNumberRecursive(data: Record<string, unknown>, keys: string[]): num
 // ── Store ──
 
 class OverviewDataStore {
-  speedHistory = $state<{ up: number; down: number }[]>(
+  speedHistory = $state.raw<{ up: number; down: number }[]>(
     Array.from({ length: MAX_HISTORY }, () => ({ up: 0, down: 0 })),
   );
-  proxyNodes = $state<ProxyNode[]>([]);
+  connectionHistory = $state.raw<number[]>([]);
+  proxyNodes = $state.raw<ProxyNode[]>([]);
   activeConnections = $state(0);
   isLive = $state(false);
+  isRecovering = $state(false);
+  recoveryError = $state<string | null>(null);
   lastSampleAtUnixMs = $state(0);
   totalUpBytes = $state(0);
   totalDownBytes = $state(0);
@@ -329,31 +332,113 @@ class OverviewDataStore {
     this._lastBytesDown = bytesDown;
     this._lastSampleAt = now;
 
-    this.speedHistory.push({ up: Math.max(0, upRate), down: Math.max(0, downRate) });
-    if (this.speedHistory.length > MAX_HISTORY) {
-      this.speedHistory.shift();
-    }
+    const nextSpeedPoint = { up: Math.max(0, upRate), down: Math.max(0, downRate) };
+    this.speedHistory = [
+      ...(this.speedHistory.length >= MAX_HISTORY
+        ? this.speedHistory.slice(this.speedHistory.length - MAX_HISTORY + 1)
+        : this.speedHistory),
+      nextSpeedPoint,
+    ];
 
     this.activeConnections = connections;
+    const nextConn = Math.max(0, connections);
+    this.connectionHistory = [
+      ...(this.connectionHistory.length >= 60
+        ? this.connectionHistory.slice(this.connectionHistory.length - 59)
+        : this.connectionHistory),
+      nextConn,
+    ];
     this.totalUpBytes = totalUp;
     this.totalDownBytes = totalDown;
     this.applyCaptureSessionCounters(totalUp, totalDown);
   }
 
+  beginRecovery() {
+    this.isRecovering = true;
+    this.recoveryError = null;
+  }
+
+  finishRecovery(error?: string | null) {
+    this.isRecovering = false;
+    if (error !== undefined) {
+      this.recoveryError = error;
+    }
+  }
+
   /** Apply the rate sample calculated once by the Rust traffic bridge. */
-  applyTrafficRateSample(sample: TrafficRateSample) {
+  applyTrafficRateSample(
+    sample: TrafficRateSample,
+    options: { source?: 'push' | 'pull' } = {},
+  ): boolean {
+    const source = options.source ?? 'push';
+    const sampledAt = Number.isFinite(sample.sampledAtUnixMs) && sample.sampledAtUnixMs > 0
+      ? sample.sampledAtUnixMs
+      : 0;
+    if (sampledAt <= 0) return false;
+
+    // A late foreground recovery pull must never overwrite a newer push sample
+    // or downgrade an already-live stream back to an unstable baseline.
+    if (source === 'pull' && this.lastSampleAtUnixMs > 0) {
+      if (sampledAt < this.lastSampleAtUnixMs) return false;
+      if (sampledAt === this.lastSampleAtUnixMs && this.isLive) {
+        this.isRecovering = false;
+        this.recoveryError = null;
+        return false;
+      }
+      if (!sample.stable && this.isLive && sampledAt - this.lastSampleAtUnixMs < 5_000) {
+        this.isRecovering = false;
+        this.recoveryError = null;
+        return false;
+      }
+    }
+
     this.isLive = sample.stable;
-    this.lastSampleAtUnixMs = sample.sampledAtUnixMs;
-    this.speedHistory.push({
+    this.lastSampleAtUnixMs = sampledAt;
+    this.isRecovering = false;
+    this.recoveryError = null;
+    const nextSpeedPoint = {
       up: Math.max(0, sample.uploadBytesPerSec) / 1_000_000,
       down: Math.max(0, sample.downloadBytesPerSec) / 1_000_000,
-    });
-    if (this.speedHistory.length > MAX_HISTORY) this.speedHistory.shift();
+    };
+    this.speedHistory = [
+      ...(this.speedHistory.length >= MAX_HISTORY
+        ? this.speedHistory.slice(this.speedHistory.length - MAX_HISTORY + 1)
+        : this.speedHistory),
+      nextSpeedPoint,
+    ];
 
     this.activeConnections = Math.max(0, sample.connectionCount);
+    this.connectionHistory = [
+      ...(this.connectionHistory.length >= 60
+        ? this.connectionHistory.slice(this.connectionHistory.length - 59)
+        : this.connectionHistory),
+      this.activeConnections,
+    ];
     this.totalUpBytes = Math.max(0, sample.totalUploadBytes);
     this.totalDownBytes = Math.max(0, sample.totalDownloadBytes);
     this.applyCaptureSessionCounters(this.totalUpBytes, this.totalDownBytes);
+    return true;
+  }
+
+  /** Apply a pulled `gui_traffic_snapshot` while preserving its real timestamp. */
+  applyTrafficSnapshot(snapshot: TrafficStats): boolean {
+    const sampledAtUnixMs = typeof snapshot.sampledAtUnixMs === 'number'
+      && Number.isFinite(snapshot.sampledAtUnixMs)
+      && snapshot.sampledAtUnixMs > 0
+      ? snapshot.sampledAtUnixMs
+      : Date.now();
+    return this.applyTrafficRateSample(
+      {
+        uploadBytesPerSec: snapshot.uploadBytesPerSec,
+        downloadBytesPerSec: snapshot.downloadBytesPerSec,
+        totalUploadBytes: snapshot.totalUploadBytes,
+        totalDownloadBytes: snapshot.totalDownloadBytes,
+        connectionCount: snapshot.connectionCount,
+        sampledAtUnixMs,
+        stable: snapshot.stable !== false,
+      },
+      { source: 'pull' },
+    );
   }
 
   applyRuntimeEvent(data: Record<string, unknown>) {

@@ -1,7 +1,7 @@
 use crate::{
     errors::{AppError, AppResult},
     models::{core::CoreIpcOptions, packet_routes::*},
-    services::{common, core_config, packet_routes},
+    services::{core_config, packet_routes},
     state::app_state::AppState,
 };
 use tauri::{AppHandle, Manager, State, WebviewWindow};
@@ -26,14 +26,11 @@ fn ensure_host_session(current: &str, expected: &str) -> AppResult<()> {
 }
 fn options(state: &AppState) -> AppResult<CoreIpcOptions> {
     Ok(core_config::ipc_options_from_app_config(
-        &common::lock(state.app_config(), "app_config")?.core,
+        &state.get_app_config()?.core,
     ))
 }
 fn profile(state: &AppState) -> AppResult<Option<String>> {
-    Ok(common::lock(state.proxy_configs(), "proxy_config")?
-        .iter()
-        .find(|p| p.active)
-        .map(|p| p.id.clone()))
+    Ok(state.get_app_config()?.active_proxy_config_id)
 }
 fn target_profile(state: &AppState, target: &PacketTarget) -> AppResult<()> {
     if profile(state)? != target.profile_id {

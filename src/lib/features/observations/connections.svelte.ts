@@ -8,8 +8,8 @@ export type ConnectionDelta =
 
 /** Owns the bounded live connection projection, independent of IPC and shell UI. */
 export class ConnectionObservations {
-  activeConnections = $state<GuiConnectionItem[]>([]);
-  connectionHistory = $state<GuiConnectionItem[]>([]);
+  activeConnections = $state.raw<GuiConnectionItem[]>([]);
+  connectionHistory = $state.raw<GuiConnectionItem[]>([]);
   private _deltaSeq = $state(0);
   private _pendingDeltas: ConnectionDelta[] = [];
   private _runtimeId: string | null = null;

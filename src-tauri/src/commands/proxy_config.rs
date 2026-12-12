@@ -1,199 +1,239 @@
-use tauri::{AppHandle, State};
+//! Unified Tauri IPC commands for `ProxyConfig` (including subscriptions & rule sets).
 
+use tauri::{AppHandle, Emitter, State};
+
+use crate::configuration::runtime_apply::ApplyOutcome;
 use crate::errors::AppResult;
 use crate::models::proxy_config::{
-    ProxyConfigImport, ProxyConfigListItem, ProxyConfigProfile, ProxyConfigUpsert,
+    AddSubscriptionInput, CreateProxyConfigInput, ImportProxyConfigInput, ProxyConfig,
+    RemoveProxyConfigInput, RemoveProxyConfigOutcome, SyncAllOutcome, SyncProxyConfigOutcome,
+    UpdateProxyConfigInput,
 };
-use crate::services::common::lock;
+use crate::models::rule_set::RuleSetUpdateSummary;
 use crate::services::proxy_config;
 use crate::state::app_state::AppState;
 
-#[derive(serde::Serialize)]
-#[serde(untagged)]
-pub enum ProxyConfigListResponse {
-    Full(Vec<ProxyConfigProfile>),
-    ActiveContentOnly(Vec<ProxyConfigListItem>),
+const SUBSCRIPTION_PROGRESS_EVENT: &str = "proxy-configs:sync-progress";
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SubscriptionProgressFrame<'a> {
+    request_id: &'a str,
+    config_id: &'a str,
+    #[serde(flatten)]
+    progress: proxy_config::SubscriptionSyncStage,
 }
 
-fn list_with_active_content(profiles: &[ProxyConfigProfile]) -> ProxyConfigListResponse {
-    ProxyConfigListResponse::ActiveContentOnly(profiles.iter().map(Into::into).collect())
+fn check_progress_request_id(request_id: Option<&str>) -> AppResult<Option<&str>> {
+    match request_id {
+        None => Ok(None),
+        Some(id) if id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
+            Ok(Some(id))
+        }
+        Some(_) => Err(crate::errors::AppError::invalid_argument(
+            "invalid progress request ID",
+        )),
+    }
 }
 
-/// Legacy callers receive the original full list unless they explicitly opt in.
-#[tauri::command]
-pub fn proxy_config_list(
-    state: State<'_, AppState>,
-    active_content_only: Option<bool>,
-) -> AppResult<ProxyConfigListResponse> {
-    if active_content_only.unwrap_or_default() {
-        let profiles = lock(state.proxy_configs(), "proxy_config")?;
-        // Read metadata and the active content from the same snapshot. Do not
-        // clone inactive content (including rule tables) just to discard it.
-        Ok(list_with_active_content(&profiles))
-    } else {
-        proxy_config::list(state).map(ProxyConfigListResponse::Full)
+fn report_progress<'a>(
+    window: &'a tauri::Window,
+    request_id: Option<&'a str>,
+) -> impl Fn(&str, proxy_config::SubscriptionSyncStage) + Sync + 'a {
+    move |config_id, progress| {
+        if let Some(request_id) = request_id {
+            let frame = SubscriptionProgressFrame {
+                request_id,
+                config_id,
+                progress,
+            };
+            // Report phases only to the requesting window. Emit failure does not alter
+            // the update or provide evidence about the kernel outcome.
+            let _ = window.emit_to(window.label(), SUBSCRIPTION_PROGRESS_EVENT, frame);
+        }
     }
 }
 
 #[tauri::command]
-pub fn proxy_config_get(state: State<'_, AppState>, id: String) -> AppResult<ProxyConfigProfile> {
-    proxy_config::get(state, id)
+pub fn proxy_config_list(state: State<'_, AppState>) -> AppResult<Vec<ProxyConfig>> {
+    proxy_config::list(state.inner())
 }
 
 #[tauri::command]
-pub async fn proxy_config_upsert(
-    app_handle: AppHandle,
-    input: ProxyConfigUpsert,
-) -> AppResult<ProxyConfigProfile> {
-    proxy_config::upsert_runtime(app_handle.clone(), input).await
+pub fn proxy_config_get(state: State<'_, AppState>, id: String) -> AppResult<ProxyConfig> {
+    proxy_config::get(state.inner(), &id)
+}
+
+#[tauri::command]
+pub async fn proxy_config_create(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: CreateProxyConfigInput,
+) -> AppResult<(ProxyConfig, Option<ApplyOutcome>)> {
+    let result = proxy_config::create(state.inner(), input).await?;
+    let _ = app.emit("proxy-configs:updated", &result.0.id);
+    Ok(result)
 }
 
 #[tauri::command]
 pub async fn proxy_config_import(
-    app_handle: AppHandle,
-    input: ProxyConfigImport,
-) -> AppResult<ProxyConfigProfile> {
-    proxy_config::import_runtime(app_handle.clone(), input).await
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: ImportProxyConfigInput,
+) -> AppResult<(ProxyConfig, Option<ApplyOutcome>)> {
+    let result = proxy_config::import(state.inner(), input).await?;
+    let _ = app.emit("proxy-configs:updated", &result.0.id);
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn proxy_config_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: UpdateProxyConfigInput,
+) -> AppResult<(ProxyConfig, Option<ApplyOutcome>)> {
+    let result = proxy_config::update(state.inner(), input).await?;
+    let _ = app.emit("proxy-configs:updated", &result.0.id);
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn proxy_config_add_subscription(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    input: AddSubscriptionInput,
+    request_id: Option<String>,
+) -> AppResult<SyncProxyConfigOutcome> {
+    let request_id = check_progress_request_id(request_id.as_deref())?;
+    let observer = report_progress(&window, request_id);
+    let result =
+        proxy_config::add_subscription(state.inner(), input, request_id.map(|_| &observer as _))
+            .await?;
+    proxy_config::maybe_probe_after_sync(&app, state.inner(), &result).await;
+    let _ = app.emit("proxy-configs:updated", &result.config.id);
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn proxy_config_sync_subscription(
+    app: AppHandle,
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    id: String,
+    request_id: Option<String>,
+) -> AppResult<SyncProxyConfigOutcome> {
+    let request_id = check_progress_request_id(request_id.as_deref())?;
+    let observer = report_progress(&window, request_id);
+    let result = proxy_config::sync_subscription_observed(
+        state.inner(),
+        &id,
+        request_id.map(|_| &observer as _),
+    )
+    .await?;
+    proxy_config::maybe_probe_after_sync(&app, state.inner(), &result).await;
+    let _ = app.emit("proxy-configs:updated", &result.config.id);
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn proxy_config_sync_all_subscriptions(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<SyncAllOutcome> {
+    let result = proxy_config::sync_all_subscriptions(state.inner(), &app).await?;
+    let _ = app.emit("proxy-configs:updated", "all");
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn proxy_config_detach_subscription(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> AppResult<ProxyConfig> {
+    let result = proxy_config::detach_subscription(state.inner(), &id)?;
+    let _ = app.emit("proxy-configs:updated", &result.id);
+    Ok(result)
 }
 
 #[tauri::command]
 pub async fn proxy_config_set_active(
-    app_handle: AppHandle,
-    id: String,
-) -> AppResult<ProxyConfigProfile> {
-    proxy_config::activate_runtime(app_handle.clone(), id).await
-}
-
-#[tauri::command]
-pub async fn proxy_config_remove(app_handle: AppHandle, id: String) -> AppResult<()> {
-    proxy_config::remove_runtime(app_handle.clone(), id).await
-}
-
-/// Last successful composition metadata; this does not claim kernel application.
-#[tauri::command]
-pub fn proxy_config_composition_report(
+    app: AppHandle,
     state: State<'_, AppState>,
-) -> Option<crate::configuration::CompositionReport> {
-    state.configuration().report()
+    id: Option<String>,
+) -> AppResult<ApplyOutcome> {
+    let outcome = proxy_config::set_active(state.inner(), id).await?;
+    let _ = app.emit("proxy-configs:updated", "active");
+    crate::services::runtime_state::schedule_refresh(
+        &app,
+        crate::services::runtime_state::RefreshScope::Full,
+    );
+    Ok(outcome)
 }
 
-/// v0.0.3 configuration aggregate. Legacy commands remain SDK-compatible.
 #[tauri::command]
-pub fn configuration_list(
+pub async fn proxy_config_remove(
+    app: AppHandle,
     state: State<'_, AppState>,
-) -> AppResult<Vec<crate::services::configuration_catalog::ConfigurationEntry>> {
-    crate::services::configuration_catalog::list(state.inner())
+    input: RemoveProxyConfigInput,
+) -> AppResult<RemoveProxyConfigOutcome> {
+    let outcome = proxy_config::remove(state.inner(), input).await?;
+    let _ = app.emit("proxy-configs:updated", &outcome.removed_id);
+    Ok(outcome)
+}
+
+#[tauri::command]
+pub async fn proxy_config_update_rule_set(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config_id: String,
+    tag: String,
+) -> AppResult<(ProxyConfig, Option<ApplyOutcome>)> {
+    let result = proxy_config::update_rule_set(state.inner(), &config_id, &tag).await?;
+    let _ = app.emit("proxy-configs:updated", &config_id);
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn proxy_config_update_all_rule_sets(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config_id: String,
+) -> AppResult<(RuleSetUpdateSummary, Option<ApplyOutcome>)> {
+    let result = proxy_config::update_all_rule_sets(state.inner(), &config_id).await?;
+    let _ = app.emit("proxy-configs:updated", &config_id);
+    Ok(result)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{json, Value};
-
-    fn profile(index: usize, active: bool, content: Value) -> ProxyConfigProfile {
-        ProxyConfigProfile {
-            id: format!("profile-{index}"),
-            name: format!("配置 {index}"),
-            kernel: "zero".into(),
-            format: "json".into(),
-            path: None,
-            capabilities: proxy_config::analyze_capabilities(Some(&content)),
-            content: Some(content),
-            active,
-            policy_selections: [("Proxy".into(), "edge-0".into())].into(),
-            preserve_rules: Some(true),
-            prefer_profile_dns: Some(false),
-            updated_at_unix_ms: 2,
-            created_at_unix_ms: 1,
-        }
-    }
+    use serde_json::json;
 
     #[test]
-    fn proxy_config_list_wire_bytes_four_profiles_of_1024_nodes() {
-        let profiles: Vec<_> = (0..4)
-            .map(|i| {
-                let mut outbounds = vec![
-                    json!({"tag": "DIRECT", "protocol": {"type": "direct"}}),
-                    json!({"tag": "REJECT", "protocol": {"type": "block"}}),
-                ];
-                let tags: Vec<_> = (0..1024).map(|n| format!("edge-{n}")).collect();
-                outbounds.extend(tags.iter().enumerate().map(|(n, tag)| {
-                    json!({"tag": tag, "protocol": { "type": "shadowsocks",
-                        "server": format!("p{i}-edge-{n}.example.invalid"), "server_port": 443,
-                        "method": "aes-128-gcm", "password": "fixture-only" }})
-                }));
-                profile(i, i == 1, json!({
-                    "outbounds": outbounds,
-                    "outbound_groups": [{"tag": "Proxy", "type": "select", "outbounds": tags}],
-                    "route": {"rules": [{"domain_suffix": ["example.invalid"], "outbound": "Proxy"}], "final": "Proxy"}
-                }))
-            })
-            .collect();
-
-        let legacy = serde_json::to_vec(&profiles).unwrap();
-        let full = serde_json::to_vec(&ProxyConfigListResponse::Full(profiles.clone())).unwrap();
-        assert_eq!(full, legacy, "desktop list must be byte-for-byte identical");
-        let summary = serde_json::to_vec(&list_with_active_content(&profiles)).unwrap();
-        println!(
-            "proxy_config_list IPC: {} -> {} bytes ({:.2}% smaller)",
-            full.len(),
-            summary.len(),
-            100.0 * (1.0 - summary.len() as f64 / full.len() as f64)
+    fn request_scoped_progress_contains_only_stage_and_counts() {
+        let request = "0123456789abcdef0123456789abcdef";
+        assert_eq!(
+            check_progress_request_id(Some(request)).unwrap(),
+            Some(request)
         );
-        assert!(summary.len() * 100 <= full.len() * 30);
-
-        let summary: Vec<Value> = serde_json::from_slice(&summary).unwrap();
-        assert_eq!(summary.len(), profiles.len());
-        for (row, full) in summary.iter().zip(&profiles) {
-            assert_eq!(row["id"], full.id);
-            assert_eq!(row["nodeCount"], 1024);
-            assert_eq!(row["groupCount"], 1);
-            assert_eq!(row["capabilities"], json!(full.capabilities));
-            assert_eq!(row["createdAtUnixMs"], 1);
-            assert_eq!(row["updatedAtUnixMs"], 2);
-            assert_eq!(row["preserveRules"], true);
-            assert_eq!(row["preferProfileDns"], false);
-            if full.active {
-                assert_eq!(row.get("content"), full.content.as_ref());
-            } else {
-                assert!(!row.as_object().unwrap().contains_key("content"));
-                assert!(
-                    full.content.is_some(),
-                    "projection does not change detail or export material"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn proxy_config_list_counts_legacy_groups_and_only_includes_explicit_selection() {
-        let mut profiles = vec![
-            profile(
-                0,
-                false,
-                json!({
-                    "outbounds": [null, {"tag": "DROP", "protocol": {"type": " BLOCK "}},
-                        {"tag": "Auto", "type": "url-test"}, {"tag": "edge-0", "protocol": "socks"}]
-                }),
-            ),
-            profile(
-                1,
-                false,
-                json!({
-                    "proxies": [{"name": "edge-1", "type": "ss"}],
-                    "proxy-groups": [{"name": "Proxy", "type": "select", "proxies": ["edge-1"]}]
-                }),
-            ),
-        ];
-        let before = serde_json::to_value(list_with_active_content(&profiles)).unwrap();
-        for row in before.as_array().unwrap() {
-            assert_eq!(row["nodeCount"], 1);
-            assert_eq!(row["groupCount"], 1);
-            assert!(row.get("content").is_none());
-        }
-        profiles[1].active = true;
-        let after = serde_json::to_value(list_with_active_content(&profiles)).unwrap();
-        assert!(after[0].get("content").is_none());
-        assert_eq!(after[1].get("content"), profiles[1].content.as_ref());
+        assert!(check_progress_request_id(Some("https://example.invalid/sub")).is_err());
+        assert_eq!(check_progress_request_id(None).unwrap(), None);
+        let event = SubscriptionProgressFrame {
+            request_id: request,
+            config_id: "example-config",
+            progress: proxy_config::SubscriptionSyncStage::LoadingRules {
+                completed: 1,
+                total: 3,
+            },
+        };
+        assert_eq!(
+            serde_json::to_value(event).unwrap(),
+            json!({
+                "requestId": request, "configId": "example-config", "stage": "loading_rules",
+                "completed": 1, "total": 3,
+            })
+        );
     }
 }

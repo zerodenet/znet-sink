@@ -44,7 +44,8 @@ assert.ok(
   trafficSampler.includes('TRAFFIC_RATE_SAMPLE_EVENT')
     && trafficSampler.includes('app.emit_to("main", TRAFFIC_RATE_SAMPLE_EVENT')
     && trafficSampler.includes('app.emit_to(TRAFFIC_BALL_LABEL, TRAFFIC_RATE_SAMPLE_EVENT')
-    && coreEventsService.includes('overviewData.applyTrafficRateSample(event.payload)')
+    && coreEventsService.includes('TRAFFIC_RATE_SAMPLE_EVENT')
+    && coreEventsService.includes('overviewData.applyTrafficRateSample(')
     && trafficBallPage.includes("listen<TrafficRateSample>('traffic:rate-sampled'")
     && !trafficBallPage.includes("listen<Record<string, unknown>>('traffic.sampled'"),
   'overview and traffic ball must consume the same Rust-calculated rate sample',
@@ -75,7 +76,7 @@ assert.ok(
   'application exit should stop TUN before clearing the proxy and stopping the managed core process',
 );
 assert.ok(
-  tunShutdown.includes('next.tun.enabled = Some(false);')
+  tunShutdown.includes('config.system_proxy.tun.enabled = false;')
     && coreProcessService.includes('if let Err(error) = saved_intent')
     && coreProcessService.indexOf('persist_exit_tun_intent(&stop_app);')
       < coreProcessService.indexOf('state.runtime_host().run("shutdown"'),

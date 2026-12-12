@@ -168,11 +168,11 @@ fn master_key_path(root: &Path) -> PathBuf {
     root.join("vault.key")
 }
 
-fn set_private_permissions(path: &Path) -> AppResult<()> {
+fn set_private_permissions(_path: &Path) -> AppResult<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(io::failure)?;
+        fs::set_permissions(_path, fs::Permissions::from_mode(0o600)).map_err(io::failure)?;
     }
     Ok(())
 }

@@ -1,7 +1,7 @@
 use crate::{
     errors::{AppError, AppResult},
     models::{core::CoreIpcOptions, endpoint_restoration::*},
-    services::{common::lock, core_config, endpoint_restoration, interaction_mode},
+    services::{core_config, endpoint_restoration, interaction_mode},
     state::app_state::AppState,
 };
 use tauri::{State, Window};
@@ -18,7 +18,7 @@ fn require_host_label(label: &str) -> AppResult<()> {
 fn options(state: &AppState) -> AppResult<CoreIpcOptions> {
     interaction_mode::require_pro_mode(state, "network_endpoints")?;
     Ok(core_config::ipc_options_from_app_config(
-        &lock(state.app_config(), "app_config")?.core,
+        &state.get_app_config()?.core,
     ))
 }
 #[tauri::command]

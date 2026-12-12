@@ -2,9 +2,9 @@ use super::*;
 #[test]
 fn traffic_wire_keeps_u64_max_and_null_without_changing_page_cursors() {
     let value = wire::exact(
-        json!({"config_revision":u64::MAX,"total":3,"next_offset":2,"scopes":[{"planes":[{"counters":{"rx_bytes":u64::MAX,"total":u64::MAX,"tx_bytes":0,"errors":null}}]}]}),
+        json!({"registry_revision":u64::MAX,"total":3,"next_offset":2,"scopes":[{"planes":[{"counters":{"rx_bytes":u64::MAX,"total":u64::MAX,"tx_bytes":0,"errors":null}}]}]}),
     );
-    assert_eq!(value["config_revision"], u64::MAX.to_string());
+    assert_eq!(value["registry_revision"], u64::MAX.to_string());
     assert_eq!(
         value["scopes"][0]["planes"][0]["counters"]["rx_bytes"],
         u64::MAX.to_string()
@@ -52,7 +52,7 @@ fn traffic_events_retain_exact_counts_and_delivery_sequence() {
 }
 #[test]
 fn traffic_host_snapshot_preserves_provider_clock_and_separate_plane() {
-    let mut host = json!({"scope":{"kind":"host_interface","name":"test-only-interface"},"core_instance_id":"core-a","stats_epoch":"epoch","sampled_at_monotonic_ns":200,"config_revision":1,"planes":[{"plane":"host"}],"activity":{}});
+    let mut host = json!({"scope":{"kind":"host_interface","name":"test-only-interface"},"core_instance_id":"core-a","stats_epoch":"epoch","sampled_at_monotonic_ns":200,"planes":[{"plane":"host"}],"activity":{}});
     host["source_sampled_at_monotonic_ns"] = json!(u64::MAX);
     wire::snapshot(&host).unwrap();
     assert_eq!(

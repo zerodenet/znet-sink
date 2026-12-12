@@ -17,8 +17,8 @@ fn main() {
     use objc2_app_kit::{
         NSAppearance, NSAppearanceCustomization, NSAppearanceNameVibrantDark,
         NSAppearanceNameVibrantLight, NSApplication, NSApplicationActivationPolicy,
-        NSBitmapImageFileType, NSCellImagePosition, NSImage, NSStatusBar, NSStatusBarButton,
-        NSVariableStatusItemLength, NSView,
+        NSBitmapImageFileType, NSBitmapImageRep, NSCellImagePosition, NSImage, NSStatusBar,
+        NSStatusBarButton, NSTextField, NSVariableStatusItemLength, NSView,
     };
     use objc2_core_foundation::{CGPoint, CGRect};
     use objc2_foundation::{
@@ -67,12 +67,7 @@ fn main() {
         if let Some(style) = style {
             set_stacked_rate_style(button, mtm, style);
         }
-        button.layoutSubtreeIfNeeded();
-        let bounds = button.bounds();
-        let rep = button
-            .bitmapImageRepForCachingDisplayInRect(bounds)
-            .expect("bitmap rep for status bar button");
-        button.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
+        let rep = render_button(button);
         let empty = NSDictionary::new();
         let png =
             unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &empty) }
@@ -80,9 +75,82 @@ fn main() {
         std::fs::write(out_path, png.to_vec()).expect("write captured PNG");
     }
 
+    fn render_button(button: &NSStatusBarButton) -> Retained<NSBitmapImageRep> {
+        button.layoutSubtreeIfNeeded();
+        let bounds = button.bounds();
+        let rep = button
+            .bitmapImageRepForCachingDisplayInRect(bounds)
+            .expect("bitmap rep for status bar button");
+        button.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
+        rep
+    }
+
+    fn assert_rendered_icon_to_rate_gap(button: &NSStatusBarButton) {
+        let with_rates = render_button(button);
+        let labels: Vec<_> = button
+            .subviews()
+            .iter()
+            .filter_map(|view| view.downcast::<NSTextField>().ok())
+            .filter(|label| !label.isHidden())
+            .collect();
+        assert_eq!(labels.len(), 4);
+        for label in &labels {
+            label.setHidden(true);
+        }
+        // Keep the icon and badge in the same position while isolating the rate glyphs.
+        let icon_and_badge = render_button(button);
+        for label in &labels {
+            label.setHidden(false);
+        }
+
+        let mut columns = 0..with_rates.pixelsWide();
+        let rows = 0..with_rates.pixelsHigh();
+        let icon_right = columns
+            .clone()
+            .rev()
+            .find(|&x| {
+                rows.clone()
+                    .any(|y| icon_and_badge.colorAtX_y(x, y).unwrap().alphaComponent() >= 0.1)
+            })
+            .expect("rendered logo and badge");
+        let rates_left = columns
+            .find(|&x| {
+                rows.clone()
+                    .any(|y| with_rates.colorAtX_y(x, y) != icon_and_badge.colorAtX_y(x, y))
+            })
+            .expect("rendered rate glyphs");
+        let pixels_per_point = with_rates.pixelsWide() as f64 / button.bounds().size.width;
+        let gap = (rates_left - icon_right - 1) as f64 / pixels_per_point;
+        assert!(gap >= 8.0, "rendered logo-to-rate gap is {gap:.1}pt");
+        println!("rendered logo-to-rate gap: {gap:.1}pt");
+    }
+
     fn spin_runloop(seconds: f64) {
         let until = NSDate::dateWithTimeIntervalSinceNow(seconds);
         NSRunLoop::mainRunLoop().runUntilDate(&until);
+    }
+
+    fn visible_rate_labels(button: &NSStatusBarButton) -> usize {
+        let bounds = button.bounds();
+        let image = button.cell().unwrap().imageRectForBounds(bounds);
+        let icon_right = image.origin.x + image.size.width;
+        button
+            .subviews()
+            .iter()
+            .filter_map(|view| view.downcast::<NSTextField>().ok())
+            .filter(|label| !label.isHidden())
+            .inspect(|label| {
+                let frame = label.frame();
+                assert!(
+                    frame.origin.x >= icon_right + 1.0,
+                    "label overlaps logo: {frame:?}, image: {image:?}"
+                );
+                assert!(
+                    frame.origin.x + frame.size.width <= bounds.size.width,
+                    "label exceeds button: {frame:?}, bounds: {bounds:?}"
+                );
+            })
+            .count()
     }
 
     let mtm = MainThreadMarker::new().expect("harness=false runs on macOS main thread");
@@ -129,9 +197,10 @@ fn main() {
         capture: TrayCaptureMode::SystemProxy,
     };
     set_stacked_rate_style(&button, mtm, rule_proxy);
-    apply_stacked_rate(&button, mtm, "143 B/s", "125 B/s");
+    apply_stacked_rate(&status_item, mtm, "143 B/s", "125 B/s");
     spin_runloop(0.15);
     let stacked_bounds = button.bounds();
+    assert_eq!(status_item.length(), stacked_bounds.size.width);
     assert!(
         stacked_bounds.size.width < old_width,
         "stacked rate width ({}) should save horizontal menu bar space over single-line ({})",
@@ -139,6 +208,7 @@ fn main() {
         old_width
     );
     assert!(stacked_bounds.size.width > icon_only_width + 48.0);
+    assert_eq!(visible_rate_labels(&button), 4);
 
     // TaoTrayTarget must remain topmost and cover the entire expanded button.
     let subviews = button.subviews();
@@ -179,8 +249,9 @@ fn main() {
         capture: TrayCaptureMode::Tun,
     };
     set_stacked_rate_style(&button, mtm, rule_tun);
-    apply_stacked_rate(&button, mtm, "3.7 KB/s", "13 KB/s");
+    apply_stacked_rate(&status_item, mtm, "3.7 KB/s", "13 KB/s");
     assert_eq!(button.bounds().size.width, stacked_bounds.size.width);
+    assert_eq!(visible_rate_labels(&button), 4);
     if let Some(dir) = &shot_dir {
         capture_button_png(
             &button,
@@ -204,7 +275,7 @@ fn main() {
         capture: TrayCaptureMode::Combined,
     };
     set_stacked_rate_style(&button, mtm, rule_combined);
-    apply_stacked_rate(&button, mtm, "12.6 MB/s", "18.9 MB/s");
+    apply_stacked_rate(&status_item, mtm, "12.6 MB/s", "18.9 MB/s");
     assert_eq!(button.bounds().size.width, stacked_bounds.size.width);
     if let Some(dir) = &shot_dir {
         capture_button_png(
@@ -229,7 +300,7 @@ fn main() {
         capture: TrayCaptureMode::Combined,
     };
     set_stacked_rate_style(&button, mtm, global_combined);
-    apply_stacked_rate(&button, mtm, "2.3 MB/s", "5.7 MB/s");
+    apply_stacked_rate(&status_item, mtm, "2.3 MB/s", "5.7 MB/s");
     assert_eq!(button.bounds().size.width, stacked_bounds.size.width);
     if let Some(dir) = &shot_dir {
         capture_button_png(
@@ -254,7 +325,7 @@ fn main() {
         capture: TrayCaptureMode::SystemProxy,
     };
     set_stacked_rate_style(&button, mtm, direct_proxy);
-    apply_stacked_rate(&button, mtm, "512 B/s", "740 B/s");
+    apply_stacked_rate(&status_item, mtm, "512 B/s", "740 B/s");
     assert_eq!(button.bounds().size.width, stacked_bounds.size.width);
     if let Some(dir) = &shot_dir {
         capture_button_png(
@@ -279,7 +350,7 @@ fn main() {
         capture: TrayCaptureMode::Standby,
     };
     set_stacked_rate_style(&button, mtm, standby);
-    apply_stacked_rate(&button, mtm, "0 B/s", "0 B/s");
+    apply_stacked_rate(&status_item, mtm, "0 B/s", "0 B/s");
     assert_eq!(button.bounds().size.width, stacked_bounds.size.width);
     if let Some(dir) = &shot_dir {
         capture_button_png(
@@ -302,7 +373,7 @@ fn main() {
     // with zero jitter, zero clipping, and TaoTrayTarget still topmost.
     set_stacked_rate_style(&button, mtm, rule_combined);
     apply_stacked_rate_with_bps(
-        &button,
+        &status_item,
         mtm,
         "99.9 MB/s",
         "12.5 GB/s",
@@ -336,15 +407,58 @@ fn main() {
     button.setImage(Some(&light_theme_icon));
     button.setImagePosition(NSCellImagePosition::ImageLeft);
     target.setFrame(button.frame());
-    apply_stacked_rate(&button, mtm, "3.68 KB/s", "13.00 KB/s");
+    apply_stacked_rate(&status_item, mtm, "3.68 KB/s", "13.00 KB/s");
     assert_eq!(button.bounds().size.width, stacked_bounds.size.width);
+    assert_eq!(visible_rate_labels(&button), 4);
+
+    for (dark, icon, appearance_name) in [
+        (false, &light_theme_icon, unsafe {
+            NSAppearanceNameVibrantLight
+        }),
+        (true, &dark_icon, unsafe { NSAppearanceNameVibrantDark }),
+    ] {
+        button.setImage(Some(icon));
+        let appearance = NSAppearance::appearanceNamed(appearance_name);
+        button.setAppearance(appearance.as_deref());
+        set_stacked_rate_style(&button, mtm, rule_proxy);
+        apply_stacked_rate(&status_item, mtm, "23 B/s", "182 KB/s");
+        spin_runloop(0.25);
+        if let Some(dir) = &shot_dir {
+            let name = if dark {
+                "raw_logo_gap_dark.png"
+            } else {
+                "raw_logo_gap_light.png"
+            };
+            capture_button_png(&button, mtm, None, dark, &dir.join(name));
+        }
+        assert_rendered_icon_to_rate_gap(&button);
+    }
+    button.setImage(Some(&light_theme_icon));
+
+    // A rate update restores the reserved slot even if its length was changed.
+    status_item.setLength(icon_only_width + 20.0);
+    spin_runloop(0.15);
+    apply_stacked_rate(&status_item, mtm, "0 B/s", "1.1 KB/s");
+    assert_eq!(status_item.length(), stacked_bounds.size.width);
+    assert_eq!(button.bounds().size.width, stacked_bounds.size.width);
+    assert_eq!(visible_rate_labels(&button), 4);
+    if let Some(dir) = &shot_dir {
+        capture_button_png(
+            &button,
+            mtm,
+            None,
+            false,
+            &dir.join("raw_zero_upload_light.png"),
+        );
+    }
 
     // 9. Clear rates -> must collapse cleanly back to icon-only width.
     button.setImage(Some(&dark_icon));
     button.setImagePosition(NSCellImagePosition::ImageLeft);
-    clear_stacked_rate(&button);
+    clear_stacked_rate(&status_item, mtm);
     spin_runloop(0.15);
     let cleared_bounds = button.bounds();
+    assert_eq!(status_item.length(), NSVariableStatusItemLength);
     assert_eq!(cleared_bounds.size.width, icon_only_width);
     assert_eq!(target.frame().size.width, icon_only_width);
     if let Some(dir) = &shot_dir {

@@ -1,4 +1,4 @@
-export type DnsMode = 'disabled' | 'real' | 'fake_ip';
+export type DnsMode = 'real' | 'fake_ip';
 export type DnsServerType = 'system' | 'udp' | 'doh' | 'dot' | 'doq';
 export type DnsAddressFamilyPolicy = 'ipv4_only' | 'ipv6_only' | 'prefer_ipv4' | 'prefer_ipv6';
 
@@ -76,9 +76,17 @@ export interface DnsSettingsDraft {
 }
 
 export interface DnsSettingsInput {
-  enabled: boolean;
-  config?: DnsConfig;
+  config: DnsConfig;
+  dnsHijack?: boolean;
+  disabled?: boolean;
+  expectedDigest?: string;
+}
+
+export interface DnsEditSnapshot {
+  config: DnsConfig;
   dnsHijack: boolean;
+  disabled: boolean;
+  digest: string;
 }
 
 export interface DnsDraftIssue {

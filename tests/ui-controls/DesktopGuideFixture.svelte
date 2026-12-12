@@ -1,6 +1,6 @@
 <script lang="ts">
   import { isOnboardingRequired, completeOnboarding, shouldStartDesktopGuide } from '$lib/services/onboarding';
-  import { listConfigurations } from '$lib/services/configuration-catalog';
+  import { listProxyConfigs } from '$lib/services/config';
   import { onMount } from 'svelte';
   import AppConfigPanel from '$lib/components/settings/AppConfigPanel.svelte';
   import DesktopFirstUseGuide from '$lib/components/WelcomeGuide/DesktopFirstUseGuide.svelte';
@@ -42,7 +42,7 @@
         Object.assign(guiState, {isConnecting:false,liteConnectError:attempts === 1 ? 'TUN 未能开启，请重试' : null});
       },
     });
-    const count = await listConfigurations().then(entries => entries.length, () => null);
+    const count = await listProxyConfigs().then((entries) => entries.length, () => null);
     open = shouldStartDesktopGuide(isOnboardingRequired(localStorage), store.uiMode, count);
     ready = true;
   });

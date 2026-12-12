@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CaptureLedger, overviewCounters, trafficShare } from '../src/lib/features/mobile/overview.ts';
 const snapshot = (up, down, at, extra = {}) => ({
-  scope: {kind: 'global'}, core_instance_id: 'instance-a', config_revision: '1', generation: null,
+  scope: {kind: 'global'}, core_instance_id: 'instance-a', generation: null,
   stats_epoch: 'period-a', epoch_started_at_unix_ms: '1', capture_started_at_unix_ms: '1',
   sampled_at_monotonic_ns: String(at), sampled_at_unix_ms: String(at),
   planes: [{plane: 'flow', accounting_basis: 'logical', source_roles: [],
@@ -20,8 +20,8 @@ test('capture uses exact u64 deltas and does not count pre-existing cumulative t
   assert.equal(ledger.up, 17n);
   ledger.update(true, undefined); assert.equal(ledger.up, null);
 });
-test('instance, configuration, epoch and observation gap require new baselines', () => {
-  for (const extra of [{core_instance_id:'instance-b'}, {config_revision:'2'}, {stats_epoch:'period-b'}]) {
+test('instance, generation, epoch and observation gap require new baselines', () => {
+  for (const extra of [{core_instance_id:'instance-b'}, {generation:'2'}, {stats_epoch:'period-b'}]) {
     const ledger = new CaptureLedger();
     ledger.update(true, snapshot(100, 100, 1));
     ledger.update(true, snapshot(110, 120, 2));

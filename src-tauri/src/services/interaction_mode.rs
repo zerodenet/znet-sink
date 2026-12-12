@@ -1,12 +1,11 @@
 use crate::errors::AppResult;
-use crate::services::common::lock;
 use crate::state::app_state::AppState;
 
 pub const UI_MODE_LITE: &str = "lite";
 pub const UI_MODE_PRO: &str = "pro";
 
 pub fn current_ui_mode(state: &AppState) -> AppResult<String> {
-    Ok(lock(state.app_config(), "app_config")?.ui.ui_mode.clone())
+    Ok(state.get_app_config()?.ui.ui_mode)
 }
 
 pub fn is_pro_mode(ui_mode: &str) -> bool {
@@ -36,7 +35,7 @@ mod tests {
     fn layout_admission_does_not_read_or_mutate_preferences() {
         let state = crate::state::app_state::AppState::default();
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = state.app_config().lock().unwrap();
+            let _guard = state.app_config().write().unwrap();
             panic!("poison only this test's preferences");
         }));
         assert!(state.app_config().is_poisoned());

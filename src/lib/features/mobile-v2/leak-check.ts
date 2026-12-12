@@ -1,5 +1,5 @@
 import type { DnsLookupResult } from '$lib/types/diagnostics';
-import type { DnsMode } from '$lib/types/dns';
+import type { DnsMode } from '$lib/features/mobile-v2/state.svelte';
 import type { ProxyMode } from '$lib/types/gui-api';
 
 export type LeakCheckTab = 'dns' | 'proxy';

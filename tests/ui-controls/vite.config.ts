@@ -12,6 +12,8 @@ const isMobileV2RealGraph = (importer?: string) => {
     normalized.endsWith('/mobile-v2-home-main.ts') ||
     normalized.endsWith('/MobileV2UiPolishFixture.svelte') ||
     normalized.endsWith('/mobile-v2-ui-polish-main.ts') ||
+    normalized.endsWith('/mobile-v2-f3-main.ts') ||
+    normalized.endsWith('/src/lib/features/profile-removal/client.ts') ||
     normalized.includes('/src/lib/features/mobile-v2/') ||
     normalized.includes('/src/lib/components/mobile-v2/') ||
     normalized.endsWith('/src/lib/services/core-events.svelte.ts') ||
@@ -53,7 +55,11 @@ const mobileV2ScopedAliases = (): import('vite').Plugin => {
       if (source === '$app/environment') {
         return absolute('./app-environment.ts');
       }
-      const entry = scoped[source];
+      // The $lib prefix alias can resolve the source to an absolute path
+      // before this hook. Keep that alias ordering from leaking real Tauri
+      // imports into the standalone fixtures.
+      const entry = scoped[source] ?? Object.values(scoped).find(value =>
+        value.real === source || value.real.slice(0, value.real.lastIndexOf('.')) === source);
       if (!entry) return null;
       return isMobileV2RealGraph(importer) ? entry.real : entry.fixture;
     },
@@ -64,15 +70,11 @@ export default defineConfig({
   publicDir: absolute('../../static'),
   plugins: [mobileV2ScopedAliases(), productComposition(), tailwindcss(), svelte({ configFile: false })],
   resolve: { alias: [
-    { find: '$lib/features/runtime-network/client', replacement: absolute('./runtime-network.ts') },
     { find: '$lib/features/mobile/location-client', replacement: absolute('./mobile-location.ts') },
     { find: '$lib/services/settings-transfer', replacement: absolute('./settings-transfer.ts') },
     { find: '$lib/services/native-documents', replacement: absolute('./native-documents.ts') },
     { find: '$lib/features/route-editor/client', replacement: absolute('./route-editor.ts') },
-    { find: '$lib/features/dns-migration/client', replacement: absolute('./dns-migration.ts') },
-    { find: '$lib/features/rule-migration/client', replacement: absolute('./rule-migration.ts') },
     { find: '$lib/features/flow-close/client', replacement: absolute('./flow-close.ts') },
-    { find: '$lib/features/profile-editor/client', replacement: absolute('./profile-editor.ts') },
     { find: '$lib/features/traffic/client', replacement: absolute('./traffic-observation.ts') },
     { find: '$lib/features/endpoints/client', replacement: absolute('./network-endpoints.ts') },
     { find: '@tauri-apps/api/event', replacement: absolute('./tauri-events.ts') },
@@ -82,7 +84,7 @@ export default defineConfig({
     { find: '$lib/services/kernel-version', replacement: absolute('./kernel-version.ts') },
     { find: '$lib/services/runtime-performance', replacement: absolute('./config.ts') },
     { find: '$lib/services/store.svelte', replacement: absolute('./tun-state.svelte.ts') },
-    { find: '$lib/services/configuration-catalog', replacement: absolute('./configuration-catalog.ts') },
+    { find: '$lib/services/hosts', replacement: absolute('./config.ts') },
     { find: '$lib', replacement: absolute('../../src/lib') },
   ] },
   server: { host: '127.0.0.1', port: 4177, strictPort: true },

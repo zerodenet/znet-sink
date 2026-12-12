@@ -136,7 +136,9 @@ impl Bridge {
                     | Capability::PersistentSecretsRead
                     | Capability::PersistentSecretsWrite
                     | Capability::CryptoDeviceUse
-                    | Capability::RuntimeProtectedLoad => {
+                    | Capability::SubscriptionsManage
+                    | Capability::RuntimeProtectedLoad
+                    | Capability::RuntimeStatusRead => {
                         return Err(capability::Error::PermissionDenied)
                     }
                 };

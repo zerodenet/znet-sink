@@ -177,9 +177,7 @@ type Operation<'a> = Pin<Box<dyn Future<Output = AppResult<Value>> + Send + 'a>>
 
 fn execute<'a>(state: &'a AppState, kind: ToolJobKind, params: Value) -> Operation<'a> {
     Box::pin(async move {
-        let options = core_config::ipc_options_from_app_config(
-            &common::lock(state.app_config(), "app_config")?.core,
-        );
+        let options = core_config::ipc_options_from_app_config(&state.get_app_config()?.core);
         let adapter = ZeroAdapter::new();
         match kind {
             #[cfg(feature = "tool-dns")]

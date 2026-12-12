@@ -1,33 +1,33 @@
-use gui_lib::services::subscription::parse_subscription_content;
+use gui_lib::models::proxy_config::SubscriptionFormat;
+use gui_lib::services::subscription_parser::parse_subscription_content;
 
 #[test]
 fn subscription_parser_accepts_zero_base64_json() {
     let parsed = parse_subscription_content(
         "eyJvdXRib3VuZHMiOlt7InRhZyI6ImRpcmVjdCIsInR5cGUiOiJkaXJlY3QifV0sInJvdXRlIjp7InJ1bGVzIjpbeyJvdXRib3VuZCI6ImRpcmVjdCJ9XX19",
-        "auto",
+        SubscriptionFormat::Auto,
     )
     .unwrap();
 
-    assert_eq!(parsed.format, "zero");
+    assert_eq!(parsed.format, SubscriptionFormat::ZeroBase64Json);
     assert!(parsed.content.get("outbounds").is_some());
 }
 
 #[test]
 fn subscription_parser_rejects_raw_zero_json_in_auto_mode() {
-    // Plaintext Zero JSON is intentionally rejected at the subscription
-    // boundary; providers must use the Base64 Zero format.
-    let error =
-        parse_subscription_content(r#"{"outbounds":[{"tag":"hk","type":"trojan"}]}"#, "auto")
-            .unwrap_err();
+    let error = parse_subscription_content(
+        r#"{"outbounds":[{"tag":"hk","type":"trojan"}]}"#,
+        SubscriptionFormat::Auto,
+    )
+    .unwrap_err();
 
     assert_eq!(error.code, "invalid_argument");
 }
 
 #[test]
 fn subscription_parser_rejects_unrelated_json() {
-    // A JSON object with none of the known Zero config keys should not
-    // be mistaken for a config in auto mode.
-    let error = parse_subscription_content(r#"{"hello":"world"}"#, "auto").unwrap_err();
+    let error =
+        parse_subscription_content(r#"{"hello":"world"}"#, SubscriptionFormat::Auto).unwrap_err();
 
     assert_eq!(error.code, "invalid_argument");
 }
@@ -54,11 +54,11 @@ rules:
   - GEOIP,CN,DIRECT
   - MATCH,Proxy
 "#,
-        "auto",
+        SubscriptionFormat::Auto,
     )
     .unwrap();
 
-    assert_eq!(parsed.format, "clash");
+    assert_eq!(parsed.format, SubscriptionFormat::ClashYaml);
     assert_eq!(parsed.content["outbounds"][2]["tag"], "hk-1");
     assert_eq!(
         parsed.content["outbounds"][2]["protocol"]["type"],
@@ -91,9 +91,9 @@ fn subscription_parser_converts_base64_clash_yaml() {
     let yaml = "proxies:\n  - {name: hk-1, type: ss, server: s, port: 1, password: secret}\n";
     let encoded = general_purpose::STANDARD.encode(yaml.as_bytes());
 
-    let parsed = parse_subscription_content(&encoded, "auto").unwrap();
+    let parsed = parse_subscription_content(&encoded, SubscriptionFormat::Auto).unwrap();
 
-    assert_eq!(parsed.format, "clash");
+    assert_eq!(parsed.format, SubscriptionFormat::ClashYaml);
     assert_eq!(parsed.content["outbounds"][2]["tag"], "hk-1");
     assert_eq!(
         parsed.content["outbounds"][2]["protocol"]["type"],
@@ -101,11 +101,4 @@ fn subscription_parser_converts_base64_clash_yaml() {
     );
     assert_eq!(parsed.content["outbounds"][2]["protocol"]["server"], "s");
     assert_eq!(parsed.content["outbounds"][2]["protocol"]["port"], 1);
-}
-
-#[test]
-fn subscription_parser_rejects_unknown_format() {
-    let error = parse_subscription_content("{}", "binary").unwrap_err();
-
-    assert_eq!(error.code, "invalid_argument");
 }

@@ -12,7 +12,6 @@ pub struct PacketEndpoint {
 pub struct PacketRoute {
     pub route_id: String,
     pub core_instance_id: String,
-    pub config_revision: String,
     pub inbound_tag: String,
     pub outbound_tag: String,
     pub endpoints: Vec<PacketEndpoint>,
@@ -41,7 +40,6 @@ pub struct PacketSnapshot {
     pub close_reason: Option<String>,
     pub profile_id: Option<String>,
     pub core_instance_id: Option<String>,
-    pub config_revision: Option<String>,
     pub observed_at_unix_ms: Option<String>,
     pub routes: Vec<PacketRoute>,
     pub total: Option<usize>,
@@ -57,7 +55,6 @@ pub struct PacketTarget {
     pub close_operation_id: Option<String>,
     pub route_id: String,
     pub core_instance_id: String,
-    pub config_revision: String,
 }
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -75,7 +72,6 @@ pub struct PacketCloseResult {
 pub struct PacketPageIdentity {
     pub profile_id: Option<String>,
     pub core_instance_id: String,
-    pub config_revision: String,
     pub client_scope_generation: u64,
     pub host_session_id: String,
 }
@@ -105,14 +101,12 @@ impl Default for PacketPageQuery {
 pub struct PacketPhysicalTarget {
     pub core_instance_id: String,
     pub route_id: String,
-    pub config_revision: String,
 }
 impl From<&PacketTarget> for PacketPhysicalTarget {
     fn from(target: &PacketTarget) -> Self {
         Self {
             core_instance_id: target.core_instance_id.clone(),
             route_id: target.route_id.clone(),
-            config_revision: target.config_revision.clone(),
         }
     }
 }

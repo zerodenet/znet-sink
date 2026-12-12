@@ -2,7 +2,22 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { formatOverviewBytes, formatOverviewSpeed, overviewTrafficTotals } from '../src/lib/services/overview-traffic.ts';
 import { flagTextParts } from '../src/lib/services/flag-text.ts';
-import { buildOverview, capturePresentation, trafficUnavailableReason, formatUptime } from '../src/lib/components/overview/model.ts';
+import { buildOverview, capturePresentation, trafficUnavailableReason, presentTrafficObservation, formatUptime } from '../src/lib/components/overview/model.ts';
+import { ForegroundRecovery } from '../src/lib/services/foreground-recovery.ts';
+import {
+  DEFAULT_OVERVIEW_WIDGETS,
+  pluginOverviewWidgetId,
+  pluginWidgetMetaList,
+  resolveOverviewWidgets,
+  buildOverviewPagesPatch,
+} from '../src/lib/features/overview-widgets/registry.ts';
+import {
+  summarizeOutboundConnections,
+  summarizeDnsOutcomes,
+  rankSessionTraffic,
+  buildNodeLatencySpread,
+  buildSparklinePaths,
+} from '../src/lib/features/overview-widgets/metrics.ts';
 const now = 1000000;
 const baseline = () => ({ now, connectionAt: now, connectionError: null, connection: { processState: 'running', coreAvailable: true, systemProxyEnabled: false, processPid: 42 }, tun: null, tunError: null, core: null, selfTest: null, selfTestAt: 0, mode: null, groups: [] });
 test('nested selections display the confirmed path and the selected leaf probe', () => {
@@ -316,4 +331,439 @@ test('policy aggregate probes and ambiguous routes cannot become a leaf measurem
   assert.equal(buildOverview({...baseline(),groups}).groups.find(g=>g.name==='Root').delay,'—');
   groups[1].selected='Root';groups[1].outbounds=[{tag:'Root'}];
   assert.equal(buildOverview({...baseline(),groups}).groups.find(g=>g.name==='Root').delay,'—');
+});
+
+test('Zero v2 TUN lifecycle, generation reconciliation, outbound devices, passive relay quarantine and device load degrade gracefully', () => {
+  // Legacy kernel: omits new fields -> no spurious findings, hostLoad stays null, plain generation string.
+  const legacy = buildOverview({
+    ...baseline(),
+    tun: { enabled: true, healthy: true, supported: true, networkGeneration: 4 },
+  });
+  assert.equal(legacy.tunLifecyclePhase, null);
+  assert.equal(legacy.tunReconciling, false);
+  assert.equal(legacy.networkGeneration, '4');
+  assert.equal(legacy.hostLoad, null);
+  assert.deepEqual(legacy.outboundDevices, []);
+  assert.deepEqual(legacy.passiveRelayAlerts, []);
+  assert.deepEqual(legacy.findings, []);
+
+  // Reconciled TUN generation + healthy outbound device + fresh device load -> clean good state.
+  const healthyV2 = buildOverview({
+    ...baseline(),
+    tun: {
+      enabled: true,
+      healthy: true,
+      supported: true,
+      lifecyclePhase: 'running',
+      networkGeneration: 9,
+      reconciledNetworkGeneration: 9,
+    },
+    core: {
+      coreState: 'running',
+      outboundDevices: [
+        { tag: 'Starters', peerIndex: 0, state: 'reachable', lastHandshakeAgeMs: 5000, endpointResolutionFailed: false },
+      ],
+    },
+    deviceLoad: {
+      coreInstanceId: 'inst-1',
+      sampledAtUnixMs: now,
+      cpuPercent: 12.4,
+      cpuAccountingBasis: 'windows_system_times',
+      memory: { usedBytes: 8 * 1024 ** 3, totalBytes: 16 * 1024 ** 3, availableBytes: 8 * 1024 ** 3, accountingBasis: 'mem' },
+      process: { rssBytes: 42 * 1024 * 1024, accountingBasis: 'rss' },
+    },
+    deviceLoadAt: now,
+    passiveRelayAlerts: [
+      { policyTag: 'Auto', memberTag: 'JP', target: 'example.com', port: 443, state: 'healthy' },
+    ],
+  });
+  assert.equal(healthyV2.tone, 'good');
+  assert.equal(healthyV2.tunLifecyclePhase, '运行中');
+  assert.equal(healthyV2.tunReconciling, false);
+  assert.equal(healthyV2.networkGeneration, '9（已收敛）');
+  assert.equal(healthyV2.hostLoad?.summary, 'CPU 12% · 内存 50%');
+  assert.equal(healthyV2.hostLoad?.processRssLabel, '42.0 MiB');
+  assert.equal(healthyV2.outboundDevices.length, 1);
+  assert.deepEqual(healthyV2.passiveRelayAlerts, []);
+  assert.deepEqual(healthyV2.findings, []);
+
+  // Stale device load hides itself instead of showing frozen metrics.
+  const staleLoad = buildOverview({
+    ...baseline(),
+    deviceLoad: { coreInstanceId: 'inst-1', sampledAtUnixMs: now - 30000, cpuPercent: 99, cpuAccountingBasis: 'x' },
+    deviceLoadAt: now - 25000,
+  });
+  assert.equal(staleLoad.hostLoad, null);
+
+  // Reconciling TUN, degraded outbound device, and quarantined passive relay produce actionable warnings.
+  const degradedV2 = buildOverview({
+    ...baseline(),
+    tun: {
+      enabled: true,
+      healthy: true,
+      supported: true,
+      lifecyclePhase: 'running',
+      networkGeneration: 10,
+      reconciledNetworkGeneration: 8,
+    },
+    core: {
+      coreState: 'running',
+      outboundDevices: [
+        { tag: 'Starters', peerIndex: 0, state: 'degraded', endpointResolutionFailed: false },
+      ],
+    },
+    passiveRelayAlerts: [
+      { policyTag: 'Auto', memberTag: 'HK-01', target: 'hk.example', port: 443, state: 'quarantined', quarantineDurationMs: 30000 },
+    ],
+  });
+  assert.equal(degradedV2.tone, 'warning');
+  assert.equal(degradedV2.tunReconciling, true);
+  assert.equal(degradedV2.networkGeneration, '10（收敛中，已收敛 8）');
+  assert.ok(degradedV2.findings.some((f) => f.title === 'TUN 网络代次正在收敛' && f.target === 'tun'));
+  const singleDegradedFinding = degradedV2.findings.find(
+    (f) => f.title === '出站设备健康异常' && f.target === 'endpoints',
+  );
+  assert.ok(singleDegradedFinding);
+  assert.equal(singleDegradedFinding.detail, 'Starters peer 0 连接退化');
+  assert.ok(degradedV2.findings.some((f) => f.title === '节点触发被动隔离' && f.target === 'nodes'));
+});
+
+test('multi-peer degraded outbound devices distinguish peer indices and reasons without alerting awaiting_handshake', () => {
+  const macHome = buildOverview({
+    ...baseline(),
+    core: {
+      coreState: 'running',
+      outboundDevices: [
+        {
+          tag: 'MacHome',
+          peerIndex: 0,
+          state: 'degraded',
+          lastHandshakeAgeMs: 104 * 60_000,
+          endpointResolutionFailed: false,
+        },
+        {
+          tag: 'MacHome',
+          peerIndex: 1,
+          state: 'degraded',
+          lastHandshakeAgeMs: 100 * 60_000,
+          endpointResolutionFailed: false,
+        },
+        {
+          tag: 'MacHome',
+          peerIndex: 2,
+          state: 'awaiting_handshake',
+          endpointResolutionFailed: false,
+        },
+      ],
+    },
+  });
+  const finding = macHome.findings.find(
+    (f) => f.title === '出站设备健康异常' && f.target === 'endpoints',
+  );
+  assert.ok(finding);
+  assert.equal(
+    finding.detail,
+    'MacHome 有 2 个 peer 连接退化：peer 0（最近握手 104 分钟前）、peer 1（最近握手 100 分钟前）',
+  );
+  assert.equal(macHome.outboundDevices.length, 3);
+  assert.equal(macHome.outboundDevices[2].state, 'awaiting_handshake');
+
+  const mixed = buildOverview({
+    ...baseline(),
+    core: {
+      coreState: 'running',
+      outboundDevices: [
+        {
+          tag: 'MacHome',
+          peerIndex: 0,
+          state: 'endpoint_unresolved',
+          endpointResolutionFailed: true,
+        },
+        {
+          tag: 'MacHome',
+          peerIndex: 1,
+          state: 'degraded',
+          lastHandshakeAgeMs: 240_000,
+          lastAuthenticatedPacketAgeMs: 200_000,
+          endpointResolutionFailed: false,
+        },
+      ],
+    },
+  });
+  const mixedFinding = mixed.findings.find((f) => f.title === '出站设备健康异常');
+  assert.ok(mixedFinding);
+  assert.equal(
+    mixedFinding.detail,
+    'MacHome 有 2 个 peer 异常：peer 0 端点地址解析失败、peer 1 连接退化（最近握手 4 分钟前，认证包 3 分钟前）',
+  );
+});
+
+test('overview widget registry resolves defaults, filters unknown ids, and omits default overrides on save', () => {
+  assert.deepEqual(resolveOverviewWidgets(undefined), [...DEFAULT_OVERVIEW_WIDGETS]);
+  assert.deepEqual(resolveOverviewWidgets({}), [...DEFAULT_OVERVIEW_WIDGETS]);
+  assert.deepEqual(
+    resolveOverviewWidgets({
+      overview: { widgets: ['dns_outcomes', 'unknown_widget', 'kpi_strip', 'dns_outcomes'] },
+    }),
+    ['dns_outcomes', 'kpi_strip'],
+  );
+  // Saving the exact default layout deletes `overview` so defaults are never copied into config.
+  assert.deepEqual(
+    buildOverviewPagesPatch({ debug: { widgets: ['frames'] }, overview: { widgets: ['kpi_strip'] } }, DEFAULT_OVERVIEW_WIDGETS),
+    { debug: { widgets: ['frames'] } },
+  );
+  // Saving a customized order persists only the user's ordered IDs.
+  assert.deepEqual(
+    buildOverviewPagesPatch({}, ['kpi_strip', 'top_traffic_hosts']),
+    { overview: { widgets: ['kpi_strip', 'top_traffic_hosts'] } },
+  );
+});
+
+test('overview widget metrics compute outbound/DNS distributions, traffic rankings, latency spread, and sparklines', () => {
+  const conns = [
+    { flowId: '1', network: 'tcp', destination: 'a.com:443', targetHost: 'a.com', processName: 'chrome.exe', outboundTag: 'Proxy', bytesUp: 100, bytesDown: 900, selectionChain: [], relayChain: [] },
+    { flowId: '2', network: 'tcp', destination: 'b.com:443', targetHost: 'b.com', processName: 'chrome.exe', outboundTag: 'Proxy', bytesUp: 50, bytesDown: 150, selectionChain: [], relayChain: [] },
+    { flowId: '3', network: 'tcp', destination: 'c.local:5432', targetHost: 'c.local', processName: 'psql.exe', routeAction: 'direct', bytesUp: 20, bytesDown: 80, selectionChain: [], relayChain: [] },
+  ];
+  const outDist = summarizeOutboundConnections(conns);
+  assert.equal(outDist.total, 3);
+  assert.equal(outDist.slices[0].label, 'Proxy');
+  assert.equal(outDist.slices[0].count, 2);
+  assert.equal(outDist.slices[1].label, 'direct');
+
+  const dnsDist = summarizeDnsOutcomes([
+    { queryId: 1, occurredAtUnixMs: now, origin: 'wire', qname: 'a.com', qtype: 'A', outcome: 'cache_hit', answers: [], latencyMs: 1 },
+    { queryId: 2, occurredAtUnixMs: now, origin: 'wire', qname: 'b.com', qtype: 'A', outcome: 'upstream_answer', answers: ['1.2.3.4'], latencyMs: 12 },
+    { queryId: 3, occurredAtUnixMs: now, origin: 'wire', qname: 'c.bad', qtype: 'A', outcome: 'error', answers: [], latencyMs: 50, error: 'timeout' },
+  ]);
+  assert.equal(dnsDist.total, 3);
+  assert.deepEqual(dnsDist.slices.map((s) => s.key), ['cache_hit', 'upstream_answer', 'error']);
+
+  const hostRank = rankSessionTraffic(conns, 'host');
+  assert.equal(hostRank.totalBytes, 1300);
+  assert.equal(hostRank.items[0].label, 'a.com');
+  const procRank = rankSessionTraffic(conns, 'process');
+  assert.equal(procRank.items[0].label, 'chrome.exe');
+  assert.equal(procRank.items[0].bytes, 1200);
+
+  const spread = buildNodeLatencySpread([
+    { name: 'Auto', kind: 'urltest', selected: 'JP', outbounds: [
+      { tag: 'JP', type: 'vless', alive: true, delayMs: 32, lastCheckedUnixMs: now },
+      { tag: 'US', type: 'vless', alive: true, delayMs: 145, lastCheckedUnixMs: now },
+      { tag: 'Dead', type: 'vless', alive: false, lastCheckedUnixMs: now },
+    ] },
+  ], now, true);
+  assert.equal(spread.fastestMs, 32);
+  assert.equal(spread.slowestMs, 145);
+  assert.equal(spread.unreachableCount, 1);
+  assert.equal(spread.scaleMaxMs, 200);
+
+  assert.equal(buildSparklinePaths([1], 80, 24).line, '');
+  const spark = buildSparklinePaths([10, 20, null, 15, 30], 80, 24);
+  assert.equal((spark.line.match(/M /g) ?? []).length, 2, 'null gaps split path segments');
+});
+
+test('large 17-group 1760-member policy graph builds lazily in O(1) lookups without eager option walk', () => {
+  const leafNodes = Array.from({ length: 105 }, (_, i) => ({
+    tag: `Node-${i + 1}`,
+    alive: true,
+    delayMs: 30 + (i % 90),
+    lastCheckedUnixMs: now - 1000,
+  }));
+  const groups = [
+    {
+      name: 'Auto',
+      kind: 'urltest',
+      selected: 'Node-1',
+      outbounds: leafNodes,
+    },
+    ...Array.from({ length: 16 }, (_, g) => ({
+      name: `Group-${g + 1}`,
+      kind: 'selector',
+      selected: g === 0 ? 'Auto' : `Node-${(g % 20) + 1}`,
+      outbounds: [{ tag: 'Auto' }, ...leafNodes],
+    })),
+  ];
+
+  // Warmup + timed 50 iterations without opening the policy dialog (options stay lazy)
+  buildOverview({ ...baseline(), groups });
+  const t0 = performance.now();
+  let last;
+  for (let i = 0; i < 50; i += 1) {
+    last = buildOverview({ ...baseline(), groups, now: now + i });
+  }
+  const perCallMs = (performance.now() - t0) / 50;
+  assert.ok(perCallMs < 15, `expected buildOverview < 15ms per call for 17 groups / 1760 refs, got ${perCallMs.toFixed(2)}ms`);
+
+  // Lazy options materialize accurately and cache on demand when the dialog reads them
+  const g1 = last.groups.find((g) => g.name === 'Group-1');
+  assert.equal(g1.selectionLabel, 'Auto → Node-1');
+  const opts1 = g1.options;
+  const opts2 = g1.options;
+  assert.equal(opts1, opts2, 'options getter should cache per model instance');
+  assert.equal(opts1.length, 106);
+  assert.equal(opts1[0].label, 'Auto → Node-1 · 30 ms');
+});
+
+test('plugin declarative widgets stay opt-in and gracefully hide when disabled without mutating config', () => {
+  const registered = pluginWidgetMetaList([
+    {
+      plugin_id: 'org.zerodenet.connect.znet-sink',
+      plugin_name: 'Connect',
+      id: 'quota_card',
+      title: '订阅流量配额',
+      description: '展示订阅流量与到期状态',
+      component_id: 'connect',
+      span: 'third',
+      refresh_interval_seconds: 60,
+    },
+  ]);
+  assert.equal(registered.length, 1);
+  const widgetId = pluginOverviewWidgetId('org.zerodenet.connect.znet-sink', 'quota_card');
+  assert.equal(registered[0].id, widgetId);
+  assert.equal(registered[0].defaultVisible, false);
+
+  // Registration alone never auto-places a plugin widget into the default layout.
+  assert.deepEqual(resolveOverviewWidgets(undefined, registered), [...DEFAULT_OVERVIEW_WIDGETS]);
+
+  // Explicit user placement resolves when the plugin is enabled.
+  const pages = buildOverviewPagesPatch(undefined, [...DEFAULT_OVERVIEW_WIDGETS, widgetId]);
+  assert.ok(pages.overview?.widgets?.includes(widgetId));
+  assert.ok(resolveOverviewWidgets(pages, registered).includes(widgetId));
+
+  // If the plugin is later disabled/uninstalled, the widget hides without mutating saved pages.
+  assert.equal(resolveOverviewWidgets(pages, []).includes(widgetId), false);
+  assert.ok(pages.overview?.widgets?.includes(widgetId));
+});
+
+test('presentTrafficObservation separates active foreground recovery, sampling interruption, and core outage', () => {
+  const ready = buildOverview(baseline());
+  const unready = buildOverview({ ...baseline(), connectionAt: 0 });
+
+  // Live fresh sample stays live.
+  assert.deepEqual(presentTrafficObservation(ready, true, now - 1_000, true, now, false, null), {
+    status: 'live',
+    unavailableReason: null,
+    statusLabel: '实时',
+    retainCounters: true,
+  });
+
+  // Active foreground recovery with prior counters retains display without relaxing the 10s expiry contract.
+  assert.equal(trafficUnavailableReason(ready, true, now - 15_000, true, now), '流量采样已过期，等待恢复');
+  assert.deepEqual(presentTrafficObservation(ready, true, now - 15_000, true, now, true, null), {
+    status: 'recovering',
+    unavailableReason: null,
+    statusLabel: '同步中',
+    retainCounters: true,
+  });
+
+  // Active recovery with no prior baseline still avoids inventing zero counters.
+  assert.deepEqual(presentTrafficObservation(ready, true, 0, false, now, true, null), {
+    status: 'recovering',
+    unavailableReason: '正在恢复流量观测…',
+    statusLabel: '恢复中',
+    retainCounters: false,
+  });
+
+  // Once recovery finishes without a fresh sample, the 10s expiry surfaces immediately.
+  assert.deepEqual(presentTrafficObservation(ready, true, now - 15_000, true, now, false, null), {
+    status: 'unavailable',
+    unavailableReason: '流量采样已过期，等待恢复',
+    statusLabel: '待采样',
+    retainCounters: false,
+  });
+
+  // Failed recovery readback surfaces an explicit error instead of hiding sampling failure.
+  assert.deepEqual(presentTrafficObservation(ready, true, now - 15_000, true, now, false, 'IPC timeout'), {
+    status: 'unavailable',
+    unavailableReason: '流量采样恢复失败：IPC timeout',
+    statusLabel: '采样异常',
+    retainCounters: false,
+  });
+
+  // Control-plane/network outage is never masked by recovering=true.
+  assert.deepEqual(presentTrafficObservation(unready, true, now - 15_000, true, now, true, null), {
+    status: 'unavailable',
+    unavailableReason: '内核未就绪，暂停展示实时速率',
+    statusLabel: '未就绪',
+    retainCounters: false,
+  });
+});
+
+test('ForegroundRecovery coalesces visibilitychange + focus bursts, skips fresh switches, and detects sleep/wake jumps', async () => {
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  let currentNow = 100_000;
+  let stale = true;
+  let recoverCalls = 0;
+  let releaseRecover = null;
+  let settledReasons = [];
+
+  globalThis.document = {
+    visibilityState: 'visible',
+    addEventListener(type, fn) { docListeners.set(type, fn); },
+    removeEventListener(type, fn) { if (docListeners.get(type) === fn) docListeners.delete(type); },
+  };
+  globalThis.window = {
+    addEventListener(type, fn) { winListeners.set(type, fn); },
+    removeEventListener(type, fn) { if (winListeners.get(type) === fn) winListeners.delete(type); },
+  };
+
+  const coordinator = new ForegroundRecovery({
+    now: () => currentNow,
+    minCooldownMs: 1_500,
+    wakeCheckIntervalMs: 0,
+    shouldRecover: (reason) => reason === 'wake' || stale,
+    recover: async () => {
+      recoverCalls += 1;
+      await new Promise((resolve) => { releaseRecover = resolve; });
+      stale = false;
+    },
+  });
+  const unsub = coordinator.onSettled((reason) => settledReasons.push(reason));
+
+  try {
+    coordinator.start();
+
+    // Stage Manager / desktop switch emits visibilitychange + focus in rapid succession:
+    // both must coalesce into ONE single recovery flight.
+    docListeners.get('visibilitychange')();
+    winListeners.get('focus')();
+    assert.equal(recoverCalls, 1);
+    assert.equal(coordinator.isRecovering, true);
+
+    releaseRecover();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(coordinator.isRecovering, false);
+    assert.deepEqual(settledReasons, ['visibility']);
+
+    // Switching focus again right away while data is fresh performs zero redundant IPC.
+    currentNow += 5_000;
+    winListeners.get('focus')();
+    assert.equal(recoverCalls, 1);
+
+    // After returning from background (stale again) via focus-only (macOS Stage Manager where
+    // visibilityState never flipped to hidden), focus triggers recovery once.
+    stale = true;
+    currentNow += 15_000;
+    winListeners.get('focus')();
+    assert.equal(recoverCalls, 2);
+    releaseRecover();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(coordinator.isRecovering, false);
+
+    // Explicit wake trigger bypasses cooldown and recovers even if recently completed.
+    currentNow += 200;
+    const wakePromise = coordinator.trigger('wake');
+    assert.equal(recoverCalls, 3);
+    releaseRecover();
+    await wakePromise;
+  } finally {
+    unsub();
+    coordinator.stop();
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
+  }
 });

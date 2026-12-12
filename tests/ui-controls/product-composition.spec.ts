@@ -22,11 +22,12 @@ test('node browsing and selection survive manual probe trimming', async ({page})
   await page.goto('/?panel=nodes', {waitUntil:'domcontentloaded',timeout:60_000});
   // Selection belongs to an explicit selector, not the readonly inventory.
   await page.locator('.group-item').filter({has:page.locator('.group-name').getByText('proxy',{exact:true})}).click();
-  const card = (tag: string) => page.locator('.grid-card').filter({has:page.locator('.grid-card-name').getByText(tag,{exact:true})});
+  const cardWrap = (tag: string) => page.locator('.grid-card-wrap').filter({has:page.locator('.grid-card-name').getByText(tag,{exact:true})});
+  const card = (tag: string) => cardWrap(tag).locator('.grid-card');
   await expect(card('node-a')).toBeVisible();
   await expect(card('node-a')).toBeEnabled();
   await expect(card('node-a').locator('.proto-label')).toHaveText(/^vless$/i);
-  await expect(card('node-a').locator('.grid-delay')).toContainText(/42\s*ms/);
+  await expect(cardWrap('node-a').locator('.grid-delay')).toContainText(/42\s*ms/);
   await expect(page.getByRole('button', {name:'测试全部节点延迟',exact:true})).toHaveCount(enabled ? 1 : 0);
   await expect(page.getByRole('button', {name:'测试 node-a 延迟',exact:true})).toHaveCount(enabled ? 1 : 0);
   await card('node-b').click();

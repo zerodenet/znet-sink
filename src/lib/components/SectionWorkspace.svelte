@@ -70,6 +70,7 @@
     flex-direction: column;
     gap: 2px;
     padding: 14px 8px;
+    overflow-y: auto;
     border-right: 1px solid var(--border);
     background: var(--surface);
   }

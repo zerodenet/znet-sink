@@ -40,3 +40,11 @@ pub(super) fn run_if_requested() -> Option<io::Result<()>> {
         guard.remove()
     })())
 }
+
+pub(super) fn cleanup_target(interface: &str, server: &str) -> io::Result<()> {
+    native::cleanup_target(interface, server)
+}
+
+pub(super) fn cleanup_orphans_on_startup() -> io::Result<()> {
+    native::cleanup_orphans_on_startup()
+}

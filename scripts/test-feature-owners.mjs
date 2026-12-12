@@ -15,7 +15,7 @@ function load(file) {
    if (name === '$lib/services/latest-request-gate.js') return {createLatestRequestGate};
    if (name.startsWith('$lib/')) return load(`${name.slice(5)}${name.endsWith('.js') || name.endsWith('.ts') ? '' : '.ts'}`);
    throw new Error(name);
- }, exports, value=>value);
+ }, exports, Object.assign(value=>value, { raw: value=>value }));
  return exports;
 }
 const {PolicyState}=load('features/policies/state.svelte.ts');
@@ -125,4 +125,17 @@ test('late runtime observation cannot overwrite a later read or disposed probe o
  const pending=deferred();const disposed=new ProbeJobsState(async()=>({}),undefined,undefined,()=>pending.promise);
  const request=disposed.refreshRuntime();disposed.dispose();pending.resolve({draining:7});await request;assert.equal(disposed.runtime,null);
  state.dispose();
+});
+
+test('late policy events retain newer manual recovery; newer failures still apply',async()=>{
+ const group={name:'auto',kind:'url_test',selected:'leaf',outbounds:[{tag:'leaf',alive:true,delayMs:638,lastCheckedUnixMs:2000}]};
+ const state=new PolicyState({...ports,getGuiPolicyGroups:async()=>[group]});
+ await state.refreshPolicyGroups();
+ const event={policyTag:'auto',selected:'leaf',completedAtUnixMs:1500,members:[{tag:'leaf',alive:false,lastCheckedUnixMs:1500}]};
+ state.applyPolicyProbeCompleted(event);
+ assert.equal(state.policyGroups[0].outbounds[0].alive,true);
+ assert.equal(state.policyGroups[0].outbounds[0].delayMs,638);
+ state.applyPolicyProbeCompleted({...event,completedAtUnixMs:3000,members:[{tag:'leaf',alive:false,delayMs:null,lastCheckedUnixMs:3000}]});
+ assert.equal(state.policyGroups[0].outbounds[0].alive,false);
+ assert.equal(state.policyGroups[0].outbounds[0].delayMs,null);
 });

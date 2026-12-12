@@ -17,10 +17,8 @@ pub(super) fn validate_endpoint(row: &Value) -> AppResult<()> {
             return Err(invalid());
         }
     }
-    for key in ["config_revision", "intent_revision", "observed_at_unix_ms"] {
-        if row[key].as_u64().is_none() {
-            return Err(invalid());
-        }
+    if row["observed_at_unix_ms"].as_u64().is_none() {
+        return Err(invalid());
     }
     for key in ["generation", "started_at_unix_ms"] {
         if row.get(key).is_none() || (!row[key].is_null() && row[key].as_u64().is_none()) {

@@ -91,23 +91,29 @@ test('closing read-only inspection permits return while late reply cannot recrea
   ).toContainText('结果待核对');
 });
 
-test('subscription card shows quota, ratio and expiry from upload and download', async ({
+test('managed subscription card shows aggregate quota, ratio, expiry and ownership', async ({
   page,
 }) => {
-  await page.goto('/?panel=subscriptions&mode=usage');
+  await page.goto('/?panel=subscriptions&mode=managed-usage');
 
-  await expect(page.getByText('带额度的订阅', { exact: true })).toBeVisible();
+  await expect(
+    page.getByText('狗梯 / Developer Licenses', { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText('由 Connect 托管', { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText('来源: 狗梯', { exact: true })).toBeVisible();
   await expect(page.getByText(/已用 375 B \/ 总量 1000 B/)).toBeVisible();
   await expect(page.getByText('37.5%', { exact: true })).toBeVisible();
   await expect(page.getByText(/到期:/)).toBeVisible();
   await expect(page.getByText(/剩 \d+ 天/)).toBeVisible();
-  await expect(page.getByRole('button', { name: '同步订阅' })).toBeEnabled();
+  await expect(page.getByRole('button', { name: '前往来源插件' })).toBeEnabled();
 });
 
 test('mounted subscription page refreshes the sync time on background completion', async ({
   page,
 }) => {
-  await page.goto('/?panel=subscriptions&mode=usage');
+  await page.goto('/?panel=subscriptions&mode=managed-usage');
   const syncTime = page.getByText(/^最近成功检查:/);
   await expect(syncTime).toBeVisible();
   const before = await syncTime.textContent();
@@ -117,7 +123,7 @@ test('mounted subscription page refreshes the sync time on background completion
     );
     window.dispatchEvent(
       new CustomEvent('subscriptions:updated', {
-        detail: { subscriptionId: 'usage-source' },
+        detail: { subscriptionId: 'managed-connect' },
       }),
     );
   });

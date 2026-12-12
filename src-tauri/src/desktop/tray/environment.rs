@@ -132,10 +132,16 @@ pub(super) fn proxy_environment_command(host: &str, port: u16, bypass: &[String]
     }
 }
 
+fn read_proxy_endpoint(state: &AppState) -> crate::errors::AppResult<(String, u16, Vec<String>)> {
+    let config = state.get_app_config()?;
+    let bypass = crate::services::bypass::system_proxy_bypass(&config)?;
+    let local = config.system_proxy.local_proxy;
+    Ok((local.host, local.port, bypass))
+}
+
 pub(super) fn tray_copy_proxy_environment(app: &tauri::AppHandle) {
     let state = app.state::<AppState>();
-    let endpoint = crate::configuration::preferences::proxy_settings_for_read(state.inner());
-    if let Ok((host, port, bypass)) = endpoint {
+    if let Ok((host, port, bypass)) = read_proxy_endpoint(state.inner()) {
         let _ = app
             .clipboard()
             .write_text(proxy_environment_command(&host, port, &bypass));
@@ -214,8 +220,7 @@ pub(super) fn tray_open_proxy_terminal(app: tauri::AppHandle) {
         }
         crate::services::file_logger::line("tray: core is ready for terminal");
 
-        let endpoint = crate::configuration::preferences::proxy_settings_for_read(state.inner());
-        let Ok((host, port, bypass)) = endpoint else {
+        let Ok((host, port, bypass)) = read_proxy_endpoint(state.inner()) else {
             crate::services::file_logger::line(
                 "tray: failed to read local proxy endpoint for terminal",
             );

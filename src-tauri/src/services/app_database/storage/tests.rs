@@ -133,18 +133,8 @@ fn quota_failure_rolls_back_entire_batch_and_revocation_blocks_access() {
     ));
 }
 #[test]
-fn version_one_database_is_upgraded_without_changing_existing_metadata() {
+fn v2_database_initializes_schema_and_stores_capability_values() {
     let dir = tempfile::tempdir().unwrap();
-    let connection = Connection::open(database_path(dir.path())).unwrap();
-    connection.execute_batch(SCHEMA_V1).unwrap();
-    connection
-        .execute(
-            "INSERT INTO app_metadata VALUES('legacy_json_imported','1')",
-            [],
-        )
-        .unwrap();
-    connection.pragma_update(None, "user_version", 1).unwrap();
-    drop(connection);
     let manager = Manager::default();
     let a = lease(&manager, "builtin.a");
     change(dir.path(), &a, &[put("retry-state", None, b"{}")])
@@ -156,26 +146,20 @@ fn version_one_database_is_upgraded_without_changing_existing_metadata() {
         connection
             .pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0))
             .unwrap(),
-        5
+        1
     );
-    let recovery_rows: i64 = connection
-        .query_row(
-            "SELECT count(*) FROM ordinary_subscription_recovery",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(recovery_rows, 0);
     assert_eq!(
         connection
-            .query_row(
-                "SELECT value FROM app_metadata WHERE key='legacy_json_imported'",
-                [],
-                |r| r.get::<_, String>(0)
-            )
+            .pragma_query_value(None, "application_id", |r| r.get::<_, i32>(0))
             .unwrap(),
-        "1"
+        0x5A4E_4532
     );
+    let value = get(dir.path(), &a, "retry-state")
+        .unwrap()
+        .take(&a)
+        .unwrap()
+        .unwrap();
+    assert_eq!(value.value, b"{}");
 }
 
 #[test]

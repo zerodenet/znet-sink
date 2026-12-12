@@ -382,6 +382,7 @@ mod tests {
                 source: source.into(),
             }],
             pages: vec![],
+            widgets: vec![],
         };
         package::sign_with_registration(&serde_json::to_vec(&payload).unwrap(), &seed, registration)
             .unwrap()

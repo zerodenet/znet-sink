@@ -185,12 +185,16 @@ export function projectNestedGroupNodes(
     if (!groupsByName.has(node.tag)) return node;
     const effective = resolveEffectiveNode(node.tag, new Set<string>());
     if (!effective || effective.tag === node.tag) return node;
+    if (node.lastObservationSource === 'manual_outbound'
+      && node.lastProbeAt !== undefined
+      && (effective.lastProbeAt === undefined || node.lastProbeAt >= effective.lastProbeAt)) return node;
 
     return {
       ...node,
       delay: effective.delay,
       lastProbeAt: effective.lastProbeAt,
       alive: effective.alive,
+      lastObservationSource: effective.lastObservationSource,
     };
   });
 }

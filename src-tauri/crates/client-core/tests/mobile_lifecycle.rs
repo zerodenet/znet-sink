@@ -134,6 +134,7 @@ fn desktop_commands_are_gated_while_local_drafts_are_available() {
         "gui_tun_enable",
         "gui_disconnect",
         "kernel_install_version",
+        "kernel_switch_executable",
         "platform_open_path",
         "tray_update_status",
     ] {

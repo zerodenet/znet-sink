@@ -1,7 +1,11 @@
 import { listen } from '@tauri-apps/api/event';
 import { proxyConfigSignal } from './proxy-config-signal.svelte';
+import { ruleSetSignal } from './rule-set-signal.svelte';
 
-/** One app-level bridge keeps both layouts current after scheduler/plugin publication. */
+/** App-level bridge keeping views synchronized after scheduler/plugin updates. */
 export function listenConfigurationSources(): Promise<() => void> {
-  return listen('subscriptions:updated', () => proxyConfigSignal.markChanged(true));
+  return listen('proxy-configs:updated', () => {
+    proxyConfigSignal.markChanged(true);
+    ruleSetSignal.markChanged();
+  });
 }

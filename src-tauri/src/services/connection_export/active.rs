@@ -38,11 +38,12 @@ impl Filter {
 }
 fn compatible(raw: &Value) -> AppResult<()> {
     let caps = parsing::parse_capabilities(raw, None);
+    let required_api = u64::from(zero_api::CONTROL_API_VERSION);
     let contracts = caps.contracts.as_ref().is_some_and(|c| {
         c.capabilities.minimum_supported == 1
             && c.capabilities.current >= 1
-            && c.control_api.minimum_supported == 1
-            && c.control_api.current >= 1
+            && c.control_api.minimum_supported <= required_api
+            && c.control_api.current >= required_api
     });
     if !caps.available
         || !contracts
@@ -217,7 +218,7 @@ pub(super) fn runtime_available(native: bool) -> AppResult<()> {
     Ok(())
 }
 pub(super) fn options(state: &AppState) -> AppResult<(CoreIpcOptions, String)> {
-    let core = lock(state.app_config(), "app_config")?.core.clone();
+    let core = state.get_app_config()?.core;
     if core.kernel != "zero" {
         return Err(AppError {
             code: "unsupported",
@@ -289,7 +290,7 @@ pub(super) fn freeze(
         serde_json::to_vec(&filter).map_err(|_| AppError::invalid_argument("活动连接筛选无效"))?,
     );
     let omissions=vec!["活动连接为当前内核一次真实查询的固定快照，随后新增或结束的连接不改变导出材料；不是历史报表。","保留校验后的IP、套接字、域名、连接ID与真实计量；凭据、URL、认证材料、进程及自由文本错误排除。"];
-    let value = json!({"schemaVersion":"znet.redacted-active-connections.v1","createdAtUnixMs":now.to_string(),"observedAtUnixMs":observed.to_string(),"coreInstanceId":lease.identity.core_instance_id,"configRevision":lease.identity.config_revision.to_string(),"filtersFingerprint":fingerprint,"recordLimit":RECORDS,"hasMore":truncated,"source":"authoritative_active_flow_snapshot","omissions":omissions,"records":records});
+    let value = json!({"schemaVersion":"znet.redacted-active-connections.v1","createdAtUnixMs":now.to_string(),"observedAtUnixMs":observed.to_string(),"coreInstanceId":lease.identity.core_instance_id,"filtersFingerprint":fingerprint,"recordLimit":RECORDS,"hasMore":truncated,"source":"authoritative_active_flow_snapshot","omissions":omissions,"records":records});
     let bytes =
         serde_json::to_vec(&value).map_err(|_| AppError::internal("活动连接快照编码失败"))?;
     if bytes.len() > BYTES {
@@ -300,7 +301,7 @@ pub(super) fn freeze(
     let view = ConnectionExportPreview {
         source: "active",
         core_instance_id: Some(lease.identity.core_instance_id.clone()),
-        config_revision: Some(lease.identity.config_revision.to_string()),
+        config_revision: None,
         observed_at_unix_ms: Some(observed.to_string()),
         plan_id: format!(
             "active-export-{now}-{}",

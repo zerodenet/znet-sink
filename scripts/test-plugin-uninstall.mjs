@@ -31,6 +31,8 @@ test('legacy preview-bypass refusal has no TUN coordination, signals, or observa
  new Function('exports','require',source)(service,path=>{
   if(path==='@tauri-apps/api/core')return{invoke:async(command,args)=>{calls.push([command,args]);throw{code:'plugin_uninstall_preview_required'};}};
   if(path==='@tauri-apps/api/event')return{listen:()=>{effects.push('listen');}};
+  if(path==='./proxy-config-signal.svelte')return{proxyConfigSignal:{markChanged:()=>effects.push('profiles')}};
+  if(path==='./rule-set-signal.svelte')return{ruleSetSignal:{markChanged:()=>effects.push('rules')}};
   if(path==='./tun')return{reconcileGuiTunRuntime:async()=>{effects.push('tun');}};
   throw Error(`Unexpected service dependency ${path}`);
  });

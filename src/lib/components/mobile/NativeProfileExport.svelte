@@ -2,11 +2,11 @@
   import { Button } from '$lib/components/ui/button';
   import { Choice } from '$lib/components/ui/choice';
   import * as Dialog from '$lib/components/ui/dialog';
-  import type { ProxyConfigProfile } from '$lib/types/domain';
+  import type { ProxyConfig } from '$lib/types/domain';
   import { getAppErrorMessage } from '$lib/services/core';
   import { exportNativeProfile, documentReceiptMessage, type DocumentDelivery } from '$lib/services/native-documents';
-  let { profile, disabled = false }: { profile: ProxyConfigProfile; disabled?: boolean } = $props();
-  let target = $state<ProxyConfigProfile | null>(null);
+  let { profile, disabled = false }: { profile: ProxyConfig; disabled?: boolean } = $props();
+  let target = $state<ProxyConfig | null>(null);
   let busy = $state(false);
   let message = $state<string | null>(null);
   let confirmed = $state(false);

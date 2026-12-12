@@ -45,6 +45,7 @@ fn marker_path() -> AppResult<PathBuf> {
 // ── Public API ──
 
 mod cleanup;
+pub(crate) mod restart;
 
 /// Clear a stale client proxy on startup; preserve externally changed settings.
 pub fn cleanup_on_startup() {
@@ -79,6 +80,10 @@ pub fn enable_with_guard(host: &str, port: u16) -> AppResult<()> {
 
 pub fn enable_with_guard_and_bypass(host: &str, port: u16, bypass: &[String]) -> AppResult<()> {
     let _operation = OPERATION.lock().unwrap_or_else(|error| error.into_inner());
+    enable_locked(host, port, bypass)
+}
+
+fn enable_locked(host: &str, port: u16, bypass: &[String]) -> AppResult<()> {
     let path = marker_path()?;
 
     // A repeated enable while we still own the current system proxy must be
@@ -152,7 +157,16 @@ pub fn enable_with_guard_and_bypass(host: &str, port: u16, bypass: &[String]) ->
         }
     }
 
-    let backup = system_proxy::capture_backup()?;
+    enable_with_backup(host, port, bypass, system_proxy::capture_backup()?, &path)
+}
+
+fn enable_with_backup(
+    host: &str,
+    port: u16,
+    bypass: &[String],
+    backup: system_proxy::ProxyBackup,
+    path: &PathBuf,
+) -> AppResult<()> {
     // Persist the backup BEFORE touching the system. If the app dies right
     // after this line, cleanup_on_startup still knows which endpoint to clear.
     write_marker(host, port, backup.clone(), bypass)?;
@@ -161,7 +175,7 @@ pub fn enable_with_guard_and_bypass(host: &str, port: u16, bypass: &[String]) ->
             // A single privileged transaction is not started when the user
             // cancels its authorization dialog, so there is nothing to roll
             // back. Retrying here would immediately show a second dialog.
-            remove_marker_file(&path);
+            remove_marker_file(path);
             return Err(error);
         }
         eprintln!(
@@ -169,7 +183,7 @@ pub fn enable_with_guard_and_bypass(host: &str, port: u16, bypass: &[String]) ->
             error
         );
         match system_proxy::restore(&backup) {
-            Ok(_) => remove_marker_file(&path),
+            Ok(_) => remove_marker_file(path),
             Err(restore_error) => {
                 // Keep the marker so a later disable/startup cleanup can retry
                 // cleanup instead of losing ownership evidence.
@@ -194,7 +208,7 @@ pub fn is_enabled_by_guard() -> AppResult<bool> {
     let marker = read_marker(&path).map_err(|error| {
         crate::errors::AppError::internal(format!("failed to read proxy marker: {error}"))
     })?;
-    let status = system_proxy::status()?;
+    let status = system_proxy::status_fresh()?;
     Ok(owns_endpoint(
         status.enabled,
         &status.host,
@@ -215,22 +229,95 @@ pub fn retarget_if_enabled(host: &str, port: u16) -> AppResult<()> {
     let marker = read_marker(&path).map_err(|error| {
         crate::errors::AppError::internal(format!("failed to read proxy marker: {error}"))
     })?;
+    let bypass = marker.bypass.clone();
+    retarget_locked(&path, host, port, &bypass)
+}
+
+/// Update a GUI-owned system proxy's host, port, and bypass list together
+/// without replacing the original user-proxy backup, and verify read-back.
+pub fn retarget_if_enabled_with_bypass(host: &str, port: u16, bypass: &[String]) -> AppResult<()> {
+    let _operation = OPERATION.lock().unwrap_or_else(|error| error.into_inner());
+    let path = marker_path()?;
+    if !path.exists() {
+        return Ok(());
+    }
+    retarget_locked(&path, host, port, bypass)
+}
+
+fn retarget_locked(path: &PathBuf, host: &str, port: u16, bypass: &[String]) -> AppResult<()> {
+    let mut marker = read_marker(path).map_err(|error| {
+        crate::errors::AppError::internal(format!("failed to read proxy marker: {error}"))
+    })?;
     let status = system_proxy::status_fresh()?;
     if !status.enabled || !hosts_match(&status.host, &marker.host) || status.port != marker.port {
         return Ok(());
     }
-    if hosts_match(&marker.host, host) && marker.port == port {
+    let extended = system_proxy::complete_bypass_backup(&mut marker.previous)?;
+    retarget_with_ops(
+        &marker,
+        extended,
+        host,
+        port,
+        bypass,
+        |h, p, prev, b| write_marker(h, p, prev, b),
+        |h, p, b| system_proxy::enable_with_bypass(h, p, b).map(|_| ()),
+        |b| system_proxy::bypass_matches(b),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn retarget_with_ops(
+    marker: &ProxyMarker,
+    backup_extended: bool,
+    host: &str,
+    port: u16,
+    bypass: &[String],
+    mut write: impl FnMut(&str, u16, system_proxy::ProxyBackup, &[String]) -> AppResult<()>,
+    mut apply: impl FnMut(&str, u16, &[String]) -> AppResult<()>,
+    mut matches_bypass: impl FnMut(&[String]) -> AppResult<bool>,
+) -> AppResult<()> {
+    if hosts_match(&marker.host, host)
+        && marker.port == port
+        && marker.bypass == bypass
+        && marker.bypass_version == 1
+        && !backup_extended
+        && matches_bypass(bypass)?
+    {
         return Ok(());
     }
 
-    write_marker(host, port, marker.previous.clone(), &marker.bypass)?;
-    if let Err(error) = system_proxy::enable_with_bypass(host, port, &marker.bypass) {
+    write(host, port, marker.previous.clone(), bypass)?;
+    let applied = apply(host, port, bypass).and_then(|_| {
+        if matches_bypass(bypass)? {
+            Ok(())
+        } else {
+            Err(AppError::internal(
+                "系统代理绕过规则写入后回读校验不一致，未确认生效",
+            ))
+        }
+    });
+    if let Err(error) = applied {
         if error.code == "authorization_cancelled" {
-            let _ = write_marker(&marker.host, marker.port, marker.previous, &marker.bypass);
+            let _ = write(
+                &marker.host,
+                marker.port,
+                marker.previous.clone(),
+                &marker.bypass,
+            );
             return Err(error);
         }
-        let rollback = system_proxy::enable_with_bypass(&marker.host, marker.port, &marker.bypass);
-        let _ = write_marker(&marker.host, marker.port, marker.previous, &marker.bypass);
+        let rollback = apply(&marker.host, marker.port, &marker.bypass);
+        // Only revert the ownership marker when OS rollback actually succeeded.
+        // If rollback failed, keep the marker pointing at the newly written
+        // endpoint so later cleanup/disable can still reclaim the OS proxy.
+        if rollback.is_ok() {
+            let _ = write(
+                &marker.host,
+                marker.port,
+                marker.previous.clone(),
+                &marker.bypass,
+            );
+        }
         if let Err(rollback_error) = rollback {
             return Err(AppError::internal(format!(
                 "failed to retarget guarded system proxy: {}; rollback also failed: {}",

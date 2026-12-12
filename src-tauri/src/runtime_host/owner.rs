@@ -96,11 +96,12 @@ pub(super) struct ManagedCoreProcess {
     pub status: CoreProcessStatus,
     pub endpoint: Option<crate::models::core::CoreEndpoint>,
     pub core_instance_id: Option<String>,
-    pub managed_http_proxy: Option<crate::configuration::preferences::LocalHttpProxyEndpoint>,
+    pub managed_http_proxy: Option<super::LocalHttpProxyEndpoint>,
     pub managed_local_proxy: Option<(String, u16)>,
     pub blocked_managed_proxy_endpoints: BTreeSet<(String, u16)>,
     pub proxy_alive: Arc<AtomicBool>,
     pub dial_gate: Arc<DialGate>,
+    pub legacy_tun_enabled: bool,
 }
 
 /// Snapshot of a managed HTTP proxy suspended right before a live `config.apply`.
@@ -110,7 +111,7 @@ pub(super) struct ManagedCoreProcess {
 pub(crate) struct SuspendedManagedHttpProxy {
     endpoint_path: String,
     core_instance_id: Option<String>,
-    previous_http_proxy: crate::configuration::preferences::LocalHttpProxyEndpoint,
+    previous_http_proxy: super::LocalHttpProxyEndpoint,
     previous_local_proxy: Option<(String, u16)>,
 }
 
@@ -129,15 +130,8 @@ pub(crate) fn is_definite_pre_apply_rejection(error: &AppError) -> bool {
 }
 
 impl ManagedCoreProcess {
-    fn record_blocked_http_endpoint(
-        &mut self,
-        endpoint: Option<crate::configuration::preferences::LocalHttpProxyEndpoint>,
-    ) {
-        if let Some(crate::configuration::preferences::LocalHttpProxyEndpoint::Http {
-            host,
-            port,
-        }) = endpoint
-        {
+    fn record_blocked_http_endpoint(&mut self, endpoint: Option<super::LocalHttpProxyEndpoint>) {
+        if let Some(super::LocalHttpProxyEndpoint::Http { host, port }) = endpoint {
             self.blocked_managed_proxy_endpoints
                 .insert((normalize_proxy_host(&host), port));
         }
@@ -146,17 +140,12 @@ impl ManagedCoreProcess {
     /// Record a newly confirmed active managed HTTP proxy endpoint, marking any
     /// previous distinct HTTP listener as blocked and unblocking the newly
     /// confirmed active listener.
-    pub(super) fn record_active_managed_http_proxy(
-        &mut self,
-        next: crate::configuration::preferences::LocalHttpProxyEndpoint,
-    ) {
+    pub(super) fn record_active_managed_http_proxy(&mut self, next: super::LocalHttpProxyEndpoint) {
         let previous = self.managed_http_proxy.take();
         if previous.as_ref() != Some(&next) {
             self.record_blocked_http_endpoint(previous);
         }
-        if let crate::configuration::preferences::LocalHttpProxyEndpoint::Http { ref host, port } =
-            next
-        {
+        if let super::LocalHttpProxyEndpoint::Http { ref host, port } = next {
             let active_host = normalize_proxy_host(host);
             let active_is_loopback = is_loopback_or_wildcard_host(&active_host);
             self.blocked_managed_proxy_endpoints
@@ -178,14 +167,8 @@ impl ManagedCoreProcess {
     /// mark the current `DialGate` closed, and return it so the caller can call
     /// `close_and_drain()` AFTER releasing `Host::process`.
     pub(super) fn invalidate_and_take_dial_gate(&mut self) -> Arc<DialGate> {
-        self.proxy_alive.store(false, Ordering::SeqCst);
-        let retired = self.managed_http_proxy.take();
-        self.managed_local_proxy = None;
-        self.record_blocked_http_endpoint(retired);
-        self.core_instance_id = None;
-        let old_gate = std::mem::replace(&mut self.dial_gate, DialGate::new_closed());
-        old_gate.close_nonblocking();
-        old_gate
+        self.invalidate_managed_http_proxy();
+        std::mem::replace(&mut self.dial_gate, DialGate::new_closed())
     }
 
     /// Suspend the managed HTTP proxy listener BEFORE sending a live `config.apply`
@@ -198,7 +181,7 @@ impl ManagedCoreProcess {
         &mut self,
     ) -> (
         Arc<DialGate>,
-        Option<crate::configuration::preferences::LocalHttpProxyEndpoint>,
+        Option<super::LocalHttpProxyEndpoint>,
         Option<(String, u16)>,
     ) {
         self.proxy_alive.store(false, Ordering::SeqCst);
@@ -211,7 +194,15 @@ impl ManagedCoreProcess {
     }
 
     pub(super) fn invalidate_managed_http_proxy(&mut self) {
-        let _ = self.invalidate_and_take_dial_gate();
+        // A read-only liveness check may notice the exit before the watchdog.
+        // Close the current gate without forgetting it: lifecycle cleanup
+        // still has to drain readers of this exact gate before restarting.
+        self.proxy_alive.store(false, Ordering::SeqCst);
+        let retired = self.managed_http_proxy.take();
+        self.managed_local_proxy = None;
+        self.record_blocked_http_endpoint(retired);
+        self.core_instance_id = None;
+        self.dial_gate.close_nonblocking();
     }
 }
 
@@ -219,7 +210,7 @@ impl ManagedCoreProcess {
 pub(crate) struct OwnedManagedHttpProxy {
     pub pid: u32,
     pub generation: u64,
-    pub endpoint: crate::configuration::preferences::LocalHttpProxyEndpoint,
+    pub endpoint: super::LocalHttpProxyEndpoint,
     pub proxy_alive: Arc<AtomicBool>,
     pub dial_gate: Arc<DialGate>,
 }
@@ -265,7 +256,7 @@ impl Drop for ManagedCoreProcess {
                 }
             }
         }
-        self.stderr_handle.take().map(|h| h.join());
+        drop(self.stderr_handle.take());
     }
 }
 
@@ -280,6 +271,7 @@ impl Default for ManagedCoreProcess {
             blocked_managed_proxy_endpoints: BTreeSet::new(),
             proxy_alive: Arc::new(AtomicBool::new(false)),
             dial_gate: DialGate::new_closed(),
+            legacy_tun_enabled: false,
             stderr_handle: None,
             status: CoreProcessStatus {
                 state: CoreProcessState::NotStarted,
@@ -318,6 +310,8 @@ pub(crate) struct Host {
     config_apply_lock: tokio::sync::Mutex<()>,
     generation: AtomicU64,
     diagnostics: Mutex<HostSnapshot>,
+    proxy_intent_revision: AtomicU64,
+    tun_disable_revision: AtomicU64,
 }
 impl Host {
     pub(super) fn process(&self) -> &Mutex<ManagedCoreProcess> {
@@ -329,7 +323,7 @@ impl Host {
         child: Child,
         endpoint_path: &str,
         core_instance_id: &str,
-        endpoint: crate::configuration::preferences::LocalHttpProxyEndpoint,
+        endpoint: super::LocalHttpProxyEndpoint,
     ) {
         self.advance_generation();
         let mut process = self.process.lock().unwrap();
@@ -340,9 +334,7 @@ impl Host {
         });
         process.core_instance_id = Some(core_instance_id.into());
         process.managed_local_proxy = match &endpoint {
-            crate::configuration::preferences::LocalHttpProxyEndpoint::Http { host, port } => {
-                Some((host.clone(), *port))
-            }
+            super::LocalHttpProxyEndpoint::Http { host, port } => Some((host.clone(), *port)),
             _ => None,
         };
         process.managed_http_proxy = Some(endpoint);
@@ -457,22 +449,16 @@ impl Host {
             return Some(endpoint);
         }
         match process.managed_http_proxy.as_ref() {
-            Some(crate::configuration::preferences::LocalHttpProxyEndpoint::Http {
-                host,
-                port,
-            }) => Some((host.clone(), *port)),
+            Some(super::LocalHttpProxyEndpoint::Http { host, port }) => Some((host.clone(), *port)),
             _ => None,
         }
     }
 
     /// Return the live HTTP-capable `(host, port)` currently bound by the running
     /// managed child process. Returns `None` for SOCKS5-only, bootstrap, or stopped.
-    #[cfg(not(target_os = "android"))]
     pub(crate) fn running_http_proxy_endpoint(&self) -> Option<(String, u16)> {
         match self.owned_http_proxy()?.endpoint {
-            crate::configuration::preferences::LocalHttpProxyEndpoint::Http { host, port } => {
-                Some((host, port))
-            }
+            super::LocalHttpProxyEndpoint::Http { host, port } => Some((host, port)),
             _ => None,
         }
     }
@@ -489,8 +475,7 @@ impl Host {
         target_endpoint_path: Option<&str>,
         next_config: &serde_json::Value,
     ) -> Option<SuspendedManagedHttpProxy> {
-        let next_endpoint =
-            crate::configuration::preferences::http_endpoint_from_config(next_config);
+        let next_endpoint = super::proxy_listener::http_endpoint(next_config);
         let (gate_to_drain, suspended_snapshot) = {
             let Ok(mut process) = self.process.lock() else {
                 return None;
@@ -644,10 +629,8 @@ impl Host {
                     return false;
                 }
             }
-            let next_endpoint =
-                crate::configuration::preferences::http_endpoint_from_config(config);
-            let next_local = crate::services::proxy_config::extract_local_proxy(config)
-                .map(|endpoint| (endpoint.host, endpoint.port));
+            let next_endpoint = super::proxy_listener::http_endpoint(config);
+            let next_local = super::proxy_listener::local_endpoint(config);
             let old_gate = if process.managed_http_proxy.as_ref() != Some(&next_endpoint) {
                 // Invalidate and rotate the dial gate for any in-flight dialers bound to the old port.
                 process.proxy_alive.store(false, Ordering::SeqCst);
@@ -688,12 +671,10 @@ impl Host {
             path: endpoint_path.into(),
         });
         process.core_instance_id = Some(core_instance_id.into());
-        process.record_active_managed_http_proxy(
-            crate::configuration::preferences::LocalHttpProxyEndpoint::Http {
-                host: host.into(),
-                port,
-            },
-        );
+        process.record_active_managed_http_proxy(super::LocalHttpProxyEndpoint::Http {
+            host: host.into(),
+            port,
+        });
         process.managed_local_proxy = Some((host.into(), port));
         process.proxy_alive = Arc::new(AtomicBool::new(true));
         process.dial_gate = DialGate::new_open();
@@ -720,6 +701,29 @@ impl Host {
             .ok()
             .map(|process| process.status.clone())
     }
+    pub(crate) fn proxy_intent_revision(&self) -> u64 {
+        self.proxy_intent_revision.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn revise_proxy_intent(&self) {
+        self.proxy_intent_revision.fetch_add(1, Ordering::SeqCst);
+    }
+
+    pub(crate) fn tun_disable_revision(&self) -> u64 {
+        self.tun_disable_revision.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn cancel_tun_restore(&self) {
+        self.tun_disable_revision.fetch_add(1, Ordering::SeqCst);
+        self.remember_tun_state(false);
+    }
+
+    pub(crate) fn remember_tun_state(&self, enabled: bool) {
+        if let Ok(mut process) = self.process.lock() {
+            process.legacy_tun_enabled = enabled;
+        }
+    }
+
     pub(crate) fn generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
     }
@@ -753,6 +757,15 @@ impl Host {
             return None;
         }
         Some(self.begin(guard, "monitor", None))
+    }
+    /// Blocking lifecycle acquisition for one-shot crash-recovery steps so a
+    /// momentary transition lock cannot silently skip proxy or TUN restoration.
+    pub(super) fn recovery_operation(&self, generation: u64) -> Option<Operation<'_>> {
+        let guard = self.transition.lock().unwrap_or_else(|e| e.into_inner());
+        if self.generation() != generation || !self.snapshot().desired_running {
+            return None;
+        }
+        Some(self.begin(guard, "recovery", None))
     }
     fn begin<'a>(
         &'a self,

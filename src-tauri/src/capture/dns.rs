@@ -7,7 +7,7 @@ use serde::Serialize;
 use std::{
     io,
     net::{IpAddr, Ipv4Addr},
-    sync::Mutex,
+    sync::{Mutex, RwLock},
 };
 
 mod controller;
@@ -15,7 +15,7 @@ mod controller;
 mod helper;
 mod platform;
 mod preflight;
-pub(crate) use controller::spawn;
+pub(crate) use controller::{spawn, wake};
 #[cfg(test)]
 mod tests;
 
@@ -35,12 +35,31 @@ struct State<G = platform::Guard> {
     guard: Option<G>,
     error: Option<String>,
 }
+#[derive(Clone, Default)]
+struct StateSnapshot {
+    target: Option<Target>,
+    has_guard: bool,
+    error: Option<String>,
+}
 static OWNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static STATE: Mutex<State> = Mutex::new(State {
     target: None,
     guard: None,
     error: None,
 });
+static SNAPSHOT: RwLock<StateSnapshot> = RwLock::new(StateSnapshot {
+    target: None,
+    has_guard: false,
+    error: None,
+});
+
+fn sync_snapshot(state: &State) {
+    if let Ok(mut snap) = SNAPSHOT.write() {
+        snap.target = state.target.clone();
+        snap.has_guard = state.guard.is_some();
+        snap.error = state.error.clone();
+    }
+}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -131,7 +150,9 @@ pub(crate) fn ensure(tun: &GuiTunStatus, pid: u32) -> AppResult<()> {
     let mut state = STATE
         .lock()
         .map_err(|_| AppError::internal("TUN DNS state lock poisoned"))?;
-    transition(&mut state, next, platform::Guard::install)
+    let result = transition(&mut state, next, platform::Guard::install);
+    sync_snapshot(&state);
+    result
 }
 fn transition<G: CaptureGuard>(
     state: &mut State<G>,
@@ -181,16 +202,21 @@ pub(crate) fn release() -> AppResult<()> {
     let mut state = STATE
         .lock()
         .map_err(|_| AppError::internal("TUN DNS state lock poisoned"))?;
-    stop(&mut state)
+    let result = stop(&mut state);
+    sync_snapshot(&state);
+    result
 }
 pub(crate) fn retry_failed() -> AppResult<()> {
     let mut state = STATE
         .lock()
         .map_err(|_| AppError::internal("TUN DNS state lock poisoned"))?;
-    if state.error.is_some() {
-        stop(&mut state)?;
-    }
-    Ok(())
+    let result = if state.error.is_some() {
+        stop(&mut state)
+    } else {
+        Ok(())
+    };
+    sync_snapshot(&state);
+    result
 }
 fn record_failure(tun: &GuiTunStatus, pid: u32, message: String) -> AppResult<()> {
     let mut state = STATE
@@ -203,16 +229,21 @@ fn record_failure(tun: &GuiTunStatus, pid: u32, message: String) -> AppResult<()
         pid,
     });
     state.error = Some(message);
+    sync_snapshot(&state);
     Ok(())
 }
-pub(crate) fn status(tun: &GuiTunStatus) -> Status {
-    let state = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    let applies = state.target.as_ref().is_some_and(|target| {
+fn status_from_fields(
+    tun: &GuiTunStatus,
+    target: Option<&Target>,
+    has_guard: bool,
+    error: Option<&String>,
+) -> Status {
+    let applies = target.is_some_and(|target| {
         (tun.enabled && tun.name.as_deref().unwrap_or_default() == target.interface)
-            || (!tun.enabled && state.error.is_some())
+            || (!tun.enabled && error.is_some())
     });
     Status {
-        state: if applies && state.error.is_some() {
+        state: if applies && error.is_some() {
             "error"
         } else if !OWNED.load(std::sync::atomic::Ordering::Relaxed)
             || !tun.enabled
@@ -220,15 +251,41 @@ pub(crate) fn status(tun: &GuiTunStatus) -> Status {
             || !tun.auto_route
         {
             "inactive"
-        } else if applies && state.guard.is_some() {
+        } else if applies && has_guard {
             "configured"
         } else {
             "pending"
         },
         server: applies
-            .then(|| state.target.as_ref().unwrap().server.clone())
+            .then(|| target.unwrap().server.clone())
             .filter(|s| !s.is_empty()),
-        error: applies.then(|| state.error.clone()).flatten(),
+        error: applies.then(|| error.cloned()).flatten(),
+    }
+}
+pub(crate) fn status(tun: &GuiTunStatus) -> Status {
+    if let Ok(state) = STATE.try_lock() {
+        return status_from_fields(
+            tun,
+            state.target.as_ref(),
+            state.guard.is_some(),
+            state.error.as_ref(),
+        );
+    }
+    let snap = SNAPSHOT.read().map(|s| s.clone()).unwrap_or_default();
+    status_from_fields(
+        tun,
+        snap.target.as_ref(),
+        snap.has_guard,
+        snap.error.as_ref(),
+    )
+}
+
+pub(crate) fn cleanup_orphans_on_startup() {
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    if let Err(error) = helper::cleanup_orphans_on_startup() {
+        crate::services::file_logger::line(&format!(
+            "startup: orphan TUN DNS cleanup failed: {error}"
+        ));
     }
 }
 

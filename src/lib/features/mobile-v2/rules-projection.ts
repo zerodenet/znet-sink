@@ -1,4 +1,4 @@
-import type { ProxyConfigProfile, RuleSetSummary } from '$lib/types/domain';
+import type { BuiltinRuleSet, ProxyConfig, RouteRuleRow, UserRuleSet } from '$lib/types/domain';
 import type { MobileNodeItem, MobilePolicyGroup, MobileProfileItem, MobileRuleItem } from '$lib/features/mobile-v2/demo-data';
 import type { AppIconId } from '$lib/features/mobile-v2/connections-stage';
 import { resolveBrandIconFromName } from '$lib/features/mobile-v2/brand-icons';
@@ -12,6 +12,55 @@ import {
 } from '$lib/features/mobile-v2/helpers';
 
 export type MobileRulePolicy = 'auto' | 'direct' | 'reject' | 'dns' | 'other';
+
+export interface MobileRuleSetMetadata {
+  id: string;
+  name: string;
+  enabled: boolean;
+  builtIn: boolean;
+  action: string;
+  entryCount?: number;
+}
+
+/** Project the canonical libraries and explicit client bindings for display only. */
+export function projectRuleSetMetadata(
+  user: readonly UserRuleSet[],
+  builtins: readonly BuiltinRuleSet[],
+  routes: readonly RouteRuleRow[],
+): MobileRuleSetMetadata[] {
+  const actions = new Map<string, Set<string>>();
+  function visit(condition: unknown, action: string) {
+    if (!isRecord(condition)) return;
+    if (condition.type === 'rule_set' && typeof condition.tag === 'string') {
+      const seen = actions.get(condition.tag) ?? new Set<string>();
+      seen.add(action);
+      actions.set(condition.tag, seen);
+    }
+    for (const key of ['conditions', 'children', 'rules']) {
+      const children = condition[key];
+      if (Array.isArray(children)) for (const child of children) visit(child, action);
+    }
+    if (isRecord(condition.condition)) visit(condition.condition, action);
+  }
+  for (const row of routes) {
+    if (!row.enabled) continue;
+    const action = isRecord(row.rule.action) && typeof row.rule.action.type === 'string'
+      ? row.rule.action.type : 'unconfigured';
+    visit(row.rule.condition, action);
+  }
+  function metadata(id: string, name: string, builtIn: boolean, entryCount?: number | null): MobileRuleSetMetadata {
+    const bound = actions.get(id);
+    const raw = bound?.size === 1 ? [...bound][0] : 'unconfigured';
+    const action = ['route', 'outbound', 'proxy'].includes(raw) ? 'proxy' : raw;
+    return { id, name, builtIn, enabled: Boolean(bound?.size), action,
+      ...(typeof entryCount === 'number' ? { entryCount } : {}) };
+  }
+  return [
+    ...builtins.map(rule => metadata(rule.id, rule.name, true, rule.entryCount)),
+    ...user.map(rule => metadata(rule.tag, rule.name, false, rule.entryCount)),
+  ];
+}
+
 
 export type MobileRuleType =
   | 'DOMAIN'
@@ -425,17 +474,13 @@ interface RuleSetMeta {
 
 function buildRuleSetMetaMap(
   routeRuleSets: unknown,
-  ruleSets: readonly RuleSetSummary[],
+  ruleSets: readonly MobileRuleSetMetadata[],
 ): Map<string, RuleSetMeta> {
   const map = new Map<string, RuleSetMeta>();
-  const byId = new Map<string, RuleSetSummary>();
+  const byId = new Map<string, MobileRuleSetMetadata>();
   for (const rs of ruleSets) {
     const entryCount =
-      typeof rs.artifact?.entryCount === 'number'
-        ? rs.artifact.entryCount
-        : typeof rs.editableRuleCount === 'number' && rs.editableRuleCount > 0
-          ? rs.editableRuleCount
-          : undefined;
+      typeof rs.entryCount === 'number' ? rs.entryCount : undefined;
     byId.set(rs.id, rs);
     map.set(rs.id, { name: rs.name, entryCount, known: true });
     if (rs.name && !map.has(rs.name)) {
@@ -445,11 +490,7 @@ function buildRuleSetMetaMap(
   for (const [tag, known] of Object.entries(KNOWN_BUILTIN_RULE_SET_TAGS)) {
     const matched = byId.get(known.builtinId);
     const entryCount = matched
-      ? typeof matched.artifact?.entryCount === 'number'
-        ? matched.artifact.entryCount
-        : typeof matched.editableRuleCount === 'number' && matched.editableRuleCount > 0
-          ? matched.editableRuleCount
-          : undefined
+      ? typeof matched.entryCount === 'number' ? matched.entryCount : undefined
       : undefined;
     map.set(tag, {
       name: matched?.name || known.name,
@@ -912,10 +953,10 @@ export function formatRuleTypeLabel(type: MobileRuleType): string {
 }
 
 export function mapClientDefaultRuleSets(
-  ruleSets: readonly RuleSetSummary[],
+  ruleSets: readonly MobileRuleSetMetadata[],
 ): BuiltinRuleSetSummaryItem[] {
   return ruleSets.map((rs) => {
-    const action = rs.commonBinding?.action ?? 'unconfigured';
+    const action = rs.action;
     const policy: MobileRulePolicy =
       action === 'direct'
         ? 'direct'
@@ -933,11 +974,7 @@ export function mapClientDefaultRuleSets(
             ? '代理出站'
             : '未绑定';
     const entryCount =
-      typeof rs.artifact?.entryCount === 'number'
-        ? rs.artifact.entryCount
-        : typeof rs.editableRuleCount === 'number' && rs.editableRuleCount > 0
-          ? rs.editableRuleCount
-          : undefined;
+      typeof rs.entryCount === 'number' ? rs.entryCount : undefined;
     return {
       id: rs.id,
       name: rs.name,
@@ -1067,37 +1104,30 @@ export function projectDemoRules(
 }
 
 /**
- * Pure projection of the explicitly active ProxyConfigProfile's real `route.rules`,
+ * Pure projection of the explicitly active ProxyConfig's real `route.rules`,
  * `route.rule_sets`, and `route.final` into Mobile V2 rule rows.
  *
  * Strict guarantees:
- * - Only accepts an explicitly active config (`cfg.active === true`). Never falls back to `configs[0]`.
+ * - Only accepts the explicit application-owned activeConfigId. Never falls back to `configs[0]`.
  * - Reports `profile-unreadable` when an active config lacks valid `content`, never fabricating 0 rules.
  * - Preserves full condition trees & raw expressions (never silently drops nested `and`/`or`/`not` leaves).
  * - Separates explicit rules (`explicitRules`) from `route.final` (`finalRule`).
  * - Generates stable content-derived `ruleKey`s and `snapshotRevision` to prevent silent detail drift.
  */
 export function projectActiveProfileRules(input: {
-  configs: readonly ProxyConfigProfile[];
+  configs: readonly ProxyConfig[];
+  activeConfigId: string | null | undefined;
   activeProfile?: (Pick<MobileProfileItem, 'id' | 'name' | 'preserveRules'> & { active?: boolean }) | null;
-  ruleSets?: readonly RuleSetSummary[];
+  ruleSets?: readonly MobileRuleSetMetadata[];
 }): ActiveProfileRulesProjection {
   const ruleSets = input.ruleSets ?? [];
   const clientDefaultRuleSets = mapClientDefaultRuleSets(ruleSets);
   const hasAnyProfile = input.configs.length > 0;
 
-  // Strictly require an explicitly active config. Never fall back to inactive profiles or configs[0].
-  let activeConfig: ProxyConfigProfile | undefined;
-  if (input.activeProfile && input.activeProfile.active !== false) {
-    const matched = input.configs.find(
-      (cfg) => cfg.id === input.activeProfile!.id && cfg.active === true,
-    );
-    if (matched) activeConfig = matched;
-  }
-  if (!activeConfig) {
-    activeConfig = input.configs.find((cfg) => cfg.active === true);
-  }
-
+  // The application owns the active ID; profile data never selects itself.
+  const activeConfig = typeof input.activeConfigId === 'string'
+    ? input.configs.find(cfg => cfg.id === input.activeConfigId)
+    : undefined;
   if (!activeConfig) {
     return {
       sourceKind: 'no-active-profile',
@@ -1119,11 +1149,11 @@ export function projectActiveProfileRules(input: {
 
   const profileId = activeConfig.id;
   const profileName =
-    input.activeProfile?.id === activeConfig.id
+    input.activeProfile && input.activeProfile.id === activeConfig.id
       ? input.activeProfile.name || activeConfig.name
       : activeConfig.name;
   const preserveRules =
-    input.activeProfile?.id === activeConfig.id &&
+    input.activeProfile && input.activeProfile.id === activeConfig.id &&
     typeof input.activeProfile.preserveRules === 'boolean'
       ? input.activeProfile.preserveRules
       : (activeConfig.preserveRules ?? true);

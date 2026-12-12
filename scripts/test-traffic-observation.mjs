@@ -15,8 +15,8 @@ test('u64, null, zero and all five opaque identities remain distinct',()=>{
  assert.equal(u64('18446744073709551615'),'18446744073709551615');assert.throws(()=>u64(9007199254740992));assert.throws(()=>u64('18446744073709551616'));
  assert.equal(new Set(scopes.map(scopeKey)).size,5);assert.notEqual(scopeKey({kind:'inbound',tag:'x'}),scopeKey({kind:'outbound',tag:'x'}));
  const s=sample();s.planes[0].counters.bytes_down='0';assert.equal(metric(s.planes[0],'bytes_down'),0n);assert.equal(metric(s.planes[0],'errors'),null);assert.equal(metric(s.planes[2],'rx_bytes'),null);
- assert.equal(formatBytes(null),'—');assert.equal(formatBytes(0n),'0 B');assert.equal(snapshot(s).config_revision,'9007199254740993');
- assert.throws(()=>page({core_instance_id:'a',config_revision:'1',registry_revision:'1',sampled_at_unix_ms:'1',scopes:[s],total:1,next_offset:null}));
+ assert.equal(formatBytes(null),'—');assert.equal(formatBytes(0n),'0 B');assert.equal(snapshot(s).sampled_at_monotonic_ns,'9007199254740993000');
+ assert.throws(()=>page({core_instance_id:'a',registry_revision:'1',sampled_at_unix_ms:'1',scopes:[s],total:1,next_offset:null}));
 });
 test('rates use scope monotonic time and epoch, never wall time or other planes',()=>{
  const a=sample();a.planes[0].counters.bytes_down='90071992547409930';let first=observe(undefined,a,true);
@@ -66,8 +66,8 @@ test('capabilities gate old kernels, query-only transport and Admin/reset metric
 });
 test('multi-page inventory echoes exact revision conditions and restarts whole round on conflict',async()=>{
  const g=new FixtureGateway();g.pageLimit=2;g.conflictOnce=true;
- const all=await inventory(g,2,()=>true);assert.equal(all.scopes.length,5);assert.equal(g.queries.filter(q=>q.offset===0).length,2);assert.equal(g.queries[1].expected_config_revision,'9007199254740993');assert.equal(g.queries[1].expected_registry_revision,'1');assert.equal(g.queries.at(-1).expected_registry_revision,'2');
- const bad=new FixtureGateway();bad.page=async()=>({core_instance_id:'a',config_revision:'1',registry_revision:'1',sampled_at_unix_ms:'1',scopes:[],total:17000,next_offset:null});await assert.rejects(()=>inventory(bad,64,()=>true));
+ const all=await inventory(g,2,()=>true);assert.equal(all.scopes.length,5);assert.equal(g.queries.filter(q=>q.offset===0).length,2);assert.equal(g.queries[1].expected_registry_revision,'1');assert.equal(g.queries.at(-1).expected_registry_revision,'2');
+ const bad=new FixtureGateway();bad.page=async()=>({core_instance_id:'a',registry_revision:'1',sampled_at_unix_ms:'1',scopes:[],total:17000,next_offset:null});await assert.rejects(()=>inventory(bad,64,()=>true));
 });
 test('sample pages do not delete scopes; only completed inventory does; partial failure preserves inventory',async()=>{
  const g=new FixtureGateway(),s=await started(g);try{
@@ -87,7 +87,7 @@ test('lost reset acknowledgement queries recovery, keeps new epoch and never res
  const g=new FixtureGateway(),s=await started(g);try{
   const key=scopeKey(scopes[3]);const old=structuredClone(g.rows[3]);g.mode='lost_ack';await s.reset(s.plan([key]));assert.equal(g.commands.length,1);assert.notEqual(s.view.rows[key].snapshot.stats_epoch,old.stats_epoch);assert.match(s.view.result,/不会自动重试/);
   const epoch=s.view.rows[key].snapshot.stats_epoch;
-  g.event({type:'sample',instance:'core-a',payload:{core_instance_id:'core-a',config_revision:old.config_revision,registry_revision:g.registry,sampled_at_unix_ms:old.sampled_at_unix_ms,scopes:[old],total:5,next_offset:null}});
+  g.event({type:'sample',instance:'core-a',payload:{core_instance_id:'core-a',registry_revision:g.registry,sampled_at_unix_ms:old.sampled_at_unix_ms,scopes:[old],total:5,next_offset:null}});
   await flush();assert.equal(s.view.rows[key].snapshot.stats_epoch,epoch);assert.equal(g.commands.length,1);
  }finally{s.dispose();}
 });
@@ -102,7 +102,7 @@ test('period, generation and instance changes query authority; old events and no
 test('inventory membership changes preserve unchanged periods and ignore queued old registry pages',async()=>{
  const g=new FixtureGateway(),s=await started(g);try{
   const key=scopeKey(scopes[0]);s.watch([key]);g.advance();g.push();
-  const oldPage={core_instance_id:'core-a',config_revision:g.rows[0].config_revision,registry_revision:g.registry,sampled_at_unix_ms:g.rows[0].sampled_at_unix_ms,scopes:structuredClone(g.rows),total:g.rows.length,next_offset:null};
+  const oldPage={core_instance_id:'core-a',registry_revision:g.registry,sampled_at_unix_ms:g.rows[0].sampled_at_unix_ms,scopes:structuredClone(g.rows),total:g.rows.length,next_offset:null};
   g.rows.push(sample({kind:'outbound',tag:'added'},5));g.registry='2';g.advance();g.push();await flush();
   assert.equal(s.view.order.length,6);assert.equal(s.view.rows[key].rates['flow.bytes_down'],1000);
   assert(s.view.rows[key].points.slice(1).every(p=>p.values['flow.bytes_down']!==null));
@@ -309,6 +309,6 @@ test('Host discovery opts every page in only after exact capability and never cr
 });
 test('Host event has its own normalized channel and remains an exact Host sample',async()=>{
  const {TrafficStream}=await import('../src/lib/features/traffic/stream.ts');const stream=new TrafficStream(),received=[],statuses=[];
- const host=hostSample();stream.receive({generation:1,event:{eventType:'traffic.hostInterfacesSampled',sourceEventType:'stats.host_interfaces_sampled',sequenceExact:'1',coreInstanceId:'core-a',payload:{kind:'trafficObservation',data:{core_instance_id:'core-a',config_revision:host.config_revision,registry_revision:'1',sampled_at_unix_ms:host.sampled_at_unix_ms,scopes:[host],total:1,next_offset:null}}}},e=>received.push(e),s=>statuses.push(s));
+ const host=hostSample();stream.receive({generation:1,event:{eventType:'traffic.hostInterfacesSampled',sourceEventType:'stats.host_interfaces_sampled',sequenceExact:'1',coreInstanceId:'core-a',payload:{kind:'trafficObservation',data:{core_instance_id:'core-a',registry_revision:'1',sampled_at_unix_ms:host.sampled_at_unix_ms,scopes:[host],total:1,next_offset:null}}}},e=>received.push(e),s=>statuses.push(s));
  assert.equal(received.length,1);assert.equal(received[0].payload.scopes[0].scope.kind,'host_interface');assert.deepEqual(statuses,[]);
 });

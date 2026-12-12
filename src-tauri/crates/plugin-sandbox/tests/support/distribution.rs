@@ -31,6 +31,7 @@ pub fn payload(version: &str, targets: serde_json::Value) -> Payload {
             source: source.into(),
         }],
         pages: Vec::new(),
+        widgets: Vec::new(),
     }
 }
 pub fn signed(payload: &Payload) -> Vec<u8> {

@@ -5,7 +5,6 @@ use gui_lib::services::core_config::snapshot_from_config;
 fn missing_core_executable_is_not_launchable() {
     let snapshot = snapshot_from_config(&AppCoreConfig {
         executable_path: Some(missing_executable()),
-        auto_start: true,
         ..AppCoreConfig::default()
     })
     .unwrap();

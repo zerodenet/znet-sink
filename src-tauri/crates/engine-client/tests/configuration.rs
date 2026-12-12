@@ -16,10 +16,9 @@ impl ConfigBackend for Backend {
         self.result.clone()
     }
 }
-fn id(core: &str, revision: u64) -> RuntimeIdentity {
+fn id(core: &str) -> RuntimeIdentity {
     RuntimeIdentity {
         core_instance_id: core.into(),
-        config_revision: revision,
     }
 }
 fn backend(
@@ -27,18 +26,17 @@ fn backend(
     current: Result<RuntimeIdentity, &'static str>,
 ) -> Backend {
     Backend {
-        identities: Mutex::new([Ok(id("a", 1)), current].into()),
+        identities: Mutex::new([Ok(id("a")), current].into()),
         result,
         calls: Mutex::new(vec![]),
     }
 }
 #[tokio::test]
-async fn only_matching_instance_and_revision_produce_a_commit_receipt() {
+async fn only_matching_instance_produces_a_commit_receipt() {
     for (applied, current, success) in [
-        (id("a", 2), id("a", 2), true),
-        (id("b", 1), id("b", 1), false),
-        (id("a", 2), id("a", 3), false),
-        (id("a", 2), id("b", 2), false),
+        (id("a"), id("a"), true),
+        (id("b"), id("b"), false),
+        (id("a"), id("b"), false),
     ] {
         let b = backend(Ok(applied), Ok(current.clone()));
         match confirm(&b).await {
@@ -58,7 +56,7 @@ async fn only_matching_instance_and_revision_produce_a_commit_receipt() {
 #[tokio::test]
 async fn lost_reply_and_rejection_are_never_replayed() {
     for failure in ["lost_reply", "rejected"] {
-        let b = backend(Err(failure), Ok(id("a", 2)));
+        let b = backend(Err(failure), Ok(id("a")));
         assert!(matches!(
             confirm(&b).await,
             Err(ApplyFailure::Submission(_))
@@ -68,12 +66,12 @@ async fn lost_reply_and_rejection_are_never_replayed() {
 }
 #[tokio::test]
 async fn failed_preflight_never_submits_and_failed_readback_cannot_commit() {
-    let b = backend(Ok(id("a", 2)), Err("offline"));
+    let b = backend(Ok(id("a")), Err("offline"));
     assert!(matches!(
         confirm(&b).await,
         Err(ApplyFailure::Confirmation("offline"))
     ));
-    let b = backend(Ok(id("a", 2)), Ok(id("a", 2)));
+    let b = backend(Ok(id("a")), Ok(id("a")));
     b.identities.lock().unwrap()[0] = Err("offline");
     assert!(matches!(
         confirm(&b).await,

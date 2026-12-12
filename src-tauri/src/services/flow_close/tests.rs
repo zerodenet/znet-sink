@@ -39,13 +39,7 @@ impl Peer {
         let recorded = frames.clone();
         let connections = Arc::new(AtomicUsize::new(0));
         let connected = connections.clone();
-        let state = Arc::new(AppState::with_domain_data(
-            AppConfig::default(),
-            vec![],
-            vec![],
-            vec![],
-            vec![],
-        ));
+        let state = Arc::new(AppState::new(AppConfig::default()));
         let serverstate = state.clone();
         let worker = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
@@ -68,14 +62,14 @@ impl Peer {
                         json!({"ok":false,"error":{"code":"permission_denied","message":"secret-canary-capabilities","path":"/private/canary"}})
                     } else {
                         ok(
-                            json!({"capabilities":{"features":["runtime_snapshot","flow_snapshot"],"permissions":["read"],"contracts":{"capabilities":{"current":1,"minimum_supported":1},"control_api":{"current":1,"minimum_supported":1}}}}),
+                            json!({"capabilities":{"features":["runtime_snapshot","flow_snapshot"],"permissions":["read"],"contracts":{"capabilities":{"current":1,"minimum_supported":1},"control_api":{"current":2,"minimum_supported":2}}}}),
                         )
                     }
                 } else if q.get("runtime").is_some() {
                     if mode == "runtime-denied" {
                         json!({"ok":false,"error":{"code":"permission_denied","message":"secret-canary-runtime"}})
                     } else {
-                        let mut runtime = json!({"core_instance_id":if changed||mode=="identity-before"{OTHER}else{INSTANCE},"config_revision":REV});
+                        let mut runtime = json!({"core_instance_id":if changed||mode=="identity-before"{OTHER}else{INSTANCE}});
                         match mode.as_str() {
                             "numeric-instance" => runtime["core_instance_id"] = json!(7),
                             "boolean-instance" => runtime["core_instance_id"] = json!(true),
@@ -83,11 +77,9 @@ impl Peer {
                             "missing-instance" => {
                                 runtime.as_object_mut().unwrap().remove("core_instance_id");
                             }
-                            "missing-revision" => {
-                                runtime.as_object_mut().unwrap().remove("config_revision");
-                            }
-                            "boolean-revision" => runtime["config_revision"] = json!(true),
-                            "bad-decimal-revision" => runtime["config_revision"] = json!("01"),
+                            "null-instance" => runtime["core_instance_id"] = Value::Null,
+                            "object-instance" => runtime["core_instance_id"] = json!({}),
+                            "array-instance" => runtime["core_instance_id"] = json!([]),
                             _ => {}
                         }
                         ok(json!({"runtime":runtime}))
@@ -148,7 +140,7 @@ impl Peer {
                     panic!("unexpected frame type");
                 };
                 response["id"] = req["id"].clone();
-                response["api_id"] = json!("zero.api.v1");
+                response["api_id"] = json!(zero_api::API_ID);
                 if writeln!(writer, "{response}").is_err() {
                     break;
                 }
@@ -334,8 +326,7 @@ fn late_runtime_or_scope_change_after_real_ack_keeps_unknown_without_replay() {
 #[test]
 fn inventory_is_canonical_lossless_bounded_and_never_uses_default_observation_endpoint() {
     run(async {
-        let state =
-            AppState::with_domain_data(AppConfig::default(), vec![], vec![], vec![], vec![]);
+        let state = AppState::new(AppConfig::default());
         assert_eq!(
             inventory(&state).await.unwrap_err().code,
             "flow_close_unavailable"
@@ -349,7 +340,7 @@ fn inventory_is_canonical_lossless_bounded_and_never_uses_default_observation_en
         assert_eq!(view.targets.len(), 500);
         assert!(view.truncated);
         assert_eq!(view.limit, 500);
-        assert_eq!(view.config_revision, REV.to_string());
+        assert_eq!(view.core_instance_id, INSTANCE);
         assert_eq!(
             view.targets[0].started_at_unix_ms,
             (u64::MAX - 1).to_string()
@@ -446,9 +437,9 @@ fn numeric_boolean_missing_or_blank_runtime_identity_never_grants_inventory_or_p
             "boolean-instance",
             "blank-instance",
             "missing-instance",
-            "missing-revision",
-            "boolean-revision",
-            "bad-decimal-revision",
+            "null-instance",
+            "object-instance",
+            "array-instance",
         ] {
             let peer = Peer::new(1);
             peer.set(mode);
@@ -476,8 +467,7 @@ fn actual_inventory_permission_and_transport_errors_never_return_raw_messages_or
             assert!(!serde_json::to_string(&error).unwrap().contains("canary"));
             assert!(peer.commands().is_empty());
         }
-        let state =
-            AppState::with_domain_data(AppConfig::default(), vec![], vec![], vec![], vec![]);
+        let state = AppState::new(AppConfig::default());
         state.observations().begin(znet_engine_client::Binding {
             endpoint: crate::models::core::CoreEndpoint {
                 transport: "unix-socket",

@@ -1,5 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { proxyConfigSignal } from './proxy-config-signal.svelte';
+import { ruleSetSignal } from './rule-set-signal.svelte';
 export interface PluginPermission { capability: string; scope: string }
 export type PluginSdkMethod =
   | 'storage_get' | 'storage_put' | 'storage_delete' | 'storage_list' | 'storage_export' | 'storage_clear' | 'storage_migrate'
@@ -10,7 +12,8 @@ export type PluginSdkMethod =
   | 'persistent_secret_get' | 'persistent_secret_put' | 'persistent_secret_delete'
   | 'crypto_key_generate' | 'crypto_sign' | 'crypto_verify' | 'crypto_digest'
   | 'crypto_hpke_key_generate' | 'crypto_hpke_seal' | 'crypto_hpke_open'
-  | 'protected_load';
+  | 'subscription_apply' | 'subscription_metadata_update' | 'subscription_sync_complete' | 'subscription_remove' | 'protected_load'
+  | 'runtime_status_read';
 export interface PluginSdkBudget { timeout_ms?: number; max_result_bytes?: number }
 export interface PluginSdkCall { version: 1; request: PluginPermission; method: PluginSdkMethod; budget?: PluginSdkBudget; arguments?: unknown }
 export interface PluginSdkReply<T = unknown> {
@@ -24,6 +27,7 @@ export interface PluginPlatform {
   generation: string; executionAllowed: boolean; externalInstallationAllowed: boolean;
   isolation: 'bounded-in-process-interpreter'; reason: string | null;
   secureStorageAdapter?: boolean;
+  taskScheduling?: { mode: 'foreground-only' | 'android-job-scheduler'; state: 'available' | 'deferred'; reason: string };
 }
 export interface PluginConfigurationOption { value: string; label: string }
 export interface PluginConfigurationField {
@@ -42,8 +46,35 @@ export interface PluginComponent {
   permissions: Array<{ request: PluginPermission; required: boolean; supported: boolean; granted: boolean; unsupported_reason?: string }>;
   configuration: PluginConfiguration | null;
 }
+export type PluginWidgetSpan = 'third' | 'full';
+export type PluginWidgetTone = 'neutral' | 'success' | 'warning' | 'danger';
+export interface PluginWidgetMetric { label: string; value: string; tone?: PluginWidgetTone }
+export interface PluginWidgetProgress { label?: string; percent: number; detail?: string; tone?: PluginWidgetTone }
+export interface PluginWidgetRow { label: string; value: string; tone?: PluginWidgetTone }
+export interface PluginWidgetAction { label: string; pageId: string; route: string; reference?: string }
+export interface PluginWidgetData {
+  title: string;
+  subtitle?: string;
+  statusLabel?: string;
+  statusTone?: PluginWidgetTone;
+  metrics?: PluginWidgetMetric[];
+  progress?: PluginWidgetProgress;
+  rows?: PluginWidgetRow[];
+  updatedAtUnixMs?: number;
+  action?: PluginWidgetAction;
+}
+export interface PluginWidgetView {
+  plugin_id: string;
+  plugin_name: string;
+  id: string;
+  title: string;
+  description: string;
+  component_id: string;
+  span: PluginWidgetSpan;
+  refresh_interval_seconds?: number;
+}
 export interface PluginPage { plugin_id: string; id: string; title: string; kind: 'management' }
-export interface PluginSnapshot { checked: boolean; components: PluginComponent[]; pages?: PluginPage[]; notices: string[]; platform?: PluginPlatform }
+export interface PluginSnapshot { checked: boolean; components: PluginComponent[]; pages?: PluginPage[]; widgets?: PluginWidgetView[]; notices: string[]; platform?: PluginPlatform }
 export interface PluginListing {
   product_id?: string; id: string; name: string; description: string; publisher: { id: string }; repository: string;
   surfaces?: string[]; capabilities?: string[];
@@ -99,6 +130,7 @@ export const pluginApi = {
   },
   run: (review: PluginReview) => invoke<unknown>('plugins_run', { review }),
   invoke: (pluginId: string, componentId: string, action: string, payload: unknown) => invoke<unknown>('plugins_invoke', { pluginId, componentId, action, payload }),
+  renderWidget: (pluginId: string, widgetId: string) => invoke<PluginWidgetData>('plugins_widget_render', { pluginId, widgetId }),
   sdk: <T>(pluginId: string, componentId: string, call: PluginSdkCall) => invoke<PluginSdkReply<T>>('plugins_sdk_call', { pluginId, componentId, call }),
   protectedLoad: <T>(pluginId: string, componentId: string, call: PluginSdkCall) => invoke<PluginSdkReply<T>>('plugins_protected_load', { pluginId, componentId, call }),
   // Legacy calls remain subject to the host's mandatory fixed preview gate.
@@ -115,6 +147,10 @@ export const pluginUninstallApi: import('$lib/features/plugin-uninstall/types').
 };
 /** Refresh observations after partial/unknown cleanup; no runtime reconciliation or writes. */
 export async function readPluginUninstallObservations(): Promise<PluginSnapshot | null> {
-  const [snapshot] = await Promise.allSettled([pluginApi.snapshot()]);
+  proxyConfigSignal.markChanged(true);
+  ruleSetSignal.markChanged();
+  const [snapshot] = await Promise.allSettled([
+    pluginApi.snapshot(), invoke('gui_tun_status'),
+  ]);
   return snapshot.status === 'fulfilled' ? snapshot.value : null;
 }

@@ -23,7 +23,6 @@ export class CaptureLedger {
     if (up === null || down === null) { this.baseline = undefined; return; }
     const before = this.baseline;
     const samePeriod = before?.core_instance_id === snapshot.core_instance_id
-      && before.config_revision === snapshot.config_revision
       && before.stats_epoch === snapshot.stats_epoch && before.generation === snapshot.generation;
     const monotonic = before && BigInt(snapshot.sampled_at_monotonic_ns) > BigInt(before.sampled_at_monotonic_ns);
     if (samePeriod && monotonic) {

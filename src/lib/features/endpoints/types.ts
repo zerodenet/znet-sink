@@ -3,6 +3,16 @@ import type { GuiZeroCapabilities } from '$lib/types/gui-api';
 
 // Public Zero V1 payloads retain their wire names; endpoint IDs are opaque.
 export interface EndpointDirections { inbound: boolean; outbound: boolean }
+export interface EndpointRecovery {
+  network_generation: number;
+  reconciled_network_generation?: number | null;
+  phase: 'recovering' | 'retrying' | 'recovered' | string;
+  reason?: string | null;
+  observed_at_unix_ms: number;
+  retry_after_ms?: number | null;
+  error?: string | null;
+}
+
 export interface NetworkEndpoint {
   endpoint_id: string;
   tag: string;
@@ -27,12 +37,11 @@ export interface NetworkEndpoint {
   health: 'unknown' | 'healthy' | 'degraded';
   state_source: 'config' | 'runtime_override';
   core_instance_id: string;
-  config_revision: number;
-  intent_revision: number;
   generation: number | null;
   observed_at_unix_ms: number;
   started_at_unix_ms: number | null;
   counters: Record<string, number | null>;
+  recovery?: EndpointRecovery | null;
   last_error: { code?: string; message: string; cause?: string } | null;
 }
 export interface EndpointCatalog {
@@ -52,8 +61,8 @@ export type EndpointAction =
   | { operation: 'restart' }
   | { operation: 'clear_overrides' };
 export interface EndpointControl {
-  profileId: string; configRevision: number; endpointId: string; coreInstanceId: string;
-  expectedIntentRevision: number; action: EndpointAction;
+  profileId: string; endpointId: string; coreInstanceId: string;
+  action: EndpointAction;
 }
 export interface EndpointGateway {
   catalog(): Promise<EndpointCatalog>;
@@ -69,4 +78,4 @@ export interface RestorationTarget { bindingId:string; endpointId:string; profil
 export interface RestorationPlan { planId:string; target:RestorationTarget; sourceDigest:string; sourceUpdatedAtUnixMs:string; previousEffectiveDigest:string; effectiveDigest:string; removedFields:string[]; runtimeAvailable:boolean; impact:string; clientScope:ClientScope; createdAtUnixMs:string; expiresAtUnixMs:string }
 export type RestoreMode='save_pending'|'apply_runtime';
 export type RestorePhase='prepared'|'saved_pending'|'applying'|'applied'|'clearing'|'runtime_confirmed'|'confirmed'|'result_unknown'|'rejected';
-export interface RestorationReceipt { operationId:string; target:RestorationTarget; phase:RestorePhase; localSaved:boolean; runtimeConfirmed:boolean; applyIdentity:{coreInstanceId:string;configRevision:string}|null; endpoint:Partial<NetworkEndpoint>|null; message:string }
+export interface RestorationReceipt { operationId:string; target:RestorationTarget; phase:RestorePhase; localSaved:boolean; runtimeConfirmed:boolean; applyIdentity:{coreInstanceId:string}|null; endpoint:Partial<NetworkEndpoint>|null; message:string }

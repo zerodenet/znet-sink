@@ -53,6 +53,8 @@ where
 {
     let deadline = tokio::time::Instant::now() + timeout;
     let mut submitted = false;
+    let mut unhealthy_since: Option<tokio::time::Instant> = None;
+    const UNHEALTHY_SETTLE_LIMIT: Duration = Duration::from_secs(8);
     loop {
         let result = query().await;
         let error = match result {
@@ -62,16 +64,31 @@ where
                     "the current Zero runtime does not support TUN",
                 ));
             }
+            Ok(status) if status.enabled && !status.healthy => {
+                let since = *unhealthy_since.get_or_insert_with(tokio::time::Instant::now);
+                if since.elapsed() >= UNHEALTHY_SETTLE_LIMIT {
+                    return Err(unconfirmed_timeout(timeout));
+                }
+                None
+            }
             Ok(status) if !status.enabled && !submitted => {
+                unhealthy_since = None;
                 submitted = true;
                 match enable().await {
                     Ok(status) if status.enabled && status.healthy => return Ok(()),
+                    Ok(status) if status.enabled && !status.healthy => {
+                        unhealthy_since.get_or_insert_with(tokio::time::Instant::now);
+                        None
+                    }
                     Err(error) if !transient(&error) => return Err(error),
                     Err(error) => Some(error),
                     Ok(_) => None,
                 }
             }
-            Ok(_) => None,
+            Ok(_) => {
+                unhealthy_since = None;
+                None
+            }
             Err(error) if !transient(&error) => return Err(error),
             Err(error) => Some(error),
         };

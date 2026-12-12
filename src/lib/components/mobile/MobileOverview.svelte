@@ -10,9 +10,10 @@
   import { displayRate } from '$lib/features/traffic/presentation';
   import { scopeKey } from '$lib/features/traffic/types';
   import { guiState } from '$lib/services/gui-state.svelte';
-  import { listProxyConfigs, type ProxyConfigProfile } from '$lib/services/config';
+  import { listProxyConfigs } from '$lib/services/config';
   import { proxyConfigSignal } from '$lib/services/proxy-config-signal.svelte';
-  import { getAppErrorMessage, getClientCoreSnapshot, getNodeScreenSnapshot } from '$lib/services/core';
+  import { getAppConfig, getAppErrorMessage, getClientCoreSnapshot, getNodeScreenSnapshot } from '$lib/services/core';
+  import type { ProxyConfig } from '$lib/types/domain';
   import type { ClientScope, NodeScreenSnapshot } from '$lib/types/gui-api';
   import { getMobileLocationSnapshot } from '$lib/features/mobile/location-client';
   import { locateNodeChain, sameLocationRead, type MobileLocationSnapshot } from '$lib/features/mobile/location';
@@ -31,7 +32,8 @@
   let nodeSnapshot = $state<NodeScreenSnapshot | null>(null);
   let locating = $state(false);
   let locationRequest = 0;
-  let profiles = $state<ProxyConfigProfile[]>([]);
+  let profiles = $state<ProxyConfig[]>([]);
+  let activeConfigId = $state<string | null>(null);
   let loadError = $state<string | null>(null);
   let feedback = $state<string | null>(null);
   let loading = $state(true);
@@ -48,12 +50,12 @@
 
   const row = $derived(view.rows[scopeKey({ kind: 'global' })]);
   const counters = $derived(overviewCounters(row));
-  const activeProfile = $derived(profiles.find(profile => profile.active));
+  const activeProfile = $derived(profiles.find(profile => profile.id === activeConfigId));
   const runtimeFresh = $derived(!guiState.connectionError && guiState.connectionUpdatedAt > 0 && now - guiState.connectionUpdatedAt <= 15_000);
   const ready = $derived(runtimeFresh && guiState.connection?.coreAvailable === true);
-  const modes = $derived(view.discovery?.capabilities.contracts?.controlApi?.minimumSupported === 1 && ready && clientScope?.profileId === activeProfile?.id ? guiState.proxyMode?.availableModes ?? [] : []);
+  const modes = $derived((view.discovery?.capabilities.contracts?.controlApi?.current ?? 0) >= 2 && ready && clientScope?.profileId === activeProfile?.id ? guiState.proxyMode?.availableModes ?? [] : []);
   const sampled = $derived(!!row && !view.stale && !view.error && now - row.seenAt <= 10_000);
-  const scope = $derived(JSON.stringify([activeProfile?.id, row?.snapshot.core_instance_id, row?.snapshot.config_revision, clientScope, locationSnapshot?.binding?.binding]));
+  const scope = $derived(JSON.stringify([activeProfile?.id, row?.snapshot.core_instance_id, clientScope, locationSnapshot?.binding?.binding]));
   const sessionTotal = $derived(session.up === null || session.down === null ? null : session.up + session.down);
   const share = $derived(trafficShare(session.up, session.down));
   const sampleTime = $derived(row && Number.isSafeInteger(Number(row.snapshot.sampled_at_unix_ms)) && Number(row.snapshot.sampled_at_unix_ms) <= 8.64e15 ? new Date(Number(row.snapshot.sampled_at_unix_ms)).toLocaleString() : '未提供');
@@ -67,7 +69,7 @@
     loading = true;
     let before: MobileLocationSnapshot | null = null;
     try { before = await getMobileLocationSnapshot(); } catch { /* Other read-only panels remain available. */ }
-    const results = await Promise.allSettled([getMobilePlatformSnapshot(), listProxyConfigs(), getClientCoreSnapshot(), getNodeScreenSnapshot()]);
+    const results = await Promise.allSettled([getMobilePlatformSnapshot(), listProxyConfigs(), getClientCoreSnapshot(), getNodeScreenSnapshot(), getAppConfig()]);
     let after: MobileLocationSnapshot | null = null;
     try { after = await getMobileLocationSnapshot(); } catch { /* Unconfirmed identities never authorize a shortcut. */ }
     if (!alive || request !== id) return;
@@ -75,6 +77,7 @@
     if (results[1].status === 'fulfilled') profiles = results[1].value;
     if (results[2].status === 'fulfilled') clientScope = results[2].value.scope;
     else clientScope = null;
+    if (results[4].status === 'fulfilled') activeConfigId = results[4].value.activeProxyConfigId;
     locationSnapshot = before && after && sameLocationRead(before, after) ? after : null;
     nodeSnapshot = results[3].status === 'fulfilled' && locationSnapshot?.binding ? results[3].value : null;
     loadError = results.filter(result => result.status === 'rejected').map(result => getAppErrorMessage((result as PromiseRejectedResult).reason, '状态读取失败')).join('；') || null;

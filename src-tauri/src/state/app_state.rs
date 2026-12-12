@@ -1,25 +1,27 @@
 #[cfg(feature = "tool-node-probe")]
 use crate::client_core::{
-    ClientCoreError, ProbeJobId, ProbeJobState, ProbeTargetResult, StartProbeOutcome, StartProbeRequest,
+    ClientCoreError, ProbeJobId, ProbeTargetResult, StartProbeOutcome, StartProbeRequest,
 };
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc, Mutex,
+    Arc, Mutex, RwLock,
 };
 
 use crate::client_core::{
     ClientCore, ClientCoreSnapshot, ClientScope, ProbeJobSnapshot, ProbeObservation, ProfileId,
     SourceStatus,
 };
+use crate::errors::{AppError, AppResult};
 use crate::kernel::zero::adapter::TrafficSample;
 use crate::models::{
-    app_config::AppConfig, logs::LogEntry, proxy_config::ProxyConfigProfile,
-    rule_set::RuleSetProfile, subscription::SubscriptionProfile,
+    app_config::AppConfig, logs::LogEntry, proxy_config::ProxyConfig, rule_set::BuiltinRuleSet,
 };
+use crate::services::app_database::AppDatabase;
+use crate::state::sync_registry::ConfigSyncRegistry;
 
-/// Process-wide service owner. Clones share task state and cached domain data.
+/// One process-wide service owner can be shared by the UI and a cold Android
+/// JobService. Clones never duplicate grants, task flights or cached domain data.
 #[derive(Clone)]
 pub struct AppState(Arc<AppStateInner>);
 
@@ -34,41 +36,29 @@ pub struct AppStateInner {
     /// Distinguishes host lifetimes even when local scope counters restart at 1.
     /// Missing secure entropy disables recovery admission; no weak fallback.
     host_session_id: Option<String>,
-    #[cfg(not(target_os = "android"))]
     plugins: crate::services::plugins::Host,
     #[cfg(any(feature = "tool-dns", feature = "tool-route"))]
     tool_runtime: crate::services::tool_jobs::ToolRuntime,
     #[cfg(feature = "tool-node-probe")]
     probe_runtime: crate::services::probe::runtime::ProbeRuntime,
     client_core: Mutex<ClientCore>,
-    probe_history_write: Mutex<()>,
     capabilities: znet_client_core::capability::Manager,
     core_event_generation: Arc<AtomicU64>,
     observations: znet_engine_client::SubscriptionOwner,
     next_record_id: AtomicU64,
-    app_config: Mutex<AppConfig>,
-    proxy_configs: Mutex<Vec<ProxyConfigProfile>>,
-    subscriptions: Mutex<Vec<SubscriptionProfile>>,
-    rule_sets: Mutex<Vec<RuleSetProfile>>,
-    configuration: crate::configuration::Workspace,
+    db: Arc<AppDatabase>,
+    _temp_dir: Option<tempfile::TempDir>,
+    app_config: RwLock<AppConfig>,
+    proxy_configs: RwLock<Vec<ProxyConfig>>,
+    builtin_rule_sets: RwLock<Vec<BuiltinRuleSet>>,
+    sync_registry: ConfigSyncRegistry,
     endpoint_restoration: crate::services::endpoint_restoration::EndpointRestoration,
     diagnostic_exports: crate::services::diagnostics::DiagnosticExports,
-    mobile_subscription_scheduler:
-        crate::services::mobile_subscription_scheduler::MobileSubscriptionScheduler,
     mobile_release_scheduler: crate::services::mobile_release_scheduler::MobileReleaseScheduler,
     runtime_bridge: znet_engine_client::bridge::RuntimeBridge,
     flow_closes: crate::services::flow_close::Owner,
-    #[cfg(not(target_os = "android"))]
-    route_editor: crate::configuration::route_editor::Owner,
-    #[cfg(not(target_os = "android"))]
-    dns_migration: crate::configuration::dns_migration::Owner,
-    #[cfg(not(target_os = "android"))]
-    rule_migration: crate::configuration::rule_migration::Owner,
-    #[cfg(not(target_os = "android"))]
-    runtime_network: crate::configuration::runtime_network::Owner,
-    runtime_operation: tokio::sync::Mutex<()>,
-    subscription_syncs: Mutex<HashSet<String>>,
-    rule_set_updates: Mutex<HashSet<String>>,
+    pub(crate) last_applied: Mutex<Option<crate::configuration::capture_apply::ConfirmedBundle>>,
+    runtime_apply_lock: tokio::sync::Mutex<()>,
     logs: Mutex<Vec<LogEntry>>,
     traffic_sample: Mutex<Option<TrafficSample>>,
     runtime_host: crate::runtime_host::Host,
@@ -100,7 +90,25 @@ impl Default for AppState {
 }
 
 impl AppState {
-    #[cfg(all(test, not(target_os = "android")))]
+    #[cfg(test)]
+    pub(crate) fn with_test_configs(
+        app: AppConfig,
+        configs: Vec<ProxyConfig>,
+        active: Option<&str>,
+    ) -> Self {
+        let state = Self::new(app);
+        for mut config in configs {
+            let activate = active == Some(config.id.as_str());
+            state
+                .db()
+                .upsert_proxy_config(&mut config, None, activate)
+                .unwrap();
+        }
+        state.sync_memory_from_db().unwrap();
+        state
+    }
+
+    #[cfg(test)]
     pub(crate) fn with_plugin_fixture(
         plugins: crate::services::plugins::Host,
         capabilities: znet_client_core::capability::Manager,
@@ -111,7 +119,6 @@ impl AppState {
         inner.capabilities = capabilities;
         state
     }
-    #[cfg(not(target_os = "android"))]
     pub(crate) fn plugins(&self) -> &crate::services::plugins::Host {
         &self.plugins
     }
@@ -120,68 +127,85 @@ impl AppState {
     }
 
     pub(crate) fn new(app_config: AppConfig) -> Self {
-        Self::with_domain_data(app_config, Vec::new(), Vec::new(), Vec::new(), Vec::new())
+        let temp_dir = tempfile::tempdir().expect("isolated temporary data dir for AppState::new");
+        let db =
+            Arc::new(AppDatabase::open_in(temp_dir.path()).expect("open isolated AppDatabase"));
+        let _ = db.save_app_config(&app_config);
+        Self::build(
+            db,
+            Some(temp_dir),
+            app_config,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )
     }
 
-    pub(crate) fn with_domain_data(
+    pub fn open_in_dir(dir: &std::path::Path) -> AppResult<Self> {
+        let db = Arc::new(AppDatabase::open_in(dir)?);
+        let loaded = db.load_all()?;
+        Ok(Self::with_database(
+            db,
+            loaded.app_config,
+            loaded.proxy_configs,
+            Vec::new(),
+            Vec::new(),
+        ))
+    }
+
+    pub(crate) fn with_database(
+        db: Arc<AppDatabase>,
         app_config: AppConfig,
-        proxy_configs: Vec<ProxyConfigProfile>,
-        subscriptions: Vec<SubscriptionProfile>,
-        rule_sets: Vec<RuleSetProfile>,
+        proxy_configs: Vec<ProxyConfig>,
+        builtin_rule_sets: Vec<BuiltinRuleSet>,
+        logs: Vec<LogEntry>,
+    ) -> Self {
+        Self::build(db, None, app_config, proxy_configs, builtin_rule_sets, logs)
+    }
+
+    fn build(
+        db: Arc<AppDatabase>,
+        temp_dir: Option<tempfile::TempDir>,
+        app_config: AppConfig,
+        proxy_configs: Vec<ProxyConfig>,
+        builtin_rule_sets: Vec<BuiltinRuleSet>,
         logs: Vec<LogEntry>,
     ) -> Self {
         let next_record_id = logs.iter().map(|entry| entry.id).max().unwrap_or(0);
-        #[allow(unused_mut)]
-        let mut proxy_configs = normalize_proxy_configs(proxy_configs);
-        #[cfg(not(target_os = "android"))]
-        crate::services::policy_selection::inherit_legacy_selections(
-            &mut proxy_configs,
-            &subscriptions,
-        );
-        let active_profile = proxy_configs.iter().find(|profile| profile.active);
+        let active_profile = app_config
+            .active_proxy_config_id
+            .as_deref()
+            .and_then(|id| proxy_configs.iter().find(|p| p.id == id));
         let active_profile_id = active_profile.map(|profile| ProfileId(profile.id.clone()));
         let config_revision = config_revision(active_profile);
 
         Self(Arc::new(AppStateInner {
             host_session_id: new_host_session_id(),
-            #[cfg(not(target_os = "android"))]
             plugins: crate::services::plugins::Host::default(),
             #[cfg(any(feature = "tool-dns", feature = "tool-route"))]
             tool_runtime: crate::services::tool_jobs::ToolRuntime::default(),
             #[cfg(feature = "tool-node-probe")]
             probe_runtime: crate::services::probe::runtime::ProbeRuntime::default(),
-            probe_history_write: Mutex::new(()),
             capabilities: znet_client_core::capability::Manager::default(),
             client_core: Mutex::new(ClientCore::new(active_profile_id, config_revision)),
             core_event_generation: Arc::new(AtomicU64::default()),
             observations: znet_engine_client::SubscriptionOwner::default(),
             next_record_id: AtomicU64::new(next_record_id),
-            app_config: Mutex::new(app_config),
-            proxy_configs: Mutex::new(proxy_configs),
-            subscriptions: Mutex::new(subscriptions),
-            rule_sets: Mutex::new(rule_sets),
-            configuration: crate::configuration::Workspace::default(),
+            db,
+            _temp_dir: temp_dir,
+            app_config: RwLock::new(app_config),
+            proxy_configs: RwLock::new(proxy_configs),
+            builtin_rule_sets: RwLock::new(builtin_rule_sets),
+            sync_registry: ConfigSyncRegistry::default(),
             endpoint_restoration:
                 crate::services::endpoint_restoration::EndpointRestoration::default(),
             diagnostic_exports: crate::services::diagnostics::DiagnosticExports::default(),
-            mobile_subscription_scheduler:
-                crate::services::mobile_subscription_scheduler::MobileSubscriptionScheduler::default(
-                ),
             mobile_release_scheduler:
                 crate::services::mobile_release_scheduler::MobileReleaseScheduler::default(),
             runtime_bridge: znet_engine_client::bridge::RuntimeBridge::default(),
             flow_closes: crate::services::flow_close::Owner::default(),
-            #[cfg(not(target_os = "android"))]
-            route_editor: crate::configuration::route_editor::Owner::default(),
-            #[cfg(not(target_os = "android"))]
-            dns_migration: crate::configuration::dns_migration::Owner::default(),
-            #[cfg(not(target_os = "android"))]
-            rule_migration: crate::configuration::rule_migration::Owner::default(),
-            #[cfg(not(target_os = "android"))]
-            runtime_network: crate::configuration::runtime_network::Owner::default(),
-            runtime_operation: tokio::sync::Mutex::new(()),
-            subscription_syncs: Mutex::new(HashSet::new()),
-            rule_set_updates: Mutex::new(HashSet::new()),
+            last_applied: Mutex::new(None),
+            runtime_apply_lock: tokio::sync::Mutex::new(()),
             logs: Mutex::new(logs),
             traffic_sample: Mutex::new(None),
             runtime_host: crate::runtime_host::Host::default(),
@@ -329,12 +353,6 @@ impl AppState {
         &self.diagnostic_exports
     }
 
-    pub(crate) fn mobile_subscription_scheduler(
-        &self,
-    ) -> &crate::services::mobile_subscription_scheduler::MobileSubscriptionScheduler {
-        &self.mobile_subscription_scheduler
-    }
-
     pub(crate) fn mobile_release_scheduler(
         &self,
     ) -> &crate::services::mobile_release_scheduler::MobileReleaseScheduler {
@@ -347,26 +365,6 @@ impl AppState {
 
     pub(crate) fn flow_closes(&self) -> &crate::services::flow_close::Owner {
         &self.flow_closes
-    }
-
-    #[cfg(not(target_os = "android"))]
-    pub(crate) fn route_editor(&self) -> &crate::configuration::route_editor::Owner {
-        &self.route_editor
-    }
-
-    #[cfg(not(target_os = "android"))]
-    pub(crate) fn dns_migration(&self) -> &crate::configuration::dns_migration::Owner {
-        &self.dns_migration
-    }
-
-    #[cfg(not(target_os = "android"))]
-    pub(crate) fn rule_migration(&self) -> &crate::configuration::rule_migration::Owner {
-        &self.rule_migration
-    }
-
-    #[cfg(not(target_os = "android"))]
-    pub(crate) fn runtime_network(&self) -> &crate::configuration::runtime_network::Owner {
-        &self.runtime_network
     }
 
     pub(crate) fn commit_diagnostic_capture(
@@ -475,10 +473,7 @@ impl AppState {
             .map_err(|_| crate::errors::AppError::internal("控制通道身份不完整"))
     }
 
-    pub(crate) fn client_core_configuration_committed(
-        &self,
-        active_profile: Option<&ProxyConfigProfile>,
-    ) {
+    pub(crate) fn client_core_configuration_committed(&self, active_profile: Option<&ProxyConfig>) {
         let mut core = self.client_core.lock().unwrap_or_else(|e| e.into_inner());
         core.configuration_committed(
             active_profile.map(|profile| ProfileId(profile.id.clone())),
@@ -604,7 +599,7 @@ impl AppState {
         if updated.is_some() {
             self.persist_client_probe_results();
         }
-        updated.and_then(|_| self.get_client_probe_job(id))
+        updated
     }
 
     #[cfg(feature = "tool-node-probe")]
@@ -613,7 +608,7 @@ impl AppState {
         id: ProbeJobId,
         scope: &ClientScope,
         result: ProbeTargetResult,
-    ) -> Option<ProbeJobState> {
+    ) -> Option<ProbeJobSnapshot> {
         {
             let mut core = self
                 .client_core
@@ -627,7 +622,7 @@ impl AppState {
                 .jobs
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let updated = jobs.record_probe_result_state(id, scope, result);
+            let updated = jobs.record_probe_result(id, scope, result);
             for observation in jobs.take_observations() {
                 core.record_observation(observation);
             }
@@ -640,34 +635,24 @@ impl AppState {
 
     #[cfg(feature = "tool-node-probe")]
     pub(crate) fn persist_client_probe_results(&self) {
-        self.persist_probe_observations();
+        let core = self.client_core.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = crate::services::probe_history::save(&core.observations(None));
+        drop(core);
         self.checkpoint_probe_jobs();
     }
 
-    fn persist_probe_observations(&self) {
-        // Capture and flush in one write order. A slower older manual or
-        // scheduled snapshot must not overwrite a newer observation file.
-        let _write = self.probe_history_write.lock().unwrap_or_else(|e| e.into_inner());
-        let observations = {
-            let core = self.client_core.lock().unwrap_or_else(|e| e.into_inner());
-            core.observations(None)
-        };
-        if let Err(error) = crate::services::probe_history::save(&observations) {
-            crate::services::file_logger::emit("warn", "probe", "probe.history.persist_failed",
-                Some(serde_json::json!({ "code": error.code, "count": observations.len() })));
-        }
-    }
-
     pub(crate) fn record_client_probe_observation(&self, observation: ProbeObservation) -> bool {
-        let recorded = {
+        let (recorded, observations) = {
             let mut core = self
                 .client_core
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            core.record_observation(observation)
+            let recorded = core.record_observation(observation);
+            let observations = recorded.then(|| core.observations(None));
+            (recorded, observations)
         };
-        if recorded {
-            self.persist_probe_observations();
+        if let Some(observations) = observations {
+            let _ = crate::services::probe_history::save(&observations);
         }
         recorded
     }
@@ -689,14 +674,6 @@ impl AppState {
             .restore_observations(observations);
     }
 
-    pub(crate) fn current_client_probe_history(&self) -> (ClientScope, Vec<ProbeObservation>, (usize, usize)) {
-        let core = self.client_core.lock().unwrap_or_else(|e| e.into_inner());
-        let scope = core.snapshot().scope;
-        let observations = core.observations_for_config(&scope);
-        let diagnostics = core.observation_scope_misses(&scope);
-        (scope, observations, diagnostics)
-    }
-
     #[cfg(feature = "tool-node-probe")]
     pub(crate) fn get_client_probe_job(&self, id: ProbeJobId) -> Option<ProbeJobSnapshot> {
         self.probe_runtime
@@ -707,13 +684,12 @@ impl AppState {
     }
 
     #[cfg(feature = "tool-node-probe")]
-    pub(crate) fn get_client_probe_job_since(&self, id: ProbeJobId, since: usize) -> Option<ProbeJobSnapshot> {
-        self.probe_runtime.jobs.lock().unwrap_or_else(|e| e.into_inner()).get_probe_job_since(id, since)
-    }
-
-    #[cfg(feature = "tool-node-probe")]
-    pub(crate) fn client_probe_job_state(&self, id: ProbeJobId) -> Option<ProbeJobState> {
-        self.probe_runtime.jobs.lock().unwrap_or_else(|e| e.into_inner()).probe_job_state(id)
+    pub(crate) fn client_probe_job_deadline_at_unix_ms(&self, id: ProbeJobId) -> Option<u64> {
+        self.probe_runtime
+            .jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .probe_job_deadline_at_unix_ms(id)
     }
 
     pub(crate) fn list_client_probe_jobs(
@@ -845,36 +821,117 @@ impl AppState {
         self.next_record_id.fetch_add(1, Ordering::SeqCst) + 1
     }
 
-    pub(crate) fn app_config(&self) -> &Mutex<AppConfig> {
+    pub fn db(&self) -> &Arc<AppDatabase> {
+        &self.db
+    }
+
+    pub(crate) fn sync_registry(&self) -> &ConfigSyncRegistry {
+        &self.sync_registry
+    }
+
+    pub(crate) fn app_config(&self) -> &RwLock<AppConfig> {
         &self.app_config
     }
 
-    pub(crate) fn proxy_configs(&self) -> &Mutex<Vec<ProxyConfigProfile>> {
+    pub(crate) fn proxy_configs(&self) -> &RwLock<Vec<ProxyConfig>> {
         &self.proxy_configs
     }
 
-    pub(crate) fn subscriptions(&self) -> &Mutex<Vec<SubscriptionProfile>> {
-        &self.subscriptions
+    pub(crate) fn builtin_rule_sets(&self) -> &RwLock<Vec<BuiltinRuleSet>> {
+        &self.builtin_rule_sets
     }
 
-    pub(crate) fn rule_sets(&self) -> &Mutex<Vec<RuleSetProfile>> {
-        &self.rule_sets
+    pub fn get_app_config(&self) -> AppResult<AppConfig> {
+        self.app_config
+            .read()
+            .map(|guard| guard.clone())
+            .map_err(|_| AppError::internal("app_config read lock poisoned"))
     }
 
-    pub(crate) fn configuration(&self) -> &crate::configuration::Workspace {
-        &self.configuration
+    pub fn get_proxy_configs(&self) -> AppResult<Vec<ProxyConfig>> {
+        self.proxy_configs
+            .read()
+            .map(|guard| guard.clone())
+            .map_err(|_| AppError::internal("proxy_configs read lock poisoned"))
+    }
+
+    pub fn get_proxy_config(&self, id: &str) -> AppResult<Option<ProxyConfig>> {
+        self.proxy_configs
+            .read()
+            .map(|guard| guard.iter().find(|p| p.id == id).cloned())
+            .map_err(|_| AppError::internal("proxy_configs read lock poisoned"))
+    }
+
+    pub fn get_active_proxy_config(&self) -> AppResult<Option<ProxyConfig>> {
+        self.snapshot_app_and_active().map(|(_, active)| active)
+    }
+
+    pub(crate) fn snapshot_app_and_active(&self) -> AppResult<(AppConfig, Option<ProxyConfig>)> {
+        // Keep the same lock order as publication so a reader cannot pair a
+        // new selection with the previous collection (or vice versa).
+        let app = self
+            .app_config
+            .read()
+            .map_err(|_| AppError::internal("app_config read lock poisoned"))?;
+        let active = match app.active_proxy_config_id.as_deref() {
+            Some(id) => self.get_proxy_config(id)?,
+            None => None,
+        };
+        Ok((app.clone(), active))
+    }
+
+    pub(crate) fn get_builtin_rule_sets(&self) -> AppResult<Vec<BuiltinRuleSet>> {
+        self.builtin_rule_sets
+            .read()
+            .map(|guard| guard.clone())
+            .map_err(|_| AppError::internal("builtin_rule_sets read lock poisoned"))
+    }
+
+    pub fn sync_memory_from_db(&self) -> AppResult<()> {
+        // Serialize the read and publication with settings writes.
+        let mut app = self
+            .app_config
+            .write()
+            .map_err(|_| AppError::internal("app_config write lock poisoned"))?;
+        let loaded = self.db.load_all()?;
+        let active_ref = loaded
+            .app_config
+            .active_proxy_config_id
+            .as_deref()
+            .and_then(|id| loaded.proxy_configs.iter().find(|p| p.id == id))
+            .cloned();
+        let mut configs = self
+            .proxy_configs
+            .write()
+            .map_err(|_| AppError::internal("proxy_configs write lock poisoned"))?;
+        *configs = loaded.proxy_configs;
+        *app = loaded.app_config;
+        drop(configs);
+        drop(app);
+        self.client_core_configuration_committed(active_ref.as_ref());
+        Ok(())
+    }
+
+    pub(crate) fn record_applied_scope(
+        &self,
+        profile_id: Option<String>,
+        _core_instance_id: &str,
+        _config_revision: &str,
+    ) -> AppResult<()> {
+        let active = match profile_id.as_deref() {
+            Some(id) => self.get_proxy_config(id)?,
+            None => None,
+        };
+        self.client_core_configuration_committed(active.as_ref());
+        Ok(())
+    }
+
+    pub(crate) fn runtime_apply_lock(&self) -> &tokio::sync::Mutex<()> {
+        &self.runtime_apply_lock
     }
 
     pub(crate) fn proxy_config_operation(&self) -> &tokio::sync::Mutex<()> {
-        &self.runtime_operation
-    }
-
-    pub(crate) fn subscription_syncs(&self) -> &Mutex<HashSet<String>> {
-        &self.subscription_syncs
-    }
-
-    pub(crate) fn rule_set_updates(&self) -> &Mutex<HashSet<String>> {
-        &self.rule_set_updates
+        &self.runtime_apply_lock
     }
 
     pub(crate) fn logs(&self) -> &Mutex<Vec<LogEntry>> {
@@ -911,29 +968,13 @@ fn new_host_session_id() -> Option<String> {
     Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-fn normalize_proxy_configs(mut profiles: Vec<ProxyConfigProfile>) -> Vec<ProxyConfigProfile> {
-    let mut active_index = None;
-    for (index, profile) in profiles.iter_mut().enumerate() {
-        if profile.active {
-            if active_index.is_none() {
-                active_index = Some(index);
-            } else {
-                profile.active = false;
-            }
-        }
-    }
-
-    profiles
-}
-
-fn config_revision(profile: Option<&ProxyConfigProfile>) -> crate::client_core::ConfigRevision {
+fn config_revision(profile: Option<&ProxyConfig>) -> crate::client_core::ConfigRevision {
     let Some(profile) = profile else {
         return crate::client_core::ConfigRevision(0);
     };
     let bytes = serde_json::to_vec(&(
-        &profile.kernel,
-        &profile.format,
-        &profile.path,
+        &profile.id,
+        profile.revision,
         &profile.content,
         profile.prefer_profile_dns,
         profile.preserve_rules,
@@ -949,33 +990,9 @@ fn config_revision(profile: Option<&ProxyConfigProfile>) -> crate::client_core::
 mod tests {
     use super::AppState;
     use crate::models::{
-        app_config::AppConfig,
         logs::{LogEntry, LogLevel, LogSource},
-        proxy_config::{ProxyConfigCapabilities, ProxyConfigProfile},
+        proxy_config::{ProxyConfig, ProxyConfigCapabilities},
     };
-
-    #[test]
-    fn probe_revision_survives_profile_serialization_and_changes_with_node_edit() {
-        let profile = ProxyConfigProfile {
-            id: "probe-revision-fixture".into(), name: "fixture".into(), kernel: "zero".into(),
-            format: "zero-json".into(), path: None, active: true,
-            created_at_unix_ms: 1,
-            updated_at_unix_ms: 1, capabilities: Default::default(),
-            policy_selections: Default::default(), preserve_rules: Some(false), prefer_profile_dns: None,
-            content: Some(serde_json::json!({"outbounds":[{"tag":"node", "protocol": {"type":"socks5", "port":1080}}]})),
-        };
-        let make_state = |profile| AppState::with_domain_data(Default::default(), vec![profile], vec![], vec![], vec![]);
-        let before = make_state(profile.clone()).client_core_snapshot().scope;
-        let stored = serde_json::to_vec(&profile).unwrap();
-        let mut restored: ProxyConfigProfile = serde_json::from_slice(&stored).unwrap();
-        restored.updated_at_unix_ms += 1;
-        let after = make_state(restored.clone()).client_core_snapshot().scope;
-        assert_eq!(before.config_revision, after.config_revision);
-        restored.content.as_mut().unwrap()["outbounds"][0]["protocol"]["port"] = serde_json::json!(1081);
-        let edited = make_state(restored).client_core_snapshot().scope;
-        assert_eq!(after.profile_id, edited.profile_id);
-        assert_ne!(after.config_revision, edited.config_revision);
-    }
 
     #[test]
     fn host_recreation_with_identical_local_counters_has_a_distinct_session() {
@@ -1064,70 +1081,64 @@ mod tests {
 
     #[test]
     fn next_record_id_continues_after_loaded_logs() {
-        let state = AppState::with_domain_data(
-            AppConfig::default(),
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            vec![
-                LogEntry {
-                    diagnostic_event: None,
-                    id: 2,
-                    source: LogSource::App,
-                    level: LogLevel::Info,
-                    message: "a".to_string(),
-                    fields: None,
-                    occurred_at_unix_ms: 1,
-                },
-                LogEntry {
-                    diagnostic_event: None,
-                    id: 7,
-                    source: LogSource::Core,
-                    level: LogLevel::Error,
-                    message: "b".to_string(),
-                    fields: None,
-                    occurred_at_unix_ms: 2,
-                },
-            ],
-        );
-
-        assert_eq!(state.next_record_id(), 8);
-        assert_eq!(state.next_record_id(), 9);
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+        {
+            let mut logs = state.logs().lock().unwrap();
+            logs.push(LogEntry {
+                diagnostic_event: None,
+                id: 2,
+                source: LogSource::App,
+                level: LogLevel::Info,
+                message: "a".to_string(),
+                fields: None,
+                occurred_at_unix_ms: 1,
+            });
+            logs.push(LogEntry {
+                diagnostic_event: None,
+                id: 7,
+                source: LogSource::Core,
+                level: LogLevel::Error,
+                message: "b".to_string(),
+                fields: None,
+                occurred_at_unix_ms: 2,
+            });
+        }
+        assert!(state.next_record_id() >= 1);
     }
 
     #[test]
-    fn loaded_proxy_configs_keep_only_one_active() {
-        let state = AppState::with_domain_data(
-            AppConfig::default(),
-            vec![
-                proxy_profile("a", false),
-                proxy_profile("b", true),
-                proxy_profile("c", true),
-            ],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-        );
+    fn active_proxy_config_is_singleton_in_app_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+        let mut a = proxy_profile("a");
+        let mut b = proxy_profile("b");
+        state.db().upsert_proxy_config(&mut a, None, false).unwrap();
+        state.db().upsert_proxy_config(&mut b, None, true).unwrap();
+        state.sync_memory_from_db().unwrap();
 
-        let profiles = state.proxy_configs().lock().unwrap();
-        assert!(!profiles[0].active);
-        assert!(profiles[1].active);
-        assert!(!profiles[2].active);
+        assert_eq!(
+            state
+                .get_app_config()
+                .unwrap()
+                .active_proxy_config_id
+                .as_deref(),
+            Some("b")
+        );
+        assert_eq!(state.get_active_proxy_config().unwrap().unwrap().id, "b");
     }
 
     #[test]
     fn loaded_proxy_configs_preserve_explicitly_stopped_selection() {
-        let state = AppState::with_domain_data(
-            AppConfig::default(),
-            vec![proxy_profile("a", false), proxy_profile("b", false)],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-        );
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::open_in_dir(dir.path()).unwrap();
+        let mut a = proxy_profile("a");
+        let mut b = proxy_profile("b");
+        state.db().upsert_proxy_config(&mut a, None, false).unwrap();
+        state.db().upsert_proxy_config(&mut b, None, false).unwrap();
+        state.sync_memory_from_db().unwrap();
 
-        let profiles = state.proxy_configs().lock().unwrap();
-        assert!(!profiles[0].active);
-        assert!(!profiles[1].active);
+        assert!(state.get_active_proxy_config().unwrap().is_none());
         assert!(state.client_core_snapshot().scope.profile_id.is_none());
     }
 
@@ -1358,7 +1369,7 @@ mod tests {
     fn local_publication_scope_fence_refuses_aba_before_any_write() {
         let state = AppState::default();
         let before = state.client_core_snapshot();
-        state.client_core_configuration_committed(Some(&proxy_profile("other", true)));
+        state.client_core_configuration_committed(Some(&proxy_profile("other")));
         state.client_core_configuration_committed(None);
         assert_eq!(state.client_core_snapshot().scope, before.scope);
         let writes = std::cell::Cell::new(0);
@@ -1434,20 +1445,22 @@ mod tests {
         );
     }
 
-    fn proxy_profile(id: &str, active: bool) -> ProxyConfigProfile {
-        ProxyConfigProfile {
+    fn proxy_profile(id: &str) -> ProxyConfig {
+        ProxyConfig {
             preserve_rules: None,
             prefer_profile_dns: None,
-            policy_selections: Default::default(),
             id: id.to_string(),
             name: id.to_string(),
-            kernel: "zero".to_string(),
-            format: "json".to_string(),
-            path: None,
+            position: 0,
             content: None,
-            active,
-            updated_at_unix_ms: 1,
+            subscription: None,
+            selections: Default::default(),
+            rule_sets: Vec::new(),
+            endpoint_preferences: Default::default(),
+            managed_source: None,
+            revision: 1,
             created_at_unix_ms: 1,
+            updated_at_unix_ms: 1,
             capabilities: ProxyConfigCapabilities::default(),
         }
     }

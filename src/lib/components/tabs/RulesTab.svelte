@@ -1,98 +1,132 @@
 <script lang="ts">
+  import { onMount, untrack } from 'svelte';
+  import { optionalMobileRoute } from '$lib/features/mobile/context';
   import RouteRulesWorkspace from './RouteRulesWorkspace.svelte';
-  import RuleSetMigrationDialog from './RuleSetMigrationDialog.svelte';
-  let routeSection=$state(false),routeMounted=$state(false);
-  let routeWorkspace:{requestLeave(next:()=>void):void}|undefined=$state();
-  function selectSection(next:boolean){if(next===routeSection)return;if(busy||showEditor){pageError='请先完成或关闭当前规则集编辑操作。';return;}const change=()=>{routeSection=next;if(next)routeMounted=true;};if(routeSection)routeWorkspace?.requestLeave(change);else change();}
-
-  import { getProfileSettings } from '$lib/services/core';
-  import {saveProfileSettings, restoreProfileSettings, isLocallyEdited, type ProfileSettings} from '$lib/services/profile-settings';
-  let profileSnapshot = $state<ProfileSettings | null>(null);
-  async function restoreRuleSource() {
-    if (!profileSnapshot || commonSaving) return;
-    commonSaving = true;
-    try {profileSnapshot = await restoreProfileSettings(profileSnapshot, 'routing.injectCommonRules'); commonStatus = await getCommonRuleInjectionStatus();}
-    catch (cause) {pageError = getAppErrorMessage(cause, '恢复规则设置失败');}
-    finally {commonSaving = false;}
-  }
-
-  import { Choice } from '$lib/components/ui/choice';
   import { store } from '$lib/services/store.svelte';
-  import { onMount } from 'svelte';
   import { openExternalUrl as openLink } from '$lib/services/platform';
-  import { AlertTriangle, Database, ExternalLink, LayoutGrid, List, Plus, RefreshCw, ShieldCheck, Trash2 } from '@lucide/svelte';
+  import {
+    AlertTriangle,
+    Database,
+    ExternalLink,
+    LayoutGrid,
+    List,
+    Pencil,
+    Plus,
+    RefreshCw,
+    Search,
+    Trash2,
+  } from '@lucide/svelte';
   import DraggableModal from '$lib/components/DraggableModal.svelte';
+  import * as Dialog from '$lib/components/ui/dialog';
   import * as SegmentedControl from '$lib/components/AppSegmentedControl';
-  import { Badge } from '$lib/components/ui/badge';
   import { Button } from '$lib/components/ui/button';
   import { Input } from '$lib/components/ui/input';
-  import { Switch } from '$lib/components/ui/switch';
-  import FieldSelect from '$lib/components/ui/select/field-select.svelte';
+  import UserRuleSetDialog from './UserRuleSetDialog.svelte';
   import {
-    getCommonRuleInjectionStatus,
-    getRuleSet,
-    listRuleSets,
-    setCommonRuleBinding,
-    updateAllRuleSets,
-    updateBuiltinRuleSets,
-    updateRuleSet,
-    upsertRuleSet,
+    deleteUserRuleSet,
+    getProxyConfig,
+    listBuiltinRuleSets,
+    listUserRuleSets,
+    saveUserRuleSet,
+    updateAllConfigRuleSets,
+    updateConfigRuleSet,
+    updateUserRuleSet,
   } from '$lib/services/config';
-  import { getAppErrorMessage } from '$lib/services/core';
-  import type { CommonRuleAction, CommonRuleInjectionStatus, RuleSetProfile, RuleSetSummary, ZeroRule, ZeroRuleType } from '$lib/types/domain';
+  import { getAppConfig, getAppErrorMessage } from '$lib/services/core';
+  import { proxyConfigSignal } from '$lib/services/proxy-config-signal.svelte';
+  import { ruleSetSignal } from '$lib/services/rule-set-signal.svelte';
+  import type {
+    BuiltinRuleSet,
+    ProxyConfig,
+    ProxyRuleSet,
+    RouteRuleRow,
+    SaveUserRuleSetInput,
+    UserRuleSet,
+  } from '$lib/types/domain';
+  import type { DnsConfig } from '$lib/types/dns';
 
-  const RULE_TYPES: { value: ZeroRuleType; label: string; placeholder: string }[] = [
-    { value: 'domain_exact', label: '精确域名', placeholder: 'api.example.com' },
-    { value: 'domain_suffix', label: '域名后缀', placeholder: 'example.com' },
-    { value: 'domain_keyword', label: '域名关键词', placeholder: 'special' },
-    { value: 'ipv4_cidr', label: 'IPv4 CIDR', placeholder: '10.0.0.0/8' },
-    { value: 'ipv6_cidr', label: 'IPv6 CIDR', placeholder: 'fd00::/8' },
-  ];
   const VIEW_MODE_KEY = 'znet-rules-view-mode';
-  const MAX_VISUAL_EDIT_RULES = 1000;
   type ViewMode = 'card' | 'list';
+  type SourceFilter = 'all' | 'remote' | 'builtin' | 'local';
+  type StatusFilter = 'all' | 'ready' | 'pending' | 'error';
 
-  let items = $state<RuleSetSummary[]>([]);
+  interface RuleSetDetailView {
+    kind: 'user' | 'config' | 'builtin';
+    tag: string;
+    name: string;
+    ownerLabel: string;
+    sourceKind: 'remote' | 'builtin' | 'local';
+    sourceUrl?: string;
+    entryCount?: number | null;
+    artifactSha256?: string | null;
+    updatedAt?: number | null;
+    lastError?: string | null;
+    routeRefs: number;
+    dnsRefs: number;
+    readOnly: boolean;
+    provenance?: BuiltinRuleSet['provenance'];
+    userRuleSet?: UserRuleSet;
+  }
+
+  const mobileRoute = optionalMobileRoute();
+  let routeSection = $state(false);
+  let routeMounted = $state(false);
+  let routeWorkspace:
+    | {
+        requestLeave(next: () => void): void;
+        openAddForLayer?(layer: 'user_before' | 'profile' | 'user_after', prefillRuleSetTag?: string): void;
+      }
+    | undefined = $state();
+
+  function selectSection(next: boolean, prefillClientRuleSetTag?: string) {
+    if (next === routeSection) {
+      if (next && prefillClientRuleSetTag) {
+        routeWorkspace?.openAddForLayer?.('user_before', prefillClientRuleSetTag);
+      }
+      return;
+    }
+    if (busy) {
+      pageError = '请先等待当前规则集更新完成。';
+      return;
+    }
+    const change = () => {
+      routeSection = next;
+      if (next) {
+        routeMounted = true;
+        if (prefillClientRuleSetTag) {
+          queueMicrotask(() => routeWorkspace?.openAddForLayer?.('user_before', prefillClientRuleSetTag));
+        }
+      }
+    };
+    if (routeSection) routeWorkspace?.requestLeave(change);
+    else change();
+  }
+
+  let activeConfig = $state<ProxyConfig | null>(null);
+  let userRuleSets = $state<UserRuleSet[]>([]);
+  let userRuleSetsRevision = $state<string>('');
+  let userRouteRules = $state<RouteRuleRow[]>([]);
+  let clientDns = $state<DnsConfig | null>(null);
+  let builtinItems = $state<BuiltinRuleSet[]>([]);
   let loading = $state(true);
-  let saving = $state(false);
-  let updatingId = $state<string | null>(null);
+  let updatingTag = $state<string | null>(null);
   let updatingAll = $state(false);
-  let updatingBuiltins = $state(false);
-  let migrationDialog:{begin(ruleSetId:string):Promise<void>}|undefined=$state();
+  let savingUserRuleSet = $state(false);
+  let userDialogOpen = $state(false);
+  let editingUserRuleSet = $state<UserRuleSet | null>(null);
+  let userDialogError = $state('');
+  let deletingRuleSet = $state<UserRuleSet | null>(null);
+  let deletingBusy = $state(false);
   let loadError = $state('');
   let pageError = $state('');
-  let editorError = $state('');
-  let showEditor = $state(false);
-  let editingId = $state<string | undefined>();
-  let name = $state('');
-  let mode = $state<'visual' | 'subscription'>('visual');
-  let rules = $state<ZeroRule[]>([{ type: 'domain_suffix', value: '' }]);
-  let sourceUrl = $state('');
-  let sourceFormat = $state<'auto' | 'zero-rule-ir-v1' | 'clash-classical-yaml'>('auto');
-  let updateIntervalSecs = $state(0);
-  let userAgent = $state('');
-  let retainSource = $state(false);
+  let pageNotice = $state('');
+  let detailItem = $state<RuleSetDetailView | null>(null);
+  let detailError = $state('');
+
   let viewMode = $state<ViewMode>('list');
-  let commonStatus = $state<CommonRuleInjectionStatus | null>(null);
-  let commonSaving = $state(false);
-  let bindingId = $state<string | null>(null);
-  let loadingDetailId = $state<string | null>(null);
-  let builtinDetails = $state<RuleSetSummary | null>(null);
-  let builtinDetailsError = $state('');
-
-  const sourceCount = $derived(items.filter((item) => item.source).length);
-  const readyCount = $derived(items.filter((item) => item.artifact).length);
-  const busy = $derived(saving || updatingId !== null || updatingAll || updatingBuiltins || commonSaving || bindingId !== null || loadingDetailId !== null);
-  const canSave = $derived(
-    !busy
-      && name.trim().length > 0
-      && (mode !== 'subscription' || !!editingId || sourceUrl.trim().length > 0),
-  );
-
-  onMount(() => {
-    viewMode = loadViewMode();
-    void load();
-  });
+  let searchQuery = $state('');
+  let sourceFilter = $state<SourceFilter>('all');
+  let statusFilter = $state<StatusFilter>('all');
 
   function loadViewMode(): ViewMode {
     try {
@@ -107,21 +141,127 @@
     try {
       localStorage.setItem(VIEW_MODE_KEY, mode);
     } catch {
-      // View preference persistence is best effort.
+      // Best-effort preference persistence.
     }
   }
+
+  function countConditionTagRefs(node: unknown, tags: ReadonlySet<string>): number {
+    if (!node || typeof node !== 'object') return 0;
+    if (Array.isArray(node)) {
+      return node.reduce((sum, item) => sum + countConditionTagRefs(item, tags), 0);
+    }
+    const obj = node as Record<string, unknown>;
+    let count = 0;
+    if (obj.type === 'rule_set' && typeof obj.tag === 'string' && tags.has(obj.tag)) count += 1;
+    else if (typeof obj.rule_set === 'string' && tags.has(obj.rule_set)) count += 1;
+    for (const key of ['items', 'conditions', 'values', 'condition']) {
+      if (obj[key] !== undefined) {
+        count += countConditionTagRefs(obj[key], tags);
+      }
+    }
+    return count;
+  }
+
+  function ruleSetReferences(content: unknown, tag: string | ReadonlySet<string>) {
+    const tags = typeof tag === 'string' ? new Set([tag]) : tag;
+    let routeRefs = 0;
+    let dnsRefs = 0;
+    if (content && typeof content === 'object' && !Array.isArray(content)) {
+      const record = content as Record<string, unknown>;
+      const route = record.route as { rules?: unknown[] } | undefined;
+      const runtime = record.runtime as { dns?: { dispatch?: unknown[] } } | undefined;
+      routeRefs += Array.isArray(route?.rules)
+        ? route.rules.reduce(
+            (sum: number, r) =>
+              sum + (countConditionTagRefs((r as Record<string, unknown>)?.condition, tags) > 0 ? 1 : 0),
+            0,
+          )
+        : 0;
+      dnsRefs += Array.isArray(runtime?.dns?.dispatch)
+        ? runtime.dns.dispatch.reduce(
+            (sum: number, r) =>
+              sum + (countConditionTagRefs((r as Record<string, unknown>)?.condition, tags) > 0 ? 1 : 0),
+            0,
+          )
+        : 0;
+    }
+    for (const row of userRouteRules) {
+      if (countConditionTagRefs((row.rule as Record<string, unknown>)?.condition, tags) > 0) {
+        routeRefs += 1;
+      }
+    }
+    for (const dispatch of clientDns?.dispatch ?? []) {
+      if (countConditionTagRefs((dispatch as unknown as Record<string, unknown>)?.condition, tags) > 0) {
+        dnsRefs += 1;
+      }
+    }
+    return { routeRefs, dnsRefs };
+  }
+
+  function builtinRuleSetReferences(id: string) {
+    // Configuration references use their declared tags, which can alias a catalog ID.
+    const tags = new Set([id, ...configRuleSets
+      .filter((rs) => rs.source.kind === 'builtin' && rs.source.id === id)
+      .map((rs) => rs.tag)]);
+    return ruleSetReferences(activeConfig?.content, tags);
+  }
+
+  const configRuleSets = $derived<ProxyRuleSet[]>(activeConfig?.ruleSets ?? []);
+  const remoteRuleSets = $derived(configRuleSets.filter((rs) => rs.source.kind === 'remote'));
+  const busy = $derived(updatingTag !== null || updatingAll || savingUserRuleSet || deletingBusy);
+
+  const normalizedQuery = $derived(searchQuery.trim().toLowerCase());
+
+  const filteredUserRuleSets = $derived.by(() => {
+    return userRuleSets.filter((rs) => {
+      const srcKind = rs.source.kind === 'remote' ? 'remote' : 'local';
+      if (sourceFilter !== 'all' && srcKind !== sourceFilter) return false;
+      if (statusFilter === 'ready' && (!rs.artifactSha256 || Boolean(rs.lastError))) return false;
+      if (statusFilter === 'pending' && Boolean(rs.artifactSha256)) return false;
+      if (statusFilter === 'error' && !rs.lastError) return false;
+      if (!normalizedQuery) return true;
+      const url = rs.source.kind === 'remote' ? rs.source.url : '';
+      return `${rs.name} ${rs.tag} ${url}`.toLowerCase().includes(normalizedQuery);
+    });
+  });
+
+  const filteredConfigRuleSets = $derived.by(() => {
+    return configRuleSets.filter((rs) => {
+      if (sourceFilter !== 'all' && rs.source.kind !== sourceFilter) return false;
+      if (statusFilter === 'ready' && (!rs.artifactSha256 || Boolean(rs.lastError))) return false;
+      if (statusFilter === 'pending' && Boolean(rs.artifactSha256)) return false;
+      if (statusFilter === 'error' && !rs.lastError) return false;
+      if (!normalizedQuery) return true;
+      const url = rs.source.kind === 'remote' ? rs.source.url : '';
+      return `${rs.name} ${rs.tag} ${url}`.toLowerCase().includes(normalizedQuery);
+    });
+  });
+
+  const filteredBuiltinItems = $derived.by(() => {
+    if (sourceFilter !== 'all' && sourceFilter !== 'builtin') return [];
+    if (statusFilter === 'pending' || statusFilter === 'error') return [];
+    if (!normalizedQuery) return builtinItems;
+    return builtinItems.filter((item) =>
+      `${item.name} ${item.id} ${item.provenance.repository}`.toLowerCase().includes(normalizedQuery),
+    );
+  });
 
   async function load(showLoading = true) {
     if (showLoading) loading = true;
     try {
-      const [nextItems, nextStatus, profile] = await Promise.all([
-        listRuleSets(),
-        getCommonRuleInjectionStatus(),
-        getProfileSettings().catch(() => null),
+      const [appConfig, builtins, userLib] = await Promise.all([
+        getAppConfig(),
+        listBuiltinRuleSets(),
+        listUserRuleSets().catch(() => ({ revision: '', ruleSets: [] })),
       ]);
-      items = nextItems;
-      commonStatus = nextStatus;
-      profileSnapshot = profile;
+      builtinItems = builtins;
+      userRuleSets = userLib.ruleSets ?? [];
+      userRuleSetsRevision = userLib.revision ?? '';
+      userRouteRules = Array.isArray(appConfig.userRouteRules) ? appConfig.userRouteRules : [];
+      clientDns = appConfig.dns ?? null;
+      activeConfig = appConfig.activeProxyConfigId
+        ? await getProxyConfig(appConfig.activeProxyConfigId).catch(() => null)
+        : null;
       loadError = '';
     } catch (cause) {
       loadError = getAppErrorMessage(cause, '加载规则集失败');
@@ -130,236 +270,48 @@
     }
   }
 
-  function commonStatusCopy() {
-    if (!commonStatus?.enabled) return '默认关闭，不改动当前运行配置';
-    if (commonStatus.effective) return `已注入 ${commonStatus.injectedCount} 个公共规则集`;
-    return commonStatus.reason ?? '当前未生效';
-  }
+  $effect(() => {
+    void proxyConfigSignal.revision;
+    void ruleSetSignal.revision;
+    untrack(() => {
+      void load(false);
+    });
+  });
 
-  async function toggleCommonInjection() {
-    if (commonSaving) return;
-    commonSaving = true;
+  onMount(() => {
+    viewMode = loadViewMode();
+    void load(true);
+  });
+
+  async function updateOne(tag: string) {
+    if (busy || !activeConfig) return;
+    updatingTag = tag;
     pageError = '';
+    pageNotice = '';
     try {
-      if (!profileSnapshot) throw new Error('请先选择当前配置');
-      profileSnapshot = await saveProfileSettings(profileSnapshot, {routing: {injectCommonRules: !commonStatus?.enabled}});
-      commonStatus = await getCommonRuleInjectionStatus();
+      const [updated] = await updateConfigRuleSet(activeConfig.id, tag);
+      activeConfig = updated;
+      pageNotice = `规则集 ${tag} 已检查并按 SHA-256 验证更新`;
     } catch (cause) {
-      pageError = getAppErrorMessage(cause, '切换公共规则注入失败，已保留原运行配置');
+      pageError = getAppErrorMessage(cause, `更新规则集 ${tag} 失败，已保留上一份已验证缓存`);
     } finally {
-      commonSaving = false;
+      updatingTag = null;
     }
-  }
-
-  async function updateCommonBinding(
-    item: RuleSetSummary,
-    patch: Partial<{ enabled: boolean; action: CommonRuleAction; order: number }>,
-  ) {
-    if (bindingId) return;
-    bindingId = item.id;
-    pageError = '';
-    const current = item.commonBinding ?? { enabled: false, action: 'final' as const, order: items.indexOf(item) * 10 };
-    const requestedOrder = patch.order ?? current.order;
-    try {
-      const updated = await setCommonRuleBinding({
-        ruleSetId: item.id,
-        enabled: patch.enabled ?? current.enabled,
-        action: patch.action ?? current.action,
-        order: Number.isFinite(requestedOrder) ? Math.max(0, Math.trunc(requestedOrder)) : current.order,
-      });
-      items = items.map((candidate) => candidate.id === updated.id
-        ? { ...candidate, enabled: updated.enabled, commonBinding: updated.commonBinding, artifact: updated.artifact }
-        : candidate);
-      commonStatus = await getCommonRuleInjectionStatus();
-    } catch (cause) {
-      pageError = getAppErrorMessage(cause, '更新公共规则绑定失败，已保留原运行配置');
-    } finally {
-      bindingId = null;
-    }
-  }
-
-  function openNew() {
-    if (busy) return;
-    editingId = undefined;
-    name = '';
-    mode = 'visual';
-    rules = [{ type: 'domain_suffix', value: '' }];
-    sourceUrl = '';
-    sourceFormat = 'auto';
-    updateIntervalSecs = 0;
-    userAgent = '';
-    retainSource = false;
-    editorError = '';
-    showEditor = true;
-  }
-
-  function openSourceEdit(item: RuleSetSummary) {
-    editingId = item.id;
-    name = item.name;
-    mode = 'subscription';
-    rules = [];
-    sourceUrl = item.source?.url ?? '';
-    sourceFormat = item.source?.format ?? 'auto';
-    updateIntervalSecs = item.source?.updateIntervalSecs ?? 0;
-    userAgent = item.source?.userAgent ?? '';
-    retainSource = true;
-    editorError = '';
-    showEditor = true;
-  }
-
-  async function openRuleSet(item: RuleSetSummary) {
-    if (busy) return;
-    if (item.builtIn) {
-      builtinDetails = item;
-      builtinDetailsError = '';
-      return;
-    }
-    if (item.source) {
-      openSourceEdit(item);
-      return;
-    }
-    if (item.editableRuleCount > MAX_VISUAL_EDIT_RULES) {
-      pageError = `“${item.name}”包含 ${item.editableRuleCount} 条规则，不能载入可视化编辑器；请拆分为小型覆盖规则集。`;
-      return;
-    }
-    loadingDetailId = item.id;
-    pageError = '';
-    try {
-      const profile: RuleSetProfile = await getRuleSet(item.id);
-      editingId = profile.id;
-      name = profile.name;
-      mode = 'visual';
-      rules = profile.semanticIr.rules.map((rule) => ({ ...rule }));
-      sourceUrl = '';
-      sourceFormat = 'auto';
-      updateIntervalSecs = 0;
-      userAgent = '';
-      retainSource = false;
-      editorError = '';
-      showEditor = true;
-    } catch (cause) {
-      pageError = getAppErrorMessage(cause, '读取规则集失败');
-    } finally {
-      loadingDetailId = null;
-    }
-  }
-
-  function closeBuiltinDetails() {
-    builtinDetails = null;
-    builtinDetailsError = '';
-  }
-
-  async function openBuiltinSource() {
-    const url = builtinDetails?.provenance?.sourceUrl;
-    if (!url) return;
-    builtinDetailsError = '';
-    try {
-      await openLink(url);
-    } catch (cause) {
-      builtinDetailsError = getAppErrorMessage(cause, '打开内置规则源失败');
-    }
-  }
-
-  function closeEditor() {
-    if (saving) return;
-    showEditor = false;
-    editorError = '';
-  }
-
-  function addRule() {
-    rules = [...rules, { type: 'domain_suffix', value: '' }];
-  }
-
-  function removeRule(index: number) {
-    rules = rules.filter((_, current) => current !== index);
-  }
-
-  function setRuleType(index: number, type: ZeroRuleType) {
-    rules[index].type = type;
-    rules = [...rules];
-  }
-
-  function setRuleValue(index: number, value: string) {
-    rules[index].value = value;
-    rules = [...rules];
-  }
-
-  function placeholder(type: ZeroRuleType) {
-    return RULE_TYPES.find((item) => item.value === type)?.placeholder ?? '';
-  }
-
-  async function save() {
-    if (!canSave) return;
-    saving = true;
-    editorError = '';
-    try {
-      if (mode === 'subscription') {
-        await upsertRuleSet({
-          id: editingId,
-          name: name.trim(),
-          enabled: true,
-          source: {
-            url: sourceUrl.trim(),
-            format: sourceFormat,
-            updateIntervalSecs: updateIntervalSecs || undefined,
-            userAgent: userAgent.trim() || undefined,
-          },
-        });
-      } else {
-        const cleanRules = rules
-          .map((rule) => ({ ...rule, value: rule.value.trim() }))
-          .filter((rule) => rule.value);
-        await upsertRuleSet({
-          id: editingId,
-          name: name.trim(),
-          enabled: true,
-          semanticIr: { version: 1, name: name.trim(), rules: cleanRules },
-          source: retainSource && sourceUrl
-            ? {
-                url: sourceUrl,
-                format: sourceFormat,
-                updateIntervalSecs: updateIntervalSecs || undefined,
-                userAgent: userAgent.trim() || undefined,
-              }
-            : undefined,
-        });
-      }
-      showEditor = false;
-      await load(false);
-    } catch (cause) {
-      editorError = getAppErrorMessage(cause, '保存规则集失败');
-    } finally {
-      saving = false;
-    }
-  }
-
-  async function update(id: string) {
-    if (busy) return;
-    updatingId = id;
-    pageError = '';
-    try {
-      await updateRuleSet(id);
-    } catch (cause) {
-      pageError = getAppErrorMessage(cause, '更新规则集失败');
-    } finally {
-      updatingId = null;
-      await load(false);
-    }
-  }
-
-  function requestRemove(item: RuleSetSummary) {
-    if (busy) return;
-    void migrationDialog?.begin(item.id);
   }
 
   async function updateAll() {
-    if (busy) return;
+    if (busy || !activeConfig) return;
     updatingAll = true;
     pageError = '';
+    pageNotice = '';
     try {
-      const outcome = await updateAllRuleSets();
+      const [summary] = await updateAllConfigRuleSets(activeConfig.id);
       await load(false);
-      pageError = outcome.failed ? `${outcome.failed} 个来源更新失败，旧产物已保留` : '';
+      if (summary.failed > 0) {
+        pageError = `${summary.failed} 个远端规则集更新失败，已保留上一份已验证资源`;
+      } else {
+        pageNotice = `已检查 ${summary.total} 个远端规则集（更新 ${summary.updated}，SHA-256 复用缓存 ${summary.unchanged}）`;
+      }
     } catch (cause) {
       pageError = getAppErrorMessage(cause, '批量更新规则集失败');
     } finally {
@@ -367,30 +319,163 @@
     }
   }
 
-  async function updateBuiltins() {
-    if (busy) return;
-    updatingBuiltins = true;
+  function openCreateUserRuleSet() {
+    editingUserRuleSet = null;
+    userDialogError = '';
+    userDialogOpen = true;
+  }
+
+  function openEditUserRuleSet(rs: UserRuleSet) {
+    editingUserRuleSet = rs;
+    userDialogError = '';
+    userDialogOpen = true;
+  }
+
+  async function handleSaveUserRuleSet(input: SaveUserRuleSetInput) {
+    if (savingUserRuleSet) return;
+    savingUserRuleSet = true;
+    userDialogError = '';
     pageError = '';
+    pageNotice = '';
     try {
-      const outcome = await updateBuiltinRuleSets();
-      await load(false);
-      if (outcome.updated === 0) pageError = '内置规则已是最新版本';
+      const library = await saveUserRuleSet(input);
+      userRuleSets = library.ruleSets;
+      userRuleSetsRevision = library.revision;
+      userDialogOpen = false;
+      const saved = library.ruleSets.find((r) => r.tag === input.tag);
+      if (saved?.lastError) {
+        pageError = `已保存规则集「${saved.tag}」，但首次下载失败：${saved.lastError}`;
+      } else {
+        pageNotice = editingUserRuleSet
+          ? `客户端规则集「${input.tag}」已更新并验证缓存`
+          : `客户端规则集「${input.tag}」已创建并编译为 ZRS 缓存`;
+      }
     } catch (cause) {
-      pageError = getAppErrorMessage(cause, '更新内置规则失败，已继续使用当前版本');
+      userDialogError = getAppErrorMessage(cause, '保存客户端规则集失败');
     } finally {
-      updatingBuiltins = false;
+      savingUserRuleSet = false;
     }
   }
 
-  function formatBytes(value?: number) {
-    if (!value) return '—';
-    if (value < 1024) return `${value} B`;
-    if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KiB`;
-    return `${(value / 1024 / 1024).toFixed(1)} MiB`;
+  async function updateOneUserRuleSet(tag: string) {
+    if (busy) return;
+    updatingTag = `user:${tag}`;
+    pageError = '';
+    pageNotice = '';
+    try {
+      const library = await updateUserRuleSet(tag);
+      userRuleSets = library.ruleSets;
+      userRuleSetsRevision = library.revision;
+      pageNotice = `客户端规则集「${tag}」已检查并按 SHA-256 验证更新`;
+    } catch (cause) {
+      pageError = getAppErrorMessage(cause, `更新客户端规则集「${tag}」失败，已保留上一份已验证缓存`);
+      await load(false);
+    } finally {
+      updatingTag = null;
+    }
   }
 
-  function formatDate(value?: number) {
-    if (!value) return '尚未同步';
+  async function confirmDeleteUserRuleSet() {
+    if (!deletingRuleSet || deletingBusy) return;
+    const target = deletingRuleSet;
+    deletingBusy = true;
+    pageError = '';
+    pageNotice = '';
+    try {
+      const library = await deleteUserRuleSet(target.tag, userRuleSetsRevision || undefined);
+      userRuleSets = library.ruleSets;
+      userRuleSetsRevision = library.revision;
+      deletingRuleSet = null;
+      if (detailItem?.kind === 'user' && detailItem.tag === target.tag) {
+        detailItem = null;
+      }
+      pageNotice = `已删除客户端规则集「${target.tag}」`;
+    } catch (cause) {
+      deletingRuleSet = null;
+      pageError = getAppErrorMessage(cause, `删除客户端规则集「${target.tag}」失败`);
+    } finally {
+      deletingBusy = false;
+    }
+  }
+
+  function openUserRuleDetail(rs: UserRuleSet) {
+    const refs = ruleSetReferences(activeConfig?.content, rs.tag);
+    detailError = '';
+    detailItem = {
+      kind: 'user',
+      tag: rs.tag,
+      name: rs.name,
+      ownerLabel: '客户端维护（跨配置保留）',
+      sourceKind: rs.source.kind === 'remote' ? 'remote' : 'local',
+      sourceUrl: rs.source.kind === 'remote' ? rs.source.url : undefined,
+      entryCount: rs.entryCount,
+      artifactSha256: rs.artifactSha256,
+      updatedAt: rs.lastUpdatedAtUnixMs ?? rs.lastCheckedAtUnixMs,
+      lastError: rs.lastError,
+      routeRefs: refs.routeRefs,
+      dnsRefs: refs.dnsRefs,
+      readOnly: rs.source.kind === 'remote',
+      userRuleSet: rs,
+    };
+  }
+
+  function openConfigRuleDetail(rs: ProxyRuleSet) {
+    const refs = ruleSetReferences(activeConfig?.content, rs.tag);
+    detailError = '';
+    detailItem = {
+      kind: 'config',
+      tag: rs.tag,
+      name: rs.name,
+      ownerLabel: activeConfig ? `当前配置「${activeConfig.name}」` : '当前配置',
+      sourceKind: rs.source.kind === 'remote' ? 'remote' : rs.source.kind === 'builtin' ? 'builtin' : 'local',
+      sourceUrl: rs.source.kind === 'remote' ? rs.source.url : undefined,
+      entryCount: rs.entryCount,
+      artifactSha256: rs.artifactSha256,
+      updatedAt: rs.lastUpdatedAtUnixMs ?? rs.lastCheckedAtUnixMs,
+      lastError: rs.lastError,
+      routeRefs: refs.routeRefs,
+      dnsRefs: refs.dnsRefs,
+      readOnly: rs.readOnly || rs.source.kind !== 'local',
+    };
+  }
+
+  function openBuiltinRuleDetail(item: BuiltinRuleSet) {
+    const refs = builtinRuleSetReferences(item.id);
+    detailError = '';
+    detailItem = {
+      kind: 'builtin',
+      tag: item.id,
+      name: item.name,
+      ownerLabel: '内置只读规则库',
+      sourceKind: 'builtin',
+      sourceUrl: item.provenance.sourceUrl || undefined,
+      entryCount: item.entryCount,
+      artifactSha256: item.artifactSha256,
+      routeRefs: refs.routeRefs,
+      dnsRefs: refs.dnsRefs,
+      readOnly: true,
+      provenance: item.provenance,
+    };
+  }
+
+  function closeDetails() {
+    detailItem = null;
+    detailError = '';
+  }
+
+  async function openDetailSource() {
+    const url = detailItem?.sourceUrl;
+    if (!url) return;
+    detailError = '';
+    try {
+      await openLink(url);
+    } catch (cause) {
+      detailError = getAppErrorMessage(cause, '打开规则源失败');
+    }
+  }
+
+  function formatDate(value?: number | null) {
+    if (!value) return '未同步';
     return new Intl.DateTimeFormat('zh-CN', {
       month: '2-digit',
       day: '2-digit',
@@ -398,1028 +483,671 @@
       minute: '2-digit',
     }).format(new Date(value));
   }
+
+  function formatCount(value?: number | null) {
+    if (value == null) return '—';
+    return value.toLocaleString('zh-CN');
+  }
+
+  function shortHost(url?: string | null) {
+    if (!url) return '';
+    try {
+      return new URL(url).host;
+    } catch {
+      return url;
+    }
+  }
+
+  function sourceLabel(kind: 'remote' | 'builtin' | 'local') {
+    if (kind === 'remote') return '远端只读';
+    if (kind === 'builtin') return '内置只读';
+    return '本地';
+  }
+
+  function compactSourceLabel(kind: 'remote' | 'builtin' | 'local') {
+    if (kind === 'remote') return '远端';
+    if (kind === 'builtin') return '内置';
+    return '本地';
+  }
 </script>
 
-<div class="rule-sections" aria-label="路由与规则集页面"><Button variant={!routeSection?'secondary':'outline'} onclick={()=>selectSection(false)}>规则集</Button><Button variant={routeSection?'secondary':'outline'} onclick={()=>selectSection(true)}>路由规则</Button></div>
-{#if routeMounted}<div class:hidden={!routeSection} class="route-section"><RouteRulesWorkspace bind:this={routeWorkspace} active={routeSection}/></div>{/if}
-<div class:hidden={routeSection} class="desk-card rules-root animate-fade-in">
-  <div class="panel-header">
-    <div class="panel-title-group">
-      <span class="panel-title">规则集</span>
-      <span class="panel-subtitle">统一管理路由与 DNS 分流使用的规则集</span>
-    </div>
-
-    <div class="header-actions">
-      <Button variant="outline" size="sm" onclick={() => store.openSettings('dns')}>DNS 分流</Button>
-      <SegmentedControl.Root
-        value={viewMode}
-        onValueChange={(value) => setViewMode(value as ViewMode)}
-        aria-label="规则集显示方式"
+{#snippet sections()}
+  <div class="rules-top-toolbar">
+    <div class="rule-sections" role="group" aria-label="路由与规则集页面">
+      <Button
+        variant={routeSection ? 'ghost' : 'secondary'}
+        size="xs"
+        aria-pressed={!routeSection}
+        onclick={() => selectSection(false)}
       >
-        <SegmentedControl.Item
-          value="card"
-          size="icon"
-          title="卡片视图"
-          aria-label="卡片视图"
-        >
-          <LayoutGrid class="h-3.5 w-3.5" />
-        </SegmentedControl.Item>
-        <SegmentedControl.Item
-          value="list"
-          size="icon"
-          title="列表视图"
-          aria-label="列表视图"
-        >
-          <List class="h-3.5 w-3.5" />
-        </SegmentedControl.Item>
-      </SegmentedControl.Root>
-      {#if sourceCount > 0}
-        <Button variant="outline" size="sm" onclick={updateAll} disabled={busy}>
-          <RefreshCw class={`h-3.5 w-3.5 ${updatingAll ? 'spin' : ''}`} />
-          <span>{updatingAll ? '更新中...' : '更新全部'}</span>
-        </Button>
-      {/if}
-      {#if items.some((item) => item.builtIn)}
-        <Button variant="outline" size="sm" onclick={updateBuiltins} disabled={busy}>
-          <RefreshCw class={`h-3.5 w-3.5 ${updatingBuiltins ? 'spin' : ''}`} />
-          <span>{updatingBuiltins ? '更新中...' : '更新内置'}</span>
-        </Button>
-      {/if}
-      <Button size="sm" onclick={openNew} disabled={busy}>
-        <Plus class="h-3.5 w-3.5" />
-        <span>新建</span>
+        规则集
+      </Button>
+      <Button
+        variant={routeSection ? 'secondary' : 'ghost'}
+        size="xs"
+        aria-pressed={routeSection}
+        onclick={() => selectSection(true)}
+      >
+        路由规则
       </Button>
     </div>
   </div>
+{/snippet}
 
-  <div class="summary-strip">
-    <div class="summary-copy">
-      <ShieldCheck class="summary-icon h-4 w-4" />
-      <span>保存后生成并校验 ZRS 产物。</span>
+<div class="rules-tab-shell" class:mobile={Boolean(mobileRoute)}>
+  {@render sections()}
+
+  {#if routeMounted}
+    <div
+      class="route-section workspace-pane"
+      data-rules-pane="routes"
+      hidden={!routeSection}
+      inert={!routeSection}
+    >
+      <RouteRulesWorkspace bind:this={routeWorkspace} active={routeSection} />
     </div>
-    {#if items.length > 0}
-      <div class="summary-counts">
-        <span>{items.length} 个规则集</span>
-        <span>·</span>
-        <span>{readyCount} 个产物就绪</span>
-        {#if sourceCount > 0}
-          <span>·</span>
-          <span>{sourceCount} 个外部来源</span>
+  {/if}
+
+  <div
+    class="desk-card rules-root workspace-pane animate-fade-in"
+    data-rules-pane="rule-sets"
+    hidden={routeSection}
+    inert={routeSection}
+  >
+    <div class="panel-header">
+      <span class="summary-counts">
+        {#if activeConfig}
+          当前配置「{activeConfig.name}」：{configRuleSets.length} 个规则集 · 客户端 {userRuleSets.length} 个 · 内置库 {builtinItems.length} 个
+        {:else}
+          客户端 {userRuleSets.length} 个 · 未选中活动配置 · 内置库 {builtinItems.length} 个
+        {/if}
+      </span>
+      <div class="header-actions">
+        <SegmentedControl.Root
+          value={viewMode}
+          onValueChange={(value) => setViewMode(value as ViewMode)}
+          aria-label="规则集显示方式"
+        >
+          <SegmentedControl.Item value="card" size="icon" title="卡片视图" aria-label="卡片视图">
+            <LayoutGrid class="h-3.5 w-3.5" />
+          </SegmentedControl.Item>
+          <SegmentedControl.Item value="list" size="icon" title="列表视图" aria-label="列表视图">
+            <List class="h-3.5 w-3.5" />
+          </SegmentedControl.Item>
+        </SegmentedControl.Root>
+        <Button variant="default" size="sm" onclick={openCreateUserRuleSet} disabled={busy}>
+          <Plus class="h-3.5 w-3.5" />
+          <span>新建规则集</span>
+        </Button>
+        <Button variant="outline" size="sm" onclick={() => store.openSettings('dns', { dnsScope: 'proxy' })}>
+          DNS 分流
+        </Button>
+        {#if activeConfig && remoteRuleSets.length > 0}
+          <Button variant="outline" size="sm" onclick={updateAll} disabled={busy}>
+            <RefreshCw class={`h-3.5 w-3.5 ${updatingAll ? 'spin' : ''}`} />
+            <span>{updatingAll ? '更新中...' : '更新全部远端规则集'}</span>
+          </Button>
+        {/if}
+        <Button variant="ghost" size="icon-sm" onclick={() => load(true)} disabled={busy} aria-label="刷新规则集" title="刷新规则集">
+          <RefreshCw class="h-3.5 w-3.5" />
+        </Button>
+      </div>
+    </div>
+
+    <div class="filter-bar" role="group" aria-label="规则集筛选">
+      <div class="filter-search">
+        <span class="search-icon" aria-hidden="true"><Search class="h-3.5 w-3.5" /></span>
+        <Input
+          bind:value={searchQuery}
+          onkeydown={(event) => { if (event.key === 'Escape' && searchQuery) { event.stopPropagation(); searchQuery = ''; } }}
+          class="pl-8 pr-7"
+          aria-label="搜索规则集"
+          placeholder="搜索名称、标签或来源"
+        />
+        {#if searchQuery}
+          <button
+            data-slot="surface-button"
+            type="button"
+            class="search-clear"
+            aria-label="清除搜索"
+            title="清除搜索"
+            onclick={() => (searchQuery = '')}
+          >
+            ×
+          </button>
+        {/if}
+      </div>
+      <SegmentedControl.Root
+        value={sourceFilter}
+        onValueChange={(value) => (sourceFilter = value as SourceFilter)}
+        aria-label="按来源筛选规则集"
+      >
+        <SegmentedControl.Item value="all">全部来源</SegmentedControl.Item>
+        <SegmentedControl.Item value="remote">远端</SegmentedControl.Item>
+        <SegmentedControl.Item value="builtin">内置</SegmentedControl.Item>
+        <SegmentedControl.Item value="local">本地</SegmentedControl.Item>
+      </SegmentedControl.Root>
+      <SegmentedControl.Root
+        value={statusFilter}
+        onValueChange={(value) => (statusFilter = value as StatusFilter)}
+        aria-label="按状态筛选规则集"
+      >
+        <SegmentedControl.Item value="all">全部状态</SegmentedControl.Item>
+        <SegmentedControl.Item value="ready">已缓存</SegmentedControl.Item>
+        <SegmentedControl.Item value="pending">待下载</SegmentedControl.Item>
+        <SegmentedControl.Item value="error">更新失败</SegmentedControl.Item>
+      </SegmentedControl.Root>
+    </div>
+
+    {#if pageNotice}
+      <div class="notice-banner" role="status">
+        <span>{pageNotice}</span>
+        <button data-slot="surface-button" type="button" class="banner-dismiss" aria-label="关闭提示" onclick={() => (pageNotice = '')}>×</button>
+      </div>
+    {/if}
+    {#if pageError}
+      <div class="error-banner" role="alert">
+        <AlertTriangle class="h-3.5 w-3.5 shrink-0" />
+        <span class="flex-1 min-w-0">{pageError}</span>
+        <button data-slot="surface-button" type="button" class="banner-dismiss" aria-label="关闭错误提示" onclick={() => (pageError = '')}>×</button>
+      </div>
+    {/if}
+
+    {#if loading}
+      <div class="panel-empty">加载中...</div>
+    {:else if loadError}
+      <div class="panel-empty" role="alert">
+        <div class="empty-stack error-empty">
+          <AlertTriangle class="h-6 w-6" />
+          <span class="empty-title">规则集加载失败</span>
+          <span class="empty-hint">{loadError}</span>
+          <Button variant="outline" size="sm" onclick={() => load(true)}>重试</Button>
+        </div>
+      </div>
+    {:else}
+      <div class="list-scroll">
+        <div class="section-heading">
+          <strong>客户端维护规则集（跨配置保留）</strong>
+          <span class="section-hint">归属客户端应用配置，切换代理配置或刷新订阅不会丢失；支持本地编写编译为 ZRS 或引入自定义远端 URL。</span>
+        </div>
+
+        {#if userRuleSets.length === 0}
+          <div class="section-empty user-rs-empty">
+            <span>尚未创建客户端规则集。可点击右上角「新建规则集」维护跨配置复用的内网/自定义规则集合。</span>
+            <Button variant="outline" size="xs" onclick={openCreateUserRuleSet} disabled={busy}>
+              <Plus class="h-3.5 w-3.5" />
+              <span>新建规则集</span>
+            </Button>
+          </div>
+        {:else if filteredUserRuleSets.length === 0}
+          <div class="section-empty">客户端规则集中没有符合筛选条件的条目。</div>
+        {:else}
+          <div class:items-grid={viewMode === 'card'} class:items-list={viewMode === 'list'}>
+            {#each filteredUserRuleSets as rs (rs.tag)}
+              {@const refs = ruleSetReferences(activeConfig?.content, rs.tag)}
+              {@const srcKind = rs.source.kind === 'remote' ? 'remote' : 'local'}
+              {@const statusKind = rs.lastError ? 'error' : rs.artifactSha256 ? 'ready' : 'pending'}
+              {@const showTag = rs.tag.trim() !== rs.name.trim()}
+              {@const host = rs.source.kind === 'remote' ? shortHost(rs.source.url) : ''}
+              <article class="rule-item-card" class:compact={viewMode === 'list'} class:has-error={Boolean(rs.lastError)}>
+                <button
+                  data-slot="surface-button"
+                  type="button"
+                  class="row-main clickable"
+                  onclick={() => openUserRuleDetail(rs)}
+                >
+                  {#if viewMode === 'card'}
+                    <div class="card-body">
+                      <div class="card-head">
+                        <div class="card-title-wrap">
+                          <span class="status-dot" class:ready={statusKind === 'ready'} class:pending={statusKind === 'pending'} class:error={statusKind === 'error'} aria-hidden="true"></span>
+                          <span class="row-name" title={rs.name}>{rs.name}</span>
+                        </div>
+                        <span class="status-label" class:ready={statusKind === 'ready'} class:pending={statusKind === 'pending'} class:error={statusKind === 'error'}>
+                          {rs.lastError ? '更新失败' : rs.artifactSha256 ? '已编译缓存' : '待下载'}
+                        </span>
+                      </div>
+                      {#if showTag}
+                        <div class="card-subtitle mono" title={rs.tag}>{rs.tag}</div>
+                      {/if}
+                      <div class="card-metrics">
+                        <span class="metric-primary">{rs.entryCount != null ? `${formatCount(rs.entryCount)} 条` : '暂无条目'}</span>
+                        <span class="ref-pill" class:active={refs.routeRefs > 0}>路由引用 {refs.routeRefs}</span>
+                        <span class="ref-pill" class:active={refs.dnsRefs > 0}>DNS 引用 {refs.dnsRefs}</span>
+                      </div>
+                      {#if rs.lastError}
+                        <div class="row-error" title={rs.lastError}>保留旧缓存：{rs.lastError}</div>
+                      {/if}
+                    </div>
+                    <div class="card-footer">
+                      <span class="footer-source" title={rs.source.kind === 'remote' ? rs.source.url : '客户端本地可编辑'}>
+                        客户端 · {compactSourceLabel(srcKind)}{host ? ` · ${host}` : ''}
+                      </span>
+                      <span class="footer-time">{formatDate(rs.lastUpdatedAtUnixMs ?? rs.lastCheckedAtUnixMs)}</span>
+                    </div>
+                  {:else}
+                    <div class="list-row-inner">
+                      <div class="list-identity">
+                        <span class="status-dot" class:ready={statusKind === 'ready'} class:pending={statusKind === 'pending'} class:error={statusKind === 'error'} aria-hidden="true"></span>
+                        <span class="row-name" title={rs.name}>{rs.name}</span>
+                        {#if showTag}
+                          <span class="mono tag-chip">{rs.tag}</span>
+                        {/if}
+                        <span class="source-pill">客户端·{compactSourceLabel(srcKind)}</span>
+                        {#if rs.lastError}
+                          <span class="status-label error">更新失败</span>
+                        {:else if !rs.artifactSha256}
+                          <span class="status-label pending">待下载</span>
+                        {/if}
+                      </div>
+                      <div class="list-metrics">
+                        <span class="metric-primary">{rs.entryCount != null ? `${formatCount(rs.entryCount)} 条` : '暂无条目'}</span>
+                        <span class="ref-pill" class:active={refs.routeRefs > 0}>路由引用 {refs.routeRefs}</span>
+                        <span class="ref-pill" class:active={refs.dnsRefs > 0}>DNS 引用 {refs.dnsRefs}</span>
+                        <span class="footer-time">{formatDate(rs.lastUpdatedAtUnixMs ?? rs.lastCheckedAtUnixMs)}</span>
+                      </div>
+                    </div>
+                    {#if rs.lastError}
+                      <div class="row-error list-error">保留旧缓存：{rs.lastError}</div>
+                    {/if}
+                  {/if}
+                </button>
+                <div class="row-actions">
+                  {#if rs.source.kind === 'remote'}
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      onclick={() => updateOneUserRuleSet(rs.tag)}
+                      disabled={busy}
+                      title="检查并更新此远端规则集"
+                      aria-label={`更新客户端规则集 ${rs.tag}`}
+                    >
+                      <RefreshCw class={`h-3.5 w-3.5 ${updatingTag === `user:${rs.tag}` ? 'spin' : ''}`} />
+                    </Button>
+                  {/if}
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    onclick={() => openEditUserRuleSet(rs)}
+                    disabled={busy}
+                    title="编辑规则集"
+                    aria-label={`编辑客户端规则集 ${rs.tag}`}
+                  >
+                    <Pencil class="h-3.5 w-3.5" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    onclick={() => (deletingRuleSet = rs)}
+                    disabled={busy}
+                    title="删除规则集"
+                    aria-label={`删除客户端规则集 ${rs.tag}`}
+                  >
+                    <Trash2 class="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+              </article>
+            {/each}
+          </div>
+        {/if}
+
+        <div class="section-heading builtin-heading">
+          <strong>当前配置引用与声明{activeConfig ? ` · ${activeConfig.name}` : ''}</strong>
+          <span class="section-hint">规则集归属各自代理配置；远端资源只读并按 SHA-256 跨配置验证复用，更新失败保留已验证缓存。</span>
+        </div>
+
+        {#if !activeConfig}
+          <div class="section-empty">请先在「配置」页面启用一份代理配置以查看其规则集。</div>
+        {:else if configRuleSets.length === 0}
+          <div class="section-empty">当前配置未声明规则集。可在「路由规则」或「DNS 分流」中直接引用内置规则库。</div>
+        {:else if filteredConfigRuleSets.length === 0}
+          <div class="section-empty">当前配置中没有符合筛选条件的规则集。</div>
+        {:else}
+          <div class:items-grid={viewMode === 'card'} class:items-list={viewMode === 'list'}>
+            {#each filteredConfigRuleSets as rs (rs.tag)}
+              {@const refs = ruleSetReferences(activeConfig.content, rs.tag)}
+              {@const srcKind = rs.source.kind === 'remote' ? 'remote' : rs.source.kind === 'builtin' ? 'builtin' : 'local'}
+              {@const statusKind = rs.lastError ? 'error' : rs.artifactSha256 ? 'ready' : 'pending'}
+              {@const showTag = rs.tag.trim() !== rs.name.trim()}
+              {@const host = rs.source.kind === 'remote' ? shortHost(rs.source.url) : ''}
+              <article class="rule-item-card" class:compact={viewMode === 'list'} class:has-error={Boolean(rs.lastError)}>
+                <button
+                  data-slot="surface-button"
+                  type="button"
+                  class="row-main clickable"
+                  onclick={() => openConfigRuleDetail(rs)}
+                >
+                  {#if viewMode === 'card'}
+                    <div class="card-body">
+                      <div class="card-head">
+                        <div class="card-title-wrap">
+                          <span class="status-dot" class:ready={statusKind === 'ready'} class:pending={statusKind === 'pending'} class:error={statusKind === 'error'} aria-hidden="true"></span>
+                          <span class="row-name" title={rs.name}>{rs.name}</span>
+                        </div>
+                        <span class="status-label" class:ready={statusKind === 'ready'} class:pending={statusKind === 'pending'} class:error={statusKind === 'error'}>
+                          {rs.lastError ? '更新失败' : rs.artifactSha256 ? '已缓存' : '待下载'}
+                        </span>
+                      </div>
+                      {#if showTag}
+                        <div class="card-subtitle mono" title={rs.tag}>{rs.tag}</div>
+                      {/if}
+                      <div class="card-metrics">
+                        <span class="metric-primary">{rs.entryCount != null ? `${formatCount(rs.entryCount)} 条` : '暂无条目'}</span>
+                        <span class="ref-pill" class:active={refs.routeRefs > 0}>路由引用 {refs.routeRefs}</span>
+                        <span class="ref-pill" class:active={refs.dnsRefs > 0}>DNS 引用 {refs.dnsRefs}</span>
+                      </div>
+                      {#if rs.lastError}
+                        <div class="row-error" title={rs.lastError}>保留旧缓存：{rs.lastError}</div>
+                      {/if}
+                    </div>
+                    <div class="card-footer">
+                      <span class="footer-source" title={rs.source.kind === 'remote' ? rs.source.url : sourceLabel(srcKind)}>
+                        {compactSourceLabel(srcKind)}{host ? ` · ${host}` : ''}
+                      </span>
+                      <span class="footer-time">{formatDate(rs.lastUpdatedAtUnixMs ?? rs.lastCheckedAtUnixMs)}</span>
+                    </div>
+                  {:else}
+                    <div class="list-row-inner">
+                      <div class="list-identity">
+                        <span class="status-dot" class:ready={statusKind === 'ready'} class:pending={statusKind === 'pending'} class:error={statusKind === 'error'} aria-hidden="true"></span>
+                        <span class="row-name" title={rs.name}>{rs.name}</span>
+                        {#if showTag}
+                          <span class="mono tag-chip">{rs.tag}</span>
+                        {/if}
+                        <span class="source-pill">{compactSourceLabel(srcKind)}</span>
+                        {#if rs.lastError}
+                          <span class="status-label error">更新失败</span>
+                        {:else if !rs.artifactSha256}
+                          <span class="status-label pending">待下载</span>
+                        {/if}
+                      </div>
+                      <div class="list-metrics">
+                        <span class="metric-primary">{rs.entryCount != null ? `${formatCount(rs.entryCount)} 条` : '暂无条目'}</span>
+                        <span class="ref-pill" class:active={refs.routeRefs > 0}>路由引用 {refs.routeRefs}</span>
+                        <span class="ref-pill" class:active={refs.dnsRefs > 0}>DNS 引用 {refs.dnsRefs}</span>
+                        <span class="footer-time">{formatDate(rs.lastUpdatedAtUnixMs ?? rs.lastCheckedAtUnixMs)}</span>
+                      </div>
+                    </div>
+                    {#if rs.lastError}
+                      <div class="row-error list-error">保留旧缓存：{rs.lastError}</div>
+                    {/if}
+                  {/if}
+                </button>
+                {#if rs.source.kind === 'remote'}
+                  <div class="row-actions">
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      onclick={() => updateOne(rs.tag)}
+                      disabled={busy}
+                      title="检查并更新此远端规则集"
+                      aria-label={`更新 ${rs.tag}`}
+                    >
+                      <RefreshCw class={`h-3.5 w-3.5 ${updatingTag === rs.tag ? 'spin' : ''}`} />
+                    </Button>
+                  </div>
+                {/if}
+              </article>
+            {/each}
+          </div>
+        {/if}
+
+        <div class="section-heading builtin-heading">
+          <strong>内置只读规则库</strong>
+          <span class="section-hint">随客户端发布的只读 ZRS 资源，任意代理配置可在路由规则或 DNS 分流中按需引用。</span>
+        </div>
+
+        {#if builtinItems.length === 0}
+          <div class="section-empty">
+            <Database class="h-4 w-4 inline mr-1" />暂无内置规则集资源。
+          </div>
+        {:else if filteredBuiltinItems.length === 0}
+          <div class="section-empty">内置规则库中没有符合当前筛选条件的条目。</div>
+        {:else}
+          <div class:items-grid={viewMode === 'card'} class:items-list={viewMode === 'list'}>
+            {#each filteredBuiltinItems as item (item.id)}
+              {@const refs = builtinRuleSetReferences(item.id)}
+              {@const showTag = item.id.trim() !== item.name.trim()}
+              <article class="rule-item-card" class:compact={viewMode === 'list'}>
+                <button
+                  data-slot="surface-button"
+                  type="button"
+                  class="row-main clickable"
+                  onclick={() => openBuiltinRuleDetail(item)}
+                >
+                  {#if viewMode === 'card'}
+                    <div class="card-body">
+                      <div class="card-head">
+                        <div class="card-title-wrap">
+                          <span class="status-dot ready" aria-hidden="true"></span>
+                          <span class="row-name" title={item.name}>{item.name}</span>
+                        </div>
+                        <span class="source-pill">内置</span>
+                      </div>
+                      {#if showTag}
+                        <div class="card-subtitle mono" title={item.id}>{item.id}</div>
+                      {/if}
+                      <div class="card-metrics">
+                        <span class="metric-primary">{formatCount(item.entryCount)} 条</span>
+                        <span class="ref-pill" class:active={refs.routeRefs > 0}>路由引用 {refs.routeRefs}</span>
+                        <span class="ref-pill" class:active={refs.dnsRefs > 0}>DNS 引用 {refs.dnsRefs}</span>
+                      </div>
+                    </div>
+                    <div class="card-footer">
+                      <span class="footer-source" title={`${item.provenance.repository} (${item.provenance.license})`}>
+                        {item.provenance.repository}
+                      </span>
+                      <span class="footer-time">{item.provenance.license}</span>
+                    </div>
+                  {:else}
+                    <div class="list-row-inner">
+                      <div class="list-identity">
+                        <span class="status-dot ready" aria-hidden="true"></span>
+                        <span class="row-name" title={item.name}>{item.name}</span>
+                        {#if showTag}
+                          <span class="mono tag-chip">{item.id}</span>
+                        {/if}
+                        <span class="source-pill">内置只读</span>
+                      </div>
+                      <div class="list-metrics">
+                        <span class="metric-primary">{formatCount(item.entryCount)} 条</span>
+                        <span class="ref-pill" class:active={refs.routeRefs > 0}>路由引用 {refs.routeRefs}</span>
+                        <span class="ref-pill" class:active={refs.dnsRefs > 0}>DNS 引用 {refs.dnsRefs}</span>
+                        <span class="footer-time">{item.provenance.repository}</span>
+                      </div>
+                    </div>
+                  {/if}
+                </button>
+              </article>
+            {/each}
+          </div>
         {/if}
       </div>
     {/if}
   </div>
-
-  <div class="common-injection-row">
-    <div class="common-injection-copy">
-      <span class="common-injection-title">在规则模式下注入公共规则</span>
-      <span class="common-injection-hint">客户端全局设置。{commonStatusCopy()}。机场订阅规则优先，公共规则作为补充，且不会写回订阅原配置。</span>
-    </div>
-    <Button variant="outline" size="sm" onclick={restoreRuleSource} disabled={commonSaving || !isLocallyEdited(profileSnapshot, 'routing.injectCommonRules')}>恢复配置值</Button>
-    <Switch
-      checked={commonStatus?.enabled ?? false}
-      onCheckedChange={toggleCommonInjection}
-      disabled={loading || commonSaving}
-      aria-label="在规则模式下注入公共规则"
-    />
-  </div>
-
-  {#if pageError}
-    <div class="error-banner" role="alert">
-      <AlertTriangle class="h-3.5 w-3.5" />
-      <span>{pageError}</span>
-    </div>
-  {/if}
-
-  {#if loading}
-    <div class="panel-empty">加载中...</div>
-  {:else if loadError}
-    <div class="panel-empty" role="alert">
-      <div class="empty-stack error-empty">
-        <AlertTriangle class="h-6 w-6" />
-        <span class="empty-title">规则集加载失败</span>
-        <span class="empty-hint">{loadError}</span>
-        <Button variant="outline" size="sm" onclick={() => load()}>重试</Button>
-      </div>
-    </div>
-  {:else if items.length === 0}
-    <div class="panel-empty">
-      <div class="empty-stack">
-        <Database class="empty-icon h-9 w-9" />
-        <span class="empty-title">还没有规则集</span>
-        <span class="empty-hint">手动创建语义规则，或从独立规则源导入</span>
-        <Button size="sm" onclick={openNew} disabled={busy}>
-          <Plus class="h-3.5 w-3.5" />
-          <span>新建规则集</span>
-        </Button>
-      </div>
-    </div>
-  {:else}
-    <div class="list-scroll" class:card-view={viewMode === 'card'}>
-      {#each items as item (item.id)}
-        <div class="list-row">
-          <button data-slot="surface-button"
-            type="button"
-            class="row-main"
-            onclick={() => openRuleSet(item)}
-            disabled={busy}
-            title={item.builtIn ? '查看内置规则详情' : '编辑规则'}
-          >
-            <div class="row-top">
-              <span class="row-name">{item.name}</span>
-              <Badge variant={item.artifact ? 'secondary' : 'outline'} class={item.artifact ? 'rule-status-ready' : ''}>
-                {item.artifact ? 'ZRS 已就绪' : '待构建'}
-              </Badge>
-              <Badge variant="outline">{item.builtIn ? '内置' : item.source ? '外部来源' : '本地'}</Badge>
-              {#if item.commonBinding?.enabled}
-                <Badge variant="secondary">公共规则</Badge>
-              {/if}
-            </div>
-
-            <div class="row-meta">
-              {#if item.builtIn}
-                <span>{item.artifact?.entryCount ?? 0} 条内置规则</span>
-              {:else if item.source}
-                <span>{item.artifact?.entryCount ?? 0} 条外部规则</span>
-              {:else}
-                <span>{item.editableRuleCount} 条本地规则</span>
-                <span>→</span>
-                <span>{item.artifact?.entryCount ?? 0} 个索引项</span>
-              {/if}
-              <span>·</span>
-              <span>{formatBytes(item.artifact?.fileSize)}</span>
-              {#if item.artifact}
-                <span>·</span>
-                <span class="mono">CRC32 {item.artifact.checksum.toString(16).padStart(8, '0')}</span>
-              {/if}
-            </div>
-
-            {#if item.source}
-              <div class="source-line" title={item.source.url}>
-                <span class="source-url">{item.source.url}</span>
-                <span>·</span>
-                <span>{formatDate(item.lastSyncAtUnixMs ?? item.sourceState.lastCheckedAtUnixMs)}</span>
-                {#if item.sourceState.contentBytes}
-                  <span>·</span>
-                  <span>来源 {formatBytes(item.sourceState.contentBytes)}</span>
-                {/if}
-              </div>
-            {/if}
-
-            {#if item.lastError}
-              <div class="row-error">同步失败，继续使用上一版 ZRS：{item.lastError}</div>
-            {/if}
-          </button>
-
-          <div class="row-actions">
-            <div class="common-binding" title="仅在公共规则总开关开启且处于规则模式时生效">
-                <Switch
-                  size="sm"
-                  checked={item.commonBinding?.enabled ?? false}
-                  onCheckedChange={() => updateCommonBinding(item, { enabled: !(item.commonBinding?.enabled ?? false) })}
-                  disabled={busy || !item.artifact}
-                  aria-label={`将 ${item.name} 用作公共规则`}
-                />
-                <FieldSelect
-                  class="w-[116px]"
-                  value={item.commonBinding?.action ?? 'final'}
-                  onValueChange={(value) => updateCommonBinding(item, { action: value as CommonRuleAction })}
-                  disabled={busy || !item.commonBinding?.enabled}
-                  aria-label="匹配动作"
-                  options={[
-                    { value: 'final', label: '沿用最终路由' },
-                    { value: 'proxy', label: '代理' },
-                    { value: 'direct', label: '直连' },
-                    { value: 'reject', label: '拒绝' },
-                  ]}
-                />
-                <Input
-                  class="w-14 font-mono"
-                  type="number"
-                  min="0"
-                  value={item.commonBinding?.order ?? items.indexOf(item) * 10}
-                  onchange={(event) => updateCommonBinding(item, { order: Number(event.currentTarget.value) })}
-                  disabled={busy || !item.commonBinding?.enabled}
-                  aria-label="公共规则顺序"
-                  title="数值越小越优先"
-                />
-            </div>
-            {#if item.source}
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                onclick={(event) => {
-                  event.stopPropagation();
-                  update(item.id);
-                }}
-                disabled={busy}
-                title="下载并重建"
-                aria-label="下载并重建"
-              >
-                <RefreshCw class={`h-3.5 w-3.5 ${updatingId === item.id ? 'spin' : ''}`} />
-              </Button>
-            {/if}
-            {#if !item.builtIn}
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                class="delete-button"
-                onclick={(event) => {
-                  event.stopPropagation();
-                  requestRemove(item);
-                }}
-                disabled={busy}
-                title="删除"
-                aria-label="删除"
-              >
-                <Trash2 class="h-3.5 w-3.5" />
-              </Button>
-            {/if}
-          </div>
-        </div>
-      {/each}
-    </div>
-  {/if}
 </div>
 
 <DraggableModal
-  title={editingId ? '编辑规则集' : '新建规则集'}
-  description="规则会保存为 Zero Rule IR，并在保存或同步后构建、校验 ZRS 产物。"
-  open={showEditor}
-  onClose={closeEditor}
-  closeDisabled={saving}
-  width="min(720px, 92vw)"
+  title={detailItem?.name ?? '规则集详情'}
+  description={detailItem?.readOnly
+    ? '该规则集为只读资源（远端或内置 ZRS 产物）；可核对摘要、错误和引用关系，路由与 DNS 引用可在对应工作区编辑。'
+    : '当前代理配置声明的规则集摘要与引用统计。'}
+  open={detailItem !== null}
+  onClose={closeDetails}
+  width="min(640px, 92vw)"
 >
-  <div class="form-item">
-    <span class="form-label">名称 <span class="required">*</span></span>
-    <div class="form-input-wrap">
-      <Input bind:value={name} placeholder="例如：AI 服务、局域网直连" disabled={saving} />
-    </div>
-  </div>
-
-  {#if !editingId}
-    <div class="form-item">
-      <span class="form-label">创建方式</span>
-      <div class="form-input-wrap">
-        <SegmentedControl.Root
-          value={mode}
-          onValueChange={(value) => mode = value as 'visual' | 'subscription'}
-          disabled={saving}
-          aria-label="创建方式"
-        >
-          <SegmentedControl.Item value="visual">
-            手动创建
-          </SegmentedControl.Item>
-          <SegmentedControl.Item value="subscription">
-            外部导入
-          </SegmentedControl.Item>
-        </SegmentedControl.Root>
-      </div>
-    </div>
-  {/if}
-
-  {#if mode === 'subscription'}
-    <div class="form-item">
-      <span class="form-label">规则源地址 <span class="required">*</span></span>
-      <div class="form-input-wrap">
-        <Input bind:value={sourceUrl} placeholder="https://example.com/rules.yaml" disabled={saving} />
-      </div>
-    </div>
-
-    <div class="form-row">
-      <div class="form-item">
-        <span class="form-label">来源格式</span>
-        <div class="form-input-wrap">
-          <FieldSelect value={sourceFormat} onValueChange={(value) => sourceFormat = value as typeof sourceFormat} disabled={saving} aria-label="来源格式"
-            options={[
-              { value: 'auto', label: '自动识别' },
-              { value: 'zero-rule-ir-v1', label: 'Zero Rule IR v1' },
-              { value: 'clash-classical-yaml', label: 'Clash Classical YAML' },
-            ]}
-          />
-        </div>
-      </div>
-      <div class="form-item">
-        <span class="form-label">自动更新</span>
-        <div class="form-input-wrap">
-          <FieldSelect value={String(updateIntervalSecs)} onValueChange={(value) => updateIntervalSecs = Number(value)} disabled={saving} aria-label="自动更新"
-            options={[
-              { value: '0', label: '手动' },
-              { value: '3600', label: '每小时' },
-              { value: '21600', label: '每 6 小时' },
-              { value: '86400', label: '每天' },
-            ]}
-          />
-        </div>
-      </div>
-    </div>
-
-    <div class="form-item">
-      <span class="form-label">User-Agent</span>
-      <div class="form-input-wrap">
-        <Input bind:value={userAgent} placeholder="留空使用客户端默认值" disabled={saving} />
-        <div class="form-hint">来源格式仅用于下载转换，导入后统一呈现为五种内核语义。</div>
-      </div>
-    </div>
-  {:else}
-    <div class="rules-section">
-      <div class="rules-section-header">
-        <div>
-          <div class="section-title">语义规则</div>
-          <div class="form-hint">空值不会保存；域名和 CIDR 会在构建时进行严格校验。</div>
-        </div>
-        <Button variant="outline" size="sm" onclick={addRule} disabled={saving}>
-          <Plus class="h-3.5 w-3.5" />
-          <span>添加规则</span>
-        </Button>
-      </div>
-
-      <div class="rule-list">
-        {#each rules as rule, index (index)}
-          <div class="rule-row">
-            <FieldSelect
-              value={rule.type}
-              onValueChange={(value) => setRuleType(index, value as ZeroRuleType)}
-              disabled={saving}
-              aria-label="规则类型"
-              options={RULE_TYPES}
-            />
-            <Input
-              value={rule.value}
-              oninput={(event) => setRuleValue(index, event.currentTarget.value)}
-              placeholder={placeholder(rule.type)}
-              disabled={saving}
-              aria-label="规则值"
-            />
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              class="delete-button"
-              onclick={() => removeRule(index)}
-              disabled={saving}
-              aria-label="删除规则"
-              title="删除规则"
-            >
-              <Trash2 class="h-3.5 w-3.5" />
-            </Button>
-          </div>
-        {/each}
-      </div>
-    </div>
-
-    {#if sourceUrl}
-      <label class="retain-source">
-        <Choice class="mt-0.5" type="checkbox" bind:checked={retainSource} disabled={saving} />
-        <span>保留外部来源；下次同步会用远程内容覆盖当前规则</span>
-      </label>
-    {/if}
-  {/if}
-
-  {#if editorError}
-    <div class="error-banner modal-error" role="alert">
-      <AlertTriangle class="h-3.5 w-3.5" />
-      <span>{editorError}</span>
-    </div>
-  {/if}
-
-  {#snippet footer()}
-    <Button variant="outline" onclick={closeEditor} disabled={saving}>取消</Button>
-    <Button onclick={save} disabled={!canSave}>
-      {saving ? '构建并保存中...' : mode === 'subscription' ? (editingId ? '更新来源并重建' : '导入并构建') : '保存并构建'}
-    </Button>
-  {/snippet}
-</DraggableModal>
-
-<DraggableModal
-  title={builtinDetails?.name ?? '内置规则集'}
-  description="内置规则以只读 ZRS 产物随应用提供；可查看版本与来源，但不能直接编辑或删除。"
-  open={builtinDetails !== null}
-  onClose={closeBuiltinDetails}
-  width="min(680px, 92vw)"
->
-  {#if builtinDetails}
+  {#if detailItem}
     <div class="builtin-details">
-      <div class="builtin-stat-grid">
-        <div class="builtin-stat">
-          <span class="builtin-stat-label">规则条目</span>
-          <span class="builtin-stat-value">{builtinDetails.artifact?.entryCount ?? 0}</span>
-        </div>
-        <div class="builtin-stat">
-          <span class="builtin-stat-label">产物大小</span>
-          <span class="builtin-stat-value">{formatBytes(builtinDetails.artifact?.fileSize)}</span>
-        </div>
-        <div class="builtin-stat">
-          <span class="builtin-stat-label">ZRS 版本</span>
-          <span class="builtin-stat-value">
-            {builtinDetails.artifact
-              ? `${builtinDetails.artifact.majorVersion}.${builtinDetails.artifact.minorVersion}`
-              : '—'}
-          </span>
-        </div>
-        <div class="builtin-stat">
-          <span class="builtin-stat-label">CRC32</span>
-          <span class="builtin-stat-value mono">
-            {builtinDetails.artifact
-              ? builtinDetails.artifact.checksum.toString(16).padStart(8, '0')
-              : '—'}
-          </span>
-        </div>
-      </div>
-
-      {#if builtinDetails.provenance}
-        <dl class="builtin-provenance">
-          <div>
-            <dt>来源仓库</dt>
-            <dd class="mono">{builtinDetails.provenance.repository}</dd>
-          </div>
-          <div>
-            <dt>固定提交</dt>
-            <dd class="mono">{builtinDetails.provenance.revision}</dd>
-          </div>
-          <div>
-            <dt>许可证</dt>
-            <dd>{builtinDetails.provenance.license}</dd>
-          </div>
-          <div>
-            <dt>源文件 SHA-256</dt>
-            <dd class="mono">{builtinDetails.provenance.sourceSha256}</dd>
-          </div>
-          <div>
-            <dt>语义规则 SHA-256</dt>
-            <dd class="mono">{builtinDetails.provenance.irSha256}</dd>
-          </div>
-        </dl>
-
-        <div class="builtin-source-note">
-          完整规则内容保存在固定提交对应的上游源文件中。打开后可直接搜索域名或 CIDR。
+      <dl class="detail-grid">
+        <dt>所属配置</dt><dd>{detailItem.ownerLabel}</dd>
+        <dt>规则集标签</dt><dd class="mono">{detailItem.tag}</dd>
+        <dt>来源类型</dt><dd>{sourceLabel(detailItem.sourceKind)}</dd>
+        <dt>规则条目</dt><dd>{detailItem.entryCount ?? '—'}</dd>
+        <dt>引用统计</dt><dd>路由规则 {detailItem.routeRefs} 条 · DNS 分流 {detailItem.dnsRefs} 条</dd>
+        <dt>产物 SHA-256</dt><dd class="mono">{detailItem.artifactSha256 ?? '尚未缓存'}</dd>
+        {#if detailItem.updatedAt}
+          <dt>最近同步</dt><dd>{formatDate(detailItem.updatedAt)}</dd>
+        {/if}
+        {#if detailItem.sourceUrl}
+          <dt>远端地址</dt><dd class="mono">{detailItem.sourceUrl}</dd>
+        {/if}
+        {#if detailItem.provenance}
+          <dt>上游仓库</dt><dd>{detailItem.provenance.repository}</dd>
+          <dt>版本修订</dt><dd class="mono">{detailItem.provenance.revision}</dd>
+          <dt>许可证</dt><dd>{detailItem.provenance.license}</dd>
+        {/if}
+      </dl>
+      {#if detailItem.lastError}
+        <div class="detail-error-box" role="alert">
+          <strong>最近一次更新失败（已保留上一份已验证缓存）：</strong>
+          <div>{detailItem.lastError}</div>
         </div>
       {/if}
-
-      {#if builtinDetailsError}
-        <div class="error-banner modal-error" role="alert">
-          <AlertTriangle class="h-3.5 w-3.5" />
-          <span>{builtinDetailsError}</span>
-        </div>
+      <div class="detail-links">
+        {#if detailItem.kind === 'user' && detailItem.userRuleSet}
+          <Button
+            variant="outline"
+            size="sm"
+            onclick={() => {
+              const target = detailItem?.userRuleSet;
+              closeDetails();
+              if (target) openEditUserRuleSet(target);
+            }}
+          >
+            <Pencil class="h-3.5 w-3.5" />
+            <span>编辑规则集</span>
+          </Button>
+        {/if}
+        <Button
+          variant="outline"
+          size="sm"
+          onclick={() => {
+            const tag = detailItem?.kind === 'user' ? detailItem.tag : undefined;
+            closeDetails();
+            selectSection(true, tag);
+          }}
+        >
+          {detailItem.kind === 'user' ? '新建客户端优先路由' : '编辑路由引用'}
+        </Button>
+        <Button variant="outline" size="sm" onclick={() => { closeDetails(); store.openSettings('dns', { dnsScope: 'proxy' }); }}>
+          编辑 DNS 分流引用
+        </Button>
+        {#if detailItem.sourceUrl}
+          <Button variant="outline" size="sm" onclick={openDetailSource}>
+            <ExternalLink class="h-3.5 w-3.5" />
+            <span>打开来源地址</span>
+          </Button>
+        {/if}
+      </div>
+      {#if detailError}
+        <p role="alert" class="row-error">{detailError}</p>
       {/if}
     </div>
   {/if}
-
   {#snippet footer()}
-    <Button variant="outline" onclick={closeBuiltinDetails}>关闭</Button>
-    <Button
-      onclick={openBuiltinSource}
-      disabled={!builtinDetails?.provenance?.sourceUrl}
-    >
-      <ExternalLink class="h-3.5 w-3.5" />
-      <span>查看原始规则内容</span>
-    </Button>
+    <Button variant="outline" onclick={closeDetails}>关闭</Button>
   {/snippet}
 </DraggableModal>
 
-<RuleSetMigrationDialog bind:this={migrationDialog} onSaved={()=>load(false)}/>
+<UserRuleSetDialog
+  bind:open={userDialogOpen}
+  editing={editingUserRuleSet}
+  expectedRevision={userRuleSetsRevision || null}
+  saving={savingUserRuleSet}
+  error={userDialogError}
+  onSubmit={handleSaveUserRuleSet}
+/>
+
+<Dialog.Root open={deletingRuleSet !== null} onOpenChange={(next) => { if (!next && !deletingBusy) deletingRuleSet = null; }}>
+  <Dialog.Content>
+    <Dialog.Header>
+      <Dialog.Title>删除客户端规则集</Dialog.Title>
+      <Dialog.Description>
+        确定删除客户端规则集「{deletingRuleSet?.name}」（<code>{deletingRuleSet?.tag}</code>）吗？若仍有客户端路由、配置路由或 DNS 分流引用它，将阻止删除并列出引用位置。
+      </Dialog.Description>
+    </Dialog.Header>
+    <Dialog.Footer>
+      <Button variant="outline" disabled={deletingBusy} onclick={() => (deletingRuleSet = null)}>取消</Button>
+      <Button variant="destructive" disabled={deletingBusy} onclick={confirmDeleteUserRuleSet}>
+        {deletingBusy ? '删除中…' : '确认删除'}
+      </Button>
+    </Dialog.Footer>
+  </Dialog.Content>
+</Dialog.Root>
 
 <style>
-  .rule-sections{display:flex;gap:8px;flex-wrap:wrap;padding:8px 12px;}
-  .rule-sections :global(button){min-height:44px;}
-  .route-section{flex:1;min-height:0;min-width:0;}
-  .route-section.hidden,.rules-root.hidden{display:none;}
-
-  .rules-root {
-    flex: 1;
-    min-height: 0;
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
-  }
-
-  .panel-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 11px 14px 10px;
-    border-bottom: 1px solid var(--border);
-    flex-shrink: 0;
-  }
-
-  .panel-title-group {
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .panel-title {
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--foreground);
-    letter-spacing: -0.01em;
-  }
-
-  .panel-subtitle {
-    font-size: 10.5px;
-    color: var(--muted-foreground);
-    opacity: 0.8;
-  }
-
-  .header-actions,
-  .row-actions,
-  .summary-counts {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-shrink: 0;
-  }
-
-  .summary-strip {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 8px 14px;
-    border-bottom: 1px solid var(--border);
-    background: color-mix(in srgb, var(--accent) 45%, transparent);
-    color: var(--muted-foreground);
-    font-size: 10.5px;
-    flex-shrink: 0;
-  }
-
-  .common-injection-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    padding: 10px 14px;
-    border-bottom: 1px solid var(--border);
-    background: color-mix(in srgb, var(--card) 94%, var(--accent));
-    flex-shrink: 0;
-  }
-
-  .common-injection-copy {
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .common-injection-title {
-    color: var(--foreground);
-    font-size: 12px;
-    font-weight: 600;
-  }
-
-  .common-injection-hint {
-    color: var(--muted-foreground);
-    font-size: 10.5px;
-  }
-
-  .summary-copy {
-    min-width: 0;
-    display: flex;
-    align-items: center;
-    gap: 7px;
-  }
-
-  :global(.summary-icon) {
-    color: var(--accent-foreground);
-    flex-shrink: 0;
-  }
-
-  .summary-counts {
-    font-family: var(--font-mono);
-    white-space: nowrap;
-  }
-
-  .error-banner {
-    display: flex;
-    align-items: flex-start;
-    gap: 7px;
-    padding: 8px 14px;
-    border-bottom: 1px solid color-mix(in srgb, var(--destructive) 18%, var(--border));
-    background: color-mix(in srgb, var(--destructive) 8%, transparent);
-    color: var(--destructive);
-    font-size: 11px;
-    flex-shrink: 0;
-  }
-
-  .modal-error {
-    border: 1px solid color-mix(in srgb, var(--destructive) 22%, var(--border));
-    border-radius: 7px;
-  }
-
-  .builtin-details {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-  }
-
-  .builtin-stat-grid {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 8px;
-  }
-
-  .builtin-stat {
-    min-width: 0;
-    padding: 10px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--muted) 55%, transparent);
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .builtin-stat-label,
-  .builtin-provenance dt {
-    color: var(--muted-foreground);
-    font-size: 10.5px;
-  }
-
-  .builtin-stat-value {
-    color: var(--foreground);
-    font-size: 12px;
-    font-weight: 600;
-  }
-
-  .builtin-provenance {
-    margin: 0;
-    display: flex;
-    flex-direction: column;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    overflow: hidden;
-  }
-
-  .builtin-provenance > div {
-    min-width: 0;
-    padding: 8px 10px;
-    display: grid;
-    grid-template-columns: 120px minmax(0, 1fr);
-    gap: 12px;
-    align-items: start;
-  }
-
-  .builtin-provenance > div + div {
-    border-top: 1px solid var(--border);
-  }
-
-  .builtin-provenance dt,
-  .builtin-provenance dd {
-    margin: 0;
-  }
-
-  .builtin-provenance dd {
-    min-width: 0;
-    color: var(--foreground);
-    font-size: 10.5px;
-    overflow-wrap: anywhere;
-  }
-
-  .builtin-source-note {
-    color: var(--muted-foreground);
-    font-size: 10.5px;
-    line-height: 1.6;
-  }
-
-  @media (max-width: 620px) {
-    .builtin-stat-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    .builtin-provenance > div {
-      grid-template-columns: 1fr;
-      gap: 3px;
-    }
-  }
-
-  .panel-empty {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: var(--muted-foreground);
-    font-size: 12px;
-  }
-
-  .empty-stack {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 8px;
-    text-align: center;
-  }
-
-  :global(.empty-icon) { opacity: 0.28; }
-
-  .empty-title {
-    color: var(--foreground);
-    font-size: 13px;
-    font-weight: 600;
-  }
-
-  .empty-hint {
-    margin-top: -3px;
-    font-size: 11px;
-    opacity: 0.75;
-  }
-
-  .error-empty {
-    max-width: 440px;
-    color: var(--destructive);
-  }
-
-  .list-scroll {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 0;
-  }
-
-  .list-scroll.card-view {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
-    align-content: start;
-    gap: 10px;
-    padding: 10px;
-  }
-
-  .list-row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 11px 14px;
-    border-bottom: 1px solid var(--border);
-    transition: background 0.12s ease, border-color 0.12s ease;
-  }
-
-  .list-row:hover,
-  .list-row:focus-within {
-    background: color-mix(in srgb, var(--foreground) 3%, var(--card));
-  }
-
-  :global(.rule-status-ready) {
-    background: color-mix(in srgb, var(--success) 12%, var(--card));
-    color: var(--success);
-    border-color: color-mix(in srgb, var(--success) 24%, transparent);
-  }
-
-  .card-view .list-row {
-    align-items: flex-start;
-    min-height: 158px;
-    padding: 13px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--card) 94%, var(--muted));
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
-  }
-
-  .card-view .list-row:hover,
-  .card-view .list-row:focus-within {
-    background: var(--card);
-    border-color: color-mix(in srgb, var(--primary) 26%, var(--border));
-    box-shadow: 0 5px 16px rgba(0, 0, 0, 0.07);
-  }
-
-  .card-view .row-main {
-    align-self: stretch;
-    min-height: 130px;
-  }
-
-  .card-view .row-top {
-    padding-bottom: 3px;
-  }
-
-  .card-view .row-name {
-    font-size: 13.5px;
-  }
-
-  .card-view .row-meta {
-    padding: 7px 8px;
-    border-radius: 6px;
-    background: var(--muted);
-  }
-
-  .card-view .source-line {
-    margin-top: auto;
-    padding-top: 5px;
-    flex-wrap: wrap;
-  }
-
-  .card-view .source-url {
-    max-width: 100%;
-    flex-basis: 100%;
-  }
-
-  .card-view .row-actions {
-    margin: -4px -4px 0 0;
-  }
-
-  .common-binding {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding-right: 8px;
-    border-right: 1px solid var(--border);
-  }
-
-  .common-binding:last-child {
-    padding-right: 0;
-    border-right: 0;
-  }
-
-  .card-view .common-binding {
-    position: absolute;
-    right: 10px;
-    bottom: 10px;
-    padding: 0;
-    border: 0;
-  }
-
-  .card-view .list-row { position: relative; padding-bottom: 48px; }
-
-  .row-main {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    text-align: left;
-    cursor: pointer;
-    outline: none;
-  }
-
-  .row-main:disabled {
-    cursor: wait;
-    opacity: 0.65;
-  }
-
-  .row-top,
-  .row-meta,
-  .source-line {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .row-name {
-    color: var(--foreground);
-    font-size: 12.5px;
-    font-weight: 600;
-  }
-
-  .row-meta,
-  .source-line {
-    color: var(--muted-foreground);
-    font-size: 10.5px;
-  }
-
+  .rules-tab-shell { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; gap: 8px; overflow: hidden; }
+  .rules-top-toolbar { flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .rule-sections { display: inline-flex; align-items: center; gap: 4px; padding: 3px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+  .route-section { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .rules-root { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .workspace-pane[hidden] { display: none !important; }
+  .panel-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 14px; border-bottom: 1px solid var(--border); }
+  .summary-counts { font-size: 12px; color: var(--muted-foreground); }
+  .header-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .filter-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 14px; border-bottom: 1px solid var(--border); background: var(--surface); }
+  .filter-search { position: relative; flex: 1 1 180px; max-width: 300px; min-width: 140px; }
+  .search-icon { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); color: var(--muted-foreground); pointer-events: none; display: inline-flex; }
+  .search-clear { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 18px; height: 18px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; line-height: 1; color: var(--muted-foreground); cursor: pointer; }
+  .search-clear:hover { background: var(--muted); color: var(--foreground); }
+  .notice-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 14px; font-size: 12px; background: var(--muted); color: var(--foreground); border-bottom: 1px solid var(--border); }
+  .error-banner { display: flex; align-items: center; gap: 6px; padding: 8px 14px; font-size: 12px; background: color-mix(in srgb, var(--destructive) 8%, transparent); color: var(--destructive); border-bottom: 1px solid var(--border); }
+  .banner-dismiss { flex-shrink: 0; width: 20px; height: 20px; border-radius: 5px; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; line-height: 1; color: currentColor; opacity: 0.7; cursor: pointer; }
+  .banner-dismiss:hover { opacity: 1; background: color-mix(in srgb, currentColor 12%, transparent); }
+  .panel-empty { flex: 1; display: flex; align-items: center; justify-content: center; padding: 32px; color: var(--muted-foreground); }
+  .empty-stack { display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; }
+  .empty-title { font-weight: 600; color: var(--foreground); }
+  .empty-hint { font-size: 12px; }
+  .list-scroll { flex: 1; min-height: 0; overflow: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+  .section-heading { display: flex; flex-direction: column; gap: 2px; padding: 4px 0; }
+  .builtin-heading { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
+  .section-heading strong { font-size: 12.5px; color: var(--foreground); }
+  .section-hint { font-size: 11px; color: var(--muted-foreground); }
+  .section-empty { padding: 14px; font-size: 12px; color: var(--muted-foreground); border: 1px dashed var(--border); border-radius: 8px; }
+  .user-rs-empty { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .items-list { display: flex; flex-direction: column; gap: 6px; }
+  .items-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 248px), 1fr)); gap: 10px; align-items: stretch; }
+  .rule-item-card { position: relative; display: flex; align-items: stretch; justify-content: space-between; gap: 6px; padding: 12px 12px 11px 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); transition: border-color 140ms ease, background-color 140ms ease; min-width: 0; }
+  .rule-item-card:hover { border-color: color-mix(in srgb, var(--foreground) 22%, var(--border)); background: color-mix(in srgb, var(--muted) 22%, var(--card)); }
+  .rule-item-card.compact { align-items: center; padding: 8px 12px; border-radius: 8px; }
+  .rule-item-card.has-error { border-color: color-mix(in srgb, var(--destructive) 42%, var(--border)); }
+  .row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; text-align: left; }
+  .row-main.clickable { all: unset; flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: space-between; gap: 10px; cursor: pointer; }
+  .card-body { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
+  .rule-item-card.compact .row-main.clickable { gap: 4px; }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+  .card-title-wrap { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1; }
+  .row-name { font-size: 13.5px; font-weight: 600; color: var(--foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .card-subtitle { font-size: 11px; color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: -4px; padding-left: 14px; }
+  .status-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; background: var(--muted-foreground); }
+  .status-dot.ready { background: var(--success); }
+  .status-dot.pending { background: var(--warning); }
+  .status-dot.error { background: var(--destructive); }
+  .status-label { font-size: 11px; font-weight: 500; white-space: nowrap; flex-shrink: 0; padding: 1px 6px; border-radius: 999px; }
+  .status-label.ready { color: var(--success); background: color-mix(in srgb, var(--success) 12%, transparent); }
+  .status-label.pending { color: var(--warning); background: color-mix(in srgb, var(--warning) 14%, transparent); }
+  .status-label.error { color: var(--destructive); background: color-mix(in srgb, var(--destructive) 12%, transparent); }
+  .source-pill { font-size: 11px; color: var(--muted-foreground); background: var(--muted); border-radius: 999px; padding: 1px 7px; white-space: nowrap; flex-shrink: 0; }
+  .card-metrics { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-variant-numeric: tabular-nums; }
+  .metric-primary { font-size: 12px; font-weight: 500; color: var(--foreground); margin-right: 2px; white-space: nowrap; }
+  .ref-pill { font-size: 11px; color: var(--muted-foreground); background: var(--muted); padding: 1px 7px; border-radius: 5px; white-space: nowrap; }
+  .ref-pill.active { color: var(--accent-foreground); background: var(--accent); font-weight: 500; }
+  .card-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-top: 7px; border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); font-size: 11px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+  .footer-source { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .footer-time { flex-shrink: 0; white-space: nowrap; }
+  .list-row-inner { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; min-width: 0; }
+  .list-identity { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1 1 220px; }
+  .list-metrics { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+  .tag-chip { font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--muted); color: var(--muted-foreground); white-space: nowrap; }
+  .row-error { font-size: 11px; color: var(--destructive); background: color-mix(in srgb, var(--destructive) 8%, transparent); padding: 4px 7px; border-radius: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .list-error { margin-top: 2px; }
+  .row-actions { flex-shrink: 0; display: flex; align-items: flex-start; margin: -2px -4px 0 0; }
+  .rule-item-card.compact .row-actions { align-items: center; margin: 0; }
   .mono { font-family: var(--font-mono); }
-
-  .source-line { flex-wrap: nowrap; }
-
-  .source-url {
-    max-width: min(46vw, 430px);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .row-error {
-    color: var(--destructive);
-    font-size: 10.5px;
-    line-height: 1.4;
-  }
-
-  :global(.delete-button:hover) {
-    color: var(--destructive);
-    background: color-mix(in srgb, var(--destructive) 10%, transparent);
-  }
-
-  .form-item {
-    display: flex;
-    align-items: flex-start;
-    gap: 12px;
-  }
-
-  .form-row {
-    display: flex;
-    gap: 12px;
-  }
-
-  .form-row .form-item { flex: 1; }
-
-  .form-label {
-    flex-shrink: 0;
-    width: 76px;
-    padding-top: 7px;
-    color: var(--foreground);
-    font-size: 12px;
-    font-weight: 500;
-    text-align: right;
-  }
-
-  .form-input-wrap {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .required { color: var(--destructive); }
-
-  .form-hint {
-    margin-top: 4px;
-    color: var(--muted-foreground);
-    font-size: 10.5px;
-    line-height: 1.45;
-  }
-
-  .rules-section {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 10px;
-    border: 1px solid var(--border);
-    border-radius: 9px;
-    background: var(--surface);
-  }
-
-  .rules-section-header {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 12px;
-  }
-
-  .section-title {
-    color: var(--foreground);
-    font-size: 12px;
-    font-weight: 600;
-  }
-
-  .rule-list {
-    max-height: 310px;
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding-right: 2px;
-  }
-
-  .rule-row {
-    display: grid;
-    grid-template-columns: 150px minmax(0, 1fr) 32px;
-    align-items: center;
-    gap: 7px;
-  }
-
-  .retain-source {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding-left: 88px;
-    color: var(--muted-foreground);
-    font-size: 11px;
-    cursor: pointer;
-  }
-
-  :global(.spin) { animation: spin 0.8s linear infinite; }
-
-  @keyframes spin {
-    to { transform: rotate(360deg); }
-  }
-
-  @media (max-width: 700px) {
-    .panel-header,
-    .summary-strip {
-      align-items: flex-start;
-      flex-direction: column;
-    }
-
-    .summary-counts { display: none; }
-
-    .header-actions {
-      width: 100%;
-      flex-wrap: wrap;
-    }
-
-    .list-scroll.card-view {
-      grid-template-columns: 1fr;
-    }
-
-    .form-row { flex-direction: column; }
-
-    .rule-row { grid-template-columns: 120px minmax(0, 1fr) 32px; }
-
-    .retain-source { padding-left: 0; }
-  }
+  .builtin-details { display: flex; flex-direction: column; gap: 12px; }
+  .detail-grid { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 6px 10px; font-size: 12px; }
+  .detail-grid dt { color: var(--muted-foreground); }
+  .detail-grid dd { word-break: break-all; user-select: text; }
+  .detail-error-box { padding: 8px 10px; border-radius: 8px; border: 1px solid color-mix(in srgb, var(--destructive) 35%, transparent); background: color-mix(in srgb, var(--destructive) 8%, transparent); color: var(--destructive); font-size: 12px; display: flex; flex-direction: column; gap: 4px; }
+  .detail-links { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 </style>

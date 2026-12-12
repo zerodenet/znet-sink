@@ -27,7 +27,7 @@ if(params.has('legacy-role-stats')) {
   for(const row of fixture.rows.slice(3)) row.activity={active_stream_flows:'0',active_datagram_flows:'0',active_packet_routes:null};
 }
 for(const row of fixture.rows) {
-  row.core_instance_id='core-1';row.config_revision='1';
+  row.core_instance_id='core-1';
   if(row.scope.kind==='endpoint'||row.scope.kind==='peer') row.generation='1';
 }
 if(params.has('missing-endpoint-stat')) fixture.rows=fixture.rows.filter(row=>row.scope.kind!=='endpoint');

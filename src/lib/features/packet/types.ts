@@ -2,7 +2,7 @@
 export const PACKET_PAGE_LIMIT = 500;
 export const PACKET_CLOSE_BUDGET = 128;
 export interface PacketEndpoint { endpointId: string; generation: string | null }
-export interface PacketPhysicalTarget { routeId: string; coreInstanceId: string; configRevision: string }
+export interface PacketPhysicalTarget { routeId: string; coreInstanceId: string }
 export interface PacketCloseRecord {
   target: PacketPhysicalTarget; operationId: string; originProcessId: string; originProfileId: string | null;
   originClientScopeGeneration: string; reservedAtUnixMs: string; recovered: boolean;
@@ -15,7 +15,7 @@ export interface PacketRoute extends PacketPhysicalTarget {
   startedAtUnixMs: string; state: 'active' | 'closing' | 'closed';
 }
 export interface PacketPageIdentity {
-  profileId: string | null; coreInstanceId: string; configRevision: string; clientScopeGeneration: number; hostSessionId: string;
+  profileId: string | null; coreInstanceId: string; clientScopeGeneration: number; hostSessionId: string;
 }
 export interface PacketPageQuery { offset: number; limit: number; expected: PacketPageIdentity | null }
 export interface PacketSnapshot {
@@ -23,7 +23,7 @@ export interface PacketSnapshot {
   closeRecords: PacketCloseRecord[]; closeLedgerRecovery: PacketLedgerRecovery;
   blockedTargets: PacketPhysicalTarget[]; closeLedgerFull: boolean;
   supported: boolean; canClose: boolean; reason: string | null; closeReason: string | null;
-  profileId: string | null; coreInstanceId: string | null; configRevision: string | null;
+  profileId: string | null; coreInstanceId: string | null;
   observedAtUnixMs: string | null; routes: PacketRoute[]; total: number | null; nextOffset: number | null;
 }
 export interface PacketTarget extends PacketPhysicalTarget { profileId: string | null; clientScopeGeneration: number; hostSessionId: string; closeOperationId?: string | null }
@@ -34,13 +34,13 @@ export interface PacketGateway {
   close(target: PacketTarget): Promise<PacketCloseResult>;
 }
 export function physicalKey(target: PacketPhysicalTarget): string {
-  return JSON.stringify([target.coreInstanceId, target.routeId, target.configRevision]);
+  return JSON.stringify([target.coreInstanceId, target.routeId]);
 }
 export const safeGeneration = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 const u32 = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
 const u64 = (value: unknown): value is string => typeof value === 'string' && /^(0|[1-9]\d{0,19})$/.test(value) && BigInt(value) <= 18446744073709551615n;
 const opaque = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0 && value.length <= 1024;
-const identity = (target: PacketPhysicalTarget): boolean => typeof target.routeId === 'string' && target.routeId.trim().length > 0 && target.routeId.length <= 1024 && typeof target.coreInstanceId === 'string' && target.coreInstanceId.trim().length > 0 && target.coreInstanceId.length <= 1024 && u64(target.configRevision);
+const identity = (target: PacketPhysicalTarget): boolean => typeof target.routeId === 'string' && target.routeId.trim().length > 0 && target.routeId.length <= 1024 && typeof target.coreInstanceId === 'string' && target.coreInstanceId.trim().length > 0 && target.coreInstanceId.length <= 1024;
 export function validatePacketPage(snapshot: PacketSnapshot, query: PacketPageQuery): void {
   if (!opaque(snapshot.hostSessionId) || !Array.isArray(snapshot.closeRecords) || snapshot.closeRecords.length > PACKET_CLOSE_BUDGET
     || snapshot.closeRecords.some(record => !identity(record.target) || !opaque(record.operationId) || !opaque(record.originProcessId) || (record.originProfileId !== null && !opaque(record.originProfileId)) || !u64(record.originClientScopeGeneration) || !u64(record.reservedAtUnixMs) || typeof record.recovered !== 'boolean')
@@ -50,20 +50,20 @@ export function validatePacketPage(snapshot: PacketSnapshot, query: PacketPageQu
   if (query.expected && snapshot.hostSessionId !== query.expected.hostSessionId) throw new Error('宿主会话已变化，请返回第一页重新检查');
   if (!snapshot.supported) return;
   const end = snapshot.offset + snapshot.routes.length;
-  if (!u32(snapshot.total) || (snapshot.nextOffset !== null && !u32(snapshot.nextOffset)) || snapshot.nextOffset !== (end < snapshot.total ? end : null) || (end < snapshot.total && !snapshot.routes.length) || snapshot.routes.length > snapshot.total || (snapshot.routes.length > 0 && (snapshot.offset >= snapshot.total || end > snapshot.total)) || !snapshot.coreInstanceId || !u64(snapshot.configRevision) || !u64(snapshot.observedAtUnixMs)) throw new Error('Packet 分页位置或计数无效');
+  if (!u32(snapshot.total) || (snapshot.nextOffset !== null && !u32(snapshot.nextOffset)) || snapshot.nextOffset !== (end < snapshot.total ? end : null) || (end < snapshot.total && !snapshot.routes.length) || snapshot.routes.length > snapshot.total || (snapshot.routes.length > 0 && (snapshot.offset >= snapshot.total || end > snapshot.total)) || !snapshot.coreInstanceId || !u64(snapshot.observedAtUnixMs)) throw new Error('Packet 分页位置或计数无效');
   const ids = new Set<string>();
   for (const route of snapshot.routes) {
     if (!identity(route) || route.coreInstanceId !== snapshot.coreInstanceId || ids.has(route.routeId) || !u64(route.startedAtUnixMs) || !['active','closing','closed'].includes(route.state) || route.endpoints.some(endpoint => endpoint.generation !== null && !u64(endpoint.generation))) throw new Error('Packet 会话身份或无损计数不兼容');
     ids.add(route.routeId);
   }
   const expected = query.expected;
-  if (expected && (snapshot.hostSessionId !== expected.hostSessionId || snapshot.profileId !== expected.profileId || snapshot.coreInstanceId !== expected.coreInstanceId || snapshot.configRevision !== expected.configRevision || snapshot.clientScopeGeneration !== expected.clientScopeGeneration)) throw new Error('分页所属宿主会话、配置、实例或代次已变化；请返回第一页重新检查');
+  if (expected && (snapshot.hostSessionId !== expected.hostSessionId || snapshot.profileId !== expected.profileId || snapshot.coreInstanceId !== expected.coreInstanceId || snapshot.clientScopeGeneration !== expected.clientScopeGeneration)) throw new Error('分页所属宿主会话、配置、实例或代次已变化；请返回第一页重新检查');
 }
 export function pageIdentity(snapshot: PacketSnapshot): PacketPageIdentity | null {
-  return snapshot.supported && snapshot.coreInstanceId && snapshot.configRevision ? { profileId: snapshot.profileId, coreInstanceId: snapshot.coreInstanceId, configRevision: snapshot.configRevision, clientScopeGeneration: snapshot.clientScopeGeneration, hostSessionId: snapshot.hostSessionId } : null;
+  return snapshot.supported && snapshot.coreInstanceId ? { profileId: snapshot.profileId, coreInstanceId: snapshot.coreInstanceId, clientScopeGeneration: snapshot.clientScopeGeneration, hostSessionId: snapshot.hostSessionId } : null;
 }
 export function targetOf(snapshot: PacketSnapshot, route: PacketPhysicalTarget): PacketTarget {
-  return { profileId: snapshot.profileId, clientScopeGeneration: snapshot.clientScopeGeneration, hostSessionId: snapshot.hostSessionId, routeId: route.routeId, coreInstanceId: route.coreInstanceId, configRevision: route.configRevision };
+  return { profileId: snapshot.profileId, clientScopeGeneration: snapshot.clientScopeGeneration, hostSessionId: snapshot.hostSessionId, routeId: route.routeId, coreInstanceId: route.coreInstanceId };
 }
 export function closeReason(snapshot: PacketSnapshot | null, route: PacketRoute, stale: boolean): string | null {
   if (stale || !snapshot || !safeGeneration(snapshot.clientScopeGeneration)) return '观测状态未确认，请重新检查';
@@ -71,7 +71,7 @@ export function closeReason(snapshot: PacketSnapshot | null, route: PacketRoute,
   if (snapshot.closeLedgerRecovery.state !== 'ready') return snapshot.closeLedgerRecovery.reason ?? '关闭账本恢复未确认；新增关闭暂不可用';
   if (!snapshot.supported) return snapshot.reason ?? '当前内核未声明 Packet 路径管理能力';
   if (!snapshot.canClose) return snapshot.closeReason ?? snapshot.reason ?? '当前实例未允许关闭 Packet 会话';
-  if (snapshot.coreInstanceId !== route.coreInstanceId || snapshot.configRevision !== route.configRevision) return '会话创建后的配置已变化，请刷新并重新核对';
+  if (snapshot.coreInstanceId !== route.coreInstanceId) return '会话所属内核实例已变化，请刷新并重新核对';
   if (route.state !== 'active') return route.state === 'closing' ? '会话正在关闭，请重新检查' : '会话已结束';
   return null;
 }

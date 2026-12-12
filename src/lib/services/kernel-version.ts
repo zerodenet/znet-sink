@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   KernelVersionList,
   KernelInstallResult,
+  KernelLocalSwitchResult,
   KernelDownloadProgress,
   KernelVersionDetect,
   KernelInstallProgress,
@@ -71,6 +72,14 @@ export async function installKernelVersion(
     downloadUrl,
     expectedSha256,
     installDir,
+  });
+}
+
+export async function switchLocalKernel(
+  executablePath: string,
+): Promise<KernelLocalSwitchResult> {
+  return invoke('kernel_switch_executable', {
+    executablePath,
   });
 }
 

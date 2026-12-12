@@ -48,21 +48,30 @@ fn sdk_dispatcher(
         plugin_id,
         component_id,
         Arc::new(AtomicBool::new(false)),
+        None,
     )
 }
 
+/// The same SDK dispatcher is used by the native OS worker and interactive UI.
+/// A background permit is deliberately scoped to this callback's thread: it
+/// cannot make unrelated UI calls admissible while a system job is running.
 fn sdk_dispatcher_with_context(
     state: crate::state::app_state::AppState,
     app: Option<tauri::AppHandle>,
     plugin_id: &str,
     component_id: &str,
     cancelled: Arc<AtomicBool>,
+    admission: Option<super::platform::BackgroundPermit>,
 ) -> runtime::HostSdkDispatcher {
     let plugin_id = plugin_id.to_owned();
     let component_id = component_id.to_owned();
     Arc::new(move |lease, input| {
         let mut observed_method = None;
         let result = (|| -> AppResult<serde_json::Value> {
+            let _admission = admission
+                .as_ref()
+                .map(|permit| permit.enter())
+                .transpose()?;
             check_execution_context(&state, &cancelled)?;
             let call: Call = serde_json::from_str(input)
                 .map_err(|_| AppError::invalid_argument("插件 SDK 请求格式无效"))?;
@@ -80,7 +89,60 @@ fn sdk_dispatcher_with_context(
                     .check(Some(&request))
                     .map_err(super::sdk::invocation_failure)
             };
-            let network_proxy = crate::configuration::preferences::plugin_network_proxy_url(&state);
+            if method == Method::SubscriptionApply {
+                let (managed, _) = state
+                    .plugins()
+                    .managed_subscription_input_with_lease(&plugin_id, lease, call)?;
+                return tauri::async_runtime::block_on(
+                    crate::services::proxy_config::apply_managed_config(
+                        &state,
+                        app.as_ref(),
+                        managed,
+                        authorize,
+                    ),
+                )
+                .and_then(|profile| serde_json::to_value(profile).map_err(io::failure));
+            }
+            if method == Method::SubscriptionMetadataUpdate {
+                let (input, _) = state
+                    .plugins()
+                    .managed_subscription_metadata_with_lease(&plugin_id, lease, call)?;
+                return crate::services::proxy_config::update_managed_metadata(
+                    &state,
+                    app.as_ref(),
+                    input,
+                    authorize,
+                )
+                .and_then(|profile| serde_json::to_value(profile).map_err(io::failure));
+            }
+            if method == Method::SubscriptionSyncComplete {
+                let (input, _) = state
+                    .plugins()
+                    .managed_subscription_sync_complete_with_lease(&plugin_id, lease, call)?;
+                return crate::services::proxy_config::complete_managed_sync(
+                    &state,
+                    app.as_ref(),
+                    input,
+                    authorize,
+                )
+                .and_then(|profile| serde_json::to_value(profile).map_err(io::failure));
+            }
+            if method == Method::SubscriptionRemove {
+                let (config_id, _, _) = state
+                    .plugins()
+                    .managed_subscription_removal_with_lease(lease, call)?;
+                return tauri::async_runtime::block_on(
+                    crate::services::proxy_config::remove_managed_config(
+                        &state,
+                        app.as_ref(),
+                        &config_id,
+                        &plugin_id,
+                        authorize,
+                    ),
+                )
+                .and_then(|outcome| serde_json::to_value(outcome).map_err(io::failure));
+            }
+            let network_proxy = crate::services::system_proxy::plugin_network_proxy_url(&state);
             let value = state.plugins().sdk_call_with_lease(
                 state.capabilities(),
                 &plugin_id,
@@ -110,7 +172,18 @@ fn sdk_dispatcher_with_context(
                 )
             })
         })();
-        if result.is_err() || observed_method == Some(Method::ProtectedLoad) {
+        if result.is_err()
+            || matches!(
+                observed_method,
+                Some(
+                    Method::SubscriptionApply
+                        | Method::SubscriptionMetadataUpdate
+                        | Method::SubscriptionSyncComplete
+                        | Method::SubscriptionRemove
+                        | Method::ProtectedLoad
+                )
+            )
+        {
             let action = observed_method.map_or(
                 crate::models::logs::PluginAction::ComponentAction,
                 crate::services::logs::plugin_sdk_action,
@@ -145,7 +218,7 @@ fn check_execution_context(
     if cancelled.load(Ordering::Acquire) {
         return Err(AppError {
             code: "plugin_host_suspended",
-            message: "插件执行已停止，在途请求仍可能排空，结果不能交付".into(),
+            message: "原生系统任务已停止；在途请求仍可能排空，结果不能交付".into(),
             details: None,
         });
     }
@@ -153,7 +226,7 @@ fn check_execution_context(
 }
 
 fn interactive_unavailable() -> AppError {
-    super::platform::unavailable("插件执行缺少前台交互上下文，请在应用内执行交互操作")
+    super::platform::unavailable("本次系统后台任务没有前台交互上下文，请返回应用执行交互操作")
 }
 
 fn require_interactive_delivery(method: Method, interactive: bool) -> AppResult<()> {
@@ -163,7 +236,7 @@ fn require_interactive_delivery(method: Method, interactive: bool) -> AppResult<
     if !interactive && method == Method::NotificationPost {
         return Err(AppError {
             code: "plugin_system_notification_unavailable",
-            message: "插件执行缺少原生通知上下文，系统通知未提交".into(),
+            message: "本次系统后台任务尚无独立原生通知适配；没有提交系统通知".into(),
             details: None,
         });
     }
@@ -591,7 +664,11 @@ impl Host {
         let input = serde_json::json!({
             "configuration": configuration,
             "state": plugin_state,
-            "invocation": { "action": action, "payload": payload }
+            "invocation": {
+                "action": action,
+                "payload": payload,
+                "now_unix_ms": now_unix_ms()
+            }
         });
         let receipt = executor
             .execute_reviewed(
@@ -671,18 +748,27 @@ impl Host {
             Some(app),
             due,
             Arc::new(AtomicBool::new(false)),
+            None,
         )
     }
 
-    fn invoke_scheduled_with_context(
+    /// Run the actual reviewed VM from a service-owned native execution window.
+    /// AppState shares its owner with a later UI; no AppHandle or WebView is
+    /// required for SDK IO, durable task state or managed subscription updates.
+    pub(super) fn invoke_scheduled_with_context(
         &self,
         state: crate::state::app_state::AppState,
         app: Option<tauri::AppHandle>,
         due: &super::scheduler::DueTask,
         cancelled: Arc<AtomicBool>,
+        admission: Option<super::platform::BackgroundPermit>,
     ) -> AppResult<serde_json::Value> {
         let plugin_id = due.task.plugin_id.as_str();
         let component_id = due.task.component_id.as_str();
+        let _admission = admission
+            .as_ref()
+            .map(|permit| permit.enter())
+            .transpose()?;
         check_execution_context(&state, &cancelled)?;
         let _activity = self.activity_checked(state.capabilities(), plugin_id)?;
 
@@ -731,6 +817,7 @@ impl Host {
             plugin_id,
             component_id,
             cancelled.clone(),
+            admission,
         );
         let receipt = executor
             .execute_reviewed(
@@ -1002,11 +1089,15 @@ impl Host {
                 }
             }
         }
-        registration.surfaces = if verified.pages.is_empty() {
-            Vec::new()
-        } else {
-            vec!["znet-sink.ui.management.v1".into()]
-        };
+        registration.surfaces = Vec::new();
+        if !verified.pages.is_empty() {
+            registration
+                .surfaces
+                .push("znet-sink.ui.management.v1".into());
+        }
+        if !verified.widgets.is_empty() {
+            registration.surfaces.push("znet-sink.ui.widget.v1".into());
+        }
 
         self.restore_cached(manager);
         if let Some(current) = self
@@ -1076,11 +1167,13 @@ impl Host {
         current_registration: Option<&Registration>,
         local_trust: bool,
     ) -> AppResult<InstallReview> {
-        let requested_surfaces = if verified.pages.is_empty() {
-            Vec::new()
-        } else {
-            vec!["znet-sink.ui.management.v1".into()]
-        };
+        let mut requested_surfaces: Vec<String> = Vec::new();
+        if !verified.pages.is_empty() {
+            requested_surfaces.push("znet-sink.ui.management.v1".into());
+        }
+        if !verified.widgets.is_empty() {
+            requested_surfaces.push("znet-sink.ui.widget.v1".into());
+        }
         let target = self.platform.target()?;
         verified
             .compatible(&target, env!("CARGO_PKG_VERSION"))
@@ -1162,9 +1255,18 @@ impl Host {
             }
         }
         let first_install = current.is_none();
-        let surface_expanded = current
-            .as_ref()
-            .is_some_and(|package| package.pages.is_empty() && !requested_surfaces.is_empty());
+        let surface_expanded = current.as_ref().is_some_and(|package| {
+            let mut current_surfaces = BTreeSet::new();
+            if !package.pages.is_empty() {
+                current_surfaces.insert("znet-sink.ui.management.v1");
+            }
+            if !package.widgets.is_empty() {
+                current_surfaces.insert("znet-sink.ui.widget.v1");
+            }
+            requested_surfaces
+                .iter()
+                .any(|surface| !current_surfaces.contains(surface.as_str()))
+        });
         Ok(InstallReview {
             host_generation: self.platform.review_generation(),
             plugin_id: verified.id,
@@ -1374,6 +1476,7 @@ mod headless_tests {
                 None,
                 &due,
                 Arc::new(AtomicBool::new(false)),
+                None,
             )
             .unwrap();
         assert_eq!(result["observed"]["ok"], true);
@@ -1401,7 +1504,7 @@ mod headless_tests {
                 .unwrap(),
             Some("b2s=".into())
         );
-        // AppState clones share the same host publication and journal.
+        // A clone used by a later UI sees the same host publication and journal.
         assert_eq!(
             task_journal(&state.clone())["lastAttempt"]["state"],
             "running"
@@ -1420,6 +1523,7 @@ mod headless_tests {
                 None,
                 &due,
                 Arc::new(AtomicBool::new(true)),
+                None,
             )
             .unwrap_err();
         assert_eq!(error.code, "plugin_host_suspended");
@@ -1447,6 +1551,7 @@ mod headless_tests {
                 None,
                 &due,
                 Arc::new(AtomicBool::new(false)),
+                None,
             )
             .unwrap_err();
         assert!(!serde_json::to_string(&error)
@@ -1481,6 +1586,7 @@ mod headless_tests {
         for method in [
             Method::ConfiguredRequest,
             Method::StoragePut,
+            Method::SubscriptionApply,
             Method::SchedulePut,
         ] {
             assert!(require_interactive_delivery(method, false).is_ok());

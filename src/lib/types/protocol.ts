@@ -27,6 +27,8 @@ export interface ProxyNode {
   delay: number;
   /** Unix-ms timestamp of the last probe; `undefined` if never probed. */
   lastProbeAt?: number;
+  /** A direct probe of a group must not be replaced by older member data. */
+  lastObservationSource?: import('./gui-api').NodeObservationSource;
   /** Display domain / grouping hint (e.g. policy group name). */
   domain: string;
   // ── Static attributes (from config) ──
@@ -44,4 +46,6 @@ export interface ProxyNode {
   selected?: boolean;
   /** Reachability flag from the last probe. */
   alive?: boolean;
+  /** Structured failure classification distinguishing remote vs local recovery. */
+  failureKind?: import('./gui-api').ProbeFailureKind;
 }

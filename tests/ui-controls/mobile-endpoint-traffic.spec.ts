@@ -78,7 +78,7 @@ test('legacy endpoint navigation uses only actual declared role and labels its a
 
 test('unsupported previous plane chooses actual endpoint plane and preserves full u64 in details', async ({ page }) => {
   await openDetails(page, '&endpoint-inner-only=1&endpoint-large-counter=1');
-  await expect(page.getByLabel('端点统计定位')).toContainText('原统计平面 flow 不适用于此资源');
+  await expect(page.getByLabel('端点统计定位')).toContainText('已切换至可用平面 inner');
   await expect(page.getByRole('group', { name: '统计平面', exact: true }).getByRole('radio')).toHaveCount(1);
   await expect(page.getByRole('radio', { name: 'Inner', exact: true })).toHaveAttribute('aria-checked', 'true');
   await expect(page.locator('.statistics .totals dd').first()).toHaveAttribute('title', '18446744073709551615');

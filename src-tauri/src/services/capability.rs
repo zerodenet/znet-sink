@@ -16,9 +16,9 @@ use crate::state::app_state::AppState;
 const ZERO_FEATURES_CACHE_TTL_MS: u64 = 30_000;
 
 pub fn snapshot(state: State<'_, AppState>) -> AppResult<GuiCapabilitySnapshot> {
-    let profiles = lock(state.proxy_configs(), "proxy_config")?;
-    let active = profiles.iter().find(|profile| profile.active);
+    let active = state.get_active_proxy_config()?;
     let active_capabilities = active
+        .as_ref()
         .map(|profile| profile.capabilities.clone())
         .unwrap_or_default();
     let missing_active_reason = active
@@ -35,7 +35,7 @@ pub fn snapshot(state: State<'_, AppState>) -> AppResult<GuiCapabilitySnapshot> 
             enabled("ruleSets"),
         ],
         proxy_features: proxy_feature_items(&active_capabilities, missing_active_reason),
-        active_proxy_config_id: active.map(|profile| profile.id.clone()),
+        active_proxy_config_id: active.map(|profile| profile.id),
         active_proxy_config_capabilities: active_capabilities,
     })
 }
@@ -51,17 +51,15 @@ pub async fn interaction_surface(
         || matches!(presentation, Some(InteractionPresentation::Mobile));
     let is_pro = full_management_presentation(&ui_mode, presentation);
     let zero_features = cached_or_query_zero_features(state.inner()).await;
-    let ui = lock(state.app_config(), "app_config")?.ui.clone();
-    let (has_active_config, has_endpoints) = {
-        let profiles = lock(state.proxy_configs(), "proxy_config")?;
-        let active = profiles.iter().find(|profile| profile.active);
-        (
-            active.is_some(),
-            active
-                .and_then(|profile| profile.content.as_ref())
-                .is_some_and(has_declared_endpoints),
-        )
-    };
+    let ui = state.get_app_config()?.ui;
+    let active = state.get_active_proxy_config()?;
+    let (has_active_config, has_endpoints) = (
+        active.is_some(),
+        active
+            .as_ref()
+            .and_then(|profile| profile.content.as_ref())
+            .is_some_and(has_declared_endpoints),
+    );
 
     crate::services::logs::znet_log(
         Some(state.inner()),
@@ -149,9 +147,7 @@ async fn cached_or_query_zero_features(state: &AppState) -> Vec<String> {
     let query_start = std::time::Instant::now();
     let features = {
         let opts = crate::services::core_config::ipc_options_from_app_config(
-            &lock(state.app_config(), "app_config")
-                .map(|c| c.core.clone())
-                .unwrap_or_default(),
+            &state.get_app_config().map(|c| c.core).unwrap_or_default(),
         );
         crate::kernel::zero::queries::capability_feature_keys(Some(opts))
     }

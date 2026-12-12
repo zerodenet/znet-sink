@@ -6,15 +6,60 @@ use crate::{
 };
 use serde_json::{json, Map, Value};
 
-/// DNS lookup diagnostic.
+/// DNS lookup diagnostic (legacy signature, defaults to kernel default record type).
 pub async fn dns_lookup(hostname: String, options: Option<CoreIpcOptions>) -> AppResult<Value> {
+    dns_lookup_with_record_type(hostname, None, options).await
+}
+
+/// DNS lookup diagnostic supporting Zero develop `record_type` (`A` / `AAAA` / `BOTH`).
+/// Falls back transparently to omitting `record_type` when talking to older kernels.
+pub async fn dns_lookup_with_record_type(
+    hostname: String,
+    record_type: Option<String>,
+    options: Option<CoreIpcOptions>,
+) -> AppResult<Value> {
     let hostname = normalize_non_empty(hostname, "hostname")?;
-    let value = run_command(
+    let normalized_record_type = match normalize_optional(record_type) {
+        Some(raw) => match raw.to_ascii_uppercase().as_str() {
+            "A" => Some("A"),
+            "AAAA" => Some("AAAA"),
+            "BOTH" => Some("BOTH"),
+            _ => {
+                return Err(crate::errors::AppError::invalid_argument(
+                    "DNS 记录类型仅支持 A、AAAA 或 BOTH",
+                ));
+            }
+        },
+        None => None,
+    };
+    let mut params = Map::new();
+    params.insert("hostname".to_string(), json!(hostname));
+    if let Some(rt) = normalized_record_type {
+        params.insert("record_type".to_string(), json!(rt));
+    }
+    let value = match run_command(
         "diagnostics.dns_lookup",
-        json!({ "hostname": hostname }),
-        options,
+        Value::Object(params),
+        options.clone(),
     )
-    .await?;
+    .await
+    {
+        Ok(value) => value,
+        Err(error)
+            if normalized_record_type.is_some()
+                && (error.code == "invalid_argument"
+                    || error.message.to_ascii_lowercase().contains("record_type")
+                    || error.message.to_ascii_lowercase().contains("unknown field")) =>
+        {
+            run_command(
+                "diagnostics.dns_lookup",
+                json!({ "hostname": hostname }),
+                options,
+            )
+            .await?
+        }
+        Err(error) => return Err(error),
+    };
     diagnostic_command_result(value)
 }
 

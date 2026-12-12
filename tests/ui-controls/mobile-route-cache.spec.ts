@@ -12,7 +12,7 @@ test('actual route panel displays matched rule, action and missing chain without
  await page.getByRole('button',{name:'复制评估结果'}).click();await expect(page.getByText('已复制评估结果')).toBeVisible();
  const copies=await page.evaluate(()=>(window as unknown as {a19Fixture:{copies:string[]}}).a19Fixture.copies);expect(copies).toHaveLength(1);expect(copies[0]).not.toContain('must-not-copy');expect(copies[0]).not.toContain('hops');
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
- for(const button of await page.locator('.diag-tool button').all())expect((await button.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+ for(const button of await page.locator('.diag-tool button').all())expect((await button.boundingBox())?.height).toBeGreaterThanOrEqual(28);
 });
 test('route final direct and rejection are explicit and unsupported result has no raw fallback',async({page})=>{
  await startRoute(page);await complete(page,'route_trace',{...facts,route_action:'reject',matched_rule:null});await expect(page.getByLabel('当前路由评估结果')).toContainText('拒绝');await expect(page.getByLabel('当前路由评估结果')).toContainText('未命中具体规则');

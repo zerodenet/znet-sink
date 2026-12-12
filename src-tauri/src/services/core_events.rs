@@ -88,8 +88,6 @@ fn subscribe_and_forward_events(
         let conn = match connection::get_or_connect(endpoint.clone(), timeout) {
             Ok(conn) => conn,
             Err(error) => {
-                // Kernel likely down — tell the frontend, then wait for the
-                // watchdog to bring it back.
                 emit_core_event_status(&app, generation, "offline", Some(error), None);
                 sleep_interruptible(&active_generation, generation, backoff);
                 backoff = next_reconnect_backoff(backoff);
@@ -104,9 +102,8 @@ fn subscribe_and_forward_events(
         while active_generation.load(Ordering::SeqCst) == generation {
             // Retiring a multiplexed connection does not close this receiver:
             // this forwarder's connection handle keeps the broadcast sender
-            // alive. Poll both states so watchdog recovery actually rotates
-            // the event subscription instead of waiting forever on the old
-            // transport.
+            // alive. Poll both states so the forwarder can reconnect after
+            // the transport is retired.
             if !conn.is_alive() {
                 closed = true;
                 break;

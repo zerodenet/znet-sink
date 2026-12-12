@@ -3,6 +3,7 @@ import {
   canApprove,
   initialPermissionSelection,
   permissionKey,
+  permissionLabel,
   requiredPermissionSelection,
   supportedPermissionSelection,
 } from '../src/lib/services/plugin-permissions.ts';
@@ -32,5 +33,6 @@ assert.deepEqual(supportedPermissionSelection(component), [
 ]);
 assert.equal(canApprove(component, initialPermissionSelection(component)), true);
 assert.equal(canApprove(component, []), false);
+assert.match(permissionLabel('runtime.status.read'), /只读运行态摘要/);
 
 console.log('Plugin permission selection contract passed.');

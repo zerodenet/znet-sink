@@ -3,9 +3,22 @@ import { listen } from '@tauri-apps/api/event';
 import { coreEvents } from '$lib/services/core-events.svelte';
 import type { GuiEventPayload } from '$lib/types/core';
 import type { TrafficGateway, TrafficDiscovery } from '$lib/features/traffic/types';
+import type { TrafficView } from '$lib/features/traffic/session';
+import type { HostTrafficClient } from '$lib/features/traffic/host-workspace';
 import { page, snapshot, reset } from '$lib/features/traffic/wire';
 
 import { TrafficStream } from '$lib/features/traffic/stream';
+
+export const hostTrafficClient: HostTrafficClient = {
+  subscribeView: (active, watchedKeys) =>
+    invoke<TrafficView>('gui_traffic_subscribe_view', { active, watchedKeys }),
+  refreshView: (rediscover) =>
+    invoke<TrafficView>('gui_traffic_refresh_view', { rediscover }),
+  resetView: (input) =>
+    invoke<TrafficView>('gui_traffic_reset_view', { input }),
+  listenView: (handler) =>
+    listen<TrafficView>('gui:traffic-view', ({ payload }) => handler(payload)),
+};
 
 export const trafficGateway: TrafficGateway = {
   discover: () => invoke<TrafficDiscovery>('gui_traffic_discover'),

@@ -1,48 +1,120 @@
 <script lang="ts">
-  import DnsServerMigrationDialog from './DnsServerMigrationDialog.svelte';
-  import type { DnsMigrationMode } from '$lib/features/dns-migration/types';
-  import { migrationFailure } from '$lib/features/dns-migration/state';
   import { optionalMobileNavigation } from '$lib/features/mobile/context';
   import { untrack } from 'svelte';
-  const dnsNavigation=untrack(()=>optionalMobileNavigation());
-  let migrationMode=$state<DnsMigrationMode>('delete'),migrationSavedMode=$state<DnsMigrationMode>('delete');
-  let migrationOpen=$state(false),migrationRequestedName=$state<string|null>(null),migrationBusy=$state(false),migrationUnknown=$state(false),migrationPending=$state(false),migrationNeedsReload=$state(false);
-  function migrationState(value:{busy:boolean;unknown:boolean;mode:DnsMigrationMode}){migrationBusy=value.busy;migrationUnknown=value.unknown;if(value.unknown)migrationMode=value.mode;}
-  async function migrationSaved(mode:DnsMigrationMode){migrationSavedMode=mode;migrationPending=true;migrationNeedsReload=true;const loaded=await load();if(alive){migrationNeedsReload=!loaded;saved=false;savedPending=true;}}
-  async function rereadMigration(){const loaded=await load();if(alive)migrationNeedsReload=!loaded;}
-  async function discardForMigration(){discardDraft();await load();}
-  function migrationWorkspace(){if(saving||migrationBusy||migrationUnknown)return;if(dnsNavigation)dnsNavigation.open('workspace');else{store.settingsSection='config';store.activeTab='settings';}}
+  const dnsNavigation = untrack(() => optionalMobileNavigation());
 
-  import {saveProfileSettings, restoreProfileSettings, isLocallyEdited, type ProfileSettings} from '$lib/services/profile-settings';
-  let profileSnapshot = $state<ProfileSettings | null>(null);
-  async function loadGlobalDnsSettings() {
-    const profile = await getProfileSettings();
-    const source = profile.settings.dns;
-    return {profile, source, draft: readDnsSettings(source)};
+  interface EffectiveRuleSetOption {
+    tag: string;
+    name: string;
+    source: 'builtin' | 'remote' | 'local';
   }
-  async function applyGlobalDnsSettings(source: DnsSettingsInput, draft: DnsSettingsDraft) {
-    if (!profileSnapshot) throw new Error('请先读取当前配置');
-    const issues = validateDnsDraft(draft).filter(issue => issue.severity === 'error');
-    if (issues.length) throw new Error(issues.map(issue => issue.message).join('；'));
-    const next = projectDnsSettings(source, draft);
-    profileSnapshot = await saveProfileSettings(profileSnapshot, {dns: next});
-    savedPending = profileSnapshot.applied === false;
-    return profileSnapshot.settings.dns;
+
+  async function loadEffectiveRuleSetOptions(
+    active: Awaited<ReturnType<typeof getProxyConfig>> | null,
+    userRuleSets: readonly import('$lib/types/domain').UserRuleSet[] = [],
+  ) {
+    const builtins = await listBuiltinRuleSets();
+    const result: EffectiveRuleSetOption[] = [];
+    const seen = new Set<string>();
+    for (const rs of userRuleSets) {
+      if (seen.has(rs.tag)) continue;
+      seen.add(rs.tag);
+      result.push({
+        tag: rs.tag,
+        name: `${rs.name}（客户端）`,
+        source: rs.source.kind === 'remote' ? 'remote' : 'local',
+      });
+    }
+    if (active) {
+      for (const rs of active.ruleSets ?? []) {
+        if (seen.has(rs.tag)) continue;
+        seen.add(rs.tag);
+        result.push({
+          tag: rs.tag,
+          name: rs.name,
+          source: rs.source.kind === 'builtin' ? 'builtin' : rs.source.kind === 'remote' ? 'remote' : 'local',
+        });
+      }
+    }
+    for (const b of builtins) {
+      if (seen.has(b.id)) continue;
+      seen.add(b.id);
+      result.push({ tag: b.id, name: b.name, source: 'builtin' });
+    }
+    return result;
   }
-  async function restoreDnsSource() {
-    if (!profileSnapshot || saving) return;
-    saving = true;
-    try { const next = await restoreProfileSettings(profileSnapshot, 'dns'); if (alive) { profileSnapshot = next; source = next.settings.dns; acceptDraft(readDnsSettings(source)); } }
-    catch (cause) {error = getAppErrorMessage(cause, '恢复 DNS 配置失败');}
-    finally {saving = false;}
+
+  async function loadDnsReferences(config: ReturnType<typeof getAppConfig>) {
+    const app = await config;
+    const active = app.activeProxyConfigId ? getProxyConfig(app.activeProxyConfigId) : Promise.resolve(null);
+    const [profile, nodes, groups, rules, policyReport] = await Promise.all([
+      active.catch(() => null),
+      getConfigProxyNodes().catch(() => null),
+      getConfigPolicyGroups().catch(() => null),
+      active.then((p) => loadEffectiveRuleSetOptions(p, app.userRuleSets ?? [])).then(
+        (options) => ({ options, error: '' }),
+        (cause) => ({ options: null, error: getAppErrorMessage(cause, '读取规则集引用失败') }),
+      ),
+      inspectEndpointPolicies(app.activeProxyConfigId ?? undefined).catch(() => null),
+    ]);
+    const content = profile?.content as { runtime?: { dns?: unknown } } | undefined;
+    const rawProxyDns = content?.runtime?.dns;
+    return {
+      activeProfile: profile,
+      proxyDns: parseDnsConfig(rawProxyDns),
+      profileDnsName: rawProxyDns != null ? profile?.name ?? '' : '',
+      userEndpoints: Array.isArray(app.userEndpoints) ? app.userEndpoints : [],
+      policyInspection: policyReport,
+      targetsKnown: nodes !== null && groups !== null,
+      targets: dnsRouteTargetOptions(nodes ?? [], groups ?? [], dnsEndpointOptions(app.userEndpoints)),
+      rules,
+    };
+  }
+
+  function acceptDnsReferences(refs: Awaited<ReturnType<typeof loadDnsReferences>>) {
+    activeProfile = refs.activeProfile;
+    proxyOwnDns = refs.proxyDns;
+    profileDnsName = refs.profileDnsName;
+    userEndpoints = refs.userEndpoints;
+    policyInspection = refs.policyInspection;
+    routeTargetsKnown = refs.targetsKnown;
+    routeTargetOptions = refs.targets;
+    ruleSetReferencesKnown = refs.rules.options !== null;
+    ruleSetOptions = refs.rules.options ?? [];
+    ruleSetReferenceError = refs.rules.error;
+  }
+
+  async function loadGlobalDnsSettings(config: ReturnType<typeof getAppConfig>) {
+    const appConfig = await config;
+    const source: DnsSettingsInput = {
+      config: appConfig.dns,
+      dnsHijack: appConfig.systemProxy.tun.dnsHijack,
+    };
+    return { source, draft: readDnsSettings(source) };
+  }
+
+  async function applyGlobalDnsSettings(currentSource: DnsSettingsInput, nextDraft: DnsSettingsDraft) {
+    const issues = validateDnsDraft(nextDraft).filter((issue) => issue.severity === 'error');
+    if (issues.length) throw new Error(issues.map((issue) => issue.message).join('；'));
+    const next = projectDnsSettings(currentSource, nextDraft);
+    const [updated, outcome] = await updateAppConfigWithOutcome({
+      dns: next.config,
+      ...(next.dnsHijack !== undefined ? { systemProxy: { tun: { dnsHijack: next.dnsHijack } } } : {}),
+    });
+    savedPending = outcome == null || outcome.status !== 'succeeded';
+    return {
+      config: updated.dns,
+      dnsHijack: updated.systemProxy.tun.dnsHijack,
+    };
   }
 
   import * as SegmentedControl from '$lib/components/AppSegmentedControl';
   import { Textarea } from '$lib/components/ui/textarea';
   import { onMount, onDestroy } from 'svelte';
   import MobileSettingsDraftGuard from '$lib/components/mobile/MobileSettingsDraftGuard.svelte';
+  import HostsSettingsSection from './HostsSettingsSection.svelte';
   import { settingsDraftKey, captureSettingsDraftRead, canAcceptSettingsDraftRead } from '$lib/features/mobile/settings-draft';
-  import { AlertTriangle, Braces, ChevronDown, ChevronUp, FileDiff, Pencil, Plus, RefreshCw, RotateCcw, Save, Server, Trash2 } from '@lucide/svelte';
+  import { AlertTriangle, ArrowUpRight, Braces, Check, ChevronDown, ChevronUp, Copy, FileDiff, FlaskConical, Info, Pencil, Plus, RefreshCw, RotateCcw, Save, Server, Trash2 } from '@lucide/svelte';
   import { Button } from '$lib/components/ui/button';
   import ErrorRecoveryActions from '$lib/components/core/ErrorRecoveryActions.svelte';
   import * as Dialog from '$lib/components/ui/dialog';
@@ -51,38 +123,53 @@
   import { Switch } from '$lib/components/ui/switch';
   import {
     DNS_DETOUR_ROUTE_FINAL,
+    checkWireGuardDnsReachability,
+    classifyDnsLimitations,
+    collectDnsServerReferences,
     createDefaultDnsConfig,
     createRecommendedDnsConfig,
     createDnsServer,
+    describeDnsLimitation,
+    extractEndpointDnsInjections,
+    formatDnsLimitationsDiagnostic,
     getDnsKernelCompatibility,
     getDnsAddressFamilyPolicy,
     parseDnsConfig,
     projectDnsSettings,
     readDnsSettings,
     recommendedDnsAddressFamily,
+    removeDnsServerAtomically,
     renameDnsServer,
     setDnsAddressFamilyPolicy,
     setDnsMode,
+    simulateDnsDispatch,
     validateDnsDraft,
+    type DnsDryRunResult,
+    type DnsServerReference,
   } from '$lib/services/dns-config';
-  import { getEffectiveRuleSetOptions } from '$lib/services/config';
-  import { dnsRouteTargetOptions, type DnsRouteTargetOption } from '$lib/services/dns-route-targets';
+  import { getProxyConfig, listBuiltinRuleSets, saveProxyConfigDns } from '$lib/services/config';
+  import { inspectEndpointPolicies } from '$lib/features/endpoints/client';
+  import type { EndpointPoliciesInspection } from '$lib/features/endpoints/library';
+  import { dnsEndpointOptions, dnsRouteTargetOptions, type DnsRouteTargetOption } from '$lib/services/dns-route-targets';
   import {
-    getProfileSettings,
+    getAppConfig,
     getAppErrorInfo,
     getAppErrorMessage,
     getConfigPolicyGroups,
     getConfigProxyNodes,
+    guiDnsLookup,
     guiInspectDnsEffectiveConfig,
+    updateAppConfigWithOutcome,
     type DnsEffectiveConfigInspection,
   } from '$lib/services/core';
+  import type { ProxyConfig } from '$lib/types/domain';
   import { compactConfigValue, effectiveConfigDiff } from '$lib/services/config-diff';
   import { getGuiTunStatus } from '$lib/services/tun';
+  import { proxyConfigSignal } from '$lib/services/proxy-config-signal.svelte';
   import { ruleSetSignal } from '$lib/services/rule-set-signal.svelte';
   import { store } from '$lib/services/store.svelte';
   import type { DnsKernelCompatibility } from '$lib/services/dns-config';
-  import type { DnsAddressFamilyPolicy, DnsDispatchConfig, DnsMode, DnsPolicyConfig, DnsServerConfig, DnsServerType, DnsSettingsDraft, DnsSettingsInput } from '$lib/types/dns';
-  import type { EffectiveRuleSetOption } from '$lib/types/domain';
+  import type { DnsAddressFamilyPolicy, DnsConfig, DnsDispatchConfig, DnsMode, DnsPolicyConfig, DnsServerConfig, DnsServerType, DnsSettingsDraft, DnsSettingsInput } from '$lib/types/dns';
 
   let loading = $state(true);
   let saving = $state(false);
@@ -115,8 +202,33 @@
   let ruleSetReferencesKnown = $state(false);
   let ruleSetReferenceError = $state('');
   let routeTargetOptions = $state<DnsRouteTargetOption[]>([]);
+  let activeProfile = $state<ProxyConfig | null>(null);
+  let proxyOwnDns = $state<DnsConfig | null>(null);
+  let editorScope = $state<'client' | 'proxy'>('client');
+  let dnsPanelTab = $state<'dns' | 'hosts'>('dns');
+  let creatingProxyDns = $state(false);
+  let scopeSwitchNotice = $state('');
+  let userEndpoints = $state<unknown[]>([]);
+  let policyInspection = $state<EndpointPoliciesInspection | null>(null);
+  let profileDnsName = $state('');
   let routeTargetsKnown = $state(false);
+  let removeServerDialogOpen = $state(false);
+  let removingServerName = $state<string | null>(null);
+  let removingServerRefs = $state<DnsServerReference[]>([]);
+  let removeServerReplacement = $state('');
+  let removeServerError = $state('');
+  let pendingTypeSwitch = $state<{ nextType: DnsServerType; lostDetour: string } | null>(null);
+  let queryDomain = $state('');
+  let queryRecordType = $state<'BOTH' | 'A' | 'AAAA'>('BOTH');
+  let queryDialogOpen = $state(false);
+  let dryRunResult = $state<DnsDryRunResult | null>(null);
+  let liveLookupLoading = $state(false);
+  let liveLookupError = $state('');
+  let liveLookupResult = $state<Record<string, unknown> | null>(null);
+  let clientSourceCache = $state<DnsSettingsInput | null>(null);
   let advancedOpen = $state(false);
+  let excludeDomainsOpen = $state(false);
+  let scopeInitialized = false;
   let effectiveDialogOpen = $state(false);
   let effectiveLoading = $state(false);
   let effectiveError = $state('');
@@ -124,7 +236,7 @@
   let automaticAddressFamilyPolicy = $state<DnsAddressFamilyPolicy>('prefer_ipv4');
   let acceptedDraft = $state.raw<DnsSettingsDraft | null>(null);
   let readNotice = $state<string | null>(null);
-  let alive = true, readGeneration = 0, ruleSetReadGeneration = 0;
+  let alive = true, readGeneration = 0, dnsReferenceGeneration = 0;
   const dirty = $derived(draft !== null && settingsDraftKey(draft) !== settingsDraftKey(acceptedDraft));
   function acceptDraft(next: DnsSettingsDraft) {
     draft = cloneDnsValue(next); acceptedDraft = cloneDnsValue(next);
@@ -141,11 +253,29 @@
 
   const ruleSetTags = $derived(new Set(ruleSetOptions.map((option) => option.tag)));
   const routeTargetTags = $derived(new Set(routeTargetOptions.map((option) => option.tag)));
-  const issues = $derived(draft ? validateDnsDraft(draft, {
+  const endpointDnsInjections = $derived(extractEndpointDnsInjections(userEndpoints));
+  const proxyReadOnly = $derived(editorScope === 'proxy' && Boolean(activeProfile?.managedSource?.sealed));
+  const proxyInheriting = $derived(editorScope === 'proxy' && Boolean(activeProfile) && !proxyOwnDns && !creatingProxyDns);
+  const serverReachabilityWarning = $derived(checkWireGuardDnsReachability(serverDraft, userEndpoints));
+  const issues = $derived(draft && !proxyInheriting ? validateDnsDraft(draft, {
     ruleSetTags: ruleSetReferencesKnown ? ruleSetTags : undefined,
     routeTargetTags: routeTargetsKnown ? routeTargetTags : undefined,
     features: compatibility.features,
+    limitations: compatibility.limitations,
   }) : []);
+  const classifiedLimitations = $derived(classifyDnsLimitations(compatibility.limitations));
+  let copiedLimitations = $state(false);
+  async function copyLimitationsDiagnostic() {
+    const text = formatDnsLimitationsDiagnostic(compatibility.limitations);
+    if (!text) return;
+    try {
+      await navigator.clipboard?.writeText(text);
+      copiedLimitations = true;
+      setTimeout(() => { copiedLimitations = false; }, 1800);
+    } catch {
+      copiedLimitations = false;
+    }
+  }
   const errors = $derived(issues.filter((issue) => issue.severity === 'error'));
   const warnings = $derived(issues.filter((issue) => issue.severity === 'warning'));
   const danglingRuleTags = $derived(draft && ruleSetReferencesKnown ? draft.dns.dispatch.flatMap((rule) => {
@@ -174,9 +304,9 @@
   const addressFamilyPolicy = $derived(draft ? getDnsAddressFamilyPolicy(draft.dns) : 'prefer_ipv4');
   const modeDescription = $derived(draft
     ? ({
-        disabled: '停用 Zero DNS，跟随系统解析；TUN 可继续运行。',
-        real: '返回真实 IP，适合常规代理和内网。',
-        fake_ip: '返回合成地址，由内核恢复域名并分流。',
+        disabled: '停用内核 DNS，直接使用系统解析。',
+        real: '直接返回真实 IP，适合内网与常规直连。',
+        fake_ip: '返回虚拟 IP（推荐），连接更快且分流更准确。',
       }[draft.mode] ?? '')
     : '');
   const serverTypeOptions: Array<{ value: DnsServerType; label: string }> = [
@@ -337,20 +467,13 @@
   function ruleSetSourceLabel(ruleSetSource: EffectiveRuleSetOption['source']): string {
     return ({
       builtin: '内置',
-      subscription: '订阅',
-      remote: '外部来源',
+      remote: '远端',
       local: '本地',
-      profile: '活动配置',
     } as const)[ruleSetSource];
   }
 
   function limitationLabel(code: string): string {
-    return ({
-      dns_encrypted_client_queries_not_intercepted: '无法劫持应用自带的加密 DNS 查询',
-      dns_ech_hostname_recovery_unavailable: '无法从 ECH 恢复主机名',
-      dns_doq_detour_unsupported: 'DoQ 上游暂不支持 detour',
-      tun_dns_hijack_unavailable: '当前构建不支持 TUN DNS 劫持',
-    } as Record<string, string>)[code] ?? code;
+    return describeDnsLimitation(code).title;
   }
 
   function changeDispatchConditionType(value: string) {
@@ -425,7 +548,6 @@
       return;
     }
     draft = readDnsSettings({
-      enabled: draft.mode !== 'disabled',
       config,
       dnsHijack: draft.dnsHijack,
     });
@@ -439,22 +561,19 @@
 
   async function load() {
     const generation = ++readGeneration;
-    const ruleGeneration = ++ruleSetReadGeneration;
+    const referenceGeneration = ++dnsReferenceGeneration;
     const read = captureSettingsDraftRead(acceptedDraft, draft);
     loading = true;
     ruleSetReferenceError = '';
     error = '';
     errorCode = undefined;
     try {
-      const [result, kernelCompatibility, tunStatus, effectiveRuleSets, configTargets] = await Promise.all([
-        loadGlobalDnsSettings(),
+      const config = getAppConfig();
+      const [result, kernelCompatibility, tunStatus, refs] = await Promise.all([
+        loadGlobalDnsSettings(config),
         getDnsKernelCompatibility(),
         getGuiTunStatus().catch(() => null),
-        getEffectiveRuleSetOptions().then(
-          options => ({ options, error: '' }),
-          cause => ({ options: null, error: getAppErrorMessage(cause, '读取规则集引用失败') }),
-        ),
-        Promise.all([getConfigProxyNodes(), getConfigPolicyGroups()]).catch(() => null),
+        loadDnsReferences(config),
       ]);
       if (!alive || generation !== readGeneration) return false;
       if (!canAcceptSettingsDraftRead(read, acceptedDraft, draft)) {
@@ -465,7 +584,7 @@
         tunStatus?.ipv4Egress.availability ?? 'unknown',
         tunStatus?.ipv6Egress.availability ?? 'unknown',
       );
-      const nextDraft = result.source.config
+      const clientDraft = result.source.config
         ? result.draft
         : {
             ...result.draft,
@@ -474,18 +593,39 @@
               { features: kernelCompatibility.features, addressFamily: automaticAddressFamilyPolicy },
             ),
           };
-      profileSnapshot = result.profile;
-      source = result.source;
-      acceptDraft(nextDraft);
+      clientSourceCache = result.source;
       compatibility = kernelCompatibility;
-      ruleSetReferencesKnown = ruleGeneration === ruleSetReadGeneration && effectiveRuleSets.options !== null;
-      ruleSetOptions = ruleSetReferencesKnown ? effectiveRuleSets.options! : [];
-      ruleSetReferenceError = ruleGeneration === ruleSetReadGeneration
-        ? effectiveRuleSets.error : '读取期间规则集或来源已变化，请重新核对引用。';
-      routeTargetsKnown = configTargets !== null;
-      routeTargetOptions = configTargets ? dnsRouteTargetOptions(...configTargets) : [];
+      if (referenceGeneration === dnsReferenceGeneration) acceptDnsReferences(refs);
+
+      const urlScope = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('scope') : null;
+      const requestedScope = store.preferredDnsScope ?? (urlScope === 'proxy' ? 'proxy' : urlScope === 'client' ? 'client' : null);
+      if (store.preferredDnsScope) store.preferredDnsScope = null;
+      // Default to whichever scope is actually in effect for the active profile
+      // so users never land on a fallback form whose changes have no effect.
+      const initialScope: 'client' | 'proxy' =
+        requestedScope === 'proxy' && refs.activeProfile
+          ? 'proxy'
+          : requestedScope === 'client'
+            ? 'client'
+            : !scopeInitialized
+              ? (refs.activeProfile && refs.proxyDns ? 'proxy' : 'client')
+              : (editorScope === 'proxy' && refs.activeProfile ? 'proxy' : 'client');
+      scopeInitialized = true;
+      editorScope = initialScope;
+      creatingProxyDns = false;
+      scopeSwitchNotice = '';
+
+      if (initialScope === 'proxy' && refs.proxyDns) {
+        const proxyDraft = readDnsSettings({ config: refs.proxyDns, dnsHijack: result.source.dnsHijack });
+        source = { config: refs.proxyDns, dnsHijack: result.source.dnsHijack };
+        acceptDraft(proxyDraft);
+        nativeJson = JSON.stringify(refs.proxyDns, null, 2);
+      } else {
+        source = result.source;
+        acceptDraft(clientDraft);
+        nativeJson = JSON.stringify(result.source.config ?? clientDraft.dns, null, 2);
+      }
       jsonDialogOpen = false;
-      nativeJson = JSON.stringify(result.source.config ?? nextDraft.dns, null, 2);
       nativeError = '';
       saved = false;
       savedPending = false;
@@ -518,23 +658,20 @@
     touch();
   }
 
-  async function refreshRuleSetReferences() {
+  async function refreshDnsReferences() {
     const generation = readGeneration;
-    const profile = profileSnapshot;
-    const request = ++ruleSetReadGeneration;
-    const current = () => alive && generation === readGeneration
-      && profile === profileSnapshot && request === ruleSetReadGeneration;
+    const request = ++dnsReferenceGeneration;
+    const current = () => alive && generation === readGeneration && request === dnsReferenceGeneration;
     try {
-      const options = await getEffectiveRuleSetOptions();
-      if (!current()) return;
-      ruleSetOptions = options;
-      ruleSetReferencesKnown = true;
-      ruleSetReferenceError = '';
+      const refs = await loadDnsReferences(getAppConfig());
+      if (current()) acceptDnsReferences(refs);
     } catch (cause) {
       if (!current()) return;
+      profileDnsName = '';
+      routeTargetsKnown = false;
+      routeTargetOptions = [];
       ruleSetReferencesKnown = false;
       ruleSetReferenceError = getAppErrorMessage(cause, '读取规则集引用失败');
-      // Cached options stay visible as history; a failed read cannot prove deletion.
     }
   }
 
@@ -568,6 +705,104 @@
     touch();
   }
 
+  function switchScope(nextScope: 'client' | 'proxy') {
+    if (nextScope === editorScope) return;
+    if (nextScope === 'proxy' && !activeProfile) return;
+    if (dirty) {
+      scopeSwitchNotice = '当前作用域有未保存修改；请先保存或放弃当前草稿再切换作用域。';
+      return;
+    }
+    scopeSwitchNotice = '';
+    editorScope = nextScope;
+    creatingProxyDns = false;
+    saved = false;
+    savedPending = false;
+    error = '';
+    errorCode = undefined;
+    dryRunResult = null;
+    if (nextScope === 'proxy') {
+      if (proxyOwnDns) {
+        const nextDraft = readDnsSettings({ config: proxyOwnDns, dnsHijack: clientSourceCache?.dnsHijack ?? false });
+        source = { config: proxyOwnDns, dnsHijack: clientSourceCache?.dnsHijack ?? false };
+        acceptDraft(nextDraft);
+      } else if (clientSourceCache) {
+        const inherited = readDnsSettings(clientSourceCache);
+        source = clientSourceCache;
+        acceptDraft(inherited);
+      }
+    } else if (clientSourceCache) {
+      const clientDraft = readDnsSettings(clientSourceCache);
+      source = clientSourceCache;
+      acceptDraft(clientDraft);
+    }
+  }
+
+  function createProxyOwnDns() {
+    if (!activeProfile || proxyReadOnly) return;
+    const base = clientSourceCache ? readDnsSettings(clientSourceCache) : draft ?? readDnsSettings({});
+    creatingProxyDns = true;
+    draft = cloneDnsValue(base);
+    nativeJson = JSON.stringify(draft.dns, null, 2);
+    saved = false;
+    savedPending = false;
+    error = '';
+  }
+
+  async function restoreProxyDnsInheritance() {
+    if (!activeProfile || proxyReadOnly || saving) return;
+    saving = true;
+    error = '';
+    errorCode = undefined;
+    saved = false;
+    savedPending = false;
+    try {
+      const [updated, outcome] = await saveProxyConfigDns({
+        configId: activeProfile.id,
+        expectedRevision: activeProfile.revision,
+        dns: null,
+      });
+      if (!alive) return;
+      activeProfile = updated;
+      proxyOwnDns = null;
+      profileDnsName = '';
+      creatingProxyDns = false;
+      if (clientSourceCache) {
+        source = clientSourceCache;
+        acceptDraft(readDnsSettings(clientSourceCache));
+      }
+      savedPending = outcome == null || outcome.status !== 'succeeded';
+      saved = true;
+    } catch (cause) {
+      const info = getAppErrorInfo(cause, '恢复继承客户端默认 DNS 失败');
+      errorCode = info.code;
+      error = getAppErrorMessage(cause, info.message);
+    } finally {
+      saving = false;
+    }
+  }
+
+  function runDryRun() {
+    if (!draft) return;
+    const host = queryDomain.trim();
+    if (!host) return;
+    dryRunResult = simulateDnsDispatch(draft.dns, host);
+  }
+
+  async function runLiveLookup() {
+    const host = queryDomain.trim();
+    if (!host || liveLookupLoading) return;
+    liveLookupLoading = true;
+    liveLookupError = '';
+    liveLookupResult = null;
+    try {
+      liveLookupResult = await guiDnsLookup(host, queryRecordType);
+    } catch (cause) {
+      liveLookupError = getAppErrorMessage(cause, '运行中内核 DNS 查询失败');
+    } finally {
+      liveLookupLoading = false;
+    }
+  }
+
   async function openEffectiveConfig() {
     if (!draft) return;
     effectiveDialogOpen = true;
@@ -576,10 +811,12 @@
     effectiveInspection = null;
     try {
       const input = JSON.parse(JSON.stringify({
-        enabled: draft.mode !== 'disabled',
         config: draft.dns,
-        dnsHijack: draft.mode !== 'disabled' && draft.dnsHijack,
-      })) as DnsSettingsInput;
+        dnsHijack: draft.dnsHijack,
+        configId: activeProfile?.id ?? null,
+        scope: editorScope,
+        restoreInherit: proxyInheriting,
+      })) as DnsSettingsInput & { configId?: string | null; scope?: 'proxy' | 'client'; restoreInherit?: boolean };
       effectiveInspection = await guiInspectDnsEffectiveConfig(input);
     } catch (cause) {
       effectiveError = getAppErrorMessage(cause, '生成最终有效配置失败');
@@ -701,7 +938,7 @@
     touch();
   }
 
-  function changeServerDraftType(type: DnsServerType) {
+  function applyServerDraftType(type: DnsServerType) {
     const previous = serverDraft;
     const next = createDnsServer(type);
     if (type !== 'system' && previous.type !== 'system') {
@@ -710,7 +947,17 @@
       next.server_name = previous.server_name;
       if (type !== 'doq') next.detour = previous.detour;
     }
+    pendingTypeSwitch = null;
     serverDraft = next;
+  }
+
+  function changeServerDraftType(type: DnsServerType) {
+    if (type === serverDraft.type) return;
+    if ((type === 'doq' || type === 'system') && serverDraft.detour?.trim()) {
+      pendingTypeSwitch = { nextType: type, lostDetour: serverDraft.detour.trim() };
+      return;
+    }
+    applyServerDraftType(type);
   }
 
   function nextServerName() {
@@ -723,6 +970,7 @@
 
   function openAddServer() {
     serverDialogError = '';
+    pendingTypeSwitch = null;
     editingServerName = null;
     serverNameDraft = nextServerName() ?? 'server';
     serverDraft = createDnsServer('udp');
@@ -732,6 +980,7 @@
   function openEditServer(name: string) {
     if (!draft) return;
     serverDialogError = '';
+    pendingTypeSwitch = null;
     editingServerName = name;
     serverNameDraft = name;
     serverDraft = cloneDnsValue(draft.dns.servers[name]);
@@ -741,6 +990,7 @@
   function closeServerDialog() {
     serverDialogOpen = false;
     serverDialogError = '';
+    pendingTypeSwitch = null;
   }
 
   function saveServerDialog() {
@@ -767,6 +1017,9 @@
       }
       draft.dns.servers[nextName] = cloneDnsValue(serverDraft);
       if (!draft.dns.default_server) draft.dns.default_server = nextName;
+      if (serverDraft.detour?.trim() && !draft.dns.policy?.node_server) {
+        advancedOpen = true;
+      }
       touch();
       serverDialogOpen = false;
       editingServerName = null;
@@ -783,17 +1036,44 @@
   }
 
   function removeServer(name: string) {
-    if (!draft || saving || migrationBusy) return;
-    migrationRequestedName = name;
-    migrationMode = 'delete';
-    migrationOpen = true;
+    if (!draft || saving) return;
+    const remaining = Object.keys(draft.dns.servers).filter((key) => key !== name);
+    if (remaining.length === 0) {
+      error = '至少保留一个 DNS 服务器';
+      return;
+    }
+    const refs = collectDnsServerReferences(draft.dns, name);
+    removingServerName = name;
+    removingServerRefs = refs;
+    removeServerReplacement = remaining[0] ?? '';
+    removeServerError = '';
+    removeServerDialogOpen = true;
+  }
+
+  function cancelRemoveServer() {
+    removeServerDialogOpen = false;
+    removingServerName = null;
+    removingServerRefs = [];
+    removeServerError = '';
+  }
+
+  function confirmRemoveServer() {
+    if (!draft || !removingServerName) return;
+    try {
+      draft.dns = removeDnsServerAtomically(
+        draft.dns,
+        removingServerName,
+        removingServerRefs.length > 0 ? removeServerReplacement : undefined,
+      );
+      touch();
+      cancelRemoveServer();
+    } catch (cause) {
+      removeServerError = getAppErrorMessage(cause, '删除 DNS 服务器失败');
+    }
   }
 
   function renameServer(name: string) {
-    if (!draft || saving || migrationBusy) return;
-    migrationRequestedName = name;
-    migrationMode = 'rename';
-    migrationOpen = true;
+    openEditServer(name);
   }
 
   function openAddDispatch() {
@@ -876,7 +1156,7 @@
   }
 
   async function save() {
-    if (!draft || !source || saving || loading || migrationBusy || migrationUnknown || migrationNeedsReload) return;
+    if (!draft || !source || saving || loading || proxyReadOnly || proxyInheriting) return;
     saving = true;
     saved = false;
     savedPending = false;
@@ -888,19 +1168,46 @@
       const nextDraft = cloneDnsValue(draft);
       if (nextDraft.mode === 'fake_ip' && compatibility.status === 'unsupported') {
         throw new Error("当前内核不支持此 DNS 设置，请先更新内核后再应用");
-
+      }
+      if (editorScope === 'proxy') {
+        if (!activeProfile) throw new Error('当前没有选中的代理配置');
+        const validationErrors = validateDnsDraft(nextDraft, {
+          ruleSetTags: ruleSetReferencesKnown ? ruleSetTags : undefined,
+          routeTargetTags: routeTargetsKnown ? routeTargetTags : undefined,
+          features: compatibility.features,
+          limitations: compatibility.limitations,
+        }).filter((issue) => issue.severity === 'error');
+        if (validationErrors.length) throw new Error(validationErrors.map((issue) => issue.message).join('；'));
+        const [updatedProfile, outcome] = await saveProxyConfigDns({
+          configId: activeProfile.id,
+          expectedRevision: activeProfile.revision,
+          dns: cloneDnsValue(nextDraft.dns),
+        });
+        if (!alive) return;
+        activeProfile = updatedProfile;
+        const savedDns = parseDnsConfig((updatedProfile.content as { runtime?: { dns?: unknown } } | undefined)?.runtime?.dns) ?? nextDraft.dns;
+        proxyOwnDns = savedDns;
+        profileDnsName = updatedProfile.name;
+        creatingProxyDns = false;
+        savedPending = outcome == null || outcome.status !== 'succeeded';
+        source = { config: savedDns, dnsHijack: clientSourceCache?.dnsHijack ?? false };
+        const confirmedDraft = readDnsSettings(source);
+        acceptedDraft = cloneDnsValue(confirmedDraft);
+        if (settingsDraftKey(draft) === submittedKey) acceptDraft(confirmedDraft);
+        saved = settingsDraftKey(draft) === settingsDraftKey(acceptedDraft);
       } else {
         source = await applyGlobalDnsSettings(source, nextDraft);
+        clientSourceCache = source;
+        if (!alive) return;
+        const confirmedDraft = readDnsSettings(source);
+        acceptedDraft = cloneDnsValue(confirmedDraft);
+        if (settingsDraftKey(draft) === submittedKey) acceptDraft(confirmedDraft);
+        saved = settingsDraftKey(draft) === settingsDraftKey(acceptedDraft);
       }
-      if (!alive) return;
-      const confirmedDraft = readDnsSettings(source);
-      acceptedDraft = cloneDnsValue(confirmedDraft);
-      if (settingsDraftKey(draft) === submittedKey) acceptDraft(confirmedDraft);
-      saved = settingsDraftKey(draft) === settingsDraftKey(acceptedDraft);
     } catch (cause) {
       const info = getAppErrorInfo(cause, '保存 DNS 配置失败，已保留上次可用配置');
       errorCode = info.code;
-      error = info.code === 'dns_migration_preview_required' ? migrationFailure(cause) : getAppErrorMessage(cause, info.message);
+      error = getAppErrorMessage(cause, info.message);
     } finally {
       saving = false;
     }
@@ -908,35 +1215,104 @@
 
   onMount(() => {
     void load();
-    return ruleSetSignal.onChanged(() => void refreshRuleSetReferences());
+    const refresh = () => void refreshDnsReferences();
+    const offRules = ruleSetSignal.onChanged(refresh);
+    const offProfile = proxyConfigSignal.onActiveChanged(refresh);
+    return () => { offRules(); offProfile(); };
   });
 </script>
-<MobileSettingsDraftGuard {dirty} busy={saving||migrationBusy} label="DNS 设置" onDiscard={discardDraft} />
-{#if readNotice}<p role="status">{readNotice}</p>{/if}
-<DnsServerMigrationDialog open={migrationOpen} profileId={profileSnapshot?.profileId??null} requestedName={migrationRequestedName} requestedMode={migrationMode} {dirty} onClose={()=>migrationOpen=false} onDiscard={discardForMigration} onSaved={mode=>void migrationSaved(mode)} onStateChange={migrationState}/>
-{#if migrationUnknown}<p role="status">原 DNS 迁移保存结果未确认；当前编辑与普通保存已暂停，不能创建新计划或重放。</p><Button variant="outline" onclick={()=>migrationOpen=true}>{migrationMode==='rename'?'核对原 DNS 重命名迁移':'核对原 DNS 删除迁移'}</Button>{/if}
-{#if migrationPending}<p role="status">{migrationSavedMode==='rename'?'DNS 重命名及全部引用迁移已保存本地，待应用；全局客户端覆盖影响全部配置，运行状态尚未确认。':'DNS 删除及引用迁移已保存本地，待应用；全局客户端覆盖影响全部配置，运行状态尚未确认。'}</p><Button variant="outline" disabled={saving||migrationBusy||migrationUnknown} onclick={migrationWorkspace}>前往工作区预检/应用 DNS 变更</Button>{/if}
-{#if migrationNeedsReload}<p role="status">迁移已保存本地，但 DNS 表单尚未完成重新读取；原展示不恢复普通保存权限。</p><Button variant="outline" disabled={loading||saving||migrationBusy||migrationUnknown} onclick={()=>void rereadMigration()}>重新读取 DNS 本地结果</Button>{/if}
-<fieldset class="dns-editor" disabled={saving||migrationBusy||migrationUnknown||migrationNeedsReload}>
-<div class="flex items-center justify-between gap-3 mb-3 text-xs text-muted-foreground">
-  <span>{isLocallyEdited(profileSnapshot, 'dns') ? '客户端设置 · 全局生效' : '来自配置 · 缺失项使用默认值'}</span>
-  <Button variant="outline" size="sm" onclick={restoreDnsSource} disabled={saving || !isLocallyEdited(profileSnapshot, 'dns')}>恢复配置值</Button>
+<MobileSettingsDraftGuard {dirty} busy={saving} label="DNS 设置" onDiscard={discardDraft} />
+<div class="dns-shell">
+<div class="dns-topbar">
+  <div class="dns-topbar-left">
+    <div data-testid="dns-panel-subtab">
+      <SegmentedControl.Root
+        value={dnsPanelTab}
+        onValueChange={(value) => { if (value === 'dns' || value === 'hosts') dnsPanelTab = value; }}
+        aria-label="域名解析子模块"
+      >
+        <SegmentedControl.Item value="dns">DNS</SegmentedControl.Item>
+        <SegmentedControl.Item value="hosts">Hosts</SegmentedControl.Item>
+      </SegmentedControl.Root>
+    </div>
+
+    {#if dnsPanelTab === 'dns'}
+      <div class="scope-inline" role="group" aria-label="DNS 配置作用域">
+        <button
+          data-slot="surface-button"
+          type="button"
+          class="scope-chip"
+          class:active={editorScope === 'proxy'}
+          aria-pressed={editorScope === 'proxy'}
+          disabled={!activeProfile}
+          onclick={() => switchScope('proxy')}
+        >
+          <span class="scope-dot" class:live={Boolean(proxyOwnDns)}></span>
+          <span>{activeProfile ? activeProfile.name : '无配置'}</span>
+        </button>
+        <span class="scope-sep">/</span>
+        <button
+          data-slot="surface-button"
+          type="button"
+          class="scope-chip"
+          class:active={editorScope === 'client'}
+          aria-pressed={editorScope === 'client'}
+          onclick={() => switchScope('client')}
+        >
+          <span class="scope-dot" class:live={!profileDnsName}></span>
+          <span>客户端默认</span>
+        </button>
+      </div>
+    {/if}
+  </div>
+
+  {#if dnsPanelTab === 'dns'}
+    <div class="head-actions">
+      <Button variant="ghost" size="sm" onclick={() => { queryDialogOpen = true; }} disabled={loading || !draft}>
+        <FlaskConical />测试域名
+      </Button>
+      <Button variant="ghost" size="sm" onclick={openEffectiveConfig} disabled={loading || !draft}>
+        <FileDiff />生效配置
+      </Button>
+      <Button variant="ghost" size="icon-sm" onclick={resetToAutomaticDefault} disabled={loading || saving || !draft || proxyReadOnly || proxyInheriting} aria-label="恢复自动默认" title="恢复自动默认">
+        <RotateCcw />
+      </Button>
+      <Button variant="ghost" size="icon-sm" onclick={load} disabled={loading || saving} aria-label="重新加载 DNS 配置" title="重新加载">
+        <RefreshCw class={loading ? 'spin' : ''} />
+      </Button>
+    </div>
+  {/if}
 </div>
 
-<div class="panel-head">
-  <div>
-    <h2>域名解析</h2>
-    <p>选择解析模式、DNS 服务和分流规则。</p>
-  </div>
-  <div class="head-actions">
-    <Button variant="outline" size="sm" onclick={resetToAutomaticDefault} disabled={loading || saving || !draft}>
-      <RotateCcw />恢复自动默认
+{#if dnsPanelTab === 'hosts'}
+  <HostsSettingsSection />
+{:else}
+{#if readNotice}<div class="dns-notice" role="status">{readNotice}</div>{/if}
+<fieldset class="dns-editor" disabled={saving}>
+
+{#if scopeSwitchNotice}
+  <div class="issues warning" role="status">{scopeSwitchNotice}</div>
+{/if}
+
+{#if editorScope === 'client' && profileDnsName && activeProfile}
+  <div class="dns-notice" role="status">
+    <span>当前「{profileDnsName}」使用独立 DNS；此处为客户端兜底默认。</span>
+    <Button type="button" variant="outline" size="xs" onclick={() => switchScope('proxy')}>
+      切到「{profileDnsName}」
     </Button>
-    <Button variant="ghost" size="icon-sm" onclick={load} disabled={loading || saving} aria-label="重新加载 DNS 配置">
-      <RefreshCw class={loading ? 'spin' : ''} />
+  </div>
+{:else if editorScope === 'proxy' && activeProfile && proxyOwnDns && !proxyReadOnly}
+  <div class="dns-scope-meta">
+    <span>当前生效 · 独立于「{activeProfile.name}」</span>
+    <Button type="button" variant="ghost" size="xs" onclick={restoreProxyDnsInheritance} disabled={saving}>
+      改用客户端默认
     </Button>
   </div>
-</div>
+{:else if editorScope === 'proxy' && activeProfile && proxyReadOnly}
+  <div class="dns-notice" role="status">
+    <span>「{activeProfile.name}」为托管只读配置，仅支持查看与测试。</span>
+  </div>
+{/if}
 
 {#if loading}
   <div class="state">加载配置中…</div>
@@ -946,39 +1322,27 @@
     <span>{error}</span>
     <ErrorRecoveryActions code={errorCode} context="dns" onretry={async()=>{await load();}} />
   </div>
+{:else if proxyInheriting && activeProfile}
+  <section class="group-card inherit-card" data-testid="proxy-dns-inherit-banner">
+    <div class="inherit-copy">
+      <strong>「{activeProfile.name}」正沿用客户端默认 DNS</strong>
+      <p>直接修改客户端默认即可全局生效，或为此配置单独创建覆盖。</p>
+    </div>
+    <div class="inline-actions">
+      <Button type="button" variant="outline" size="sm" onclick={() => switchScope('client')}>编辑客户端默认</Button>
+      {#if !proxyReadOnly}
+        <Button type="button" size="sm" onclick={createProxyOwnDns}>创建独立覆盖</Button>
+      {/if}
+    </div>
+  </section>
 {:else if draft}
   {#if compatibility.status === 'unsupported' && draft.mode === 'fake_ip'}
     <div class="issues warning" role="status">
-      <div>当前内核未声明 DNS 与 Fake-IP 能力，请先升级内核再应用此设置。</div>
+      <div>当前内核不支持 Fake-IP，请切换为 Real DNS 或升级内核。</div>
       {#if compatibility.engineVersion || compatibility.apiVersion}<small>内核 {compatibility.engineVersion ?? '未知版本'} · API {compatibility.apiVersion ?? '未知'}</small>{/if}
     </div>
   {:else if compatibility.status === 'unknown' && draft.mode === 'fake_ip'}
-    <div class="issues warning" role="status">无法确认当前内核版本的 Fake-IP 能力，保存时会继续尝试兼容校验；若内核拒绝，配置不会被覆盖。</div>
-  {/if}
-
-  <section class="section mode-section">
-    <div class="mode-copy">
-      <div class="section-title">基础模式</div>
-      <p>{modeDescription}</p>
-    </div>
-    <SegmentedControl.Root value={draft.mode} onValueChange={(value) => changeMode(value as DnsMode)} aria-label="DNS 基础模式">
-      {#each [
-        ['disabled', '系统 DNS'],
-        ['real', 'Real DNS'],
-        ['fake_ip', 'Fake-IP'],
-      ] as item}
-        <SegmentedControl.Item value={item[0]}>{item[1]}</SegmentedControl.Item>
-      {/each}
-    </SegmentedControl.Root>
-  </section>
-
-  {#if draft.mode === 'disabled'}
-    <div class="disabled-note">保存并应用后将停用 Zero DNS，同时关闭 DNS 劫持，保留原有 DNS 设置。若客户端托管的 TUN 正在运行，会自动重建并改用系统 DNS，期间网络可能短暂中断。</div>
-  {:else}
-    <section class="section row-section">
-      <div><strong>DNS 劫持</strong><span>让 TUN 的 53 端口查询交给 Zero DNS。关闭劫持时，TUN 仍可使用系统 DNS。</span></div>
-      <Switch checked={draft.dnsHijack} onCheckedChange={(checked) => { if (draft) { draft.dnsHijack = checked; touch(); } }} disabled={compatibility.features?.tunDnsHijack.state === 'unsupported'} aria-label="DNS 劫持" />
-    </section>
+    <div class="issues warning" role="status">无法确认当前内核的 Fake-IP 能力，保存时会先做兼容校验。</div>
   {/if}
 
   {#if draft.dnsHijack && usesSystemDns && compatibility.features?.tunDnsSystemAuto.state === 'unsupported'}
@@ -991,296 +1355,557 @@
     </div>
   {/if}
 
+  {#if (policyInspection?.conflicts ?? []).some((c) => c.scope === 'dns' || c.scope === 'policy')}
+    <div class="issues warning" role="status">
+      {(policyInspection?.conflicts ?? []).filter((c) => c.scope === 'dns' || c.scope === 'policy').map((c) => c.message).join('；')}
+    </div>
+  {/if}
+
   {#if ruleSetReferenceError}
     <div class="issues warning" role="status">
       <div>规则集引用暂未确认：{ruleSetReferenceError}</div>
       <div class="inline-actions">
         <Button variant="outline" size="sm" onclick={manageRuleSets}>管理规则集</Button>
-        <Button variant="ghost" size="sm" onclick={refreshRuleSetReferences}>重试读取</Button>
+        <Button variant="ghost" size="sm" onclick={refreshDnsReferences}>重试</Button>
       </div>
     </div>
   {/if}
   {#if danglingRuleTags.length > 0}
     <div class="issues error" role="alert">
-      <div>以下 DNS 分流引用已失效：{danglingRuleTags.join('、')}。请选择现有规则集或删除对应分流。</div>
+      <div>以下 DNS 分流规则集已失效：{danglingRuleTags.join('、')}。</div>
       <div class="inline-actions">
         <Button variant="outline" size="sm" onclick={manageRuleSets}>管理规则集</Button>
-        <Button variant="ghost" size="sm" onclick={refreshRuleSetReferences}>刷新引用</Button>
+        <Button variant="ghost" size="sm" onclick={refreshDnsReferences}>刷新</Button>
       </div>
     </div>
   {/if}
 
-  <section class="section row-section">
-    <div>
-      <strong>DNS 应答地址族</strong>
-      <span>{addressFamilyDescription}</span>
+  <!-- Group 1: 常规（Surge 风格紧凑卡片分组） -->
+  <section class="dns-group">
+    <div class="group-header">
+      <span class="group-title">常规</span>
     </div>
-    <Select.Root
-      type="single"
-      value={addressFamilyPolicy}
-      disabled={compatibility.features?.dnsAddressFamilyPolicy.state === 'unsupported'}
-      onValueChange={(value) => { if (value) changeAddressFamilyPolicy(value); }}
-    >
-      <Select.Trigger aria-label="DNS 应答地址族策略">
-        {addressFamilyOptions.find((option) => option.value === addressFamilyPolicy)?.label ?? addressFamilyPolicy}
-      </Select.Trigger>
-      <Select.Content>
-        {#each addressFamilyOptions as option}
-          <Select.Item value={option.value} label={option.label}>{option.label}</Select.Item>
-        {/each}
-      </Select.Content>
-    </Select.Root>
-  </section>
-
-  <section class="advanced-toggle">
-    <button data-slot="surface-button" type="button" aria-expanded={advancedOpen} onclick={() => (advancedOpen = !advancedOpen)}>
-      <span><strong>高级选项</strong><small>解析链、缓存与 JSON</small></span>
-      <ChevronDown class={advancedOpen ? 'expanded' : ''} />
-    </button>
-    {#if advancedOpen}
-      <div class="advanced-actions">
-        <Button variant="ghost" size="sm" onclick={openEffectiveConfig}><FileDiff />最终配置</Button>
-        <Button variant="ghost" size="sm" onclick={openJsonEditor}><Braces />JSON</Button>
+    <div class="group-card">
+      <div class="setting-row">
+        <div class="setting-copy">
+          <strong>解析模式</strong>
+          <span>{modeDescription}</span>
+        </div>
+        <SegmentedControl.Root value={draft.mode} onValueChange={(value) => changeMode(value as DnsMode)} aria-label="DNS 基础模式">
+          {#each [
+            ['real', 'Real DNS'],
+            ['fake_ip', 'Fake-IP'],
+          ] as item}
+            <SegmentedControl.Item value={item[0]}>{item[1]}</SegmentedControl.Item>
+          {/each}
+        </SegmentedControl.Root>
       </div>
-    {/if}
-  </section>
 
-  {#if advancedOpen}
-    <section class="section policy-section">
-    <div class="section-head">
-      <div>
-        <div class="section-title">解析策略</div>
-        <p>配置查询超时、失败回退，以及节点连接与直连目标使用的独立 DNS 链路。</p>
-      </div>
-    </div>
-    {#if hasDnsDetour}
-      <div class="policy-note"><AlertTriangle />检测到 DNS 上游通过出站转发。节点解析链必须使用不带 detour 的服务器，避免解析代理节点时形成递归。</div>
-    {/if}
-    <div class="field-grid policy-grid">
-      <label>
-        <span>默认查询超时（毫秒）</span>
-        <Input type="number" min="1" max="120000" value={draft.dns.policy?.timeout_ms ?? 5000} oninput={(event) => changePolicyTimeout(event.currentTarget.value)} />
-      </label>
-      <label class="wide">
-        <span>拒绝响应地址（每行一个 CIDR）</span>
-        <Textarea class="font-mono" value={(draft.dns.policy?.reject_address_cidrs ?? []).join('\n')} placeholder="例如 0.0.0.0/32" oninput={(event) => changeRejectedCidrs(event.currentTarget.value)}></Textarea>
-        <small>仅校验真实 DNS 上游响应：命中后不缓存并继续回退。它不会排除 Fake-IP，也不会绕过系统代理或 TUN；内网域名请使用 Fake-IP“排除域名”，内网网段请使用“TUN 排除网段”。</small>
-      </label>
-    </div>
-
-    <div class="policy-block">
-      <div class="policy-block-head">
-        <div><strong>通用回退链</strong><span>默认或分流选中的服务器失败后，按顺序尝试。</span></div>
-        <Button variant="outline" size="sm" onclick={() => addPolicyFallback('fallback_servers')}><Plus />添加</Button>
-      </div>
-      <div class="fallback-list">
-        {#each draft.dns.policy?.fallback_servers ?? [] as server, index (`fallback-${index}`)}
-          <div class="fallback-row">
-            <span class="fallback-order">#{index + 1}</span>
-            <Select.Root type="single" value={server} onValueChange={(value) => { if (value) changePolicyFallback('fallback_servers', index, value); }}>
-              <Select.Trigger aria-label={`通用回退服务器 ${index + 1}`}>{server}</Select.Trigger>
-              <Select.Content>{#each serverNames as name}<Select.Item value={name} label={name}>{name}</Select.Item>{/each}</Select.Content>
-            </Select.Root>
-            <Button variant="ghost" size="icon-xs" onclick={() => movePolicyFallback('fallback_servers', index, -1)} disabled={index === 0}><ChevronUp /></Button>
-            <Button variant="ghost" size="icon-xs" onclick={() => movePolicyFallback('fallback_servers', index, 1)} disabled={index === (draft.dns.policy?.fallback_servers?.length ?? 0) - 1}><ChevronDown /></Button>
-            <Button variant="ghost" size="icon-xs" onclick={() => removePolicyFallback('fallback_servers', index)} aria-label="删除通用回退服务器"><Trash2 /></Button>
+      <div class="setting-row">
+        {#if editorScope === 'client'}
+          <div class="setting-copy">
+            <strong>接管系统 DNS</strong>
+            <span>通过 TUN 接管本机 53 端口 DNS 请求。</span>
+            {#if draft.dnsHijack && classifiedLimitations.takeover.some((item) => item.code === 'dns_encrypted_client_queries_not_intercepted')}
+              <span class="setting-hint">浏览器或应用自带加密 DNS 会绕过本机 53 端口劫持，与客户端自身加密上游无关。</span>
+            {/if}
           </div>
-        {/each}
-        {#if (draft.dns.policy?.fallback_servers?.length ?? 0) === 0}<div class="empty compact">未配置通用回退。</div>{/if}
-      </div>
-    </div>
-
-    <div class="policy-role-grid">
-      <div class="policy-block">
-        <div class="policy-block-head">
-          <div><strong>节点解析</strong><span>代理节点和 QUIC 载体域名；使用 detour 时必须指定。</span></div>
-          <Button variant="outline" size="sm" onclick={() => addPolicyFallback('node_fallback_servers')} disabled={!draft.dns.policy?.node_server}><Plus />回退</Button>
-        </div>
-        <label class="policy-primary">
-          <span>主服务器</span>
-          <Select.Root type="single" value={draft.dns.policy?.node_server ?? unsetSelection} onValueChange={(value) => { if (value) changePolicyServer('node_server', value); }}>
-            <Select.Trigger aria-label="节点解析服务器">{draft.dns.policy?.node_server ?? '沿用默认分流'}</Select.Trigger>
-            <Select.Content>
-              <Select.Item value={unsetSelection} label="沿用默认分流">沿用默认分流</Select.Item>
-              {#each directNodeServerNames as name}<Select.Item value={name} label={name}>{name}</Select.Item>{/each}
-            </Select.Content>
-          </Select.Root>
-        </label>
-        <div class="fallback-list">
-          {#each draft.dns.policy?.node_fallback_servers ?? [] as server, index (`node-${index}`)}
-            <div class="fallback-row">
-              <span class="fallback-order">#{index + 1}</span>
-              <Select.Root type="single" value={server} onValueChange={(value) => { if (value) changePolicyFallback('node_fallback_servers', index, value); }}>
-                <Select.Trigger aria-label={`节点回退服务器 ${index + 1}`}>{server}</Select.Trigger>
-                <Select.Content>{#each directNodeServerNames as name}<Select.Item value={name} label={name}>{name}</Select.Item>{/each}</Select.Content>
-              </Select.Root>
-              <Button variant="ghost" size="icon-xs" onclick={() => movePolicyFallback('node_fallback_servers', index, -1)} disabled={index === 0}><ChevronUp /></Button>
-              <Button variant="ghost" size="icon-xs" onclick={() => movePolicyFallback('node_fallback_servers', index, 1)} disabled={index === (draft.dns.policy?.node_fallback_servers?.length ?? 0) - 1}><ChevronDown /></Button>
-              <Button variant="ghost" size="icon-xs" onclick={() => removePolicyFallback('node_fallback_servers', index)} aria-label="删除节点回退服务器"><Trash2 /></Button>
-            </div>
-          {/each}
-        </div>
+          <Switch checked={draft.dnsHijack} onCheckedChange={(checked) => { if (draft) { draft.dnsHijack = checked; touch(); } }} disabled={compatibility.features?.tunDnsHijack.state === 'unsupported'} aria-label="DNS 劫持" />
+        {:else}
+          <div class="setting-copy">
+            <strong>接管系统 DNS</strong>
+            <span>全局开关，当前{draft.dnsHijack ? '已开启' : '未开启'}。</span>
+          </div>
+          <Button type="button" variant="ghost" size="xs" onclick={() => switchScope('client')}>前往全局设置</Button>
+        {/if}
       </div>
 
-      <div class="policy-block">
-        <div class="policy-block-head">
-          <div><strong>直连解析</strong><span>恢复可信域名后，为 direct 出站重新选择可用地址。</span></div>
-          <Button variant="outline" size="sm" onclick={() => addPolicyFallback('direct_fallback_servers')} disabled={!draft.dns.policy?.direct_server}><Plus />回退</Button>
+      <div class="setting-row">
+        <div class="setting-copy">
+          <strong>IPv6 与地址偏好</strong>
+          <span>{addressFamilyDescription}</span>
         </div>
-        <label class="policy-primary">
-          <span>主服务器</span>
-          <Select.Root type="single" value={draft.dns.policy?.direct_server ?? unsetSelection} onValueChange={(value) => { if (value) changePolicyServer('direct_server', value); }}>
-            <Select.Trigger aria-label="直连解析服务器">{draft.dns.policy?.direct_server ?? '沿用默认分流'}</Select.Trigger>
-            <Select.Content>
-              <Select.Item value={unsetSelection} label="沿用默认分流">沿用默认分流</Select.Item>
-              {#each serverNames as name}<Select.Item value={name} label={name}>{name}</Select.Item>{/each}
-            </Select.Content>
-          </Select.Root>
-        </label>
-        <div class="fallback-list">
-          {#each draft.dns.policy?.direct_fallback_servers ?? [] as server, index (`direct-${index}`)}
-            <div class="fallback-row">
-              <span class="fallback-order">#{index + 1}</span>
-              <Select.Root type="single" value={server} onValueChange={(value) => { if (value) changePolicyFallback('direct_fallback_servers', index, value); }}>
-                <Select.Trigger aria-label={`直连回退服务器 ${index + 1}`}>{server}</Select.Trigger>
-                <Select.Content>{#each serverNames as name}<Select.Item value={name} label={name}>{name}</Select.Item>{/each}</Select.Content>
-              </Select.Root>
-              <Button variant="ghost" size="icon-xs" onclick={() => movePolicyFallback('direct_fallback_servers', index, -1)} disabled={index === 0}><ChevronUp /></Button>
-              <Button variant="ghost" size="icon-xs" onclick={() => movePolicyFallback('direct_fallback_servers', index, 1)} disabled={index === (draft.dns.policy?.direct_fallback_servers?.length ?? 0) - 1}><ChevronDown /></Button>
-              <Button variant="ghost" size="icon-xs" onclick={() => removePolicyFallback('direct_fallback_servers', index)} aria-label="删除直连回退服务器"><Trash2 /></Button>
-            </div>
-          {/each}
-        </div>
-      </div>
-    </div>
-
-    <div class="policy-block timeout-block">
-      <div class="policy-block-head"><div><strong>单独超时</strong><span>留空时使用默认查询超时。</span></div></div>
-      <div class="timeout-grid">
-        {#each serverNames as name}
-          <label><span>{name}</span><Input type="number" min="1" max="120000" value={draft.dns.policy?.server_timeout_ms?.[name] ?? ''} placeholder={`${draft.dns.policy?.timeout_ms ?? 5000}`} oninput={(event) => changeServerTimeout(name, event.currentTarget.value)} /></label>
-        {/each}
-      </div>
-    </div>
-    </section>
-  {/if}
-
-  <section class="section">
-      <div class="section-head">
-        <div><div class="section-title">DNS 服务器</div><p>选择默认解析服务，或添加自定义服务器。</p></div>
-        <Button variant="outline" size="sm" onclick={openAddServer}><Plus />新增</Button>
-      </div>
-      <div class="server-list">
-        {#each serverNames as name (name)}
-          {@const server = draft.dns.servers[name]}
-          <article class="server-row">
-            <div class="server-icon"><Server /></div>
-            <div class="server-summary">
-              <div class="server-name">
-                <strong>{name}</strong>
-                <span class="server-type">{serverTypeOptions.find((option) => option.value === server.type)?.label ?? server.type}</span>
-                {#if draft.dns.default_server === name}<span class="default-badge">默认</span>{/if}
-              </div>
-              <span>{describeServer(server)}</span>
-            </div>
-            <div class="server-actions">
-              <Button variant="ghost" size="icon-sm" onclick={() => openEditServer(name)} aria-label={`编辑 ${name}`}><Pencil /></Button>
-              <Button variant="ghost" size="sm" onclick={() => renameServer(name)} aria-label={`重命名 ${name}`}>重命名</Button>
-              <Button variant="ghost" size="icon-sm" onclick={() => removeServer(name)} aria-label={`删除 ${name}`}><Trash2 /></Button>
-            </div>
-          </article>
-        {/each}
-      </div>
-      <div class="default-row">
-        <span>默认服务器</span>
         <Select.Root
           type="single"
-          value={draft.dns.default_server}
-          onValueChange={(value) => { if (value) changeDefaultServer(value); }}
+          value={addressFamilyPolicy}
+          disabled={compatibility.features?.dnsAddressFamilyPolicy.state === 'unsupported'}
+          onValueChange={(value) => { if (value) changeAddressFamilyPolicy(value); }}
         >
-          <Select.Trigger aria-label="默认 DNS 服务器">{draft.dns.default_server}</Select.Trigger>
+          <Select.Trigger aria-label="DNS 应答地址族策略">
+            {addressFamilyOptions.find((option) => option.value === addressFamilyPolicy)?.label ?? addressFamilyPolicy}
+          </Select.Trigger>
           <Select.Content>
-            {#each serverNames as name}
-              <Select.Item value={name} label={name}>{name}</Select.Item>
+            {#each addressFamilyOptions as option}
+              <Select.Item value={option.value} label={option.label}>{option.label}</Select.Item>
             {/each}
           </Select.Content>
         </Select.Root>
       </div>
+
+      {#if draft.mode === 'fake_ip' && draft.dns.answer.type === 'fake_ip'}
+        {@const excludeCount = (draft.dns.answer.exclude_domains ?? []).length}
+        <div class="setting-row-expandable">
+          <button
+            data-slot="surface-button"
+            type="button"
+            class="setting-row-btn"
+            aria-expanded={excludeDomainsOpen || excludeCount > 0}
+            onclick={() => { excludeDomainsOpen = !excludeDomainsOpen; }}
+          >
+            <div class="setting-copy">
+              <strong>跳过 Fake-IP</strong>
+              <span>{excludeCount > 0 ? `已排除 ${excludeCount} 个域名，直接返回真实 IP` : '按需排除内网或对虚拟 IP 敏感的域名'}</span>
+            </div>
+            <ChevronDown class={excludeDomainsOpen || excludeCount > 0 ? 'size-4 rotate-180 transition-transform text-muted-foreground' : 'size-4 transition-transform text-muted-foreground'} />
+          </button>
+          {#if excludeDomainsOpen || excludeCount > 0}
+            <div class="exclude-body">
+              <Textarea
+                class="font-mono min-h-[60px]"
+                placeholder="每行一个域名，例如 local.company.com"
+                value={(draft.dns.answer.exclude_domains ?? []).join('\n')}
+                oninput={(event) => { if (draft?.dns.answer.type === 'fake_ip') { draft.dns.answer.exclude_domains = event.currentTarget.value.split('\n').map((value) => value.trim()).filter(Boolean); touch(); } }}
+              ></Textarea>
+            </div>
+          {/if}
+        </div>
+      {/if}
+    </div>
+  </section>
+
+  <!-- Group 2: 上游 DNS 服务器（Surge 风格表格行） -->
+  <section class="dns-group">
+    <div class="group-header">
+      <div class="group-title-wrap">
+        <span class="group-title">DNS 服务器</span>
+        <span class="count-pill">{serverNames.length + endpointDnsInjections.length}</span>
+      </div>
+      <Button variant="ghost" size="xs" onclick={openAddServer} disabled={proxyReadOnly}><Plus />添加</Button>
+    </div>
+    <div class="group-card list-card" data-testid="endpoint-dns-injections">
+      {#each endpointDnsInjections as item (item.endpointTag)}
+        {@const dispatch = policyInspection?.derivedDnsDispatches.find((d) => d.endpointTag === item.endpointTag)}
+        <div class="list-row endpoint-row">
+          <span class="proto-tag endpoint">端点</span>
+          <div class="row-primary">
+            <strong>{item.endpointTag}</strong>
+            {#if !item.active}
+              <span class="mini-tag muted">未启用</span>
+            {:else if item.useAsDefault}
+              <span class="mini-tag primary">默认</span>
+            {/if}
+          </div>
+          <span class="row-mono">
+            {item.servers.map((ip) => `${ip}:53`).join(', ')}{dispatch && dispatch.domains.length > 0 ? ` · ${dispatch.domains.join(', ')}` : ''}
+          </span>
+          <div class="row-actions">
+            <Button type="button" variant="ghost" size="xs" onclick={() => store.openEndpointPolicyEditor(item.endpointTag)}>
+              端点<ArrowUpRight class="size-3" />
+            </Button>
+          </div>
+        </div>
+      {/each}
+
+      {#each serverNames as name (name)}
+        {@const server = draft.dns.servers[name]}
+        {@const isDefault = draft.dns.default_server === name}
+        <div class="list-row" class:is-default={isDefault}>
+          <span class="proto-tag">{serverTypeOptions.find((option) => option.value === server.type)?.label ?? server.type}</span>
+          <div class="row-primary">
+            <strong>{name}</strong>
+            {#if isDefault}<span class="mini-tag primary"><Check class="size-2.5" />默认</span>{/if}
+          </div>
+          <span class="row-mono">{describeServer(server)}</span>
+          <div class="row-actions">
+            {#if !isDefault && !proxyReadOnly}
+              <Button variant="ghost" size="xs" onclick={() => changeDefaultServer(name)}>设为默认</Button>
+            {/if}
+            <Button variant="ghost" size="icon-xs" onclick={() => openEditServer(name)} aria-label={`编辑 ${name}`} disabled={proxyReadOnly}><Pencil /></Button>
+            <Button variant="ghost" size="icon-xs" onclick={() => removeServer(name)} aria-label={`删除 ${name}`} disabled={proxyReadOnly}><Trash2 /></Button>
+          </div>
+        </div>
+      {/each}
+    </div>
+  </section>
+
+  <!-- Group 3: 特定域名 DNS / 分流映射 -->
+  <section class="dns-group">
+    <div class="group-header">
+      <div class="group-title-wrap">
+        <span class="group-title">域名分流</span>
+        <span class="count-pill">{draft.dns.dispatch.length + (policyInspection?.derivedDnsDispatches.length ?? 0)}</span>
+        <span class="group-hint">按顺序匹配域名或规则集</span>
+      </div>
+      <Button variant="ghost" size="xs" aria-label="新增 DNS 分流" onclick={openAddDispatch} disabled={proxyReadOnly || compatibility.features?.dnsSplitDispatch.state === 'unsupported'}><Plus />添加</Button>
+    </div>
+    <div class="group-card list-card">
+      {#each policyInspection?.derivedDnsDispatches ?? [] as derived (derived.endpointTag)}
+        <div class="list-row endpoint-row">
+          <span class="proto-tag endpoint">优先</span>
+          <span class="row-match">{derived.domains.join('、')}</span>
+          <span class="row-target">→ 端点 · {derived.endpointTag}</span>
+          <div class="row-actions">
+            <Button type="button" variant="ghost" size="xs" onclick={() => store.openEndpointPolicyEditor(derived.endpointTag)}>
+              端点<ArrowUpRight class="size-3" />
+            </Button>
+          </div>
+        </div>
+      {/each}
+      {#each draft.dns.dispatch as rule, index (index)}
+        <div class="list-row">
+          <span class="row-index">#{index + 1}</span>
+          <span class="row-match">{dispatchConditionSummary(rule.condition)}</span>
+          <span class="row-target">→ {rule.server}</span>
+          <div class="row-actions">
+            <Button variant="ghost" size="icon-xs" onclick={() => moveDispatch(index, -1)} disabled={proxyReadOnly || index === 0} aria-label="上移"><ChevronUp /></Button>
+            <Button variant="ghost" size="icon-xs" onclick={() => moveDispatch(index, 1)} disabled={proxyReadOnly || index === draft.dns.dispatch.length - 1} aria-label="下移"><ChevronDown /></Button>
+            <Button variant="ghost" size="icon-xs" onclick={() => openEditDispatch(index)} aria-label={`编辑第 ${index + 1} 条分流规则`} disabled={proxyReadOnly}><Pencil /></Button>
+            <Button variant="ghost" size="icon-xs" onclick={() => removeDispatch(index)} aria-label="删除分流规则" disabled={proxyReadOnly}><Trash2 /></Button>
+          </div>
+        </div>
+      {/each}
+      {#if draft.dns.dispatch.length === 0 && (policyInspection?.derivedDnsDispatches.length ?? 0) === 0}
+        <div class="list-empty">未配置特定域名分流，全部查询走默认 DNS 服务器。</div>
+      {/if}
+    </div>
+  </section>
+
+  <!-- Group 4: 高级选项（默认折叠） -->
+  <section class="advanced-toggle">
+    <button data-slot="surface-button" type="button" aria-expanded={advancedOpen} onclick={() => (advancedOpen = !advancedOpen)}>
+      <span><strong>高级选项</strong><small>Fake-IP 网段、回退策略、缓存与 JSON</small></span>
+      <ChevronDown class={advancedOpen ? 'expanded' : ''} />
+    </button>
+    {#if advancedOpen}
+      <div class="advanced-actions">
+        <Button variant="ghost" size="xs" onclick={openEffectiveConfig}><FileDiff />最终配置</Button>
+        <Button variant="ghost" size="xs" onclick={openJsonEditor}><Braces />JSON</Button>
+      </div>
+    {/if}
   </section>
 
   {#if advancedOpen}
-    <section class="section">
-        <div class="section-head"><div><div class="section-title">DNS 缓存</div><p>控制内核缓存的容量和最长保留时间。</p></div></div>
-        <div class="field-grid">
-          <label><span>最大缓存条目</span><Input type="number" value={draft.dns.cache?.max_entries ?? 1024} oninput={(event) => { if (draft) { draft.dns.cache = { ...draft.dns.cache, max_entries: Number(event.currentTarget.value) }; touch(); } }} /></label>
-          <label><span>最大 TTL（秒，可选）</span><Input type="number" value={draft.dns.cache?.max_ttl_seconds ?? ''} oninput={(event) => { if (draft?.dns.cache) { draft.dns.cache.max_ttl_seconds = event.currentTarget.value ? Number(event.currentTarget.value) : undefined; touch(); } }} /></label>
-        </div>
-    </section>
-
-    <section class="section">
-        <div class="section-head">
-          <div><div class="section-title">真实地址映射</div><p>为透明连接保留 IP 与域名的对应关系。</p></div>
-          <Switch checked={Boolean(draft.dns.reverse_mapping)} disabled={compatibility.features?.dnsRealReverseMapping.state === 'unsupported'} onCheckedChange={toggleReverseMapping} aria-label="真实地址映射" />
-        </div>
-        {#if draft.dns.reverse_mapping}
-          <div class="field-grid reverse-grid">
-            <label><span>最大地址数</span><Input type="number" min="1" value={draft.dns.reverse_mapping.max_entries} oninput={(event) => changeReverseMapping('max_entries', event.currentTarget.value)} /></label>
-            <label><span>每个地址的候选域名数</span><Input type="number" min="2" value={draft.dns.reverse_mapping.max_domains_per_address} oninput={(event) => changeReverseMapping('max_domains_per_address', event.currentTarget.value)} /></label>
-            <label><span>最长保留时间（秒）</span><Input type="number" min="1" value={draft.dns.reverse_mapping.max_ttl_seconds} oninput={(event) => changeReverseMapping('max_ttl_seconds', event.currentTarget.value)} /></label>
-          </div>
-        {/if}
-    </section>
-  {/if}
-
-      {#if draft.mode === 'fake_ip' && draft.dns.answer.type === 'fake_ip'}
-        <section class="section">
-          <div class="section-title">Fake-IP</div>
-          <div class="field-grid">
-            <label><span>IPv4 CIDR</span><Input bind:value={draft.dns.answer.cidr} oninput={touch} /></label>
-            <label><span>IPv6 CIDR <small>可选，启用 AAAA 合成</small></span><Input value={draft.dns.answer.ipv6_cidr ?? ''} placeholder="fd00::/96" disabled={compatibility.features?.dnsFakeIpDualStack.state === 'unsupported'} oninput={(event) => { if (draft?.dns.answer.type === 'fake_ip') { draft.dns.answer.ipv6_cidr = event.currentTarget.value.trim() || undefined; touch(); } }} /></label>
-            <label><span>TTL（秒）</span><Input type="number" bind:value={draft.dns.answer.ttl_seconds} oninput={touch} /></label>
-            <label><span>最大映射数（可选）</span><Input type="number" value={draft.dns.answer.max_entries ?? ''} oninput={(event) => { if (draft?.dns.answer.type === 'fake_ip') { draft.dns.answer.max_entries = event.currentTarget.value ? Number(event.currentTarget.value) : undefined; touch(); } }} /></label>
-            <label class="wide"><span>排除域名（每行一个）</span><Textarea class="font-mono" value={(draft.dns.answer.exclude_domains ?? []).join('\n')} oninput={(event) => { if (draft?.dns.answer.type === 'fake_ip') { draft.dns.answer.exclude_domains = event.currentTarget.value.split('\n').map((value) => value.trim()).filter(Boolean); touch(); } }}></Textarea><small>这些域名返回真实 DNS 结果，不分配 Fake-IP。按目标网段绕过 TUN 请到 TUN 设置配置排除 CIDR。</small></label>
-          </div>
-        </section>
-      {/if}
-
+    {#if draft.mode === 'fake_ip' && draft.dns.answer.type === 'fake_ip'}
       <section class="section">
-        <div class="section-head"><div><div class="section-title">解析分流</div><p>按顺序匹配域名或规则集。</p></div><Button variant="outline" size="sm" aria-label="新增 DNS 分流" onclick={openAddDispatch} disabled={compatibility.features?.dnsSplitDispatch.state === 'unsupported'}><Plus />新增</Button></div>
-        <div class="dispatch-list">
-          {#each draft.dns.dispatch as rule, index (index)}
-            <article class="dispatch-card">
-              <div class="dispatch-order"><span>#{index + 1}</span><Button variant="ghost" size="icon-xs" onclick={() => moveDispatch(index, -1)} disabled={index === 0}><ChevronUp /></Button><Button variant="ghost" size="icon-xs" onclick={() => moveDispatch(index, 1)} disabled={index === draft.dns.dispatch.length - 1}><ChevronDown /></Button></div>
-              <div class="dispatch-summary">
-                <strong>{dispatchConditionSummary(rule.condition)}</strong>
-                <span>使用 {rule.server}</span>
-              </div>
-              <div class="dispatch-actions">
-                <Button variant="ghost" size="icon-sm" onclick={() => openEditDispatch(index)} aria-label={`编辑第 ${index + 1} 条分流规则`}><Pencil /></Button>
-                <Button variant="ghost" size="icon-sm" onclick={() => removeDispatch(index)} aria-label="删除分流规则"><Trash2 /></Button>
-              </div>
-            </article>
-          {/each}
-          {#if draft.dns.dispatch.length === 0}<div class="empty">没有分流规则，所有查询使用默认服务器。</div>{/if}
+        <div class="section-head"><div><div class="section-title">Fake-IP 网段与容量</div><p>仅在网段冲突或特殊双栈场景下需要调整。</p></div></div>
+        <div class="field-grid">
+          <label><span>IPv4 CIDR</span><Input bind:value={draft.dns.answer.cidr} oninput={touch} /></label>
+          <label><span>IPv6 CIDR <small>可选，启用 AAAA 合成</small></span><Input value={draft.dns.answer.ipv6_cidr ?? ''} placeholder="fd00::/96" disabled={compatibility.features?.dnsFakeIpDualStack.state === 'unsupported'} oninput={(event) => { if (draft?.dns.answer.type === 'fake_ip') { draft.dns.answer.ipv6_cidr = event.currentTarget.value.trim() || undefined; touch(); } }} /></label>
+          <label><span>TTL（秒）</span><Input type="number" bind:value={draft.dns.answer.ttl_seconds} oninput={touch} /></label>
+          <label><span>最大映射数（可选）</span><Input type="number" value={draft.dns.answer.max_entries ?? ''} oninput={(event) => { if (draft?.dns.answer.type === 'fake_ip') { draft.dns.answer.max_entries = event.currentTarget.value ? Number(event.currentTarget.value) : undefined; touch(); } }} /></label>
         </div>
       </section>
+    {/if}
 
-  {#if compatibility.limitations?.length}
-    <div class="boundary"><AlertTriangle /><span>{compatibility.limitations.map(limitationLabel).join('；')}</span></div>
+    <section class="section policy-section">
+      <div class="section-head">
+        <div>
+          <div class="section-title">解析策略</div>
+          <p>超时、回退链，以及节点连接与直连目标使用的独立 DNS 链路。</p>
+        </div>
+      </div>
+      {#if hasDnsDetour}
+        <div class="policy-note"><AlertTriangle />检测到 DNS 上游通过出站转发，节点解析链须指定直连服务器避免循环解析。</div>
+      {/if}
+      <div class="field-grid policy-grid">
+        <label>
+          <span>默认查询超时（毫秒）</span>
+          <Input type="number" min="1" max="120000" value={draft.dns.policy?.timeout_ms ?? 5000} oninput={(event) => changePolicyTimeout(event.currentTarget.value)} />
+        </label>
+        <label class="wide">
+          <span>拒绝响应地址（每行一个 CIDR）</span>
+          <Textarea class="font-mono" value={(draft.dns.policy?.reject_address_cidrs ?? []).join('\n')} placeholder="例如 0.0.0.0/32" oninput={(event) => changeRejectedCidrs(event.currentTarget.value)}></Textarea>
+          <small>仅过滤真实 DNS 上游返回的污染地址并继续回退；不会影响 Fake-IP 或 TUN 绕过。</small>
+        </label>
+      </div>
+
+      <div class="policy-block">
+        <div class="policy-block-head">
+          <div><strong>通用回退链</strong><span>默认或分流服务器失败后依次尝试。</span></div>
+          <Button variant="outline" size="sm" onclick={() => addPolicyFallback('fallback_servers')}><Plus />添加</Button>
+        </div>
+        <div class="fallback-list">
+          {#each draft.dns.policy?.fallback_servers ?? [] as server, index (`fallback-${index}`)}
+            <div class="fallback-row">
+              <span class="fallback-order">#{index + 1}</span>
+              <Select.Root type="single" value={server} onValueChange={(value) => { if (value) changePolicyFallback('fallback_servers', index, value); }}>
+                <Select.Trigger aria-label={`通用回退服务器 ${index + 1}`}>{server}</Select.Trigger>
+                <Select.Content>{#each serverNames as name}<Select.Item value={name} label={name}>{name}</Select.Item>{/each}</Select.Content>
+              </Select.Root>
+              <Button variant="ghost" size="icon-xs" onclick={() => movePolicyFallback('fallback_servers', index, -1)} disabled={index === 0}><ChevronUp /></Button>
+              <Button variant="ghost" size="icon-xs" onclick={() => movePolicyFallback('fallback_servers', index, 1)} disabled={index === (draft.dns.policy?.fallback_servers?.length ?? 0) - 1}><ChevronDown /></Button>
+              <Button variant="ghost" size="icon-xs" onclick={() => removePolicyFallback('fallback_servers', index)} aria-label="删除通用回退服务器"><Trash2 /></Button>
+            </div>
+          {/each}
+          {#if (draft.dns.policy?.fallback_servers?.length ?? 0) === 0}<div class="empty compact">未配置通用回退。</div>{/if}
+        </div>
+      </div>
+
+      <div class="policy-role-grid">
+        <div class="policy-block">
+          <div class="policy-block-head">
+            <div><strong>节点解析</strong><span>解析代理节点自身域名，使用 detour 时必填。</span></div>
+            <Button variant="outline" size="sm" onclick={() => addPolicyFallback('node_fallback_servers')} disabled={!draft.dns.policy?.node_server}><Plus />回退</Button>
+          </div>
+          <label class="policy-primary">
+            <span>主服务器</span>
+            <Select.Root type="single" value={draft.dns.policy?.node_server ?? unsetSelection} onValueChange={(value) => { if (value) changePolicyServer('node_server', value); }}>
+              <Select.Trigger aria-label="节点解析服务器">{draft.dns.policy?.node_server ?? '沿用默认分流'}</Select.Trigger>
+              <Select.Content>
+                <Select.Item value={unsetSelection} label="沿用默认分流">沿用默认分流</Select.Item>
+                {#each directNodeServerNames as name}<Select.Item value={name} label={name}>{name}</Select.Item>{/each}
+              </Select.Content>
+            </Select.Root>
+          </label>
+          <div class="fallback-list">
+            {#each draft.dns.policy?.node_fallback_servers ?? [] as server, index (`node-${index}`)}
+              <div class="fallback-row">
+                <span class="fallback-order">#{index + 1}</span>
+                <Select.Root type="single" value={server} onValueChange={(value) => { if (value) changePolicyFallback('node_fallback_servers', index, value); }}>
+                  <Select.Trigger aria-label={`节点回退服务器 ${index + 1}`}>{server}</Select.Trigger>
+                  <Select.Content>{#each directNodeServerNames as name}<Select.Item value={name} label={name}>{name}</Select.Item>{/each}</Select.Content>
+                </Select.Root>
+                <Button variant="ghost" size="icon-xs" onclick={() => movePolicyFallback('node_fallback_servers', index, -1)} disabled={index === 0}><ChevronUp /></Button>
+                <Button variant="ghost" size="icon-xs" onclick={() => movePolicyFallback('node_fallback_servers', index, 1)} disabled={index === (draft.dns.policy?.node_fallback_servers?.length ?? 0) - 1}><ChevronDown /></Button>
+                <Button variant="ghost" size="icon-xs" onclick={() => removePolicyFallback('node_fallback_servers', index)} aria-label="删除节点回退服务器"><Trash2 /></Button>
+              </div>
+            {/each}
+          </div>
+        </div>
+
+        <div class="policy-block">
+          <div class="policy-block-head">
+            <div><strong>直连解析</strong><span>为 direct 出站单独指定解析服务器。</span></div>
+            <Button variant="outline" size="sm" onclick={() => addPolicyFallback('direct_fallback_servers')} disabled={!draft.dns.policy?.direct_server}><Plus />回退</Button>
+          </div>
+          <label class="policy-primary">
+            <span>主服务器</span>
+            <Select.Root type="single" value={draft.dns.policy?.direct_server ?? unsetSelection} onValueChange={(value) => { if (value) changePolicyServer('direct_server', value); }}>
+              <Select.Trigger aria-label="直连解析服务器">{draft.dns.policy?.direct_server ?? '沿用默认分流'}</Select.Trigger>
+              <Select.Content>
+                <Select.Item value={unsetSelection} label="沿用默认分流">沿用默认分流</Select.Item>
+                {#each serverNames as name}<Select.Item value={name} label={name}>{name}</Select.Item>{/each}
+              </Select.Content>
+            </Select.Root>
+          </label>
+          <div class="fallback-list">
+            {#each draft.dns.policy?.direct_fallback_servers ?? [] as server, index (`direct-${index}`)}
+              <div class="fallback-row">
+                <span class="fallback-order">#{index + 1}</span>
+                <Select.Root type="single" value={server} onValueChange={(value) => { if (value) changePolicyFallback('direct_fallback_servers', index, value); }}>
+                  <Select.Trigger aria-label={`直连回退服务器 ${index + 1}`}>{server}</Select.Trigger>
+                  <Select.Content>{#each serverNames as name}<Select.Item value={name} label={name}>{name}</Select.Item>{/each}</Select.Content>
+                </Select.Root>
+                <Button variant="ghost" size="icon-xs" onclick={() => movePolicyFallback('direct_fallback_servers', index, -1)} disabled={index === 0}><ChevronUp /></Button>
+                <Button variant="ghost" size="icon-xs" onclick={() => movePolicyFallback('direct_fallback_servers', index, 1)} disabled={index === (draft.dns.policy?.direct_fallback_servers?.length ?? 0) - 1}><ChevronDown /></Button>
+                <Button variant="ghost" size="icon-xs" onclick={() => removePolicyFallback('direct_fallback_servers', index)} aria-label="删除直连回退服务器"><Trash2 /></Button>
+              </div>
+            {/each}
+          </div>
+        </div>
+      </div>
+
+      <div class="policy-block timeout-block">
+        <div class="policy-block-head"><div><strong>单独超时</strong><span>留空时沿用默认查询超时。</span></div></div>
+        <div class="timeout-grid">
+          {#each serverNames as name}
+            <label><span>{name}</span><Input type="number" min="1" max="120000" value={draft.dns.policy?.server_timeout_ms?.[name] ?? ''} placeholder={`${draft.dns.policy?.timeout_ms ?? 5000}`} oninput={(event) => changeServerTimeout(name, event.currentTarget.value)} /></label>
+          {/each}
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-head"><div><div class="section-title">DNS 缓存</div><p>控制内核缓存容量与最长保留时间。</p></div></div>
+      <div class="field-grid">
+        <label><span>最大缓存条目</span><Input type="number" value={draft.dns.cache?.max_entries ?? 1024} oninput={(event) => { if (draft) { draft.dns.cache = { ...draft.dns.cache, max_entries: Number(event.currentTarget.value) }; touch(); } }} /></label>
+        <label><span>最大 TTL（秒，可选）</span><Input type="number" value={draft.dns.cache?.max_ttl_seconds ?? ''} oninput={(event) => { if (draft?.dns.cache) { draft.dns.cache.max_ttl_seconds = event.currentTarget.value ? Number(event.currentTarget.value) : undefined; touch(); } }} /></label>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <div><div class="section-title">真实地址映射</div><p>为透明连接保留 IP 与域名的对应关系。</p></div>
+        <Switch checked={Boolean(draft.dns.reverse_mapping)} disabled={compatibility.features?.dnsRealReverseMapping.state === 'unsupported'} onCheckedChange={toggleReverseMapping} aria-label="真实地址映射" />
+      </div>
+      {#if draft.dns.reverse_mapping}
+        <div class="field-grid reverse-grid">
+          <label><span>最大地址数</span><Input type="number" min="1" value={draft.dns.reverse_mapping.max_entries} oninput={(event) => changeReverseMapping('max_entries', event.currentTarget.value)} /></label>
+          <label><span>每个地址的候选域名数</span><Input type="number" min="2" value={draft.dns.reverse_mapping.max_domains_per_address} oninput={(event) => changeReverseMapping('max_domains_per_address', event.currentTarget.value)} /></label>
+          <label><span>最长保留时间（秒）</span><Input type="number" min="1" value={draft.dns.reverse_mapping.max_ttl_seconds} oninput={(event) => changeReverseMapping('max_ttl_seconds', event.currentTarget.value)} /></label>
+        </div>
+      {/if}
+    </section>
+
+    {#if classifiedLimitations.all.length > 0}
+      <details class="capability-notes" data-testid="dns-capability-notes">
+        <summary>
+          <span class="capability-summary-title">
+            <Info class="h-3.5 w-3.5 shrink-0" />
+            <strong>内核能力边界说明（{classifiedLimitations.all.length} 项）</strong>
+          </span>
+          <span class="capability-summary-hint">
+            {draft.dnsHijack && classifiedLimitations.takeover.some((item) => item.code === 'dns_encrypted_client_queries_not_intercepted')
+              ? '浏览器自带 DoH/DoT 会绕过 53 端口劫持'
+              : '仅说明运行内核能力边界'}
+          </span>
+        </summary>
+        <div class="capability-notes-body">
+          <div class="capability-notes-toolbar">
+            <span>以下声明来自运行中内核，仅在命中对应协议或开关时生效。</span>
+            <Button type="button" variant="outline" size="xs" onclick={copyLimitationsDiagnostic}>
+              <Copy class="h-3 w-3" />{copiedLimitations ? '已复制诊断码' : '复制诊断码'}
+            </Button>
+          </div>
+          <ul class="capability-notes-list">
+            {#each classifiedLimitations.all as item (item.code)}
+              <li class="capability-note-item">
+                <div class="capability-note-head">
+                  <span class="capability-note-category">{item.categoryLabel}</span>
+                  <strong>{item.title}</strong>
+                  <code class="capability-note-code">{item.code}</code>
+                </div>
+                <p>{item.summary}</p>
+                <small>建议：{item.suggestion}</small>
+              </li>
+            {/each}
+          </ul>
+        </div>
+      </details>
+    {/if}
   {/if}
+
   {#if warnings.length}<div class="issues warning">{#each warnings as issue}<div>{issue.message}</div>{/each}</div>{/if}
   {#if errors.length}<div class="issues error">{#each errors as issue}<div>{issue.field}：{issue.message}</div>{/each}</div>{/if}
   {#if error}
     <div class="issues error" role="alert">
+      <div class="runtime-error-head">
+        <strong>保存或校验失败</strong>
+        {#if errorCode}<code class="capability-note-code">{errorCode}</code>{/if}
+      </div>
       <div>{error}</div>
       <ErrorRecoveryActions code={errorCode} context="dns" onretry={save} />
     </div>
   {/if}
-  <p class="state compact">DNS 设置对所有配置生效，订阅原文不变。恢复配置值后采用当前配置的 DNS。</p>
-  <div class="actions"><Button onclick={save} disabled={saving || errors.length > 0}><Save />{saving ? '保存并应用中…' : saved ? savedPending ? '已保存，待内核' : '已保存' : '保存并应用'}</Button></div>
+
+  <div class="actions">
+    <div class="actions-status">
+      {#if dirty}
+        <span class="dirty-dot"></span>
+        <span>有未保存更改</span>
+        <Button type="button" variant="ghost" size="xs" onclick={discardDraft} disabled={saving}>放弃</Button>
+      {:else if saved}
+        <span>{savedPending ? '已保存，待内核确认' : '已保存并生效'}</span>
+      {/if}
+    </div>
+    <Button onclick={save} disabled={saving || errors.length > 0 || proxyReadOnly}>
+      <Save />{saving
+        ? '保存中…'
+        : saved
+          ? savedPending
+            ? '已保存，待内核'
+            : '已保存'
+          : editorScope === 'proxy'
+            ? `保存「${activeProfile?.name ?? '当前配置'}」DNS`
+            : profileDnsName
+              ? '保存客户端默认 DNS'
+              : '保存并应用'}
+    </Button>
+  </div>
 {/if}
 
 </fieldset>
+{/if}
+</div>
+
+<Dialog.Root bind:open={queryDialogOpen}>
+  <Dialog.Content class="sm:max-w-[640px]">
+    <Dialog.Header>
+      <Dialog.Title>测试域名解析</Dialog.Title>
+      <Dialog.Description>验证草稿分流命中，或直接向运行中的内核发起真实 DNS 查询。</Dialog.Description>
+    </Dialog.Header>
+    <Dialog.Body class="server-dialog-body" data-testid="dns-query-tester">
+      <div class="dns-test-bar">
+        <Input
+          bind:value={queryDomain}
+          placeholder="输入域名，例如 office.internal.test 或 www.baidu.com"
+          aria-label="试算或查询域名"
+          onkeydown={(event) => { if (event.key === 'Enter') { event.preventDefault(); runDryRun(); } }}
+        />
+        <SegmentedControl.Root value={queryRecordType} onValueChange={(v) => { if (v === 'A' || v === 'AAAA' || v === 'BOTH') queryRecordType = v; }} aria-label="查询记录类型">
+          <SegmentedControl.Item value="BOTH">A+AAAA</SegmentedControl.Item>
+          <SegmentedControl.Item value="A">A</SegmentedControl.Item>
+          <SegmentedControl.Item value="AAAA">AAAA</SegmentedControl.Item>
+        </SegmentedControl.Root>
+      </div>
+      <div class="inline-actions">
+        <Button type="button" variant="outline" size="sm" onclick={runDryRun} disabled={!queryDomain.trim()}>本地试算</Button>
+        <Button type="button" size="sm" onclick={runLiveLookup} disabled={!queryDomain.trim() || liveLookupLoading}>
+          {liveLookupLoading ? '查询中…' : '真实查询'}
+        </Button>
+      </div>
+      {#if dryRunResult}
+        <div class="dns-test-result" data-testid="dns-dry-run-result">
+          <div class="dns-test-result-head">
+            <span class="capability-note-category">草稿试算 · 非真实出站</span>
+            <strong>{dryRunResult.hostname}</strong>
+          </div>
+          <div>命中：{dryRunResult.matchedReason}</div>
+          <div>目标服务器：<code>{dryRunResult.serverName}</code>（{dryRunResult.serverSummary}） · {dryRunResult.egress}</div>
+          {#if dryRunResult.fallbackChain.length > 0}
+            <small>回退链：{dryRunResult.fallbackChain.join(' → ')}</small>
+          {/if}
+          {#if dryRunResult.skippedRuleSets.length > 0}
+            <small>未展开规则集（{dryRunResult.skippedRuleSets.join('、')}），请使用“真实查询”确认最终结果。</small>
+          {/if}
+        </div>
+      {/if}
+      {#if liveLookupError}
+        <div class="issues error" role="alert">
+          <strong>真实查询失败</strong>
+          <div>{liveLookupError}</div>
+        </div>
+      {:else if liveLookupResult}
+        {@const addresses = Array.isArray(liveLookupResult.resolved_addresses) ? liveLookupResult.resolved_addresses.map(String) : []}
+        {@const selectedServer = typeof liveLookupResult.selected_server === 'string' ? liveLookupResult.selected_server : null}
+        {@const effectiveOutbound = typeof liveLookupResult.effective_outbound === 'string' ? liveLookupResult.effective_outbound : null}
+        {@const selectionSource = typeof liveLookupResult.selection_source === 'string' ? liveLookupResult.selection_source : null}
+        {@const cacheHit = typeof liveLookupResult.cache_hit === 'boolean' ? liveLookupResult.cache_hit : null}
+        {@const fallbackUsed = typeof liveLookupResult.fallback_used === 'boolean' ? liveLookupResult.fallback_used : null}
+        {@const lookupErr = typeof liveLookupResult.error === 'string' ? liveLookupResult.error : null}
+        <div class="dns-test-result" data-testid="dns-live-result">
+          <div class="dns-test-result-head">
+            <span class="capability-note-category">
+              内核真实查询{typeof liveLookupResult.record_type === 'string' ? ` · ${liveLookupResult.record_type}` : ''}
+              {selectionSource === 'hosts' ? ' · 静态 Hosts' : cacheHit === true ? ' · 命中缓存' : cacheHit === false ? ' · 实时出站' : ''}
+            </span>
+            <strong>{typeof liveLookupResult.hostname === 'string' ? liveLookupResult.hostname : queryDomain.trim()}</strong>
+          </div>
+          {#if addresses.length > 0}
+            <div>解析结果：<code>{addresses.join(', ')}</code></div>
+          {:else if lookupErr}
+            <div>查询失败：{lookupErr}</div>
+          {/if}
+          {#if selectedServer || effectiveOutbound || selectionSource}
+            <div>
+              {#if selectedServer}服务器：<code>{selectedServer}</code>{/if}
+              {#if effectiveOutbound} · 出站：<code>{effectiveOutbound}</code>{/if}
+              {#if selectionSource} · 来源：<code>{selectionSource}</code>{/if}
+              {#if fallbackUsed === true} · 已回退{/if}
+            </div>
+          {/if}
+          <details class="live-result-raw">
+            <summary>原始诊断数据</summary>
+            <pre class="live-result-pre">{JSON.stringify(liveLookupResult, null, 2)}</pre>
+          </details>
+        </div>
+      {/if}
+    </Dialog.Body>
+    <Dialog.Footer>
+      <Button type="button" variant="outline" onclick={() => { queryDialogOpen = false; }}>关闭</Button>
+    </Dialog.Footer>
+  </Dialog.Content>
+</Dialog.Root>
 <Dialog.Root bind:open={serverDialogOpen}>
   <Dialog.Content class="sm:max-w-[560px]">
     <form
@@ -1299,7 +1924,6 @@
           <label>
             <span>服务器名称</span>
             <Input bind:value={serverNameDraft} placeholder="例如 cloudflare" autofocus />
-            {#if editingServerName && serverNameDraft.trim() !== editingServerName}<span role="status">名称变更仅保留为草稿。删除或重命名需专用预览，原材料保留；请取消本编辑窗口后，使用服务器行的“重命名”入口核对全部引用。普通保存会明确拒绝此改名。</span>{/if}
           </label>
           <label>
             <span>协议</span>
@@ -1320,8 +1944,26 @@
           </label>
         </div>
 
+        {#if pendingTypeSwitch}
+          <div class="issues warning" role="alert" data-testid="dns-type-switch-confirm">
+            <div>切换协议为 <strong>{pendingTypeSwitch.nextType.toUpperCase()}</strong> 将清除当前连接方式「<code>{pendingTypeSwitch.lostDetour}</code>」，因为该协议不支持指定出口。</div>
+            <div class="inline-actions">
+              <Button type="button" variant="outline" size="xs" onclick={() => { pendingTypeSwitch = null; }}>保持原协议</Button>
+              <Button type="button" size="xs" onclick={() => applyServerDraftType(pendingTypeSwitch!.nextType)}>确认切换并清除连接方式</Button>
+            </div>
+          </div>
+        {/if}
+
+        {#if serverReachabilityWarning}
+          <div class="issues warning" role="status" data-testid="dns-wg-reachability-warning">
+            <div>{serverReachabilityWarning}</div>
+          </div>
+        {/if}
+
         {#if serverDraft.type === 'system'}
-          <div class="system-note">system 使用操作系统 DNS，可作为公共 DNS 不可用时的降级选项。</div>
+          <div class="system-note">
+            <strong>系统解析器由操作系统选择出口</strong>：无法绑定到指定 WireGuard 端点或代理出站。如需通过指定端点访问内网或特定 DNS，请改用显式 UDP、DoH 或 DoT 上游。
+          </div>
         {:else}
           <div class="dialog-field-grid">
             <label>
@@ -1394,10 +2036,13 @@
                     {/if}
                   </Select.Content>
                 </Select.Root>
-                <small>默认出站会随当前代理配置切换。</small>
+                <small>连接方式决定如何访问这台 DNS 服务器。哪些域名使用它由默认服务器和分流规则决定。</small>
+                {#if !routeTargetsKnown}<small>出站或策略组读取不完整，仅显示已读取的选项。</small>{/if}
               </label>
             {:else}
-              <div class="system-note wide">DoQ 暂不支持经由代理连接。</div>
+              <div class="system-note wide">
+                <strong>当前内核不支持 DoQ 经指定出口转发</strong>（<code>dns_doq_detour_unsupported</code>）：使用 DoQ 时将直接连接；如需经由指定端点或出站转发，请改用 UDP、DoH 或 DoT。
+              </div>
             {/if}
           </div>
         {/if}
@@ -1567,6 +2212,52 @@
   </Dialog.Content>
 </Dialog.Root>
 
+<Dialog.Root bind:open={removeServerDialogOpen}>
+  <Dialog.Content class="sm:max-w-[520px]">
+    <Dialog.Header>
+      <Dialog.Title>删除 DNS 服务器「{removingServerName ?? ''}」？</Dialog.Title>
+      <Dialog.Description>删除前请核对所有引用，确认后会原子更新全部引用；取消则保持原草稿不变。</Dialog.Description>
+    </Dialog.Header>
+    <Dialog.Body class="server-dialog-body">
+      {#if removingServerRefs.length > 0}
+        <div class="issues warning">
+          <strong>当前服务器被以下 {removingServerRefs.length} 处配置引用：</strong>
+          <ul class="remove-ref-list">
+            {#each removingServerRefs as refItem}
+              <li>{refItem.label}</li>
+            {/each}
+          </ul>
+        </div>
+        <label class="dispatch-dialog-field">
+          <span>替换为其他 DNS 服务器</span>
+          <Select.Root
+            type="single"
+            value={removeServerReplacement}
+            onValueChange={(value) => { if (value) removeServerReplacement = value; }}
+          >
+            <Select.Trigger aria-label="删除服务器替换目标">{removeServerReplacement || '选择替换服务器'}</Select.Trigger>
+            <Select.Content>
+              {#each serverNames.filter((n) => n !== removingServerName) as candidate}
+                <Select.Item value={candidate} label={candidate}>{candidate}</Select.Item>
+              {/each}
+            </Select.Content>
+          </Select.Root>
+          <small>将同步替换默认服务器、关联分流、解析策略与回退链，并清理该服务器的单独超时设置。</small>
+        </label>
+      {:else}
+        <p class="state compact">该服务器未被默认服务器、分流规则或策略链引用，可直接删除。</p>
+      {/if}
+      {#if removeServerError}<div class="dialog-error" role="alert">{removeServerError}</div>{/if}
+    </Dialog.Body>
+    <Dialog.Footer>
+      <Button type="button" variant="outline" onclick={cancelRemoveServer}>取消</Button>
+      <Button type="button" variant="destructive" onclick={confirmRemoveServer}>
+        {removingServerRefs.length > 0 ? '确认替换并删除' : '确认删除'}
+      </Button>
+    </Dialog.Footer>
+  </Dialog.Content>
+</Dialog.Root>
+
 <Dialog.Root bind:open={jsonDialogOpen}>
   <Dialog.Content class="sm:max-w-[760px]">
     <Dialog.Header>
@@ -1585,58 +2276,403 @@
 </Dialog.Root>
 
 <style>
+  .dns-shell {
+    max-width: 780px;
+    width: 100%;
+    margin: 0 auto;
+  }
+
   .dns-editor { min-width:0; margin:0; padding:0; border:0; }
-  .panel-head,
-  .section-head,
-  .head-actions,
-  .mode-section,
-  .server-row,
-  .server-name,
-  .server-actions,
-  .dispatch-actions,
-  .dispatch-card,
-  .row-section,
-  .actions,
-  .default-row {
+
+  .dns-topbar {
     display: flex;
     align-items: center;
-  }
-
-  .panel-head,
-  .section-head,
-  .mode-section,
-  .row-section {
     justify-content: space-between;
-  }
-
-  .panel-head {
-    gap: 12px;
+    gap: 10px;
+    flex-wrap: wrap;
     margin-bottom: 12px;
   }
 
-  .panel-head h2 {
-    margin: 0;
-    font-size: 16px;
+  .dns-topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    min-width: 0;
   }
 
-  .panel-head p,
-  .section-head p {
-    margin: 3px 0 0;
+  .scope-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 6px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--muted) 28%, transparent);
+    font-size: 12px;
+  }
+
+  .scope-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 7px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--muted-foreground);
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+
+  .scope-chip:hover:not(:disabled) {
+    color: var(--foreground);
+  }
+
+  .scope-chip.active {
+    background: var(--card);
+    color: var(--foreground);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+  }
+
+  .scope-chip:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .scope-sep {
+    color: var(--border);
+    font-size: 11px;
+    user-select: none;
+  }
+
+  .scope-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--muted-foreground);
+    opacity: 0.45;
+  }
+
+  .scope-dot.live {
+    background: #16a34a;
+    opacity: 1;
+  }
+
+  .dns-scope-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+    padding: 0 2px;
     color: var(--muted-foreground);
     font-size: 11.5px;
   }
 
+  .dns-notice {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+    padding: 8px 12px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--muted) 30%, transparent);
+    color: var(--muted-foreground);
+    font-size: 12px;
+    line-height: 1.45;
+  }
+
+  .dns-group {
+    margin-bottom: 16px;
+  }
+
+  .group-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+    padding: 0 2px;
+  }
+
+  .group-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
+  .group-title {
+    color: var(--muted-foreground);
+    font-size: 12px;
+    font-weight: 600;
+  }
+
+  .group-hint {
+    color: var(--muted-foreground);
+    font-size: 11px;
+    opacity: 0.8;
+  }
+
+  .group-card {
+    border: 1px solid var(--border);
+    border-radius: 11px;
+    background: var(--card);
+    overflow: hidden;
+  }
+
+  .section-head,
+  .head-actions,
+  .setting-row,
+  .actions,
+  .actions-status {
+    display: flex;
+    align-items: center;
+  }
+
+  .section-head,
+  .setting-row,
+  .actions {
+    justify-content: space-between;
+  }
+
+  .section-head {
+    gap: 12px;
+    margin-bottom: 10px;
+  }
+
+  .section-head p {
+    margin: 2px 0 0;
+    color: var(--muted-foreground);
+    font-size: 11.5px;
+  }
+
+  .count-pill {
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--muted);
+    color: var(--muted-foreground);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+  }
+
   .head-actions {
     flex: none;
-    gap: 4px;
+    gap: 2px;
+    flex-wrap: wrap;
   }
 
   .head-actions :global(svg),
-  .server-actions :global(svg),
-  .dispatch-actions :global(svg),
-  .server-icon :global(svg) {
+  .row-actions :global(svg) {
     width: 14px;
     height: 14px;
+  }
+
+  .setting-row {
+    gap: 16px;
+    padding: 11px 14px;
+    border-bottom: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
+  }
+
+  .setting-row:last-child {
+    border-bottom: 0;
+  }
+
+  .setting-row-expandable {
+    border-top: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
+  }
+
+  .setting-row-btn {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    padding: 11px 14px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .setting-row-btn:hover {
+    background: color-mix(in srgb, var(--muted) 25%, transparent);
+  }
+
+  .exclude-body {
+    padding: 0 14px 12px;
+  }
+
+  .setting-copy {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .setting-copy strong {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--foreground);
+  }
+
+  .setting-copy span {
+    color: var(--muted-foreground);
+    font-size: 11.5px;
+    line-height: 1.4;
+  }
+
+  .setting-row :global([data-slot=select-trigger]) {
+    min-width: 170px;
+  }
+
+  .list-card {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .list-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    padding: 7px 12px;
+    border-bottom: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
+    transition: background-color 110ms ease;
+  }
+
+  .list-row:last-child {
+    border-bottom: 0;
+  }
+
+  .list-row:hover {
+    background: color-mix(in srgb, var(--muted) 24%, transparent);
+  }
+
+  .list-row.is-default {
+    background: color-mix(in srgb, var(--primary) 3.5%, var(--card));
+  }
+
+  .list-row.endpoint-row {
+    background: color-mix(in srgb, var(--muted) 16%, transparent);
+  }
+
+  .proto-tag {
+    flex: none;
+    min-width: 42px;
+    text-align: center;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: var(--muted);
+    color: var(--muted-foreground);
+    font-family: ui-monospace, monospace;
+    font-size: 10.5px;
+    font-weight: 600;
+  }
+
+  .proto-tag.endpoint {
+    background: color-mix(in srgb, var(--primary) 12%, var(--background));
+    color: var(--primary);
+    font-family: inherit;
+  }
+
+  .row-primary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 0 1 auto;
+  }
+
+  .row-primary strong {
+    font-size: 12.5px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .mini-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 1px 5px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .mini-tag.primary {
+    background: color-mix(in srgb, var(--primary) 12%, var(--background));
+    color: var(--primary);
+  }
+
+  .mini-tag.muted {
+    background: var(--muted);
+    color: var(--muted-foreground);
+  }
+
+  .row-mono {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--muted-foreground);
+    font-family: ui-monospace, monospace;
+    font-size: 11.5px;
+  }
+
+  .row-index {
+    flex: none;
+    width: 24px;
+    color: var(--muted-foreground);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .row-match {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--foreground);
+  }
+
+  .row-target {
+    flex: none;
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--muted-foreground);
+    font-size: 11.5px;
+  }
+
+  .row-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: none;
+  }
+
+  .list-empty {
+    padding: 14px;
+    color: var(--muted-foreground);
+    font-size: 12px;
+    text-align: center;
   }
 
   .effective-meta {
@@ -1692,59 +2728,16 @@
   }
 
   .section-title {
-    margin-bottom: 8px;
-    color: var(--muted-foreground);
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: .07em;
-    text-transform: uppercase;
+    color: var(--foreground);
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0;
   }
 
-  .mode-section {
-    gap: 18px;
-  }
-
-  .mode-copy {
-    min-width: 0;
-  }
-
-  .mode-copy .section-title {
-    margin-bottom: 3px;
-  }
-
-  .mode-copy p {
-    margin: 0;
-    color: var(--muted-foreground);
-    font-size: 11.5px;
-    line-height: 1.45;
-  }
-
-  .disabled-note {
-    margin: 0 0 2px;
-    padding: 10px 12px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: color-mix(in srgb, var(--muted) 28%, transparent);
-    color: var(--muted-foreground);
-    font-size: 11.5px;
-    line-height: 1.45;
-  }
-
-  .row-section > div {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .row-section span,
   .system-note {
     color: var(--muted-foreground);
     font-size: 11px;
     line-height: 1.45;
-  }
-
-  .row-section :global([data-slot=select-trigger]) {
-    min-width: 190px;
   }
 
   .advanced-toggle {
@@ -1813,107 +2806,10 @@
     height: 13px;
   }
 
-  .server-list,
-  .dispatch-list {
-    display: flex;
-    flex-direction: column;
-    gap: 7px;
-  }
-
-  .server-row {
-    gap: 10px;
-    min-height: 52px;
-    padding: 8px 9px;
-    border: 1px solid var(--border);
-    border-radius: 9px;
-    background: color-mix(in srgb, var(--muted) 24%, transparent);
-  }
-
-  .server-row:hover {
-    border-color: color-mix(in srgb, var(--foreground) 16%, var(--border));
-    background: color-mix(in srgb, var(--muted) 38%, transparent);
-  }
-
-  .server-icon {
-    display: grid;
-    width: 30px;
-    height: 30px;
-    flex: none;
-    place-items: center;
-    border-radius: 7px;
-    background: var(--background);
-    color: var(--muted-foreground);
-    box-shadow: inset 0 0 0 1px var(--border);
-  }
-
-  .server-summary {
-    display: flex;
-    min-width: 0;
-    flex: 1;
-    flex-direction: column;
-    gap: 3px;
-  }
-
-  .server-summary > span {
-    overflow: hidden;
-    color: var(--muted-foreground);
-    font-family: ui-monospace, monospace;
-    font-size: 10.5px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .server-name {
-    min-width: 0;
-    gap: 6px;
-  }
-
-  .server-name strong {
-    overflow: hidden;
-    font-size: 12px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .server-type,
-  .default-badge {
-    flex: none;
-    padding: 1px 5px;
-    border-radius: 999px;
-    background: var(--background);
-    color: var(--muted-foreground);
-    font-size: 9.5px;
-    line-height: 1.5;
-    box-shadow: inset 0 0 0 1px var(--border);
-  }
-
-  .default-badge {
-    background: color-mix(in srgb, var(--primary) 10%, var(--background));
-    color: var(--primary);
-  }
-
-  .server-actions {
-    flex: none;
-    flex-wrap: wrap;
-    max-width: 148px;
-    gap: 2px;
-  }
-
-  .default-row {
-    justify-content: flex-end;
-    gap: 9px;
-    margin-top: 10px;
-  }
-
-  .default-row span,
   .field-grid label span,
   .dialog-field-grid label > span {
     color: var(--muted-foreground);
-    font-size: 10.5px;
-  }
-
-  .default-row :global([data-slot=select-trigger]) {
-    min-width: 180px;
+    font-size: 11px;
   }
 
   .field-grid,
@@ -2064,52 +2960,6 @@
     gap: 4px;
   }
 
-  .dispatch-card {
-    gap: 8px;
-    min-height: 54px;
-    padding: 8px 9px;
-    border: 1px solid var(--border);
-    border-radius: 9px;
-    background: color-mix(in srgb, var(--muted) 32%, transparent);
-  }
-
-  .dispatch-summary {
-    display: flex;
-    min-width: 0;
-    flex: 1;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .dispatch-summary strong {
-    font-size: 11.5px;
-  }
-
-  .dispatch-summary span {
-    overflow: hidden;
-    color: var(--muted-foreground);
-    font-size: 10.5px;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .dispatch-actions {
-    flex: none;
-    gap: 2px;
-  }
-
-  .dispatch-order {
-    display: flex;
-    align-items: center;
-    gap: 2px;
-  }
-
-  .dispatch-order span {
-    width: 28px;
-    color: var(--muted-foreground);
-    font-size: 11px;
-  }
-
   .server-dialog-form,
   .dispatch-dialog-form {
     display: contents;
@@ -2216,9 +3066,8 @@
     overflow-wrap: anywhere;
   }
 
-  .boundary,
   .issues {
-    display: flex;
+    display: block;
     gap: 7px;
     margin-top: 12px;
     padding: 9px 10px;
@@ -2228,13 +3077,194 @@
     font-size: 11.5px;
   }
 
-  .boundary :global(svg) {
-    width: 14px;
-    flex: none;
+  .capability-notes {
+    margin-top: 12px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    font-size: 12px;
   }
 
-  .issues {
-    display: block;
+  .capability-notes summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 9px 12px;
+    cursor: pointer;
+    list-style: none;
+  }
+
+  .capability-summary-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--foreground);
+  }
+
+  .capability-summary-hint {
+    color: var(--muted-foreground);
+    font-size: 11px;
+  }
+
+  .capability-notes-body {
+    border-top: 1px solid var(--border);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .capability-notes-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    color: var(--muted-foreground);
+    font-size: 11.5px;
+  }
+
+  .capability-notes-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .capability-note-item {
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--card);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .capability-note-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .capability-note-category {
+    padding: 1px 6px;
+    border-radius: 4px;
+    background: var(--muted);
+    color: var(--muted-foreground);
+    font-size: 10.5px;
+    font-weight: 500;
+  }
+
+  .capability-note-code {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--muted);
+    color: var(--muted-foreground);
+  }
+
+  .capability-note-item p {
+    margin: 0;
+    color: var(--foreground);
+    line-height: 1.45;
+  }
+
+  .capability-note-item small {
+    color: var(--muted-foreground);
+    line-height: 1.4;
+  }
+
+  .runtime-error-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .inherit-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    flex-wrap: wrap;
+    padding: 16px;
+  }
+
+  .inherit-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .inherit-copy strong {
+    font-size: 13px;
+    font-weight: 600;
+  }
+
+  .inherit-copy p {
+    margin: 0;
+    color: var(--muted-foreground);
+    font-size: 12px;
+  }
+
+  .actions-status {
+    gap: 6px;
+    color: var(--muted-foreground);
+    font-size: 12px;
+  }
+
+  .dirty-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--primary);
+  }
+
+  .dns-test-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .dns-test-result {
+    padding: 9px 11px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface);
+    font-size: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .dns-test-result-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .live-result-pre {
+    margin: 4px 0 0;
+    padding: 8px;
+    border-radius: 6px;
+    background: var(--background);
+    font-size: 11px;
+    overflow: auto;
+    max-height: 180px;
+  }
+
+  .remove-ref-list {
+    margin: 6px 0 0 18px;
+    padding: 0;
+    list-style: disc;
   }
 
   .issues.warning {
@@ -2249,22 +3279,18 @@
 
   .actions {
     position: sticky;
-    bottom: calc(var(--section-pad-y, 0px) * -1);
+    bottom: 0;
     z-index: 2;
-    justify-content: flex-end;
-    margin: 14px calc(var(--section-pad-x, 0px) * -1) calc(var(--section-pad-y, 0px) * -1);
-    padding: 12px var(--section-pad-x, 0px) max(12px, var(--section-pad-y, 0px));
-    border-top: 1px solid var(--border);
-    background: var(--card);
+    gap: 12px;
+    margin: 14px 0 0;
+    padding: 12px 2px 4px;
+    border-top: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+    background: color-mix(in srgb, var(--background) 88%, transparent);
+    backdrop-filter: blur(8px);
   }
 
   @media (max-width: 900px) {
     .config-preview-grid { grid-template-columns: 1fr; }
-    .mode-section {
-      align-items: stretch;
-      flex-direction: column;
-      gap: 10px;
-    }
 
     .field-grid,
     .dialog-field-grid,
@@ -2278,10 +3304,13 @@
     .dialog-field-grid .wide {
       grid-column: auto;
     }
+  }
 
-    .dispatch-card {
+  @media (max-width: 640px) {
+    .setting-row {
       align-items: stretch;
       flex-direction: column;
+      gap: 8px;
     }
 
     .advanced-toggle {

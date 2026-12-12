@@ -11,6 +11,7 @@
   import { store } from '$lib/services/store.svelte';
   import { onDestroy } from 'svelte';
   import { overviewData } from '$lib/services/overview-data.svelte';
+  import { DEFAULT_OVERVIEW_WIDGETS, type OverviewWidgetId } from '$lib/features/overview-widgets/registry';
   const scenario = new URLSearchParams(window.location.search).get('mode');
   const now = Date.now();
   let input = $state<OverviewInput>({
@@ -37,8 +38,70 @@
   if (scenario === 'nested-policy') input.groups.unshift({ name: '节点选择', kind: 'selector', selected: '自动选择', outbounds: [{tag:'自动选择',type:'urltest'}] });
   if (scenario === 'empty') { input.groups = []; input.selfTest = null; }
   if (scenario === 'ipv4-only-network' || scenario === 'ipv6-required') { input.tun!.ipv6Egress = { availability:'unavailable' }; input.tun!.addressFamilyPolicy = scenario === 'ipv6-required' ? 'ipv6_only' : 'prefer_ipv4'; }
+  if (scenario === 'v2-widgets') {
+    input.deviceLoad = {
+      coreInstanceId: 'inst-demo',
+      sampledAtUnixMs: now,
+      windowMs: 2000,
+      cpuPercent: 4.2,
+      cpuAccountingBasis: 'windows_system_times',
+      memory: { usedBytes: 9.6 * 1024 ** 3, totalBytes: 32 * 1024 ** 3, availableBytes: 22.4 * 1024 ** 3, accountingBasis: 'mem' },
+      process: { rssBytes: 47 * 1024 * 1024, accountingBasis: 'working_set' },
+    };
+    input.deviceLoadAt = now;
+    input.tun!.lifecyclePhase = 'running';
+    input.tun!.reconciledNetworkGeneration = 4;
+    input.groups = [
+      { name: '节点选择', kind: 'selector', selected: '自动选择', outbounds: [{ tag: '自动选择', type: 'urltest' }] },
+      { name: '自动选择', kind: 'urltest', selected: '🇯🇵 日本 01 IX', outbounds: [
+        { tag: '🇯🇵 日本 01 IX', type: 'vless', alive: true, delayMs: 32, lastCheckedUnixMs: now },
+        { tag: '🇭🇰 香港 02 BGP', type: 'trojan', alive: true, delayMs: 52, lastCheckedUnixMs: now },
+        { tag: '🇸🇬 新加坡 01', type: 'vless', alive: true, delayMs: 68, lastCheckedUnixMs: now },
+        { tag: '🇺🇸 美国 02', type: 'vless', alive: true, delayMs: 146, lastCheckedUnixMs: now },
+        { tag: '🇬🇧 英国 01', type: 'vless', alive: false, lastCheckedUnixMs: now },
+      ] },
+      { name: '工作内网', kind: 'selector', selected: 'Starters', outbounds: [
+        { tag: 'Starters', type: 'wireguard', alive: true, delayMs: 18, lastCheckedUnixMs: now },
+      ] },
+    ];
+  }
   const model = $derived(buildOverview(input));
   const history = Array.from({ length: 120 }, (_, i) => ({ down: .5 + Math.sin(i / 8) * .3, up: .08 + Math.cos(i / 10) * .05 }));
+  const connHistory = Array.from({ length: 40 }, (_, i) => 22 + Math.round(Math.sin(i / 5) * 6));
+  const loadHistory = Array.from({ length: 40 }, (_, i) => ({
+    at: now - (40 - i) * 2000,
+    cpuPercent: 3.5 + Math.sin(i / 4) * 1.4,
+    rssBytes: (44 + Math.sin(i / 6) * 4) * 1024 * 1024,
+    memoryUsedBytes: 9.6 * 1024 ** 3,
+    memoryTotalBytes: 32 * 1024 ** 3,
+    cgroupBytes: null,
+    cgroupLimitBytes: null,
+  }));
+  const demoConns = [
+    ...Array.from({ length: 16 }, (_, i) => ({ flowId: `p-${i}`, network: 'tcp', destination: 'cdn.jsdelivr.net:443', targetHost: 'cdn.jsdelivr.net', processName: 'msedge.exe', outboundTag: '🇯🇵 日本 01 IX', bytesUp: 240_000, bytesDown: 4_800_000, selectionChain: [], relayChain: [] })),
+    ...Array.from({ length: 7 }, (_, i) => ({ flowId: `d-${i}`, network: 'tcp', destination: 'api.github.com:443', targetHost: 'api.github.com', processName: 'code.exe', outboundTag: 'direct', bytesUp: 120_000, bytesDown: 1_900_000, selectionChain: [], relayChain: [] })),
+    ...Array.from({ length: 3 }, (_, i) => ({ flowId: `s-${i}`, network: 'tcp', destination: 'vending.test.starmerx.com:5432', targetHost: 'vending.test.starmerx.com', processName: 'psql.exe', outboundTag: 'Starters', bytesUp: 80_000, bytesDown: 420_000, selectionChain: [], relayChain: [] })),
+  ];
+  const demoDns = [
+    ...Array.from({ length: 64 }, (_, i) => ({ queryId: i + 1, occurredAtUnixMs: now - i * 1000, origin: 'wire', qname: 'cdn.jsdelivr.net', qtype: 'A', serverTag: 'alidns', outcome: 'cache_hit', answers: ['104.16.85.20'], latencyMs: 1 })),
+    ...Array.from({ length: 42 }, (_, i) => ({ queryId: 100 + i, occurredAtUnixMs: now - i * 1500, origin: 'wire', qname: 'vending.test.starmerx.com', qtype: 'A', serverTag: 'Starters-DNS', outcome: 'upstream_answer', answers: ['192.168.1.119'], latencyMs: 14 })),
+    ...Array.from({ length: 12 }, (_, i) => ({ queryId: 200 + i, occurredAtUnixMs: now - i * 2000, origin: 'wire', qname: 'openai.com', qtype: 'A', serverTag: 'fakeip', outcome: 'fake_ip', answers: ['198.18.0.12'], latencyMs: 0 })),
+    ...Array.from({ length: 2 }, (_, i) => ({ queryId: 300 + i, occurredAtUnixMs: now - i * 3000, origin: 'wire', qname: 'broken.invalid', qtype: 'A', serverTag: 'alidns', outcome: 'error', answers: [], latencyMs: 95, error: 'timeout' })),
+  ];
+  let widgets = $state<OverviewWidgetId[]>([...DEFAULT_OVERVIEW_WIDGETS]);
+  const widgetData = $derived({
+    speedHistory: history,
+    connectionHistory: connHistory,
+    activeConnections: scenario === 'v2-widgets' ? demoConns.length : 26,
+    trafficUnavailable: scenario === 'stale' ? '流量采样已过期，等待恢复' : scenario === 'stopped' ? '内核未就绪，暂停展示实时速率' : null,
+    activeConnectionItems: scenario === 'v2-widgets' ? demoConns : [],
+    sessionConnectionItems: scenario === 'v2-widgets' ? demoConns : [],
+    recentDnsQueries: scenario === 'v2-widgets' ? demoDns : [],
+    supportsRecentDnsQueries: scenario === 'v2-widgets',
+    supportsDeviceLoad: scenario === 'v2-widgets',
+    deviceLoadHistory: scenario === 'v2-widgets' ? loadHistory : [],
+    rawPolicyGroups: input.groups,
+  });
   overviewData.applyTrafficRateSample({ sampledAtUnixMs: now, stable: true, uploadBytesPerSec: 80000, downloadBytesPerSec: 500000, totalUploadBytes: 12000000, totalDownloadBytes: 320000000, connectionCount: 26 });
   let action = $state('');
   let selected = $state('main');
@@ -80,10 +143,10 @@
   };
   onDestroy(() => operations.destroy());
 </script>
-<ProfessionalOverview bind:this={view} {model} {profiles} {network} feedback={operations.feedback} {actions} {busy} refreshing={operations.feedback.pending === 'checks'} canDisableTun={input.tun?.enabled}>
+<ProfessionalOverview bind:this={view} {model} {profiles} {network} feedback={operations.feedback} {actions} {busy} refreshing={operations.feedback.pending === 'checks'} canDisableTun={input.tun?.enabled} {widgets} {widgetData} onSaveWidgets={scenario === 'v2-widgets' ? async (next) => { widgets = next; action = `widgets:${next.join(',')}`; } : undefined}>
   {#snippet core()}<CoreStatusCard {busy} stateUnknown={model.stale} onToggleSystemProxy={()=>{void operations.run('system-proxy', () => change(() => { input.connection!.systemProxyEnabled = !input.connection!.systemProxyEnabled; action='system-proxy'; }));}} />{/snippet}
   {#snippet tun()}<TunControl {model} onInspect={() => view?.showTunDetails()} onToggle={actions.toggleTun} onRecover={actions.recoverTun} switchOn={input.tun?.enabled ?? false} canToggle={!busy} switching={operations.feedback.pending === 'tun'} stackLabel={model.ready ? 'Zero Stack' : '待确认'} stackReady={model.ready} />{/snippet}
-  {#snippet traffic()}<TrafficChart {history} unavailableReason={scenario === 'stale' ? '流量采样已过期，等待恢复' : scenario === 'stopped' ? '内核未就绪，暂停展示实时速率' : null} />{/snippet}
+  {#snippet traffic()}<TrafficChart {history} compactHeader={widgets.includes('kpi_strip')} unavailableReason={scenario === 'stale' ? '流量采样已过期，等待恢复' : scenario === 'stopped' ? '内核未就绪，暂停展示实时速率' : null} />{/snippet}
 </ProfessionalOverview>
 <output aria-label="概览操作" style="height:24px;flex-shrink:0">{action}</output>
 

@@ -681,7 +681,12 @@ async fn cycle(app: &tauri::AppHandle) {
                     continue; // Late results do not become notices about a replacement intent.
                 }
                 if result.is_err() {
-                    state.plugins().state.lock().unwrap().notices.push(format!(
+                    let mut guard = state.plugins().state.lock().unwrap();
+                    if guard.notices.len() >= 32 {
+                        let overflow = guard.notices.len() - 31;
+                        guard.notices.drain(..overflow);
+                    }
+                    guard.notices.push(format!(
                         "{}：任务 {} 结果未确认；先核对原任务，不自动重放",
                         task_plugin_id, task_id
                     ));

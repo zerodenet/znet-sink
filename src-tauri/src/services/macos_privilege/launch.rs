@@ -58,6 +58,8 @@ pub(super) fn launch_authorized_helper() -> AppResult<UnixStream> {
     result
 }
 
+const AUTHORIZATION_WAIT_LIMIT: Duration = Duration::from_secs(60);
+
 fn await_helper(
     listener: &UnixListener,
     child: &mut Child,
@@ -67,8 +69,21 @@ fn await_helper(
     listener
         .set_nonblocking(true)
         .map_err(|error| AppError::internal(format!("configure helper listener: {error}")))?;
+    let started_at = Instant::now();
     let mut deadline = None;
     loop {
+        if SHUTTING_DOWN.load(Ordering::SeqCst) {
+            let _ = child.kill();
+            return Err(AppError::authorization_cancelled(
+                "macOS administrator authorization aborted during shutdown",
+            ));
+        }
+        if started_at.elapsed() >= AUTHORIZATION_WAIT_LIMIT {
+            let _ = child.kill();
+            return Err(AppError::authorization_cancelled(
+                "macOS administrator authorization timed out",
+            ));
+        }
         if let Some(status) = child
             .try_wait()
             .map_err(|error| AppError::internal(format!("wait for authorization: {error}")))?

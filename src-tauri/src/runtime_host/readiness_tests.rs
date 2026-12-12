@@ -100,7 +100,7 @@ fn healthy_ipc_for_another_pid_is_rejected() {
             stream,
             "{}",
             json!({
-                "api_id":"zero.api.v1", "id":frame["id"],
+                "api_id":zero_api::API_ID, "id":frame["id"],
                 "ok":true, "result":"subscribed"
             })
         )

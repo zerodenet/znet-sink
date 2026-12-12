@@ -22,7 +22,7 @@ pub(super) fn revision(config: &AppConfig) -> AppResult<String> {
 
 pub(crate) fn preferences(config: &AppConfig) -> AppResult<ReleasePreferencesSnapshot> {
     Ok(ReleasePreferencesSnapshot {
-        preferences: config.release_preferences.clone(),
+        preferences: config.update.clone(),
         expected_revision: revision(config)?,
         scheduler_state: if cfg!(any(target_os = "android", target_os = "ios")) {
             "native-foreground"
@@ -46,7 +46,7 @@ pub(super) fn candidate(
         ));
     }
     let mut candidate = current.clone();
-    candidate.release_preferences = preferences;
+    candidate.update = preferences;
     Ok(candidate)
 }
 

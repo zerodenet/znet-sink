@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import {EndpointSession} from '../src/lib/features/endpoints/session.ts';
 import {sourceRestoreReason,restorationMessage,restorationUnresolved} from '../src/lib/features/endpoints/policy.ts';
 const target={bindingId:'trusted',endpointId:'opaque:a',profileId:'p',tag:'a',protocol:'wireguard'};
-const endpoint=()=>({endpoint_id:'opaque:a',tag:'a',protocol:'wireguard',core_instance_id:'core',config_revision:4,intent_revision:7,generation:1,state:'running',supported:{operations:[],directions:{inbound:false,outbound:true}},counters:{},configuration:{origin:'canonical'}});
+const endpoint=()=>({endpoint_id:'opaque:a',tag:'a',protocol:'wireguard',core_instance_id:'core',generation:1,state:'running',supported:{operations:[],directions:{inbound:false,outbound:true}},counters:{},configuration:{origin:'canonical'}});
 const catalog=()=>({profileId:'p',editableEndpointIds:['opaque:a'],localOverrideIds:['opaque:a'],restorationTargets:[target],endpoints:[endpoint()],capabilities:{available:true,features:[],contracts:{},globalLimitations:[]}});
 const plan=()=>({planId:'operation',target,sourceDigest:'digest',sourceUpdatedAtUnixMs:'1',previousEffectiveDigest:'before',effectiveDigest:'after',removedFields:['enabled'],runtimeAvailable:false,impact:'only a',clientScope:{profileId:'p',configRevision:'1',coreInstanceId:1},createdAtUnixMs:'1',expiresAtUnixMs:'300001'});
 const receipt=(phase='saved_pending')=>({operationId:'operation',target,phase,localSaved:true,runtimeConfirmed:false,applyIdentity:null,endpoint:null,message:'saved only'});
@@ -35,7 +35,7 @@ test('foreign preview target is rejected without retaining a callable plan',asyn
  const session=new EndpointSession(g,()=>{});await session.refresh();assert.equal(await session.previewRestoration(endpoint()),null);assert.match(session.view.error.message,/不匹配/);
 });
 test('lost apply reply recovers host-filtered unknown journal after revision advance without replay',async()=>{
- const g=gateway();let writes=0;let queries=0;g.catalog=async()=>{const c=catalog();if(writes){c.endpoints[0].config_revision=5;c.restorationTargets=[];}return c;};
+ const g=gateway();let writes=0;let queries=0;g.catalog=async()=>{const c=catalog();if(writes){c.endpoints[0].generation=2;c.restorationTargets=[];}return c;};
  g.applyRestoration=async()=>{writes++;throw new Error('lost acknowledgement');};
  g.restorationReceipts=async()=>writes?[{...receipt('result_unknown'),localSaved:false,message:'apply acknowledgement absent'}]:[];
  g.reconcileRestoration=async id=>{queries++;assert.equal(id,'operation');return {...receipt('result_unknown'),localSaved:false};};

@@ -1,11 +1,27 @@
-import type { KernelDownloadProgress, KernelInstallStage, KernelInstallProgress } from '../../src/lib/types/kernel-version';
+import type { KernelDownloadProgress, KernelInstallStage, KernelInstallProgress, KernelLocalSwitchResult } from '../../src/lib/types/kernel-version';
 const downloads = new Set<(progress: KernelDownloadProgress) => void>();
 const stages = new Set<(progress: KernelInstallProgress) => void>();
 let guideKernelExists = false;
+let localExecutablePath = '/fixture/zero';
+let localInstalledVersion: string | null = null;
+let localRunningVersion: string | null = null;
 const guideFixture = () => new URLSearchParams(location.search).get('panel') === 'desktop-guide';
-export const detectKernelVersion = async () => ({ version:guideFixture() ? (guideKernelExists ? '0.0.16' : null) : '0.0.17-rc.1', executableExists:true });
+const scenario = () => new URLSearchParams(location.search).get('scenario');
+
+export const getFixtureKernelState = () => ({
+  executablePath: localExecutablePath,
+  runningVersion: localRunningVersion ?? '0.0.17-rc.1',
+  installedVersion: localInstalledVersion ?? (scenario() === 'version-mismatch' ? '0.0.18-dev.1' : '0.0.17-rc.1'),
+});
+
+export const detectKernelVersion = async () => ({
+  version: guideFixture() ? (guideKernelExists ? '0.0.16' : null) : getFixtureKernelState().installedVersion,
+  source: 'cli',
+  executablePath: localExecutablePath,
+  executableExists: true,
+});
 export const listKernelVersions = async () => {
-  if (new URLSearchParams(location.search).get('scenario') === 'list-error') throw { message:'发布服务器暂不可用' };
+  if (scenario() === 'list-error') throw { message:'发布服务器暂不可用' };
   return { versions:[{ version:'0.0.16', channel:'stable', assetDownloadUrl:'https://example.test/zero.tar.gz', prerelease:false }] };
 };
 export const onDownloadProgress = async (callback: (progress: KernelDownloadProgress) => void) => {
@@ -13,6 +29,23 @@ export const onDownloadProgress = async (callback: (progress: KernelDownloadProg
 };
 export const onInstallProgress = async (callback: (progress: KernelInstallProgress) => void) => {
   stages.add(callback); return () => { stages.delete(callback); };
+};
+export const switchLocalKernel = async (executablePath: string): Promise<KernelLocalSwitchResult> => {
+  window.dispatchEvent(new CustomEvent('fixture-local-switch', { detail: executablePath }));
+  if (executablePath.includes('broken')) {
+    throw { code: 'kernel_switch_failed', message: '切换内核失败，已自动恢复原内核和运行状态：所选文件不是受支持的 Zero 内核' };
+  }
+  const version = executablePath === localExecutablePath ? '0.0.18-reloaded' : '0.0.18-local';
+  localExecutablePath = executablePath;
+  localInstalledVersion = version;
+  localRunningVersion = version;
+  return {
+    success: true,
+    executablePath,
+    version,
+    restarted: true,
+    message: `已切换并重启至本地内核 v${version}`,
+  };
 };
 export const installKernelVersion = async (version: string) => {
   window.dispatchEvent(new Event('fixture-install-request'));

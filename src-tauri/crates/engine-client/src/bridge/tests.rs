@@ -10,7 +10,6 @@ fn binding() -> RuntimeBinding {
     RuntimeBinding {
         runtime: RuntimeIdentity {
             core_instance_id: "actual-peer-a".into(),
-            config_revision: 1,
         },
         profile_id: "profile-a".into(),
         client_generation: 1,
@@ -65,7 +64,7 @@ impl Default for Backend {
         Self {
             calls: AtomicUsize::new(0),
             command_calls: AtomicUsize::new(0),
-            runtime: Mutex::new(json!({"core_instance_id":"actual-peer-a","config_revision":"1"})),
+            runtime: Mutex::new(json!({"core_instance_id":"actual-peer-a"})),
             on_payload: None,
             delay: Duration::ZERO,
             accepted: Some(true),
@@ -103,7 +102,7 @@ impl BridgeTransport for Backend {
                 json!({"flow_id":if self.wrong_target{"another-flow"}else{&command.flow_id},"closed":true})
             }
             CommandRequest::PacketRouteClose(command) => {
-                json!({"closed":true,"route":{"route_id":command.route_id,"core_instance_id":command.expected_core_instance_id,"config_revision":command.expected_config_revision}})
+                json!({"closed":true,"route":{"route_id":command.route_id,"core_instance_id":command.expected_core_instance_id}})
             }
             _ => json!({}),
         };
@@ -166,7 +165,7 @@ async fn genuine_pinned_query_is_checked_before_and_after_and_receipt_has_no_pay
     assert!(!serde_json::to_string(&result.receipt)
         .unwrap()
         .contains("not-in-receipt"));
-    assert_eq!(result.receipt.config_revision, "1");
+    assert_eq!(result.receipt.core_instance_id, "actual-peer-a");
 }
 #[tokio::test]
 async fn native_permission_and_host_lease_intersection_is_checked_before_io() {
@@ -232,8 +231,7 @@ async fn rebinding_or_kernel_revision_change_blocks_late_result_delivery() {
     ));
     let bridge = ready();
     let backend = Backend::default();
-    *backend.runtime.lock().unwrap() =
-        json!({"core_instance_id":"actual-peer-a","config_revision":2});
+    *backend.runtime.lock().unwrap() = json!({"core_instance_id":"actual-peer-b"});
     let (_, lease) = grant(&binding(), "runtime.control");
     assert!(matches!(
         bridge
@@ -463,7 +461,6 @@ fn event(sequence: u64) -> zero_api::RawApiEvent {
         json!({"config":{"password":"secret"}}),
     );
     event.core_instance_id = Some("actual-peer-a".into());
-    event.config_revision = Some(1);
     event.sequence = Some(sequence);
     event
 }

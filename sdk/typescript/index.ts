@@ -11,7 +11,7 @@ export type Capability =
   | 'materials.submit' | 'secrets.session.receive'
   | 'crypto.session.use' | 'crypto.device.use'
   | 'secrets.persistent.read' | 'secrets.persistent.write'
-  | 'runtime.protected.load';
+  | 'subscriptions.manage' | 'runtime.protected.load' | 'runtime.status.read';
 
 export interface Permission { capability: Capability; scope: string }
 export type Method =
@@ -22,7 +22,8 @@ export type Method =
   | 'secret_receive' | 'configured_request' | 'crypto_use'
   | 'persistent_secret_get' | 'persistent_secret_put' | 'persistent_secret_delete'
   | 'crypto_key_generate' | 'crypto_sign' | 'crypto_verify' | 'crypto_digest' | 'crypto_hpke_key_generate' | 'crypto_hpke_seal' | 'crypto_hpke_open'
-  | 'protected_load';
+  | 'subscription_apply' | 'subscription_metadata_update' | 'subscription_sync_complete' | 'subscription_remove' | 'protected_load'
+  | 'runtime_status_read';
 
 export interface Call {
   version: typeof SDK_VERSION;
@@ -32,6 +33,63 @@ export interface Call {
   arguments?: unknown;
 }
 export interface Budget { timeout_ms?: number; max_result_bytes?: number }
+export interface ManagedSubscriptionUsage {
+  usedBytes: number;
+  totalBytes: number;
+  expireAtUnixMs: number;
+}
+export interface RuntimeStatusSummary {
+  ready: boolean;
+  coreRunning: boolean;
+  proxyMode?: string | null;
+  tunEnabled: boolean;
+  tunHealthy: boolean;
+  systemProxyEnabled: boolean;
+  activeProfileName?: string | null;
+  activeConnections: number;
+  uploadTotalBytes: number;
+  downloadTotalBytes: number;
+  sampledAtUnixMs: number;
+}
+export type PluginWidgetSpan = 'third' | 'full';
+export type PluginWidgetTone = 'neutral' | 'success' | 'warning' | 'danger';
+export interface PluginWidgetMetric {
+  label: string;
+  value: string;
+  tone?: PluginWidgetTone;
+}
+export interface PluginWidgetProgress {
+  label?: string;
+  percent: number;
+  detail?: string;
+  tone?: PluginWidgetTone;
+}
+export interface PluginWidgetRow {
+  label: string;
+  value: string;
+  tone?: PluginWidgetTone;
+}
+export interface PluginWidgetAction {
+  label: string;
+  pageId: string;
+  route: string;
+  reference?: string;
+}
+export interface PluginWidgetData {
+  title: string;
+  subtitle?: string;
+  statusLabel?: string;
+  statusTone?: PluginWidgetTone;
+  metrics?: PluginWidgetMetric[];
+  progress?: PluginWidgetProgress;
+  rows?: PluginWidgetRow[];
+  updatedAtUnixMs?: number;
+  action?: PluginWidgetAction;
+}
+export interface PluginThemeSnapshot {
+  mode: 'light' | 'dark';
+  tokens: Record<string, string>;
+}
 /** Read-only execution facts. A result-unconfirmed attempt is never a replay permit. */
 export interface ScheduledAttempt {
   id: string;
@@ -100,6 +158,18 @@ export function createSdk(transport: Transport) {
       list: () => call<ScheduledTask[]>({ capability: 'tasks.schedule', scope: 'self' }, 'schedule_list'),
       delete: (taskId: string) => call<boolean>({ capability: 'tasks.schedule', scope: 'self' }, 'schedule_delete', { taskId }),
     }),
+    subscriptions: Object.freeze({
+      completeSync: (providerId: string, remoteSubscriptionId: string, revision: string) =>
+        call({ capability: 'subscriptions.manage', scope: 'self' }, 'subscription_sync_complete', {
+          providerId, remoteSubscriptionId, revision,
+        }),
+      updateMetadata: (providerId: string, remoteSubscriptionId: string, usage: ManagedSubscriptionUsage) =>
+        call({ capability: 'subscriptions.manage', scope: 'self' }, 'subscription_metadata_update', {
+          providerId,
+          remoteSubscriptionId,
+          usage,
+        }),
+    }),
     browser: Object.freeze({
       open: (origin: string, url: string) => call({ capability: 'browser.open', scope: origin }, 'browser_open', { url }),
       createCallback: () => call({ capability: 'browser.callback', scope: 'self' }, 'callback_create'),
@@ -116,6 +186,9 @@ export function createSdk(transport: Transport) {
       receiveSecret: (origin: string, options: unknown) => call({ capability: 'secrets.session.receive', scope: origin }, 'secret_receive', options),
       crypto: (argumentsValue: unknown) => call({ capability: 'crypto.session.use', scope: 'self' }, 'crypto_use', argumentsValue),
       loadRuntime: (handle: string) => call({ capability: 'runtime.protected.load', scope: 'active-runtime' }, 'protected_load', { handle }),
+    }),
+    runtime: Object.freeze({
+      status: () => call<RuntimeStatusSummary>({ capability: 'runtime.status.read', scope: 'self' }, 'runtime_status_read', {}),
     }),
   });
 }

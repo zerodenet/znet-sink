@@ -20,7 +20,6 @@ fn target() -> PacketTarget {
         close_operation_id: None,
         route_id: "private-route-canary".into(),
         core_instance_id: "private-core-canary".into(),
-        config_revision: u64::MAX.to_string(),
     }
 }
 fn safe(report: &PacketLedgerInspection, path: &Path) {

@@ -9,14 +9,13 @@ trait Backend: Sync {
     fn execute(
         &self,
         input: ControlInput,
-        revision: u64,
     ) -> impl std::future::Future<Output = AppResult<Value>> + Send;
     fn observe(&self, id: &str) -> impl std::future::Future<Output = AppResult<Value>> + Send;
 }
 struct Live(CoreIpcOptions);
 impl Backend for Live {
-    async fn execute(&self, input: ControlInput, revision: u64) -> AppResult<Value> {
-        super::control_at_revision(input, self.0.clone(), Some(revision)).await
+    async fn execute(&self, input: ControlInput) -> AppResult<Value> {
+        super::control(input, self.0.clone()).await
     }
     async fn observe(&self, id: &str) -> AppResult<Value> {
         let row = super::get(id, self.0.clone()).await?;
@@ -53,13 +52,12 @@ pub(super) async fn apply(
     current: Value,
     caps: &GuiZeroCapabilities,
     options: CoreIpcOptions,
-    revision: u64,
 ) -> AppResult<Value> {
     let Action::SetDirections { directions, .. } = &input.action else {
-        return super::control_at_revision(input, options, Some(revision)).await;
+        return super::control(input, options).await;
     };
     if !requires_stop(&current, directions, caps) {
-        return super::control_at_revision(input, options, Some(revision)).await;
+        return super::control(input, options).await;
     }
     if !super::supports(caps, "network_endpoint_control_preconditions_v1")
         || !current["supported"]["operations"]
@@ -70,13 +68,12 @@ pub(super) async fn apply(
             "当前内核缺少安全切换方向的控制能力，请升级内核",
         ));
     }
-    transition(&Live(options), current, directions.clone(), revision).await
+    transition(&Live(options), current, directions.clone()).await
 }
 fn request(row: &Value, action: Action) -> ControlInput {
     ControlInput {
         endpoint_id: row["endpoint_id"].as_str().unwrap().into(),
         core_instance_id: row["core_instance_id"].as_str().unwrap().into(),
-        expected_intent_revision: row["intent_revision"].as_u64().unwrap(),
         action,
     }
 }
@@ -96,7 +93,6 @@ fn same_scope(a: &Value, b: &Value) -> bool {
     [
         "endpoint_id",
         "core_instance_id",
-        "config_revision",
         "tag",
         "protocol",
         "inbound_tags",
@@ -107,23 +103,12 @@ fn same_scope(a: &Value, b: &Value) -> bool {
 }
 fn unchanged(a: &Value, b: &Value) -> bool {
     same_scope(a, b)
-        && [
-            "intent_revision",
-            "generation",
-            "enabled",
-            "allowed",
-            "state",
-        ]
-        .iter()
-        .all(|key| a[key] == b[key])
+        && ["generation", "enabled", "allowed", "state"]
+            .iter()
+            .all(|key| a[key] == b[key])
 }
-async fn step(
-    backend: &impl Backend,
-    last: &mut Value,
-    action: Action,
-    revision: u64,
-) -> AppResult<()> {
-    let next = backend.execute(request(last, action), revision).await?;
+async fn step(backend: &impl Backend, last: &mut Value, action: Action) -> AppResult<()> {
+    let next = backend.execute(request(last, action)).await?;
     super::wire::validate_endpoint(&next)?;
     if !same_scope(last, &next) {
         return Err(AppError::conflict(
@@ -139,15 +124,14 @@ async fn transition(
     backend: &impl Backend,
     original: Value,
     requested: Directions,
-    revision: u64,
 ) -> AppResult<Value> {
     let mut last = original.clone();
     let result: AppResult<()> = async {
-        step(backend, &mut last, state(false), revision).await?;
+        step(backend, &mut last, state(false)).await?;
         if last["state"] != "stopped" {
             return Err(AppError::internal("端点停止尚未确认，未继续修改方向"));
         }
-        step(backend, &mut last, direction(requested), revision).await?;
+        step(backend, &mut last, direction(requested)).await?;
         if last["enabled"] != false {
             return Err(AppError::internal("端点意外启用，未继续方向切换"));
         }
@@ -155,7 +139,6 @@ async fn transition(
             backend,
             &mut last,
             state(original["enabled"].as_bool().unwrap()),
-            revision,
         )
         .await
     }
@@ -171,7 +154,7 @@ async fn transition(
                     .is_some()
         });
         let recovery = if rejected {
-            restore(backend, &original, &last, revision).await
+            restore(backend, &original, &last).await
         } else {
             Err(AppError::internal("操作结果未确定，不自动恢复或重发"))
         };
@@ -188,17 +171,12 @@ async fn transition(
     }
     Ok(last)
 }
-async fn restore(
-    backend: &impl Backend,
-    original: &Value,
-    last: &Value,
-    revision: u64,
-) -> AppResult<()> {
+async fn restore(backend: &impl Backend, original: &Value, last: &Value) -> AppResult<()> {
     let mut observed = backend
         .observe(original["endpoint_id"].as_str().unwrap())
         .await?;
     if !unchanged(last, &observed) {
-        // Never adopt a newer revision to undo another actor's intent, or
+        // Never adopt a newer state to undo another actor's intent, or
         // retry a mutation whose confirmation was lost.
         return Err(AppError::conflict(
             "endpoint",
@@ -209,14 +187,13 @@ async fn restore(
     if observed["allowed"] != original["allowed"] {
         let old = serde_json::from_value(original["allowed"].clone())
             .map_err(|e| AppError::internal(e.to_string()))?;
-        step(backend, &mut observed, direction(old), revision).await?;
+        step(backend, &mut observed, direction(old)).await?;
     }
     if observed["enabled"] != original["enabled"] {
         step(
             backend,
             &mut observed,
             state(original["enabled"].as_bool().unwrap()),
-            revision,
         )
         .await?;
     }

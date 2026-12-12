@@ -1,7 +1,17 @@
-import type { ConnectionStatus, CoreOverview, PolicyGroup, PolicyOutbound, ProxyModeStatus, SelfTestSnapshot } from '$lib/types/gui-api';
+import type {
+  ConnectionStatus,
+  CoreOverview,
+  GuiDeviceLoadSnapshot,
+  GuiOutboundDeviceHealth,
+  GuiPassiveRelayHealthEvent,
+  PolicyGroup,
+  PolicyOutbound,
+  ProxyModeStatus,
+  SelfTestSnapshot,
+} from '$lib/types/gui-api';
 import type { GuiManagedTunStatus } from '$lib/types/tun';
 
-export type Destination = 'core' | 'tun' | 'dns' | 'network' | 'logs' | 'nodes' | 'profiles' | 'connections';
+export type Destination = 'core' | 'tun' | 'dns' | 'network' | 'logs' | 'nodes' | 'profiles' | 'connections' | 'endpoints';
 export interface Finding { title: string; detail: string; target: Destination; severity: 'error' | 'warning' }
 export interface OverviewInput {
   now: number;
@@ -17,11 +27,20 @@ export interface OverviewInput {
   groups: PolicyGroup[];
   groupsAt?: number;
   groupsError?: string | null;
+  deviceLoad?: GuiDeviceLoadSnapshot | null;
+  deviceLoadAt?: number;
+  passiveRelayAlerts?: GuiPassiveRelayHealthEvent[];
 }
 export function ageLabel(at: number, now: number): string {
   if (!at) return '尚未取得';
   const seconds = Math.max(0, Math.floor((now - at) / 1000));
-  return seconds < 5 ? '刚刚更新' : seconds < 60 ? `${seconds} 秒前` : `${Math.floor(seconds / 60)} 分钟前`;
+  if (seconds < 5) return '刚刚更新';
+  if (seconds < 60) return `${seconds} 秒前`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} 分钟前`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} 小时前`;
+  return `${Math.floor(hours / 24)} 天前`;
 }
 export function formatUptime(elapsedMs: number): string {
   if (!Number.isFinite(elapsedMs)) return '—';
@@ -32,17 +51,187 @@ export function formatUptime(elapsedMs: number): string {
   const seconds = total % 60;
   return [days ? `${days} 天` : '', days || hours ? `${hours} 小时` : '', total >= 60 ? `${minutes} 分` : '', `${seconds} 秒`].filter(Boolean).join(' ');
 }
+
+export function formatTunLifecyclePhase(phase: string | null | undefined): string | null {
+  if (!phase) return null;
+  switch (phase.toLowerCase()) {
+    case 'starting': return '启动中';
+    case 'running': return '运行中';
+    case 'stopping': return '停止中';
+    case 'stopped': return '已停止';
+    default: return phase;
+  }
+}
+
+export function passiveRelayStateLabel(state: string): string {
+  switch (state.toLowerCase()) {
+    case 'quarantined': return '已隔离';
+    case 'half_open': return '半开试探';
+    case 'healthy': return '正常';
+    default: return state;
+  }
+}
+
+export function formatBinaryBytes(bytes: number | null | undefined): string {
+  if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return '—';
+  const mib = bytes / (1024 * 1024);
+  if (mib >= 1024) return `${(mib / 1024).toFixed(mib >= 1024 * 10 ? 1 : 2)} GiB`;
+  if (mib >= 1) return `${mib.toFixed(mib >= 100 ? 0 : 1)} MiB`;
+  const kib = bytes / 1024;
+  return kib >= 1 ? `${kib.toFixed(0)} KiB` : `${Math.round(bytes)} B`;
+}
+
+function presentHostLoad(
+  load: GuiDeviceLoadSnapshot | null | undefined,
+  ready: boolean,
+  at: number | undefined,
+  now: number,
+) {
+  if (!ready || !load) return null;
+  if (at != null && at > 0 && now - at > 20_000) return null;
+  const cpuLabel = load.cpuPercent != null && Number.isFinite(load.cpuPercent)
+    ? `${load.cpuPercent < 0.1 ? '<0.1' : load.cpuPercent.toFixed(load.cpuPercent >= 10 ? 0 : 1)}%`
+    : null;
+  const memoryPct = load.memory && load.memory.totalBytes > 0
+    ? Math.min(100, Math.max(0, Math.round((load.memory.usedBytes / load.memory.totalBytes) * 100)))
+    : null;
+  const memoryLabel = load.memory
+    ? `${formatBinaryBytes(load.memory.usedBytes)} / ${formatBinaryBytes(load.memory.totalBytes)}${memoryPct != null ? ` (${memoryPct}%)` : ''}`
+    : null;
+  const processRssLabel = load.process?.rssBytes != null ? formatBinaryBytes(load.process.rssBytes) : null;
+  const parts = [
+    cpuLabel ? `CPU ${cpuLabel}` : null,
+    memoryPct != null ? `内存 ${memoryPct}%` : null,
+    !cpuLabel && memoryPct == null && processRssLabel ? `内核 ${processRssLabel}` : null,
+  ].filter((part): part is string => part !== null);
+  return {
+    cpuLabel: cpuLabel ?? '—',
+    memoryLabel: memoryLabel ?? '—',
+    memoryPct,
+    processRssLabel: processRssLabel ?? '—',
+    summary: parts.join(' · ') || '负载已采样',
+    snapshot: load,
+  };
+}
+
+function formatDeviceAge(ageMs: number | null | undefined): string {
+  if (ageMs == null || !Number.isFinite(ageMs) || ageMs < 0) return '暂无记录';
+  if (ageMs < 1_000) return '不足 1 秒前';
+  if (ageMs < 60_000) return `${Math.floor(ageMs / 1_000)} 秒前`;
+  return `${Math.floor(ageMs / 60_000)} 分钟前`;
+}
+
+function outboundDeviceReason(device: GuiOutboundDeviceHealth): string {
+  if (device.endpointResolutionFailed) return '端点地址解析失败';
+  const details: string[] = [];
+  if (device.lastHandshakeAgeMs != null) {
+    details.push(`最近握手 ${formatDeviceAge(device.lastHandshakeAgeMs)}`);
+  }
+  if (device.lastAuthenticatedPacketAgeMs != null) {
+    details.push(`认证包 ${formatDeviceAge(device.lastAuthenticatedPacketAgeMs)}`);
+  }
+  return details.length ? `连接退化（${details.join('，')}）` : '连接退化';
+}
+
+function summarizeDegradedOutboundDevices(devices: GuiOutboundDeviceHealth[]): string {
+  const byTag = new Map<string, GuiOutboundDeviceHealth[]>();
+  for (const device of devices) {
+    const group = byTag.get(device.tag);
+    if (group) group.push(device);
+    else byTag.set(device.tag, [device]);
+  }
+  const parts: string[] = [];
+  for (const [tag, group] of byTag.entries()) {
+    const sorted = [...group].sort((a, b) => a.peerIndex - b.peerIndex);
+    if (sorted.length === 1) {
+      const dev = sorted[0];
+      parts.push(`${tag} peer ${dev.peerIndex} ${outboundDeviceReason(dev)}`);
+    } else {
+      const allDegraded = sorted.every((d) => !d.endpointResolutionFailed);
+      const header = allDegraded
+        ? `${tag} 有 ${sorted.length} 个 peer 连接退化`
+        : `${tag} 有 ${sorted.length} 个 peer 异常`;
+      const peerDetails = sorted.map((dev) => {
+        if (allDegraded) {
+          const details: string[] = [];
+          if (dev.lastHandshakeAgeMs != null) {
+            details.push(`最近握手 ${formatDeviceAge(dev.lastHandshakeAgeMs)}`);
+          }
+          if (dev.lastAuthenticatedPacketAgeMs != null) {
+            details.push(`认证包 ${formatDeviceAge(dev.lastAuthenticatedPacketAgeMs)}`);
+          }
+          return details.length
+            ? `peer ${dev.peerIndex}（${details.join('，')}）`
+            : `peer ${dev.peerIndex}`;
+        }
+        return `peer ${dev.peerIndex} ${outboundDeviceReason(dev)}`;
+      });
+      parts.push(`${header}：${peerDetails.join('、')}`);
+    }
+  }
+  return parts.join('；');
+}
+function effectiveFailureKind(outbound: PolicyOutbound | undefined): import('$lib/types/gui-api').ProbeFailureKind | undefined {
+  if (!outbound || outbound.alive !== false) return undefined;
+  if (outbound.failureKind) return outbound.failureKind;
+  const msg = (outbound.lastError ?? '').toLowerCase();
+  if (msg.includes('component was stopped') || msg.includes('no physical egress') || msg.includes('本地组件恢复中') || msg.includes('本地恢复中')) {
+    return 'local_recovering';
+  }
+  if (msg.includes('notsubmitted') || msg.includes('not_submitted') || msg.includes('未提交')) {
+    return 'not_submitted';
+  }
+  if (msg.includes('cancelled') || msg.includes('canceled') || msg.includes('已取消')) {
+    return 'cancelled';
+  }
+  return 'remote_unreachable';
+}
+
+function isRemoteProbeFailure(outbound: PolicyOutbound | undefined): boolean {
+  const kind = effectiveFailureKind(outbound);
+  return kind === 'remote_unreachable' || kind === 'unknown';
+}
+
+function failureLabel(kind: import('$lib/types/gui-api').ProbeFailureKind | undefined): string {
+  if (kind === 'local_recovering') return '本地恢复中';
+  if (kind === 'not_submitted') return '未提交';
+  if (kind === 'cancelled') return '已取消';
+  return '探测失败';
+}
+
 export function policyProbeLabel(outbound: PolicyOutbound, now: number, ready: boolean): string {
   const fresh = ready && outbound.lastCheckedUnixMs != null && now - outbound.lastCheckedUnixMs <= 300_000;
   if (!fresh) return '待探测';
-  if (outbound.alive === false) return '探测失败';
+  if (outbound.alive === false) return failureLabel(effectiveFailureKind(outbound));
   return outbound.alive === true && outbound.delayMs != null ? `${outbound.delayMs} ms` : '结果未知';
 }
 
 
+interface PolicyGroupIndex {
+  byName: Map<string, PolicyGroup>;
+  outboundsByGroup: Map<string, Map<string, PolicyOutbound>>;
+}
+
+function indexPolicyGroups(groups: PolicyGroup[]): PolicyGroupIndex {
+  const byName = new Map<string, PolicyGroup>();
+  const outboundsByGroup = new Map<string, Map<string, PolicyOutbound>>();
+  for (const group of groups) {
+    if (!byName.has(group.name)) byName.set(group.name, group);
+    let memberMap = outboundsByGroup.get(group.name);
+    if (!memberMap) {
+      memberMap = new Map<string, PolicyOutbound>();
+      outboundsByGroup.set(group.name, memberMap);
+    }
+    for (const member of group.outbounds) {
+      if (!memberMap.has(member.tag)) memberMap.set(member.tag, member);
+    }
+  }
+  return { byName, outboundsByGroup };
+}
+
 /** Reuse observations of the same leaf, never a policy's aggregate latency. */
-function latestLeafProbes(groups: PolicyGroup[]): Map<string, PolicyOutbound> {
-  const policyTags = new Set(groups.map((group) => group.name));
+function latestLeafProbes(groups: PolicyGroup[], groupIndex?: PolicyGroupIndex): Map<string, PolicyOutbound> {
+  const policyTags = groupIndex ? groupIndex.byName : new Set(groups.map((group) => group.name));
   const probes = new Map<string, PolicyOutbound>();
   for (const group of groups) for (const member of group.outbounds) {
     const checked = member.lastCheckedUnixMs;
@@ -60,21 +249,33 @@ function latestLeafProbes(groups: PolicyGroup[]): Map<string, PolicyOutbound> {
 
 // Follow only confirmed single selections. A relay/load-balancer cannot be
 // represented by one member's latency, and a cycle must not invent an exit.
-export function selectedPolicyPath(group: PolicyGroup, groups: PolicyGroup[], probes = latestLeafProbes(groups)): { path: string[]; probe?: PolicyOutbound } {
+export function selectedPolicyPath(
+  group: PolicyGroup,
+  groups: PolicyGroup[],
+  probes = latestLeafProbes(groups),
+  groupIndex?: PolicyGroupIndex,
+  initialTag?: string,
+): { path: string[]; probe?: PolicyOutbound } {
   const path: string[] = [];
   const seen = new Set<string>();
   let current = group;
+  let nextTag = initialTag !== undefined ? initialTag : group.selected;
   while (!seen.has(current.name)) {
     seen.add(current.name);
     if (current.kind && !['selector', 'urltest', 'url_test'].includes(current.kind.toLowerCase())) return { path };
-    if (!current.selected) return { path };
-    path.push(current.selected);
-    const member = current.outbounds.find((outbound) => outbound.tag === current.selected);
+    if (!nextTag) return { path };
+    path.push(nextTag);
+    const member = groupIndex
+      ? groupIndex.outboundsByGroup.get(current.name)?.get(nextTag)
+      : current.outbounds.find((outbound) => outbound.tag === nextTag);
     if (!member) return { path };
-    const child = groups.find((candidate) => candidate.name === member.tag);
+    const child = groupIndex
+      ? groupIndex.byName.get(member.tag)
+      : groups.find((candidate) => candidate.name === member.tag);
     if (!child) return { path, probe: probes.get(member.tag) ?? member };
     if (!['selector', 'urltest', 'url_test'].includes(child.kind?.toLowerCase() ?? '')) return { path };
     current = child;
+    nextTag = child.selected;
   }
   return { path };
 }
@@ -105,7 +306,48 @@ export function buildOverview(input: OverviewInput) {
   if (ready && tun?.enabled && !input.tunError) {
     if (egress.issue && tun.healthy) add(egress.issue.title, egress.issue.detail, 'tun');
   }
+  const tunReconciling = ready
+    && !input.tunError
+    && tun?.enabled === true
+    && tun.reconciledNetworkGeneration != null
+    && tun.networkGeneration > 0
+    && tun.reconciledNetworkGeneration < tun.networkGeneration;
+  if (tunReconciling && tun?.healthy) {
+    add(
+      'TUN 网络代次正在收敛',
+      `当前网络代次 ${tun.networkGeneration}，已收敛至 ${tun.reconciledNetworkGeneration}，正在等待出口与路由同步。`,
+      'tun',
+      'warning',
+    );
+  }
   if (ready && !input.tunError && tun?.hostDns?.state === 'error') add(tun.enabled ? '系统 DNS 尚未接管' : '系统 DNS 恢复未完成', tun.hostDns.error || '查看 DNS 设置和接管错误。', 'dns', 'error');
+  const outboundDevices = ready ? (input.core?.outboundDevices ?? []) : [];
+  const degradedDevices = outboundDevices.filter(
+    (device) => device.state === 'degraded' || device.endpointResolutionFailed,
+  );
+  if (degradedDevices.length) {
+    add(
+      '出站设备健康异常',
+      summarizeDegradedOutboundDevices(degradedDevices),
+      'endpoints',
+      'warning',
+    );
+  }
+  const passiveRelayAlerts = ready
+    ? (input.passiveRelayAlerts ?? []).filter(
+        (alert) => alert.state === 'quarantined' || alert.state === 'half_open',
+      )
+    : [];
+  if (passiveRelayAlerts.length) {
+    add(
+      '节点触发被动隔离',
+      passiveRelayAlerts
+        .map((alert) => `${alert.policyTag} → ${alert.memberTag}（${passiveRelayStateLabel(alert.state)}）`)
+        .join('；'),
+      'nodes',
+      'warning',
+    );
+  }
   // Self-test is a separate observation: only fresh failures affect the header.
   if (input.selfTestAt && now - input.selfTestAt <= 60_000) {
     for (const detail of input.selfTest?.blockingIssues ?? []) add('就绪检查未通过', detail, input.selfTest?.activeProxyConfigId ? 'logs' : 'profiles', 'error');
@@ -120,23 +362,51 @@ export function buildOverview(input: OverviewInput) {
   // proving a fault. Keep old selections unconfirmed, but only surface an
   // actionable warning when the policy read itself failed.
   if (ready && input.groupsError) add('策略状态更新失败', input.groupsError, 'nodes');
-  const probes = latestLeafProbes(input.groups);
+  const groupIndex = indexPolicyGroups(input.groups);
+  const probes = latestLeafProbes(input.groups, groupIndex);
   const groups = input.groups.map((g) => {
-    const resolved = selectedPolicyPath(g, input.groups, probes);
+    const resolved = selectedPolicyPath(g, input.groups, probes, groupIndex);
     const selected = resolved.probe;
     const fresh = groupsReady && selected?.lastCheckedUnixMs != null && now - selected.lastCheckedUnixMs <= 5 * 60_000;
+    const failureKind = fresh ? effectiveFailureKind(selected) : undefined;
+    const remoteFailed = fresh && isRemoteProbeFailure(selected);
+    const health = !fresh
+      ? '未取得近期探测'
+      : selected?.alive === false
+        ? (failureKind === 'local_recovering'
+          ? '本地恢复中'
+          : failureKind === 'not_submitted'
+            ? '测速未提交'
+            : failureKind === 'cancelled'
+              ? '测速已取消'
+              : '最近探测失败')
+        : selected?.alive === true
+          ? '最近探测成功'
+          : '探测结果未知';
+    let cachedOptions: { value: string; label: string }[] | null = null;
     return {
       name: g.name, kind: g.kind ?? '策略组', selected: groupsReady ? g.selected ?? '等待选择' : '待内核确认',
-      health: !fresh ? '未取得近期探测' : selected?.alive === false ? '最近探测失败' : selected?.alive === true ? '最近探测成功' : '探测结果未知',
+      health,
       delay: fresh && selected?.alive === true && selected.delayMs != null ? `${selected.delayMs} ms` : '—',
-      failed: fresh && selected?.alive === false,
+      failed: remoteFailed,
       selectionLabel: groupsReady ? resolved.path.join(' → ') || '等待选择' : '待内核确认',
       selectedTag: groupsReady ? g.selected ?? '' : '',
       switchable: g.kind?.toLowerCase() === 'selector',
-      options: g.outbounds.map((outbound) => {
-        const resolved = selectedPolicyPath({ ...g, selected: outbound.tag }, input.groups, probes);
-        return { value: outbound.tag, label: `${resolved.path.join(' → ') || outbound.tag} · ${resolved.probe ? policyProbeLabel(resolved.probe, now, groupsReady) : '待探测'}` };
-      }),
+      // Lazily materialize full member option labels on demand (only when the
+      // policy selector dialog opens) instead of walking thousands of members
+      // on every overview recomputation.
+      get options(): { value: string; label: string }[] {
+        if (cachedOptions === null) {
+          cachedOptions = g.outbounds.map((outbound) => {
+            const optionResolved = selectedPolicyPath(g, input.groups, probes, groupIndex, outbound.tag);
+            return {
+              value: outbound.tag,
+              label: `${optionResolved.path.join(' → ') || outbound.tag} · ${optionResolved.probe ? policyProbeLabel(optionResolved.probe, now, groupsReady) : '待探测'}`,
+            };
+          });
+        }
+        return cachedOptions;
+      },
     };
   }).sort((a, b) => Number(b.failed) - Number(a.failed));
   const globalTarget = input.mode?.globalOutbound;
@@ -148,7 +418,7 @@ export function buildOverview(input: OverviewInput) {
   const tone = findings.some((f) => f.severity === 'error') ? 'error' : findings.length ? 'warning' : groupsPending ? 'neutral' : ready ? 'good' : 'neutral';
   const title = tone === 'error' ? '需要处理运行异常' : tone === 'warning' ? '有待确认的运行状态' : groupsPending ? '策略状态正在更新' : ready ? '内核控制面就绪' : c?.processState === 'starting' ? '内核正在启动' : '内核已停止';
   const proxy = stale ? '状态待确认' : proxyEnabled ? '已开启' : '未开启';
-  const tunLabel = input.tunError || stale ? '状态待确认' : !ready ? '内核未就绪' : !tun ? '尚未取得' : !tun.supported ? '不支持' : tun.enabled ? tun.healthy && !egress.issue ? '已开启 · 健康' : '已开启 · 异常' : tun.lastError ? '已停止 · 待处理' : '未开启';
+  const tunLabel = input.tunError || stale ? '状态待确认' : !ready ? '内核未就绪' : !tun ? '尚未取得' : !tun.supported ? '不支持' : tun.enabled ? tun.healthy && !egress.issue ? tun.hostDns?.state === 'error' ? '已开启 · DNS 异常' : '已开启 · 健康' : '已开启 · 异常' : tun.lastError || tun.hostDns?.state === 'error' ? '已停止 · 待处理' : '未开启';
   const endpoint = c?.localProxyHost && c.localProxyPort ? `${c.localProxyHost.includes(':') ? `[${c.localProxyHost}]` : c.localProxyHost}:${c.localProxyPort}` : '尚未取得';
   const family = (key: 'ipv4Egress' | 'ipv6Egress') => {
     if (!ready || input.tunError || !tun?.enabled) return '—';
@@ -156,6 +426,7 @@ export function buildOverview(input: OverviewInput) {
     return egress?.availability === 'available' ? egress.interface ?? '可用' : egress?.availability === 'unavailable' ? '不可用' : '尚未确认';
   };
   return {
+    now,
     ready, running, stale, title, tone, findings, groups, groupsReady, groupsPending, egress,
     globalTarget, globalSelection, globalDelay: globalGroup?.delay ?? '—',
     tunSnapshot: tun,
@@ -165,12 +436,24 @@ export function buildOverview(input: OverviewInput) {
     source: input.selfTest?.activeProxyConfigName ? `${input.selfTest.activeProxyConfigName}${!input.selfTestAt || now - input.selfTestAt > 60_000 ? '（上次检查）' : ''}` : '尚未确认活动配置',
     mode: input.mode?.currentMode ?? '',
     version: input.core?.version ?? '—', pid: c?.processPid == null ? '—' : String(c.processPid),
+    startedAtUnixMs: c?.startedAtUnixMs ?? null,
     uptime: !stale && running && c?.startedAtUnixMs != null ? formatUptime(now - c.startedAtUnixMs) : '—',
     proxy, endpoint, tunLabel,
     tunDetails: tun?.enabled && ready && !input.tunError ? [tun.name, `MTU ${tun.mtu ?? '—'}`, tun.autoRoute ? '自动路由' : '手动路由', tun.strictRoute ? '严格路由' : null].filter(Boolean).join(' · ') : '接管状态由内核确认',
     dns: !ready || input.tunError || !tun?.enabled ? 'TUN 未确认接管' : !tun.dnsHijack ? '不拦截 · 跟随系统 DNS' : tun.hostDns?.state === 'error' ? '系统 DNS 接管失败' : tun.hostDns?.state === 'pending' ? '系统 DNS 接管中' : tun.fakeIpEnabled ? 'Fake-IP 拦截' : 'Real DNS 拦截',
     ipv4: family('ipv4Egress'), ipv6: family('ipv6Egress'),
-    networkGeneration: !ready || input.tunError || !tun?.enabled ? '—' : String(tun.networkGeneration),
+    tunLifecyclePhase: ready && !input.tunError && tun ? formatTunLifecyclePhase(tun.lifecyclePhase) : null,
+    tunReconciling,
+    networkGeneration: !ready || input.tunError || !tun?.enabled
+      ? '—'
+      : tun.reconciledNetworkGeneration != null
+        ? tun.reconciledNetworkGeneration >= tun.networkGeneration
+          ? `${tun.networkGeneration}（已收敛）`
+          : `${tun.networkGeneration}（收敛中，已收敛 ${tun.reconciledNetworkGeneration}）`
+        : String(tun.networkGeneration),
+    outboundDevices,
+    passiveRelayAlerts,
+    hostLoad: presentHostLoad(input.deviceLoad, ready, input.deviceLoadAt, now),
     selfTest: input.selfTest,
     selfTestAge: ageLabel(input.selfTestAt, now),
     selfTestStale: !input.selfTestAt || now - input.selfTestAt > 60_000,
@@ -183,6 +466,55 @@ export function trafficUnavailableReason(model: OverviewModel, supported: boolea
   return !supported ? '内核不支持流量查询' : !model.ready ? '内核未就绪，暂停展示实时速率'
     : !sampledAt ? '等待第一份流量采样' : now - sampledAt > 10_000 ? '流量采样已过期，等待恢复'
     : !live ? '正在建立流量采样基线' : null;
+}
+
+export type TrafficObservationStatus = 'live' | 'recovering' | 'unavailable';
+
+export interface TrafficObservationPresentation {
+  status: TrafficObservationStatus;
+  unavailableReason: string | null;
+  statusLabel: string;
+  retainCounters: boolean;
+}
+
+/**
+ * Separate active foreground observation recovery from genuinely interrupted
+ * sampling and control-plane/network unavailability without relaxing the 10s
+ * freshness threshold or fabricating sample timestamps.
+ */
+export function presentTrafficObservation(
+  model: OverviewModel,
+  supported: boolean,
+  sampledAt: number,
+  live: boolean,
+  now: number,
+  recovering = false,
+  recoveryError: string | null = null,
+): TrafficObservationPresentation {
+  const rawReason = trafficUnavailableReason(model, supported, sampledAt, live, now);
+  if (!supported) {
+    return { status: 'unavailable', unavailableReason: rawReason, statusLabel: '不支持', retainCounters: false };
+  }
+  if (!model.ready) {
+    return { status: 'unavailable', unavailableReason: rawReason, statusLabel: '未就绪', retainCounters: false };
+  }
+  if (rawReason === null) {
+    return { status: 'live', unavailableReason: null, statusLabel: '实时', retainCounters: true };
+  }
+  if (recovering && !recoveryError) {
+    return sampledAt > 0
+      ? { status: 'recovering', unavailableReason: null, statusLabel: '同步中', retainCounters: true }
+      : { status: 'recovering', unavailableReason: '正在恢复流量观测…', statusLabel: '恢复中', retainCounters: false };
+  }
+  if (recoveryError) {
+    return {
+      status: 'unavailable',
+      unavailableReason: `流量采样恢复失败：${recoveryError}`,
+      statusLabel: '采样异常',
+      retainCounters: false,
+    };
+  }
+  return { status: 'unavailable', unavailableReason: rawReason, statusLabel: '待采样', retainCounters: false };
 }
 
 export function capturePresentation(model: OverviewModel, systemProxy: boolean, tunEnabled: boolean, tunDesired: boolean, busy: boolean) {

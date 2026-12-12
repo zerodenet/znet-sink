@@ -241,7 +241,3 @@ async fn confirm(
             ),
         })
 }
-
-#[cfg(test)]
-#[path = "config_apply_tests.rs"]
-mod tests;

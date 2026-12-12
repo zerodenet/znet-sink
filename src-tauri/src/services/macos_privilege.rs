@@ -186,25 +186,29 @@ fn dns_helper(
     Ok(slot.as_mut().unwrap())
 }
 
-fn update_tun_dns(
+// On Darwin, setsockopt on a disconnected Unix socket can return EINVAL.
+// Classify it only before any request bytes are sent, and only after checking
+// the peer. Never reinterpret a business or decoding error as a lost helper.
+fn set_helper_timeouts(stream: &UnixStream, timeout: Duration) -> io::Result<()> {
+    stream
+        .set_read_timeout(Some(timeout))
+        .and_then(|_| stream.set_write_timeout(Some(timeout)))
+        .map_err(|err| {
+            if err.kind() == io::ErrorKind::InvalidInput && stream.peer_addr().is_err() {
+                io::Error::new(io::ErrorKind::NotConnected, err)
+            } else {
+                err
+            }
+        })
+}
+
+fn send_tun_dns(
+    stream: &mut UnixStream,
     interface: Option<&str>,
     server: Option<&str>,
     pid: u32,
-    may_authorize: bool,
-) -> AppResult<()> {
-    let mut slot = helper_slot()
-        .lock()
-        .map_err(|_| AppError::internal("DNS helper lock poisoned"))?;
-    if interface.is_none() && slot.is_none() {
-        return Ok(());
-    }
-    let stream = dns_helper(&mut slot, may_authorize, launch_authorized_helper)?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(3)))
-        .map_err(|error| AppError::internal(error.to_string()))?;
-    stream
-        .set_write_timeout(Some(Duration::from_secs(3)))
-        .map_err(|error| AppError::internal(error.to_string()))?;
+) -> io::Result<HelperResponse> {
+    set_helper_timeouts(stream, Duration::from_secs(8))?;
     let result = (|| -> io::Result<HelperResponse> {
         serde_json::to_writer(
             &mut *stream,
@@ -219,14 +223,61 @@ fn update_tun_dns(
         stream.flush()?;
         let mut line = String::new();
         BufReader::new(stream.try_clone()?).read_line(&mut line)?;
+        if line.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "authorized networksetup helper closed the control channel",
+            ));
+        }
         serde_json::from_str(&line).map_err(io::Error::other)
     })();
     let _ = stream.set_read_timeout(None);
     let _ = stream.set_write_timeout(None);
-    match result {
+    result
+}
+
+fn update_tun_dns(
+    interface: Option<&str>,
+    server: Option<&str>,
+    pid: u32,
+    may_authorize: bool,
+) -> AppResult<()> {
+    let mut slot = helper_slot()
+        .lock()
+        .map_err(|_| AppError::internal("DNS helper lock poisoned"))?;
+    if interface.is_none() && slot.is_none() {
+        return Ok(());
+    }
+    let had_existing = slot.is_some();
+    let stream = dns_helper(&mut slot, may_authorize, launch_authorized_helper)?;
+    match send_tun_dns(stream, interface, server, pid) {
         Ok(response) => response_result(response),
         Err(error) => {
             slot.take();
+            if interface.is_none() && helper_connection_lost(&error) {
+                // On macOS, the helper stores TUN DNS in a session-scoped
+                // SCDynamicStore key; when the helper exits, configd cleans it
+                // automatically, so release should not fail on a closed pipe.
+                crate::services::file_logger::line(&format!(
+                    "TUN DNS release: macOS helper already exited ({error}); SCDynamicStore session key auto-cleaned"
+                ));
+                return Ok(());
+            }
+            if had_existing
+                && may_authorize
+                && interface.is_some()
+                && helper_connection_lost(&error)
+            {
+                // The cached helper exited; relaunch once just like execute_with_helper.
+                let fresh = dns_helper(&mut slot, true, launch_authorized_helper)?;
+                return match send_tun_dns(fresh, interface, server, pid) {
+                    Ok(response) => response_result(response),
+                    Err(retry_error) => {
+                        slot.take();
+                        Err(AppError::internal(format!("TUN DNS helper: {retry_error}")))
+                    }
+                };
+            }
             Err(AppError::internal(format!("TUN DNS helper: {error}")))
         }
     }
@@ -240,25 +291,31 @@ pub(crate) fn has_authorized_helper() -> bool {
 }
 
 fn request(stream: &mut UnixStream, commands: &[Vec<String>]) -> io::Result<HelperResponse> {
-    serde_json::to_writer(
-        &mut *stream,
-        &HelperRequest::NetworkSetup {
-            commands: commands.to_vec(),
-        },
-    )
-    .map_err(io::Error::from)?;
-    stream.write_all(b"\n")?;
-    stream.flush()?;
+    set_helper_timeouts(stream, Duration::from_secs(15))?;
+    let result = (|| -> io::Result<HelperResponse> {
+        serde_json::to_writer(
+            &mut *stream,
+            &HelperRequest::NetworkSetup {
+                commands: commands.to_vec(),
+            },
+        )
+        .map_err(io::Error::from)?;
+        stream.write_all(b"\n")?;
+        stream.flush()?;
 
-    let mut line = String::new();
-    BufReader::new(stream.try_clone()?).read_line(&mut line)?;
-    if line.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "authorized networksetup helper closed the control channel",
-        ));
-    }
-    serde_json::from_str(&line).map_err(io::Error::other)
+        let mut line = String::new();
+        BufReader::new(stream.try_clone()?).read_line(&mut line)?;
+        if line.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "authorized networksetup helper closed the control channel",
+            ));
+        }
+        serde_json::from_str(&line).map_err(io::Error::other)
+    })();
+    let _ = stream.set_read_timeout(None);
+    let _ = stream.set_write_timeout(None);
+    result
 }
 
 fn response_result(response: HelperResponse) -> AppResult<()> {
@@ -330,6 +387,7 @@ fn run_helper(socket_path: &Path) -> io::Result<()> {
                         }) {
                             dns.as_ref().unwrap().refresh()
                         } else {
+                            dns.take();
                             tun_dns::Resolver::install(&interface, &server, pid).map(|guard| {
                                 dns = Some(guard);
                             })

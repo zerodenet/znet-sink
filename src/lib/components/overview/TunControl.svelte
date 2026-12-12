@@ -5,8 +5,9 @@
 
   let { model, onInspect, onToggle, onRecover, switchOn, canToggle, switching, stackLabel, stackReady }: { model: OverviewModel; onInspect: () => void; onToggle: () => void; onRecover: () => void; switchOn: boolean; canToggle: boolean; switching: boolean; stackLabel: string; stackReady: boolean } = $props();
   const tun = $derived(model.tunSnapshot);
-  const failed = $derived(model.tunConfirmed && tun?.enabled && (!tun.healthy || !!model.egress.issue));
-  const healthy = $derived(model.tunConfirmed && tun?.enabled && tun.healthy && !model.egress.issue);
+  const hostDnsFailed = $derived(tun?.hostDns?.state === 'error');
+  const failed = $derived(model.tunConfirmed && ((tun?.enabled && (!tun.healthy || !!model.egress.issue)) || hostDnsFailed));
+  const healthy = $derived(model.tunConfirmed && tun?.enabled && tun.healthy && !model.egress.issue && !hostDnsFailed);
 </script>
 
 <section class="feature-card" aria-label="TUN 与网络栈">
@@ -19,7 +20,7 @@
   </header>
   <div class="feature-row">
     <span class="feature-dot" class:healthy class:failed></span>
-    <div class="feature-copy"><div class="feature-main"><span class="feature-name">TUN 网卡</span><strong class:danger={failed}>{switching ? '切换中…' : model.tunLabel}</strong></div><span class="feature-meta">{model.tunConfirmed && tun?.enabled ? `${tun.name} · ${tun.autoRoute ? '自动路由' : '手动路由'}` : '接管系统网络流量'}</span></div>
+    <div class="feature-copy"><div class="feature-main"><span class="feature-name">TUN 网卡</span><strong class:danger={failed}>{switching ? '切换中…' : model.tunLabel}</strong></div><span class="feature-meta">{model.tunConfirmed && tun?.enabled ? `${tun.name ?? 'TUN'} · ${tun.autoRoute ? '自动路由' : '手动路由'}` : '接管系统网络流量'}</span></div>
     <Switch bind:checked={() => switchOn, onToggle} disabled={!canToggle} aria-label={switchOn ? '关闭 TUN 并取消自动恢复' : '开启 TUN'} />
   </div>
   <div class="feature-row"><span class="feature-dot" class:healthy={stackReady}></span><span class="feature-name">内核网络栈</span><strong>{stackLabel}</strong></div>
