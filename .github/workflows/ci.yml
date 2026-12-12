@@ -308,9 +308,23 @@ jobs:
       - name: Verify Release subscription refresh on a bounded stack
         run: python scripts/windows-cargo-test.py --release --manifest-path src-tauri/Cargo.toml --locked --lib subscription_ -j 1 -- --test-threads=1
 
-      # Real-kernel readiness requires zero.api.v2 (v0.0.1 speaks zero.api.v1,
-      # which validate_subscribe_ack explicitly rejects). It runs in
-      # windows-zero-dns-contract (develop) against the freshly built zero.exe.
+      - name: Verify readiness against released Windows kernel
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Join-Path $env:RUNNER_TEMP 'zero-v0.0.3-dev.202612121159-windows.zip'
+          Invoke-WebRequest -Uri 'https://github.com/zerodenet/core/releases/download/v0.0.3-dev.202612121159/zero-windows-x86_64.zip' -OutFile $archive
+          $expected = '7241c14801167a9737fde1284f4172800d43d6dc1f416711ede44d48855eda81'
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) {
+            throw 'Released kernel archive checksum mismatch'
+          }
+          $destination = Join-Path $env:RUNNER_TEMP 'zero-readiness-v0.0.3-dev.202612121159'
+          Expand-Archive -LiteralPath $archive -DestinationPath $destination
+          $binaries = @(Get-ChildItem -LiteralPath $destination -Recurse -File -Filter 'zero.exe')
+          if ($binaries.Count -ne 1) { throw 'Expected one released zero.exe' }
+          $env:ZNET_TEST_ZERO_BINARY = $binaries[0].FullName
+          python scripts/windows-cargo-test.py --manifest-path src-tauri/Cargo.toml --locked --lib runtime_host::readiness::tests::real -- --ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   windows-zero-dns-contract:
     needs: change-scope
@@ -323,7 +337,7 @@ jobs:
         # immutable source commit so the compatibility baseline remains usable.
         core_ref: [de92dc8f855ca78d94790e3541455c36f767efe8, develop]
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -350,9 +364,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            zero-core
-            src-tauri
+          workspaces: zero-core
           cache-on-failure: true
 
       - name: Install protoc for Zero
@@ -515,15 +527,6 @@ jobs:
           } finally {
             Stop-Zero $process
           }
-
-      - name: Verify readiness against current Windows kernel
-        if: matrix.core_ref == 'develop'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $env:ZNET_TEST_ZERO_BINARY = Join-Path $PWD "zero-core/target/release/zero.exe"
-          python scripts/windows-cargo-test.py --manifest-path src-tauri/Cargo.toml --locked --lib runtime_host::readiness::tests::real -- --ignored --nocapture
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   download-contracts:
     needs: change-scope
