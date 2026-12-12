@@ -311,3 +311,43 @@ impl Drop for Lease {
         self.policy.state.lock().unwrap().busy = false;
     }
 }
+
+#[test]
+fn probe_success_requires_delivery_inside_the_operation_budget() {
+    let timeout = Duration::from_secs(10);
+    for seconds in [4, 10, 11] {
+        let manager = Manager::default();
+        let permission = Permission::new("kernel.probe", "job:1:outbound");
+        let grants = BTreeSet::from([permission.clone()]);
+        let policy = manager
+            .admit("probe".into(), grants.clone(), grants.clone(), &grants)
+            .unwrap();
+        policy.authorize(grants, timeout).unwrap();
+        let budget = Budget {
+            calls: 1,
+            resource_bytes: 8193,
+            timeout,
+        };
+        let lease = policy
+            .begin(budget, Arc::new(AtomicBool::new(false)))
+            .unwrap();
+        let response = lease
+            .execute(&permission, || {
+                // Advance both clocks after admission, before the successful response.
+                // Pausing Tokio would not advance these std::time deadlines.
+                let elapsed = Duration::from_secs(seconds);
+                *policy.state.lock().unwrap().expires.as_mut().unwrap() -= elapsed;
+                lease.deadline.lock().unwrap().expires -= elapsed;
+                Ok((204, 0))
+            })
+            .and_then(|r| r.take(&lease));
+        assert_eq!(
+            response,
+            if seconds < 10 {
+                Ok(204)
+            } else {
+                Err(Error::Expired)
+            }
+        );
+    }
+}

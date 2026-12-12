@@ -647,7 +647,7 @@ impl AppState {
                 .jobs
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let updated = jobs.record_probe_result_state(id, scope, result);
+            let updated = jobs.record_host_probe_result_state(id, scope, result);
             for observation in jobs.take_observations() {
                 core.record_observation(observation);
             }
@@ -779,6 +779,20 @@ impl AppState {
             let _ = profile_id;
             Vec::new()
         }
+    }
+
+    #[cfg(all(feature = "tool-node-probe", any(target_os = "android", test)))]
+    pub(crate) fn fail_client_probe_start(&self, id: ProbeJobId) -> Option<ProbeJobSnapshot> {
+        let mut core = self.client_core.lock().unwrap_or_else(|e| e.into_inner());
+        let updated = self
+            .probe_runtime
+            .jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .fail_probe_start(id, crate::services::common::now_unix_ms())?;
+        self.probe_runtime.cancel_execution(id);
+        core.advance_snapshot();
+        Some(updated)
     }
 
     #[cfg(feature = "tool-node-probe")]

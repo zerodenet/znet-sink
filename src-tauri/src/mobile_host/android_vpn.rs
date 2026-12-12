@@ -47,6 +47,50 @@ impl ProbeSessionOwners {
     }
 }
 
+#[cfg(any(target_os = "android", test))]
+fn check_probe_start(
+    job: crate::client_core::ProbeJobId,
+    cancelled: &tokio::sync::watch::Receiver<bool>,
+) -> AppResult<()> {
+    if *cancelled.borrow() {
+        return Err(AppError::conflict(
+            "probe_job",
+            job.0.to_string(),
+            "测速已取消",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "android", test))]
+async fn offline_probe_slot<T>(
+    job: crate::client_core::ProbeJobId,
+    cancelled: &tokio::sync::watch::Receiver<bool>,
+    running: impl std::future::Future<Output = bool>,
+    slot: impl std::future::Future<Output = T>,
+) -> AppResult<Option<T>> {
+    check_probe_start(job, cancelled)?;
+    if running.await {
+        return Ok(None);
+    }
+    check_probe_start(job, cancelled)?;
+    let slot = slot.await;
+    check_probe_start(job, cancelled)?;
+    Ok(Some(slot))
+}
+
+#[cfg(any(target_os = "android", test))]
+fn submit_probe_start<T>(
+    job: crate::client_core::ProbeJobId,
+    cancelled: &tokio::sync::watch::Receiver<bool>,
+    start: impl FnOnce() -> AppResult<T>,
+) -> AppResult<T> {
+    // Admission is inside the blocking worker, after any recovery stop. Never
+    // hold a watch read guard across JNI: cancellation must not wait for a receipt.
+    check_probe_start(job, cancelled)?;
+    start()
+}
+
 #[cfg(target_os = "android")]
 mod platform {
     use std::collections::HashSet;
@@ -390,17 +434,16 @@ mod platform {
                 guard = vpn_lifecycle_lock().lock() => guard,
                 _ = cancelled.changed() => return Err(AppError::conflict("probe_job", job.0.to_string(), "测速已取消")),
             };
-            if *cancelled.borrow() {
-                return Err(AppError::conflict(
-                    "probe_job",
-                    job.0.to_string(),
-                    "测速已取消",
-                ));
-            }
-            if is_proxy_running().await {
+            let Some(mut slot) = super::offline_probe_slot(
+                job,
+                &cancelled,
+                is_proxy_running(),
+                probe_session_lock().lock(),
+            )
+            .await?
+            else {
                 return Ok(None);
-            }
-            let mut slot = probe_session_lock().lock().await;
+            };
             if let Some(active) = slot
                 .as_mut()
                 .filter(|active| !active.owners.jobs.is_empty())
@@ -424,6 +467,7 @@ mod platform {
             let recovering = slot.is_some();
             let (app, request) = (app.clone(), request.clone());
             let (receipt, request) = tauri::async_runtime::spawn_blocking(move || {
+                super::check_probe_start(job, &cancelled)?;
                 if recovering {
                     let receipt = app.native_io().vpn_probe_stop().map_err(|_| {
                         AppError::conflict(
@@ -440,10 +484,11 @@ mod platform {
                         ));
                     }
                 }
-                let receipt = app
-                    .native_io()
-                    .vpn_probe_start(&request)
-                    .map_err(|_| AppError::internal("临时测速内核启动结果未确认"))?;
+                let receipt = super::submit_probe_start(job, &cancelled, || {
+                    app.native_io()
+                        .vpn_probe_start(&request)
+                        .map_err(|_| AppError::internal("临时测速内核启动结果未确认"))
+                })?;
                 Ok::<_, AppError>((receipt, request))
             })
             .await
@@ -474,6 +519,7 @@ mod platform {
         expected_instance: String,
         target_tag: String,
         url: Option<String>,
+        dispatch: impl FnOnce(&str) -> AppResult<()> + Send + 'static,
     ) -> AppResult<crate::models::gui_core::GuiTargetProbeResult> {
         if !probe_session_lock()
             .lock()
@@ -505,7 +551,9 @@ mod platform {
         let params_json = serde_json::to_string(&Value::Object(params))
             .map_err(|error| AppError::invalid_argument(error.to_string()))?;
         let app = app_handle()?.clone();
+        let dispatch_tag = target_tag.clone();
         let raw = tauri::async_runtime::spawn_blocking(move || {
+            dispatch(&dispatch_tag)?;
             app.native_io()
                 .vpn_probe_command("diagnostics.probe_outbound", &params_json)
                 .map_err(|error| AppError::internal(format!("vpn_probe_command failed: {error}")))
@@ -3059,6 +3107,88 @@ mod tests {
         }
         state.sync_memory_from_db().unwrap();
         state
+    }
+
+    #[cfg(feature = "tool-node-probe")]
+    #[tokio::test]
+    async fn offline_probe_cancel_ack_precedes_snapshot_slot_or_worker_release() {
+        use crate::client_core::{ProbeJobKind, ProbeJobState, StartProbeRequest};
+        let profile = serde_json::from_value(json!({
+            "id":"synthetic-probe", "name":"Synthetic probe", "revision":1,
+            "createdAtUnixMs":1, "updatedAtUnixMs":1, "content":{}
+        }))
+        .unwrap();
+        let state = test_state(Default::default(), vec![profile]);
+        for stage in ["snapshot", "slot", "worker", "normal"] {
+            let id = state
+                .start_client_probe(StartProbeRequest {
+                    kind: ProbeJobKind::Outbound,
+                    target_tags: vec!["a".into()],
+                    timeout_ms: Some(45_000),
+                })
+                .unwrap()
+                .job
+                .id;
+            let cancelled = state.probe_runtime().cancellation(id).unwrap();
+            let cancel = || {
+                assert_eq!(
+                    state.cancel_client_probe(id).unwrap().state,
+                    ProbeJobState::Cancelled
+                );
+            };
+            let (release, wait) = tokio::sync::oneshot::channel();
+            let mut wait = Some(wait);
+            let snapshot = (stage == "snapshot").then(|| wait.take().unwrap());
+            let slot = (stage == "slot").then(|| wait.take().unwrap());
+            let admission = offline_probe_slot(
+                id,
+                &cancelled,
+                async {
+                    if let Some(wait) = snapshot {
+                        wait.await.unwrap();
+                    }
+                    false
+                },
+                async {
+                    if let Some(wait) = slot {
+                        wait.await.unwrap();
+                    }
+                },
+            );
+            tokio::pin!(admission);
+            if matches!(stage, "snapshot" | "slot") {
+                tokio::select! {
+                    biased;
+                    _ = &mut admission => panic!("did not wait for {stage}"),
+                    _ = std::future::ready(()) => {}
+                }
+                cancel();
+                release.send(()).unwrap();
+            }
+            let admitted = admission.await;
+            assert_eq!(admitted.is_err(), matches!(stage, "snapshot" | "slot"));
+            if stage == "worker" {
+                cancel();
+            }
+            let mut starts = 0;
+            let mut releases = 0;
+            if let Ok(Some(())) = admitted {
+                let started = submit_probe_start(id, &cancelled, || {
+                    starts += 1;
+                    Ok(ProbeSessionOwners {
+                        instance: "test".into(),
+                        jobs: [id].into(),
+                    })
+                });
+                if let Ok(mut owners) = started {
+                    cancel(); // Already submitted: still release exactly once.
+                    releases += usize::from(owners.release_last("test", id));
+                    releases += usize::from(owners.release_last("test", id));
+                }
+            }
+            let expected = usize::from(stage == "normal");
+            assert_eq!((starts, releases), (expected, expected), "{stage}");
+        }
     }
 
     #[test]

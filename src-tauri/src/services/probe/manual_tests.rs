@@ -118,6 +118,23 @@ fn policy_timeout_scales_for_large_groups_and_keeps_a_ten_minute_cap() {
 }
 
 #[test]
+fn android_single_probe_delivery_is_bounded_by_operation_and_remaining_job_time() {
+    use std::time::Duration;
+    let (timeout, slots) = crate::mobile_host::android_vpn::android_probe_limits(None).unwrap();
+    let ready = outbound_probe_timeout_ms(1, slots, timeout);
+    assert_eq!(ready, 15_000);
+    for (remaining, expected) in [(ready, 10_000), (3_000, 3_000), (0, 0)] {
+        assert_eq!(
+            super::outbound_operation_timeout(Duration::from_millis(remaining), timeout),
+            Duration::from_millis(expected)
+        );
+    }
+    for (count, limit) in [(1024, 8), (128, 1)] {
+        assert_eq!(outbound_probe_timeout_ms(count, limit, timeout), 1_285_000);
+    }
+}
+
+#[test]
 fn android_probe_waves_use_the_instance_limit_not_owner_command_slots() {
     use crate::mobile_host::android_vpn::android_probe_limits;
     for (runtime, expected) in [

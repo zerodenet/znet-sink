@@ -51,7 +51,31 @@ async fn manual_probe_sends_the_client_url_on_the_real_ipc_boundary() {
     config.core.socket = Some(path.to_string_lossy().into_owned());
     config.core.url_test.url = " http://client.example/204 ".into();
     let state = AppState::new(config);
-    let result = probe_single(&state, ProbeJobId(1), "node-a").await;
+    let mut scope = state.client_core_snapshot().scope;
+    scope.profile_id = Some(crate::client_core::ProfileId("ipc-test".into()));
+    let job = state
+        .probe_runtime()
+        .start(
+            &scope,
+            StartProbeRequest {
+                kind: ProbeJobKind::Outbound,
+                target_tags: vec!["node-a".into(), "queued".into()],
+                timeout_ms: Some(15_000),
+            },
+            common::now_unix_ms(),
+        )
+        .unwrap()
+        .job;
+    let result = probe_single_with_transport(
+        &state,
+        job.id,
+        "node-a",
+        None,
+        5_000,
+        Some(tokio::time::Instant::now() + Duration::from_secs(15)),
+        None,
+    )
+    .await;
     worker.join().unwrap();
     assert!(result.reachable, "{:?}", result.message);
     let timing = result.timing.unwrap();
@@ -59,4 +83,13 @@ async fn manual_probe_sends_the_client_url_on_the_real_ipc_boundary() {
     assert_eq!(timing.cold_latency_ms, Some(81));
     assert_eq!(timing.transport_setup_ms, Some(64));
     assert_eq!(timing.admission_wait_ms, Some(5));
+
+    // The response is available to the worker but has not yet been joined.
+    // Timeout wins this ordering; only the actual IPC target has a dispatch.
+    let mut jobs = state.probe_runtime().jobs.lock().unwrap();
+    jobs.timeout_probe(job.id, job.deadline_at_unix_ms).unwrap();
+    let history = jobs.take_observations();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].target_tag, "node-a");
+    assert!(!history[0].reachable);
 }

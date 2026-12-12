@@ -16,6 +16,8 @@ const MAX_TERMINAL_JOBS_WITH_FULL_RESULTS: usize = 2;
 #[derive(Debug, Default)]
 pub struct ProbeJobs {
     probe_jobs: BTreeMap<ProbeJobId, ProbeJobSnapshot>,
+    // Dispatch is process-local and outlives a worker until its result is consumed.
+    pending: BTreeMap<ProbeJobId, HashSet<String>>,
     next_probe_job_id: u64,
     observations: Vec<ProbeObservation>,
 }
@@ -25,6 +27,7 @@ impl ProbeJobs {
     /// and therefore becomes explicitly invalidated.
     pub fn restore_probe_jobs(&mut self, jobs: Vec<ProbeJobSnapshot>, now_unix_ms: u64) {
         self.probe_jobs.clear();
+        self.pending.clear();
         self.observations.clear();
         self.next_probe_job_id = 0;
         for mut job in jobs.into_iter().take(MAX_RETAINED_PROBE_JOBS) {
@@ -147,6 +150,21 @@ impl ProbeJobs {
         Ok(StartProbeOutcome { job, created: true })
     }
 
+    /// Called at transport admission, not when queuing a task or reserving a permit.
+    pub fn dispatch_probe(&mut self, id: ProbeJobId, tag: &str, now: u64) -> bool {
+        let Some(job) = self.probe_jobs.get(&id) else {
+            return false;
+        };
+        if job.state != ProbeJobState::Running
+            || now >= job.deadline_at_unix_ms
+            || !job.target_tags.iter().any(|t| t == tag)
+            || job.results.iter().any(|r| r.target_tag == tag)
+        {
+            return false;
+        }
+        self.pending.entry(id).or_default().insert(tag.to_owned())
+    }
+
     pub fn record_probe_result(
         &mut self,
         id: ProbeJobId,
@@ -162,6 +180,31 @@ impl ProbeJobs {
         id: ProbeJobId,
         expected_scope: &ClientScope,
         result: ProbeTargetResult,
+    ) -> Option<ProbeJobState> {
+        self.record_result(id, expected_scope, result, true)
+    }
+
+    /// Host preparation failures still complete the job, but are not node measurements.
+    pub fn record_host_probe_result_state(
+        &mut self,
+        id: ProbeJobId,
+        expected_scope: &ClientScope,
+        result: ProbeTargetResult,
+    ) -> Option<ProbeJobState> {
+        let observed = result.reachable
+            || self
+                .pending
+                .get(&id)
+                .is_some_and(|tags| tags.contains(&result.target_tag));
+        self.record_result(id, expected_scope, result, observed)
+    }
+
+    fn record_result(
+        &mut self,
+        id: ProbeJobId,
+        expected_scope: &ClientScope,
+        result: ProbeTargetResult,
+        observed: bool,
     ) -> Option<ProbeJobState> {
         let (updated, observation) = {
             let job = self.probe_jobs.get_mut(&id)?;
@@ -210,12 +253,30 @@ impl ProbeJobs {
             }
             (job.state, observation)
         };
-        self.observations.push(observation);
+        if let Some(tags) = self.pending.get_mut(&id) {
+            tags.remove(&observation.target_tag);
+        }
+        if observed {
+            self.observations.push(observation);
+        }
         if updated.is_terminal() {
+            self.pending.remove(&id);
             self.prune_probe_jobs();
         }
 
         Some(updated)
+    }
+
+    /// A failed runtime start is one job failure, not N failed node results.
+    pub fn fail_probe_start(&mut self, id: ProbeJobId, now: u64) -> Option<ProbeJobSnapshot> {
+        let job = self.probe_jobs.get(&id)?;
+        if job.state != ProbeJobState::Running
+            || job.completed != 0
+            || self.pending.contains_key(&id)
+        {
+            return None;
+        }
+        self.finish_probe(id, ProbeJobState::Failed, now)
     }
 
     pub fn cancel_probe(&mut self, id: ProbeJobId, now_unix_ms: u64) -> Option<ProbeJobSnapshot> {
@@ -228,9 +289,9 @@ impl ProbeJobs {
                 job.target_tags
                     .iter()
                     .filter(|target| {
-                        !job.results
-                            .iter()
-                            .any(|result| &result.target_tag == *target)
+                        self.pending
+                            .get(&id)
+                            .is_some_and(|tags| tags.contains(*target))
                     })
                     .map(|target| ProbeObservation {
                         scope: job.scope.clone(),
@@ -278,6 +339,7 @@ impl ProbeJobs {
             }
             job.state = state;
             job.updated_at_unix_ms = now_unix_ms;
+            self.pending.remove(&id);
             job.clone()
         };
         self.prune_probe_jobs();
@@ -286,6 +348,7 @@ impl ProbeJobs {
     }
 
     pub fn invalidate_active_jobs(&mut self, state: ProbeJobState, now_unix_ms: u64) -> bool {
+        self.pending.clear();
         let mut changed = false;
         for job in self.probe_jobs.values_mut() {
             if !job.state.is_terminal() {

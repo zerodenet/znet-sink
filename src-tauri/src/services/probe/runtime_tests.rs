@@ -337,6 +337,49 @@ fn delayed_acknowledgement_cannot_resurrect_completed_or_disconnected_policy_wor
     assert_eq!(runtime.expected(id, "auto"), None);
 }
 
+#[tokio::test]
+async fn startup_failure_does_not_publish_fake_node_results_or_override_cancel() {
+    let (_dir, state) = host();
+    let req = || request((0..1024).map(|i| format!("node-{i}")).collect());
+    let first = state.start_client_probe(req()).unwrap().job;
+    let failed = state.fail_client_probe_start(first.id).unwrap();
+    assert_eq!(failed.state, ProbeJobState::Failed);
+    assert_eq!(failed.completed, 0);
+    assert!(failed.results.is_empty());
+    assert_eq!(state.probe_runtime().snapshot().jobs, 0);
+    let next = state.start_client_probe(req()).unwrap().job;
+    let cancelled = state.cancel_client_probe(next.id).unwrap();
+    assert!(state.fail_client_probe_start(next.id).is_none());
+    assert_eq!(state.get_client_probe_job(next.id).unwrap(), cancelled);
+    assert!(state.current_client_probe_history().1.is_empty());
+}
+
+#[tokio::test]
+async fn thousand_node_timeout_persists_only_transport_dispatches() {
+    let (dir, state) = host();
+    let tags = (0..1024).map(|i| format!("node-{i}")).collect();
+    let mut req = request(tags);
+    req.timeout_ms = Some(1_315_000);
+    let job = state.start_client_probe(req).unwrap().job;
+    assert_eq!(job.deadline_at_unix_ms - job.started_at_unix_ms, 600_000);
+    let runtime = state.probe_runtime();
+    let _reserved = runtime.acquire(job.id, "node-0").await.unwrap();
+    let sent = runtime.acquire(job.id, "node-1").await.unwrap();
+    assert!(runtime
+        .jobs
+        .lock()
+        .unwrap()
+        .dispatch_probe(job.id, "node-1", job.started_at_unix_ms));
+    drop(sent); // Worker finished but the consumer has not joined it yet.
+    let timeout = state.timeout_client_probe(job.id).unwrap();
+    assert_eq!(timeout.state, ProbeJobState::TimedOut);
+    assert_eq!((timeout.completed, timeout.failed), (0, 0));
+    let rows = crate::services::probe_history::load_from_dir(dir.path()).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].target_tag, "node-1");
+    assert!(!rows[0].reachable);
+}
+
 #[test]
 fn host_probe_cursor_returns_only_new_results_and_current_history() {
     let (_dir, state) = host();

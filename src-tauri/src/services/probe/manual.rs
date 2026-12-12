@@ -240,6 +240,29 @@ pub async fn probe_single(state: &AppState, job_id: ProbeJobId, target_tag: &str
     probe_single_with_transport(state, job_id, target_tag, None, 5_000, None, None).await
 }
 
+fn outbound_operation_timeout(remaining: Duration, core_timeout_ms: u64) -> Duration {
+    remaining.min(Duration::from_millis(
+        core_timeout_ms.saturating_add(PROBE_CLEANUP_GRACE_MS),
+    ))
+}
+
+fn dispatch_probe(state: &AppState, id: ProbeJobId, tag: &str) -> Result<(), AppError> {
+    let mut jobs = state
+        .probe_runtime()
+        .jobs
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if jobs.dispatch_probe(id, tag, common::now_unix_ms()) {
+        Ok(())
+    } else {
+        Err(AppError::conflict(
+            "probe_job",
+            id.0.to_string(),
+            "测速请求已失效",
+        ))
+    }
+}
+
 async fn probe_single_with_transport(
     state: &AppState,
     job_id: ProbeJobId,
@@ -322,42 +345,51 @@ async fn probe_single_with_transport(
     let remaining = ready_deadline.map_or(remaining, |deadline| {
         remaining.min(deadline.saturating_duration_since(tokio::time::Instant::now()))
     });
-    let timeout = remaining.min(Duration::from_millis(
-        core_timeout_ms.saturating_add(PROBE_CLEANUP_GRACE_MS),
-    ));
-    let operation_scope = format!("job:{}:outbound", job_id.0);
+    let timeout = outbound_operation_timeout(remaining, core_timeout_ms);
     #[cfg(target_os = "android")]
-    let probe_outcome = if let Some(instance) = android_probe_instance {
-        crate::services::native_operation::execute_async(
-            state,
-            "kernel.probe",
-            &operation_scope,
-            timeout,
-            crate::mobile_host::android_vpn::probe_outbound_via_probe_session(
-                job_id,
-                instance,
-                target_tag.clone(),
-                Some(url),
-            ),
-        )
-        .await
-    } else {
-        crate::services::native_operation::execute_async(
-            state,
-            "kernel.probe",
-            &operation_scope,
-            timeout,
-            commands::probe_outbound(target_tag.clone(), Some(url), options),
-        )
-        .await
-    };
-    #[cfg(not(target_os = "android"))]
+    let expires = tokio::time::Instant::now() + timeout;
+    let operation_scope = format!("job:{}:outbound", job_id.0);
     let probe_outcome = crate::services::native_operation::execute_async(
         state,
         "kernel.probe",
         &operation_scope,
         timeout,
-        commands::probe_outbound(target_tag.clone(), Some(url), options),
+        async {
+            #[cfg(target_os = "android")]
+            if let Some(instance) = android_probe_instance {
+                // A session check and the blocking queue can both suspend before JNI.
+                let owner = state.clone();
+                return crate::mobile_host::android_vpn::probe_outbound_via_probe_session(
+                    job_id,
+                    instance,
+                    target_tag.clone(),
+                    Some(url),
+                    move |tag| {
+                        if tokio::time::Instant::now() >= expires {
+                            return Err(AppError::conflict(
+                                "probe_job",
+                                job_id.0.to_string(),
+                                "测速已超时",
+                            ));
+                        }
+                        dispatch_probe(&owner, job_id, tag)
+                    },
+                )
+                .await;
+            }
+            // Only the test-only standalone IPC probe has no job deadline.
+            if let Some(deadline) = ready_deadline {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(AppError::conflict(
+                        "probe_job",
+                        job_id.0.to_string(),
+                        "测速已超时",
+                    ));
+                }
+                dispatch_probe(state, job_id, &target_tag)?;
+            }
+            commands::probe_outbound(target_tag.clone(), Some(url), options).await
+        },
     )
     .await;
 
@@ -562,29 +594,14 @@ async fn run_outbound_probe_job(
         {
             Ok(session) => session,
             Err(error) => {
-                let mut last = None;
-                for target_tag in job.target_tags {
-                    last = state.record_client_probe_result_in_memory(
-                        job.id,
-                        &job.scope,
-                        ProbeTargetResult {
-                            target_tag,
-                            reachable: false,
-                            latency_ms: None,
-                            message: Some(error.message.clone()),
-                            source: ProbeObservationSource::ManualOutbound,
-                            observed_at_unix_ms: common::now_unix_ms(),
-                            diagnostics: Default::default(),
-                        },
-                    );
-                }
-                if last.is_some() {
+                if let Some(update) = state.fail_client_probe_start(job.id) {
+                    crate::services::file_logger::line(&format!(
+                        "outbound probe job {}: startup failed: {}",
+                        job.id.0, error.code
+                    ));
                     persist_client_probe_results_blocking(app_handle.clone()).await;
-                    if let Some(update) = state.get_client_probe_job(job.id) {
-                        let _ = app_handle.emit(PROBE_JOB_UPDATED_EVENT, update);
-                    }
+                    let _ = app_handle.emit(PROBE_JOB_UPDATED_EVENT, update);
                 }
-                state.probe_runtime().cancel_execution(job.id);
                 return;
             }
         }
@@ -608,7 +625,10 @@ async fn run_outbound_probe_job(
     let mut ui_dirty = false;
     let mut persist_dirty = false;
     loop {
-        while tasks.len() < budget.concurrency && !*cancelled.borrow() {
+        while tasks.len() < budget.concurrency
+            && !*cancelled.borrow()
+            && tokio::time::Instant::now() < ready_deadline
+        {
             let Some(target_tag) = targets.next() else {
                 break;
             };
@@ -792,11 +812,15 @@ async fn run_policy_probe_job(app_handle: AppHandle, job: ProbeJobSnapshot) {
                     .max(1),
             )
             .min(std::time::Duration::from_secs(60)),
-            commands::probe_policy_with_operation_id(
-                policy_tag.clone(),
-                Some(requested_operation_id),
-                options,
-            ),
+            async {
+                dispatch_probe(state.inner(), job.id, &policy_tag)?;
+                commands::probe_policy_with_operation_id(
+                    policy_tag.clone(),
+                    Some(requested_operation_id),
+                    options,
+                )
+                .await
+            },
         )
         .await;
         let rejection = match command {
