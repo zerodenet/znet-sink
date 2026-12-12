@@ -21,6 +21,10 @@ use znet_client_core::mobile::{
     reconcile, PlatformEvidence, RuntimeEvidence, RuntimeIdentity, VpnState,
 };
 
+// The isolated JNI crate and host must select the same listener from the final candidate.
+#[path = "../../crates/mobile-runtime/src/managed_http.rs"]
+mod managed_http;
+
 use crate::configuration::compose;
 use crate::errors::{AppError, AppResult};
 use crate::models::dns_config::ClientDnsConfig;
@@ -1039,7 +1043,7 @@ mod platform {
             last_error: native.last_error.clone(),
         };
 
-        let system_proxy = super::build_android_system_proxy_status(&native, local_proxy_port);
+        let system_proxy = super::build_android_system_proxy_status(&native);
         let system_proxy_owned = system_proxy.enabled;
 
         Ok(GuiConnectionStatus {
@@ -1324,17 +1328,12 @@ mod platform {
         Ok(true)
     }
 
-    pub(crate) async fn system_proxy_status(state: &AppState) -> AppResult<SystemProxyStatus> {
+    pub(crate) async fn system_proxy_status(_state: &AppState) -> AppResult<SystemProxyStatus> {
         let native = tauri::async_runtime::spawn_blocking(native_snapshot)
             .await
             .map_err(|error| AppError::internal(format!("vpn snapshot task failed: {error}")))??;
         let _ = sync_owned_proxy_slot();
-        let configured_port = super::android_local_proxy_endpoint(state)?.1;
-        let fallback_port = native.managed_http_proxy_port.unwrap_or(configured_port);
-        Ok(super::build_android_system_proxy_status(
-            &native,
-            fallback_port,
-        ))
+        Ok(super::build_android_system_proxy_status(&native))
     }
 
     pub(crate) async fn system_proxy_enable(
@@ -1445,25 +1444,7 @@ mod platform {
         let snapshot = tauri::async_runtime::spawn_blocking(native_snapshot)
             .await
             .map_err(|_| AppError::internal("未能读取 Android 运行配置身份"))??;
-        if snapshot.proxy_running {
-            return snapshot
-                .profile_id
-                .filter(|id| !id.trim().is_empty())
-                .map(Some)
-                .ok_or_else(|| AppError::internal("Android 正在连接，但未确认运行配置身份"));
-        }
-        if snapshot.tunnel_established
-            || snapshot.system_proxy_attached
-            || matches!(
-                snapshot.phase.as_str(),
-                "starting" | "stopping" | "recovering"
-            )
-        {
-            return Err(AppError::internal(
-                "Android 运行状态仍在变化，未保存节点选择",
-            ));
-        }
-        Ok(None)
+        super::owned_profile_from_snapshot(snapshot)
     }
 
     pub(crate) async fn is_proxy_running() -> bool {
@@ -1588,14 +1569,9 @@ mod platform {
         {
             return Err(uncertain());
         }
-        let port = if proxy {
-            let (app_config, _) = state.snapshot_app_and_active()?;
-            Some(compose::build_runtime_config(&app_config, target, state.db().data_dir(), None)?.system_proxy.port)
-        } else {
-            None
-        };
         let mut request =
-            super::prepare_android_start_request_for_profile(state, target, tun || proxy, port)?;
+            super::prepare_android_start_request_for_profile(state, target, tun || proxy, proxy)?;
+        let port = request.http_proxy_port;
         request.reload_config = true;
         // A proxy-only Android session has no TUN DNS capture to confirm.
         let expected_dns_hijack = request.dns_hijack == Some(true) && tun;
@@ -1697,6 +1673,21 @@ fn profile_stop_uncertain() -> AppError {
     AppError { code: "config_apply_uncertain", message: "Android 操作结果未确认，请核对运行状态，勿重复执行".into(), details: None }
 }
 
+pub(crate) fn owned_profile_from_snapshot(snapshot: VpnNativeSnapshot) -> AppResult<Option<String>> {
+    if snapshot.proxy_running {
+        return snapshot
+            .profile_id
+            .filter(|id| !id.trim().is_empty())
+            .map(Some)
+            .ok_or_else(|| AppError::internal("Android 正在连接，但未确认运行配置身份"));
+    }
+    if confirmed_idle(&snapshot) {
+        Ok(None)
+    } else {
+        Err(AppError::internal("未确认 Android 内核已停止，未更改配置"))
+    }
+}
+
 fn confirmed_idle(snapshot: &VpnNativeSnapshot) -> bool {
     snapshot.phase == "stopped"
         && !snapshot.proxy_running
@@ -1745,7 +1736,10 @@ fn profile_removal_requires_matching_stop_identity_and_idle_capture() {
         let unknown = serde_json::from_value(value).unwrap();
         assert!(!confirmed_idle(&unknown));
         assert!(!confirmed_profile_stop(&before, &receipt, &unknown));
+        assert!(owned_profile_from_snapshot(unknown).is_err());
     }
+    after.phase = "stopped".into();
+    assert_eq!(owned_profile_from_snapshot(after).unwrap(), None);
 }
 
 fn confirmed_profile_apply(
@@ -1778,6 +1772,9 @@ fn confirmed_profile_apply(
         || live.system_proxy_attached != system_proxy
         || (system_proxy
             && (!live.system_proxy_supported
+                || port.is_none_or(|port| port == 0)
+                || receipt.managed_http_proxy_port != port
+                || live.managed_http_proxy_port != port
                 || receipt.http_proxy_port != port
                 || live.http_proxy_port != port))
         || (tun
@@ -1798,19 +1795,24 @@ fn confirmed_profile_apply(
 fn confirmed_android_profile_apply_requires_matching_native_revision_and_capture() {
     let receipt: tauri_plugin_znet_native_io::VpnStartReceipt = serde_json::from_value(json!({
         "ok": true, "profileId": "candidate", "coreInstanceId": "native-instance",
-        "configRevision": "native-revision", "systemProxyAttached": true, "httpProxyPort": 7890,
+        "configRevision": "native-revision", "systemProxyAttached": true, "httpProxyPort": 7890, "managedHttpProxyPort": 7890,
     }))
     .unwrap();
     let mut live: VpnNativeSnapshot = serde_json::from_value(json!({
         "proxyRunning": true, "profileId": "candidate", "coreInstanceId": "native-instance",
         "configRevision": "native-revision", "systemProxySupported": true,
-        "systemProxyAttached": true, "httpProxyPort": 7890,
+        "systemProxyAttached": true, "httpProxyPort": 7890, "managedHttpProxyPort": 7890,
     }))
     .unwrap();
     let check = |live: &VpnNativeSnapshot| {
         confirmed_profile_apply("candidate", &receipt, live, false, true, Some(7890), false)
     };
     assert_eq!(check(&live).as_deref(), Some("native-instance"));
+    live.managed_http_proxy_port = None;
+    assert!(check(&live).is_none());
+    live.managed_http_proxy_port = Some(1080);
+    assert!(check(&live).is_none());
+    live.managed_http_proxy_port = Some(7890);
     live.tunnel_established = true;
     assert!(check(&live).is_none());
     live.tunnel_established = false;
@@ -2336,7 +2338,7 @@ pub(crate) fn resolve_android_app_bypass(
 pub(crate) fn prepare_android_start_request(
     state: &AppState,
 ) -> AppResult<(String, VpnStartRequest)> {
-    prepare_android_start_request_inner(state, true)
+    prepare_android_start_request_inner(state, true, false)
 }
 
 /// Compose the start request for proxy-only (non-TUN) Android startup so starting
@@ -2344,7 +2346,7 @@ pub(crate) fn prepare_android_start_request(
 pub(crate) fn prepare_android_proxy_start_request(
     state: &AppState,
 ) -> AppResult<(String, VpnStartRequest)> {
-    prepare_android_start_request_inner(state, false)
+    prepare_android_start_request_inner(state, false, false)
 }
 
 /// Prepare a lightweight probe-session start request from the currently active
@@ -2780,12 +2782,13 @@ fn prune_android_probe_groups(candidate: &mut Value, target_tags: &[String]) {
 fn prepare_android_start_request_inner(
     state: &AppState,
     include_tun_app_bypass: bool,
+    system_proxy: bool,
 ) -> AppResult<(String, VpnStartRequest)> {
     let active = state.get_active_proxy_config()?.ok_or_else(|| {
         AppError::invalid_argument("当前没有可用的活动配置；请先导入或激活配置后再连接")
     })?;
     let request =
-        prepare_android_start_request_for_profile(state, &active, include_tun_app_bypass, None)?;
+        prepare_android_start_request_for_profile(state, &active, include_tun_app_bypass, system_proxy)?;
     Ok((active.id, request))
 }
 
@@ -2793,7 +2796,7 @@ pub(crate) fn prepare_android_start_request_for_profile(
     state: &AppState,
     profile: &crate::models::proxy_config::ProxyConfig,
     include_tun_app_bypass: bool,
-    http_proxy_port: Option<u16>,
+    system_proxy: bool,
 ) -> AppResult<VpnStartRequest> {
     let content = profile
         .content
@@ -2813,6 +2816,13 @@ pub(crate) fn prepare_android_start_request_for_profile(
         .pointer("/runtime/dns")
         .is_some_and(Value::is_object);
     sanitize_android_candidate_config(&mut candidate)?;
+    let http_proxy_port = if system_proxy {
+        Some(managed_http::detect_managed_http_proxy_port(&candidate).ok_or_else(|| {
+            AppError::invalid_argument("Android 系统代理需要本地 HTTP 或 mixed 入站")
+        })?)
+    } else {
+        None
+    };
     // Main Android instances serve live traffic/flow snapshots, not event-log history.
     // Apply these defaults only to the generated candidate; explicit profile values win.
     if let Some(runtime) = candidate.get_mut("runtime").and_then(Value::as_object_mut) {
@@ -2873,14 +2883,14 @@ pub(crate) fn prepare_android_start_request_for_profile(
 /// attached on `ZNetVpnService`, AND the local embedded Zero Core proxy is running.
 pub(crate) fn build_android_system_proxy_status(
     native: &VpnNativeSnapshot,
-    fallback_port: u16,
 ) -> crate::services::system_proxy::SystemProxyStatus {
-    if native.system_proxy_supported && native.system_proxy_attached && native.proxy_running {
-        let port = native
-            .http_proxy_port
-            .or(native.managed_http_proxy_port)
-            .filter(|port| *port > 0)
-            .unwrap_or(fallback_port.max(1));
+    if let Some(port) = native.http_proxy_port.filter(|port| {
+        native.system_proxy_supported
+            && native.system_proxy_attached
+            && native.proxy_running
+            && *port > 0
+            && native.managed_http_proxy_port == Some(*port)
+    }) {
         crate::services::system_proxy::SystemProxyStatus {
             enabled: true,
             host: "127.0.0.1".to_string(),
@@ -2905,15 +2915,7 @@ pub(crate) fn build_android_system_proxy_status(
 pub(crate) fn prepare_android_system_proxy_start_request(
     state: &AppState,
 ) -> AppResult<(String, VpnStartRequest)> {
-    let (profile_id, mut request) = prepare_android_start_request(state)?;
-    let configured_port = android_local_proxy_endpoint(state)?.1;
-    request.http_proxy_port = Some(configured_port);
-    if !request.valid() {
-        return Err(AppError::invalid_argument(
-            "组合后的 Android 系统代理启动参数超出允许范围",
-        ));
-    }
-    Ok((profile_id, request))
+    prepare_android_start_request_inner(state, true, true)
 }
 
 fn android_local_proxy_endpoint(state: &AppState) -> AppResult<(String, u16)> {
@@ -3139,6 +3141,21 @@ mod tests {
         assert_eq!(confirm(&receipt).as_deref(), Some("inst-1"));
         receipt.protected_egress = false;
         assert!(confirm(&receipt).is_none());
+        receipt.protected_egress = true;
+        receipt.system_proxy_attached = true;
+        receipt.http_proxy_port = Some(7890);
+        receipt.managed_http_proxy_port = Some(7890);
+        snap.system_proxy_attached = true;
+        snap.http_proxy_port = Some(7890);
+        let dual = |live: &VpnNativeSnapshot| {
+            confirmed_profile_apply("prof-1", &receipt, live, true, true, Some(7890), true)
+        };
+        assert!(dual(&snap).is_some());
+        snap.managed_http_proxy_port = None;
+        assert!(dual(&snap).is_none());
+        snap.system_proxy_attached = false;
+        snap.http_proxy_port = None;
+        snap.managed_http_proxy_port = Some(7890);
 
         // Immediate revocation transitions to NotAuthorized even if runtime is still tearing down.
         snap.authorized = false;
@@ -3342,7 +3359,7 @@ mod tests {
             .selections
             .insert("selector".into(), "node-a".into());
         let switched =
-            prepare_android_start_request_for_profile(&state, &profile, false, None).unwrap();
+            prepare_android_start_request_for_profile(&state, &profile, false, false).unwrap();
         let config: Value = serde_json::from_str(&switched.config_json).unwrap();
         assert_eq!(config["outbound_groups"][0]["selected"], "node-a");
     }
@@ -3962,29 +3979,34 @@ mod tests {
         assert!(platform.system_proxy_supported);
         assert!(platform.vpn_supported);
         assert_eq!(platform.vpn_state, VpnState::Off);
-        let status = build_android_system_proxy_status(&base, 10808);
+        let status = build_android_system_proxy_status(&base);
         assert!(status.enabled);
         assert_eq!(status.host, "127.0.0.1");
         assert_eq!(status.port, 7890);
+        let mut mismatch = base.clone();
+        mismatch.managed_http_proxy_port = None;
+        assert!(!build_android_system_proxy_status(&mismatch).enabled);
+        mismatch.managed_http_proxy_port = Some(8080);
+        assert!(!build_android_system_proxy_status(&mismatch).enabled);
 
         // Android < 10 (API < 29): system_proxy_supported=false and status stays disabled.
         let mut legacy_api = base.clone();
         legacy_api.system_proxy_supported = false;
         let legacy_platform = reconcile_native_snapshot(&legacy_api);
         assert!(!legacy_platform.system_proxy_supported);
-        assert!(!build_android_system_proxy_status(&legacy_api, 7890).enabled);
+        assert!(!build_android_system_proxy_status(&legacy_api).enabled);
 
         // If Zero Core is stopped, system proxy status MUST fail closed as disabled.
         let mut stopped = base.clone();
         stopped.proxy_running = false;
-        assert!(!build_android_system_proxy_status(&stopped, 7890).enabled);
+        assert!(!build_android_system_proxy_status(&stopped).enabled);
 
         // If detached (system_proxy_attached=false), status is disabled even when TUN is on.
         let mut tun_only = base;
         tun_only.system_proxy_attached = false;
         tun_only.tunnel_established = true;
         tun_only.external_tun_attached = true;
-        assert!(!build_android_system_proxy_status(&tun_only, 7890).enabled);
+        assert!(!build_android_system_proxy_status(&tun_only).enabled);
     }
 
     #[test]
@@ -4022,6 +4044,22 @@ mod tests {
         assert_eq!(req.bypass_mode, "blacklist");
         assert_eq!(req.bypass_packages, vec!["com.example.bank"]);
         assert!(req.valid());
+
+        let mut target = state.get_active_proxy_config().unwrap().unwrap();
+        target.content.as_mut().unwrap()["inbounds"] = json!([{
+            "tag":"socks", "protocol":{"type":"socks5"},
+            "listen":{"address":"127.0.0.1","port":1080}
+        }]);
+        let prepare = |profile: &crate::models::proxy_config::ProxyConfig, proxy| {
+            prepare_android_start_request_for_profile(&state, profile, true, proxy)
+        };
+        assert!(prepare(&target, true).is_err());
+        assert_eq!(prepare(&target, false).unwrap().http_proxy_port, None);
+        target.content.as_mut().unwrap()["inbounds"].as_array_mut().unwrap().push(json!({
+            "tag":"web", "protocol":{"type":"http"},
+            "listen":{"address":"127.0.0.1","port":8080}
+        }));
+        assert_eq!(prepare(&target, true).unwrap().http_proxy_port, Some(8080));
     }
 
     #[test]

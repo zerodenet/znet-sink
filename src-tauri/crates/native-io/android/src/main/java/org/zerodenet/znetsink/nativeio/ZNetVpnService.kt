@@ -402,8 +402,10 @@ class ZNetVpnService : VpnService() {
                 return
             }
 
-            val resolvedPort = managedPort ?: initialPlan.httpProxyPort
-            if (resolvedPort == null || resolvedPort !in NativeVpnPolicy.MIN_HTTP_PROXY_PORT..NativeVpnPolicy.MAX_HTTP_PROXY_PORT) {
+            val resolvedPort = managedPort
+            if (resolvedPort == null || resolvedPort != initialPlan.httpProxyPort ||
+                currentSnap?.optInt("managedHttpProxyPort", 0) != resolvedPort ||
+                resolvedPort !in NativeVpnPolicy.MIN_HTTP_PROXY_PORT..NativeVpnPolicy.MAX_HTTP_PROXY_PORT) {
                 reject(
                     "invalid-http-proxy-port",
                     "未检测到有效的本地混合代理端口",
@@ -490,7 +492,7 @@ class ZNetVpnService : VpnService() {
                 uncommittedInterface = null
                 systemProxyAttached.set(true)
                 activeHttpProxyPort.set(resolvedPort)
-                lastActiveSpec.set(effectiveSpec)
+                lastActiveSpec.set(effectiveSpec.forRebuild())
                 starting.set(false)
                 recordCommittedVpn(vpn, vpnHandles)
                 request.result.complete(StartOutcome(true, null, null, receiptJson))
@@ -718,7 +720,9 @@ class ZNetVpnService : VpnService() {
                 return
             }
 
-            if (!parsed.ok || !parsed.externalTunAttached || !parsed.protectedEgress || parsed.coreInstanceId.isNullOrBlank()) {
+            if (!parsed.ok || !parsed.externalTunAttached || !parsed.protectedEgress ||
+                parsed.coreInstanceId.isNullOrBlank() ||
+                (plan.httpProxyPort != null && parsed.managedHttpProxyPort != plan.httpProxyPort)) {
                 rollbackNative()
                 failStart(
                     request,
@@ -746,7 +750,7 @@ class ZNetVpnService : VpnService() {
                 updateConnectedNotification = { startForegroundCompat(connectedNotificationText) },
                 onCommit = {
                     starting.set(false)
-                    lastActiveSpec.set(effectiveSpec)
+                    lastActiveSpec.set(effectiveSpec.forRebuild())
                     if (plan.httpProxyPort != null) {
                         systemProxyAttached.set(true)
                         activeHttpProxyPort.set(plan.httpProxyPort)

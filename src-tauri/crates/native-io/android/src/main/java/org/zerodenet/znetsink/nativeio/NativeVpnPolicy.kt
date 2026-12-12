@@ -977,7 +977,10 @@ internal object NativeVpnPolicy {
         val reloadConfig: Boolean = false,
         val dnsServers: List<String> = emptyList(),
         val httpProxyPort: Int? = null,
-    )
+    ) {
+        // Reload is an operation, never part of the retained interface policy.
+        fun forRebuild(): VpnStartSpec = copy(reloadConfig = false)
+    }
 
     fun isSystemProxySupported(sdkInt: Int): Boolean = sdkInt >= MIN_SYSTEM_PROXY_API
 

@@ -14,6 +14,14 @@ class NativeVpnPolicyTest {
     private val sampleConfig = """{"route":{"final":{"type":"direct"}}}"""
 
     @Test
+    fun rebuildAfterReloadOnlyDropsTheRequestedCapture() {
+        val spec = NativeVpnPolicy.VpnStartSpec("fixture", sampleConfig, httpProxyPort = 8080)
+        val saved = spec.copy(reloadConfig = true).forRebuild()
+        assertEquals(spec, saved)
+        assertEquals(spec.copy(httpProxyPort = null), saved.copy(httpProxyPort = null))
+    }
+
+    @Test
     fun missingSnapshotEvidenceNeverBecomesIdle() {
         for (raw in listOf("{}", "null", "", """{"phase":"stopped"}""",
             """{"phase":"stopped","proxyRunning":false}""")) {

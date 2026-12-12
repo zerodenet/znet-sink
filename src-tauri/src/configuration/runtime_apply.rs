@@ -336,6 +336,15 @@ pub(crate) async fn switch_locked(
     target: ProxyConfig,
     remove: Option<&str>,
 ) -> AppResult<ApplyOutcome> {
+    switch_with_runtime(state, target, remove, runtime_state(state)).await
+}
+
+async fn switch_with_runtime(
+    state: &AppState,
+    target: ProxyConfig,
+    remove: Option<&str>,
+    observed: impl std::future::Future<Output = AppResult<CoreProcessState>>,
+) -> AppResult<ApplyOutcome> {
     let app = state.get_app_config()?;
     require_no_pending_activation(&app)?;
     crate::services::proxy_config::require_refresh_admitted(&target)?;
@@ -348,7 +357,7 @@ pub(crate) async fn switch_locked(
             .commit_selection(prior.as_deref(), &id, revision, remove, marker)?;
         state.sync_memory_from_db()
     };
-    match runtime_state(state).await? {
+    match observed.await? {
         CoreProcessState::Running => {
             let marker = crate::models::app_config::PendingProxyConfigActivation {
                 target_id: id.clone(),
@@ -399,6 +408,42 @@ pub(crate) async fn switch_locked(
                 "内核未运行，已保存选择",
             ))
         }
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn replacement_delete_requires_confirmed_android_idle() {
+    use crate::mobile_host::android_vpn::owned_profile_from_snapshot;
+    use serde_json::json;
+    let state = AppState::default();
+    for id in ["old", "next"] {
+        let mut profile = serde_json::from_value(json!({
+            "id":id, "name":id, "createdAtUnixMs":1, "updatedAtUnixMs":1,
+            "content":{"outbounds":[{"tag":"direct", "protocol":{"type":"direct"}}],
+                       "route":{"final":{"type":"direct"}}}
+        })).unwrap();
+        state.db().upsert_proxy_config(&mut profile, None, id == "old").unwrap();
+    }
+    state.sync_memory_from_db().unwrap();
+    for (snapshot, allowed) in [
+        (json!({"phase":"failed"}), false),
+        (json!({"phase":"stopped","externalTunAttached":true}), false),
+        (json!({"phase":"stopped"}), true),
+    ] {
+        let target = state.get_proxy_config("next").unwrap().unwrap();
+        let observed = async {
+            let native = serde_json::from_value(snapshot).unwrap();
+            assert!(owned_profile_from_snapshot(native)?.is_none());
+            Ok(CoreProcessState::NotStarted)
+        };
+        let result = switch_with_runtime(&state, target, Some("old"), observed).await;
+        assert_eq!(result.is_ok(), allowed);
+        let saved = state.db().load_all().unwrap();
+        let selected = if allowed { "next" } else { "old" };
+        assert_eq!(saved.app_config.active_proxy_config_id.as_deref(), Some(selected));
+        assert_eq!(saved.proxy_configs.iter().any(|row| row.id == "old"), !allowed);
+        assert_eq!(state.get_active_proxy_config().unwrap().unwrap().id, selected);
     }
 }
 
