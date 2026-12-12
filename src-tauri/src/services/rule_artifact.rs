@@ -425,6 +425,13 @@ async fn refresh_remote_rule_set_routed(
     Ok(changed)
 }
 
+// Validators, raw digests and fallback artifacts all belong to one source.
+fn same_remote_source(entry: &ProxyRuleSet, remote: &RemoteRuleSetRef) -> bool {
+    entry.tag == remote.tag
+        && matches!(&entry.source, ProxyRuleSetSource::Remote { url, format, .. }
+            if url == &remote.url && format == &remote.format)
+}
+
 /// Synchronize all remote rule sets declared by a parsed subscription against
 /// existing `ProxyRuleSet` cache metadata. Preserves previous valid artifact
 /// digests on failure; fails closed if a newly referenced rule set has never
@@ -456,7 +463,7 @@ pub(crate) async fn sync_remote_rule_sets_for_config_observed(
     for remote in refs {
         let mut entry = existing
             .iter()
-            .find(|item| item.tag == remote.tag)
+            .find(|item| same_remote_source(item, remote))
             .cloned()
             .unwrap_or_else(|| ProxyRuleSet {
                 tag: remote.tag.clone(),
@@ -477,13 +484,6 @@ pub(crate) async fn sync_remote_rule_sets_for_config_observed(
                 last_updated_at_unix_ms: None,
                 last_error: None,
             });
-        // Always sync source URL / format / interval from latest subscription declaration.
-        let same_source = matches!(&entry.source, ProxyRuleSetSource::Remote { url, format, .. }
-            if url == &remote.url && format == &remote.format);
-        if !same_source {
-            entry.etag = None;
-            entry.last_modified = None;
-        }
         entry.source = ProxyRuleSetSource::Remote {
             url: remote.url.clone(),
             format: remote.format.clone(),
@@ -577,6 +577,36 @@ mod tests {
 
     fn sample_clash_yaml() -> &'static [u8] {
         b"payload:\n  - DOMAIN-SUFFIX,example.com\n  - IP-CIDR,192.0.2.0/24\n"
+    }
+
+    #[test]
+    fn same_bytes_cannot_reuse_text_validation_for_zrs_or_a_new_url() {
+        let raw = sample_clash_yaml();
+        let mut remote = RemoteRuleSetRef {
+            tag: "ads".into(), url: "https://example.invalid/rules".into(),
+            format: "clash-classical-yaml".into(), update_interval_secs: None,
+        };
+        let zrs = compile_rule_payload(raw, &remote.format, "ads", true).unwrap();
+        let cached = ProxyRuleSet {
+            tag: remote.tag.clone(), name: remote.tag.clone(),
+            source: ProxyRuleSetSource::Remote {
+                url: remote.url.clone(), format: remote.format.clone(),
+                update_interval_secs: None, user_agent: None,
+            },
+            read_only: true, etag: Some("old".into()), last_modified: None,
+            raw_sha256: Some(sha256_hex(raw)), artifact_sha256: Some(sha256_hex(&zrs)),
+            entry_count: None, last_checked_at_unix_ms: None,
+            last_updated_at_unix_ms: None, last_error: None,
+        };
+        remote.update_interval_secs = Some(3600);
+        assert!(same_remote_source(&cached, &remote));
+        remote.format = "zrs".into();
+        assert!(!same_remote_source(&cached, &remote));
+        assert!(compile_rule_payload(raw, &remote.format, "ads", true).is_err());
+        assert!(compile_rule_payload(&zrs, &remote.format, "ads", true).is_ok());
+        remote.format = "clash-classical-yaml".into();
+        remote.url.push_str("-new");
+        assert!(!same_remote_source(&cached, &remote));
     }
 
     #[test]
