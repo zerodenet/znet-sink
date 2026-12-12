@@ -124,6 +124,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
+name = "anytls"
+version = "0.0.13"
+dependencies = [
+ "zero-core",
+ "zero-traits",
+]
+
+[[package]]
 name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1552,6 +1560,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
+name = "masque"
+version = "0.1.0"
+dependencies = [
+ "zero-core",
+ "zero-traits",
+]
+
+[[package]]
 name = "maxminddb"
 version = "0.24.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2377,6 +2393,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "shadowtls"
+version = "0.2.25"
+dependencies = [
+ "zero-core",
+ "zero-traits",
+]
+
+[[package]]
 name = "shake"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2543,6 +2567,13 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "tailscale"
+version = "1.106.4"
+dependencies = [
+ "zero-traits",
 ]
 
 [[package]]
@@ -2774,6 +2805,14 @@ name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
+
+[[package]]
+name = "tuic"
+version = "1.0.0"
+dependencies = [
+ "zero-core",
+ "zero-traits",
+]
 
 [[package]]
 name = "tungstenite"
@@ -3342,7 +3381,7 @@ dependencies = [
 
 [[package]]
 name = "zero-api"
-version = "0.0.3-dev.202612070823"
+version = "0.0.3-dev.202612121159"
 dependencies = [
  "serde",
  "serde_json",
@@ -3351,17 +3390,23 @@ dependencies = [
 
 [[package]]
 name = "zero-config"
-version = "0.0.3-dev.202612070823"
+version = "0.0.3-dev.202612121159"
 dependencies = [
+ "anytls",
+ "http 0.0.1",
  "hysteria2",
  "ipnet",
+ "masque",
  "mieru-config",
  "serde",
  "serde_json",
  "shadowsocks",
+ "shadowtls",
  "socks5",
+ "tailscale",
  "thiserror 1.0.69",
  "trojan",
+ "tuic",
  "vless",
  "vmess",
  "wireguard",
@@ -3375,7 +3420,7 @@ dependencies = [
 
 [[package]]
 name = "zero-core"
-version = "0.0.3-dev.202612070823"
+version = "0.0.3-dev.202612121159"
 dependencies = [
  "async-trait",
  "zero-traits",
@@ -3383,7 +3428,7 @@ dependencies = [
 
 [[package]]
 name = "zero-dns"
-version = "0.0.3-dev.202612070823"
+version = "0.0.3-dev.202612121159"
 dependencies = [
  "bytes",
  "fs2",
@@ -3412,13 +3457,14 @@ dependencies = [
 
 [[package]]
 name = "zero-engine"
-version = "0.0.3-dev.202612070823"
+version = "0.0.3-dev.202612121159"
 dependencies = [
  "rand 0.9.5",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 1.0.69",
+ "tokio",
  "tracing",
  "zero-api",
  "zero-config",
@@ -3431,7 +3477,7 @@ dependencies = [
 
 [[package]]
 name = "zero-error"
-version = "0.0.3-dev.202612070823"
+version = "0.0.3-dev.202612121159"
 dependencies = [
  "thiserror 1.0.69",
  "zero-core",
@@ -3440,7 +3486,7 @@ dependencies = [
 
 [[package]]
 name = "zero-packet-memory"
-version = "0.0.3-dev.202612070823"
+version = "0.0.3-dev.202612121159"
 dependencies = [
  "tokio",
  "zero-traits",
@@ -3448,7 +3494,7 @@ dependencies = [
 
 [[package]]
 name = "zero-platform-tokio"
-version = "0.0.3-dev.202612070823"
+version = "0.0.3-dev.202612121159"
 dependencies = [
  "libc",
  "libproc",
@@ -3466,7 +3512,7 @@ dependencies = [
 
 [[package]]
 name = "zero-proxy"
-version = "0.0.3-dev.202612070823"
+version = "0.0.3-dev.202612121159"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -3504,7 +3550,7 @@ dependencies = [
 
 [[package]]
 name = "zero-router"
-version = "0.0.3-dev.202612070823"
+version = "0.0.3-dev.202612121159"
 dependencies = [
  "ipnet",
  "maxminddb",
@@ -3515,7 +3561,7 @@ dependencies = [
 
 [[package]]
 name = "zero-rule"
-version = "0.0.3-dev.202612070823"
+version = "0.0.3-dev.202612121159"
 dependencies = [
  "crc32fast",
  "fst",
@@ -3529,7 +3575,7 @@ dependencies = [
 
 [[package]]
 name = "zero-runtime"
-version = "0.0.3-dev.202612070823"
+version = "0.0.3-dev.202612121159"
 dependencies = [
  "futures-util",
  "ipnet",
@@ -3551,7 +3597,7 @@ dependencies = [
 
 [[package]]
 name = "zero-stack"
-version = "0.0.3-dev.202612070823"
+version = "0.0.3-dev.202612121159"
 dependencies = [
  "rand 0.9.5",
  "tokio",
@@ -3562,7 +3608,7 @@ dependencies = [
 
 [[package]]
 name = "zero-tls-legacy-crypto"
-version = "0.0.3-dev.202612070823"
+version = "0.0.3-dev.202612121159"
 dependencies = [
  "aws-lc-rs",
  "aws-lc-sys",
@@ -3572,14 +3618,14 @@ dependencies = [
 
 [[package]]
 name = "zero-traits"
-version = "0.0.3-dev.202612070823"
+version = "0.0.3-dev.202612121159"
 dependencies = [
  "bytes",
 ]
 
 [[package]]
 name = "zero-transport"
-version = "0.0.3-dev.202612070823"
+version = "0.0.3-dev.202612121159"
 dependencies = [
  "aes 0.8.4",
  "async-trait",
@@ -3636,7 +3682,7 @@ dependencies = [
 
 [[package]]
 name = "zero-tun"
-version = "0.0.3-dev.202612070823"
+version = "0.0.3-dev.202612121159"
 dependencies = [
  "fs2",
  "ipnet",
@@ -3800,7 +3846,7 @@ dependencies = [
 
 [[package]]
 name = "ztls"
-version = "0.0.3-dev.202612070823"
+version = "0.0.3-dev.202612121159"
 dependencies = [
  "base64 0.22.1",
  "brotli-decompressor",
