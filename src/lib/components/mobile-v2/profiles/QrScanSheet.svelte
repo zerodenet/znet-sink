@@ -10,6 +10,7 @@
 		hasNativeQrScannerBridge,
 		invokeNativeQrScanner,
 		isQrBarcodeDetectorAvailable,
+		startQrCameraPreview,
 		type BarcodeDetectorLike,
 	} from '$lib/features/mobile-v2/qr-scanner';
 	import { mobileApp } from '$lib/features/mobile-v2/state.svelte';
@@ -65,6 +66,7 @@
 	}
 	let fileInputRef = $state<HTMLElement | null>(null);
 	let cameraState = $state<CameraState>('idle');
+	let previewAttached = $state(false);
 	let cameraMessage = $state<string | null>(null);
 	let imageError = $state<string | null>(null);
 	let decodingImage = $state(false);
@@ -74,6 +76,7 @@
 
 	let mounted = true;
 	let activeStream: MediaStream | null = null;
+	let previewStart: AbortController | null = null;
 	let activeDetector: BarcodeDetectorLike | null = null;
 	let rafId: number | null = null;
 	let scanTimerId: ReturnType<typeof setTimeout> | null = null;
@@ -115,6 +118,9 @@
 		if (invalidateCameraSession) {
 			cameraSessionId += 1;
 		}
+		previewStart?.abort();
+		previewStart = null;
+		previewAttached = false;
 		if (rafId !== null && typeof cancelAnimationFrame === 'function') {
 			cancelAnimationFrame(rafId);
 			rafId = null;
@@ -212,39 +218,36 @@
 	): Promise<boolean> {
 		activeStream = stream;
 		activeDetector = detector;
+		previewAttached = true;
 
-		// Ensure <video> is mounted after entering `starting` before binding srcObject.
+		// Do not mount the WebView video element before a camera source is available.
 		await tick();
 		if (!isCameraSessionActive(sheetSession, camSession)) {
-			stopCameraResources(false);
-			stopMediaStream(stream);
 			return false;
 		}
 		if (!videoEl) {
 			stopCameraResources(false);
-			stopMediaStream(stream);
 			cameraState = 'error';
 			cameraMessage = '摄像头预览组件初始化失败，请重试或从相册识别二维码。';
 			return false;
 		}
 
+		const startup = new AbortController();
+		previewStart = startup;
 		try {
 			videoEl.srcObject = stream;
-			await Promise.resolve(videoEl.play());
+			await startQrCameraPreview(videoEl, startup.signal);
 		} catch {
-			stopMediaStream(stream);
 			if (!isCameraSessionActive(sheetSession, camSession)) return false;
 			stopCameraResources(false);
 			cameraState = 'error';
-			cameraMessage = '摄像头画面无法播放，请重试开启摄像头或从相册识别二维码。';
+			cameraMessage = '未能获取摄像头画面，请重试或从相册识别二维码。';
 			return false;
+		} finally {
+			if (previewStart === startup) previewStart = null;
 		}
 
-		if (!isCameraSessionActive(sheetSession, camSession)) {
-			stopCameraResources(false);
-			stopMediaStream(stream);
-			return false;
-		}
+		if (!isCameraSessionActive(sheetSession, camSession)) return false;
 
 		cameraState = 'active';
 		scheduleNextScanFrame(sheetSession, camSession);
@@ -532,14 +535,18 @@
 			<!-- Mode 1: Camera Live Viewfinder or Honest Fallback -->
 			{#if cameraState === 'active' || cameraState === 'starting'}
 				<div class="relative mb-3 aspect-[4/3] w-full overflow-hidden rounded-2xl border border-m-edge bg-m-fill">
-					<video
-						use:registerVideoEl
-						muted
-						playsinline
-						autoplay
-						aria-label="二维码实时扫码取景画面"
-						class="h-full w-full object-cover"
-					></video>
+					{#if previewAttached}
+						<video
+							use:registerVideoEl
+							muted
+							playsinline
+							autoplay
+							aria-hidden={cameraState !== 'active'}
+							aria-label="二维码实时扫码取景画面"
+							class="pointer-events-none absolute inset-0 h-full w-full object-cover"
+							class:opacity-0={cameraState !== 'active'}
+						></video>
+					{/if}
 
 					<!-- Viewfinder framing overlay -->
 					<div class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center p-6">
@@ -549,7 +556,7 @@
 							<span class="absolute -bottom-0.5 -left-0.5 h-5 w-5 rounded-bl-xl border-b-[3px] border-l-[3px] border-m-blue"></span>
 							<span class="absolute -bottom-0.5 -right-0.5 h-5 w-5 rounded-br-xl border-b-[3px] border-r-[3px] border-m-blue"></span>
 						</div>
-						<span class="mt-3 rounded-full bg-m-elev/90 px-3 py-1 text-[12px] leading-[16px] font-medium text-m-text shadow-sm">
+						<span role="status" class="mt-3 rounded-full bg-m-elev/90 px-3 py-1 text-[12px] leading-[16px] font-medium text-m-text shadow-sm">
 							{cameraState === 'starting' ? '正在打开摄像头…' : '将订阅或节点二维码置于框内'}
 						</span>
 					</div>

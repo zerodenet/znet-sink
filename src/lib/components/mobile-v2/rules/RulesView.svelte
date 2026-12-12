@@ -34,7 +34,7 @@
 
 	const RULES_PAGE_SIZE = 100;
 
-	let { routeKey = 0 }: { routeKey?: number } = $props();
+	let { routeKey = 0, onPickRule }: { routeKey?: number; onPickRule?: (id: string) => void } = $props();
 
 	let activeView = $state<RulesTabView>('groups');
 	let groupQuery = $state('');
@@ -53,7 +53,7 @@
 		hydratedRouteKey = routeKey;
 		const saved = mobileApp.getRulesViewState(routeKey);
 		if (saved) {
-			activeView = saved.activeView;
+			activeView = onPickRule ? 'routes' : saved.activeView;
 			groupQuery = saved.groupQuery;
 			routeQuery = saved.routeQuery;
 			policyFilter = saved.policyFilter;
@@ -62,7 +62,7 @@
 			scrolled = saved.scrollTop > 0;
 			pendingScrollRestore = saved.scrollTop;
 		} else {
-			activeView = 'groups';
+			activeView = onPickRule ? 'routes' : 'groups';
 			groupQuery = '';
 			routeQuery = '';
 			policyFilter = 'all';
@@ -251,6 +251,10 @@
 	}
 
 	function openRuleDetail(rule: ProjectedRouteRule) {
+		if (onPickRule) {
+			if (rule.policy !== 'reject') onPickRule(rule.id);
+			return;
+		}
 		mobileNav.open('rule-detail', {
 			ruleKey: rule.ruleKey,
 			profileId: projection.profileId ?? '',
@@ -260,7 +264,12 @@
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
-	<MobileSubHeader title="规则" scrolled={false} />
+	<MobileSubHeader title={onPickRule ? '选择规则出口' : '规则'} {scrolled} />
+	{#if onPickRule}
+		<p class="px-4 pt-2 text-[13px] leading-[18px] text-m-sub">
+			选择一条规则以预览其出口，不会修改规则或连接。
+		</p>
+	{/if}
 
 	<div class="relative z-10 flex-none bg-m-bg transition-shadow duration-150 {scrolled ? 'shadow-[0_0.5px_0_var(--m-line)]' : ''}">
 		<!-- Top Segmented View Switch -->
@@ -274,6 +283,7 @@
 			<button
 				data-slot="surface-button"
 				data-rules-tab="groups"
+				disabled={!!onPickRule}
 				type="button"
 				aria-pressed={activeView === 'groups'}
 				onclick={() => switchView('groups')}
@@ -700,6 +710,7 @@
 						<button
 							data-slot="surface-button"
 							type="button"
+							disabled={!!onPickRule && finalRule.policy === 'reject'}
 							onclick={() => openRuleDetail(finalRule)}
 							class="flex min-h-[64px] w-full items-center gap-2.5 px-4 py-3 text-left transition-colors duration-150 active:bg-m-bg focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 						>
@@ -793,7 +804,8 @@
 								data-slot="surface-button"
 								data-route-rule-row={rule.order}
 								type="button"
-								onclick={() => openRuleDetail(rule)}
+								disabled={!!onPickRule && rule.policy === 'reject'}
+							onclick={() => openRuleDetail(rule)}
 								class="m-divider-row flex min-h-[64px] w-full items-center gap-2.5 px-4 py-3 text-left transition-colors duration-150 active:bg-m-bg focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 							>
 								<div class="min-w-0 flex-1">
@@ -862,6 +874,7 @@
 						<button
 							data-slot="surface-button"
 							type="button"
+							disabled={!!onPickRule && finalRule.policy === 'reject'}
 							onclick={() => openRuleDetail(finalRule)}
 							class="flex min-h-[64px] w-full items-center gap-2.5 px-4 py-3 text-left transition-colors duration-150 active:bg-m-bg focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-m-blue"
 						>

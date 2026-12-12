@@ -54,7 +54,7 @@
 	<MobileSubHeader title={pageTitle} />
 
 	<div class="min-h-0 flex-1 overflow-y-auto pb-[max(28px,env(safe-area-inset-bottom,0px))] [&::-webkit-scrollbar]:hidden [scrollbar-width:none]">
-		<div class="mx-5 mt-0.5 mb-2.5 font-num tnum text-[13px] leading-[18px] text-m-sub">
+		<div class="mx-3 mt-0.5 mb-2.5 px-3 font-num tnum text-[13px] leading-[18px] text-m-sub">
 			{ruleConnections.length} 个连接
 		</div>
 
