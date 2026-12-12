@@ -33,12 +33,12 @@ pub struct MobileAppBypassApplyResult {
 }
 
 fn read_normalized_app_bypass_config(state: &AppState) -> AppResult<MobileAppBypassConfig> {
-    let current = crate::services::common::lock(state.app_config(), "app_config")?.clone();
-    let mode = app_config::normalize_app_bypass_mode(&current.tun.app_bypass_mode)
+    let current = state.get_app_config()?;
+    let mode = app_config::normalize_app_bypass_mode(&current.system_proxy.tun.app_bypass_mode)
         .unwrap_or_else(|_| "all".to_string());
     let mut seen = std::collections::BTreeSet::new();
     let mut packages = Vec::new();
-    for raw in current.tun.app_bypass_packages {
+    for raw in current.system_proxy.tun.app_bypass_packages {
         let trimmed = raw.trim();
         if tauri_plugin_znet_native_io::is_valid_android_package_name(trimmed)
             && seen.insert(trimmed.to_string())
@@ -101,11 +101,11 @@ pub async fn mobile_save_app_bypass_config(
 
     {
         let _operation = state.proxy_config_operation().lock().await;
-        let old_config = app_config::get(state.clone())?;
+        let old_config = app_config::get(state.inner())?;
         let mut new_config = old_config.clone();
-        new_config.tun.app_bypass_mode = normalized_mode.clone();
-        new_config.tun.app_bypass_packages = normalized_packages.clone();
-        app_config::compare_and_replace_local(state.inner(), &old_config, new_config)?;
+        new_config.system_proxy.tun.app_bypass_mode = normalized_mode.clone();
+        new_config.system_proxy.tun.app_bypass_packages = normalized_packages.clone();
+        app_config::replace(state.inner(), new_config)?;
     }
 
     let saved_config = MobileAppBypassConfig {

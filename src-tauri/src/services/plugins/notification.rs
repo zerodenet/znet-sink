@@ -190,7 +190,7 @@ fn show_system(app: &AppHandle, title: &str, body: &str) -> AppResult<()> {
     use tauri::Manager;
     use tauri_plugin_notification::{NotificationExt, PermissionState};
     let state = app.state::<crate::state::app_state::AppState>();
-    if !crate::services::common::lock(state.app_config(), "app_config")?
+    if !state.get_app_config()?
         .mobile_notifications_enabled
     {
         return Err(denied());

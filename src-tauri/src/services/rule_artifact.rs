@@ -281,6 +281,24 @@ pub async fn refresh_remote_rule_set(
     db: Arc<AppDatabase>,
     rule_set: &mut ProxyRuleSet,
 ) -> AppResult<bool> {
+    refresh_remote_rule_set_routed(capabilities, db, rule_set, None).await
+}
+
+pub(crate) async fn refresh_subscription_rule_set(
+    capabilities: CapabilityManager,
+    db: Arc<AppDatabase>,
+    rule_set: &mut ProxyRuleSet,
+    route: super::proxy_config::RouteResolver,
+) -> AppResult<bool> {
+    refresh_remote_rule_set_routed(capabilities, db, rule_set, Some(route)).await
+}
+
+async fn refresh_remote_rule_set_routed(
+    capabilities: CapabilityManager,
+    db: Arc<AppDatabase>,
+    rule_set: &mut ProxyRuleSet,
+    route: Option<super::proxy_config::RouteResolver>,
+) -> AppResult<bool> {
     let (url, format, user_agent) = match &rule_set.source {
         ProxyRuleSetSource::Remote {
             url,
@@ -330,16 +348,35 @@ pub async fn refresh_remote_rule_set(
             MAX_RULE_INPUT_BYTES,
         )
         .map_err(|e| AppError::internal(format!("rule fetch capability unavailable: {e}")))?;
-        let response = znet_client_capabilities::network::get_conditional(
-            &lease,
-            &url,
-            &ua,
-            MAX_RULE_INPUT_BYTES,
-            &["etag", "last-modified"],
-            &validator,
-        )
-        .and_then(|res| res.take(&lease))
-        .map_err(|e| AppError::internal(format!("failed to download rule set '{tag}': {e}")))?;
+        use znet_client_capabilities::network;
+        let response = if let Some(route) = route {
+            network::get_conditional_in_batch_with_route_resolver_headers_and_policy(
+                &lease,
+                &url,
+                &ua,
+                MAX_RULE_INPUT_BYTES,
+                &["etag", "last-modified"],
+                &validator,
+                &Default::default(),
+                network::TargetAddressPolicy::PublicDomainsAllowProxied,
+                None,
+                |hop| route(hop),
+            )
+            .map_err(|_| AppError::internal(format!("failed to download rule set '{tag}'")))?
+        } else {
+            network::get_conditional(
+                &lease,
+                &url,
+                &ua,
+                MAX_RULE_INPUT_BYTES,
+                &["etag", "last-modified"],
+                &validator,
+            )
+            .map_err(|_| AppError::internal(format!("failed to download rule set '{tag}'")))?
+        };
+        let response = response
+            .take(&lease)
+            .map_err(|_| AppError::internal(format!("failed to read rule set '{tag}'")))?;
         Ok::<_, AppError>(response)
     })
     .await
@@ -352,6 +389,11 @@ pub async fn refresh_remote_rule_set(
     let last_modified = response.headers.get("last-modified").cloned();
 
     if response.status == 304 {
+        if !has_valid_existing || !response.sent_conditional_headers {
+            return Err(AppError::invalid_argument(
+                "rule set returned an unverified 304 response",
+            ));
+        }
         if etag.is_some() {
             rule_set.etag = etag;
         }
@@ -393,7 +435,22 @@ pub async fn sync_remote_rule_sets_for_config(
     refs: &[RemoteRuleSetRef],
     existing: &[ProxyRuleSet],
 ) -> AppResult<(Vec<ProxyRuleSet>, usize)> {
+    sync_remote_rule_sets_for_config_observed(capabilities, db, refs, existing, &|_, _| {}, None)
+        .await
+}
+
+pub(crate) async fn sync_remote_rule_sets_for_config_observed(
+    capabilities: CapabilityManager,
+    db: Arc<AppDatabase>,
+    refs: &[RemoteRuleSetRef],
+    existing: &[ProxyRuleSet],
+    progress: &(dyn Fn(usize, usize) + Sync),
+    route: Option<super::proxy_config::RouteResolver>,
+) -> AppResult<(Vec<ProxyRuleSet>, usize)> {
     let mut result = Vec::with_capacity(refs.len());
+    if !refs.is_empty() {
+        progress(0, refs.len());
+    }
     let mut updated_count = 0usize;
 
     for remote in refs {
@@ -421,6 +478,12 @@ pub async fn sync_remote_rule_sets_for_config(
                 last_error: None,
             });
         // Always sync source URL / format / interval from latest subscription declaration.
+        let same_source = matches!(&entry.source, ProxyRuleSetSource::Remote { url, format, .. }
+            if url == &remote.url && format == &remote.format);
+        if !same_source {
+            entry.etag = None;
+            entry.last_modified = None;
+        }
         entry.source = ProxyRuleSetSource::Remote {
             url: remote.url.clone(),
             format: remote.format.clone(),
@@ -429,7 +492,14 @@ pub async fn sync_remote_rule_sets_for_config(
         };
         entry.read_only = true;
 
-        match refresh_remote_rule_set(capabilities.clone(), db.clone(), &mut entry).await {
+        match refresh_remote_rule_set_routed(
+            capabilities.clone(),
+            db.clone(),
+            &mut entry,
+            route.clone(),
+        )
+        .await
+        {
             Ok(changed) => {
                 if changed {
                     updated_count += 1;
@@ -450,6 +520,7 @@ pub async fn sync_remote_rule_sets_for_config(
             }
         }
         result.push(entry);
+        progress(result.len(), refs.len());
     }
 
     Ok((result, updated_count))
@@ -535,6 +606,8 @@ mod tests {
         let meta = store_verified_zrs(&db, dir.path(), &zrs).unwrap();
 
         let remaining_config = ProxyConfig {
+            preserve_rules: None,
+            prefer_profile_dns: None,
             id: "cfg-b".into(),
             name: "B".into(),
             position: 0,

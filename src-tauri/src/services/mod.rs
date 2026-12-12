@@ -48,6 +48,7 @@ pub mod network_probe;
 pub mod node_screen;
 pub mod overview_aggregator;
 pub mod packet_routes;
+#[cfg(not(target_os = "android"))]
 pub mod plugins;
 pub(crate) mod policy_screen;
 pub mod probe;

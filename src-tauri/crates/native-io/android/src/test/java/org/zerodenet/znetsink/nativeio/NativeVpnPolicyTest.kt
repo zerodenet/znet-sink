@@ -14,6 +14,30 @@ class NativeVpnPolicyTest {
     private val sampleConfig = """{"route":{"final":{"type":"direct"}}}"""
 
     @Test
+    fun missingSnapshotEvidenceNeverBecomesIdle() {
+        for (raw in listOf("{}", "null", "", """{"phase":"stopped"}""",
+            """{"phase":"stopped","proxyRunning":false}""")) {
+            assertTrue(NativeVpnPolicy.parseSnapshotReceipt(raw).isFailure)
+        }
+        val idle = NativeVpnPolicy.parseSnapshotReceipt(
+            """{"phase":"stopped","proxyRunning":false,"externalTunAttached":false}"""
+        ).getOrThrow()
+        assertFalse(idle.proxyRunning)
+        assertFalse(idle.externalTunAttached)
+    }
+
+    @Test
+    fun explicitlyDisabledDnsPublishesNoFallbackServers() {
+        val disabled = NativeVpnPolicy.VpnStartSpec("fixture", sampleConfig,
+            dnsHijack = false, dnsDisabled = true)
+        assertTrue(NativeVpnPolicy.buildBuilderPlan(disabled, 29).getOrThrow().dnsServers.isEmpty())
+        val unspecified = disabled.copy(dnsDisabled = false, dnsHijack = null)
+        assertTrue(NativeVpnPolicy.buildBuilderPlan(unspecified, 29).getOrThrow().dnsServers.isNotEmpty())
+        val upstream = disabled.copy(dnsDisabled = false, dnsServers = listOf("1.1.1.1"))
+        assertTrue(NativeVpnPolicy.buildBuilderPlan(upstream, 29).getOrThrow().dnsServers.contains("1.1.1.1"))
+    }
+
+    @Test
     fun revokedOwnVpnGetsBoundedGraceAndThenUsesPhysicalNetwork() {
         val own = NativeVpnPolicy.ProtectNetworkCandidate("own", 1L, true, false, true, 0, true)
         val wifi = NativeVpnPolicy.ProtectNetworkCandidate("wifi", 2L, true, true, true, 2)

@@ -8,10 +8,10 @@
 //! Deliberately isolated from legacy v1 files (`znet-sink.db`, `app-config.json`,
 //! `rule-sets.json`): no legacy migration or fallback logic exists here.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use rusqlite::config::DbConfig;
@@ -559,6 +559,130 @@ pub(crate) fn database_path(dir: &Path) -> PathBuf {
     dir.join(DATABASE_FILE)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DbFileIdentity {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+}
+
+fn verified_databases() -> &'static Mutex<HashMap<PathBuf, DbFileIdentity>> {
+    static VERIFIED: OnceLock<Mutex<HashMap<PathBuf, DbFileIdentity>>> = OnceLock::new();
+    VERIFIED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn canonical_db_key(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+#[cfg(unix)]
+fn file_identity(path: &Path) -> Option<DbFileIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::metadata(path).ok()?;
+    Some(DbFileIdentity {
+        dev: meta.dev(),
+        ino: meta.ino(),
+    })
+}
+
+#[cfg(not(unix))]
+fn file_identity(_path: &Path) -> Option<DbFileIdentity> {
+    None
+}
+
+fn is_verified_database(path: &Path, identity: Option<DbFileIdentity>) -> bool {
+    let Some(identity) = identity else {
+        return false;
+    };
+    let key = canonical_db_key(path);
+    verified_databases()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .is_some_and(|cached| *cached == identity)
+}
+
+fn mark_database_verified(path: &Path, identity: Option<DbFileIdentity>) {
+    let Some(identity) = identity else {
+        return;
+    };
+    let key = canonical_db_key(path);
+    verified_databases()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, identity);
+}
+
+pub(super) fn invalidate_verified_database(dir: &Path) {
+    let path = database_path(dir);
+    let key = canonical_db_key(&path);
+    let mut map = verified_databases()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    map.remove(&key);
+    map.remove(&path);
+}
+
+#[cfg(test)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TestDbCounters {
+    pub quick_checks: u64,
+    pub write_transactions: u64,
+}
+
+#[cfg(test)]
+fn test_db_counters_map() -> &'static Mutex<HashMap<PathBuf, TestDbCounters>> {
+    static COUNTERS: OnceLock<Mutex<HashMap<PathBuf, TestDbCounters>>> = OnceLock::new();
+    COUNTERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[cfg(test)]
+fn record_test_quick_check(dir: &Path) {
+    let key = canonical_db_key(&database_path(dir));
+    test_db_counters_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(key)
+        .or_default()
+        .quick_checks += 1;
+}
+
+#[cfg(test)]
+fn record_test_write_transaction(dir: &Path) {
+    let key = canonical_db_key(&database_path(dir));
+    test_db_counters_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(key)
+        .or_default()
+        .write_transactions += 1;
+}
+
+#[cfg(test)]
+pub(crate) fn test_db_counters_for_dir(dir: &Path) -> TestDbCounters {
+    let key = canonical_db_key(&database_path(dir));
+    test_db_counters_map()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+        .copied()
+        .unwrap_or_default()
+}
+
+fn has_expected_schema_header(connection: &Connection) -> bool {
+    let app_id: i32 = match connection.pragma_query_value(None, "application_id", |row| row.get(0))
+    {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    let version: i32 = match connection.pragma_query_value(None, "user_version", |row| row.get(0)) {
+        Ok(value) => value,
+        Err(_) => return false,
+    };
+    app_id == APPLICATION_ID && version == SCHEMA_VERSION
+}
+
 pub(super) fn open(dir: &Path) -> AppResult<Connection> {
     fs::create_dir_all(dir).map_err(|error| AppError {
         code: "io_error",
@@ -572,8 +696,12 @@ pub(super) fn open(dir: &Path) -> AppResult<Connection> {
     let mut connection =
         Connection::open_with_flags(&path, flags).map_err(|error| database_error(dir, error))?;
     configure_connection(&connection, dir)?;
-    init_schema(&mut connection, dir)?;
-    verify_integrity(&connection, dir)?;
+    let identity = file_identity(&path);
+    if !is_verified_database(&path, identity) || !has_expected_schema_header(&connection) {
+        init_schema(&mut connection, dir)?;
+        verify_integrity(&connection, dir)?;
+        mark_database_verified(&path, file_identity(&path));
+    }
     restrict_database_permissions(&path)?;
     Ok(connection)
 }
@@ -647,6 +775,8 @@ fn init_schema(connection: &mut Connection, dir: &Path) -> AppResult<()> {
 }
 
 fn verify_integrity(connection: &Connection, dir: &Path) -> AppResult<()> {
+    #[cfg(test)]
+    record_test_quick_check(dir);
     let result: String = connection
         .pragma_query_value(None, "quick_check", |row| row.get(0))
         .map_err(|error| database_error(dir, error))?;
@@ -671,6 +801,8 @@ pub(super) fn commit_and_restrict(transaction: Transaction<'_>, dir: &Path) -> A
     transaction
         .commit()
         .map_err(|error| database_error(dir, error))?;
+    #[cfg(test)]
+    record_test_write_transaction(dir);
     restrict_database_permissions(&database_path(dir))
 }
 
@@ -937,6 +1069,7 @@ fn load_rule_artifacts_tx(tx: &Transaction<'_>, dir: &Path) -> AppResult<Vec<Rul
 }
 
 fn database_error(dir: &Path, error: rusqlite::Error) -> AppError {
+    invalidate_verified_database(dir);
     AppError {
         code: "database_error",
         message: format!("application database error: {error}"),

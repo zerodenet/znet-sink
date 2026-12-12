@@ -973,6 +973,8 @@ internal object NativeVpnPolicy {
         val bypassPackages: List<String> = emptyList(),
         val sessionName: String = DEFAULT_SESSION_NAME,
         val dnsHijack: Boolean? = null,
+        val dnsDisabled: Boolean = false,
+        val reloadConfig: Boolean = false,
         val dnsServers: List<String> = emptyList(),
         val httpProxyPort: Int? = null,
     )
@@ -1450,7 +1452,9 @@ internal object NativeVpnPolicy {
             parseIpv6Cidr(raw) ?: return Result.failure(IllegalArgumentException("invalid-tun-ipv6"))
         }
         val virtualV4Peer = deriveTunIpv4Dns(ipv4)
-        val dnsServers = if (spec.dnsHijack != false) {
+        val dnsServers = if (spec.dnsDisabled) {
+            emptyList()
+        } else if (spec.dnsHijack != false) {
             buildList {
                 add(virtualV4Peer)
                 if (ipv6 != null) {
@@ -1541,11 +1545,12 @@ internal object NativeVpnPolicy {
 
     fun parseSnapshotReceipt(raw: String): Result<SnapshotReceipt> = runCatching {
         val obj = parseFlatJsonObject(raw)
-        val phase = obj.string("phase") ?: "stopped"
+        val phase = obj.string("phase")?.takeIf { it.isNotBlank() }
+            ?: throw IllegalArgumentException("missing-phase")
         SnapshotReceipt(
             phase = phase,
-            proxyRunning = obj.boolean("proxyRunning") ?: false,
-            externalTunAttached = obj.boolean("externalTunAttached") ?: false,
+            proxyRunning = obj.boolean("proxyRunning") ?: throw IllegalArgumentException("missing-running-evidence"),
+            externalTunAttached = obj.boolean("externalTunAttached") ?: throw IllegalArgumentException("missing-tun-evidence"),
             protectedEgress = obj.boolean("protectedEgress") ?: false,
             dnsHijack = obj.boolean("dnsHijack") ?: false,
             dnsConfirmed = obj.boolean("dnsConfirmed") ?: false,

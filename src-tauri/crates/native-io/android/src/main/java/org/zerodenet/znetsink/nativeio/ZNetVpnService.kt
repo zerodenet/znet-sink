@@ -347,7 +347,7 @@ class ZNetVpnService : VpnService() {
             val existingProfileId = currentSnap?.optString("profileId")?.takeIf { it.isNotEmpty() }
             var managedPort = currentSnap?.optInt("managedHttpProxyPort", 0)?.takeIf { it in 1..65535 }
 
-            if (!existingProxyRunning || (!existingExternalTun && existingProfileId != request.spec.profileId)) {
+            if (request.spec.reloadConfig || !existingProxyRunning || (!existingExternalTun && existingProfileId != request.spec.profileId)) {
                 val rawStart = try {
                     NativeVpnRuntime.nativeStart(
                         null,
@@ -385,7 +385,15 @@ class ZNetVpnService : VpnService() {
                 currentSnap = try {
                     NativeVpnRuntime.safeSnapshot()?.let { JSONObject(it) }
                 } catch (_: Exception) {
-                    currentSnap
+                    null
+                }
+                if (currentSnap == null ||
+                    currentSnap.optString("coreInstanceId") != parsed.coreInstanceId ||
+                    currentSnap.optString("configRevision") != parsed.configRevision ||
+                    currentSnap.optString("profileId") != request.spec.profileId ||
+                    !currentSnap.optBoolean("proxyRunning", false)) {
+                    reject("native-start-unconfirmed", "运行配置回读未确认")
+                    return
                 }
             }
 
@@ -467,6 +475,9 @@ class ZNetVpnService : VpnService() {
                 put("systemProxyAttached", true)
                 put("httpProxyPort", resolvedPort)
                 put("managedHttpProxyPort", resolvedPort)
+                put("externalTunAttached", false)
+                put("dnsConfirmed", currentSnap?.optBoolean("dnsConfirmed", false) ?: false)
+                put("dnsHijack", currentSnap?.optBoolean("dnsHijack", false) ?: false)
                 currentSnap?.optString("coreInstanceId")?.takeIf { it.isNotEmpty() }?.let { put("coreInstanceId", it) }
                 currentSnap?.optString("profileId")?.takeIf { it.isNotEmpty() }?.let { put("profileId", it) }
                 currentSnap?.optString("configRevision")?.takeIf { it.isNotEmpty() }?.let { put("configRevision", it) }
@@ -565,7 +576,7 @@ class ZNetVpnService : VpnService() {
             val existingProxyRunning = currentSnap?.optBoolean("proxyRunning", false) ?: false
             val existingExternalTun = currentSnap?.optBoolean("externalTunAttached", false) ?: false
             val existingProfileId = currentSnap?.optString("profileId")?.takeIf { it.isNotEmpty() }
-            reuseRunningProxy = existingProxyRunning && existingProfileId == effectiveSpec.profileId
+            reuseRunningProxy = !effectiveSpec.reloadConfig && existingProxyRunning && existingProfileId == effectiveSpec.profileId
 
             // Close any lightweight HTTP-Proxy-Only interface before establishing full TUN.
             closeHttpProxyOnlyPfd()
@@ -756,7 +767,10 @@ class ZNetVpnService : VpnService() {
                             ok = true,
                             reason = null,
                             message = null,
-                            rawReceipt = rawReceipt,
+                            rawReceipt = JSONObject(rawReceipt).apply {
+                                put("systemProxyAttached", plan.httpProxyPort != null)
+                                if (plan.httpProxyPort != null) put("httpProxyPort", plan.httpProxyPort)
+                            }.toString(),
                         ),
                     )
                 },
@@ -839,13 +853,17 @@ class ZNetVpnService : VpnService() {
     }
 
     private fun stopTunnelAndCore(revoked: Boolean): String {
+        releaseStoppedPlatform()
+        return NativeVpnRuntime.safeStop()
+    }
+
+    private fun releaseStoppedPlatform() {
         if (isOwnVpnActive()) recordOwnVpnRevoke()
         unregisterPhysicalNetworkCallback()
         clearSystemProxyBookkeeping()
         lifecycleGate.clearEstablished()
         starting.set(false)
         activeIdentity.set(null)
-        return NativeVpnRuntime.safeStop()
     }
 
     private fun detachTunnelOnly(revoked: Boolean): String {
@@ -1774,6 +1792,39 @@ class ZNetVpnService : VpnService() {
             }
         }
 
+        // The executor orders platform release with starts; JNI validates the
+        // expected owner under the RuntimeSlot transition lock before stopping.
+        fun requestStopExpected(instance: String, revision: String): String {
+            val admittedEpoch = lifecycleGate.currentEpoch()
+            val future = CompletableFuture<String>()
+            vpnExecutor.execute {
+                if (!lifecycleGate.isEpochCurrent(admittedEpoch)) {
+                    future.complete("""{"ok":false,"stopped":false,"wasRunning":false,"error":"stale_identity"}""")
+                    return@execute
+                }
+                val raw = NativeVpnRuntime.safeStopExpected(instance, revision)
+                val receipt = NativeVpnPolicy.parseStopReceipt(raw).getOrNull()
+                if (receipt != null && receipt.ok && receipt.stopped && receipt.wasRunning &&
+                    receipt.coreInstanceId == instance && receipt.configRevision == revision) {
+                    val svc = activeService.get()
+                    if (svc != null) svc.releaseStoppedPlatform() else {
+                        clearSystemProxyBookkeeping()
+                        lifecycleGate.clearEstablished()
+                        starting.set(false)
+                        activeIdentity.set(null)
+                    }
+                    if (lifecycleGate.isEpochCurrent(admittedEpoch)) {
+                        svc?.stopForegroundCompat()
+                        svc?.stopSelf()
+                    }
+                }
+                future.complete(raw)
+            }
+            return try { future.get(STOP_TIMEOUT_SECONDS, TimeUnit.SECONDS) } catch (_: Exception) {
+                """{"ok":false,"stopped":false,"wasRunning":true,"error":"vpn-stop-timeout"}"""
+            }
+        }
+
         fun hasPhysicalInternetNetwork(context: Context): Boolean {
             val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
                 ?: return false
@@ -1814,6 +1865,10 @@ class ZNetVpnService : VpnService() {
                 if (runtimeRaw != null) JSONObject(runtimeRaw) else null
             } catch (_: Exception) {
                 null
+            }
+            if (runtimeLoaded && (runtimeRaw == null ||
+                NativeVpnPolicy.parseSnapshotReceipt(runtimeRaw).isFailure)) {
+                throw IllegalStateException("vpn-snapshot-unavailable")
             }
             val coreVersion = runtimeObj?.optString("coreVersion")?.takeIf { it.isNotEmpty() }
                 ?: if (runtimeLoaded) NativeVpnRuntime.safeCoreVersion() else null

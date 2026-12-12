@@ -511,6 +511,20 @@ impl<R: Runtime> NativeIo<R> {
         #[cfg(not(target_os = "android"))]
         Err(Error::Unavailable)
     }
+
+    pub fn vpn_stop_expected(&self, instance: &str, revision: &str) -> Result<VpnStopReceipt> {
+        if instance.trim().is_empty() || revision.trim().is_empty() {
+            return Err(Error::Unavailable);
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.handle.run_mobile_plugin("vpnStop", std::collections::BTreeMap::from([
+                ("expectedCoreInstanceId", instance), ("expectedConfigRevision", revision),
+            ])).map_err(|_| Error::BridgeResultUnknown)
+        }
+        #[cfg(not(target_os = "android"))]
+        Err(Error::Unavailable)
+    }
     pub fn vpn_query(&self, request_json: &str) -> Result<String> {
         if request_json.trim().is_empty() || request_json.len() > MAX_VPN_CONTROL_JSON_BYTES {
             return Err(Error::InvalidRequest("invalid_vpn_query_request"));

@@ -309,58 +309,46 @@ pub fn run() {
 }
 
 pub(crate) fn restore_persisted_probe_observations_only(app_state: &AppState) {
-    if let Ok(observations) = crate::services::probe_history::load() {
-        app_state.restore_client_probe_observations(observations);
+    match crate::services::probe_history::load_from_dir(app_state.db().data_dir()) {
+        Ok(observations) => app_state.restore_client_probe_observations(observations),
+        Err(error) => crate::services::file_logger::line(&format!(
+            "probe history restore failed: {}", error.code
+        )),
     }
 }
 
-pub(crate) fn restore_deferred_runtime_jobs(app_state: &AppState) {
+/// First admission and deferred maintenance share one restoration boundary.
+/// No jobs can enter before their persisted IDs and revisions are loaded. A
+/// failed restore remains visible and cannot later erase newly admitted work.
+pub(crate) fn restore_deferred_runtime_jobs(app_state: &AppState) -> crate::errors::AppResult<()> {
+    app_state.runtime_jobs_restored.get_or_init(|| restore_runtime_jobs_once(app_state)).clone()
+}
+
+fn restore_runtime_jobs_once(app_state: &AppState) -> crate::errors::AppResult<()> {
+    // Read both stores before changing either owner.
     #[cfg(feature = "tool-node-probe")]
-    match crate::services::probe_job_store::load(app_state.capabilities()) {
-        Ok((jobs, revision)) => {
-            app_state.probe_runtime().restore(
-                jobs,
-                revision,
-                crate::services::common::now_unix_ms(),
-            );
-            app_state.checkpoint_probe_jobs();
-        }
-        Err(error) => crate::services::file_logger::line(&format!(
-            "probe jobs: failed to restore history: {}",
-            error.message
-        )),
+    let (probes, probe_revision) = crate::services::probe_job_store::load(app_state.capabilities())?;
+    #[cfg(any(feature = "tool-dns", feature = "tool-route"))]
+    let (tools, tool_revision) = crate::services::tool_job_store::load(app_state.capabilities())?;
+    let now = crate::services::common::now_unix_ms();
+    #[cfg(feature = "tool-node-probe")]
+    {
+        let had_history = !probes.is_empty();
+        app_state.probe_runtime().restore(probes, probe_revision, now);
+        if had_history { app_state.probe_runtime().checkpoint(app_state.capabilities())?; }
     }
     #[cfg(any(feature = "tool-dns", feature = "tool-route"))]
-    match crate::services::tool_job_store::load(app_state.capabilities()) {
-        Ok((jobs, revision)) => {
-            app_state.tool_runtime().restore(
-                jobs,
-                revision,
-                crate::services::common::now_unix_ms(),
-            );
-            if let Err(error) = app_state
-                .tool_runtime()
-                .checkpoint(app_state.capabilities())
-            {
-                crate::services::file_logger::line(&format!(
-                    "tool jobs: failed to persist recovered state: {}",
-                    error.message
-                ));
-            }
-        }
-        Err(error) => crate::services::file_logger::line(&format!(
-            "tool jobs: failed to restore history: {}",
-            error.message
-        )),
+    {
+        let had_history = !tools.is_empty();
+        app_state.tool_runtime().restore(tools, tool_revision, now);
+        if had_history { app_state.tool_runtime().checkpoint(app_state.capabilities())?; }
     }
+    Ok(())
 }
 
 pub(crate) fn restore_persisted_runtime_state(app_state: &AppState) {
-    match crate::services::probe_history::load() {
-        Ok(observations) => app_state.restore_client_probe_observations(observations),
-        Err(_) => {
-            crate::services::file_logger::line("probe observations: failed to restore history")
-        }
+    restore_persisted_probe_observations_only(app_state);
+    if let Err(error) = restore_deferred_runtime_jobs(app_state) {
+        crate::services::file_logger::line(&format!("runtime jobs restore failed: {}", error.code));
     }
-    restore_deferred_runtime_jobs(app_state);
 }

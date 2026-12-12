@@ -56,6 +56,7 @@ mod platform {
     use tauri_plugin_znet_native_io::{NativeIoExt, VpnCoreVersionReceipt, VpnNativeSnapshot};
 
     use crate::client_core::ProbeJobId;
+    use crate::configuration::compose;
     use crate::errors::{AppError, AppResult};
     use crate::kernel::adapter::KernelAdapter;
     use crate::kernel::zero::ZeroAdapter;
@@ -560,16 +561,25 @@ mod platform {
         let mut guard = owned_proxy_mutex()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        PROFILE_OPERATION_GENERATION.fetch_add(1, Ordering::AcqRel);
         if let Some(previous) = guard.take() {
             previous.owned.proxy_alive.store(false, Ordering::Release);
             previous.owned.dial_gate.close_and_drain();
         }
     }
 
-    fn sync_owned_proxy_slot(snapshot: &VpnNativeSnapshot) -> Option<OwnedManagedHttpProxy> {
+    fn sync_owned_proxy_slot() -> Option<OwnedManagedHttpProxy> {
+        let generation = PROFILE_OPERATION_GENERATION.load(Ordering::Acquire);
+        let snapshot = match native_snapshot() {
+            Ok(snapshot) => snapshot,
+            Err(_) => { clear_owned_proxy_slot(); return None; }
+        };
         let mut guard = owned_proxy_mutex()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if generation != PROFILE_OPERATION_GENERATION.load(Ordering::Acquire) {
+            return None;
+        }
         let desired = if snapshot.proxy_running && !PROFILE_APPLY_IN_PROGRESS.load(Ordering::Acquire) {
             snapshot
                 .core_instance_id
@@ -631,7 +641,7 @@ mod platform {
     pub(crate) fn snapshot() -> super::MobilePlatformSnapshot {
         match native_snapshot() {
             Ok(native) => {
-                let _ = sync_owned_proxy_slot(&native);
+                let _ = sync_owned_proxy_slot();
                 reconcile_native_snapshot(&native)
             }
             Err(_) => super::super::snapshot_for("android"),
@@ -639,8 +649,7 @@ mod platform {
     }
 
     pub(crate) fn owned_managed_http_proxy() -> Option<OwnedManagedHttpProxy> {
-        let native = native_snapshot().ok()?;
-        sync_owned_proxy_slot(&native)
+        sync_owned_proxy_slot()
     }
 
     pub(crate) fn begin_managed_proxy_dial(
@@ -978,7 +987,7 @@ mod platform {
         let native = tauri::async_runtime::spawn_blocking(native_snapshot)
             .await
             .map_err(|error| AppError::internal(format!("vpn snapshot task failed: {error}")))??;
-        let _ = sync_owned_proxy_slot(&native);
+        let _ = sync_owned_proxy_slot();
         let platform = reconcile_native_snapshot(&native);
         let (connected, stage) = super::derive_android_connection_state(&native, &platform);
 
@@ -1100,11 +1109,15 @@ mod platform {
 
         // Even when VPN is idle, report the authentic bundled Zero Core version so
         // AboutView and diagnostics reflect the compiled native core rather than "未接入".
-        let active_content =
-            crate::services::policy_selection::active_profile_content_with_selections(state)?;
-        let policy_groups = active_content
+        let (app, active) = state.snapshot_app_and_active()?;
+        let policy_groups = active
             .as_ref()
-            .and_then(|content| ZeroAdapter::new().policy_groups_from_config(content).ok())
+            .filter(|profile| profile.content.is_some())
+            .map(|profile| {
+                let bundle = compose::build_runtime_config(&app, profile, state.db().data_dir(), None)?;
+                ZeroAdapter::new().policy_groups_from_config(&bundle.kernel_config)
+            })
+            .transpose()?
             .unwrap_or_default();
 
         Ok(GuiCoreOverview {
@@ -1315,7 +1328,7 @@ mod platform {
         let native = tauri::async_runtime::spawn_blocking(native_snapshot)
             .await
             .map_err(|error| AppError::internal(format!("vpn snapshot task failed: {error}")))??;
-        let _ = sync_owned_proxy_slot(&native);
+        let _ = sync_owned_proxy_slot();
         let configured_port = super::android_local_proxy_endpoint(state)?.1;
         let fallback_port = native.managed_http_proxy_port.unwrap_or(configured_port);
         Ok(super::build_android_system_proxy_status(
@@ -1461,8 +1474,17 @@ mod platform {
     }
 
     static PROFILE_APPLY_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+    static PROFILE_OPERATION_GENERATION: AtomicU64 = AtomicU64::new(0);
 
     struct ProfileApplyGate;
+    impl ProfileApplyGate {
+        fn enter() -> Self {
+            let _slot = owned_proxy_mutex().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            PROFILE_OPERATION_GENERATION.fetch_add(1, Ordering::AcqRel);
+            PROFILE_APPLY_IN_PROGRESS.store(true, Ordering::Release);
+            Self
+        }
+    }
     impl Drop for ProfileApplyGate {
         fn drop(&mut self) {
             PROFILE_APPLY_IN_PROGRESS.store(false, Ordering::Release);
@@ -1470,6 +1492,14 @@ mod platform {
     }
 
     pub(crate) async fn stop_profile_for_removal(profile: &str) -> AppResult<bool> {
+        let profile = profile.to_owned();
+        // Own the lifecycle guard until the dispatched native action completes,
+        // even if the IPC caller stops waiting.
+        tauri::async_runtime::spawn(async move { stop_profile_owned(&profile).await })
+            .await.map_err(|_| super::profile_stop_uncertain())?
+    }
+
+    async fn stop_profile_owned(profile: &str) -> AppResult<bool> {
         let _vpn = vpn_lifecycle_lock().try_lock().map_err(|_| {
             AppError::conflict("android_vpn", "capture", "Android VPN 正在切换，未删除配置")
         })?;
@@ -1478,18 +1508,12 @@ mod platform {
             message: "未确认 Android 已停止原配置；没有删除或重试".into(),
             details: None,
         };
+        let not_submitted = || AppError { code: "config_apply_not_submitted", message: "运行身份未确认，尚未派发停机或删除，请重新核对".into(), details: None };
         let before = tauri::async_runtime::spawn_blocking(native_snapshot)
-            .await
-            .map_err(|_| uncertain())??;
+            .await.map_err(|_| not_submitted())?.map_err(|_| not_submitted())?;
         if !before.proxy_running {
-            if before.tunnel_established
-                || before.system_proxy_attached
-                || matches!(
-                    before.phase.as_str(),
-                    "starting" | "stopping" | "recovering"
-                )
-            {
-                return Err(uncertain());
+            if !super::confirmed_idle(&before) {
+                return Err(not_submitted());
             }
             return Ok(false);
         }
@@ -1497,17 +1521,21 @@ mod platform {
             || before.core_instance_id.is_none()
             || before.config_revision.is_none()
         {
-            return Err(uncertain());
+            return Err(not_submitted());
         }
-        PROFILE_APPLY_IN_PROGRESS.store(true, Ordering::Release);
-        let _gate = ProfileApplyGate;
+        let _gate = ProfileApplyGate::enter();
         clear_owned_proxy_slot();
-        let app = app_handle()?.clone();
+        let app = app_handle().map_err(|_| not_submitted())?.clone();
         let native = app.clone();
-        let receipt = tauri::async_runtime::spawn_blocking(move || native.native_io().vpn_stop())
+        let instance = before.core_instance_id.clone().ok_or_else(not_submitted)?;
+        let revision = before.config_revision.clone().ok_or_else(not_submitted)?;
+        let receipt = tauri::async_runtime::spawn_blocking(move || native.native_io().vpn_stop_expected(&instance, &revision))
             .await
             .map_err(|_| uncertain())?
             .map_err(|_| uncertain())?;
+        if receipt.error.as_deref() == Some("stale_identity") {
+            return Err(AppError::conflict("android_vpn", "identity", "运行实例已变化，未执行停机或删除"));
+        }
         let after = tauri::async_runtime::spawn_blocking(native_snapshot)
             .await
             .map_err(|_| uncertain())?
@@ -1525,6 +1553,16 @@ mod platform {
         state: &AppState,
         target: &crate::models::proxy_config::ProxyConfig,
     ) -> AppResult<Option<crate::kernel::zero::queries::KernelRuntimeIdentity>> {
+        let state = state.clone();
+        let target = target.clone();
+        tauri::async_runtime::spawn(async move { apply_profile_owned(&state, &target).await })
+            .await.map_err(|_| super::profile_stop_uncertain())?
+    }
+
+    async fn apply_profile_owned(
+        state: &AppState,
+        target: &crate::models::proxy_config::ProxyConfig,
+    ) -> AppResult<Option<crate::kernel::zero::queries::KernelRuntimeIdentity>> {
         let _vpn = vpn_lifecycle_lock().try_lock().map_err(|_| {
             AppError::conflict("android_vpn", "capture", "Android VPN 正在切换，未提交配置")
         })?;
@@ -1537,13 +1575,7 @@ mod platform {
             .await
             .map_err(|_| uncertain())??;
         if !native.proxy_running {
-            if native.tunnel_established
-                || native.system_proxy_attached
-                || matches!(
-                    native.phase.as_str(),
-                    "starting" | "stopping" | "recovering"
-                )
-            {
+            if !super::confirmed_idle(&native) {
                 return Err(uncertain());
             }
             return Ok(None);
@@ -1557,21 +1589,17 @@ mod platform {
             return Err(uncertain());
         }
         let port = if proxy {
-            Some(
-                native
-                    .http_proxy_port
-                    .or(native.managed_http_proxy_port)
-                    .filter(|port| *port > 0)
-                    .ok_or_else(uncertain)?,
-            )
+            let (app_config, _) = state.snapshot_app_and_active()?;
+            Some(compose::build_runtime_config(&app_config, target, state.db().data_dir(), None)?.system_proxy.port)
         } else {
             None
         };
-        let request =
+        let mut request =
             super::prepare_android_start_request_for_profile(state, target, tun || proxy, port)?;
-        let expected_dns_hijack = request.dns_hijack == Some(true) && (tun || proxy);
-        PROFILE_APPLY_IN_PROGRESS.store(true, Ordering::Release);
-        let gate = ProfileApplyGate;
+        request.reload_config = true;
+        // A proxy-only Android session has no TUN DNS capture to confirm.
+        let expected_dns_hijack = request.dns_hijack == Some(true) && tun;
+        let gate = ProfileApplyGate::enter();
         clear_owned_proxy_slot();
         let native_app = app.clone();
         let receipt = tauri::async_runtime::spawn_blocking(move || {
@@ -1608,7 +1636,7 @@ mod platform {
         .ok_or_else(uncertain)?;
         state.set_unconfirmed_runtime_mode(None);
         drop(gate);
-        let _ = sync_owned_proxy_slot(&observed);
+        let _ = sync_owned_proxy_slot();
         network_probe::emit_host_network_changed(&app, "android_vpn.profile_switched");
         Ok(Some(crate::kernel::zero::queries::KernelRuntimeIdentity {
             core_instance_id,
@@ -1665,6 +1693,18 @@ pub(crate) fn inject_host_config_revision_if_missing(result: &mut Value, revisio
     }
 }
 
+fn profile_stop_uncertain() -> AppError {
+    AppError { code: "config_apply_uncertain", message: "Android 操作结果未确认，请核对运行状态，勿重复执行".into(), details: None }
+}
+
+fn confirmed_idle(snapshot: &VpnNativeSnapshot) -> bool {
+    snapshot.phase == "stopped"
+        && !snapshot.proxy_running
+        && !snapshot.tunnel_established
+        && !snapshot.external_tun_attached
+        && !snapshot.system_proxy_attached
+}
+
 fn confirmed_profile_stop(
     before: &VpnNativeSnapshot,
     receipt: &VpnStopReceipt,
@@ -1677,11 +1717,7 @@ fn confirmed_profile_stop(
         && before.config_revision.as_ref().is_some_and(|id| !id.trim().is_empty())
         && receipt.core_instance_id == before.core_instance_id
         && receipt.config_revision == before.config_revision
-        && !after.proxy_running
-        && !after.tunnel_established
-        && !after.external_tun_attached
-        && !after.system_proxy_attached
-        && !matches!(after.phase.as_str(), "starting" | "stopping" | "recovering")
+        && confirmed_idle(after)
 }
 
 #[test]
@@ -1694,7 +1730,7 @@ fn profile_removal_requires_matching_stop_identity_and_idle_capture() {
         "ok": true, "stopped": true, "wasRunning": true,
         "coreInstanceId": "instance", "configRevision": "7"
     })).unwrap();
-    let mut after: VpnNativeSnapshot = serde_json::from_value(json!({})).unwrap();
+    let mut after: VpnNativeSnapshot = serde_json::from_value(json!({"phase":"stopped"})).unwrap();
     assert!(confirmed_profile_stop(&before, &receipt, &after));
     receipt.config_revision = Some("6".into());
     assert!(!confirmed_profile_stop(&before, &receipt, &after));
@@ -1704,6 +1740,12 @@ fn profile_removal_requires_matching_stop_identity_and_idle_capture() {
     after.external_tun_attached = false;
     after.phase = "recovering".into();
     assert!(!confirmed_profile_stop(&before, &receipt, &after));
+    for value in [json!({}), json!({"phase":"failed"}), json!({"phase":"fenced"}),
+                  json!({"phase":"stopped","externalTunAttached":true})] {
+        let unknown = serde_json::from_value(value).unwrap();
+        assert!(!confirmed_idle(&unknown));
+        assert!(!confirmed_profile_stop(&before, &receipt, &unknown));
+    }
 }
 
 fn confirmed_profile_apply(
@@ -1731,6 +1773,7 @@ fn confirmed_profile_apply(
         || live.config_revision.as_ref() != Some(revision)
         || receipt.external_tun_attached != tun
         || live.external_tun_attached != tun
+        || live.tunnel_established != tun
         || receipt.system_proxy_attached != system_proxy
         || live.system_proxy_attached != system_proxy
         || (system_proxy
@@ -1738,8 +1781,10 @@ fn confirmed_profile_apply(
                 || receipt.http_proxy_port != port
                 || live.http_proxy_port != port))
         || (tun
-            && (!live.tunnel_established
+            && (!receipt.protected_egress
                 || !live.protected_egress
+                || receipt.dns_hijack != dns_hijack
+                || live.dns_hijack != dns_hijack
                 || reconcile_native_snapshot(live).vpn_state != VpnState::TakenOver))
         || (dns_hijack && (!receipt.dns_confirmed || !live.dns_confirmed || !live.dns_hijack))
     {
@@ -1766,6 +1811,9 @@ fn confirmed_android_profile_apply_requires_matching_native_revision_and_capture
         confirmed_profile_apply("candidate", &receipt, live, false, true, Some(7890), false)
     };
     assert_eq!(check(&live).as_deref(), Some("native-instance"));
+    live.tunnel_established = true;
+    assert!(check(&live).is_none());
+    live.tunnel_established = false;
     live.http_proxy_port = Some(7891);
     assert!(check(&live).is_none());
     live.http_proxy_port = Some(7890);
@@ -2085,6 +2133,8 @@ pub(crate) fn build_fallback_tun_status(
             reason: None,
         },
         network_generation: native.network_generation,
+        reconciled_network_generation: None,
+        lifecycle_phase: Some(native.phase.clone()),
         address_family_policy: None,
         ipv6_to_ipv4_fallbacks: 0,
         last_error: native.last_error.clone(),
@@ -2805,6 +2855,8 @@ pub(crate) fn prepare_android_start_request_for_profile(
         bypass_packages,
         session_name: "ZNet Sink".to_string(),
         dns_hijack,
+        dns_disabled: !has_effective_dns,
+        reload_config: false,
         dns_servers,
         http_proxy_port,
     };
@@ -3079,6 +3131,14 @@ mod tests {
         assert_eq!(live.core_instance_id.as_deref(), Some("inst-1"));
         assert_eq!(live.profile_id.as_deref(), Some("prof-1"));
         assert_eq!(live.config_revision.as_deref(), Some("12"));
+        let mut receipt: tauri_plugin_znet_native_io::VpnStartReceipt = serde_json::from_value(json!({
+            "ok": true, "profileId": "prof-1", "coreInstanceId": "inst-1", "configRevision": "12",
+            "externalTunAttached": true, "protectedEgress": true, "dnsHijack": true, "dnsConfirmed": true
+        })).unwrap();
+        let confirm = |receipt| confirmed_profile_apply("prof-1", receipt, &snap, true, false, None, true);
+        assert_eq!(confirm(&receipt).as_deref(), Some("inst-1"));
+        receipt.protected_egress = false;
+        assert!(confirm(&receipt).is_none());
 
         // Immediate revocation transitions to NotAuthorized even if runtime is still tearing down.
         snap.authorized = false;

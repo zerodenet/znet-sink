@@ -1,5 +1,4 @@
 pub mod android_app_update;
-pub mod android_plugin_jobs;
 pub mod app_config;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod app_update;

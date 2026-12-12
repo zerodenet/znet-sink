@@ -59,15 +59,7 @@ fn collect_snapshot(state: &AppState) -> (ProbeHistorySnapshot, (usize, usize)) 
     )
 }
 
-pub(crate) fn load() -> AppResult<Vec<ProbeObservation>> {
-    load_from_dir(&super::data_dir()?)
-}
-
-pub(crate) fn save(observations: &[ProbeObservation]) -> AppResult<()> {
-    save_to_dir(&super::data_dir()?, observations)
-}
-
-fn load_from_dir(dir: &Path) -> AppResult<Vec<ProbeObservation>> {
+pub(crate) fn load_from_dir(dir: &Path) -> AppResult<Vec<ProbeObservation>> {
     let path = dir.join(PROBE_HISTORY_FILE);
     if !path.exists() {
         return Ok(Vec::new());
@@ -84,7 +76,7 @@ fn load_from_dir(dir: &Path) -> AppResult<Vec<ProbeObservation>> {
     })
 }
 
-fn save_to_dir(dir: &Path, observations: &[ProbeObservation]) -> AppResult<()> {
+pub(crate) fn save_to_dir(dir: &Path, observations: &[ProbeObservation]) -> AppResult<()> {
     fs::create_dir_all(dir).map_err(|error| AppError {
         code: "io_error",
         message: format!("failed to create probe history directory: {error}"),

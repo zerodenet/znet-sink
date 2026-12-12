@@ -142,7 +142,7 @@ fn maintain_mobile_state(
     crate::models::debug::initialize_capture_recovery(
         &state.db().data_dir().join("capture-recovery.json"),
     )?;
-    crate::application::restore_deferred_runtime_jobs(state);
+    crate::application::restore_deferred_runtime_jobs(state)?;
     let catalog = crate::services::builtin_rules::install_embedded_catalog(state.db())?;
     *state
         .builtin_rule_sets()

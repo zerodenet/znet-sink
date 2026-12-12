@@ -240,6 +240,7 @@ object NativeVpnRuntime {
     ): String
     @JvmStatic external fun nativeDetachTun(): String
     @JvmStatic external fun nativeStop(): String
+    @JvmStatic external fun nativeStopExpected(coreInstanceId: String, configRevision: String): String
     @JvmStatic external fun nativeNotifyNetworkChanged(): Long
     @JvmStatic external fun nativeSnapshot(): String
     @JvmStatic external fun nativeQuery(requestJson: String): String
@@ -339,6 +340,15 @@ object NativeVpnRuntime {
             nativeStop()
         } catch (error: Throwable) {
             """{"ok":false,"stopped":false,"wasRunning":false,"error":"native-stop-failed"}"""
+        }
+    }
+
+    fun safeStopExpected(instance: String, revision: String): String {
+        if (!isLoaded()) return """{"ok":false,"stopped":false,"wasRunning":false,"error":"snapshot-unavailable"}"""
+        return try {
+            nativeStopExpected(instance, revision)
+        } catch (_: Throwable) {
+            """{"ok":false,"stopped":false,"wasRunning":false,"error":"native-stop-unconfirmed"}"""
         }
     }
 

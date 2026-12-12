@@ -406,6 +406,7 @@ fn sanitize_config_error(error: &zero_config::ConfigError) -> String {
             "config_undefined_rule_set:field=route.rules".to_owned()
         }
         ConfigError::InvalidDns(_) => "config_invalid_field:field=runtime.dns".to_owned(),
+        ConfigError::InvalidHosts(_) => "config_invalid_field:field=hosts".to_owned(),
     }
 }
 
@@ -747,7 +748,24 @@ impl<R: Send + 'static> RuntimeSlot<R> {
         &self,
         rt: &tokio::runtime::Runtime,
         timeout: Duration,
-        identity_of: impl FnOnce(&R) -> (Option<String>, Option<String>),
+        identity_of: impl Fn(&R) -> (Option<String>, Option<String>),
+        shutdown_fn: F,
+    ) -> StopReceipt
+    where
+        F: FnOnce(R) -> Fut + Send + 'static,
+        Fut: Future<Output = StopOutcome> + Send + 'static,
+    {
+        self.stop_with_timeout_expected(rt, timeout, None, identity_of, shutdown_fn)
+    }
+
+    /// Validate the expected instance under the same lock that transfers ownership
+    /// to Stopping. A stale request never takes or shuts down the newer runtime.
+    pub fn stop_with_timeout_expected<F, Fut>(
+        &self,
+        rt: &tokio::runtime::Runtime,
+        timeout: Duration,
+        expected: Option<(&str, &str)>,
+        identity_of: impl Fn(&R) -> (Option<String>, Option<String>),
         shutdown_fn: F,
     ) -> StopReceipt
     where
@@ -759,6 +777,24 @@ impl<R: Send + 'static> RuntimeSlot<R> {
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((instance, revision)) = expected {
+                let matches = match &*guard {
+                    RuntimeSlotState::Running { runtime, .. } => {
+                        let observed = identity_of(runtime);
+                        !instance.is_empty() && !revision.is_empty()
+                            && observed.0.as_deref() == Some(instance)
+                            && observed.1.as_deref() == Some(revision)
+                    }
+                    _ => false,
+                };
+                if !matches {
+                    return StopReceipt {
+                        ok: false, stopped: false, was_running: false,
+                        core_instance_id: None, config_revision: None,
+                        error: Some("stale_identity".into()),
+                    };
+                }
+            }
             match std::mem::replace(&mut *guard, RuntimeSlotState::Idle) {
                 RuntimeSlotState::Idle => {
                     return StopReceipt {
@@ -1257,6 +1293,52 @@ fn validate_cidr(cidr: &str, expect_v6: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_hosts_reports_only_the_top_level_field() {
+        let error = zero_config::ConfigError::InvalidHosts("fixture.invalid".into());
+        assert_eq!(sanitize_config_error(&error), "config_invalid_field:field=hosts");
+    }
+
+    #[test]
+    fn expected_stop_rejects_stale_or_fenced_owners_without_shutdown() {
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let slot = RuntimeSlot::new();
+        let generation = match slot.begin_start("fixture".into()).unwrap() {
+            BeginStartOutcome::Ready(generation) => generation,
+            _ => panic!("expected idle slot"),
+        };
+        slot.commit_started(generation, "current").unwrap();
+        let shutdowns = Arc::new(AtomicUsize::new(0));
+        for expected in [("old", "7"), ("current", "6")] {
+            let calls = shutdowns.clone();
+            let receipt = slot.stop_with_timeout_expected(&rt, Duration::from_secs(1), Some(expected),
+                |id| (Some((*id).into()), Some("7".into())),
+                move |_| async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    unreachable!("stale request cannot shut down the owner")
+                });
+            assert!(!receipt.ok);
+            assert_eq!(receipt.error.as_deref(), Some("stale_identity"));
+            assert_eq!(shutdowns.load(Ordering::SeqCst), 0);
+        }
+        let calls = shutdowns.clone();
+        let receipt = slot.stop_with_timeout_expected(&rt, Duration::from_secs(1), Some(("current", "7")),
+            |id| (Some((*id).into()), Some("7".into())), move |_| async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                StopOutcome { ok:true, stopped:true, core_instance_id:Some("current".into()), config_revision:Some("7".into()), error:None }
+            });
+        assert!(receipt.ok && receipt.stopped);
+        assert_eq!(shutdowns.load(Ordering::SeqCst), 1);
+        *slot.state.lock().unwrap() = RuntimeSlotState::Fenced {
+            generation: 9, core_instance_id:Some("current".into()), config_revision:Some("7".into()), error:"failed".into(),
+        };
+        let receipt = slot.stop_with_timeout_expected(&rt, Duration::from_secs(1), Some(("current", "7")),
+            |_| unreachable!("fenced owner cannot be admitted"), |_| async { unreachable!() });
+        assert!(!receipt.ok && !receipt.stopped);
+        assert_eq!(shutdowns.load(Ordering::SeqCst), 1);
+    }
 
     #[test]
     fn core_version_is_authentic_non_empty_semver() {

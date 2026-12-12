@@ -1180,7 +1180,7 @@ async fn stop_for_selection(state: &AppState, id: &str, remove: bool) -> AppResu
             state.db().commit_confirmed_profile_stop(&intent, remove)?;
             Ok(stopped)
         }
-        Err(error) if error.code == "conflict" => {
+        Err(error) if matches!(error.code, "conflict" | "config_apply_not_submitted") => {
             state
                 .db()
                 .compare_exchange_pending_activation(Some(&intent), None)?;

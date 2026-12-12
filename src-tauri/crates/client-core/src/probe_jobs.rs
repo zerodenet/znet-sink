@@ -69,6 +69,10 @@ impl ProbeJobs {
         self.probe_jobs.get(&id).map(|job| job.state)
     }
 
+    pub fn probe_job_deadline_at_unix_ms(&self, id: ProbeJobId) -> Option<u64> {
+        self.probe_jobs.get(&id).map(|job| job.deadline_at_unix_ms)
+    }
+
     pub fn has_active_probe(&self, scope: &ClientScope, kind: ProbeJobKind, tags: &[&str]) -> bool {
         self.probe_jobs.values().any(|job| {
             !job.state.is_terminal() && &job.scope == scope && job.kind == kind

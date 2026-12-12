@@ -57,7 +57,6 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         crate::commands::log_export::log_export_deliver,
         crate::commands::log_export::log_export_discard,
         crate::commands::native_documents::native_diagnostic_capture,
-        crate::commands::android_plugin_jobs::mobile_plugin_jobs_status,
         crate::commands::android_app_update::mobile_app_update_status,
         crate::commands::android_app_update::mobile_app_update_download,
         crate::commands::android_app_update::mobile_app_update_action,
@@ -93,46 +92,87 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         crate::commands::packet_routes::gui_packet_route_detail,
         crate::commands::packet_routes::gui_close_packet_route,
         plugin_commands::plugins_supported,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_snapshot,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_host_recheck,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_native_package_inspect,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_native_vm_smoke,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_page,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_page_document,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_page_close,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_page_check,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_page_configure,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_page_invoke,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_page_sdk_call,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_page_protected_load,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_page_file_preflight,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_refresh,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_authorize,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_configure,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_stop,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_revoke_permissions,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_storage_get,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_storage_put,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_storage_delete,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_run,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_invoke,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_widget_render,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_sdk_call,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_protected_load,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_preview_install,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_native_package_pick,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_native_package_confirm,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_native_package_cancel,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_install,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_uninstall,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_uninstall_preview,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_uninstall_execute,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_uninstall_status,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_uninstall_discard,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_uninstall_recent,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_catalog,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_releases,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_preview_release,
+        #[cfg(not(target_os = "android"))]
         plugin_commands::plugins_install_release,
         core_commands::core_ipc_default_endpoint,
         core_commands::core_status,
@@ -159,6 +199,7 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         core_process_commands::core_process_stop,
         core_process_commands::core_process_restart,
         core_config_commands::core_config_export_active,
+        #[cfg(not(target_os = "android"))]
         core_config_commands::core_download_latest,
         gui_core_commands::gui_core_overview,
         gui_core_commands::gui_app_build_info,
@@ -294,7 +335,9 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         capability_commands::gui_capabilities_snapshot,
         capability_commands::gui_interaction_surface_snapshot,
         platform_commands::platform_open_url,
+        #[cfg(not(target_os = "android"))]
         platform_commands::platform_open_path,
+        #[cfg(not(target_os = "android"))]
         platform_commands::platform_reveal_path,
         platform_commands::platform_clipboard_read,
         platform_commands::platform_clipboard_write,

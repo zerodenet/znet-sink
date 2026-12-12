@@ -52,6 +52,10 @@ pub struct VpnStartRequest {
     pub session_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dns_hijack: Option<bool>,
+    #[serde(default)]
+    pub dns_disabled: bool,
+    #[serde(default)]
+    pub reload_config: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dns_servers: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -404,6 +408,8 @@ mod tests {
             bypass_packages: vec!["com.example.app".into()],
             session_name: "ZNet Sink".into(),
             dns_hijack: Some(false),
+            dns_disabled: false,
+            reload_config: false,
             dns_servers: vec!["1.1.1.1".into()],
             http_proxy_port: Some(7890),
         };

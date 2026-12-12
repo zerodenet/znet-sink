@@ -1,7 +1,6 @@
 #[tauri::command]
 pub fn plugins_supported() -> bool {
     cfg!(any(
-        target_os = "android",
         target_os = "ios",
         target_os = "macos",
         target_os = "windows",
@@ -9,6 +8,7 @@ pub fn plugins_supported() -> bool {
     ))
 }
 
+#[cfg(not(target_os = "android"))]
 mod host {
     use crate::models::logs::PluginAction;
     use crate::{
@@ -1040,4 +1040,5 @@ mod host {
         }
     }
 }
+#[cfg(not(target_os = "android"))]
 pub use host::*;

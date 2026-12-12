@@ -10,6 +10,34 @@ use crate::{
 };
 
 #[test]
+fn first_probe_admission_restores_ids_before_delayed_maintenance_and_is_not_erased() {
+    let dir = tempfile::tempdir().unwrap();
+    with_test_data_dir(dir.path(), || {
+        let initial = AppState::open_in_dir(dir.path()).unwrap();
+        let mut profile = serde_json::from_value(serde_json::json!({
+            "id":"startup-fixture", "name":"Synthetic startup", "createdAtUnixMs":1,
+            "updatedAtUnixMs":1, "content":{"outbounds":[{"tag":"direct", "protocol":{"type":"direct"}}]}
+        })).unwrap();
+        initial.db().upsert_proxy_config(&mut profile, None, true).unwrap();
+        initial.sync_memory_from_db().unwrap();
+        let old = initial.start_client_probe(crate::client_core::StartProbeRequest {
+            kind: ProbeJobKind::Outbound, target_tags: vec!["old".into()], timeout_ms: Some(30_000),
+        }).unwrap().job;
+        initial.persist_client_probe_results();
+        let restarted = AppState::open_in_dir(dir.path()).unwrap();
+        // Deterministically place the user's click before the deferred Ready task.
+        let current = restarted.start_client_probe(crate::client_core::StartProbeRequest {
+            kind: ProbeJobKind::Outbound, target_tags: vec!["direct".into()], timeout_ms: Some(30_000),
+        }).unwrap().job;
+        assert!(current.id.0 > old.id.0);
+        assert_eq!(restarted.get_client_probe_job(old.id).unwrap().state, ProbeJobState::InvalidatedByCoreRestart);
+        super::restore_deferred_runtime_jobs(&restarted).unwrap();
+        assert_eq!(restarted.get_client_probe_job(current.id).unwrap(), current);
+        assert_eq!(current.state, ProbeJobState::Running);
+    });
+}
+
+#[test]
 fn cold_restart_restores_runtime_history_and_checkpoint_revisions() {
     let dir = tempfile::tempdir().unwrap();
     with_test_data_dir(dir.path(), || {
@@ -78,7 +106,7 @@ fn cold_restart_restores_runtime_history_and_checkpoint_revisions() {
         let (mut probe_revision, mut tool_revision) = (None, None);
         {
             let initial = AppState::new(Default::default());
-            probe_history::save(std::slice::from_ref(&observation)).unwrap();
+            probe_history::save_to_dir(initial.db().data_dir(), std::slice::from_ref(&observation)).unwrap();
             probe_job_store::save(initial.capabilities(), &[probe], &mut probe_revision).unwrap();
             tool_job_store::save(
                 initial.capabilities(),
@@ -88,7 +116,7 @@ fn cold_restart_restores_runtime_history_and_checkpoint_revisions() {
             .unwrap();
         }
         let connection = rusqlite::Connection::open_with_flags(
-            dir.path().join("znet-sink.db"),
+            dir.path().join(crate::services::app_database::DATABASE_FILE),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
         .unwrap();

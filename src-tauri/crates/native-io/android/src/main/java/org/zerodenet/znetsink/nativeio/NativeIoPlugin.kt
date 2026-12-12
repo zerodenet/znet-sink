@@ -880,11 +880,16 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun vpnStop(invoke: Invoke) {
-        if (invoke.getArgs().length() != 0 || destroyed.get()) {
+        val args = invoke.getArgs()
+        val expectedInstance = args.opt("expectedCoreInstanceId") as? String
+        val expectedRevision = args.opt("expectedConfigRevision") as? String
+        val bound = args.length() != 0
+        if (destroyed.get() || (bound &&
+            (args.length() != 2 || expectedInstance.isNullOrBlank() || expectedRevision.isNullOrBlank()))) {
             invoke.reject("invalid-vpn-stop-request")
             return
         }
-        pendingVpnPrepare.get()?.let { pending ->
+        if (!bound) pendingVpnPrepare.get()?.let { pending ->
             cancelPendingVpnPrepare(
                 pending,
                 "vpn-prepare-cancelled",
@@ -893,7 +898,11 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
         }
         try {
             vpnWorker.execute {
-                val raw = ZNetVpnService.requestStop(activity.applicationContext)
+                val raw = if (bound) {
+                    ZNetVpnService.requestStopExpected(expectedInstance!!, expectedRevision!!)
+                } else {
+                    ZNetVpnService.requestStop(activity.applicationContext)
+                }
                 try {
                     invoke.resolve(JSObject(raw))
                 } catch (_: Exception) {
@@ -1118,6 +1127,8 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
             "bypassPackages",
             "sessionName",
             "dnsHijack",
+            "dnsDisabled",
+            "reloadConfig",
             "dnsServers",
             "httpProxyPort",
         )
@@ -1196,6 +1207,8 @@ class NativeIoPlugin(private val activity: Activity) : Plugin(activity) {
             bypassPackages = bypassPackages,
             sessionName = sessionName,
             dnsHijack = dnsHijack,
+            dnsDisabled = raw.opt("dnsDisabled") as? Boolean ?: false,
+            reloadConfig = raw.opt("reloadConfig") as? Boolean ?: false,
             dnsServers = dnsServers,
             httpProxyPort = httpProxyPort,
         )

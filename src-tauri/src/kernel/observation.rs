@@ -50,6 +50,11 @@ struct ShortQueryTransport(Binding);
 impl QueryTransport for ShortQueryTransport {
     type Error = AppError;
     async fn query(&self, request: Value) -> AppResult<Value> {
+        #[cfg(target_os = "android")]
+        let call = protocol::request_single_shot(
+            json!({"type": "query", "request": request}), None,
+        ).await?;
+        #[cfg(not(target_os = "android"))]
         let call = protocol::request_single_shot_bound(
             json!({"type": "query", "request": request}),
             self.0.endpoint.clone(),

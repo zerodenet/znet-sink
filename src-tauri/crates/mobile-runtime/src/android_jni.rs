@@ -39,7 +39,7 @@ use crate::android_bridge::{
     STOP_TIMEOUT_IN_PROGRESS,
 };
 use crate::{
-    core_version, ControlHandle, ExternalTunSpec, RawSocketDescriptor, RuntimeConfig, RuntimeOwner,
+    core_version, ControlHandle, ExternalTunSpec, RawSocketDescriptor, RuntimeOwner,
     SocketProtector, StartOptions,
 };
 
@@ -868,6 +868,38 @@ pub extern "system" fn Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nat
             };
             serde_json::to_string(&receipt)
                 .unwrap_or_else(|_| r#"{"ok":false,"stopped":false,"wasRunning":false}"#.to_owned())
+        },
+    )
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_zerodenet_znetsink_nativeio_NativeVpnRuntime_nativeStopExpected<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    expected_instance: JString<'local>,
+    expected_revision: JString<'local>,
+) -> jstring {
+    jni_string_guard(&mut env,
+        || r#"{"ok":false,"stopped":false,"wasRunning":false,"error":"native-stop-unconfirmed"}"#.into(),
+        |env| {
+            let result = (|| {
+                let instance = read_jstring(env, expected_instance)?;
+                let revision = read_jstring(env, expected_revision)?;
+                let rt = bridge_runtime()?;
+                Ok::<_, String>(active_slot().stop_with_timeout_expected(
+                    rt, SHUTDOWN_TIMEOUT, Some((&instance, &revision)),
+                    |active| {
+                        let id = active.owner.status().identity;
+                        (id.as_ref().map(|i| i.core_instance_id.clone()),
+                         id.as_ref().map(|i| i.config_revision.to_string()))
+                    },
+                    |active| shutdown_owner_outcome(active.owner),
+                ))
+            })();
+            match result {
+                Ok(receipt) => serde_json::to_string(&receipt).unwrap_or_else(|_| r#"{"ok":false,"stopped":false,"error":"invalid-stop-receipt"}"#.into()),
+                Err(_) => r#"{"ok":false,"stopped":false,"wasRunning":false,"error":"native-stop-unconfirmed"}"#.into(),
+            }
         },
     )
 }

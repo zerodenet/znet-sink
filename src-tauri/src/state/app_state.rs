@@ -5,7 +5,7 @@ use crate::client_core::{
 use sha2::{Digest, Sha256};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc, Mutex, RwLock,
+    Arc, Mutex, OnceLock, RwLock,
 };
 
 use crate::client_core::{
@@ -18,6 +18,10 @@ use crate::models::{
     app_config::AppConfig, logs::LogEntry, proxy_config::ProxyConfig, rule_set::BuiltinRuleSet,
 };
 use crate::services::app_database::AppDatabase;
+
+#[cfg(test)]
+#[path = "app_state_probe_history_tests.rs"]
+mod probe_history_tests;
 use crate::state::sync_registry::ConfigSyncRegistry;
 
 /// One process-wide service owner can be shared by the UI and a cold Android
@@ -36,12 +40,15 @@ pub struct AppStateInner {
     /// Distinguishes host lifetimes even when local scope counters restart at 1.
     /// Missing secure entropy disables recovery admission; no weak fallback.
     host_session_id: Option<String>,
+    #[cfg(not(target_os = "android"))]
     plugins: crate::services::plugins::Host,
     #[cfg(any(feature = "tool-dns", feature = "tool-route"))]
     tool_runtime: crate::services::tool_jobs::ToolRuntime,
     #[cfg(feature = "tool-node-probe")]
     probe_runtime: crate::services::probe::runtime::ProbeRuntime,
     client_core: Mutex<ClientCore>,
+    /// Serializes history snapshots and publication; never hold client_core during I/O.
+    probe_history_write: Mutex<()>,
     capabilities: znet_client_core::capability::Manager,
     core_event_generation: Arc<AtomicU64>,
     observations: znet_engine_client::SubscriptionOwner,
@@ -59,6 +66,7 @@ pub struct AppStateInner {
     flow_closes: crate::services::flow_close::Owner,
     pub(crate) last_applied: Mutex<Option<crate::configuration::capture_apply::ConfirmedBundle>>,
     runtime_apply_lock: tokio::sync::Mutex<()>,
+    pub(crate) runtime_jobs_restored: OnceLock<AppResult<()>>,
     logs: Mutex<Vec<LogEntry>>,
     traffic_sample: Mutex<Option<TrafficSample>>,
     runtime_host: crate::runtime_host::Host,
@@ -108,7 +116,7 @@ impl AppState {
         state
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, not(target_os = "android")))]
     pub(crate) fn with_plugin_fixture(
         plugins: crate::services::plugins::Host,
         capabilities: znet_client_core::capability::Manager,
@@ -119,6 +127,7 @@ impl AppState {
         inner.capabilities = capabilities;
         state
     }
+    #[cfg(not(target_os = "android"))]
     pub(crate) fn plugins(&self) -> &crate::services::plugins::Host {
         &self.plugins
     }
@@ -181,6 +190,7 @@ impl AppState {
 
         Self(Arc::new(AppStateInner {
             host_session_id: new_host_session_id(),
+            #[cfg(not(target_os = "android"))]
             plugins: crate::services::plugins::Host::default(),
             #[cfg(any(feature = "tool-dns", feature = "tool-route"))]
             tool_runtime: crate::services::tool_jobs::ToolRuntime::default(),
@@ -188,6 +198,7 @@ impl AppState {
             probe_runtime: crate::services::probe::runtime::ProbeRuntime::default(),
             capabilities: znet_client_core::capability::Manager::default(),
             client_core: Mutex::new(ClientCore::new(active_profile_id, config_revision)),
+            probe_history_write: Mutex::new(()),
             core_event_generation: Arc::new(AtomicU64::default()),
             observations: znet_engine_client::SubscriptionOwner::default(),
             next_record_id: AtomicU64::new(next_record_id),
@@ -206,6 +217,7 @@ impl AppState {
             flow_closes: crate::services::flow_close::Owner::default(),
             last_applied: Mutex::new(None),
             runtime_apply_lock: tokio::sync::Mutex::new(()),
+            runtime_jobs_restored: OnceLock::new(),
             logs: Mutex::new(logs),
             traffic_sample: Mutex::new(None),
             runtime_host: crate::runtime_host::Host::default(),
@@ -291,6 +303,7 @@ impl AppState {
         &self,
         request: crate::models::tool_job::StartToolJobRequest,
     ) -> crate::errors::AppResult<crate::models::tool_job::ToolJobSnapshot> {
+        crate::application::restore_deferred_runtime_jobs(self)?;
         let core = self
             .client_core
             .lock()
@@ -571,6 +584,10 @@ impl AppState {
         request: StartProbeRequest,
         expected_scope: Option<&ClientScope>,
     ) -> Result<StartProbeOutcome, ClientCoreError> {
+        crate::application::restore_deferred_runtime_jobs(self).map_err(|error| ClientCoreError {
+            code: error.code.into(),
+            message: error.message,
+        })?;
         let mut core = self.client_core.lock().unwrap_or_else(|e| e.into_inner());
         let scope = core.snapshot().scope;
         if expected_scope.is_some_and(|expected| expected != &scope) {
@@ -633,24 +650,41 @@ impl AppState {
 
     #[cfg(feature = "tool-node-probe")]
     pub(crate) fn persist_client_probe_results(&self) {
-        let core = self.client_core.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = crate::services::probe_history::save(&core.observations(None));
-        drop(core);
+        self.persist_probe_history_report();
         self.checkpoint_probe_jobs();
     }
 
+    fn persist_probe_history_with(
+        &self,
+        save: impl FnOnce(&[ProbeObservation]) -> AppResult<()>,
+    ) -> AppResult<()> {
+        let _writer = self.probe_history_write.lock()
+            .map_err(|_| AppError::internal("probe history writer lock poisoned"))?;
+        let observations = self.client_core.lock()
+            .map_err(|_| AppError::internal("probe history state lock poisoned"))?
+            .observations(None);
+        save(&observations)
+    }
+
+    fn persist_probe_history_report(&self) {
+        if let Err(error) = self.persist_probe_history_with(|observations| {
+            crate::services::probe_history::save_to_dir(self.db.data_dir(), observations)
+        }) {
+            // Report only the error category; history and local paths are private.
+            crate::services::file_logger::line(&format!("probe history save failed: {}", error.code));
+        }
+    }
+
     pub(crate) fn record_client_probe_observation(&self, observation: ProbeObservation) -> bool {
-        let (recorded, observations) = {
+        let recorded = {
             let mut core = self
                 .client_core
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let recorded = core.record_observation(observation);
-            let observations = recorded.then(|| core.observations(None));
-            (recorded, observations)
+            core.record_observation(observation)
         };
-        if let Some(observations) = observations {
-            let _ = crate::services::probe_history::save(&observations);
+        if recorded {
+            self.persist_probe_history_report();
         }
         recorded
     }
@@ -759,7 +793,7 @@ impl AppState {
 
     #[cfg(feature = "tool-node-probe")]
     pub(crate) fn timeout_client_probe(&self, id: ProbeJobId) -> Option<ProbeJobSnapshot> {
-        let (updated, observations) = {
+        let (updated, persist_history) = {
             let mut core = self
                 .client_core
                 .lock()
@@ -777,14 +811,13 @@ impl AppState {
             if updated.is_some() {
                 core.advance_snapshot();
             }
-            let observations = updated
+            let persist_history = updated
                 .as_ref()
-                .is_some_and(|job| job.state == crate::client_core::ProbeJobState::TimedOut)
-                .then(|| core.observations(None));
-            (updated, observations)
+                .is_some_and(|job| job.state == crate::client_core::ProbeJobState::TimedOut);
+            (updated, persist_history)
         };
-        if let Some(observations) = observations {
-            let _ = crate::services::probe_history::save(&observations);
+        if persist_history {
+            self.persist_probe_history_report();
         }
         if updated.is_some() {
             self.checkpoint_probe_jobs();
