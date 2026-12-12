@@ -297,3 +297,36 @@ fn delayed_acknowledgement_cannot_resurrect_completed_or_disconnected_policy_wor
     runtime.acknowledge(id, "auto", "late-id".into());
     assert_eq!(runtime.expected(id, "auto"), None);
 }
+
+
+#[test]
+fn host_probe_cursor_returns_only_new_results_and_current_history() {
+    let (_dir, state) = host();
+    let job = state.start_client_probe(request(vec!["a".into(), "b".into()])).unwrap().job;
+    assert_eq!(state.client_probe_job_state(job.id), Some(ProbeJobState::Running));
+    for (index, target) in ["a", "b"].into_iter().enumerate() {
+        let result = crate::client_core::ProbeTargetResult {
+            target_tag: target.into(),
+            reachable: true,
+            latency_ms: Some(1),
+            message: None,
+            source: crate::client_core::ProbeObservationSource::ManualOutbound,
+            observed_at_unix_ms: crate::services::common::now_unix_ms(),
+            diagnostics: Default::default(),
+        };
+        assert!(state.record_client_probe_result_in_memory(job.id, &job.scope, result).is_some());
+        let delta = state.get_client_probe_job_since(job.id, index).unwrap();
+        assert_eq!(delta.results.len(), 1);
+        assert_eq!(delta.results[0].target_tag, target);
+        assert_eq!(delta.completed, index + 1);
+        assert!(state.get_client_probe_job_since(job.id, index + 1).unwrap().results.is_empty());
+    }
+    assert!(state.get_client_probe_job_since(job.id, usize::MAX).unwrap().results.is_empty());
+    assert_eq!(state.get_client_probe_job(job.id).unwrap().results.len(), 2);
+    let (scope, history, misses) = state.current_client_probe_history();
+    assert_eq!(scope, job.scope);
+    assert_eq!(history.len(), 2);
+    assert_eq!(misses, (0, 0));
+    assert!(state.client_probe_job_state(job.id).unwrap().is_terminal());
+    assert!(state.client_probe_job_state(ProbeJobId(u64::MAX)).is_none());
+}

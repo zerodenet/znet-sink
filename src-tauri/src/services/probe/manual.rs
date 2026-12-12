@@ -80,10 +80,9 @@ pub(crate) fn normalize_start_request(
             .count()
             .max(1);
         let (core_timeout_ms, concurrency) = {
-            let configs = common::lock(state.proxy_configs(), "proxy_config")?;
-            let runtime = configs
-                .iter()
-                .find(|profile| profile.active)
+            let active = state.get_active_proxy_config()?;
+            let runtime = active
+                .as_ref()
                 .and_then(|profile| profile.content.as_ref())
                 .and_then(|content| content.get("runtime"))
                 .unwrap_or(&serde_json::Value::Null);

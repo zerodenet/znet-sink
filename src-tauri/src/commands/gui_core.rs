@@ -70,10 +70,18 @@ pub(crate) fn gui_probe_runtime_snapshot(
 pub fn gui_probe_job_get(
     state: State<'_, AppState>,
     job_id: ProbeJobId,
+    since: Option<usize>,
 ) -> AppResult<ProbeJobSnapshot> {
-    state
-        .get_client_probe_job(job_id)
-        .ok_or_else(|| AppError::not_found("probe_job", job_id.0.to_string()))
+    let job = match since {
+        Some(cursor) => state.get_client_probe_job_since(job_id, cursor),
+        None => state.get_client_probe_job(job_id),
+    };
+    job.ok_or_else(|| AppError::not_found("probe_job", job_id.0.to_string()))
+}
+
+#[tauri::command]
+pub fn gui_probe_history(state: State<'_, AppState>) -> crate::services::probe_history::ProbeHistorySnapshot {
+    crate::services::probe_history::snapshot(state.inner())
 }
 
 #[cfg(feature = "tool-node-probe")]

@@ -164,6 +164,7 @@ pub(crate) fn register(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<ta
         gui_core_commands::gui_app_build_info,
         gui_core_commands::gui_client_core_snapshot,
         gui_core_commands::gui_node_screen_snapshot,
+        gui_core_commands::gui_probe_history,
         gui_core_commands::mobile_bootstrap_snapshot,
         traffic_commands::gui_traffic_discover,
         traffic_commands::gui_traffic_page,

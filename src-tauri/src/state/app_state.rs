@@ -595,11 +595,9 @@ impl AppState {
         scope: &ClientScope,
         result: ProbeTargetResult,
     ) -> Option<ProbeJobSnapshot> {
-        let updated = self.record_client_probe_result_in_memory(id, scope, result);
-        if updated.is_some() {
-            self.persist_client_probe_results();
-        }
-        updated
+        self.record_client_probe_result_in_memory(id, scope, result)?;
+        self.persist_client_probe_results();
+        self.get_client_probe_job(id)
     }
 
     #[cfg(feature = "tool-node-probe")]
@@ -608,7 +606,7 @@ impl AppState {
         id: ProbeJobId,
         scope: &ClientScope,
         result: ProbeTargetResult,
-    ) -> Option<ProbeJobSnapshot> {
+    ) -> Option<crate::client_core::ProbeJobState> {
         {
             let mut core = self
                 .client_core
@@ -622,7 +620,7 @@ impl AppState {
                 .jobs
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let updated = jobs.record_probe_result(id, scope, result);
+            let updated = jobs.record_probe_result_state(id, scope, result);
             for observation in jobs.take_observations() {
                 core.record_observation(observation);
             }
@@ -667,6 +665,17 @@ impl AppState {
             .observations_for_config(scope)
     }
 
+    /// Read scope, revision-filtered history and exclusion counts under one owner lock.
+    pub(crate) fn current_client_probe_history(
+        &self,
+    ) -> (ClientScope, Vec<ProbeObservation>, (usize, usize)) {
+        let core = self.client_core.lock().unwrap_or_else(|e| e.into_inner());
+        let scope = core.snapshot().scope;
+        let observations = core.observations_for_config(&scope);
+        let diagnostics = core.observation_scope_misses(&scope);
+        (scope, observations, diagnostics)
+    }
+
     pub(crate) fn restore_client_probe_observations(&self, observations: Vec<ProbeObservation>) {
         self.client_core
             .lock()
@@ -681,6 +690,22 @@ impl AppState {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get_probe_job(id)
+    }
+
+    #[cfg(feature = "tool-node-probe")]
+    pub(crate) fn get_client_probe_job_since(
+        &self,
+        id: ProbeJobId,
+        since: usize,
+    ) -> Option<ProbeJobSnapshot> {
+        self.probe_runtime.jobs.lock().unwrap_or_else(|e| e.into_inner())
+            .get_probe_job_since(id, since)
+    }
+
+    #[cfg(feature = "tool-node-probe")]
+    pub(crate) fn client_probe_job_state(&self, id: ProbeJobId) -> Option<crate::client_core::ProbeJobState> {
+        self.probe_runtime.jobs.lock().unwrap_or_else(|e| e.into_inner())
+            .probe_job_state(id)
     }
 
     #[cfg(feature = "tool-node-probe")]
