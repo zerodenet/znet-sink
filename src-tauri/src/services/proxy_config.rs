@@ -7,7 +7,6 @@
 //! `profile_removal.rs`, and `policy_selection.rs`.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::time::Duration;
 
 use serde_json::Value;

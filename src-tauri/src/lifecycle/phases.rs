@@ -15,6 +15,7 @@ use super::{Lifecycle, OnPhase, Phase};
 
 /// Accumulated data from the Config phase, consumed by the State phase.
 pub struct StartupData {
+    pub capabilities: znet_client_core::capability::Manager,
     pub db: Arc<AppDatabase>,
     pub app_config: AppConfig,
     pub proxy_configs: Vec<ProxyConfig>,
@@ -69,14 +70,16 @@ impl OnPhase for ConfigPhase {
             }
         }
 
-        let builtin_rule_sets = builtin_rules::install_embedded_catalog(&db).unwrap_or_else(|e| {
-            crate::services::logs::znet_log(
-                None,
-                crate::models::logs::LogLevel::Warn,
-                format!("failed to install built-in rule catalog: {}", e.message),
-            );
-            Vec::new()
-        });
+        let capabilities = znet_client_core::capability::Manager::default();
+        let builtin_rule_sets = builtin_rules::install_embedded_catalog(&db, &capabilities)
+            .unwrap_or_else(|e| {
+                crate::services::logs::znet_log(
+                    None,
+                    crate::models::logs::LogLevel::Warn,
+                    format!("failed to install built-in rule catalog: {}", e.message),
+                );
+                Vec::new()
+            });
 
         // Startup is the safe offline moment to garbage-collect unreferenced
         // `.zrs` files from `<data_dir>/rule-artifacts/`.
@@ -108,6 +111,7 @@ impl OnPhase for ConfigPhase {
         }
 
         *self.data.lock().expect("startup data lock") = Some(StartupData {
+            capabilities,
             db,
             app_config: loaded.app_config,
             proxy_configs: loaded.proxy_configs,

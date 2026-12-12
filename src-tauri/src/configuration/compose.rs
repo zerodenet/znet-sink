@@ -834,7 +834,7 @@ mod tests {
             true,
         )
         .unwrap();
-        let meta = rule_artifact::store_verified_zrs(&db, dir.path(), &zrs).unwrap();
+        let meta = rule_artifact::store_verified_zrs(&db, &Default::default(), &zrs).unwrap();
 
         let mut cfg = sample_proxy_config();
         cfg.content.as_mut().unwrap()["runtime"] = json!({

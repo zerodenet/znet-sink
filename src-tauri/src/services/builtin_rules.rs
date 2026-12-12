@@ -72,7 +72,10 @@ pub fn embedded_artifact_sha256(id: &str) -> Option<String> {
 
 /// Verify and install all embedded built-in ZRS assets into the content-addressed
 /// artifact cache, returning the read-only catalog.
-pub fn install_embedded_catalog(db: &AppDatabase) -> AppResult<Vec<BuiltinRuleSet>> {
+pub fn install_embedded_catalog(
+    db: &AppDatabase,
+    capabilities: &znet_client_core::capability::Manager,
+) -> AppResult<Vec<BuiltinRuleSet>> {
     let manifest: Manifest = serde_json::from_str(MANIFEST_JSON)
         .map_err(|error| AppError::internal(format!("invalid built-in rule manifest: {error}")))?;
     if manifest.schema != "znet.builtin-rules/v1" || manifest.version != 2 {
@@ -83,7 +86,7 @@ pub fn install_embedded_catalog(db: &AppDatabase) -> AppResult<Vec<BuiltinRuleSe
     for asset in &manifest.assets {
         let zrs_bytes = embedded_file(&asset.zrs_file)?;
         validate_asset(zrs_bytes, asset)?;
-        let meta = rule_artifact::store_verified_zrs(db, db.data_dir(), zrs_bytes)?;
+        let meta = rule_artifact::store_verified_zrs(db, capabilities, zrs_bytes)?;
         catalog.push(BuiltinRuleSet {
             id: asset.id.clone(),
             name: asset.name.clone(),

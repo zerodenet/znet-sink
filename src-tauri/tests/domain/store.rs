@@ -37,6 +37,32 @@ fn sample_zero_config(node_tag: &str) -> serde_json::Value {
 }
 
 #[tokio::test]
+async fn selected_file_import_persists_only_valid_inactive_profiles() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::open_in_dir(dir.path()).unwrap();
+    let path = dir.path().join("selected.json");
+    let input = || gui_lib::models::proxy_config::ImportProxyConfigInput {
+        name: "Selected".into(),
+        content: None,
+        path: Some(path.to_string_lossy().into_owned()),
+        preserve_rules: true,
+        prefer_profile_dns: None,
+        activate: false,
+    };
+    assert!(proxy_config::import(&state, input()).await.is_err());
+    std::fs::write(&path, sample_zero_config("test").to_string()).unwrap();
+    let (saved, applied) = proxy_config::import(&state, input()).await.unwrap();
+    assert!(applied.is_none());
+    std::fs::write(&path, b"{").unwrap();
+    assert!(proxy_config::import(&state, input()).await.is_err());
+    let reopened = AppState::open_in_dir(dir.path()).unwrap();
+    assert!(reopened.get_active_proxy_config().unwrap().is_none());
+    assert_eq!(reopened.get_proxy_configs().unwrap().len(), 1);
+    let persisted = reopened.get_proxy_config(&saved.id).unwrap().unwrap();
+    assert_eq!(persisted.content, saved.content);
+}
+
+#[tokio::test]
 async fn singleton_app_config_and_independent_proxy_configs_persist_across_restart() {
     let dir = tempfile::tempdir().unwrap();
     let state = AppState::open_in_dir(dir.path()).unwrap();
@@ -305,8 +331,11 @@ fn content_addressed_rule_artifacts_deduplicate_and_gc_safely() {
         rule_artifact::compile_rule_payload(&ir_bytes, "zero-rule-ir-v1", "test-rules", true)
             .unwrap();
 
-    let meta_1 = rule_artifact::store_verified_zrs(&db, dir.path(), &zrs_bytes).unwrap();
-    let meta_2 = rule_artifact::store_verified_zrs(&db, dir.path(), &zrs_bytes).unwrap();
+    let manager = znet_client_core::capability::Manager::default();
+    let meta_1 = rule_artifact::store_verified_zrs(&db, &manager, &zrs_bytes).unwrap();
+    let meta_2 = rule_artifact::store_verified_zrs(&db, &manager, &zrs_bytes).unwrap();
+    assert_eq!(manager.operations().len(), 1);
+    assert_eq!(manager.operations()[0].capability, "file.publish");
 
     // Identical content shares the exact same SHA-256 content-addressed artifact
     assert_eq!(meta_1.sha256, meta_2.sha256);

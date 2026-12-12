@@ -39,6 +39,7 @@ pub fn run() {
     crate::services::file_logger::line("lifecycle: entering phase state");
     let app_state = AppState::with_database(
         data.db,
+        data.capabilities,
         data.app_config,
         data.proxy_configs,
         data.builtin_rule_sets,
@@ -331,7 +332,10 @@ pub(crate) fn restore_deferred_runtime_jobs(app_state: &AppState) {
 #[cfg(any(target_os = "android", target_os = "ios", test))]
 pub(crate) fn restore_mobile_jobs_and_catalog(state: &AppState) -> crate::errors::AppResult<()> {
     restore_deferred_runtime_jobs(state);
-    let catalog = crate::services::builtin_rules::install_embedded_catalog(state.db())?;
+    let catalog = crate::services::builtin_rules::install_embedded_catalog(
+        state.db(),
+        state.capabilities(),
+    )?;
     *state
         .builtin_rule_sets()
         .write()

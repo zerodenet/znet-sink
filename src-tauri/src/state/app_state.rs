@@ -142,6 +142,7 @@ impl AppState {
         Self::build(
             db,
             Some(temp_dir),
+            Default::default(),
             app_config,
             Vec::new(),
             Vec::new(),
@@ -154,6 +155,7 @@ impl AppState {
         let loaded = db.load_all()?;
         Ok(Self::with_database(
             db,
+            Default::default(),
             loaded.app_config,
             loaded.proxy_configs,
             Vec::new(),
@@ -163,17 +165,27 @@ impl AppState {
 
     pub(crate) fn with_database(
         db: Arc<AppDatabase>,
+        capabilities: znet_client_core::capability::Manager,
         app_config: AppConfig,
         proxy_configs: Vec<ProxyConfig>,
         builtin_rule_sets: Vec<BuiltinRuleSet>,
         logs: Vec<LogEntry>,
     ) -> Self {
-        Self::build(db, None, app_config, proxy_configs, builtin_rule_sets, logs)
+        Self::build(
+            db,
+            None,
+            capabilities,
+            app_config,
+            proxy_configs,
+            builtin_rule_sets,
+            logs,
+        )
     }
 
     fn build(
         db: Arc<AppDatabase>,
         temp_dir: Option<tempfile::TempDir>,
+        capabilities: znet_client_core::capability::Manager,
         app_config: AppConfig,
         proxy_configs: Vec<ProxyConfig>,
         builtin_rule_sets: Vec<BuiltinRuleSet>,
@@ -195,7 +207,7 @@ impl AppState {
             tool_runtime: crate::services::tool_jobs::ToolRuntime::default(),
             #[cfg(feature = "tool-node-probe")]
             probe_runtime: crate::services::probe::runtime::ProbeRuntime::default(),
-            capabilities: znet_client_core::capability::Manager::default(),
+            capabilities,
             client_core: Mutex::new(ClientCore::new(active_profile_id, config_revision)),
             probe_history_write: Mutex::new(()),
             core_event_generation: Arc::new(AtomicU64::default()),
