@@ -39,6 +39,9 @@ zero-proxy = { path = "../../../../core/crates/proxy", default-features = false 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "=0.21.1"
 
+[dev-dependencies]
+zero-proxy = { path = "../../../../core/crates/proxy", default-features = false, features = ["test-support"] }
+
 # Path dependencies do not inherit the core workspace vendor patches.
 # Select the same vendor fork packages used by the local Zero Core workspace.
 [patch.crates-io]

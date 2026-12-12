@@ -840,6 +840,11 @@ async fn run(
     {
         let _ = tx.send(Ok(()));
     }
+    #[cfg(test)]
+    if let Some(resume) = tests::BEFORE_FIRST_TASK_POLL.take() {
+        resume.recv().expect("early-stop caller dropped");
+        assert!(*stop.borrow(), "owner must have received stop before bind");
+    }
     let diagnostic_semaphore = Arc::new(tokio::sync::Semaphore::new(
         MAX_CONCURRENT_DIAGNOSTIC_COMMANDS,
     ));
@@ -1269,6 +1274,54 @@ mod tests {
     };
     use zero_api::{AuthContext, Permission};
     use zero_proxy::RawSocketDescriptor;
+
+    thread_local! {
+        pub(super) static BEFORE_FIRST_TASK_POLL: std::cell::Cell<Option<channel::Receiver<()>>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    #[tokio::test]
+    async fn stop_before_listener_preparation_confirms_clean_shutdown() {
+        let reserved = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let config = RuntimeConfig::parse(&serde_json::json!({
+            "inbounds": [{
+                "tag": "loopback-in",
+                "listen": {"address": "127.0.0.1", "port": reserved.local_addr().unwrap().port()},
+                "udp": {"enabled": false},
+                "protocol": {"type": "direct", "target": "127.0.0.1", "port": 443}
+            }],
+            "route": {"rules": [], "final": {"type": "direct"}}
+        }).to_string()).unwrap();
+        // Only this control uses a current-thread executor: spawn cannot poll
+        // the proxy while the owner is still in its first block_on poll.
+        let (resume, paused) = channel::channel();
+        let mut owner = RuntimeOwner::start_with_options_with_executor(
+            config,
+            StartOptions::default(),
+            None,
+            move || {
+                BEFORE_FIRST_TASK_POLL.set(Some(paused));
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+            },
+        )
+        .await
+        .map_err(|(error, _)| error)
+        .unwrap();
+        assert_eq!(owner.status().phase, Phase::Spawned);
+        let stopped = tokio::time::timeout(Duration::from_secs(10), async {
+            // Poll shutdown first so it sends stop before releasing the owner.
+            let (result, ()) = tokio::join!(biased; owner.shutdown(), async move {
+                resume.send(()).unwrap();
+            });
+            result.unwrap()
+        })
+        .await
+        .unwrap();
+        assert_eq!(stopped.phase, Phase::Stopped);
+        assert_eq!(stopped.issue, None);
+    }
 
     struct ReceiptWake {
         control: ControlHandle,
@@ -2457,7 +2510,7 @@ mod tests {
         let stall_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let stall_port = stall_listener.local_addr().unwrap().port();
         let (connected_tx, connected_rx) = tokio::sync::oneshot::channel::<()>();
-        let (closed_tx, closed_rx) = tokio::sync::oneshot::channel::<()>();
+        let (closed_tx, mut closed_rx) = tokio::sync::oneshot::channel::<()>();
         let accept_task = tokio::spawn(async move {
             let (mut sock, _) = stall_listener.accept().await.unwrap();
             let _ = connected_tx.send(());
@@ -2477,10 +2530,15 @@ mod tests {
             "outbounds": [{ "tag": "direct", "protocol": { "type": "direct" } }],
             "route": { "rules": [], "final": { "type": "direct" } }
         });
-        let mut owner =
-            RuntimeOwner::start(RuntimeConfig::parse(&config_json.to_string()).unwrap())
-                .await
-                .unwrap();
+        let mut owner = RuntimeOwner::start_with_options(
+            RuntimeConfig::parse(&config_json.to_string()).unwrap(),
+            StartOptions {
+                wait_ready: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         let control = owner.control();
         let identity = control.status().identity.unwrap();
         let admin = AuthContext {
@@ -2503,30 +2561,39 @@ mod tests {
             let c = control.clone();
             let id = identity.clone();
             let auth = admin.clone();
+            let connected = tokio::time::timeout(Duration::from_secs(3), connected_rx);
             tokio::spawn(async move {
-                assert!(tokio::time::timeout(
-                    Duration::from_millis(120),
-                    c.command(&id, &auth, stall_cmd),
-                )
-                .await
-                .is_err(), "the caller must time out, not receive an early result");
+                {
+                    // One caller deadline, including admission and connect. If both
+                    // signals are ready, a late accept cannot prove an in-flight call.
+                    let call = tokio::time::timeout(
+                        Duration::from_millis(120),
+                        c.command(&id, &auth, stall_cmd),
+                    );
+                    tokio::pin!(call);
+                    tokio::select! {
+                        biased;
+                        result = &mut call => match result {
+                            Ok(_) => panic!("probe returned before accept"),
+                            Err(_) => panic!("caller timed out before accept"),
+                        },
+                        receipt = connected => {
+                            receipt.expect("probe must connect").expect("accept task dropped");
+                        }
+                    }
+                    tokio::select! {
+                        biased;
+                        _ = &mut closed_rx => panic!("probe closed before caller timeout"),
+                        result = &mut call => assert!(result.is_err(), "probe returned early"),
+                    }
+                } // Drop the timed-out command (including its reply receiver) now.
+                tokio::time::timeout(Duration::from_secs(2), closed_rx)
+                    .await
+                    .expect("dropping diagnostic caller must close the same socket within 2s")
+                    .expect("closed channel dropped");
             })
         };
-
-        // Confirm the probe actually reached our stalling server.
-        tokio::time::timeout(Duration::from_secs(3), connected_rx)
-            .await
-            .expect("probe must connect to stalling server")
-            .expect("connected channel closed");
-
-        // Wait for the caller timeout to drop the waiter; the owner task MUST observe
-        // `reply.closed()` and cancel the in-flight probe promptly (closing the TCP socket
-        // well before Zero Core's 5s transport timeout!).
         probe_handle.await.unwrap();
-        tokio::time::timeout(Duration::from_secs(2), closed_rx)
-            .await
-            .expect("dropping diagnostic caller must cancel in-flight probe promptly (<2s)")
-            .expect("closed channel dropped");
         accept_task.await.unwrap();
 
         let burst_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

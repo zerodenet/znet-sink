@@ -693,20 +693,37 @@ async fn every_native_tun_dispatch_is_denied_without_starting_desktop_tun() {
 async fn asynchronous_listener_start_failure_cannot_be_reported_as_confirmed_shutdown() {
     let echo = Echo::start();
     let reserved = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-    let reserved_port = reserved.local_addr().unwrap().port();
-    let mut owner = RuntimeOwner::start(config(reserved_port, echo.port))
+    let address = reserved.local_addr().unwrap();
+    let mut failures = zero_proxy::Proxy::startup_bind_failures_for_test();
+    let mut owner = RuntimeOwner::start(config(address.port(), echo.port))
         .await
         .unwrap();
-    assert_eq!(owner.status().phase, Phase::Spawned); // spawn is explicitly not ready.
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    let spawned = owner.status();
+    assert_eq!(spawned.phase, Phase::Spawned);
+    let identity = spawned.identity.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let (instance, tag, listen, kind) = failures.recv().await.unwrap();
+            if instance != identity.core_instance_id {
+                continue;
+            }
+            assert_eq!(tag, "loopback-in");
+            assert_eq!(listen, address);
+            assert_eq!(kind, std::io::ErrorKind::AddrInUse);
+            break;
+        }
+        assert_eq!(owner.shutdown().await.unwrap_err(), Error::CoreFailure);
+    })
+    .await
+    .expect("expected this listener's bind failure and shutdown within 10 s");
+    let failed = owner.status();
+    assert_eq!(failed.phase, Phase::Failed);
+    assert_eq!(failed.issue, Some(Error::CoreFailure));
+    assert_eq!(failed.identity, Some(identity));
     assert_eq!(
-        tokio::time::timeout(Duration::from_secs(10), owner.shutdown())
-            .await
-            .unwrap()
-            .unwrap_err(),
-        Error::CoreFailure
+        owner.evidence().last_error.as_deref(),
+        Some("runtime_stop_failed")
     );
-    assert_eq!(owner.status().phase, Phase::Failed);
 }
 
 #[test]
