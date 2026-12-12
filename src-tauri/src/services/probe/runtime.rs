@@ -4,6 +4,9 @@ use std::sync::{Arc, Mutex};
 
 use crate::client_core::ProbeJobId;
 
+#[cfg(target_os = "android")]
+pub const MAX_CONCURRENT_PROBES: usize = crate::mobile_host::android_vpn::ANDROID_PROBE_CONCURRENCY;
+#[cfg(not(target_os = "android"))]
 pub const MAX_CONCURRENT_PROBES: usize = 24;
 
 pub(crate) struct ProbeRuntime {
@@ -261,6 +264,15 @@ impl ProbeRuntime {
             .map(|v| v.cancelled.subscribe())
     }
     pub(crate) async fn acquire(&self, id: ProbeJobId, target: &str) -> Option<Lease<'_>> {
+        self.acquire_limited(id, target, MAX_CONCURRENT_PROBES).await
+    }
+
+    pub(crate) async fn acquire_limited(
+        &self,
+        id: ProbeJobId,
+        target: &str,
+        limit: usize,
+    ) -> Option<Lease<'_>> {
         let mut cancelled = self.cancellation(id)?;
         if *cancelled.borrow() {
             return None;
@@ -279,26 +291,35 @@ impl ProbeRuntime {
         }
         // A single job may have multiple waiters. Recheck its turn after the
         // semaphore wakes; if another job is next, return capacity and wait.
-        let permit = tokio::select! {
+        let mut permit = tokio::select! {
             biased;
             _=cancelled.changed()=>return None,
             permit=self.concurrency.clone().acquire_owned()=>permit.ok()?,
         };
-        self.finish_acquire(id, target, &mut turn, permit, &mut cancelled).await
-    }
-
-    async fn finish_acquire<'a>(
-        &'a self,
-        id: ProbeJobId,
-        target: &str,
-        turn: &mut Turn<'_>,
-        mut permit: tokio::sync::OwnedSemaphorePermit,
-        cancelled: &mut tokio::sync::watch::Receiver<bool>,
-    ) -> Option<Lease<'a>> {
         loop {
             let changed = self.turn_changed.notified();
-            if turn.take() {
-                break;
+            {
+                // Concurrent jobs share the instance limit. Check and reserve under
+                // one lock, including cancelled operations that are still draining.
+                let mut controls = self.controls.lock().unwrap_or_else(|e| e.into_inner());
+                let capacity = limit >= MAX_CONCURRENT_PROBES
+                    || controls.values().map(|c| c.targets.len()).sum::<usize>() < limit;
+                if capacity && turn.take() {
+                    let control = controls.get_mut(&id)?;
+                    if *control.cancelled.borrow()
+                        || control.remaining == 0
+                        || !control.targets.insert(target.to_owned())
+                    {
+                        return None;
+                    }
+                    control.remaining -= 1;
+                    return Some(Lease {
+                        owner: self,
+                        id,
+                        target: target.to_owned(),
+                        permit: Some(permit),
+                    });
+                }
             }
             drop(permit);
             tokio::select! {
@@ -312,13 +333,6 @@ impl ProbeRuntime {
                 permit = self.concurrency.clone().acquire_owned() => permit.ok()?,
             };
         }
-        let mut controls = self.controls.lock().unwrap_or_else(|e| e.into_inner());
-        let control = controls.get_mut(&id)?;
-        if *control.cancelled.borrow() || control.remaining == 0 || !control.targets.insert(target.to_owned()) {
-            return None;
-        }
-        control.remaining -= 1;
-        Some(Lease { owner: self, id, target: target.to_owned(), permit: Some(permit) })
     }
     pub(crate) fn snapshot(&self) -> ProbeRuntimeSnapshot {
         let controls = self.controls.lock().unwrap_or_else(|e| e.into_inner());
@@ -424,5 +438,6 @@ impl Drop for Lease<'_> {
         drop(controls);
         self.owner.forget(self.id, &self.target);
         self.permit.take();
+        self.owner.turn_changed.notify_waiters();
     }
 }

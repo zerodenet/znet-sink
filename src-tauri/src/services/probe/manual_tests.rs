@@ -118,6 +118,19 @@ fn policy_timeout_scales_for_large_groups_and_keeps_a_ten_minute_cap() {
 }
 
 #[test]
+fn android_probe_waves_use_the_instance_limit_not_owner_command_slots() {
+    use crate::mobile_host::android_vpn::android_probe_limits;
+    for (runtime, expected) in [
+        (serde_json::json!({}), 35_000),
+        (serde_json::json!({"diagnostic_max_operations":8}), 35_000),
+        (serde_json::json!({"diagnostic_max_operations":1}), 245_000),
+    ] {
+        let (timeout, slots) = android_probe_limits(runtime.as_object()).unwrap();
+        assert_eq!(outbound_probe_timeout_ms(24, slots, timeout), expected);
+    }
+}
+
+#[test]
 fn outbound_timeout_scales_by_waves_with_separate_startup_budget() {
     assert_eq!(outbound_probe_timeout_ms(1, 24, 5000), 15_000);
     assert_eq!(outbound_probe_timeout_ms(24, 24, 5000), 15_000);
@@ -137,8 +150,9 @@ fn outbound_timeout_scales_by_waves_with_separate_startup_budget() {
         true,
     )
     .unwrap();
-    assert_eq!(normalized.timeout_ms, Some(55_000));
-    assert_eq!(budget.unwrap().ready_timeout_ms, 25_000);
+    let ready = if cfg!(target_os = "android") { 45_000 } else { 25_000 };
+    assert_eq!(normalized.timeout_ms, Some(ready + 30_000));
+    assert_eq!(budget.unwrap().ready_timeout_ms, ready);
 
     // Duplicate tags do not inflate wave count, and explicit longer timeouts are preserved.
     let (deduped, _) = normalize_start_request(

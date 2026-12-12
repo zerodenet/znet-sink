@@ -493,9 +493,12 @@ fn build_probe_config_json(config_json: &str) -> Result<String, String> {
     let mut runtime = serde_json::Map::new();
     if let Some(mut source) = root.remove("runtime") {
         if let Some(source_obj) = source.as_object_mut() {
+            // Do not silently discard an incompatible host budget during projection.
+            if source_obj.contains_key("latency_test_timeout_ms") {
+                return Err("config_invalid_field:field=runtime.latency_test_timeout_ms".into());
+            }
             for key in [
                 "latency_test_mode",
-                "latency_test_timeout_ms",
                 "diagnostic_max_operations",
                 "latency_test_url",
                 "event_log_capacity",
@@ -1256,6 +1259,63 @@ fn validate_cidr(cidr: &str, expect_v6: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_diagnostic_bridge_contract() {
+        let mut input = serde_json::json!({
+            "outbounds":[{"tag":"node-a","protocol":{"type":"direct"}}],
+            "route":{"final":{"type":"route","outbound":"node-a"}}
+        });
+        for (runtime, expected) in [
+            (serde_json::json!({}), 8),
+            (serde_json::json!({"diagnostic_max_operations":null}), 8),
+            (serde_json::json!({"diagnostic_max_operations":1}), 1),
+            (serde_json::json!({"diagnostic_max_operations":3}), 3),
+            (serde_json::json!({"diagnostic_max_operations":8}), 8),
+        ] {
+            input["runtime"] = runtime;
+            let valid = input.to_string();
+            let main = prepare_android_config(&valid).unwrap();
+            let probe = prepare_android_probe_runtime_config(&valid).unwrap();
+            for config in [main.runtime_config, probe] {
+                assert_eq!(config.runtime.effective_diagnostic_max_operations(), expected);
+            }
+            prepare_android_fetch_config(&valid).unwrap().assert_diagnostic_limit(expected);
+        }
+        for runtime in [
+            serde_json::json!({"diagnostic_max_operations":0}),
+            serde_json::json!({"diagnostic_max_operations":-1}),
+            serde_json::json!({"diagnostic_max_operations":9}),
+            serde_json::json!({"diagnostic_max_operations":24}),
+            serde_json::json!({"diagnostic_max_operations":1.5}),
+            serde_json::json!({"diagnostic_max_operations":"1"}),
+            serde_json::json!({"diagnostic_max_operations":true}),
+            serde_json::json!({"latency_test_timeout_ms":5000}),
+        ] {
+            input["runtime"] = runtime;
+            let invalid = input.to_string();
+            assert!(prepare_android_config(&invalid).is_err());
+            assert!(prepare_android_probe_runtime_config(&invalid).is_err());
+            assert!(prepare_android_fetch_config(&invalid).is_err());
+        }
+
+        // scripts/test-android-diagnostic-contract.sh supplies the actual host output.
+        if let Some(path) = std::env::var_os("ZNET_TEST_ANDROID_REQUESTS") {
+            let cases: Vec<(String, Option<bool>, String, String)> =
+                serde_json::from_reader(std::fs::File::open(path).unwrap()).unwrap();
+            let limits = [8, 8, 1, 2, 3, 4, 5, 6, 7, 8];
+            assert_eq!(cases.len(), limits.len());
+            for ((main, hijack, probe, fetch), expected) in cases.into_iter().zip(limits) {
+                let online = prepare_android_config_with_dns_hijack(&main, hijack).unwrap();
+                let offline = prepare_android_probe_runtime_config(&probe).unwrap();
+                for config in [online.runtime_config, offline] {
+                    assert_eq!(config.runtime.diagnostic_max_operations, Some(expected));
+                }
+                prepare_android_fetch_config(&fetch).unwrap().assert_diagnostic_limit(expected);
+            }
+            println!("verified {} generated Android requests", limits.len() * 3);
+        }
+    }
 
     #[test]
     fn invalid_hosts_reports_only_the_top_level_field() {

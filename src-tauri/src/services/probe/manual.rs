@@ -90,7 +90,7 @@ pub(crate) fn normalize_start_request(
                 .unwrap_or(&serde_json::Value::Null);
             #[cfg(target_os = "android")]
             {
-                crate::mobile_host::android_vpn::android_probe_limits(runtime.as_object())
+                crate::mobile_host::android_vpn::android_probe_limits(runtime.as_object())?
             }
             #[cfg(not(target_os = "android"))]
             {
@@ -615,8 +615,16 @@ async fn run_outbound_probe_job(
             let (app, job_id, instance) = (app_handle.clone(), job.id, instance.clone());
             let url = budget.url.clone();
             let core_timeout_ms = budget.core_timeout_ms;
+            #[cfg(target_os = "android")]
+            let concurrency = budget.concurrency;
             tasks.spawn(async move {
                 let state = app.state::<AppState>();
+                #[cfg(target_os = "android")]
+                let _lease = state
+                    .probe_runtime()
+                    .acquire_limited(job_id, &target_tag, concurrency)
+                    .await?;
+                #[cfg(not(target_os = "android"))]
                 let _lease = state.probe_runtime().acquire(job_id, &target_tag).await?;
                 if state.client_probe_job_state(job_id) != Some(ProbeJobState::Running)
                     || tokio::time::Instant::now() >= ready_deadline

@@ -16,6 +16,13 @@ pub struct PreparedAndroidFetchConfig {
     userinfo: String,
 }
 
+#[cfg(test)]
+impl PreparedAndroidFetchConfig {
+    pub(super) fn assert_diagnostic_limit(&self, expected: usize) {
+        assert_eq!(self.config.runtime.effective_diagnostic_max_operations(), expected);
+    }
+}
+
 /// Apply the offline probe's isolation policy, then install a single authenticated
 /// ephemeral HTTP ingress. The host must pass its chosen leaf or policy group
 /// in `route.final.outbound`; an absent route must not silently become Direct.

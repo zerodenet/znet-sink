@@ -7,7 +7,7 @@
 use serde_json::{json, Value};
 #[cfg(any(target_os = "android", test))]
 use tauri_plugin_znet_native_io::VpnFetchStartReceipt;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
 use tauri_plugin_znet_native_io::{
     VpnFetchStartRequest, DEFAULT_ANDROID_FETCH_TTL_SECONDS, MAX_ANDROID_FETCH_TTL_SECONDS,
     MIN_ANDROID_FETCH_TTL_SECONDS,
@@ -2631,7 +2631,7 @@ pub(crate) fn ensure_fetch_route_final_outbound(candidate: &mut Value) -> AppRes
 /// from the currently active (or first usable) imported profile so subscription
 /// auto-proxy fallback can route through the user's selected outbound without
 /// opening Android VPN/TUN or altering the main proxy switch.
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
 pub(crate) fn prepare_android_fetch_start_request(
     state: &AppState,
     ttl_seconds: u32,
@@ -2675,26 +2675,26 @@ pub(crate) fn prepare_android_fetch_start_request(
 }
 
 pub(crate) const ANDROID_PROBE_TIMEOUT_MS: u64 = 5_000;
-pub(crate) const ANDROID_PROBE_CONCURRENCY: usize = 24;
+// Core's process-wide probe ceiling, not the mobile owner's 24 command slots.
+pub(crate) const ANDROID_PROBE_CONCURRENCY: usize = 8;
 
 pub(crate) fn android_probe_limits(
     runtime: Option<&serde_json::Map<String, Value>>,
-) -> (u64, usize) {
-    let positive_cap = |name, cap| {
-        runtime
-            .and_then(|runtime| runtime.get(name))
-            .and_then(Value::as_u64)
-            .filter(|value| *value > 0)
-            .unwrap_or(cap)
-            .min(cap)
+) -> AppResult<(u64, usize)> {
+    // Timeouts belong to the host caller, never to Core's RuntimeOptions.
+    if runtime.is_some_and(|r| r.contains_key("latency_test_timeout_ms")) {
+        return Err(AppError::invalid_argument("不支持 runtime.latency_test_timeout_ms"));
+    }
+    let concurrency = match runtime.and_then(|r| r.get("diagnostic_max_operations")) {
+        // Core deserializes both an omitted field and JSON null as None.
+        None | Some(Value::Null) => ANDROID_PROBE_CONCURRENCY,
+        Some(value) => value
+            .as_u64()
+            .filter(|n| (1..=ANDROID_PROBE_CONCURRENCY as u64).contains(n))
+            .ok_or_else(|| AppError::invalid_argument("runtime.diagnostic_max_operations 必须为 1–8"))?
+            as usize,
     };
-    (
-        positive_cap("latency_test_timeout_ms", ANDROID_PROBE_TIMEOUT_MS),
-        positive_cap(
-            "diagnostic_max_operations",
-            ANDROID_PROBE_CONCURRENCY as u64,
-        ) as usize,
-    )
+    Ok((ANDROID_PROBE_TIMEOUT_MS, concurrency))
 }
 
 fn prune_android_probe_groups(candidate: &mut Value, target_tags: &[String]) {
@@ -2984,9 +2984,8 @@ pub(crate) fn sanitize_android_candidate_config(candidate: &mut Value) -> AppRes
     let extracted_dns_hijack = runtime
         .remove("tun")
         .and_then(|tun| tun.get("dns_hijack").and_then(Value::as_bool));
-    let (timeout, concurrency) = android_probe_limits(Some(runtime));
+    let (_, concurrency) = android_probe_limits(Some(runtime))?;
     runtime.insert("latency_test_mode".into(), json!("unified"));
-    runtime.insert("latency_test_timeout_ms".into(), json!(timeout));
     runtime.insert("diagnostic_max_operations".into(), json!(concurrency));
 
     let has_dns_servers = runtime
@@ -3079,14 +3078,84 @@ mod tests {
 
     #[test]
     fn android_probe_defaults_preserve_smaller_explicit_budgets() {
-        let mut candidate =
-            json!({"runtime":{"latency_test_timeout_ms":3200,"diagnostic_max_operations":12}});
+        let mut candidate = json!({"runtime":{"diagnostic_max_operations":3}});
         sanitize_android_candidate_config(&mut candidate).unwrap();
         let runtime = &candidate["runtime"];
         assert_eq!(runtime["latency_test_mode"], "unified");
-        assert_eq!(runtime["latency_test_timeout_ms"], 3200);
-        assert_eq!(runtime["diagnostic_max_operations"], 12);
-        assert_eq!(android_probe_limits(None), (5000, 24));
+        assert!(runtime.get("latency_test_timeout_ms").is_none());
+        assert_eq!(runtime["diagnostic_max_operations"], 3);
+        assert_eq!(android_probe_limits(None).unwrap(), (5000, 8));
+        for runtime in [
+            json!({"latency_test_timeout_ms":3200}),
+            json!({"diagnostic_max_operations":0}),
+            json!({"diagnostic_max_operations":9}),
+            json!({"diagnostic_max_operations":24}),
+            json!({"diagnostic_max_operations":"1"}),
+        ] {
+            assert!(sanitize_android_candidate_config(&mut json!({"runtime":runtime})).is_err());
+        }
+    }
+
+    #[test]
+    fn generated_android_diagnostic_requests() {
+        // The JNI owner is an isolated workspace. The cross-workspace test
+        // passes these exact synthetic request bodies, not re-created configs.
+        let mut cases = Vec::new();
+        let make_state = |runtime: Option<Value>| {
+            let mut content = json!({
+                "outbounds": [{"tag":"node-a","protocol":{"type":"direct"}}],
+                "route":{"final":{"type":"route","outbound":"node-a"}}
+            });
+            if let Some(runtime) = runtime {
+                content["runtime"] = runtime;
+            }
+            let profile = serde_json::from_value(json!({
+                "id":"synthetic-probe", "name":"Synthetic probe", "revision":1,
+                "createdAtUnixMs":1, "updatedAtUnixMs":1, "content":content
+            })).unwrap();
+            test_state(Default::default(), vec![profile])
+        };
+        let defaults = [(None, 8), (Some(json!({"diagnostic_max_operations":null})), 8)];
+        let explicit = (1..=8).map(|n| (Some(json!({"diagnostic_max_operations":n})), n));
+        for (runtime, expected) in defaults.into_iter().chain(explicit) {
+            let state = make_state(runtime.clone());
+            let before = state.get_active_proxy_config().unwrap().unwrap().content;
+            let stored = before.as_ref().unwrap().get("runtime");
+            assert_eq!(stored, runtime.as_ref());
+            assert_eq!(android_probe_limits(stored.and_then(Value::as_object)).unwrap(), (5000, expected));
+            let main = prepare_android_start_request(&state).unwrap().1;
+            let probe = prepare_android_probe_start_request(&state, &["node-a".into()]).unwrap();
+            let fetch = prepare_android_fetch_start_request(&state, 0).unwrap();
+            for body in [&main.config_json, &probe.config_json, &fetch.config_json] {
+                let config: Value = serde_json::from_str(body).unwrap();
+                assert!(config["runtime"].get("latency_test_timeout_ms").is_none());
+                assert_eq!(config["runtime"]["diagnostic_max_operations"], expected);
+            }
+            assert_eq!(state.get_active_proxy_config().unwrap().unwrap().content, before);
+            cases.push((main.config_json, main.dns_hijack, probe.config_json, fetch.config_json));
+        }
+        for runtime in [
+            json!({"diagnostic_max_operations":0}),
+            json!({"diagnostic_max_operations":-1}),
+            json!({"diagnostic_max_operations":9}),
+            json!({"diagnostic_max_operations":24}),
+            json!({"diagnostic_max_operations":1.5}),
+            json!({"diagnostic_max_operations":"1"}),
+            json!({"diagnostic_max_operations":true}),
+            json!({"latency_test_timeout_ms":5000}),
+        ] {
+            assert!(android_probe_limits(runtime.as_object()).is_err());
+            let state = make_state(Some(runtime));
+            let before = state.get_active_proxy_config().unwrap().unwrap().content;
+            assert!(prepare_android_start_request(&state).is_err());
+            assert!(prepare_android_probe_start_request(&state, &["node-a".into()]).is_err());
+            assert!(prepare_android_fetch_start_request(&state, 0).is_err());
+            assert_eq!(state.get_active_proxy_config().unwrap().unwrap().content, before);
+        }
+        if let Some(path) = std::env::var_os("ZNET_TEST_ANDROID_REQUESTS") {
+            let file = std::fs::File::create_new(path).unwrap();
+            serde_json::to_writer(file, &cases).unwrap();
+        }
     }
 
     #[test]
@@ -4279,7 +4348,7 @@ mod tests {
         let mut candidate = json!({
             "outbounds": [{ "tag": "n1", "type": "direct" }],
             "runtime": {
-                "latency_test_timeout_ms": 5000,
+                "diagnostic_max_operations": 3,
                 "event_log_capacity": 1024,
                 "event_log_stats_max_bytes": 8 * 1024 * 1024,
                 "device_load_sample_interval_seconds": 30
@@ -4295,6 +4364,6 @@ mod tests {
             candidate["runtime"]["device_load_sample_interval_seconds"],
             json!(0)
         );
-        assert_eq!(candidate["runtime"]["latency_test_timeout_ms"], json!(5000));
+        assert_eq!(candidate["runtime"]["diagnostic_max_operations"], json!(3));
     }
 }

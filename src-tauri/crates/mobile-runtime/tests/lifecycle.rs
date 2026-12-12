@@ -785,10 +785,11 @@ async fn queued_protect_futures_do_not_serialize_the_mobile_owner_mailbox() {
     }
 
     const PROBES: usize = 24;
+    const CORE_SLOTS: usize = 8;
     let config = serde_json::json!({
         "outbounds":[{"tag":"direct-probe","protocol":{"type":"direct"}}],
         "route":{"final":{"type":"direct"}},
-        "runtime":{"diagnostic_max_operations":24}
+        "runtime":{"diagnostic_max_operations":CORE_SLOTS}
     });
     for wait in [false, true] {
         let gate = Arc::new(Gate { wait, entered: Semaphore::new(0), release: Semaphore::new(0) });
@@ -816,18 +817,20 @@ async fn queued_protect_futures_do_not_serialize_the_mobile_owner_mailbox() {
             });
         }
         if wait {
-            // All 24 probes must concurrently enter the async protect hook
-            // (no serialization behind apply_lock when runtime is ready).
+            // Saturate actual Core work, not the larger owner command pool.
             tokio::time::timeout(
                 Duration::from_secs(2),
-                gate.entered.acquire_many(PROBES as u32),
+                gate.entered.acquire_many(CORE_SLOTS as u32),
             )
             .await
-            .expect("all 24 probe requests must concurrently reach the async protect hook")
+            .expect("eight probes must concurrently reach the async protect hook")
             .unwrap()
             .forget();
             assert_eq!(probes.len(), PROBES);
-            println!("protect workload: {PROBES} submitted, {PROBES} concurrently waiting at the hook before command samples");
+            assert!(tokio::time::timeout(Duration::from_millis(50), gate.entered.acquire())
+                .await
+                .is_err(), "ninth protect call before release");
+            println!("protect workload: {PROBES} submitted, {CORE_SLOTS} waiting at the hook");
         }
         let validate = command(serde_json::json!({"method":"config.validate","params":{"config":config}}));
         let mut latency = Vec::new();
@@ -837,12 +840,22 @@ async fn queued_protect_futures_do_not_serialize_the_mobile_owner_mailbox() {
                 .await.expect("the owner must respond while protection is pending").unwrap();
             latency.push(sent.elapsed());
         }
+        if wait {
+            assert_eq!(gate.entered.available_permits(), 0);
+        }
         gate.release.add_permits(PROBES);
+        let mut completed = 0;
         while let Some(probe) = probes.join_next().await {
             let result = probe.unwrap().unwrap().result.unwrap();
             assert_eq!(result["failure_stage"], "protect", "{result}");
             assert_eq!(result["dial_io_kind"], "permission_denied", "{result}");
+            completed += 1;
         }
+        assert_eq!(completed, PROBES);
+        assert_eq!(
+            gate.entered.available_permits(),
+            if wait { PROBES - CORE_SLOTS } else { PROBES }
+        );
         latency.sort_unstable();
         let p95 = latency[(PROBES * 95).div_ceil(100) - 1];
         println!("mobile owner command p95, protect futures pending={wait}: {p95:?}");

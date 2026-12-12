@@ -150,7 +150,15 @@ pub struct RuntimeEvidenceSnapshot {
     pub last_error: Option<String>,
 }
 
+#[cfg(test)]
+struct DiagnosticGate {
+    entered: tokio::sync::Semaphore,
+    release: tokio::sync::Semaphore,
+}
+
 pub(crate) struct Shared {
+    #[cfg(test)]
+    diagnostic_gate: std::sync::OnceLock<Arc<DiagnosticGate>>,
     pub(crate) status: watch::Sender<Status>,
     stop: watch::Sender<bool>,
     config_revision: AtomicU64,
@@ -261,6 +269,8 @@ impl RuntimeOwner {
         });
         let (stop, stop_rx) = watch::channel(false);
         let shared = Arc::new(Shared {
+            #[cfg(test)]
+            diagnostic_gate: Default::default(),
             status,
             stop,
             config_revision: AtomicU64::new(1),
@@ -910,6 +920,8 @@ async fn run(
                             };
                             let handle_clone = handle.clone();
                             let permits = Arc::clone(&diagnostic_semaphore);
+                            #[cfg(test)]
+                            let gate = shared.diagnostic_gate.get().cloned();
                             let mut stop_for_task = stop.clone();
                             diagnostic_tasks.spawn(async move {
                                 let _queue_permit = queue_permit;
@@ -946,7 +958,14 @@ async fn run(
                                         drop(permit);
                                         return;
                                     }
-                                    executed = handle_clone.execute_acknowledged(command) => {
+                                    executed = async {
+                                        #[cfg(test)]
+                                        if let Some(gate) = gate {
+                                            gate.entered.add_permits(1);
+                                            gate.release.acquire().await.unwrap().forget();
+                                        }
+                                        handle_clone.execute_acknowledged(command).await
+                                    } => {
                                         executed.map_err(|error| Error::Api(error.code))
                                     }
                                 };
@@ -2420,9 +2439,9 @@ mod tests {
         );
     }
 
-    /// Serialize unit tests that saturate the process-global `MAX_PROBE_OPERATIONS` (24)
+    /// Serialize unit tests that saturate the process-global `MAX_PROBE_OPERATIONS` (8)
     /// semaphore in `zero_runtime::reserve_probe()` so parallel `cargo test` threads
-    /// cannot deadlock each other on the shared 24-permit limiter.
+    /// cannot deadlock each other on the shared 8-permit limiter.
     async fn diagnostic_probe_test_lock() -> tokio::sync::MutexGuard<'static, ()> {
         static LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
         LOCK.get_or_init(|| tokio::sync::Mutex::new(())).lock().await
@@ -2485,11 +2504,12 @@ mod tests {
             let id = identity.clone();
             let auth = admin.clone();
             tokio::spawn(async move {
-                let _ = tokio::time::timeout(
+                assert!(tokio::time::timeout(
                     Duration::from_millis(120),
                     c.command(&id, &auth, stall_cmd),
                 )
-                .await;
+                .await
+                .is_err(), "the caller must time out, not receive an early result");
             })
         };
 
@@ -2523,6 +2543,11 @@ mod tests {
         };
 
         // Send in mailbox order so overflow cannot be mistaken for any of the first 48.
+        let gate = Arc::new(DiagnosticGate {
+            entered: tokio::sync::Semaphore::new(0),
+            release: tokio::sync::Semaphore::new(0),
+        });
+        assert!(owner.shared.diagnostic_gate.set(gate.clone()).is_ok());
         let mut waiters = (0..48)
             .map(|index| {
                 let (reply, receive) = oneshot::channel();
@@ -2536,21 +2561,31 @@ mod tests {
                 receive
             })
             .collect::<Vec<_>>();
+        tokio::time::timeout(Duration::from_secs(3), gate.entered.acquire_many(24))
+            .await
+            .expect("24 commands must enter execution before Core admission")
+            .unwrap()
+            .forget();
+        assert!(tokio::time::timeout(Duration::from_millis(50), gate.entered.acquire())
+            .await
+            .is_err(), "the 25th command must wait");
+        gate.release.add_permits(48);
         let _held_sockets = tokio::time::timeout(Duration::from_secs(3), async {
             let mut held = Vec::new();
-            for _ in 0..24 {
+            for _ in 0..8 {
                 held.push(burst_listener.accept().await.unwrap().0);
             }
             held
         })
         .await
-        .expect("24 diagnostic commands must reach the server concurrently");
+        .expect("8 actual Core probes must reach the server concurrently");
         assert!(
             tokio::time::timeout(Duration::from_millis(50), burst_listener.accept())
                 .await
                 .is_err(),
-            "the 25th diagnostic must wait for an active slot"
+            "the ninth probe must wait for Core admission"
         );
+        assert_eq!(gate.entered.available_permits(), 0);
 
         let overflow = tokio::time::timeout(
             Duration::from_secs(1),

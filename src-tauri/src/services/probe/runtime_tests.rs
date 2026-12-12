@@ -68,6 +68,25 @@ fn start(runtime: &ProbeRuntime, tags: &[&str]) -> ProbeJobId {
 }
 
 #[tokio::test]
+async fn smaller_instance_budget_is_shared_across_jobs_until_drain() {
+    let runtime = ProbeRuntime::default();
+    let first = start(&runtime, &["a"]);
+    let second = start(&runtime, &["b"]);
+    let running = runtime.acquire_limited(first, "a", 1).await.unwrap();
+    runtime.cancel_execution(first);
+    let waiting = runtime.acquire_limited(second, "b", 1);
+    tokio::pin!(waiting);
+    assert!(tokio::time::timeout(std::time::Duration::from_millis(50), &mut waiting)
+        .await
+        .is_err());
+    drop(running);
+    assert!(tokio::time::timeout(std::time::Duration::from_secs(1), waiting)
+        .await
+        .unwrap()
+        .is_some());
+}
+
+#[tokio::test]
 async fn cancelling_queued_work_wakes_waiters_without_releasing_submitted_capacity() {
     let runtime = ProbeRuntime::default();
     let id = start(&runtime, &["sent", "queued"]);
